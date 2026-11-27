@@ -4,6 +4,8 @@ import { join } from "node:path";
 import * as Mcp from "../../src/contract/mcp.ts";
 import * as Core from "../../src/core/index.ts";
 import { createDoorbell, createRemoteHandler } from "../../src/remote/index.ts";
+import { HEALTH_PATH } from "../../src/service/routes.ts";
+import { serveHub } from "../../src/service/serve.ts";
 import { a, b, fixture, p1 } from "../core/fixture.ts";
 import { FakeChatPort } from "../fakes/fake-chat.ts";
 import {
@@ -34,16 +36,48 @@ const project = { projectId };
 const bin = (name: string) => join(hubRoot, "bin", name + ".mjs");
 const countPermits = "select count(*) as count from permits";
 
+const requestAt =
+  (origin: string, bearer = token) =>
+  (req: Request) => {
+    const { headers, body } = req;
+    headers.set("authorization", "Bearer " + bearer);
+    return fetch(origin + "/mcp", { method: "POST", headers, body });
+  };
+
 function result<T>(body: WireEnvelope): T {
   expect(body).toMatchObject({ ok: true, status: "OK" });
   return body.result as T;
 }
 
+async function ready(origin: string, exited: () => boolean) {
+  for (let i = 0; i < 75 && !exited(); i++) {
+    const healthy = await fetch(origin + HEALTH_PATH, {
+      signal: AbortSignal.timeout(100),
+    }).then(
+      (response) => response.ok,
+      () => false,
+    );
+    if (healthy) return true;
+    await Bun.sleep(100);
+  }
+  return false;
+}
+
 async function workspace(slack = true) {
-  const f = await fixture(
-    slack
+  const reservation = Bun.serve({
+    hostname: host,
+    port: 0,
+    fetch: () => new Response(),
+  });
+  const { port, origin } = reservation.url;
+  await reservation.stop(true);
+  const f = await fixture({
+    listen: { host, port: Number(port) },
+    allowedHosts: [host + ":" + port],
+    ...(slack
       ? { hooks: { enabled: true } }
       : {
+          chat: { adapter: "off" },
           slack: { mode: "off", buttons: false },
           people: [{ ...a }, { ...b }],
           projects: [
@@ -55,20 +89,19 @@ async function workspace(slack = true) {
             },
           ],
           doorbells: [],
-        },
-  );
+        }),
+  });
   expect(Core.protectDirectoryChain(f.config.dataDir)).toBe(true);
   const path = (file: string) => join(f.config.dataDir, file);
   const settings = path("settings.json");
-  const configAt = (port: number) => ({
-    ...f.config,
-    listen: { host, port },
-    allowedHosts: [host + ":" + port],
-  });
-  await writeFile(settings, JSON.stringify(configAt(f.config.listen.port)));
+  await writeFile(settings, JSON.stringify(f.config));
   const cli = (args: string[], input?: string) =>
     child(f.root, [bin("forge-hub"), ...args, "--config", settings], input);
-  return { ...f, path, settings, configAt, cli };
+  const create = (kind: "host" | "token", file: string) => {
+    const flags = ["--person", a.personId, "--label", "fixture", "--output"];
+    return cli([kind, "create", ...flags, file]);
+  };
+  return { ...f, path, settings, origin, cli, create };
 }
 
 function journey(
@@ -91,9 +124,10 @@ function journey(
 
 async function realHub() {
   const f = await workspace();
-  const chat = new FakeChatPort(f.config.slack.teamId);
+  const { config, origin } = f;
+  const chat = new FakeChatPort(config.slack.teamId);
   const doorbell = createDoorbell({ ...f, secret: () => undefined });
-  const people = Core.createPeopleDirectory(f.config.people);
+  const people = Core.createPeopleDirectory(config.people);
   const core = Core.createHubCore({
     ...f,
     chat,
@@ -102,18 +136,33 @@ async function realHub() {
     tracker: Core.nullTracker,
     now: Date.now,
   });
-  const handler = createRemoteHandler({ ...f, core });
-  const handle = (request: Request) => handler.handle(request);
-  const server = Bun.serve({ hostname: host, port: 0, fetch: handle });
+  const remote = createRemoteHandler({ ...f, core });
+  const abort = new AbortController();
+  let exited = false;
+  const serving = serveHub({
+    ...f,
+    core,
+    remote,
+    chat,
+    stop: abort.signal,
+  }).finally(() => {
+    exited = true;
+  });
+  void serving.catch(() => undefined);
   const close = async () => {
-    await server.stop(true);
-    await handler.close();
-    await core.close();
-    await chat.stop();
+    abort.abort();
+    try {
+      await serving;
+    } finally {
+      try {
+        await remote.close();
+      } finally {
+        await core.close();
+      }
+    }
   };
   try {
-    await chat.start(core.chatHandlers);
-    await core.start();
+    expect(await ready(origin, () => exited), "Hub health").toBe(true);
     core.createToken(a.personId, "fixture", digest(token));
     core.createHostKey(a.personId, "fixture", digest(key));
     await writeFile(f.path("hook-host"), key, { mode: 0o600 });
@@ -121,9 +170,10 @@ async function realHub() {
     await close();
     throw error;
   }
+  const handle = requestAt(origin);
   const hook = (name: string, input: unknown, file = f.path("hook-host")) =>
     child(f.root, [bin(name)], JSON.stringify(input), {
-      FORGE_HUB_URL: server.url.origin,
+      FORGE_HUB_URL: origin,
       FORGE_HUB_HOST_KEY_FILE: file,
     });
   const tool = async (name: string, args: object) =>
@@ -282,14 +332,6 @@ test(
   "E5 the Slack-off Node hub round-trips a CLI message",
   async () => {
     const f = await workspace(false);
-    const reservation = Bun.serve({
-      hostname: host,
-      port: 0,
-      fetch: () => new Response(),
-    });
-    const { port, origin } = reservation.url;
-    await reservation.stop(true);
-    await writeFile(f.settings, JSON.stringify(f.configAt(Number(port))));
     const node = Bun.which("node");
     if (!node) throw new Error("Selected Node is unavailable");
     const env = Object.fromEntries(
@@ -314,75 +356,42 @@ test(
       new Response(proc.stderr).text(),
     ]);
     try {
-      let ready = false;
-      for (let i = 0; i < 75 && proc.exitCode === null && !ready; i++) {
-        ready = await fetch(origin + "/healthz", {
-          signal: AbortSignal.timeout(100),
-        }).then(
-          (r) => r.ok,
-          () => false,
-        );
-        if (!ready) await Bun.sleep(100);
-      }
-      expect(ready).toBe(true);
+      const healthy = await ready(f.origin, () => proc.exitCode !== null);
+      if (!healthy && proc.exitCode === null) proc.kill();
+      const stderr = healthy ? "" : (await streams)[1].trim();
+      safeOutput(stderr);
+      expect(healthy, `serve exit ${proc.exitCode}: ${stderr}`).toBe(true);
       const path = f.path("person-output");
-      expect(
-        (
-          await f.cli([
-            "token",
-            "create",
-            "--person",
-            a.personId,
-            "--label",
-            "fixture",
-            "--output",
-            path,
-          ])
-        ).status,
-      ).toBe(0);
+      const created = await f.create("token", path);
+      expect(created.status, created.stderr.trim()).toBe(0);
       const bearer = (await readFile(path, "utf8"))
         .trim()
         .slice("FORGE_HUB_TOKEN=".length);
+      const handle = requestAt(f.origin, bearer);
       const tool = async (name: string, args: object) =>
-        (
-          await rpc(
-            (req) => {
-              req.headers.set("authorization", "Bearer " + bearer);
-              return fetch(new URL("/mcp", origin), {
-                method: "POST",
-                headers: req.headers,
-                body: req.body,
-              });
-            },
-            name,
-            args,
-          )
-        ).tool.structuredContent;
+        (await rpc(handle, name, args)).tool.structuredContent;
       const hello = result<Mcp.HelloOutput>(
         await tool("hello", { host: "other", ...project }),
       );
       const flags = ["--person", b.personId, "--project", projectId];
       const inbox = await f.cli(["inbox", ...flags]);
-      expect(inbox.status).toBe(0);
+      expect(inbox.status, inbox.stderr.trim()).toBe(0);
       const { sessionId } = result<{ sessionId: string }>(json(inbox.stdout));
-      expect(
-        (
-          await f.cli(
-            [
-              "send",
-              ...flags,
-              "--session",
-              sessionId,
-              "--to",
-              a.personId,
-              "--target-session",
-              hello.sessionId,
-              "--stdin",
-            ],
-            "CLI fixture",
-          )
-        ).status,
-      ).toBe(0);
+      const sent = await f.cli(
+        [
+          "send",
+          ...flags,
+          "--session",
+          sessionId,
+          "--to",
+          a.personId,
+          "--target-session",
+          hello.sessionId,
+          "--stdin",
+        ],
+        "CLI fixture",
+      );
+      expect(sent.status, sent.stderr.trim()).toBe(0);
       const delivered = result<Mcp.InboxOutput>(
         await tool("inbox", { sessionId: hello.sessionId }),
       );
@@ -390,7 +399,7 @@ test(
         mode: "reply_only",
         items: [{ kind: "cli_message", trust: "cli", text: "CLI fixture" }],
       });
-      expect(hello.rules).toContain(Mcp.CLI_MESSAGE_NOTICE);
+      expect(delivered.items[0]?.notice).toBe(Mcp.CLI_MESSAGE_NOTICE);
       expect(f.db.prepare(countPermits).get()).toEqual({ count: 0 });
     } finally {
       if (proc.exitCode === null) proc.kill();
@@ -405,24 +414,17 @@ journey(
   "E6 a real host key registers and revocation denies the guard",
   async (f) => {
     const file = f.path("host-output");
-    const created = await f.cli([
-      "host",
-      "create",
-      "--person",
-      a.personId,
-      "--label",
-      "fixture",
-      "--output",
-      file,
-    ]);
-    expect(created.status).toBe(0);
+    const created = await f.create("host", file);
+    expect(created.status, created.stderr.trim()).toBe(0);
     const registered = await f.hook("session-start", session, file);
-    expect(registered.status).toBe(0);
+    expect(registered.status, registered.stderr.trim()).toBe(0);
     expect(registered.stdout).toMatch(/^Forge hub session ses_/);
-    expect(
-      (await f.cli(["host", "revoke", created.stdout.split(" ")[0] ?? ""]))
-        .status,
-    ).toBe(0);
+    const revoked = await f.cli([
+      "host",
+      "revoke",
+      created.stdout.split(" ")[0] ?? "",
+    ]);
+    expect(revoked.status, revoked.stderr.trim()).toBe(0);
     expect(await f.hook("session-start", session, file)).toEqual({
       ...silence,
       stdout: "Forge hub unavailable: UNAUTHENTICATED\n",
