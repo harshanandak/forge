@@ -6,6 +6,7 @@ import {
   lstatSync,
   mkdirSync,
   readFileSync,
+  renameSync,
   writeFileSync,
   type BigIntStats,
 } from "node:fs";
@@ -88,6 +89,7 @@ type Case = {
   verify?: boolean;
   harden?: boolean;
   existing?: boolean;
+  replace?: boolean;
   parent?: () => void;
   stat?: (stat: BigIntStats, file: FileHandle) => void;
   target?: (stat: BigIntStats, hardened: boolean) => void;
@@ -124,12 +126,30 @@ test.each<[string, string, Case, string[], boolean, boolean]>([
     false,
   ],
   ["64 72", "replaced path", { target: (s) => s.ino++ }, verify, false, true],
+  ["64 72", "other device", { target: (s) => s.dev++ }, verify, false, true],
+  ["64 72", "file replaced on disk", { replace: false }, verify, false, true],
   ["64 73", "zero inode", { stat: (s) => (s.ino = 0n) }, verify, false, true],
   ["65 71", "harden refused", { harden: false }, harden, false, false],
   [
     "66 72",
     "replaced after harden",
     { target: afterHarden((s) => s.ino++) },
+    harden,
+    false,
+    true,
+  ],
+  [
+    "66 72",
+    "other device after harden",
+    { target: afterHarden((s) => s.dev++) },
+    harden,
+    false,
+    true,
+  ],
+  [
+    "66 72",
+    "file replaced on disk after harden",
+    { replace: true },
     harden,
     false,
     true,
@@ -166,6 +186,7 @@ test.each<[string, string, Case, string[], boolean, boolean]>([
     const target = join(parent, "private-file");
     if (options.existing) writeFileSync(target, fileText);
     let hardened = false;
+    let replaced: BigIntStats | undefined;
     const { launches, guard } = recorder(({ operation }) => {
       hardened ||= operation === "harden-file";
       const allowed = operation === "verify" ? options.verify : options.harden;
@@ -173,6 +194,11 @@ test.each<[string, string, Case, string[], boolean, boolean]>([
     });
     const file = await guard({
       lstat(path) {
+        if (path === target && options.replace === hardened && !replaced) {
+          renameSync(target, `${target}.moved`);
+          writeFileSync(target, "replacement");
+          replaced = lstatSync(target, { bigint: true });
+        }
         const stat = lstatSync(path, { bigint: true });
         if (path === parent) options.parent?.();
         if (path === target) options.target?.(stat, hardened);
@@ -190,6 +216,14 @@ test.each<[string, string, Case, string[], boolean, boolean]>([
       existsSync(target),
     ]).toEqual([accepted, operations, kept]);
     if (options.existing) expect(readFileSync(target, "utf8")).toBe(fileText);
+    if (replaced) {
+      const { dev, ino } = lstatSync(target, { bigint: true });
+      expect([readFileSync(target, "utf8"), dev, ino]).toEqual([
+        "replacement",
+        replaced.dev,
+        replaced.ino,
+      ]);
+    }
     cover(list);
     if (file === null) return;
     try {
