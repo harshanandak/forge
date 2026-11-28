@@ -28,11 +28,20 @@ const operations: Readonly<Record<string, Operation>> = {
   "harden-file": (native, { path, clock }) =>
     hardenPrivateWindowsFile(native, path, clock),
 };
+const kinds: Readonly<Record<string, string>> = {
+  "verify-chain": "dir",
+  "create-dir": "dir",
+  "create-file": "file",
+  "harden-file": "file",
+};
+const base64 =
+  /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 
 async function respond(
   stdin: NodeJS.ReadableStream,
 ): Promise<string | undefined> {
-  const input = await text(stdin);
+  const input = (await text(stdin)).replace(/[\t\n\r ]/g, "");
+  if (!base64.test(input)) return undefined;
   const request: unknown = JSON.parse(
     Buffer.from(input, "base64").toString("utf8"),
   );
@@ -40,9 +49,11 @@ async function respond(
   const { path, kind, operation, end } = request as Record<string, unknown>;
   if (
     typeof path !== "string" ||
+    path === "" ||
     (kind !== "dir" && kind !== "file") ||
     typeof operation !== "string" ||
     !Object.hasOwn(operations, operation) ||
+    (Object.hasOwn(kinds, operation) && kinds[operation] !== kind) ||
     typeof end !== "number" ||
     !Number.isFinite(end)
   )
