@@ -1,5 +1,5 @@
 import { realpath } from "node:fs/promises";
-import { isAbsolute, relative, resolve, sep, win32 } from "node:path";
+import { resolve, sep, win32 } from "node:path";
 import {
   HOOK_READ_TOOLS,
   call,
@@ -30,8 +30,9 @@ async function localRead(tool: string, fields: ObjectValue, cwd: string) {
   if ([cwd, target].some((path) => /^[\\/]{2}/.test(path))) return false;
   try {
     const dir = await realpath(cwd);
-    const path = relative(dir, await realpath(resolve(cwd, target)));
-    return !isAbsolute(path) && path !== ".." && !path.startsWith(".." + sep);
+    const path = await realpath(resolve(cwd, target));
+    const prefix = dir.endsWith(sep) ? dir : dir + sep;
+    return path === dir || path.startsWith(prefix);
   } catch {
     return false;
   }
