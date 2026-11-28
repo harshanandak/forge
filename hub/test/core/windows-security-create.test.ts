@@ -25,8 +25,12 @@ type Creator = WindowsSecurityReader & {
   createDirectory(path: string, descriptor: Buffer): boolean;
   move(source: string, target: string): boolean;
   removeDirectory(path: string): boolean;
+  createFile(path: string, descriptor: Buffer): boolean;
+  setSecurity(path: string, descriptor: Buffer): boolean;
 };
 type Clock = { end: number; now: () => number };
+type Create = (native: Creator, target: string, clock: Clock) => string;
+type Operation = "create-dir" | "create-file" | "harden-file";
 type Owned = <T>(
   status: number,
   handle: unknown,
@@ -41,26 +45,39 @@ const library = new URL(
   import.meta.url,
 );
 const missing = (..._args: unknown[]): never => "missing" as never;
-const { createPrivateWindowsDirectory = missing, privateDescriptor = missing } =
-  (existsSync(library) ? await import(library.href) : {}) as {
-    createPrivateWindowsDirectory?: (
-      native: Creator,
-      target: string,
-      clock: Clock,
-    ) => string;
-    privateDescriptor?: (sid: Buffer, directory: boolean) => Buffer;
-  };
-const { withOwnedHandle = missing, windowsDirectoryCreator } =
-  (await import("../../src/adapters/windows-security.ts")) as {
-    withOwnedHandle?: Owned;
-    windowsDirectoryCreator?: () => Promise<Creator>;
-  };
+const {
+  createPrivateWindowsDirectory = missing,
+  createPrivateWindowsFile = missing,
+  hardenPrivateWindowsFile = missing,
+  privateDescriptor = missing,
+} = (existsSync(library) ? await import(library.href) : {}) as {
+  createPrivateWindowsDirectory?: Create;
+  createPrivateWindowsFile?: Create;
+  hardenPrivateWindowsFile?: Create;
+  privateDescriptor?: (sid: Buffer, directory: boolean) => Buffer;
+};
+const creators: Record<Operation, Create> = {
+  "create-dir": createPrivateWindowsDirectory,
+  "create-file": createPrivateWindowsFile,
+  "harden-file": hardenPrivateWindowsFile,
+};
+const {
+  withOwnedHandle = missing,
+  windowsDirectoryCreator,
+  windowsFileCreator = missing,
+} = (await import("../../src/adapters/windows-security.ts")) as unknown as {
+  withOwnedHandle?: Owned;
+  windowsDirectoryCreator?: () => Promise<Creator>;
+  windowsFileCreator?: () => Promise<Creator>;
+};
 const budget = 5_000;
 const timeout = 10_000;
 const covered = new Set<string>();
 
 afterAll(() => {
-  console.log(`COVERED ${covered.size} OF 8: ${[...covered].sort().join(",")}`);
+  console.log(
+    `COVERED ${covered.size} OF 21: ${[...covered].sort().join(",")}`,
+  );
 });
 
 function outcome(run: () => string): Outcome {
@@ -114,7 +131,11 @@ async function candidate() {
     return {
       native: false,
       launches: () => launches,
-      async create(target: string, _hook: Hook): Promise<Outcome> {
+      async create(
+        target: string,
+        _hook: Hook,
+        _operation?: Operation,
+      ): Promise<Outcome> {
         try {
           return await guard.createPrivateDirectory(target);
         } catch (error) {
@@ -130,10 +151,10 @@ async function candidate() {
   return {
     native: true,
     launches: () => launches,
-    create(target: string, hook: Hook) {
+    create(target: string, hook: Hook, operation: Operation = "create-dir") {
       const [started, skipped] = [processes(), excluded];
       const result = outcome(() =>
-        createPrivateWindowsDirectory(hook(creator), target, {
+        creators[operation](hook(creator), target, {
           end: Date.now() + budget,
           now: Date.now,
         }),
@@ -161,16 +182,19 @@ async function dropBackupPrivileges() {
   const close = kernel32.func("int __stdcall CloseHandle(void *handle)");
   const handle: unknown[] = [null];
   if (!open(current(), 0x28, handle)) throw new Error("OpenProcessToken");
-  const state = Buffer.alloc(28);
-  state.writeUInt32LE(2, 0);
-  for (const [index, name] of [
+  const names = [
     "SeBackupPrivilege",
     "SeRestorePrivilege",
-  ].entries())
+    "SeTakeOwnershipPrivilege",
+  ];
+  const size = 4 + 12 * names.length;
+  const state = Buffer.alloc(size);
+  state.writeUInt32LE(names.length, 0);
+  for (const [index, name] of names.entries())
     if (!lookup(null, name, state.subarray(4 + 12 * index, 12 + 12 * index)))
       throw new Error(`LookupPrivilegeValueW ${name}`);
-  const previous = Buffer.alloc(28);
-  if (!adjust(handle[0], 0, state, 28, previous, [0]))
+  const previous = Buffer.alloc(size);
+  if (!adjust(handle[0], 0, state, size, previous, [0]))
     throw new Error("AdjustTokenPrivileges");
   console.log(
     `BACKUP PRIVILEGES DISABLED: ${previous.readUInt32LE(0)} were enabled`,
@@ -213,6 +237,16 @@ function hooked(
         return moved;
       },
       removeDirectory: (path) => creator.removeDirectory(path),
+      createFile(path, descriptor) {
+        const made = creator.createFile(path, descriptor);
+        if (made) barrier("created", path);
+        return made;
+      },
+      setSecurity(path, descriptor) {
+        const set = creator.setSecurity(path, descriptor);
+        if (set) barrier("hardened", path);
+        return set;
+      },
     };
   };
 }
@@ -443,6 +477,118 @@ test.skipIf(process.platform !== "win32")(
   120_000,
 );
 
+const widened = "O:@D:P(A;;FA;;;@)(A;;FA;;;BA)";
+const created = (
+  row: string,
+  variant: string,
+  extra: Partial<CreationRecipe> = {},
+): CreationRecipe => ({
+  row,
+  variant,
+  expected: false,
+  operation: "create-file",
+  ...extra,
+});
+const hardened = (
+  row: string,
+  variant: string,
+  extra: Partial<CreationRecipe> = {},
+): CreationRecipe => ({
+  row,
+  variant,
+  expected: false,
+  operation: "harden-file",
+  parentSddl: "O:@D:P(A;OICI;FA;;;@)",
+  shape: "file",
+  ...extra,
+});
+const files: CreationRecipe[] = [
+  ...(["file", "dir", "junction", "symlink"] as const).map((shape) =>
+    created("47", `existing ${shape}`, { shape }),
+  ),
+  created("48", "missing parent", { parent: "missing" }),
+  created("48", "parent denies create", {
+    parentSddl: "O:@D:P(A;;0x1200a9;;;@)",
+  }),
+  created("50", "ACL widened before readback", {
+    fault: { barrier: "created", sddl: widened },
+  }),
+  created("51", "created", { expected: true }),
+  hardened("53", "parent not strict", { parentSddl: "O:@D:P(A;;FA;;;@)" }),
+  hardened("54", "target is a directory", { shape: "dir" }),
+  hardened("54", "target is a symlink", { shape: "symlink" }),
+  hardened("55", "foreign owner", { targetSddl: "O:BAD:P(A;;FA;;;@)" }),
+  hardened("56", "target denies WRITE_OWNER", {
+    targetSddl: "O:@D:P(A;;0x1200a9;;;@)",
+  }),
+  hardened("57", "ACL widened after set", {
+    fault: { barrier: "hardened", sddl: widened },
+  }),
+  hardened("58", "hardened", { expected: true }),
+];
+
+test.skipIf(process.platform !== "win32")(
+  "rows 47-58 file creation and hardening match the frozen reference on real NTFS objects",
+  async () => {
+    let restore: (() => void) | undefined;
+    let fixture: ReturnType<typeof creationFixtures> | undefined;
+    try {
+      restore = await dropBackupPrivileges();
+      fixture = creationFixtures(files);
+      const run = await candidate();
+      const results = [];
+      for (const { recipe, reference, candidate: side } of fixture.cases) {
+        const expected = fixture.reference(
+          reference,
+          recipe.fault,
+          recipe.operation,
+        );
+        const launched = run.launches();
+        const started = performance.now();
+        const actual = await run.create(
+          side.target,
+          hooked(fixture, side, recipe),
+          recipe.operation,
+        );
+        const elapsed = performance.now() - started;
+        const launches = run.launches() - launched;
+        console.log(
+          JSON.stringify({ ...recipe, actual, expected, elapsed, launches }),
+        );
+        results.push({ expected, actual, elapsed, launches });
+      }
+      restore();
+      restore = undefined;
+      const states = fixture.snapshot();
+      for (const [index, { recipe }] of fixture.cases.entries()) {
+        const [referenceState, candidateState] = states[index]!;
+        const { expected, actual, elapsed, launches } = results[index]!;
+        console.log(JSON.stringify({ referenceState, candidateState }));
+        expect([recipe.variant, expected, actual, launches]).toEqual([
+          recipe.variant,
+          recipe.expected,
+          expected,
+          0,
+        ]);
+        expect(candidateState).toBe(referenceState);
+        expect(elapsed).toBeLessThan(budget);
+        if (expected === true)
+          expect(candidateState).toMatch(
+            /^target \S* O:@G:\S+D:P(AI)?\(A;;FA;;;@\)$/m,
+          );
+        if (expected === false && !recipe.fault)
+          expect(candidateState).toBe(fixture.before[index]![1]);
+        covered.add(recipe.row);
+      }
+      console.log(`HOSTED ROWS 47-58: ${files.length} cases`);
+    } finally {
+      restore?.();
+      fixture?.close();
+    }
+  },
+  120_000,
+);
+
 const sid = Buffer.from([
   1, 5, 0, 0, 0, 0, 0, 5, 21, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 0xe9,
   3, 0, 0,
@@ -458,9 +604,9 @@ function fake(faults: Faults, clock = { now: 0, step: 0 }, user = sid) {
     if (faults[phase] === "throw") throw new Error(`Injected ${phase}`);
     return faults[phase] !== "fail";
   };
-  const native: Creator = {
+  const native = {
     user: () => user,
-    read(path) {
+    read(path: string) {
       if (!act(win32.basename(path) === "target" ? "target" : "staging"))
         throw new Error("Injected read failure");
       return privateDescriptor(sid, true);
@@ -469,7 +615,7 @@ function fake(faults: Faults, clock = { now: 0, step: 0 }, user = sid) {
     createDirectory: () => act("create"),
     move: () => act("move"),
     removeDirectory: () => act("remove"),
-  };
+  } as unknown as Creator;
   const run = (end = 100, target = "C:\\parent\\target") =>
     createPrivateWindowsDirectory(native, target, {
       end,
@@ -630,6 +776,149 @@ test(
       "private",
       "private",
     ]);
+  },
+  timeout,
+);
+
+const other = Buffer.from(sid);
+other.writeUInt32LE(1002, 24);
+type FilePhase = "parent" | "owner" | "create" | "set" | "verify";
+
+function fileFake(
+  faults: Partial<Record<FilePhase, "fail" | "throw">>,
+  clock = { now: 0, step: 0 },
+) {
+  const calls: FilePhase[] = [];
+  let written = false;
+  const act = (phase: FilePhase) => {
+    calls.push(phase);
+    clock.now += clock.step;
+    if (faults[phase] === "throw") throw new Error(`Injected ${phase}`);
+    return faults[phase] !== "fail";
+  };
+  const read = (directory: boolean) =>
+    directory ? "parent" : written ? "verify" : "owner";
+  const native = {
+    user: () => sid,
+    read: (_path: string, directory: boolean) =>
+      privateDescriptor(act(read(directory)) ? sid : other, directory),
+    createFile() {
+      written = true;
+      return act("create");
+    },
+    setSecurity() {
+      written = true;
+      return act("set");
+    },
+  } as unknown as Creator;
+  const run = (
+    operation: "create-file" | "harden-file",
+    end = 100,
+    target = "C:\\parent\\target",
+  ) => creators[operation](native, target, { end, now: () => clock.now });
+  return { calls, run };
+}
+
+const harden = ["parent", "owner", "set", "verify"] as const;
+test.each([
+  ["create-file", "47 48 49", { create: "fail" }, "refused", ["create"]],
+  ["create-file", "50", { verify: "fail" }, "refused", ["create", "verify"]],
+  ["create-file", "51", {}, "private", ["create", "verify"]],
+  ["harden-file", "53", { parent: "fail" }, "refused", harden.slice(0, 1)],
+  ["harden-file", "55", { owner: "fail" }, "refused", harden.slice(0, 2)],
+  ["harden-file", "56", { set: "fail" }, "refused", harden.slice(0, 3)],
+  ["harden-file", "57", { verify: "fail" }, "refused", harden],
+  ["harden-file", "58", {}, "private", harden],
+] as const)(
+  "%s rows %s",
+  (
+    operation,
+    rows,
+    faults: Partial<Record<FilePhase, "fail">>,
+    result,
+    calls,
+  ) => {
+    const { run, calls: seen } = fileFake(faults);
+    expect([run(operation), seen]).toEqual([result, [...calls]]);
+    for (const row of rows.split(" ")) covered.add(row);
+  },
+  timeout,
+);
+
+test(
+  "rows 52 and 54 escaping exceptions map to false before any final check",
+  () => {
+    const escaping = [
+      ["create-file", { create: "throw" }],
+      ["harden-file", { owner: "throw" }],
+      ["harden-file", { set: "throw" }],
+    ] as const;
+    for (const [operation, faults] of escaping) {
+      const { run, calls } = fileFake(faults);
+      expect(() => run(operation)).toThrow("Injected");
+      expect(outcome(() => run(operation))).toBe(false);
+      expect(calls).not.toContain("verify");
+    }
+    const guard = createPathProtection({ platform: "win32" });
+    expect(() =>
+      guard.createPrivateWindowsFile(1 as unknown as string),
+    ).toThrow(TypeError);
+    covered.add("52");
+    covered.add("54");
+  },
+  timeout,
+);
+
+test(
+  "file operations refuse before each mutation once the end passes and accept late completion",
+  () => {
+    for (const operation of ["create-file", "harden-file"] as const) {
+      const { run, calls } = fileFake({});
+      expect([run(operation, 0), calls]).toEqual(["refused", []]);
+    }
+    const cases = [
+      ["harden-file", 50, "refused", harden.slice(0, 2)],
+      ["harden-file", 30, "private", harden],
+      ["create-file", 150, "private", ["create", "verify"]],
+    ] as const;
+    for (const [operation, step, result, calls] of cases) {
+      const { run, calls: seen } = fileFake({}, { now: 0, step });
+      expect([run(operation), seen]).toEqual([result, [...calls]]);
+    }
+  },
+  timeout,
+);
+
+test(
+  "non-canonical file targets refuse before native calls",
+  () => {
+    const { run, calls } = fileFake({});
+    const results = nonCanonical.map(([name, target]) => [
+      name,
+      run("create-file", 100, target),
+      run("harden-file", 100, target),
+      calls.length,
+    ]);
+    console.log(JSON.stringify(results));
+    expect(results).toEqual(
+      nonCanonical.map(([name]) => [name, "refused", "refused", 0]),
+    );
+    expect([run("create-file"), run("harden-file")]).toEqual([
+      "private",
+      "private",
+    ]);
+  },
+  timeout,
+);
+
+test.skipIf(process.platform === "win32")(
+  "row 46 refuses Windows file creation off Windows",
+  async () => {
+    expect(createPathProtection().createPrivateWindowsFile("target")).toBe(
+      false,
+    );
+    await expect(windowsFileCreator()).rejects.toThrow("Windows required");
+    covered.add("46");
   },
   timeout,
 );

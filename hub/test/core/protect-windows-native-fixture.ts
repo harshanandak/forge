@@ -382,7 +382,7 @@ export async function nativeFixtures(): Promise<{
 }
 
 export type CreationFault = {
-  barrier: "staged" | "published";
+  barrier: "staged" | "published" | "created" | "hardened";
   sddl?: string;
   action?: "observe" | "fill" | "delete" | "replace" | "unreadable";
 };
@@ -391,8 +391,10 @@ export type CreationRecipe = {
   row: string;
   variant: string;
   expected: boolean | "unverified";
+  operation?: "create-file" | "harden-file";
   parent?: "missing" | "file";
   parentSddl?: string;
+  targetSddl?: string;
   shape?: "file" | "dir" | "full" | "junction" | "symlink";
   name?: string;
   spelling?: Spelling;
@@ -434,7 +436,7 @@ function Invoke-Fault($fault, $path, $log) {
   if ($fault.action -in 'delete', 'replace') { [IO.Directory]::Delete($path) }
   if ($fault.action -eq 'replace') { $null = [IO.Directory]::CreateDirectory($path) }
   if ($fault.action -eq 'unreadable') { Set-Item Function:script:Read-Descriptor { throw 'injected read failure' } }
-  $seen = if ([IO.Directory]::Exists($path)) { Get-Sddl $path } else { 'absent' }
+  $seen = if (Test-Path -LiteralPath $path) { Get-Sddl $path } else { 'absent' }
   [IO.File]::AppendAllText($log, "$($fault.barrier) $seen")
 }
 function Invoke-Hook($barrier, $path) {
@@ -481,6 +483,7 @@ if ($inputData.op -eq 'setup') {
       $type = if ($side.shape -eq 'junction') { 'Junction' } else { 'SymbolicLink' }
       $null = New-Item -ItemType $type -Path $target -Target $destination
     }
+    if ($side.targetSddl) { Set-Sddl $target $side.targetSddl }
   }
 }
 ConvertTo-Json -InputObject @($inputData.sides | ForEach-Object { Get-State $_ }) -Compress
@@ -536,6 +539,7 @@ export function creationFixtures(recipes: CreationRecipe[]) {
       ...side,
       parentKind: recipe.parent ?? "dir",
       parentSddl: recipe.parentSddl ?? "O:@D:P(A;;FA;;;@)",
+      targetSddl: recipe.targetSddl ?? "",
       shape: recipe.shape ?? "",
     })),
   );
@@ -550,12 +554,16 @@ export function creationFixtures(recipes: CreationRecipe[]) {
     cases,
     before: snapshot("setup"),
     snapshot: () => snapshot("snapshot"),
-    reference: (side: CreationSide, fault?: CreationFault) =>
+    reference: (
+      side: CreationSide,
+      fault?: CreationFault,
+      operation?: CreationRecipe["operation"],
+    ) =>
       frozenDirectoryOutcome(
         launch(reference, {
           path: side.target,
-          kind: "dir",
-          operation: "create-dir",
+          kind: operation ? "file" : "dir",
+          operation: operation ?? "create-dir",
           fault,
           log: side.log,
         }),
