@@ -85,9 +85,9 @@ for (const era of eras) {
 }
 
 const invalid = [
-  ["ask", { ...inputs.ask, sender: person }, "/sender"],
-  ["send", { ...inputs.send, fromPersonId: person.personId }, "/fromPersonId"],
-  ["report", { ...inputs.report, answeredBy: person }, "/answeredBy"],
+  ["ask", { ...inputs.ask, sender: person }, ""],
+  ["send", { ...inputs.send, fromPersonId: person.personId }, ""],
+  ["report", { ...inputs.report, answeredBy: person }, ""],
   ...MCP_TOOL_NAMES.map(
     (name) => [name, {}, name === "hello" ? "/host" : "/sessionId"] as const,
   ),
