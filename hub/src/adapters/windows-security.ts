@@ -291,7 +291,7 @@ async function openNative(): Promise<WindowsCreator> {
           0,
           { length, descriptor, inherit: 0 },
           createNew,
-          0,
+          openReparsePoint,
           null,
         ),
       );
