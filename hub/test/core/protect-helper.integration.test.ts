@@ -17,6 +17,7 @@ import {
   fail,
   ok,
   recorder,
+  startup,
   type Launch,
   type Result,
 } from "./protect-runner.fixture.ts";
@@ -60,6 +61,7 @@ const sent = (
   operation,
   end: 5_100,
   timeout,
+  env: [],
 });
 
 async function directory(create: () => Promise<boolean>) {
@@ -122,6 +124,27 @@ test.each<[string, string, Result, boolean]>([
       sent("create-file", join(dir, "windows"), "file"),
     ]);
     cover(list);
+  },
+  timeout,
+);
+
+test(
+  "row 86: the helper keeps the hub environment except Node and Bun startup options",
+  () => {
+    const keys = ["NODE_OPTIONS", "node_options", "Bun_Options"];
+    const saved = Object.entries(process.env).filter(([key]) =>
+      startup.test(key),
+    );
+    const { launches, guard } = recorder(() => ok("private"));
+    try {
+      for (const key of keys) process.env[key] = "--require=./preload.cjs";
+      expect(guard().protectPath(temp(), "dir")).toBe(true);
+    } finally {
+      for (const key of keys) delete process.env[key];
+      for (const [key, value] of saved) process.env[key] = value;
+    }
+    expect(launches.map(({ env }) => env)).toEqual([[]]);
+    cover("86");
   },
   timeout,
 );

@@ -17,7 +17,19 @@ export type Launch = Request & {
   windowsHide: boolean;
   maxBuffer: number;
   timeout: number;
+  env: string[];
 };
+
+export const startup = /^(node|bun)_options$/i;
+export function envFaults(env: NodeJS.ProcessEnv | undefined): string[] {
+  if (env === undefined) return ["inherited"];
+  const keys = new Set([...Object.keys(process.env), ...Object.keys(env)]);
+  return [...keys]
+    .filter((key) =>
+      startup.test(key) ? key in env : env[key] !== process.env[key],
+    )
+    .sort();
+}
 
 export const ok = (stdout: string): Result => ({
   status: 0,
@@ -47,6 +59,7 @@ export function recorder(
       maxBuffer: options.maxBuffer ?? 0,
       ...request,
       timeout: options.timeout ?? 0,
+      env: envFaults(options.env),
     });
     return respond(request);
   };
