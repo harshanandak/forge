@@ -10,12 +10,16 @@ export type Sample = {
   launches: { operation: string; file: string; args: readonly string[] }[];
 };
 
-export async function coldStart(base: string): Promise<Sample[]> {
+export async function coldStart(
+  base: string,
+  helper: string,
+): Promise<Sample[]> {
   const runtime = process.versions.bun
     ? `bun ${process.versions.bun}`
     : `node ${process.version}`;
   const launches: Sample["launches"] = [];
   const guard = createPathProtection({
+    helper,
     execute(file, args, options) {
       const input = typeof options.input === "string" ? options.input : "";
       const { operation } = JSON.parse(
@@ -87,6 +91,8 @@ function systemRootProbe(path: string, value: string): unknown[] {
 if (import.meta.main) {
   const [mode = "", path = "", value = ""] = process.argv.slice(2);
   const output =
-    mode === "cold" ? await coldStart(path) : systemRootProbe(path, value);
+    mode === "cold"
+      ? await coldStart(path, value)
+      : systemRootProbe(path, value);
   process.stdout.write(JSON.stringify(output));
 }
