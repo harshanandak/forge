@@ -84,6 +84,7 @@ export function createPathProtection(
     args: readonly string[],
     end: number,
     input = "",
+    env = process.env,
   ) {
     const timeout = end - now();
     if (timeout <= 0) return undefined;
@@ -94,6 +95,7 @@ export function createPathProtection(
       maxBuffer: 32_768,
       timeout,
       input,
+      env,
     });
     const ok =
       result.status === 0 && result.error === undefined && result.stderr === "";
@@ -111,7 +113,12 @@ export function createPathProtection(
     const input = Buffer.from(
       JSON.stringify({ path, kind, operation, end }),
     ).toString("base64");
-    const marker = run(process.execPath, [helper], end, input)?.trim();
+    const env = Object.fromEntries(
+      Object.entries(process.env).filter(
+        ([key]) => !/^(node|bun)_options$/i.test(key),
+      ),
+    );
+    const marker = run(process.execPath, [helper], end, input, env)?.trim();
     if (operation === "create-dir" && marker === "published_unverified")
       throw new UnverifiedDirectoryCreation();
     return marker === "private";
