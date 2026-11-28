@@ -8,6 +8,7 @@ import { hashSecret } from "./auth.ts";
 import { flags, messages } from "./message-cli.ts";
 
 interface PrivatePaths {
+  protectDirectoryChain(path: string): boolean;
   createPrivateDirectory(path: string): Promise<boolean>;
   createPrivateFile(path: string): Promise<FileHandle | null>;
 }
@@ -54,10 +55,12 @@ async function credential(
     paths ??= await import("../core/index.ts");
     if (
       !(await exists(parent)) &&
-      !(await paths.createPrivateDirectory(parent))
+      (!paths.protectDirectoryChain(dirname(parent)) ||
+        !(await paths.createPrivateDirectory(parent)))
     )
       return refuse("OUTPUT_PARENT_UNSAFE");
     if (
+      !paths.protectDirectoryChain(parent) ||
       !deps.protectPath(parent, "dir") ||
       relative(parent, await realpath(parent))
     )

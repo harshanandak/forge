@@ -2,6 +2,7 @@ import {
   createMcpHandler,
   ProtocolError,
   Server,
+  type StandardSchemaV1,
 } from "@modelcontextprotocol/server";
 import { Ajv } from "@modelcontextprotocol/server/validators/ajv";
 import type { Caller, HubCore } from "../contract/core.ts";
@@ -22,6 +23,22 @@ function fields(value: unknown) {
   if (value && typeof value === "object" && !Array.isArray(value))
     return value as Record<string, unknown>;
 }
+
+const rawToolParams: StandardSchemaV1<
+  unknown,
+  { name: string; arguments: unknown }
+> = {
+  "~standard": {
+    version: 1,
+    vendor: "forge-hub",
+    validate(input) {
+      const params = fields(input);
+      if (typeof params?.name !== "string")
+        return { issues: [{ message: "Expected a tool name" }] };
+      return { value: { name: params.name, arguments: params.arguments } };
+    },
+  },
+};
 
 function isCaller(value: unknown): value is Caller {
   const caller = fields(value);
@@ -95,20 +112,24 @@ export function mcpHandler(
           annotations: { readOnlyHint: false, destructiveHint: false },
         })),
       }));
-      server.setRequestHandler("tools/call", async ({ params }, ctx) => {
-        const { name, arguments: value } = params;
-        if (!isTool(name)) throw new ProtocolError(-32602, "Unknown tool");
-        const result = await tools[name](
-          caller,
-          value ?? {},
-          ctx.mcpReq.signal,
-        );
-        return {
-          content: [{ type: "text", text: JSON.stringify(result) }],
-          structuredContent: result,
-          isError: !result.ok,
-        };
-      });
+      server.setRequestHandler(
+        "tools/call",
+        { params: rawToolParams },
+        async (params, ctx) => {
+          const { name, arguments: value } = params;
+          if (!isTool(name)) throw new ProtocolError(-32602, "Unknown tool");
+          const result = await tools[name](
+            caller,
+            value === undefined ? {} : value,
+            ctx.mcpReq.signal,
+          );
+          return {
+            content: [{ type: "text", text: JSON.stringify(result) }],
+            structuredContent: result,
+            isError: !result.ok,
+          };
+        },
+      );
       return server;
     },
     {

@@ -94,7 +94,8 @@ export async function call(
       result?.ok === true &&
       result.status === "OK"
     ) {
-      const value = object(result.result);
+      const value =
+        result.op === `hub.hook-${route}` ? object(result.result) : undefined;
       return value ? { value } : { error: "INVALID_RESPONSE" };
     }
     const code = object(result?.error)?.code;

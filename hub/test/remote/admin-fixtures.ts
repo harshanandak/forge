@@ -63,6 +63,7 @@ async function fixture(settings: ReturnType<typeof config>) {
             },
           },
           {
+            protectDirectoryChain: () => true,
             async createPrivateDirectory(path) {
               await mkdir(path, { mode: 0o700 });
               return true;

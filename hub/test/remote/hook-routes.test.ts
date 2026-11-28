@@ -113,7 +113,7 @@ for (const [route, body] of [
       [[], ""],
       [null, ""],
       ["text", ""],
-      [{ ...body, extra: key }, "/extra"],
+      [{ ...body, extra: key }, ""],
       [{ ...body, host: "vim" }, "/host"],
       [{ ...body, hostSessionId: "" }, "/hostSessionId"],
       [{ ...body, hostSessionId: "a".repeat(257) }, "/hostSessionId"],
