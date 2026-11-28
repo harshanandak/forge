@@ -59,7 +59,7 @@ function pointer(errors: Errors) {
   const issue = direct ?? errors?.at(-1);
   if (!issue) return "";
   const params: Record<string, unknown> = issue.params;
-  const field = params.missingProperty ?? params.additionalProperty;
+  const field = params.missingProperty;
   if (typeof field !== "string") return issue.instancePath;
   const escaped = field.replaceAll("~", "~0").replaceAll("/", "~1");
   return issue.instancePath + "/" + escaped;
