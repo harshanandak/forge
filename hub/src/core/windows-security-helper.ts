@@ -1,0 +1,67 @@
+import { text } from "node:stream/consumers";
+import { windowsDirectoryCreator } from "../adapters/windows-security.ts";
+import { verifyWindowsDescriptor } from "./windows-security.ts";
+import {
+  createPrivateWindowsDirectory,
+  createPrivateWindowsFile,
+  type CreationClock,
+  hardenPrivateWindowsFile,
+} from "./windows-security-create.ts";
+
+type Native = Awaited<ReturnType<typeof windowsDirectoryCreator>>;
+type Request = {
+  readonly path: string;
+  readonly kind: "dir" | "file";
+  readonly clock: CreationClock;
+};
+type Operation = (native: Native, request: Request) => boolean | string;
+
+const operations: Readonly<Record<string, Operation>> = {
+  verify: (native, { path, kind }) =>
+    verifyWindowsDescriptor(native, path, kind, false),
+  "verify-chain": (native, { path }) =>
+    verifyWindowsDescriptor(native, path, "dir", true),
+  "create-dir": (native, { path, clock }) =>
+    createPrivateWindowsDirectory(native, path, clock),
+  "create-file": (native, { path, clock }) =>
+    createPrivateWindowsFile(native, path, clock),
+  "harden-file": (native, { path, clock }) =>
+    hardenPrivateWindowsFile(native, path, clock),
+};
+
+async function respond(): Promise<string | undefined> {
+  const input = await text(process.stdin);
+  const request: unknown = JSON.parse(
+    Buffer.from(input, "base64").toString("utf8"),
+  );
+  if (typeof request !== "object" || request === null) return undefined;
+  const { path, kind, operation, end } = request as Record<string, unknown>;
+  if (
+    typeof path !== "string" ||
+    (kind !== "dir" && kind !== "file") ||
+    typeof operation !== "string" ||
+    !Object.hasOwn(operations, operation) ||
+    typeof end !== "number" ||
+    !Number.isFinite(end)
+  )
+    return undefined;
+  const run = operations[operation];
+  if (run === undefined) return undefined;
+  const result = run(await windowsDirectoryCreator(), {
+    path,
+    kind,
+    clock: { end, now: Date.now },
+  });
+  if (result === true) return "private";
+  return result === "private" || result === "published_unverified"
+    ? result
+    : undefined;
+}
+
+try {
+  const marker = await respond();
+  if (marker !== undefined) process.stdout.write(marker);
+  process.exitCode = marker === undefined ? 1 : 0;
+} catch {
+  process.exitCode = 1;
+}
