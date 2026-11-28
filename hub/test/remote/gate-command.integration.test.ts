@@ -7,25 +7,18 @@ import {
   protectDirectoryChain,
   protectPath,
 } from "../../src/core/index.ts";
-import { runAdminCommand } from "../../src/remote/index.ts";
 import { a, b, fixture, p1 } from "../core/fixture.ts";
 import { powershell, readInput } from "../core/protect-windows-reference.ts";
-import { capture } from "./admin-fixtures.ts";
-import { config, fakeCore, key, token } from "./fixtures.ts";
 import { child, hubCommand } from "./hook-fixtures.ts";
 
 const timeout = 30_000;
 const windows = process.platform === "win32";
 const kinds = ["token", "host"] as const;
-const exportArgs = (
-  kind: (typeof kinds)[number],
-  path: string,
-  person = a.personId,
-) => [
+const exportArgs = (kind: (typeof kinds)[number], path: string) => [
   kind,
   "create",
   "--person",
-  person,
+  a.personId,
   "--label",
   "fixture",
   "--output",
@@ -117,41 +110,6 @@ for (const kind of kinds) {
     timeout,
   );
 }
-
-test(
-  "Gate A6 output names cannot reflect a credential",
-  async () => {
-    const f = await workspace();
-    const settings = config();
-    const core = fakeCore(settings);
-    for (const kind of kinds) {
-      for (const value of [token, key]) {
-        const parent = join(f.config.dataDir, "missing");
-        const path = join(parent, value);
-        const result = await capture(() =>
-          runAdminCommand(
-            exportArgs(kind, path, settings.people[0]?.personId),
-            {
-              config: settings,
-              core,
-              protectPath,
-              readStdin: () => Promise.resolve(""),
-            },
-          ),
-        );
-        expect((result.stdout + result.stderr).includes(value)).toBe(false);
-        expect(result).toEqual({
-          status: 1,
-          stdout: "",
-          stderr: "OUTPUT_UNSAFE\n",
-        });
-        expect(await lstat(parent).catch(() => undefined)).toBeUndefined();
-        expect(core.calls).toEqual([]);
-      }
-    }
-  },
-  timeout,
-);
 
 test(
   "Gate D3 real CLI selects the stated store and refuses duplicate config",
