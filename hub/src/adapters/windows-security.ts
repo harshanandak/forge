@@ -1,8 +1,11 @@
 import { win32 } from "node:path";
 import type {
   WindowsDirectoryCreator,
+  WindowsFileCreator,
   WindowsSecurityReader,
 } from "../contract/windows-security.ts";
+
+type WindowsCreator = WindowsDirectoryCreator & WindowsFileCreator;
 
 const readControl = 0x00020000;
 const shareAll = 7;
@@ -16,6 +19,10 @@ const notAReparsePoint = 4390;
 const statusPending = 0x103;
 const invalidAttributes = 0xffffffff;
 const directoryAttribute = 0x10;
+const fileSystemRightsWrite = 0x116;
+const createNew = 1;
+const fileObject = 1;
+const ownerAndProtectedDacl = 0x80000005;
 
 export function withOwnedHandle<T>(
   status: number,
@@ -34,7 +41,7 @@ export function withOwnedHandle<T>(
   }
 }
 
-async function openNative(): Promise<WindowsDirectoryCreator> {
+async function openNative(): Promise<WindowsCreator> {
   if (process.platform !== "win32") throw new Error("Windows required");
   const system = process.env.SystemRoot ?? "";
   if (!win32.isAbsolute(system)) throw new Error("SystemRoot is unavailable");
@@ -109,6 +116,21 @@ async function openNative(): Promise<WindowsDirectoryCreator> {
   );
   const deleteDirectory = kernel32.func(
     "int __stdcall RemoveDirectoryW(str16 path)",
+  );
+  const openWrite = kernel32.func("__stdcall", "CreateFileW", "intptr_t", [
+    "str16",
+    "uint32_t",
+    "uint32_t",
+    koffi.pointer(securityAttributes),
+    "uint32_t",
+    "uint32_t",
+    "void *",
+  ]);
+  const closeWrite = kernel32.func(
+    "int __stdcall CloseHandle(intptr_t handle)",
+  );
+  const setSecurity = security.func(
+    "uint32_t __stdcall SetNamedSecurityInfoW(str16 path, int type, uint32_t flags, void *owner, void *group, void *dacl, void *sacl)",
   );
   const getSecurity = security.func(
     "uint32_t __stdcall GetSecurityInfo(void *handle, int type, uint32_t flags, void *owner, void *group, void *dacl, void *sacl, _Out_ void **descriptor)",
@@ -260,12 +282,46 @@ async function openNative(): Promise<WindowsDirectoryCreator> {
     },
     move: (source, target) => Boolean(moveFile(source, target, 0)),
     removeDirectory: (path) => Boolean(deleteDirectory(path)),
+    createFile(path, descriptor) {
+      const length = koffi.sizeof(securityAttributes);
+      const handle = Number(
+        openWrite(
+          path,
+          fileSystemRightsWrite,
+          0,
+          { length, descriptor, inherit: 0 },
+          createNew,
+          0,
+          null,
+        ),
+      );
+      return handle !== -1 && Boolean(closeWrite(handle));
+    },
+    setSecurity(path, descriptor) {
+      const acl = descriptor.readUInt32LE(16);
+      const owner = Buffer.from(
+        descriptor.subarray(descriptor.readUInt32LE(4), acl),
+      );
+      const dacl = Buffer.from(descriptor.subarray(acl));
+      const status = Number(
+        setSecurity(
+          path,
+          fileObject,
+          ownerAndProtectedDacl,
+          owner,
+          null,
+          dacl,
+          null,
+        ),
+      );
+      return status === 0;
+    },
   };
 }
 
-let native: Promise<WindowsDirectoryCreator> | undefined;
+let native: Promise<WindowsCreator> | undefined;
 
-export function windowsDirectoryCreator(): Promise<WindowsDirectoryCreator> {
+export function windowsDirectoryCreator(): Promise<WindowsCreator> {
   return (native ??= openNative().catch((error: unknown) => {
     native = undefined;
     throw error;
@@ -273,5 +329,9 @@ export function windowsDirectoryCreator(): Promise<WindowsDirectoryCreator> {
 }
 
 export function windowsSecurityReader(): Promise<WindowsSecurityReader> {
+  return windowsDirectoryCreator();
+}
+
+export function windowsFileCreator(): Promise<WindowsFileCreator> {
   return windowsDirectoryCreator();
 }

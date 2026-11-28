@@ -382,7 +382,7 @@ export async function nativeFixtures(): Promise<{
 }
 
 export type CreationFault = {
-  barrier: "staged" | "published";
+  barrier: "staged" | "published" | "created" | "hardened";
   sddl?: string;
   action?: "observe" | "fill" | "delete" | "replace" | "unreadable";
 };
@@ -391,9 +391,11 @@ export type CreationRecipe = {
   row: string;
   variant: string;
   expected: boolean | "unverified";
+  operation?: "create-file" | "harden-file";
   parent?: "missing" | "file";
   parentSddl?: string;
-  shape?: "file" | "dir" | "full" | "junction" | "symlink";
+  targetSddl?: string;
+  shape?: "file" | "dir" | "full" | "junction" | "symlink" | "filelink";
   name?: string;
   spelling?: Spelling;
   fault?: CreationFault;
@@ -434,7 +436,7 @@ function Invoke-Fault($fault, $path, $log) {
   if ($fault.action -in 'delete', 'replace') { [IO.Directory]::Delete($path) }
   if ($fault.action -eq 'replace') { $null = [IO.Directory]::CreateDirectory($path) }
   if ($fault.action -eq 'unreadable') { Set-Item Function:script:Read-Descriptor { throw 'injected read failure' } }
-  $seen = if ([IO.Directory]::Exists($path)) { Get-Sddl $path } else { 'absent' }
+  $seen = if (Test-Path -LiteralPath $path) { Get-Sddl $path } else { 'absent' }
   [IO.File]::AppendAllText($log, "$($fault.barrier) $seen")
 }
 function Invoke-Hook($barrier, $path) {
@@ -456,7 +458,7 @@ function Get-State($side) {
   $entries = if (![IO.Directory]::Exists($side.parent)) { 'parent absent' } else {
     Get-ChildItem -LiteralPath $side.parent -Force | Sort-Object Name | ForEach-Object {
       $name = $_.Name -creplace '^\\.forge-private-[0-9a-f]{32}$', '.forge-private-*'
-      if ($_.LinkType) { "$name $($_.LinkType) $(Split-Path -Leaf $_.Target)" } else {
+      if ($_.LinkType) { "$name $($_.LinkType) $(Split-Path -Leaf $_.Target) $(Get-Sddl $_.Target 'Owner, Group, Access')" } else {
         $body = if ($_.PSIsContainer) { @(Get-ChildItem -LiteralPath $_.FullName -Force).Name -join ',' } else { [IO.File]::ReadAllText($_.FullName) }
         "$name $body $(Get-Sddl $_.FullName 'Owner, Group, Access')"
       }
@@ -481,6 +483,13 @@ if ($inputData.op -eq 'setup') {
       $type = if ($side.shape -eq 'junction') { 'Junction' } else { 'SymbolicLink' }
       $null = New-Item -ItemType $type -Path $target -Target $destination
     }
+    if ($side.shape -eq 'filelink') {
+      $destination = Join-Path $side.root 'destination'
+      [IO.File]::WriteAllText($destination, 'referent')
+      Set-Sddl $destination 'O:@D:P(A;;FA;;;@)'
+      $null = New-Item -ItemType SymbolicLink -Path $target -Target $destination
+    }
+    if ($side.targetSddl) { Set-Sddl $target $side.targetSddl }
   }
 }
 ConvertTo-Json -InputObject @($inputData.sides | ForEach-Object { Get-State $_ }) -Compress
@@ -536,6 +545,7 @@ export function creationFixtures(recipes: CreationRecipe[]) {
       ...side,
       parentKind: recipe.parent ?? "dir",
       parentSddl: recipe.parentSddl ?? "O:@D:P(A;;FA;;;@)",
+      targetSddl: recipe.targetSddl ?? "",
       shape: recipe.shape ?? "",
     })),
   );
@@ -550,12 +560,16 @@ export function creationFixtures(recipes: CreationRecipe[]) {
     cases,
     before: snapshot("setup"),
     snapshot: () => snapshot("snapshot"),
-    reference: (side: CreationSide, fault?: CreationFault) =>
+    reference: (
+      side: CreationSide,
+      fault?: CreationFault,
+      operation?: CreationRecipe["operation"],
+    ) =>
       frozenDirectoryOutcome(
         launch(reference, {
           path: side.target,
-          kind: "dir",
-          operation: "create-dir",
+          kind: operation ? "file" : "dir",
+          operation: operation ?? "create-dir",
           fault,
           log: side.log,
         }),

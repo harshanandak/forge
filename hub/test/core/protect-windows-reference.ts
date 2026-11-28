@@ -132,6 +132,14 @@ const creationHooks = [
     "$published = $true\n",
     "$published = $true\n      Invoke-Hook 'published' $path\n",
   ],
+  [
+    "    $file.Dispose()\n",
+    "    $file.Dispose()\n    Invoke-Hook 'created' $path\n",
+  ],
+  [
+    "    [IO.File]::SetAccessControl($path, (New-PrivateAcl $false))\n",
+    "    [IO.File]::SetAccessControl($path, (New-PrivateAcl $false))\n    Invoke-Hook 'hardened' $path\n",
+  ],
 ] as const;
 
 export type Request = {
