@@ -93,6 +93,7 @@ function outcome(run: () => string): Outcome {
 
 let processes = () => 0;
 let excluded = 0;
+let trace: string[] = [];
 let counter: Promise<() => number> | undefined;
 
 async function processCounter() {
@@ -223,7 +224,9 @@ function hooked(
       read(path, directory) {
         if (path === staging && fault?.action === "unreadable")
           throw new Error("Injected staging read failure");
-        return creator.read(path, directory);
+        const bytes = creator.read(path, directory);
+        trace.push(directory ? "read parent" : "read target");
+        return bytes;
       },
       isDirectory: (path) => creator.isDirectory(path),
       createDirectory(path, descriptor) {
@@ -244,6 +247,7 @@ function hooked(
       },
       setSecurity(path, descriptor) {
         const set = creator.setSecurity(path, descriptor);
+        trace.push(`set ${set}`);
         if (set) barrier("hardened", path);
         return set;
       },
@@ -513,10 +517,14 @@ const files: CreationRecipe[] = [
   created("50", "ACL widened before readback", {
     fault: { barrier: "created", sddl: widened },
   }),
-  created("51", "created", { expected: true }),
+  created("51", "created, observed right after the first close", {
+    expected: true,
+    fault: { barrier: "created", action: "observe" },
+  }),
   hardened("53", "parent not strict", { parentSddl: "O:@D:P(A;;FA;;;@)" }),
   hardened("54", "target is a directory", { shape: "dir" }),
   hardened("54", "target is a symlink", { shape: "symlink" }),
+  hardened("54", "target links to a private file", { shape: "filelink" }),
   hardened("55", "foreign owner", { targetSddl: "O:BAD:P(A;;FA;;;@)" }),
   hardened("56", "target denies WRITE_OWNER", {
     targetSddl: "O:@D:P(A;;0x1200a9;;;@)",
@@ -544,6 +552,7 @@ test.skipIf(process.platform !== "win32")(
           recipe.operation,
         );
         const launched = run.launches();
+        trace = [];
         const started = performance.now();
         const actual = await run.create(
           side.target,
@@ -555,15 +564,15 @@ test.skipIf(process.platform !== "win32")(
         console.log(
           JSON.stringify({ ...recipe, actual, expected, elapsed, launches }),
         );
-        results.push({ expected, actual, elapsed, launches });
+        results.push({ expected, actual, elapsed, launches, trace });
       }
       restore();
       restore = undefined;
       const states = fixture.snapshot();
       for (const [index, { recipe }] of fixture.cases.entries()) {
         const [referenceState, candidateState] = states[index]!;
-        const { expected, actual, elapsed, launches } = results[index]!;
-        console.log(JSON.stringify({ referenceState, candidateState }));
+        const { expected, actual, elapsed, launches, trace } = results[index]!;
+        console.log(JSON.stringify({ referenceState, candidateState, trace }));
         expect([recipe.variant, expected, actual, launches]).toEqual([
           recipe.variant,
           recipe.expected,
@@ -578,6 +587,10 @@ test.skipIf(process.platform !== "win32")(
           );
         if (expected === false && !recipe.fault)
           expect(candidateState).toBe(fixture.before[index]![1]);
+        if (recipe.fault?.action === "observe")
+          expect(candidateState).toMatch(/^created O:@D:P\(A;;FA;;;@\)$/m);
+        if (recipe.row === "56")
+          expect(trace).toEqual(["read parent", "read target", "set false"]);
         covered.add(recipe.row);
       }
       console.log(`HOSTED ROWS 47-58: ${files.length} cases`);
@@ -757,6 +770,7 @@ const nonCanonical = [
   ["256-character component under 260", `C:\\${"a".repeat(256)}`],
   ["forward slashes", "C:/parent/target"],
   ["ADS colon", "C:\\parent\\target:ads"],
+  ["null", null as unknown as string],
 ] as const;
 
 test(
@@ -782,7 +796,7 @@ test(
 
 const other = Buffer.from(sid);
 other.writeUInt32LE(1002, 24);
-type FilePhase = "parent" | "owner" | "create" | "set" | "verify";
+type FilePhase = "user" | "parent" | "owner" | "create" | "set" | "verify";
 
 function fileFake(
   faults: Partial<Record<FilePhase, "fail" | "throw">>,
@@ -799,7 +813,7 @@ function fileFake(
   const read = (directory: boolean) =>
     directory ? "parent" : written ? "verify" : "owner";
   const native = {
-    user: () => sid,
+    user: () => act("user") && sid,
     read: (_path: string, directory: boolean) =>
       privateDescriptor(act(read(directory)) ? sid : other, directory),
     createFile() {
@@ -819,14 +833,21 @@ function fileFake(
   return { calls, run };
 }
 
-const harden = ["parent", "owner", "set", "verify"] as const;
+const create = "user create user verify".split(" ");
+const harden = "user parent user owner set user verify".split(" ");
 test.each([
-  ["create-file", "47 48 49", { create: "fail" }, "refused", ["create"]],
-  ["create-file", "50", { verify: "fail" }, "refused", ["create", "verify"]],
-  ["create-file", "51", {}, "private", ["create", "verify"]],
-  ["harden-file", "53", { parent: "fail" }, "refused", harden.slice(0, 1)],
-  ["harden-file", "55", { owner: "fail" }, "refused", harden.slice(0, 2)],
-  ["harden-file", "56", { set: "fail" }, "refused", harden.slice(0, 3)],
+  [
+    "create-file",
+    "47 48 49",
+    { create: "fail" },
+    "refused",
+    create.slice(0, 2),
+  ],
+  ["create-file", "50", { verify: "fail" }, "refused", create],
+  ["create-file", "51", {}, "private", create],
+  ["harden-file", "53", { parent: "fail" }, "refused", harden.slice(0, 2)],
+  ["harden-file", "55", { owner: "fail" }, "refused", harden.slice(0, 4)],
+  ["harden-file", "56", { set: "fail" }, "refused", harden.slice(0, 5)],
   ["harden-file", "57", { verify: "fail" }, "refused", harden],
   ["harden-file", "58", {}, "private", harden],
 ] as const)(
@@ -877,9 +898,10 @@ test(
       expect([run(operation, 0), calls]).toEqual(["refused", []]);
     }
     const cases = [
-      ["harden-file", 50, "refused", harden.slice(0, 2)],
-      ["harden-file", 30, "private", harden],
-      ["create-file", 150, "private", ["create", "verify"]],
+      ["harden-file", 50, "refused", harden.slice(0, 4)],
+      ["harden-file", 20, "private", harden],
+      ["create-file", 100, "refused", create.slice(0, 1)],
+      ["create-file", 60, "private", create],
     ] as const;
     for (const [operation, step, result, calls] of cases) {
       const { run, calls: seen } = fileFake({}, { now: 0, step });
