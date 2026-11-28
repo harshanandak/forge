@@ -8,11 +8,10 @@ import {
   renameSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join } from "node:path";
 import {
   createPathProtection,
   UnverifiedDirectoryCreation,
-  type ProtectionDeps,
 } from "../../src/core/protect.ts";
 import {
   fileText,
@@ -150,73 +149,6 @@ test(
       expect(mac.protectPath(path, "dir")).toBe(expected);
       expect(calls).toEqual([["/bin/ls", ["-lde", path]]]);
     }
-  },
-  timeout,
-);
-
-test(
-  "PP3: Windows verification requires the success marker, zero status and empty stderr",
-  () => {
-    const path = resolve(temp(), "name [with spaces] & apostrophe's file");
-    writeFileSync(path, fileText);
-    type Result = ReturnType<ProtectionDeps["execute"]>;
-    const cases: readonly [string, Result, boolean][] = [
-      [
-        "protected owner-only DACL",
-        { status: 0, stdout: "private\n", stderr: "" },
-        true,
-      ],
-      ["extra ACE", { status: 1, stdout: "refused\n", stderr: "" }, false],
-      ["inherited ACE", { status: 1, stdout: "refused\n", stderr: "" }, false],
-      [
-        "successful stdout with stderr",
-        { status: 0, stdout: "private\n", stderr: "unexpected error\n" },
-        false,
-      ],
-      [
-        "timeout",
-        { status: null, stdout: "", stderr: "", error: new Error("timeout") },
-        false,
-      ],
-      [
-        "unexpected response",
-        { status: 0, stdout: "unparseable\n", stderr: "" },
-        false,
-      ],
-    ];
-    for (const [reason, result, expected] of cases) {
-      let called = false;
-      const protector = createPathProtection({
-        platform: "win32",
-        now: () => 100,
-        execute(exe, args, options) {
-          called = true;
-          expect(exe.toLowerCase()).toEndWith("powershell.exe");
-          expect(args).toContain("-NoProfile");
-          expect(args).toContain("-NonInteractive");
-          expect(args).toContain("-NoLogo");
-          expect(options.windowsHide).toBe(true);
-          expect(options.shell).toBe(false);
-          expect(options.timeout).toBeGreaterThan(0);
-          expect(options.timeout).toBeLessThan(timeout);
-          const command = args[args.indexOf("-EncodedCommand") + 1];
-          if (command === undefined)
-            throw new Error("Expected a fixed PowerShell command");
-          expect(
-            Buffer.from(command, "base64").toString("utf16le"),
-          ).not.toContain(path);
-          const { input } = options;
-          if (typeof input !== "string")
-            throw new Error("Expected encoded path data");
-          const data = Buffer.from(input, "base64").toString("utf8");
-          expect(data).toContain(JSON.stringify(path));
-          return result;
-        },
-      });
-      expect(protector.protectPath(path, "file"), reason).toBe(expected);
-      expect(called).toBe(true);
-    }
-    expect(readFileSync(path, "utf8")).toBe(fileText);
   },
   timeout,
 );

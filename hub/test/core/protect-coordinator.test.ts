@@ -212,9 +212,17 @@ test.each<[string, string, Case, string[], boolean, boolean]>([
     }).createPrivateFile(target);
     expect([
       file !== null,
-      launches.map(({ operation }) => operation),
+      launches.map(({ operation, path, kind }) => [operation, path, kind]),
       existsSync(target),
-    ]).toEqual([accepted, operations, kept]);
+    ]).toEqual([
+      accepted,
+      operations.map((operation) =>
+        operation === "verify"
+          ? [operation, parent, "dir"]
+          : [operation, target, "file"],
+      ),
+      kept,
+    ]);
     if (options.existing) expect(readFileSync(target, "utf8")).toBe(fileText);
     if (replaced) {
       const { dev, ino } = lstatSync(target, { bigint: true });
