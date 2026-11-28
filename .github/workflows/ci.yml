@@ -559,7 +559,7 @@ jobs:
       - name: Compare native Windows directory creation
         run: bun test hub/test/core/windows-security-create.test.ts 2>&1 | tee "$RUNNER_TEMP/hub-acl-proof/create-comparison.log"
       - name: Run the Windows ACL helper under Bun and Node
-        run: bun test hub/test/core/windows-security-helper.test.ts 2>&1 | tee "$RUNNER_TEMP/hub-acl-proof/helper.log"
+        run: bun test hub/test/core/windows-security-helper.integration.test.ts 2>&1 | tee "$RUNNER_TEMP/hub-acl-proof/helper.log"
       - name: Publish worker deadline measurements
         if: always()
         run: |

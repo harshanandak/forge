@@ -150,6 +150,7 @@ const ownFiles = [
   "README.md",
   "THIRD_PARTY_NOTICES.md",
   "bin/forge-hub.mjs",
+  "bin/windows-security-helper.mjs",
   "manifests/slack-socket.yaml",
   "dist/adapters/windows-security.js",
   "dist/chat/canvas.js",

@@ -9,11 +9,8 @@ import { protectionFixture, timeout } from "./protect-fixture.ts";
 
 const { temp, cleanup } = protectionFixture();
 const windows = process.platform === "win32";
-const source = fileURLToPath(
-  new URL("../../src/core/windows-security-helper.ts", import.meta.url),
-);
-const built = fileURLToPath(
-  new URL("../../dist/core/windows-security-helper.js", import.meta.url),
+const entry = fileURLToPath(
+  new URL("../../bin/windows-security-helper.mjs", import.meta.url),
 );
 const samples: string[] = [];
 const refused = { status: 1, stdout: "", stderr: "" };
@@ -26,11 +23,7 @@ afterAll(() => {
 
 type Request = { operation: string } & Record<string, unknown>;
 
-function launch(
-  request: Request | string,
-  runtime = process.execPath,
-  entry = source,
-) {
+function launch(request: Request | string, runtime = process.execPath) {
   const json = typeof request === "string" ? request : JSON.stringify(request);
   const started = performance.now();
   const { status, stdout, stderr } = spawnSync(runtime, [entry], {
@@ -127,12 +120,11 @@ test.skipIf(!windows)(
 );
 
 test.skipIf(!windows)(
-  "runs the built helper under Node",
+  "runs the helper entry under Node",
   () => {
-    expect(existsSync(built)).toBe(true);
     const dir = join(temp(), "node-dir");
-    expect(launch(request("create-dir", dir), "node", built)).toEqual(accepted);
-    expect(launch(request("verify", dir), "node", built)).toEqual(accepted);
+    expect(launch(request("create-dir", dir), "node")).toEqual(accepted);
+    expect(launch(request("verify", dir), "node")).toEqual(accepted);
   },
   timeout,
 );

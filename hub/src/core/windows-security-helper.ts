@@ -29,8 +29,10 @@ const operations: Readonly<Record<string, Operation>> = {
     hardenPrivateWindowsFile(native, path, clock),
 };
 
-async function respond(): Promise<string | undefined> {
-  const input = await text(process.stdin);
+async function respond(
+  stdin: NodeJS.ReadableStream,
+): Promise<string | undefined> {
+  const input = await text(stdin);
   const request: unknown = JSON.parse(
     Buffer.from(input, "base64").toString("utf8"),
   );
@@ -58,10 +60,16 @@ async function respond(): Promise<string | undefined> {
     : undefined;
 }
 
-try {
-  const marker = await respond();
-  if (marker !== undefined) process.stdout.write(marker);
-  process.exitCode = marker === undefined ? 1 : 0;
-} catch {
-  process.exitCode = 1;
+export async function runWindowsSecurityHelper(
+  stdin: NodeJS.ReadableStream,
+  stdout: Pick<NodeJS.WritableStream, "write">,
+): Promise<number> {
+  try {
+    const marker = await respond(stdin);
+    if (marker === undefined) return 1;
+    stdout.write(marker);
+    return 0;
+  } catch {
+    return 1;
+  }
 }
