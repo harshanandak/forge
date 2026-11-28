@@ -223,6 +223,46 @@ check("P11 and Y1 invalid guard input refuses without a request", async (f) => {
   expect(f.seen).toEqual([]);
 });
 
+for (const [name, target] of [
+  ["case-sensitive sibling", "C:\\case\\work\\file"],
+  ["different volume", "D:\\work\\file"],
+]) {
+  hookTest(timeout, process.platform !== "win32")(
+    "Gate H1/T2 Windows " + name + " goes through mode",
+    async (f) => {
+      const source = `
+        import fs from "node:fs/promises";
+        import { syncBuiltinESMExports } from "node:module";
+        fs.realpath = async (path) => path;
+        syncBuiltinESMExports();
+      `;
+      const flags = ["--import", `data:text/javascript;base64,${btoa(source)}`];
+      const input = guard("C:\\case\\Work", "Read", { file_path: target });
+      f.respond = () => mode("reply_only");
+      expect(await f.run("pre-tool", input, {}, flags)).toEqual(deny(r1));
+      expect(f.seen.map(({ path }) => path)).toEqual(["/hook/mode"]);
+      await f.stopServer();
+      expect(await f.run("pre-tool", input, {}, flags)).toEqual(
+        deny(r3("HUB_UNREACHABLE")),
+      );
+    },
+  );
+}
+
+for (const op of [undefined, "hub.hook-session"]) {
+  check("Gate H3 mode denies operation " + op, async (f) => {
+    f.respond = () =>
+      Response.json({
+        ok: true,
+        status: "OK",
+        op,
+        result: { mode: "normal", sessionId: "ses_a" },
+      });
+    expect(await f.tool()).toEqual(deny(r3("INVALID_RESPONSE")));
+    expect(f.seen.map(({ path }) => path)).toEqual(["/hook/mode"]);
+  });
+}
+
 check("P12 unset and non-loopback HTTP hub URL fail closed", async (f) => {
   for (const url of ["http://example.invalid", ""])
     expect(await f.tool("Write", {}, { FORGE_HUB_URL: url })).toEqual(

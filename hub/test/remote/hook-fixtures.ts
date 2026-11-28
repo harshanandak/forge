@@ -66,8 +66,8 @@ export async function child(
   return { status, stdout, stderr };
 }
 
-export const answer = (result: unknown) =>
-  Response.json({ ok: true, status: "OK", result });
+export const answer = (result: unknown, route = "mode") =>
+  Response.json({ ok: true, status: "OK", op: "hub.hook-" + route, result });
 export const mode = (value = "normal", sessionId = "ses_a") =>
   answer(
     value === "unregistered" ? { mode: value } : { mode: value, sessionId },
@@ -109,6 +109,7 @@ async function fixture() {
           : path.endsWith("/stop")
             ? { result: "posted" }
             : bridge.mode("s1"),
+        path.split("/").at(-1),
       ),
   };
   const server = Bun.serve({
@@ -160,12 +161,12 @@ async function fixture() {
 }
 
 export const hookTest =
-  (timeout: number) =>
+  (timeout: number, skip = false) =>
   (
     name: string,
     run: (f: Awaited<ReturnType<typeof fixture>>) => Promise<void>,
   ) =>
-    test(
+    test.skipIf(skip)(
       name,
       async () => {
         const f = await fixture();

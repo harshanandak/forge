@@ -25,7 +25,10 @@ check(
     for (const source of ["startup", "resume", "clear", "compact"]) {
       const mode = source === "resume" ? "reply_only" : "normal";
       f.respond = () =>
-        answer({ ...registered, mode, items: [{ text: "untrusted text" }] });
+        answer(
+          { ...registered, mode, items: [{ text: "untrusted text" }] },
+          "session",
+        );
       expect(await f.run("session-start", { ...session, source })).toEqual(
         line(mode),
       );
@@ -107,7 +110,7 @@ check("S5 and Y1 reject malformed input and unsafe reply fields", async (f) => {
     { unreadFromOthers: "2" },
     null,
   ]) {
-    f.respond = () => answer(patch && { ...registered, ...patch });
+    f.respond = () => answer(patch && { ...registered, ...patch }, "session");
     expect(await f.run("session-start", session)).toEqual(
       unavailable("INVALID_RESPONSE"),
     );
