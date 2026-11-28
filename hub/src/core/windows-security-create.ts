@@ -1,14 +1,23 @@
 import { randomUUID } from "node:crypto";
 import { win32 } from "node:path";
-import type { WindowsDirectoryCreator } from "../contract/windows-security.ts";
-import { readSid } from "./windows-security-read.ts";
+import type {
+  WindowsDirectoryCreator,
+  WindowsFileCreator,
+} from "../contract/windows-security.ts";
+import { decodeWindowsDescriptor, readSid } from "./windows-security-read.ts";
 import { verifyWindowsDescriptor } from "./windows-security.ts";
 
 export type WindowsCreation = "private" | "refused" | "published_unverified";
+export type WindowsFileResult = Exclude<
+  WindowsCreation,
+  "published_unverified"
+>;
 export type CreationClock = {
   readonly end: number;
   readonly now: () => number;
 };
+
+const expired = ({ end, now }: CreationClock) => now() >= end;
 
 const selfRelativeProtectedDacl = 0x9004;
 const fullControl = 0x001f01ff;
@@ -40,6 +49,7 @@ const reserved = (char: string) =>
 
 function canonical(target: string): boolean {
   if (target.length >= 260 || target !== win32.resolve(target)) return false;
+  if (win32.dirname(target) === target) return false;
   const drive = /^[a-z]:\\/i.test(target);
   if (!drive && !/^\\\\[^\\]+\\[^\\]+/.test(target)) return false;
   return target
@@ -56,18 +66,20 @@ export function createPrivateWindowsDirectory(
   target: string,
   clock: CreationClock,
 ): WindowsCreation {
-  const expired = () => clock.now() >= clock.end;
-  if (expired() || !canonical(target)) return "refused";
+  if (expired(clock) || !canonical(target)) return "refused";
   const parent = win32.dirname(target);
-  if (parent === target || !native.isDirectory(parent)) return "refused";
+  if (!native.isDirectory(parent)) return "refused";
   const descriptor = privateDescriptor(native.user(), true);
   const name = `.forge-private-${randomUUID().replaceAll("-", "")}`;
   const staging = win32.join(parent, name);
-  if (expired() || !native.createDirectory(staging, descriptor))
+  if (expired(clock) || !native.createDirectory(staging, descriptor))
     return "refused";
   let published = false;
   try {
-    if (!verifyWindowsDescriptor(native, staging, "dir", false) || expired())
+    if (
+      !verifyWindowsDescriptor(native, staging, "dir", false) ||
+      expired(clock)
+    )
       return "refused";
     published = native.move(staging, target);
     if (!published) return "refused";
@@ -77,4 +89,37 @@ export function createPrivateWindowsDirectory(
   return verifyWindowsDescriptor(native, target, "dir", false)
     ? "private"
     : "published_unverified";
+}
+
+export function createPrivateWindowsFile(
+  native: WindowsFileCreator,
+  target: string,
+  clock: CreationClock,
+): WindowsFileResult {
+  if (expired(clock) || !canonical(target)) return "refused";
+  const descriptor = privateDescriptor(native.user(), false);
+  if (expired(clock) || !native.createFile(target, descriptor))
+    return "refused";
+  return verifyWindowsDescriptor(native, target, "file", false)
+    ? "private"
+    : "refused";
+}
+
+export function hardenPrivateWindowsFile(
+  native: WindowsFileCreator,
+  target: string,
+  clock: CreationClock,
+): WindowsFileResult {
+  if (expired(clock) || !canonical(target)) return "refused";
+  const parent = win32.dirname(target);
+  if (!verifyWindowsDescriptor(native, parent, "dir", false)) return "refused";
+  const sid = native.user();
+  const { owner } = decodeWindowsDescriptor(native.read(target, false));
+  if (owner !== readSid(sid, 0, sid.length).sid || expired(clock))
+    return "refused";
+  if (!native.setSecurity(target, privateDescriptor(sid, false)))
+    return "refused";
+  return verifyWindowsDescriptor(native, target, "file", false)
+    ? "private"
+    : "refused";
 }

@@ -9,3 +9,8 @@ export interface WindowsDirectoryCreator extends WindowsSecurityReader {
   move(source: string, target: string): boolean;
   removeDirectory(path: string): boolean;
 }
+
+export interface WindowsFileCreator extends WindowsSecurityReader {
+  createFile(path: string, descriptor: Buffer): boolean;
+  setSecurity(path: string, descriptor: Buffer): boolean;
+}
