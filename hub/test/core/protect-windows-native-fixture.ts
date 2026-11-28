@@ -395,7 +395,8 @@ export type CreationRecipe = {
   parent?: "missing" | "file";
   parentSddl?: string;
   targetSddl?: string;
-  shape?: "file" | "dir" | "full" | "junction" | "symlink" | "filelink";
+  shape?:
+    "file" | "dir" | "full" | "junction" | "symlink" | "filelink" | "dangling";
   name?: string;
   spelling?: Spelling;
   fault?: CreationFault;
@@ -458,7 +459,10 @@ function Get-State($side) {
   $entries = if (![IO.Directory]::Exists($side.parent)) { 'parent absent' } else {
     Get-ChildItem -LiteralPath $side.parent -Force | Sort-Object Name | ForEach-Object {
       $name = $_.Name -creplace '^\\.forge-private-[0-9a-f]{32}$', '.forge-private-*'
-      if ($_.LinkType) { "$name $($_.LinkType) $(Split-Path -Leaf $_.Target) $(Get-Sddl $_.Target 'Owner, Group, Access')" } else {
+      if ($_.LinkType) {
+        $referent = if (Test-Path -LiteralPath $_.Target) { Get-Sddl $_.Target 'Owner, Group, Access' } else { 'absent' }
+        "$name $($_.LinkType) $(Split-Path -Leaf $_.Target) $referent"
+      } else {
         $body = if ($_.PSIsContainer) { @(Get-ChildItem -LiteralPath $_.FullName -Force).Name -join ',' } else { [IO.File]::ReadAllText($_.FullName) }
         "$name $body $(Get-Sddl $_.FullName 'Owner, Group, Access')"
       }
@@ -483,11 +487,12 @@ if ($inputData.op -eq 'setup') {
       $type = if ($side.shape -eq 'junction') { 'Junction' } else { 'SymbolicLink' }
       $null = New-Item -ItemType $type -Path $target -Target $destination
     }
-    if ($side.shape -eq 'filelink') {
+    if ($side.shape -in 'filelink', 'dangling') {
       $destination = Join-Path $side.root 'destination'
       [IO.File]::WriteAllText($destination, 'referent')
       Set-Sddl $destination 'O:@D:P(A;;FA;;;@)'
       $null = New-Item -ItemType SymbolicLink -Path $target -Target $destination
+      if ($side.shape -eq 'dangling') { [IO.File]::Delete($destination) }
     }
     if ($side.targetSddl) { Set-Sddl $target $side.targetSddl }
   }

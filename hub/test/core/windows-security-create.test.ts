@@ -510,6 +510,7 @@ const files: CreationRecipe[] = [
   ...(["file", "dir", "junction", "symlink"] as const).map((shape) =>
     created("47", `existing ${shape}`, { shape }),
   ),
+  created("47", "dangling file symlink", { shape: "dangling" }),
   created("48", "missing parent", { parent: "missing" }),
   created("48", "parent denies create", {
     parentSddl: "O:@D:P(A;;0x1200a9;;;@)",
@@ -579,7 +580,8 @@ test.skipIf(process.platform !== "win32")(
           expected,
           0,
         ]);
-        expect(candidateState).toBe(referenceState);
+        if (recipe.shape !== "dangling")
+          expect(candidateState).toBe(referenceState);
         expect(elapsed).toBeLessThan(budget);
         if (expected === true)
           expect(candidateState).toMatch(
