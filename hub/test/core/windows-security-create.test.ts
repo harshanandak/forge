@@ -94,6 +94,7 @@ function outcome(run: () => string): Outcome {
 let processes = () => 0;
 let excluded = 0;
 let trace: string[] = [];
+let raw = "";
 let counter: Promise<() => number> | undefined;
 
 async function processCounter() {
@@ -154,11 +155,13 @@ async function candidate() {
     launches: () => launches,
     create(target: string, hook: Hook, operation: Operation = "create-dir") {
       const [started, skipped] = [processes(), excluded];
-      const result = outcome(() =>
-        creators[operation](hook(creator), target, {
-          end: Date.now() + budget,
-          now: Date.now,
-        }),
+      raw = "threw";
+      const result = outcome(
+        () =>
+          (raw = creators[operation](hook(creator), target, {
+            end: Date.now() + budget,
+            now: Date.now,
+          })),
       );
       launches += processes() - started - (excluded - skipped);
       return Promise.resolve(result);
@@ -209,7 +212,7 @@ async function dropBackupPrivileges() {
 function hooked(
   fixture: ReturnType<typeof creationFixtures>,
   side: CreationSide,
-  { fault }: CreationRecipe,
+  { fault, shape }: CreationRecipe,
 ): Hook {
   return (creator) => {
     let staging = "";
@@ -241,6 +244,7 @@ function hooked(
       },
       removeDirectory: (path) => creator.removeDirectory(path),
       createFile(path, descriptor) {
+        if (shape === "dangling") throw new Error("Injected row 47 throw");
         const made = creator.createFile(path, descriptor);
         if (made) barrier("created", path);
         return made;
@@ -434,9 +438,16 @@ test.skipIf(process.platform !== "win32")(
         const elapsed = performance.now() - started;
         const launches = run.launches() - launched;
         console.log(
-          JSON.stringify({ ...recipe, actual, expected, elapsed, launches }),
+          JSON.stringify({
+            ...recipe,
+            actual,
+            raw,
+            expected,
+            elapsed,
+            launches,
+          }),
         );
-        results.push({ expected, actual, elapsed, launches });
+        results.push({ expected, actual, raw, elapsed, launches });
       }
       restore();
       restore = undefined;
@@ -444,7 +455,7 @@ test.skipIf(process.platform !== "win32")(
       const entries = (state: string) => state.split("\n").slice(0, -1);
       for (const [index, { recipe }] of fixture.cases.entries()) {
         const [referenceState, candidateState] = states[index]!;
-        const { expected, actual, elapsed, launches } = results[index]!;
+        const { expected, actual, raw, elapsed, launches } = results[index]!;
         console.log(JSON.stringify({ referenceState, candidateState }));
         expect([recipe.variant, expected, actual, launches]).toEqual([
           recipe.variant,
@@ -452,6 +463,8 @@ test.skipIf(process.platform !== "win32")(
           expected,
           0,
         ]);
+        if (expected === false)
+          expect([recipe.variant, raw]).toEqual([recipe.variant, "refused"]);
         expect(candidateState).toBe(referenceState);
         expect(elapsed).toBeLessThan(budget);
         const observed = candidateState!
@@ -563,16 +576,24 @@ test.skipIf(process.platform !== "win32")(
         const elapsed = performance.now() - started;
         const launches = run.launches() - launched;
         console.log(
-          JSON.stringify({ ...recipe, actual, expected, elapsed, launches }),
+          JSON.stringify({
+            ...recipe,
+            actual,
+            raw,
+            expected,
+            elapsed,
+            launches,
+          }),
         );
-        results.push({ expected, actual, elapsed, launches, trace });
+        results.push({ expected, actual, raw, elapsed, launches, trace });
       }
       restore();
       restore = undefined;
       const states = fixture.snapshot();
       for (const [index, { recipe }] of fixture.cases.entries()) {
         const [referenceState, candidateState] = states[index]!;
-        const { expected, actual, elapsed, launches, trace } = results[index]!;
+        const { expected, actual, raw, elapsed, launches, trace } =
+          results[index]!;
         console.log(JSON.stringify({ referenceState, candidateState, trace }));
         expect([recipe.variant, expected, actual, launches]).toEqual([
           recipe.variant,
@@ -580,6 +601,8 @@ test.skipIf(process.platform !== "win32")(
           expected,
           0,
         ]);
+        if (expected === false && recipe.row !== "54")
+          expect([recipe.variant, raw]).toEqual([recipe.variant, "refused"]);
         if (recipe.shape !== "dangling")
           expect(candidateState).toBe(referenceState);
         expect(elapsed).toBeLessThan(budget);
