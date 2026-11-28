@@ -23,14 +23,20 @@ afterAll(() => {
 
 type Request = { operation: string } & Record<string, unknown>;
 
-function launch(request: Request | string, runtime = process.execPath) {
+type Launch = { runtime?: string; prefix?: string; cwd?: string };
+
+function launch(
+  request: Request | string,
+  { runtime = process.execPath, prefix = "", cwd }: Launch = {},
+) {
   const json = typeof request === "string" ? request : JSON.stringify(request);
   const started = performance.now();
   const { status, stdout, stderr } = spawnSync(runtime, [entry], {
+    cwd,
     encoding: "utf8",
     shell: false,
     windowsHide: true,
-    input: Buffer.from(json).toString("base64"),
+    input: prefix + Buffer.from(json).toString("base64"),
   });
   const elapsed = Math.round(performance.now() - started);
   const operation = typeof request === "string" ? "raw" : request.operation;
@@ -123,8 +129,34 @@ test.skipIf(!windows)(
   "runs the helper entry under Node",
   () => {
     const dir = join(temp(), "node-dir");
-    expect(launch(request("create-dir", dir), "node")).toEqual(accepted);
-    expect(launch(request("verify", dir), "node")).toEqual(accepted);
+    const node = { runtime: "node" };
+    expect(launch(request("create-dir", dir), node)).toEqual(accepted);
+    expect(launch(request("verify", dir), node)).toEqual(accepted);
+  },
+  timeout,
+);
+
+test.skipIf(!windows)(
+  "refuses a bad envelope, an empty path or a mismatched kind without changes",
+  async () => {
+    const reader = await windowsDirectoryCreator();
+    const dir = join(temp(), "private-dir");
+    expect(launch(request("create-dir", dir))).toEqual(accepted);
+    const verify = request("verify", dir);
+    expect(launch(verify, { prefix: "!" })).toEqual(refused);
+    expect(launch(verify, { prefix: " \r\n\t" })).toEqual(accepted);
+    expect(launch(request("verify", ""), { cwd: dir })).toEqual(refused);
+    expect(launch(request("verify-chain", dir, "file"))).toEqual(refused);
+    const file = join(dir, "file");
+    const folder = join(dir, "folder");
+    expect(launch(request("create-file", file, "dir"))).toEqual(refused);
+    expect(launch(request("create-dir", folder, "file"))).toEqual(refused);
+    expect([existsSync(file), existsSync(folder)]).toEqual([false, false]);
+    const plain = join(dir, "plain");
+    writeFileSync(plain, "plain");
+    const before = reader.read(plain, false);
+    expect(launch(request("harden-file", plain, "dir"))).toEqual(refused);
+    expect(reader.read(plain, false)).toEqual(before);
   },
   timeout,
 );
