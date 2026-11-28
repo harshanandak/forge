@@ -42,7 +42,7 @@ const calls =
         () => guard.protectDirectoryChain(dir),
         async () => {
           const handle = await guard.createPrivateFile(file);
-          await handle?.close();
+          await handle.close();
           return handle !== null;
         },
         () => guard.protectPath(file, "file"),
