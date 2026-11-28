@@ -12,7 +12,8 @@ import {
   unlink,
   type FileHandle,
 } from "node:fs/promises";
-import { dirname, join, resolve, win32 } from "node:path";
+import { dirname, resolve, win32 } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { ProtectPath } from "../contract/runtime.ts";
 
 type Kind = "dir" | "file";
@@ -33,6 +34,7 @@ export interface ProtectionDeps {
   readonly statFile: (file: FileHandle) => Promise<BigIntStats>;
   readonly geteuid: () => number | undefined;
   readonly now: () => number;
+  readonly helper: string;
   readonly execute: (
     executable: string,
     args: readonly string[],
@@ -45,119 +47,6 @@ export class UnverifiedDirectoryCreation extends Error {
     super("Created directory could not be verified", { cause });
   }
 }
-
-const windowsHelper = `
-$ProgressPreference = 'SilentlyContinue'
-$ErrorActionPreference = 'Stop'
-$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
-function Assert-PathKind($path, $isDir) {
-  $attributes = [IO.File]::GetAttributes($path)
-  $directory = [bool]([int]$attributes -band [int][IO.FileAttributes]::Directory)
-  if ($directory -ne $isDir -or ([int]$attributes -band [int][IO.FileAttributes]::ReparsePoint)) { throw 'kind' }
-}
-function Read-Descriptor($path, $isDir) {
-  Assert-PathKind $path $isDir
-  if ($isDir) { [IO.Directory]::GetAccessControl($path) } else { [IO.File]::GetAccessControl($path) }
-}
-function Test-DirectoryChain($path) {
-  $trusted = @($sid.Value, 'S-1-5-18', 'S-1-5-32-544',
-    'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
-  $replacement = 0x10000 -bor 0x40 -bor 0x40000 -bor 0x80000 -bor 0x40000000 -bor 0x10000000
-  $depth = 0
-  for ($dir = [IO.DirectoryInfo]::new($path); $null -ne $dir; $dir = $dir.Parent) {
-    try {
-      $acl = Read-Descriptor $dir.FullName $true
-      $raw = [Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorBinaryForm(), 0)
-    } catch {
-      [Console]::Error.WriteLine("chain_component:$depth")
-      return $false
-    }
-    if ($raw.Owner.Value -notin $trusted -or $null -eq $raw.DiscretionaryAcl) {
-      [Console]::Error.WriteLine("chain_owner_or_dacl:$depth")
-      return $false
-    }
-    foreach ($ace in $raw.DiscretionaryAcl) {
-      if ($ace -isnot [Security.AccessControl.QualifiedAce]) {
-        [Console]::Error.WriteLine("chain_ace:$depth")
-        return $false
-      }
-      if ($ace.AceQualifier -eq [Security.AccessControl.AceQualifier]::AccessAllowed -and
-          !([int]$ace.AceFlags -band [int][Security.AccessControl.AceFlags]::InheritOnly) -and
-          $ace.SecurityIdentifier.Value -notin $trusted -and ($ace.AccessMask -band $replacement)) {
-        [Console]::Error.WriteLine("chain_replacement:$depth")
-        return $false
-      }
-    }
-    $depth += 1
-  }
-  return $true
-}
-function Test-Private($path, $isDir, $effectiveOnly = $false) {
-  $acl = Read-Descriptor $path $isDir
-  $raw = [Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorBinaryForm(), 0)
-  $strictDirectory = $isDir -and !$effectiveOnly
-  if ($raw.Owner -ne $sid -or $null -eq $raw.DiscretionaryAcl -or !$raw.DiscretionaryAcl.Count) { return $false }
-  if ($strictDirectory -and (!$acl.AreAccessRulesProtected -or $raw.DiscretionaryAcl.Count -ne 1)) { return $false }
-  foreach ($ace in $raw.DiscretionaryAcl) {
-    if ($ace.AceType -ne [Security.AccessControl.AceType]::AccessAllowed -or $ace.SecurityIdentifier -ne $sid) { return $false }
-    if ($strictDirectory -and ([int]$ace.AceFlags -ne 3 -or $ace.AccessMask -ne [int][Security.AccessControl.FileSystemRights]::FullControl)) { return $false }
-  }
-  return $true
-}
-function New-PrivateAcl($isDir) {
-  $acl = if ($isDir) { [Security.AccessControl.DirectorySecurity]::new() } else { [Security.AccessControl.FileSecurity]::new() }
-  $acl.SetOwner($sid)
-  $acl.SetAccessRuleProtection($true, $false)
-  $flags = if ($isDir) { 3 } else { 0 }
-  $rule = [Security.AccessControl.FileSystemAccessRule]::new($sid,
-    [Security.AccessControl.FileSystemRights]::FullControl,
-    [Security.AccessControl.InheritanceFlags]$flags,
-    [Security.AccessControl.PropagationFlags]::None,
-    [Security.AccessControl.AccessControlType]::Allow)
-  $acl.AddAccessRule($rule)
-  $acl
-}
-$published = $false
-try {
-  $json = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadToEnd()))
-  $request = ConvertFrom-Json -InputObject $json
-  $path = $request.path
-  $isDir = $request.kind -eq 'dir'
-  if ($request.operation -eq 'create-dir') {
-    $parent = [IO.Path]::GetDirectoryName($path)
-    if (![IO.Directory]::Exists($parent)) { exit 1 }
-    $staging = [IO.Path]::Combine($parent, '.forge-private-' + [Guid]::NewGuid().ToString('N'))
-    $null = [IO.Directory]::CreateDirectory($staging, (New-PrivateAcl $true))
-    try {
-      if (!(Test-Private $staging $true)) { exit 1 }
-      [IO.Directory]::Move($staging, $path)
-      $published = $true
-    } finally {
-      if (!$published -and [IO.Directory]::Exists($staging)) { [IO.Directory]::Delete($staging) }
-    }
-  } elseif ($request.operation -eq 'create-file') {
-    $file = [IO.FileStream]::new($path, [IO.FileMode]::CreateNew,
-      [Security.AccessControl.FileSystemRights]::Write, [IO.FileShare]::None,
-      4096, [IO.FileOptions]::None, (New-PrivateAcl $false))
-    $file.Dispose()
-  } elseif ($request.operation -eq 'harden-file') {
-    if (!(Test-Private ([IO.Path]::GetDirectoryName($path)) $true)) { exit 1 }
-    $acl = Read-Descriptor $path $false
-    if ($acl.GetOwner([Security.Principal.SecurityIdentifier]) -ne $sid) { exit 1 }
-    [IO.File]::SetAccessControl($path, (New-PrivateAcl $false))
-  }
-  $verifyChain = $request.operation -eq 'verify-chain'
-  if ($verifyChain -and !(Test-DirectoryChain $path)) { exit 1 }
-  if (!(Test-Private $path $isDir $verifyChain)) {
-    if ($verifyChain) { [Console]::Error.WriteLine('chain_private:0') }
-    throw 'private'
-  }
-  [Console]::WriteLine('private')
-} catch {
-  if (!$published) { exit 1 }
-  [Console]::WriteLine('published_unverified')
-}
-`;
 
 const budget = 5_000;
 const mode = { dir: 0o700, file: 0o600 };
@@ -182,6 +71,9 @@ export function createPathProtection(
     statFile = (file: FileHandle) => file.stat({ bigint: true }),
     geteuid = () => process.geteuid?.(),
     now = Date.now,
+    helper = fileURLToPath(
+      new URL("../../bin/windows-security-helper.mjs", import.meta.url),
+    ),
     execute = spawnSync,
   } = deps;
   const windows = platform === "win32";
@@ -216,20 +108,10 @@ export function createPathProtection(
   ): boolean {
     const system = process.env.SystemRoot ?? "";
     if (process.platform === "win32" && !win32.isAbsolute(system)) return false;
-    const executable = join(
-      system,
-      "System32/WindowsPowerShell/v1.0/powershell.exe",
-    );
-    const encoded = Buffer.from(windowsHelper, "utf16le").toString("base64");
     const input = Buffer.from(
-      JSON.stringify({ path, kind, operation }),
+      JSON.stringify({ path, kind, operation, end }),
     ).toString("base64");
-    const marker = run(
-      executable,
-      ["-NoProfile", "-NonInteractive", "-NoLogo", "-EncodedCommand", encoded],
-      end,
-      input,
-    )?.trim();
+    const marker = run(process.execPath, [helper], end, input)?.trim();
     if (operation === "create-dir" && marker === "published_unverified")
       throw new UnverifiedDirectoryCreation();
     return marker === "private";
