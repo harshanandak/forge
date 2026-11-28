@@ -64,9 +64,11 @@ const spawn = childProcess.spawnSync;
 childProcess.spawnSync = (...args) => {
   const started = Date.now();
   const result = spawn(...args);
-  const [command, , options] = args;
+  const [command, commandArgs, options] = args;
   if (
-    !/[\\/]powershell\.exe$/i.test(command) ||
+    command !== process.execPath ||
+    commandArgs?.length !== 1 ||
+    basename(commandArgs[0]) !== "windows-security-helper.mjs" ||
     options?.encoding !== "utf8" ||
     typeof options?.input !== "string" ||
     (result.status === 0 &&
@@ -92,9 +94,12 @@ childProcess.spawnSync = (...args) => {
   } catch {
     details = " (unreadable request)";
   }
-  const marker = /^chain_[a-z_]+:\d+$/.exec(result.stderr?.trim() ?? "")?.[0];
+  const marker =
+    result.stdout?.trim() === "published_unverified"
+      ? " published_unverified"
+      : "";
   process.stderr.write(
-    `hub ACL${details} failed (${errorCode(result.error)}, exit ${result.status}, ${Date.now() - started} ms, budget ${options.timeout} ms)${marker ? " " + marker : ""}\n`,
+    `hub ACL${details} failed (${errorCode(result.error)}, exit ${result.status}, ${Date.now() - started} ms, budget ${options.timeout} ms)${marker}\n`,
   );
   return result;
 };
