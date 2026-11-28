@@ -47,7 +47,8 @@ const reserved = (char: string) =>
   (char >= "\u007f" && char <= "\u009f") ||
   '"<>|*?:'.includes(char);
 
-function canonical(target: string): boolean {
+function canonical(target: unknown): boolean {
+  if (typeof target !== "string") return false;
   if (target.length >= 260 || target !== win32.resolve(target)) return false;
   if (win32.dirname(target) === target) return false;
   const drive = /^[a-z]:\\/i.test(target);
