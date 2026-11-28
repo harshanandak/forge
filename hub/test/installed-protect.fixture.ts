@@ -1,8 +1,10 @@
 import { deepEqual, equal, ok } from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, globSync, rmSync } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { homedir } from "node:os";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { inspect } from "node:util";
 import { reference } from "./core/protect-windows-reference.ts";
 import { binaryName } from "./koffi-load.fixture.ts";
 import { hubTestTemp } from "./temp.ts";
@@ -41,17 +43,36 @@ const missing: Row[] = [
   [false, ["verify"]],
   [false, ["create-dir"]],
 ];
-const failures: Error[] = [];
+const failures: string[] = [];
 const seeds = new Map<string, string>();
 const cleanup: string[] = [];
+const roots = new Map([
+  [temp, "[runner temp]"],
+  [homedir(), "[home]"],
+  [fileURLToPath(new URL("../..", import.meta.url)), "[checkout]"],
+  [dirname(process.execPath), "[node]"],
+]);
+
+function redact(text: string) {
+  let scrubbed = text;
+  for (const [root, label] of roots) {
+    const parts = root.split(/[\\/]+/).filter(Boolean);
+    const escaped = parts.map((part) =>
+      part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
+    );
+    const pattern = new RegExp(escaped.join("(?:\\\\{1,2}|/)"), "gi");
+    scrubbed = scrubbed.replace(pattern, label);
+  }
+  return scrubbed;
+}
 
 function row(label: string, body: () => void) {
   try {
     body();
     console.log(`${label}: passed`);
   } catch (error) {
-    console.error(`${label}: FAILED`, error);
-    failures.push(new Error(label, { cause: error }));
+    console.error(`${label}: FAILED\n${redact(inspect(error))}`);
+    failures.push(label);
   }
 }
 
@@ -72,6 +93,7 @@ function launch(
   });
   deepEqual([child.status, child.stderr, child.error], [0, "", undefined]);
   const report = JSON.parse(child.stdout) as Report;
+  roots.set(dirname(report.execPath), `[${basename(runtime, ".exe")}]`);
   const launches = report.launches.map((calls) =>
     calls.map(({ args, ...rest }) => ({
       ...rest,
@@ -79,7 +101,9 @@ function launch(
     })),
   );
   console.log(
-    `${mode} ${report.execPath} in ${consumer}: ${Date.now() - started} ms\n${JSON.stringify(launches)}`,
+    redact(
+      `${mode} ${report.execPath} in ${consumer}: ${Date.now() - started} ms\n${JSON.stringify(launches)}`,
+    ),
   );
   equal(
     basename(report.execPath, ".exe").toLowerCase(),
@@ -143,7 +167,7 @@ for (const [mode, removal] of Object.entries(removals)) {
   ok(existsSync(removed));
   rmSync(removed);
   ok(!existsSync(removed));
-  console.log(`${mode}: removed ${removed}`);
+  console.log(redact(`${mode}: removed ${removed}`));
   for (const [name, runtime] of runtimes)
     row(`${mode} ${name}`, () => {
       const base = seeds.get(name);
@@ -154,5 +178,7 @@ for (const [mode, removal] of Object.entries(removals)) {
 }
 
 for (const path of cleanup) rmSync(path, { recursive: true, force: true });
-if (failures.length)
-  throw new AggregateError(failures, "Installed hub protection malfunction");
+if (failures.length) {
+  console.error(`Installed hub protection malfunction: ${failures.join(", ")}`);
+  process.exitCode = 1;
+}
