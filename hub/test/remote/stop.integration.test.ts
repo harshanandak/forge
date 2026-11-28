@@ -184,3 +184,49 @@ check(
     expect(f.seen).toEqual([]);
   },
 );
+
+const launcherFailure = `
+  import { registerHooks } from "node:module";
+  registerHooks({
+    load(url, context, nextLoad) {
+      if (!url.endsWith(process.env.FORGE_TEST_RUNNER_SUFFIX))
+        return nextLoad(url, context);
+      return { shortCircuit: true, format: "module", source: process.env.FORGE_TEST_RUNNER_SOURCE };
+    },
+  });
+`;
+for (const [hook, runner, expected] of [
+  ["pre-tool", "runPreTool", deny(r3("INVALID_INPUT"))],
+  ["session-start", "runSessionStart", silence],
+  ["stop", "runStop", silence],
+] as const) {
+  for (const [variant, source] of [
+    ["import", 'throw new Error("Fixture module evaluation failed");'],
+    [
+      "runner",
+      `export async function ${runner}() { throw new Error("Fixture runner rejected"); }`,
+    ],
+  ]) {
+    check(
+      "Gate H5 " + hook + " catches " + variant + " failures",
+      async (f) => {
+        const flags = [
+          "--import",
+          `data:text/javascript;base64,${btoa(launcherFailure)}`,
+        ];
+        expect(
+          await f.run(
+            hook,
+            {},
+            {
+              FORGE_TEST_RUNNER_SUFFIX: "/dist/hooks/" + hook + ".js",
+              FORGE_TEST_RUNNER_SOURCE: source,
+            },
+            flags,
+          ),
+        ).toEqual(expected);
+        expect(f.seen).toEqual([]);
+      },
+    );
+  }
+}

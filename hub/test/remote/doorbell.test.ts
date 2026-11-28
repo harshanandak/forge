@@ -169,6 +169,14 @@ check(
     expect(await doorbell.ring({ ...payload, items: ["hello world"] })).toEqual(
       { kind: "failed" },
     );
+    for (const patch of [
+      { conversation: "not a conversation" },
+      { session: "not a session" },
+    ]) {
+      expect(await doorbell.ring({ ...payload, ...patch })).toEqual({
+        kind: "failed",
+      });
+    }
     expect(seen).toHaveLength(1);
   },
 );

@@ -99,6 +99,44 @@ check(
 
 const compared: Array<[Buffer, Buffer]> = [];
 check(
+  "Gate T1 matching digests do not override credential kinds",
+  async (f) => {
+    const mcp = await f.handle(testBearer());
+    const hook = await f.handle(request(HOOK_PATHS.mode, null));
+    const expected = [await mcp.text(), await hook.text()];
+    for (const [mcpValue, hookValue] of [
+      [key, token],
+      ["bad-format", "bad-format"],
+    ]) {
+      const tokenHash = digest(mcpValue ?? "");
+      const keyHash = digest(hookValue ?? "");
+      f.core.tokens.set(tokenHash, {
+        tokenHash,
+        tokenId: "tok_a",
+        personId: person.personId,
+        label: "test",
+      });
+      f.core.keys.set(keyHash, {
+        keyHash,
+        hostInstanceId: "hst_a",
+        personId: person.personId,
+        label: "test",
+      });
+      const a = await f.handle(testBearer(mcpValue));
+      const b = await f.handle(request(HOOK_PATHS.mode, null, hookValue));
+      expect([a.status, b.status]).toEqual([401, 401]);
+      expect([await a.text(), await b.text()]).toEqual(expected);
+    }
+    expect(f.names()).toEqual([
+      "findToken",
+      "findHostKey",
+      "findToken",
+      "findHostKey",
+    ]);
+  },
+);
+
+check(
   "A7 fixed dummy and stored comparisons use two 32-byte buffers",
   async ({ handle }) => {
     for (const value of [undefined, "abc", invalid, key])

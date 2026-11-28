@@ -215,6 +215,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node for lazy assembly coverage.",
   "hub/test/remote/e2e.integration.test.ts":
     "Launches selected Node on the hub and hook bins for the live hub journeys.",
+  "hub/test/remote/gate-command.integration.test.ts":
+    "Launches selected Node to check hub config selection and credential export.",
   "hub/test/remote/pre-tool.integration.test.ts":
     "Launches selected Node on the built PreToolUse hook.",
   "hub/test/remote/session-start.integration.test.ts":

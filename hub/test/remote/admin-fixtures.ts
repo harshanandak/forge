@@ -5,7 +5,7 @@ import { adminWith } from "../../src/remote/index.ts";
 import { hubTestTemp } from "../temp.ts";
 import { config, fakeCore, safeOutput } from "./fixtures.ts";
 
-async function capture(run: () => Promise<number>) {
+export async function capture(run: () => Promise<number>) {
   const text = { stdout: "", stderr: "" };
   const watch = (stream: keyof typeof text) =>
     spyOn(process[stream], "write").mockImplementation((chunk) => {
