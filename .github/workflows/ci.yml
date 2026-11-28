@@ -563,9 +563,7 @@ jobs:
       - name: Prove the helper switch, its stall kill and its cold start
         run: bun test hub/test/core/protect-helper.integration.test.ts 2>&1 | tee "$RUNNER_TEMP/hub-acl-proof/switch.log"
       - name: Prove the installed hub's default helper
-        run: |
-          rm "$RUNNER_TEMP/hub-acl-proof/normal/node_modules/forge-hub/dist/core/windows-security-helper.js"
-          node hub/test/installed-protect.fixture.ts 2>&1 | tee "$RUNNER_TEMP/hub-acl-proof/installed-protect.log"
+        run: node hub/test/installed-protect.fixture.ts 2>&1 | tee "$RUNNER_TEMP/hub-acl-proof/installed-protect.log"
       - name: Publish worker deadline measurements
         if: always()
         run: |
