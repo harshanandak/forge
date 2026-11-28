@@ -88,8 +88,8 @@ function systemRootProbe(path: string, value: string): unknown[] {
   ];
 }
 
-if (import.meta.main) {
-  const [mode = "", path = "", value = ""] = process.argv.slice(2);
+export async function runProbe(args: readonly string[]) {
+  const [mode = "", path = "", value = ""] = args;
   const output =
     mode === "cold"
       ? await coldStart(path, value)

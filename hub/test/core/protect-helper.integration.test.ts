@@ -29,7 +29,7 @@ const { temp, cleanup } = protectionFixture();
 const here = (name: string) => fileURLToPath(new URL(name, import.meta.url));
 const entry = here("../../bin/windows-security-helper.mjs");
 const stub = here("./protect-helper.fixture.mjs");
-const probe = here("./protect-helper-probe.fixture.ts");
+const probe = here("./protect-helper-probe.fixture.mjs");
 const wrapper = here("./protect-helper-runtime.fixture.mjs");
 const rows = [30, 35, 37, ...Array.from({ length: 16 }, (_, i) => i + 75)];
 const covered = new Set<number>();
