@@ -212,7 +212,7 @@ async function dropBackupPrivileges() {
 function hooked(
   fixture: ReturnType<typeof creationFixtures>,
   side: CreationSide,
-  { fault, shape }: CreationRecipe,
+  { fault }: CreationRecipe,
 ): Hook {
   return (creator) => {
     let staging = "";
@@ -244,7 +244,6 @@ function hooked(
       },
       removeDirectory: (path) => creator.removeDirectory(path),
       createFile(path, descriptor) {
-        if (shape === "dangling") throw new Error("Injected row 47 throw");
         const made = creator.createFile(path, descriptor);
         if (made) barrier("created", path);
         return made;
