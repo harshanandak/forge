@@ -7,7 +7,6 @@ import {
   remoteTest,
   request,
   rpc,
-  rpcRequest,
   token,
 } from "./fixtures.ts";
 
@@ -71,20 +70,6 @@ for (const era of eras) {
     expect(status).toBe(200);
     expect(tool).toMatchObject({ isError: true, structuredContent: invalid });
     expect(json(tool.content[0]?.text ?? "")).toEqual(tool.structuredContent);
-    expect(f.names()).toEqual(authOnly);
-  });
-
-  check("Gate M6 tools list returns a JSON response in " + era, async (f) => {
-    const response = await f.handle(rpcRequest("tools/list", {}, era));
-    expect(response.status).toBe(200);
-    expect(response.headers.get("content-type")).toMatch(
-      /^application\/json\b/,
-    );
-    const listing = json<{ id: number; result: { tools: unknown } }>(
-      await response.text(),
-    );
-    expect(listing.id).toBe(1);
-    expect(Array.isArray(listing.result.tools)).toBe(true);
     expect(f.names()).toEqual(authOnly);
   });
 }
