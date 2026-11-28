@@ -2,7 +2,8 @@
 
 import { afterAll, afterEach, expect, test } from "bun:test";
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import type { FileHandle } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { windowsDirectoryCreator } from "../../src/adapters/windows-security.ts";
@@ -29,6 +30,7 @@ const here = (name: string) => fileURLToPath(new URL(name, import.meta.url));
 const entry = here("../../bin/windows-security-helper.mjs");
 const stub = here("./protect-helper.fixture.mjs");
 const probe = here("./protect-helper-probe.fixture.ts");
+const wrapper = here("./protect-helper-runtime.fixture.mjs");
 const rows = [30, 35, 37, ...Array.from({ length: 16 }, (_, i) => i + 75)];
 const covered = new Set<number>();
 const cover = (list: string) => {
@@ -95,6 +97,8 @@ test.each<[string, string, Result, boolean]>([
   async (list, _name, result, expected) => {
     const dir = join(temp(), "dir");
     mkdirSync(dir);
+    const plain = join(temp(), "plain");
+    writeFileSync(plain, fileText);
     const { launches, guard } = recorder(() => result);
     const protector = guard();
     const handle = await protector.createPrivateFile(join(dir, "file"));
@@ -108,9 +112,11 @@ test.each<[string, string, Result, boolean]>([
       protector.protectPath(dir, "dir"),
       protector.protectDirectoryChain(dir),
       protector.createPrivateWindowsFile(join(dir, "windows")),
+      protector.protectPath(plain, "file"),
     ]).toEqual([
       expected,
       frozenDirectoryOutcome(result),
+      expected,
       expected,
       expected,
       expected,
@@ -122,6 +128,7 @@ test.each<[string, string, Result, boolean]>([
       sent("verify", dir, "dir"),
       sent("verify-chain", dir, "dir"),
       sent("create-file", join(dir, "windows"), "file"),
+      sent("verify", plain, "file"),
     ]);
     cover(list);
   },
@@ -260,6 +267,68 @@ test(
   timeout,
 );
 
+test.each<[string, string, () => Result]>([
+  ["77", "status 1", () => ({ ...ok("private"), status: 1 })],
+  ["77", "null status", () => ({ ...ok("private"), status: null })],
+  ["83", "published_unverified", () => ok("published_unverified")],
+  ["84", "thrown exception", fail],
+  ["78", "uncoded error", () => ({ ...ok("private"), error: new Error("x") })],
+  ["79", "newline-only stderr", () => ({ ...ok("private"), stderr: "\n" })],
+])(
+  "row %s: a rejected harden-file after a clean parent check returns null, closes and removes the file (%s)",
+  async (list, _name, harden) => {
+    const parent = temp();
+    const target = join(parent, "file");
+    let opened: FileHandle | undefined;
+    const { launches, guard } = recorder(({ operation }) =>
+      operation === "harden-file" ? harden() : ok("private"),
+    );
+    const file = await guard({
+      statFile(handle) {
+        opened = handle;
+        return handle.stat({ bigint: true });
+      },
+    }).createPrivateFile(target);
+    expect([file, launches, existsSync(target)]).toEqual([
+      null,
+      [sent("verify", parent, "dir"), sent("harden-file", target, "file")],
+      false,
+    ]);
+    await expect(opened?.stat()).rejects.toThrow();
+    cover(list);
+  },
+  timeout,
+);
+
+test.each([
+  ["exactly at", 0],
+  ["past", 1],
+])(
+  "rows 76 and 88: no harden launch once open and stat reach the shared end (%s)",
+  async (_name, extra) => {
+    const parent = temp();
+    const target = join(parent, "file");
+    let now = 100;
+    const { launches, guard } = recorder(
+      () => ok("private"),
+      () => now,
+    );
+    const file = await guard({
+      statFile(handle) {
+        now = 5_100 + extra;
+        return handle.stat({ bigint: true });
+      },
+    }).createPrivateFile(target);
+    expect([file, launches, existsSync(target)]).toEqual([
+      null,
+      [sent("verify", parent, "dir")],
+      false,
+    ]);
+    cover("76 88");
+  },
+  timeout,
+);
+
 test(
   "rows 77 and 79-85: real helper children refuse every unclean result",
   async () => {
@@ -368,12 +437,18 @@ test.skipIf(!windows).each([
 test.skipIf(!windows)(
   "cold start: each public Windows operation launches only the helper, under 5,000 ms, under Bun and Node 24",
   async () => {
-    const bun = await coldStart(temp());
-    const node = spawnSync("node", [probe, "cold", temp()], {
+    const receipt = join(temp(), "runtimes.txt");
+    process.env.FORGE_HELPER_RUNTIME_RECEIPT = receipt;
+    const bun = await coldStart(temp(), wrapper);
+    const node = spawnSync("node", [probe, "cold", temp(), wrapper], {
       encoding: "utf8",
       timeout: 25_000,
     });
+    delete process.env.FORGE_HELPER_RUNTIME_RECEIPT;
     const samples = [...bun, ...(JSON.parse(node.stdout || "[]") as Sample[])];
+    expect(readFileSync(receipt, "utf8").trim().split("\n")).toEqual(
+      samples.flatMap(({ runtime, launches }) => launches.map(() => runtime)),
+    );
     for (const { runtime, method, ms, launches } of samples)
       console.log(
         `COLD START ${runtime} ${method} ${ms} ms: ${launches.map(({ file, operation }) => `${file} ${operation}`).join(", ")}`,
@@ -403,7 +478,7 @@ test.skipIf(!windows)(
         operations.map((operation) => ({
           operation,
           file: "runtime",
-          args: [entry],
+          args: [wrapper],
         })),
       ]);
     expect(

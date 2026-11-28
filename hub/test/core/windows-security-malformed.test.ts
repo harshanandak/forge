@@ -96,6 +96,26 @@ for (const { name, bytes, expected } of cases(systemSid)) {
   }, 5_000);
 }
 
+test("the chain refuses an immediate ancestor owned by Network Service", () => {
+  const user = Buffer.from("0101000000000005e8030000", "hex");
+  const networkService = Buffer.from("010100000000000514000000", "hex");
+  const chain = (parentOwner: Buffer) =>
+    verifyWindowsDescriptor(
+      {
+        user: () => user,
+        read(dir) {
+          const bytes = descriptor(user);
+          if (dir === path) parentOwner.copy(bytes, 20);
+          return bytes;
+        },
+      },
+      `${path}\\child`,
+      "dir",
+      true,
+    );
+  expect([chain(user), chain(networkService)]).toEqual([true, false]);
+}, 5_000);
+
 test.skipIf(process.platform !== "win32")(
   "portable ACL byte cases match Windows PowerShell 5.1",
   () => {
