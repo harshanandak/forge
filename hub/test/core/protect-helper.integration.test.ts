@@ -320,11 +320,12 @@ test.skipIf(!windows).each([
       pid: 0,
       status: 0,
     };
+    let calls = 0;
     const protector = createPathProtection(
       withHelper(stub, {
         execute(file, args, options) {
-          const result = spawnSync(file, args, options);
-          child = result;
+          const result = spawnSync(file, calls++ ? [entry] : args, options);
+          child = calls === 1 ? result : child;
           return result;
         },
       }),
@@ -332,6 +333,7 @@ test.skipIf(!windows).each([
     const started = performance.now();
     const result = await protector.createPrivateDirectory(target);
     const elapsed = Math.round(performance.now() - started);
+    const code = (error: unknown) => (error as NodeJS.ErrnoException).code;
     console.log(
       `STALL ${mode}: ${String(result)} after ${elapsed} ms, status ${String(child.status)}, ${String(child.error)}`,
     );
@@ -339,16 +341,25 @@ test.skipIf(!windows).each([
       false,
       true,
     ]);
+    expect([child.status, code(child.error)]).toEqual([null, "ETIMEDOUT"]);
     expect([child.pid > 0, existsSync(target)]).toEqual([true, published]);
-    expect(() => process.kill(child.pid, 0)).toThrow();
+    const probePid = () => {
+      try {
+        process.kill(child.pid, 0);
+        return "alive";
+      } catch (error) {
+        return code(error);
+      }
+    };
+    expect(probePid()).toBe("ESRCH");
     await Bun.sleep(3_000);
     expect([existsSync(target), existsSync(join(target, "late"))]).toEqual([
       published,
       false,
     ]);
-    expect(
-      await createPathProtection().createPrivateDirectory(join(base, "fresh")),
-    ).toBe(true);
+    expect(await protector.createPrivateDirectory(join(base, "fresh"))).toBe(
+      true,
+    );
     cover(list);
   },
   timeout,

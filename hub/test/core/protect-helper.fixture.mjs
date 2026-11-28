@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, renameSync, writeFileSync, writeSync } from "node:fs";
 import { basename, join } from "node:path";
 import { text } from "node:stream/consumers";
 
@@ -25,7 +25,9 @@ const modes = {
     mkdirSync(path);
   },
   "stall-after": () => {
-    mkdirSync(path);
+    mkdirSync(`${path}.stage`);
+    renameSync(`${path}.stage`, path);
+    writeSync(1, "published_unverified");
     pause(7_000);
     writeFileSync(join(path, "late"), "");
   },
