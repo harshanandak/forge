@@ -303,16 +303,18 @@ async function openNative(): Promise<WindowsCreator> {
         descriptor.subarray(descriptor.readUInt32LE(4), acl),
       );
       const dacl = Buffer.from(descriptor.subarray(acl));
-      const status = setSecurity(
-        path,
-        fileObject,
-        ownerAndProtectedDacl,
-        owner,
-        null,
-        dacl,
-        null,
+      const status = Number(
+        setSecurity(
+          path,
+          fileObject,
+          ownerAndProtectedDacl,
+          owner,
+          null,
+          dacl,
+          null,
+        ),
       );
-      return Number(status) === 0;
+      return status === 0;
     },
   };
 }

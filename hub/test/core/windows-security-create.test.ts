@@ -854,10 +854,10 @@ test(
       ["harden-file", { set: "throw" }],
     ] as const;
     for (const [operation, faults] of escaping) {
-      const { run, calls } = fileFake(faults);
-      expect(() => run(operation)).toThrow("Injected");
-      expect(outcome(() => run(operation))).toBe(false);
-      expect(calls).not.toContain("verify");
+      const [thrown, mapped] = [fileFake(faults), fileFake(faults)];
+      expect(() => thrown.run(operation)).toThrow("Injected");
+      expect(outcome(() => mapped.run(operation))).toBe(false);
+      expect([...thrown.calls, ...mapped.calls]).not.toContain("verify");
     }
     const guard = createPathProtection({ platform: "win32" });
     expect(() =>
