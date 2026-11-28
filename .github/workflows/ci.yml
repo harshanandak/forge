@@ -562,6 +562,8 @@ jobs:
         run: bun test hub/test/core/windows-security-helper.integration.test.ts 2>&1 | tee "$RUNNER_TEMP/hub-acl-proof/helper.log"
       - name: Prove the helper switch, its stall kill and its cold start
         run: bun test hub/test/core/protect-helper.integration.test.ts 2>&1 | tee "$RUNNER_TEMP/hub-acl-proof/switch.log"
+      - name: Prove the installed hub's default helper
+        run: node hub/test/installed-protect.fixture.ts 2>&1 | tee "$RUNNER_TEMP/hub-acl-proof/installed-protect.log"
       - name: Publish worker deadline measurements
         if: always()
         run: |
@@ -584,6 +586,7 @@ jobs:
             ${{ runner.temp }}/hub-acl-proof/create-comparison.log
             ${{ runner.temp }}/hub-acl-proof/helper.log
             ${{ runner.temp }}/hub-acl-proof/switch.log
+            ${{ runner.temp }}/hub-acl-proof/installed-protect.log
 
   ci-gate:
     name: CI Gate
