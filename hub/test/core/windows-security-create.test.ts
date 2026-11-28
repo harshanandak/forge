@@ -860,7 +860,7 @@ test.each([
     calls,
   ) => {
     const { run, calls: seen } = fileFake(faults);
-    expect([run(operation), seen]).toEqual([result, [...calls]]);
+    expect([run(operation), seen as string[]]).toEqual([result, [...calls]]);
     for (const row of rows.split(" ")) covered.add(row);
   },
   timeout,
@@ -905,7 +905,7 @@ test(
     ] as const;
     for (const [operation, step, result, calls] of cases) {
       const { run, calls: seen } = fileFake({}, { now: 0, step });
-      expect([run(operation), seen]).toEqual([result, [...calls]]);
+      expect([run(operation), seen as string[]]).toEqual([result, [...calls]]);
     }
   },
   timeout,
