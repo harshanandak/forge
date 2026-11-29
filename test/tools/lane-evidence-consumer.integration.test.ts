@@ -1,5 +1,6 @@
-import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import {
+  cpSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -15,16 +16,45 @@ import { resolveOutside } from "../../src/assembly/providers.ts";
 import type { LeaseRecord } from "../../src/generated/types.ts";
 import { laneCli, laneGit } from "../blocks/l7-work/lane-repository-fixture.ts";
 import { gitFixtureDirectory } from "../fixtures/git-resolution.ts";
-import { cliFixture, expectedContext } from "./lane-step-fixture.ts";
+import {
+  cliFixture,
+  expectedContext,
+  prepareLaneStepRepository,
+} from "./lane-step-fixture.ts";
 
 setDefaultTimeout(60_000);
 const pr = "https://github.com/example/project/pull/7";
 const preload = new URL("./lane-evidence-consumer-fixture.ts", import.meta.url);
 const roots: string[] = [];
+const repositoryTemplates = new Map<string, string>();
+let templatesRoot: string | undefined;
 afterEach(() => {
   for (const root of roots.splice(0))
     rmSync(root, { recursive: true, force: true });
 });
+afterAll(() => {
+  if (templatesRoot) rmSync(templatesRoot, { recursive: true, force: true });
+});
+
+function copyPreparedRepository(key: string): typeof prepareLaneStepRepository {
+  return (root, brief, configure) => {
+    let template = repositoryTemplates.get(key);
+    if (!template) {
+      templatesRoot ??= mkdtempSync(
+        join(tmpdir(), "forge-evidence-templates-"),
+      );
+      template = mkdtempSync(join(templatesRoot, "repo-"));
+      prepareLaneStepRepository(template, brief, configure);
+      repositoryTemplates.set(key, template);
+    }
+    for (const name of ["project", "origin.git", "bin"])
+      cpSync(join(template, name), join(root, name), { recursive: true });
+    const repo = join(root, "project");
+    const origin = join(root, "origin.git");
+    laneGit(["remote", "set-url", "origin", origin], repo);
+    return { repo, origin };
+  };
+}
 
 function setup(
   budgets?: object,
@@ -53,6 +83,7 @@ function setup(
         "lanes: {",
         `lanes: {"autopilot": ${JSON.stringify({ budgets })}, `,
       ) + check,
+    copyPreparedRepository(JSON.stringify({ gate, budgets })),
   );
   const { issue, workspace } = cli.request;
   laneGit(
@@ -60,8 +91,14 @@ function setup(
     workspace,
   );
   const context = expectedContext(cli.request);
-  const show = () => cli.forge(["lane", "show", issue]);
-  const generation = () => (show().lease as { generation: number }).generation;
+  let pinnedGeneration = cli.generation;
+  const show = () => {
+    const lane = cli.forge(["lane", "show", issue]);
+    const lease = lane.lease as LeaseRecord | undefined;
+    if (lease) pinnedGeneration = lease.generation;
+    return lane;
+  };
+  const generation = () => (show().lease as LeaseRecord).generation;
   const { issue: id, ...binding } = context;
   const evidence = (changes: object) =>
     cli.forge([
@@ -72,7 +109,7 @@ function setup(
         ...binding,
         id,
         pr,
-        generation: generation(),
+        generation: pinnedGeneration,
         ...changes,
       }),
     ]);
@@ -102,7 +139,7 @@ function setup(
     const step = {
       kind: gate ? "gate" : "ci-observe",
       pr,
-      generation: generation(),
+      generation: pinnedGeneration,
     };
     const log = join(root, "consumer.log");
     writeFileSync(log, "");
