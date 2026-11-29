@@ -63,7 +63,7 @@ let cliLaunches = 0,
 
 // Label, CLI launches, in-process reads, fake-script validation cases.
 const inventory: [string, number, number, number][] = [
-  ["redacts rejected URL", 2, 0, 0],
+  ["redacts rejected URL", 1, 0, 0],
   ["canonical URL", 2, 0, 0],
   ["MCP initialization", 0, 0, 0],
   ["count three", 3, 0, 0],
@@ -210,29 +210,31 @@ function quiet(since: string) {
   expect(result.stdout).toBe("");
 }
 
-test("the built CLI redacts rejected URL values in property and aggregate diagnostics", () => {
-  const query = "FORGE_FAKE_QUERY_VALUE";
-  const userinfo = "FORGE_FAKE_USERINFO_VALUE";
-  const examples = [
-    [
-      { url: `https://github.com/org/repo/pull/7?token=${query}` },
-      "pattern",
-      query,
-    ],
-    [
-      { pr: 7, url: `https://user:${userinfo}@github.com/org/repo/pull/7` },
-      "oneOf",
-      userinfo,
-    ],
-  ] as const;
-  for (const [input, keyword, sentinel] of examples) {
+const querySentinel = "FORGE_FAKE_QUERY_VALUE";
+const userinfoSentinel = "FORGE_FAKE_USERINFO_VALUE";
+for (const [input, keyword, sentinel] of [
+  [
+    { url: `https://github.com/org/repo/pull/7?token=${querySentinel}` },
+    "pattern",
+    querySentinel,
+  ],
+  [
+    {
+      pr: 7,
+      url: `https://user:${userinfoSentinel}@github.com/org/repo/pull/7`,
+    },
+    "oneOf",
+    userinfoSentinel,
+  ],
+] as const) {
+  test(`the built CLI redacts rejected URL in ${keyword} diagnostics`, () => {
     const result = runState("--input", JSON.stringify(input));
     expect(result.status).toBe(6);
     expect(result.stdout).toContain('"code":"INPUT_INVALID"');
     expect(result.stdout).toContain(`"keyword":"${keyword}"`);
     expect(result.stdout + result.stderr).not.toContain(sentinel);
-  }
-});
+  });
+}
 
 test("the built CLI accepts a canonical URL with pins and refuses competing selectors", () => {
   scenario({ addressed: true });
@@ -989,4 +991,4 @@ test("large bodies stay outside captured metadata and one thousand threads keep 
 });
 
 // Registration includes all loop cases even in focused runs.
-if (cases !== 36) throw new Error(`Expected 36 pr-state cases, got ${cases}`);
+if (cases !== 37) throw new Error(`Expected 37 pr-state cases, got ${cases}`);
