@@ -1,0 +1,315 @@
+import { expect, mock } from "bun:test";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import * as processAdapter from "../../src/adapters/process/index.ts";
+import * as projectFiles from "../../src/adapters/fs/project-files.ts";
+import type { LaneStepContext } from "../../tools/lane-step-contract.ts";
+import * as surface from "../../src/surface/dispatch.ts";
+import { laneCli, laneGit } from "../blocks/l7-work/lane-repository-fixture.ts";
+
+const repo = process.cwd();
+const root = join(repo, "..");
+const { fault, context, pr, generation, bucket } = JSON.parse(
+  readFileSync(join(root, "consumer.json"), "utf8"),
+) as {
+  fault: string;
+  context: LaneStepContext;
+  pr: string;
+  generation: number;
+  bucket: string;
+};
+const { issue, workspace, head, branch } = context;
+const emit = (event: string, data?: unknown) =>
+  appendFileSync(
+    join(root, "consumer.log"),
+    JSON.stringify({ event, data }) + "\n",
+  );
+const { dispatch, record } = surface;
+const { createProcessPort } = processAdapter;
+const { nodeProjectFiles } = projectFiles;
+await mock.module("../../src/adapters/fs/project-files.ts", () => ({
+  ...projectFiles,
+  nodeProjectFiles(...args: Parameters<typeof nodeProjectFiles>) {
+    const files = nodeProjectFiles(...args);
+    return {
+      ...files,
+      read(path: string, max: number) {
+        if (path === ".worktrees/briefs/lane.md") emit("brief");
+        return files.read(path, max);
+      },
+    };
+  },
+}));
+
+function inject(kind: string) {
+  switch (kind) {
+    case "head":
+      laneGit(["commit", "--allow-empty", "-m", "Move HEAD"], workspace);
+      expect(laneGit(["rev-parse", "HEAD"], workspace)).not.toBe(head);
+      break;
+    case "branch":
+      laneGit(["switch", "-c", "feat/elsewhere"], workspace);
+      expect(laneGit(["branch", "--show-current"], workspace)).toBe(
+        "feat/elsewhere",
+      );
+      break;
+    case "dirty":
+      writeFileSync(join(workspace, "dirty"), "dirty");
+      expect(laneGit(["status", "--porcelain"], workspace)).toBe("?? dirty");
+      break;
+    case "workspace": {
+      const path = join(repo, ".git", "forge-lanes.json");
+      const lanes = JSON.parse(readFileSync(path, "utf8")) as [
+        { worktree: string },
+      ];
+      lanes[0].worktree = repo;
+      writeFileSync(path, JSON.stringify(lanes));
+      expect(JSON.parse(readFileSync(path, "utf8"))).toEqual(lanes);
+      break;
+    }
+    case "stop":
+    case "release":
+    case "holder": {
+      const env = { FORGE_DEVICE_ID: "lane-step-fixture" };
+      const cli = (args: string[], who = "lane-step-builder") => {
+        const result = laneCli(root, repo, args, who, env);
+        expect(result.ok, JSON.stringify(result.error)).toBe(true);
+        return result.result;
+      };
+      if (kind === "stop")
+        expect(cli(["lane", "stop", issue]).stopped).toBe(issue);
+      else {
+        cli(["issue", "release", issue]);
+        expect(cli(["issue", "show", issue]).lease).toBeUndefined();
+        if (kind === "holder")
+          expect(cli(["issue", "claim", issue], "other").generation).toBe(
+            generation + 1,
+          );
+      }
+      break;
+    }
+    case "expired": {
+      const clock = Date.now;
+      Date.now = () => clock() + 7_200_000;
+      break;
+    }
+    case "brief":
+      writeFileSync(join(repo, ".worktrees/briefs/lane.md"), "Replaced");
+      break;
+    case "pr":
+      prMoved = true;
+      break;
+    default:
+      return;
+  }
+  emit("injected", kind);
+}
+
+let prMoved = false;
+let identities = 0;
+function github(
+  args: readonly string[],
+  env: Readonly<Record<string, string>>,
+) {
+  if (args.includes("repos/example/project/pulls/7")) {
+    emit("identity", args);
+    expect(args).toContain("github.com");
+    expect(env.GH_HOST).toBe("github.com");
+    if (++identities === 1 && fault.startsWith("before-"))
+      inject(fault.slice(7));
+    return {
+      url: fault === "url" ? pr.replace("project", "elsewhere") : pr,
+      number: fault === "number" ? 8 : 7,
+      state: fault === "closed" ? "closed" : "open",
+      draft: fault === "draft",
+      merged: false,
+      baseRepo: fault === "base" ? "foreign/base" : "example/project",
+      headRepo: fault === "fork" ? "foreign/project" : "example/project",
+      head: prMoved ? "d".repeat(40) : head,
+      branch: fault === "branch" ? branch + "-other" : branch,
+    };
+  }
+  emit("github", { host: env.GH_HOST, repo: env.GH_REPO });
+  const url =
+    env.GH_HOST === "github.com" && env.GH_REPO === "example/project"
+      ? pr
+      : "https://foreign.example/foreign/project/pull/7";
+  if (args.includes("headRefOid,state"))
+    return {
+      headRefOid: head,
+      state: "OPEN",
+    };
+  if (args[1] === "view")
+    return {
+      url,
+      head,
+      base: head,
+      baseName: "main",
+      state: "OPEN",
+      mergeable: "MERGEABLE",
+      merge: "CLEAN",
+      review: "",
+      draft: false,
+      remarks: [],
+    };
+  if (args.some((arg) => arg.includes("statusCheckRollup"))) {
+    expect(args).toContain(`head=${head}`);
+    const nodes = bucket
+      ? [
+          {
+            __typename: "CheckRun",
+            databaseId: 1,
+            name: "build",
+            status: bucket === "pending" ? "QUEUED" : "COMPLETED",
+            conclusion: bucket === "fail" ? "FAILURE" : "SUCCESS",
+            isRequired: true,
+          },
+        ]
+      : [];
+    return {
+      data: {
+        repository: {
+          object: {
+            oid: head,
+            statusCheckRollup: {
+              contexts: {
+                totalCount: nodes.length,
+                nodes,
+                pageInfo: { hasNextPage: false, endCursor: null },
+              },
+            },
+          },
+        },
+      },
+    };
+  }
+  if (args.some((arg) => arg.includes("reviewThreads(")))
+    return { viewer: "fixture", queued: false, ids: [], more: false };
+  if (args.some((arg) => arg.includes("commits(first:100")))
+    return { commits: [], more: false };
+  if (args[1] === "graphql")
+    return { summaries: [], more: false, cursor: null };
+  return [];
+}
+
+await mock.module("../../src/adapters/process/index.ts", () => ({
+  ...processAdapter,
+  createProcessPort(options: Parameters<typeof createProcessPort>[0]) {
+    const port = createProcessPort(options);
+    return {
+      ...port,
+      resolve: (name: string, env: Record<string, string>) =>
+        name === "gh"
+          ? { kind: "resolved", path: join(root, "gh") }
+          : port.resolve(name, env),
+      async run(...args: Parameters<typeof port.run>) {
+        const [executable, argv, options] = args;
+        if (executable.path === join(root, "gh")) {
+          const stdout = JSON.stringify(github(argv, options.env));
+          return {
+            stdout,
+            stderr: "",
+            durationMs: 1,
+            exitCode: 0,
+            signal: null,
+            timedOut: false,
+            truncated: false,
+          };
+        }
+        if (argv[0] === "-e" || !/[/\\]git(?:\.exe)?$/i.test(executable.path))
+          emit("launch");
+        else emit("git", argv.some((a) => a === "status") ? "status" : "read");
+        return port.run(...args);
+      },
+    };
+  },
+}));
+
+let racing = false;
+let phase = "";
+await mock.module("../../src/surface/dispatch.ts", () => ({
+  ...surface,
+  async dispatch(...args: Parameters<typeof dispatch>) {
+    const [, op, input, options] = args;
+    const data = record(input);
+    const transition =
+      typeof data?.transition === "string" ? data.transition : "";
+    emit(op, { input, generation: options.context?.leaseGeneration });
+    if (fault === "race" && transition === "reserve" && !racing) {
+      racing = true;
+      const { consume } = await import("../../tools/lane-step.ts");
+      const result = await consume({
+        context,
+        step: { kind: "ci-observe", pr, generation },
+      });
+      emit("opponent", result);
+    }
+    const response = await dispatch(...args);
+    if (transition && response.ok) {
+      phase = transition;
+      emit("committed", record(response.result)?.revision);
+      if (fault === "lost-" + transition)
+        throw new Error("synthetic lost reply");
+    }
+    if (
+      op.endsWith(".show") &&
+      record(response.ok && response.result)?.evidence
+    ) {
+      const lane = record(response.ok && response.result)!;
+      const evidence = record(lane.evidence)!;
+      if (phase && fault === "missing-" + phase) {
+        const { evidence: _removed, ...result } = lane;
+        return { ...response, result };
+      }
+      if (phase && fault === "altered-" + phase) {
+        const value = { ...record(evidence.value), actions: 99 };
+        return {
+          ...response,
+          result: { ...lane, evidence: { ...evidence, value } },
+        };
+      }
+      const hook = phase === "reserve" ? "pre-effect-" : "post-settle-";
+      if (phase && fault.startsWith(hook)) inject(fault.slice(hook.length));
+    }
+    if (op === "pr.state" && fault.startsWith("post-observe-"))
+      inject(fault.slice(13));
+    if (op === "pr.state" && fault === "null")
+      return { ...response, result: null };
+    if (op === "pr.state" && fault === "malformed")
+      return { ...response, result: { head } };
+    if (op === "pr.state" && fault === "result-head" && response.ok)
+      return {
+        ...response,
+        result: { ...record(response.result), head: "d".repeat(40) },
+      };
+    return response;
+  },
+}));
+
+if (fault === "probe") {
+  const { createProcessPort: wrapped } =
+    await import("../../src/adapters/process/index.ts");
+  const port = wrapped({
+    supervision: {
+      cleanupTimeoutMs: 5000,
+      pollIntervalMs: 25,
+      drainTimeoutMs: 250,
+      maxConcurrent: 1,
+    },
+  });
+  const result = await port.run(
+    { kind: "resolved", path: process.execPath },
+    ["-e", ""],
+    {
+      cwd: repo,
+      env: Object.fromEntries(
+        Object.entries(process.env).filter(
+          (row): row is [string, string] => row[1] !== undefined,
+        ),
+      ),
+      timeoutMs: 10_000,
+      maxOutputBytes: 4096,
+    },
+  );
+  expect(result.exitCode).toBe(0);
+}

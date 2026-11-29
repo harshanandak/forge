@@ -1,0 +1,419 @@
+import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
+import {
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { laneGit } from "../blocks/l7-work/lane-repository-fixture.ts";
+import { cliFixture, expectedContext } from "./lane-step-fixture.ts";
+
+setDefaultTimeout(60_000);
+const pr = "https://github.com/example/project/pull/7";
+const preload = new URL("./lane-evidence-consumer-fixture.ts", import.meta.url);
+const roots: string[] = [];
+afterEach(() => {
+  for (const root of roots.splice(0))
+    rmSync(root, { recursive: true, force: true });
+});
+
+function setup(budgets?: object) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "forge-ci-observe-")));
+  roots.push(root);
+  const check =
+    "  check:\n    source: { builtin: forge/check }\n    bind: { state: core }\n    config: { commands: {}, environment: [GH_REPO] }\n";
+  const cli = cliFixture(
+    root,
+    (config) =>
+      config.replace(
+        "idPrefix: sample",
+        `idPrefix: sample, autopilot: ${JSON.stringify({ budgets })}`,
+      ) + check,
+  );
+  const { issue, workspace } = cli.request;
+  laneGit(
+    ["remote", "set-url", "origin", "https://github.com/example/project.git"],
+    workspace,
+  );
+  const context = expectedContext(cli.request);
+  const show = () => cli.forge(["lane", "show", issue]);
+  const generation = () => (show().lease as { generation: number }).generation;
+  const { issue: id, ...binding } = context;
+  const evidence = (changes: object) =>
+    cli.forge([
+      "lane",
+      "evidence",
+      "--input",
+      JSON.stringify({
+        ...binding,
+        id,
+        pr,
+        generation: generation(),
+        ...changes,
+      }),
+    ]);
+  const seed = (kind: string, result?: string, head = context.head) => {
+    const reserve = evidence({
+      kind,
+      head,
+      transition: "reserve",
+      expectRevision: 0,
+    });
+    if (result)
+      evidence({
+        kind,
+        head,
+        result,
+        transition: "settle",
+        reservation: 1,
+        expectRevision: reserve.revision,
+      });
+  };
+  async function run(fault = "", bucket = "pass", input?: unknown) {
+    const step = { kind: "ci-observe", pr, generation: generation() };
+    const log = join(root, "consumer.log");
+    writeFileSync(log, "");
+    writeFileSync(
+      join(root, "consumer.json"),
+      JSON.stringify({
+        fault,
+        context,
+        pr,
+        generation: step.generation,
+        bucket,
+      }),
+    );
+    const output = await cli.run(
+      input ?? { context, step },
+      ["--preload", fileURLToPath(preload)],
+      ["consume"],
+      cli.repo,
+      {
+        GH_REPO: "foreign/project",
+        GH_HOST: "foreign.example",
+      },
+    );
+    const result = JSON.parse(output.stdout) as Record<string, unknown>;
+    const events = readFileSync(log, "utf8")
+      .trim()
+      .split("\n")
+      .filter(Boolean)
+      .map((row) => JSON.parse(row) as { event: string; data?: unknown });
+    const data = (name: string) =>
+      events.filter((e) => e.event === name).map((e) => e.data);
+    return { result, exit: output.exitCode, data };
+  }
+  return { cli, context, show, generation, seed, run };
+}
+
+type Run = Awaited<ReturnType<ReturnType<typeof setup>["run"]>>;
+function refused(out: Run, stage: string, code: string, next = "stop") {
+  expect(out.result).toMatchObject({ status: "refused", stage, code, next });
+  expect(out.exit).toBe(2);
+  expect(out.data("launch")).toEqual([]);
+}
+
+function writes(out: Run) {
+  return out.data("lane.evidence").map((row) => {
+    const { input, generation } = row as {
+      input: Record<string, unknown>;
+      generation: number;
+    };
+    expect(input.generation).toBe(generation);
+    return input;
+  });
+}
+
+test.each([
+  ["pass", "ready"],
+  ["pending", "waiting"],
+  ["", "waiting"],
+  ["fail", "blocked"],
+])(
+  "ci-observe settles one native observation with checks %j",
+  async (bucket, observation) => {
+    const f = setup();
+    const out = await f.run("before-brief", bucket);
+    expect(out.result).toEqual({
+      status: "ci-observed",
+      pr,
+      head: f.context.head,
+      observation,
+      reservation: 1,
+      revision: 2,
+    });
+    expect(out.exit).toBe(0);
+    expect(out.data("pr.state")).toEqual([
+      { input: { url: pr, head: f.context.head, branch: f.context.branch } },
+    ]);
+    expect(out.data("github").length).toBeGreaterThan(0);
+    for (const binding of out.data("github"))
+      expect(binding).toEqual({ host: "github.com", repo: "example/project" });
+    expect(out.data("injected")).toEqual(["brief"]);
+    expect(out.data("brief")).toHaveLength(1);
+    expect(out.data("launch")).toEqual([]);
+    expect(out.data("identity")).toHaveLength(6);
+    expect(writes(out)).toMatchObject([
+      { transition: "reserve", expectRevision: 0, generation: f.generation() },
+      {
+        transition: "settle",
+        expectRevision: 1,
+        reservation: 1,
+        result: "observed",
+      },
+    ]);
+    expect(f.show().evidence).toMatchObject({
+      revision: 2,
+      value: {
+        phase: "settled",
+        actions: 1,
+        reviewRounds: 0,
+        ciFixRounds: 0,
+        result: "observed",
+      },
+    });
+  },
+);
+
+test("closed action refuses before discovery with an armed launch observer", async () => {
+  const f = setup();
+  const { context } = f;
+  const valid = { kind: "ci-observe", pr, generation: f.generation() };
+  const probe = await f.run("probe", "", {
+    context,
+    step: { ...valid, argv: ["invalid"] },
+  });
+  expect(probe.data("launch")).toEqual([undefined]);
+  for (const extra of [
+    { result: "PASS" },
+    { env: { GH_REPO: "otro" } },
+    { action: {} },
+    { argv: [] },
+  ]) {
+    const out = await f.run("", "", { context, step: { ...valid, ...extra } });
+    expect(out.result).toMatchObject({
+      status: "refused",
+      code: "INPUT_INVALID",
+    });
+    expect(out.exit).toBe(2);
+    for (const event of ["git", "issue.show", "identity", "launch", "brief"])
+      expect(out.data(event)).toEqual([]);
+  }
+  const missing = await f.run("", "", {
+    context,
+    step: { kind: valid.kind, pr },
+  });
+  expect(missing.result).toMatchObject({
+    status: "refused",
+    code: "INPUT_INVALID",
+  });
+  expect(missing.data("git")).toEqual([]);
+});
+
+test.each([
+  ["url", "pr"],
+  ["number", "pr"],
+  ["base", "pr"],
+  ["fork", "pr"],
+  ["branch", "pr"],
+  ["draft", "pr"],
+  ["closed", "pr"],
+  ["origin", "pr.origin"],
+  ["push-origin", "pr.origin"],
+])("ci-observe refuses %s PR identity before reserve", async (fault, field) => {
+  const f = setup();
+  const workspace = f.context.workspace;
+  if (fault === "origin" || fault === "push-origin")
+    laneGit(
+      [
+        "remote",
+        "set-url",
+        ...(fault === "push-origin" ? ["--push"] : []),
+        "origin",
+        "https://github.com/foreign/project.git",
+      ],
+      workspace,
+    );
+  const out = await f.run(fault);
+  refused(out, "pr-preflight", "PR_IDENTITY_MISMATCH");
+  expect(out.result.field).toBe(field);
+  expect(out.data("identity")).toHaveLength(field === "pr.origin" ? 0 : 1);
+  expect(writes(out)).toEqual([]);
+  expect(out.data("pr.state")).toEqual([]);
+  expect(f.show().evidence).toBeUndefined();
+});
+
+test.each([
+  ["head", "CONTEXT_MISMATCH", "head"],
+  ["branch", "CONTEXT_MISMATCH", "branch"],
+  ["dirty", "WORKTREE_DIRTY", "workspace"],
+  ["workspace", "CONTEXT_MISMATCH", "workspace"],
+  ["stop", "LANE_STOPPED", "control"],
+  ["release", "LEASE_NOT_HELD", "lease"],
+  ["holder", "LEASE_NOT_HELD", "lease"],
+  ["expired", "LEASE_EXPIRED", "lease"],
+])(
+  "ci-observe rechecks %s immediately before reserve",
+  async (fault, code, field) => {
+    const f = setup();
+    const out = await f.run("before-" + fault);
+    refused(out, "reserve", code);
+    expect(out.result.field).toBe(field);
+    expect(out.data("injected")).toEqual([fault]);
+    expect(writes(out)).toEqual([]);
+    expect(out.data("pr.state")).toEqual([]);
+    expect(f.show().evidence).toBeUndefined();
+  },
+);
+
+test("ci-observe refuses a stale pinned generation", async () => {
+  const f = setup();
+  const out = await f.run("", "", {
+    context: f.context,
+    step: { kind: "ci-observe", pr, generation: f.generation() + 1 },
+  });
+  refused(out, "authority", "LEASE_STALE");
+  expect(out.data("lane.show")).toHaveLength(1);
+  expect(writes(out)).toEqual([]);
+  expect(f.show().evidence).toBeUndefined();
+});
+
+test.each([
+  ["calls", "ci-observe", "observed"],
+  ["reviewRounds", "gate", "PASS"],
+  ["ciFixRounds", "reserve-fix", "reserved"],
+  ["activeHours", "ci-observe", "observed"],
+])(
+  "ci-observe pauses at an exhausted %s budget",
+  async (budget, kind, result) => {
+    const f = setup({ [budget]: budget === "activeHours" ? 0.00001 : 1 });
+    f.seed(kind, result);
+    const before = f.show().evidence;
+    const out = await f.run();
+    refused(out, "reserve", "INPUT_CONFLICT", "paused");
+    expect(writes(out)).toMatchObject([
+      { transition: "reserve", expectRevision: 2 },
+    ]);
+    expect(out.data("pr.state")).toEqual([]);
+    expect(f.show().evidence).toEqual(before);
+  },
+);
+
+test("ci-observe settles its last allowed call", async () => {
+  const f = setup({ calls: 1 });
+  const out = await f.run();
+  expect(out.result.status).toBe("ci-observed");
+  expect(out.data("committed")).toEqual([1, 2]);
+  expect(f.show().evidence).toMatchObject({
+    revision: 2,
+    value: { actions: 1, phase: "settled" },
+  });
+});
+
+test.each(["same", "head", "kind", "generation"])(
+  "ci-observe refuses pending evidence with %s binding",
+  async (fault) => {
+    const f = setup();
+    f.seed(
+      fault === "kind" ? "gate" : "ci-observe",
+      undefined,
+      fault === "head" ? "a".repeat(40) : f.context.head,
+    );
+    const before = f.show().evidence;
+    if (fault === "generation") {
+      const generation = f.generation();
+      f.cli.forge(["issue", "release", f.context.issue]);
+      f.cli.forge(["issue", "claim", f.context.issue]);
+      expect(f.generation()).toBe(generation + 1);
+    }
+    const out = await f.run();
+    refused(out, "authority", "INPUT_CONFLICT", "reconcile-pending");
+    expect(writes(out)).toEqual([]);
+    expect(out.data("pr.state")).toEqual([]);
+    expect(f.show().evidence).toEqual(before);
+  },
+);
+
+test.each([
+  ["pre-effect-head", "pre-effect", "CONTEXT_MISMATCH", 0, 1],
+  ["pre-effect-pr", "pre-effect", "PR_IDENTITY_MISMATCH", 0, 1],
+  ["pre-effect-release", "pre-effect", "LEASE_NOT_HELD", 0, 1],
+  ["pre-effect-stop", "pre-effect", "LANE_STOPPED", 0, 1],
+  ["post-observe-head", "settle", "CONTEXT_MISMATCH", 1, 1],
+  ["post-observe-release", "settle", "LEASE_NOT_HELD", 1, 1],
+  ["post-observe-stop", "settle", "LANE_STOPPED", 1, 1],
+  ["post-settle-head", "readback", "CONTEXT_MISMATCH", 1, 2],
+  ["post-settle-release", "readback", "LEASE_NOT_HELD", 1, 2],
+])(
+  "ci-observe withholds handback after %s",
+  async (fault, stage, code, operations, revision) => {
+    const f = setup();
+    const out = await f.run(fault);
+    refused(out, stage, code, "reconcile-pending");
+    expect(out.data("injected")).toEqual([fault.split("-").at(-1)]);
+    expect(out.data("pr.state")).toHaveLength(operations);
+    expect(writes(out)).toHaveLength(revision);
+    expect(f.show().evidence).toMatchObject({
+      revision,
+      value: { phase: revision === 1 ? "reserved" : "settled", reservation: 1 },
+    });
+  },
+);
+
+test.each([
+  ["lost-reserve", "reserve", 1],
+  ["missing-reserve", "pre-effect", 1],
+  ["altered-reserve", "pre-effect", 1],
+  ["lost-settle", "settle", 2],
+  ["altered-settle", "readback", 2],
+  ["missing-settle", "readback", 2],
+])(
+  "ci-observe preserves committed state on %s",
+  async (fault, stage, revision) => {
+    const f = setup();
+    const out = await f.run(fault);
+    refused(out, stage, "EVIDENCE_UNCERTAIN", "reconcile-pending");
+    expect(out.data("pr.state")).toHaveLength(revision - 1);
+    expect(writes(out)).toHaveLength(revision);
+    expect(out.data("committed").at(-1)).toBe(revision);
+    expect(f.show().evidence).toMatchObject({
+      revision,
+      value: { reservation: 1, actions: 1 },
+    });
+  },
+);
+
+test.each(["null", "malformed", "result-head"])(
+  "ci-observe leaves a pending record for %s observation",
+  async (fault) => {
+    const f = setup();
+    const out = await f.run(fault);
+    refused(out, "observe", "OBSERVATION_INVALID", "reconcile-pending");
+    expect(out.data("pr.state")).toHaveLength(1);
+    expect(writes(out)).toHaveLength(1);
+    expect(f.show().evidence).toMatchObject({
+      revision: 1,
+      value: { phase: "reserved" },
+    });
+  },
+);
+
+test("ci-observe does not retry a lost CAS race on a positive revision", async () => {
+  const f = setup();
+  f.seed("ci-observe", "observed");
+  const out = await f.run("race");
+  refused(out, "reserve", "REVISION_CONFLICT");
+  expect(out.data("opponent")).toMatchObject([
+    { status: "ci-observed", revision: 4 },
+  ]);
+  expect(writes(out).map((input) => input.expectRevision)).toEqual([2, 2, 3]);
+  expect(out.data("pr.state")).toHaveLength(1);
+  expect(f.show().evidence).toMatchObject({
+    revision: 4,
+    value: { actions: 2, reservation: 2, phase: "settled" },
+  });
+});

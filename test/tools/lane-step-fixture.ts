@@ -69,9 +69,19 @@ export function expectedContext(request: InspectRequest) {
   };
 }
 
-export function cliFixture(root: string) {
+export function cliFixture(
+  root: string,
+  configure?: (config: string) => string,
+) {
   const relativeBrief = ".worktrees/briefs/lane.md";
   const { repo } = laneRepository(root, relativeBrief);
+  if (configure) {
+    const path = join(repo, ".forge/config.yaml");
+    writeFileSync(path, configure(readFileSync(path, "utf8")));
+    laneGit(["add", ".forge/config.yaml"], repo);
+    laneGit(["commit", "-m", "Configure observation"], repo);
+    laneGit(["push", "origin", "main"], repo);
+  }
   const session = "lane-step-builder";
   const device = "lane-step-fixture";
   const forge = (args: string[]) => {
@@ -144,6 +154,7 @@ export function cliFixture(root: string) {
     args: string[] = [],
     command = ["inspect"],
     cwd = repo,
+    overrides: Record<string, string> = {},
   ) =>
     proc.run(
       { kind: "resolved", path: process.execPath },
@@ -154,7 +165,7 @@ export function cliFixture(root: string) {
       ],
       {
         cwd,
-        env,
+        env: { ...env, ...overrides },
         stdin: JSON.stringify(input),
         timeoutMs: 20_000,
         maxOutputBytes: 16_384,
