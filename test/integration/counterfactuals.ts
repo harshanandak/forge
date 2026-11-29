@@ -74,11 +74,19 @@ export const firstSliceMutations: readonly FirstSliceMutation[] = [
   },
   {
     file: "src/assembly/index.js",
-    from: "const namespace = current.blocks.get(instance).manifest.id;",
-    to: "if (context.variant !== 'project') continue; const namespace = current.blocks.get(instance).manifest.id;",
+    from: "namespace ??= selectStateNamespace(",
+    to: "if (context.variant !== 'project') continue; namespace ??= selectStateNamespace(",
     mode: "bindings",
     fixture: "review-two",
     evidence: "required service must be available",
+  },
+  {
+    file: "src/assembly/state-namespace.js",
+    from: "return `~copy/report/${hex}`;",
+    to: "return id;",
+    mode: "report-namespace",
+    fixture: "review-two",
+    evidence: "packed report probe exposed legacy report sentinel",
   },
   {
     file: "src/assembly/state.js",

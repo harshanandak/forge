@@ -938,6 +938,39 @@ try {
     );
     finished();
   }
+  if (mode === "all" || mode === "report-namespace") {
+    const root = join(work, "report-namespace");
+    const path = join(root, "probe");
+    const manifest = block(path, "inspect");
+    const legacy = "forge/report";
+    manifest.id = legacy;
+    manifest.requires = [{ slot: "records", interface: "forge.state@1" }];
+    manifest.operations["inspect.echo"].context = "device";
+    rewrite(path, "forge.block.json", manifest);
+    writeFileSync(
+      join(path, "index.cjs"),
+      'module.exports={"inspect.echo":({services:{records}})=>({value:records.get("row")?.value??null})};',
+    );
+    const state = LocalState.deviceRecords(join(root, "device"));
+    const sentinel = "legacy report sentinel";
+    try {
+      const owner = await state.open(true);
+      const actor = { kind: "human", id: "seed" };
+      owner.put(legacy, "row", sentinel, actor, { expectRevision: 0 });
+    } finally {
+      await state.close();
+    }
+    const { digest } = cli(root, ["block", "add", "./probe"]).result;
+    cli(root, ["block", "admit", digest]);
+    const { value } = cli(root, ["inspect", "echo", "--input", "{}"]).result;
+    assert.notEqual(
+      value,
+      sentinel,
+      "packed report probe exposed legacy report sentinel",
+    );
+    assert.equal(value, null);
+    console.log("PASS report-namespace: admitted path copy has private state");
+  }
   if (mode === "all" || mode === "lifetime") {
     const finished = phase("lifetime");
     await lifetime();

@@ -2,7 +2,12 @@ import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { LocalState } from "../../src/assembly/state.ts";
-import { done, openHarness } from "../blocks/memory/lib.ts";
+import {
+  done,
+  openHarness,
+  stateRows,
+  type Harness,
+} from "../blocks/memory/lib.ts";
 import { relay } from "../fixtures/owner-approval.ts";
 
 setDefaultTimeout(30_000);
@@ -12,23 +17,23 @@ const builtin = "~builtin/forge-report-v1";
 const actor = { kind: "human", id: "report-test" } as const;
 const empty = { record: null, list: [], history: [], events: [] };
 
-function stage(root: string, version: number) {
+function stage(root: string, version: number, label = "first") {
   const path = join(root, "report-probe");
-  mkdirSync(path);
-  const operations = {
-    "inspect.list": {
-      input: "value.json",
-      output: "value.json",
-      context: "device",
-      timeoutMs: 10_000,
-      effects: [],
-      idempotent: true,
-      callers: ["human", "agent"],
-      stability: "experimental",
-    },
+  mkdirSync(path, { recursive: true });
+  const write = (file: string, contents: string) =>
+    writeFileSync(join(path, file), contents);
+  const operation = {
+    input: "value.json",
+    output: "value.json",
+    context: "device",
+    timeoutMs: 10_000,
+    effects: [],
+    idempotent: true,
+    callers: ["human", "agent"],
+    stability: "experimental",
   };
-  writeFileSync(
-    join(path, "forge.block.json"),
+  write(
+    "forge.block.json",
     JSON.stringify({
       schemaVersion: "forge.block/1",
       id: legacy,
@@ -37,53 +42,111 @@ function stage(root: string, version: number) {
       profile: "trusted-action/v2",
       entry: "index.cjs",
       docs: "docs.json",
-      requires: [{ slot: "records", interface: `forge.state@${version}` }],
-      operations,
+      requires: [
+        { slot: "records", interface: `forge.state@${version}` },
+        { slot: "levels", interface: `forge.project-state@${version}` },
+      ],
+      operations: {
+        "inspect.list": operation,
+        "inspect.save": {
+          ...operation,
+          effects: ["inspect:write"],
+          idempotent: false,
+        },
+      },
     }),
   );
-  writeFileSync(join(path, "value.json"), "{}");
-  writeFileSync(
-    join(path, "docs.json"),
-    '{"operations":{"inspect.list":{"title":"Inspect","summary":"Inspect report state."}}}',
+  write("value.json", "{}");
+  write(
+    "docs.json",
+    '{"operations":{"inspect.list":{"title":"Inspect","summary":"Inspect report state."},"inspect.save":{"title":"Save","summary":"Write a report marker."}}}',
   );
-  writeFileSync(
-    join(path, "index.cjs"),
-    `module.exports={"inspect.list":async({services:{records:s}})=>{
+  write(
+    "index.cjs",
+    `module.exports={"inspect.list":async({input,services:{records,levels}})=>{
+    const s=input.peer?(await levels.peer(input.peer)).state:input.project?(await levels.project()).state:records;
     const record=(await s.get("row"))?.value??null;
     const rows=s.list?s.list():await s.range({limit:10});
     const history=await s.history({key:"row",limit:10});
-    return {record,list:rows.map(r=>r.value),history:history.length?[history[0].data]:[],
-      events:s.events?s.events("row").map(e=>e.data):[]};
+    return {record,list:rows.map(r=>r.value),history:history.map(e=>e.data),events:s.events?s.events("row").map(e=>e.data):[]};
+  },"inspect.save":async({services:{records,levels}})=>{
+    const project=await levels.project();
+    await records.put("row","${label} device",{expectRevision:0});
+    await project.state.put("row","${label} project",{expectRevision:0});
+    return project.identity.id;
   }};`,
   );
 }
 
+async function seed(state: LocalState) {
+  try {
+    const owner = (await state.open(true))!;
+    for (const [namespace, value] of [
+      [legacy, "legacy report sentinel"],
+      [builtin, "built-in report sentinel"],
+    ] as const)
+      owner.put(namespace, "row", value, actor, { expectRevision: 0 });
+  } finally {
+    await state.close();
+  }
+}
+
+async function add(h: Harness, alreadyAdmitted = false) {
+  const result = done(
+    await h.call("block.add", { path: "./report-probe" }),
+  ) as {
+    digest: string;
+    admitted: boolean;
+  };
+  expect(result.admitted).toBe(alreadyAdmitted);
+  if (!alreadyAdmitted)
+    done(await relay(h.call.bind(h), "block.admit", { digest: result.digest }));
+  return result.digest;
+}
+
+const inspect = async (h: Harness, input: object = {}) =>
+  done(await h.call("inspect.list", input, { caller: "agent" }));
+
 for (const version of [1, 2])
-  test(`an admitted report copy cannot see report state over v${version}`, async () => {
+  test(`report copies scope device, project and peer state over v${version}`, async () => {
     const h = await openHarness([]);
-    const state = LocalState.deviceRecords(h.deviceRoot);
     try {
-      const owner = (await state.open(true))!;
-      owner.put(legacy, "row", "legacy report sentinel", actor, {
-        expectRevision: 0,
-      });
-      owner.put(builtin, "row", "built-in report sentinel", actor, {
-        expectRevision: 0,
-      });
-      await state.close();
+      await seed(LocalState.deviceRecords(h.deviceRoot));
       stage(h.root, version);
-      const added = done(
-        await h.call("block.add", { path: "./report-probe" }),
-      ) as { digest: string; admitted: boolean };
-      expect(added.admitted).toBe(false);
-      done(
-        await relay(h.call.bind(h), "block.admit", { digest: added.digest }),
-      );
-      expect(
-        done(await h.call("inspect.list", {}, { caller: "agent" })),
-      ).toEqual(empty);
+      const digest = await add(h);
+      expect(await inspect(h)).toEqual(empty);
+      const grant = { digest, effects: ["inspect:write"] };
+      done(await relay(h.call.bind(h), "config.grant", grant));
+      const peer = done(await h.call("inspect.save", {}));
+      const project = join(h.root, ".forge", "state.sqlite");
+      await seed(new LocalState(project));
+      const visible = (value: string) => ({
+        record: value,
+        list: [value],
+        history: [value],
+        events: version === 1 ? [value] : [],
+      });
+      const projectMarker = visible("first project");
+      expect(await inspect(h, { project: true })).toEqual(projectMarker);
+      const device = { deviceRoot: h.deviceRoot };
+      const other = await openHarness([], {}, device);
+      try {
+        stage(other.root, version);
+        expect(await add(other, true)).toBe(digest);
+        expect(await inspect(other)).toEqual(visible("first device"));
+        expect(await inspect(other, { peer })).toEqual(projectMarker);
+        stage(other.root, version, "second");
+        expect(await add(other)).not.toBe(digest);
+        expect(await inspect(other)).toEqual(empty);
+        expect(await inspect(other, { peer })).toEqual(empty);
+      } finally {
+        await other.close();
+      }
+      for (const path of [project, join(h.deviceRoot, "records.sqlite")])
+        expect((await stateRows(path, legacy)).map((row) => row.value)).toEqual(
+          ["legacy report sentinel"],
+        );
     } finally {
-      await state.close();
       await h.close();
     }
   });

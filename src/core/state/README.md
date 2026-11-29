@@ -21,6 +21,36 @@ store at writable initialization and refuse marked snapshots on restore.
 To downgrade, restore a pre-upgrade backup with the older binary. Keep
 the marker on stores that have used the new format.
 
+### Report storage identity
+
+The assembly selects the namespace from the configured source and captured block
+in the same invocation snapshot. Ordinary state and level-scoped state use that
+selection, including device records, the current project and read-only peers.
+The sync and async state interfaces use the same namespace for a given capture.
+
+| Configured source and captured identity | Namespace |
+| --- | --- |
+| Installed `forge/report` source with a matching shipped capture | `~builtin/forge-report-v1` |
+| Path or package copy declaring `forge/report` | `~copy/report/<captured SHA-256 hex>` |
+| Other block IDs | The exact manifest ID |
+
+The installed report namespace stays stable across package updates. The host
+requires the built-in source key, shipped flag and captured manifest ID to agree
+before using it. Copy namespaces follow the full captured digest, so identical
+copies share state across configured instances and changed captured bytes start
+fresh state. Instance names, noun renames and folder paths carry no state
+authority. A copied package needs normal admission and any required effect
+grants, even when its bytes match the installed block.
+
+Legacy `forge/report` records stay on disk for explicit owner recovery. The
+legacy ID cannot establish which implementation wrote a record, so neither new
+namespace adopts those records automatically. Keep the original store or backup
+for recovery. A read never falls back to the legacy ID.
+
+This boundary is specific to reports. The public cloud namespace admission still
+uses block IDs. The report filing operation and its installed-package privacy
+checks are tracked separately in forge-1981.
+
 ## Checkpoint format
 
 Migration `004_state_checkpoint` reserves eight normalized owner tables; `007_record_checkpoint`
