@@ -203,7 +203,7 @@ function github(
               pullRequest: {
                 reviewThreads: {
                   nodes: [],
-                  pageInfo: { hasNextPage: false },
+                  pageInfo: { hasNextPage: false, endCursor: null },
                 },
               },
             },
