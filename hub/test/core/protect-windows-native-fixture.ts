@@ -545,21 +545,26 @@ export function creationFixtures(recipes: CreationRecipe[]) {
     console.log(`CLEANUP RESET ${reset.status} ${reset.stdout}${reset.stderr}`);
     rmSync(base, { recursive: true });
   };
-  const construction = <T>(build: () => T): T => {
+  try {
+    return createCreationFixture(recipes, base, close);
+  } catch (error) {
     try {
-      return build();
-    } catch (error) {
-      try {
-        close();
-      } catch (cleanup) {
-        console.log(`CLEANUP FAILED ${String(cleanup)}`);
-      }
-      throw error;
+      close();
+    } catch (cleanup) {
+      console.log(`CLEANUP FAILED ${String(cleanup)}`);
     }
-  };
+    throw error;
+  }
+}
+
+function createCreationFixture(
+  recipes: CreationRecipe[],
+  base: string,
+  close: () => void,
+) {
   const script = (name: string, text: string) => {
     const path = join(base, name);
-    construction(() => writeFileSync(path, "﻿" + text, { flag: "wx" }));
+    writeFileSync(path, "﻿" + text, { flag: "wx" });
     return path;
   };
   const fixture = script("fixture.ps1", creationSetup);
@@ -613,7 +618,7 @@ export function creationFixtures(recipes: CreationRecipe[]) {
       states[2 * index + 1]!,
     ]);
   };
-  const before = construction(() => snapshot("setup"));
+  const before = snapshot("setup");
   return {
     cases,
     before,
