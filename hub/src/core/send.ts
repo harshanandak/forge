@@ -197,7 +197,7 @@ function createMessageSend(
           error instanceof ChatWriteFailure ||
           error instanceof AgentPostOutcomeError
         ))
-          approvalStateUnsaved = true;
+          throw error;
       }
       return await finish(
         { itemId: item.id, threadPost: posted ? "posted" : "failed" },
