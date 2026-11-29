@@ -1144,11 +1144,16 @@ export async function createAssembly(
     const recoverReport = reportMode === "recover";
     let configured: ShowResult;
     let fallback = false;
+    let recoveredBlocks: ConfigDocument["blocks"] | undefined;
     try {
-      if (invalidMemoryConfig) refuse("INPUT_INVALID", "Invalid memory config");
       configured = configuredShow ?? call.config.show();
-      if ((deviceMemory || recoverReport) && !configured.valid)
+      if (
+        invalidMemoryConfig ||
+        ((deviceMemory || recoverReport) && !configured.valid)
+      ) {
+        recoveredBlocks = composition(configured).blocks;
         refuse("INPUT_INVALID", "Invalid project config");
+      }
     } catch (error) {
       if (!deviceMemory && !recoverReport) throw error;
       fallback = true;
@@ -1196,7 +1201,9 @@ export async function createAssembly(
           }
         : configured;
     let document = structuredClone(composition(show));
-    const reportReservations = reserveConfiguredReports(document.blocks);
+    const reportReservations = reserveConfiguredReports(
+      recoveredBlocks ?? document.blocks,
+    );
     const blocks = new Map<string, CapturedBlock>();
     const candidates: McpCandidate[] = [];
     const unavailable: UnavailableBlock[] = [];
