@@ -67,7 +67,14 @@ export async function openStepRuntime(
         executable,
         argv,
         gateGithubPaths.has(executable.path)
-          ? { ...options, env: { ...options.env, GH_REPO: repository } }
+          ? {
+              ...options,
+              env: {
+                ...options.env,
+                GH_REPO: repository,
+                ...(config ? { GH_CONFIG_DIR: config } : {}),
+              },
+            }
           : options,
       );
     },
