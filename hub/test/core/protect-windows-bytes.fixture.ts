@@ -5,7 +5,7 @@ import {
 } from "node:child_process";
 import { win32 } from "node:path";
 
-export type FixtureLaunch = (
+type FixtureLaunch = (
   file: string,
   args: readonly string[],
   options: SpawnSyncOptionsWithStringEncoding,

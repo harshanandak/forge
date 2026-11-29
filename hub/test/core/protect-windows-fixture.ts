@@ -2,7 +2,6 @@ import { win32 } from "node:path";
 import {
   currentUserSid,
   descriptorBytes,
-  type FixtureLaunch,
 } from "./protect-windows-bytes.fixture.ts";
 import {
   powershell,
@@ -295,9 +294,9 @@ export function encodedDescriptors(user: Buffer, samples: Recipe[]) {
   };
 }
 
-export function fixtures(launch?: FixtureLaunch) {
+export function fixtures() {
   const start = performance.now();
-  const user = currentUserSid(launch);
+  const user = currentUserSid();
   const sidEnd = performance.now();
   const samples = recipes();
   const { safe, cases } = encodedDescriptors(user, samples);

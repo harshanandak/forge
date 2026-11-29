@@ -24,18 +24,20 @@ import { reference, type DiskRequest } from "./protect-windows-reference.ts";
 test.skipIf(process.platform !== "win32")(
   "portable fixture construction starts zero PowerShell processes",
   () => {
-    const launches: string[] = [];
-    const { user } = portableFixtures((file, args, options) => {
-      launches.push(win32.basename(file).toLowerCase());
+    const launch = spyOn(childProcess, "spawnSync");
+    let fixture;
+    try {
+      fixture = portableFixtures();
+      expect(launch.mock.calls).toHaveLength(1);
+      const [file, args, options] = launch.mock.calls[0]!;
       expect(win32.isAbsolute(file)).toBe(true);
+      expect(win32.basename(file).toLowerCase()).toBe("whoami.exe");
       expect(args).toEqual(["/user", "/fo", "csv", "/nh"]);
-      expect(options.timeout).toBe(5_000);
-      return childProcess.spawnSync(file, args, options);
-    });
-    expect(launches.filter((file) => file === "powershell.exe")).toHaveLength(
-      0,
-    );
-    expect(launches).toEqual(["whoami.exe"]);
+      expect(options?.timeout).toBe(5_000);
+    } finally {
+      launch.mockRestore();
+    }
+    const { user } = fixture;
     if (process.env.GITHUB_JOB !== "hub-windows-acl") return;
     const samples = recipes();
     const actual = encodedDescriptors(user, samples);
