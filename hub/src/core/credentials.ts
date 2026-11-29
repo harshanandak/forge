@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import type { Caller } from "../contract/core.ts";
 import { ID_PREFIX, type IdKind } from "../contract/ids.ts";
 import type { CredentialStore, StoreDeps } from "./store.ts";
 
@@ -11,6 +12,20 @@ export function newStoreId(kind: IdKind): string {
 }
 
 type Deps = Pick<StoreDeps, "db" | "people" | "now">;
+
+export function createCallerCurrent({
+  db,
+  people,
+}: Pick<StoreDeps, "db" | "people">): (caller: Caller) => boolean {
+  const current = db.prepare(
+    "SELECT 1 FROM tokens WHERE token_id = ? AND person_id = ? AND revoked_at IS NULL",
+  );
+  return ({ tokenId, person }) =>
+    typeof tokenId === "string" &&
+    tokenId.length > 0 &&
+    current.get(tokenId, person.personId) !== undefined &&
+    people.byPersonId(person.personId) !== undefined;
+}
 
 export function createCredentialStore(deps: Deps): CredentialStore {
   const { db, people, now } = deps;

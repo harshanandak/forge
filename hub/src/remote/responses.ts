@@ -6,7 +6,7 @@ import {
   type HubErrorCode,
   type HubOp,
 } from "../contract/errors.ts";
-import type { ToolEnvelope } from "../contract/mcp.ts";
+import type { HubWarning, ToolEnvelope } from "../contract/mcp.ts";
 import type { HubLog } from "../contract/runtime.ts";
 
 const problem = (code: HubErrorCode, pointer?: string) =>
@@ -82,15 +82,23 @@ export function operation<C, I, O>(
   op: HubOp,
   validate: Validator<I>,
   run: Call<C, I, O>,
-) {
+  warns?: (value: O, input: I) => readonly HubWarning[] | undefined,
+): (
+  caller: C,
+  value: unknown,
+  signal: AbortSignal,
+) => Promise<ToolEnvelope<O>> {
   return async (caller: C, value: unknown, signal: AbortSignal) => {
     if (!validate(value))
       return envelope(op, problem("INPUT_INVALID", pointer(validate.errors)));
     try {
       const result = await run(caller, value, signal);
-      return !result.ok && result.error.code === "INTERNAL"
-        ? internalFailure(log, op)
-        : envelope(op, result);
+      if (!result.ok)
+        return result.error.code === "INTERNAL"
+          ? internalFailure(log, op)
+          : envelope(op, result);
+      const warnings = warns?.(result.value, value) ?? [];
+      return { ...envelope(op, result), warnings };
     } catch {
       return internalFailure(log, op);
     }

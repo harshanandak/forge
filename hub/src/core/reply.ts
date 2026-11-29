@@ -1,6 +1,6 @@
 import { ChatWriteFailure, type ChatPostTarget } from "../contract/chat.ts";
 import type { ChatMessageRef } from "../contract/chat.ts";
-import type { HubCore } from "../contract/core.ts";
+import type { Caller, HubCore } from "../contract/core.ts";
 import type { Conversation } from "../contract/domain.ts";
 import { redactSecretText, type HubError } from "../contract/errors.ts";
 import { LIMITS } from "../contract/mcp.ts";
@@ -11,6 +11,7 @@ import {
 } from "./agent-posts.ts";
 import { fitSection, splitAnswer } from "./answer.ts";
 import type { CoreContext } from "./core.ts";
+import { createCallerCurrent } from "./credentials.ts";
 import { fail } from "./errors.ts";
 import { refused } from "./inbox.ts";
 import {
@@ -94,14 +95,27 @@ export async function postAgentText(ctx: CoreContext, input: AgentPostInput) {
 }
 
 export function createReply(ctx: CoreContext): HubCore["reply"] {
+  return replyWith(ctx, createCallerCurrent(ctx.deps));
+}
+
+export function createHostReply(ctx: CoreContext): HubCore["reply"] {
+  return replyWith(ctx, "host");
+}
+
+function replyWith(
+  ctx: CoreContext,
+  auth: "host" | ((caller: Caller) => boolean),
+): HubCore["reply"] {
   return async (caller, input) => {
     const { config, db, people } = ctx.deps;
     const { guards, sessions } = ctx.store;
     const { person } = caller;
     const { sessionId, conversationId, projectId, text } = input;
     const chat = ctx.chat;
-    if (!chat) return refused("BLOCK_DISABLED");
+    if (!chat || config.chat?.adapter === "telegram")
+      return refused("BLOCK_DISABLED");
     const result = ctx.store.tx(() => {
+      if (auth !== "host" && !auth(caller)) return refused("UNAUTHENTICATED");
       const own = sessions.requireOwnSession(person, sessionId);
       if (!own.ok) return own;
       if (conversationId === undefined && projectId === undefined)
@@ -280,6 +294,7 @@ export function createReply(ctx: CoreContext): HubCore["reply"] {
       const conv = result.conversation;
       releaseThread = await enterThread(ctx, conv.chatThreadId);
       const ready = ctx.store.tx(() => {
+        if (auth !== "host" && !auth(caller)) return refused("UNAUTHENTICATED");
         const fresh = byConversation(db, conv.conversationId);
         if (!fresh) return refused("CONVERSATION_UNKNOWN");
         const binding = channelBindingRefusal(db, fresh, fresh.projectId);

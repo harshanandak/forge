@@ -5,6 +5,7 @@ import {
   type ChatMessageRef,
   type ChatPort,
 } from "../contract/chat.ts";
+import type { Caller } from "../contract/core.ts";
 import { WORK_REQUEST_CHOICES } from "../contract/domain.ts";
 import { redactSecretText, type HubErrorCode } from "../contract/errors.ts";
 import { ISSUE_ID_PATTERN } from "../contract/ids.ts";
@@ -39,7 +40,12 @@ export function createAsk(
     now,
     log,
     adapter,
-  }: StoreDeps & { chat: ChatPort; adapter: ChatAdapter },
+    current,
+  }: StoreDeps & {
+    chat: ChatPort;
+    adapter: ChatAdapter;
+    current: (caller: Caller) => boolean;
+  },
   sessions: SessionStore,
   guards: Guards,
 ): AskStore["ask"] {
@@ -116,6 +122,7 @@ export function createAsk(
       return refuse("INPUT_INVALID", "/to");
 
     const plan = db.transaction(() => {
+      if (!current(caller)) return refuse("UNAUTHENTICATED");
       const owned = sessions.requireOwnSession(caller.person, input.sessionId);
       if (!owned.ok) return owned;
       const sessionId = owned.value.sessionId;
@@ -199,7 +206,13 @@ export function createAsk(
     let permanentMessage: string | undefined;
     let wait = 0;
     for (const { personId, userId } of recipients) {
-      if (!Number(claim.run(askId, personId).changes)) continue;
+      const claimed = db.transaction(() =>
+        current(caller)
+          ? Number(claim.run(askId, personId).changes)
+          : undefined,
+      );
+      if (claimed === undefined) break;
+      if (!claimed) continue;
       let ref: ChatMessageRef | undefined;
       let state = "unknown";
       try {

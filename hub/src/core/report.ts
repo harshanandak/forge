@@ -1,14 +1,16 @@
 import type { HubCore } from "../contract/core.ts";
 import { LIMITS } from "../contract/mcp.ts";
 import type { CoreContext } from "./core.ts";
+import { createCallerCurrent } from "./credentials.ts";
 import type { EffectWorker } from "./effects.ts";
 import { refused } from "./inbox.ts";
 import { num } from "./thread.ts";
 
 export function createReport(
-  { chat, deps: { config, db, log, now }, store }: CoreContext,
+  { chat, deps, store }: CoreContext,
   worker: EffectWorker,
 ): HubCore["report"] {
+  const { config, db, log, now } = deps;
   const { asks, guards, sessions } = store;
   const adapter = config.chat?.adapter ?? "slack";
   if (
@@ -51,10 +53,12 @@ export function createReport(
         ELSE excluded.next_attempt_at END
   `);
 
-  return async ({ person }, input) => {
+  const current = createCallerCurrent(deps);
+  return async (caller, input) => {
     const { sessionId, projectId, issueId, requestAskId, state, text } = input;
     const recorded = store.tx(() => {
-      const own = sessions.requireOwnSession(person, sessionId);
+      if (!current(caller)) return refused("UNAUTHENTICATED");
+      const own = sessions.requireOwnSession(caller.person, sessionId);
       if (!own.ok) return own;
       const { personId, host } = own.value;
       const modeError = sessions.requireNormalMode(own.value);

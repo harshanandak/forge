@@ -4,6 +4,7 @@ import { createCli } from "./cli.ts";
 import { createCoreBase, createCoreContext } from "./core.ts";
 import { createEffectWorker } from "./effects.ts";
 import { createReport } from "./report.ts";
+import { createHostReply } from "./reply.ts";
 import { createStop } from "./stop.ts";
 
 export const createHubCore: CreateHubCore = (deps) => {
@@ -93,7 +94,7 @@ export const createHubCore: CreateHubCore = (deps) => {
     ...base,
     ...createCli(ctx),
     report: createReport(ctx, { ...worker, drain: drainEffects }),
-    hookStop: createStop(ctx, base.reply),
+    hookStop: createStop(ctx, createHostReply(ctx)),
     start,
     close,
   };

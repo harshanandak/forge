@@ -1,7 +1,11 @@
 import { createAskEffects } from "./askEffects.ts";
 import { createAnswers } from "./answers.ts";
 import { createAsk } from "./asks.ts";
-import { createCredentialStore, newStoreId } from "./credentials.ts";
+import {
+  createCallerCurrent,
+  createCredentialStore,
+  newStoreId,
+} from "./credentials.ts";
 import { syncDirectory } from "./directory.ts";
 import { createGuards } from "./guards.ts";
 import { createSessionStore } from "./sessions.ts";
@@ -27,7 +31,11 @@ export const createCoreStore: CreateCoreStore = (deps) => {
   )
     return store;
   const asks = {
-    ask: createAsk({ ...deps, chat, adapter }, sessions, guards),
+    ask: createAsk(
+      { ...deps, chat, adapter, current: createCallerCurrent(deps) },
+      sessions,
+      guards,
+    ),
     ...createAnswers({ ...deps, adapter }, sessions),
     ...createAskEffects({ ...deps, adapter }),
   };

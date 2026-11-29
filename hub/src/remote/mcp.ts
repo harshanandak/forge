@@ -11,14 +11,17 @@ import {
   type StandardSchemaV1,
 } from "@modelcontextprotocol/server";
 import { Ajv } from "@modelcontextprotocol/server/validators/ajv";
-import type { Caller } from "../contract/core.ts";
+import type { Caller, HubCore } from "../contract/core.ts";
 import {
+  ASK_DELIVERY_PENDING,
   LIMITS,
   MCP_SERVER_NAME,
+  MCP_TOOL_NAMES,
+  SEND_POST_FAILED,
   TOOL_INPUT_SCHEMAS,
-  type HelloInput,
-  type InboxInput,
-  type WaitInput,
+  enabledToolNames,
+  type HubWarning,
+  type McpToolName,
 } from "../contract/mcp.ts";
 import type { RemoteDeps } from "../contract/runtime.ts";
 import { readBody } from "./hook-routes.ts";
@@ -67,35 +70,39 @@ const rawToolParams: StandardSchemaV1<
 };
 
 type Mutable<T> = { -readonly [K in keyof T]: Mutable<T[K]> };
-const toolNames = ["hello", "inbox", "wait"] as const;
-type ToolName = (typeof toolNames)[number];
-const isToolName = (name: string): name is ToolName =>
-  toolNames.some((tool) => tool === name);
+type Input<N extends McpToolName> = Parameters<HubCore[N]>[1];
+const isToolName = (name: string): name is McpToolName =>
+  MCP_TOOL_NAMES.some((tool) => tool === name);
 
 const waitGraceMs = 2_000;
 const legacyKey = (caller: Caller, id: string | number) =>
   JSON.stringify([caller.tokenId, id]);
 
 export function mcpHandler(
-  { core, log }: RemoteDeps,
+  { config, core, log }: RemoteDeps,
   shutdown: AbortSignal,
   auth: { person(request: Request): Caller | undefined },
   make = createMcpHandler,
 ) {
   const ajv = new Ajv({ allErrors: true });
   const legacyWaits = new Map<string, Set<AbortController>>();
-  function tool<I, O>(name: ToolName, run: Call<Caller, I, O>) {
-    const validate = ajv.compile<I>(TOOL_INPUT_SCHEMAS[name]);
-    return operation(log, `hub.${name}`, validate, run);
+  function tool<N extends McpToolName, O>(
+    name: N,
+    run: Call<Caller, Input<N>, O>,
+    warns?: (value: O, input: Input<N>) => readonly HubWarning[],
+  ) {
+    const validate = ajv.compile<Input<N>>(TOOL_INPUT_SCHEMAS[name]);
+    return operation(log, `hub.${name}`, validate, run, warns);
   }
   const tools = {
-    hello: tool("hello", (caller, value: HelloInput) =>
-      core.hello(caller, value),
+    hello: tool("hello", (caller, value) => core.hello(caller, value)),
+    inbox: tool("inbox", (caller, value) => core.inbox(caller, value)),
+    ask: tool(
+      "ask",
+      (caller, value) => core.ask(caller, value),
+      ({ pendingTo }) => (pendingTo.length ? [ASK_DELIVERY_PENDING] : []),
     ),
-    inbox: tool("inbox", (caller, value: InboxInput) =>
-      core.inbox(caller, value),
-    ),
-    wait: tool("wait", (caller, value: WaitInput, signal) => {
+    wait: tool("wait", (caller, value, signal) => {
       const timeout = (value.timeoutMs ?? LIMITS.waitDefaultMs) + waitGraceMs;
       return core.wait(
         caller,
@@ -103,6 +110,16 @@ export function mcpHandler(
         AbortSignal.any([signal, AbortSignal.timeout(timeout)]),
       );
     }),
+    reply: tool("reply", (caller, value) => core.reply(caller, value)),
+    report: tool("report", (caller, value) => core.report(caller, value)),
+    send: tool(
+      "send",
+      (caller, value) => core.send(caller, value),
+      ({ threadPost }, { conversationId }) =>
+        threadPost === "failed" && conversationId !== undefined
+          ? [SEND_POST_FAILED]
+          : [],
+    ),
   };
   function factory(
     { authInfo, requestInfo }: McpRequestContext,
@@ -116,7 +133,7 @@ export function mcpHandler(
       { capabilities: { tools: {} } },
     );
     server.setRequestHandler("tools/list", () => ({
-      tools: toolNames.map((name) => {
+      tools: enabledToolNames(config.slack.mode !== "off").map((name) => {
         const schema = TOOL_INPUT_SCHEMAS[name];
         return {
           name,

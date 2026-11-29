@@ -75,7 +75,7 @@ async function setup() {
   const restore = () => setRevoked.run(null, caller.tokenId);
   return {
     ...f,
-    core,
+    composedCore: core,
     caller,
     foreign,
     revoke,
@@ -114,9 +114,9 @@ test.each(names)(label, async (name) => {
 
 test.each(names)(label + " after authentication", async (name) => {
   const f = await setup(),
-    authenticate = f.core.findToken.bind(f.core);
+    authenticate = f.composedCore.findToken.bind(f.composedCore);
   const core = {
-    ...f.core,
+    ...f.composedCore,
     findToken: mock(authenticate).mockImplementationOnce((hash) => {
       const token = authenticate(hash);
       f.revoke();
@@ -152,7 +152,9 @@ test.each(["reply", "send"] as const)(
         ? f.core.reply(f.caller, reply)
         : f.core.send(f.caller, { ...f.inputs.send, conversationId });
     try {
-      expect(f.context.threadGates.get(thread)).not.toBe(held.promise);
+      const queued = f.context.threadGates.get(thread);
+      expect(queued).toBeInstanceOf(Promise);
+      expect(queued).not.toBe(held.promise);
       const before = f.snapshot();
       f.revoke();
       held.resolve();

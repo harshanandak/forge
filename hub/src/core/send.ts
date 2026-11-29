@@ -1,10 +1,11 @@
 import { ChatWriteFailure } from "../contract/chat.ts";
-import type { HubCore, HubResult } from "../contract/core.ts";
+import type { Caller, HubCore, HubResult } from "../contract/core.ts";
 import type { Person, Session } from "../contract/domain.ts";
 import { redactSecretText } from "../contract/errors.ts";
 import { LIMITS, type SendInput } from "../contract/mcp.ts";
 import { AgentPostOutcomeError, recoverAgentPosts } from "./agent-posts.ts";
 import type { CoreContext } from "./core.ts";
+import { createCallerCurrent } from "./credentials.ts";
 import { refused } from "./inbox.ts";
 import { postAgentText } from "./reply.ts";
 import { frontSession, insertItem } from "./routing.ts";
@@ -20,7 +21,7 @@ type SendTransaction = <T>(work: () => HubResult<T>) => HubResult<T>;
 
 export function createSend(ctx: CoreContext): HubCore["send"] {
   const send = createMessageSend(ctx, "agent", ctx.store.tx);
-  return (caller, input) => send(caller.person, input);
+  return (caller, input) => send(caller.person, input, caller);
 }
 
 export function createPrivateSend(
@@ -34,8 +35,13 @@ function createMessageSend(
   ctx: CoreContext,
   kind: "agent" | "cli",
   tx: SendTransaction,
-): (person: Person, input: SendInput) => ReturnType<HubCore["send"]> {
-  return async (person, input) => {
+): (
+  person: Person,
+  input: SendInput,
+  caller?: Caller,
+) => ReturnType<HubCore["send"]> {
+  const current = createCallerCurrent(ctx.deps);
+  return async (person, input, caller) => {
     const { config, db, people } = ctx.deps;
     const { guards, sessions } = ctx.store;
     const { projectId, toPersonId, sessionId, targetSessionId, text } = input;
@@ -50,6 +56,7 @@ function createMessageSend(
         text: guards.storedText(text),
       });
     const result = tx(() => {
+      if (caller && !current(caller)) return refused("UNAUTHENTICATED");
       const own = sessions.requireOwnSession(person, sessionId);
       if (!own.ok) return own;
       if (!config.projects.some((p) => p.projectId === projectId))
@@ -95,7 +102,12 @@ function createMessageSend(
     });
     if (!result.ok) return result;
     const { owner, target, chat, recorded } = result.value;
-    const commitItem = () => ctx.store.tx(() => storeItem(owner, target));
+    const commitItem = () =>
+      ctx.store.tx(() =>
+        caller && !current(caller)
+          ? refused("UNAUTHENTICATED")
+          : ({ ok: true, value: storeItem(owner, target) } as const),
+      );
     const deliver = async (item: ReturnType<typeof storeItem>) => {
       await ctx.notify({
         person: owner,
@@ -106,13 +118,18 @@ function createMessageSend(
       });
     };
     if (!chat || chat.isDirect) {
-      const item = recorded ?? commitItem();
+      const committed = recorded
+        ? ({ ok: true, value: recorded } as const)
+        : commitItem();
+      if (!committed.ok) return committed;
+      const item = committed.value;
       await deliver(item);
       return { ok: true, value: { itemId: item.id } };
     }
     const release = await enterThread(ctx, chat.chatThreadId);
     try {
       const blocked = ctx.store.tx(() => {
+        if (caller && !current(caller)) return refused("UNAUTHENTICATED");
         const fresh = byConversation(db, chat.conversationId);
         if (!fresh) return refused("CONVERSATION_UNKNOWN");
         const binding = channelBindingRefusal(db, fresh, projectId);
@@ -129,7 +146,9 @@ function createMessageSend(
         await postLoopPause(ctx, chat);
         return refused("CONVERSATION_PAUSED");
       }
-      const item = commitItem();
+      const committed = commitItem();
+      if (!committed.ok) return committed;
+      const item = committed.value;
       const senderName = redactSecretText(person.displayName);
       const ownerName = redactSecretText(owner.displayName);
       let threadPost: "posted" | "failed" = "posted";
