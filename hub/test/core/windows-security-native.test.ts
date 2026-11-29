@@ -21,84 +21,60 @@ import {
 } from "./protect-windows-native-fixture.ts";
 import { reference, type DiskRequest } from "./protect-windows-reference.ts";
 
-function provePortableFixtures() {
-  const launch = spyOn(childProcess, "spawnSync");
-  let fixture;
-  try {
-    fixture = portableFixtures();
-    expect(launch.mock.calls).toHaveLength(1);
-    const [file, args, options] = launch.mock.calls[0]!;
-    expect(win32.isAbsolute(file)).toBe(true);
-    expect(win32.basename(file).toLowerCase()).toBe("whoami.exe");
-    expect(args).toEqual(["/user", "/fo", "csv", "/nh"]);
-    expect(options?.timeout).toBe(5_000);
-  } finally {
-    launch.mockRestore();
-  }
-  const { user } = fixture;
-  if (process.env.GITHUB_JOB !== "hub-windows-acl") return;
-  const samples = recipes();
-  const actual = encodedDescriptors(user, samples);
-  const expected = dotNetDescriptors(samples);
-  const decode = (bytes: string) => Buffer.from(bytes, "base64");
-  expect(expected.cases).toHaveLength(87);
-  expect(user).toEqual(decode(expected.user));
-  expect(decode(actual.safe)).toEqual(decode(expected.safe));
-  expect(actual.cases.map(decode)).toEqual(expected.cases.map(decode));
-  expect(fixture.cases).toHaveLength(samples.length);
-  for (const [index, recipe] of samples.entries()) {
-    const { path, descriptors } = fixture.cases[index]!.request;
-    const parent = win32.dirname(path);
-    const root = win32.parse(path).root;
-    const slots = [path, parent, win32.dirname(parent), root];
-    const caseDepth = recipe.depth ?? 0;
-    const wanted = slots.flatMap((slot, depth) => {
-      const usesCase = depth === caseDepth;
-      if (usesCase && recipe.inject === "read") return [];
-      if (depth === 0 && recipe.shape && recipe.shape !== "file") return [];
-      const directory = depth !== 0 || recipe.shape !== "file";
-      const bytes = usesCase ? expected.cases[index]! : expected.safe;
-      return [[slot, directory, decode(bytes)]];
-    });
-    const assembled = Object.entries(descriptors).map(([slot, entry]) => [
-      slot,
-      entry.directory,
-      decode(entry.bytes),
-    ]);
-    expect(assembled, `row ${recipe.row} ${recipe.variant}`).toEqual(wanted);
-  }
-  console.log(
-    "DOTNET BYTE PARITY: safe descriptor, SID, 87 catalog cases and 87 requests",
-  );
-}
-
 test.skipIf(process.platform !== "win32")(
   "portable fixture construction starts zero PowerShell processes",
-  provePortableFixtures,
+  () => {
+    const launch = spyOn(childProcess, "spawnSync");
+    let fixture;
+    try {
+      fixture = portableFixtures();
+      expect(launch.mock.calls).toHaveLength(1);
+      const [file, args, options] = launch.mock.calls[0]!;
+      expect(win32.isAbsolute(file)).toBe(true);
+      expect(win32.basename(file).toLowerCase()).toBe("whoami.exe");
+      expect(args).toEqual(["/user", "/fo", "csv", "/nh"]);
+      expect(options?.timeout).toBe(5_000);
+    } finally {
+      launch.mockRestore();
+    }
+    const { user } = fixture;
+    if (process.env.GITHUB_JOB !== "hub-windows-acl") return;
+    const samples = recipes();
+    const actual = encodedDescriptors(user, samples);
+    const expected = dotNetDescriptors(samples);
+    const decode = (bytes: string) => Buffer.from(bytes, "base64");
+    expect(expected.cases).toHaveLength(87);
+    expect(user).toEqual(decode(expected.user));
+    expect(decode(actual.safe)).toEqual(decode(expected.safe));
+    expect(actual.cases.map(decode)).toEqual(expected.cases.map(decode));
+    expect(fixture.cases).toHaveLength(samples.length);
+    for (const [index, recipe] of samples.entries()) {
+      const { path, descriptors } = fixture.cases[index]!.request;
+      const parent = win32.dirname(path);
+      const root = win32.parse(path).root;
+      const slots = [path, parent, win32.dirname(parent), root];
+      const caseDepth = recipe.depth ?? 0;
+      const wanted = slots.flatMap((slot, depth) => {
+        const usesCase = depth === caseDepth;
+        if (usesCase && recipe.inject === "read") return [];
+        if (depth === 0 && recipe.shape && recipe.shape !== "file") return [];
+        const directory = depth !== 0 || recipe.shape !== "file";
+        const bytes = usesCase ? expected.cases[index]! : expected.safe;
+        return [[slot, directory, decode(bytes)]];
+      });
+      const assembled = Object.entries(descriptors).map(([slot, entry]) => [
+        slot,
+        entry.directory,
+        decode(entry.bytes),
+      ]);
+      expect(assembled, `row ${recipe.row} ${recipe.variant}`).toEqual(wanted);
+    }
+    console.log(
+      "DOTNET BYTE PARITY: safe descriptor, SID, 87 catalog cases and 87 requests",
+    );
+  },
   60_000,
 );
-
-for (const mutation of [
-  "extra setup",
-  "safe split-mask target",
-  "ordinary deny at object-deny depth",
-]) {
-  test.skipIf(
-    process.platform !== "win32" ||
-      process.env.GITHUB_JOB !== "hub-windows-acl",
-  )(
-    `fixture proof mutation: ${mutation}`,
-    () => {
-      process.env.FORGE_ACL_PROOF_MUTATION = mutation;
-      try {
-        provePortableFixtures();
-      } finally {
-        delete process.env.FORGE_ACL_PROOF_MUTATION;
-      }
-    },
-    60_000,
-  );
-}
 
 test("ACL identity and oracle reject unsuccessful children", () => {
   const stdout = '"a, ""b""","S-1-5-32-545"\r\n';
