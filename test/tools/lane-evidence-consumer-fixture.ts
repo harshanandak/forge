@@ -299,7 +299,8 @@ function observeProcess(adapter: typeof processAdapter) {
             emit("checkout-gh", options.env.GH_TOKEN !== undefined);
           if (
             executable.path === checkoutGh ||
-            (executable.path === installedGh && argv[0] !== "-e")
+            (executable.path === installedGh &&
+              (argv[0] === "api" || argv[0] === "pr"))
           ) {
             const result = github(argv, options.env);
             const stdout =
