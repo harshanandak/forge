@@ -10,13 +10,11 @@ import { mainFixture } from "../main/main-fixture.ts";
 import { denied, fail, ok } from "./mcp-wire.ts";
 
 setDefaultTimeout(5_000);
-const ctx = { sessionId: "ses_a", projectId: p1 };
+const sessionId = "ses_a";
+const ctx = { sessionId, projectId: p1 };
 const inboxFlags = { person: a.personId, project: p1, session: ctx.sessionId };
 const sendFlags = { ...inboxFlags, to: a.personId };
-const output = {
-  ...{ created: false, items: [], more: false },
-  sessionId: ctx.sessionId,
-};
+const output = { created: false, items: [], more: false, sessionId };
 const sent = { itemId: "itm_a" };
 const usage = {
   status: 2,
@@ -43,10 +41,8 @@ function harness() {
   const base = mainFixture();
   const config = { ...base.config };
   const person = mock<typeof base.core.person>(() => a);
-  const cliInbox = mock<typeof base.core.cliInbox>(() => ({
-    ok: true,
-    value: output,
-  }));
+  const emptyInbox = { ok: true, value: output } as const;
+  const cliInbox = mock<typeof base.core.cliInbox>(() => emptyInbox);
   const cliSend = mock<typeof base.core.cliSend>(() =>
     Promise.resolve({ ok: true, value: sent }),
   );
@@ -71,9 +67,8 @@ function harness() {
     const args = Object.entries(flags).flatMap(([key, value]) =>
       value === undefined ? [] : ["--" + key, value],
     );
-    const run = () => runAdminCommand([command, ...args, ...extra], deps);
-    const result = Promise.resolve().then(run);
-    const status = await result
+    const status = await Promise.resolve()
+      .then(() => runAdminCommand([command, ...args, ...extra], deps))
       .catch(() => -1)
       .finally(() => {
         for (const spy of spies) spy.mockRestore();
@@ -96,9 +91,8 @@ test("H23 CLI dispatch preserves inbox and send envelopes", async () => {
   const flags = { limit: "1", ack: ackItemIds.join(",") };
   await f.inbox(flags, inboxOk);
   await f.send({ "target-session": "ses_target" }, sendOk);
-  expect(f.cliInbox.mock.calls).toEqual([
-    [a, { ...ctx, limit: 1, ackItemIds }],
-  ]);
+  const inboxInput = { ...ctx, limit: 1, ackItemIds };
+  expect(f.cliInbox.mock.calls).toEqual([[a, inboxInput]]);
   const input = {
     ...ctx,
     targetSessionId: "ses_target",
@@ -183,9 +177,8 @@ test("H23 CLI validates ids acknowledgements and limits", async () => {
   expect(f.cliInbox.mock.calls).toHaveLength(0);
   expect(f.cliSend.mock.calls).toHaveLength(0);
   await f.inbox({ limit: "50", ack: ids.join(",") }, inboxOk);
-  expect(f.cliInbox.mock.calls).toEqual([
-    [a, { ...ctx, limit: 50, ackItemIds: ids }],
-  ]);
+  const inboxInput = { ...ctx, limit: 50, ackItemIds: ids };
+  expect(f.cliInbox.mock.calls).toEqual([[a, inboxInput]]);
 });
 
 test("H23 CLI disabled and unknown-person paths dispatch nothing", async () => {
@@ -205,10 +198,13 @@ test("H23 CLI redacts output without mutating items or acknowledgements", async 
   const f = harness();
   const token = TOKEN_PREFIX + "a".repeat(43);
   const secrets = `${token} ${HOST_KEY_PREFIX}${"a".repeat(43)}`;
-  const text = `${secrets} ${secrets} xoxb-1234567890${token} ${TOKEN_PREFIX}${token}`;
-  const item = (text: string) => ({
+  const github = "ghp_" + "a".repeat(30);
+  const text = `${secrets} ${secrets} xoxb-1234567890${token} ${TOKEN_PREFIX}${token} ${github}${github}`;
+  const project = "sk-".repeat(128);
+  const item = (text: string, projectName = project) => ({
     itemId: "itm_a",
     text,
+    projectName,
     from: { name: text },
   });
   const items = [item(text), { text: "-----BEGIN PRIVATE KEY-----\nfixture" }];
@@ -218,9 +214,13 @@ test("H23 CLI redacts output without mutating items or acknowledgements", async 
     value: { ...output, items },
   } as unknown as ReturnType<typeof f.cliInbox>);
   const marker = "[redacted]";
-  const redacted = [item((marker + " ").repeat(6).trim()), { text: marker }];
+  const masked = item((marker + " ").repeat(7).trim(), marker);
+  const redacted = [masked, { text: marker }];
   const expected = wire(ok("hub.cli-inbox", { ...output, items: redacted }));
+  using exec = spyOn(RegExp.prototype, "exec");
   await f.inbox({ ack: "itm_a" }, expected);
+  const scans = exec.mock.calls.filter(([input]) => input === project);
+  expect(scans.length).toBeLessThan(64);
   expect(JSON.stringify(items) === before).toBe(true);
   expect(f.cliInbox.mock.calls[0]?.[1].ackItemIds).toEqual(["itm_a"]);
 });
