@@ -201,7 +201,7 @@ test(
     const path = await dbPath();
     const db = track(openHubDb(path));
     const oracle = track(new Database(await dbPath()));
-    createTestSchema(oracle, 2);
+    createTestSchema(oracle, 3);
     const literal = "CHECK (kind = 'Case Sensitive')";
     expect(normalizedSchema([{ sql: literal }])[0]?.sql).toBe(literal);
     const rows = normalizedSchema(db.prepare(schemaObjects).all());
@@ -210,7 +210,7 @@ test(
         oracle.query<Record<string, unknown>, []>(schemaObjects).all(),
       ),
     );
-    expect(rows.filter(({ type }) => type === "table")).toHaveLength(26);
+    expect(rows.filter(({ type }) => type === "table")).toHaveLength(27);
     const names = new Set(rows.map(({ name }) => name));
     expect(names.has("conversations_thread_person")).toBe(true);
     expect(names.has("conversations_thread")).toBe(false);
@@ -223,7 +223,7 @@ test(
     });
     expect(
       db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get(),
-    ).toEqual({ value: "2" });
+    ).toEqual({ value: "3" });
     db.exec("PRAGMA wal_autocheckpoint=0");
     seedPeopleAndProject(db);
     const leftover = await dbPath();
@@ -553,7 +553,7 @@ test.each([false, true])(
     expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
     expect(
       db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get(),
-    ).toEqual({ value: fail ? "1" : "2" });
+    ).toEqual({ value: fail ? "1" : "3" });
     if (fail) {
       expect(
         db

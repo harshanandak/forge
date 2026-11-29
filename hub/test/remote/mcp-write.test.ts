@@ -12,6 +12,7 @@ import { createHubCore } from "../../src/core/index.ts";
 import { createRemoteHandler, hashSecret } from "../../src/remote/index.ts";
 import { baseFixture } from "../core/base-fixture.ts";
 import { a, onFixtureCleanup, p1 } from "../core/fixture.ts";
+import { slackB } from "../core/fakes.ts";
 import { mainFixture } from "../main/main-fixture.ts";
 import * as wire from "./mcp-wire.ts";
 
@@ -374,12 +375,21 @@ test.each(wire.eras)(approval, async (era) => {
   if (!opened.ok) throw new Error("Expected an open request");
   const { askId } = opened.result as AskOutput;
   await f.action(askId, "approve", "approve");
+  const privateText = "Held callback context";
+  await f.emit("root");
+  await f.follow("held callback", { slackUserId: slackB, text: privateText });
+  const heldIds = f.col("message_holds", "item_id").map(String);
+  expect(heldIds).toHaveLength(1);
+  const reply = await call("reply", { ...project, text: "Working on it." });
   const result = await call("report", {
     ...project,
     requestAskId: askId,
     state: "working",
     text,
   });
+  const output = JSON.stringify([reply, result]);
+  for (const hidden of [privateText, ...heldIds])
+    expect(output).not.toContain(hidden);
   const [permitId] = f.col("permits", "permit_id");
   expect(typeof permitId).toBe("string");
   expect(result).toMatchObject({

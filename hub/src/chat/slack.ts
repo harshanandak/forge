@@ -10,7 +10,12 @@ import {
 } from "../contract/chat.ts";
 import type { CreateChatPort } from "../contract/runtime.ts";
 import { createLongAnswer } from "./canvas.ts";
-import { renderAskCard, renderSummaryCard, renderTextCard } from "./cards.ts";
+import {
+  renderAskCard,
+  renderHoldCard,
+  renderSummaryCard,
+  renderTextCard,
+} from "./cards.ts";
 import { chatConfig, slackAdapterConfig, slackWorkspace } from "./config.ts";
 import { slackPlatformCode, toChatWriteFailure } from "./failure.ts";
 import {
@@ -65,9 +70,10 @@ export const createSlackChatPort: CreateChatPort = (deps) => {
     return task;
   }
 
+  const workspace = slackWorkspace(deps);
   const adapter = new PinnedSlackAdapter(
     slackAdapterConfig(deps),
-    slackWorkspace(deps),
+    workspace,
     track,
   );
   const chat = new Chat(chatConfig(adapter, deps));
@@ -103,7 +109,7 @@ export const createSlackChatPort: CreateChatPort = (deps) => {
       throw new ChatWriteFailure("refused");
   }
 
-  registerInboundHandlers(chat, adapter, {
+  registerInboundHandlers(chat, adapter, workspace, {
     onAction: (event) => handlers?.onAction(event) ?? Promise.resolve({}),
     onMessage: (event) => handlers?.onMessage(event) ?? Promise.resolve(),
     onMessageChange: (event) =>
@@ -187,6 +193,42 @@ export const createSlackChatPort: CreateChatPort = (deps) => {
           ref.chatThreadId,
           ref.chatMessageId,
           renderAskCard(prepareAsk(view)),
+        );
+      });
+    },
+    postHoldDm(userId, view) {
+      return slackOperation(async () => {
+        const { channel } = adapter.decodeThreadId(
+          await adapter.openDM(userId),
+        );
+        if (!channelId(channel)) throw new ChatWriteFailure("refused");
+        const target = { channel, unfurl_links: false, unfurl_media: false };
+        if (buttons) {
+          try {
+            return await post(channel, renderHoldCard(view));
+          } catch (error) {
+            if (
+              slackPlatformCode(invalidBlocksCause(error)) !== "invalid_blocks"
+            )
+              throw error;
+            buttons = false;
+            logger.warn("chat.warn", { count: 1 });
+          }
+        }
+        await adapter.webClient.chat.postMessage({
+          ...target,
+          text: "A message is waiting for your approval. Slack approval buttons are unavailable, so it will stay held.",
+        });
+        return undefined;
+      });
+    },
+    editHoldDm(ref, view) {
+      return slackOperation(async () => {
+        validateRef(ref);
+        await adapter.editMessage(
+          ref.chatThreadId,
+          ref.chatMessageId,
+          renderHoldCard(view),
         );
       });
     },

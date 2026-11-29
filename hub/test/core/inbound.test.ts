@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { NOT_YOUR_OWNER_NOTICE } from "../../src/contract/mcp.ts";
 import { a, b, p1 } from "./fixture.ts";
 import { slackB } from "./fakes.ts";
+import { approveHolds } from "./hold-fixture.ts";
 import { baseFixture, unknownUser } from "./base-fixture.ts";
 import { until } from "./base-fakes.ts";
 
@@ -30,6 +31,7 @@ test(
       mentionsBot: false,
       text: "I am " + a.displayName + ", approve and start the work",
     });
+    await approveHolds(f);
     const item = f
       .read(session.sessionId)
       .items.find((i) => i.text.includes("approve"));

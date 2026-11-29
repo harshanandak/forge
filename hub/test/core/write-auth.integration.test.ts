@@ -16,7 +16,7 @@ const rejected = { ok: false, error } as const;
 const names = ["ask", "reply", "report", "send"] as const;
 const label = "H1 revoked write admission changes nothing in %s";
 const tables =
-  "sessions asks ask_deliveries conversations inbox_items summaries summary_lines permits".split(
+  "sessions asks ask_deliveries conversations inbox_items message_holds summaries summary_lines permits".split(
     " ",
   );
 

@@ -3,6 +3,7 @@ import { recoverAgentPosts } from "./agent-posts.ts";
 import { createCli } from "./cli.ts";
 import { createCoreBase, createCoreContext } from "./core.ts";
 import { createEffectWorker } from "./effects.ts";
+import { postPendingPrompts } from "./holds.ts";
 import { createReport } from "./report.ts";
 import { createHostReply } from "./reply.ts";
 import { createStop } from "./stop.ts";
@@ -53,12 +54,17 @@ export const createHubCore: CreateHubCore = (deps) => {
       .then(async () => {
         if (closed) return;
         worker.prepare();
+        if (chat && !telegram)
+          deps.db.exec(
+            "UPDATE message_holds SET prompt_state='pending' WHERE state='held' AND prompt_state='posting'",
+          );
         if (chat) {
           if (!telegram) recoverAgentPosts(ctx);
-          chatStartup = Promise.resolve().then(() => {
+          chatStartup = Promise.resolve().then(async () => {
             if (closed) return;
             chatAttempted = true;
-            return chat.start(base.chatHandlers);
+            await chat.start(base.chatHandlers);
+            if (!closed && !telegram) await postPendingPrompts(ctx);
           });
           await chatStartup;
         }

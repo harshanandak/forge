@@ -52,6 +52,32 @@ export async function approveHolds(f: Pick<BaseFixture, "chat">) {
   }
 }
 
+export function seedApprovedContext(f: BaseFixture, messageId: string) {
+  const itemId = "fixture-approved-" + messageId;
+  f.db
+    .prepare(
+      `INSERT INTO inbox_items
+    (item_id,dedupe_key,owner_person_id,kind,sender_kind,sender_person_id,sender_name,
+      not_your_owner,text,received_at,acked_at)
+    SELECT ?,?,'per_a',kind || '_message',kind,person_id,'Fixture Beta',1,text,created_at,created_at
+    FROM thread_messages WHERE chat_message_id=? AND kind='agent'
+    UNION ALL SELECT ?,?,'per_a','chat_message',kind,person_id,'Fixture Beta',1,text,created_at,created_at
+    FROM thread_messages WHERE chat_message_id=? AND kind='person'
+  `,
+    )
+    .run(itemId, itemId, messageId, itemId, itemId, messageId);
+  f.db
+    .prepare(
+      `INSERT INTO message_holds
+    (hold_id,item_id,version,state,owner_person_id,adapter,workspace_id,channel_id,chat_thread_id,chat_message_id,
+     sender_person_id,snapshot_text,snapshot_files_json,prompt_state,created_at,expires_at)
+    SELECT ?,?,1,'approved','per_a','slack',?,channel_id,chat_thread_id,chat_message_id,
+      person_id,text,'[]','posted',created_at,created_at+86400000 FROM thread_messages WHERE chat_message_id=?
+  `,
+    )
+    .run(itemId, itemId, f.chat.teamId, messageId);
+}
+
 export async function heldFixture() {
   const f = await baseFixture({ ring: true });
   const { sessionId } = f.bind();

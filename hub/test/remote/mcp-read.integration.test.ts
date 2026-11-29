@@ -10,7 +10,7 @@ import { createRemoteHandler, hashSecret } from "../../src/remote/index.ts";
 import { createHubHttpListener } from "../../src/service/routes.ts";
 import { baseFixture } from "../core/base-fixture.ts";
 import { slackA, slackB } from "../core/fakes.ts";
-import { prompt, click } from "../core/hold-fixture.ts";
+import { approveHolds, prompt, click } from "../core/hold-fixture.ts";
 import { a, b, onFixtureCleanup, p1 } from "../core/fixture.ts";
 import { mainFixture } from "../main/main-fixture.ts";
 import * as wire from "./mcp-wire.ts";
@@ -83,6 +83,7 @@ test("E2 foreign reads and acknowledgements leave both sessions intact", async (
   const { sessionId } = f;
   const foreign = f.unbound({ projectId: p1 }, b).sessionId;
   await f.emit("untrusted", { slackUserId: slackB });
+  await approveHolds(f);
   await f.dm("beta", "Beta's item", slackB);
   const alpha = f.read(sessionId).items[0];
   const beta = f.read(foreign, b).items[0];
@@ -212,6 +213,7 @@ test.each(wakeCases)(wakeLabel, async (era, scenario) => {
   expect(f.rows(queue)).toEqual([]);
   const thread = aged ? { threadRootMessageId: "root" } : {};
   await f.emit("wake", { ...thread, slackUserId: slackB });
+  await approveHolds(f);
   const result = await wire.tool(await wire.promptly(waiting));
   expect(f.col(queue, "delivered_to_session_id")).toEqual([sessionId]);
   const [itemId] = f.col(queue, "item_id");

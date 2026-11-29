@@ -118,6 +118,7 @@ test("invalid decisions cannot release a snapshot or expose it through logs", as
   ]);
   expect(JSON.stringify(f.logged)).not.toContain("private-");
   expect(JSON.stringify(f.logged)).not.toContain(first.token);
+  expect(f.rows("answer_attempts")).toEqual([]);
   expect(f.col("message_holds ORDER BY rowid", "state")).toEqual([
     "held",
     "held",

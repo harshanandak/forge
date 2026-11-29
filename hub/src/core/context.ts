@@ -43,26 +43,39 @@ export function deliveryContext(
   const last = num(range.last);
   const rows = db
     .prepare(
-      `SELECT t.*,p.display_name,count(*) OVER () AS eligible FROM thread_messages t
-    LEFT JOIN people p ON p.person_id=t.person_id WHERE t.adapter = 'slack' AND t.chat_thread_id = ?
-    AND t.seq > ? AND t.seq < ? AND t.deleted = 0 AND t.kind IN ('person','agent','outsider')
-    AND NOT (t.kind = 'agent' AND t.person_id = ?)
+      `SELECT t.*,p.display_name,h.snapshot_text,count(*) OVER () AS eligible FROM thread_messages t
+    LEFT JOIN people p ON p.person_id=t.person_id
+    LEFT JOIN message_holds h ON h.hold_id=(
+      SELECT approved.hold_id FROM message_holds approved
+      WHERE approved.adapter=t.adapter AND approved.workspace_id IS ? AND approved.channel_id=t.channel_id
+        AND approved.chat_thread_id=t.chat_thread_id AND approved.chat_message_id=t.chat_message_id
+        AND approved.owner_person_id=? AND approved.state='approved'
+      ORDER BY approved.version DESC LIMIT 1
+    )
+    WHERE t.adapter = 'slack' AND t.chat_thread_id = ?
+    AND t.seq > ? AND t.seq < ? AND t.deleted = 0 AND t.kind IN ('person','agent')
+    AND ((t.kind = 'person' AND t.person_id = ?) OR h.hold_id IS NOT NULL)
     ORDER BY t.seq DESC LIMIT ?`,
     )
-    .all(chat.chatThreadId, first, last, chat.personId, LIMITS.contextMessages);
+    .all(
+      ctx.deps.config.slack.teamId ?? null,
+      chat.personId,
+      chat.chatThreadId,
+      first,
+      last,
+      chat.personId,
+      LIMITS.contextMessages,
+    );
   const entries: ThreadContextEntry[] = [];
   let chars = 0;
   for (const row of rows) {
     const { kind } = row;
-    if (kind !== "person" && kind !== "agent" && kind !== "outsider")
+    if (kind !== "person" && kind !== "agent")
       throw new Error("Invalid context sender");
-    const text = redactSecretText(str(row.text));
+    const text = redactSecretText(str(row.snapshot_text ?? row.text));
     chars += text.length;
     if (chars > LIMITS.contextChars) break;
-    const name =
-      kind === "outsider"
-        ? "a person outside Forge"
-        : readStoredDisplayName(row.display_name);
+    const name = readStoredDisplayName(row.display_name);
     const suffix = isUnconfirmedMessage(row.chat_message_id)
       ? " (delivery unconfirmed)"
       : "";

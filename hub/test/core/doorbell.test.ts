@@ -86,7 +86,7 @@ test(
     f.db
       .prepare("UPDATE sessions SET last_seen_at = ? WHERE session_id = ?")
       .run(f.now() - LIMITS.liveSessionMs - 1, stale.sessionId);
-    await f.emit("b1b-stale", { mentionedSlackUserIds: [slackB] });
+    await f.emit("b1b-stale", { slackUserId: slackB });
     expect(f.rows("inbox_items", "target_session_id")).toEqual([
       { target_session_id: stale.sessionId },
     ]);
@@ -102,7 +102,7 @@ test(
   async () => {
     const f = await baseFixture({ bells: [bellFor(b.personId, "beta")] });
     const live = f.bind(b, "live", "beta");
-    await f.emit("b1b-live", { mentionedSlackUserIds: [slackB] });
+    await f.emit("b1b-live", { slackUserId: slackB });
     expect(f.rows("inbox_items", "target_session_id")).toEqual([
       { target_session_id: live.sessionId },
     ]);
@@ -135,9 +135,9 @@ test(
     f.db
       .prepare("UPDATE sessions SET last_seen_at = ? WHERE session_id = ?")
       .run(f.now() - LIMITS.liveSessionMs - 1, stale.sessionId);
-    await f.emit("b1b-first", { mentionedSlackUserIds: [slackB] });
+    await f.emit("b1b-first", { slackUserId: slackB });
     const afterFirst = f.posts().length;
-    await f.emit("b1b-second", { mentionedSlackUserIds: [slackB] });
+    await f.emit("b1b-second", { slackUserId: slackB });
     expect(f.rows("inbox_items")).toHaveLength(2);
     expect(f.posts()).toHaveLength(afterFirst);
   },
@@ -155,9 +155,9 @@ test(
       .prepare("UPDATE sessions SET last_seen_at = ? WHERE session_id = ?")
       .run(f.now() - LIMITS.liveSessionMs - 1, stale.sessionId);
     refuseNextChatPost(f.chat);
-    await f.emit("b1b-db2-first", { mentionedSlackUserIds: [slackB] });
+    await f.emit("b1b-db2-first", { slackUserId: slackB });
     expect(f.posts()).toEqual([]);
-    await f.emit("b1b-db2-second", { mentionedSlackUserIds: [slackB] });
+    await f.emit("b1b-db2-second", { slackUserId: slackB });
     expect(
       f.chat.calls.filter((call) => call.name === "postText"),
     ).toHaveLength(2);
@@ -180,11 +180,11 @@ test(
       .run(f.now() - LIMITS.liveSessionMs - 1, stale.sessionId);
     unknownNextChatPost(f.chat);
     await f.emit("b1b-db2-unknown-first", {
-      mentionedSlackUserIds: [slackB],
+      slackUserId: slackB,
     });
     expect(f.posts()).toHaveLength(1);
     await f.emit("b1b-db2-unknown-second", {
-      mentionedSlackUserIds: [slackB],
+      slackUserId: slackB,
     });
     expect(f.posts()).toHaveLength(1);
     expect(
@@ -206,11 +206,11 @@ test(
       .run(f.now() - LIMITS.liveSessionMs - 1, stale.sessionId);
     failQueueNoticeThreadRecord(f.db);
     await f.emit("b1b-db2-thread-first", {
-      mentionedSlackUserIds: [slackB],
+      slackUserId: slackB,
     });
     expect(f.posts()).toHaveLength(1);
     await f.emit("b1b-db2-thread-second", {
-      mentionedSlackUserIds: [slackB],
+      slackUserId: slackB,
     });
     expect(f.posts()).toHaveLength(1);
     expect(
@@ -231,7 +231,7 @@ test(
       .prepare("UPDATE sessions SET last_seen_at = ? WHERE session_id = ?")
       .run(f.now() - LIMITS.liveSessionMs - 1, stale.sessionId);
     refuseNextChatPost(f.chat);
-    await f.emit("b1b-db2-noretry", { mentionedSlackUserIds: [slackB] });
+    await f.emit("b1b-db2-noretry", { slackUserId: slackB });
     expect(f.posts()).toEqual([]);
     expect(
       f.chat.calls.filter((call) => call.name === "postText"),
@@ -266,19 +266,19 @@ test(
     const refused = await setup();
     refuseNextChatPost(refused.chat);
     await refused.emit("b1b-db2-log-refused", {
-      mentionedSlackUserIds: [slackB],
+      slackUserId: slackB,
     });
     check(refused.logged);
     const uncertain = await setup();
     unknownNextChatPost(uncertain.chat);
     await uncertain.emit("b1b-db2-log-unknown", {
-      mentionedSlackUserIds: [slackB],
+      slackUserId: slackB,
     });
     check(uncertain.logged);
     const thread = await setup();
     failQueueNoticeThreadRecord(thread.db);
     await thread.emit("b1b-db2-log-thread", {
-      mentionedSlackUserIds: [slackB],
+      slackUserId: slackB,
     });
     check(thread.logged);
   },

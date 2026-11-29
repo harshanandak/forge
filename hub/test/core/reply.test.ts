@@ -18,6 +18,7 @@ import {
 import { refusal } from "./base-fakes.ts";
 import { a, b, configPeople, p1, value } from "./fixture.ts";
 import { slackA, slackB } from "./fakes.ts";
+import { approveHolds } from "./hold-fixture.ts";
 
 const timeout = 30_000;
 const c = { personId: "per_c", displayName: "Fixture Gamma" };
@@ -37,6 +38,7 @@ const replyFixture = async () => {
       text: "Agent note",
     }),
   );
+  await approveHolds(f);
   const alphaItem = f.read(alpha.sessionId).items.find((i) => i.conversationId);
   const conv = alphaItem?.conversationId;
   expect(conv).toBeDefined();
@@ -249,6 +251,7 @@ test(
     const f = await baseFixture({ bells: [bellFor(b.personId, "beta")] });
     const beta = f.bind(b, "bound-b", "beta");
     await f.emit("ask-beta", { mentionedSlackUserIds: [slackB] });
+    await approveHolds(f);
     const conv = f.read(beta.sessionId, b).items[0]!.conversationId!;
     const out = value(
       await f.core.reply(f.caller(b), {
@@ -287,6 +290,7 @@ test(
     await say("First reply");
     expect(f.posts()[0]).toContain("Fixture Alpha's agent:");
     expect(f.posts()[0]).not.toContain("answering");
+    await approveHolds(f);
     f.read(alpha.sessionId);
     await say("Second reply");
     expect(f.posts()).toHaveLength(2);

@@ -1,6 +1,8 @@
 import { Actions, Button, Card, CardText, type CardElement } from "chat";
 import {
   ASK_ACTION_PREFIX,
+  HOLD_ACTION_PREFIX,
+  type HoldCardView,
   SUMMARY_KEY_MARKER,
   type AskCardView,
 } from "../contract/chat.ts";
@@ -53,6 +55,32 @@ export function renderAskCard(view: AskCardView): CardElement {
     }),
   );
   return Card({ children: [...card, Actions(buttons)] });
+}
+
+export function renderHoldCard(view: HoldCardView): CardElement {
+  const { sender, channelId, preview, state } = view;
+  if (state.kind !== "held")
+    return renderTextCard(
+      `Message ${state.kind}${state.by ? " by " + state.by : ""}.`,
+    );
+  const heading = CardText(
+    escapeSlackText(`${sender} ? ${channelId}\n${preview}`),
+  );
+  return Card({
+    children: [
+      heading,
+      Actions(
+        (["approve", "deny"] as const).map((id) =>
+          Button({
+            id: HOLD_ACTION_PREFIX + id,
+            label: id === "approve" ? "Approve" : "Deny",
+            value: state.token,
+            style: id === "approve" ? "primary" : "danger",
+          }),
+        ),
+      ),
+    ],
+  });
 }
 
 export function renderTextCard(text: string): CardElement {

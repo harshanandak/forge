@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { approveHolds } from "./hold-fixture.ts";
 import {
   ChatWriteFailure,
   type ChatMessageRef,
@@ -186,6 +187,7 @@ test(
         text: "Queued CLI message",
       }),
     );
+    await approveHolds(f);
     expect(value(cli.cliInbox(a, { projectId: p1 })).items).toMatchObject([
       { itemId, projectId: p1 },
     ]);
@@ -207,6 +209,7 @@ test.each([false, true])(
         text: "Project one message",
       }),
     );
+    await approveHolds(f);
     if (delivered)
       f.expectItems(sessionId, [{ itemId, projectId: p1, redelivered: false }]);
 
@@ -239,7 +242,7 @@ test(
     const item = f.context.store.tx(() =>
       insertItem(f.context, {
         owner: a,
-        sender: b,
+        sender: a,
         projectId: p1,
         target,
         text: "In-flight message",

@@ -1,3 +1,4 @@
+import { approvedItem } from "./holds.ts";
 import type { HostCaller, HubResult } from "../contract/core.ts";
 import type { InboxItem, Person, Sender, Session } from "../contract/domain.ts";
 import type { HubErrorCode } from "../contract/errors.ts";
@@ -187,6 +188,7 @@ export function createSessionStore(deps: Deps): SessionStore {
   `);
   const eligible = `FROM inbox_items AS i
     WHERE i.owner_person_id = ? AND i.held = 0 AND i.acked_at IS NULL
+    AND ${approvedItem}
     AND i.project_id IS COALESCE(?, i.project_id)
     AND (i.project_id IS NULL OR EXISTS (
       SELECT 1 FROM project_members AS m WHERE m.project_id = i.project_id AND m.person_id = i.owner_person_id

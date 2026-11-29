@@ -3,6 +3,7 @@ import type { Chat, Message, Thread } from "chat";
 import { CHAT_DEDUPE_TTL_MS } from "../contract/chat-state.ts";
 import {
   ASK_ACTION_PREFIX,
+  HOLD_ACTION_PREFIX,
   ChatWriteFailure,
   type ChatInboundHandlers,
   type ChatMessageRef,
@@ -201,6 +202,7 @@ function fileNames(raw: Record<string, unknown>): string[] {
 export function registerInboundHandlers(
   chat: Chat<{ slack: SlackAdapter }>,
   adapter: PinnedSlackAdapter,
+  workspaceId: string,
   handlers: ChatInboundHandlers,
 ): void {
   async function deliver(thread: Thread, message: Message) {
@@ -251,7 +253,10 @@ export function registerInboundHandlers(
     async ({ actionId, messageId, threadId, user, triggerId, raw, value }) => {
       if (
         typeof actionId !== "string" ||
-        !actionId.startsWith(ASK_ACTION_PREFIX) ||
+        !(
+          actionId.startsWith(ASK_ACTION_PREFIX) ||
+          actionId.startsWith(HOLD_ACTION_PREFIX)
+        ) ||
         typeof value !== "string" ||
         !/^[UW][A-Z0-9]+$/.test(user.userId) ||
         user.userId === adapter.botUserId
@@ -272,6 +277,7 @@ export function registerInboundHandlers(
       const { ephemeralText } = await handlers.onAction({
         eventKey,
         slackUserId: user.userId,
+        ...(actionId.startsWith(HOLD_ACTION_PREFIX) && { workspaceId }),
         actionId,
         value,
         message,

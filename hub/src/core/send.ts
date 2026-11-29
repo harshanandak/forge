@@ -6,6 +6,7 @@ import { LIMITS, type SendInput } from "../contract/mcp.ts";
 import { AgentPostOutcomeError, recoverAgentPosts } from "./agent-posts.ts";
 import type { CoreContext } from "./core.ts";
 import { createCallerCurrent } from "./credentials.ts";
+import { bindHoldSource, postPendingPrompts } from "./holds.ts";
 import { refused } from "./inbox.ts";
 import { postAgentText } from "./reply.ts";
 import { frontSession, insertItem } from "./routing.ts";
@@ -109,6 +110,7 @@ function createMessageSend(
           : ({ ok: true, value: storeItem(owner, target) } as const),
       );
     const deliver = async (item: ReturnType<typeof storeItem>) => {
+      if (item.hold) return postPendingPrompts(ctx, [item.hold]);
       await ctx.notify({
         person: owner,
         projectId,
@@ -167,6 +169,7 @@ function createMessageSend(
           sessionId,
           personId: person.personId,
         });
+        if (item.hold) bindHoldSource(ctx, item.hold, posted.ref);
         if (posted.projected) await postLoopPause(ctx, chat);
       } catch (error) {
         if (!(

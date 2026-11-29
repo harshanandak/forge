@@ -8,6 +8,8 @@ import { baseFixture, type BaseFixture } from "./base-fixture.ts";
 import { a, b, p1, p2, seedItem, value } from "./fixture.ts";
 import { secretCaller, secretName } from "./fixture.ts";
 
+import { approveHolds } from "./hold-fixture.ts";
+
 const timeout = 30_000;
 
 test.each(["fresh send", "legacy inbox"] as const)(
@@ -31,6 +33,7 @@ test.each(["fresh send", "legacy inbox"] as const)(
         text: "CLI note",
       };
       value(await cli.cliSend(secretCaller.person, input));
+      await approveHolds(f);
       expect(f.col("inbox_items", "sender_name")[0] === name).toBe(true);
     } else {
       const legacy = { target: sessionId, senderName: secretName };
@@ -92,6 +95,7 @@ test(
     expect(
       value(cli.cliInbox(b, { ...project, sessionId: other.sessionId })).items,
     ).toEqual([]);
+    await approveHolds(f);
     const inbox = () =>
       cli.cliInbox(b, { ...project, sessionId: targetSessionId });
     expect(inbox()).toMatchObject({
@@ -251,6 +255,7 @@ test(
         cli.cliSend(a, { ...draft(sessionId), targetSessionId: child }),
       ),
     );
+    await approveHolds(f);
     expect({
       rows: f.rows(
         "inbox_items",
@@ -321,12 +326,12 @@ test(
       }),
     );
     let settled = false;
-    const send = Promise.resolve(cli.cliSend(a, draft(sessionId))).then(
-      (result) => {
-        settled = true;
-        return result;
-      },
-    );
+    const send = Promise.resolve(
+      cli.cliSend(a, { ...draft(sessionId), toPersonId: a.personId }),
+    ).then((result) => {
+      settled = true;
+      return result;
+    });
     await new Promise<void>((resolve) => setImmediate(resolve));
     const whileHeld = { ringing, settled };
     ring.resolve({ kind: "sent", status: 202 });
