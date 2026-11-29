@@ -1201,9 +1201,8 @@ export async function createAssembly(
           }
         : configured;
     let document = structuredClone(composition(show));
-    const reportReservations = reserveConfiguredReports(
-      recoveredBlocks ?? document.blocks,
-    );
+    const reservationBlocks = recoveredBlocks ?? document.blocks;
+    const reportReservations = reserveConfiguredReports(reservationBlocks);
     const blocks = new Map<string, CapturedBlock>();
     const candidates: McpCandidate[] = [];
     const unavailable: UnavailableBlock[] = [];
@@ -1213,17 +1212,22 @@ export async function createAssembly(
       version,
     );
     const nounOwners = new Map<string, string[]>();
-    for (const [name, instance] of Object.entries(document.blocks)) {
+    for (const [name, instance] of Object.entries(reservationBlocks)) {
       if (instance.enabled === false) continue;
       try {
-        const block = call.captured(instance.source);
+        const manifest =
+          recoveredBlocks === undefined
+            ? call.captured(instance.source).manifest
+            : readDeclaredManifest(root, instance.source);
+        if (manifest === undefined) continue;
         reserveDeclaredReports(
           reportReservations,
           name,
-          block.manifest,
+          manifest,
           instance.rename,
         );
-        for (const op of Object.keys(block.manifest.operations)) {
+        if (recoveredBlocks !== undefined) continue;
+        for (const op of Object.keys(manifest.operations)) {
           const noun = parseOperationName(op)?.noun;
           if (noun === undefined) continue;
           const exposed = instance.rename?.[noun] ?? noun;
