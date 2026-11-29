@@ -20,6 +20,7 @@ function stage(root: string, version: number) {
       input: "value.json",
       output: "value.json",
       context: "device",
+      timeoutMs: 10_000,
       effects: [],
       idempotent: true,
       callers: ["human", "agent"],
