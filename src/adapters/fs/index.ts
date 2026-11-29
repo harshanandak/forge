@@ -206,10 +206,22 @@ function restoreAfterRemoveFailure(
         { cause: restoreError },
       );
     const cause: unknown = failure.cause;
-    failure.cause =
+    const attached: unknown =
       cause === undefined
         ? restoreError
         : new AggregateError([cause, restoreError], "Config removal causes");
+    try {
+      failure.cause = attached;
+    } catch {
+      throw new AggregateError([failure, restoreError], failure.message, {
+        cause: restoreError,
+      });
+    }
+    if (failure.cause !== attached) {
+      throw new AggregateError([failure, restoreError], failure.message, {
+        cause: restoreError,
+      });
+    }
   }
   throw failure;
 }

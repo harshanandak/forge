@@ -212,6 +212,49 @@ describe("the fs adapter implements ConfigFiles", () => {
     expect(readFileSync(join(dir, ".forge", claim), "utf8")).toBe("held");
   });
 
+  test("a frozen remove failure keeps both errors when the restore fails", () => {
+    const dir = root();
+    const files = nodeConfigFiles(dir);
+    const path = ".forge/config.lock";
+    files.write(path, bytes("held"));
+    const failure: Error = Object.freeze(new Error("claim check failed"));
+    const linkFailure = new Error("link failed");
+    const stat = spyOn(nodeFs, "lstatSync").mockImplementation(((
+      path: string,
+      options?: unknown,
+    ) => {
+      if (path.endsWith(".claim") && options) throw failure;
+      return realLstat(path, options);
+    }) as typeof nodeFs.lstatSync);
+    const publish = spyOn(durableIO, "publishExclusive").mockImplementation(
+      () => {
+        throw linkFailure;
+      },
+    );
+    let caught: unknown;
+    try {
+      files.remove(path, bytes("held"));
+    } catch (error) {
+      caught = error;
+    } finally {
+      stat.mockRestore();
+      publish.mockRestore();
+    }
+    expect(caught).toBeInstanceOf(AggregateError);
+    const aggregate = caught as AggregateError;
+    const errors: unknown[] = aggregate.errors;
+    expect(errors).toContain(failure);
+    expect(errors).toHaveLength(2);
+    const restoreError = errors.find((error) => error !== failure);
+    expect(aggregate.cause).toBe(restoreError);
+    const claims = readdirSync(join(dir, ".forge"));
+    expect(claims).toHaveLength(1);
+    const [claim = ""] = claims;
+    expect(claim).toMatch(/\.claim$/);
+    expect((restoreError as Error).message).toContain(join(".forge", claim));
+    expect(readFileSync(join(dir, ".forge", claim), "utf8")).toBe("held");
+  });
+
   test("a file index of zero never stands in for identity", () => {
     const dir = root();
     const files = nodeConfigFiles(dir);
