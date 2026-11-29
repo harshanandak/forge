@@ -24,6 +24,7 @@ import { validateWithSchema } from "../src/contract/schema.ts";
 import { isObject } from "../src/core/config/pointer.ts";
 import { validateLeaseRecord } from "../src/generated/validators.ts";
 import type { StateRecord } from "../src/generated/types.ts";
+import { consumeEvidence } from "./lane-evidence-consumer.ts";
 import { parseInspectRequest, refuse } from "./lane-step-contract.ts";
 import type {
   ConsumeResult,
@@ -31,15 +32,17 @@ import type {
   InspectRequest,
   InspectResult,
   LaneStepContext,
+  ObserveStep,
 } from "./lane-step-contract.ts";
 import { consumeBrief } from "./lane-step-consumer.ts";
 import type { ConsumeReads, PreflightRequest } from "./lane-step-consumer.ts";
+import { openStepRuntime } from "./lane-step-runtime.ts";
 
 type Holder = { actor: string; session: string; device?: string | undefined };
 export interface LaneRecord extends Pick<InspectRequest, "issue" | "branch"> {
   readonly worktree: string;
   readonly brief: string;
-  readonly lease?: { holder: Holder; expiresAt: string };
+  readonly lease?: { holder: Holder; expiresAt: string; generation?: number };
 }
 type Workspace = { branch: string; head: string; status: string };
 export interface InspectReads {
@@ -74,14 +77,52 @@ export function consume(
   input: unknown,
   reads?: ConsumeReads,
 ): Promise<ConsumeResult> {
-  return consumeBrief(input, (request) => preflight(request, reads, "head"));
+  return consumeBrief(
+    input,
+    (request) => preflight(request, reads, "head"),
+    async (request, step) => {
+      try {
+        const source = await localReads(request.workspace);
+        const verified = await preflight(request, source, "head");
+        if ("status" in verified)
+          return { ...verified, stage: "brief", next: "stop" };
+        const runtime = await source.open(verified.context, step);
+        return await consumeEvidence(
+          verified.context,
+          step,
+          verified.path,
+          runtime,
+          async () => {
+            const sampled = await preflight(request, source, "head", {
+              ...verified,
+              generation: step.generation,
+            });
+            return "status" in sampled ? sampled : undefined;
+          },
+        );
+      } catch {
+        return {
+          ...refuse("workspace", "UNAVAILABLE"),
+          stage: "brief",
+          next: "stop",
+        };
+      }
+    },
+  );
 }
+
+type VerifiedBrief = {
+  context: LaneStepContext;
+  bytes: Uint8Array;
+  path: string;
+};
 
 async function preflight(
   request: PreflightRequest,
   reads?: InspectReads & Partial<ConsumeReads>,
   headField: "head" | "expectedHead" = "expectedHead",
-): Promise<InspectRefusal | { context: LaneStepContext; bytes: Uint8Array }> {
+  verified?: VerifiedBrief & { generation: number },
+): Promise<InspectRefusal | VerifiedBrief> {
   const { issue, workspace, branch, brief } = request;
   const consuming = headField === "head";
   let field = "issue";
@@ -89,19 +130,20 @@ async function preflight(
     const source = reads ?? (await localReads());
     const lane = await source.lane(issue);
     if (!lane) return refuse(field, "LANE_NOT_FOUND");
-    const path = brief.path ?? lane.brief;
+    const path = verified?.path ?? brief.path ?? lane.brief;
     const changed = mismatch(request, lane, path);
     if (changed) return refuse(changed, "CONTEXT_MISMATCH");
     field = "brief.path";
     if (!isAbsolute(path)) return refuse(field, "UNAVAILABLE");
-    const raw = await source.brief(path);
+    const raw = verified?.bytes ?? (await source.brief(path));
     if (raw.byteLength > maxBriefBytes) return refuse(field, "UNAVAILABLE");
-    const bytes = consuming ? Uint8Array.from(raw) : raw;
-    const hash = createHash("sha256").update(bytes);
-    const digest = `sha256:${hash.digest("hex")}`;
+    const bytes = consuming && !verified ? Uint8Array.from(raw) : raw;
+    const hash = verified ? undefined : createHash("sha256").update(bytes);
+    const digest = hash ? `sha256:${hash.digest("hex")}` : brief.digest;
     if (digest !== brief.digest)
       return refuse("brief.digest", "BRIEF_DIGEST_MISMATCH");
-    if (consuming) new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    if (consuming && !verified)
+      new TextDecoder("utf-8", { fatal: true }).decode(bytes);
     field = "workspace";
     const tree = await source.workspace(workspace);
     if (tree.branch !== branch) return refuse("branch", "CONTEXT_MISMATCH");
@@ -134,28 +176,29 @@ async function preflight(
       : caller?.actor === held.actor;
     if (!own || caller?.session !== held.session)
       return refuse(field, "LEASE_NOT_HELD");
+    if (verified && lease.generation !== verified.generation)
+      return refuse(field, "LEASE_STALE");
     field = "workspace";
     const after = consuming ? await source.workspace(workspace) : tree;
     if (after.head !== head) return refuse(headField, "CONTEXT_MISMATCH");
     if (after.branch !== branch) return refuse("branch", "CONTEXT_MISMATCH");
     if (after.status) return refuse("workspace", "WORKTREE_DIRTY");
     const context = { issue, workspace, branch, head, digest };
-    return { context, bytes };
+    return { context, bytes, path };
   } catch {
     return refuse(field, "UNAVAILABLE");
   }
 }
 
 const hostNames =
-  /^(path|pathext|systemroot|windir|comspec|temp|tmp|tmpdir|home|userprofile)$/i;
+  /^(path|pathext|systemroot|windir|comspec|temp|tmp|tmpdir|home|userprofile|appdata|localappdata|xdg_config_home)$/i;
 function requireLocal(root: string) {
   const home = process.env.HOME ?? process.env.USERPROFILE;
   if (cloudBinding(root, home).kind !== "unbound")
     throw new Error("Cloud lease cannot be verified offline");
 }
 
-async function localReads(): Promise<ConsumeReads> {
-  const cwd = process.cwd();
+async function localReads(cwd = process.cwd()) {
   const proc = createProcessPort({
     supervision: {
       cleanupTimeoutMs: 5000,
@@ -209,15 +252,17 @@ async function localReads(): Promise<ConsumeReads> {
   const briefFiles = nodeProjectFiles(main, { strict: true });
   const filter = /^filter[.].+[.](clean|smudge|process|required)$/;
   return {
-    lane(issue) {
+    open: (context: LaneStepContext, step: ObserveStep) =>
+      openStepRuntime(context, step, proc, git, env, main),
+    lane(issue: string) {
       requireLocal(main);
       return readLane(issue, files);
     },
-    brief(path) {
+    brief(path: string) {
       const within = relative(main, path).split(sep).join("/");
       return Promise.resolve(briefFiles.read(within, maxBriefBytes));
     },
-    async workspace(path) {
+    async workspace(path: string) {
       const [top, common] = await locate(path);
       if (resolve(path) !== top || common !== shared)
         throw new Error("Workspace differs from registry");
@@ -254,7 +299,7 @@ async function localReads(): Promise<ConsumeReads> {
       const device = override || nodeDeviceIdentity(root).read();
       return Promise.resolve({ actor: "local-cli", session, device });
     },
-    async control(issue) {
+    async control(issue: string) {
       requireLocal(main);
       const work = workInstance(root);
       if (!work) return "unknown";
@@ -269,7 +314,7 @@ async function localReads(): Promise<ConsumeReads> {
           : "unknown",
       );
     },
-    now: Date.now,
+    now: () => Date.now(),
   };
 }
 function disableFilter(key: string) {
@@ -323,7 +368,10 @@ async function withState<T>(
     await state.close();
   }
 }
-async function readLane(issue: string, files: Files) {
+async function readLane(
+  issue: string,
+  files: Files,
+): Promise<LaneRecord | undefined> {
   const { lanes } = boundLaneRegistry(
     files as Parameters<typeof boundLaneRegistry>[0],
   );
@@ -341,10 +389,13 @@ async function readLane(issue: string, files: Files) {
       { status?: string } | undefined;
     if (item?.status !== "open" || !record.ok || record.value.releasedAt)
       return row;
-    const { holder, expiresAt } = record.value;
+    const { holder, expiresAt, generation } = record.value;
     const actor = holder.actor.kind === "human" ? holder.actor.id : "";
     const { id: session, device } = holder.session;
-    return { ...row, lease: { expiresAt, holder: { actor, session, device } } };
+    return {
+      ...row,
+      lease: { expiresAt, generation, holder: { actor, session, device } },
+    };
   });
 }
 function stdin(): unknown {

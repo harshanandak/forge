@@ -177,12 +177,12 @@ let launchApi: LaunchApi | undefined;
 function loadLaunchApi(): LaunchApi {
   if (launchApi !== undefined) return launchApi;
   const { koffi, kernel32, closeHandle, lastError } = windowsNativeFoundation();
-  const security = koffi.struct("ForgeSecurityAttributes", {
+  const security = koffi.struct({
     nLength: "uint32_t",
     lpSecurityDescriptor: "void *",
     bInheritHandle: "int",
   });
-  const startupInfo = koffi.struct("ForgeStartupInfoExW", {
+  const startupInfo = koffi.struct({
     cb: "uint32_t",
     lpReserved: "void *",
     lpDesktop: "void *",
@@ -203,7 +203,7 @@ function loadLaunchApi(): LaunchApi {
     hStdError: "void *",
     lpAttributeList: "void *",
   });
-  const processInformation = koffi.struct("ForgeProcessInformation", {
+  const processInformation = koffi.struct({
     hProcess: "void *",
     hThread: "void *",
     dwProcessId: "uint32_t",

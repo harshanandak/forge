@@ -32,7 +32,7 @@ export interface KoffiBoundary {
   load(path: string): unknown;
   opaque(name?: string): unknown;
   pointer(...definition: readonly unknown[]): unknown;
-  struct(name: string, members: Readonly<Record<string, unknown>>): unknown;
+  struct(members: Readonly<Record<string, unknown>>): unknown;
   out(type: unknown): unknown;
   sizeof(type: unknown): number;
   alloc(type: unknown, length: number): bigint;
@@ -145,9 +145,8 @@ function loadNativeApi(): NativeApi {
   const require = createRequire(import.meta.url);
   const koffi = asKoffi(require("koffi") as unknown);
   const kernel32 = asLibrary(koffi.load("kernel32.dll"));
-  const handleTarget = koffi.opaque("ForgeWindowsHandleTarget");
-  const handle = koffi.pointer("ForgeWindowsHandle", handleTarget);
-  const basicLimit = koffi.struct("ForgeJobBasicLimitInformation", {
+  const handle = koffi.pointer(koffi.opaque());
+  const basicLimit = koffi.struct({
     PerProcessUserTimeLimit: "int64_t",
     PerJobUserTimeLimit: "int64_t",
     LimitFlags: "uint32_t",
@@ -158,7 +157,7 @@ function loadNativeApi(): NativeApi {
     PriorityClass: "uint32_t",
     SchedulingClass: "uint32_t",
   });
-  const ioCounters = koffi.struct("ForgeIoCounters", {
+  const ioCounters = koffi.struct({
     ReadOperationCount: "uint64_t",
     WriteOperationCount: "uint64_t",
     OtherOperationCount: "uint64_t",
@@ -166,7 +165,7 @@ function loadNativeApi(): NativeApi {
     WriteTransferCount: "uint64_t",
     OtherTransferCount: "uint64_t",
   });
-  const extendedLimitType = koffi.struct("ForgeJobExtendedLimitInformation", {
+  const extendedLimitType = koffi.struct({
     BasicLimitInformation: basicLimit,
     IoInfo: ioCounters,
     ProcessMemoryLimit: "uintptr_t",
