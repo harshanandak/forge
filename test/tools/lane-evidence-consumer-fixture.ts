@@ -3,10 +3,22 @@ import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import * as processAdapter from "../../src/adapters/process/index.ts";
 import * as projectFiles from "../../src/adapters/fs/project-files.ts";
+import { record } from "../../src/surface/dispatch.ts";
 import type { LaneStepContext } from "../../tools/lane-step-contract.ts";
-import * as surface from "../../src/surface/dispatch.ts";
 import { laneCli, laneGit } from "../blocks/l7-work/lane-repository-fixture.ts";
 
+const builtProcessUrl = new URL(
+  "../../dist/src/adapters/process/index.js",
+  import.meta.url,
+).href;
+const dispatchUrl = new URL(
+  "../../dist/src/surface/dispatch.js",
+  import.meta.url,
+).href;
+const builtProcess = (await import(builtProcessUrl)) as typeof processAdapter;
+const surface = (await import(
+  dispatchUrl
+)) as typeof import("../../src/surface/dispatch.ts");
 const repo = process.cwd();
 const root = join(repo, "..");
 const { fault, context, pr, generation, bucket } = JSON.parse(
@@ -24,8 +36,7 @@ const emit = (event: string, data?: unknown) =>
     join(root, "consumer.log"),
     JSON.stringify({ event, data }) + "\n",
   );
-const { dispatch, record } = surface;
-const { createProcessPort } = processAdapter;
+const { dispatch } = surface;
 const { nodeProjectFiles } = projectFiles;
 await mock.module("../../src/adapters/fs/project-files.ts", () => ({
   ...projectFiles,
@@ -192,42 +203,53 @@ function github(
   return [];
 }
 
-await mock.module("../../src/adapters/process/index.ts", () => ({
-  ...processAdapter,
-  createProcessPort(options: Parameters<typeof createProcessPort>[0]) {
-    const port = createProcessPort(options);
-    return {
-      ...port,
-      resolve: (name: string, env: Record<string, string>) =>
-        name === "gh"
-          ? { kind: "resolved", path: join(root, "gh") }
-          : port.resolve(name, env),
-      async run(...args: Parameters<typeof port.run>) {
-        const [executable, argv, options] = args;
-        if (executable.path === join(root, "gh")) {
-          const stdout = JSON.stringify(github(argv, options.env));
-          return {
-            stdout,
-            stderr: "",
-            durationMs: 1,
-            exitCode: 0,
-            signal: null,
-            timedOut: false,
-            truncated: false,
-          };
-        }
-        if (argv[0] === "-e" || !/[/\\]git(?:\.exe)?$/i.test(executable.path))
-          emit("launch");
-        else emit("git", argv.some((a) => a === "status") ? "status" : "read");
-        return port.run(...args);
-      },
-    };
-  },
-}));
+function observeProcess(adapter: typeof processAdapter) {
+  const { createProcessPort } = adapter;
+  return {
+    ...adapter,
+    createProcessPort(options: Parameters<typeof createProcessPort>[0]) {
+      const port = createProcessPort(options);
+      return {
+        ...port,
+        resolve: (name: string, env: Record<string, string>) =>
+          name === "gh"
+            ? { kind: "resolved", path: join(root, "gh") }
+            : port.resolve(name, env),
+        async run(...args: Parameters<typeof port.run>) {
+          const [executable, argv, options] = args;
+          if (executable.path === join(root, "gh")) {
+            const stdout = JSON.stringify(github(argv, options.env));
+            return {
+              stdout,
+              stderr: "",
+              durationMs: 1,
+              exitCode: 0,
+              signal: null,
+              timedOut: false,
+              truncated: false,
+            };
+          }
+          if (argv[0] === "-e" || !/[/\\]git(?:\.exe)?$/i.test(executable.path))
+            emit("launch");
+          else
+            emit("git", argv.some((a) => a === "status") ? "status" : "read");
+          return port.run(...args);
+        },
+      };
+    },
+  };
+}
+const observedSourceProcess = observeProcess(processAdapter);
+const observedBuiltProcess = observeProcess(builtProcess);
+await mock.module(
+  "../../src/adapters/process/index.ts",
+  () => observedSourceProcess,
+);
+await mock.module(builtProcessUrl, () => observedBuiltProcess);
 
 let racing = false;
 let phase = "";
-await mock.module("../../src/surface/dispatch.ts", () => ({
+await mock.module(dispatchUrl, () => ({
   ...surface,
   async dispatch(...args: Parameters<typeof dispatch>) {
     const [, op, input, options] = args;

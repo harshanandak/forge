@@ -1,6 +1,5 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { createAssembly, localCall } from "../src/assembly/index.ts";
 import checkEntry from "../src/blocks/check/entry.cts";
 import type {
   PullIdentity,
@@ -8,7 +7,6 @@ import type {
 } from "../src/blocks/check/types.ts";
 import { validateResultEnvelope } from "../src/generated/validators.ts";
 import type { ProcessPort } from "../src/ports/process.ts";
-import { dispatch } from "../src/surface/dispatch.ts";
 import type { LaneStepContext, ObserveStep } from "./lane-step-contract.ts";
 
 type Native = "issue.show" | "lane.show" | "lane.evidence" | "pr.state";
@@ -44,6 +42,12 @@ export async function openStepRuntime(
     GH_REPO: repository,
     ...(token ? { GH_TOKEN: token } : {}),
   };
+  const { createAssembly, localCall } = (await import(
+    new URL("../dist/src/assembly/index.js", import.meta.url).href
+  )) as typeof import("../src/assembly/index.ts");
+  const { dispatch } = (await import(
+    new URL("../dist/src/surface/dispatch.js", import.meta.url).href
+  )) as typeof import("../src/surface/dispatch.ts");
   const assembly = await createAssembly({
     root: workspace,
     deviceRoot: process.env.FORGE_DEVICE_ROOT ?? join(homedir(), ".forge"),

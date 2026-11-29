@@ -33,3 +33,5 @@ on readback before returning the observation. Git and GitHub are sampled again
 at the effect and handback boundaries. Those samples cannot join the owner's
 transaction. Uncertain writes require reconciliation. Native cloud or local
 authority refusals retain their codes with lane-step exit 2.
+Run `bun run build` before using `ci-observe` from a source checkout. It loads
+the built native assembly and its packaged block entries for the observation.
