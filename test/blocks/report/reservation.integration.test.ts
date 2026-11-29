@@ -1,5 +1,11 @@
 import { expect, spyOn, test } from "bun:test";
-import { existsSync, readFileSync, rmSync, unlinkSync } from "node:fs";
+import {
+  existsSync,
+  readFileSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join, resolve } from "node:path";
 import { reserveConfiguredReports } from "../../../src/assembly/report-reservation.ts";
 import { spawnBudget } from "../../spawn-budget.ts";
@@ -199,3 +205,33 @@ test("explicit report opt-out still reserves the noun without registering a comm
     expect(assembly.catalog.diagnose?.("report.create")).toBeUndefined();
   });
 }, 30_000);
+
+for (const [name, blocks] of [
+  [
+    "disabled report",
+    { report: { source: { builtin: "forge/report" }, enabled: false } },
+  ],
+  ["custom report rename", { feedback: feedbackBlock }],
+] as const) {
+  test(`configuration recovery respects the ${name} reservation`, async () => {
+    using fixture = reportFixture();
+    if ("feedback" in blocks) stageFeedback(fixture.root);
+    writeFileSync(
+      fixture.config,
+      JSON.stringify({
+        schemaVersion: "forge.config/1",
+        blocks,
+        mcp: { readOnly: "invalid" },
+      }),
+    );
+    await fixture.withAssembly(async ({ assembly, cli }) => {
+      const listed = assembly.catalog.list().map(({ op }) => op);
+      const result = await cli(["report", "create", "Recovery opt-out proof"]);
+      expect({
+        listed: listed.includes("report.create"),
+        filed: result.envelope.ok,
+        deviceStore: existsSync(join(fixture.device, "records.sqlite")),
+      }).toEqual({ listed: false, filed: false, deviceStore: false });
+    });
+  }, 30_000);
+}
