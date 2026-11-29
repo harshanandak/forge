@@ -155,14 +155,11 @@ export function cliFixture(
     command = ["inspect"],
     cwd = repo,
     overrides: Record<string, string> = {},
+    entry = resolve(import.meta.dirname, "../../tools/lane-step.ts"),
   ) =>
     proc.run(
       { kind: "resolved", path: process.execPath },
-      [
-        ...args,
-        resolve(import.meta.dirname, "../../tools/lane-step.ts"),
-        ...command,
-      ],
+      [...args, entry, ...command],
       {
         cwd,
         env: { ...env, ...overrides },

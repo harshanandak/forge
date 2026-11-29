@@ -63,7 +63,7 @@ export async function openStepRuntime(
   });
   const catalog = assembly.catalog;
   const local = localCall(assembly);
-  const options = {
+  const evidenceOptions = {
     ...local,
     context: { ...local.context, leaseGeneration: generation },
   };
@@ -83,7 +83,12 @@ export async function openStepRuntime(
       if (!operation || matches.length !== 1)
         throw new StepFailure(declared, "UNAVAILABLE");
       const result = validateResultEnvelope(
-        await dispatch(catalog, operation.op, input, options),
+        await dispatch(
+          catalog,
+          operation.op,
+          input,
+          declared === "lane.evidence" ? evidenceOptions : local,
+        ),
       );
       if (!result.ok || result.value.op !== operation.op)
         throw new Error("Incomplete native reply");

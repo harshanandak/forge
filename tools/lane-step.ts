@@ -314,7 +314,7 @@ async function localReads(cwd = process.cwd()) {
           : "unknown",
       );
     },
-    now: Date.now,
+    now: () => Date.now(),
   };
 }
 function disableFilter(key: string) {

@@ -96,7 +96,7 @@ function setup(budgets?: object) {
     );
     const output = await cli.run(
       input ?? { context, step },
-      ["--preload", fileURLToPath(preload)],
+      fault === "race" ? [] : ["--preload", fileURLToPath(preload)],
       ["consume"],
       cli.repo,
       {
@@ -104,7 +104,9 @@ function setup(budgets?: object) {
         GH_HOST: "foreign.example",
         ...env,
       },
+      fault === "race" ? fileURLToPath(preload) : undefined,
     );
+    expect(output.timedOut).toBe(false);
     const result = JSON.parse(output.stdout) as Record<string, unknown>;
     const events = readFileSync(log, "utf8")
       .trim()

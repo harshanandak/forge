@@ -347,6 +347,14 @@ await mock.module(dispatchUrl, () => ({
   },
 }));
 
+if (import.meta.main) {
+  const { consume } = await import("../../tools/lane-step.ts");
+  const input: unknown = JSON.parse(readFileSync(0, "utf8"));
+  const result = await consume(input);
+  process.stdout.write(`${JSON.stringify(result)}\n`);
+  process.exitCode = result.status === "refused" ? 2 : 0;
+}
+
 if (fault === "probe") {
   const { createProcessPort: wrapped } =
     await import("../../src/adapters/process/index.ts");
