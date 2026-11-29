@@ -16,7 +16,7 @@ import { runCli } from "../../../src/surface/cli.ts";
 import { dispatch, record } from "../../../src/surface/dispatch.ts";
 import { withOwnerApproval } from "../../fixtures/owner-approval.mjs";
 
-async function open(
+export async function open(
   root: string,
   deviceRoot: string,
   home: string,

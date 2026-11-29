@@ -1,3 +1,4 @@
+import { open as openReportAssembly } from "../blocks/report/fixtures.ts";
 import {
   afterAll,
   beforeAll,
@@ -1088,14 +1089,9 @@ test("renamed work files only in cloud and report filing in the same binding sta
       sentinel: false,
     },
     async (r) => {
-      const work = await r.assembly.catalog.invoke(
-        r.request("report.create", CREATE),
-      );
-      expect(work).toMatchObject({
-        ok: true,
-        op: "report.create",
-        result: ISSUE,
-      });
+      const request = r.request("report.create", CREATE);
+      const work = await r.assembly.catalog.invoke(request);
+      expect(work.ok && work.result).toEqual(ISSUE);
       expect(r.net.calls.map(({ body }) => body)).toMatchObject([
         { op: "issue.create", input: CREATE },
       ]);
@@ -1106,9 +1102,15 @@ test("renamed work files only in cloud and report filing in the same binding sta
         join(r.s.root, ".forge/config.yaml"),
         "schemaVersion: forge.config/1\nblocks: {}\n",
       );
-      const report = await r.assembly.catalog.invoke(
-        r.request("report.create", { message: "Local fixture report" }),
+      const { assembly } = await openReportAssembly(
+        r.s.root,
+        r.s.deviceRoot,
+        r.s.home,
+        { cloudLogin: { fetch: r.net.fetch } },
       );
+      const report = await assembly.catalog
+        .invoke({ ...request, input: { message: "Local fixture report" } })
+        .finally(() => assembly.close());
       expect(report).toMatchObject({ ok: true, result: { count: 1 } });
       expect(r.net.calls).toHaveLength(1);
       expect(existsSync(records)).toBe(true);

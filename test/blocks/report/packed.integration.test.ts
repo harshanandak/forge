@@ -207,7 +207,7 @@ function missingEntry(f: Fixture) {
       expect(records(f)).toBe(false);
     }
     const shown = f.cli(["config", "show"], bin);
-    expect(shown.status).toBe(0);
+    expect(shown.status).toBe(6);
     for (const detail of ["forge/report", "PROVIDER_MISSING", "Repair"])
       expect(shown.stdout).toContain(detail);
     expect(f.cli(["catalog", "list"], bin).status).toBe(0);

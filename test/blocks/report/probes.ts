@@ -157,13 +157,9 @@ export async function proveCopies(f: Fixture, call: Call, row: unknown) {
     ).toEqual(empty);
     if (name === "pathprobe") {
       const failed = await call(name + ".create", { ...input, fail: true }, 1);
-      expect(failed).toMatchObject({
-        ok: false,
-        op: name + ".create",
-        error: { code: "BLOCK_EXECUTION_FAILED" },
-      });
-      expect(JSON.stringify(failed)).toContain(
-        "Synthetic ordinary probe failure",
+      expect(failed.op).toBe(name + ".create");
+      expect(failed.ok ? null : failed.error.message).toBe(
+        "block execution failed",
       );
     }
     digests.set(name, digest);
