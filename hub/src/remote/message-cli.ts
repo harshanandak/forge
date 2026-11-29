@@ -3,11 +3,13 @@ import { buffer } from "node:stream/consumers";
 import { parseArgs } from "node:util";
 import type { HubResult } from "../contract/core.ts";
 import { SECRET_PATTERNS } from "../contract/errors.ts";
-import { ID_PATTERN } from "../contract/ids.ts";
+import { HOST_KEY_PREFIX, ID_PATTERN } from "../contract/ids.ts";
 import { LIMITS } from "../contract/mcp.ts";
 import type { AdminDeps } from "../contract/runtime.ts";
 import { flags, usage } from "./admin.ts";
 import { envelope, problem } from "./responses.ts";
+
+const overlapTail = HOST_KEY_PREFIX.length + 43 - 1;
 
 function redactor() {
   const secrets = SECRET_PATTERNS.map((pattern) => new RegExp(pattern, "g"));
@@ -15,33 +17,32 @@ function redactor() {
     if (typeof input !== "string") return input;
     if (/-----(?:BEGIN|END) [A-Z ]*PRIVATE KEY-----/.test(input))
       return "[redacted]";
-    const spans: Array<{ start: number; end: number }> = [];
+    let ends: Uint32Array | undefined;
     for (const pattern of secrets) {
       pattern.lastIndex = 0;
       let match = pattern.exec(input);
       while (match) {
         const start = match.index;
-        spans.push({ start, end: start + match[0].length });
-        pattern.lastIndex = start + 1;
+        const end = pattern.lastIndex;
+        ends ??= new Uint32Array(input.length);
+        ends[start] = Math.max(ends[start] ?? 0, end);
+        pattern.lastIndex = Math.max(start + 1, end - overlapTail);
         match = pattern.exec(input);
       }
     }
+    if (!ends) return input;
 
-    const merged: typeof spans = [];
-    for (const span of spans.sort((left, right) => left.start - right.start)) {
-      const previous = merged.at(-1);
-      if (previous && span.start < previous.end)
-        previous.end = Math.max(previous.end, span.end);
-      else merged.push(span);
-    }
-
-    let output = "";
+    const output: string[] = [];
     let offset = 0;
-    for (const { start, end } of merged) {
-      output += input.slice(offset, start) + "[redacted]";
-      offset = end;
+    for (let start = 0; start < ends.length; start++) {
+      const end = ends[start];
+      if (!end) continue;
+      if (start >= offset)
+        output.push(input.slice(offset, start), "[redacted]");
+      offset = Math.max(offset, end);
     }
-    return output + input.slice(offset);
+    output.push(input.slice(offset));
+    return output.join("");
   };
 }
 
