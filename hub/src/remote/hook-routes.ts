@@ -39,7 +39,10 @@ async function readBody(request: Request): Promise<string | undefined> {
 
 const hookOp = (route: Route) => `hub.hook-${route}` as const;
 
-export function hookHandler({ core, log }: RemoteDeps) {
+export function hookHandler(
+  { core, log }: RemoteDeps,
+  stopped: (signal: AbortSignal) => boolean,
+) {
   const ajv = new Ajv();
   function endpoint<I, O>(route: Route, run: Call<HostCaller, I, O>) {
     const check = ajv.compile<I>(HOOK_INPUT_SCHEMAS[route]);
@@ -62,10 +65,12 @@ export function hookHandler({ core, log }: RemoteDeps) {
     const media = request.headers.get("content-type") ?? "";
     if (!/^application\/json(?:\s*;[^,]*)?$/i.test(media))
       return refusal(415, "INPUT_INVALID", op);
+    const text = await readBody(request).catch(() => null);
+    if (stopped(request.signal)) return refusal(503, "INPUT_INVALID", op);
+    if (text === undefined) return refusal(413, "INPUT_INVALID", op);
+    if (text === null) return refusal(400, "INPUT_INVALID", op);
     let value: unknown;
     try {
-      const text = await readBody(request);
-      if (text === undefined) return refusal(413, "INPUT_INVALID", op);
       value = JSON.parse(text);
     } catch {
       return refusal(400, "INPUT_INVALID", op);

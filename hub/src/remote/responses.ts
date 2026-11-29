@@ -82,7 +82,10 @@ export function operation<C, I, O>(
     if (!validate(value))
       return envelope(op, problem("INPUT_INVALID", pointer(validate.errors)));
     try {
-      return envelope(op, await run(caller, value, signal));
+      const result = await run(caller, value, signal);
+      return !result.ok && result.error.code === "INTERNAL"
+        ? internalFailure(log, op)
+        : envelope(op, result);
     } catch {
       return internalFailure(log, op);
     }

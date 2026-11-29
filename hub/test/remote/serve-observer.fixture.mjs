@@ -1,17 +1,40 @@
-import assert from "node:assert/strict";
 import http from "node:http";
-import { syncBuiltinESMExports } from "node:module";
+import { registerHooks, syncBuiltinESMExports } from "node:module";
+
+const core = new URL("../../dist/core/index.js", import.meta.url).href;
+const factory = JSON.stringify(core);
+const source = `
+  export * from ${factory};
+  import { createHubCore as create } from ${factory};
+  import { appendFileSync } from "node:fs";
+  export function createHubCore(...args) {
+    const core = create(...args);
+    for (const name of ["hookSession", "hookMode", "hookStop"]) {
+      const run = core[name].bind(core);
+      core[name] = (...input) => {
+        appendFileSync(process.env.FORGE_HUB_TEST_LEDGER, name + "\\n");
+        return run(...input);
+      };
+    }
+    return core;
+  }
+`;
+const wrapper = "data:text/javascript," + encodeURIComponent(source);
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    const result = nextResolve(specifier, context);
+    return result.url === core && context.parentURL !== wrapper
+      ? { ...result, url: wrapper }
+      : result;
+  },
+});
 
 const createServer = http.createServer;
 http.createServer = (options, listener) => {
   const server = createServer(options, listener);
   const listen = server.listen.bind(server);
   server.listen = (_port, host) => listen(0, host);
-  server.once("listening", () => {
-    const address = server.address();
-    assert(address && typeof address !== "string");
-    process.stdout.write(String(address.port) + "\n");
-  });
+  server.once("listening", () => console.log(server.address().port));
   return server;
 };
 syncBuiltinESMExports();

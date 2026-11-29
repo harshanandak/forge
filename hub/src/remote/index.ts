@@ -34,22 +34,24 @@ export function remoteWith(
   const auth = authentication(core, services.compare);
   let hooks: Promise<HookHandler> | undefined;
   let shutdown: Promise<void> | undefined;
+  const stopped = (signal: AbortSignal) =>
+    shutdown !== undefined || signal.aborted;
   return {
     async handle(request: Request) {
       const path = new URL(request.url).pathname;
       const route = routes.find((name) => HOOK_PATHS[name] === path);
       if (route === undefined) return refusal(404);
+      const op = `hub.hook-${route}` as const;
       const origin = request.headers.get("origin");
       if (origin !== null && !config.allowedOrigins.includes(origin))
-        return refusal(403, "REQUEST_NOT_ALLOWED");
-      if (shutdown) return refusal(503);
-      const op = `hub.hook-${route}` as const;
+        return refusal(403, "REQUEST_NOT_ALLOWED", op);
+      if (stopped(request.signal)) return refusal(503, "INPUT_INVALID", op);
       if (!config.hooks.enabled) return refusal(503, "BLOCK_DISABLED", op);
       try {
         const host = auth.host(request);
         if (!host) return refusal(401, "UNAUTHENTICATED", op);
         hooks ??= import("./hook-routes.ts").then(({ hookHandler }) =>
-          hookHandler(deps),
+          hookHandler(deps, stopped),
         );
         return await (
           await hooks
