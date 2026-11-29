@@ -17,6 +17,45 @@ import {
   stageFeedback,
 } from "./fixtures.ts";
 
+test("a disappeared declared report owner is never replaced by the default", async () => {
+  using fixture = reportFixture();
+  const folder = stageFeedback(fixture.root, false, "reporter");
+  for (const file of ["forge.block.json", "docs.json", "index.cjs"]) {
+    const path = join(folder, file);
+    writeFileSync(
+      path,
+      readFileSync(path, "utf8").replaceAll("reporter.create", "report.create"),
+    );
+  }
+  await fixture.withAssembly(async ({ cli, call }) => {
+    await admitFeedback(call, "reporter");
+    fixture.configure({ reporter: { source: { path: "./reporter" } } });
+    const before = readFileSync(fixture.config);
+    expect(
+      (await cli(["report", "create", "--name", "World"])).envelope,
+    ).toMatchObject({ ok: true, result: { message: "Hello, World!" } });
+    rmSync(folder, { recursive: true });
+    const failed = await cli(["report", "create", "Missing owner proof"]);
+    expect({
+      envelope: failed.envelope,
+      deviceStore: existsSync(join(fixture.device, "records.sqlite")),
+    }).toMatchObject({
+      envelope: {
+        ok: false,
+        error: {
+          code: "PROVIDER_MISSING",
+          retry: "reconcile_first",
+          reconcileWith: "config.show",
+        },
+      },
+      deviceStore: false,
+    });
+    expect(failed.stdout).toContain("Cannot verify report ownership");
+    expect(failed.stdout).toContain("reporter");
+    expect(readFileSync(fixture.config)).toEqual(before);
+  });
+}, 30_000);
+
 test("a renamed block still owns report.create after its directory is deleted", async () => {
   using fixture = reportFixture();
   const folder = stageFeedback(fixture.root);
