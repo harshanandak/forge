@@ -41,13 +41,23 @@ function fixture() {
     isDraft: false,
     url: "https://github.com/org/repo/pull/7",
   };
-  const checks = [
+  const checks: {
+    __typename: string;
+    name: string;
+    status: string;
+    conclusion: string | null;
+    isRequired: boolean;
+    databaseId?: number;
+    startedAt?: string | null;
+    checkSuite?: { workflowRun: { event: string; workflow: { name: string } } };
+  }[] = [
     {
       __typename: "CheckRun",
       name: "test",
       status: "COMPLETED",
       conclusion: "SUCCESS",
       isRequired: true,
+      databaseId: 1,
     },
   ];
   const threads: { id: string; isResolved: boolean }[] = [];
@@ -103,7 +113,7 @@ function fixture() {
         "win32",
       );
       let value: unknown;
-      if (args[1] === "repos/org/repo/pulls/7") {
+      if (args[1]?.toLowerCase() === "repos/org/repo/pulls/7") {
         value = { ...identity, ...identities.shift() };
       } else if (args[0] === "pr" && args[1] === "view") {
         reads++;
@@ -284,9 +294,9 @@ function fixture() {
     baseParents,
     read: (since?: string, cap = 2) =>
       readInput({ pr: 7, ...(since ? { since } : {}) }, cap),
-    readUrl: (pins: { head?: string; branch?: string } = {}) => {
+    readUrl: (pins: { head?: string; branch?: string } = {}, url = address) => {
       urlRead = true;
-      return readInput({ url: address, ...pins });
+      return readInput({ url, ...pins });
     },
     calls,
     identities,
@@ -309,6 +319,56 @@ function fixture() {
 }
 test("pr.state declares a callable shared read", () =>
   expect(Object.hasOwn(entry, "pr.state")).toBe(true));
+
+test.each([false, true])(
+  "URL-addressed PR state selects a queued rerun in either node order (reverse=%s)",
+  async (reverse) => {
+    const f = fixture();
+    const older = {
+      ...f.checks[0]!,
+      startedAt: "2026-11-29T10:00:00Z",
+      checkSuite: {
+        workflowRun: { event: "pull_request", workflow: { name: "CI" } },
+      },
+    };
+    const newer = {
+      ...older,
+      databaseId: 2,
+      status: "QUEUED",
+      conclusion: null,
+      startedAt: null,
+    };
+    f.checks.splice(0, 1, ...(reverse ? [newer, older] : [older, newer]));
+    const result = await f.readUrl();
+    expect(result).toMatchObject({ verdict: "waiting", end: false });
+    expect(result?.news).not.toContain("required checks passed");
+  },
+);
+
+test.each(["STARTUP_FAILURE", "STALE"])(
+  "URL-addressed PR state blocks on completed %s",
+  async (conclusion) => {
+    const f = fixture();
+    Object.assign(f.checks[0]!, { conclusion, isRequired: false });
+    const result = await f.readUrl();
+    expect(result).toMatchObject({
+      verdict: "blocked",
+      reasons: ["check failed: test"],
+      end: false,
+    });
+    expect(result?.news).toContain("check failed: test");
+  },
+);
+
+test("URL-addressed PR state accepts casing differences in the owner and repository", async () => {
+  const f = fixture();
+  const result = await f.readUrl(
+    { head, branch: identity.branch },
+    "https://github.com/Org/REPO/pull/7",
+  );
+  expect(result).toMatchObject({ pr: 7, head, verdict: "ready", end: true });
+  expect(result?.next.length).toBeGreaterThan(0);
+});
 
 test("URL-addressed PR state scopes every lookup to the named GitHub repository", async () => {
   const f = fixture();
