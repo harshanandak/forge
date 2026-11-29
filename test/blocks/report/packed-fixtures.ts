@@ -33,15 +33,21 @@ export function packedReportFixture() {
     installed,
     bin,
     cli(args: readonly string[], entry = bin) {
+      const started = performance.now();
       const result = spawnSync(node, [entry, ...args], {
         ...options,
         maxBuffer,
         encoding: "utf8",
       });
+      if (process.platform === "win32")
+        console.log(
+          `PACKED_REPORT_STEP cli ${args.slice(0, 2).join(" ")} ${Math.round(performance.now() - started)} ms (exit ${result.status})`,
+        );
       if (result.error) throw result.error;
       return result;
     },
     async mcp(calls: readonly { method: string; params: object }[]) {
+      const started = performance.now();
       const child = spawn(node, [bin, "--mcp"], {
         ...options,
         stdio: ["pipe", "pipe", "pipe"],
@@ -98,9 +104,14 @@ export function packedReportFixture() {
         send({ method: "notifications/initialized" });
         for (const call of calls) results.push(await rpc(call));
       } finally {
+        const closing = performance.now();
         child.stdin.end();
         await closed;
         lines.close();
+        if (process.platform === "win32")
+          console.log(
+            `PACKED_REPORT_STEP mcp ${calls.map(({ method }) => method).join(",")} ${Math.round(performance.now() - started)} ms (close ${Math.round(performance.now() - closing)} ms)`,
+          );
       }
       if (bytes > maxBuffer)
         throw new Error("Packed MCP exceeded output limit");

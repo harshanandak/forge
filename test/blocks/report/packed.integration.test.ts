@@ -15,7 +15,7 @@ import {
   summary,
 } from "./probes.ts";
 
-setDefaultTimeout(30_000);
+setDefaultTimeout(60_000);
 const list = { method: "tools/list", params: {} };
 const tools = (value: unknown) =>
   (value as { tools: { name: string }[] }).tools.map(({ name }) => name);
