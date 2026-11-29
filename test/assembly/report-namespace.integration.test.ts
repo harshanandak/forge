@@ -58,9 +58,8 @@ function stage(root: string, version: number) {
   );
 }
 
-test.each([1, 2])(
-  "an admitted report copy cannot see report state over v%s",
-  async (version) => {
+for (const version of [1, 2])
+  test(`an admitted report copy cannot see report state over v${version}`, async () => {
     const h = await openHarness([]);
     const state = LocalState.deviceRecords(h.deviceRoot);
     try {
@@ -87,5 +86,4 @@ test.each([1, 2])(
       await state.close();
       await h.close();
     }
-  },
-);
+  });
