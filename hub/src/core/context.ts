@@ -47,9 +47,11 @@ export function deliveryContext(
     LEFT JOIN people p ON p.person_id=t.person_id
     LEFT JOIN message_holds h ON h.hold_id=(
       SELECT approved.hold_id FROM message_holds approved
-      WHERE approved.adapter=t.adapter AND approved.workspace_id IS ? AND approved.channel_id=t.channel_id
+      WHERE approved.adapter=t.adapter AND approved.channel_id=t.channel_id
+        AND ((approved.state='approved' AND approved.workspace_id IS ?)
+          OR (approved.state='legacy' AND approved.workspace_id IS NULL))
         AND approved.chat_thread_id=t.chat_thread_id AND approved.chat_message_id=t.chat_message_id
-        AND approved.owner_person_id=? AND approved.state='approved'
+        AND approved.owner_person_id=?
       ORDER BY approved.version DESC LIMIT 1
     )
     WHERE t.adapter = 'slack' AND t.chat_thread_id = ?

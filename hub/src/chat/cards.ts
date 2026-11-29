@@ -66,21 +66,15 @@ export function renderHoldCard(view: HoldCardView): CardElement {
   const heading = CardText(
     escapeSlackText(`${sender} ? ${channelId}\n${preview}`),
   );
-  return Card({
-    children: [
-      heading,
-      Actions(
-        (["approve", "deny"] as const).map((id) =>
-          Button({
-            id: HOLD_ACTION_PREFIX + id,
-            label: id === "approve" ? "Approve" : "Deny",
-            value: state.token,
-            style: id === "approve" ? "primary" : "danger",
-          }),
-        ),
-      ),
-    ],
-  });
+  const buttons = (["approve", "deny"] as const).map((id) =>
+    Button({
+      id: HOLD_ACTION_PREFIX + id,
+      label: id === "approve" ? "Approve" : "Deny",
+      value: state.token,
+      style: id === "approve" ? "primary" : "danger",
+    }),
+  );
+  return Card({ children: [heading, Actions(buttons)] });
 }
 
 export function renderTextCard(text: string): CardElement {

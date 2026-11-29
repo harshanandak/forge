@@ -150,7 +150,8 @@ export function createSessionStore(deps: Deps): SessionStore {
     AND (delivered_to_session_id = ? OR
       (delivered_to_session_id IS NULL AND target_session_id = ?))`;
   const attached = db.prepare(
-    `SELECT 1 FROM inbox_items WHERE ${foreignItems} LIMIT 1`,
+    `SELECT 1 FROM inbox_items i WHERE ${foreignItems}
+      AND (i.delivered_to_session_id IS NOT NULL OR ${approvedItem}) LIMIT 1`,
   );
   const owed = db.prepare(`
     SELECT 1 FROM reply_owed AS r JOIN conversations AS c USING (conversation_id)

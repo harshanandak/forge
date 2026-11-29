@@ -6,7 +6,11 @@ import { LIMITS, type SendInput } from "../contract/mcp.ts";
 import { AgentPostOutcomeError, recoverAgentPosts } from "./agent-posts.ts";
 import type { CoreContext } from "./core.ts";
 import { createCallerCurrent } from "./credentials.ts";
-import { bindHoldSource, postPendingPrompts } from "./holds.ts";
+import {
+  approvalWorkspace,
+  bindHoldSource,
+  postPendingPrompts,
+} from "./holds.ts";
 import { refused } from "./inbox.ts";
 import { postAgentText } from "./reply.ts";
 import { frontSession, insertItem } from "./routing.ts";
@@ -58,6 +62,8 @@ function createMessageSend(
       });
     const result = tx(() => {
       if (caller && !current(caller)) return refused("UNAUTHENTICATED");
+      if (person.personId !== toPersonId && !approvalWorkspace(ctx, toPersonId))
+        return refused("CHAT_UNAVAILABLE");
       const own = sessions.requireOwnSession(person, sessionId);
       if (!own.ok) return own;
       if (!config.projects.some((p) => p.projectId === projectId))
@@ -169,7 +175,7 @@ function createMessageSend(
           sessionId,
           personId: person.personId,
         });
-        if (item.hold) bindHoldSource(ctx, item.hold, posted.ref);
+        if (item.hold) bindHoldSource(db, item.hold, posted.ref);
         if (posted.projected) await postLoopPause(ctx, chat);
       } catch (error) {
         if (!(

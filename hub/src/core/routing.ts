@@ -9,7 +9,12 @@ import { redactSecretText } from "../contract/errors.ts";
 import { LIMITS } from "../contract/mcp.ts";
 import type { CoreContext } from "./core.ts";
 import { bestEffort, type Notice, postNotice } from "./doorbell.ts";
-import { approvedItem, createHold, postPendingPrompts } from "./holds.ts";
+import {
+  approvedItem,
+  approvalWorkspace,
+  createHold,
+  postPendingPrompts,
+} from "./holds.ts";
 import {
   conversation,
   enterThread,
@@ -211,7 +216,9 @@ export async function route(
       .all(chatThreadId, channelId, Number(isDirect))
       .map(conversation);
     const member = (projectId: string, person: Person) =>
-      sessions.isMember(projectId, person.personId);
+      sessions.isMember(projectId, person.personId) &&
+      (sender?.personId === person.personId ||
+        approvalWorkspace(ctx, person.personId));
     const project = config.projects.find(
       (p) => !isDirect && p.slackChannelId === channelId,
     );

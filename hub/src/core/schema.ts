@@ -276,6 +276,10 @@ create table doorbell_rings (
 );
 `;
 
+export const insertHold = `INSERT INTO message_holds
+  (hold_id,item_id,version,state,owner_person_id,adapter,workspace_id,channel_id,chat_thread_id,chat_message_id,
+   sender_person_id,sender_chat_user_id,snapshot_text,snapshot_files_json,prompt_state,created_at,expires_at)`;
+
 const holdSchema = `
 create table message_holds (
   hold_id text primary key not null,
@@ -313,18 +317,13 @@ export function readSchemaVersion(db: Pick<HubDb, "prepare">): 0 | 1 | 2 | 3 {
   const value: unknown = db
     .prepare("SELECT value FROM meta WHERE key = 'schema_version'")
     .get()?.value;
-  if (
-    value !== "1" &&
-    value !== "2" &&
-    value !== String(CURRENT_SCHEMA_VERSION)
-  )
+  const current = String(CURRENT_SCHEMA_VERSION);
+  if (value !== "1" && value !== "2" && value !== current)
     throw new Error("Unsupported hub database schema version");
   const objectPattern = /^create (?:unique )?(table|index) (\w+)\b/gm;
-  for (const ddl of [
-    schema,
-    ...CHAT_STATE_DDL,
-    ...(value === "3" ? [holdSchema] : []),
-  ])
+  const definitions = [schema, ...CHAT_STATE_DDL];
+  if (value === current) definitions.push(holdSchema);
+  for (const ddl of definitions)
     for (const [, type, name] of ddl.matchAll(objectPattern))
       if (!present.has(`${type}:${name}`))
         throw new Error("Hub database schema is incomplete");
@@ -389,19 +388,14 @@ function upgradeV1(db: HubDb): void {
 }
 
 function upgradeV2(db: HubDb): void {
-  db.exec(holdSchema);
-  db.exec(`INSERT INTO message_holds
-    (hold_id,item_id,version,state,owner_person_id,adapter,channel_id,chat_thread_id,chat_message_id,
-     sender_person_id,sender_chat_user_id,snapshot_text,snapshot_files_json,prompt_state,created_at,expires_at)
-    SELECT lower(hex(randomblob(16))), i.item_id, 1, 'legacy', i.owner_person_id, 'slack',
+  db.exec(`${holdSchema}${insertHold}
+    SELECT lower(hex(randomblob(16))), i.item_id, 1, 'legacy', i.owner_person_id, 'slack', NULL,
       c.channel_id, c.chat_thread_id, i.chat_message_id, i.sender_person_id, p.slack_user_id, i.text, '[]',
       'posted', i.received_at, i.received_at+86400000
     FROM inbox_items i LEFT JOIN conversations c ON c.conversation_id=i.conversation_id
     LEFT JOIN people p ON p.person_id=i.sender_person_id
-    WHERE i.acked_at IS NULL AND i.not_your_owner=1 AND i.sender_person_id IS NOT i.owner_person_id`);
-  db.prepare("UPDATE meta SET value=? WHERE key='schema_version'").run(
-    String(CURRENT_SCHEMA_VERSION),
-  );
+    WHERE i.acked_at IS NULL AND i.not_your_owner=1 AND i.sender_person_id IS NOT i.owner_person_id;
+    UPDATE meta SET value='${CURRENT_SCHEMA_VERSION}' WHERE key='schema_version';`);
 }
 
 export function migrate(db: HubDb): void {

@@ -35,15 +35,14 @@ project without changing any item, delivery or reply obligation.
 
 ## Slack message approval
 
-The Hub holds messages from other people and their agents or CLI sessions before
-the recipient's agent can read them. The recipient gets a private Slack DM to
-approve or deny each message. Holds expire after 24 hours. If buttons are
-unavailable, a plain DM explains the wait and the message stays held.
-The upgrade keeps messages already queued or awaiting acknowledgement readable.
-An edit needs a fresh approval and gets a new receipt if the previous version was delivered.
-A Slack delete withdraws a pending hold.
-Telegram does not route these messages to agents, and its ordinary bot API
-does not supply delete events.
+The Hub holds cross-person messages from people, agents, and CLI for a decision
+in the recipient's private Slack DM. Holds expire after 24 hours. A plain DM
+explains the hold when buttons are unavailable. Upgrades preserve queued and
+unacknowledged messages. Edits require fresh approval and get a new receipt
+after prior delivery. Slack deletes withdraw pending holds. Telegram does not
+route these messages to agents, and its ordinary bot API supplies no delete events.
+
+A send into a shared conversation is posted there as the sender's own message; the recipient's agents see it only after the owner approves.
 
 ## Windows data directory
 

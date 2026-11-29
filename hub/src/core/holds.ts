@@ -8,9 +8,10 @@ import {
 } from "../contract/chat.ts";
 import { redactSecretText } from "../contract/errors.ts";
 import { LIMITS } from "../contract/mcp.ts";
-import type { SqlValue } from "../contract/runtime.ts";
+import type { HubDb, SqlValue } from "../contract/runtime.ts";
 import type { CoreContext } from "./core.ts";
 import { bestEffort } from "./doorbell.ts";
+import { insertHold } from "./schema.ts";
 import { byConversation } from "./thread.ts";
 
 const lifetime = 86_400_000;
@@ -25,9 +26,6 @@ export const approvedItem = `(i.not_your_owner = 0 OR i.sender_person_id = i.own
   SELECT 1 FROM message_holds h WHERE h.item_id = i.item_id AND h.state IN ('approved','legacy')
 ))`;
 
-const insert = `INSERT INTO message_holds
-  (hold_id,item_id,version,state,owner_person_id,adapter,workspace_id,channel_id,chat_thread_id,chat_message_id,
-   sender_person_id,sender_chat_user_id,snapshot_text,snapshot_files_json,prompt_state,created_at,expires_at)`;
 const sourceRef = (ref?: ChatMessageRef) =>
   [
     ref?.channelId ?? null,
@@ -51,7 +49,7 @@ export function createHold(
   const fromItem = `
     SELECT ?,item_id,1,'held',owner_person_id,'slack',?,?,?,?,sender_person_id,?,text,?,'pending',?,?
     FROM inbox_items WHERE item_id=?`;
-  const stmt = ctx.deps.db.prepare(insert + fromItem);
+  const stmt = ctx.deps.db.prepare(insertHold + fromItem);
   stmt.run(
     id,
     ctx.deps.config.slack.teamId ?? null,
@@ -65,24 +63,18 @@ export function createHold(
   return id;
 }
 
-export function bindHoldSource(
-  ctx: CoreContext,
-  id: string,
-  ref: ChatMessageRef,
-) {
-  const stmt = ctx.deps.db.prepare(
-    `UPDATE message_holds SET channel_id=?,chat_thread_id=?,chat_message_id=? WHERE hold_id=?`,
-  );
-  stmt.run(...sourceRef(ref), id);
+export function bindHoldSource(db: HubDb, id: string, ref: ChatMessageRef) {
+  const update =
+    "UPDATE message_holds SET channel_id=?,chat_thread_id=?,chat_message_id=? WHERE hold_id=?";
+  db.prepare(update).run(...sourceRef(ref), id);
 }
 
 function card(row: Row, state: State): HoldCardView {
+  const safe = redactSecretText(String(row.snapshot_text));
   return {
     sender: String(row.sender_name),
     channelId: column(row.channel_id) ?? "Private message",
-    preview: [...redactSecretText(String(row.snapshot_text))]
-      .slice(0, 200)
-      .join(""),
+    preview: [...safe].slice(0, 200).join(""),
     state,
   };
 }
@@ -104,15 +96,22 @@ async function editCard(
   });
 }
 
+export function approvalWorkspace(ctx: CoreContext, personId?: string) {
+  const { config, people } = ctx.deps;
+  if (!ctx.chat?.postHoldDm || (config.chat?.adapter ?? "slack") !== "slack")
+    return;
+  if (!personId || people.byPersonId(personId)?.slackUserId)
+    return config.slack.teamId;
+}
+
 export async function postPendingPrompts(
   ctx: CoreContext,
   ids?: readonly string[],
 ) {
-  const { db, config, people, now, log } = ctx.deps,
-    { chat } = ctx;
-  const workspace = config.slack.teamId;
-  if (!chat?.postHoldDm || !workspace || config.chat?.adapter === "telegram")
-    return;
+  const { db, people, now, log } = ctx.deps;
+  const { chat } = ctx;
+  const workspace = approvalWorkspace(ctx);
+  if (!chat?.postHoldDm || !workspace) return;
   const pending = "h.state='held' AND h.prompt_state IN ('pending','failed')";
   const list = db.prepare(
     "SELECT h.hold_id FROM message_holds h WHERE " + pending,
@@ -175,37 +174,25 @@ export async function decideHold(ctx: CoreContext, event: ChatActionEvent) {
           ` WHERE h.token_hash=? AND h.state='held' AND h.owner_person_id=? AND h.workspace_id=?
         AND h.prompt_channel_id=? AND h.prompt_thread_id=? AND h.prompt_message_id=?`,
       );
-      const row = match.get(
-        digest,
-        owner.personId,
-        workspace,
-        ...sourceRef(event.message),
-      );
+      const ref = sourceRef(event.message);
+      const row = match.get(digest, owner.personId, workspace, ...ref);
       if (!row) return;
-
       const kind = Number(row.expires_at) <= at ? "expired" : decision;
       const update =
         db.prepare(`UPDATE message_holds SET state=?,decided_by_person_id=?,decided_by_chat_user_id=?,decided_at=?
         WHERE hold_id=? AND state='held' AND version=? AND token_hash=?`);
       const actor = [owner.personId, event.slackUserId, at] as const;
-      if (
-        !update.run(
-          kind,
-          ...actor,
-          String(row.hold_id),
-          Number(row.version),
-          digest,
-        ).changes
-      )
-        return;
+      const holdId = String(row.hold_id),
+        version = Number(row.version);
+      if (!update.run(kind, ...actor, holdId, version, digest).changes) return;
       const targetId = column(
         row.delivered_to_session_id ?? row.target_session_id,
       );
-      const target = targetId
-        ? ctx.store.sessions.session(targetId)
-        : undefined;
+      const target = targetId && ctx.store.sessions.session(targetId);
       const session =
         target &&
+        (target.projectId === undefined ||
+          target.projectId === row.project_id) &&
         (at - target.lastSeenAt <= LIMITS.liveSessionMs ||
           ctx.waiters.isParked(target.sessionId, (id) =>
             ctx.store.credentials.isTokenCurrent(id),
@@ -226,7 +213,7 @@ export async function decideHold(ctx: CoreContext, event: ChatActionEvent) {
           copy.run(revision, revision, session ?? null, text, at, itemId);
           db.prepare("UPDATE message_holds SET item_id=? WHERE hold_id=?").run(
             revision,
-            String(row.hold_id),
+            holdId,
           );
           itemId = revision;
         } else {
@@ -257,9 +244,10 @@ export async function decideHold(ctx: CoreContext, event: ChatActionEvent) {
       if (kind !== "expired") return {};
     }
   }
-  const hold = db
-    .prepare("SELECT hold_id FROM message_holds WHERE token_hash=?")
-    .get(digest);
+  const findHold = db.prepare(
+    "SELECT hold_id FROM message_holds WHERE token_hash=?",
+  );
+  const hold = findHold.get(digest);
   log.warn("message_hold_refused", {
     userId: event.slackUserId,
     holdId: String(hold?.hold_id ?? ""),
@@ -286,7 +274,7 @@ export function changeHolds(
   const effects: (() => Promise<void>)[] = [];
   const files = snapshotFiles(change?.files ?? []);
   const revise = db.prepare(
-    insert +
+    insertHold +
       `
     SELECT ?,item_id,version+1,'held',owner_person_id,adapter,workspace_id,channel_id,chat_thread_id,chat_message_id,
       sender_person_id,sender_chat_user_id,?,?,'pending',?,? FROM message_holds WHERE hold_id=?`,
