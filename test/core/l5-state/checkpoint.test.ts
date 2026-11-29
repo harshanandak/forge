@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import type { StateEvent } from "../../../src/generated/types.ts";
@@ -20,6 +20,8 @@ import {
   NewerStoreError,
 } from "../../../src/core/state/migrations.ts";
 import { instrument, reads } from "./numbered-fixture.ts";
+
+setDefaultTimeout(30_000);
 
 const hash = `sha256:${"a".repeat(64)}`;
 const lease = JSON.stringify({
@@ -68,6 +70,17 @@ test("checkpoint encoding is canonical, lossless and has a SHA-256 digest", () =
 }, 30000);
 
 type Mutable = Record<string, unknown>;
+test.each(["~builtin/forge-report-v1", `~copy/report/${"a".repeat(64)}`])(
+  "checkpoint tuples retain %s",
+  (namespace) => {
+    const input = encodeCheckpoint(value()).replaceAll("forge/test", namespace);
+    expect(encodeCheckpoint(decodeCheckpoint(input))).toBe(input);
+    expect(() =>
+      decodeCheckpoint(input.replace(namespace, `${namespace}\\n`)),
+    ).toThrow(/checkpoint/i);
+  },
+);
+
 for (const [name, input] of [
   [
     "empty allocation prefixes",
@@ -296,7 +309,7 @@ const rows: Record<string, readonly (string | number)[]> = {
   state_checkpoint_receipts: value().receipts[0]!,
   state_checkpoint_denied: value().denied[0]!,
 };
-async function open(beforeCheckpoint = false) {
+async function open(beforeCheckpoint = false, migrations = stateMigrations) {
   const result = await createSqliteStore(tmpdir()).open({
     path: ":memory:",
     readOnly: false,
@@ -318,6 +331,7 @@ async function open(beforeCheckpoint = false) {
           ].includes(entry.id),
       ),
     );
+  else if (migrations !== stateMigrations) migrate(db, migrations);
   else owner.initialize();
   return { db, owner, close: () => result.handle.close() };
 }
@@ -370,19 +384,27 @@ for (const table of ["empty", ...Object.keys(rows)])
       await target.close();
     }
   }, 30000);
-test("the previous initializer rejects the internal namespace marker without writes", async () => {
-  const source = await open();
+const downgrade = [
+  ["009_checkpoint_compaction", "008_record_checkpoint_reader"],
+  ["010_internal_namespaces", "009_checkpoint_compaction"],
+];
+test.each(downgrade)("reader refuses %s", async (marker, previous) => {
+  const index = stateMigrations.findIndex(({ id }) => id === marker);
+  const source = await open(false, stateMigrations.slice(0, index + 1));
   try {
-    expect(stateMigrations.at(-1)?.id).toBe("010_internal_namespaces");
     const before = source.db.get("SELECT total_changes() AS n");
-    expect(() => migrate(source.db, stateMigrations.slice(0, -1))).toThrow(
-      NewerStoreError,
+    expect(() => migrate(source.db, stateMigrations.slice(0, index))).toThrow(
+      expect.objectContaining({
+        name: NewerStoreError.name,
+        foundVersion: marker,
+        newestKnownVersion: previous,
+      }),
     );
     expect(source.db.get("SELECT total_changes() AS n")).toEqual(before);
   } finally {
     await source.close();
   }
-}, 30000);
+});
 
 function canonicalDigest(input: unknown): string {
   const encoded = JSON.stringify(input, (_key, entry: unknown) =>

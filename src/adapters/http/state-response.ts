@@ -128,6 +128,9 @@ export function decodeState<
     return (
       checked.ok &&
       checked.value.namespace === call.namespace &&
+      (!event ||
+        ("type" in checked.value &&
+          checked.value.type.startsWith(`${call.namespace}:`))) &&
       (key === undefined || checked.value.key === key) &&
       integer(checked.value.revision, 1) &&
       checked.value.revision <= watermark

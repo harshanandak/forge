@@ -1,5 +1,8 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
+import { deepStrictEqual as equal } from "node:assert/strict";
 import { StateOwner } from "../../../src/core/state/index.ts";
+import type { NamespaceFamilyPolicies } from "../../../src/core/state/families.ts";
+import { validateStateEvent } from "../../../src/generated/validators.ts";
 import { actor, fixture } from "./retention.fixture.ts";
 
 setDefaultTimeout(30_000);
@@ -9,6 +12,20 @@ const digest = "0123456789abcdef".repeat(4);
 const copy = `~copy/report/${digest}`;
 const create = { expectRevision: 0 };
 
+async function withOwner(
+  use: (owner: StateOwner) => void,
+  families: NamespaceFamilyPolicies = [],
+) {
+  const { db, close } = await fixture();
+  try {
+    const owner = new StateOwner(db, { now: () => 1000 }, families);
+    owner.initialize();
+    use(owner);
+  } finally {
+    await close();
+  }
+}
+
 test.each([
   builtin,
   copy,
@@ -16,55 +33,57 @@ test.each([
   `~copy/${"a".repeat(61)}/${digest}`,
   `forge.local/${"a".repeat(120)}`,
   "forge.local/forge-memory",
-])("owner writes and reads the exact namespace %s", async (namespace) => {
-  const { owner, close } = await fixture();
-  try {
-    owner.initialize();
-    const first = owner.put(namespace, "row", "first", actor, create);
+])("scoped writes, reads and deletion in %s", (namespace) =>
+  withOwner((owner) => {
+    const client = owner.client(namespace, actor);
+    const other = owner.client("forge/other", actor);
+    const competitor = other.put("row", "competing", create);
+    const below = client.put("before", "below bound", create);
+    const first = client.put("row", "first", create);
     expect(first.namespace).toBe(namespace);
-    expect(() => owner.put(namespace, "row", "stale", actor, create)).toThrow(
+    expect(() => client.put("row", "stale", create)).toThrow(
       "Expected revision 0",
     );
-    const second = owner.put(namespace, "row", "second", actor, {
-      expectRevision: first.revision,
-    });
-    const client = owner.client(namespace, actor);
+    const second = client.put("row", "second", { expectRevision: 1 });
     expect(client.get("row")).toEqual(second);
-    expect(client.list()).toEqual([second]);
-    expect(client.listRange({ from: "row", limit: 1 })).toEqual([second]);
+    expect(client.list()).toEqual([below, second]);
+    expect(client.listRange({ from: "row", limit: 2 })).toEqual([second]);
     const events = client.events("row");
-    expect(events).toMatchObject(
-      [1, 2].map((revision) => ({
-        namespace,
-        revision,
-        type: `${namespace}:record.updated@1`,
-      })),
-    );
-    expect(client.history({ key: "row", limit: 2 })).toEqual(
-      events.toReversed(),
-    );
-  } finally {
-    await close();
-  }
-});
+    const change = (name: string, revision: number) => ({
+      namespace,
+      revision,
+      type: `${namespace}:record.${name}@1`,
+    });
+    expect(events).toMatchObject([change("updated", 1), change("updated", 2)]);
+    equal(client.history({ key: "row", limit: 3 }), events.toReversed());
+    const deleted = client.delete("row", { expectRevision: second.revision });
+    expect(client.get("row")).toBeUndefined();
+    expect(other.get("row")).toEqual(competitor);
+    expect(deleted).toMatchObject(change("deleted", 3));
+    expect(client.events("row")).toEqual([...events, deleted]);
+    const prefix = `${namespace}:record.updated@`;
+    const max = prefix.padEnd(200, "1");
+    expect(validateStateEvent({ ...events[0], type: max }).ok).toBe(true);
+    for (const type of [`${prefix}01`, `${prefix}1\n`, `${max}1`])
+      expect(validateStateEvent({ ...events[0], type }).ok).toBe(false);
+  }),
+);
 
-test("a copy namespace keeps batch, allocation, fences and family admission", async () => {
-  const { db, close } = await fixture();
-  try {
-    const owner = new StateOwner(db, { now: () => 1000 }, [
-      {
-        namespace: copy,
-        families: {
-          entry: {
-            key: /^item:[1-9][0-9]*$/,
-            admit: (_key, value) =>
-              typeof value === "string" ? undefined : "ITEM_VALUE",
-          },
-          allocation: { key: /^allocation:item:$/, admit: () => undefined },
-        },
+const policies: NamespaceFamilyPolicies = [
+  {
+    namespace: copy,
+    families: {
+      entry: {
+        key: /^item:[1-9][0-9]*$/,
+        admit: (_key, value) =>
+          typeof value === "string" ? undefined : "ITEM_VALUE",
       },
-    ]);
-    owner.initialize();
+      allocation: { key: /^allocation:item:$/, admit: () => undefined },
+    },
+  },
+];
+test("a copy namespace keeps batch, allocation, fences and family admission", () =>
+  withOwner((owner) => {
     const holder = { actor, session: { id: "namespace-test" } };
     const first = owner.acquire(copy, "subject", holder, 60_000, "first");
     owner.release(copy, first);
@@ -80,7 +99,7 @@ test("a copy namespace keeps batch, allocation, fences and family admission", as
       owner.putNext(copy, "item:", () => ({ value }), actor, { fence });
     expect(() => allocate(false)).toThrow("ITEM_VALUE");
     expect(allocate("next").key).toBe("item:2");
-    expect(owner.get(copy, "allocation:item:")?.value).toEqual({
+    equal(owner.get(copy, "allocation:item:")?.value, {
       prefix: "item:",
       number: 2,
     });
@@ -89,10 +108,7 @@ test("a copy namespace keeps batch, allocation, fences and family admission", as
     ).toThrow("STATE_FAMILY_UNDECLARED");
     expect(owner.get(copy, "other")).toBeUndefined();
     expect(owner.lease(copy, "subject")).toEqual(fence);
-  } finally {
-    await close();
-  }
-});
+  }, policies));
 
 test.each([
   "~builtin/a--b",
@@ -104,14 +120,10 @@ test.each([
   `${copy}\n`,
   "forge..local/example",
   `forge.local/${"a".repeat(121)}`,
-])("owner refuses malformed namespace %j", async (namespace) => {
-  const { owner, close } = await fixture();
-  try {
-    owner.initialize();
+])("owner refuses malformed namespace %j", (namespace) =>
+  withOwner((owner) => {
     expect(() => owner.put(namespace, "row", true, actor, create)).toThrow(
       "Invalid namespace",
     );
-  } finally {
-    await close();
-  }
-});
+  }),
+);

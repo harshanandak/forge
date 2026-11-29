@@ -1,5 +1,5 @@
 // Dump boundaries and checkpoint-target refusals on SQLite, without a Worker.
-import { expect, test } from "bun:test";
+import { expect, mock, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import {
   dumpOf,
@@ -62,18 +62,24 @@ const ROW: Record<string, [Row, string]> = {
 const empty = (): Record<string, Row[]> =>
   Object.fromEntries(Object.keys(ROW).map((table) => [table, []]));
 
+const builtin = "~builtin/test";
+const copy = `~copy/test/${"a".repeat(64)}`;
 for (const paged of [false, true])
-  for (const [key, value, refusal, namespace = "example/alpha"] of [
-    ["future:one", "old", "INPUT_INVALID: STATE_FAMILY_UNDECLARED"],
-    ["note:one", false, "INPUT_INVALID: NOTE_VALUE"],
-    ["note:one", "private", "RESTORE_INVALID_ROW", "~builtin/test"],
+  for (const [key, value, reason, namespace = "example/alpha", mode] of [
+    ["future:one", "old", "STATE_FAMILY_UNDECLARED"],
+    ["note:one", false, "NOTE_VALUE"],
+    ["note:one", "private", "", builtin],
+    ["note:one", "private", "", copy],
+    ...(paged
+      ? ([
+          ["note:one", "private", "", copy, "events"],
+          ["note:one", "private", "", builtin, "staged"],
+        ] as const)
+      : []),
   ] as const)
-    test(`bulk restore page=${paged} refuses ${namespace}/${key} with ${refusal}`, () => {
-      const source = database([], true),
-        target = database([], true);
+    test(`bulk restore page=${paged} refuses ${namespace}/${key} in ${mode ?? "dump"}`, () => {
+      const source = database([], true);
       migrate(source);
-      migrate(target);
-      for (const sql of IMPORT_MIGRATION.statements) target.exec(sql);
       new StateOwner(source, { now: () => 1000 }).put(
         namespace,
         key,
@@ -81,6 +87,16 @@ for (const paged of [false, true])
         { kind: "agent", id: "families" },
         { expectRevision: 0 },
       );
+      const dump = dumpOf(source);
+      const staged = mode === "staged";
+      const rows: [string, Row][] = [];
+      if (staged)
+        for (const table of ["state_records", "state_events"])
+          rows.push([table, dump.tables[table]!.pop()!]);
+      if (mode === "events") dump.tables.state_records = [];
+      const target = database(rows, true);
+      migrate(target);
+      for (const sql of IMPORT_MIGRATION.statements) target.exec(sql);
       const owner = new StateOwner(target, { now: () => 1000 }, [
         {
           namespace: "example/alpha",
@@ -102,8 +118,12 @@ for (const paged of [false, true])
             name,
             target.all(`SELECT * FROM ${String(name)}`),
           ]);
-      const before = snapshot(),
-        dump = dumpOf(source);
+      const before = snapshot();
+      const finalize = mock(() => {});
+      const table = mode === "events" ? "state_events" : "state_records";
+      const expected = reason
+        ? `INPUT_INVALID: ${reason}`
+        : `RESTORE_INVALID_ROW: ${table} row ${JSON.stringify([namespace, key])}`;
       expect(() =>
         paged
           ? restorePage(
@@ -112,15 +132,17 @@ for (const paged of [false, true])
               {
                 ...dump,
                 format: PAGE_FORMAT,
-                page: 0,
-                last: false,
-                next: "next",
+                page: Number(staged),
+                last: staged,
+                next: staged ? null : "next",
               },
               limits,
+              finalize,
             )
-          : restoreDump(target, owner, dump, limits),
-      ).toThrow(refusal);
+          : restoreDump(target, owner, dump, limits, finalize),
+      ).toThrow(expected);
       expect(snapshot()).toEqual(before);
+      expect(finalize).not.toHaveBeenCalled();
     }, 30_000);
 
 const row = (table: string, over: Row = {}): [string, Row] => [

@@ -40,17 +40,6 @@ const semver = fixture("blocks/semver/forge.block.json") as BlockManifest;
 const starter = fixture("templates/forge-starter.json") as TemplateDocument;
 const delivery = fixture("templates/forge-delivery.json") as TemplateDocument;
 
-test.each(["~builtin/semver", `~copy/semver/${"a".repeat(64)}`])(
-  "a block manifest cannot declare internal namespace %s",
-  (id) => {
-    const result = validateBlockManifest({ ...semver, id });
-    expect(
-      result.ok ? [] : result.problems.map(({ pointer }) => pointer),
-    ).toContain("/id");
-  },
-  30_000,
-);
-
 function ok<T>(result: {
   ok: boolean;
   problems?: unknown;
@@ -91,6 +80,11 @@ test("both templates and the §4 example block validate against the one schema",
     ok(validateConfigDocument(template.config));
   }
   ok(validateBlockManifest(semver));
+  for (const id of ["~builtin/semver", `~copy/semver/${"a".repeat(64)}`]) {
+    const manifest = validateBlockManifest({ ...semver, id });
+    const problems = manifest.ok ? [] : manifest.problems;
+    expect(problems.map(({ pointer }) => pointer)).toContain("/id");
+  }
   ok(validateConfigDocument(semverConfig));
   // per-block config is validated by the block's own configSchema
   const configSchema = fixture("blocks/semver/schemas/config.json") as Record<

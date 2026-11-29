@@ -1414,6 +1414,7 @@ for (const bad of [
   "wrong revision",
   "bad event",
   "duplicate event",
+  "wrong type event",
 ] as const)
   test(`state stored-data bounds table: ${bad}`, async () => {
     const f = await stateFixture();
@@ -1445,13 +1446,17 @@ for (const bad of [
           JSON.stringify({ ...record, value: "x".repeat(1_048_576) }),
           "forge/memory",
         ]);
-      if (bad === "huge event") {
+      if (bad === "huge event" || bad === "wrong type event") {
         const event = f.owner.history("forge/memory", {
           key: "note:1",
           limit: 1,
         })[0]!;
         f.db.run("UPDATE state_events SET body=? WHERE namespace=? AND key=?", [
-          JSON.stringify({ ...event, value: "x".repeat(1_048_576) }),
+          JSON.stringify(
+            bad === "huge event"
+              ? { ...event, value: "x".repeat(1_048_576) }
+              : { ...event, type: "~builtin/example:record.updated@1" },
+          ),
           "forge/memory",
           "note:1",
         ]);
@@ -1487,8 +1492,10 @@ for (const bad of [
             "forge/memory",
           ]);
       f.meter.on = true;
+      const changes = f.db.query("SELECT total_changes() AS n");
+      const before = changes.get();
       const got = await f.read(
-        bad === "bad event" || bad === "huge event" || bad === "duplicate event"
+        bad.endsWith("event")
           ? {
               kind: "history",
               key: "note:1",
@@ -1503,6 +1510,7 @@ for (const bad of [
         bad.startsWith("huge") ? [503, "UNAVAILABLE", 1] : [500, "INTERNAL", 1],
       );
       expect(got.json.result).toBeUndefined();
+      expect(changes.get()).toEqual(before);
       if (bad.startsWith("huge")) {
         expect(f.meter.cells).toEqual([]);
         expect(

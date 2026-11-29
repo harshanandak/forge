@@ -174,6 +174,8 @@ export function readState(
       )
         invalid();
       if (history) {
+        if (!("type" in item) || !item.type.startsWith(`${namespace}:`))
+          invalid();
         const sequence = Number(row.sequence);
         if (
           !Number.isSafeInteger(sequence) ||

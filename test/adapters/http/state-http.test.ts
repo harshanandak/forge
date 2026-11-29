@@ -456,6 +456,15 @@ for (const [name, request, inner] of [
     { kind: "history", events: [{ ...event, key: "b" }], next: null },
   ],
   [
+    "history event type namespace",
+    read({ kind: "history", key: "a", limit: 2 }),
+    {
+      kind: "history",
+      events: [{ ...event, type: "~builtin/example:record.updated@1" }],
+      next: null,
+    },
+  ],
+  [
     "history cursor",
     read({ kind: "history", key: "a", limit: 1, before: 9 }),
     { kind: "history", events: [event], next: 9 },
