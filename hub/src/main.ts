@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { Readable } from "node:stream";
+import { parseArgs } from "node:util";
 import { ChatWriteFailure, SLACK_API_URL } from "./contract/chat.ts";
 import type { ChatPort } from "./contract/chat.ts";
 import type { HubCore } from "./contract/core.ts";
@@ -136,6 +137,29 @@ function option(argv: readonly string[], name: string): string | undefined {
   const value = argv[index + 1];
   if (!value || value.startsWith("--")) throw new InvalidInvocation();
   return value;
+}
+
+function adminConfig(argv: readonly string[]): string | undefined {
+  const { tokens } = parseArgs({
+    args: argv.slice(1),
+    options: { config: { type: "string" } },
+    strict: false,
+    allowPositionals: true,
+    tokens: true,
+  });
+  let selected: string | undefined;
+  for (const token of tokens) {
+    if (token.kind !== "option" || token.name !== "config") continue;
+    const { value, inlineValue } = token;
+    if (
+      selected !== undefined ||
+      !value ||
+      (!inlineValue && value.startsWith("-"))
+    )
+      throw new InvalidInvocation();
+    selected = value;
+  }
+  return selected;
 }
 
 function selectedChatAdapter(config: HubConfig) {
@@ -418,8 +442,10 @@ export async function mainWithServices(
       return usage(services);
     if (command === "summary" && subcommand !== "post") return usage(services);
 
-    const path =
-      option(argv, "--config") ?? envString(env.FORGE_HUB_CONFIG) ?? "";
+    const explicitConfig = ["token", "host", "inbox", "send"].includes(command)
+      ? adminConfig(argv)
+      : option(argv, "--config");
+    const path = explicitConfig ?? envString(env.FORGE_HUB_CONFIG) ?? "";
     const secret: ReadSecret = (name) => envString(env[name]);
     const { inspectStorage, protectPath } = services;
     const loadConfig: MainServices["loadConfig"] = (path) => {

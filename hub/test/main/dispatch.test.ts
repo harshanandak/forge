@@ -2,7 +2,7 @@ import { expect, mock, test } from "bun:test";
 import { ok } from "node:assert/strict";
 import { LIMITS } from "../../src/contract/mcp.ts";
 import { HubConfigError } from "../../src/contract/runtime.ts";
-import type { MainServices } from "../../src/main.ts";
+import { mainWithServices, type MainServices } from "../../src/main.ts";
 import { mainFixture, stdinFixture, timeout } from "./main-fixture.ts";
 
 function adminFixture(overrides: Partial<MainServices> = {}) {
@@ -20,8 +20,8 @@ function adminFixture(overrides: Partial<MainServices> = {}) {
 for (const argv of [
   ["token", "create", "--person", "per_fixture"],
   ["host", "revoke", "--host", "hst_fixture"],
-  ["inbox", "--project", "P1"],
-  ["send", "--project", "P1"],
+  ["inbox", "--project", "P1", "--config=selected.json"],
+  ["send", "--project", "P1", "--config", "selected.json"],
 ]) {
   test(
     "MN6 dispatches " + argv.join(" ") + " without starting the service",
@@ -30,7 +30,15 @@ for (const argv of [
         Promise.resolve(17),
       );
       const f = adminFixture({ runAdminCommand });
-      expect(await f.run(argv)).toBe(17);
+      const loadConfig = mock(f.services.loadConfig);
+      const env = { FORGE_HUB_CONFIG: "ambient.json" };
+      expect(
+        await mainWithServices(argv, env, { ...f.services, loadConfig }),
+      ).toBe(17);
+      const selected = argv[0] === "inbox" || argv[0] === "send";
+      expect(loadConfig.mock.calls).toEqual([
+        [selected ? "selected.json" : "ambient.json"],
+      ]);
       expect(runAdminCommand).toHaveBeenCalledTimes(1);
       const call = runAdminCommand.mock.calls[0];
       ok(call);
