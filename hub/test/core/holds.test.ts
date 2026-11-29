@@ -1,5 +1,6 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { ASK_ACTION_PREFIX } from "../../src/contract/chat.ts";
+import { SECRET_REMOVED_TEXT } from "../../src/contract/errors.ts";
 import { LIMITS } from "../../src/contract/mcp.ts";
 import { createHubCore } from "../../src/core/index.ts";
 import { channel } from "./base-fixture.ts";
@@ -70,9 +71,14 @@ test("an approval after the targeted session ended reaches the next session", as
 test("the preview is redacted, bounded, and sent only to the recipient owner", async () => {
   const f = await heldFixture();
   const secretShape = "xoxb-" + "fixture".repeat(3);
-  await f.incoming("root", secretShape + " private-preview " + "x".repeat(250));
-  expect(f.chat.holdDms).toHaveLength(1);
-  const { userId, card } = prompt(f);
+  await f.incoming("root", secretShape);
+  await f.incoming("preview", "private-preview " + "x".repeat(250));
+  expect(f.chat.holdDms).toHaveLength(2);
+  expect(prompt(f)).toMatchObject({
+    userId: slackA,
+    card: { preview: SECRET_REMOVED_TEXT },
+  });
+  const { userId, card } = prompt(f, 1);
   expect(userId).toBe(slackA);
   expect(card).toMatchObject({ sender: "Fixture Beta", channelId: channel });
   expect(card.preview).toContain("private-preview");
@@ -261,6 +267,34 @@ test.each([false, true])(
     ]);
   },
 );
+
+test("each approved edit gets a fresh receipt after the previous revision was acknowledged", async () => {
+  const f = await heldFixture();
+  await f.incoming("root", "initial text");
+  await click(f, prompt(f));
+  const initial = f.read(f.sessionId).items[0]!;
+  f.ack(f.sessionId, [initial.itemId]);
+
+  for (const [index, text] of ["first edit", "second edit"].entries()) {
+    await f.change("edited", text);
+    expect(f.read(f.sessionId).items).toEqual([]);
+    const waiting = f.wait(f.sessionId);
+    await click(f, prompt(f, index + 1));
+    const revised = value(await waiting).items[0];
+    expect(revised).toMatchObject({
+      text,
+      trust: "not_your_owner",
+      redelivered: false,
+    });
+    if (!revised) throw new Error("Expected the approved edit");
+    expect(revised.itemId).not.toBe(initial.itemId);
+    expect(f.ack(f.sessionId, [initial.itemId]).items).toMatchObject([
+      { itemId: revised.itemId, text },
+    ]);
+    f.ack(f.sessionId, [revised.itemId]);
+  }
+  expect(new Set(f.col("message_holds", "item_id")).size).toBe(3);
+});
 
 test("Slack delete withdraws the hold and invalidates its card", async () => {
   const f = await heldFixture();

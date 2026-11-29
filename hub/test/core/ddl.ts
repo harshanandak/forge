@@ -292,7 +292,7 @@ create table message_holds (
   hold_id text primary key not null,
   item_id text not null references inbox_items(item_id) on delete cascade,
   version integer not null,
-  state text not null check (state in ('held','approved','denied','expired','withdrawn','superseded')),
+  state text not null check (state in ('held','approved','denied','expired','withdrawn','superseded','legacy')),
   token_hash text unique,
   owner_person_id text not null references people(person_id),
   adapter text not null check (adapter = 'slack'),

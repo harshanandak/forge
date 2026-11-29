@@ -281,7 +281,7 @@ create table message_holds (
   hold_id text primary key not null,
   item_id text not null references inbox_items(item_id) on delete cascade,
   version integer not null,
-  state text not null check (state in ('held','approved','denied','expired','withdrawn','superseded')),
+  state text not null check (state in ('held','approved','denied','expired','withdrawn','superseded','legacy')),
   token_hash text unique,
   owner_person_id text not null references people(person_id),
   adapter text not null check (adapter = 'slack'),
@@ -393,12 +393,12 @@ function upgradeV2(db: HubDb): void {
   db.exec(`INSERT INTO message_holds
     (hold_id,item_id,version,state,owner_person_id,adapter,channel_id,chat_thread_id,chat_message_id,
      sender_person_id,sender_chat_user_id,snapshot_text,snapshot_files_json,prompt_state,created_at,expires_at)
-    SELECT lower(hex(randomblob(16))), i.item_id, 1, 'held', i.owner_person_id, 'slack',
+    SELECT lower(hex(randomblob(16))), i.item_id, 1, 'legacy', i.owner_person_id, 'slack',
       c.channel_id, c.chat_thread_id, i.chat_message_id, i.sender_person_id, p.slack_user_id, i.text, '[]',
-      'pending', CAST(unixepoch('subsec')*1000 AS INTEGER), CAST(unixepoch('subsec')*1000 AS INTEGER)+86400000
-    FROM inbox_items i LEFT JOIN conversations c USING (conversation_id)
+      'posted', i.received_at, i.received_at+86400000
+    FROM inbox_items i LEFT JOIN conversations c ON c.conversation_id=i.conversation_id
     LEFT JOIN people p ON p.person_id=i.sender_person_id
-    WHERE i.delivered_at IS NULL AND i.not_your_owner=1 AND i.sender_person_id IS NOT i.owner_person_id`);
+    WHERE i.acked_at IS NULL AND i.not_your_owner=1 AND i.sender_person_id IS NOT i.owner_person_id`);
   db.prepare("UPDATE meta SET value=? WHERE key='schema_version'").run(
     String(CURRENT_SCHEMA_VERSION),
   );

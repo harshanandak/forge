@@ -26,6 +26,9 @@ import {
   protectPath,
 } from "../../src/core/index.ts";
 import { probeHubSchema } from "../../src/core/schema-probe.ts";
+import { createSessionStore } from "../../src/core/sessions.ts";
+import { configFixture } from "./config-fixture.ts";
+import { configPeople } from "./fixture.ts";
 import { createTestSchema } from "./ddl.ts";
 import { schemaFixture } from "./schema-fixture.ts";
 
@@ -132,7 +135,7 @@ test(
 );
 
 test(
-  "v2 migration holds only undelivered messages from another person",
+  "v2 migration preserves queued and outstanding messages from another person",
   async () => {
     const path = await dbPath();
     const file = await createPrivateFile(path);
@@ -142,12 +145,17 @@ test(
     createTestSchema(original, 2);
     seedPeopleAndProject(original);
     original.exec(`
+      INSERT INTO project_members VALUES ('prj_a','per_a');
+      INSERT INTO sessions (session_id,person_id,host,mode,mode_reason,mode_changed_at,created_at,last_seen_at)
+      VALUES ('ses_a','per_a','claude','normal','start',1,1,1);
       INSERT INTO inbox_items
         (item_id,dedupe_key,owner_person_id,project_id,kind,sender_kind,sender_person_id,
-         sender_name,not_your_owner,text,received_at,delivered_at)
-      VALUES ('itm_held','held','per_a','prj_a','chat_message','person','per_b','B',1,'held',1,NULL),
-        ('itm_owner','owner','per_a','prj_a','agent_message','agent','per_a','A',1,'own',1,NULL),
-        ('itm_seen','seen','per_a','prj_a','chat_message','person','per_b','B',1,'seen',1,2)
+         sender_name,not_your_owner,text,received_at,delivered_at,delivered_to_session_id,acked_at)
+      VALUES ('itm_queued','queued','per_a','prj_a','chat_message','person','per_b','B',1,'queued',1,NULL,NULL,NULL),
+        ('itm_owner','owner','per_a','prj_a','agent_message','agent','per_a','A',1,'own',1,NULL,NULL,NULL),
+        ('itm_seen','seen','per_a','prj_a','chat_message','person','per_b','B',1,'seen',1,2,'ses_a',NULL),
+        ('itm_acked','acked','per_a','prj_a','chat_message','person','per_b','B',1,'acked',1,2,'ses_a',3);
+      UPDATE inbox_items SET sender_session_id='ses_a' WHERE item_id='itm_owner'
     `);
     close(original);
     const db = track(openHubDb(path));
@@ -158,15 +166,41 @@ test(
     expect(
       db
         .prepare(
-          "SELECT item_id,state,snapshot_text,prompt_state FROM message_holds",
+          "SELECT item_id,state,snapshot_text,prompt_state FROM message_holds ORDER BY item_id",
         )
         .all(),
     ).toEqual([
       {
-        item_id: "itm_held",
-        state: "held",
-        snapshot_text: "held",
-        prompt_state: "pending",
+        item_id: "itm_queued",
+        state: "legacy",
+        snapshot_text: "queued",
+        prompt_state: "posted",
+      },
+      {
+        item_id: "itm_seen",
+        state: "legacy",
+        snapshot_text: "seen",
+        prompt_state: "posted",
+      },
+    ]);
+    const config = configFixture();
+    const sessions = createSessionStore({
+      db,
+      config,
+      people: configPeople(config.people),
+      now: () => 4,
+    });
+    const session = sessions.session("ses_a");
+    if (!session) throw new Error("Expected the existing receiving session");
+    expect(
+      sessions.deliverable(session, 10).map(({ itemId }) => itemId),
+    ).toEqual(["itm_owner", "itm_queued"]);
+    expect(sessions.outstanding(session, 10)).toMatchObject([
+      {
+        itemId: "itm_seen",
+        text: "seen",
+        deliveredAt: 2,
+        deliveredToSessionId: "ses_a",
       },
     ]);
   },

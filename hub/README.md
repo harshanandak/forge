@@ -39,7 +39,9 @@ The Hub holds messages from other people and their agents or CLI sessions before
 the recipient's agent can read them. The recipient gets a private Slack DM to
 approve or deny each message. Holds expire after 24 hours. If buttons are
 unavailable, a plain DM explains the wait and the message stays held.
-An edit needs a fresh approval. A Slack delete withdraws a pending hold.
+The upgrade keeps messages already queued or awaiting acknowledgement readable.
+An edit needs a fresh approval and gets a new receipt if the previous version was delivered.
+A Slack delete withdraws a pending hold.
 Telegram does not route these messages to agents, and its ordinary bot API
 does not supply delete events.
 

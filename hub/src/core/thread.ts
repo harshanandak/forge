@@ -1,4 +1,4 @@
-import { changeHolds, publishHoldChanges } from "./holds.ts";
+import { changeHolds } from "./holds.ts";
 import type {
   ChatMessageChangeEvent,
   ChatMessageEvent,
@@ -110,7 +110,7 @@ export async function changed(ctx: CoreContext, event: ChatMessageChangeEvent) {
         )
       : [];
   });
-  await publishHoldChanges(ctx, changes);
+  for (const publish of changes) await publish();
 }
 
 export function recordThread(
