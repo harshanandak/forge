@@ -13,7 +13,6 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { userInfo } from "node:os";
 import { join } from "node:path";
 import { PROJECT_MANIFEST } from "../../../src/assembly/project-manifest.ts";
 import { type open, readDeviceReport, reportFixture } from "./fixtures.ts";
@@ -39,16 +38,21 @@ function denyManifestRead(path: string): () => void {
     chmodSync(path, 0);
     return () => chmodSync(path, 0o600);
   }
-  const acl = (...args: string[]) => {
-    const result = spawnSync("icacls.exe", [path, ...args], {
+  const system32 = join(process.env["SystemRoot"] ?? "C:/Windows", "System32");
+  const run = (exe: string, args: string[]) => {
+    const result = spawnSync(join(system32, exe), args, {
+      encoding: "utf8",
       timeout: 5_000,
       windowsHide: true,
     });
-    expect(result.status, "set or remove the fixture's read ACL").toBe(0);
+    expect(result.status, exe).toBe(0);
+    return result.stdout;
   };
-  const user = userInfo().username;
-  acl("/deny", user + ":(R)");
-  return () => acl("/remove:d", user);
+  const user = run("whoami.exe", ["/user", "/fo", "csv", "/nh"]);
+  const sid = /"(S-1-[0-9-]+)"\s*$/.exec(user)?.[1];
+  if (sid === undefined) throw Error("Cannot identify the Windows ACL trustee");
+  run("icacls.exe", [path, "/deny", "*" + sid + ":R"]);
+  return () => run("icacls.exe", [path, "/remove:d", "*" + sid]);
 }
 
 test("unsafe optional manifests leave device filing available and project writes refused", async () => {
