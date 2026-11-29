@@ -6,6 +6,18 @@ import { planSpawn } from "../../../src/adapters/process/plan.ts";
 
 setDefaultTimeout(1000);
 const head = "a".repeat(40);
+const address = "https://github.com/org/repo/pull/7";
+const identity = {
+  url: address,
+  number: 7,
+  baseRepo: "org/repo",
+  headRepo: "org/repo",
+  branch: "feat/observe",
+  head,
+  state: "open",
+  merged: false,
+  draft: false,
+};
 type Result = {
   pr: number;
   head: string;
@@ -66,11 +78,18 @@ function fixture() {
     partial = false,
     reads = 0;
   let finalChange: Partial<typeof pr> = {};
+  let urlRead = false;
+  const identities: Array<Partial<typeof identity>> = [];
+  const calls: Array<{
+    args: readonly string[];
+    env: Readonly<Record<string, string>>;
+  }> = [];
   const process: ProcessPort = {
     capability: "forge.process/v1",
     resolve: (path) => ({ kind: "resolved", path }),
     run(_executable, args, options) {
-      expect(options.env).toEqual({ PATH: "fixture" });
+      if (!urlRead) expect(options.env).toEqual({ PATH: "fixture" });
+      calls.push({ args, env: options.env });
       expect(args.includes("--slurp") && args.includes("--jq")).toBe(false);
       planSpawn(
         "C:/fixture/gh.cmd",
@@ -79,7 +98,9 @@ function fixture() {
         "win32",
       );
       let value: unknown;
-      if (args[0] === "pr" && args[1] === "view") {
+      if (args[1] === "repos/org/repo/pulls/7") {
+        value = { ...identity, ...identities.shift() };
+      } else if (args[0] === "pr" && args[1] === "view") {
         reads++;
         if (args.includes("headRefOid,state")) {
           Object.assign(pr, finalChange);
@@ -187,14 +208,14 @@ function fixture() {
       });
     },
   };
-  const read = (since?: string, cap = 2) =>
+  const readInput = (input: unknown, cap = 2) =>
     (
       entry as unknown as Record<
         string,
         (args: unknown) => Promise<Result | null>
       >
     )["pr.state"]!({
-      input: { pr: 7, ...(since ? { since } : {}) },
+      input,
       config: {
         timeoutMs: 1000,
         environment: ["PATH"],
@@ -205,7 +226,16 @@ function fixture() {
       services: {
         process,
         files: { root: "/fixture" },
-        environment: { select: () => ({ PATH: "fixture" }) },
+        environment: {
+          select: () =>
+            urlRead
+              ? {
+                  PATH: "fixture",
+                  gh_host: "enterprise.invalid",
+                  Gh_Repo: "other/repo",
+                }
+              : { PATH: "fixture" },
+        },
         crypto: checkCrypto,
       },
     });
@@ -219,7 +249,14 @@ function fixture() {
     inline,
     summaries,
     baseParents,
-    read,
+    read: (since?: string, cap = 2) =>
+      readInput({ pr: 7, ...(since ? { since } : {}) }, cap),
+    readUrl: (pins: { head?: string; branch?: string } = {}) => {
+      urlRead = true;
+      return readInput({ url: address, ...pins });
+    },
+    calls,
+    identities,
     corrupt: () => {
       corrupt = true;
     },
@@ -234,6 +271,93 @@ function fixture() {
 }
 test("pr.state declares a callable shared read", () =>
   expect(Object.hasOwn(entry, "pr.state")).toBe(true));
+
+test("URL-addressed PR state scopes every lookup to the named GitHub repository", async () => {
+  const f = fixture();
+  expect(await f.readUrl({ head, branch: identity.branch })).toMatchObject({
+    pr: 7,
+    head,
+    verdict: "ready",
+  });
+  expect(
+    f.calls.filter(({ args }) => args[1] === "repos/org/repo/pulls/7"),
+  ).toHaveLength(2);
+  for (const { args, env } of f.calls) {
+    expect(env).toEqual({
+      PATH: "fixture",
+      GH_HOST: "github.com",
+      GH_REPO: "org/repo",
+    });
+    if (args[0] === "pr") {
+      expect(args[2]).toBe("7");
+      expect(
+        args.slice(args.indexOf("--repo"), args.indexOf("--repo") + 2),
+      ).toEqual(["--repo", "github.com/org/repo"]);
+    } else {
+      expect(
+        args.slice(args.indexOf("--hostname"), args.indexOf("--hostname") + 2),
+      ).toEqual(["--hostname", "github.com"]);
+      if (args[1] === "graphql") {
+        for (const field of ["owner=org", "repo=repo", "n=7"])
+          expect(args).toContain(field);
+      } else expect(args[1]).toStartWith("repos/org/repo/");
+    }
+  }
+});
+
+test.each([
+  [
+    "foreign URL with the same head",
+    { url: "https://github.com/other/repo/pull/7" },
+  ],
+  ["wrong number", { number: 8 }],
+  ["wrong base repository", { baseRepo: "other/repo" }],
+  ["forked head repository", { headRepo: "other/repo" }],
+  ["wrong expected head", { head: "b".repeat(40) }],
+  ["wrong expected branch", { branch: "feat/other" }],
+  ["unknown state", { state: "invalid" }],
+] as const)(
+  "URL-addressed PR state stops before checks on %s",
+  async (_label, change) => {
+    const f = fixture();
+    f.identities.push(change);
+    await expect(
+      f.readUrl({ head, branch: identity.branch }),
+    ).rejects.toMatchObject({ code: "PR_IDENTITY_MISMATCH" });
+    expect(f.calls.map(({ args }) => args[1])).toEqual([
+      "repos/org/repo/pulls/7",
+    ]);
+  },
+);
+
+test("URL-addressed PR state rejects a redirected view with an unchanged head", async () => {
+  const f = fixture();
+  f.pr.url = "https://github.com/other/repo/pull/7";
+  await expect(f.readUrl()).rejects.toMatchObject({
+    code: "PR_IDENTITY_MISMATCH",
+  });
+  expect(f.calls.map(({ args }) => args[1])).toEqual([
+    "repos/org/repo/pulls/7",
+    "view",
+  ]);
+});
+
+test.each([
+  ["repository", { baseRepo: "other/repo" }],
+  ["branch", { branch: "feat/other" }],
+  ["head", { head: "b".repeat(40) }],
+] as const)(
+  "URL-addressed PR state refuses %s drift before handing back observation",
+  async (_label, change) => {
+    const f = fixture();
+    f.identities.push({}, change);
+    await expect(
+      f.readUrl({ head, branch: identity.branch }),
+    ).rejects.toMatchObject({ code: "PR_IDENTITY_MISMATCH" });
+    expect(f.calls.some(({ args }) => args[1] === "checks")).toBe(true);
+    expect(f.calls.at(-1)?.args[1]).toBe("repos/org/repo/pulls/7");
+  },
+);
 
 function reviewHistory() {
   const f = fixture();
