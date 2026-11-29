@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 import { createProcessPort } from "../../src/adapters/process/index.ts";
 import { resolveOutside } from "../../src/assembly/providers.ts";
 import type { LeaseRecord } from "../../src/generated/types.ts";
-import { laneGit } from "../blocks/l7-work/lane-repository-fixture.ts";
+import { laneCli, laneGit } from "../blocks/l7-work/lane-repository-fixture.ts";
 import { gitFixtureDirectory } from "../fixtures/git-resolution.ts";
 import { cliFixture, expectedContext } from "./lane-step-fixture.ts";
 
@@ -29,10 +29,23 @@ afterEach(() => {
 function setup(
   budgets?: object,
   root = realpathSync(mkdtempSync(join(tmpdir(), "forge-ci-observe-"))),
+  gate = false,
 ) {
   roots.push(root);
-  const check =
-    "  check:\n    source: { builtin: forge/check }\n    bind: { state: core }\n    config: { commands: {}, environment: [GH_REPO, GH_CONFIG_DIR] }\n";
+  const config = gate
+    ? {
+        commands: {
+          probe: { argv: ["git", "--version"], report: "exit-code" },
+        },
+        environment: ["PATH", "PATHEXT", "SystemRoot", "GH_REPO"],
+        gate: {
+          requiredChecks: ["build"],
+          receiptChecks: ["probe"],
+          requiredReviews: [{ kind: "merge-gate", reviewer: "review-agent" }],
+        },
+      }
+    : { commands: {}, environment: ["GH_REPO", "GH_CONFIG_DIR"] };
+  const check = `  check:\n    source: { builtin: forge/check }\n    bind: { state: core }\n    config: ${JSON.stringify(config)}\n`;
   const cli = cliFixture(
     root,
     (config) =>
@@ -86,7 +99,11 @@ function setup(
     input?: unknown,
     env?: Record<string, string>,
   ) {
-    const step = { kind: "ci-observe", pr, generation: generation() };
+    const step = {
+      kind: gate ? "gate" : "ci-observe",
+      pr,
+      generation: generation(),
+    };
     const log = join(root, "consumer.log");
     writeFileSync(log, "");
     writeFileSync(
@@ -97,6 +114,7 @@ function setup(
         pr,
         generation: step.generation,
         bucket,
+        gate,
       }),
     );
     const output = await cli.run(
@@ -122,7 +140,24 @@ function setup(
       events.filter((e) => e.event === name).map((e) => e.data);
     return { result, exit: output.exitCode, stderr: output.stderr, data };
   }
-  return { cli, context, show, generation, seed, run };
+  function receipt() {
+    const reply = laneCli(
+      root,
+      workspace,
+      ["check", "run"],
+      "lane-step-builder",
+      {
+        FORGE_DEVICE_ID: "lane-step-fixture",
+      },
+    );
+    expect(reply.result).toMatchObject({
+      status: "PASS",
+      subject: context.head,
+    });
+    expect(reply.ok).toBe(true);
+    return reply.result.id;
+  }
+  return { cli, context, show, generation, seed, run, receipt };
 }
 
 type Run = Awaited<ReturnType<ReturnType<typeof setup>["run"]>>;
@@ -566,5 +601,238 @@ test("ci-observe does not retry a lost CAS race on a positive revision", async (
   expect(f.show().evidence).toMatchObject({
     revision: 4,
     value: { actions: 2, reservation: 2, phase: "settled" },
+  });
+});
+
+const setupGate = (budgets?: object) => setup(budgets, undefined, true);
+
+test("gate returns merge-ready only after native PASS and its last allowed settlement", async () => {
+  const f = setupGate({ calls: 1, reviewRounds: 1 });
+  const receipt = f.receipt();
+  const probe = await f.run("probe", "", {});
+  expect(probe.data("launch")).toEqual([undefined]);
+  const out = await f.run("actions");
+  const { head } = f.context;
+  expect(out.result).toEqual({
+    status: "merge-ready",
+    pr,
+    head,
+    reservation: 1,
+    revision: 2,
+  });
+  expect(out.exit).toBe(0);
+  expect(out.data("native-gate")).toEqual([
+    {
+      ok: true,
+      verdict: "PASS",
+      head,
+      receipt,
+      reviews: [
+        {
+          kind: "merge-gate",
+          reviewer: "review-agent",
+          head,
+          verdict: "PASS",
+          evidence: pr + "#pullrequestreview-1",
+        },
+      ],
+    },
+  ]);
+  expect(out.data("check.gate")).toEqual([{ input: { pr: 7 } }]);
+  expect(out.data("injected")).toEqual(["actions"]);
+  expect(out.data("launch")).toEqual([]);
+  expect(out.data("forbidden")).toEqual([]);
+  expect(out.data("pr.state")).toEqual([]);
+  expect(out.data("identity")).toHaveLength(4);
+  expect(out.data("github").length).toBeGreaterThan(0);
+  for (const binding of out.data("github"))
+    expect(binding).toEqual({ host: "github.com", repo: "example/project" });
+  expect(writes(out)).toMatchObject([
+    { kind: "gate", transition: "reserve", expectRevision: 0 },
+    {
+      kind: "gate",
+      transition: "settle",
+      expectRevision: 1,
+      reservation: 1,
+      result: "PASS",
+    },
+  ]);
+  expect(f.show().evidence).toMatchObject({
+    revision: 2,
+    value: {
+      phase: "settled",
+      result: "PASS",
+      actions: 1,
+      reviewRounds: 1,
+      ciFixRounds: 0,
+    },
+  });
+});
+
+test.each([
+  ["fail", "", "FAIL", "REQUIRED_CHECK_FAILED"],
+  ["stale-review", "", "FAIL", "REQUIRED_REVIEW_NOT_COVERED"],
+  ["incomplete", "", "INCOMPLETE", "GITHUB_EVIDENCE_INVALID"],
+  [
+    "fail",
+    "gate-result-INVOCATION_TIMEOUT",
+    "INCOMPLETE",
+    "INVOCATION_TIMEOUT",
+  ],
+  [
+    "fail",
+    "gate-result-INVOCATION_CANCELLED",
+    "INCOMPLETE",
+    "INVOCATION_CANCELLED",
+  ],
+])(
+  "gate settles %s evidence with fault %j as %s",
+  async (bucket, fault, verdict, reason) => {
+    const f = setupGate();
+    f.receipt();
+    const out = await f.run(fault, bucket);
+    expect(out.result).toEqual({
+      status: "gate",
+      verdict,
+      reasons: [reason],
+      pr,
+      head: f.context.head,
+      reservation: 1,
+      revision: 2,
+    });
+    expect(out.exit).toBe(0);
+    expect(out.data("native-gate")).toMatchObject([
+      { ok: false, verdict: "REFUSED", head: f.context.head },
+    ]);
+    expect(out.data("injected")).toEqual(fault ? [reason] : []);
+    expect(out.data("forbidden")).toEqual([]);
+    expect(out.data("launch")).toEqual([]);
+    expect(writes(out)).toHaveLength(2);
+    expect(f.show().evidence).toMatchObject({
+      revision: 2,
+      value: { phase: "settled", result: verdict },
+    });
+  },
+);
+
+test.each(["head", "empty", "malformed", "missing"])(
+  "gate leaves a reservation pending on %s native result",
+  async (fault) => {
+    const f = setupGate();
+    f.receipt();
+    const out = await f.run(
+      "gate-result-" + fault,
+      fault === "empty" ? "fail" : "pass",
+    );
+    refused(out, "gate", "GATE_RESULT_INVALID", "reconcile-pending");
+    expect(out.result.reservation).toBe(1);
+    expect(out.data("injected")).toEqual([fault]);
+    expect(out.data("native-gate")).toMatchObject([
+      { verdict: fault === "empty" ? "REFUSED" : "PASS", head: f.context.head },
+    ]);
+    expect(writes(out)).toHaveLength(1);
+    expect(f.show().evidence).toMatchObject({
+      revision: 1,
+      value: { phase: "reserved" },
+    });
+  },
+);
+
+test.each([
+  ["calls", "ci-observe", "observed"],
+  ["reviewRounds", "gate", "PASS"],
+  ["ciFixRounds", "reserve-fix", "reserved"],
+  ["activeHours", "ci-observe", "observed"],
+])("gate pauses at an exhausted %s budget", async (budget, kind, result) => {
+  const f = setupGate({ [budget]: budget === "activeHours" ? 0.00001 : 1 });
+  f.seed(kind, result);
+  const before = f.show().evidence;
+  const out = await f.run();
+  refused(out, "reserve", "INPUT_CONFLICT", "paused");
+  expect(writes(out)).toMatchObject([
+    { transition: "reserve", expectRevision: 2 },
+  ]);
+  expect(out.data("check.gate")).toEqual([]);
+  expect(f.show().evidence).toEqual(before);
+});
+
+test.each(["same", "head", "kind", "generation"])(
+  "gate refuses pending evidence with %s binding",
+  async (fault) => {
+    const f = setupGate();
+    f.seed(
+      fault === "kind" ? "ci-observe" : "gate",
+      undefined,
+      fault === "head" ? "a".repeat(40) : f.context.head,
+    );
+    const before = f.show().evidence;
+    if (fault === "generation") {
+      const generation = f.generation();
+      f.cli.forge(["issue", "release", f.context.issue]);
+      f.cli.forge(["issue", "claim", f.context.issue]);
+      expect(f.generation()).toBe(generation + 1);
+    }
+    const out = await f.run();
+    refused(out, "authority", "INPUT_CONFLICT", "reconcile-pending");
+    expect(writes(out)).toEqual([]);
+    expect(out.data("check.gate")).toEqual([]);
+    expect(f.show().evidence).toEqual(before);
+  },
+);
+
+test.each([
+  ["pre-effect-head", "pre-effect", "CONTEXT_MISMATCH", 0, 1],
+  ["pre-effect-pr", "pre-effect", "PR_IDENTITY_MISMATCH", 0, 1],
+  ["pre-effect-release", "pre-effect", "LEASE_NOT_HELD", 0, 1],
+  ["pre-effect-stop", "pre-effect", "LANE_STOPPED", 0, 1],
+  ["post-gate-head", "settle", "CONTEXT_MISMATCH", 1, 1],
+  ["post-gate-release", "settle", "LEASE_NOT_HELD", 1, 1],
+  ["post-gate-stop", "settle", "LANE_STOPPED", 1, 1],
+  ["post-settle-head", "readback", "CONTEXT_MISMATCH", 1, 2],
+  ["post-settle-release", "readback", "LEASE_NOT_HELD", 1, 2],
+])(
+  "gate withholds merge-ready after %s",
+  async (fault, stage, code, operations, revision) => {
+    const f = setupGate();
+    if (operations) f.receipt();
+    const out = await f.run(fault);
+    refused(out, stage, code, "reconcile-pending");
+    expect(out.data("injected")).toEqual([fault.split("-").at(-1)]);
+    expect(out.data("check.gate")).toHaveLength(operations);
+    if (operations)
+      expect(out.data("native-gate")).toMatchObject([{ verdict: "PASS" }]);
+    expect(writes(out)).toHaveLength(revision);
+    expect(f.show().evidence).toMatchObject({
+      revision,
+      value:
+        revision === 1
+          ? { phase: "reserved" }
+          : { phase: "settled", result: "PASS" },
+    });
+  },
+);
+
+test.each([
+  ["lost-reserve", "reserve", 1],
+  ["missing-reserve", "pre-effect", 1],
+  ["altered-reserve", "pre-effect", 1],
+  ["lost-settle", "settle", 2],
+  ["missing-settle", "readback", 2],
+  ["altered-settle", "readback", 2],
+])("gate withholds merge-ready after %s", async (fault, stage, revision) => {
+  const f = setupGate();
+  if (revision === 2) f.receipt();
+  const out = await f.run(fault);
+  refused(out, stage, "EVIDENCE_UNCERTAIN", "reconcile-pending");
+  expect(out.data("check.gate")).toHaveLength(revision - 1);
+  expect(writes(out)).toHaveLength(revision);
+  expect(out.data("committed").at(-1)).toBe(revision);
+  expect(f.show().evidence).toMatchObject({
+    revision,
+    value: {
+      reservation: 1,
+      actions: 1,
+      phase: revision === 1 ? "reserved" : "settled",
+    },
   });
 });

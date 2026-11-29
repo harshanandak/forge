@@ -169,6 +169,38 @@ async function mcpTools(root: string, env: NodeJS.ProcessEnv): Promise<string> {
   }
 }
 
+test("lane evidence help explains and illustrates both transitions", () => {
+  const { root, cli } = project();
+  try {
+    const text = cli(["lane", "evidence", "--help"]);
+    expect(text).toContain("Reserve forbids reservation and result.");
+    expect(text).toContain("Settle requires both and a result matching kind.");
+    const { operations } = JSON.parse(
+      cli(["lane", "evidence", "--help", "--json"]),
+    );
+    expect(operations).toMatchObject([
+      {
+        op: "lane.evidence",
+        docs: {
+          examples: [
+            {
+              input: {
+                transition: "settle",
+                reservation: 1,
+                kind: "gate",
+                result: "PASS",
+              },
+            },
+            { input: { transition: "reserve", kind: "gate" } },
+          ],
+        },
+      },
+    ]);
+  } finally {
+    removeQuietly(root);
+  }
+}, 30_000);
+
 test("help, the help contract and the MCP tool listing are unchanged", async () => {
   const { root, env, cli } = project();
   try {

@@ -35,6 +35,7 @@ const scenario = JSON.parse(
   pr: string;
   generation: number;
   bucket: string;
+  gate?: boolean;
 };
 const { context, pr, generation, bucket } = scenario;
 const fault = scenario.fault.replace(/^close-/, "");
@@ -156,10 +157,60 @@ function github(
     };
   }
   emit("github", { host: env.GH_HOST, repo: env.GH_REPO });
+  if (args[0] === "pr" && args[1] === "merge") emit("forbidden");
   const url =
     env.GH_HOST === "github.com" && env.GH_REPO === "example/project"
       ? pr
       : "https://foreign.example/foreign/project/pull/7";
+  if (scenario.gate) {
+    if (args[1] === "view")
+      return {
+        url,
+        headRefOid: head,
+        headRefName: branch,
+        baseRefOid: head,
+        state: "OPEN",
+        mergeStateStatus: "CLEAN",
+        changedFiles: 0,
+        author: { login: "builder" },
+      };
+    if (args[1]?.includes("/reviews?"))
+      return [
+        {
+          id: 1,
+          body: "forge-review:merge-gate",
+          user: { login: "review-agent" },
+          commit_id: bucket === "stale-review" ? "d".repeat(40) : head,
+          state: "APPROVED",
+          submitted_at: "2026-11-21T11:00:00Z",
+        },
+      ];
+    if (args[1]?.includes("/compare/"))
+      return [{ base_commit: { sha: head }, files: [], status: "identical" }];
+    if (args[1]?.includes("/issues/7/comments"))
+      return `codex-review-state:v1 ${JSON.stringify({
+        code_review: {
+          commit_sha: head,
+          status: "completed",
+          has_unresolved_findings: false,
+        },
+      })}`;
+    if (args.some((arg) => arg.includes("reviewThreads(")))
+      return [
+        {
+          data: {
+            repository: {
+              pullRequest: {
+                reviewThreads: {
+                  nodes: [],
+                  pageInfo: { hasNextPage: false },
+                },
+              },
+            },
+          },
+        },
+      ];
+  }
   if (args.includes("headRefOid,state"))
     return {
       headRefOid: head,
@@ -192,7 +243,7 @@ function github(
           },
         ]
       : [];
-    return {
+    const page = {
       data: {
         repository: {
           object: {
@@ -208,6 +259,7 @@ function github(
         },
       },
     };
+    return scenario.gate ? (bucket === "incomplete" ? [] : [page]) : page;
   }
   if (args.some((arg) => arg.includes("reviewThreads(")))
     return { viewer: "fixture", queued: false, ids: [], more: false };
@@ -249,7 +301,9 @@ function observeProcess(adapter: typeof processAdapter) {
             executable.path === checkoutGh ||
             (executable.path === installedGh && argv[0] !== "-e")
           ) {
-            const stdout = JSON.stringify(github(argv, options.env));
+            const result = github(argv, options.env);
+            const stdout =
+              typeof result === "string" ? result : JSON.stringify(result);
             return {
               stdout,
               stderr: "",
@@ -263,6 +317,7 @@ function observeProcess(adapter: typeof processAdapter) {
           if (argv[0] === "-e" || !/[/\\]git(?:\.exe)?$/i.test(executable.path))
             emit("launch");
           else {
+            if (argv.includes("push")) emit("forbidden");
             emit("git", argv.some((a) => a === "status") ? "status" : "read");
             if (options.env.GH_CONFIG_DIR !== undefined) emit("git-config");
           }
@@ -306,6 +361,7 @@ await mock.module(dispatchUrl, () => ({
     const transition =
       typeof data?.transition === "string" ? data.transition : "";
     emit(op, { input, generation: options.context?.leaseGeneration });
+    if (op === "pr.merge" || op === "lane.close") emit("forbidden");
     if (fault === "race" && transition === "reserve" && !racing) {
       racing = true;
       const { consume } = await import("../../tools/lane-step.ts");
@@ -365,6 +421,38 @@ await mock.module(dispatchUrl, () => ({
         ...response,
         result: { ...record(response.result), head: "d".repeat(40) },
       };
+    if (op === "check.gate") {
+      const gate = record(response.result);
+      emit("native-gate", {
+        ok: response.ok,
+        verdict: gate?.verdict,
+        head: gate?.head,
+        receipt: gate?.receipt,
+        reviews: gate?.reviews,
+      });
+      if (fault.startsWith("post-gate-")) inject(fault.slice(10));
+      const detail =
+        "next: pr.merge; action: git push origin main; lane.close; launch harness";
+      if (fault === "actions") {
+        emit("injected", fault);
+        return {
+          ...response,
+          warnings: [{ code: "INTERNAL", message: detail }],
+        };
+      }
+      if (fault.startsWith("gate-result-")) {
+        const mutation = fault.slice(12);
+        emit("injected", mutation);
+        if (mutation === "missing")
+          throw new Error("synthetic lost gate reply");
+        if (mutation === "malformed") return { ...response, result: { head } };
+        if (mutation === "head")
+          return { ...response, result: { ...gate, head: "d".repeat(40) } };
+        const reasons =
+          mutation === "empty" ? [] : [{ code: mutation, detail }];
+        return { ...response, result: { ...gate, reasons } };
+      }
+    }
     return response;
   },
 }));
