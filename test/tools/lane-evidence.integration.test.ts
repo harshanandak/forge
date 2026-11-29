@@ -245,6 +245,8 @@ test("B1/B11/B15 CLI refuses malformed input and arbitrary actions", async () =>
       ? "CONTEXT_MISSING"
       : "INPUT_INVALID";
     refuses(reply, 6, code);
+    if (Object.hasOwn(input, "action"))
+      expect(reply.error?.message).toContain('Unknown field "action"');
   }
   const { pr } = fixture.evidenceInput;
   const oversized = pr.replace("project", "a".repeat(300_000));
