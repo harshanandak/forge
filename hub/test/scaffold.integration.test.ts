@@ -217,6 +217,8 @@ const ownFiles = [
   "dist/core/windows-security.js",
   "dist/core/worker-lock.js",
   "dist/main.js",
+  "dist/remote/admin.js",
+  "dist/remote/auth.js",
   "dist/remote/index.js",
   "dist/service/http.js",
   "dist/service/routes.js",

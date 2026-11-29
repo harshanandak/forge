@@ -51,7 +51,7 @@ export class UnverifiedDirectoryCreation extends Error {
 const budget = 5_000;
 const mode = { dir: 0o700, file: 0o600 };
 
-function sameObject(left: BigIntStats, right: BigIntStats): boolean {
+export function sameObject(left: BigIntStats, right: BigIntStats): boolean {
   return left.ino !== 0n && left.dev === right.dev && left.ino === right.ino;
 }
 
