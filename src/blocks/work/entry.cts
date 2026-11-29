@@ -4745,7 +4745,10 @@ function laneEvidence({
       fail("LEASE_NOT_HELD", "Lane lease is not held by this session");
     if (Date.parse(lease.expiresAt) <= now)
       fail("LEASE_EXPIRED", "Lane lease expired");
-    if (lease.generation !== binding.generation)
+    if (
+      lease.generation !== binding.generation ||
+      state.heldGeneration(subject) !== binding.generation
+    )
       fail("LEASE_STALE", "Lane lease generation changed");
 
     const recordKey = evidenceKey(id),
@@ -4778,6 +4781,13 @@ function laneEvidence({
     if (saved?.phase === "reserved")
       fail("INPUT_CONFLICT", "Lane has a pending reservation");
     const startedAt = saved?.startedAt ?? new Date(now).toISOString();
+    if (
+      (saved?.actions ?? 0) >= limits.calls ||
+      (saved?.reviewRounds ?? 0) >= limits.reviewRounds ||
+      (saved?.ciFixRounds ?? 0) >= limits.ciFixRounds ||
+      now - Date.parse(startedAt) >= limits.activeHours * 3_600_000
+    )
+      fail("INPUT_CONFLICT", "Lane evidence budget exhausted");
     const usage = {
       actions: (saved?.actions ?? 0) + 1,
       reviewRounds:
@@ -4785,13 +4795,6 @@ function laneEvidence({
       ciFixRounds:
         (saved?.ciFixRounds ?? 0) + Number(binding.kind === "reserve-fix"),
     };
-    if (
-      usage.actions > limits.calls ||
-      usage.reviewRounds > limits.reviewRounds ||
-      usage.ciFixRounds > limits.ciFixRounds ||
-      now - Date.parse(startedAt) >= limits.activeHours * 3_600_000
-    )
-      fail("INPUT_CONFLICT", "Lane evidence budget exhausted");
     return write({
       ...binding,
       ...usage,

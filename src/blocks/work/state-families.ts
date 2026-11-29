@@ -143,7 +143,7 @@ const runtimeFamilies: Record<string, Family> = {
       ...object(
         {
           ...omit(laneEvidence.properties, ["expectRevision", "transition"]),
-          id,
+          id: { ...laneEvidence.properties.id, ...id },
           holder,
           phase: { enum: ["reserved", "settled"] },
           startedAt: time,
@@ -525,3 +525,15 @@ export const workFamilyPolicy: NamespaceFamilyPolicy = {
     ]),
   ),
 };
+export const localEvidenceFamilies: readonly NamespaceFamilyPolicy[] = [
+  {
+    namespace: workFamilyPolicy.namespace,
+    families: {
+      "lane-evidence": workFamilyPolicy.families["lane-evidence"]!,
+      legacy: {
+        key: /(?!lane-evidence(?::|$))[\s\S]+/,
+        admit: () => undefined,
+      },
+    },
+  },
+];

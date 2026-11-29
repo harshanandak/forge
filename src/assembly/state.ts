@@ -226,10 +226,13 @@ export class LocalState {
           : result.unavailable.reason,
       });
     try {
+      const families = write
+        ? (await import("../blocks/work/state-families.ts"))
+            .localEvidenceFamilies
+        : [];
       signal?.throwIfAborted();
-      const owner = new StateOwner(result.handle.value, {
-        now: () => Date.now(),
-      });
+      const clock = { now: Date.now };
+      const owner = new StateOwner(result.handle.value, clock, families);
       if (write) owner.initialize();
       let finish!: () => void;
       const drained = new Promise<void>((resolve) => {

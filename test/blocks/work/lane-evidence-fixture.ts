@@ -33,6 +33,7 @@ export const evidenceInput = {
 const actor = { kind: "agent", id: "builder" } as const;
 const session = { id: "session", device: "device" };
 const holder = { actor, session };
+export const reserved = { phase: "reserved", actions: 1, reservation: 1 };
 type Handler = (call: HandlerCall<Data>) => StateRecord;
 const ops = require("../../../src/blocks/work/entry.cts") as Record<
   string,
@@ -45,6 +46,20 @@ export const subject = "issue:work-1",
   key = "lane-evidence:work-1";
 export const global = "autopilot:global",
   at = "2026-01-01T00:00:00.000Z";
+const {
+  expectRevision: _revision,
+  transition: _transition,
+  ...binding
+} = evidenceInput;
+export const evidenceRecord = {
+  ...binding,
+  ...reserved,
+  generation: 1,
+  holder,
+  startedAt: at,
+  reviewRounds: 1,
+  ciFixRounds: 0,
+};
 const brief = "/brief.md";
 export const lane = { issue: id, branch, worktree: workspace, brief };
 export const issue = {
@@ -73,6 +88,13 @@ export async function openEvidenceStore(
   return { owner, snapshot, close: () => result.handle.close() };
 }
 type Store = Omit<ReturnType<StateOwner["export"]>, "image">;
+export function errorCode(run: () => unknown) {
+  try {
+    run();
+  } catch (error) {
+    return (error as { error?: { code?: string } }).error?.code;
+  }
+}
 export function expectUnrelated(after: Store, before: Store) {
   const keep = (row: { key: string }) => row.key !== key;
   expect(after.records.filter(keep)).toEqual([...before.records]);
@@ -110,8 +132,7 @@ export async function evidenceFixture() {
       return { release: unlock };
     },
   };
-  function client(requestId: string) {
-    const leaseGeneration = lease.generation;
+  function client(requestId: string, leaseGeneration = lease.generation) {
     const ambient = { ...holder, project: { id: "fixture" }, leaseGeneration };
     const bound = bindContext(declaration, ambient);
     if (!bound.ok) throw new Error(bound.error.message);

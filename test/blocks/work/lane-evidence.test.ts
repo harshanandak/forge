@@ -1,18 +1,9 @@
 import * as BunTest from "bun:test";
 import type { LeaseStateClient } from "../../../src/assembly/state-client.ts";
 import type { StateRecord } from "../../../src/generated/types.ts";
-import {
-  evidenceFixture,
-  expectUnrelated,
-  at,
-  global,
-  issue,
-  key,
-  lane,
-  subject,
-} from "./lane-evidence-fixture.ts";
+import * as fixture from "./lane-evidence-fixture.ts";
 
-const { expect, test, setDefaultTimeout } = BunTest;
+const { afterEach, beforeEach, expect, setDefaultTimeout, test } = BunTest;
 setDefaultTimeout(30_000);
 type Put = Parameters<LeaseStateClient["put"]>;
 type Data = Record<string, unknown>;
@@ -22,24 +13,15 @@ const settle = {
   reservation: 1,
   result: "PASS",
 };
-let f: Awaited<ReturnType<typeof evidenceFixture>>;
-BunTest.beforeEach(async () => {
-  f = await evidenceFixture();
+let f: Awaited<ReturnType<typeof fixture.evidenceFixture>>;
+beforeEach(async () => {
+  f = await fixture.evidenceFixture();
 });
-BunTest.afterEach(() => f.dispose());
-
-function errorCode(run: () => unknown) {
-  try {
-    run();
-  } catch (error) {
-    return (error as { error?: { code?: string } }).error?.code;
-  }
-  return undefined;
-}
+afterEach(() => f.dispose());
 
 function unchanged(code: string, run: () => unknown) {
   const before = f.snapshot();
-  expect(errorCode(run)).toBe(code);
+  expect(fixture.errorCode(run)).toBe(code);
   expect(f.snapshot()).toEqual(before);
 }
 
@@ -50,26 +32,26 @@ test.each(["A", "B"])("B9 %s loses the stale CAS", async (first) => {
   let committed: StateRecord | undefined,
     attempts = 0;
   const put = (...args: Put) => {
-    expect(args[0]).toBe(key);
+    expect(args[0]).toBe(fixture.key);
+    const { subject } = fixture;
     const readSet = [
       { key: subject, expectRevision: 1 },
-      { key: global, expectRevision: 0 },
+      { key: fixture.global, expectRevision: 0 },
     ];
     expect(args[2]).toEqual({ subject, expectRevision: 0, readSet });
     committed = peer.put(...structuredClone(args));
     attempts += 2;
     return caller.put(...args);
   };
-  const seen = errorCode(() => f.call({}, { ...caller, put }));
+  const seen = fixture.errorCode(() => f.call({}, { ...caller, put }));
   expect(seen).toBe("REVISION_CONFLICT");
   expect(attempts).toBe(2);
   expect(committed?.revision).toBe(1);
-  const reserve = { phase: "reserved", actions: 1, reservation: 1 };
-  expect(committed?.value).toMatchObject(reserve);
+  expect(committed?.value).toMatchObject(fixture.reserved);
   const after = f.snapshot();
   expect(after.records).toHaveLength(before.records.length + 1);
   expect(after.events).toHaveLength(before.events.length + 1);
-  expectUnrelated(after, before);
+  fixture.expectUnrelated(after, before);
   await f.reopen();
   expect(f.read()).toEqual(committed);
   unchanged("INPUT_CONFLICT", () => f.call({ expectRevision: 1 }));
@@ -91,9 +73,13 @@ const faults = {
     f.release();
     f.reacquire();
   },
-  stop: () => f.seed(global, { stopped: {}, stopAll: at }),
+  stop: () => f.seed(fixture.global, { stopped: {}, stopAll: fixture.at }),
   close: () =>
-    f.seed(subject, { ...issue, status: "closed", withoutReceipt: "fixture" }),
+    f.seed(fixture.subject, {
+      ...fixture.issue,
+      status: "closed",
+      withoutReceipt: "fixture",
+    }),
 };
 const changes = Object.entries(faults);
 test.each(changes)("B5/B7/B8 %s at put", (fault, inject) => {
@@ -105,20 +91,37 @@ test.each(changes)("B5/B7/B8 %s at put", (fault, inject) => {
     return state.put(...args);
   };
   const code = fault === "generation" ? "LEASE_STALE" : "REVISION_CONFLICT";
-  expect(errorCode(() => f.call({}, { ...state, put }))).toBe(code);
+  expect(fixture.errorCode(() => f.call({}, { ...state, put }))).toBe(code);
   expect(changed).toBeDefined();
   expect(f.snapshot()).toEqual(changed!);
+});
+
+test("P1 reserve and settle bind admission to the owner's generation", () => {
+  const state = f.client("future", 2);
+  let reachedPut = false;
+  const put = (...args: Put) => {
+    reachedPut = true;
+    faults.generation();
+    return state.put(...args);
+  };
+  const bound = { ...state, put };
+  unchanged("LEASE_STALE", () => f.call({}, bound));
+  f.call();
+  unchanged("LEASE_STALE", () => f.call(settle, bound));
+  expect(reachedPut).toBe(false);
+  faults.generation();
+  unchanged("INPUT_CONFLICT", () => f.call(settle));
 });
 
 test("B7 disabled, frozen and unreadable policies refuse", () => {
   const config = { lanes: { autopilot: { enabled: false } } };
   unchanged("INPUT_CONFLICT", () => f.call({}, undefined, config));
-  f.seed(global, { stopped: {}, frozen: at });
+  f.seed(fixture.global, { stopped: {}, frozen: fixture.at });
   unchanged("UNAVAILABLE", () => f.call());
   const state = f.client("malformed");
   const get = (key: string) => {
     const record = state.get(key);
-    return key === global && record
+    return key === fixture.global && record
       ? { ...record, value: { stopped: false } }
       : record;
   };
@@ -143,7 +146,7 @@ test.each(loss)("B10/B14 pending after %s", async (fault) => {
     key === accepted?.key ? undefined : state.get(key);
   const run = () => f.call({}, { ...state, put, get });
   if (fault === "lost reply") expect(run).toThrow(fault);
-  else expect(errorCode(run)).toBe("INTERNAL");
+  else expect(fixture.errorCode(run)).toBe("INTERNAL");
   const saved = f.read();
   expect(saved?.revision).toBe(1);
   expect(saved?.value).toMatchObject({ phase: "reserved", actions: 1 });
@@ -155,8 +158,7 @@ test.each(loss)("B10/B14 pending after %s", async (fault) => {
     head: "b".repeat(40),
   };
   unchanged("INPUT_CONFLICT", () => f.call(different));
-  f.release();
-  f.reacquire();
+  faults.generation();
   unchanged("INPUT_CONFLICT", () => f.call({ expectRevision: 1 }));
   expect(f.read()).toEqual(saved);
 });
@@ -183,29 +185,47 @@ test("B11 settlement matches the pending binding and revision", () => {
   unchanged("REVISION_CONFLICT", () => f.call(settle));
 });
 
-const budgets = ["calls", "reviewRounds", "ciFixRounds", "activeHours"];
-test.each(budgets)("B12 %s stays spent", (budget) => {
+const budgets = [
+  ["calls", "PASS"],
+  ["reviewRounds", "PASS"],
+  ["reviewRounds", "FAIL"],
+  ["reviewRounds", "INCOMPLETE"],
+  ["ciFixRounds", "reserved"],
+  ["activeHours", "PASS"],
+];
+test.each(budgets)("B12 %s stays spent after %s", (budget, result) => {
   const kind = budget === "ciFixRounds" ? "reserve-fix" : "gate";
-  const result = kind === "gate" ? "PASS" : "reserved";
+  const value = {
+    actions: 1,
+    reviewRounds: Number(kind === "gate"),
+    ciFixRounds: Number(kind === "reserve-fix"),
+  };
   const config = { lanes: { autopilot: { budgets: { [budget]: 1 } } } };
   const call = (changes: Data) =>
     f.call({ kind, ...changes }, undefined, config);
-  expect(call({}).revision).toBe(1);
+  expect(call({})).toMatchObject({ revision: 1, value });
   if (budget === "activeHours") f.advance(3_600_000);
-  expect(call({ ...settle, result }).revision).toBe(2);
-  f.release();
-  f.reacquire();
+  expect(call({ ...settle, result })).toMatchObject({
+    revision: 2,
+    value: { ...value, result },
+  });
   const next = { expectRevision: 2, head: "b".repeat(40) };
-  unchanged("INPUT_CONFLICT", () => call(next));
-  expect(f.read()?.value).toMatchObject({ actions: 1 });
+  const rejectKinds = () => {
+    for (const kind of ["ci-observe", "gate", "reserve-fix"])
+      unchanged("INPUT_CONFLICT", () => call({ ...next, kind }));
+  };
+  rejectKinds();
+  faults.generation();
+  rejectKinds();
+  expect(f.read()?.value).toMatchObject(value);
 });
 
 test("B13 missing authority or lane and ambiguous registry refuse", () => {
   unchanged("UNAVAILABLE", () => f.call({}, undefined, undefined, {}));
   f.registry([]);
   unchanged("NOT_FOUND", () => f.call());
-  f.registry([lane, lane]);
+  f.registry([fixture.lane, fixture.lane]);
   unchanged("INPUT_CONFLICT", () => f.call());
-  f.registry([lane]);
+  f.registry([fixture.lane]);
   unchanged("INPUT_CONFLICT", () => f.call({ workspace: "/other" }));
 });
