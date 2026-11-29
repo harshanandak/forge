@@ -191,6 +191,41 @@ test(
   timeout,
 );
 
+test.each([false, true])(
+  "T3 settles only captured obligations when a newer question arrives (safe retry: %s)",
+  async (retry) => {
+    const f = await setup();
+    const delivery = f.reset();
+    await f.owe("original question");
+    collect(
+      delivery,
+      item(1, "earlier", "Original answer."),
+      terminal(2, "earlier"),
+    );
+    if (retry) {
+      f.chat.nextWrite = { kind: "refused", retryAfterMs: 1000 };
+      await delivery.postPending();
+      expect(f.states()).toEqual(["pending"]);
+      expect(f.answered()).toEqual([0]);
+      expect(f.posts()).toEqual([]);
+    }
+    await f.owe("newer question");
+    await delivery.postPending();
+    expect(f.answered()).toEqual([1, 0]);
+
+    collect(delivery, item(3, "later", "Newer answer."), terminal(4, "later"));
+    await delivery.postPending();
+    await delivery.postPending();
+    expect(f.answered()).toEqual([1, 1]);
+    expect(f.states()).toEqual(["posted", "posted"]);
+    expect(f.posts()).toEqual([
+      expect.stringContaining("Original answer."),
+      expect.stringContaining("Newer answer."),
+    ]);
+  },
+  timeout,
+);
+
 test(
   "T3 replay cannot attach a historical answer to a newer chat delivery",
   async () => {

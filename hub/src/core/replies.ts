@@ -25,7 +25,6 @@ export function createT3Delivery(
   const key = [JSON.stringify([source, personId, projectId]), frontThreadId];
   const person = people.byPersonId(personId);
   const owed = createOwed(db);
-  const reply = createHostReply(ctx);
   const unresolved = unresolvedAgentPost(db);
   const atCursor = db.prepare(`SELECT sequence FROM t3_cursor WHERE ${scope}`);
   const cursor = () => Number(atCursor.get(...key)?.sequence ?? 0);
@@ -143,6 +142,7 @@ export function createT3Delivery(
       });
       if (!claimed) continue;
       const input = { sessionId, conversationId, text: str(row.text) };
+      const reply = createHostReply(ctx, claimed);
       const result = await reply({ person, tokenId: "" }, input).catch(
         () => undefined,
       );
