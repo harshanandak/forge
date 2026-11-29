@@ -5724,12 +5724,11 @@ test("an outside state directory is refused before reading the binding", () => {
     rmSync(join(s.root, ".forge"), { recursive: true });
     fx.directoryLink(outside, join(s.root, ".forge"));
     expect(() => cloudBinding(s.root, s.home)).toThrow(
-      expect.objectContaining({
-        error: expect.objectContaining({
-          code: "INTERNAL",
-          message:
-            'refusing ".forge/state.sqlite": symlink target is outside the project root',
-        }),
+      new ForgeFailure({
+        code: "INTERNAL",
+        message:
+          'refusing ".forge/state.sqlite": symlink target is outside the project root',
+        retry: "never",
       }),
     );
     expect(readdirSync(outside)).toEqual([]);
