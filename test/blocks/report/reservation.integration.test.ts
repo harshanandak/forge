@@ -209,6 +209,8 @@ test("a configured CLI alias owns its report command until configuration renames
 
 test("removing a configuration-only rename releases ownership on the same assembly", async () => {
   using fixture = reportFixture();
+  const folder = stageFeedback(fixture.root);
+  unlinkSync(join(folder, "index.cjs"));
   fixture.configure({ feedback: feedbackBlock });
   await fixture.withAssembly(({ assembly }) => {
     expect(assembly.catalog.diagnose?.("report.create")?.code).toBe(
