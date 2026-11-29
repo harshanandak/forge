@@ -810,7 +810,11 @@ function admitJson(tables: Record<string, Row[]>): void {
   for (const [table, columns] of Object.entries(JSON_COLUMNS))
     for (const row of tables[table] ?? [])
       for (const column of columns)
-        if (!withinRestoreBudget(String(row[column])))
+        if (
+          (typeof row.namespace === "string" &&
+            row.namespace.startsWith("~")) ||
+          !withinRestoreBudget(String(row[column]))
+        )
           throw rejectedRow(
             table,
             table === "domain_cloud_requests" || table === COMMAND_RECEIPTS

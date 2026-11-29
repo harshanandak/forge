@@ -63,18 +63,19 @@ const empty = (): Record<string, Row[]> =>
   Object.fromEntries(Object.keys(ROW).map((table) => [table, []]));
 
 for (const paged of [false, true])
-  for (const [key, value, reason] of [
-    ["future:one", "old", "STATE_FAMILY_UNDECLARED"],
-    ["note:one", false, "NOTE_VALUE"],
+  for (const [key, value, refusal, namespace = "example/alpha"] of [
+    ["future:one", "old", "INPUT_INVALID: STATE_FAMILY_UNDECLARED"],
+    ["note:one", false, "INPUT_INVALID: NOTE_VALUE"],
+    ["note:one", "private", "RESTORE_INVALID_ROW", "~builtin/test"],
   ] as const)
-    test(`bulk restore page=${paged} refuses ${key} under the owner's family policy`, () => {
+    test(`bulk restore page=${paged} refuses ${namespace}/${key} with ${refusal}`, () => {
       const source = database([], true),
         target = database([], true);
       migrate(source);
       migrate(target);
       for (const sql of IMPORT_MIGRATION.statements) target.exec(sql);
       new StateOwner(source, { now: () => 1000 }).put(
-        "example/alpha",
+        namespace,
         key,
         value,
         { kind: "agent", id: "families" },
@@ -118,7 +119,7 @@ for (const paged of [false, true])
               limits,
             )
           : restoreDump(target, owner, dump, limits),
-      ).toThrow(`INPUT_INVALID: ${reason}`);
+      ).toThrow(refusal);
       expect(snapshot()).toEqual(before);
     }, 30_000);
 
