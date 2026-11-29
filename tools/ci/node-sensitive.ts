@@ -117,6 +117,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node for recipes coverage.",
   "test/blocks/memory/write-readback.integration.test.ts":
     "Launches selected Node for write readback coverage.",
+  "test/blocks/report/reservation.integration.test.ts":
+    "Launches the built CLI on selected Node to verify the unavailable report command diagnostic.",
   "test/core/async-handlers/footprint.integration.test.ts":
     "Launches selected Node for footprint coverage.",
   "test/core/async-handlers/journey-exit.integration.test.ts":

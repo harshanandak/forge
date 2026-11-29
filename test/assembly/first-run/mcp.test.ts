@@ -2,6 +2,7 @@ import { expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
 import {
   cpSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -17,11 +18,22 @@ import { fileURLToPath } from "node:url";
 import * as fsAdapter from "../../../src/adapters/fs/index.ts";
 import { blockCapture } from "../../../src/assembly/capture.ts";
 import { firstPartyBlocks } from "../../../src/assembly/first-party.ts";
-import { createAssembly, type Assembly } from "../../../src/assembly/index.ts";
+import {
+  createAssembly,
+  localCall,
+  type Assembly,
+} from "../../../src/assembly/index.ts";
 import { assemblyMcp } from "../../../src/assembly/mcp.ts";
 import { renderSkillCatalog } from "../../../src/assembly/skills.ts";
 import { LOCK_FILE } from "../../../src/core/config/index.ts";
 import { stageBlock } from "../../blocks/memory/lib.ts";
+import {
+  admitFeedback,
+  feedbackBlock,
+  stageFeedback,
+} from "../../blocks/report/fixtures.ts";
+import { withOwnerApproval } from "../../fixtures/owner-approval.mjs";
+import { dispatch } from "../../../src/surface/dispatch.ts";
 
 test("MCP open returns unavailable with the trust store path and remedy", async () => {
   const root = mkdtempSync(join(tmpdir(), "forge-mcp-trust-"));
@@ -97,6 +109,8 @@ interface WireSkill {
 interface Reply {
   id: number;
   result?: {
+    content?: { text: string }[];
+    isError?: boolean;
     contents?: { text?: string; blob?: string }[];
     skills?: WireSkill[];
     skill?: WireSkill;
@@ -621,6 +635,144 @@ test("MCP refuses tool requests after the config becomes invalid on an open conn
         expect(reply.error?.message).toMatch(configRefusal);
       }
     });
+  });
+}, 30_000);
+
+test("MCP diagnoses a deleted report owner only through explicitly exposed tools", async () => {
+  await withProject({ blocks: {} }, async (assembly, file) => {
+    const folder = stageFeedback(assembly.root);
+    const manifest = join(folder, "forge.block.json");
+    writeFileSync(
+      manifest,
+      readFileSync(manifest, "utf8")
+        .replace('"effects": []', '"effects": ["hello:write"]')
+        .replace('"stable"', '"experimental"'),
+    );
+    const call = withOwnerApproval((op: string, input: unknown) =>
+      dispatch(assembly.catalog, op, input, localCall(assembly)),
+    );
+    const digest = await admitFeedback(call);
+    expect(
+      await call("config.grant", { digest, effects: ["hello:write"] }),
+    ).toMatchObject({ ok: true });
+    const op = "report.create";
+    const direct = "local_report_create";
+    const input = { name: "World" };
+    const expose = [op, "unrelated.create"];
+    const restricted = [
+      {},
+      { expose: ["unrelated.create"] },
+      { expose, readOnly: true },
+    ];
+    const configure = (mcp: object) =>
+      writeFileSync(
+        file,
+        JSON.stringify({
+          blocks: { feedback: feedbackBlock },
+          mcp: { toolPrefix: "local", ...mcp },
+        }),
+      );
+    configure({ expose });
+    const before = readFileSync(file);
+    const error = {
+      code: "PROVIDER_MISSING",
+      retry: "reconcile_first",
+      reconcileWith: "config.show",
+    };
+    type Rpc = Parameters<Parameters<typeof withConnection>[1]>[0];
+    const invoke = (rpc: Rpc, name: string, args: object) =>
+      rpc("tools/call", { name, arguments: args });
+    const catalog = (rpc: Rpc, operation = op) =>
+      invoke(rpc, "catalog_call", { op: operation, input });
+    const directCall = (rpc: Rpc) => invoke(rpc, direct, input);
+    const unavailable = async (rpc: Rpc) => {
+      expect(
+        (await rpc("tools/list")).result?.tools?.map(({ name }) => name),
+      ).not.toContain(direct);
+      for (const [name, method] of [
+        ["catalog_call", catalog],
+        [direct, directCall],
+      ] as const) {
+        const reply = await method(rpc);
+        expect(reply.result?.structuredContent, name).toMatchObject({
+          ok: false,
+          op,
+          status: "FAIL",
+          error,
+        });
+        expect(reply.result?.isError, name).toBe(true);
+        const text = reply.result?.content?.[0]?.text;
+        expect(JSON.parse(text ?? "null"), name).toEqual(
+          reply.result?.structuredContent,
+        );
+      }
+    };
+    const refused = async (rpc: Rpc, readOnly = false) => {
+      const reply = await catalog(rpc);
+      if (readOnly) {
+        expect(reply.error).toMatchObject({
+          code: -32602,
+          message: "Unknown tool.",
+        });
+        expect(reply.result).toBeUndefined();
+      } else {
+        expect(reply.result?.structuredContent).toMatchObject({
+          ok: false,
+          error: { code: "UNKNOWN_COMMAND" },
+        });
+      }
+      expect(await directCall(rpc)).toMatchObject({ error: { code: -32602 } });
+    };
+    const runtime = spyOn(assembly.mcpCatalog, "invoke");
+    try {
+      await withConnection(assembly, async (rpc) => {
+        expect(
+          (await rpc("tools/list")).result?.tools?.map(({ name }) => name),
+        ).toContain(direct);
+        expect((await directCall(rpc)).result?.structuredContent).toMatchObject(
+          { ok: true, op, result: { message: "Hello, World!" } },
+        );
+        expect(runtime).toHaveBeenCalled();
+        runtime.mockClear();
+        for (const mcp of restricted) {
+          configure(mcp);
+          await refused(rpc, mcp.readOnly);
+        }
+        configure({ expose });
+        rmSync(folder, { recursive: true });
+        await unavailable(rpc);
+        expect(
+          (await catalog(rpc, "unrelated.create")).result?.structuredContent,
+        ).toMatchObject({ error: { code: "UNKNOWN_COMMAND" } });
+        expect(
+          await invoke(rpc, "local_unrelated_create", input),
+        ).toMatchObject({ error: { code: -32602 } });
+      });
+      const reopened = await createAssembly({
+        root: assembly.root,
+        deviceRoot: assembly.deviceRoot,
+        providers: { env: {} },
+      });
+      try {
+        await withConnection(reopened, unavailable);
+      } finally {
+        await reopened.close();
+      }
+      expect(readFileSync(file)).toEqual(before);
+      for (const mcp of restricted) {
+        configure(mcp);
+        await withConnection(assembly, (rpc) => refused(rpc, mcp.readOnly));
+      }
+      expect(runtime).not.toHaveBeenCalled();
+      expect(existsSync(join(assembly.deviceRoot, "records.sqlite"))).toBe(
+        false,
+      );
+      expect(existsSync(join(assembly.root, ".forge/state.sqlite"))).toBe(
+        false,
+      );
+    } finally {
+      runtime.mockRestore();
+    }
   });
 }, 30_000);
 

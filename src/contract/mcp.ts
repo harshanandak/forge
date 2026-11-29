@@ -75,7 +75,9 @@ export function renamedOperation(
 }
 
 /** Explicit composition renames take precedence over the manifest's CLI spelling. */
-export function cliOperation(entry: McpCandidate): string {
+export function cliOperation(
+  entry: Pick<McpCandidate, "op" | "declaredOp" | "declaration">,
+): string {
   return entry.op === (entry.declaredOp ?? entry.op)
     ? (entry.declaration.cli ?? entry.op)
     : entry.op;
@@ -129,7 +131,10 @@ export function projectMcpTool(
   };
 }
 
-function explicitlySelected(op: string, expose: readonly string[]): boolean {
+export function explicitlySelected(
+  op: string,
+  expose: readonly string[],
+): boolean {
   const noun = parseOperationName(op)?.noun;
   return expose.includes(op) || (noun !== undefined && expose.includes(noun));
 }

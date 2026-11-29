@@ -1,10 +1,11 @@
 import {
+  explicitlySelected,
   mcpObjectInput,
   selectMcpTools,
   projectMcpTool,
   type McpCandidate,
 } from "../contract/mcp.ts";
-import { mcpToolName } from "../contract/naming.ts";
+import { mcpToolName, operationFromMcpToolName } from "../contract/naming.ts";
 import { bundleSchema } from "../contract/schema-bundle.ts";
 import {
   DIRECT_SUBSCHEMAS,
@@ -17,6 +18,7 @@ import type { McpHandlers } from "../ports/mcp-transport.ts";
 import type { SurfaceCatalog } from "./catalog.ts";
 import { dispatch, type CallOptions } from "./dispatch.ts";
 import { discoveryOperations } from "./discovery.ts";
+import { displayEnvelope } from "./result.ts";
 
 const STANDALONE_ID = "https://mcp.invalid/schema.json";
 const COMPOSITIONS: ReadonlySet<string> = new Set(["allOf", "anyOf", "oneOf"]);
@@ -228,8 +230,13 @@ export function createMcpHandlers(
   const exposed = catalogCandidates.filter((candidate) =>
     reachable.has(candidate.op),
   );
+  const diagnose = (op: string) =>
+    !exposure.readOnly && explicitlySelected(op, exposure.expose ?? [])
+      ? catalog.diagnose?.(op)
+      : undefined;
   const restricted: SurfaceCatalog = {
     list: () => exposed,
+    diagnose,
     invoke: (request, signal) => catalog.invoke(request, signal),
     ...(catalog.admit === undefined
       ? {}
@@ -277,6 +284,18 @@ export function createMcpHandlers(
         });
       }
       const candidate = byName.get(name);
+      const op = operationFromMcpToolName(name, exposure.toolPrefix);
+      if (!candidate && op !== undefined) {
+        const error = diagnose(op);
+        if (error)
+          return displayEnvelope({
+            ok: false,
+            op,
+            status: "FAIL",
+            error,
+            warnings: [],
+          });
+      }
       return candidate === undefined
         ? undefined
         : dispatch(catalog, candidate.op, args, {

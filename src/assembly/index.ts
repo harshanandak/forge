@@ -27,7 +27,6 @@ import type { DefaultLaneSnapshot } from "../blocks/work/lane-admission.ts";
 import {
   Catalog,
   captureBlock,
-  DEFAULT_CAPTURE_LIMITS,
   type CapturedBlock,
 } from "../core/catalog/index.ts";
 import { Runtime, refuseDryRun } from "../core/runtime/index.ts";
@@ -58,7 +57,6 @@ import type { CheckConfig } from "../blocks/check/types.ts";
 import {
   validateConfigDocument,
   validateInvocationRequest,
-  validateBlockManifest,
   validateLeaseRecord,
 } from "../generated/validators.ts";
 import { cliOperation, type McpCandidate } from "../contract/mcp.ts";
@@ -102,6 +100,12 @@ import {
   sourceFor,
 } from "./capture.ts";
 import { firstPartyBlocks } from "./first-party.ts";
+import {
+  declaredCommands,
+  readDeclaredManifest,
+  reserveConfiguredReports,
+  reserveDeclaredReports,
+} from "./report-reservation.ts";
 import {
   configCandidates,
   configOperationNames,
@@ -1121,6 +1125,7 @@ export async function createAssembly(
     blocks: ReadonlyMap<string, CapturedBlock>;
     candidates: readonly McpCandidate[];
     unavailable: readonly UnavailableBlock[];
+    reportReservations: ReturnType<typeof reserveConfiguredReports>;
     problems: readonly string[];
   } {
     let configured: ShowResult;
@@ -1177,6 +1182,7 @@ export async function createAssembly(
           }
         : configured;
     let document = structuredClone(composition(show));
+    const reportReservations = reserveConfiguredReports(document.blocks);
     const blocks = new Map<string, CapturedBlock>();
     const candidates: McpCandidate[] = [];
     const unavailable: UnavailableBlock[] = [];
@@ -1190,6 +1196,12 @@ export async function createAssembly(
       if (instance.enabled === false) continue;
       try {
         const block = call.captured(instance.source);
+        reserveDeclaredReports(
+          reportReservations,
+          name,
+          block.manifest,
+          instance.rename,
+        );
         for (const op of Object.keys(block.manifest.operations)) {
           const noun = parseOperationName(op)?.noun;
           if (noun === undefined) continue;
@@ -1199,7 +1211,14 @@ export async function createAssembly(
             nounOwners.set(exposed, [...names, name].sort());
         }
       } catch {
-        // The registration loop reports capture failures through its existing path.
+        const manifest = readDeclaredManifest(root, instance.source);
+        if (manifest)
+          reserveDeclaredReports(
+            reportReservations,
+            name,
+            manifest,
+            instance.rename,
+          );
       }
     }
     if (
@@ -1221,16 +1240,29 @@ export async function createAssembly(
         },
       };
     }
+    for (const [noun, reserved] of reportReservations) {
+      const names = [...reserved].filter(
+        (name) => document.blocks[name]?.enabled !== false,
+      );
+      if (names.length)
+        nounOwners.set(noun, [
+          ...new Set([...(nounOwners.get(noun) ?? []), ...names]),
+        ]);
+    }
     const collisions = new Map(
       nounCollisions(
         [...nounOwners].flatMap(([noun, names]) => names.map(() => noun)),
-      ).map(
-        (pair) =>
-          [
-            JSON.stringify(pair),
-            [...new Set(pair.flatMap((noun) => nounOwners.get(noun)!))].sort(),
-          ] as const,
-      ),
+      )
+        .map(
+          (pair) =>
+            [
+              JSON.stringify(pair),
+              [
+                ...new Set(pair.flatMap((noun) => nounOwners.get(noun)!)),
+              ].sort(),
+            ] as const,
+        )
+        .filter(([, names]) => names.length > 1),
     );
     for (const [name, instance] of Object.entries(document.blocks)) {
       if (instance.enabled === false) continue;
@@ -1242,7 +1274,6 @@ export async function createAssembly(
               `nouns ${pair} collide between blocks ${JSON.stringify(names)}`,
           )
           .join("; ");
-        if (collision) refuse("INPUT_INVALID", collision);
         if ("builtin" in instance.source) {
           const builtin = instance.source.builtin;
           const problems = validateWithSchema(
@@ -1260,6 +1291,7 @@ export async function createAssembly(
             );
         }
         const block = call.captured(instance.source);
+        if (collision) refuse("INPUT_INVALID", collision);
         if (
           deviceMemory &&
           !fallback &&
@@ -1363,6 +1395,7 @@ export async function createAssembly(
           (!fallback || DEVICE_MEMORY_OPS.has(entry.op)),
       ),
       unavailable,
+      reportReservations,
       problems: [
         ...show.problems,
         ...unavailable.map((block) =>
@@ -1438,12 +1471,14 @@ export async function createAssembly(
     },
     unavailable: () => snapshot(callScope()).unavailable,
     diagnose(op) {
-      if (parseOperationName(op) === undefined) return undefined;
-      const current = snapshot(callScope());
+      const parsed = parseOperationName(op);
+      if (parsed === undefined) return undefined;
+      const call = callScope();
+      const current = snapshot(call);
       if (
         configOperationNames.has(op) ||
         [grantCandidate, ...discoveryOperations, ...current.candidates].some(
-          (entry) => entry.op === op,
+          (entry) => entry.op === op || (!mcp && cliOperation(entry) === op),
         ) ||
         current.problems.length === 0
       )
@@ -1466,7 +1501,9 @@ export async function createAssembly(
           ? Object.keys(firstPartyBlocks).map((id) => id.slice("forge/".length))
           : []),
       ]);
-      const declared = [...names].find((name) => {
+      const reserved = current.reportReservations.get(parsed.noun);
+      let declared: string | undefined;
+      for (const name of names) {
         const instance = current.document.blocks[name];
         const source = instance?.source;
         const sources: BlockSource[] = source === undefined ? [] : [source];
@@ -1481,38 +1518,26 @@ export async function createAssembly(
           ]))
             if (firstPartyBlocks[`forge/${noun}`] !== undefined)
               sources.push({ builtin: `forge/${noun}` });
-        return sources.some((source) => {
-          try {
-            // Read the declaration even if capture failed on an entry or schema.
-            const handle = blockCapture.open(
-              resolveConfiguredBlock(root, source),
-            );
-            const manifest = validateBlockManifest(
-              JSON.parse(
-                new TextDecoder().decode(
-                  handle.value.read(
-                    "block.json",
-                    DEFAULT_CAPTURE_LIMITS.maxBytes,
-                  ),
-                ),
-              ) as unknown,
-            );
-            return (
-              manifest.ok &&
-              Object.keys(manifest.value.operations).some((declaredOp) => {
-                const parsed = parseOperationName(declaredOp);
-                return (
-                  parsed !== undefined &&
-                  `${instance?.rename?.[parsed.noun] ?? parsed.noun}.${parsed.verb}` ===
-                    op
-                );
-              })
-            );
-          } catch {
-            return false;
-          }
+        let readable = false;
+        const matches = sources.some((source) => {
+          const manifest = readDeclaredManifest(root, source);
+          if (manifest === undefined) return false;
+          readable = true;
+          return declaredCommands(manifest, instance?.rename, !mcp).includes(
+            op,
+          );
         });
-      });
+        if (matches) declared ??= name;
+        if (reserved?.has(name) && instance && (matches || !readable)) {
+          try {
+            call.captured(instance.source);
+          } catch {
+            declared = name;
+            break;
+          }
+        }
+        if (declared && !reserved) break;
+      }
       if (declared === undefined) return undefined;
       return configError(
         current.problems,

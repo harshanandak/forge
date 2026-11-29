@@ -1,0 +1,126 @@
+import { expect, test } from "bun:test";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { userInfo } from "node:os";
+import { basename, join } from "node:path";
+import { projectManifestRoot } from "../../../src/assembly/providers.ts";
+import {
+  isReportFiling,
+  privateReportResult,
+  reportHost,
+} from "../../../src/assembly/reports.ts";
+import { version } from "../../../src/version.ts";
+import { redactReport } from "../../../src/blocks/report/redact.ts";
+import { reportFixture } from "./fixtures.ts";
+
+test("report filing requires built-in provenance, identity, and original operation", () => {
+  const candidate = {
+    builtin: true,
+    blockId: "forge/report",
+    declaredOp: "report.create",
+    op: "feedback.create",
+  };
+  expect(isReportFiling(candidate)).toBe(true);
+  for (const value of [
+    { ...candidate, builtin: false },
+    { ...candidate, blockId: "example.org/report" },
+    { ...candidate, declaredOp: "report.list" },
+    undefined,
+  ])
+    expect(isReportFiling(value)).toBe(false);
+}, 5000);
+
+test("report host takes labels only from the selected home and checkout", () => {
+  using fixture = reportFixture();
+  const nested = join(fixture.root, "private-nested-directory");
+  const manifest = join(fixture.root, ".forge/project.json");
+  mkdirSync(join(fixture.root, ".git"));
+  mkdirSync(nested);
+  writeFileSync(
+    manifest,
+    JSON.stringify({
+      schema: 1,
+      id: "12345678-1234-4123-a123-123456789012",
+      name: "planted-project",
+    }),
+  );
+  const checkout = projectManifestRoot(nested);
+  expect(checkout).toBe(fixture.root);
+  const sharedScope = join(fixture.root, "..", "shared-scope");
+  mkdirSync(sharedScope);
+  const host = reportHost(checkout, sharedScope, fixture.home, false);
+  const homeLabel = basename(fixture.home);
+  expect(homeLabel).not.toBe(userInfo().username);
+  expect(
+    redactReport(
+      `Seen near ${homeLabel.replaceAll(" ", "  ")} today`,
+      host.labels,
+    ),
+  ).toBe("Seen near [redacted] today");
+  expect(host.labels).toEqual([
+    homeLabel,
+    "report-checkout",
+    userInfo().username,
+    "planted-project",
+  ]);
+  expect(host.context).toEqual({
+    forgeVersion: version,
+    os: process.platform,
+    harness: "cli",
+  });
+  writeFileSync(manifest, "{ malformed");
+  const safeLabels = host.labels.slice(0, -1);
+  expect(reportHost(checkout, sharedScope, fixture.home, true)).toMatchObject({
+    labels: safeLabels,
+    context: { harness: "mcp" },
+  });
+  rmSync(manifest);
+  mkdirSync(manifest);
+  expect(reportHost(checkout, sharedScope, fixture.home, false).labels).toEqual(
+    safeLabels,
+  );
+}, 5000);
+
+test("report replies clear warnings and retain the invoked name and failure class", () => {
+  const op = "feedback.create";
+  const warnings = [{ code: "TEST_WARNING", message: "private-warning" }];
+  expect(
+    privateReportResult(op, {
+      ok: true,
+      op,
+      status: "OK",
+      result: { count: 1 },
+      warnings,
+    }),
+  ).toEqual({
+    ok: true,
+    op,
+    status: "OK",
+    result: { count: 1 },
+    warnings: [],
+  });
+  expect(
+    privateReportResult(op, {
+      ok: false,
+      op: "report.create",
+      status: "INCOMPLETE",
+      error: {
+        code: "UNAVAILABLE",
+        retry: "reconcile_first",
+        message: "private-error",
+        repair: "private-repair",
+      },
+      result: { message: "private-result" },
+      warnings,
+    }),
+  ).toEqual({
+    ok: false,
+    op,
+    status: "INCOMPLETE",
+    error: {
+      code: "UNAVAILABLE",
+      retry: "reconcile_first",
+      message: "Could not file a device report.",
+    },
+    warnings: [],
+  });
+}, 5000);
