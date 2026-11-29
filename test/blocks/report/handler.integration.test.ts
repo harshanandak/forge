@@ -4,24 +4,36 @@ import { resolve } from "node:path";
 import { nodeRunIsolation } from "../../../src/adapters/node-runtime/isolation.ts";
 import { blockCapture } from "../../../src/assembly/capture.ts";
 import { createStateClient } from "../../../src/assembly/state-client.ts";
-import { LocalState } from "../../../src/assembly/state.ts";
+import { privateReportResult } from "../../../src/assembly/reports.ts";
 import { Catalog, captureBlock } from "../../../src/core/catalog/index.ts";
 import { Runtime } from "../../../src/core/runtime/index.ts";
 import { admit, grant, TrustStore } from "../../fixtures/owner-approval.ts";
-import { reportFixture } from "./fixtures.ts";
+import {
+  readDeviceReport,
+  reportFixture,
+  withDeviceReportState,
+} from "./fixtures.ts";
 
 setDefaultTimeout(30_000);
 
 const namespace = "forge/report";
 const actor = { kind: "human", id: "report-fixture" } as const;
 const message = "Show a short confirmation";
+const context = { forgeVersion: "1.2.3", os: "linux", harness: "cli" };
+const firstSeen = "2026-01-01T00:00:00.000Z";
+const repeatedAt = "2026-01-02T00:00:00.000Z";
 const sha256 = (text: string) =>
   createHash("sha256").update(text).digest("hex");
 const fingerprint =
   "fp1:" +
   sha256(JSON.stringify(["fp1", "unknown", "unknown", "bug", message]));
 
-function runtime(device: string, now: number, granted = true) {
+function invoke(
+  device: string,
+  at = firstSeen,
+  overrides: { input?: unknown; dryRun?: boolean } = {},
+  granted = true,
+) {
   const block = captureBlock(
     resolve(import.meta.dirname, "../../../dist/src/blocks/report"),
     blockCapture,
@@ -38,39 +50,31 @@ function runtime(device: string, now: number, granted = true) {
   const trust = new TrustStore();
   admit(trust, block.digest);
   if (granted) grant(trust, block.digest, ["report:write"]);
-  return new Runtime(catalog, trust, {
-    isolation: nodeRunIsolation,
-    services: async (_instance, context, scope) => {
-      const store = LocalState.deviceRecords(device);
-      const write = scope.effects.includes("report:write");
-      try {
-        const owner = await store.open(write);
+  return withDeviceReportState(device, (store) => {
+    const runtime = new Runtime(catalog, trust, {
+      isolation: nodeRunIsolation,
+      services: async (_instance, bound, scope) => {
+        const write = scope.effects.includes("report:write");
+        const client = createStateClient({
+          owner: await store.open(write),
+          namespace,
+          context: bound,
+          write,
+          requestId: request.requestId,
+        });
         return {
-          ownership: "owned",
-          close: () => store.close(),
+          ownership: "borrowed",
           value: {
             state: {
-              ...createStateClient({
-                owner,
-                namespace,
-                context,
-                write,
-                requestId: "report-fixture",
-              }),
-              host: {
-                labels: [],
-                context: { forgeVersion: "1.2.3", os: "linux", harness: "cli" },
-                now: () => now,
-              },
+              ...client,
+              host: { labels: [], context, now: () => Date.parse(at) },
             },
             crypto: { sha256 },
           },
         };
-      } catch (error) {
-        await store.close();
-        throw error;
-      }
-    },
+      },
+    });
+    return runtime.invoke({ ...request, ...overrides });
   });
 }
 
@@ -83,31 +87,133 @@ const request = {
   context: { actor, device: { id: "fixture-device" } },
 } as const;
 
-async function read(device: string) {
-  const store = LocalState.deviceRecords(device);
-  try {
-    const owner = await store.open(false);
-    return {
-      row: owner?.get(namespace, fingerprint),
-      rows: owner?.list(namespace) ?? [],
-      events: owner?.events(namespace) ?? [],
-    };
-  } finally {
-    await store.close();
-  }
-}
+const read = (device: string) =>
+  readDeviceReport(device, namespace, fingerprint);
 
 test("report.create persists the exact fingerprint row after the runtime closes", async () => {
   using f = reportFixture();
-  const result = await runtime(f.device, Date.UTC(2026, 0, 1)).invoke(request);
+  const result = await invoke(f.device);
   expect(result).toMatchObject({
     ok: true,
     result: { fingerprint, count: 1, promotion: "unpromoted" },
   });
-  const { row } = await read(f.device);
+  const first = await read(f.device);
+  const { row } = first;
   expect(
     row,
     "persisted report row for the exact returned fingerprint",
   ).toBeDefined();
-  expect(row?.value).toMatchObject({ count: 1 });
+  const firstValue = {
+    v: 1,
+    fingerprintVersion: "fp1",
+    fingerprint,
+    kind: "bug",
+    op: "unknown",
+    code: "unknown",
+    summary: message,
+    context,
+    count: 1,
+    firstSeen,
+    lastSeen: firstSeen,
+  };
+  expect(row?.value).toEqual(firstValue);
+  expect(first.rows.length).toBe(1);
+  expect(first.events).toMatchObject([
+    { namespace, key: fingerprint, revision: 1, actor, data: firstValue },
+  ]);
+
+  const repeated = await invoke(f.device, repeatedAt);
+  expect(repeated).toMatchObject({
+    ok: true,
+    result: { fingerprint, count: 2, promotion: "unpromoted" },
+  });
+  const second = await read(f.device);
+  const secondValue = {
+    ...firstValue,
+    count: 2,
+    lastSeen: repeatedAt,
+  };
+  expect(second.row?.value).toEqual(secondValue);
+  expect(second.rows.length).toBe(1);
+  expect(second.events).toMatchObject([
+    { namespace, key: fingerprint, revision: 1, actor, data: firstValue },
+    { namespace, key: fingerprint, revision: 2, actor, data: secondValue },
+  ]);
+  expect(await invoke(f.device, firstSeen)).toMatchObject({
+    ok: true,
+    result: { fingerprint, count: 3 },
+  });
+  expect((await read(f.device)).row).toMatchObject({
+    revision: 3,
+    value: { ...secondValue, count: 3 },
+  });
 });
+
+function code(result: Awaited<ReturnType<typeof invoke>>) {
+  return result.ok ? undefined : result.error.code;
+}
+
+test("invalid input, missing report grant and dry run leave device rows and events absent", async () => {
+  using f = reportFixture();
+  const empty = await read(f.device);
+  expect(empty).toEqual({ row: undefined, rows: [], events: [] });
+  for (const [label, input] of [
+    ["missing", {}],
+    ["empty", { message: "" }],
+    ["blank", { message: " \t " }],
+    ["newline", { message: "Line\nBreak" }],
+    ["Unicode line break", { message: "Line\u2028Break" }],
+    ["too long", { message: "a".repeat(4097) }],
+    ["extra field", { message, labels: ["Fixture"] }],
+    ["invalid kind", { message, kind: "comment" }],
+  ] as const) {
+    expect(code(await invoke(f.device, firstSeen, { input })), label).toBe(
+      "INPUT_INVALID",
+    );
+    expect(await read(f.device), label).toEqual(empty);
+  }
+  expect(code(await invoke(f.device, firstSeen, {}, false))).toBe(
+    "GRANT_REQUIRED",
+  );
+  expect(await read(f.device)).toEqual(empty);
+  expect(code(await invoke(f.device, firstSeen, { dryRun: true }))).toBe(
+    "UNAVAILABLE",
+  );
+  expect(await read(f.device)).toEqual(empty);
+});
+
+const valid = { count: 1, firstSeen, lastSeen: firstSeen };
+test.each([
+  [null],
+  [{ ...valid, count: 0 }],
+  [{ ...valid, count: 1.5 }],
+  [{ ...valid, count: "1" }],
+  [{ ...valid, count: Number.MAX_SAFE_INTEGER }],
+  [{ ...valid, firstSeen: "invalid" }],
+  [{ ...valid, lastSeen: "invalid" }],
+  [{ ...valid, lastSeen: "2026-02-30T00:00:00.000Z" }],
+  [{ ...valid, lastSeen: "2025-01-01T00:00:00.000Z" }],
+] as const)(
+  "corrupt prior occurrence %j leaves state unchanged and returns the private failure",
+  async (value) => {
+    using f = reportFixture();
+    await withDeviceReportState(f.device, async (state) => {
+      const owner = await state.open(true);
+      if (!owner) throw new Error("Device records owner did not open");
+      owner.put(namespace, fingerprint, value, actor, { expectRevision: 0 });
+    });
+    const before = await read(f.device);
+    expect(before).toMatchObject({ row: { value }, events: [{ data: value }] });
+    const result = await invoke(f.device, repeatedAt);
+    expect(privateReportResult("report.create", result)).toMatchObject({
+      ok: false,
+      status: "FAIL",
+      error: {
+        code: "BLOCK_EXECUTION_FAILED",
+        retry: "reconcile_first",
+        message: "Could not file a device report.",
+      },
+    });
+    expect(await read(f.device)).toEqual(before);
+  },
+);
