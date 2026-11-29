@@ -7,7 +7,7 @@ import { createStop } from "../../src/core/stop.ts";
 import { baseFixture, bellFor, front, thread } from "./base-fixture.ts";
 import { refusal } from "./base-fakes.ts";
 import { a, b, p1, p2, seedHost, value } from "./fixture.ts";
-import { host } from "./fakes.ts";
+import { host, slackA } from "./fakes.ts";
 
 const timeout = 30_000;
 const source = "fixture-t3";
@@ -69,8 +69,16 @@ async function setup() {
       items.map((item) => item.itemId),
     );
   }
+  const dms: [string, string][] = [];
+  const chat = Object.assign(f.chat, {
+    postDirect(userId: string, text: string) {
+      dms.push([userId, text]);
+      return Promise.resolve();
+    },
+  });
   const context = {
     ...f.context,
+    chat,
     deps: { ...f.deps, config: { ...f.config, doorbells: [bell] } },
   };
   const reset = () => createT3Delivery(context, bell, source);
@@ -78,6 +86,7 @@ async function setup() {
   return {
     ...f,
     context,
+    dms,
     reset,
     owe,
     sessionId,
@@ -564,6 +573,263 @@ test(
     expect(cursors).toEqual([0, 1, 8]);
     expect(f.logged).toContainEqual(["t3_reader_started", undefined]);
     expect(f.posts()).toEqual([expect.stringContaining("Replayed answer.")]);
+  },
+  timeout,
+);
+
+test(
+  "T3 associates a live run with its chat delivery when the hub clock is ahead",
+  async () => {
+    const f = await setup();
+    const d = f.reset();
+    d.accept({ kind: "synchronized" });
+    await f.owe("current question");
+    const at = f.now() - 2_000;
+    collect(
+      d,
+      event(1, "run.updated", { id: "live-run", status: "running" }, at),
+      event(
+        2,
+        "turn-item.updated",
+        {
+          id: "item-live",
+          type: "assistant_message",
+          runId: "live-run",
+          status: "completed",
+          streaming: false,
+          text: "Current answer.",
+        },
+        at + 500,
+      ),
+      event(
+        3,
+        "run.updated",
+        { id: "live-run", status: "completed" },
+        at + 1_000,
+      ),
+    );
+    await d.postPending();
+    expect(f.posts()).toEqual([expect.stringContaining("Current answer.")]);
+    expect(f.states()).toEqual(["posted"]);
+    expect(f.answered()).toEqual([1]);
+  },
+  timeout,
+);
+
+test.each(["refused", "confirmed"] as const)(
+  "T3 records a final result while Stop owns the claim (%s)",
+  async (outcome) => {
+    const f = await setup();
+    await f.owe("question claimed by Stop");
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const post = f.chat.postText.bind(f.chat);
+    f.chat.postText = async (...args) => {
+      if (String(args[1]).includes("Answer from Stop.")) {
+        entered.resolve();
+        await release.promise;
+        if (outcome === "refused")
+          f.chat.nextWrite = { kind: "refused", retryAfterMs: 1_000 };
+      }
+      return post(...args);
+    };
+    const stop = f.stop("Answer from Stop.");
+    const d = f.reset();
+    try {
+      expect(
+        await Promise.race([
+          entered.promise.then(() => "entered"),
+          stop.then(() => "settled"),
+        ]),
+      ).toBe("entered");
+      expect(f.answered()).toEqual([1]);
+      collect(
+        d,
+        item(1, "racing-run", "Answer from T3."),
+        terminal(2, "racing-run"),
+      );
+      expect(d.cursor()).toBe(2);
+      expect(f.posts()).toEqual([]);
+    } finally {
+      release.resolve();
+      await stop;
+    }
+    const result = await stop;
+    if (outcome === "refused") {
+      expect(refusal(result).retry).toBe("safe");
+      expect(f.answered()).toEqual([0]);
+    } else {
+      expect(value(result)).toEqual({ result: "posted" });
+    }
+    await d.postPending();
+    await d.postPending();
+    expect(f.posts()).toEqual([
+      expect.stringContaining(
+        outcome === "refused" ? "Answer from T3." : "Answer from Stop.",
+      ),
+    ]);
+    expect(f.answered()).toEqual([1]);
+  },
+  timeout,
+);
+
+const startWithDelay: (
+  context: Parameters<typeof startT3Readers>[0],
+  reader: T3Reader,
+  delay: (ms: number, signal: AbortSignal) => Promise<void>,
+) => ReturnType<typeof startT3Readers> = startT3Readers;
+
+test(
+  "T3 reconnects with capped backoff from its cursor and alerts once after grace",
+  async () => {
+    const f = await setup();
+    await f.owe("question");
+    const cursors: number[] = [];
+    const delays: number[] = [];
+    const noticesDuringBackoff: number[] = [];
+    const expectedDelays = [
+      1_000, 2_000, 4_000, 8_000, 16_000, 32_000, 64_000, 128_000, 256_000,
+      300_000, 300_000,
+    ];
+    const reader: T3Reader = {
+      source,
+      async subscribe(_thread, after, signal, receive) {
+        cursors.push(after);
+        if (cursors.length === 1)
+          await receive(
+            item(1, "reconnected", "Partial.", { streaming: true }),
+          );
+        if (cursors.length <= expectedDelays.length) return;
+        await receive(item(2, "reconnected", "Reconnected answer."));
+        await receive(terminal(3, "reconnected"));
+        await receive({ kind: "synchronized" });
+        if (!signal.aborted)
+          await new Promise<void>((resolve) =>
+            signal.addEventListener("abort", () => resolve(), { once: true }),
+          );
+      },
+    };
+    const close = startWithDelay(f.context, reader, (ms) => {
+      delays.push(ms);
+      noticesDuringBackoff.push(f.dms.length);
+      if (delays.length === 1) f.advance(119_999);
+      if (delays.length === 2) f.advance(1);
+      return Promise.resolve();
+    });
+    try {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(f.posts()).toEqual([
+        expect.stringContaining("Reconnected answer."),
+      ]);
+      expect(cursors).toEqual([0, ...expectedDelays.map(() => 1)]);
+      expect(delays).toEqual(expectedDelays);
+      expect(noticesDuringBackoff).toEqual([
+        0,
+        0,
+        ...expectedDelays.slice(2).map(() => 1),
+      ]);
+      expect(f.dms.map(([userId]) => userId)).toEqual([slackA]);
+      expect(f.dms[0]?.[1]).toMatch(/disconnect/i);
+      expect(f.states()).toEqual(["posted"]);
+      expect(f.reset().cursor()).toBe(3);
+    } finally {
+      await close();
+    }
+  },
+  timeout,
+);
+
+test(
+  "T3 records the first replay gap before the cursor moves and rolls back on failure",
+  async () => {
+    const f = await setup();
+    await f.owe("still owed across the gap");
+    f.reset().accept(event(1, "thread.updated", {}));
+    const reader = f.reset();
+    const resumed = event(5, "thread.updated", {});
+    f.db.exec(`CREATE TRIGGER reject_gap BEFORE INSERT ON t3_outbox
+      WHEN NEW.state='gap' BEGIN SELECT RAISE(ABORT, 'injected gap insert refusal'); END`);
+    expect(() => reader.accept(resumed)).toThrow("injected gap insert refusal");
+    expect(reader.cursor()).toBe(1);
+    expect(f.states()).toEqual([]);
+    f.db.exec(`DROP TRIGGER reject_gap;
+      CREATE TRIGGER need_gap BEFORE UPDATE ON t3_cursor
+      WHEN NEW.sequence=5 AND NOT EXISTS (SELECT 1 FROM t3_outbox WHERE state='gap')
+      BEGIN SELECT RAISE(ABORT, 'cursor moved before gap'); END`);
+    reader.accept(resumed);
+    f.reset().accept(resumed);
+    await reader.postPending();
+    await f.reset().postPending();
+    expect(reader.cursor()).toBe(5);
+    expect(f.rows("t3_outbox", "state, gap_from, gap_to")).toEqual([
+      { state: "gap", gap_from: 2, gap_to: 4 },
+    ]);
+    expect(f.dms.map(([userId]) => userId)).toEqual([slackA]);
+    expect(f.dms[0]?.[1]).toMatch(/gap/i);
+    expect(f.answered()).toEqual([0]);
+    expect(f.posts()).toEqual([]);
+  },
+  timeout,
+);
+
+test.each(["unknown", "ambiguous origin"] as const)(
+  "T3 asks the Slack owner to reconcile each ambiguous answer once (%s)",
+  async (outcome) => {
+    const f = await setup();
+    await f.owe("question");
+    if (outcome === "ambiguous origin")
+      await f.owe("other question", "slack:C00000001:10.000002");
+    const d = f.reset();
+    const preview = "preview-" + "a".repeat(192);
+    const tail = " beyond the preview";
+    collect(
+      d,
+      item(1, "run-review", preview + tail),
+      terminal(2, "run-review"),
+    );
+    if (outcome === "unknown") f.chat.nextWrite = { kind: "unknown" };
+    await d.postPending();
+    await d.postPending();
+    const restarted = f.reset();
+    restarted.recover();
+    await restarted.postPending();
+    expect(f.dms.map(([recipient]) => recipient)).toEqual([slackA]);
+    const notice = f.dms[0]?.[1];
+    expect(notice).toContain("https://app.slack.com/archives/C00000001/p");
+    expect(notice).toContain("run-review");
+    expect(notice).toContain(preview);
+    expect(notice).not.toContain(tail);
+    expect(f.states()).toEqual([
+      outcome === "unknown" ? "ambiguous" : "ambiguous_origin",
+    ]);
+    expect(f.posts()).toHaveLength(outcome === "unknown" ? 1 : 0);
+  },
+  timeout,
+);
+test(
+  "T3 keeps the recorded outbox and cursor when an owner DM fails",
+  async () => {
+    const f = await setup();
+    await f.owe("question");
+    const unavailable: [string, string][] = [];
+    f.context.chat.postDirect = (userId, text) => {
+      unavailable.push([userId, text]);
+      return Promise.reject(new Error("Fixture DM unavailable"));
+    };
+    const d = f.reset();
+    collect(
+      d,
+      item(1, "unknown-post", "Answer to reconcile."),
+      terminal(2, "unknown-post"),
+    );
+    const before = d.cursor();
+    f.chat.nextWrite = { kind: "unknown" };
+    await d.postPending();
+    expect(unavailable.map(([userId]) => userId)).toEqual([slackA]);
+    expect(d.cursor()).toBe(before);
+    expect(f.states()).toEqual(["ambiguous"]);
+    expect(f.answered()).toEqual([1]);
+    expect(f.posts()).toHaveLength(1);
   },
   timeout,
 );

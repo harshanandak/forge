@@ -676,3 +676,49 @@ test.each([false, true])(
   },
   timeout,
 );
+
+test.each([3, 4] as const)(
+  "T3 incident migration from v%s rolls back before the stamp and preserves reply state",
+  async (version) => {
+    const path = await dbPath();
+    const file = await createPrivateFile(path);
+    if (!file) throw new Error("Expected a private database fixture");
+    await file.close();
+    const previous = track(new DatabaseSync(path));
+    createTestSchema(previous, version);
+    if (version === 4)
+      previous.exec(`
+        INSERT INTO t3_cursor VALUES ('source-fixture','thread-fixture',9);
+        INSERT INTO t3_candidates VALUES ('source-fixture','thread-fixture','run-fixture','item-fixture',1,1,'answer');
+        INSERT INTO t3_outbox VALUES ('source-fixture','thread-fixture','settled-fixture','','','','saved answer','posted','[]');
+      `);
+    previous.exec(`
+      CREATE TRIGGER stop_incident_upgrade BEFORE UPDATE ON meta
+      WHEN OLD.key='schema_version' BEGIN SELECT RAISE(ABORT, 'incident stamp fault'); END
+    `);
+    const t3Schema =
+      "SELECT name, sql FROM sqlite_schema WHERE name GLOB 't3_*' ORDER BY name";
+    const stamp = "SELECT value FROM meta WHERE key='schema_version'";
+    const before = previous.prepare(t3Schema).all();
+    close(previous);
+    expect(() => track(openHubDb(path))).toThrow("incident stamp fault");
+    const rolledBack = track(new DatabaseSync(path));
+    expect(rolledBack.prepare(t3Schema).all()).toEqual(before);
+    expect(rolledBack.prepare(stamp).get()).toEqual({ value: String(version) });
+    rolledBack.exec("DROP TRIGGER stop_incident_upgrade");
+    close(rolledBack);
+    const upgraded = track(openHubDb(path));
+    expect(upgraded.prepare(stamp).get()).toEqual({ value: "5" });
+    expect(upgraded.prepare("SELECT * FROM t3_incidents").all()).toEqual([]);
+    expect(upgraded.prepare("SELECT sequence FROM t3_cursor").all()).toEqual(
+      version === 4 ? [{ sequence: 9 }] : [],
+    );
+    expect(upgraded.prepare("SELECT state,text FROM t3_outbox").all()).toEqual(
+      version === 4 ? [{ state: "posted", text: "saved answer" }] : [],
+    );
+    expect(upgraded.prepare("SELECT text FROM t3_candidates").all()).toEqual(
+      version === 4 ? [{ text: "answer" }] : [],
+    );
+  },
+  timeout,
+);
