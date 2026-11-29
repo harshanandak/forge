@@ -1,5 +1,9 @@
 import { win32 } from "node:path";
 import {
+  currentUserSid,
+  descriptorBytes,
+} from "./protect-windows-bytes.fixture.ts";
+import {
   powershell,
   readInput,
   type Request,
@@ -273,17 +277,33 @@ $cases = foreach ($recipe in $inputData) {
 ConvertTo-Json -InputObject @{ user = (Encode $sid); safe = $safe; cases = @($cases) } -Compress
 `;
 
-export function fixtures() {
-  const samples = recipes();
-  const { user, safe, cases } = powershell<{
+export function dotNetDescriptors(samples: Recipe[]) {
+  return powershell<{
     user: string;
     safe: string;
     cases: string[];
   }>(setup, samples, 5_000);
-  if (cases.length !== samples.length)
-    throw new Error("Missing reference descriptor");
+}
+
+export function encodedDescriptors(user: Buffer, samples: Recipe[]) {
   return {
-    user: Buffer.from(user, "base64"),
+    safe: descriptorBytes(user).toString("base64"),
+    cases: samples.map(({ sddl, inject }) =>
+      descriptorBytes(user, sddl, inject).toString("base64"),
+    ),
+  };
+}
+
+export function fixtures() {
+  const start = performance.now();
+  const user = currentUserSid();
+  const sidEnd = performance.now();
+  const samples = recipes();
+  const { safe, cases } = encodedDescriptors(user, samples);
+  return {
+    user,
+    sidLookupMs: sidEnd - start,
+    descriptorBuildMs: performance.now() - sidEnd,
     cases: samples.map((recipe, index) => {
       const root = "C:\\";
       const ancestor = win32.join(root, `forge-acl-case-${index}`);
