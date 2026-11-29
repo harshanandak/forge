@@ -217,7 +217,7 @@ describe("the fs adapter implements ConfigFiles", () => {
     const files = nodeConfigFiles(dir);
     const path = ".forge/config.lock";
     files.write(path, bytes("held"));
-    const failure = Object.freeze(new Error("claim check failed"));
+    const failure: Error = Object.freeze(new Error("claim check failed"));
     const linkFailure = new Error("link failed");
     const stat = spyOn(nodeFs, "lstatSync").mockImplementation(((
       path: string,
@@ -242,9 +242,10 @@ describe("the fs adapter implements ConfigFiles", () => {
     }
     expect(caught).toBeInstanceOf(AggregateError);
     const aggregate = caught as AggregateError;
-    expect(aggregate.errors).toContain(failure);
-    expect(aggregate.errors).toHaveLength(2);
-    const restoreError = aggregate.errors.find((error) => error !== failure);
+    const errors: unknown[] = aggregate.errors;
+    expect(errors).toContain(failure);
+    expect(errors).toHaveLength(2);
+    const restoreError = errors.find((error) => error !== failure);
     expect(aggregate.cause).toBe(restoreError);
     const claims = readdirSync(join(dir, ".forge"));
     expect(claims).toHaveLength(1);
