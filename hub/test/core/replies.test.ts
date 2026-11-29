@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { TOOL_INPUT_SCHEMAS } from "../../src/contract/mcp.ts";
+import { LIMITS, TOOL_INPUT_SCHEMAS } from "../../src/contract/mcp.ts";
 import type { T3Change, T3Reader } from "../../src/contract/t3.ts";
 import { createT3Delivery, startT3Readers } from "../../src/core/replies.ts";
 import { createHostReply } from "../../src/core/reply.ts";
@@ -80,6 +80,7 @@ async function setup() {
     context,
     reset,
     owe,
+    sessionId,
     stop: (text: string) => stop(host, { ...binding, text }),
     answered: () => f.col("reply_owed ORDER BY rowid", "answered"),
     states: () => f.col("t3_outbox ORDER BY rowid", "state"),
@@ -222,6 +223,47 @@ test.each([false, true])(
       expect.stringContaining("Original answer."),
       expect.stringContaining("Newer answer."),
     ]);
+  },
+  timeout,
+);
+
+test(
+  "T3 uses the newer bound session when routing rolls over one owed conversation",
+  async () => {
+    const f = await setup();
+    await f.owe("old question");
+    f.advance(LIMITS.liveSessionMs + 1);
+    const current = f.unbound({
+      host: "codex",
+      projectId: p1,
+      threadId: front,
+    });
+    await f.emit("question after rollover");
+    expect(f.read(current.sessionId).items.map(({ text }) => text)).toEqual([
+      "question after rollover",
+    ]);
+    expect(f.col("conversations", "session_id")).toEqual([current.sessionId]);
+    expect(f.col("reply_owed ORDER BY rowid", "session_id")).toEqual([
+      f.sessionId,
+      current.sessionId,
+    ]);
+
+    const delivery = f.reset();
+    collect(
+      delivery,
+      item(1, "rollover", "Answer after rollover."),
+      terminal(2, "rollover"),
+    );
+    expect(f.states()).toEqual(["pending"]);
+    expect(f.col("t3_outbox", "session_id")).toEqual([current.sessionId]);
+    f.chat.nextWrite = { kind: "refused" };
+    await delivery.postPending();
+    expect(f.answered()).toEqual([0, 0]);
+    await delivery.postPending();
+    expect(f.posts()).toEqual([
+      expect.stringContaining("Answer after rollover."),
+    ]);
+    expect(f.answered()).toEqual([0, 1]);
   },
   timeout,
 );

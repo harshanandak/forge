@@ -3,6 +3,7 @@ import { ok } from "node:assert/strict";
 import { LIMITS } from "../../src/contract/mcp.ts";
 import { HubConfigError } from "../../src/contract/runtime.ts";
 import { mainWithServices, type MainServices } from "../../src/main.ts";
+import { FakeChatPort } from "../fakes/fake-chat.ts";
 import { mainFixture, stdinFixture, timeout } from "./main-fixture.ts";
 
 function adminFixture(overrides: Partial<MainServices> = {}) {
@@ -118,6 +119,47 @@ for (const command of ["init", "doctor"]) {
     timeout,
   );
 }
+
+const t3 = {
+  urlEnv: "FORGE_T3_FIXTURE_URL",
+  tokenEnv: "FORGE_T3_FIXTURE_TOKEN",
+} as const;
+const t3Url = "ws://127.0.0.1:3776";
+const t3Token = "fixture-private-credential";
+
+const invalidT3: { field: string; env: Record<string, string> }[] = [
+  { field: "urlEnv", env: { [t3.tokenEnv]: t3Token } },
+  {
+    field: "urlEnv",
+    env: { [t3.urlEnv]: "ws://fixture.invalid", [t3.tokenEnv]: t3Token },
+  },
+  { field: "tokenEnv", env: { [t3.urlEnv]: t3Url } },
+  {
+    field: "tokenEnv",
+    env: { [t3.urlEnv]: t3Url, [t3.tokenEnv]: t3Token + "\ninvalid" },
+  },
+];
+test.each(invalidT3)(
+  "serve refuses invalid configured T3 values at $field before starting Slack",
+  async ({ field, env }) => {
+    const createChatPort = mock(() => Promise.resolve(new FakeChatPort("T1")));
+    const f = adminFixture({ createChatPort });
+    f.services.loadConfig = () => ({
+      ...f.config,
+      t3,
+      doorbells: [],
+      mcp: { enabled: false },
+      hooks: { enabled: false },
+    });
+    expect(await f.run(["serve"], env)).toBe(1);
+    expect(f.stderr).toEqual([
+      "invalid T3 reader configuration at /t3/" + field + "\n",
+    ]);
+    expect(f.createHubCore).not.toHaveBeenCalled();
+    expect(createChatPort).not.toHaveBeenCalled();
+  },
+  timeout,
+);
 
 const privateDetail = "fixture-private-detail";
 

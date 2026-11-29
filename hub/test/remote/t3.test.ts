@@ -1,12 +1,14 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import type { T3Change } from "../../src/contract/t3.ts";
+import { startT3Readers } from "../../src/core/replies.ts";
+import { baseFixture } from "../core/base-fixture.ts";
 import { createT3Reader, type T3Transport } from "../../src/remote/t3.ts";
 
 const timeout = 30_000;
 const thread = "thread-fixture";
 const token = "fixture-read-credential";
-const ticket = "fixture-one-use-ticket";
+const ticket = "fixture+one/use-ticket=";
 const address = "ws://127.0.0.1:3776";
 const [, ...frames] = readFileSync(
   new URL("../fixtures/t3/thread.jsonl", import.meta.url),
@@ -132,6 +134,71 @@ test(
       controller.abort();
       await read;
     }
+  },
+  timeout,
+);
+
+test.each(["fixture", "public endpoint", "bearer", "ticket URL"] as const)(
+  "T3 replay posts exactly once and keeps credentials out of diagnostics (%s)",
+  async (scenario) => {
+    const f = await baseFixture();
+    const { sessionId } = f.bind();
+    await f.emit("question");
+    expect(f.read(sessionId).items).toHaveLength(1);
+    const wire = transport();
+    const reader = createT3Reader(address, token, wire.script);
+    expect(reader).toBeDefined();
+    const answers = {
+      fixture: "Claude finished.",
+      "public endpoint": address + " is down.",
+      bearer: "Credential " + token,
+      "ticket URL": address + "/ws?wsTicket=" + encodeURIComponent(ticket),
+    };
+    const answer = answers[scenario];
+    const replayed = Promise.withResolvers<true>();
+    const finished = Promise.withResolvers<false>();
+    const errors: string[] = [];
+    const close = startT3Readers(f.context, {
+      source: reader!.source,
+      async subscribe(threadId, after, signal, receive) {
+        try {
+          await reader!.subscribe(threadId, after, signal, async (change) => {
+            await receive(change);
+            if (change.kind === "synchronized") replayed.resolve(true);
+          });
+        } catch (error) {
+          errors.push(String(error));
+        } finally {
+          finished.resolve(false);
+        }
+      },
+    });
+    try {
+      const socket = await Promise.race([
+        wire.opened.promise,
+        finished.promise,
+      ]);
+      if (!socket) throw new Error("Fixture subscription did not open");
+      for (const frame of frames)
+        socket.frame(frame.replace("Claude finished.", () => answer));
+      expect(await Promise.race([replayed.promise, finished.promise])).toBe(
+        true,
+      );
+      socket.frame(token + " " + ticket);
+      await finished.promise;
+    } finally {
+      await close();
+    }
+
+    const expected =
+      scenario === "bearer" || scenario === "ticket URL"
+        ? "The agent's final message looked like it contained a secret and was held."
+        : answer;
+    expect(f.posts()).toEqual([expect.stringContaining(expected)]);
+    expect(f.logged).toContainEqual(["t3_reader_started", undefined]);
+    const diagnostics = JSON.stringify([f.logged, errors]);
+    for (const value of [token, ticket, encodeURIComponent(ticket)])
+      expect(diagnostics.includes(value)).toBe(false);
   },
   timeout,
 );
