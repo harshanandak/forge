@@ -42,6 +42,7 @@ test("a renamed block still owns report.create after its directory is deleted", 
         resolve(import.meta.dirname, "../../../dist/bin/forge.js"),
         "report",
         "create",
+        "A synthetic report",
       ],
       {
         cwd: fixture.root,

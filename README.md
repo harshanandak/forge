@@ -114,6 +114,18 @@ a note on this machine, then `forge memory search "release checklist"` to find
 it. Device memory works without a Forge project. Project-level notes require
 one. See the [memory scope guide][memory] for how Forge finds notes.
 
+## Device reports
+
+Use `forge report create "The status output is missing the next action"` to file
+a one-line report about Forge. `--kind` accepts `bug`, `wrong`, `suggest`, or
+`missing`. Forge stores a redacted summary in device state and returns a
+fingerprint and count. Repeating the same report increments its count.
+Leave credentials, project names, and file contents out of your report.
+
+Report filing works outside a Forge project. To expose it to an MCP client,
+add `report.create` to `mcp.expose` in the project's Forge configuration.
+Read-only MCP sessions cannot file reports.
+
 ## MCP
 
 After importing the delivery template, add this section to `.forge/config.yaml`

@@ -2,12 +2,16 @@ import { homedir, userInfo } from "node:os";
 import { basename } from "node:path";
 import type { ReportHost } from "../blocks/report/types.ts";
 import type { McpCandidate } from "../contract/mcp.ts";
-import type { ResultEnvelope } from "../generated/types.ts";
+import type { Actor, ResultEnvelope } from "../generated/types.ts";
 import { version } from "../version.ts";
 import { readProjectManifest } from "./project-manifest.ts";
 
 export const REPORT_SOURCE = { builtin: "forge/report" } as const;
 export const REPORT_OP = "report.create";
+export const REPORT_ACTOR: Actor = Object.freeze({
+  kind: "agent",
+  id: "forge-report",
+});
 
 export function isReportFiling(
   entry: Pick<McpCandidate, "builtin" | "blockId" | "declaredOp"> | undefined,

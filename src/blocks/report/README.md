@@ -5,7 +5,7 @@ configured block loses its source, the reservation lets the catalog report the
 block's existing error and point to `config.show`. Command execution still
 requires a captured, admitted block.
 
-Report filing is unregistered. The filing policy requires built-in provenance,
+The installed report command is available by default. The filing policy requires built-in provenance,
 block id `forge/report`, and the declared operation `report.create`. A rename or
 CLI alias changes how to reach a command and carries no filing privileges.
 
@@ -19,3 +19,14 @@ that redacted line in device state.
 Repeated fingerprints increment one record with a revision check. The record
 keeps its original first-seen time and a last-seen time that never moves
 backward. The reply contains the fingerprint, count, and unpromoted status.
+
+## Device state
+
+Built-in reports are stored in the device namespace `~builtin/forge-report-v1`.
+An admitted path or package copy of `forge/report` uses its captured digest
+to select its own namespace. Existing rows in the former `forge/report`
+namespace are left in place.
+
+Report context records the Forge version, operating system, and whether filing
+used the CLI or MCP. The stored summary is redacted before it is clipped. File
+a short description and keep private details out of the message.

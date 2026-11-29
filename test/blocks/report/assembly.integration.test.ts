@@ -1,25 +1,38 @@
 import { expect, test } from "bun:test";
-import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { version } from "../../../src/version.ts";
+import { runCli } from "../../../src/surface/cli.ts";
+import {
+  filed,
+  fingerprint,
+  namespace,
+  proveCopies,
+  start,
+  summary,
+} from "./probes.ts";
 import { readDeviceReport, reportFixture } from "./fixtures.ts";
-
-const namespace = "~builtin/forge-report-v1";
-const summary = "Show a short confirmation";
-const fingerprint =
-  "fp1:" +
-  createHash("sha256")
-    .update(JSON.stringify(["fp1", "unknown", "unknown", "bug", summary]))
-    .digest("hex");
 
 test("default built-in report files the exact protected device row", async () => {
   using f = reportFixture();
   f.configure({});
   const config = readFileSync(f.config);
-  const before = new Date().toISOString();
-  await f.withAssembly(async ({ assembly, cli }) => {
-    const reply = await cli(["report", "create", summary]);
+  const before = start();
+  const actor = "Fixture Private Actor";
+  const session = "Fixture Private Session";
+  await f.withAssembly(async ({ assembly, options }) => {
+    const reply = await runCli(
+      assembly.catalog,
+      ["report", "create", summary],
+      {
+        ...options,
+        context: {
+          ...options.context,
+          actor: { kind: "agent", id: actor },
+          session: { id: session, device: "fixture" },
+        },
+      },
+    );
+    expect(reply.stdout).not.toMatch(/Fixture Private (Actor|Session)/);
     expect(reply.envelope, "default report.create succeeds").toMatchObject({
       ok: true,
       op: "report.create",
@@ -33,34 +46,26 @@ test("default built-in report files the exact protected device row", async () =>
       builtin: true,
     });
   });
-  const after = new Date().toISOString();
-  const { row, rows, events } = await readDeviceReport(
-    f.device,
-    namespace,
-    fingerprint,
-  );
-  const times = row?.value as
-    { firstSeen: string; lastSeen: string } | undefined;
-  expect(times?.firstSeen).toBeDefined();
-  expect(times!.firstSeen >= before && times!.firstSeen <= after).toBe(true);
-  expect(row).toMatchObject({ namespace, key: fingerprint, revision: 1 });
-  expect(row?.value).toEqual({
-    v: 1,
-    fingerprintVersion: "fp1",
-    fingerprint,
-    kind: "bug",
-    op: "unknown",
-    code: "unknown",
-    summary,
-    context: { forgeVersion: version, os: process.platform, harness: "cli" },
-    count: 1,
-    firstSeen: times?.firstSeen,
-    lastSeen: times?.firstSeen,
+  const first = await filed(f, before, 1);
+  for (const ns of ["forge/report", "forge/memory"])
+    expect((await readDeviceReport(f.device, ns, fingerprint)).rows).toEqual(
+      [],
+    );
+  const repeatedAt = start();
+  await f.withAssembly(async ({ cli }) => {
+    const reply = await cli(["--text", "report", "create", summary]);
+    expect(reply.envelope).toMatchObject({
+      ok: true,
+      result: { fingerprint, count: 2 },
+      warnings: [],
+    });
+    expect(reply.stdout).toContain(fingerprint);
   });
-  expect(rows).toHaveLength(1);
-  expect(events).toMatchObject([
-    { key: fingerprint, revision: 1, data: row?.value },
-  ]);
+  const repeated = await filed(f, repeatedAt, 2, "cli", first.firstSeen);
   expect(readFileSync(f.config)).toEqual(config);
   expect(existsSync(join(f.root, ".forge/state.sqlite"))).toBe(false);
+  await f.withAssembly(({ call }) => proveCopies(f, call, repeated));
+  expect(
+    (await readDeviceReport(f.device, namespace, fingerprint)).events,
+  ).toHaveLength(3);
 }, 30_000);

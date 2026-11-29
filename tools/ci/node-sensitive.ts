@@ -119,6 +119,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node for write readback coverage.",
   "test/blocks/report/handler.integration.test.ts":
     "Reopens real device state through the platform-specific SQLite and ACL providers.",
+  "test/blocks/report/packed.integration.test.ts":
+    "Launches the installed Node CLI and MCP with an instrumented report provider.",
   "test/blocks/report/reservation.integration.test.ts":
     "Launches the built CLI on selected Node to verify the unavailable report command diagnostic.",
   "test/core/async-handlers/footprint.integration.test.ts":
