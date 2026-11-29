@@ -285,12 +285,38 @@ const hubDdlV2 = hubDdl
     "  at integer not null,\n  adapter text not null default 'slack' check (adapter in ('slack','telegram')),\n  primary key (adapter, event_key)\n);",
   );
 
+const hubDdlV3 =
+  hubDdlV2 +
+  `
+create table message_holds (
+  hold_id text primary key not null,
+  item_id text not null references inbox_items(item_id) on delete cascade,
+  version integer not null,
+  state text not null check (state in ('held','approved','denied','expired','withdrawn','superseded','legacy')),
+  token_hash text unique,
+  owner_person_id text not null references people(person_id),
+  adapter text not null check (adapter = 'slack'),
+  workspace_id text, channel_id text, chat_thread_id text, chat_message_id text,
+  sender_person_id text references people(person_id),
+  sender_chat_user_id text,
+  snapshot_text text not null,
+  snapshot_files_json text not null,
+  prompt_channel_id text, prompt_thread_id text, prompt_message_id text,
+  prompt_state text not null check (prompt_state in ('pending','posting','posted','failed')),
+  created_at integer not null, expires_at integer not null,
+  decided_by_person_id text references people(person_id),
+  decided_by_chat_user_id text, decided_at integer,
+  unique (item_id, version)
+);
+create index message_holds_source on message_holds(adapter,workspace_id,channel_id,chat_thread_id,chat_message_id,owner_person_id,version);
+`;
+
 export function createTestSchema(
   db: Pick<HubDb, "exec">,
-  version: 1 | 2 = 1,
+  version: 1 | 2 | 3 = 1,
 ): void {
   db.exec("PRAGMA foreign_keys=ON");
-  db.exec(version === 1 ? hubDdl : hubDdlV2);
+  db.exec(version === 1 ? hubDdl : version === 2 ? hubDdlV2 : hubDdlV3);
   for (const sql of CHAT_STATE_DDL) db.exec(sql);
   db.exec(
     `INSERT INTO meta (key, value) VALUES ('schema_version', '${version}')`,

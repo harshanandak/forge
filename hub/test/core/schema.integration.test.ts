@@ -26,6 +26,12 @@ import {
   protectPath,
 } from "../../src/core/index.ts";
 import { probeHubSchema } from "../../src/core/schema-probe.ts";
+import { createSessionStore } from "../../src/core/sessions.ts";
+import { deliveryContext } from "../../src/core/context.ts";
+import { byConversation } from "../../src/core/thread.ts";
+import { baseFixture } from "./base-fixture.ts";
+import { configFixture } from "./config-fixture.ts";
+import { configPeople } from "./fixture.ts";
 import { createTestSchema } from "./ddl.ts";
 import { schemaFixture } from "./schema-fixture.ts";
 
@@ -131,6 +137,91 @@ test(
   timeout,
 );
 
+test(
+  "v2 migration preserves queued and outstanding messages from another person",
+  async () => {
+    const path = await dbPath();
+    const file = await createPrivateFile(path);
+    if (!file) throw new Error("Expected a private database fixture");
+    await file.close();
+    const original = track(new DatabaseSync(path));
+    createTestSchema(original, 2);
+    seedPeopleAndProject(original);
+    original.exec(`
+      INSERT INTO project_members VALUES ('prj_a','per_a');
+      INSERT INTO sessions (session_id,person_id,host,mode,mode_reason,mode_changed_at,created_at,last_seen_at)
+      VALUES ('ses_a','per_a','claude','normal','start',1,1,1);
+      INSERT INTO inbox_items
+        (item_id,dedupe_key,owner_person_id,project_id,kind,sender_kind,sender_person_id,
+         sender_name,not_your_owner,text,received_at,delivered_at,delivered_to_session_id,acked_at)
+      VALUES ('itm_queued','queued','per_a','prj_a','chat_message','person','per_b','B',1,'queued',1,NULL,NULL,NULL),
+        ('itm_owner','owner','per_a','prj_a','agent_message','agent','per_a','A',1,'own',1,NULL,NULL,NULL),
+        ('itm_seen','seen','per_a','prj_a','chat_message','person','per_b','B',1,'seen',1,2,'ses_a',NULL),
+        ('itm_acked','acked','per_a','prj_a','chat_message','person','per_b','B',1,'acked',1,2,'ses_a',3);
+      UPDATE inbox_items SET sender_session_id='ses_a' WHERE item_id='itm_owner';
+      INSERT INTO conversations VALUES ('cnv_saved','prj_a','per_a','ses_a','slack','thread','channel',0,'slack',3,1);
+      UPDATE inbox_items SET conversation_id='cnv_saved',chat_message_id='prior' WHERE item_id='itm_queued';
+      UPDATE inbox_items SET conversation_id='cnv_saved',chat_message_id='seen',context_from_seq=0,context_to_seq=3 WHERE item_id='itm_seen';
+      INSERT INTO thread_messages (seq,adapter,chat_thread_id,channel_id,project_id,chat_message_id,kind,person_id,text,created_at)
+      VALUES (1,'slack','thread','channel','prj_a','prior','person','per_b','live copy',1),
+        (2,'slack','thread','channel','prj_a','context-only','person','per_b','omit me',2)
+    `);
+    close(original);
+    const db = track(openHubDb(path));
+    const schema = db
+      .prepare("SELECT value FROM meta WHERE key = 'schema_version'")
+      .get();
+    expect(schema).toEqual({ value: "3" });
+    expect(
+      db
+        .prepare(
+          "SELECT item_id,state,snapshot_text,prompt_state FROM message_holds ORDER BY item_id",
+        )
+        .all(),
+    ).toEqual([
+      {
+        item_id: "itm_queued",
+        state: "legacy",
+        snapshot_text: "queued",
+        prompt_state: "posted",
+      },
+      {
+        item_id: "itm_seen",
+        state: "legacy",
+        snapshot_text: "seen",
+        prompt_state: "posted",
+      },
+    ]);
+    const config = configFixture();
+    const sessions = createSessionStore({
+      db,
+      config,
+      people: configPeople(config.people),
+      now: () => 4,
+    });
+    const session = sessions.session("ses_a");
+    if (!session) throw new Error("Expected the existing receiving session");
+    expect(
+      sessions.deliverable(session, 10).map(({ itemId }) => itemId),
+    ).toEqual(["itm_owner", "itm_queued"]);
+    const outstanding = sessions.outstanding(session, 10);
+    expect(outstanding).toMatchObject([
+      {
+        itemId: "itm_seen",
+        text: "seen",
+        deliveredAt: 2,
+        deliveredToSessionId: "ses_a",
+      },
+    ]);
+    const f = await baseFixture();
+    const ctx = { ...f.context, deps: { ...f.deps, db } };
+    const chat = byConversation(db, "cnv_saved")!;
+    const saved = deliveryContext(ctx, chat, outstanding[0]!, session, true);
+    expect(saved?.entries.map(({ text }) => text)).toEqual(["queued"]);
+  },
+  timeout,
+);
+
 const schemaObjects =
   "SELECT type, name, tbl_name, sql FROM sqlite_schema WHERE type IN ('table', 'index') AND name NOT GLOB 'sqlite_*' ORDER BY type, name";
 
@@ -138,7 +229,7 @@ function normalizedSchema(rows: readonly Record<string, unknown>[]) {
   return rows.map((row) => ({ ...row }));
 }
 
-function seedPeopleAndProject(db: HubDb): void {
+function seedPeopleAndProject(db: Pick<HubDb, "exec">): void {
   db.exec(`
     INSERT INTO people (person_id, display_name) VALUES ('per_a', 'A'), ('per_b', 'B');
     INSERT INTO projects (project_id, name, front_person_id) VALUES ('prj_a', 'A', 'per_a');
@@ -159,7 +250,7 @@ test(
     const path = await dbPath();
     const db = track(openHubDb(path));
     const oracle = track(new Database(await dbPath()));
-    createTestSchema(oracle, 2);
+    createTestSchema(oracle, 3);
     const literal = "CHECK (kind = 'Case Sensitive')";
     expect(normalizedSchema([{ sql: literal }])[0]?.sql).toBe(literal);
     const rows = normalizedSchema(db.prepare(schemaObjects).all());
@@ -168,7 +259,7 @@ test(
         oracle.query<Record<string, unknown>, []>(schemaObjects).all(),
       ),
     );
-    expect(rows.filter(({ type }) => type === "table")).toHaveLength(26);
+    expect(rows.filter(({ type }) => type === "table")).toHaveLength(27);
     const names = new Set(rows.map(({ name }) => name));
     expect(names.has("conversations_thread_person")).toBe(true);
     expect(names.has("conversations_thread")).toBe(false);
@@ -181,7 +272,7 @@ test(
     });
     expect(
       db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get(),
-    ).toEqual({ value: "2" });
+    ).toEqual({ value: "3" });
     db.exec("PRAGMA wal_autocheckpoint=0");
     seedPeopleAndProject(db);
     const leftover = await dbPath();
@@ -511,7 +602,7 @@ test.each([false, true])(
     expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
     expect(
       db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get(),
-    ).toEqual({ value: fail ? "1" : "2" });
+    ).toEqual({ value: fail ? "1" : "3" });
     if (fail) {
       expect(
         db

@@ -11,6 +11,7 @@ import {
 } from "./base-fixture.ts";
 import { a, b, p1, seedRemovedMemberName, value } from "./fixture.ts";
 import { slackB } from "./fakes.ts";
+import { approveHolds, seedApprovedContext } from "./hold-fixture.ts";
 
 const timeout = 30_000;
 
@@ -19,7 +20,10 @@ const append = (
   id: string,
   text: string,
   personId = b.personId,
-) => seedThread(f, id, text, "person", personId);
+) => {
+  seedThread(f, id, text, "person", personId);
+  if (personId !== a.personId) seedApprovedContext(f, id);
+};
 
 async function root(f: BaseFixture) {
   const { sessionId } = f.bind();
@@ -36,6 +40,7 @@ test(
     append(f, "early", "Earlier reply");
     seedThread(f, "agent", "My question", "agent", a.personId, sessionId);
     await f.follow("current", { slackUserId: slackB, mentionsBot: false });
+    await approveHolds(f);
     const item = f.read(sessionId).items[0]!;
     expect(item).toMatchObject({ text: "current", trust: "not_your_owner" });
     expect(item.threadContext?.notice).toBe(THREAD_CONTEXT_NOTICE);
@@ -347,13 +352,14 @@ test(
     f.ack(beta.sessionId, [betaFirst.itemId], b);
     const betaConv = betaFirst.conversationId;
     if (!betaConv) throw new Error("Expected a Slack conversation ID");
-    value(
+    const posted = value(
       await f.core.reply(f.caller(b), {
         sessionId: beta.sessionId,
         conversationId: betaConv,
         text: "Beta agent answer",
       }),
     );
+    seedApprovedContext(f, posted.chatMessageId);
     await f.emit("a-second", { threadRootMessageId: "root" });
     const read = f.read(alpha.sessionId);
     expect(read.items).toHaveLength(1);

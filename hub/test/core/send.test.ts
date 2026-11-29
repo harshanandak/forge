@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { AGENT_MESSAGE_NOTICE, LIMITS } from "../../src/contract/mcp.ts";
 import { ID_PATTERN } from "../../src/contract/ids.ts";
+import { createCli } from "../../src/core/cli.ts";
 import { createCoreBase, createCoreContext } from "../../src/core/core.ts";
 import { enterThread } from "../../src/core/thread.ts";
 import {
@@ -15,6 +16,7 @@ import { a, b, configPeople, p1, p2, value } from "./fixture.ts";
 import { observePostJournal } from "./base-fixture.ts";
 import { secretCaller, secretName } from "./fixture.ts";
 import { slackA, slackB } from "./fakes.ts";
+import { approveHolds } from "./hold-fixture.ts";
 
 const timeout = 30_000;
 const c = { personId: "per_c", displayName: "Fixture Gamma" };
@@ -34,6 +36,7 @@ test(
     const { itemId } = value(
       await f.core.send(f.caller(), draft(alpha.sessionId)),
     );
+    await approveHolds(f);
     await until(() => f.rings.length > 0, timeout);
     const ring = f.rings[0]!.ring;
     expect(ring).toMatch(ID_PATTERN);
@@ -69,6 +72,7 @@ test(
     f.ack(beta.sessionId, [itemId], b);
     const waiting = f.wait(beta.sessionId, 20_000, undefined, b);
     const follow = value(await f.core.send(f.caller(), draft(alpha.sessionId)));
+    await approveHolds(f);
     expect(value(await waiting)).toMatchObject({
       status: "ready",
       items: [{ itemId: follow.itemId }],
@@ -88,6 +92,7 @@ test(
     value(
       await f.core.send(f.caller(secretCaller.person), draft(alpha.sessionId)),
     );
+    await approveHolds(f);
     const storedName = f.col("inbox_items", "sender_name")[0];
     const deliveredName = f.read(beta.sessionId, b).items[0]?.from.name;
     expect({
@@ -145,6 +150,7 @@ test(
           }),
         ).code,
       ).toBe("SESSION_UNKNOWN");
+    await approveHolds(f);
     f.expectItems(target.sessionId, [{ itemId }], b);
     expect(f.col("inbox_items", "item_id")).toEqual([itemId]);
     await until(() => f.rings.length > 0, timeout);
@@ -172,6 +178,7 @@ test(
         targetSessionId: child.sessionId,
       }),
     );
+    await approveHolds(f);
     expect(f.read(parent.sessionId).items).toEqual([]);
     f.expectItems(child.sessionId, [{ itemId, projectId: p1 }]);
   },
@@ -187,6 +194,7 @@ test(
     const { itemId } = value(
       await f.core.send(f.caller(), draft(alpha.sessionId)),
     );
+    await approveHolds(f);
     f.expectItems(beta.sessionId, [{ itemId }], b);
     const projects = f.config.projects.map((project) => ({
       ...project,
@@ -499,6 +507,22 @@ test(
   timeout,
 );
 
+test.each(["off", "telegram"] as const)(
+  "cross-person sends need a Slack approval path (%s)",
+  async (adapter) => {
+    const f = await baseFixture();
+    const input = draft(f.unbound({ projectId: p1 }).sessionId);
+    const config = { ...f.config, chat: { adapter } };
+    const ctx = createCoreContext({ ...f.deps, config });
+    const core = createCoreBase(ctx);
+    const refused = { ok: false, error: { code: "CHAT_UNAVAILABLE" } };
+    expect(await core.send(f.caller(), input)).toMatchObject(refused);
+    expect(await createCli(ctx).cliSend(a, input)).toMatchObject(refused);
+    expect(f.rows("inbox_items")).toEqual([]);
+  },
+  timeout,
+);
+
 test(
   "SD1 visible send with chat off stores the item and reports failed",
   async () => {
@@ -517,6 +541,7 @@ test(
       await off.send(f.caller(), {
         ...draft(alpha.sessionId),
         conversationId,
+        toPersonId: a.personId,
         text: "Offline visible note",
       }),
     );

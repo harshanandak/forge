@@ -4,11 +4,12 @@ import { createCoreBase, createCoreContext } from "../../src/core/core.ts";
 import { baseFixture, bellFor, seedThread } from "./base-fixture.ts";
 import { a, b, p1, p2 } from "./fixture.ts";
 import { slackB } from "./fakes.ts";
+import { approveHolds } from "./hold-fixture.ts";
 
 const timeout = 30_000;
 const gamma = "U00000003";
 const fallbackNotice =
-  "Fixture Beta has no agent set up for Fixture One. Fixture Alpha's agent will see this.";
+  "Fixture Beta has no agent set up for Fixture One. Fixture Alpha's agent needs their approval to see this.";
 const secondThread = "slack:C00000001:11.000001";
 const pending =
   "SELECT owner_person_id,target_session_id,project_id,held FROM inbox_items ORDER BY rowid";
@@ -113,6 +114,7 @@ test(
     expect(f.sql(pending)).toMatchObject([
       { owner_person_id: a.personId, target_session_id: null },
     ]);
+    await approveHolds(f);
     f.expectItems(session.sessionId, [{ text: "unbound" }]);
   },
   timeout,

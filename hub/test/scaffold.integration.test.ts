@@ -195,6 +195,7 @@ const ownFiles = [
   "dist/core/effects.js",
   "dist/core/errors.js",
   "dist/core/guards.js",
+  "dist/core/holds.js",
   "dist/core/inbox.js",
   "dist/core/index.js",
   "dist/core/protect.js",

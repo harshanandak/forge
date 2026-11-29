@@ -7,7 +7,8 @@ import {
   unknownUser,
 } from "./base-fixture.ts";
 import { slackB } from "./fakes.ts";
-import { b } from "./fixture.ts";
+import { a } from "./fixture.ts";
+import { approveHolds } from "./hold-fixture.ts";
 
 const timeout = 30_000;
 
@@ -24,8 +25,8 @@ test(
       mentionsBot: false,
       threadRootMessageId: "initial",
     };
-    seedThread(f, "edited", "Original", "person", b.personId);
-    seedThread(f, "deleted", "Delete me", "person", b.personId);
+    seedThread(f, "edited", "Original", "person", a.personId);
+    seedThread(f, "deleted", "Delete me", "person", a.personId);
     const change = (
       chatMessageId: string,
       text: string,
@@ -44,6 +45,7 @@ test(
     f.advance(10);
     await change("deleted", "", "deleted");
     await f.emit("target", member);
+    await approveHolds(f);
     const target = () =>
       f.read(sessionId).items.find((item) => item.text === "target")!;
     expect(target().threadContext?.entries.map((row) => row.text)).toEqual([
@@ -98,12 +100,7 @@ test(
     const context = inbox.find((item) => item.text === "next")?.threadContext;
     expect(
       context?.entries.find((entry) => entry.senderKind === "outsider"),
-    ).toMatchObject({
-      from: "a person outside Forge",
-      senderKind: "outsider",
-      text: "",
-      notYourOwner: true,
-    });
+    ).toBeUndefined();
     expect(
       f.rows("thread_messages WHERE chat_message_id = 'outside'", "kind,text"),
     ).toEqual([{ kind: "outsider", text: "" }]);

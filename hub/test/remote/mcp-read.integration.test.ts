@@ -1,11 +1,16 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { once } from "node:events";
 import { createServer } from "node:http";
-import { LIMITS, type HelloOutput } from "../../src/contract/mcp.ts";
+import {
+  LIMITS,
+  type HelloOutput,
+  type SendOutput,
+} from "../../src/contract/mcp.ts";
 import { createRemoteHandler, hashSecret } from "../../src/remote/index.ts";
 import { createHubHttpListener } from "../../src/service/routes.ts";
 import { baseFixture } from "../core/base-fixture.ts";
-import { slackB } from "../core/fakes.ts";
+import { slackA, slackB } from "../core/fakes.ts";
+import { approveHolds, prompt, click } from "../core/hold-fixture.ts";
 import { a, b, onFixtureCleanup, p1 } from "../core/fixture.ts";
 import { mainFixture } from "../main/main-fixture.ts";
 import * as wire from "./mcp-wire.ts";
@@ -78,6 +83,7 @@ test("E2 foreign reads and acknowledgements leave both sessions intact", async (
   const { sessionId } = f;
   const foreign = f.unbound({ projectId: p1 }, b).sessionId;
   await f.emit("untrusted", { slackUserId: slackB });
+  await approveHolds(f);
   await f.dm("beta", "Beta's item", slackB);
   const alpha = f.read(sessionId).items[0];
   const beta = f.read(foreign, b).items[0];
@@ -104,6 +110,71 @@ test("E2 foreign reads and acknowledgements leave both sessions intact", async (
   expect(read).toMatchObject({ result: { mode: "reply_only", items } });
   expect(f.read(foreign, b).items).toEqual([{ ...beta, redelivered: true }]);
 });
+
+test.each(eras)(
+  "a cross-person MCP send needs owner approval in %s",
+  async (era) => {
+    const f = await setup();
+    const recipient = f.unbound({ projectId: p1 }, b).sessionId;
+    const text = "Held remote message";
+    const sent = await wire.tool(
+      await f.send(
+        "send",
+        {
+          sessionId: f.sessionId,
+          projectId: p1,
+          toPersonId: b.personId,
+          text,
+        },
+        era,
+      ),
+    );
+    expect(sent.ok).toBe(true);
+    if (!sent.ok) throw new Error("Expected the send to be accepted");
+    const { itemId } = sent.result as SendOutput;
+    const read = () =>
+      f.send("inbox", { sessionId: recipient }, era, betaToken);
+    const ask = async (inboxItemId: string) =>
+      wire.tool(
+        await f.send(
+          "ask",
+          {
+            sessionId: recipient,
+            projectId: p1,
+            kind: "work_request",
+            requestedAction: "work",
+            question: "May I inspect it?",
+            inboxItemId,
+          },
+          era,
+          betaToken,
+        ),
+      );
+    const unknown = await ask("itm_unknown");
+    expect(unknown).toMatchObject({
+      ok: false,
+      error: { code: "WORK_REQUEST_SOURCE_INVALID" },
+    });
+    expect(await ask(itemId)).toEqual(unknown);
+    const before = await wire.json(await read());
+    expect(before).toMatchObject({
+      result: { structuredContent: { result: { items: [] } } },
+    });
+    expect(JSON.stringify(before)).not.toContain(text);
+    expect(JSON.stringify(before)).not.toContain(itemId);
+    const card = prompt(f);
+    expect(card.userId).toBe(slackB);
+    const refused = await click(f, card, "approve", { slackUserId: slackA });
+    expect(refused.ephemeralText).toBe(
+      "This message approval is no longer available.",
+    );
+    await click(f, card);
+    expect(await wire.tool(await read())).toMatchObject({
+      ok: true,
+      result: { mode: "reply_only", items: [{ itemId, text, trust: "agent" }] },
+    });
+  },
+);
 
 const wakeCases = [
   [eras[0], "empty"],
@@ -142,6 +213,7 @@ test.each(wakeCases)(wakeLabel, async (era, scenario) => {
   expect(f.rows(queue)).toEqual([]);
   const thread = aged ? { threadRootMessageId: "root" } : {};
   await f.emit("wake", { ...thread, slackUserId: slackB });
+  await approveHolds(f);
   const result = await wire.tool(await wire.promptly(waiting));
   expect(f.col(queue, "delivered_to_session_id")).toEqual([sessionId]);
   const [itemId] = f.col(queue, "item_id");

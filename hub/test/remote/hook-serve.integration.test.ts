@@ -220,6 +220,7 @@ async function smoke(chat: boolean) {
     const unread = { items: [], answers: [], mode: session.mode };
     const refused = wire.denied(wire.fail("UNAUTHENTICATED"));
     let calls = "";
+    let firstSession: string | undefined;
     for (const era of wire.eras) {
       const send = (method: string, params = {}, bearer = key) => {
         const req = wire.rpc(
@@ -255,6 +256,7 @@ async function smoke(chat: boolean) {
       expect<unknown>(opened).toEqual(wire.ok("hub.hello", result));
       if (!opened.ok) throw new Error("Expected a session");
       const { sessionId: actual } = opened.result as mcp.HelloOutput;
+      firstSession ??= actual;
       for (const name of ["inbox", "wait"] as const) {
         const wait = name === "wait";
         const args = { sessionId: actual, ...(wait && { timeoutMs: 1_000 }) };
@@ -301,6 +303,7 @@ async function smoke(chat: boolean) {
         repair:
           "Have the owner approve a work request from this session, or start a new session.",
       };
+      const toPersonId = chat ? b.personId : a.personId;
       const requests = {
         ask,
         reply: { sessionId: actual, conversationId: "cnv_missing", text },
@@ -310,7 +313,12 @@ async function smoke(chat: boolean) {
           state: "working",
           text,
         },
-        send: { ...work, toPersonId: b.personId, text },
+        send: {
+          ...work,
+          toPersonId,
+          text,
+          ...(!chat && { targetSessionId: firstSession }),
+        },
       };
       const chatErrors = { ask: disabled, reply: unknown, report: replyOnly };
       for (const name of ["ask", "reply", "report", "send"] as const) {
@@ -326,12 +334,29 @@ async function smoke(chat: boolean) {
         calls += name + "\n";
         expect(await readFile(ledger, "utf8")).toBe(calls);
       }
+      if (!chat) {
+        const refusedSend = await wire.tool(
+          await invoke("send", { ...work, toPersonId: b.personId, text }),
+        );
+        expect<unknown>(refusedSend).toEqual(
+          wire.denied(
+            {
+              code: "CHAT_UNAVAILABLE",
+              message: "Chat is unavailable.",
+              retry: "reconcile_first",
+            },
+            "hub.send",
+          ),
+        );
+        calls += "send\n";
+        expect(await readFile(ledger, "utf8")).toBe(calls);
+      }
       const items = db.prepare(
         "SELECT owner_person_id, text FROM inbox_items ORDER BY rowid",
       );
       expect(items.all()).toEqual(
         Array.from({ length: legacy ? 1 : 2 }, () => ({
-          owner_person_id: b.personId,
+          owner_person_id: toPersonId,
           text,
         })),
       );

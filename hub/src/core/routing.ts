@@ -10,6 +10,12 @@ import { LIMITS } from "../contract/mcp.ts";
 import type { CoreContext } from "./core.ts";
 import { bestEffort, type Notice, postNotice } from "./doorbell.ts";
 import {
+  approvedItem,
+  approvalWorkspace,
+  createHold,
+  postPendingPrompts,
+} from "./holds.ts";
+import {
   conversation,
   enterThread,
   messageText,
@@ -90,6 +96,7 @@ export function insertItem(
     projectId?: string | undefined;
     text: string;
     event?: ChatMessageEvent;
+    holdSource?: Pick<Conversation, "channelId" | "chatThreadId">;
   },
 ) {
   const { db, now } = ctx.deps;
@@ -143,7 +150,12 @@ export function insertItem(
       event?.chatMessageId ?? null,
       received,
     );
-  return { id, fresh: result.changes !== 0, session };
+  const fresh = result.changes !== 0;
+  const hold =
+    fresh && sender.personId !== owner.personId
+      ? createHold(ctx, id, event ?? item.holdSource)
+      : undefined;
+  return { id, fresh, session, hold };
 }
 
 function createConversation(
@@ -183,6 +195,7 @@ export async function route(
   const sender = people.bySlackUserId(event.slackUserId);
   const notes: string[] = [];
   const queue: Notice[] = [];
+  const prompts: string[] = [];
   let react = false;
   const { channelId, chatThreadId, chatMessageId, isDirect, mentionsBot } =
     event;
@@ -204,7 +217,9 @@ export async function route(
       .all(chatThreadId, channelId, Number(isDirect))
       .map(conversation);
     const member = (projectId: string, person: Person) =>
-      sessions.isMember(projectId, person.personId);
+      sessions.isMember(projectId, person.personId) &&
+      (sender?.personId === person.personId ||
+        approvalWorkspace(ctx, person.personId));
     const project = config.projects.find(
       (p) => !isDirect && p.slackChannelId === channelId,
     );
@@ -244,7 +259,8 @@ export async function route(
         text,
         event,
       });
-      if (item.fresh && projectId)
+      if (item.hold) prompts.push(item.hold);
+      else if (item.fresh && projectId)
         queue.push({
           person: owner,
           projectId,
@@ -259,20 +275,23 @@ export async function route(
       db.prepare(
         "UPDATE conversations SET project_id=? WHERE conversation_id=?",
       ).run(projectId, current.conversationId);
-      const released = db
-        .prepare(
-          `UPDATE inbox_items SET held=0,project_id=?,target_session_id=?
-        WHERE held=1 AND conversation_id=? RETURNING item_id`,
-        )
-        .all(projectId, session ?? null, current.conversationId);
+      const eligible = db.prepare(
+        `SELECT item_id FROM inbox_items i WHERE held=1 AND conversation_id=? AND ${approvedItem}`,
+      );
+      const released = eligible.all(current.conversationId);
+      db.prepare(
+        `UPDATE inbox_items SET held=0,project_id=?,target_session_id=?
+        WHERE held=1 AND conversation_id=?`,
+      ).run(projectId, session ?? null, current.conversationId);
       const bound = { ...current, projectId };
+      if (!released.length) return bound;
       queue.push({
         person: sender,
         projectId,
         conversation: bound,
         items: released.map((row) => str(row.item_id)),
         answers: [],
-        ...(session === undefined ? {} : { session }),
+        ...(session && { session }),
       });
       return bound;
     };
@@ -434,7 +453,7 @@ export async function route(
         project.name +
         ". " +
         owner.displayName +
-        "'s agent will see this.";
+        "'s agent needs their approval to see this.";
       const found = db
         .prepare(
           `SELECT 1 FROM thread_messages WHERE adapter='slack' AND chat_thread_id=?
@@ -459,6 +478,7 @@ export async function route(
     await bestEffort(ctx, () => postNotice(chat, ref, text));
   if (react) await bestEffort(ctx, () => chat.react(ref, "eyes"));
   for (const notice of queue) await ctx.notify(notice);
+  if (prompts.length) await postPendingPrompts(ctx, prompts);
   if (!post || post.phase === "reserved") return;
   const release = await enterThread(ctx, chatThreadId);
   await bestEffort(ctx, async () => {

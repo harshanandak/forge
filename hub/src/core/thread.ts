@@ -1,3 +1,4 @@
+import { changeHolds } from "./holds.ts";
 import type {
   ChatMessageChangeEvent,
   ChatMessageEvent,
@@ -81,10 +82,11 @@ export function messageText(
   );
 }
 
-export function changed(ctx: CoreContext, event: ChatMessageChangeEvent): void {
+export async function changed(ctx: CoreContext, event: ChatMessageChangeEvent) {
   const deleted = event.kind === "deleted";
-  ctx.store.tx(() =>
-    ctx.deps.db
+  const changes = ctx.store.tx(() => {
+    const text = deleted ? "" : messageText(ctx, event);
+    const updated = ctx.deps.db
       .prepare(
         `UPDATE thread_messages
     SET text = ?, edited_at = CASE WHEN ? = 0 THEN ? ELSE edited_at END, deleted = ?
@@ -92,15 +94,23 @@ export function changed(ctx: CoreContext, event: ChatMessageChangeEvent): void {
       AND chat_message_id = ? AND kind = 'person' AND deleted = 0`,
       )
       .run(
-        deleted ? "" : messageText(ctx, event),
+        text,
         Number(deleted),
         ctx.deps.now(),
         Number(deleted),
         event.chatThreadId,
         event.channelId,
         event.chatMessageId,
-      ),
-  );
+      );
+    return updated.changes
+      ? changeHolds(
+          ctx,
+          event,
+          deleted ? undefined : { text, files: event.fileNames },
+        )
+      : [];
+  });
+  for (const publish of changes) await publish();
 }
 
 export function recordThread(

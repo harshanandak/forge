@@ -11,7 +11,9 @@ import type { HubConfig } from "../../src/contract/runtime.ts";
 import { createHubCore } from "../../src/core/index.ts";
 import { createRemoteHandler, hashSecret } from "../../src/remote/index.ts";
 import { baseFixture } from "../core/base-fixture.ts";
-import { a, onFixtureCleanup, p1 } from "../core/fixture.ts";
+import { a, b, onFixtureCleanup, p1 } from "../core/fixture.ts";
+import { slackB } from "../core/fakes.ts";
+import { click, prompt } from "../core/hold-fixture.ts";
 import { mainFixture } from "../main/main-fixture.ts";
 import * as wire from "./mcp-wire.ts";
 
@@ -374,12 +376,21 @@ test.each(wire.eras)(approval, async (era) => {
   if (!opened.ok) throw new Error("Expected an open request");
   const { askId } = opened.result as AskOutput;
   await f.action(askId, "approve", "approve");
+  const privateText = "Held callback context";
+  await f.emit("root");
+  await f.follow("held callback", { slackUserId: slackB, text: privateText });
+  const heldIds = f.col("message_holds", "item_id").map(String);
+  expect(heldIds).toHaveLength(1);
+  const reply = await call("reply", { ...project, text: "Working on it." });
   const result = await call("report", {
     ...project,
     requestAskId: askId,
     state: "working",
     text,
   });
+  const output = JSON.stringify([reply, result]);
+  for (const hidden of [privateText, ...heldIds])
+    expect(output).not.toContain(hidden);
   const [permitId] = f.col("permits", "permit_id");
   expect(typeof permitId).toBe("string");
   expect(result).toMatchObject({
@@ -387,3 +398,48 @@ test.each(wire.eras)(approval, async (era) => {
     result: { permitId, summaryRevision: 1 },
   });
 });
+
+test.each(["chat_message_id", "prompt_message_id"] as const)(
+  "a Slack send returns its posted receipt when persisting %s fails",
+  async (column) => {
+    const f = await baseFixture();
+    const { core, remote } = registeredRemote(f);
+    await core.start();
+    const { sessionId } = f.bind();
+    await f.emit("root");
+    const conversationId = f.read(sessionId).items[0]!.conversationId;
+    f.db
+      .exec(`CREATE TRIGGER block_hold_reference BEFORE UPDATE OF ${column} ON message_holds
+    BEGIN SELECT RAISE(ABORT, 'injected hold reference write failure'); END`);
+    const input = {
+      ...args.send,
+      sessionId,
+      conversationId,
+      toPersonId: b.personId,
+    };
+    const req = wire.rpc("tools/call", { name: "send", arguments: input });
+    const result = await wire.tool(await remote.handle(req));
+    const [itemId] = f.col("inbox_items WHERE kind='agent_message'", "item_id");
+    expect(typeof itemId).toBe("string");
+    expect(f.writes("postText")).toHaveLength(1);
+    expect(f.chat.holdDms).toHaveLength(1);
+    const sourceFailed = column === "chat_message_id";
+    expect(result).toMatchObject({
+      ok: true,
+      result: { itemId, threadPost: "posted" },
+      warnings: [{ code: "SEND_APPROVAL_STATE_UNSAVED" }],
+    });
+    const card = prompt(f);
+    expect(card.userId).toBe(slackB);
+    expect(await click(f, card)).toEqual({
+      ephemeralText: "This message approval is no longer available.",
+    });
+    expect(f.read(f.unbound({ projectId: p1 }, b).sessionId, b).items).toEqual(
+      [],
+    );
+    await click(f, card, "deny");
+    expect(f.col("message_holds", "state")).toEqual([
+      sourceFailed ? "denied" : "held",
+    ]);
+  },
+);

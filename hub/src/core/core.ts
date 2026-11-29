@@ -1,8 +1,13 @@
-import type { ChatInboundHandlers, ChatPort } from "../contract/chat.ts";
+import {
+  HOLD_ACTION_PREFIX,
+  type ChatInboundHandlers,
+  type ChatPort,
+} from "../contract/chat.ts";
 import type { HubCore } from "../contract/core.ts";
 import type { CoreDeps } from "../contract/runtime.ts";
 import { recoverAgentPosts, type SettledAgentPost } from "./agent-posts.ts";
 import { bestEffort, type Notice, notify, postNotice } from "./doorbell.ts";
+import { decideHold, isHoldToken } from "./holds.ts";
 import { delivery, refused } from "./inbox.ts";
 import { createReply } from "./reply.ts";
 import { route } from "./routing.ts";
@@ -93,6 +98,10 @@ export const createCoreBase: CreateCoreBase = (ctx, extras) => {
 
   const chatHandlers: ChatInboundHandlers = {
     onAction(event) {
+      if (slackContext.chat && event.actionId.startsWith(HOLD_ACTION_PREFIX))
+        return decideHold(ctx, event);
+      if (slackContext.chat && isHoldToken(event.value))
+        return Promise.resolve({});
       const result = chat && asks?.answerAction(event);
       if (result) afterCommit(result.after);
       return Promise.resolve(result ? result.reply : {});
@@ -118,9 +127,8 @@ export const createCoreBase: CreateCoreBase = (ctx, extras) => {
         await route(ctx, event);
       }
     },
-    onMessageChange(event) {
-      if (slackContext.chat) changed(ctx, event);
-      return Promise.resolve();
+    async onMessageChange(event) {
+      if (slackContext.chat) await changed(ctx, event);
     },
   };
   return {

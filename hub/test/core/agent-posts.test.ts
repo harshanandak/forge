@@ -13,6 +13,8 @@ import { refusal } from "./base-fakes.ts";
 import { a, b, p1, value } from "./fixture.ts";
 import { secretCaller, secretName } from "./fixture.ts";
 
+import { approveHolds } from "./hold-fixture.ts";
+
 const timeout = 30_000;
 const journal = (f: BaseFixture) =>
   f.rows("meta WHERE key LIKE 'agent-post:%'");
@@ -265,6 +267,7 @@ test(
       conversationId,
       text: "agent note",
     });
+    await approveHolds(f);
     const items = f.read(beta.sessionId, b).items;
     expect(items.map((item) => item.text)).toEqual(["agent note"]);
     expect(sent).toEqual({

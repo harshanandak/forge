@@ -5,6 +5,8 @@ import { baseFixture } from "./base-fixture.ts";
 import { refusal } from "./base-fakes.ts";
 import { a, configPeople, openDb, seedItem, value } from "./fixture.ts";
 
+import { approveHolds } from "./hold-fixture.ts";
+
 const timeout = 30_000;
 
 test(
@@ -35,6 +37,7 @@ test(
     const waiting = f.wait(sessionId, 20_000);
     await Bun.sleep(100);
     await f.emit("outside-owner", { slackUserId: "U00000002" });
+    await approveHolds(f);
     expect(value(await waiting)).toMatchObject({
       status: "ready",
       mode: "reply_only",

@@ -40,6 +40,21 @@ export interface AskCardView {
   readonly state: AskCardState;
 }
 
+export const HOLD_ACTION_PREFIX = "forge_hold_";
+
+export interface HoldCardView {
+  readonly sender: string;
+  readonly channelId: string;
+  readonly preview: string;
+  readonly state:
+    | { readonly kind: "held"; readonly token: string }
+    | {
+        readonly kind:
+          "approved" | "denied" | "superseded" | "withdrawn" | "expired";
+        readonly by?: string;
+      };
+}
+
 export interface ChatIdentity {
   readonly adapter: ChatAdapter;
   readonly userId: string;
@@ -47,6 +62,7 @@ export interface ChatIdentity {
 
 export interface ChatActionEvent {
   readonly eventKey: string;
+  readonly workspaceId?: string;
   readonly slackUserId: string;
   readonly chatIdentity?: ChatIdentity;
   readonly actionId: string;
@@ -130,6 +146,11 @@ export interface ChatPort {
   handleWebhook(request: Request): Promise<Response>;
   postAskDm(userId: string, card: AskCardView): Promise<ChatMessageRef>;
   editAskDm(ref: ChatMessageRef, card: AskCardView): Promise<void>;
+  postHoldDm?(
+    userId: string,
+    card: HoldCardView,
+  ): Promise<ChatMessageRef | undefined>;
+  editHoldDm?(ref: ChatMessageRef, card: HoldCardView): Promise<void>;
   postText(
     target: ChatPostTarget,
     text: string,

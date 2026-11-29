@@ -1,7 +1,7 @@
 import { CHAT_STATE_DDL } from "../contract/chat-state.ts";
 import type { HubDb } from "../contract/runtime.ts";
 
-export const CURRENT_SCHEMA_VERSION = 2;
+export const CURRENT_SCHEMA_VERSION = 3;
 const adapterColumn =
   "adapter text not null default 'slack' check (adapter in ('slack','telegram'))";
 
@@ -276,7 +276,35 @@ create table doorbell_rings (
 );
 `;
 
-export function readSchemaVersion(db: Pick<HubDb, "prepare">): 0 | 1 | 2 {
+export const insertHold = `INSERT INTO message_holds
+  (hold_id,item_id,version,state,owner_person_id,adapter,workspace_id,channel_id,chat_thread_id,chat_message_id,
+   sender_person_id,sender_chat_user_id,snapshot_text,snapshot_files_json,prompt_state,created_at,expires_at)`;
+
+const holdSchema = `
+create table message_holds (
+  hold_id text primary key not null,
+  item_id text not null references inbox_items(item_id) on delete cascade,
+  version integer not null,
+  state text not null check (state in ('held','approved','denied','expired','withdrawn','superseded','legacy')),
+  token_hash text unique,
+  owner_person_id text not null references people(person_id),
+  adapter text not null check (adapter = 'slack'),
+  workspace_id text, channel_id text, chat_thread_id text, chat_message_id text,
+  sender_person_id text references people(person_id),
+  sender_chat_user_id text,
+  snapshot_text text not null,
+  snapshot_files_json text not null,
+  prompt_channel_id text, prompt_thread_id text, prompt_message_id text,
+  prompt_state text not null check (prompt_state in ('pending','posting','posted','failed')),
+  created_at integer not null, expires_at integer not null,
+  decided_by_person_id text references people(person_id),
+  decided_by_chat_user_id text, decided_at integer,
+  unique (item_id, version)
+);
+create index message_holds_source on message_holds(adapter,workspace_id,channel_id,chat_thread_id,chat_message_id,owner_person_id,version);
+`;
+
+export function readSchemaVersion(db: Pick<HubDb, "prepare">): 0 | 1 | 2 | 3 {
   const objects = db
     .prepare(
       "SELECT type || ':' || name AS key FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'",
@@ -289,14 +317,17 @@ export function readSchemaVersion(db: Pick<HubDb, "prepare">): 0 | 1 | 2 {
   const value: unknown = db
     .prepare("SELECT value FROM meta WHERE key = 'schema_version'")
     .get()?.value;
-  if (value !== "1" && value !== String(CURRENT_SCHEMA_VERSION))
+  const current = String(CURRENT_SCHEMA_VERSION);
+  if (value !== "1" && value !== "2" && value !== current)
     throw new Error("Unsupported hub database schema version");
   const objectPattern = /^create (?:unique )?(table|index) (\w+)\b/gm;
-  for (const ddl of [schema, ...CHAT_STATE_DDL])
+  const definitions = [schema, ...CHAT_STATE_DDL];
+  if (value === current) definitions.push(holdSchema);
+  for (const ddl of definitions)
     for (const [, type, name] of ddl.matchAll(objectPattern))
       if (!present.has(`${type}:${name}`))
         throw new Error("Hub database schema is incomplete");
-  return value === "1" ? 1 : CURRENT_SCHEMA_VERSION;
+  return value === "1" ? 1 : value === "2" ? 2 : 3;
 }
 
 export function schemaVersion(db: Pick<HubDb, "prepare">): 0 | 1 {
@@ -354,9 +385,17 @@ function upgradeV1(db: HubDb): void {
   db.exec("ALTER TABLE ask_deliveries ADD COLUMN " + adapterColumn);
   if (db.prepare("PRAGMA foreign_key_check").get())
     throw new Error("Hub database has invalid foreign keys");
-  db.prepare("UPDATE meta SET value = ? WHERE key = 'schema_version'").run(
-    String(CURRENT_SCHEMA_VERSION),
-  );
+}
+
+function upgradeV2(db: HubDb): void {
+  db.exec(`${holdSchema}${insertHold}
+    SELECT lower(hex(randomblob(16))), i.item_id, 1, 'legacy', i.owner_person_id, 'slack', NULL,
+      c.channel_id, c.chat_thread_id, i.chat_message_id, i.sender_person_id, p.slack_user_id, i.text, '[]',
+      'posted', i.received_at, i.received_at+86400000
+    FROM inbox_items i LEFT JOIN conversations c ON c.conversation_id=i.conversation_id
+    LEFT JOIN people p ON p.person_id=i.sender_person_id
+    WHERE i.acked_at IS NULL AND i.not_your_owner=1 AND i.sender_person_id IS NOT i.owner_person_id;
+    UPDATE meta SET value='${CURRENT_SCHEMA_VERSION}' WHERE key='schema_version';`);
 }
 
 export function migrate(db: HubDb): void {
@@ -368,11 +407,10 @@ export function migrate(db: HubDb): void {
     db.transaction(() => {
       const version = readSchemaVersion(db);
       if (version === CURRENT_SCHEMA_VERSION) return;
-      if (version === 1) {
-        upgradeV1(db);
-        return;
-      }
+      if (version === 1) upgradeV1(db);
+      if (version !== 0) return upgradeV2(db);
       db.exec(schema);
+      db.exec(holdSchema);
       for (const ddl of CHAT_STATE_DDL) db.exec(ddl);
       db.prepare(
         "INSERT INTO meta (key, value) VALUES ('schema_version', ?)",

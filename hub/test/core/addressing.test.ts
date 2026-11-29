@@ -8,6 +8,7 @@ import {
 } from "./base-fixture.ts";
 import { a, b } from "./fixture.ts";
 import { slackA, slackB } from "./fakes.ts";
+import { approveHolds } from "./hold-fixture.ts";
 
 const timeout = 30_000;
 const gamma = "U00000003";
@@ -34,6 +35,7 @@ test(
       },
     ]);
     expect(f.read(alpha.sessionId).items).toEqual([]);
+    await approveHolds(f);
     expect(f.read(beta.sessionId, b)).toMatchObject({
       mode: "reply_only",
       items: [
@@ -127,6 +129,7 @@ test(
       mentionedSlackUserIds,
       threadRootMessageId: "first-addressed",
     });
+    await approveHolds(f);
     expect(f.writes("react").map((call) => call.args)).toEqual(
       ["first-addressed", "second-addressed"].map((chatMessageId) => [
         { channelId: channel, chatThreadId: thread, chatMessageId },

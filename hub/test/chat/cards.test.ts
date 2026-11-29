@@ -1,6 +1,9 @@
 import { expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
-import { SUMMARY_KEY_MARKER } from "../../src/contract/chat.ts";
+import {
+  SUMMARY_KEY_MARKER,
+  type HoldCardView,
+} from "../../src/contract/chat.ts";
 import { WORK_REQUEST_CHOICES } from "../../src/contract/domain.ts";
 import {
   asha,
@@ -47,6 +50,65 @@ const choiceButtons = (body: Record<string, unknown> | undefined) => {
     throw new Error("expected Slack action elements");
   return first.elements as unknown[];
 };
+
+const holdPrompt = {
+  sender: "Sender",
+  channelId: channel,
+  preview: "Sensitive preview",
+  state: { kind: "held", token: "opaque-hold-fixture" },
+} satisfies HoldCardView;
+
+startedCase(
+  "hold buttons carry only the opaque token in the owner's DM",
+  async (h) => {
+    const posted = await h.chat.postHoldDm?.(asha, holdPrompt);
+    expect(posted?.channelId).toBe(ashaDm);
+    const messages = h.fake.only("chat.postMessage");
+    expect(messages).toHaveLength(1);
+    expect(messages[0]).toMatchObject({
+      channel: ashaDm,
+      unfurl_links: false,
+      unfurl_media: false,
+    });
+    expect(choiceButtons(messages[0])).toMatchObject([
+      { action_id: "forge_hold_approve", value: holdPrompt.state.token },
+      { action_id: "forge_hold_deny", value: holdPrompt.state.token },
+    ]);
+    if (!posted) throw new Error("Expected a posted hold prompt");
+    await h.chat.editHoldDm?.(posted, {
+      ...holdPrompt,
+      state: { kind: "denied", by: "Fixture Owner" },
+    });
+    const edited = h.fake.only("chat.update");
+    expect(edited).toHaveLength(1);
+    const payload = JSON.stringify(edited);
+    expect(payload).toContain("denied");
+    expect(payload).toContain("Fixture Owner");
+    expect(payload).not.toContain(holdPrompt.state.token);
+  },
+);
+
+for (const buttons of [true, false]) {
+  startedCase(
+    `hold prompt uses a plain DM when Slack buttons are unavailable (configured: ${buttons})`,
+    async (h) => {
+      if (buttons)
+        h.fake.script("chat.postMessage", {
+          result: { ok: false, error: "invalid_blocks" },
+        });
+      expect(await h.chat.postHoldDm?.(asha, holdPrompt)).toBeUndefined();
+      const messages = h.fake.only("chat.postMessage");
+      expect(messages).toHaveLength(buttons ? 2 : 1);
+      expect(messages.at(-1)?.channel).toBe(ashaDm);
+      expect(messages.at(-1)?.text).toMatch(/message.*wait/i);
+      const fallback = JSON.stringify(messages.at(-1));
+      expect(fallback).not.toContain(holdPrompt.preview);
+      expect(fallback).not.toContain(holdPrompt.state.token);
+      expect(fallback).not.toContain("forge_hold_");
+    },
+    { buttons },
+  );
+}
 
 startedCase(
   "O1 O9 sends a choice card to the requested DM with only scoped button fields",

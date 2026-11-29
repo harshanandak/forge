@@ -131,6 +131,12 @@ export function seedItem(
     options.delivered ? 1 : null,
     options.delivered ?? null,
   );
+  db.prepare(
+    `INSERT INTO message_holds
+    (hold_id,item_id,version,state,owner_person_id,adapter,sender_person_id,snapshot_text,snapshot_files_json,
+     prompt_state,created_at,expires_at)
+    VALUES (?, ?, 1, 'approved', 'per_a', 'slack', 'per_b', 'sample message', '[]', 'posted', 1, 86400001)`,
+  ).run("approved-" + itemId, itemId);
 }
 
 export function value<T>(result: HubResult<T>): T {

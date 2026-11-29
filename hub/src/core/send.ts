@@ -1,11 +1,16 @@
 import { ChatWriteFailure } from "../contract/chat.ts";
 import type { Caller, HubCore, HubResult } from "../contract/core.ts";
-import type { Person, Session } from "../contract/domain.ts";
+import type { Conversation, Person, Session } from "../contract/domain.ts";
 import { redactSecretText } from "../contract/errors.ts";
-import { LIMITS, type SendInput } from "../contract/mcp.ts";
+import { LIMITS, type SendInput, type SendOutput } from "../contract/mcp.ts";
 import { AgentPostOutcomeError, recoverAgentPosts } from "./agent-posts.ts";
 import type { CoreContext } from "./core.ts";
 import { createCallerCurrent } from "./credentials.ts";
+import {
+  approvalWorkspace,
+  bindHoldSource,
+  postPendingPrompts,
+} from "./holds.ts";
 import { refused } from "./inbox.ts";
 import { postAgentText } from "./reply.ts";
 import { frontSession, insertItem } from "./routing.ts";
@@ -46,19 +51,21 @@ function createMessageSend(
     const { guards, sessions } = ctx.store;
     const { projectId, toPersonId, sessionId, targetSessionId, text } = input;
     const conversationId = kind === "agent" ? input.conversationId : undefined;
-    const storeItem = (owner: Person, target: Session | undefined) =>
+    const storeItem = (owner: Person, target?: Session, chat?: Conversation) =>
       insertItem(ctx, {
         owner,
         sender: person,
         senderSession: { kind, sessionId },
         projectId,
         target,
+        ...(chat && { holdSource: chat }),
         text: guards.storedText(text),
       });
     const result = tx(() => {
       if (caller && !current(caller)) return refused("UNAUTHENTICATED");
-      const own = sessions.requireOwnSession(person, sessionId);
-      if (!own.ok) return own;
+      const own = sessions.session(sessionId);
+      if (!own) return refused("SESSION_UNKNOWN");
+      if (own.personId !== person.personId) return refused("SESSION_NOT_YOURS");
       if (!config.projects.some((p) => p.projectId === projectId))
         return refused("PROJECT_UNKNOWN");
       const owner = people.byPersonId(toPersonId);
@@ -68,7 +75,7 @@ function createMessageSend(
         !sessions.isMember(projectId, owner.personId)
       )
         return refused("NOT_PROJECT_MEMBER");
-      if (kind === "cli" && own.value.projectId !== projectId)
+      if (kind === "cli" && own.projectId !== projectId)
         return refused("INPUT_INVALID", "/projectId");
       const chat =
         conversationId === undefined
@@ -97,18 +104,24 @@ function createMessageSend(
             (kind === "cli" || target.projectId !== undefined)))
       )
         return refused("SESSION_UNKNOWN");
-      const recorded = kind === "cli" ? storeItem(owner, target) : undefined;
-      return { ok: true, value: { owner, target, chat, recorded } } as const;
+      if (person.personId !== toPersonId && !approvalWorkspace(ctx, toPersonId))
+        return refused("CHAT_UNAVAILABLE");
+      sessions.requireOwnSession(person, sessionId);
+      const record = () =>
+        storeItem(owner, target, chat?.isDirect ? undefined : chat);
+      const recorded = kind === "cli" ? record() : undefined;
+      return { ok: true, value: { owner, chat, record, recorded } } as const;
     });
     if (!result.ok) return result;
-    const { owner, target, chat, recorded } = result.value;
+    const { owner, chat, record, recorded } = result.value;
     const commitItem = () =>
       ctx.store.tx(() =>
         caller && !current(caller)
           ? refused("UNAUTHENTICATED")
-          : ({ ok: true, value: storeItem(owner, target) } as const),
+          : ({ ok: true, value: record() } as const),
       );
     const deliver = async (item: ReturnType<typeof storeItem>) => {
+      if (item.hold) return postPendingPrompts(ctx, [item.hold]);
       await ctx.notify({
         person: owner,
         projectId,
@@ -117,14 +130,26 @@ function createMessageSend(
         ...(item.session === undefined ? {} : { session: item.session }),
       });
     };
+    let approvalStateUnsaved: true | undefined;
+    const finish = async (value: SendOutput, ...steps: (() => unknown)[]) => {
+      for (const step of steps) {
+        try {
+          await step();
+        } catch {
+          approvalStateUnsaved = true;
+        }
+      }
+      if (!approvalStateUnsaved) return { ok: true, value } as const;
+      ctx.deps.log.warn("send_state_unsaved", { itemId: value.itemId });
+      return { ok: true, value: { ...value, approvalStateUnsaved } } as const;
+    };
     if (!chat || chat.isDirect) {
       const committed = recorded
         ? ({ ok: true, value: recorded } as const)
         : commitItem();
       if (!committed.ok) return committed;
       const item = committed.value;
-      await deliver(item);
-      return { ok: true, value: { itemId: item.id } };
+      return finish({ itemId: item.id }, () => deliver(item));
     }
     const release = await enterThread(ctx, chat.chatThreadId);
     try {
@@ -151,9 +176,9 @@ function createMessageSend(
       const item = committed.value;
       const senderName = redactSecretText(person.displayName);
       const ownerName = redactSecretText(owner.displayName);
-      let threadPost: "posted" | "failed" = "posted";
+      let posted: Awaited<ReturnType<typeof postAgentText>> | undefined;
       try {
-        const posted = await postAgentText(ctx, {
+        posted = await postAgentText(ctx, {
           target: { kind: "thread", chatThreadId: chat.chatThreadId },
           channelId: chat.channelId,
           projectName:
@@ -167,17 +192,19 @@ function createMessageSend(
           sessionId,
           personId: person.personId,
         });
-        if (posted.projected) await postLoopPause(ctx, chat);
       } catch (error) {
         if (!(
           error instanceof ChatWriteFailure ||
           error instanceof AgentPostOutcomeError
         ))
           throw error;
-        threadPost = "failed";
       }
-      await deliver(item);
-      return { ok: true, value: { itemId: item.id, threadPost } };
+      return await finish(
+        { itemId: item.id, threadPost: posted ? "posted" : "failed" },
+        () => item.hold && bindHoldSource(db, item.hold, posted?.ref),
+        () => posted?.projected && postLoopPause(ctx, chat),
+        () => deliver(item),
+      );
     } finally {
       release();
     }

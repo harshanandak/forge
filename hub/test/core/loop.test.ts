@@ -13,6 +13,7 @@ import {
 import { refusal, until } from "./base-fakes.ts";
 import { a, b, p1, value } from "./fixture.ts";
 import { slackB } from "./fakes.ts";
+import { approveHolds, seedApprovedContext } from "./hold-fixture.ts";
 
 const timeout = 30_000;
 const pause = "Paused: the agents need a person to reply.";
@@ -300,6 +301,7 @@ async function alphaBetaFixture() {
   const alphaFirst = f.read(alpha.sessionId).items[0]!;
   f.ack(alpha.sessionId, [alphaFirst.itemId]);
   const betaFirst = f.read(beta.sessionId, b).items[0]!;
+  seedApprovedContext(f, "beta-mention");
   f.ack(beta.sessionId, [betaFirst.itemId], b);
   return { f, alpha, beta, betaFirst };
 }
@@ -428,6 +430,9 @@ test(
     f.chat.nextWrite = { kind: "unknown" };
     await expectFail(reply("unconfirmed beta answer"), betaConv);
     expectPaused(await reply("eleventh beta reply"));
+    const unconfirmed = unconfirmedRows(f)[0]?.chat_message_id;
+    expect(typeof unconfirmed).toBe("string");
+    seedApprovedContext(f, String(unconfirmed));
     await f.emit("a-second", { threadRootMessageId: "root" });
     const entries =
       f.read(alpha.sessionId).items[0]?.threadContext?.entries ?? [];
@@ -533,7 +538,9 @@ test(
     const { f, alpha, beta } = await alphaBetaFixture();
     seedThread(f, "ts-alpha", "alpha answer", "agent", a.personId);
     seedThread(f, UNCONFIRMED_PREFIX + "x", "beta answer", "agent", b.personId);
+    seedApprovedContext(f, UNCONFIRMED_PREFIX + "x");
     await f.follow("note-one", { slackUserId: slackB, mentionsBot: false });
+    await approveHolds(f);
     const first = f.read(alpha.sessionId).items[0]!;
     expect(first.text).toBe("note-one");
     expect(f.read(beta.sessionId, b).items).toEqual([]);
@@ -551,8 +558,14 @@ test(
         "UPDATE thread_messages SET chat_message_id = 'ts-confirmed' WHERE chat_message_id = ?",
       )
       .run(UNCONFIRMED_PREFIX + "x");
+    f.db
+      .prepare(
+        "UPDATE message_holds SET chat_message_id = 'ts-confirmed' WHERE chat_message_id = ?",
+      )
+      .run(UNCONFIRMED_PREFIX + "x");
     seedThread(f, "ts-alpha-2", "alpha again", "agent", a.personId);
     await f.follow("note-two", { slackUserId: slackB, mentionsBot: false });
+    await approveHolds(f);
     expect(f.read(alpha.sessionId).items[0]!.threadContext?.entries).toEqual(
       [],
     );
@@ -633,6 +646,9 @@ for (const outcome of ["confirmed", "unknown"] as const) {
       held.release();
       await attempt;
       const settled = agentRows(f);
+      const id = settled.at(-1)?.chat_message_id;
+      expect(typeof id).toBe("string");
+      seedApprovedContext(f, String(id));
       const later = [...(await read("later")), ...(await read("last"))];
       expect(during).not.toContain("Fixture Beta's agent: held context");
       expect(later.filter((text) => text.endsWith("held context"))).toEqual([
@@ -729,6 +745,7 @@ test(
       });
     const inbound = () => f.follow("beta follow-up", { mentionsBot: false });
     await inbound();
+    await approveHolds(f);
     const items = () =>
       f
         .read(beta.sessionId, b)

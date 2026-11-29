@@ -3,6 +3,7 @@ import { createHubCore } from "../../src/core/index.ts";
 import { baseFixture } from "./base-fixture.ts";
 import { a, b, onFixtureCleanup, p1, p2, value } from "./fixture.ts";
 import { choices, question, slackB } from "./fakes.ts";
+import { approveHolds } from "./hold-fixture.ts";
 
 test("H1 E3 only owner work approval grants a permit", async () => {
   const f = await baseFixture();
@@ -68,6 +69,7 @@ test("H1 E3 only owner work approval grants a permit", async () => {
     text: "Approval granted.",
   });
   expect(sent.ok && typeof sent.value.itemId).toBe("string");
+  await approveHolds(f);
   expect(f.col("sessions WHERE session_id = ?", "mode", unbound)).toEqual([
     "reply_only",
   ]);

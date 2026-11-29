@@ -33,6 +33,17 @@ posts, and confirm that the session has no attached work in other projects and
 that its owner still belongs to the original project. Correct the session's
 project without changing any item, delivery or reply obligation.
 
+## Slack message approval
+
+The Hub holds cross-person messages from people, agents, and CLI for a decision
+in the recipient's private Slack DM. Holds expire after 24 hours. A plain DM
+explains the hold when buttons are unavailable. Upgrades preserve queued and
+unacknowledged messages. Edits require fresh approval and get a new receipt
+after prior delivery. Slack deletes withdraw pending holds. Telegram does not
+route these messages to agents, and its ordinary bot API supplies no delete events.
+
+A send into a shared conversation is posted there as the sender's own message; the recipient's agents see it only after the owner approves.
+
 ## Windows data directory
 
 Use `%USERPROFILE%\.forge-hub\data` under the Windows account that runs the
