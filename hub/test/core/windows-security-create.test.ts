@@ -182,8 +182,12 @@ async function dropBackupPrivileges() {
   const adjust = advapi.func(
     "int __stdcall AdjustTokenPrivileges(void *token, int all, void *state, uint32_t size, void *previous, _Out_ uint32_t *length)",
   );
+  const tokenInfo = advapi.func(
+    "int __stdcall GetTokenInformation(void *token, uint32_t kind, void *information, uint32_t size, _Out_ uint32_t *length)",
+  );
   const current = kernel32.func("void * __stdcall GetCurrentProcess()");
   const close = kernel32.func("int __stdcall CloseHandle(void *handle)");
+  const lastError = kernel32.func("uint32_t __stdcall GetLastError()");
   const handle: unknown[] = [null];
   if (!open(current(), 0x28, handle)) throw new Error("OpenProcessToken");
   const names = [
@@ -194,9 +198,28 @@ async function dropBackupPrivileges() {
   const size = 4 + 12 * names.length;
   const state = Buffer.alloc(size);
   state.writeUInt32LE(names.length, 0);
-  for (const [index, name] of names.entries())
-    if (!lookup(null, name, state.subarray(4 + 12 * index, 12 + 12 * index)))
+  const luids = new Map<string, string>();
+  for (const [index, name] of names.entries()) {
+    const luid = state.subarray(4 + 12 * index, 12 + 12 * index);
+    if (!lookup(null, name, luid))
       throw new Error(`LookupPrivilegeValueW ${name}`);
+    luids.set(name, luid.toString("hex"));
+  }
+  const readStates = () => {
+    const bytes = Buffer.alloc(1024);
+    if (!tokenInfo(handle[0], 3, bytes, bytes.length, [0]))
+      throw new Error("GetTokenInformation TokenPrivileges");
+    const states = new Map<string, number>();
+    for (let index = 0; index < bytes.readUInt32LE(0); index++) {
+      const start = 4 + 12 * index;
+      states.set(
+        bytes.subarray(start, start + 8).toString("hex"),
+        bytes.readUInt32LE(start + 8),
+      );
+    }
+    return states;
+  };
+  const beforeDrop = readStates();
   const previous = Buffer.alloc(size);
   if (!adjust(handle[0], 0, state, size, previous, [0]))
     throw new Error("AdjustTokenPrivileges");
@@ -204,8 +227,21 @@ async function dropBackupPrivileges() {
     `BACKUP PRIVILEGES DISABLED: ${previous.readUInt32LE(0)} were enabled`,
   );
   return () => {
-    adjust(handle[0], 0, previous, 0, null, [0]);
-    close(handle[0]);
+    try {
+      const adjusted = Boolean(adjust(handle[0], 0, previous, 0, null, [0]));
+      const error = Number(lastError());
+      if (!adjusted || error !== 0)
+        throw new Error(`AdjustTokenPrivileges restore ${error}`);
+      const restored = readStates();
+      const changed = names.filter((name) => {
+        const key = luids.get(name)!;
+        return restored.get(key) !== beforeDrop.get(key);
+      });
+      if (changed.length)
+        throw new Error(`privileges not restored: ${changed.join(",")}`);
+    } finally {
+      close(handle[0]);
+    }
   };
 }
 
@@ -635,6 +671,8 @@ type Faults = Partial<Record<Phase, "fail" | "throw">>;
 
 function fake(faults: Faults, clock = { now: 0, step: 0 }, user = sid) {
   const calls: Phase[] = [];
+  let target = "";
+  let staging = "";
   const act = (phase: Phase) => {
     calls.push(phase);
     clock.now += clock.step;
@@ -644,20 +682,39 @@ function fake(faults: Faults, clock = { now: 0, step: 0 }, user = sid) {
   const native = {
     user: () => user,
     read(path: string) {
-      if (!act(win32.basename(path) === "target" ? "target" : "staging"))
-        throw new Error("Injected read failure");
+      if (path !== target) expect(path).toBe(staging);
+      const phase = path === target ? "target" : "staging";
+      if (!act(phase)) throw new Error("Injected read failure");
       return privateDescriptor(sid, true);
     },
-    isDirectory: () => act("exists"),
-    createDirectory: () => act("create"),
-    move: () => act("move"),
-    removeDirectory: () => act("remove"),
+    isDirectory(path: string) {
+      expect(path).toBe(win32.dirname(target));
+      return act("exists");
+    },
+    createDirectory(path: string, descriptor: Buffer) {
+      expect(win32.dirname(path)).toBe(win32.dirname(target));
+      expect(win32.basename(path)).toMatch(/^\.forge-private-[0-9a-f]{32}$/);
+      expect(descriptor).toEqual(privateDescriptor(user, true));
+      staging = path;
+      return act("create");
+    },
+    move(source: string, destination: string) {
+      expect([source, destination]).toEqual([staging, target]);
+      return act("move");
+    },
+    removeDirectory(path: string) {
+      expect(path).toBe(staging);
+      return act("remove");
+    },
   } as unknown as Creator;
-  const run = (end = 100, target = "C:\\parent\\target") =>
-    createPrivateWindowsDirectory(native, target, {
+  const run = (end = 100, requested = "C:\\parent\\target") => {
+    target = requested;
+    staging = "";
+    return createPrivateWindowsDirectory(native, target, {
       end,
       now: () => clock.now,
     });
+  };
   return { calls, run };
 }
 
@@ -809,11 +866,8 @@ test(
     console.log(JSON.stringify(results));
     expect(results).toEqual(nonCanonical.map(([name]) => [name, "refused", 0]));
     expect(run()).toBe("refused");
-    delete faults.create;
-    expect([run(), run(100, "\\\\server\\share\\target")]).toEqual([
-      "private",
-      "private",
-    ]);
+    expect(fake({}).run()).toBe("private");
+    expect(fake({}).run(100, "\\\\server\\share\\target")).toBe("private");
   },
   timeout,
 );
@@ -827,6 +881,7 @@ function fileFake(
   clock = { now: 0, step: 0 },
 ) {
   const calls: FilePhase[] = [];
+  let target = "";
   let written = false;
   const act = (phase: FilePhase) => {
     calls.push(phase);
@@ -838,13 +893,19 @@ function fileFake(
     directory ? "parent" : written ? "verify" : "owner";
   const native = {
     user: () => act("user") && sid,
-    read: (_path: string, directory: boolean) =>
-      privateDescriptor(act(read(directory)) ? sid : other, directory),
-    createFile() {
+    read(path: string, directory: boolean) {
+      expect(path).toBe(directory ? win32.dirname(target) : target);
+      return privateDescriptor(act(read(directory)) ? sid : other, directory);
+    },
+    createFile(path: string, descriptor: Buffer) {
+      expect(path).toBe(target);
+      expect(descriptor).toEqual(privateDescriptor(sid, false));
       written = true;
       return act("create");
     },
-    setSecurity() {
+    setSecurity(path: string, descriptor: Buffer) {
+      expect(path).toBe(target);
+      expect(descriptor).toEqual(privateDescriptor(sid, false));
       written = true;
       return act("set");
     },
@@ -852,8 +913,12 @@ function fileFake(
   const run = (
     operation: "create-file" | "harden-file",
     end = 100,
-    target = "C:\\parent\\target",
-  ) => creators[operation](native, target, { end, now: () => clock.now });
+    requested = "C:\\parent\\target",
+  ) => {
+    target = requested;
+    written = false;
+    return creators[operation](native, target, { end, now: () => clock.now });
+  };
   return { calls, run };
 }
 
@@ -949,10 +1014,10 @@ test(
     expect(results).toEqual(
       nonCanonical.map(([name]) => [name, "refused", "refused", 0]),
     );
-    expect([run("create-file"), run("harden-file")]).toEqual([
-      "private",
-      "private",
-    ]);
+    expect([
+      fileFake({}).run("create-file"),
+      fileFake({}).run("harden-file"),
+    ]).toEqual(["private", "private"]);
   },
   timeout,
 );
