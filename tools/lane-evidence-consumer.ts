@@ -3,6 +3,7 @@ import observationSchema from "../src/blocks/check/schemas/pr-state.output.json"
 import { validateDeclaredWorkRecord } from "../src/blocks/work/state-families.ts";
 import { validateWithSchema } from "../src/contract/schema.ts";
 import {
+  validateLeaseHolder,
   validateLeaseRecord,
   validateStateRecord,
 } from "../src/generated/validators.ts";
@@ -16,6 +17,17 @@ import type {
 } from "./lane-step-contract.ts";
 import { StepFailure } from "./lane-step-runtime.ts";
 import type { openStepRuntime } from "./lane-step-runtime.ts";
+
+const reserveRefusals = new Set([
+  "INPUT_INVALID",
+  "INPUT_CONFLICT",
+  "NOT_FOUND",
+  "CONTEXT_MISSING",
+  "LEASE_NOT_HELD",
+  "LEASE_EXPIRED",
+  "LEASE_STALE",
+  "REVISION_CONFLICT",
+]);
 
 export async function consumeEvidence(
   { issue, ...binding }: LaneStepContext,
@@ -114,10 +126,16 @@ export async function consumeEvidence(
     await sampleLocal();
     reserveSent = true;
     const pending = await write("reserve");
+    const writer = validateLeaseHolder(pending.value.holder);
     if (
       pending.value.phase !== "reserved" ||
-      !same(pending.value.holder, holder) ||
-      !same(pending.updatedBy, holder.actor) ||
+      !writer.ok ||
+      writer.value.session.id !== holder.session.id ||
+      (holder.session.device === undefined
+        ? !same(writer.value.actor, holder.actor)
+        : writer.value.session.device !== holder.session.device) ||
+      !same(pending.updatedBy, writer.value.actor) ||
+      !same(pending.updatedBy, runtime.actor) ||
       Object.entries(expected).some(
         ([name, value]) => pending.value[name] !== value,
       )
@@ -151,7 +169,7 @@ export async function consumeEvidence(
     const result = "observed";
     const settled = await write("settle", result);
     if (
-      !same(settled.updatedBy, holder.actor) ||
+      !same(settled.updatedBy, pending.updatedBy) ||
       !same(settled.value, { ...pending.value, phase: "settled", result })
     )
       throw uncertain();
@@ -169,7 +187,11 @@ export async function consumeEvidence(
     const failure = error instanceof StepFailure ? error : undefined;
     const pending =
       reserveSent &&
-      (stage !== "reserve" || failure?.field !== "lane.evidence");
+      !(
+        stage === "reserve" &&
+        failure?.field === "lane.evidence" &&
+        reserveRefusals.has(failure.message)
+      );
     const code =
       failure?.message ??
       (stage === "observe"

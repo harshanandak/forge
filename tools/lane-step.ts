@@ -253,7 +253,7 @@ async function localReads(cwd = process.cwd()) {
   const filter = /^filter[.].+[.](clean|smudge|process|required)$/;
   return {
     open: (context: LaneStepContext, step: ObserveStep) =>
-      openStepRuntime(context, step, proc, git, env),
+      openStepRuntime(context, step, proc, git, env, main),
     lane(issue: string) {
       requireLocal(main);
       return readLane(issue, files);

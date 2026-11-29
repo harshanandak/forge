@@ -1,5 +1,6 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { resolveOutside } from "../src/assembly/providers.ts";
 import checkEntry from "../src/blocks/check/entry.cts";
 import type {
   PullIdentity,
@@ -33,14 +34,24 @@ export async function openStepRuntime(
   port: ProcessPort,
   git: Git,
   host: Record<string, string>,
+  main: string,
 ) {
   const { repository, number } = address;
   const token = process.env.GH_TOKEN || process.env.GITHUB_TOKEN;
+  const config = process.env.GH_CONFIG_DIR;
   const env = {
     ...host,
     GH_HOST: "github.com",
     GH_REPO: repository,
     ...(token ? { GH_TOKEN: token } : {}),
+    ...(config ? { GH_CONFIG_DIR: config } : {}),
+  };
+  const resolveGithub = () =>
+    resolveOutside(port, "gh", host, [main, workspace]);
+  const scopedProcess: ProcessPort = {
+    ...port,
+    resolve: (name, environment) =>
+      name === "gh" ? resolveGithub() : port.resolve(name, environment),
   };
   const { createAssembly, localCall } = await import("#built-assembly");
   const { dispatch } = await import("#built-dispatch");
@@ -48,7 +59,7 @@ export async function openStepRuntime(
     root: workspace,
     deviceRoot: process.env.FORGE_DEVICE_ROOT ?? join(homedir(), ".forge"),
     oneShot: true,
-    providers: { env },
+    providers: { env, gitEnv: host, processPort: scopedProcess },
   });
   const catalog = assembly.catalog;
   const local = localCall(assembly);
@@ -58,6 +69,7 @@ export async function openStepRuntime(
   };
   return {
     number,
+    actor: local.context?.actor,
     close: () => assembly.close(),
     async call(declared: Native, input: object) {
       const block = declared === "pr.state" ? "forge/check" : "forge/work";
@@ -84,13 +96,13 @@ export async function openStepRuntime(
         const argv = ["remote", "get-url", ...flags, "--all", "origin"];
         const url = await git(workspace, ...argv);
         const remote =
-          /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([^\s]+?)(?:\.git)?$/i.exec(
+          /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([^/\s]+\/[^/\s]+?)(?:\.git)?\/?$/i.exec(
             url.trimEnd(),
           )?.[1];
         if (remote?.toLowerCase() !== repository)
           throw new StepFailure("pr.origin", "PR_IDENTITY_MISMATCH");
       }
-      const executable = port.resolve("gh", env);
+      const executable = resolveGithub();
       if (executable.kind !== "resolved")
         throw new StepFailure("pr", "UNAVAILABLE");
       const reply = await port.run(executable, address.argv, {

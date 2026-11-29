@@ -160,6 +160,8 @@ export interface ProviderOptions {
   readonly supervision?: SupervisionOptions;
   readonly maxFileBytes?: number;
   readonly env?: Readonly<Record<string, string>>;
+  readonly gitEnv?: Readonly<Record<string, string>>;
+  readonly processPort?: ProcessPort;
 }
 type DeadlineScope = ServiceScope & { readonly deadlineNow?: () => number };
 export interface AssemblyProviders {
@@ -548,7 +550,7 @@ function gitOptions(options: ProviderOptions) {
         }
       },
     },
-    env: hostEnv(options),
+    env: options.gitEnv ?? hostEnv(options),
     timeoutMs: 10000,
     maxOutputBytes: 16384,
   };
@@ -707,6 +709,7 @@ export function createAssemblyProviders(
   const env = hostEnv(options);
   const port =
     suppliedProcess ??
+    options.processPort ??
     createProcessPort({
       supervision: options.supervision ?? CLEANUP,
     });
