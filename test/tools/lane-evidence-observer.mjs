@@ -53,21 +53,14 @@ if (process.platform === "win32") {
       const loaded = nextLoad(url, context);
       if (!url.endsWith("/adapters/process/windows-launch.js")) return loaded;
       const source = Buffer.from(loaded.source).toString();
-      const exported = "export function launchInJob(";
-      if (!source.includes(exported))
+      const signature = "export function launchInJob(plan, job, options) {";
+      if (!source.includes(signature))
         throw new Error("Missing native launch boundary");
-      const boundary = source.replace(exported, "function launchInJob(");
+      const trace =
+        'globalThis[Symbol.for("forge.test.evidence-observer")](plan.file, plan.args);';
       return {
         ...loaded,
-        source:
-          boundary +
-          `
-export function observedLaunch(plan, ...rest) {
-  globalThis[Symbol.for("forge.test.evidence-observer")](plan.file, plan.args);
-  return launchInJob(plan, ...rest);
-}
-export { observedLaunch as launchInJob };
-`,
+        source: source.replace(signature, signature + "\n" + trace),
       };
     },
   });
@@ -75,6 +68,12 @@ export { observedLaunch as launchInJob };
 
 if (process.env.FORGE_EVIDENCE_OBSERVER_PROBE === "1") {
   const { runProcess } = await import("../../dist/src/adapters/process/run.js");
+  const supervision = {
+    cleanupTimeoutMs: 5_000,
+    pollIntervalMs: 25,
+    drainTimeoutMs: 250,
+    maxConcurrent: 1,
+  };
   const result = await runProcess(
     process.execPath,
     ["--version"],
@@ -85,6 +84,7 @@ if (process.env.FORGE_EVIDENCE_OBSERVER_PROBE === "1") {
       maxOutputBytes: 1_024,
     },
     process.platform,
+    { supervision },
   );
   if (
     result.exitCode !== 0 ||
