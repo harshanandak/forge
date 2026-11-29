@@ -3,7 +3,7 @@ import type {
   ConsumeResult,
   InspectRefusal,
   InspectRequest,
-  ObserveStep,
+  EvidenceStep,
 } from "./lane-step-contract.ts";
 import type { InspectReads } from "./lane-step.ts";
 
@@ -22,9 +22,9 @@ type Verify = (
 export async function consumeBrief(
   input: unknown,
   verify: Verify,
-  observe: (
+  act: (
     request: PreflightRequest,
-    step: ObserveStep,
+    step: EvidenceStep,
   ) => Promise<ConsumeResult>,
 ): Promise<ConsumeResult> {
   const request = parseConsumeRequest(input);
@@ -37,7 +37,8 @@ export async function consumeBrief(
   };
   switch (request.step.kind) {
     case "ci-observe":
-      return observe(checked, request.step);
+    case "gate":
+      return act(checked, request.step);
     case "verify-brief": {
       const result = await verify(checked);
       return "status" in result

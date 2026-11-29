@@ -71,7 +71,39 @@
     },
     "lane.evidence": {
       "title": "Reserve or settle lane evidence",
-      "summary": "Use the held issue lease and expected evidence revision. Read accepted evidence through lane show.",
+      "summary": "Use the held issue lease and expected evidence revision. Reserve forbids reservation and result. Settle requires both and a result matching kind. Read accepted evidence through lane show.",
+      "examples": [
+        {
+          "input": {
+            "id": "demo-1",
+            "workspace": "/project/.worktrees/example",
+            "branch": "feat/example",
+            "head": "0123456789012345678901234567890123456789",
+            "digest": "sha256:0123456789012345678901234567890123456789012345678901234567890123",
+            "pr": "https://github.com/example/project/pull/7",
+            "generation": 1,
+            "expectRevision": 1,
+            "transition": "settle",
+            "kind": "gate",
+            "reservation": 1,
+            "result": "PASS"
+          }
+        },
+        {
+          "input": {
+            "id": "demo-1",
+            "workspace": "/project/.worktrees/example",
+            "branch": "feat/example",
+            "head": "0123456789012345678901234567890123456789",
+            "digest": "sha256:0123456789012345678901234567890123456789012345678901234567890123",
+            "pr": "https://github.com/example/project/pull/7",
+            "generation": 1,
+            "expectRevision": 0,
+            "transition": "reserve",
+            "kind": "gate"
+          }
+        }
+      ],
       "description": "A pending reservation stays pending until matching settlement. Reconcile an uncertain result before taking further action."
     },
     "lane.record": {

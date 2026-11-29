@@ -8,9 +8,11 @@ import type {
 } from "../src/blocks/check/types.ts";
 import { validateResultEnvelope } from "../src/generated/validators.ts";
 import type { ProcessPort } from "../src/ports/process.ts";
-import type { LaneStepContext, ObserveStep } from "./lane-step-contract.ts";
+import { record } from "../src/surface/dispatch.ts";
+import type { EvidenceStep, LaneStepContext } from "./lane-step-contract.ts";
 
-type Native = "issue.show" | "lane.show" | "lane.evidence" | "pr.state";
+type Native =
+  "issue.show" | "lane.show" | "lane.evidence" | "pr.state" | "check.gate";
 type Git = (cwd: string, ...args: string[]) => Promise<string>;
 const { matchPullIdentity } = checkEntry as unknown as {
   matchPullIdentity: (
@@ -30,7 +32,7 @@ export class StepFailure extends Error {
 
 export async function openStepRuntime(
   { workspace, branch, head }: LaneStepContext,
-  { address, generation }: ObserveStep,
+  { address, generation }: EvidenceStep,
   port: ProcessPort,
   git: Git,
   host: Record<string, string>,
@@ -74,7 +76,10 @@ export async function openStepRuntime(
     actor: local.context?.actor,
     close: () => assembly.close(),
     async call(declared: Native, input: object) {
-      const block = declared === "pr.state" ? "forge/check" : "forge/work";
+      const block =
+        declared === "pr.state" || declared === "check.gate"
+          ? "forge/check"
+          : "forge/work";
       const matches = catalog
         .list()
         .filter(
@@ -94,9 +99,15 @@ export async function openStepRuntime(
       );
       if (!result.ok || result.value.op !== operation.op)
         throw new Error("Incomplete native reply");
-      if (!result.value.ok)
-        throw new StepFailure(declared, result.value.error.code);
-      return result.value.result;
+      const { value } = result;
+      if (value.ok) return value.result;
+      if (
+        declared === "check.gate" &&
+        value.error.code === "CHECK_GATE_REFUSED" &&
+        record(value.result)?.verdict === "REFUSED"
+      )
+        return value.result;
+      throw new StepFailure(declared, value.error.code);
     },
     async checkPr() {
       for (const flags of [[], ["--push"]]) {

@@ -33,5 +33,13 @@ on readback before returning the observation. Git and GitHub are sampled again
 at the effect and handback boundaries. Those samples cannot join the owner's
 transaction. Uncertain writes require reconciliation. Native cloud or local
 authority refusals retain their codes with lane-step exit 2.
-Run `bun run build` before using `ci-observe` from a source checkout. It loads
-the built native assembly and its packaged block entries for the observation.
+
+`gate` uses the same lifecycle and spends one review round. It runs
+`check.gate` for the pinned PR using the configured receipts, checks, reviews,
+threads and door rules. A matching PASS returns merge-ready only after
+settlement, complete readback and fresh authority samples. Complete refusals
+settle as FAIL or INCOMPLETE. An unknown result leaves the reservation pending.
+The lead rechecks the exact head before its separate merge.
+
+Run `bun run build` before using these actions from a source checkout. They
+load the built native assembly and its packaged block entries.
