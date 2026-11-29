@@ -606,9 +606,18 @@ for (const row of [
           ),
         );
       }
-      for (const root of [f.target, join(f.project, "lane")]) {
-        if (root !== f.target)
-          mkdirSync(join(root, ".git"), { recursive: true });
+      const nestedClone = join(f.project, "lane");
+      for (const root of [f.project, f.target, nestedClone]) {
+        if (root === nestedClone) {
+          mkdirSync(root);
+          const result = spawnSync(gitExecutable(), ["init", "--quiet"], {
+            cwd: root,
+            encoding: "utf8",
+            windowsHide: true,
+            timeout: 10_000,
+          });
+          expect(result.status, result.stderr).toBe(0);
+        }
         const config = join(root, ".forge");
         mkdirSync(config, { recursive: true });
         writeFileSync(join(config, "config.yaml"), WORK);

@@ -80,8 +80,12 @@ async function openCloud(
   const checkout = join(work, "project");
   // A nested call: the assembly runs from a folder inside the checkout, whose root holds .git.
   const root = options.nested === true ? join(checkout, "pkg") : checkout;
-  if (options.nested === true)
-    mkdirSync(join(checkout, ".git"), { recursive: true });
+  if (options.nested === true) {
+    for (const dir of ["objects", "refs"])
+      mkdirSync(join(checkout, ".git", dir), { recursive: true });
+    writeFileSync(join(checkout, ".git/HEAD"), "ref: refs/heads/main\n");
+    writeFileSync(join(checkout, ".git/config"), "[core] bare = false\n");
+  }
   mkdirSync(join(checkout, ".forge"), { recursive: true });
   const home = join(work, "home");
   const deviceRoot = join(work, "device");

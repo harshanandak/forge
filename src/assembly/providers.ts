@@ -19,10 +19,13 @@ import {
 import { createRunnerOutput } from "../adapters/runner-output/index.ts";
 import {
   checkoutScopeRoot as gitCheckoutScopeRoot,
+  gitAuthorityLayout,
   mainCheckoutPath,
   nearestCheckoutRoot,
   originRepositoryName,
+  sameStorePath,
 } from "../adapters/vcs-git/index.ts";
+import { nodeConfigFiles } from "../adapters/fs/index.ts";
 import type { DetectionObservation } from "../generated/types.ts";
 import type { RunnerOutputPort } from "../ports/runner-output.ts";
 import type { SupervisionOptions } from "../adapters/process/supervision.ts";
@@ -567,6 +570,35 @@ export function projectManifestRoot(root: string): string {
   return nearestCheckoutRoot(root) ?? root;
 }
 
+export function projectAuthorityRoots(
+  root: string,
+  stateRoot?: string,
+): ReturnType<typeof gitAuthorityLayout> {
+  try {
+    const layout = gitAuthorityLayout(root, (base, path) => {
+      const bytes = nodeConfigFiles(base, { strict: true }).read(path, 4_096);
+      return (
+        bytes &&
+        new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes)
+      );
+    });
+    if (stateRoot !== undefined && !sameStorePath(layout.store, stateRoot))
+      throw new Error(
+        "Git authority changed after state location was selected",
+      );
+    return layout;
+  } catch {
+    throw new ForgeFailure({
+      code: "CONTEXT_MISSING",
+      message:
+        "Cannot verify the checkout that owns this project's shared state.",
+      retry: "never",
+      repair:
+        "Check the Git worktree metadata and reopen Forge from the checkout.",
+    });
+  }
+}
+
 /** The nearest checkout's shared root for device scope fallback; undefined outside git. */
 export function checkoutScopeRoot(
   root: string,
@@ -736,14 +768,19 @@ export function createAssemblyProviders(
               refuse("EFFECT_UNDECLARED", `Cloud login requires ${effect}`);
           if (options.deviceRoot === undefined)
             refuse("UNAVAILABLE", "Cloud login requires a device folder");
+          const { checkout, shared } = projectAuthorityRoots(root);
+          if (checkout !== shared)
+            refuse(
+              "CONTEXT_MISSING",
+              "Run forge auth login from the main checkout that owns the shared state.",
+            );
           // Loaded here, so only a login pays for the cloud client. The refusals above stay synchronous.
           const deviceRoot = options.deviceRoot;
           return loadCloudLogin().then(({ createCloudLogin }) => {
             // The load takes time, and a cancelled or expired call must not read or write device files.
             active(scope);
             return createCloudLogin({
-              // The checkout root, so a call from a nested folder reads and writes the same files.
-              root: projectManifestRoot(root),
+              root: checkout,
               home: env.HOME ?? env.USERPROFILE,
               deviceRoot,
               env,

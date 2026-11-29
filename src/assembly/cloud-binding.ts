@@ -10,7 +10,7 @@ import {
 } from "./cloud-profile.ts";
 import type { PrivateFiles } from "../ports/private-files.ts";
 import { readProjectManifest } from "./project-manifest.ts";
-import { projectManifestRoot } from "./providers.ts";
+import { projectAuthorityRoots } from "./providers.ts";
 
 export type CloudBindingState =
   | { readonly kind: "unbound" }
@@ -24,12 +24,7 @@ export type CloudBindingState =
 const refuse = (code: string, message: string) =>
   new ForgeFailure({ code, message, retry: "never" });
 
-export function cloudBinding(
-  root: string,
-  home: string | undefined,
-  native?: () => PrivateFiles,
-): CloudBindingState {
-  const base = projectManifestRoot(root);
+function readAuthority(base: string) {
   try {
     resolveIn(base, ".forge/state.sqlite", "keep");
   } catch (error) {
@@ -49,6 +44,31 @@ export function cloudBinding(
         "INPUT_CONFLICT",
         ".forge/cloud.json belongs to a different project identity",
       );
+  }
+  return { binding, manifest };
+}
+
+export function cloudBinding(
+  root: string,
+  home: string | undefined,
+  native?: () => PrivateFiles,
+  stateRoot?: string,
+): CloudBindingState {
+  const { checkout, shared } = projectAuthorityRoots(root, stateRoot);
+  const { binding, manifest } = readAuthority(shared);
+  if (checkout !== shared) {
+    const local = readAuthority(checkout);
+    if (
+      (local.manifest && local.manifest.id !== manifest?.id) ||
+      (local.binding &&
+        JSON.stringify(local.binding) !== JSON.stringify(binding))
+    )
+      throw refuse(
+        "INPUT_CONFLICT",
+        "Linked checkout authority disagrees with its shared checkout",
+      );
+  }
+  if (binding !== undefined) {
     const { identity, origin, project } = binding;
     return { kind: "bound", identity, origin, project };
   }

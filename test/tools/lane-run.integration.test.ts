@@ -1278,14 +1278,17 @@ test("bound runner refuses run, resume and detached auto before any provider spa
     const f = roleFixture();
     const root =
       site === "caller" ? f.caller : join(f.main, ".worktrees", "one");
-    writeFileSync(
-      join(root, ".forge", "project.json"),
-      JSON.stringify({ schema: 1, id: bindingFor().identity }),
-    );
-    writeFileSync(
-      join(root, ".forge", "cloud.json"),
-      JSON.stringify(bindingFor()),
-    );
+    for (const checkout of [f.main, root]) {
+      mkdirSync(join(checkout, ".forge"), { recursive: true });
+      writeFileSync(
+        join(checkout, ".forge", "project.json"),
+        JSON.stringify({ schema: 1, id: bindingFor().identity }),
+      );
+      writeFileSync(
+        join(checkout, ".forge", "cloud.json"),
+        JSON.stringify(bindingFor()),
+      );
+    }
     for (const extra of [[], ["--resume", "fixture-session"]]) {
       const result = await f.runRole("builder", extra);
       expect(result.code, site).toBe(1);
@@ -1547,14 +1550,17 @@ test("bound runner refuses run, resume and detached auto before any provider spa
   }
   const display = roleFixture(),
     attached = join(display.main, ".worktrees/one");
-  writeFileSync(
-    join(attached, ".forge/project.json"),
-    JSON.stringify({ schema: 1, id: bindingFor().identity }),
-  );
-  writeFileSync(
-    join(attached, ".forge/cloud.json"),
-    JSON.stringify(bindingFor()),
-  );
+  for (const checkout of [display.main, attached]) {
+    mkdirSync(join(checkout, ".forge"), { recursive: true });
+    writeFileSync(
+      join(checkout, ".forge/project.json"),
+      JSON.stringify({ schema: 1, id: bindingFor().identity }),
+    );
+    writeFileSync(
+      join(checkout, ".forge/cloud.json"),
+      JSON.stringify(bindingFor()),
+    );
+  }
   const registry = join(display.main, ".git/forge-lanes.json");
   writeFileSync(
     registry,
