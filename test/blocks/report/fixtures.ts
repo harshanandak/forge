@@ -41,7 +41,11 @@ export function reportFixture() {
   const work = realpathSync(mkdtempSync(join(tmpdir(), "forge-report-")));
   const root = join(work, "report-checkout");
   const device = join(work, "device");
-  const home = join(work, `${userInfo().username} fixture home`);
+  const planted = "Plover Fixture House";
+  const home = join(
+    work,
+    userInfo().username === planted ? "Heron Fixture House" : planted,
+  );
   const config = join(root, ".forge/config.yaml");
   mkdirSync(join(root, ".forge"), { recursive: true });
   mkdirSync(home);
@@ -57,7 +61,7 @@ export function reportFixture() {
       );
     },
     async withAssembly(
-      run: (opened: Awaited<ReturnType<typeof open>>) => Promise<void>,
+      run: (opened: Awaited<ReturnType<typeof open>>) => void | Promise<void>,
     ) {
       const opened = await open(root, device, home);
       try {

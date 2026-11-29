@@ -879,6 +879,46 @@ test("config show reports unavailable trust before invalid config and recovers i
   }
 }, 110_000);
 
+test("an unavailable report reservation leaves unrelated commands unknown", () => {
+  const root = mkdtempSync(join(tmpdir(), "forge-config-report-"));
+  try {
+    mkdirSync(join(root, ".forge"));
+    writeFileSync(
+      join(root, ".forge/config.yaml"),
+      "schemaVersion: forge.config/1\nblocks:\n  feedback:\n    source: {path: ./missing}\n    rename: {feedback: report}\n",
+    );
+    const bin = resolve(import.meta.dirname, "../../dist/bin/forge.js");
+    const budget = spawnBudget(30_000);
+    const call = (args: string[], status: number) =>
+      JSON.parse(
+        budget.run(
+          "forge " + args.join(" "),
+          "node",
+          [bin, ...args],
+          {
+            cwd: root,
+            env: { ...process.env, FORGE_DEVICE_ROOT: join(root, "device") },
+          },
+          status,
+        ).stdout,
+      ) as ResultEnvelope;
+    const unknown = call(["feedback", "create"], 3);
+    expect(unknown).toMatchObject({
+      ok: false,
+      error: { code: "UNKNOWN_COMMAND", retry: "never" },
+    });
+    if (unknown.ok) throw Error("Expected unknown command");
+    expect(unknown.error).not.toHaveProperty("reconcileWith");
+    expect(call(["config", "show"], 6)).toMatchObject({
+      ok: false,
+      error: { code: "INPUT_INVALID" },
+      result: { valid: false },
+    });
+  } finally {
+    removeQuietly(root);
+  }
+}, 30_000);
+
 test("affected check counterfactuals still fail on the built artifact", () => {
   const repo = resolve(import.meta.dirname, "../..");
   const root = mkdtempSync(join(tmpdir(), "forge-config-counterfactual-"));

@@ -1,5 +1,9 @@
 import { expect, test } from "bun:test";
-import { readFileSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, unlinkSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { reserveConfiguredReports } from "../../../src/assembly/report-reservation.ts";
+import { firstPartyBlocks } from "../../../src/assembly/first-party.ts";
+import { spawnBudget } from "../../spawn-budget.ts";
 import {
   admitFeedback,
   feedbackBlock,
@@ -31,5 +35,117 @@ test("a renamed block still owns report.create after its directory is deleted", 
       retry: "reconcile_first",
       reconcileWith: "config.show",
     });
+    const run = spawnBudget(20_000).run(
+      "forge report create",
+      "node",
+      [
+        resolve(import.meta.dirname, "../../../dist/bin/forge.js"),
+        "report",
+        "create",
+      ],
+      {
+        cwd: fixture.root,
+        env: { ...process.env, FORGE_DEVICE_ROOT: fixture.device },
+      },
+      1,
+    );
+    expect(JSON.parse(run.stdout)).toMatchObject({
+      ok: false,
+      error: {
+        code: "PROVIDER_MISSING",
+        retry: "reconcile_first",
+        reconcileWith: "config.show",
+      },
+    });
+    expect(run.stdout).toContain("blocks.feedback.source");
+    expect(run.stderr).toBe("");
+    expect(readFileSync(fixture.config)).toEqual(before);
+    expect(existsSync(join(fixture.device, "records.sqlite"))).toBe(false);
+    expect(existsSync(join(fixture.root, ".forge/state.sqlite"))).toBe(false);
+  });
+}, 30_000);
+
+test("an unavailable entry keeps its readable renamed declaration and exact verb", async () => {
+  using fixture = reportFixture();
+  const folder = stageFeedback(fixture.root);
+  fixture.configure({ feedback: feedbackBlock });
+  unlinkSync(join(folder, "index.cjs"));
+  await fixture.withAssembly(async ({ assembly, cli }) => {
+    expect(assembly.catalog.diagnose?.("report.create")).toMatchObject({
+      code: "PROVIDER_MISSING",
+      reconcileWith: "config.show",
+    });
+    expect(assembly.catalog.diagnose?.("report.typo")).toBeUndefined();
+    expect(assembly.catalog.diagnose?.("feedback.create")).toBeUndefined();
+    expect((await cli(["report", "typo"])).envelope).toMatchObject({
+      ok: false,
+      error: { code: "UNKNOWN_COMMAND" },
+    });
+  });
+}, 30_000);
+
+test("a configured CLI alias owns its report command until configuration renames it", async () => {
+  using fixture = reportFixture();
+  const folder = stageFeedback(fixture.root, true);
+  await fixture.withAssembly(async ({ assembly, cli, call }) => {
+    await admitFeedback(call);
+    const args = ["--name", "World"];
+    expect((await cli(["report", "create", ...args])).envelope).toMatchObject({
+      ok: true,
+      op: "feedback.create",
+    });
+    unlinkSync(join(folder, "index.cjs"));
+    expect(assembly.catalog.diagnose?.("report.create")).toMatchObject({
+      code: "PROVIDER_MISSING",
+      reconcileWith: "config.show",
+    });
+    fixture.configure({
+      feedback: { ...feedbackBlock, rename: { feedback: "suggestion" } },
+    });
+    expect(assembly.catalog.diagnose?.("report.create")).toBeUndefined();
+    expect(assembly.catalog.diagnose?.("suggestion.create")).toMatchObject({
+      code: "PROVIDER_MISSING",
+      reconcileWith: "config.show",
+    });
+  });
+}, 30_000);
+
+test("removing a configuration-only rename releases ownership on the same assembly", async () => {
+  using fixture = reportFixture();
+  fixture.configure({ feedback: feedbackBlock });
+  await fixture.withAssembly(({ assembly }) => {
+    expect(assembly.catalog.diagnose?.("report.create")?.code).toBe(
+      "PROVIDER_MISSING",
+    );
+    fixture.configure({ feedback: { source: feedbackBlock.source } });
+    expect(assembly.catalog.unavailable()).toHaveLength(1);
+    expect(assembly.catalog.diagnose?.("report.create")).toBeUndefined();
+  });
+}, 30_000);
+
+test("explicit report opt-out still reserves the noun without registering a command", async () => {
+  using fixture = reportFixture();
+  const blocks = {
+    report: { source: { path: "./absent" }, enabled: false },
+    disabledBuiltin: { source: { builtin: "forge/report" }, enabled: false },
+    collision: {
+      source: { path: "./absent" },
+      rename: { feedback: "report-local" },
+    },
+    "report-instance": { source: { path: "./absent" } },
+  };
+  const reserved = reserveConfiguredReports(blocks);
+  expect([...reserved]).toEqual([
+    ["report", new Set(["report", "disabledBuiltin"])],
+    ["report-local", new Set(["collision"])],
+  ]);
+  fixture.configure({ report: blocks.report });
+  await fixture.withAssembly(({ assembly }) => {
+    expect(firstPartyBlocks["forge/report"]).toBeUndefined();
+    expect(
+      assembly.catalog.list().some(({ op }) => op === "report.create"),
+    ).toBe(false);
+    expect(assembly.catalog.unavailable()).toEqual([]);
+    expect(assembly.catalog.diagnose?.("report.create")).toBeUndefined();
   });
 }, 30_000);
