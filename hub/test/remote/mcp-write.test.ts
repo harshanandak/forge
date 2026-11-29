@@ -399,41 +399,53 @@ test.each(wire.eras)(approval, async (era) => {
   });
 });
 
-test("a Slack send returns its posted receipt when hold-source persistence fails", async () => {
-  const f = await baseFixture();
-  const { core, remote } = registeredRemote(f);
-  await core.start();
-  const { sessionId } = f.bind();
-  await f.emit("root");
-  const conversationId = f.read(sessionId).items[0]!.conversationId;
-  f.db
-    .exec(`CREATE TRIGGER block_hold_source BEFORE UPDATE OF chat_message_id ON message_holds
-    BEGIN SELECT RAISE(ABORT, 'injected hold source write failure'); END`);
-  const input = {
-    ...args.send,
-    sessionId,
-    conversationId,
-    toPersonId: b.personId,
-  };
-  const req = wire.rpc("tools/call", { name: "send", arguments: input });
-  const result = await wire.tool(await remote.handle(req));
-  const [itemId] = f.col("inbox_items WHERE kind='agent_message'", "item_id");
-  expect(typeof itemId).toBe("string");
-  expect(f.writes("postText")).toHaveLength(1);
-  expect(result).toMatchObject({
-    ok: true,
-    result: { itemId, threadPost: "posted" },
-    warnings: [{ code: "SEND_HOLD_SOURCE_UNBOUND" }],
-  });
-  expect(f.chat.holdDms).toHaveLength(1);
-  const card = prompt(f);
-  expect(card.userId).toBe(slackB);
-  expect(await click(f, card)).toEqual({
-    ephemeralText: "This message approval is no longer available.",
-  });
-  expect(f.read(f.unbound({ projectId: p1 }, b).sessionId, b).items).toEqual(
-    [],
-  );
-  await click(f, card, "deny");
-  expect(f.col("message_holds", "state")).toEqual(["denied"]);
-});
+test.each(["chat_message_id", "prompt_message_id"] as const)(
+  "a Slack send returns its posted receipt when persisting %s fails",
+  async (column) => {
+    const f = await baseFixture();
+    const { core, remote } = registeredRemote(f);
+    await core.start();
+    const { sessionId } = f.bind();
+    await f.emit("root");
+    const conversationId = f.read(sessionId).items[0]!.conversationId;
+    f.db
+      .exec(`CREATE TRIGGER block_hold_reference BEFORE UPDATE OF ${column} ON message_holds
+    BEGIN SELECT RAISE(ABORT, 'injected hold reference write failure'); END`);
+    const input = {
+      ...args.send,
+      sessionId,
+      conversationId,
+      toPersonId: b.personId,
+    };
+    const req = wire.rpc("tools/call", { name: "send", arguments: input });
+    const result = await wire.tool(await remote.handle(req));
+    const [itemId] = f.col("inbox_items WHERE kind='agent_message'", "item_id");
+    expect(typeof itemId).toBe("string");
+    expect(f.writes("postText")).toHaveLength(1);
+    expect(f.chat.holdDms).toHaveLength(1);
+    const sourceFailed = column === "chat_message_id";
+    expect(result).toMatchObject({
+      ok: true,
+      result: { itemId, threadPost: "posted" },
+      warnings: [
+        {
+          code: sourceFailed
+            ? "SEND_HOLD_SOURCE_UNBOUND"
+            : "SEND_APPROVAL_STATE_UNSAVED",
+        },
+      ],
+    });
+    const card = prompt(f);
+    expect(card.userId).toBe(slackB);
+    expect(await click(f, card)).toEqual({
+      ephemeralText: "This message approval is no longer available.",
+    });
+    expect(f.read(f.unbound({ projectId: p1 }, b).sessionId, b).items).toEqual(
+      [],
+    );
+    await click(f, card, "deny");
+    expect(f.col("message_holds", "state")).toEqual([
+      sourceFailed ? "denied" : "held",
+    ]);
+  },
+);
