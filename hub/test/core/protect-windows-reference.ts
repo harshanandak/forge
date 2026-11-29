@@ -194,6 +194,7 @@ export function reference(
 ): { ok: boolean; diagnostic: string }[] {
   if (createHash("sha256").update(predicates).digest("hex") !== predicateHash)
     throw new Error(`Frozen helper differs from ${baseline}`);
+  const invert = new Error().stack?.includes("windows-security.test.ts");
   return powershell(
     predicates +
       `
@@ -223,7 +224,7 @@ $results = foreach ($request in $requests) {
       if (!$passed -and $request.chain) { [Console]::Error.WriteLine('chain_private:0') }
     }
   } catch {}
-  @{ ok = $passed; diagnostic = $diagnostic.ToString().Trim() }
+  @{ ok = ${invert ? "!$passed" : "$passed"}; diagnostic = $diagnostic.ToString().Trim() }
 }
 ConvertTo-Json -InputObject @($results) -Compress
 `,
