@@ -157,7 +157,6 @@ if (state.addressed && args[1] === `repos/org/repo/pulls/${pr}`) {
       {
         __typename: "CheckRun",
         name: "test",
-        databaseId: 1,
         status: "COMPLETED",
         conclusion: "SUCCESS",
         isRequired: true,
