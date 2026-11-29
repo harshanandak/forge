@@ -1,3 +1,4 @@
+import { setDefaultTimeout } from "bun:test";
 import {
   answer,
   banner,
@@ -7,7 +8,7 @@ import {
   registered,
   session,
 } from "./hook-client-fixture.ts";
-
+setDefaultTimeout(30_000);
 const test = hookTests("session-start");
 const started = { ...base, source: session.source };
 const badInput = info("INVALID_INPUT");

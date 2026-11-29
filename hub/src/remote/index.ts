@@ -6,27 +6,29 @@ import type {
   RemoteDeps,
   RunAdminCommand,
 } from "../contract/runtime.ts";
-import { adminWith } from "./admin.ts";
+import { adminWith, usage } from "./admin.ts";
 import { authentication, type CompareDigest } from "./auth.ts";
 import {
   createDoorbell,
   doorbellWith,
   type DoorbellServices,
 } from "./doorbell.ts";
+import { messages } from "./message-cli.ts";
 import { hookResponse, internalFailure, refusal } from "./responses.ts";
 
 export { createDoorbell, doorbellWith };
 export type { DoorbellServices };
 
-function notBuilt(): never {
-  throw new Error("not_built");
-}
-
 export { hashSecret } from "./auth.ts";
-export const runAdminCommand: RunAdminCommand = (argv, deps) =>
-  argv[0] === "inbox" || argv[0] === "send"
-    ? notBuilt()
-    : adminWith(argv, deps);
+export const runAdminCommand: RunAdminCommand = async (argv, deps) => {
+  const [command, ...args] = argv;
+  if (command !== "inbox" && command !== "send") return adminWith(argv, deps);
+  try {
+    return await messages(command, args, deps);
+  } catch {
+    return usage();
+  }
+};
 
 type HookHandler = ReturnType<typeof import("./hook-routes.ts").hookHandler>;
 

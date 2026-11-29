@@ -9,7 +9,7 @@ import {
 import type { HubWarning, ToolEnvelope } from "../contract/mcp.ts";
 import type { HubLog } from "../contract/runtime.ts";
 
-const problem = (code: HubErrorCode, pointer?: string) =>
+export const problem = (code: HubErrorCode, pointer?: string) =>
   ({
     ok: false,
     error: {
@@ -20,7 +20,7 @@ const problem = (code: HubErrorCode, pointer?: string) =>
     },
   }) as const;
 
-function envelope<T>(op: HubOp, result: HubResult<T>): ToolEnvelope<T> {
+export function envelope<T>(op: HubOp, result: HubResult<T>): ToolEnvelope<T> {
   return result.ok
     ? { op, ok: true, status: "OK", result: result.value, warnings: [] }
     : { op, ok: false, status: "FAIL", error: result.error, warnings: [] };

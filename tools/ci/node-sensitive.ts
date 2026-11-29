@@ -235,6 +235,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Exercises the shipped Node pre-tool launcher and Windows paths.",
   "hub/test/remote/session-start.integration.test.ts":
     "Exercises the shipped Node session-start launcher.",
+  "hub/test/remote/docs.test.ts":
+    "Checks guide examples containing the Node launcher commands.",
   "hub/test/remote/hook-shared.test.ts":
     "Conservatively follows the shared Node client fixture for its loopback helpers.",
   "hub/test/remote/hook-launchers.integration.test.ts":

@@ -1,11 +1,9 @@
-﻿import { expect, setDefaultTimeout, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { hasSecretPattern } from "../../src/contract/errors.ts";
 
 setDefaultTimeout(5_000);
-const doc = () =>
-  Bun.file(new URL("../../docs/clients.md", import.meta.url))
-    .text()
-    .catch(() => "");
+const guide = Bun.file(new URL("../../docs/clients.md", import.meta.url));
+const doc = () => guide.text().catch(() => "");
 
 test("H23 client guide retains safe setup for all three clients", async () => {
   const source = await doc();

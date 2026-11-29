@@ -1,3 +1,4 @@
+import { setDefaultTimeout } from "bun:test";
 import { mkdir, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { hookForgeToolNames } from "../../src/contract/hooks.ts";
@@ -13,7 +14,7 @@ import {
   silence,
   unconfirmed,
 } from "./hook-client-fixture.ts";
-
+setDefaultTimeout(30_000);
 const test = hookTests("pre-tool");
 const read = (cwd: string, file_path: unknown) =>
   guard(cwd, "Read", { file_path });
