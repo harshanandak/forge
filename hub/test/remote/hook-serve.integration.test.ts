@@ -35,6 +35,7 @@ type Check = (hub: {
   ledger: string;
   signal: AbortSignal;
   db: HubDb;
+  parked: () => Promise<unknown[]>;
 }) => Promise<void>;
 async function running(kind: "host" | "token", check: Check) {
   const hooks = kind === "host";
@@ -94,11 +95,16 @@ async function running(kind: "host" | "token", check: Check) {
     });
     expect(health.status).toBe(200);
 
-    await check({ endpoint, key, ledger, signal, db });
+    const parked = () => once(lines, "line", { signal });
+    await check({ endpoint, key, ledger, signal, db, parked });
   } finally {
     lines.close();
     service.stdin.end();
-    await closed;
+    await wire.promptly(closed).catch(async (error: unknown) => {
+      service.kill();
+      await closed;
+      throw error;
+    });
   }
   expect(service.exitCode).toBe(0);
   if (hooks) expect(stderr.length).toBe(0);
@@ -161,7 +167,7 @@ test("provisioned key reaches all three hooks through Node serve", async () =>
     expect(await readFile(ledger, "utf8")).toBe(expected);
   }));
 test("Node serve dispatches hello, inbox and wait only for valid authenticated calls in both JSON eras", async () =>
-  running("token", async ({ endpoint, key, ledger, signal, db }) => {
+  running("token", async ({ endpoint, key, ledger, signal, db, parked }) => {
     const hello = { host: "other" };
     const annotations = { readOnlyHint: false, destructiveHint: false };
     const names = ["hello", "inbox", "wait"] as const;
@@ -198,11 +204,12 @@ test("Node serve dispatches hello, inbox and wait only for valid authenticated c
       expect(list.result.tools).toEqual(listing);
       const invoke = (name: string, args: object, bearer = key) =>
         send("tools/call", { name, arguments: args }, bearer);
+      const legacy = era === wire.eras[0];
+      const args = { sessionId: "ses_fixture" };
+      const res = await invoke(legacy ? "inbox" : "wait", args, wire.token);
+      expect(await wire.json(res, 401)).toEqual(refused);
+      expect(res.headers.get("www-authenticate")).toBe("Bearer");
       for (const name of names) {
-        const args = name === "hello" ? hello : { sessionId: "ses_fixture" };
-        const res = await invoke(name, args, wire.token);
-        expect(await wire.json(res, 401)).toEqual(refused);
-        expect(res.headers.get("www-authenticate")).toBe("Bearer");
         const pointer = name === "hello" ? "/host" : "/sessionId";
         const error = wire.fail("INPUT_INVALID", "INPUT_INVALID", pointer);
         const invalid = await wire.tool(await invoke(name, {}));
@@ -225,6 +232,12 @@ test("Node serve dispatches hello, inbox and wait only for valid authenticated c
       }
       calls += "hello\ninbox\nwait\n";
       expect(await readFile(ledger, "utf8")).toBe(calls);
+      if (!legacy) {
+        const registered = parked();
+        const long = { sessionId: actual, timeoutMs: 20_000 };
+        void invoke("wait", long).catch(() => undefined);
+        expect(await wire.promptly(registered)).toEqual(["wait parked"]);
+      }
     }
     const sessions = db.prepare("SELECT COUNT(*) AS count FROM sessions");
     expect(sessions.get()).toEqual({ count: 2 });

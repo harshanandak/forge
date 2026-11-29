@@ -6,6 +6,8 @@ import { delivery, refused } from "./inbox.ts";
 type Waiter = {
   person: string;
   session: string;
+  tokenId: string;
+  signal: AbortSignal;
   project?: string;
   wake: () => void;
 };
@@ -14,6 +16,16 @@ export function createWaiters() {
   const pending = new Set<Waiter>();
   return {
     pending,
+    isParked(sessionId: string, current: (tokenId: string) => boolean) {
+      for (const waiter of pending)
+        if (
+          waiter.session === sessionId &&
+          !waiter.signal.aborted &&
+          current(waiter.tokenId)
+        )
+          return true;
+      return false;
+    },
     wake(person: string, project: string, session?: string) {
       let found = false;
       for (const waiter of pending) {
@@ -49,10 +61,11 @@ export function createWait(ctx: CoreContext): HubCore["wait"] {
       const waiter: Waiter = {
         person: caller.person.personId,
         session: input.sessionId,
+        tokenId: caller.tokenId,
+        signal,
         wake,
         ...(project === undefined ? {} : { project }),
       };
-      ctx.waiters.pending.add(waiter);
       try {
         const expired = performance.now() >= end;
         const result = delivery(ctx, caller, input, {
@@ -72,6 +85,7 @@ export function createWait(ctx: CoreContext): HubCore["wait"] {
         if (signal.aborted || expired) return pending;
         const timer = setTimeout(wake, end - performance.now());
         signal.addEventListener("abort", wake, { once: true });
+        ctx.waiters.pending.add(waiter);
         try {
           await promise;
         } finally {

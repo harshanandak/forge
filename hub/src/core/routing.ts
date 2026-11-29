@@ -53,6 +53,14 @@ function target(ctx: CoreContext, chat: Conversation): Session | undefined {
     ctx.deps.now() - current.lastSeenAt <= LIMITS.liveSessionMs
   )
     return compatible;
+  if (
+    compatible &&
+    current.personId === chat.personId &&
+    ctx.waiters.isParked(current.sessionId, (tokenId) =>
+      ctx.store.credentials.isTokenCurrent(tokenId),
+    )
+  )
+    return compatible;
   const newer = sessions
     .sessionsByThread(chat.personId, current.threadId)
     .filter(

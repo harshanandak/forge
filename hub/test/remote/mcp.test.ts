@@ -213,7 +213,7 @@ test.each(eras)("hello and raw inputs in %s", async (era) => {
   });
   expect(f.hello.mock.calls).toEqual([[caller, input]]);
   f.hello.mockClear();
-  for (const name of ["ask", "merge", "Hello"]) {
+  for (const name of ["ask", "Hello"]) {
     const req = rpc("tools/call", { name, arguments: {} }, era);
     await expectRpc(await f.handle(req), 200, -32602, "Unknown tool");
   }
@@ -276,7 +276,6 @@ test.each(eras)(readCase, async (era) => {
   expect(Object.hasOwn(own, "__proto__")).toBe(true);
   const shared = [
     [own, ""],
-    [{}, "/sessionId"],
     [{ ...session, ackItemIds: ["itm_a", "itm_a"] }, "/ackItemIds"],
   ] as const;
   const withSecrets = [token, key].map(

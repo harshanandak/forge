@@ -2,6 +2,7 @@ import {
   createMcpHandler,
   isJsonContentType,
   isJSONRPCErrorResponse,
+  isJSONRPCRequest,
   isLegacyRequest,
   WebStandardStreamableHTTPServerTransport,
   type McpRequestContext,
@@ -72,6 +73,8 @@ const isToolName = (name: string): name is ToolName =>
   toolNames.some((tool) => tool === name);
 
 const waitGraceMs = 2_000;
+const legacyKey = (caller: Caller, id: string | number) =>
+  JSON.stringify([caller.tokenId, id]);
 
 export function mcpHandler(
   { core, log }: RemoteDeps,
@@ -80,6 +83,7 @@ export function mcpHandler(
   make = createMcpHandler,
 ) {
   const ajv = new Ajv({ allErrors: true });
+  const legacyRequests = new Map<string, { cancelWait?: AbortController }>();
   function tool<I, O>(name: ToolName, run: Call<Caller, I, O>) {
     const validate = ajv.compile<I>(TOOL_INPUT_SCHEMAS[name]);
     return operation(log, `hub.${name}`, validate, run);
@@ -100,7 +104,10 @@ export function mcpHandler(
       );
     }),
   };
-  function factory({ authInfo, requestInfo }: McpRequestContext) {
+  function factory(
+    { authInfo, requestInfo }: McpRequestContext,
+    legacySignal?: AbortSignal,
+  ) {
     const caller = authInfo?.extra?.caller as Caller | undefined;
     if (!caller || !requestInfo)
       throw new ProtocolError(-32603, "Missing authenticated caller");
@@ -128,6 +135,7 @@ export function mcpHandler(
           requestInfo.signal,
           shutdown,
           ctx.mcpReq.signal,
+          ...(legacySignal ? [legacySignal] : []),
         ]);
         const current = !signal.aborted && auth.person(requestInfo);
         if (signal.aborted)
@@ -169,7 +177,7 @@ export function mcpHandler(
         return rpcError(400, null, -32700);
       }
       if (Array.isArray(parsedBody)) return rpcError(400, null, -32600);
-      const { method, id } = fields(parsedBody) ?? {};
+      const { method, id, params } = fields(parsedBody) ?? {};
       if (method === "subscriptions/listen") return rpcError(404, id, -32601);
       const old = await isLegacyRequest(request, parsedBody);
       if (signal.aborted) return refusal(503);
@@ -181,26 +189,47 @@ export function mcpHandler(
       };
       const options = { authInfo, parsedBody };
       async function legacy() {
-        const server = factory({
-          era: "legacy",
-          authInfo,
-          requestInfo: request,
-        });
+        const key = isJSONRPCRequest(parsedBody)
+          ? legacyKey(caller, parsedBody.id)
+          : undefined;
+        if (key && legacyRequests.has(key)) return rpcError(409, id, -32600);
+        const wait = method === "tools/call" && fields(params)?.name === "wait";
+        const cancelWait = wait ? new AbortController() : undefined;
+        const active = cancelWait
+          ? AbortSignal.any([signal, cancelWait.signal])
+          : signal;
+        const server = factory(
+          { era: "legacy", authInfo, requestInfo: request },
+          cancelWait?.signal,
+        );
+        server.setNotificationHandler(
+          "notifications/cancelled",
+          ({ params }) => {
+            if (params.requestId === undefined) return;
+            const current = auth.person(request);
+            if (current?.tokenId !== caller.tokenId) return;
+            legacyRequests
+              .get(legacyKey(caller, params.requestId))
+              ?.cancelWait?.abort();
+          },
+        );
         const transport = new WebStandardStreamableHTTPServerTransport({
           enableJsonResponse: true,
         });
         const aborted = Promise.withResolvers<Response>();
         const onAbort = () => aborted.resolve(refusal(503));
-        signal.addEventListener("abort", onAbort, { once: true });
+        if (key) legacyRequests.set(key, cancelWait ? { cancelWait } : {});
+        active.addEventListener("abort", onAbort, { once: true });
         try {
           await server.connect(transport);
-          if (signal.aborted) return refusal(503);
+          if (active.aborted) return refusal(503);
           return await Promise.race([
             aborted.promise,
             transport.handleRequest(request, options),
           ]);
         } finally {
-          signal.removeEventListener("abort", onAbort);
+          if (key) legacyRequests.delete(key);
+          active.removeEventListener("abort", onAbort);
           await server.close();
         }
       }

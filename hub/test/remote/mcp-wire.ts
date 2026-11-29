@@ -1,4 +1,5 @@
 import { expect } from "bun:test";
+import { once } from "node:events";
 import type { CallToolResult } from "@modelcontextprotocol/server";
 import { hasSecretPattern } from "../../src/contract/errors.ts";
 import { TOKEN_PREFIX } from "../../src/contract/ids.ts";
@@ -22,6 +23,13 @@ export const denied = (error: ReturnType<typeof fail>, op?: string) => ({
   ...(op === undefined ? {} : { op, warnings: [] }),
 });
 const clientInfo = { name: "fixture", version: "1" };
+
+export function promptly<T>(operation: Promise<T>) {
+  const overdue = once(AbortSignal.timeout(3_000), "abort").then(() => {
+    throw new Error("Wait did not settle within 3 seconds");
+  });
+  return Promise.race([operation, overdue]);
+}
 
 export function rpc(
   method: string,
@@ -50,7 +58,8 @@ export function rpc(
     headers.set("Mcp-Method", method);
     if (typeof params.name === "string") headers.set("Mcp-Name", params.name);
   }
-  const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method, params });
+  const id = method === "notifications/cancelled" ? {} : { id: 1 };
+  const body = JSON.stringify({ jsonrpc: "2.0", ...id, method, params });
   const init = { method: "POST", headers, body, signal: signal ?? null };
   return new Request(url, init);
 }
