@@ -18,6 +18,8 @@ const identity = {
   merged: false,
   draft: false,
 };
+const readsCheckRollup = (args: readonly string[]) =>
+  args.some((arg) => arg.includes("statusCheckRollup"));
 type Result = {
   pr: number;
   head: string;
@@ -79,6 +81,9 @@ function fixture() {
     reads = 0;
   let finalChange: Partial<typeof pr> = {};
   let urlRead = false;
+  const checkHeads: string[] = [];
+  let interveningHead = head;
+  let overrideCheckHead = false;
   const identities: Array<Partial<typeof identity>> = [];
   const calls: Array<{
     args: readonly string[];
@@ -124,7 +129,35 @@ function fixture() {
           };
           expect(args).toContain("--jq");
         }
+      } else if (readsCheckRollup(args)) {
+        const requested = args.find((arg) => arg.startsWith("head="))?.slice(5);
+        const oid = overrideCheckHead
+          ? interveningHead
+          : (requested ?? interveningHead);
+        checkHeads.push(oid);
+        const nodes = interveningHead === oid ? checks : [];
+        value = [
+          {
+            data: {
+              repository: {
+                object: {
+                  oid,
+                  statusCheckRollup: nodes.length
+                    ? {
+                        contexts: {
+                          nodes,
+                          totalCount: nodes.length,
+                          pageInfo: { hasNextPage: false, endCursor: null },
+                        },
+                      }
+                    : null,
+                },
+              },
+            },
+          },
+        ];
       } else if (args[1] === "checks") {
+        checkHeads.push(interveningHead);
         value = checks
           .filter((check) => !args.includes("--required") || check.isRequired)
           .map((check) => ({
@@ -257,6 +290,11 @@ function fixture() {
     },
     calls,
     identities,
+    checkHeads,
+    interveneAtChecks: (oid: string, override = false) => {
+      interveningHead = oid;
+      overrideCheckHead = override;
+    },
     corrupt: () => {
       corrupt = true;
     },
@@ -342,6 +380,31 @@ test("URL-addressed PR state rejects a redirected view with an unchanged head", 
   ]);
 });
 
+test("URL-addressed PR state keeps passing B checks off A during an A-to-B-to-A move", async () => {
+  const f = fixture();
+  f.interveneAtChecks("b".repeat(40));
+  expect(await f.readUrl({ head, branch: identity.branch })).toMatchObject({
+    head,
+    verdict: "waiting",
+    end: false,
+    reasons: ["no checks reported"],
+  });
+  expect(f.checkHeads).toEqual([head]);
+  expect(
+    f.calls.filter(({ args }) => args[1] === "repos/org/repo/pulls/7"),
+  ).toHaveLength(2);
+});
+
+test("URL-addressed PR state refuses check evidence that names a different commit", async () => {
+  const f = fixture();
+  const other = "b".repeat(40);
+  f.interveneAtChecks(other, true);
+  await expect(
+    f.readUrl({ head, branch: identity.branch }),
+  ).rejects.toMatchObject({ code: "PR_IDENTITY_MISMATCH" });
+  expect(f.checkHeads).toEqual([other]);
+});
+
 test.each([
   ["repository", { baseRepo: "other/repo" }],
   ["branch", { branch: "feat/other" }],
@@ -354,8 +417,30 @@ test.each([
     await expect(
       f.readUrl({ head, branch: identity.branch }),
     ).rejects.toMatchObject({ code: "PR_IDENTITY_MISMATCH" });
-    expect(f.calls.some(({ args }) => args[1] === "checks")).toBe(true);
+    expect(
+      f.calls.some(
+        ({ args }) => args[1] === "checks" || readsCheckRollup(args),
+      ),
+    ).toBe(true);
     expect(f.calls.at(-1)?.args[1]).toBe("repos/org/repo/pulls/7");
+  },
+);
+
+test.each([
+  ["unpinned head", { head: "b".repeat(40) }, {}],
+  ["unpinned branch", { branch: "feat/other" }, {}],
+  ["pinned lifecycle", { state: "closed" }, { head, branch: identity.branch }],
+  ["pinned draft", { draft: true }, { head, branch: identity.branch }],
+] as const)(
+  "URL-addressed PR state refuses %s drift with no cursor",
+  async (_label, change, pins) => {
+    const f = fixture();
+    f.identities.push({}, change);
+    await expect(f.readUrl(pins)).rejects.toMatchObject({
+      code: "PR_IDENTITY_MISMATCH",
+    });
+    expect(f.calls.at(-1)?.args[1]).toBe("repos/org/repo/pulls/7");
+    expect(f.identities).toHaveLength(0);
   },
 );
 

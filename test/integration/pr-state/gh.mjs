@@ -143,6 +143,45 @@ if (state.addressed && args[1] === `repos/org/repo/pulls/${pr}`) {
     };
   } else if (
     args[1] === "graphql" &&
+    args.some((arg) => arg.includes("statusCheckRollup"))
+  ) {
+    if (
+      !args.includes(`head=${head()}`) ||
+      !args.some((arg) => arg.includes("isRequired(pullRequestNumber:$n)"))
+    )
+      throw new Error(
+        "The addressed check query must pin the commit and read requiredness",
+      );
+    paged = true;
+    const nodes = [
+      {
+        __typename: "CheckRun",
+        name: "test",
+        status: "COMPLETED",
+        conclusion: "SUCCESS",
+        isRequired: true,
+      },
+    ];
+    result = [
+      {
+        data: {
+          repository: {
+            object: {
+              oid: head(),
+              statusCheckRollup: {
+                contexts: {
+                  nodes,
+                  totalCount: nodes.length,
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                },
+              },
+            },
+          },
+        },
+      },
+    ];
+  } else if (
+    args[1] === "graphql" &&
     args.some((arg) => arg.includes("commits(first:100"))
   ) {
     paged = true;
