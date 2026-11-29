@@ -840,7 +840,7 @@ const CHECK_QUERY = commitCheckQuery(
   "databaseId checkSuite{app{slug} workflowRun{workflow{databaseId}}}",
 );
 const STATE_CHECK_QUERY = commitCheckQuery(
-  "databaseId checkSuite{workflowRun{event workflow{name}}}",
+  "databaseId checkSuite{app{slug} workflowRun{event workflow{databaseId}}}",
 );
 const HOSTED_CHECK_QUERY = CHECK_QUERY.replace(
   "on CheckRun{name",
@@ -1804,7 +1804,7 @@ function checksAtHead(pages: unknown[], head: string) {
     failure("GITHUB_EVIDENCE_INVALID", "Commit check evidence is incomplete.");
   if (!pages.length) return invalid();
   const latest = new Map<
-    string,
+    string | number,
     StateCheck & { required: boolean; id: number }
   >();
   let total: number | undefined;
@@ -1846,17 +1846,22 @@ function checksAtHead(pages: unknown[], head: string) {
         : value.state;
       if (typeof name !== "string" || !name || typeof state !== "string")
         return invalid();
-      const workflowRun =
-        isRecord(value.checkSuite) && value.checkSuite.workflowRun;
-      const workflow = isRecord(workflowRun) && workflowRun.workflow;
-      const key = JSON.stringify([
-        value.__typename,
-        name,
-        isRecord(workflow) ? workflow.name : undefined,
-        isRecord(workflowRun) ? workflowRun.event : undefined,
-      ]);
       const id = run ? value.databaseId : 0;
       if (!integer(id) || (run && id < 1)) return invalid();
+      const suite = run && value.checkSuite;
+      const app = isRecord(suite) && suite.app;
+      const slug = isRecord(app) && typeof app.slug === "string" && app.slug;
+      const workflowRun = isRecord(suite) && suite.workflowRun;
+      const workflow = isRecord(workflowRun) && workflowRun.workflow;
+      const workflowId = isRecord(workflow) && workflow.databaseId;
+      const sourceKnown =
+        slug &&
+        (workflowRun === null || (integer(workflowId) && workflowId > 0));
+      const event = isRecord(workflowRun) && workflowRun.event;
+      const key =
+        run && !sourceKnown
+          ? id
+          : JSON.stringify([value.__typename, name, slug, workflowId, event]);
       if ((latest.get(key)?.id ?? -1) >= id) continue;
       const bucket =
         state === "SUCCESS"
