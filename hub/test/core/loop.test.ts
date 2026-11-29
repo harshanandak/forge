@@ -558,6 +558,11 @@ test(
         "UPDATE thread_messages SET chat_message_id = 'ts-confirmed' WHERE chat_message_id = ?",
       )
       .run(UNCONFIRMED_PREFIX + "x");
+    f.db
+      .prepare(
+        "UPDATE message_holds SET chat_message_id = 'ts-confirmed' WHERE chat_message_id = ?",
+      )
+      .run(UNCONFIRMED_PREFIX + "x");
     seedThread(f, "ts-alpha-2", "alpha again", "agent", a.personId);
     await f.follow("note-two", { slackUserId: slackB, mentionsBot: false });
     await approveHolds(f);

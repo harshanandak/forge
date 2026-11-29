@@ -181,7 +181,7 @@ export class FakeChatPort implements ChatPort {
     userId: string,
     card: HoldCardView,
   ): Promise<ChatMessageRef | undefined> {
-    if (this.refuseHoldCard) {
+    if (this.refuseHoldCard || !this.capabilities.buttons) {
       this.holdFallbacks.push(userId);
       return Promise.resolve(undefined);
     }

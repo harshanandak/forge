@@ -162,9 +162,9 @@ test(
       INSERT INTO conversations VALUES ('cnv_saved','prj_a','per_a','ses_a','slack','thread','channel',0,'slack',3,1);
       UPDATE inbox_items SET conversation_id='cnv_saved',chat_message_id='prior' WHERE item_id='itm_queued';
       UPDATE inbox_items SET conversation_id='cnv_saved',chat_message_id='seen',context_from_seq=0,context_to_seq=3 WHERE item_id='itm_seen';
-      INSERT INTO thread_messages (seq,adapter,chat_thread_id,channel_id,chat_message_id,kind,person_id,text,created_at)
-      VALUES (1,'slack','thread','channel','prior','person','per_b','live copy',1),
-        (2,'slack','thread','channel','context-only','person','per_b','omit me',2)
+      INSERT INTO thread_messages (seq,adapter,chat_thread_id,channel_id,project_id,chat_message_id,kind,person_id,text,created_at)
+      VALUES (1,'slack','thread','channel','prj_a','prior','person','per_b','live copy',1),
+        (2,'slack','thread','channel','prj_a','context-only','person','per_b','omit me',2)
     `);
     close(original);
     const db = track(openHubDb(path));

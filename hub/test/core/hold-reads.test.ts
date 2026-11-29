@@ -36,16 +36,13 @@ test("held and context-only rows are omitted before the thread context count and
   const ids = f.read(f.sessionId).items.map(({ itemId }) => itemId);
   f.ack(f.sessionId, ids);
   await f.incoming("2000000000.000000", text, [filename]);
-  await f.follow("outsider", { slackUserId: unknownUser, mentionsBot: false });
+  const outsider = { slackUserId: unknownUser, mentionsBot: false };
+  await f.follow("outsider", outsider);
   for (let i = 0; i <= LIMITS.contextMessages; i++)
-    await f.follow("outside-" + i, {
-      slackUserId: unknownUser,
-      mentionsBot: false,
-    });
+    await f.follow("outside-" + i, outsider);
   await f.follow("owner next");
-  const { items } = value(
-    f.core.inbox(f.owner, { sessionId: f.sessionId, limit: 1 }),
-  );
+  const input = { sessionId: f.sessionId, limit: 1 };
+  const { items } = value(f.core.inbox(f.owner, input));
   expect(items).toMatchObject([
     { text: "owner next", threadContext: { entries: [] } },
   ]);
@@ -58,9 +55,8 @@ test("held and context-only rows are omitted before the thread context count and
 test("a held item is indistinguishable from an unknown item to both ack and ask", async () => {
   const f = await heldFixture();
   await f.incoming("root", text, [filename]);
-  const [raw] = f.col("inbox_items", "item_id");
-  expect(typeof raw).toBe("string");
-  const itemId = String(raw);
+  const [itemId] = f.col("inbox_items", "item_id");
+  expect(typeof itemId).toBe("string");
   const access = async (id: string) => [
     f.core.inbox(f.owner, { sessionId: f.sessionId, ackItemIds: [id] }),
     await f.core.ask(f.owner, {
@@ -72,7 +68,7 @@ test("a held item is indistinguishable from an unknown item to both ack and ask"
       inboxItemId: id,
     }),
   ];
-  const held = await access(itemId);
+  const held = await access(String(itemId));
   expect(held).toEqual(await access("itm_unknown"));
   expect(held).toMatchObject([
     { ok: false, error: { code: "ACK_INVALID" } },
