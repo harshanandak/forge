@@ -410,31 +410,32 @@ test.each(["abort", "close"])("%s settles stalled reads", async (action) => {
   f.noOps();
 });
 
-test.each(eras)("abort after transport entry in %s", async (era) => {
-  const f = setup(),
-    signal = new AbortController();
-  const entered = Promise.withResolvers<Server>(),
-    resume = Promise.withResolvers<void>();
-  const connect = Reflect.get(Server.prototype, "connect");
-  const tap = spyOn(Server.prototype, "connect");
-  tap.mockImplementation(async function (this: Server, transport) {
-    await connect.call(this, transport);
-    entered.resolve(this);
-    await resume.promise;
-  });
-  try {
+for (const how of ["abort", "close"])
+  test.each(eras)(`late ${how} after tool delivery in %s`, async (era) => {
+    const [f, signal] = [setup(), new AbortController()];
+    const held = Promise.withResolvers<Server>();
+    const register = Reflect.get(Server.prototype, "setRequestHandler");
+    const tap = spyOn(Server.prototype, "setRequestHandler");
+    onFixtureCleanup(() => Promise.resolve(tap.mockRestore()));
+    tap.mockImplementation(function (this: Server, ...args: unknown[]) {
+      const handler = args[2] as (...call: unknown[]) => unknown;
+      if (args[0] === "tools/call")
+        args[2] = async (...call: unknown[]) => {
+          held.resolve(this);
+          await pending;
+          return handler(...call);
+        };
+      return Reflect.apply(register, this, args) as unknown;
+    });
     const req = new Request(helloReq(era), { signal: signal.signal });
     const pending = f.handle(req);
-    const server = await entered.promise;
-    signal.abort();
-    resume.resolve();
+    const server = await held.promise;
+    await (how === "close" ? f.close() : signal.abort());
     expect(await json(await pending, 503)).toEqual(failure(problem()));
+    await new Promise(setImmediate);
     f.noOps();
     expect(server.transport).toBeUndefined();
-  } finally {
-    tap.mockRestore();
-  }
-});
+  });
 
 test.each(eras)("revoked hello in %s", async (era) => {
   const f = await baseFixture(),
