@@ -8,7 +8,7 @@ import {
 } from "node:fs";
 import { join, resolve } from "node:path";
 import { reserveConfiguredReports } from "../../../src/assembly/report-reservation.ts";
-import { cliOperation } from "../../../src/contract/mcp.ts";
+import { createMcpHandlers } from "../../../src/surface/mcp.ts";
 import { spawnBudget } from "../../spawn-budget.ts";
 import {
   admitFeedback,
@@ -17,9 +17,8 @@ import {
   stageFeedback,
 } from "./fixtures.ts";
 
-test("a disappeared declared report owner is never replaced by the default", async () => {
-  using fixture = reportFixture();
-  const folder = stageFeedback(fixture.root, false, "reporter");
+function stageDeclaredReport(root: string) {
+  const folder = stageFeedback(root, false, "reporter");
   for (const file of ["forge.block.json", "docs.json", "index.cjs"]) {
     const path = join(folder, file);
     writeFileSync(
@@ -27,6 +26,12 @@ test("a disappeared declared report owner is never replaced by the default", asy
       readFileSync(path, "utf8").replaceAll("reporter.create", "report.create"),
     );
   }
+  return folder;
+}
+
+test("a disappeared declared report owner is never replaced by the default", async () => {
+  using fixture = reportFixture();
+  const folder = stageDeclaredReport(fixture.root);
   await fixture.withAssembly(async ({ cli, call }) => {
     await admitFeedback(call, "reporter");
     fixture.configure({ reporter: { source: { path: "./reporter" } } });
@@ -248,39 +253,54 @@ test("explicit report opt-out still reserves the noun without registering a comm
   });
 }, 30_000);
 
-for (const [name, blocks, alias] of [
+const builtinReport = { source: { builtin: "forge/report" } };
+for (const [name, blocks, available] of [
+  ["no report configured", {}, false],
+  ["disabled report", { report: { ...builtinReport, enabled: false } }, false],
   [
-    "disabled report",
-    { report: { source: { builtin: "forge/report" }, enabled: false } },
+    "missing manifest-only owner",
+    { reporter: { source: { path: "./reporter" } } },
+    false,
   ],
-  ["custom report rename", { feedback: feedbackBlock }],
-  [
-    "custom report manifest alias",
-    { feedback: { source: feedbackBlock.source } },
-    true,
-  ],
+  ["explicit readable report", { report: builtinReport }, true],
 ] as const) {
-  test(`configuration recovery respects the ${name} reservation`, async () => {
+  test(`invalid config with ${name} exposes only explicit filing`, async () => {
     using fixture = reportFixture();
-    if ("feedback" in blocks) stageFeedback(fixture.root, alias);
-    writeFileSync(
-      fixture.config,
-      JSON.stringify({
-        schemaVersion: "forge.config/1",
-        blocks,
-        mcp: { readOnly: "invalid" },
-      }),
-    );
-    await fixture.withAssembly(async ({ assembly, cli }) => {
-      const listed = assembly.catalog
-        .list()
-        .some((candidate) => cliOperation(candidate) === "report.create");
-      const result = await cli(["report", "create", "Recovery opt-out proof"]);
-      expect({
-        listed,
-        filed: result.envelope.ok,
-        deviceStore: existsSync(join(fixture.device, "records.sqlite")),
-      }).toEqual({ listed: false, filed: false, deviceStore: false });
+    const folder =
+      "reporter" in blocks ? stageDeclaredReport(fixture.root) : undefined;
+    const before = JSON.stringify({
+      schemaVersion: "forge.config/1",
+      blocks,
+      runtime: { timeoutMs: "invalid" },
+      mcp: { expose: ["report.create"] },
+    });
+    writeFileSync(fixture.config, before);
+    if (folder) rmSync(folder, { recursive: true });
+    await fixture.withAssembly(async ({ assembly, cli, options }) => {
+      const mcp = createMcpHandlers(
+        assembly.mcpCatalog,
+        assembly.exposure,
+        options,
+      );
+      const message = "Fixture config repair";
+      const replies = [
+        (await cli(["report", "create", message])).envelope,
+        await mcp.callTool("catalog_call", {
+          op: "report.create",
+          input: { message },
+        }),
+      ];
+      for (const result of replies) {
+        expect(result?.ok).toBe(available);
+        if (available || !result || result.ok) continue;
+        expect(result.error.code).toBe("INPUT_INVALID");
+        expect(result.error.message).toContain("runtime");
+        expect(result.error.message).toContain("Fix .forge/config.yaml");
+      }
+      expect(existsSync(join(fixture.device, "records.sqlite"))).toBe(
+        available,
+      );
+      expect(readFileSync(fixture.config, "utf8")).toBe(before);
     });
   }, 30_000);
 }

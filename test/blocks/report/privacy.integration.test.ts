@@ -20,19 +20,14 @@ import { powerShellArgs } from "../../powershell.ts";
 import { type open, readDeviceReport, reportFixture } from "./fixtures.ts";
 import { keyFor, namespace, ok } from "./probes.ts";
 
-test("default filing recovers from absent and malformed configuration without editing it", async () => {
+test("default filing needs no config file or project store", async () => {
   using f = reportFixture();
-  for (const config of [undefined, "not: [valid"]) {
-    if (config !== undefined) writeFileSync(f.config, config);
-    await f.withAssembly(async ({ cli }) => {
-      const result = await cli(["report", "create", "Fixture recovery"]);
-      expect(result.envelope).toMatchObject({ ok: true, warnings: [] });
-    });
-    expect(
-      existsSync(f.config) ? readFileSync(f.config, "utf8") : undefined,
-    ).toBe(config);
-    expect(existsSync(join(f.root, ".forge/state.sqlite"))).toBe(false);
-  }
+  await f.withAssembly(async ({ cli }) => {
+    const result = await cli(["report", "create", "Fixture report"]);
+    expect(result.envelope).toMatchObject({ ok: true, warnings: [] });
+  });
+  expect(existsSync(f.config)).toBe(false);
+  expect(existsSync(join(f.root, ".forge/state.sqlite"))).toBe(false);
 }, 30_000);
 
 async function withUnreadableManifest(
