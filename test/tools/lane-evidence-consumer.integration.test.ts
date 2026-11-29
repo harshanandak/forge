@@ -30,8 +30,8 @@ function setup(budgets?: object) {
     root,
     (config) =>
       config.replace(
-        "idPrefix: sample",
-        `idPrefix: sample, autopilot: ${JSON.stringify({ budgets })}`,
+        "lanes: {",
+        `lanes: {"autopilot": ${JSON.stringify({ budgets })}, `,
       ) + check,
   );
   const { issue, workspace } = cli.request;
