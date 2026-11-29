@@ -198,9 +198,13 @@ export const createSlackChatPort: CreateChatPort = (deps) => {
     },
     postDirect(userId, text) {
       return slackOperation(async () => {
-        const { channel } = adapter.decodeThreadId(
-          await adapter.openDM(userId),
-        );
+        const dm = await adapter.openDM(userId).catch((error: unknown) => {
+          throw new ChatWriteFailure(
+            "refused",
+            toChatWriteFailure(error).retryAfterMs,
+          );
+        });
+        const { channel } = adapter.decodeThreadId(dm);
         if (!channelId(channel)) throw new ChatWriteFailure("refused");
         await adapter.webClient.chat.postMessage({
           channel,

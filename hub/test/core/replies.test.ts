@@ -1158,16 +1158,43 @@ test.each(["posting", "ambiguous_origin"] as const)(
 );
 
 test(
-  "T3 keeps one disconnect alert per thread after synchronization and restart",
+  "T3 alerts for a second disconnect after synchronization resolves the first outage",
+  async () => {
+    const f = await setup();
+    let attempts = 0;
+    const reader: T3Reader = {
+      source,
+      async subscribe(_thread, _cursor, signal, receive) {
+        attempts++;
+        if (attempts === 3) await receive({ kind: "synchronized" });
+        if (attempts < 5) return "disconnect";
+        if (!signal.aborted)
+          await new Promise<void>((resolve) =>
+            signal.addEventListener("abort", () => resolve(), { once: true }),
+          );
+      },
+    };
+    await readerSession(f, reader, () => {
+      f.advance(120_000);
+      return Promise.resolve();
+    });
+    expect(attempts).toBe(5);
+    expect(f.dms.map(([userId]) => userId)).toEqual([slackA, slackA]);
+    for (const [, notice] of f.dms) expect(notice).toMatch(/disconnect/i);
+  },
+  timeout,
+);
+
+test(
+  "T3 sends one disconnect alert when the same open outage spans a restart",
   async () => {
     const f = await setup();
     for (const _startup of [1, 2]) {
       let attempts = 0;
       const reader: T3Reader = {
         source,
-        async subscribe(_thread, _cursor, signal, receive) {
+        async subscribe(_thread, _cursor, signal) {
           if (++attempts < 3) return "disconnect";
-          await receive({ kind: "synchronized" });
           if (!signal.aborted)
             await new Promise<void>((resolve) =>
               signal.addEventListener("abort", () => resolve(), { once: true }),

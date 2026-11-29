@@ -261,6 +261,7 @@ export function startT3Readers(
     delivery.recover();
     log.info("t3_reader_started");
     let posting: Promise<void> | undefined;
+    let reconciling: Promise<void> | undefined;
     let retry: ReturnType<typeof setInterval> | undefined;
     let grace: ReturnType<typeof setTimeout> | undefined;
     let alerting: Promise<void> | undefined;
@@ -278,6 +279,12 @@ export function startT3Readers(
           await drain();
           return;
         }
+        reconciling ??= notices
+          .reconcile()
+          .catch(() => log.warn("t3_owner_alert_failed"))
+          .finally(() => {
+            reconciling = undefined;
+          });
         const connection = new AbortController();
         const connected = AbortSignal.any([signal, connection.signal]);
         const receive = async (change: T3Change) => {
@@ -341,7 +348,7 @@ export function startT3Readers(
       }
     } finally {
       clearTimeout(grace);
-      await alerting;
+      await Promise.all([alerting, reconciling]);
     }
   }
 

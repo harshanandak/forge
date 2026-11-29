@@ -324,12 +324,15 @@ create table t3_outbox (
 
 const t3IncidentSchema = `
 alter table t3_candidates add column live_seen_at integer;
-alter table t3_outbox add column alerted integer not null default 0;
+alter table t3_outbox add column notice_state text not null default 'pending';
+alter table t3_outbox add column notice_retry_at integer not null default 0;
 create table t3_incidents (
+  id integer primary key autoincrement,
   source_instance text not null, thread_id text not null, kind text not null,
-  opened_at integer not null, alerted integer not null default 0,
+  opened_at integer not null, notice_state text not null default 'pending',
+  notice_retry_at integer not null default 0,
   requested_cursor integer, snapshot_sequence integer,
-  primary key (source_instance, thread_id, kind)
+  unique (source_instance, thread_id, kind)
 );
 `;
 

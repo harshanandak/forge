@@ -1,9 +1,15 @@
-import { redactSecretText } from "../contract/errors.ts";
+import { ChatWriteFailure } from "../contract/chat.ts";
+import { redactSecretText, SECRET_REMOVED_TEXT } from "../contract/errors.ts";
+import type { HubStatement } from "../contract/runtime.ts";
 import type { T3Fault } from "../contract/t3.ts";
 import type { CoreContext } from "./core.ts";
 import { str } from "./thread.ts";
 
 type Incident = T3Fault | "replay_unavailable";
+const eligible = "notice_state IN ('pending','refused') AND notice_retry_at<=?";
+const settleNotice =
+  "SET notice_state=?, notice_retry_at=? WHERE rowid=? AND notice_state='sending'";
+const compactJwt = /eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*\.[A-Za-z0-9_.-]*/;
 const notices: Record<Incident, string> = {
   auth: "Forge Hub could not authenticate to T3. Renew the read credential to resume automatic replies.",
   protocol:
@@ -22,6 +28,10 @@ export function createT3Notices(
   const { db, now } = ctx.deps;
   const chat =
     ctx.deps.config.chat?.adapter === "telegram" ? undefined : ctx.chat;
+  const send = userId ? chat?.postDirect?.bind(chat, userId) : undefined;
+  const frontIds = ctx.deps.config.doorbells.map(({ frontThreadId }) =>
+    frontThreadId.toLowerCase(),
+  );
   const scope = "source_instance=? AND thread_id=?";
   const incident = db.prepare(
     `SELECT opened_at FROM t3_incidents WHERE ${scope} AND kind=?`,
@@ -29,25 +39,44 @@ export function createT3Notices(
   const open = db.prepare(`INSERT INTO t3_incidents
     (source_instance,thread_id,kind,opened_at,requested_cursor,snapshot_sequence)
     VALUES (?,?,?,?,?,?) ON CONFLICT DO NOTHING`);
-  const claim = db.prepare(`UPDATE t3_incidents SET alerted=1
-    WHERE ${scope} AND kind=? AND alerted=0 AND opened_at<=?`);
+  const claim = db.prepare(`UPDATE t3_incidents SET notice_state='sending'
+    WHERE ${scope} AND kind=? AND ${eligible} AND opened_at<=? RETURNING id`);
+  const settleIncident = db.prepare("UPDATE t3_incidents " + settleNotice);
   const resolve = db.prepare(
     `DELETE FROM t3_incidents WHERE ${scope} AND kind<>'replay_unavailable'`,
   );
   const ambiguous =
     db.prepare(`SELECT rowid AS id,chat_thread,run_id,text FROM t3_outbox
-    WHERE ${scope} AND state IN ('ambiguous','ambiguous_origin') AND alerted=0 ORDER BY rowid`);
+    WHERE ${scope} AND state IN ('ambiguous','ambiguous_origin') AND ${eligible} ORDER BY rowid`);
   const claimRow = db.prepare(
-    "UPDATE t3_outbox SET alerted=1 WHERE rowid=? AND alerted=0",
+    `UPDATE t3_outbox SET notice_state='sending' WHERE rowid=? AND ${eligible}`,
   );
+  const settleRow = db.prepare("UPDATE t3_outbox " + settleNotice);
 
-  async function post(text: string) {
-    if (!userId || !chat?.postDirect) return;
+  async function post(text: string, id: number, settle: HubStatement) {
+    if (!send) return;
+    let state = "sent";
+    let retryAt = 0;
     try {
-      await chat.postDirect(userId, text);
-    } catch {
+      await send(text);
+    } catch (error) {
+      if (error instanceof ChatWriteFailure && error.effect === "refused") {
+        state = "refused";
+        retryAt = now() + (error.retryAfterMs ?? 1_000);
+      } else state = "unknown";
       ctx.deps.log.warn("t3_owner_alert_failed");
     }
+    settle.run(state, retryAt, id);
+  }
+
+  function preview(text: string) {
+    const lower = text.toLowerCase();
+    if (
+      compactJwt.test(text) ||
+      frontIds.some((id) => id && lower.includes(id))
+    )
+      return SECRET_REMOVED_TEXT;
+    return redactSecretText(text).slice(0, 200);
   }
 
   return {
@@ -63,17 +92,15 @@ export function createT3Notices(
       return Number(incident.get(...key, kind)?.opened_at ?? at);
     },
     async alert(kind: Incident, through = now()) {
-      if (
-        userId &&
-        chat?.postDirect &&
-        claim.run(...key, kind, through).changes
-      )
-        await post(notices[kind]);
+      if (!send) return;
+      const row = claim.get(...key, kind, now(), through);
+      if (row) await post(notices[kind], Number(row.id), settleIncident);
     },
     async reconcile() {
-      if (!userId || !chat?.postDirect) return;
-      for (const row of ambiguous.all(...key)) {
-        if (!claimRow.run(Number(row.id)).changes) continue;
+      if (!send) return;
+      for (const row of ambiguous.all(...key, now())) {
+        const id = Number(row.id);
+        if (!claimRow.run(id, now()).changes) continue;
         const target = /^slack:([A-Z][A-Z0-9]+):(\d+)\.(\d+)$/.exec(
           str(row.chat_thread),
         );
@@ -85,16 +112,18 @@ export function createT3Notices(
             target[3]
           : "";
         const run = redactSecretText(str(row.run_id));
-        const preview = redactSecretText(str(row.text)).slice(0, 200);
+        const excerpt = preview(str(row.text));
         await post(
           [
             "Check Slack before sending this T3 reply again.",
             link,
             "Run " + run,
-            preview,
+            excerpt,
           ]
             .filter(Boolean)
             .join("\n"),
+          id,
+          settleRow,
         );
       }
     },
