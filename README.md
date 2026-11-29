@@ -118,9 +118,9 @@ one. See the [memory scope guide][memory] for how Forge finds notes.
 
 Use `forge report create "The status output is missing the next action"` to file
 a one-line report about Forge. `--kind` accepts `bug`, `wrong`, `suggest`, or
-`missing`. Forge stores a redacted summary in device state and returns a
+`missing`. Forge stores a best-effort redacted summary in device state and returns a
 fingerprint and count. Repeating the same report increments its count.
-Leave credentials, project names, and file contents out of your report.
+Leave secrets, project names, and file contents out of your report.
 
 Report filing works outside a Forge project. To expose it to an MCP client,
 add `report.create` to `mcp.expose` in the project's Forge configuration.

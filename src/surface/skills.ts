@@ -112,8 +112,8 @@ function skill(
     entries.every((entry) => entry.blockId === block && entry.builtin === true)
       ? [`<!-- forge block: ${block} -->`]
       : []),
-    `Operation \`<noun>.<verb>\` maps to CLI: \`forge <noun> <verb> --input '<json>'\` and MCP: \`${prefix === undefined ? "" : `${prefix}_`}<noun>_<verb>\` (keep hyphens). A section shows CLI or MCP only where it differs.`,
-    "Every call returns a JSON result envelope. When an MCP tool is not listed, use `catalog_call` with the operation name and input; `catalog_describe` returns the full schemas.",
+    `Use \`forge <noun> <verb> --input '<json>'\` for CLI and \`${prefix === undefined ? "" : `${prefix}_`}<noun>_<verb>\` for exposed MCP operations (keep hyphens).`,
+    "Every call returns a JSON result envelope. MCP requires exposure. Set `mcp.expose` for experimental operations and turn off `mcp.readOnly` for writes. For exposed operations omitted from the tool list, use `catalog_call` with the operation name and input. `catalog_describe` returns the full schemas.",
     "Input fields and effects for each operation are in `reference.md` next to this file.",
     "",
     ...agent.map((c) => section(c, prefix)),

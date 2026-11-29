@@ -579,11 +579,12 @@ function collectSkills(
   prefix: string | undefined,
   templates: TemplateSkills,
   budget?: SkillCatalogBudget,
+  skillCandidates: readonly McpCandidate[] = candidates,
 ): Copy[] {
   let skills: Copy[];
   try {
     skills = [
-      ...renderSkills(candidates, prefix),
+      ...renderSkills(skillCandidates, prefix),
       ...templateSkills(templates, budget),
     ];
   } catch (error) {
@@ -626,11 +627,18 @@ export function renderSkillCatalog(
   candidates: readonly McpCandidate[],
   prefix?: string,
   templates: TemplateSkills = EMPTY_TEMPLATES,
+  skillCandidates: readonly McpCandidate[] = candidates,
 ): readonly RenderedSkillFile[] {
-  const skills = collectSkills(candidates, prefix, templates, {
-    bytes: SKILL_CATALOG_MAX_BYTES,
-    entries: SKILL_CATALOG_MAX_ENTRIES,
-  });
+  const skills = collectSkills(
+    candidates,
+    prefix,
+    templates,
+    {
+      bytes: SKILL_CATALOG_MAX_BYTES,
+      entries: SKILL_CATALOG_MAX_ENTRIES,
+    },
+    skillCandidates,
+  );
   if (skills.length > SKILL_CATALOG_MAX_ENTRIES)
     throw new SkillCatalogLimit("entries", SKILL_CATALOG_MAX_ENTRIES);
   const pathsByNoun = new Map<string, string[]>();

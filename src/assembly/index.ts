@@ -3065,12 +3065,13 @@ export async function createAssembly(
         );
         const { renderSkillCatalog } = await loadSkills();
         const files = renderSkillCatalog(
+          candidates,
+          document.mcp?.toolPrefix,
+          templateSkillsFor(call, show),
           candidates.filter(
             (entry) =>
               !isReportFiling(entry) || exposesReport(entry.op, document.mcp),
           ),
-          document.mcp?.toolPrefix,
-          templateSkillsFor(call, show),
         );
         return new Map(
           files.map((file) => {

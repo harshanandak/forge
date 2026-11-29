@@ -14,9 +14,22 @@ CLI alias changes how to reach a command and carries no filing privileges.
 ## Occurrences
 
 The block takes one nonblank line of up to 4,096 characters and an optional
-kind (bug, wrong, suggest, or missing). The default kind is bug. It redacts the
-whole line before fingerprinting, then stores up to 300 Unicode code points of
-that redacted line in device state.
+kind (bug, wrong, suggest, or missing). The default kind is bug. Forge applies
+best-effort redaction to the whole line before fingerprinting and stores up to
+300 Unicode code points of that line in device state. Omit secrets from reports.
+
+Named secrets include password, passwd, secret, credential, token, access token,
+API key, secret key, private key, and secret access key. Names are case-insensitive.
+Compound names accept spaces, underscores, hyphens, or joined forms such as
+`apiKey`. An underscore prefix such as `db_password` is supported.
+Forge masks values in assignments with `=` or `:`, flags, and expressions with
+`is` or `was`. Plain token prose stays intact unless a value has a credential shape.
+
+Other masks cover quoted and pasted text, authorization forms, host labels,
+paths, JWT shapes, and known prefixes such as `fct_`, `gh[p,s,o,u,r]_`,
+`github_pat_`, `sk-`, `xox[a,b,c,p,r,s]-`, `rk_live_`, `AKIA`, and `AIza`.
+Arbitrary unlabeled strings, recursive percent encoding, and base64-encoded
+content are outside this contract. Reports do not accept multiline key material.
 
 Repeated fingerprints increment one record with a revision check. The record
 keeps its original first-seen time and a last-seen time that never moves
