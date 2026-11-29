@@ -28,11 +28,11 @@ in the same invocation snapshot. Ordinary state and level-scoped state use that
 selection, including device records, the current project and read-only peers.
 The sync and async state interfaces use the same namespace for a given capture.
 
-| Configured source and captured identity | Namespace |
-| --- | --- |
-| Installed `forge/report` source with a matching shipped capture | `~builtin/forge-report-v1` |
-| Path or package copy declaring `forge/report` | `~copy/report/<captured SHA-256 hex>` |
-| Other block IDs | The exact manifest ID |
+| Configured source and captured identity                         | Namespace                             |
+| --------------------------------------------------------------- | ------------------------------------- |
+| Installed `forge/report` source with a matching shipped capture | `~builtin/forge-report-v1`            |
+| Path or package copy declaring `forge/report`                   | `~copy/report/<captured SHA-256 hex>` |
+| Other block IDs                                                 | The exact manifest ID                 |
 
 The installed report namespace stays stable across package updates. The host
 requires the built-in source key, shipped flag and captured manifest ID to agree
