@@ -50,6 +50,11 @@ if (import.meta.main) {
       specifier: "./file-declarations",
     },
     {
+      block: "report",
+      module: "blocks/report/store.ts",
+      specifier: "./store",
+    },
+    {
       block: "accounts",
       module: "contract/display-text.ts",
       specifier: "../../contract/display-text",
