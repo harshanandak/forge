@@ -33,13 +33,7 @@ test.each([
     expect(client.list()).toEqual([second]);
     expect(client.listRange({ from: "row", limit: 1 })).toEqual([second]);
     const events = client.events("row");
-    expect(
-      events.map(({ namespace, revision, type }) => ({
-        namespace,
-        revision,
-        type,
-      })),
-    ).toEqual(
+    expect(events).toMatchObject(
       [1, 2].map((revision) => ({
         namespace,
         revision,
@@ -76,9 +70,9 @@ test("a copy namespace keeps batch, allocation, fences and family admission", as
     owner.release(copy, first);
     const fence = owner.acquire(copy, "subject", holder, 60_000, "second");
     const entries = [{ key: "item:1", value: "batch", ...create }];
-    expect(() =>
-      owner.putMany(copy, entries, actor, { fence: first }),
-    ).toThrow();
+    expect(() => owner.putMany(copy, entries, actor, { fence: first })).toThrow(
+      "LEASE_STALE",
+    );
     expect(owner.list(copy)).toEqual([]);
     const batch = owner.putMany(copy, entries, actor, { fence });
     expect(owner.get(copy, "item:1")).toEqual(batch[0]);

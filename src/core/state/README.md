@@ -1,5 +1,26 @@
 # State owner
 
+## Namespace format
+
+State namespaces accept existing block IDs verbatim and two host-selected forms:
+
+- `~builtin/<name>`, with a single kebab-case name of up to 64 characters.
+- `~copy/<tag>/<digest>`, with a single kebab-case tag of up to 61 characters
+  and exactly 64 lowercase hexadecimal digits for the SHA-256 digest.
+
+Namespaces are at most 132 characters. State events use
+`<namespace>:<noun>.<past-participle>@<major>` and are at most 200 characters.
+The event namespace and the namespace in its type must agree when the owner
+replays history. Block manifests and public cloud state requests still use
+the block ID grammar, which excludes the initial `~`.
+
+Migration `010_internal_namespaces` marks the ledger for this format. It
+preserves existing keys and tables. Current owners can restore older backups
+through the normal staged migration path. Older binaries refuse a marked
+store at writable initialization and refuse marked snapshots on restore.
+To downgrade, restore a pre-upgrade backup with the older binary. Keep
+the marker on stores that have used the new format.
+
 ## Checkpoint format
 
 Migration `004_state_checkpoint` reserves eight normalized owner tables; `007_record_checkpoint`

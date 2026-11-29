@@ -314,6 +314,7 @@ async function open(beforeCheckpoint = false) {
             "007_record_checkpoint",
             "008_record_checkpoint_reader",
             "009_checkpoint_compaction",
+            "010_internal_namespaces",
           ].includes(entry.id),
       ),
     );
@@ -369,10 +370,10 @@ for (const table of ["empty", ...Object.keys(rows)])
       await target.close();
     }
   }, 30000);
-test("the previous initializer rejects migration 005 without writes", async () => {
+test("the previous initializer rejects the internal namespace marker without writes", async () => {
   const source = await open();
   try {
-    expect(stateMigrations.at(-1)?.id).toBe("009_checkpoint_compaction");
+    expect(stateMigrations.at(-1)?.id).toBe("010_internal_namespaces");
     const before = source.db.get("SELECT total_changes() AS n");
     expect(() => migrate(source.db, stateMigrations.slice(0, -1))).toThrow(
       NewerStoreError,

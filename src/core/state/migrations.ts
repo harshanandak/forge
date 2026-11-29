@@ -214,6 +214,7 @@ export const stateMigrations: readonly Migration[] = [
       `CREATE TRIGGER state_compaction_tail BEFORE INSERT ON state_events WHEN EXISTS(SELECT 1 FROM state_checkpoint_header WHERE archive_through>0) AND EXISTS(SELECT 1 FROM state_usage WHERE table_name='state_events' AND (rows>=8192 OR bytes+(${bytes(stateColumns.state_events!, "NEW.")})>8388608)) BEGIN SELECT RAISE(ABORT,'CHECKPOINT_MAINTENANCE_REQUIRED'); END`,
     ],
   },
+  { id: "010_internal_namespaces", statements: ["SELECT 1"] },
 ];
 
 export function identifier(value: string): string {

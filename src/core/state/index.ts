@@ -3,11 +3,11 @@ import { ForgeFailure } from "../../contract/failure.ts";
 import { decideLease } from "../../contract/lease.ts";
 import {
   validateActor,
-  validateBlockId,
   validateLeaseRecord,
   validateLeaseHolder,
   validateStateRecord,
   validateStateEvent,
+  validateStateNamespace,
 } from "../../generated/validators.ts";
 import type {
   Actor,
@@ -241,7 +241,7 @@ function copyReadSet(value: unknown): WriteOptions["readSet"] {
   });
 }
 function namespaceValid(namespace: string): void {
-  if (!validateBlockId(namespace).ok) invalid("Invalid namespace");
+  if (!validateStateNamespace(namespace).ok) invalid("Invalid namespace");
 }
 
 function upperBound(prefix: string): string | undefined {

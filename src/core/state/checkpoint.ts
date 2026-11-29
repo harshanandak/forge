@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import { ForgeFailure } from "../../contract/failure.ts";
 import {
-  validateBlockId,
   validateLeaseRecord,
+  validateStateNamespace,
   validateStateRecord,
 } from "../../generated/validators.ts";
 import type { SqlDatabase, SqlRow, SqlValue } from "../../ports/store.ts";
@@ -172,7 +172,7 @@ export function decodeCheckpoint(text: string): Checkpoint {
     for (const row of rows as unknown[]) {
       rowValid(row, shape);
       if (
-        !validateBlockId(row[0]).ok ||
+        !validateStateNamespace(row[0]).ok ||
         (row[1] as string).length > 500 ||
         (row[2] as number) > covered
       )

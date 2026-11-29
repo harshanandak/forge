@@ -40,6 +40,17 @@ const semver = fixture("blocks/semver/forge.block.json") as BlockManifest;
 const starter = fixture("templates/forge-starter.json") as TemplateDocument;
 const delivery = fixture("templates/forge-delivery.json") as TemplateDocument;
 
+test.each(["~builtin/semver", `~copy/semver/${"a".repeat(64)}`])(
+  "a block manifest cannot declare internal namespace %s",
+  (id) => {
+    const result = validateBlockManifest({ ...semver, id });
+    expect(
+      result.ok ? [] : result.problems.map(({ pointer }) => pointer),
+    ).toContain("/id");
+  },
+  30_000,
+);
+
 function ok<T>(result: {
   ok: boolean;
   problems?: unknown;
