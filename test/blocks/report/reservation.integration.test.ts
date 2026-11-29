@@ -8,6 +8,7 @@ import {
 } from "node:fs";
 import { join, resolve } from "node:path";
 import { reserveConfiguredReports } from "../../../src/assembly/report-reservation.ts";
+import { cliOperation } from "../../../src/contract/mcp.ts";
 import { spawnBudget } from "../../spawn-budget.ts";
 import {
   admitFeedback,
@@ -206,16 +207,21 @@ test("explicit report opt-out still reserves the noun without registering a comm
   });
 }, 30_000);
 
-for (const [name, blocks] of [
+for (const [name, blocks, alias] of [
   [
     "disabled report",
     { report: { source: { builtin: "forge/report" }, enabled: false } },
   ],
   ["custom report rename", { feedback: feedbackBlock }],
+  [
+    "custom report manifest alias",
+    { feedback: { source: feedbackBlock.source } },
+    true,
+  ],
 ] as const) {
   test(`configuration recovery respects the ${name} reservation`, async () => {
     using fixture = reportFixture();
-    if ("feedback" in blocks) stageFeedback(fixture.root);
+    if ("feedback" in blocks) stageFeedback(fixture.root, alias);
     writeFileSync(
       fixture.config,
       JSON.stringify({
@@ -225,10 +231,12 @@ for (const [name, blocks] of [
       }),
     );
     await fixture.withAssembly(async ({ assembly, cli }) => {
-      const listed = assembly.catalog.list().map(({ op }) => op);
+      const listed = assembly.catalog
+        .list()
+        .some((candidate) => cliOperation(candidate) === "report.create");
       const result = await cli(["report", "create", "Recovery opt-out proof"]);
       expect({
-        listed: listed.includes("report.create"),
+        listed,
         filed: result.envelope.ok,
         deviceStore: existsSync(join(fixture.device, "records.sqlite")),
       }).toEqual({ listed: false, filed: false, deviceStore: false });
