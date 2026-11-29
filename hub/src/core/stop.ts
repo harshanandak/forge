@@ -4,6 +4,7 @@ import { LIMITS } from "../contract/mcp.ts";
 import { agentPost, AgentPostJournalError } from "./agent-posts.ts";
 import type { CoreContext } from "./core.ts";
 import { refused } from "./inbox.ts";
+import { createOwed } from "./owed.ts";
 import { str, UNCONFIRMED_MESSAGE_PREFIX } from "./thread.ts";
 
 const heldNotice =
@@ -21,21 +22,7 @@ export function createStop(
     pendingAgentPosts,
     threadGates,
   } = ctx;
-  const owed = db.prepare(
-    `SELECT DISTINCT conversation_id, chat_thread_id
-     FROM reply_owed JOIN conversations USING (conversation_id)
-     WHERE reply_owed.session_id = ? AND answered = 0 LIMIT 2`,
-  );
-  const claim = db.prepare(
-    `UPDATE reply_owed SET answered = 1
-     WHERE session_id = ? AND conversation_id = ? AND answered = 0
-     RETURNING item_id`,
-  );
-  const restore = db.prepare(
-    `UPDATE reply_owed SET answered = 0
-     WHERE session_id = ? AND conversation_id = ?
-     AND item_id IN (SELECT value FROM json_each(?))`,
-  );
+  const owed = createOwed(db);
   const unconfirmed = db.prepare(
     `SELECT 1 FROM thread_messages WHERE adapter = 'slack' AND kind = 'agent'
      AND chat_message_id LIKE ? AND (chat_thread_id = ? OR session_id = ?)
@@ -76,7 +63,7 @@ export function createStop(
         if (!binding.ok) return binding;
         const { sessionId } = binding.value;
         if (sessionId === undefined) return refused("SESSION_UNKNOWN");
-        const conversations = owed.all(sessionId);
+        const conversations = owed.conversations.all(sessionId);
         const first = conversations[0];
         if (!first || conversations.length !== 1) return skipped;
         if (!chat) return refused("BLOCK_DISABLED");
@@ -95,9 +82,7 @@ export function createStop(
         const held = error?.code === "SECRET_IN_TEXT";
         if (error && !held) return { ok: false, error } as const;
         const conversationId = str(first.conversation_id);
-        const itemIds = claim
-          .all(sessionId, conversationId)
-          .map((row) => str(row.item_id));
+        const itemIds = owed.claim(sessionId, conversationId);
         const safeText = held ? heldNotice : text.slice(0, LIMITS.replyText);
         return {
           ok: true,
@@ -122,7 +107,7 @@ export function createStop(
     if (!result.ok) {
       const { retry } = result.error;
       if (retry === "safe" || retry === "never")
-        restore.run(sessionId, conversationId, JSON.stringify(itemIds));
+        owed.restore(sessionId, conversationId, itemIds);
       return result;
     }
     return { ok: true, value: { result: held ? "held" : "posted" } };

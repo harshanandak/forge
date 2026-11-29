@@ -98,13 +98,17 @@ export function createReply(ctx: CoreContext): HubCore["reply"] {
   return replyWith(ctx, createCallerCurrent(ctx.deps));
 }
 
-export function createHostReply(ctx: CoreContext): HubCore["reply"] {
-  return replyWith(ctx, "host");
+export function createHostReply(
+  ctx: CoreContext,
+  owedItemIds?: readonly string[],
+): HubCore["reply"] {
+  return replyWith(ctx, "host", owedItemIds);
 }
 
 function replyWith(
   ctx: CoreContext,
   auth: "host" | ((caller: Caller) => boolean),
+  owedItemIds?: readonly string[],
 ): HubCore["reply"] {
   return async (caller, input) => {
     const { config, db, people } = ctx.deps;
@@ -184,13 +188,12 @@ function replyWith(
         if (asker !== undefined)
           prefix = name + "'s agent, answering <@" + asker + ">:";
       }
-      const owedCandidates = db
-        .prepare(
-          `SELECT item_id FROM reply_owed
-    WHERE conversation_id = ?`,
-        )
-        .all(existing.conversationId)
-        .map((row) => str(row.item_id));
+      const owedCandidates =
+        owedItemIds ??
+        db
+          .prepare("SELECT item_id FROM reply_owed WHERE conversation_id = ?")
+          .all(existing.conversationId)
+          .map((row) => str(row.item_id));
       return {
         ok: true,
         form: "thread",

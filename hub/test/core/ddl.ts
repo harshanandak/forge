@@ -311,13 +311,32 @@ create table message_holds (
 create index message_holds_source on message_holds(adapter,workspace_id,channel_id,chat_thread_id,chat_message_id,owner_person_id,version);
 `;
 
+const t3Ddl = `
+create table t3_cursor (
+  source_instance text not null, thread_id text not null, sequence integer not null,
+  primary key (source_instance, thread_id)
+);
+create table t3_candidates (
+  source_instance text not null, thread_id text not null, run_id text not null,
+  item_id text not null, final integer not null, ordinal integer not null, text text not null,
+  primary key (source_instance, thread_id, run_id, item_id)
+);
+create table t3_outbox (
+  source_instance text not null, thread_id text not null, run_id text not null,
+  destination text not null, session_id text, chat_thread text, text text not null,
+  state text not null, items text,
+  primary key (source_instance, thread_id, run_id, destination)
+);
+`;
+
 export function createTestSchema(
   db: Pick<HubDb, "exec">,
-  version: 1 | 2 | 3 = 1,
+  version: 1 | 2 | 3 | 4 = 1,
 ): void {
   db.exec("PRAGMA foreign_keys=ON");
   db.exec(version === 1 ? hubDdl : version === 2 ? hubDdlV2 : hubDdlV3);
   for (const sql of CHAT_STATE_DDL) db.exec(sql);
+  if (version === 4) db.exec(t3Ddl);
   db.exec(
     `INSERT INTO meta (key, value) VALUES ('schema_version', '${version}')`,
   );

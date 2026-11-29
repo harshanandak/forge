@@ -1,7 +1,7 @@
 import { CHAT_STATE_DDL } from "../contract/chat-state.ts";
 import type { HubDb } from "../contract/runtime.ts";
 
-export const CURRENT_SCHEMA_VERSION = 3;
+export const CURRENT_SCHEMA_VERSION = 4;
 const adapterColumn =
   "adapter text not null default 'slack' check (adapter in ('slack','telegram'))";
 
@@ -304,7 +304,27 @@ create table message_holds (
 create index message_holds_source on message_holds(adapter,workspace_id,channel_id,chat_thread_id,chat_message_id,owner_person_id,version);
 `;
 
-export function readSchemaVersion(db: Pick<HubDb, "prepare">): 0 | 1 | 2 | 3 {
+const t3Schema = `
+create table t3_cursor (
+  source_instance text not null, thread_id text not null, sequence integer not null,
+  primary key (source_instance, thread_id)
+);
+create table t3_candidates (
+  source_instance text not null, thread_id text not null, run_id text not null,
+  item_id text not null, final integer not null, ordinal integer not null, text text not null,
+  primary key (source_instance, thread_id, run_id, item_id)
+);
+create table t3_outbox (
+  source_instance text not null, thread_id text not null, run_id text not null,
+  destination text not null, session_id text, chat_thread text, text text not null,
+  state text not null, items text,
+  primary key (source_instance, thread_id, run_id, destination)
+);
+`;
+
+export function readSchemaVersion(
+  db: Pick<HubDb, "prepare">,
+): 0 | 1 | 2 | 3 | 4 {
   const objects = db
     .prepare(
       "SELECT type || ':' || name AS key FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'",
@@ -318,16 +338,23 @@ export function readSchemaVersion(db: Pick<HubDb, "prepare">): 0 | 1 | 2 | 3 {
     .prepare("SELECT value FROM meta WHERE key = 'schema_version'")
     .get()?.value;
   const current = String(CURRENT_SCHEMA_VERSION);
-  if (value !== "1" && value !== "2" && value !== current)
+  if (value !== "1" && value !== "2" && value !== "3" && value !== current)
     throw new Error("Unsupported hub database schema version");
   const objectPattern = /^create (?:unique )?(table|index) (\w+)\b/gm;
   const definitions = [schema, ...CHAT_STATE_DDL];
-  if (value === current) definitions.push(holdSchema);
+  if (value === "3" || value === current) definitions.push(holdSchema);
+  if (value === current) definitions.push(t3Schema);
   for (const ddl of definitions)
     for (const [, type, name] of ddl.matchAll(objectPattern))
       if (!present.has(`${type}:${name}`))
         throw new Error("Hub database schema is incomplete");
-  return value === "1" ? 1 : value === "2" ? 2 : 3;
+  return value === "1"
+    ? 1
+    : value === "2"
+      ? 2
+      : value === "3"
+        ? 3
+        : CURRENT_SCHEMA_VERSION;
 }
 
 export function schemaVersion(db: Pick<HubDb, "prepare">): 0 | 1 {
@@ -394,8 +421,7 @@ function upgradeV2(db: HubDb): void {
       'posted', i.received_at, i.received_at+86400000
     FROM inbox_items i LEFT JOIN conversations c ON c.conversation_id=i.conversation_id
     LEFT JOIN people p ON p.person_id=i.sender_person_id
-    WHERE i.acked_at IS NULL AND i.not_your_owner=1 AND i.sender_person_id IS NOT i.owner_person_id;
-    UPDATE meta SET value='${CURRENT_SCHEMA_VERSION}' WHERE key='schema_version';`);
+    WHERE i.acked_at IS NULL AND i.not_your_owner=1 AND i.sender_person_id IS NOT i.owner_person_id;`);
 }
 
 export function migrate(db: HubDb): void {
@@ -408,12 +434,16 @@ export function migrate(db: HubDb): void {
       const version = readSchemaVersion(db);
       if (version === CURRENT_SCHEMA_VERSION) return;
       if (version === 1) upgradeV1(db);
-      if (version !== 0) return upgradeV2(db);
-      db.exec(schema);
-      db.exec(holdSchema);
-      for (const ddl of CHAT_STATE_DDL) db.exec(ddl);
+      if (version === 0) {
+        db.exec(schema);
+        db.exec(holdSchema);
+        for (const ddl of CHAT_STATE_DDL) db.exec(ddl);
+      } else if (version < 3) {
+        upgradeV2(db);
+      }
+      db.exec(t3Schema);
       db.prepare(
-        "INSERT INTO meta (key, value) VALUES ('schema_version', ?)",
+        "INSERT INTO meta (key, value) VALUES ('schema_version', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
       ).run(String(CURRENT_SCHEMA_VERSION));
     });
   } finally {

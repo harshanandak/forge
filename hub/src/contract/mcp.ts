@@ -109,6 +109,7 @@ export interface HelloInput {
   readonly host: HostKind;
   readonly parentSessionId?: string;
   readonly projectId?: string;
+  readonly threadId?: string;
 }
 
 export interface HelloOutput {
@@ -292,7 +293,7 @@ export const HUB_RULES: readonly string[] = [
   "Asks are for choices and work requests. Merge, deploy, release, publish, force-push and stop-lift approvals stay typed by your owner; ask refuses them.",
   "Before work on an issue, raise a work_request ask naming the issueId and wait for your owner's approval in Slack; report needs that requestAskId.",
   "In a channel thread, use only this project's context. Never post another project's data, personal or device notes, or secrets there; ask in a DM instead.",
-  "When woken for one conversation, answer it as your normal final message; the hub posts it. Use reply only for progress updates or when you answer several conversations.",
+  "In a configured T3 front thread or with a Claude Stop hook, answer a single chat conversation in your final message. Use reply for progress, multiple conversations, or when automatic posting is unavailable.",
   "Write a chat answer as 1 to 3 sentences, then a line with only ---, then any detail. The hub posts the short part and puts the full answer on a Slack canvas.",
 ];
 
@@ -335,6 +336,7 @@ export const TOOL_INPUT_SCHEMAS = {
       host,
       parentSessionId: id,
       projectId: id,
+      threadId: { type: "string", minLength: 1, maxLength: 256 },
     },
   },
   inbox: {

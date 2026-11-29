@@ -2,6 +2,7 @@ import type { ChatAdapter, ChatMessageRef, ChatPort } from "./chat.ts";
 import type { HubCore } from "./core.ts";
 import type { PeopleDirectory, TrackerReader } from "./domain.ts";
 import type { DoorbellPort } from "./hooks.ts";
+import type { T3Reader } from "./t3.ts";
 
 export type SqlValue = null | number | bigint | string | Uint8Array;
 export type SqlRow = Readonly<Record<string, SqlValue>>;
@@ -83,6 +84,10 @@ export interface HubConfig {
   readonly people: readonly PersonConfig[];
   readonly projects: readonly ProjectConfig[];
   readonly doorbells: readonly DoorbellConfig[];
+  readonly t3?: {
+    readonly urlEnv: `FORGE_T3_${string}`;
+    readonly tokenEnv: `FORGE_T3_${string}`;
+  };
 }
 
 export class HubConfigError extends Error {
@@ -100,7 +105,8 @@ export type SecretName =
   | "SLACK_SIGNING_SECRET"
   | "SLACK_APP_TOKEN"
   | "TELEGRAM_BOT_TOKEN"
-  | `FORGE_DOORBELL_${string}`;
+  | `FORGE_DOORBELL_${string}`
+  | `FORGE_T3_${string}`;
 
 export type ReadSecret = (name: SecretName) => string | undefined;
 
@@ -119,6 +125,7 @@ export interface CoreDeps {
   readonly chat?: ChatPort;
   readonly people: PeopleDirectory;
   readonly doorbell: DoorbellPort;
+  readonly t3?: T3Reader;
   readonly tracker: TrackerReader;
   readonly now: () => number;
   readonly log: HubLog;

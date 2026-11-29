@@ -28,6 +28,7 @@ import {
   createRemoteHandler,
   runAdminCommand,
 } from "./remote/index.ts";
+import { createT3Reader } from "./remote/t3.ts";
 import { serveHub } from "./service/serve.ts";
 import { runSetupCommand } from "./setup/index.ts";
 
@@ -49,6 +50,7 @@ const failureMessages = {
   service: "could not run hub service",
   telegramPeople: TELEGRAM_PEOPLE_REQUIRED,
   telegramToken: "Missing " + TELEGRAM_TOKEN,
+  t3: "invalid T3 reader configuration",
 };
 
 class EntryFailure extends Error {
@@ -281,6 +283,14 @@ async function withCore(
   run: (core: HubCore, chat?: ChatPort) => Promise<number>,
   secret?: ReadSecret,
 ): Promise<number> {
+  let t3: ReturnType<typeof createT3Reader>;
+  if (config.t3 && secret && selectedChatAdapter(config) === "slack") {
+    const token = secret(config.t3.tokenEnv);
+    if (!token || !/^[A-Za-z0-9._~+/-]+=*$/.test(token))
+      throw new EntryFailure("t3", "/t3/tokenEnv");
+    t3 = createT3Reader(secret(config.t3.urlEnv) ?? "", token);
+    if (!t3) throw new EntryFailure("t3", "/t3/urlEnv");
+  }
   const { createHubCore, nullTracker, openHubDb } = await services.loadCore();
   const db = databaseAction(() =>
     openHubDb(join(config.dataDir, "hub.sqlite")),
@@ -301,6 +311,7 @@ async function withCore(
       ...(chat === undefined ? {} : { chat }),
       people,
       doorbell,
+      ...(t3 === undefined ? {} : { t3 }),
       tracker: nullTracker,
       now: Date.now,
       log,

@@ -5,6 +5,7 @@ import { createCoreBase, createCoreContext } from "./core.ts";
 import { createEffectWorker } from "./effects.ts";
 import { postPendingPrompts } from "./holds.ts";
 import { createReport } from "./report.ts";
+import { startT3Readers } from "./replies.ts";
 import { createHostReply } from "./reply.ts";
 import { createStop } from "./stop.ts";
 
@@ -16,6 +17,7 @@ export const createHubCore: CreateHubCore = (deps) => {
   let running = false;
   let closed = false;
   let chatAttempted = false;
+  let stopReaders: (() => Promise<void>) | undefined;
   let chatStartup: Promise<void> | undefined;
   let startup: Promise<void> | undefined;
   let cleanup: Promise<void> | undefined;
@@ -36,6 +38,7 @@ export const createHubCore: CreateHubCore = (deps) => {
     if (cleanup) return cleanup;
     const dispose = async () => {
       try {
+        await stopReaders?.();
         if (chatAttempted) await chat?.stop();
       } finally {
         await worker.close();
@@ -70,7 +73,11 @@ export const createHubCore: CreateHubCore = (deps) => {
         }
         if (closed) return;
         await Promise.race([worker.start(), stopStarting.promise]);
-        if (!closed) running = true;
+        if (!closed) {
+          running = true;
+          if (chat && !telegram && deps.t3)
+            stopReaders = startT3Readers(ctx, deps.t3);
+        }
       })
       .catch(async (error: unknown) => {
         closed = true;
