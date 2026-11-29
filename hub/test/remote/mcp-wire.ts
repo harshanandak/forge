@@ -64,7 +64,9 @@ export async function json<T>(response: Response, status = 200): Promise<T> {
 }
 
 export async function tool(response: Response) {
-  const { result } = await json<{ result: CallToolResult }>(response);
+  const reply = await json<{ result?: CallToolResult }>(response);
+  const { result } = reply;
+  if (!result) throw new Error("MCP reply: " + JSON.stringify(reply));
   const body = result.structuredContent as ToolEnvelope<unknown>;
   const text = { type: "text", text: JSON.stringify(body) } as const;
   expect(result.isError).toBe(!body.ok);

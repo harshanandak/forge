@@ -240,80 +240,77 @@ test.each(eras)("hello and raw inputs in %s", async (era) => {
   expect(f.logs).toEqual([]);
 });
 
-test.each(eras)(
-  "read tool validation and channel or DM content in %s",
-  async (era) => {
-    const f = setup();
-    const send = async (name: string, args: unknown) =>
-      tool(await f.handle(readReq(name, args, era)));
-    const at = "2026-01-01T00:00:00Z";
-    const from = { kind: "person", name: "Bob", personId: "per_b" } as const;
-    const identity = { from: from.name, senderKind: from.kind };
-    const flags = { notYourOwner: true, mentionedBot: false };
-    const entries = [{ ...identity, ...flags, at, text: "Earlier" }];
-    const channel: InboxItemView = {
-      itemId: "itm_channel",
-      audience: "channel",
-      kind: "chat_message",
-      trust: "not_your_owner",
-      from,
-      text: "Read this",
-      receivedAt: at,
-      redelivered: false,
-      threadContext: { entries },
-    };
-    const { threadContext: _thread, ...dm } = channel;
-    const items = [
-      channel,
-      { ...dm, itemId: "itm_dm", audience: "dm" },
-    ] as const;
-    const value = { ...empty, items, mode: "reply_only" } as const;
-    const inbox = { ...value, more: false };
-    const wait = { ...value, status: "ready" } as const;
-    const read = mock<typeof f.core.inbox>(() => ({ ok: true, value: inbox }));
-    const ready = { ok: true, value: wait } as const;
-    const watch = mock<typeof f.core.wait>(() => Promise.resolve(ready));
-    f.core.inbox = read;
-    f.core.wait = watch;
-    const own = JSON.parse('{"sessionId":"ses_a","__proto__":null}') as object;
-    expect(Object.hasOwn(own, "__proto__")).toBe(true);
-    const shared = [
-      [own, ""],
-      [null, ""],
-      [{}, "/sessionId"],
-      [{ ...session, ackItemIds: ["itm_a", "itm_a"] }, "/ackItemIds"],
-    ] as const;
-    const withSecrets = [token, key].map(
-      (name) => [{ ...session, [name]: true }, ""] as const,
-    );
-    const cases = {
-      inbox: [[{ ...session, limit: 51 }, "/limit"]] as const,
-      wait: [999, 25_001, 1_000.5].map(
-        (timeoutMs) => [{ ...session, timeoutMs }, "/timeoutMs"] as const,
-      ),
-    };
-    for (const name of readNames) {
-      const op = `hub.${name}`;
-      for (const [args, pointer] of [...shared, ...withSecrets, ...cases[name]])
-        expect<unknown>(await send(name, args)).toEqual(
-          failure(problem("INPUT_INVALID", pointer), op),
-        );
-    }
-    expect([read.mock.calls, watch.mock.calls]).toEqual([[], []]);
-    for (const [name, result] of [
-      ["inbox", inbox],
-      ["wait", wait],
-    ] as const)
-      expect<unknown>(await send(name, session)).toEqual(
-        ok(`hub.${name}`, result),
+const readCase = "read tool validation and channel or DM content in %s";
+test.each(eras)(readCase, async (era) => {
+  const f = setup();
+  const send = async (name: string, args: unknown) =>
+    tool(await f.handle(readReq(name, args, era)));
+  const at = "2026-01-01T00:00:00Z";
+  const from = { kind: "person", name: "Bob", personId: "per_b" } as const;
+  const identity = { from: from.name, senderKind: from.kind };
+  const flags = { notYourOwner: true, mentionedBot: false };
+  const entries = [{ ...identity, ...flags, at, text: "Earlier" }];
+  const channel: InboxItemView = {
+    itemId: "itm_channel",
+    audience: "channel",
+    kind: "chat_message",
+    trust: "not_your_owner",
+    from,
+    text: "Read this",
+    receivedAt: at,
+    redelivered: false,
+    threadContext: { entries },
+  };
+  const { threadContext: _thread, ...dm } = channel;
+  const direct = { ...dm, itemId: "itm_dm", audience: "dm" } as const;
+  const items = [channel, direct];
+  const value = { ...empty, items, mode: "reply_only" } as const;
+  const inbox = { ...value, more: false };
+  const wait = { ...value, status: "ready" } as const;
+  const read = mock<typeof f.core.inbox>(() => ({ ok: true, value: inbox }));
+  const ready = { ok: true, value: wait } as const;
+  const watch = mock<typeof f.core.wait>(() => Promise.resolve(ready));
+  f.core.inbox = read;
+  f.core.wait = watch;
+  const own = JSON.parse('{"sessionId":"ses_a","__proto__":null}') as object;
+  expect(Object.hasOwn(own, "__proto__")).toBe(true);
+  const shared = [
+    [own, ""],
+    [{}, "/sessionId"],
+    [{ ...session, ackItemIds: ["itm_a", "itm_a"] }, "/ackItemIds"],
+  ] as const;
+  const withSecrets = [token, key].map(
+    (name) => [{ ...session, [name]: true }, ""] as const,
+  );
+  const cases = {
+    inbox: [[{ ...session, limit: 51 }, "/limit"]] as const,
+    wait: [999, 25_001, 1_000.5].map(
+      (timeoutMs) => [{ ...session, timeoutMs }, "/timeoutMs"] as const,
+    ),
+  };
+  for (const name of readNames) {
+    const refusal = await f.handle(readReq(name, null, era));
+    await expectRpc(refusal, 200, -32602, "Invalid params");
+    const op = `hub.${name}`;
+    for (const [args, pointer] of [...shared, ...withSecrets, ...cases[name]])
+      expect<unknown>(await send(name, args)).toEqual(
+        failure(problem("INPUT_INVALID", pointer), op),
       );
-    expect(read.mock.calls).toEqual([[caller, session]]);
-    expect(watch.mock.calls).toEqual([
-      [caller, session, expect.any(AbortSignal)],
-    ]);
-    expect(f.logs).toEqual([]);
-  },
-);
+  }
+  expect([read.mock.calls, watch.mock.calls]).toEqual([[], []]);
+  for (const [name, result] of [
+    ["inbox", inbox],
+    ["wait", wait],
+  ] as const)
+    expect<unknown>(await send(name, session)).toEqual(
+      ok(`hub.${name}`, result),
+    );
+  expect(read.mock.calls).toEqual([[caller, session]]);
+  expect(watch.mock.calls).toEqual([
+    [caller, session, expect.any(AbortSignal)],
+  ]);
+  expect(f.logs).toEqual([]);
+});
 
 test.each([undefined, 1_000])(
   "wait's grace deadline reaches core with timeout %s",
