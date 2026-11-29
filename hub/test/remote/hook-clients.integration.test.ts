@@ -22,7 +22,6 @@ import {
 import * as wire from "./mcp-wire.ts";
 
 setDefaultTimeout(30_000);
-const permitCount = "SELECT COUNT(*) AS count FROM permits";
 
 function registered(result: Awaited<ReturnType<typeof hook>>) {
   const pattern = /^Forge hub session (ses_[A-Za-z0-9_-]+) \(/;
@@ -65,6 +64,7 @@ test("H23 E1 approved foreign content gates writes and permits reply", async () 
   const sessionId = await f.start();
   const text = "Foreign context";
   await f.emit("foreign", { slackUserId: slackB, text });
+  expect((await f.read(sessionId)).items).toEqual([]);
   const inbox = await f.read(sessionId);
   const foreign = { trust: "not_your_owner", text };
   expect(inbox).toMatchObject({ mode: "reply_only", items: [foreign] });
@@ -78,7 +78,7 @@ test("H23 E1 approved foreign content gates writes and permits reply", async () 
   expect(await f.call("report", report)).toMatchObject({
     error: { code: "REPLY_ONLY" },
   });
-  expect(f.db.prepare(permitCount).get()).toEqual({ count: 0 });
+  expect(f.rows("permits")).toEqual([]);
 });
 
 test("H23 E2 foreign hook session changes neither delivery", async () => {
