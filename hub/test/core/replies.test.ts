@@ -1212,3 +1212,103 @@ test(
   },
   timeout,
 );
+
+const startWithNoticeScheduler: (
+  context: ReplyFixture["context"],
+  reader: T3Reader,
+  delay: Parameters<typeof startT3Readers>[2],
+  schedule: (tick: () => Promise<void>) => () => void,
+) => ReturnType<typeof startT3Readers> = startT3Readers;
+
+test.each(["auth", "snapshot", "startup reconciliation"] as const)(
+  "T3 retries a refused %s notice after the reader stops in the running Hub",
+  async (scenario) => {
+    const f = await setup();
+    if (scenario !== "auth") await f.owe("still awaiting the answer");
+    if (scenario === "startup reconciliation") {
+      await f.owe("second question", "slack:C00000001:10.000002");
+      collect(
+        f.reset(),
+        item(1, "retry-while-stopped", "Check this reply."),
+        terminal(2, "retry-while-stopped"),
+      );
+    }
+    const matches =
+      scenario === "auth"
+        ? /authenticate/i
+        : scenario === "snapshot"
+          ? /replay unavailable/i
+          : /Run retry-while-stopped/;
+    const send = f.context.chat.postDirect.bind(f.context.chat);
+    let attempts = 0;
+    f.context.chat.postDirect = (userId, text) => {
+      if (matches.test(text) && ++attempts === 1)
+        return Promise.reject(new ChatWriteFailure("refused", 1_000));
+      return send(userId, text);
+    };
+    let subscriptions = 0;
+    const reader: T3Reader = {
+      source,
+      async subscribe(_thread, _after, _signal, receive) {
+        subscriptions++;
+        if (scenario !== "snapshot") return "auth";
+        await receive({ kind: "snapshot", sequence: 40 });
+      },
+    };
+    const scheduler: { tick?: () => Promise<void> } = {};
+    const close = startWithNoticeScheduler(
+      f.context,
+      reader,
+      undefined,
+      (tick) => {
+        scheduler.tick = tick;
+        return () => {
+          delete scheduler.tick;
+        };
+      },
+    );
+    try {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(subscriptions).toBe(1);
+      expect(attempts).toBe(1);
+      expect(f.dms.filter(([, text]) => matches.test(text))).toEqual([]);
+      const controls = ["pending", "sending", "sent", "unknown"];
+      const insert = f.db.prepare(`INSERT INTO t3_outbox
+        (source_instance,thread_id,run_id,destination,text,state,notice_state)
+        VALUES (?,?,?,'','Control notice','ambiguous',?)`);
+      for (const state of controls)
+        insert.run(
+          JSON.stringify([source, bell.personId, bell.projectId]),
+          front,
+          "control-" + state,
+          state,
+        );
+
+      f.advance(999);
+      await scheduler.tick?.();
+      expect(attempts).toBe(1);
+      f.advance(1);
+      await scheduler.tick?.();
+      await scheduler.tick?.();
+      expect(
+        f.dms.filter(([, text]) => matches.test(text)).map(([id]) => id),
+      ).toEqual([slackA]);
+      expect(f.dms.some(([, text]) => text.includes("Run control-"))).toBe(
+        false,
+      );
+      expect(
+        f.col(
+          "t3_outbox WHERE run_id GLOB 'control-*' ORDER BY rowid",
+          "notice_state",
+        ),
+      ).toEqual(controls);
+      expect(attempts).toBe(2);
+      expect(subscriptions).toBe(1);
+      expect(f.posts()).toEqual([]);
+    } finally {
+      await close();
+    }
+    expect(scheduler.tick).toBeUndefined();
+  },
+  timeout,
+);
