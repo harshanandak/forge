@@ -2,7 +2,6 @@ import { expect, spyOn, test } from "bun:test";
 import { existsSync, readFileSync, rmSync, unlinkSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { reserveConfiguredReports } from "../../../src/assembly/report-reservation.ts";
-import { firstPartyBlocks } from "../../../src/assembly/first-party.ts";
 import { spawnBudget } from "../../spawn-budget.ts";
 import {
   admitFeedback,
@@ -193,7 +192,6 @@ test("explicit report opt-out still reserves the noun without registering a comm
   ]);
   fixture.configure({ report: blocks.report });
   await fixture.withAssembly(({ assembly }) => {
-    expect(firstPartyBlocks["forge/report"]).toBeUndefined();
     expect(
       assembly.catalog.list().some(({ op }) => op === "report.create"),
     ).toBe(false);

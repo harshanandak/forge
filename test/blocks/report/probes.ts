@@ -93,6 +93,7 @@ export function stageProbe(root: string, path: string, marker: string) {
     context: "device",
     callers: ["agent", "human"],
     stability: "stable",
+    timeoutMs: 15000,
   };
   const docs = { title: "Probe", summary: "Probe report state." };
   const files = {
