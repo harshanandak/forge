@@ -62,7 +62,7 @@ export const importDispositions: Readonly<
   ..."autopilot autopilot-global autopilot-clock autopilot-ask autopilot-event autopilot-merge"
     .split(" ")
     .map((name) => [name, { convert: false, reason: localReason }] as const),
-  ..."participant note bound-lane".split(" ").map(
+  ..."participant note bound-lane lane-evidence".split(" ").map(
     (name) =>
       [
         name,

@@ -62,9 +62,11 @@ export function laneCli(
   session: string,
   env: NodeJS.ProcessEnv = {},
   nodeArgs: readonly string[] = [],
+  input?: string,
 ) {
   const result = spawnSync("node", [...nodeArgs, laneBin, ...args], {
     cwd,
+    input,
     env: {
       ...process.env,
       ...env,

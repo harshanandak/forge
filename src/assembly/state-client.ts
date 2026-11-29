@@ -48,6 +48,7 @@ export interface LeaseStateClient extends DeletableStateClient {
     options: ClientDeleteOptions,
   ): ReturnType<DeletableStateClient["delete"]>;
   holder(): LeaseHolder;
+  heldGeneration(subject: string): number;
   now(): number;
   formatComment(base: string, entries: readonly string[]): string;
   lease(subject: string): LeaseRecord | undefined;
@@ -120,6 +121,7 @@ export function createStateClient(options: {
     };
   }
   return Object.freeze({
+    heldGeneration: (subject: string) => fence(subject).generation,
     holder() {
       if (context.variant !== "leased")
         refuse("CONTEXT_MISSING", "Missing lease holder");

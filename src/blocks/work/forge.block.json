@@ -402,6 +402,18 @@
       "stability": "experimental",
       "args": ["id"]
     },
+    "lane.evidence": {
+      "input": "schemas/lane-evidence.input.json",
+      "output": "schemas/record.json",
+      "context": "leased",
+      "leaseMode": "held",
+      "timeoutMs": 15000,
+      "effects": ["lane:write", "files:read", "files:write"],
+      "idempotent": false,
+      "callers": ["agent", "human"],
+      "stability": "experimental",
+      "args": ["id"]
+    },
     "lane.record": {
       "input": "schemas/lane-record.input.json",
       "output": "schemas/lane-record.output.json",

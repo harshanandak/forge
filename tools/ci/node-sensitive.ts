@@ -193,6 +193,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node for lane run coverage.",
   "test/tools/lane-consumer.integration.test.ts":
     "Prepares a recorded lane through the built Forge CLI on selected Node.",
+  "test/tools/lane-evidence.integration.test.ts":
+    "Reserves lane evidence through the built Forge CLI on selected Node.",
   "test/tools/lane-step.integration.test.ts":
     "Prepares a recorded lane through the built Forge CLI on selected Node.",
   "test/tools/lane.integration.test.ts":
