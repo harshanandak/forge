@@ -146,8 +146,9 @@ export async function proveCopies(f: Fixture, call: Call, row: unknown) {
     const digest = String(added.digest);
     configured[name] = { source, rename: { report: name } };
     f.configure({ ...configured });
-    expect(await call(name + ".create", input, 1)).toMatchObject({
+    expect(await call(name + ".create", input, 2)).toMatchObject({
       ok: false,
+      status: "INCOMPLETE",
       error: { code: "ADMISSION_REQUIRED" },
     });
     ok(await call("block.admit", { digest }));
