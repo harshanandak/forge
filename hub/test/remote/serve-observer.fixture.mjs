@@ -9,11 +9,18 @@ const source = `
   import { appendFileSync } from "node:fs";
   export function createHubCore(...args) {
     const core = create(...args);
-    for (const name of ["hookSession", "hookMode", "hookStop", "hello"]) {
+    for (const name of ["hookSession", "hookMode", "hookStop", "hello", "inbox", "wait"]) {
       const run = core[name].bind(core);
       core[name] = (...input) => {
         appendFileSync(process.env.FORGE_HUB_TEST_LEDGER, name + "\\n");
-        return run(...input);
+        const result = run(...input);
+        if (name === "wait" && input[1].timeoutMs === 20_000) {
+          let finished = false;
+          const mark = () => { finished = true; };
+          void result.then(mark, mark);
+          queueMicrotask(() => { if (!finished) console.log("wait parked"); });
+        }
+        return result;
       };
     }
     return core;

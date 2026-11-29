@@ -19,7 +19,7 @@ import * as mcp from "../../src/contract/mcp.ts";
 import type { HubDb } from "../../src/contract/runtime.ts";
 import { a, fixture } from "../core/fixture.ts";
 import { create } from "./admin-fixtures.ts";
-import { eras, negotiate, json, rpc, token, tool } from "./mcp-wire.ts";
+import * as wire from "./mcp-wire.ts";
 
 setDefaultTimeout(30_000);
 const timeout = 30_000;
@@ -35,6 +35,7 @@ type Check = (hub: {
   ledger: string;
   signal: AbortSignal;
   db: HubDb;
+  parked: () => Promise<unknown[]>;
 }) => Promise<void>;
 async function running(kind: "host" | "token", check: Check) {
   const hooks = kind === "host";
@@ -94,11 +95,16 @@ async function running(kind: "host" | "token", check: Check) {
     });
     expect(health.status).toBe(200);
 
-    await check({ endpoint, key, ledger, signal, db });
+    const parked = () => once(lines, "line", { signal });
+    await check({ endpoint, key, ledger, signal, db, parked });
   } finally {
     lines.close();
     service.stdin.end();
-    await closed;
+    await wire.promptly(closed).catch(async (error: unknown) => {
+      service.kill();
+      await closed;
+      throw error;
+    });
   }
   expect(service.exitCode).toBe(0);
   if (hooks) expect(stderr.length).toBe(0);
@@ -160,40 +166,78 @@ test("provisioned key reaches all three hooks through Node serve", async () =>
     const expected = "hookSession\nhookMode\nhookStop\n";
     expect(await readFile(ledger, "utf8")).toBe(expected);
   }));
-test("Node serve provisions a person and dispatches only valid hello in both JSON eras", async () =>
-  running("token", async ({ endpoint, key, ledger, signal, db }) => {
-    const hello = { name: "hello", arguments: { host: "other" } };
-    const inputSchema = mcp.TOOL_INPUT_SCHEMAS.hello;
+test("Node serve dispatches hello, inbox and wait only for valid authenticated calls in both JSON eras", async () =>
+  running("token", async ({ endpoint, key, ledger, signal, db, parked }) => {
+    const hello = { host: "other" };
     const annotations = { readOnlyHint: false, destructiveHint: false };
-    const listing = [{ name: "hello", inputSchema, annotations }];
+    const names = ["hello", "inbox", "wait"] as const;
+    const listing = names.map((name) => ({
+      name,
+      inputSchema: mcp.TOOL_INPUT_SCHEMAS[name],
+      annotations,
+    }));
     const sessionId: unknown = expect.stringMatching(/^ses_[A-Za-z0-9_-]+$/);
     const session = { sessionId, bound: false, mode: "reply_only" };
     const empty = { unread: 0, unreadFromOthers: 0, projects: [] };
     const person = { personId: a.personId, name: a.displayName };
     const rules = mcp.HUB_RULES_NO_SLACK;
     const result = { ...session, ...empty, person, rules };
-    const op = "hub.hello";
-    const ok = { op, ok: true, status: "OK", warnings: [], result } as const;
-    for (const era of eras) {
+    const unread = { items: [], answers: [], mode: session.mode };
+    const refused = wire.denied(wire.fail("UNAUTHENTICATED"));
+    let calls = "";
+    for (const era of wire.eras) {
       const send = (method: string, params = {}, bearer = key) => {
-        const req = rpc(method, params, era, bearer, endpoint + "/mcp", signal);
+        const req = wire.rpc(
+          method,
+          params,
+          era,
+          bearer,
+          endpoint + "/mcp",
+          signal,
+        );
         req.headers.set("host", host);
         return fetch(req);
       };
-      await negotiate(send, era);
+      await wire.negotiate(send, era);
       const listed = await send("tools/list");
-      const list = await json<{ result: { tools: unknown[] } }>(listed);
+      const list = await wire.json<{ result: { tools: unknown[] } }>(listed);
       expect(list.result.tools).toEqual(listing);
-      const denied = await send("tools/call", hello, token);
-      const missing = { error: { code: "UNAUTHENTICATED" } };
-      expect(await json(denied, 401)).toMatchObject(missing);
-      const invalid = await send("tools/call", { ...hello, arguments: {} });
-      const problem = { op, error: { code: "INPUT_INVALID" } };
-      expect(await tool(invalid)).toMatchObject(problem);
-      const calls = era === eras[0] ? "" : "hello\n";
+      const invoke = (name: string, args: object, bearer = key) =>
+        send("tools/call", { name, arguments: args }, bearer);
+      const legacy = era === wire.eras[0];
+      const args = { sessionId: "ses_fixture" };
+      const res = await invoke(legacy ? "inbox" : "wait", args, wire.token);
+      expect(await wire.json(res, 401)).toEqual(refused);
+      expect(res.headers.get("www-authenticate")).toBe("Bearer");
+      for (const name of names) {
+        const pointer = name === "hello" ? "/host" : "/sessionId";
+        const error = wire.fail("INPUT_INVALID", "INPUT_INVALID", pointer);
+        const invalid = await wire.tool(await invoke(name, {}));
+        expect<unknown>(invalid).toEqual(wire.denied(error, `hub.${name}`));
+      }
       expect(await readFile(ledger, "utf8")).toBe(calls);
-      expect(await tool(await send("tools/call", hello))).toEqual(ok);
-      expect(await readFile(ledger, "utf8")).toBe(calls + "hello\n");
+      const opened = await wire.tool(await invoke("hello", hello));
+      expect<unknown>(opened).toEqual(wire.ok("hub.hello", result));
+      if (!opened.ok) throw new Error("Expected a session");
+      const { sessionId: actual } = opened.result as mcp.HelloOutput;
+      for (const name of ["inbox", "wait"] as const) {
+        const wait = name === "wait";
+        const args = { sessionId: actual, ...(wait && { timeoutMs: 1_000 }) };
+        const value = {
+          ...unread,
+          ...(wait ? { status: "pending" } : { more: false }),
+        };
+        const body = await wire.tool(await invoke(name, args));
+        expect<unknown>(body).toEqual(wire.ok(`hub.${name}`, value));
+      }
+      calls += "hello\ninbox\nwait\n";
+      expect(await readFile(ledger, "utf8")).toBe(calls);
+      if (!legacy) {
+        const registered = parked();
+        const long = { sessionId: actual, timeoutMs: 20_000 };
+        void invoke("wait", long).catch(() => undefined);
+        expect(await wire.promptly(registered)).toEqual(["wait parked"]);
+      }
     }
     const sessions = db.prepare("SELECT COUNT(*) AS count FROM sessions");
     expect(sessions.get()).toEqual({ count: 2 });

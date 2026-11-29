@@ -31,6 +31,8 @@ async function stopFixture() {
   onFixtureCleanup(() => core.close());
   await core.start();
   seedHost(f.db);
+  const insert = "INSERT INTO tokens VALUES (?,?,'fixture',?,0,NULL,NULL)";
+  f.db.prepare(insert).run(caller.tokenId, a.personId, "fixture-digest");
   const binding = { host: "claude", hostSessionId: "stop-fixture" } as const;
   const { sessionId } = value(
     core.hookSession(host, { ...binding, source: "startup" }),

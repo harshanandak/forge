@@ -1,4 +1,5 @@
 import { expect } from "bun:test";
+import { once } from "node:events";
 import type { CallToolResult } from "@modelcontextprotocol/server";
 import { hasSecretPattern } from "../../src/contract/errors.ts";
 import { TOKEN_PREFIX } from "../../src/contract/ids.ts";
@@ -7,7 +8,28 @@ import type { ToolEnvelope } from "../../src/contract/mcp.ts";
 export const token = TOKEN_PREFIX + "a".repeat(43);
 export const eras = ["2025-11-25", "2026-07-28"] as const;
 export type Era = (typeof eras)[number];
+export const ok = (op: string, result: unknown) =>
+  ({ op, result, ok: true, status: "OK", warnings: [] }) as const;
+export const fail = (code: string, message = code, pointer?: string) => ({
+  code,
+  message,
+  retry: "never",
+  ...(pointer === undefined ? {} : { pointer }),
+});
+export const denied = (error: ReturnType<typeof fail>, op?: string) => ({
+  ok: false,
+  status: "FAIL",
+  error,
+  ...(op === undefined ? {} : { op, warnings: [] }),
+});
 const clientInfo = { name: "fixture", version: "1" };
+
+export function promptly<T>(operation: Promise<T>) {
+  const overdue = once(AbortSignal.timeout(3_000), "abort").then(() => {
+    throw new Error("Wait did not settle within 3 seconds");
+  });
+  return Promise.race([operation, overdue]);
+}
 
 export function rpc(
   method: string,
@@ -36,7 +58,8 @@ export function rpc(
     headers.set("Mcp-Method", method);
     if (typeof params.name === "string") headers.set("Mcp-Name", params.name);
   }
-  const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method, params });
+  const id = method === "notifications/cancelled" ? {} : { id: 1 };
+  const body = JSON.stringify({ jsonrpc: "2.0", ...id, method, params });
   const init = { method: "POST", headers, body, signal: signal ?? null };
   return new Request(url, init);
 }
@@ -50,7 +73,9 @@ export async function json<T>(response: Response, status = 200): Promise<T> {
 }
 
 export async function tool(response: Response) {
-  const { result } = await json<{ result: CallToolResult }>(response);
+  const reply = await json<{ result?: CallToolResult }>(response);
+  const { result } = reply;
+  if (!result) throw new Error("MCP reply: " + JSON.stringify(reply));
   const body = result.structuredContent as ToolEnvelope<unknown>;
   const text = { type: "text", text: JSON.stringify(body) } as const;
   expect(result.isError).toBe(!body.ok);

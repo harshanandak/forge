@@ -36,6 +36,11 @@ export function frontSession(
   );
 }
 
+const isParked = (ctx: CoreContext, sessionId: string) =>
+  ctx.waiters.isParked(sessionId, (tokenId) =>
+    ctx.store.credentials.isTokenCurrent(tokenId),
+  );
+
 function target(ctx: CoreContext, chat: Conversation): Session | undefined {
   const { sessions } = ctx.store;
   if (!chat.sessionId)
@@ -51,6 +56,12 @@ function target(ctx: CoreContext, chat: Conversation): Session | undefined {
   if (
     !current.threadId ||
     ctx.deps.now() - current.lastSeenAt <= LIMITS.liveSessionMs
+  )
+    return compatible;
+  if (
+    compatible &&
+    current.personId === chat.personId &&
+    isParked(ctx, current.sessionId)
   )
     return compatible;
   const newer = sessions
@@ -94,7 +105,8 @@ export function insertItem(
     item.target && compatible(sessions.session(item.target.sessionId));
   const parent =
     selected?.parentSessionId &&
-    now() - selected.lastSeenAt > LIMITS.liveSessionMs
+    now() - selected.lastSeenAt > LIMITS.liveSessionMs &&
+    !isParked(ctx, selected.sessionId)
       ? sessions.session(selected.parentSessionId)
       : undefined;
   const redirected = compatible(parent);

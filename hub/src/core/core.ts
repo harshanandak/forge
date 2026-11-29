@@ -135,7 +135,7 @@ export const createCoreBase: CreateCoreBase = (ctx, extras) => {
         ? asks.ask(caller, input)
         : Promise.resolve(refused("BLOCK_DISABLED")),
     reply: createReply(slackContext),
-    inbox: (caller, input) => delivery(ctx, caller, input),
+    inbox: (caller, input) => delivery(ctx, caller, input, { token: true }),
     wait: createWait(ctx),
     send: createSend(slackContext),
   };

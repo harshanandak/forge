@@ -12,13 +12,14 @@ import {
   HUB_RULES_NO_SLACK,
   LIMITS,
   type HelloOutput,
+  type InboxItemView,
 } from "../../src/contract/mcp.ts";
 import { createCredentialStore } from "../../src/core/credentials.ts";
 import { hashSecret, remoteWith } from "../../src/remote/index.ts";
 import { baseFixture } from "../core/base-fixture.ts";
 import { onFixtureCleanup, openDb } from "../core/fixture.ts";
 import { mainFixture } from "../main/main-fixture.ts";
-import { eras, json, rpc, token, tool, type Era } from "./mcp-wire.ts";
+import { eras, json, ok, rpc, token, tool, type Era } from "./mcp-wire.ts";
 
 setDefaultTimeout(30_000);
 const person = { personId: "per_a", displayName: "Alice" };
@@ -42,6 +43,12 @@ const output: HelloOutput = {
   ],
 };
 const op = "hub.hello";
+const readNames = ["inbox", "wait"] as const;
+const session = { sessionId: output.sessionId };
+const empty = { items: [], answers: [], mode: "normal" } as const;
+const pendingWait = { ...empty, status: "pending" } as const;
+const readReq = (name: string, args: unknown, era?: Era) =>
+  rpc("tools/call", { name, arguments: args }, era);
 const mode = "hub.hook-mode";
 const traceAuth = ["token:" + hash, "person"];
 const diagnostic = {
@@ -147,6 +154,7 @@ function setup(enabled = true, fault?: string) {
   }
   return {
     ...remote,
+    core,
     trace,
     seen,
     state,
@@ -205,7 +213,7 @@ test.each(eras)("hello and raw inputs in %s", async (era) => {
   });
   expect(f.hello.mock.calls).toEqual([[caller, input]]);
   f.hello.mockClear();
-  for (const name of ["inbox", "merge", "Hello"]) {
+  for (const name of ["ask", "Hello"]) {
     const req = rpc("tools/call", { name, arguments: {} }, era);
     await expectRpc(await f.handle(req), 200, -32602, "Unknown tool");
   }
@@ -231,6 +239,107 @@ test.each(eras)("hello and raw inputs in %s", async (era) => {
   f.noOps();
   expect(f.logs).toEqual([]);
 });
+
+const readCase = "read tool validation and channel or DM content in %s";
+test.each(eras)(readCase, async (era) => {
+  const f = setup();
+  const send = async (name: string, args: unknown) =>
+    tool(await f.handle(readReq(name, args, era)));
+  const at = "2026-01-01T00:00:00Z";
+  const from = { kind: "person", name: "Bob", personId: "per_b" } as const;
+  const identity = { from: from.name, senderKind: from.kind };
+  const flags = { notYourOwner: true, mentionedBot: false };
+  const entries = [{ ...identity, ...flags, at, text: "Earlier" }];
+  const channel: InboxItemView = {
+    itemId: "itm_channel",
+    audience: "channel",
+    kind: "chat_message",
+    trust: "not_your_owner",
+    from,
+    text: "Read this",
+    receivedAt: at,
+    redelivered: false,
+    threadContext: { entries },
+  };
+  const { threadContext: _thread, ...dm } = channel;
+  const direct = { ...dm, itemId: "itm_dm", audience: "dm" } as const;
+  const items = [channel, direct];
+  const value = { ...empty, items, mode: "reply_only" } as const;
+  const inbox = { ...value, more: false };
+  const wait = { ...value, status: "ready" } as const;
+  const read = mock<typeof f.core.inbox>(() => ({ ok: true, value: inbox }));
+  const ready = { ok: true, value: wait } as const;
+  const watch = mock<typeof f.core.wait>(() => Promise.resolve(ready));
+  f.core.inbox = read;
+  f.core.wait = watch;
+  const own = JSON.parse('{"sessionId":"ses_a","__proto__":null}') as object;
+  expect(Object.hasOwn(own, "__proto__")).toBe(true);
+  const shared = [
+    [own, ""],
+    [{ ...session, ackItemIds: ["itm_a", "itm_a"] }, "/ackItemIds"],
+  ] as const;
+  const withSecrets = [token, key].map(
+    (name) => [{ ...session, [name]: true }, ""] as const,
+  );
+  const cases = {
+    inbox: [[{ ...session, limit: 51 }, "/limit"]] as const,
+    wait: [999, 25_001, 1_000.5].map(
+      (timeoutMs) => [{ ...session, timeoutMs }, "/timeoutMs"] as const,
+    ),
+  };
+  for (const name of readNames) {
+    const refusal = await f.handle(readReq(name, null, era));
+    await expectRpc(refusal, 200, -32602, "Invalid params");
+    const op = `hub.${name}`;
+    for (const [args, pointer] of [...shared, ...withSecrets, ...cases[name]])
+      expect<unknown>(await send(name, args)).toEqual(
+        failure(problem("INPUT_INVALID", pointer), op),
+      );
+  }
+  expect([read.mock.calls, watch.mock.calls]).toEqual([[], []]);
+  for (const [name, result] of [
+    ["inbox", inbox],
+    ["wait", wait],
+  ] as const)
+    expect<unknown>(await send(name, session)).toEqual(
+      ok(`hub.${name}`, result),
+    );
+  expect(read.mock.calls).toEqual([[caller, session]]);
+  expect(watch.mock.calls).toEqual([
+    [caller, session, expect.any(AbortSignal)],
+  ]);
+  expect(f.logs).toEqual([]);
+});
+
+test.each([undefined, 1_000])(
+  "wait's grace deadline reaches core with timeout %s",
+  async (timeoutMs) => {
+    const f = setup();
+    const entered = Promise.withResolvers<AbortSignal>();
+    const stop = new AbortController();
+    const deadline = spyOn(AbortSignal, "timeout").mockReturnValue(stop.signal);
+    try {
+      f.core.wait = async (_caller, _input, signal) => {
+        entered.resolve(signal);
+        await new Promise<void>((resolve) =>
+          signal.addEventListener("abort", () => resolve(), { once: true }),
+        );
+        return { ok: true, value: pendingWait };
+      };
+      const waiting = f.handle(readReq("wait", { ...session, timeoutMs }));
+      expect((await entered.promise).aborted).toBe(false);
+      const grace = (timeoutMs ?? LIMITS.waitDefaultMs) + 2_000;
+      expect(deadline.mock.calls).toEqual([[grace]]);
+      stop.abort();
+      expect<unknown>(await tool(await waiting)).toEqual(
+        ok("hub.wait", pendingWait),
+      );
+    } finally {
+      stop.abort();
+      deadline.mockRestore();
+    }
+  },
+);
 
 test("fixed auth refusals", async () => {
   const f = setup();
@@ -410,11 +519,15 @@ test.each(["abort", "close"])("%s settles stalled reads", async (action) => {
   f.noOps();
 });
 
+const arrivals = [...eras, ...eras.map((era) => `wait ${era}`)];
 for (const how of ["abort", "close"])
-  test.each(eras)(`late ${how} after tool delivery in %s`, async (era) => {
+  test.each(arrivals)(`late ${how} after delivery in %s`, async (item) => {
+    const era = eras.find((era) => item.endsWith(era));
     const [f, signal] = [setup(), new AbortController()];
     const held = Promise.withResolvers<Server>();
     const ran = Promise.withResolvers<void>();
+    const wait = mock(f.core.wait.bind(f.core));
+    f.core.wait = wait;
     const register = Reflect.get(Server.prototype, "setRequestHandler");
     const tap = spyOn(Server.prototype, "setRequestHandler");
     onFixtureCleanup(() => Promise.resolve(tap.mockRestore()));
@@ -428,13 +541,17 @@ for (const how of ["abort", "close"])
         };
       return Reflect.apply(register, this, args) as unknown;
     });
-    const req = new Request(helloReq(era), { signal: signal.signal });
+    const request = item.startsWith("wait")
+      ? readReq("wait", session, era)
+      : helloReq(era);
+    const req = new Request(request, { signal: signal.signal });
     const pending = f.handle(req);
     const server = await held.promise;
     await (how === "close" ? f.close() : signal.abort());
     expect(await json(await pending, 503)).toEqual(failure(problem()));
     await ran.promise;
     f.noOps();
+    expect(wait).not.toHaveBeenCalled();
     expect(server.transport).toBeUndefined();
   });
 
@@ -479,22 +596,36 @@ test.each(eras)("revoked hello in %s", async (era) => {
   expect(snapshot()).toEqual(before);
 });
 
-const faults = ["token", "person", "factory", "fetch", "throw", "return"];
+const faults = [
+  "token",
+  "person",
+  "factory",
+  "fetch",
+  "throw",
+  "return",
+  "inbox",
+];
 test.each(faults)("fixed INTERNAL for %s", async (fault) => {
   const f = setup(true, fault);
+  const internal = {
+    ok: false,
+    error: { ...diagnostic, message: token, pointer: key, repair: hash },
+  } as const;
+  const inbox = mock<typeof f.core.inbox>(() => internal);
+  f.core.inbox = inbox;
   f.hello.mockImplementation(() => {
     if (fault === "throw") throw Error(secret);
-    return {
-      ok: false,
-      error: { ...diagnostic, message: token, pointer: key, repair: hash },
-    };
+    return internal;
   });
-  const res = await f.handle(helloReq());
-  const fromCore = fault === "throw" || fault === "return";
+  const reading = fault === "inbox";
+  const res = await f.handle(reading ? readReq("inbox", session) : helloReq());
+  const fromCore = reading || fault === "throw" || fault === "return";
   expect(fromCore ? await tool(res) : await json(res, 500)).toEqual(
-    failure(diagnostic, fromCore ? op : undefined),
+    failure(diagnostic, reading ? "hub.inbox" : fromCore ? op : undefined),
   );
-  if (fromCore) expect(f.hello.mock.calls).toEqual([[caller, input]]);
+  expect(inbox.mock.calls).toEqual(reading ? [[caller, session]] : []);
+  if (fromCore && !reading)
+    expect(f.hello.mock.calls).toEqual([[caller, input]]);
   else f.noOps();
   const uuid =
     /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
