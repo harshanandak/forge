@@ -42,7 +42,7 @@ export function laneEvidenceRefusalGroups(
     argv: [executable, "--version"],
   };
   const dot = (repo: string): string => context.pr.replace("project", repo);
-  const forbidden = ["holder", "command", "argv", "env"].map(
+  const forbidden = ["holder", "command", "argv", "env", "prompt"].map(
     (field) => cli(`forbidden-${field}`, { [field]: {} }),
   );
   return [
