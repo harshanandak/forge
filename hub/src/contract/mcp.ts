@@ -109,6 +109,7 @@ export interface HelloInput {
   readonly host: HostKind;
   readonly parentSessionId?: string;
   readonly projectId?: string;
+  readonly threadId?: string;
 }
 
 export interface HelloOutput {

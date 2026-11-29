@@ -225,6 +225,10 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node for lazy assembly coverage.",
   "hub/test/remote/gate-command.integration.test.ts":
     "Launches selected Node to check hub config selection and credential export.",
+  "hub/test/core/replies.test.ts":
+    "Uses the Hub SQLite fixture for T3 reply recovery and authorization.",
+  "hub/test/remote/t3.test.ts":
+    "Reads the T3 wire fixture and exercises the Hub WebSocket client.",
   "hub/test/remote/hook-serve.integration.test.ts":
     "Launches the built hub on selected Node to provision credentials and exercise hooks and MCP.",
   "hub/test/scaffold.integration.test.ts":
