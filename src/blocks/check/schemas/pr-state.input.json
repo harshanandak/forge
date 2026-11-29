@@ -2,7 +2,8 @@
   "type": "object",
   "additionalProperties": false,
   "oneOf": [{ "required": ["pr"] }, { "required": ["url"] }],
-  "dependentRequired": { "head": ["url"], "branch": ["url"] },
+  "if": { "anyOf": [{ "required": ["head"] }, { "required": ["branch"] }] },
+  "then": { "required": ["url"] },
   "properties": {
     "pr": { "type": "integer", "minimum": 1 },
     "url": {

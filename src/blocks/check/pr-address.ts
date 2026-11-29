@@ -4,7 +4,23 @@ const oid = /^[a-f0-9]{40}(?![\s\S])/;
 const projection =
   "{url:.html_url,number,baseRepo:.base.repo.full_name,headRepo:.head.repo.full_name,branch:.head.ref,head:.head.sha,state,merged,draft}";
 
-export function pullRequestAddress(url: string) {
+export interface PullRequestAddress {
+  readonly url: string;
+  readonly repository: string;
+  readonly number: number;
+  readonly argv: string[];
+}
+
+export interface PullIdentity {
+  readonly headRefOid: string;
+  readonly branch: string;
+  readonly state: "OPEN" | "CLOSED" | "MERGED";
+  readonly draft: boolean;
+}
+
+export function pullRequestAddress(
+  url: string,
+): PullRequestAddress | undefined {
   const parsed = url.length <= 512 ? canonical.exec(url) : null;
   if (!parsed) return undefined;
   const repository = parsed[1]!;
@@ -26,10 +42,10 @@ export function pullRequestAddress(url: string) {
 }
 
 export function matchPullIdentity(
-  address: NonNullable<ReturnType<typeof pullRequestAddress>>,
+  address: PullRequestAddress,
   value: unknown,
   expected: { head?: string; branch?: string } = {},
-) {
+): PullIdentity | undefined {
   if (value === null || typeof value !== "object" || Array.isArray(value))
     return undefined;
   const {
