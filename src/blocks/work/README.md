@@ -147,6 +147,8 @@ Collaboration is opt-in: the coordinator uses `issue invite <id> --session <sess
 
 Competing attempts publish commit-bound evidence with `attempt evidence <id> --attempt <attempt-id> --sha <commit>` and optional PASS receipt, review and flat metrics. The coordinator records one `attempt select <id> --attempt <attempt-id> --reason "<why>"` or `--combine <attempt-id>:<sha>,...` decision under its issue lease; `--none --reason "<why>"` rejects all attempts and permits close. Commit ids are stored and compared in lowercase. Unchosen attempts are marked superseded with the reason; evidence, notes, leases, branches, worktrees and lane rows are preserved. `issue show` includes the selection and evidence counts. Competing issues require a selection before close; reopening keeps the selection, superseded marks and evidence. Evidence after a selection is deliberately allowed as append-only history and never changes the selection; new reservations are refused.
 
+`forge lane evidence --input '<json>'` reserves or settles one action under the held issue lease and expected revision. `forge lane show <id>` reads the accepted record. An uncertain reservation stays pending until reconciled.
+
 ## Coordinating attempt lanes
 
 The coordinator claims the issue and sets `attempt slots <id> --count N`. Each builder reserves a slot with `attempt reserve`, starts `lane attempt <id> --attempt attempt-N --branch <branch> --brief <brief>`, and publishes commit-bound `attempt evidence`. The coordinator uses `attempt select` to record the choice before landing the selected PR.

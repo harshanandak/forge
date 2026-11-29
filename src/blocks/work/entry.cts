@@ -148,7 +148,10 @@ type Lane = {
   base?: string;
 };
 type LaneInput = ItemRef & { branch: string; brief: string; attempt?: string };
-type LaneOutput = Lane & { lease?: TrackerItem["lease"] };
+type LaneOutput = Lane & {
+  lease?: TrackerItem["lease"];
+  evidence?: StateRecord;
+};
 type CloseIssue = (
   call: HandlerCall<TrackerOperations<"issue">["issue.close"][0]>,
   validateOnly?: boolean | "receipt",
@@ -249,6 +252,7 @@ type TailAction = {
   approval?: { request: string; quote: string; source: ReplySource };
 };
 type WorkOperations = TrackerOperations<"issue"> & {
+  readonly "lane.evidence": readonly [LaneEvidenceInput, StateRecord];
   readonly "lane.control": readonly [{ id?: string }, never];
   readonly "lane.dispatch": readonly [unknown, never];
   readonly "attempt.slots": readonly [ItemRef & { count: number }, unknown];
@@ -4654,6 +4658,155 @@ function laneRecord(call: HandlerCall<TailRecordInput>):
   });
   return { lane: ids.shown(id), step: open.step, n: open.n, recorded: true };
 }
+const evidenceKey = (id: string) => "lane-evidence:" + id;
+type LaneEvidenceBinding = {
+  workspace: string;
+  branch: string;
+  head: string;
+  digest: string;
+  pr: string;
+  generation: number;
+  kind: "ci-observe" | "gate" | "reserve-fix";
+};
+type LaneEvidenceInput = ItemRef &
+  LaneEvidenceBinding & {
+    expectRevision: number;
+    transition: "reserve" | "settle";
+    reservation?: number;
+    result?: "observed" | "PASS" | "FAIL" | "INCOMPLETE" | "reserved";
+  };
+type LaneEvidence = LaneEvidenceBinding & {
+  holder: LeaseHolder;
+  reservation: number;
+  phase: "reserved" | "settled";
+  startedAt: string;
+  actions: number;
+  reviewRounds: number;
+  ciFixRounds: number;
+};
+
+function laneEvidence({
+  input,
+  services,
+  config,
+}: HandlerCall<LaneEvidenceInput>): StateRecord {
+  let state: LeaseStateClient;
+  try {
+    state = client(services);
+  } catch {
+    return fail("UNAVAILABLE", "Lane evidence requires local state authority");
+  }
+  const {
+    id: given,
+    transition,
+    expectRevision,
+    reservation,
+    result,
+    ...binding
+  } = input;
+  binding.head = binding.head.toLowerCase();
+  const id = idsFor(state, config).stored(given),
+    subject = key(id);
+  const files = laneFiles(services);
+  const lock = files.lock([registryLock], { recoverDeadOwner: true });
+  try {
+    const lanes = laneRegistry(files).lanes.filter(
+      (lane) => !lane.attempt && laneIssueIdentity(lane) === id,
+    );
+    const lane = lanes[0];
+    if (!lane) fail("NOT_FOUND", "No registered lane for this issue");
+    if (
+      lanes.length !== 1 ||
+      lane.worktree !== binding.workspace ||
+      lane.branch !== binding.branch ||
+      QUALIFIED.exec(lane.issue)?.[2] !== id.slice(STORED.length)
+    )
+      fail("INPUT_CONFLICT", "Lane registry differs from the evidence binding");
+    const issue = get(state, id, given);
+    const global = state.get(GLOBAL),
+      limits = limitsOf(config);
+    if (stored(issue).status !== "open")
+      fail("INPUT_CONFLICT", "Lane issue is closed");
+    refuseFrozenRecord(global);
+    try {
+      const flags = globalValue(global);
+      if (!limits.enabled || flags.stopAll || flags.stopped[id])
+        fail("INPUT_CONFLICT", "Lane is stopped or autopilot is disabled");
+    } catch (error) {
+      if (error instanceof StateProblem) fail("UNAVAILABLE", error.message);
+      throw error;
+    }
+    const holder = state.holder(),
+      lease = state.lease(subject),
+      now = state.now();
+    if (
+      !lease ||
+      lease.releasedAt !== undefined ||
+      !matches(lease.holder, holder)
+    )
+      fail("LEASE_NOT_HELD", "Lane lease is not held by this session");
+    if (Date.parse(lease.expiresAt) <= now)
+      fail("LEASE_EXPIRED", "Lane lease expired");
+    if (lease.generation !== binding.generation)
+      fail("LEASE_STALE", "Lane lease generation changed");
+
+    const recordKey = evidenceKey(id),
+      prior = state.get(recordKey);
+    if ((prior?.revision ?? 0) !== expectRevision)
+      fail("REVISION_CONFLICT", "Lane evidence revision changed");
+    const saved = prior?.value as LaneEvidence | undefined;
+    const write = (value: object) =>
+      persist(state, recordKey, value, expectRevision, subject, [
+        { key: subject, expectRevision: issue.revision },
+        { key: GLOBAL, expectRevision: global?.revision ?? 0 },
+      ]);
+
+    if (transition === "settle") {
+      if (
+        saved?.phase !== "reserved" ||
+        saved.reservation !== reservation ||
+        !matches(saved.holder, holder) ||
+        Object.entries(binding).some(
+          ([field, expected]) =>
+            saved[field as keyof LaneEvidenceBinding] !== expected,
+        )
+      )
+        fail(
+          "INPUT_CONFLICT",
+          "Settlement differs from the pending reservation",
+        );
+      return write({ ...saved, phase: "settled", result });
+    }
+    if (saved?.phase === "reserved")
+      fail("INPUT_CONFLICT", "Lane has a pending reservation");
+    const startedAt = saved?.startedAt ?? new Date(now).toISOString();
+    const usage = {
+      actions: (saved?.actions ?? 0) + 1,
+      reviewRounds:
+        (saved?.reviewRounds ?? 0) + Number(binding.kind === "gate"),
+      ciFixRounds:
+        (saved?.ciFixRounds ?? 0) + Number(binding.kind === "reserve-fix"),
+    };
+    if (
+      usage.actions > limits.calls ||
+      usage.reviewRounds > limits.reviewRounds ||
+      usage.ciFixRounds > limits.ciFixRounds ||
+      now - Date.parse(startedAt) >= limits.activeHours * 3_600_000
+    )
+      fail("INPUT_CONFLICT", "Lane evidence budget exhausted");
+    return write({
+      ...binding,
+      ...usage,
+      id,
+      holder,
+      startedAt,
+      reservation: (saved?.reservation ?? 0) + 1,
+      phase: "reserved",
+    });
+  } finally {
+    releaseRefLock(lock);
+  }
+}
 const operations: Operations<WorkOperations> = {
   "lane.control": () =>
     fail("UNAVAILABLE", "Lane control requires a cloud-bound project"),
@@ -4666,6 +4819,7 @@ const operations: Operations<WorkOperations> = {
   "lane.unfreeze": laneUnfreeze,
   "lane.status": (call) => laneStatus(call),
   "lane.record": atomicRuntime(laneRecord, pinFreeze),
+  "lane.evidence": laneEvidence,
   "lane.show": ({ input, services, config }) => {
     const state = client(services),
       ids = idsFor(state, config);
@@ -4714,10 +4868,15 @@ const operations: Operations<WorkOperations> = {
       accepted.generation === state.lease(key(identity))?.generation
         ? state.lease(key(identity))
         : undefined);
+    const evidence =
+      input.attempt === undefined
+        ? state.get(evidenceKey(identity))
+        : undefined;
     return {
       ...lane,
       issue: issue.id,
       ...(lease ? { lease } : {}),
+      ...(evidence ? { evidence } : {}),
     };
   },
   "lane.attempt": (call) => operations["lane.start"](call),

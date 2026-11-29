@@ -18,3 +18,7 @@ The step contract admits a closed set of operations. The initial operation
 verifies the brief and reports its status. Forge remains the state authority.
 Evidence writes and dispatch require their own steps. Merge, pushes to main
 and lane close stay outside the workflow.
+
+Verified consumption samples Git before `lane.evidence`, outside the write.
+The owner fences the lease and issue, stop and evidence revisions together,
+leaving uncertain reservations pending for reconciliation.
