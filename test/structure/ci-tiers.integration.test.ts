@@ -12,12 +12,17 @@ type Step = {
   env?: Record<string, string>;
   id?: string;
   uses?: string;
-  with?: { ref?: string };
+  with?: { ref?: string; name?: string; path?: string };
 };
+type RunDefaults = { run?: { shell?: string } };
 type Job = {
   name?: string;
   needs?: string | string[];
   if?: string;
+  "continue-on-error"?: boolean | string;
+  "runs-on"?: string;
+  "timeout-minutes"?: number;
+  defaults?: RunDefaults;
   outputs?: Record<string, string>;
   strategy?: { matrix: { include?: unknown[]; os?: string[] } };
   steps: Step[];
@@ -26,6 +31,7 @@ const ci = new URL("../../.github/workflows/ci.yml", import.meta.url);
 const workflow = parse(readFileSync(ci, "utf8"), { maxAliasCount: 200 }) as {
   on: Record<string, { types?: string[] } | null>;
   env: Record<string, string>;
+  defaults?: RunDefaults;
   jobs: Record<string, Job>;
 };
 const jobs = workflow.jobs;
@@ -35,6 +41,58 @@ const quickTier = "needs.changes.outputs.tier == 'quick'";
 const outsideQuick = "needs.changes.outputs.tier != 'quick'";
 const fullScope = "needs.changes.outputs.scope == 'full'";
 const outsideSchedule = "github.event_name != 'schedule'";
+
+test("Hub Windows ACL proof runs both PowerShell reference files in required steps", () => {
+  const proof = jobs["hub-windows-acl"]!;
+  assert.equal(proof["runs-on"], "windows-latest");
+  assert.equal(proof["timeout-minutes"], 8);
+  assert.equal(proof.if, undefined);
+  assert.equal(proof["continue-on-error"], undefined);
+  assert.equal(
+    proof.defaults?.run?.shell ?? workflow.defaults?.run?.shell,
+    "bash",
+  );
+  const native = proof.steps.findIndex(
+    (step) => step.name === "Compare the same-handle Windows ACL reader",
+  );
+  const upload = proof.steps.find(
+    (step) =>
+      step.uses?.startsWith("actions/upload-artifact@") &&
+      step.with?.name === "hub-acl-proof",
+  );
+  assert.equal(upload?.if, "always()");
+  const artifactPaths = upload?.with?.path?.trim().split("\n");
+  for (const [name, file, log] of [
+    [
+      "Compare portable ACL predicates with PowerShell",
+      "windows-security.test.ts",
+      "reference-predicates.log",
+    ],
+    [
+      "Compare portable ACL byte cases with PowerShell",
+      "windows-security-malformed.test.ts",
+      "reference-malformed.log",
+    ],
+  ] as const) {
+    const matches = proof.steps.filter((step) => step.run?.includes(file));
+    const [step] = matches;
+    assert.deepEqual(matches, [
+      {
+        name,
+        run: `bun test hub/test/core/${file} 2>&1 | tee "$RUNNER_TEMP/hub-acl-proof/${log}"`,
+      },
+    ]);
+    assert.ok(step && proof.steps.indexOf(step) < native);
+    assert.ok(
+      artifactPaths?.includes(`\${{ runner.temp }}/hub-acl-proof/${log}`),
+    );
+  }
+  assert.ok(gate.needs?.includes("hub-windows-acl"));
+  assert.equal(
+    gateStep.env?.HUB_WINDOWS_ACL,
+    "${{ needs.hub-windows-acl.result }}",
+  );
+}, 1_000);
 
 test("CI requests checks on merge group commits and keeps the PR triggers", () => {
   assert.deepEqual(workflow.on.merge_group, { types: ["checks_requested"] });
