@@ -1,16 +1,61 @@
 import { expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
+import { win32 } from "node:path";
 import type { WindowsSecurityReader } from "../../src/contract/windows-security.ts";
 import {
   decodeWindowsDescriptor,
   readSid,
 } from "../../src/core/windows-security-read.ts";
 import { verifyWindowsDescriptor } from "../../src/core/windows-security.ts";
+import { fixtures as portableFixtures } from "./protect-windows-fixture.ts";
 import {
   nativeFixtures,
   type HandleProbe,
 } from "./protect-windows-native-fixture.ts";
 import { reference, type DiskRequest } from "./protect-windows-reference.ts";
+
+test.skipIf(process.platform !== "win32")(
+  "portable fixture construction starts zero PowerShell processes",
+  () => {
+    const launches: string[] = [];
+    const fixture = portableFixtures((...args) => {
+      launches.push(win32.basename(args[0]).toLowerCase());
+      return spawnSync(...args);
+    });
+    for (const { row, variant, request } of fixture.cases) {
+      if (
+        ![
+          "null DACL",
+          "absent DACL",
+          "callback allow",
+          "callback deny",
+          "object allow",
+          "object deny",
+        ].includes(variant)
+      )
+        continue;
+      const bytes = Buffer.from(
+        Object.values(request.descriptors)[
+          row === "23" || row === "25" ? 1 : 0
+        ]!.bytes,
+        "base64",
+      );
+      const acl = bytes.readUInt32LE(16);
+      console.log(
+        "DOTNET FIXTURE",
+        row,
+        variant,
+        bytes.subarray(0, 20).toString("hex"),
+        acl ? bytes.subarray(acl).toString("hex") : "",
+      );
+    }
+    expect(launches.filter((file) => file === "powershell.exe")).toHaveLength(
+      0,
+    );
+  },
+  60_000,
+);
 
 const adapter = new URL(
   "../../src/adapters/windows-security.ts",

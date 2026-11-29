@@ -1,6 +1,11 @@
+import {
+  spawnSync,
+  type SpawnSyncOptionsWithStringEncoding,
+  type SpawnSyncReturns,
+} from "node:child_process";
 import { win32 } from "node:path";
 import {
-  powershell,
+  powershellCommand,
   readInput,
   type Request,
 } from "./protect-windows-reference.ts";
@@ -273,13 +278,33 @@ $cases = foreach ($recipe in $inputData) {
 ConvertTo-Json -InputObject @{ user = (Encode $sid); safe = $safe; cases = @($cases) } -Compress
 `;
 
-export function fixtures() {
+type FixtureLaunch = (
+  file: string,
+  args: readonly string[],
+  options: SpawnSyncOptionsWithStringEncoding,
+) => SpawnSyncReturns<string>;
+
+export function fixtures(launch: FixtureLaunch = spawnSync) {
   const samples = recipes();
-  const { user, safe, cases } = powershell<{
+  const [file, args] = powershellCommand(
+    "-EncodedCommand",
+    Buffer.from(setup, "utf16le").toString("base64"),
+  );
+  const result = launch(file, args, {
+    encoding: "utf8",
+    timeout: 5_000,
+    windowsHide: true,
+    input: Buffer.from(JSON.stringify(samples)).toString("base64"),
+  });
+  if (result.error || result.status !== 0 || result.stderr)
+    throw new Error(
+      `PowerShell fixture failed: ${result.status} ${result.stderr} ${String(result.error)}`,
+    );
+  const { user, safe, cases } = JSON.parse(result.stdout) as {
     user: string;
     safe: string;
     cases: string[];
-  }>(setup, samples, 5_000);
+  };
   if (cases.length !== samples.length)
     throw new Error("Missing reference descriptor");
   return {
