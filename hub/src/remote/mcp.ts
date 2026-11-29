@@ -1,0 +1,202 @@
+import {
+  createMcpHandler,
+  isJsonContentType,
+  isJSONRPCErrorResponse,
+  isLegacyRequest,
+  WebStandardStreamableHTTPServerTransport,
+  type McpRequestContext,
+  ProtocolError,
+  Server,
+  type StandardSchemaV1,
+} from "@modelcontextprotocol/server";
+import { Ajv } from "@modelcontextprotocol/server/validators/ajv";
+import type { Caller } from "../contract/core.ts";
+import {
+  MCP_SERVER_NAME,
+  TOOL_INPUT_SCHEMAS,
+  type HelloInput,
+} from "../contract/mcp.ts";
+import type { RemoteDeps } from "../contract/runtime.ts";
+import { readBody } from "./hook-routes.ts";
+import { internalFailure, operation, refusal } from "./responses.ts";
+
+const noCredential = -32099;
+const messages: Readonly<Record<number, string>> = {
+  [-32700]: "Parse error",
+  [-32600]: "Invalid request",
+  [-32601]: "Method not found",
+  [-32602]: "Invalid params",
+};
+function rpcError(
+  status: number,
+  id: unknown,
+  code: number,
+  message = messages[code] ?? "Request rejected",
+) {
+  const correlation =
+    typeof id === "number" || typeof id === "string" ? id : null;
+  return Response.json(
+    { jsonrpc: "2.0", id: correlation, error: { code, message } },
+    { status },
+  );
+}
+
+function fields(value: unknown) {
+  if (value && typeof value === "object" && !Array.isArray(value))
+    return value as Record<string, unknown>;
+}
+
+const rawToolParams: StandardSchemaV1<
+  unknown,
+  { name: string; arguments: unknown }
+> = {
+  "~standard": {
+    version: 1,
+    vendor: "forge-hub",
+    validate(input) {
+      const params = fields(input);
+      if (typeof params?.name !== "string")
+        return { issues: [{ message: "Expected a tool name" }] };
+      return { value: { name: params.name, arguments: params.arguments } };
+    },
+  },
+};
+
+type Mutable<T> = { -readonly [K in keyof T]: Mutable<T[K]> };
+
+export function mcpHandler(
+  { core, log }: RemoteDeps,
+  shutdown: AbortSignal,
+  auth: { person(request: Request): Caller | undefined },
+  make = createMcpHandler,
+) {
+  const schema = TOOL_INPUT_SCHEMAS.hello;
+  const validate = new Ajv({ allErrors: true }).compile<HelloInput>(schema);
+  const hello = operation(log, "hub.hello", validate, (caller: Caller, value) =>
+    core.hello(caller, value),
+  );
+  function factory({ authInfo, requestInfo }: McpRequestContext) {
+    const caller = authInfo?.extra?.caller as Caller | undefined;
+    if (!caller || !requestInfo)
+      throw new ProtocolError(-32603, "Missing authenticated caller");
+    const server = new Server(
+      { name: MCP_SERVER_NAME, version: "0.0.0" },
+      { capabilities: { tools: {} } },
+    );
+    server.setRequestHandler("tools/list", () => ({
+      tools: [
+        {
+          name: "hello",
+          inputSchema: structuredClone(schema) as Mutable<typeof schema>,
+          annotations: { readOnlyHint: false, destructiveHint: false },
+        },
+      ],
+    }));
+    server.setRequestHandler(
+      "tools/call",
+      { params: rawToolParams },
+      async (params, ctx) => {
+        const { name, arguments: value } = params;
+        if (name !== "hello") throw new ProtocolError(-32602, "Unknown tool");
+        const signal = AbortSignal.any([
+          requestInfo.signal,
+          shutdown,
+          ctx.mcpReq.signal,
+        ]);
+        const current = !signal.aborted && auth.person(requestInfo);
+        if (signal.aborted)
+          throw new ProtocolError(-32000, "Request cancelled");
+        if (!current || current.tokenId !== caller.tokenId)
+          throw new ProtocolError(noCredential, "Unauthenticated");
+        const result = await hello(
+          caller,
+          value === undefined ? {} : value,
+          signal,
+        );
+        return {
+          content: [{ type: "text", text: JSON.stringify(result) }],
+          structuredContent: result,
+          isError: !result.ok,
+        };
+      },
+    );
+    return server;
+  }
+
+  const modern = make(factory, {
+    legacy: "reject",
+    responseMode: "json",
+  });
+  return {
+    async fetch(request: Request, caller: Caller) {
+      const signal = AbortSignal.any([request.signal, shutdown]);
+      if (signal.aborted) return refusal(503);
+      if (!isJsonContentType(request.headers.get("content-type") ?? ""))
+        return refusal(415);
+      const body = await readBody(request, signal).catch(() => null);
+      if (signal.aborted) return refusal(503);
+      if (body === undefined) return refusal(413);
+      let parsedBody: unknown;
+      try {
+        parsedBody = JSON.parse(body ?? "");
+      } catch {
+        return rpcError(400, null, -32700);
+      }
+      if (Array.isArray(parsedBody)) return rpcError(400, null, -32600);
+      const { method, id } = fields(parsedBody) ?? {};
+      if (method === "subscriptions/listen") return rpcError(404, id, -32601);
+      const old = await isLegacyRequest(request, parsedBody);
+      if (signal.aborted) return refusal(503);
+      const authInfo = {
+        token: caller.tokenId,
+        clientId: caller.person.personId,
+        scopes: [],
+        extra: { caller },
+      };
+      const options = { authInfo, parsedBody };
+      async function legacy() {
+        const server = factory({
+          era: "legacy",
+          authInfo,
+          requestInfo: request,
+        });
+        const transport = new WebStandardStreamableHTTPServerTransport({
+          enableJsonResponse: true,
+        });
+        const aborted = Promise.withResolvers<Response>();
+        const onAbort = () => aborted.resolve(refusal(503));
+        signal.addEventListener("abort", onAbort, { once: true });
+        try {
+          await server.connect(transport);
+          if (signal.aborted) return refusal(503);
+          return await Promise.race([
+            aborted.promise,
+            transport.handleRequest(request, options),
+          ]);
+        } finally {
+          signal.removeEventListener("abort", onAbort);
+          await server.close();
+        }
+      }
+      const response = await (old ? legacy() : modern.fetch(request, options));
+      if (signal.aborted) return refusal(503);
+      if (!isJsonContentType(response.headers.get("content-type") ?? ""))
+        return response;
+      const payload: unknown = await response.clone().json();
+      if (!isJSONRPCErrorResponse(payload)) return response;
+      const { code, message } = payload.error;
+      if (code === noCredential) return refusal(401, "UNAUTHENTICATED");
+      if (code === -32603 && !(old && method === "initialize" && response.ok))
+        return internalFailure(log);
+      const fixed = code === -32603 ? -32602 : code;
+      const unknown = code === -32602 && message === "Unknown tool";
+      return rpcError(
+        response.status,
+        payload.id,
+        fixed,
+        unknown ? message : undefined,
+      );
+    },
+    close: () => modern.close(),
+  };
+}

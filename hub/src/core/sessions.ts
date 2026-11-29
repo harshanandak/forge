@@ -118,7 +118,9 @@ function refusal(code: HubErrorCode, pointer?: string) {
   return { ok: false, error: fail(code, pointer) } as const;
 }
 
-type Deps = Pick<StoreDeps, "db" | "config" | "people" | "now">;
+type Deps = Pick<StoreDeps, "db" | "config" | "people" | "now"> & {
+  current?: (tokenId: string) => boolean;
+};
 
 export function createSessionStore(deps: Deps): SessionStore {
   const { db, config, people, now } = deps;
@@ -256,8 +258,10 @@ export function createSessionStore(deps: Deps): SessionStore {
   }
 
   return {
-    hello({ person }, input) {
+    hello({ person, tokenId }, input) {
       return db.transaction(() => {
+        if (deps.current?.(tokenId) === false)
+          return refusal("UNAUTHENTICATED");
         const { personId } = person;
         const { sessionId, projectId, parentSessionId } = input;
         if (

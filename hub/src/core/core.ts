@@ -36,7 +36,11 @@ export type CreateCoreBase = (
 ) => CoreBase;
 
 export const createCoreContext = (deps: CoreDeps, recoverPosts = true) => {
-  const store = createCoreStore(deps);
+  const sessionDeps = {
+    ...deps,
+    current: (id: string): boolean => store.credentials.isTokenCurrent(id),
+  };
+  const store = createCoreStore(sessionDeps);
   store.syncDirectory();
   const adapter = deps.config.chat?.adapter ?? "slack";
   const chatEnabled =

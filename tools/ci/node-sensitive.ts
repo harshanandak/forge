@@ -218,7 +218,7 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
   "hub/test/remote/gate-command.integration.test.ts":
     "Launches selected Node to check hub config selection and credential export.",
   "hub/test/remote/hook-serve.integration.test.ts":
-    "Launches the built hub on selected Node to provision a host and dispatch HTTP hooks.",
+    "Launches the built hub on selected Node to provision credentials and exercise hooks and MCP.",
   "hub/test/scaffold.integration.test.ts":
     "Launches selected Node and npm on the built hub package.",
   "hub/test/node-entry.integration.test.ts":
