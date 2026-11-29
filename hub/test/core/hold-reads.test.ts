@@ -18,10 +18,7 @@ test.each(["inbox", "wait", "hello", "hook", "wake"] as const)(
     const response = await {
       inbox: () => f.read(f.sessionId),
       wait: async () => value(await f.wait(f.sessionId, LIMITS.waitMinMs)),
-      hello: () =>
-        value(
-          f.core.hello(f.owner, { host: "claude", sessionId: f.sessionId }),
-        ),
+      hello: () => f.unbound({ sessionId: f.sessionId }),
       hook: () => f.bind(),
       wake: () => f.rings,
     }[surface]();
@@ -36,10 +33,8 @@ test.each(["inbox", "wait", "hello", "hook", "wake"] as const)(
 test("held and context-only rows are omitted before the thread context count and limit", async () => {
   const f = await heldFixture();
   await f.emit("root");
-  f.ack(
-    f.sessionId,
-    f.read(f.sessionId).items.map(({ itemId }) => itemId),
-  );
+  const ids = f.read(f.sessionId).items.map(({ itemId }) => itemId);
+  f.ack(f.sessionId, ids);
   await f.incoming("2000000000.000000", text, [filename]);
   await f.follow("outsider", { slackUserId: unknownUser, mentionsBot: false });
   for (let i = 0; i <= LIMITS.contextMessages; i++)

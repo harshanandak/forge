@@ -5,7 +5,15 @@ import { LIMITS } from "../../src/contract/mcp.ts";
 import { createHubCore } from "../../src/core/index.ts";
 import { channel } from "./base-fixture.ts";
 import { slackA, slackB } from "./fakes.ts";
-import { a, closeDb, onFixtureCleanup, openDb, p1, value } from "./fixture.ts";
+import {
+  a,
+  closeDb,
+  onFixtureCleanup,
+  openDb,
+  p1,
+  p2,
+  value,
+} from "./fixture.ts";
 import { click, heldFixture, prompt } from "./hold-fixture.ts";
 
 setDefaultTimeout(30_000);
@@ -294,6 +302,21 @@ test("each approved edit gets a fresh receipt after the previous revision was ac
     f.ack(f.sessionId, [revised.itemId]);
   }
   expect(new Set(f.col("message_holds", "item_id")).size).toBe(3);
+});
+
+test("a held item never blocks binding and returns to its project on approval", async () => {
+  const f = await heldFixture(),
+    { sessionId } = f;
+  await f.incoming();
+  const bind = f.core.hello(f.owner, {
+    sessionId,
+    host: "claude",
+    projectId: p2,
+  });
+  expect(bind).toMatchObject({ ok: true, value: { unread: 0 } });
+  await click(f, prompt(f));
+  expect(f.read(sessionId).items).toEqual([]);
+  f.expectItems(f.unbound({ projectId: p1 }).sessionId, [{ text: "root" }]);
 });
 
 test("Slack delete withdraws the hold and invalidates its card", async () => {

@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { AGENT_MESSAGE_NOTICE, LIMITS } from "../../src/contract/mcp.ts";
 import { ID_PATTERN } from "../../src/contract/ids.ts";
+import { createCli } from "../../src/core/cli.ts";
 import { createCoreBase, createCoreContext } from "../../src/core/core.ts";
 import { enterThread } from "../../src/core/thread.ts";
 import {
@@ -506,6 +507,22 @@ test(
   timeout,
 );
 
+test.each(["off", "telegram"] as const)(
+  "cross-person sends need a Slack approval path (%s)",
+  async (adapter) => {
+    const f = await baseFixture();
+    const input = draft(f.unbound({ projectId: p1 }).sessionId);
+    const config = { ...f.config, chat: { adapter } };
+    const ctx = createCoreContext({ ...f.deps, config });
+    const core = createCoreBase(ctx);
+    const refused = { ok: false, error: { code: "CHAT_UNAVAILABLE" } };
+    expect(await core.send(f.caller(), input)).toMatchObject(refused);
+    expect(await createCli(ctx).cliSend(a, input)).toMatchObject(refused);
+    expect(f.rows("inbox_items")).toEqual([]);
+  },
+  timeout,
+);
+
 test(
   "SD1 visible send with chat off stores the item and reports failed",
   async () => {
@@ -524,6 +541,7 @@ test(
       await off.send(f.caller(), {
         ...draft(alpha.sessionId),
         conversationId,
+        toPersonId: a.personId,
         text: "Offline visible note",
       }),
     );

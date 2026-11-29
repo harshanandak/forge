@@ -22,7 +22,7 @@ export function prompt(f: BaseFixture, index = 0) {
 }
 
 export function click(
-  f: BaseFixture,
+  f: Pick<BaseFixture, "chat">,
   entry: Prompt & { readonly token: string },
   decision = "approve",
   patch: Partial<ChatActionEvent> = {},
@@ -39,43 +39,28 @@ export function click(
 }
 
 export async function approveHolds(f: Pick<BaseFixture, "chat">) {
-  for (const { userId, card, ref } of f.chat.holdDms.splice(0)) {
-    if (card.state.kind !== "held") continue;
-    await f.chat.emitAction({
-      workspaceId: f.chat.teamId,
-      eventKey: "approve-" + ref.chatMessageId,
-      slackUserId: userId,
-      actionId: HOLD_ACTION_PREFIX + "approve",
-      message: ref,
-      value: card.state.token,
-    });
-  }
+  for (const entry of f.chat.holdDms.splice(0))
+    if (entry.card.state.kind === "held")
+      await click(f, { ...entry, token: entry.card.state.token });
 }
 
 export function seedApprovedContext(f: BaseFixture, messageId: string) {
   const itemId = "fixture-approved-" + messageId;
-  f.db
-    .prepare(
-      `INSERT INTO inbox_items
+  const inbox = f.db.prepare(`INSERT INTO inbox_items
     (item_id,dedupe_key,owner_person_id,kind,sender_kind,sender_person_id,sender_name,
       not_your_owner,text,received_at,acked_at)
-    SELECT ?,?,'per_a',kind || '_message',kind,person_id,'Fixture Beta',1,text,created_at,created_at
-    FROM thread_messages WHERE chat_message_id=? AND kind='agent'
-    UNION ALL SELECT ?,?,'per_a','chat_message',kind,person_id,'Fixture Beta',1,text,created_at,created_at
-    FROM thread_messages WHERE chat_message_id=? AND kind='person'
-  `,
-    )
-    .run(itemId, itemId, messageId, itemId, itemId, messageId);
-  f.db
-    .prepare(
-      `INSERT INTO message_holds
+    SELECT ?,?,'per_a',CASE kind WHEN 'agent' THEN 'agent_message' ELSE 'chat_message' END,
+      kind,person_id,'Fixture Beta',1,text,created_at,created_at
+    FROM thread_messages WHERE chat_message_id=? AND kind IN ('agent','person')
+  `);
+  inbox.run(itemId, itemId, messageId);
+  const hold = f.db.prepare(`INSERT INTO message_holds
     (hold_id,item_id,version,state,owner_person_id,adapter,workspace_id,channel_id,chat_thread_id,chat_message_id,
      sender_person_id,snapshot_text,snapshot_files_json,prompt_state,created_at,expires_at)
     SELECT ?,?,1,'approved','per_a','slack',?,channel_id,chat_thread_id,chat_message_id,
       person_id,text,'[]','posted',created_at,created_at+86400000 FROM thread_messages WHERE chat_message_id=?
-  `,
-    )
-    .run(itemId, itemId, f.chat.teamId, messageId);
+  `);
+  hold.run(itemId, itemId, f.chat.teamId, messageId);
 }
 
 export async function heldFixture() {

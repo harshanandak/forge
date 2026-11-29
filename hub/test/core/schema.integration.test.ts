@@ -27,6 +27,9 @@ import {
 } from "../../src/core/index.ts";
 import { probeHubSchema } from "../../src/core/schema-probe.ts";
 import { createSessionStore } from "../../src/core/sessions.ts";
+import { deliveryContext } from "../../src/core/context.ts";
+import { byConversation } from "../../src/core/thread.ts";
+import { baseFixture } from "./base-fixture.ts";
 import { configFixture } from "./config-fixture.ts";
 import { configPeople } from "./fixture.ts";
 import { createTestSchema } from "./ddl.ts";
@@ -155,7 +158,13 @@ test(
         ('itm_owner','owner','per_a','prj_a','agent_message','agent','per_a','A',1,'own',1,NULL,NULL,NULL),
         ('itm_seen','seen','per_a','prj_a','chat_message','person','per_b','B',1,'seen',1,2,'ses_a',NULL),
         ('itm_acked','acked','per_a','prj_a','chat_message','person','per_b','B',1,'acked',1,2,'ses_a',3);
-      UPDATE inbox_items SET sender_session_id='ses_a' WHERE item_id='itm_owner'
+      UPDATE inbox_items SET sender_session_id='ses_a' WHERE item_id='itm_owner';
+      INSERT INTO conversations VALUES ('cnv_saved','prj_a','per_a','ses_a','slack','thread','channel',0,'slack',3,1);
+      UPDATE inbox_items SET conversation_id='cnv_saved',chat_message_id='prior' WHERE item_id='itm_queued';
+      UPDATE inbox_items SET conversation_id='cnv_saved',chat_message_id='seen',context_from_seq=0,context_to_seq=3 WHERE item_id='itm_seen';
+      INSERT INTO thread_messages (seq,adapter,chat_thread_id,channel_id,chat_message_id,kind,person_id,text,created_at)
+      VALUES (1,'slack','thread','channel','prior','person','per_b','live copy',1),
+        (2,'slack','thread','channel','context-only','person','per_b','omit me',2)
     `);
     close(original);
     const db = track(openHubDb(path));
@@ -195,7 +204,8 @@ test(
     expect(
       sessions.deliverable(session, 10).map(({ itemId }) => itemId),
     ).toEqual(["itm_owner", "itm_queued"]);
-    expect(sessions.outstanding(session, 10)).toMatchObject([
+    const outstanding = sessions.outstanding(session, 10);
+    expect(outstanding).toMatchObject([
       {
         itemId: "itm_seen",
         text: "seen",
@@ -203,6 +213,11 @@ test(
         deliveredToSessionId: "ses_a",
       },
     ]);
+    const f = await baseFixture();
+    const ctx = { ...f.context, deps: { ...f.deps, db } };
+    const chat = byConversation(db, "cnv_saved")!;
+    const saved = deliveryContext(ctx, chat, outstanding[0]!, session, true);
+    expect(saved?.entries.map(({ text }) => text)).toEqual(["queued"]);
   },
   timeout,
 );
