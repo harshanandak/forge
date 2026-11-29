@@ -228,6 +228,36 @@ test.each([false, true])(
 );
 
 test(
+  "T3 posts once for the retained live session after a newer registration",
+  async () => {
+    const f = await setup();
+    await f.owe("original question");
+    f.advance(1);
+    const newer = f.unbound({ host: "codex", projectId: p1, threadId: front });
+    await f.owe("follow-up while the binding is live");
+    expect(f.read(newer.sessionId).items).toEqual([]);
+    expect(f.col("conversations", "session_id")).toEqual([f.sessionId]);
+
+    const delivery = f.reset();
+    collect(
+      delivery,
+      item(1, "live", "Answer for the retained session."),
+      terminal(2, "live"),
+    );
+    await delivery.postPending();
+    await delivery.postPending();
+
+    expect(f.posts()).toEqual([
+      expect.stringContaining("Answer for the retained session."),
+    ]);
+    expect(f.states()).toEqual(["posted"]);
+    expect(f.col("t3_outbox", "session_id")).toEqual([f.sessionId]);
+    expect(f.answered()).toEqual([1, 1]);
+  },
+  timeout,
+);
+
+test(
   "T3 uses the newer bound session when routing rolls over one owed conversation",
   async () => {
     const f = await setup();
