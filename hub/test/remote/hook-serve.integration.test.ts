@@ -17,7 +17,8 @@ import {
 } from "../../src/contract/ids.ts";
 import * as mcp from "../../src/contract/mcp.ts";
 import type { HubDb } from "../../src/contract/runtime.ts";
-import { a, fixture } from "../core/fixture.ts";
+import { configFixture } from "../core/config-fixture.ts";
+import { a, b, fixture, p1 } from "../core/fixture.ts";
 import { create } from "./admin-fixtures.ts";
 import * as wire from "./mcp-wire.ts";
 
@@ -37,16 +38,17 @@ type Check = (hub: {
   db: HubDb;
   parked: () => Promise<unknown[]>;
 }) => Promise<void>;
-async function running(kind: "host" | "token", check: Check) {
+async function running(kind: "host" | "token" | "chat", check: Check) {
   const hooks = kind === "host";
+  const chat = kind === "chat";
   const { config, db } = await fixture({
     basePath,
     allowedHosts: [host],
-    slack: { mode: "off", buttons: false },
+    slack: chat ? configFixture().slack : { mode: "off", buttons: false },
     hooks: { enabled: hooks },
     mcp: { enabled: !hooks },
-    people: [a],
-    projects: [],
+    people: hooks ? [a] : configFixture().people.slice(0, 2),
+    projects: hooks ? [] : configFixture().projects.slice(0, 1),
     doorbells: [],
   });
   const settings = join(config.dataDir, "settings.json");
@@ -54,7 +56,11 @@ async function running(kind: "host" | "token", check: Check) {
   const ledger = join(config.dataDir, "hook-calls");
   await writeFile(settings, JSON.stringify(config));
   await writeFile(ledger, "");
-  const args = [...create(kind, credential), "--config", settings];
+  const args = [
+    ...create(hooks ? "host" : "token", credential),
+    "--config",
+    settings,
+  ];
   const options = { timeout, windowsHide: true };
   const created = spawnSync("node", [bin, ...args], {
     ...options,
@@ -166,21 +172,50 @@ test("provisioned key reaches all three hooks through Node serve", async () =>
     const expected = "hookSession\nhookMode\nhookStop\n";
     expect(await readFile(ledger, "utf8")).toBe(expected);
   }));
-test("Node serve dispatches hello, inbox and wait only for valid authenticated calls in both JSON eras", async () =>
-  running("token", async ({ endpoint, key, ledger, signal, db, parked }) => {
+const nodeModes = [
+  "2025-11-25 and 2026-07-28 (chat off)",
+  "2025-11-25 and 2026-07-28 (chat on)",
+];
+async function smoke(chat: boolean) {
+  const check: Check = async ({
+    endpoint,
+    key,
+    ledger,
+    signal,
+    db,
+    parked,
+  }) => {
     const hello = { host: "other" };
     const annotations = { readOnlyHint: false, destructiveHint: false };
-    const names = ["hello", "inbox", "wait"] as const;
-    const listing = names.map((name) => ({
+    const names = [
+      "hello",
+      "inbox",
+      "ask",
+      "wait",
+      "reply",
+      "report",
+      "send",
+    ] as const;
+    const enabled = chat
+      ? names
+      : (["hello", "inbox", "wait", "send"] as const);
+    const listing = enabled.map((name) => ({
       name,
       inputSchema: mcp.TOOL_INPUT_SCHEMAS[name],
       annotations,
     }));
     const sessionId: unknown = expect.stringMatching(/^ses_[A-Za-z0-9_-]+$/);
     const session = { sessionId, bound: false, mode: "reply_only" };
-    const empty = { unread: 0, unreadFromOthers: 0, projects: [] };
+    const projects = [
+      {
+        projectId: p1,
+        name: "Fixture One",
+        purpose: "Shared project context",
+      },
+    ];
+    const empty = { unread: 0, unreadFromOthers: 0, projects };
     const person = { personId: a.personId, name: a.displayName };
-    const rules = mcp.HUB_RULES_NO_SLACK;
+    const rules = chat ? mcp.HUB_RULES : mcp.HUB_RULES_NO_SLACK;
     const result = { ...session, ...empty, person, rules };
     const unread = { items: [], answers: [], mode: session.mode };
     const refused = wire.denied(wire.fail("UNAUTHENTICATED"));
@@ -232,6 +267,85 @@ test("Node serve dispatches hello, inbox and wait only for valid authenticated c
       }
       calls += "hello\ninbox\nwait\n";
       expect(await readFile(ledger, "utf8")).toBe(calls);
+      const work = { sessionId: actual, projectId: p1 };
+      const text = "Check the fixture.";
+      const askId: unknown = expect.stringMatching(/^ask_[A-Za-z0-9_-]+$/);
+      const itemId: unknown = expect.stringMatching(/^itm_[A-Za-z0-9_-]+$/);
+      const expiresAt: unknown = expect.any(String);
+      const ask = {
+        ...work,
+        kind: "work_request",
+        requestedAction: "work",
+        question: text,
+        issueId: "fixture-1",
+      };
+      const expectedAsk = {
+        askId,
+        status: "open",
+        deliveredTo: [person],
+        pendingTo: [],
+        expiresAt,
+      };
+      const disabled = wire.fail(
+        "BLOCK_DISABLED",
+        "This feature is disabled in the hub configuration.",
+      );
+      const unknown = wire.fail(
+        "CONVERSATION_UNKNOWN",
+        "The conversation is unknown.",
+      );
+      const replyOnly = {
+        code: "REPLY_ONLY",
+        message: "This session is in reply-only mode.",
+        retry: "reconcile_first",
+        repair:
+          "Have the owner approve a work request from this session, or start a new session.",
+      };
+      const report = {
+        ...work,
+        requestAskId: "ask_fixture",
+        state: "working",
+        text,
+      };
+      for (const [name, input, result] of [
+        [
+          "ask",
+          ask,
+          chat
+            ? wire.ok("hub.ask", expectedAsk)
+            : wire.denied(disabled, "hub.ask"),
+        ],
+        [
+          "reply",
+          { sessionId: actual, conversationId: "cnv_missing", text },
+          wire.denied(chat ? unknown : disabled, "hub.reply"),
+        ],
+        [
+          "report",
+          report,
+          wire.denied(chat ? replyOnly : disabled, "hub.report"),
+        ],
+        [
+          "send",
+          { ...work, toPersonId: b.personId, text },
+          wire.ok("hub.send", { itemId }),
+        ],
+      ] as const) {
+        expect<unknown>(await wire.tool(await invoke(name, input))).toEqual(
+          result,
+        );
+        calls += name + "\n";
+        expect(await readFile(ledger, "utf8")).toBe(calls);
+      }
+      const items = db.prepare(
+        "SELECT owner_person_id, text FROM inbox_items ORDER BY rowid",
+      );
+      expect(items.all()).toEqual(
+        Array.from({ length: legacy ? 1 : 2 }, () => ({
+          owner_person_id: b.personId,
+          text,
+        })),
+      );
       if (!legacy) {
         const registered = parked();
         const long = { sessionId: actual, timeoutMs: 20_000 };
@@ -241,4 +355,11 @@ test("Node serve dispatches hello, inbox and wait only for valid authenticated c
     }
     const sessions = db.prepare("SELECT COUNT(*) AS count FROM sessions");
     expect(sessions.get()).toEqual({ count: 2 });
-  }));
+  };
+  await running(chat ? "chat" : "token", check);
+}
+
+test.each(nodeModes)(
+  "H1 seven tools dispatch through Node serve in %s",
+  async (mode) => smoke(mode.endsWith("(chat on)")),
+);

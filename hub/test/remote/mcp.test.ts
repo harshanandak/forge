@@ -213,7 +213,7 @@ test.each(eras)("hello and raw inputs in %s", async (era) => {
   });
   expect(f.hello.mock.calls).toEqual([[caller, input]]);
   f.hello.mockClear();
-  for (const name of ["ask", "Hello"]) {
+  for (const name of ["merge", "Hello"]) {
     const req = rpc("tools/call", { name, arguments: {} }, era);
     await expectRpc(await f.handle(req), 200, -32602, "Unknown tool");
   }

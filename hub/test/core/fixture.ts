@@ -89,6 +89,12 @@ export function seedHost(db: HubDb, id = "hst_a"): void {
   ).run(id, "hash_" + id);
 }
 
+export function seedToken(db: HubDb, owner = caller): void {
+  db.prepare(
+    "INSERT OR IGNORE INTO tokens VALUES (?,?,'fixture',?,0,NULL,NULL)",
+  ).run(owner.tokenId, owner.person.personId, "hash_" + owner.tokenId);
+}
+
 export function seedRemovedMemberName(db: HubDb, personId: string): void {
   db.prepare("UPDATE people SET display_name = ? WHERE person_id = ?").run(
     secretName,

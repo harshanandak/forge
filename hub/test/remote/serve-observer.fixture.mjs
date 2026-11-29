@@ -9,7 +9,7 @@ const source = `
   import { appendFileSync } from "node:fs";
   export function createHubCore(...args) {
     const core = create(...args);
-    for (const name of ["hookSession", "hookMode", "hookStop", "hello", "inbox", "wait"]) {
+    for (const name of ["hookSession", "hookMode", "hookStop", "hello", "inbox", "wait", "ask", "reply", "report", "send"]) {
       const run = core[name].bind(core);
       core[name] = (...input) => {
         appendFileSync(process.env.FORGE_HUB_TEST_LEDGER, name + "\\n");
@@ -27,9 +27,18 @@ const source = `
   }
 `;
 const wrapper = "data:text/javascript," + encodeURIComponent(source);
+const chat = new URL("../../dist/chat/index.js", import.meta.url).href;
+const fake = new URL("../fakes/fake-chat.ts", import.meta.url).href;
+const chatWrapper =
+  "data:text/javascript," +
+  encodeURIComponent(`
+  import { FakeChatPort } from ${JSON.stringify(fake)};
+  export const createSlackChatPort = ({ config }) => new FakeChatPort(config.slack.teamId);
+`);
 registerHooks({
   resolve(specifier, context, nextResolve) {
     const result = nextResolve(specifier, context);
+    if (result.url === chat) return { ...result, url: chatWrapper };
     return result.url === core && context.parentURL !== wrapper
       ? { ...result, url: wrapper }
       : result;

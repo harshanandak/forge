@@ -23,6 +23,7 @@ import {
   openDb,
   p1,
   seedHost,
+  seedToken,
   value,
 } from "./fixture.ts";
 import { button, choices, host, question } from "./fakes.ts";
@@ -206,6 +207,8 @@ export async function lifeFixture(schedule?: EffectSchedule) {
 
   const initial = await attach(f.db);
   seedHost(f.db);
+  seedToken(f.db);
+  seedToken(f.db, { person: b, tokenId: "tok_b" });
   f.db
     .prepare(
       "INSERT INTO host_keys (host_instance_id,person_id,label,key_hash,created_at) VALUES ('hst_b',?,'fixture','hash_hst_b',1)",
