@@ -10,11 +10,15 @@ import type {
 } from "../../../src/blocks/check/types.ts";
 import type { HandlerArgs } from "../../../src/contract/author.ts";
 import type { StateRecord } from "../../../src/generated/types.ts";
-import { validateWithSchema } from "../../../src/contract/schema.ts";
+import {
+  SchemaRegistry,
+  validateWithSchema,
+} from "../../../src/contract/schema.ts";
 import schema from "../../../src/blocks/check/schemas/config.json" with { type: "json" };
 import gateOutput from "../../../src/blocks/check/schemas/gate.output.json" with { type: "json" };
 import manifest from "../../../src/blocks/check/forge.block.json" with { type: "json" };
 import mergeInput from "../../../src/blocks/check/schemas/pr-merge.input.json" with { type: "json" };
+import stateInput from "../../../src/blocks/check/schemas/pr-state.input.json" with { type: "json" };
 import { validateBlockManifest } from "../../../src/contract/index.ts";
 import { captured } from "./fakes.ts";
 import {
@@ -22,6 +26,34 @@ import {
   validateBudgets,
 } from "../../../src/blocks/check/index.ts";
 import { commandArguments } from "../../../src/blocks/check/command.ts";
+
+test("the PR state schema loads and admits pins only with a canonical URL", () => {
+  expect(() => new SchemaRegistry([stateInput])).not.toThrow();
+  const registry = new SchemaRegistry([stateInput]);
+  const url = "https://github.com/org/repo/pull/7";
+  const head = "a".repeat(40);
+  const branch = "feat/observe";
+  for (const input of [
+    { pr: 7 },
+    { url },
+    { url, head },
+    { url, head, branch },
+  ])
+    expect(registry.validate("#", input)).toEqual([]);
+  for (const input of [
+    { pr: 7, head },
+    { pr: 7, branch },
+    { pr: 7, url },
+    { pr: 7, url, head, branch },
+    { head, branch },
+    { url: "https://github.com/org/../pull/7" },
+    { url: url + "\n" },
+    { url, head: head + "\n" },
+    { url, branch: branch + "\n" },
+    { url, branch: "feat/../observe" },
+  ])
+    expect(registry.validate("#", input).length).toBeGreaterThan(0);
+}, 1000);
 
 test("merge input rejects unsafe PR numbers before the gate reads evidence", () => {
   expect(

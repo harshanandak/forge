@@ -7,7 +7,8 @@
     },
     "pr.state": {
       "title": "Read pull request state",
-      "summary": "Read current-head GitHub checks, threads, merge readiness and remarks. Prints one JSON line with verdict, news and an opaque next token; --since suppresses unchanged reads. Read failures exit nonzero without advancing the token."
+      "summary": "Read current-head GitHub checks, threads, merge readiness and remarks. Prints one JSON line with verdict, news and an opaque next token; --since suppresses unchanged reads. Read failures exit nonzero without advancing the token.",
+      "description": "Pass the PR number for the checkout or use --url with a canonical GitHub.com pull request URL for an explicitly addressed read. URL reads verify both repositories and support optional --head and --branch pins."
     },
     "check.gate": {
       "title": "Check merge evidence",

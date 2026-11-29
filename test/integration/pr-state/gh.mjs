@@ -28,7 +28,34 @@ if (
 let result;
 let paged = false;
 const fields = args[args.indexOf("--json") + 1];
-if (args[0] === "pr" && args[1] === "view" && fields === "headRefOid,state") {
+if (
+  state.addressed &&
+  args[0] === "pr" &&
+  args[args.indexOf("--repo") + 1] !== "github.com/org/repo"
+)
+  throw new Error("Addressed lookup chose the wrong repository");
+if (state.addressed && args[1] === `repos/org/repo/pulls/${pr}`) {
+  if (
+    args[args.indexOf("--hostname") + 1] !== "github.com" ||
+    !args.includes("--jq")
+  )
+    throw new Error("Identity must be projected on the public host");
+  result = {
+    url: `https://github.com/org/repo/pull/${pr}`,
+    number: pr,
+    baseRepo: "org/repo",
+    headRepo: "org/repo",
+    branch: "feat/observe",
+    head: head(),
+    state: "open",
+    merged: false,
+    draft: false,
+  };
+} else if (
+  args[0] === "pr" &&
+  args[1] === "view" &&
+  fields === "headRefOid,state"
+) {
   if (args.includes("--jq"))
     throw new Error("Final identity read must capture the raw small object");
   if (state.afterHead !== undefined) state.head = state.afterHead;
@@ -114,6 +141,46 @@ if (args[0] === "pr" && args[1] === "view" && fields === "headRefOid,state") {
           .map((item) => metadata(item, "review", "submitted_at")),
       ],
     };
+  } else if (
+    args[1] === "graphql" &&
+    args.some((arg) => arg.includes("statusCheckRollup"))
+  ) {
+    if (
+      !args.includes(`head=${head()}`) ||
+      !args.some((arg) => arg.includes("isRequired(pullRequestNumber:$n)"))
+    )
+      throw new Error(
+        "The addressed check query must pin the commit and read requiredness",
+      );
+    paged = true;
+    const nodes = [
+      {
+        __typename: "CheckRun",
+        name: "test",
+        databaseId: 1,
+        status: "COMPLETED",
+        conclusion: "SUCCESS",
+        isRequired: true,
+      },
+    ];
+    result = [
+      {
+        data: {
+          repository: {
+            object: {
+              oid: head(),
+              statusCheckRollup: {
+                contexts: {
+                  nodes,
+                  totalCount: nodes.length,
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                },
+              },
+            },
+          },
+        },
+      },
+    ];
   } else if (
     args[1] === "graphql" &&
     args.some((arg) => arg.includes("commits(first:100"))

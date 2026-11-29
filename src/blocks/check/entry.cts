@@ -18,6 +18,8 @@ import type {
   GateInput,
   GateResult,
   MergeResult,
+  PullIdentity,
+  PullRequestAddress,
 } from "./types.ts";
 import type { SpawnOptions } from "../../ports/process.ts";
 
@@ -832,8 +834,14 @@ function githubLogin(account: unknown): string {
 }
 const THREAD_QUERY =
   "query($owner:String!,$repo:String!,$n:Int!,$endCursor:String){repository(owner:$owner,name:$repo){pullRequest(number:$n){reviewThreads(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{id isResolved}}}}}";
-const CHECK_QUERY =
-  "query($owner:String!,$repo:String!,$n:Int!,$head:GitObjectID!,$endCursor:String){repository(owner:$owner,name:$repo){object(oid:$head){... on Commit{oid statusCheckRollup{contexts(first:100,after:$endCursor){totalCount pageInfo{hasNextPage endCursor} nodes{__typename ... on CheckRun{name databaseId checkSuite{app{slug} workflowRun{workflow{databaseId}}} status conclusion isRequired(pullRequestNumber:$n)} ... on StatusContext{context state isRequired(pullRequestNumber:$n)}}}}}}}}";
+const commitCheckQuery = (fields: string) =>
+  `query($owner:String!,$repo:String!,$n:Int!,$head:GitObjectID!,$endCursor:String){repository(owner:$owner,name:$repo){object(oid:$head){... on Commit{oid statusCheckRollup{contexts(first:100,after:$endCursor){totalCount pageInfo{hasNextPage endCursor} nodes{__typename ... on CheckRun{name ${fields} status conclusion isRequired(pullRequestNumber:$n)} ... on StatusContext{context state isRequired(pullRequestNumber:$n)}}}}}}}}`;
+const CHECK_QUERY = commitCheckQuery(
+  "databaseId checkSuite{app{slug} workflowRun{workflow{databaseId}}}",
+);
+const STATE_CHECK_QUERY = commitCheckQuery(
+  "databaseId checkSuite{app{slug} workflowRun{event workflow{databaseId}}}",
+);
 const HOSTED_CHECK_QUERY = CHECK_QUERY.replace(
   "on CheckRun{name",
   "on CheckRun{checkSuite{commit{oid} repository{nameWithOwner}} name",
@@ -1707,20 +1715,211 @@ function watchToken(text: string, decode = false): string {
   if (!decode && size) output += base[(bits << (6 - size)) & 63];
   return output;
 }
-async function prState(args: Call<{ pr: number; since?: string }>) {
+const pullUrlPattern =
+  /^https:\/\/github\.com\/([A-Za-z0-9][A-Za-z0-9-]*\/(?!\.{1,2}\/)[A-Za-z0-9_.-]+)\/pull\/([1-9][0-9]*)(?![\s\S])/;
+const pullHeadPattern = /^[a-f0-9]{40}(?![\s\S])/;
+const pullIdentityProjection =
+  "{url:.html_url,number,baseRepo:.base.repo.full_name,headRepo:.head.repo.full_name,branch:.head.ref,head:.head.sha,state,merged,draft}";
+const foldRepository = (value: unknown) =>
+  typeof value === "string"
+    ? value.replace(/[A-Z]/g, (letter) => letter.toLowerCase())
+    : undefined;
+
+function pullRequestAddress(url: unknown): PullRequestAddress | undefined {
+  const parsed =
+    typeof url === "string" && url.length <= 512
+      ? pullUrlPattern.exec(url)
+      : null;
+  if (!parsed) return undefined;
+  const repository = parsed[1]!.toLowerCase();
+  const number = Number(parsed[2]);
+  if (!Number.isSafeInteger(number)) return undefined;
+  return {
+    url: `https://github.com/${repository}/pull/${number}`,
+    repository,
+    number,
+    argv: [
+      "api",
+      `repos/${repository}/pulls/${number}`,
+      "--hostname",
+      "github.com",
+      "--jq",
+      pullIdentityProjection,
+    ],
+  };
+}
+
+function matchPullIdentity(
+  address: PullRequestAddress,
+  value: unknown,
+  expected: { head?: string; branch?: string } = {},
+): PullIdentity | undefined {
+  if (!isRecord(value)) return undefined;
+  const {
+    url,
+    number,
+    baseRepo,
+    headRepo,
+    head,
+    branch,
+    state,
+    draft,
+    merged,
+  } = value;
+  if (
+    pullRequestAddress(url)?.url !== address.url ||
+    number !== address.number ||
+    foldRepository(baseRepo) !== address.repository ||
+    foldRepository(headRepo) !== address.repository ||
+    typeof head !== "string" ||
+    !pullHeadPattern.test(head) ||
+    typeof branch !== "string" ||
+    !branch ||
+    /[\s\p{Cc}]/u.test(branch) ||
+    (expected.head !== undefined && head !== expected.head.toLowerCase()) ||
+    (expected.branch !== undefined && branch !== expected.branch) ||
+    (state !== "open" && state !== "closed") ||
+    typeof merged !== "boolean" ||
+    (merged && state !== "closed") ||
+    typeof draft !== "boolean"
+  )
+    return undefined;
+  const phase = merged ? "MERGED" : state === "closed" ? "CLOSED" : "OPEN";
+  return { headRefOid: head, branch, state: phase, draft };
+}
+
+type PrStateInput = {
+  pr?: number;
+  url?: string;
+  head?: string;
+  branch?: string;
+  since?: string;
+};
+type StateCheck = { name: string; bucket: string };
+const failedConclusion =
+  /^(ERROR|FAILURE|TIMED_OUT|ACTION_REQUIRED|STARTUP_FAILURE|STALE)$/;
+
+function checksAtHead(pages: unknown[], head: string) {
+  const invalid = () =>
+    failure("GITHUB_EVIDENCE_INVALID", "Commit check evidence is incomplete.");
+  if (!pages.length) return invalid();
+  const latest = new Map<
+    string | number,
+    StateCheck & { required: boolean; id: number }
+  >();
+  let total: number | undefined;
+  let seen = 0;
+  for (const [index, page] of pages.entries()) {
+    const data = isRecord(page) && !("errors" in page) && page.data;
+    const repository = isRecord(data) && data.repository;
+    const commit = isRecord(repository) && repository.object;
+    if (!isRecord(commit)) return invalid();
+    if (commit.oid !== head)
+      return failure(
+        "PR_IDENTITY_MISMATCH",
+        "Check evidence names a different commit.",
+      );
+    const rollup = commit.statusCheckRollup;
+    if (rollup === null && pages.length === 1) return [[], []] as const;
+    const contexts = isRecord(rollup) && rollup.contexts;
+    if (
+      !isRecord(contexts) ||
+      !Array.isArray(contexts.nodes) ||
+      !integer(contexts.totalCount) ||
+      !isRecord(contexts.pageInfo) ||
+      contexts.pageInfo.hasNextPage !== index + 1 < pages.length
+    )
+      return invalid();
+    total ??= contexts.totalCount;
+    if (total !== contexts.totalCount) return invalid();
+    seen += contexts.nodes.length;
+    for (const value of contexts.nodes as unknown[]) {
+      if (!isRecord(value) || typeof value.isRequired !== "boolean")
+        return invalid();
+      const run = value.__typename === "CheckRun";
+      if (!run && value.__typename !== "StatusContext") return invalid();
+      const name = run ? value.name : value.context;
+      const state = run
+        ? value.status === "COMPLETED"
+          ? value.conclusion
+          : value.status
+        : value.state;
+      if (typeof name !== "string" || !name || typeof state !== "string")
+        return invalid();
+      const id = run ? value.databaseId : 0;
+      if (!integer(id) || (run && id < 1)) return invalid();
+      const suite = run && value.checkSuite;
+      const app = isRecord(suite) && suite.app;
+      const slug = isRecord(app) && typeof app.slug === "string" && app.slug;
+      const workflowRun = isRecord(suite) && suite.workflowRun;
+      const workflow = isRecord(workflowRun) && workflowRun.workflow;
+      const workflowId = isRecord(workflow) && workflow.databaseId;
+      const sourceKnown =
+        slug &&
+        (workflowRun === null || (integer(workflowId) && workflowId > 0));
+      const event = isRecord(workflowRun) && workflowRun.event;
+      const key =
+        run && !sourceKnown
+          ? id
+          : JSON.stringify([value.__typename, name, slug, workflowId, event]);
+      if ((latest.get(key)?.id ?? -1) >= id) continue;
+      const bucket =
+        state === "SUCCESS"
+          ? "pass"
+          : ["SKIPPED", "NEUTRAL"].includes(state)
+            ? "skipping"
+            : failedConclusion.test(state)
+              ? "fail"
+              : state === "CANCELLED"
+                ? "cancel"
+                : "pending";
+      latest.set(key, { name, bucket, required: value.isRequired, id });
+    }
+  }
+  if (seen !== total) return invalid();
+  const checks = [...latest.values()];
+  return [checks, checks.filter((check) => check.required)] as const;
+}
+
+async function prState(args: Call<PrStateInput>) {
   const { services, input } = args;
-  const env = services.environment.select([
+  const address =
+    input.url === undefined ? undefined : pullRequestAddress(input.url);
+  if (!address && input.url !== undefined)
+    failure("INPUT_INVALID", "Expected a canonical GitHub pull request URL.");
+  const number = address?.number ?? input.pr;
+  if (number === undefined)
+    failure("INPUT_INVALID", "Expected a pull request.");
+  const routed = address ? ["--repo", `github.com/${address.repository}`] : [];
+  const selected = services.environment.select([
     ...args.config.environment,
-    ...["GH_TOKEN", "GH_HOST", "GH_ENTERPRISE_TOKEN"],
+    "GH_TOKEN",
+    "GH_HOST",
+    ...(address ? ["GITHUB_TOKEN"] : ["GH_ENTERPRISE_TOKEN"]),
   ]);
-  async function gh<T>(argv: string[], checks = false): Promise<T> {
+  const env = address
+    ? {
+        ...Object.fromEntries(
+          Object.entries(selected).filter(
+            ([key]) => !/^gh_(host|repo)$/i.test(key),
+          ),
+        ),
+        GH_HOST: "github.com",
+        GH_REPO: address.repository,
+      }
+    : selected;
+  async function gh<T>(
+    argv: string[],
+    checks = false,
+    limit = Infinity,
+  ): Promise<T> {
     const executable = services.process.resolve("gh", env);
     if (executable.kind !== "resolved") throw new Error("gh unavailable");
     const result = await services.process.run(executable, argv, {
       cwd: services.files.root,
       env,
       signal: args.signal,
-      timeoutMs: Math.max(1, args.deadline - Date.now()),
+      timeoutMs: Math.max(1, Math.min(limit, args.deadline - Date.now())),
       maxOutputBytes: 262144,
     });
     const cut = Object.values(result.outputEvidence ?? {}).some(
@@ -1741,15 +1940,34 @@ async function prState(args: Call<{ pr: number; since?: string }>) {
         .flatMap((line) => JSON.parse(line) as unknown) as T;
     return JSON.parse(result.stdout) as T;
   }
+  const mismatch = () =>
+    failure(
+      "PR_IDENTITY_MISMATCH",
+      "Live pull request identity differs from the requested binding.",
+    );
+  async function live(pr: NonNullable<typeof address>) {
+    const value = await gh<unknown>(pr.argv, false, 10_000);
+    return matchPullIdentity(pr, value, input) ?? mismatch();
+  }
+  const first = address && (await live(address));
   type Remark = { id: string; author: string; time: string };
   type Pr = Record<string, string> & { draft: boolean; remarks: Remark[] };
-  const viewArgs = ["pr", "view", String(input.pr), "--json"];
+  const viewArgs = ["pr", "view", String(number), ...routed, "--json"];
   const pr = await gh<Pr>([
     ...viewArgs,
     "headRefOid,baseRefOid,baseRefName,state,mergeable,mergeStateStatus,reviewDecision,isDraft,url,comments,reviews",
     "--jq",
     "{head:.headRefOid,base:.baseRefOid,baseName:.baseRefName,state,mergeable,merge:.mergeStateStatus,review:.reviewDecision,draft:.isDraft,url,remarks:([.comments[]|{id,author:.author.login,time:.createdAt}]+[.reviews[]|select(.submittedAt)|{id,author:.author.login,time:.submittedAt}])}",
   ]);
+  if (
+    address &&
+    first &&
+    (pullRequestAddress(pr.url)?.url !== address.url ||
+      pr.head !== first.headRefOid ||
+      pr.state !== first.state ||
+      pr.draft !== first.draft)
+  )
+    mismatch();
   const [, , host, owner, repo] = pr.url!.split("/");
   const hash = (v: unknown) => services.crypto.sha256(JSON.stringify(v));
   type Cursor = Record<"r" | "h" | "t" | "v" | "u", string> &
@@ -1761,10 +1979,7 @@ async function prState(args: Call<{ pr: number; since?: string }>) {
   if (previous && previous.r !== hash(pr.url))
     throw new Error("Wrong pull request");
   const old = previous?.h === pr.head ? previous : undefined;
-  type Check = { name: string; bucket: string };
-  const checkArgs = ["pr", "checks", String(input.pr), "--json", "name,bucket"];
-  const checks = await gh<Check[]>(checkArgs, true),
-    required = await gh<Check[]>([...checkArgs, "--required"], true);
+  const checkArgs = ["pr", "checks", String(number), "--json", "name,bucket"];
   const paging = ["--hostname", host!, "--paginate", "--jq"];
   const api = <T,>(path: string, jq: string, fields: string[] = []) =>
     gh<T>(["api", path, ...paging, jq, ...fields]);
@@ -1774,9 +1989,24 @@ async function prState(args: Call<{ pr: number; since?: string }>) {
   };
   const query =
     "query($owner:String!,$repo:String!,$n:Int!,$endCursor:String){viewer{login} repository(owner:$owner,name:$repo){pullRequest(number:$n){mergeQueueEntry{id} reviewThreads(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{id isResolved}}}}}";
-  const fields = [`owner=${owner}`, `repo=${repo}`, `n=${input.pr}`].flatMap(
+  const fields = [`owner=${owner}`, `repo=${repo}`, `n=${number}`].flatMap(
     (value) => ["-F", value],
   );
+  const [checks, required] = first
+    ? checksAtHead(
+        await api<unknown[]>("graphql", "@json", [
+          ...fields,
+          "-F",
+          `head=${first.headRefOid}`,
+          "-f",
+          `query=${STATE_CHECK_QUERY}`,
+        ]),
+        first.headRefOid,
+      )
+    : ([
+        await gh<StateCheck[]>(checkArgs, true),
+        await gh<StateCheck[]>([...checkArgs, "--required"], true),
+      ] as const);
   const pages = await api<Page[]>(
     "graphql",
     "(if .errors then error(.errors) else .data | {viewer:.viewer.login,queued:(.repository.pullRequest.mergeQueueEntry!=null),ids:[.repository.pullRequest.reviewThreads.nodes[]|select(.isResolved|not)|.id],more:.repository.pullRequest.reviewThreads.pageInfo.hasNextPage} end) | @json",
@@ -1790,7 +2020,7 @@ async function prState(args: Call<{ pr: number; since?: string }>) {
   const threads = pages.flatMap((page) => page.ids).sort();
   const threadHash = hash(threads);
   const inline = await api<Remark[]>(
-    `repos/${owner}/${repo}/pulls/${input.pr}/comments?per_page=100`,
+    `repos/${owner}/${repo}/pulls/${number}/comments?per_page=100`,
     "[.[]|{id:(.id|tostring),author:(.user.login // (.user|tostring)),time:.created_at}] | @json",
   );
   type Review = { time: string };
@@ -1798,7 +2028,7 @@ async function prState(args: Call<{ pr: number; since?: string }>) {
   const jqText = (text: string) =>
     `([${[...text].map((char) => char.charCodeAt(0)).join(",")}]|implode)`;
   const reviews = await api<Review[]>(
-    `repos/${owner}/${repo}/pulls/${input.pr}/reviews?per_page=100`,
+    `repos/${owner}/${repo}/pulls/${number}/reviews?per_page=100`,
     `[.[]|select(.state != ${jqText("PENDING")} and .submitted_at != null)|{time:.submitted_at}] | @json`,
   );
   type Edits = {
@@ -1943,12 +2173,17 @@ async function prState(args: Call<{ pr: number; since?: string }>) {
           `Round ${reviewRounds} exceeds the review cap (${cap}). Write a three-line threat model, then choose ship, simplify or park; do not patch the same design again.`,
         ]
       : undefined;
-  const current = await gh<Record<string, string>>([
-    ...viewArgs,
-    "headRefOid,state",
-  ]);
+  const last = address && (await live(address));
+  const current =
+    last ??
+    (await gh<Record<string, string>>([...viewArgs, "headRefOid,state"]));
   const moved = current.headRefOid !== pr.head,
-    raced = moved || current.state !== pr.state;
+    raced =
+      moved ||
+      current.state !== pr.state ||
+      last?.branch !== first?.branch ||
+      last?.draft !== first?.draft;
+  if (address && raced) mismatch();
   const remembered = moved ? undefined : old;
   const remarks = [...pr.remarks, ...inline].filter(
     (item) => item.author !== pages[0]!.viewer,
@@ -2041,7 +2276,7 @@ async function prState(args: Call<{ pr: number; since?: string }>) {
   );
   if (input.since && !raced && !news.length) return null;
   return {
-    pr: input.pr,
+    pr: number,
     head: current.headRefOid,
     verdict: raced ? "waiting" : verdict,
     reasons: raced ? [] : reasons,
@@ -2112,6 +2347,8 @@ const operations = {
 };
 module.exports = {
   ...operations,
+  pullRequestAddress,
+  matchPullIdentity,
   readbackRecord,
   createCheck,
   commandArguments,
