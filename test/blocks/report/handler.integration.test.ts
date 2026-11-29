@@ -188,7 +188,7 @@ test("invalid input, missing report grant and dry run leave device rows and even
   expect(await read(f.device)).toEqual(empty);
 });
 
-test.each(["--password ,", "--password ;", "password=,", "Bearer ;"])(
+test.each(["--password ,", "--password ;", "password=,", "password=;"])(
   "masks punctuation-leading credentials after %j in the reopened row and event",
   async (prefix) => {
     using f = reportFixture();

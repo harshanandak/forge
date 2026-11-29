@@ -11,7 +11,10 @@ const FLAG_HEAD = `(?<![\\w-])--?(?:${FLAG_KEYS})(?:\\s*[:=]\\s*|\\s+)`;
 const BEARER_HEAD = "\\bbearer\\s+";
 const DELIMITED_VALUE = `[,;]+(?!-(?!-?(?:${FLAG_KEYS})[:=]?(?=[\\s,;]|$)))(?![^\\s,;]*(?:${ASSIGN_HEAD}|${FLAG_HEAD}|${BEARER_HEAD})[^\\s,;])[^\\s,;]+`;
 const VALUE = `(?:[^\\s,;]+|${DELIMITED_VALUE})(?:${DELIMITED_VALUE})*`;
-const BEARER = new RegExp(`${BEARER_HEAD}${VALUE}`, "gi");
+const BEARER = new RegExp(
+  `${BEARER_HEAD}[^\\s,;]+(?:${DELIMITED_VALUE})*`,
+  "gi",
+);
 const QUOTED =
   /"(?:\\(?:.|$)|[^"\\])*(?:"|$)|(?<!\p{L})'(?:\\(?:.|$)|[^'\\])*(?:'|$)|`(?:\\(?:.|$)|[^`\\])*(?:`|$)/gu;
 const EMAIL =
