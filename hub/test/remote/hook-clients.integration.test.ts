@@ -5,6 +5,7 @@ import { type HelloOutput, type InboxOutput } from "../../src/contract/mcp.ts";
 import { baseFixture } from "../core/base-fixture.ts";
 import { slackB } from "../core/fakes.ts";
 import { onFixtureCleanup, p1, seedItem } from "../core/fixture.ts";
+import { click, prompt } from "../core/hold-fixture.ts";
 import { create } from "./admin-fixtures.ts";
 import {
   cli,
@@ -54,9 +55,9 @@ async function hooked() {
     expect(opened.sessionId).toBe(sessionId);
     return sessionId;
   }
-  const read = async (sessionId: string) =>
+  const inbox = async (sessionId: string) =>
     wire.result<InboxOutput>(await call("inbox", { sessionId }));
-  return { ...f, run, start, read, call, hubCli, hostId };
+  return { ...f, run, start, inbox, call, hubCli, hostId };
 }
 
 test("H23 E1 approved foreign content gates writes and permits reply", async () => {
@@ -64,8 +65,9 @@ test("H23 E1 approved foreign content gates writes and permits reply", async () 
   const sessionId = await f.start();
   const text = "Foreign context";
   await f.emit("foreign", { slackUserId: slackB, text });
-  expect((await f.read(sessionId)).items).toEqual([]);
-  const inbox = await f.read(sessionId);
+  expect((await f.inbox(sessionId)).items).toEqual([]);
+  await click(f, prompt(f));
+  const inbox = await f.inbox(sessionId);
   const foreign = { trust: "not_your_owner", text };
   expect(inbox).toMatchObject({ mode: "reply_only", items: [foreign] });
   expect(await f.run("pre-tool", guard(f.root))).toEqual(replyOnly);
@@ -88,7 +90,7 @@ test("H23 E2 foreign hook session changes neither delivery", async () => {
   const items = { itm_own: sessionId, itm_other: foreign };
   for (const [item, target] of Object.entries(items)) {
     seedItem(f.db, item, { target });
-    expect((await f.read(target)).items).toMatchObject([{ itemId: item }]);
+    expect((await f.inbox(target)).items).toMatchObject([{ itemId: item }]);
   }
   const snapshot = () =>
     ["sessions", "inbox_items", "ask_answers"].map((table) => f.rows(table));
@@ -97,7 +99,7 @@ test("H23 E2 foreign hook session changes neither delivery", async () => {
   const event = guard(f.root, "mcp__forge-hub__inbox", args);
   expect(await f.run("pre-tool", event)).toEqual(idNeeded(sessionId));
   expect(snapshot()).toEqual(before);
-  expect((await f.read(sessionId)).items).toMatchObject([
+  expect((await f.inbox(sessionId)).items).toMatchObject([
     { itemId: "itm_own", redelivered: true },
   ]);
 });
