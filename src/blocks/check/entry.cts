@@ -840,7 +840,7 @@ const CHECK_QUERY = commitCheckQuery(
   "databaseId checkSuite{app{slug} workflowRun{workflow{databaseId}}}",
 );
 const STATE_CHECK_QUERY = commitCheckQuery(
-  "startedAt checkSuite{workflowRun{event workflow{name}}}",
+  "databaseId checkSuite{workflowRun{event workflow{name}}}",
 );
 const HOSTED_CHECK_QUERY = CHECK_QUERY.replace(
   "on CheckRun{name",
@@ -1720,15 +1720,22 @@ const pullUrlPattern =
 const pullHeadPattern = /^[a-f0-9]{40}(?![\s\S])/;
 const pullIdentityProjection =
   "{url:.html_url,number,baseRepo:.base.repo.full_name,headRepo:.head.repo.full_name,branch:.head.ref,head:.head.sha,state,merged,draft}";
+const foldRepository = (value: unknown) =>
+  typeof value === "string"
+    ? value.replace(/[A-Z]/g, (letter) => letter.toLowerCase())
+    : undefined;
 
-function pullRequestAddress(url: string): PullRequestAddress | undefined {
-  const parsed = url.length <= 512 ? pullUrlPattern.exec(url) : null;
+function pullRequestAddress(url: unknown): PullRequestAddress | undefined {
+  const parsed =
+    typeof url === "string" && url.length <= 512
+      ? pullUrlPattern.exec(url)
+      : null;
   if (!parsed) return undefined;
-  const repository = parsed[1]!;
+  const repository = parsed[1]!.toLowerCase();
   const number = Number(parsed[2]);
   if (!Number.isSafeInteger(number)) return undefined;
   return {
-    url,
+    url: `https://github.com/${repository}/pull/${number}`,
     repository,
     number,
     argv: [
@@ -1760,10 +1767,10 @@ function matchPullIdentity(
     merged,
   } = value;
   if (
-    url !== address.url ||
+    pullRequestAddress(url)?.url !== address.url ||
     number !== address.number ||
-    baseRepo !== address.repository ||
-    headRepo !== address.repository ||
+    foldRepository(baseRepo) !== address.repository ||
+    foldRepository(headRepo) !== address.repository ||
     typeof head !== "string" ||
     !pullHeadPattern.test(head) ||
     typeof branch !== "string" ||
@@ -1789,6 +1796,8 @@ type PrStateInput = {
   since?: string;
 };
 type StateCheck = { name: string; bucket: string };
+const failedConclusion =
+  /^(ERROR|FAILURE|TIMED_OUT|ACTION_REQUIRED|STARTUP_FAILURE|STALE)$/;
 
 function checksAtHead(pages: unknown[], head: string) {
   const invalid = () =>
@@ -1796,7 +1805,7 @@ function checksAtHead(pages: unknown[], head: string) {
   if (!pages.length) return invalid();
   const latest = new Map<
     string,
-    StateCheck & { required: boolean; started: number }
+    StateCheck & { required: boolean; id: number }
   >();
   let total: number | undefined;
   let seen = 0;
@@ -1846,23 +1855,20 @@ function checksAtHead(pages: unknown[], head: string) {
         isRecord(workflow) ? workflow.name : undefined,
         isRecord(workflowRun) ? workflowRun.event : undefined,
       ]);
-      const started =
-        typeof value.startedAt === "string" ? Date.parse(value.startedAt) : 0;
-      if (!Number.isFinite(started)) return invalid();
-      if ((latest.get(key)?.started ?? -Infinity) >= started) continue;
+      const id = run ? value.databaseId : 0;
+      if (!integer(id) || (run && id < 1)) return invalid();
+      if ((latest.get(key)?.id ?? -1) >= id) continue;
       const bucket =
         state === "SUCCESS"
           ? "pass"
           : ["SKIPPED", "NEUTRAL"].includes(state)
             ? "skipping"
-            : ["ERROR", "FAILURE", "TIMED_OUT", "ACTION_REQUIRED"].includes(
-                  state,
-                )
+            : failedConclusion.test(state)
               ? "fail"
               : state === "CANCELLED"
                 ? "cancel"
                 : "pending";
-      latest.set(key, { name, bucket, required: value.isRequired, started });
+      latest.set(key, { name, bucket, required: value.isRequired, id });
     }
   }
   if (seen !== total) return invalid();
@@ -1949,8 +1955,9 @@ async function prState(args: Call<PrStateInput>) {
     "{head:.headRefOid,base:.baseRefOid,baseName:.baseRefName,state,mergeable,merge:.mergeStateStatus,review:.reviewDecision,draft:.isDraft,url,remarks:([.comments[]|{id,author:.author.login,time:.createdAt}]+[.reviews[]|select(.submittedAt)|{id,author:.author.login,time:.submittedAt}])}",
   ]);
   if (
+    address &&
     first &&
-    (pr.url !== input.url ||
+    (pullRequestAddress(pr.url)?.url !== address.url ||
       pr.head !== first.headRefOid ||
       pr.state !== first.state ||
       pr.draft !== first.draft)
@@ -1967,14 +1974,7 @@ async function prState(args: Call<PrStateInput>) {
   if (previous && previous.r !== hash(pr.url))
     throw new Error("Wrong pull request");
   const old = previous?.h === pr.head ? previous : undefined;
-  const checkArgs = [
-    "pr",
-    "checks",
-    String(number),
-    ...routed,
-    "--json",
-    "name,bucket",
-  ];
+  const checkArgs = ["pr", "checks", String(number), "--json", "name,bucket"];
   const paging = ["--hostname", host!, "--paginate", "--jq"];
   const api = <T,>(path: string, jq: string, fields: string[] = []) =>
     gh<T>(["api", path, ...paging, jq, ...fields]);
