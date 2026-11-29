@@ -68,6 +68,7 @@ import * as launch from "../../src/adapters/process/run.ts";
 import * as startupScope from "../../src/assembly/git-scope.ts";
 import { validGitScope } from "../../src/assembly/saved-git-scope.ts";
 import { cloudBinding } from "../../src/assembly/cloud-binding.ts";
+import { refuseUnsupportedProjectWrite } from "../../src/assembly/cloud-authority.ts";
 
 for (const [name, row, guard, replacement, marker] of [
   [
@@ -5588,6 +5589,152 @@ test("a bound project's store reinit from a nested folder and from a linked work
       }
     },
   );
+});
+
+for (const point of ["approval", "registration"] as const)
+  test(`an attended recovery rechecks binding at ${point}`, () => {
+    return using(
+      {
+        bind: false,
+        creds: false,
+        sentinel: false,
+      },
+      async (r) => {
+        const bind = () =>
+          writeFileSync(r.s.binding, JSON.stringify(fx.bindingFor()));
+        const device = LocalState.deviceRecords(r.s.deviceRoot);
+        const factory = spyOn(LocalState, "deviceRecords").mockReturnValueOnce(
+          device,
+        );
+        const assembly = await r.open().finally(() => factory.mockRestore());
+        const acquire = device.acquire.bind(device);
+        let registry: string | undefined;
+        const opening = spyOn(device, "acquire").mockImplementation(
+          async (write, signal) => {
+            const lease = await acquire(write, signal);
+            if (point === "registration" && write) {
+              registry = JSON.stringify(
+                lease.value?.list("forge/core-projects"),
+              );
+              bind();
+            }
+            return lease;
+          },
+        );
+        r.confirm.mockImplementation(() => {
+          if (point === "approval") bind();
+          return Promise.resolve(true);
+        });
+        try {
+          const result = await assembly.catalog.invoke(
+            r.request(
+              RECOVER,
+              {},
+              {
+                caller: "human",
+                context: localContext(assembly, human),
+              },
+            ),
+          );
+          expect(r.confirm).toHaveBeenCalledTimes(1);
+          expect(result).toMatchObject({
+            ok: false,
+            error: { code: "UNAVAILABLE" },
+          });
+          expect(
+            readdirSync(join(r.s.root, ".forge")).filter((name) =>
+              name.startsWith("state.sqlite"),
+            ),
+          ).toEqual([]);
+          if (point === "approval") {
+            expect(existsSync(join(r.s.deviceRoot, "records.sqlite"))).toBe(
+              false,
+            );
+          } else {
+            expect(registry).toBeDefined();
+            expect(
+              JSON.stringify(
+                (await device.open(false))?.list("forge/core-projects"),
+              ),
+            ).toBe(registry!);
+          }
+          expect(r.net.calls).toEqual([]);
+        } finally {
+          opening.mockRestore();
+          await assembly.close();
+        }
+      },
+    );
+  });
+
+for (const point of [
+  "missing store",
+  "after approval",
+  "before publication",
+] as const)
+  test(`a binding observed ${point} prevents a local store write`, () =>
+    using({ bind: false, creds: false, sentinel: false }, async ({ s }) => {
+      const open = mock(() =>
+        Promise.reject(new Error("unexpected store open")),
+      );
+      const publishBinding = () =>
+        writeFileSync(s.binding, JSON.stringify(fx.bindingFor()));
+      const duringWait = () => Promise.resolve().then(publishBinding);
+      const state = new LocalState(
+        join(s.root, ".forge/state.sqlite"),
+        { open },
+        undefined,
+        duringWait,
+        s.root,
+        () => refuseUnsupportedProjectWrite(s.root, s.home),
+      );
+      try {
+        const initialize = mock(duringWait);
+        if (point === "after approval") {
+          state.validateCreate();
+          publishBinding();
+        }
+        const attempt =
+          point === "missing store"
+            ? state.acquire(true).then((lease) => lease.close())
+            : state.create(initialize);
+        await expect(attempt).rejects.toMatchObject({
+          error: { code: "UNAVAILABLE" },
+        });
+        expect(initialize).toHaveBeenCalledTimes(
+          point === "before publication" ? 1 : 0,
+        );
+        expect(open).not.toHaveBeenCalled();
+        expect(readdirSync(join(s.root, ".forge")).sort()).toEqual([
+          "cloud.json",
+          "config.yaml",
+          "project.json",
+        ]);
+        expect(existsSync(s.deviceRoot)).toBe(false);
+      } finally {
+        await state.close();
+      }
+    }));
+
+test("an outside state directory is refused before reading the binding", () => {
+  const s = fx.sandbox();
+  try {
+    const outside = join(s.dir, "outside");
+    mkdirSync(outside);
+    rmSync(join(s.root, ".forge"), { recursive: true });
+    fx.directoryLink(outside, join(s.root, ".forge"));
+    expect(() => cloudBinding(s.root, s.home)).toThrow(
+      new ForgeFailure({
+        code: "INTERNAL",
+        message:
+          'refusing ".forge/state.sqlite": symlink target is outside the project root',
+        retry: "never",
+      }),
+    );
+    expect(readdirSync(outside)).toEqual([]);
+  } finally {
+    s.close();
+  }
 });
 
 test("an unbound project keeps recovery as it was: an existing store conflicts and a dry run has no contract, both leaving every record and file alone", () =>

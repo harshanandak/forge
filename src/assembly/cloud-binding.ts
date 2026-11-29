@@ -2,6 +2,7 @@
 // Read only: no binding or credential is written and no token is looked up. An unsafe binding, one
 // that disagrees with the manifest, or a saved credential with no binding is refused.
 import { ForgeFailure } from "../contract/failure.ts";
+import { resolveIn } from "../adapters/fs/index.ts";
 import {
   credentialStore,
   openCloudFiles,
@@ -29,6 +30,12 @@ export function cloudBinding(
   native?: () => PrivateFiles,
 ): CloudBindingState {
   const base = projectManifestRoot(root);
+  try {
+    resolveIn(base, ".forge/state.sqlite", "keep");
+  } catch (error) {
+    if (!(error instanceof Error)) throw error;
+    throw refuse("INTERNAL", error.message);
+  }
   const binding = readBinding(base);
   const manifest = readProjectManifest(base);
   if (binding !== undefined) {
