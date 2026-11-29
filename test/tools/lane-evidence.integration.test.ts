@@ -17,6 +17,7 @@ import type { InspectRefusal } from "../../tools/lane-step-contract.ts";
 import { bindingFor } from "../assembly/cloud-fixture.ts";
 import { laneCli, laneGit } from "../blocks/l7-work/lane-repository-fixture.ts";
 import * as fixture from "../blocks/work/lane-evidence-fixture.ts";
+import { laneEvidenceRefusalGroups } from "./lane-evidence-cases.ts";
 import { cliFixture, expectedContext } from "./lane-step-fixture.ts";
 
 const { afterEach, beforeEach, expect, setDefaultTimeout, test } = BunTest;
@@ -203,64 +204,67 @@ test("B9 only one writer can use the same expected evidence revision", async () 
   fixture.expectUnrelated(after, before);
 });
 
-test("B1/B11/B15 CLI refuses malformed input and arbitrary actions", async () => {
+const refusalGroupNames = [
+  "forbidden-fields",
+  "required-shape-url",
+  "revision-transition-action",
+  "hook-size-settlement",
+] as const;
+
+test.each(refusalGroupNames)("B1/B11/B15 CLI refuses %s", async (groupName) => {
+  const groups = laneEvidenceRefusalGroups(
+    { id: f.id, pr: f.input.pr },
+    process.execPath,
+  );
+  const group = groups.find((candidate) => candidate.name === groupName);
+  expect(group).toBeDefined();
+  if (group === undefined)
+    throw new Error(`missing refusal group ${groupName}`);
+  if (groupName === "hook-size-settlement") {
+    const [oversizedCase, missingCase] = group.cases;
+    expect(oversizedCase?.name).toBe("oversized-hook-pr");
+    expect(missingCase?.name).toBe("settlement-missing-reservation");
+    if (oversizedCase === undefined || missingCase === undefined)
+      throw new Error("missing hook-size-settlement case");
+    const before = await f.snapshot();
+    refuses(
+      f.evidence(oversizedCase.patch, oversizedCase.transport === "hook"),
+      6,
+      "INPUT_INVALID",
+    );
+    expect(await f.snapshot()).toEqual(before);
+    expect(f.evidence().exit).toBe(0);
+    const pending = await f.snapshot();
+    refuses(f.evidence(missingCase.patch), 6, "INPUT_INVALID");
+    expect(await f.snapshot()).toEqual(pending);
+    return;
+  }
+  if (groupName === "required-shape-url") {
+    const { id: _id, ...missingId } = f.input;
+    expect(validateWithSchema(schema, missingId)[0]?.pointer).toBe("/id");
+  }
+  if (groupName === "revision-transition-action") {
+    const actionCase = group.cases.find((item) =>
+      Object.hasOwn(item.patch, "action"),
+    );
+    expect(actionCase).toBeDefined();
+    if (actionCase === undefined)
+      throw new Error("missing arbitrary-action case");
+    expect(
+      validateWithSchema(actionSchema, actionCase.patch["action"]),
+    ).toEqual([]);
+  }
   const before = await f.snapshot();
-  const { id: _id, ...missingId } = f.input;
-  expect(validateWithSchema(schema, missingId)[0]?.pointer).toBe("/id");
-  const forbidden = ["holder", "command", "argv", "env", "prompt"];
-  const action = {
-    lane: f.id,
-    step: "rebuild",
-    n: 1,
-    kind: "run",
-    why: "Read the runtime version",
-    expect: "A version string",
-    budget: { actions: 1, records: 0 },
-    argv: [process.execPath, "--version"],
-  };
-  expect(validateWithSchema(actionSchema, action)).toEqual([]);
-  const invalid = [
-    ...forbidden.map((field) => ({ [field]: {} })),
-    { head: undefined },
-    { id: undefined },
-    { head: "short" },
-    { digest: "sha256:short" },
-    { workspace: "relative" },
-    { branch: "HEAD" },
-    { pr: "https://example.com/a/b/pull/1" },
-    ...dotPrs,
-    { generation: 0 },
-    { expectRevision: Number.MAX_SAFE_INTEGER + 1 },
-    { transition: "run" },
-    { kind: "harness" },
-    { reservation: 1 },
-    { result: "PASS" },
-    { transition: "settle", reservation: 1 },
-    { transition: "settle", reservation: 1, result: "observed" },
-    { action },
-  ];
-  for (const input of invalid) {
-    const reply = f.evidence(input);
-    const code = Object.hasOwn(input, "id")
+  for (const item of group.cases) {
+    const reply = f.evidence(item.patch, item.transport === "hook");
+    const code = Object.hasOwn(item.patch, "id")
       ? "CONTEXT_MISSING"
       : "INPUT_INVALID";
     refuses(reply, 6, code);
-    if (Object.hasOwn(input, "action"))
+    if (Object.hasOwn(item.patch, "action"))
       expect(reply.error?.message).toContain('Unknown field "action"');
   }
-  const { pr } = fixture.evidenceInput;
-  const oversized = pr.replace("project", "a".repeat(300_000));
-  refuses(f.evidence({ pr: oversized }, true), 6, "INPUT_INVALID");
   expect(await f.snapshot()).toEqual(before);
-  expect(f.evidence().exit).toBe(0);
-  const pending = await f.snapshot();
-  const noReservation = {
-    transition: "settle",
-    expectRevision: 1,
-    result: "PASS",
-  };
-  refuses(f.evidence(noReservation), 6, "INPUT_INVALID");
-  expect(await f.snapshot()).toEqual(pending);
 });
 
 async function ownerRefusesInvalidEvidence() {
