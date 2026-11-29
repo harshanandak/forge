@@ -27,6 +27,8 @@ Call `hello` with the configured doorbell front `threadId` and its `projectId`
 when the session has no hook binding. The reader posts final replies to Slack
 and stops when the socket closes or T3 cannot replay the saved position.
 
+The hub and T3 must share a clock (same machine, or both NTP-synced); a hub clock ahead of T3 can drop a reply as no_origin.
+
 The transcript stream is **unproven against a live T3 build**. The synthetic
 fixture uses protocol 2 shapes from pinned T3 source (`e70368d5`).
 

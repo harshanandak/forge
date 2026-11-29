@@ -6,6 +6,7 @@ import { unresolvedAgentPost } from "./agent-posts.ts";
 import type { CoreContext } from "./core.ts";
 import { createOwed } from "./owed.ts";
 import { createHostReply } from "./reply.ts";
+import { frontSession } from "./routing.ts";
 import { str } from "./thread.ts";
 
 const held =
@@ -31,7 +32,7 @@ export function createT3Delivery(
   const advance = db.prepare(`INSERT INTO t3_cursor VALUES (?,?,?)
     ON CONFLICT(source_instance,thread_id) DO UPDATE SET sequence=excluded.sequence`);
   const record = db.prepare(`WITH
-    input(source,thread,run,completed,person,project,cutoff) AS (VALUES (?,?,?,?,?,?,?)),
+    input(source,thread,run,completed,person,project,cutoff,bound) AS (VALUES (?,?,?,?,?,?,?,?)),
     answer(text) AS (SELECT coalesce((SELECT text FROM t3_candidates, input
       WHERE source_instance=source AND thread_id=thread AND run_id=run AND completed
         AND text<>'' ORDER BY final DESC, ordinal DESC, rowid DESC LIMIT 1),'')),
@@ -40,10 +41,10 @@ export function createT3Delivery(
       FROM reply_owed r JOIN sessions s USING (session_id)
       JOIN conversations c ON r.conversation_id=c.conversation_id
       CROSS JOIN input CROSS JOIN answer
-      WHERE text<>'' AND s.person_id=person AND s.thread_id=thread AND c.person_id=person
+      WHERE text<>'' AND r.session_id=bound AND c.person_id=person
         AND r.answered=0 AND (s.project_id IS NULL OR s.project_id=project)
         AND (c.project_id=project OR (c.project_id IS NULL AND s.project_id=project))
-        AND r.created_at<=cutoff GROUP BY c.conversation_id,s.session_id LIMIT 1)
+        AND r.created_at<=cutoff GROUP BY c.conversation_id LIMIT 1)
     INSERT INTO t3_outbox
     (source_instance,thread_id,run_id,destination,session_id,chat_thread,text,state,items)
     SELECT source,thread,run,CASE WHEN total=1 THEN conversation_id ELSE '' END,
@@ -114,7 +115,16 @@ export function createT3Delivery(
           terminal.test(payload.status)
         ) {
           const completed = Number(payload.status === "completed");
-          record.run(...key, run, completed, personId, projectId, at);
+          const bound = frontSession(ctx, personId, projectId)?.sessionId;
+          record.run(
+            ...key,
+            run,
+            completed,
+            personId,
+            projectId,
+            at,
+            bound ?? null,
+          );
           clear.run(...key, run);
         }
       }

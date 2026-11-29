@@ -50,6 +50,7 @@ const failureMessages = {
   service: "could not run hub service",
   telegramPeople: TELEGRAM_PEOPLE_REQUIRED,
   telegramToken: "Missing " + TELEGRAM_TOKEN,
+  t3: "invalid T3 reader configuration",
 };
 
 class EntryFailure extends Error {
@@ -282,6 +283,14 @@ async function withCore(
   run: (core: HubCore, chat?: ChatPort) => Promise<number>,
   secret?: ReadSecret,
 ): Promise<number> {
+  let t3: ReturnType<typeof createT3Reader>;
+  if (config.t3 && secret && selectedChatAdapter(config) === "slack") {
+    const token = secret(config.t3.tokenEnv);
+    if (!token || !/^[A-Za-z0-9._~+/-]+=*$/.test(token))
+      throw new EntryFailure("t3", "/t3/tokenEnv");
+    t3 = createT3Reader(secret(config.t3.urlEnv) ?? "", token);
+    if (!t3) throw new EntryFailure("t3", "/t3/urlEnv");
+  }
   const { createHubCore, nullTracker, openHubDb } = await services.loadCore();
   const db = databaseAction(() =>
     openHubDb(join(config.dataDir, "hub.sqlite")),
@@ -296,13 +305,6 @@ async function withCore(
       secret && config.doorbells.length > 0
         ? services.createDoorbell({ config, secret, log })
         : noDoorbell;
-    const t3 =
-      config.t3 && secret && chat && selectedChatAdapter(config) === "slack"
-        ? createT3Reader(
-            secret(config.t3.urlEnv) ?? "",
-            secret(config.t3.tokenEnv) ?? "",
-          )
-        : undefined;
     const core = createHubCore({
       config,
       db,

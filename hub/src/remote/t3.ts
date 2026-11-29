@@ -154,9 +154,16 @@ export function createT3Reader(
           afterSequence,
           requestCompletionMarker: true,
         };
+        const encodedTicket = url.search.split("wsTicket=")[1] ?? ticket;
+        const credentials = [
+          token,
+          ticket,
+          encodeURIComponent(ticket),
+          encodedTicket,
+        ];
         const secret = (value: unknown) =>
           typeof value === "string" &&
-          [token, ticket, address].some((entry) => value.includes(entry));
+          credentials.some((entry) => value.includes(entry));
         const read = (value: unknown) => decode(value, threadId, secret);
         await readSocket(transport.open(url), signal, payload, read, receive);
       } catch {
