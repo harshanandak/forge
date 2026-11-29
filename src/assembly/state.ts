@@ -231,7 +231,7 @@ export class LocalState {
             .localEvidenceFamilies
         : [];
       signal?.throwIfAborted();
-      const clock = { now: Date.now };
+      const clock = { now: () => Date.now() };
       const owner = new StateOwner(result.handle.value, clock, families);
       if (write) owner.initialize();
       let finish!: () => void;
