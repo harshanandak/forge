@@ -1,10 +1,13 @@
-import { realpathSync, statSync } from "node:fs";
+import { lstatSync, realpathSync, statSync } from "node:fs";
 import {
   basename,
   dirname,
+  isAbsolute,
   join,
   relative,
   resolve as resolvePath,
+  sep,
+  win32,
 } from "node:path";
 import type { Unavailable } from "../../generated/types.ts";
 import type { ProcessPort, ProcessResult } from "../../ports/process.ts";
@@ -120,6 +123,197 @@ function nearestGitEntry(
 /** The nearest checkout root at or above `dir`, found by its `.git` entry; undefined outside git. */
 export function nearestCheckoutRoot(dir: string): string | undefined {
   return nearestGitEntry(dir)?.root;
+}
+
+const metadataEntry = (path: string) =>
+  lstatSync(path, { throwIfNoEntry: false });
+
+function metadataPath(base: string, text: string | undefined): string {
+  const path = text?.replace(/\r?\n$/, "");
+  if (
+    !path ||
+    /[\r\n]/.test(path) ||
+    path.includes("\0") ||
+    (process.platform === "win32" &&
+      win32.parse(path).root &&
+      !/^(?:[a-z]:[/\\]|[/\\]{2})/i.test(path))
+  )
+    throw new Error("Invalid Git metadata path");
+  return resolvePath(base, path);
+}
+
+function canonicalStorePath(path: string): string {
+  const parent = dirname(path);
+  return parent === path || metadataEntry(path)
+    ? realpathSync.native(path)
+    : join(canonicalStorePath(parent), basename(path));
+}
+
+export const sameStorePath: (a: string, b: string) => boolean = (a, b) =>
+  canonicalStorePath(a) === canonicalStorePath(b);
+
+function canonicalGitDirectory(path: string): string {
+  if (!metadataEntry(path)?.isDirectory())
+    throw new Error("Unverified Git directory");
+  return realpathSync.native(path);
+}
+
+type ReadGitMetadata = (root: string, name: string) => string | undefined;
+
+const repositoryDir = (dir: string) =>
+  metadataEntry(join(dir, "HEAD"))?.isFile() &&
+  metadataEntry(join(dir, "objects"))?.isDirectory() &&
+  metadataEntry(join(dir, "refs"))?.isDirectory();
+
+function worktreeSetting(
+  admin: string,
+  read: ReadGitMetadata,
+): string | undefined {
+  const settings = new Map<string, string>();
+  const accounts = "forge/accounts.gitconfig";
+  const accountsIncludeSection =
+    /(?:^|\r?\n)[ \t]*\[include\][ \t]*\r?\n[ \t]*path = "forge\/accounts\.gitconfig"[ \t]*(?:\r?\n[ \t]*(?:[;#][^\r\n]*)?)*(?=\r?\n[ \t]*\[|(?![\s\S]))/;
+  const files = ["config", "config.worktree"];
+  for (const file of files) {
+    let core = false;
+    const config = read(admin, file) ?? "";
+    if (/\\\r?\n/.test(config) || (file === accounts && !config))
+      throw new Error("Unverified Git config file");
+    const ownSettings =
+      file === "config" ? config.replace(accountsIncludeSection, "\n") : config;
+    if (ownSettings !== config) files.push(accounts);
+    for (const row of ownSettings.split(/\r?\n/)) {
+      let line = row.trim();
+      if (line.startsWith("[")) {
+        const header =
+          /^\[([a-z][\w.-]*)(\s+"(?:[^"\\]|\\.)*")?\s*\]\s*(.*)$/i.exec(line);
+        if (!header || /^include(?:if)?(?:\.|$)/i.test(header[1]!))
+          throw new Error("Unverified Git config section");
+        core = header[1]!.toLowerCase() === "core" && !header[2];
+        line = header[3]!;
+      }
+      const setting =
+        core && /^(bare|worktree)(?=[\s=;#]|$)\s*(.*)$/i.exec(line);
+      if (!setting) continue;
+      const key = setting[1]!.toLowerCase();
+      const value =
+        /^=\s*(?:"((?:[^"\\]|\\["\\ntb])*)"|((?:[^"\\;#]|\\["\\ntb])*?))\s*(?:[;#].*)?$/.exec(
+          setting[2]!,
+        );
+      if (!value || file !== "config" || settings.has(key))
+        throw new Error("Unverified Git config value");
+      const decoded = (value[1] ?? value[2]!).replace(
+        /\\(["\\ntb])/g,
+        (_, escape: string) =>
+          (({ n: "\n", t: "\t", b: "\b" }) as Record<string, string>)[escape] ??
+          escape,
+      );
+      settings.set(key, decoded);
+    }
+  }
+  if (
+    !repositoryDir(admin) ||
+    !/^(false|off|no|0)$/i.test(settings.get("bare") ?? "")
+  )
+    throw new Error("Unverified Git repository");
+  return settings.get("worktree");
+}
+
+function requirePrimary(admin: string, read: ReadGitMetadata): void {
+  if (worktreeSetting(admin, read) !== undefined)
+    throw new Error("Redirected primary Git checkout");
+}
+
+function submoduleDirectory(
+  checkout: string,
+  admin: string,
+  readMetadata: ReadGitMetadata,
+): boolean {
+  const parent = dirname(checkout);
+  if (
+    parent === checkout ||
+    !repositoryDir(admin) ||
+    metadataEntry(join(admin, "gitdir"))
+  )
+    return false;
+  const { gitDir } = gitAuthorityLayout(parent, readMetadata);
+  if (gitDir === undefined) return false;
+  const inside = relative(join(gitDir, "modules"), admin);
+  return (
+    inside !== "" &&
+    inside !== ".." &&
+    !inside.startsWith(".." + sep) &&
+    !isAbsolute(inside) &&
+    realpathSync.native(
+      metadataPath(admin, worktreeSetting(admin, readMetadata)),
+    ) === checkout
+  );
+}
+
+export function gitAuthorityLayout(
+  dir: string,
+  readMetadata: ReadGitMetadata,
+): { checkout: string; shared: string; store: string; gitDir?: string } {
+  const own = resolvePath(dir);
+  const target = realpathSync.native(own);
+  for (let checkout = target; ; checkout = dirname(checkout)) {
+    const local = { checkout, shared: checkout, store: own };
+    const dotGit = join(checkout, ".git");
+    const marker = metadataEntry(dotGit);
+    if (marker?.isDirectory() && !metadataEntry(join(dotGit, "commondir"))) {
+      requirePrimary(dotGit, readMetadata);
+      return { ...local, gitDir: dotGit };
+    }
+    if (marker !== undefined) {
+      const pointer = marker.isFile() && readMetadata(checkout, ".git");
+      if (!pointer || !pointer.startsWith("gitdir: "))
+        throw new Error("Invalid Git worktree pointer");
+      const admin = canonicalGitDirectory(
+        metadataPath(checkout, pointer.slice("gitdir: ".length)),
+      );
+      const common = readMetadata(admin, "commondir");
+      if (
+        common === undefined &&
+        submoduleDirectory(checkout, admin, readMetadata)
+      )
+        return { ...local, gitDir: admin };
+      const shared = canonicalGitDirectory(metadataPath(admin, common));
+      const backlink = metadataPath(admin, readMetadata(admin, "gitdir"));
+      if (
+        basename(shared) !== ".git" ||
+        dirname(admin) !== join(shared, "worktrees") ||
+        metadataEntry(join(shared, "commondir")) !== undefined ||
+        !metadataEntry(backlink)?.isFile() ||
+        realpathSync.native(backlink) !== dotGit
+      )
+        throw new Error("Inconsistent Git worktree metadata");
+      const main = dirname(shared);
+      requirePrimary(shared, readMetadata);
+      let store = main;
+      for (const part of relative(checkout, target)
+        .split(sep)
+        .filter(Boolean)) {
+        store = join(store, part);
+        const entry = metadataEntry(store);
+        if (
+          entry &&
+          (!entry.isDirectory() ||
+            metadataEntry(join(store, ".git")) ||
+            repositoryDir(store))
+        )
+          throw new Error("Projected store leaves the shared Git checkout");
+      }
+      return {
+        checkout,
+        shared: main,
+        store,
+        gitDir: admin,
+      };
+    }
+    if (repositoryDir(checkout)) throw new Error("Git checkout required");
+    if (dirname(checkout) === checkout)
+      return { checkout: target, shared: target, store: own };
+  }
 }
 
 /**

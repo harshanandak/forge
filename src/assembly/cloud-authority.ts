@@ -28,6 +28,7 @@ export interface CloudAuthorityDeps {
     project: BoundProject,
   ) => Promise<unknown>;
   readonly root: string;
+  readonly stateRoot?: string;
   readonly deviceRoot: string;
   readonly signal?: AbortSignal;
   /** The runtime's own check that a context is this project's; it throws the refusal. */
@@ -49,8 +50,9 @@ const notServed = (declared: string) =>
 export function refuseUnsupportedProjectWrite(
   root: string,
   home: string | undefined,
+  stateRoot?: string,
 ): void {
-  if (cloudBinding(root, home).kind === "bound")
+  if (cloudBinding(root, home, undefined, stateRoot).kind === "bound")
     throw new ForgeFailure({
       code: "UNAVAILABLE",
       message:
@@ -66,8 +68,9 @@ export function boundMissingStoreRemedy(
   root: string,
   home: string | undefined,
   path: string,
+  stateRoot?: string,
 ): string | undefined {
-  return cloudBinding(root, home).kind === "bound"
+  return cloudBinding(root, home, undefined, stateRoot).kind === "bound"
     ? `Missing local Forge store at ${path}. This project is cloud-bound; forge store reinit is disabled. Use cloud-served forge issue commands for shared issue state. To inspect historical local-only records, restore a backup; unsupported project-state writes remain disabled.`
     : undefined;
 }
@@ -100,6 +103,11 @@ const isDispatch = (blockId: string | undefined, op: string | undefined) =>
   blockId === "forge/work" && op === "lane.dispatch";
 const noDispatchBinding = () =>
   fail("UNAVAILABLE", "Lane dispatch requires a cloud-bound project");
+
+type ProjectAuthority = Pick<CloudAuthorityDeps, "root" | "stateRoot" | "env">;
+
+const projectBinding = ({ root, stateRoot, env }: ProjectAuthority) =>
+  cloudBinding(root, env.HOME ?? env.USERPROFILE, undefined, stateRoot);
 
 /** Bound work uses CLOUD_SERVED; other work and store recovery refuse a second writer. Other blocks stay local. */
 export function cloudRoute(
@@ -151,7 +159,7 @@ function unserved(declared: string, input: unknown): ForgeFailure | undefined {
 
 /** PR proof belongs to the cloud verifier; reject local or mixed proof before lease lookup. */
 function admitPrClose(
-  deps: Pick<CloudAuthorityDeps, "root" | "env">,
+  deps: ProjectAuthority,
   declared: string | undefined,
   input: unknown,
 ): void {
@@ -162,10 +170,7 @@ function admitPrClose(
     !("pr" in input)
   )
     return;
-  const binding = cloudBinding(
-    deps.root,
-    deps.env.HOME ?? deps.env.USERPROFILE,
-  );
+  const binding = projectBinding(deps);
   if (
     ("receipt" in input && input.receipt !== undefined) ||
     ("withoutReceipt" in input && input.withoutReceipt !== undefined)
@@ -183,29 +188,21 @@ function admitPrClose(
 
 /** Bound requests refuse unsupported operations, input and dry runs except stop; unbound requests stay local. */
 export function admitCloud(
-  deps: Pick<CloudAuthorityDeps, "root" | "env">,
+  deps: ProjectAuthority,
   blockId: string,
   declared: string,
   dryRun: boolean | undefined,
   input: unknown,
 ): void {
   if (blockId === "forge/work") admitPrClose(deps, declared, input);
-  if (
-    isDispatch(blockId, declared) &&
-    cloudBinding(deps.root, deps.env.HOME ?? deps.env.USERPROFILE).kind ===
-      "unbound"
-  )
+  if (isDispatch(blockId, declared) && projectBinding(deps).kind === "unbound")
     throw noDispatchBinding();
   const route = cloudRoute(blockId, declared);
   const dryRefused = dryRun === true && declared !== "lane.stop";
   const remote = route === "cloud" || route === "coordinator";
   const refusal = remote && !dryRefused ? unserved(declared, input) : undefined;
   if (route === "local" || (remote && !dryRefused && !refusal)) return;
-  if (
-    cloudBinding(deps.root, deps.env.HOME ?? deps.env.USERPROFILE).kind !==
-    "bound"
-  )
-    return;
+  if (projectBinding(deps).kind !== "bound") return;
   if (route instanceof ForgeFailure) throw route;
   if (refusal) throw refusal;
   refuseDryRun();
@@ -222,7 +219,7 @@ export async function selectCloud(
   deps.signal?.throwIfAborted();
   if (blockId === "forge/work") admitPrClose(deps, declaredOp, request.input);
   const home = deps.env.HOME ?? deps.env.USERPROFILE;
-  const binding = () => cloudBinding(deps.root, home);
+  const binding = () => projectBinding(deps);
   if (isDispatch(blockId, declaredOp) && binding().kind === "unbound")
     throw noDispatchBinding();
   let flight: ReturnType<Runtime["preflight"]>;

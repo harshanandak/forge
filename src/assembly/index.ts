@@ -173,6 +173,7 @@ import {
   idPrefixObservation,
   agentAdapterObservation,
   projectStateRoot,
+  projectAuthorityRoots,
   checkoutScopeRoot,
   projectManifestRoot,
   type ProviderOptions,
@@ -364,9 +365,10 @@ export async function createAssembly(
   const deviceState = LocalState.deviceRecords(deviceRoot);
   const env = options.providers?.env ?? process.env;
   const home = env.HOME ?? env.USERPROFILE;
-  const beforeProjectWrite = () => refuseUnsupportedProjectWrite(root, home);
+  const beforeProjectWrite = () =>
+    refuseUnsupportedProjectWrite(root, home, stateRoot);
   const missingStore = (path: string) =>
-    boundMissingStoreRemedy(root, home, path);
+    boundMissingStoreRemedy(root, home, path, stateRoot);
   const projectState = new LocalState(
     join(stateRoot, ".forge", "state.sqlite"),
     undefined,
@@ -1384,13 +1386,7 @@ export async function createAssembly(
   }
   const createCatalog = (mcp: boolean): Assembly["catalog"] => ({
     admit(blockId, declaredOp, dryRun, input) {
-      admitCloud(
-        { root, env: options.providers?.env ?? process.env },
-        blockId,
-        declaredOp,
-        dryRun,
-        input,
-      );
+      admitCloud({ root, stateRoot, env }, blockId, declaredOp, dryRun, input);
     },
     templateHint(op, caller, readOnly) {
       try {
@@ -1582,6 +1578,8 @@ export async function createAssembly(
           idPrefixObservation(root, stateRoot, options.providers, signal).catch(
             (error: unknown) => {
               checkCancellation(signal);
+              if (error instanceof GitCommandError)
+                projectAuthorityRoots(root, stateRoot);
               if (core) {
                 if (!(error instanceof GitCommandError)) throw error;
                 call.warnings.push({
@@ -2246,6 +2244,7 @@ export async function createAssembly(
           selectCloud(
             {
               root,
+              stateRoot,
               deviceRoot,
               scope: ownContext,
               env: options.providers?.env ?? process.env,

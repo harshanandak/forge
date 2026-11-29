@@ -22,3 +22,7 @@ and lane close stay outside the workflow.
 Verified consumption samples Git before `lane.evidence`, outside the write.
 The owner fences the lease and issue, stop and evidence revisions together,
 leaving uncertain reservations pending for reconciliation.
+
+Linked worktrees use the shared checkout's cloud authority. Routing and local
+writes verify Git metadata, the selected store, and any local binding or
+manifest against that owner. Cloud login runs from the owning checkout.
