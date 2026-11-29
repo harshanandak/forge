@@ -1,0 +1,116 @@
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { createAssembly, localCall } from "../src/assembly/index.ts";
+import checkEntry from "../src/blocks/check/entry.cts";
+import type {
+  PullIdentity,
+  PullRequestAddress,
+} from "../src/blocks/check/types.ts";
+import { validateResultEnvelope } from "../src/generated/validators.ts";
+import type { ProcessPort } from "../src/ports/process.ts";
+import { dispatch } from "../src/surface/dispatch.ts";
+import type { LaneStepContext, ObserveStep } from "./lane-step-contract.ts";
+
+type Native = "issue.show" | "lane.show" | "lane.evidence" | "pr.state";
+type Git = (cwd: string, ...args: string[]) => Promise<string>;
+const { matchPullIdentity } = checkEntry as unknown as {
+  matchPullIdentity: (
+    address: PullRequestAddress,
+    value: unknown,
+    expected: { head: string; branch: string },
+  ) => PullIdentity | undefined;
+};
+
+export class StepFailure extends Error {
+  readonly field: string;
+  constructor(field: string, code: string) {
+    super(code);
+    this.field = field;
+  }
+}
+
+export async function openStepRuntime(
+  { workspace, branch, head }: LaneStepContext,
+  { address, generation }: ObserveStep,
+  port: ProcessPort,
+  git: Git,
+  host: Record<string, string>,
+) {
+  const { repository, number } = address;
+  const token = process.env.GH_TOKEN || process.env.GITHUB_TOKEN;
+  const env = {
+    ...host,
+    GH_HOST: "github.com",
+    GH_REPO: repository,
+    ...(token ? { GH_TOKEN: token } : {}),
+  };
+  const assembly = await createAssembly({
+    root: workspace,
+    deviceRoot: process.env.FORGE_DEVICE_ROOT ?? join(homedir(), ".forge"),
+    oneShot: true,
+    providers: { env },
+  });
+  const catalog = assembly.catalog;
+  const local = localCall(assembly);
+  const options = {
+    ...local,
+    context: { ...local.context, leaseGeneration: generation },
+  };
+  return {
+    number,
+    close: () => assembly.close(),
+    async call(declared: Native, input: object) {
+      const block = declared === "pr.state" ? "forge/check" : "forge/work";
+      const matches = catalog
+        .list()
+        .filter(
+          ({ admitted, builtin, blockId, declaredOp }) =>
+            admitted && builtin && blockId === block && declaredOp === declared,
+        );
+      const [operation] = matches;
+      if (!operation || matches.length !== 1)
+        throw new StepFailure(declared, "UNAVAILABLE");
+      const result = validateResultEnvelope(
+        await dispatch(catalog, operation.op, input, options),
+      );
+      if (!result.ok || result.value.op !== operation.op)
+        throw new Error("Incomplete native reply");
+      if (!result.value.ok)
+        throw new StepFailure(declared, result.value.error.code);
+      return result.value.result;
+    },
+    async checkPr() {
+      for (const flags of [[], ["--push"]]) {
+        const argv = ["remote", "get-url", ...flags, "--all", "origin"];
+        const url = await git(workspace, ...argv);
+        const remote =
+          /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([^\s]+?)(?:\.git)?$/i.exec(
+            url.trimEnd(),
+          )?.[1];
+        if (remote?.toLowerCase() !== repository)
+          throw new StepFailure("pr.origin", "PR_IDENTITY_MISMATCH");
+      }
+      const executable = port.resolve("gh", env);
+      if (executable.kind !== "resolved")
+        throw new StepFailure("pr", "UNAVAILABLE");
+      const reply = await port.run(executable, address.argv, {
+        cwd: workspace,
+        env,
+        timeoutMs: 10_000,
+        maxOutputBytes: 262_144,
+      });
+      if (
+        reply.exitCode !== 0 ||
+        reply.signal ||
+        reply.timedOut ||
+        reply.truncated ||
+        Object.values(reply.outputEvidence ?? {}).some((item) => !item.complete)
+      )
+        throw new StepFailure("pr", "UNAVAILABLE");
+      const value: unknown = JSON.parse(reply.stdout);
+      const identity = matchPullIdentity(address, value, { head, branch });
+      if (identity?.state !== "OPEN" || identity.draft)
+        throw new StepFailure("pr", "PR_IDENTITY_MISMATCH");
+    },
+  };
+}

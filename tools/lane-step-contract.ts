@@ -1,4 +1,7 @@
 import { isAbsolute } from "node:path";
+import checkEntry from "../src/blocks/check/entry.cts";
+import type { PullRequestAddress } from "../src/blocks/check/types.ts";
+import evidence from "../src/blocks/work/schemas/lane-evidence.input.json" with { type: "json" };
 
 export interface InspectRequest {
   readonly issue: string;
@@ -16,6 +19,9 @@ export interface InspectRefusal {
   readonly status: "refused";
   readonly field: string;
   readonly code: string;
+  readonly stage?: string;
+  readonly next?: "stop" | "paused" | "reconcile-pending";
+  readonly reservation?: number;
 }
 
 export type InspectResult =
@@ -24,17 +30,36 @@ export type InspectResult =
 
 export interface ConsumeRequest {
   readonly context: LaneStepContext;
-  readonly step: Readonly<{ kind: "verify-brief" }>;
+  readonly step: Readonly<{ kind: "verify-brief" }> | ObserveStep;
 }
 
+export type ObserveStep = Readonly<{
+  kind: "ci-observe";
+  pr: string;
+  address: PullRequestAddress;
+  generation: number;
+}>;
+
 export type ConsumeResult =
-  { readonly status: "verified"; readonly brief: Uint8Array } | InspectRefusal;
+  | { readonly status: "verified"; readonly brief: Uint8Array }
+  | {
+      readonly status: "ci-observed";
+      readonly pr: string;
+      readonly head: string;
+      readonly observation: "ready" | "waiting" | "blocked";
+      readonly reservation: number;
+      readonly revision: number;
+    }
+  | InspectRefusal;
 
 export function refuse(field: string, code: string): InspectRefusal {
   return { status: "refused", field, code };
 }
 
 const invalid = (field: string) => refuse(field, "INPUT_INVALID");
+const { pullRequestAddress } = checkEntry as unknown as {
+  pullRequestAddress: (url: unknown) => PullRequestAddress | undefined;
+};
 const requestFields = ["issue", "brief", "workspace", "branch", "expectedHead"];
 
 function object(input: unknown): input is Record<string, unknown> {
@@ -107,6 +132,23 @@ export function parseConsumeRequest(
   if (!revision(head)) return invalid("context.head");
   if (!digestId(digest)) return invalid("context.digest");
   if (!object(step)) return invalid("step");
+  if (step.kind === "ci-observe") {
+    const { pr, generation } = step;
+    if (unexpected(step, ["kind", "pr", "generation"]) !== undefined)
+      return invalid("step");
+    const address = pullRequestAddress(pr);
+    if (typeof pr !== "string" || !address) return invalid("step.pr");
+    if (
+      typeof generation !== "number" ||
+      !Number.isSafeInteger(generation) ||
+      generation < evidence.properties.generation.minimum
+    )
+      return invalid("step.generation");
+    return {
+      context: { issue, workspace, branch, head, digest },
+      step: { kind: step.kind, pr, address, generation },
+    };
+  }
   const stepField = unexpected(step, ["kind"]);
   if (stepField !== undefined) return invalid(`step.${stepField}`);
   if (step.kind !== "verify-brief") return invalid("step.kind");

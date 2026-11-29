@@ -26,3 +26,10 @@ leaving uncertain reservations pending for reconciliation.
 Linked worktrees use the shared checkout's cloud authority. Routing and local
 writes verify Git metadata, the selected store, and any local binding or
 manifest against that owner. Cloud login runs from the owning checkout.
+
+`ci-observe` pins the lease generation and same-repository PR. It reserves one
+call, observes native PR status once, settles and matches the complete record
+on readback before returning the observation. Git and GitHub are sampled again
+at the effect and handback boundaries. Those samples cannot join the owner's
+transaction. Uncertain writes require reconciliation. Native cloud or local
+authority refusals retain their codes with lane-step exit 2.
