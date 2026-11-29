@@ -15,6 +15,7 @@ import {
   onFixtureCleanup,
   p1,
   seedHost,
+  seedToken,
 } from "./fixture.ts";
 
 const timeout = 30_000;
@@ -220,6 +221,7 @@ test(
     const f = await compositionFixture();
     const core = f.track(createHubCore({ ...f.deps, chat: f.chat }));
     seedHost(f.db);
+    seedToken(f.db);
     const hostBridge = new FakeHostBridge(core, host);
     const { sessionId } = hostBridge.start("startup-report", "startup");
     f.db

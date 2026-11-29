@@ -2,20 +2,26 @@ import type { createMcpHandler } from "@modelcontextprotocol/server";
 import { MCP_PATH } from "../contract/mcp.ts";
 import { HOOK_PATHS } from "../contract/hooks.ts";
 import type {
-  CreateDoorbell,
   CreateRemoteHandler,
   RemoteDeps,
   RunAdminCommand,
 } from "../contract/runtime.ts";
 import { adminWith } from "./admin.ts";
 import { authentication, type CompareDigest } from "./auth.ts";
+import {
+  createDoorbell,
+  doorbellWith,
+  type DoorbellServices,
+} from "./doorbell.ts";
 import { hookResponse, internalFailure, refusal } from "./responses.ts";
+
+export { createDoorbell, doorbellWith };
+export type { DoorbellServices };
 
 function notBuilt(): never {
   throw new Error("not_built");
 }
 
-export const createDoorbell: CreateDoorbell = notBuilt;
 export { hashSecret } from "./auth.ts";
 export const runAdminCommand: RunAdminCommand = (argv, deps) =>
   argv[0] === "inbox" || argv[0] === "send"

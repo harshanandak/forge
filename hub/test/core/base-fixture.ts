@@ -139,11 +139,16 @@ export async function baseFixture(
         requestedAction: "choice",
       }),
     );
-  const action = (askId: string, key: string) => {
+  const action = (
+    askId: string,
+    key: string,
+    choice = "first",
+    actor = slackA,
+  ) => {
     const statement = "SELECT * FROM ask_deliveries WHERE ask_id = ?";
     const delivery = f.db.prepare(statement).get(askId);
     return chat.emitAction({
-      ...button(askId, key),
+      ...button(askId, key, actor, choice),
       message: {
         channelId: String(delivery?.channel_id),
         chatThreadId: String(delivery?.chat_thread_id),

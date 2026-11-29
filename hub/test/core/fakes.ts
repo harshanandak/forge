@@ -17,6 +17,7 @@ import {
   fixture,
   p1,
   seedHost,
+  seedToken,
   value,
 } from "./fixture.ts";
 
@@ -62,6 +63,7 @@ export async function askFixture(
   };
   const store = createCoreStore(deps);
   store.syncDirectory();
+  seedToken(f.db);
   const sessionId = bind(f.db, store);
   const asks = asksOf(store);
   const shared = { sessionId, projectId: p1, question };

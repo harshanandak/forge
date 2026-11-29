@@ -32,7 +32,9 @@ test(
         if (!askId) {
           core.syncDirectory();
           const session = core.sessions.createUnboundSession(person, "prj_one", "t3");
-          const ask = await core.asks.ask({ person, tokenId: "tok_node" }, {
+          const token = core.credentials.createToken(person.personId, "fixture", "node-digest");
+          if (!token) throw Error("Missing token");
+          const ask = await core.asks.ask({ person, tokenId: token.tokenId }, {
             sessionId: session.sessionId, projectId: "prj_one", kind: "work_request",
             requestedAction: "work", issueId: "node-proof", question: "May I start the proof?",
           });

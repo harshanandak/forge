@@ -2,7 +2,12 @@ import type { HostCaller, HubResult } from "../contract/core.ts";
 import type { InboxItem, Person, Sender, Session } from "../contract/domain.ts";
 import type { HubErrorCode } from "../contract/errors.ts";
 import type { HookModeInput } from "../contract/hooks.ts";
-import { HUB_RULES, HUB_RULES_NO_SLACK, LIMITS } from "../contract/mcp.ts";
+import {
+  HUB_RULES,
+  HUB_RULES_NO_SLACK,
+  HUB_RULES_TELEGRAM,
+  LIMITS,
+} from "../contract/mcp.ts";
 import type { HubStatement, SqlRow, SqlValue } from "../contract/runtime.ts";
 import { unresolvedAgentPost } from "./agent-posts.ts";
 import { newStoreId } from "./credentials.ts";
@@ -319,7 +324,12 @@ export function createSessionStore(deps: Deps): SessionStore {
           unread,
           unreadFromOthers,
           projects: projectList(personId),
-          rules: config.slack.mode === "off" ? HUB_RULES_NO_SLACK : HUB_RULES,
+          rules:
+            config.chat?.adapter === "telegram"
+              ? HUB_RULES_TELEGRAM
+              : config.chat?.adapter === "off" || config.slack.mode === "off"
+                ? HUB_RULES_NO_SLACK
+                : HUB_RULES,
         });
       });
     },

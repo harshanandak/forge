@@ -12,6 +12,7 @@ import {
   fixture,
   openDb,
   p1,
+  seedToken,
   value,
 } from "../core/fixture.ts";
 import { asksOf, bind, choices, question, rows } from "../core/fakes.ts";
@@ -51,6 +52,7 @@ async function askHarness() {
     });
   const initial = store(h.port);
   initial.syncDirectory();
+  seedToken(db);
   const sessionId = bind(db, initial);
   let asks = asksOf(initial);
   let port = h.port;
