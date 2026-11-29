@@ -272,7 +272,7 @@ test.each(eras)(
     const wait = { ...value, status: "ready" } as const;
     const read = mock<typeof f.core.inbox>(() => ({ ok: true, value: inbox }));
     const ready = { ok: true, value: wait } as const;
-    const watch = mock<typeof f.core.wait>(async () => ready);
+    const watch = mock<typeof f.core.wait>(() => Promise.resolve(ready));
     f.core.inbox = read;
     f.core.wait = watch;
     const own = JSON.parse('{"sessionId":"ses_a","__proto__":null}') as object;
@@ -530,7 +530,7 @@ for (const how of ["abort", "close"])
     const [f, signal] = [setup(), new AbortController()];
     const held = Promise.withResolvers<Server>();
     const ran = Promise.withResolvers<void>();
-    const wait = mock(f.core.wait);
+    const wait = mock(f.core.wait.bind(f.core));
     f.core.wait = wait;
     const register = Reflect.get(Server.prototype, "setRequestHandler");
     const tap = spyOn(Server.prototype, "setRequestHandler");

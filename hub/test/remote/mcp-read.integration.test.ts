@@ -16,7 +16,8 @@ const params = (name: string, args: object) => ({ name, arguments: args });
 
 type Fixture = Awaited<ReturnType<typeof setup>>;
 async function loopback(f: Fixture, args: object, signal: AbortSignal) {
-  const server = createServer(createHubHttpListener(f));
+  const listener = createHubHttpListener(f);
+  const server = createServer((req, res) => void listener(req, res));
   const closed = once(server, "close");
   onFixtureCleanup(async () => {
     server.close();
