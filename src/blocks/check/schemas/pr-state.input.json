@@ -1,5 +1,6 @@
 {
   "type": "object",
+  "x-redact-received": true,
   "additionalProperties": false,
   "oneOf": [{ "required": ["pr"] }, { "required": ["url"] }],
   "if": { "anyOf": [{ "required": ["head"] }, { "required": ["branch"] }] },

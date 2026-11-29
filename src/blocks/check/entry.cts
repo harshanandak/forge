@@ -834,8 +834,14 @@ function githubLogin(account: unknown): string {
 }
 const THREAD_QUERY =
   "query($owner:String!,$repo:String!,$n:Int!,$endCursor:String){repository(owner:$owner,name:$repo){pullRequest(number:$n){reviewThreads(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{id isResolved}}}}}";
-const CHECK_QUERY =
-  "query($owner:String!,$repo:String!,$n:Int!,$head:GitObjectID!,$endCursor:String){repository(owner:$owner,name:$repo){object(oid:$head){... on Commit{oid statusCheckRollup{contexts(first:100,after:$endCursor){totalCount pageInfo{hasNextPage endCursor} nodes{__typename ... on CheckRun{name databaseId checkSuite{app{slug} workflowRun{workflow{databaseId}}} status conclusion isRequired(pullRequestNumber:$n)} ... on StatusContext{context state isRequired(pullRequestNumber:$n)}}}}}}}}";
+const commitCheckQuery = (fields: string) =>
+  `query($owner:String!,$repo:String!,$n:Int!,$head:GitObjectID!,$endCursor:String){repository(owner:$owner,name:$repo){object(oid:$head){... on Commit{oid statusCheckRollup{contexts(first:100,after:$endCursor){totalCount pageInfo{hasNextPage endCursor} nodes{__typename ... on CheckRun{name ${fields} status conclusion isRequired(pullRequestNumber:$n)} ... on StatusContext{context state isRequired(pullRequestNumber:$n)}}}}}}}}`;
+const CHECK_QUERY = commitCheckQuery(
+  "databaseId checkSuite{app{slug} workflowRun{workflow{databaseId}}}",
+);
+const STATE_CHECK_QUERY = commitCheckQuery(
+  "startedAt checkSuite{workflowRun{event workflow{name}}}",
+);
 const HOSTED_CHECK_QUERY = CHECK_QUERY.replace(
   "on CheckRun{name",
   "on CheckRun{checkSuite{commit{oid} repository{nameWithOwner}} name",
@@ -1716,6 +1722,88 @@ type PrStateInput = {
   branch?: string;
   since?: string;
 };
+type StateCheck = { name: string; bucket: string };
+
+function checksAtHead(pages: unknown[], head: string) {
+  const invalid = () =>
+    failure("GITHUB_EVIDENCE_INVALID", "Commit check evidence is incomplete.");
+  if (!pages.length) return invalid();
+  const latest = new Map<
+    string,
+    StateCheck & { required: boolean; started: number }
+  >();
+  let total: number | undefined;
+  let seen = 0;
+  for (const [index, page] of pages.entries()) {
+    const data = isRecord(page) && !("errors" in page) && page.data;
+    const repository = isRecord(data) && data.repository;
+    const commit = isRecord(repository) && repository.object;
+    if (!isRecord(commit)) return invalid();
+    if (commit.oid !== head)
+      return failure(
+        "PR_IDENTITY_MISMATCH",
+        "Check evidence names a different commit.",
+      );
+    const rollup = commit.statusCheckRollup;
+    if (rollup === null && pages.length === 1) return [[], []] as const;
+    const contexts = isRecord(rollup) && rollup.contexts;
+    if (
+      !isRecord(contexts) ||
+      !Array.isArray(contexts.nodes) ||
+      !integer(contexts.totalCount) ||
+      !isRecord(contexts.pageInfo) ||
+      contexts.pageInfo.hasNextPage !== index + 1 < pages.length
+    )
+      return invalid();
+    total ??= contexts.totalCount;
+    if (total !== contexts.totalCount) return invalid();
+    seen += contexts.nodes.length;
+    for (const value of contexts.nodes as unknown[]) {
+      if (!isRecord(value) || typeof value.isRequired !== "boolean")
+        return invalid();
+      const run = value.__typename === "CheckRun";
+      if (!run && value.__typename !== "StatusContext") return invalid();
+      const name = run ? value.name : value.context;
+      const state = run
+        ? value.status === "COMPLETED"
+          ? value.conclusion
+          : value.status
+        : value.state;
+      if (typeof name !== "string" || !name || typeof state !== "string")
+        return invalid();
+      const workflowRun =
+        isRecord(value.checkSuite) && value.checkSuite.workflowRun;
+      const workflow = isRecord(workflowRun) && workflowRun.workflow;
+      const key = JSON.stringify([
+        value.__typename,
+        name,
+        isRecord(workflow) ? workflow.name : undefined,
+        isRecord(workflowRun) ? workflowRun.event : undefined,
+      ]);
+      const started =
+        typeof value.startedAt === "string" ? Date.parse(value.startedAt) : 0;
+      if (!Number.isFinite(started)) return invalid();
+      if ((latest.get(key)?.started ?? -Infinity) >= started) continue;
+      const bucket =
+        state === "SUCCESS"
+          ? "pass"
+          : ["SKIPPED", "NEUTRAL"].includes(state)
+            ? "skipping"
+            : ["ERROR", "FAILURE", "TIMED_OUT", "ACTION_REQUIRED"].includes(
+                  state,
+                )
+              ? "fail"
+              : state === "CANCELLED"
+                ? "cancel"
+                : "pending";
+      latest.set(key, { name, bucket, required: value.isRequired, started });
+    }
+  }
+  if (seen !== total) return invalid();
+  const checks = [...latest.values()];
+  return [checks, checks.filter((check) => check.required)] as const;
+}
+
 async function prState(args: Call<PrStateInput>) {
   const { services, input } = args;
   const address =
@@ -1813,7 +1901,6 @@ async function prState(args: Call<PrStateInput>) {
   if (previous && previous.r !== hash(pr.url))
     throw new Error("Wrong pull request");
   const old = previous?.h === pr.head ? previous : undefined;
-  type Check = { name: string; bucket: string };
   const checkArgs = [
     "pr",
     "checks",
@@ -1822,8 +1909,6 @@ async function prState(args: Call<PrStateInput>) {
     "--json",
     "name,bucket",
   ];
-  const checks = await gh<Check[]>(checkArgs, true),
-    required = await gh<Check[]>([...checkArgs, "--required"], true);
   const paging = ["--hostname", host!, "--paginate", "--jq"];
   const api = <T,>(path: string, jq: string, fields: string[] = []) =>
     gh<T>(["api", path, ...paging, jq, ...fields]);
@@ -1836,6 +1921,21 @@ async function prState(args: Call<PrStateInput>) {
   const fields = [`owner=${owner}`, `repo=${repo}`, `n=${number}`].flatMap(
     (value) => ["-F", value],
   );
+  const [checks, required] = first
+    ? checksAtHead(
+        await api<unknown[]>("graphql", "@json", [
+          ...fields,
+          "-F",
+          `head=${first.headRefOid}`,
+          "-f",
+          `query=${STATE_CHECK_QUERY}`,
+        ]),
+        first.headRefOid,
+      )
+    : ([
+        await gh<StateCheck[]>(checkArgs, true),
+        await gh<StateCheck[]>([...checkArgs, "--required"], true),
+      ] as const);
   const pages = await api<Page[]>(
     "graphql",
     "(if .errors then error(.errors) else .data | {viewer:.viewer.login,queued:(.repository.pullRequest.mergeQueueEntry!=null),ids:[.repository.pullRequest.reviewThreads.nodes[]|select(.isResolved|not)|.id],more:.repository.pullRequest.reviewThreads.pageInfo.hasNextPage} end) | @json",
@@ -2012,6 +2112,7 @@ async function prState(args: Call<PrStateInput>) {
       current.state !== pr.state ||
       last?.branch !== first?.branch ||
       last?.draft !== first?.draft;
+  if (address && raced) mismatch();
   const remembered = moved ? undefined : old;
   const remarks = [...pr.remarks, ...inline].filter(
     (item) => item.author !== pages[0]!.viewer,

@@ -549,7 +549,11 @@ export class SchemaRegistry {
       "",
       spend,
       0,
-      detailed,
+      detailed &&
+        isObject(located.schema) &&
+        located.schema["x-redact-received"] === true
+        ? "redacted"
+        : detailed,
     );
     if (problems.length === 0) return problems;
     const declared = this.#declaredProperties(
@@ -905,7 +909,7 @@ export class SchemaRegistry {
     at: string,
     spend: ValidationBudget,
     depth: number,
-    detailed = false,
+    detailed: boolean | "redacted" = false,
   ): SchemaProblem[] {
     spend(depth, at);
     if (schema === true) return [];
@@ -937,7 +941,12 @@ export class SchemaRegistry {
         ...(detailed
           ? {
               expected: typeof expected === "string" ? expected : expected(),
-              received: typeof received === "string" ? received : received(),
+              received:
+                detailed === "redacted"
+                  ? "[redacted]"
+                  : typeof received === "string"
+                    ? received
+                    : received(),
             }
           : {}),
       });
