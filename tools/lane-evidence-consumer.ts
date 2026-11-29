@@ -44,15 +44,21 @@ async function performGate(runtime: Runtime, head: string) {
   const invalid = () => new StepFailure("check.gate", "GATE_RESULT_INVALID");
   if (validateWithSchema(gateSchema, value).length) throw invalid();
   const gate = value as GateResult;
-  if (gate.head !== head) throw invalid();
   if (gate.verdict === "PASS") {
-    if (!gate.receipt || gate.reasons.length) throw invalid();
+    if (gate.head !== head || !gate.receipt || gate.reasons.length)
+      throw invalid();
     return { result: "PASS", status: "merge-ready" } as const;
   }
   const reasons = [...new Set(gate.reasons.map(({ code }) => code))];
   if (
     !reasons.length ||
     reasons.some((code) => !/^[A-Z][A-Z_0-9]{0,63}$/.test(code))
+  )
+    throw invalid();
+  if (
+    gate.head !== head &&
+    (gate.head !== "" ||
+      !reasons.every((code) => incompleteGateReasons.has(code)))
   )
     throw invalid();
   const verdict = reasons.some((code) => incompleteGateReasons.has(code))
