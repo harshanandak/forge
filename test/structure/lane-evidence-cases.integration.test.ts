@@ -1,83 +1,104 @@
 import { expect, test } from "bun:test";
-import { laneEvidenceRefusalGroups } from "../tools/lane-evidence-cases.ts";
+import {
+  laneEvidenceRefusalGroups,
+  type LaneEvidenceRefusalCase,
+  type LaneEvidenceRefusalGroup,
+} from "../tools/lane-evidence-cases.ts";
 
-const expected: Record<string, string[]> = {
-  "forbidden-fields": [
-    "forbidden-holder",
-    "forbidden-command",
-    "forbidden-argv",
-    "forbidden-env",
-    "forbidden-prompt",
-  ],
-  "required-shape-url": [
-    "missing-head",
-    "missing-id",
-    "short-head",
-    "short-digest",
-    "relative-workspace",
-    "head-branch",
-    "external-pr-host",
-    "dot-repository",
-    "dot-dot-repository",
-  ],
-  "revision-transition-action": [
-    "zero-generation",
-    "unsafe-revision",
-    "run-transition",
-    "harness-kind",
-    "premature-reservation",
-    "premature-result",
-    "invalid-settle-reservation",
-    "invalid-settle-observed",
-    "arbitrary-action",
-  ],
-  "hook-size-settlement": [
-    "oversized-hook-pr",
-    "settlement-missing-reservation",
-  ],
+const pr = "https://github.com/example/project/pull/7";
+const action = {
+  lane: "work-1",
+  step: "rebuild",
+  n: 1,
+  kind: "run",
+  why: "Read the runtime version",
+  expect: "A version string",
+  budget: { actions: 1, records: 0 },
+  argv: ["fixture-executable", "--version"],
 };
+const cli = (
+  name: string,
+  patch: Record<string, unknown>,
+): LaneEvidenceRefusalCase => ({
+  name,
+  patch,
+  transport: "cli",
+});
 
-test("lane evidence refusal groups keep all 25 cases in four bounded groups", () => {
+const expected: LaneEvidenceRefusalGroup[] = [
+  {
+    name: "forbidden-fields",
+    cases: ["holder", "command", "argv", "env", "prompt"].map((field) =>
+      cli(`forbidden-${field}`, { [field]: {} }),
+    ),
+  },
+  {
+    name: "required-shape-url",
+    cases: [
+      cli("missing-head", { head: undefined }),
+      cli("missing-id", { id: undefined }),
+      cli("short-head", { head: "short" }),
+      cli("short-digest", { digest: "sha256:short" }),
+      cli("relative-workspace", { workspace: "relative" }),
+      cli("head-branch", { branch: "HEAD" }),
+      cli("external-pr-host", { pr: "https://example.com/a/b/pull/1" }),
+      cli("dot-repository", { pr: "https://github.com/example/./pull/7" }),
+      cli("dot-dot-repository", {
+        pr: "https://github.com/example/../pull/7",
+      }),
+    ],
+  },
+  {
+    name: "revision-transition-action",
+    cases: [
+      cli("zero-generation", { generation: 0 }),
+      cli("unsafe-revision", { expectRevision: Number.MAX_SAFE_INTEGER + 1 }),
+      cli("run-transition", { transition: "run" }),
+      cli("harness-kind", { kind: "harness" }),
+      cli("premature-reservation", { reservation: 1 }),
+      cli("premature-result", { result: "PASS" }),
+      cli("invalid-settle-reservation", {
+        transition: "settle",
+        reservation: 1,
+      }),
+      cli("invalid-settle-observed", {
+        transition: "settle",
+        reservation: 1,
+        result: "observed",
+      }),
+      cli("arbitrary-action", { action }),
+    ],
+  },
+  {
+    name: "hook-size-settlement",
+    cases: [
+      {
+        name: "oversized-hook-pr",
+        patch: {
+          pr: `https://github.com/example/${"a".repeat(300_000)}/pull/7`,
+        },
+        transport: "hook",
+        scenario: "oversized-hook",
+      },
+      {
+        ...cli("settlement-missing-reservation", {
+          transition: "settle",
+          expectRevision: 1,
+          result: "PASS",
+        }),
+        scenario: "missing-reservation",
+      },
+    ],
+  },
+];
+
+test("lane evidence refusal groups keep all 25 cases and inputs in four bounded groups", () => {
   const groups = laneEvidenceRefusalGroups(
-    { id: "work-1", pr: "https://github.com/example/project/pull/7" },
+    { id: "work-1", pr },
     "fixture-executable",
   );
-  expect(groups.map((group) => group.name)).toEqual(Object.keys(expected));
   expect(groups.map((group) => group.cases.length)).toEqual([5, 9, 9, 2]);
   const names = groups.flatMap((group) => group.cases.map((item) => item.name));
   expect(new Set(names).size).toBe(25);
-  for (const group of groups)
-    expect(group.cases.map((item) => item.name)).toEqual(expected[group.name]!);
-  const byName = new Map<string, (typeof groups)[number]["cases"][number]>();
-  for (const group of groups)
-    for (const item of group.cases) byName.set(item.name, item);
-  expect(byName.get("oversized-hook-pr")?.transport).toBe("hook");
-  expect(byName.get("oversized-hook-pr")?.scenario).toBe("oversized-hook");
-  expect(byName.get("settlement-missing-reservation")?.transport).toBe("cli");
-  expect(byName.get("settlement-missing-reservation")?.scenario).toBe(
-    "missing-reservation",
-  );
-  for (const group of groups)
-    for (const item of group.cases) {
-      if (item.name === "oversized-hook-pr") continue;
-      expect(item.transport).toBe("cli");
-    }
-  expect(byName.get("arbitrary-action")?.patch).toEqual({
-    action: {
-      lane: "work-1",
-      step: "rebuild",
-      n: 1,
-      kind: "run",
-      why: "Read the runtime version",
-      expect: "A version string",
-      budget: { actions: 1, records: 0 },
-      argv: ["fixture-executable", "--version"],
-    },
-  });
-  expect(byName.get("dot-repository")?.patch).toEqual({
-    pr: "https://github.com/example/./pull/7",
-  });
-  expect(byName.get("dot-dot-repository")?.patch).toEqual({
-    pr: "https://github.com/example/../pull/7",
-  });
+  expect(groups).toStrictEqual(expected);
 }, 30_000);
