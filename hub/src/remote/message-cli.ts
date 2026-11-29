@@ -15,10 +15,33 @@ function redactor() {
     if (typeof input !== "string") return input;
     if (/-----(?:BEGIN|END) [A-Z ]*PRIVATE KEY-----/.test(input))
       return "[redacted]";
-    let value = input;
-    for (const pattern of secrets)
-      value = value.replaceAll(pattern, "[redacted]");
-    return value;
+    const spans: Array<{ start: number; end: number }> = [];
+    for (const pattern of secrets) {
+      pattern.lastIndex = 0;
+      let match = pattern.exec(input);
+      while (match) {
+        const start = match.index;
+        spans.push({ start, end: start + match[0].length });
+        pattern.lastIndex = start + 1;
+        match = pattern.exec(input);
+      }
+    }
+
+    const merged: typeof spans = [];
+    for (const span of spans.sort((left, right) => left.start - right.start)) {
+      const previous = merged.at(-1);
+      if (previous && span.start < previous.end)
+        previous.end = Math.max(previous.end, span.end);
+      else merged.push(span);
+    }
+
+    let output = "";
+    let offset = 0;
+    for (const { start, end } of merged) {
+      output += input.slice(offset, start) + "[redacted]";
+      offset = end;
+    }
+    return output + input.slice(offset);
   };
 }
 
