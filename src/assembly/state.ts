@@ -152,6 +152,7 @@ export class LocalState {
   ): Promise<T> {
     const pending = await this.#serial(signal, () => {
       this.validateCreate();
+      this.#beforeWrite?.();
       const security = storeSecurity();
       const files = security ? securedFileOps(security) : undefined;
       ensurePrivateDirectory(dirname(this.#path), this.#directories);
@@ -167,7 +168,14 @@ export class LocalState {
           directory,
           path,
           files,
-          state: new LocalState(path, this.#store, this.#directories),
+          state: new LocalState(
+            path,
+            this.#store,
+            this.#directories,
+            undefined,
+            undefined,
+            this.#beforeWrite,
+          ),
         };
       } catch (error) {
         removeDurable(directory, { recursive: true }, files);
@@ -182,6 +190,7 @@ export class LocalState {
         await pending.state.close();
       }
       signal?.throwIfAborted();
+      this.#beforeWrite?.();
       try {
         linkDurable(pending.path, this.#path, pending.files);
       } catch (error) {
@@ -214,6 +223,7 @@ export class LocalState {
         await this.#missing?.(write, signal);
         signal?.throwIfAborted();
         if (!write) return undefined;
+        this.#beforeWrite?.();
       }
       if (write) ensurePrivateDirectory(dirname(this.#path), this.#directories);
       result = await this.#store.open({ path: this.#path, readOnly: !write });

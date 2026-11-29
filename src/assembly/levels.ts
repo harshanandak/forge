@@ -251,6 +251,7 @@ export function openLevels(options: {
   readonly warnings?: readonly Warning[];
   /** Only the explicit recovery invocation replaces registrations for this root. */
   readonly replaceRegistration?: boolean;
+  readonly beforeRegistration?: () => void;
 }): { readonly levels: StoreLevels; close(): Promise<void> } {
   const { root, actor, namespace, requestId, signal } = options;
   const handles: OwnedHandle<unknown>[] = [];
@@ -323,6 +324,7 @@ export function openLevels(options: {
   }
   /** Record where the project lives, skipping the write when nothing changed. */
   async function register(id: string, name: string): Promise<void> {
+    options.beforeRegistration?.();
     const device = await deviceOwner();
     if (!device)
       refuse("PROVIDER_MISSING", "The device store is not open for writing");
@@ -332,6 +334,7 @@ export function openLevels(options: {
     const where = canonicalRoot(options.stateRoot);
     if (known?.name === name && relative(known.root, where) === "") return;
     signal?.throwIfAborted();
+    options.beforeRegistration?.();
     try {
       device.put(REGISTRY_NAMESPACE, key, { name, root: where }, actor, {
         expectRevision: current?.revision ?? 0,

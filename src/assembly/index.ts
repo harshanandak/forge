@@ -363,6 +363,7 @@ export async function createAssembly(
   const deviceState = LocalState.deviceRecords(deviceRoot);
   const env = options.providers?.env ?? process.env;
   const home = env.HOME ?? env.USERPROFILE;
+  const beforeProjectWrite = () => refuseUnsupportedProjectWrite(root, home);
   const missingStore = (path: string) =>
     boundMissingStoreRemedy(root, home, path);
   const projectState = new LocalState(
@@ -372,7 +373,7 @@ export async function createAssembly(
     (_write, signal) =>
       requireRegisteredStore(deviceState, stateRoot, missingStore, signal),
     stateRoot,
-    () => refuseUnsupportedProjectWrite(root, home),
+    beforeProjectWrite,
   );
   let trustActor: Actor | undefined;
   const trust = new TrustStore(
@@ -1775,6 +1776,7 @@ export async function createAssembly(
               undefined,
               undefined,
               stateRoot,
+              beforeProjectWrite,
             );
             recovery.validateCreate();
             const ask = (path: string) =>
@@ -1798,6 +1800,7 @@ export async function createAssembly(
                 write: true,
                 requestId: request.requestId,
                 replaceRegistration: true,
+                beforeRegistration: beforeProjectWrite,
                 signal,
               });
               try {
@@ -2565,10 +2568,7 @@ export async function createAssembly(
                       `${current.catalog.resolve(scope.op).operation.declaredOp.split(".")[0]!}:write`,
                     ),
                     ...(scope.checking === true
-                      ? {
-                          checking: () =>
-                            refuseUnsupportedProjectWrite(root, home),
-                        }
+                      ? { checking: beforeProjectWrite }
                       : {}),
                     requestId: request.requestId,
                   });
