@@ -47,7 +47,31 @@ test.skipIf(process.platform !== "win32")(
     expect(user).toEqual(decode(expected.user));
     expect(decode(actual.safe)).toEqual(decode(expected.safe));
     expect(actual.cases.map(decode)).toEqual(expected.cases.map(decode));
-    console.log("DOTNET BYTE PARITY: safe descriptor, SID and 87 cases");
+    expect(fixture.cases).toHaveLength(samples.length);
+    for (const [index, recipe] of samples.entries()) {
+      const { path, descriptors } = fixture.cases[index]!.request;
+      const parent = win32.dirname(path);
+      const root = win32.parse(path).root;
+      const slots = [path, parent, win32.dirname(parent), root];
+      const caseDepth = recipe.depth ?? 0;
+      const wanted = slots.flatMap((slot, depth) => {
+        const usesCase = depth === caseDepth;
+        if (usesCase && recipe.inject === "read") return [];
+        if (depth === 0 && recipe.shape && recipe.shape !== "file") return [];
+        const directory = depth !== 0 || recipe.shape !== "file";
+        const bytes = usesCase ? expected.cases[index]! : expected.safe;
+        return [[slot, directory, decode(bytes)]];
+      });
+      const assembled = Object.entries(descriptors).map(([slot, entry]) => [
+        slot,
+        entry.directory,
+        decode(entry.bytes),
+      ]);
+      expect(assembled, `row ${recipe.row} ${recipe.variant}`).toEqual(wanted);
+    }
+    console.log(
+      "DOTNET BYTE PARITY: safe descriptor, SID, 87 catalog cases and 87 requests",
+    );
   },
   60_000,
 );
