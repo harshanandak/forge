@@ -301,39 +301,28 @@ async function smoke(chat: boolean) {
         repair:
           "Have the owner approve a work request from this session, or start a new session.",
       };
-      const report = {
-        ...work,
-        requestAskId: "ask_fixture",
-        state: "working",
-        text,
+      const requests = {
+        ask,
+        reply: { sessionId: actual, conversationId: "cnv_missing", text },
+        report: {
+          ...work,
+          requestAskId: "ask_fixture",
+          state: "working",
+          text,
+        },
+        send: { ...work, toPersonId: b.personId, text },
       };
-      for (const [name, input, result] of [
-        [
-          "ask",
-          ask,
-          chat
-            ? wire.ok("hub.ask", expectedAsk)
-            : wire.denied(disabled, "hub.ask"),
-        ],
-        [
-          "reply",
-          { sessionId: actual, conversationId: "cnv_missing", text },
-          wire.denied(chat ? unknown : disabled, "hub.reply"),
-        ],
-        [
-          "report",
-          report,
-          wire.denied(chat ? replyOnly : disabled, "hub.report"),
-        ],
-        [
-          "send",
-          { ...work, toPersonId: b.personId, text },
-          wire.ok("hub.send", { itemId }),
-        ],
-      ] as const) {
-        expect<unknown>(await wire.tool(await invoke(name, input))).toEqual(
-          result,
-        );
+      const chatErrors = { ask: disabled, reply: unknown, report: replyOnly };
+      for (const name of ["ask", "reply", "report", "send"] as const) {
+        const op = `hub.${name}`;
+        const result =
+          name === "send"
+            ? wire.ok(op, { itemId })
+            : name === "ask" && chat
+              ? wire.ok(op, expectedAsk)
+              : wire.denied(chat ? chatErrors[name] : disabled, op);
+        const body = await wire.tool(await invoke(name, requests[name]));
+        expect<unknown>(body).toEqual(result);
         calls += name + "\n";
         expect(await readFile(ledger, "utf8")).toBe(calls);
       }

@@ -4,6 +4,7 @@ import {
   type ChatMessageRef,
 } from "../../src/contract/chat.ts";
 import { createCli } from "../../src/core/cli.ts";
+import { createHostReply } from "../../src/core/reply.ts";
 import { insertItem } from "../../src/core/routing.ts";
 import { createStop } from "../../src/core/stop.ts";
 import { baseFixture, type BaseFixture } from "./base-fixture.ts";
@@ -45,7 +46,7 @@ test(
     const { sessionId } = f.bind();
     await owedChat(f, sessionId);
     refuseBinding(f, sessionId);
-    const reply = createStop(f.context, f.core.reply);
+    const reply = createStop(f.context, createHostReply(f.context));
     expect(
       value(
         await reply(
@@ -85,9 +86,10 @@ test(
       started.resolve();
       return posting.promise;
     };
+    const hostReply = createHostReply(f.context);
     const stop = createStop(f.context, async (caller, input) => {
       await claimed.promise;
-      return f.core.reply(caller, input);
+      return hostReply(caller, input);
     });
     const host = { person: a, hostInstanceId: "hst_" + a.personId };
     const input = {

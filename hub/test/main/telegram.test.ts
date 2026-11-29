@@ -22,6 +22,7 @@ import {
   p1,
   seedDirectory,
   seedHost,
+  seedToken,
   value,
 } from "../core/fixture.ts";
 import {
@@ -100,6 +101,7 @@ test(
     const f = await telegramHub();
     seedDirectory(f.db);
     seedHost(f.db);
+    seedToken(f.db);
     f.db
       .prepare(
         `INSERT INTO summaries (project_id, publication_key, post_state, channel_id,

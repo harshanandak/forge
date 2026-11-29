@@ -86,6 +86,12 @@ export function mcpHandler(
 ) {
   const ajv = new Ajv({ allErrors: true });
   const legacyWaits = new Map<string, Set<AbortController>>();
+  const advertised =
+    config.chat?.adapter === "telegram"
+      ? MCP_TOOL_NAMES.filter((name) => name !== "reply")
+      : enabledToolNames(
+          config.chat?.adapter !== "off" && config.slack.mode !== "off",
+        );
   function tool<N extends McpToolName, O>(
     name: N,
     run: Call<Caller, Input<N>, O>,
@@ -133,7 +139,7 @@ export function mcpHandler(
       { capabilities: { tools: {} } },
     );
     server.setRequestHandler("tools/list", () => ({
-      tools: enabledToolNames(config.slack.mode !== "off").map((name) => {
+      tools: advertised.map((name) => {
         const schema = TOOL_INPUT_SCHEMAS[name];
         return {
           name,

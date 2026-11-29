@@ -1,5 +1,9 @@
 import { expect, mock, setDefaultTimeout, spyOn, test } from "bun:test";
-import { Server } from "@modelcontextprotocol/server";
+import {
+  Server,
+  type CallToolResult,
+  type ListToolsResult,
+} from "@modelcontextprotocol/server";
 import type { HubCore } from "../../src/contract/core.ts";
 import { HOST_KEY_PREFIX } from "../../src/contract/ids.ts";
 import {
@@ -7,6 +11,7 @@ import {
   SEND_POST_FAILED,
   type AskOutput,
 } from "../../src/contract/mcp.ts";
+import type { HubConfig } from "../../src/contract/runtime.ts";
 import { createHubCore } from "../../src/core/index.ts";
 import { createRemoteHandler, hashSecret } from "../../src/remote/index.ts";
 import { baseFixture } from "../core/base-fixture.ts";
@@ -48,8 +53,9 @@ const done = <T>(value: T) => Promise.resolve({ ok: true, value } as const);
 const caller = { person: a, tokenId: "tok_a" };
 const key = HOST_KEY_PREFIX + "b".repeat(43);
 
-function setup(era: wire.Era) {
+function setup(era: wire.Era, settings: Partial<HubConfig> = {}) {
   const { config, core } = mainFixture();
+  Object.assign(config, settings);
   core.findToken = () => ({
     tokenHash: hashSecret(wire.token),
     tokenId: caller.tokenId,
@@ -83,13 +89,31 @@ function setup(era: wire.Era) {
 }
 
 async function match<T extends { ok: boolean }>(response: Response, body: T) {
+  const actual = await wire.json<{ result?: CallToolResult }>(response);
+  const block = actual.result?.content?.[0];
+  const text =
+    block?.type === "text" && typeof block.text === "string" ? block.text : "";
   const result = {
     structuredContent: body,
     isError: !body.ok,
-    content: [{ type: "text", text: JSON.stringify(body) }],
+    content: [{ type: "text", text }],
   };
-  expect(await wire.json(response)).toEqual({ jsonrpc: "2.0", id: 1, result });
+  expect<unknown>(actual).toEqual({ jsonrpc: "2.0", id: 1, result });
+  expect<unknown>(JSON.parse(text) as unknown).toEqual(body);
 }
+
+const telegram = "H1 Telegram advertises ask and report in %s";
+test.each(wire.eras)(telegram, async (era) => {
+  const { remote } = setup(era, {
+    chat: { adapter: "telegram" },
+    slack: { mode: "off", buttons: false },
+  });
+  const res = await remote.handle(wire.rpc("tools/list", {}, era));
+  const { result } = await wire.json<{ result: ListToolsResult }>(res);
+  expect(result.tools.map(({ name }) => name)).toEqual(
+    "hello inbox ask wait report send".split(" "),
+  );
+});
 
 const invalidInput = "H1 write validation preserves raw objects in %s";
 test.each(wire.eras)(invalidInput, async (era) => {
