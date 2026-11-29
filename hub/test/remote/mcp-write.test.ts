@@ -11,8 +11,9 @@ import type { HubConfig } from "../../src/contract/runtime.ts";
 import { createHubCore } from "../../src/core/index.ts";
 import { createRemoteHandler, hashSecret } from "../../src/remote/index.ts";
 import { baseFixture } from "../core/base-fixture.ts";
-import { a, onFixtureCleanup, p1 } from "../core/fixture.ts";
+import { a, b, onFixtureCleanup, p1 } from "../core/fixture.ts";
 import { slackB } from "../core/fakes.ts";
+import { click, prompt } from "../core/hold-fixture.ts";
 import { mainFixture } from "../main/main-fixture.ts";
 import * as wire from "./mcp-wire.ts";
 
@@ -396,4 +397,43 @@ test.each(wire.eras)(approval, async (era) => {
     ok: true,
     result: { permitId, summaryRevision: 1 },
   });
+});
+
+test("a Slack send returns its posted receipt when hold-source persistence fails", async () => {
+  const f = await baseFixture();
+  const { core, remote } = registeredRemote(f);
+  await core.start();
+  const { sessionId } = f.bind();
+  await f.emit("root");
+  const conversationId = f.read(sessionId).items[0]!.conversationId;
+  f.db
+    .exec(`CREATE TRIGGER block_hold_source BEFORE UPDATE OF chat_message_id ON message_holds
+    BEGIN SELECT RAISE(ABORT, 'injected hold source write failure'); END`);
+  const input = {
+    ...args.send,
+    sessionId,
+    conversationId,
+    toPersonId: b.personId,
+  };
+  const req = wire.rpc("tools/call", { name: "send", arguments: input });
+  const result = await wire.tool(await remote.handle(req));
+  const [itemId] = f.col("inbox_items WHERE kind='agent_message'", "item_id");
+  expect(typeof itemId).toBe("string");
+  expect(f.writes("postText")).toHaveLength(1);
+  expect(result).toMatchObject({
+    ok: true,
+    result: { itemId, threadPost: "posted" },
+    warnings: [{ code: "SEND_HOLD_SOURCE_UNBOUND" }],
+  });
+  expect(f.chat.holdDms).toHaveLength(1);
+  const card = prompt(f);
+  expect(card.userId).toBe(slackB);
+  expect(await click(f, card)).toEqual({
+    ephemeralText: "This message approval is no longer available.",
+  });
+  expect(f.read(f.unbound({ projectId: p1 }, b).sessionId, b).items).toEqual(
+    [],
+  );
+  await click(f, card, "deny");
+  expect(f.col("message_holds", "state")).toEqual(["denied"]);
 });
