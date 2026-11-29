@@ -1,4 +1,6 @@
 import type { CryptoService, CatalogServices } from "./services.ts";
+const { pullRequestAddress, matchPullIdentity } =
+  require("./pr-address.ts") as typeof import("./pr-address.ts");
 declare const fail: (code: string, message: string) => never;
 function failure(code: string, message: string): never {
   if (typeof fail === "function") return fail(code, message);
@@ -1707,20 +1709,52 @@ function watchToken(text: string, decode = false): string {
   if (!decode && size) output += base[(bits << (6 - size)) & 63];
   return output;
 }
-async function prState(args: Call<{ pr: number; since?: string }>) {
+type PrStateInput = {
+  pr?: number;
+  url?: string;
+  head?: string;
+  branch?: string;
+  since?: string;
+};
+async function prState(args: Call<PrStateInput>) {
   const { services, input } = args;
-  const env = services.environment.select([
+  const address =
+    input.url === undefined ? undefined : pullRequestAddress(input.url);
+  if (!address && input.url !== undefined)
+    failure("INPUT_INVALID", "Expected a canonical GitHub pull request URL.");
+  const number = address?.number ?? input.pr;
+  if (number === undefined)
+    failure("INPUT_INVALID", "Expected a pull request.");
+  const routed = address ? ["--repo", `github.com/${address.repository}`] : [];
+  const selected = services.environment.select([
     ...args.config.environment,
-    ...["GH_TOKEN", "GH_HOST", "GH_ENTERPRISE_TOKEN"],
+    "GH_TOKEN",
+    "GH_HOST",
+    ...(address ? ["GITHUB_TOKEN"] : ["GH_ENTERPRISE_TOKEN"]),
   ]);
-  async function gh<T>(argv: string[], checks = false): Promise<T> {
+  const env = address
+    ? {
+        ...Object.fromEntries(
+          Object.entries(selected).filter(
+            ([key]) => !/^gh_(host|repo)$/i.test(key),
+          ),
+        ),
+        GH_HOST: "github.com",
+        GH_REPO: address.repository,
+      }
+    : selected;
+  async function gh<T>(
+    argv: string[],
+    checks = false,
+    limit = Infinity,
+  ): Promise<T> {
     const executable = services.process.resolve("gh", env);
     if (executable.kind !== "resolved") throw new Error("gh unavailable");
     const result = await services.process.run(executable, argv, {
       cwd: services.files.root,
       env,
       signal: args.signal,
-      timeoutMs: Math.max(1, args.deadline - Date.now()),
+      timeoutMs: Math.max(1, Math.min(limit, args.deadline - Date.now())),
       maxOutputBytes: 262144,
     });
     const cut = Object.values(result.outputEvidence ?? {}).some(
@@ -1741,15 +1775,33 @@ async function prState(args: Call<{ pr: number; since?: string }>) {
         .flatMap((line) => JSON.parse(line) as unknown) as T;
     return JSON.parse(result.stdout) as T;
   }
+  const mismatch = () =>
+    failure(
+      "PR_IDENTITY_MISMATCH",
+      "Live pull request identity differs from the requested binding.",
+    );
+  async function live(pr: NonNullable<typeof address>) {
+    const value = await gh<unknown>(pr.argv, false, 10_000);
+    return matchPullIdentity(pr, value, input) ?? mismatch();
+  }
+  const first = address && (await live(address));
   type Remark = { id: string; author: string; time: string };
   type Pr = Record<string, string> & { draft: boolean; remarks: Remark[] };
-  const viewArgs = ["pr", "view", String(input.pr), "--json"];
+  const viewArgs = ["pr", "view", String(number), ...routed, "--json"];
   const pr = await gh<Pr>([
     ...viewArgs,
     "headRefOid,baseRefOid,baseRefName,state,mergeable,mergeStateStatus,reviewDecision,isDraft,url,comments,reviews",
     "--jq",
     "{head:.headRefOid,base:.baseRefOid,baseName:.baseRefName,state,mergeable,merge:.mergeStateStatus,review:.reviewDecision,draft:.isDraft,url,remarks:([.comments[]|{id,author:.author.login,time:.createdAt}]+[.reviews[]|select(.submittedAt)|{id,author:.author.login,time:.submittedAt}])}",
   ]);
+  if (
+    first &&
+    (pr.url !== input.url ||
+      pr.head !== first.headRefOid ||
+      pr.state !== first.state ||
+      pr.draft !== first.draft)
+  )
+    mismatch();
   const [, , host, owner, repo] = pr.url!.split("/");
   const hash = (v: unknown) => services.crypto.sha256(JSON.stringify(v));
   type Cursor = Record<"r" | "h" | "t" | "v" | "u", string> &
@@ -1762,7 +1814,14 @@ async function prState(args: Call<{ pr: number; since?: string }>) {
     throw new Error("Wrong pull request");
   const old = previous?.h === pr.head ? previous : undefined;
   type Check = { name: string; bucket: string };
-  const checkArgs = ["pr", "checks", String(input.pr), "--json", "name,bucket"];
+  const checkArgs = [
+    "pr",
+    "checks",
+    String(number),
+    ...routed,
+    "--json",
+    "name,bucket",
+  ];
   const checks = await gh<Check[]>(checkArgs, true),
     required = await gh<Check[]>([...checkArgs, "--required"], true);
   const paging = ["--hostname", host!, "--paginate", "--jq"];
@@ -1774,7 +1833,7 @@ async function prState(args: Call<{ pr: number; since?: string }>) {
   };
   const query =
     "query($owner:String!,$repo:String!,$n:Int!,$endCursor:String){viewer{login} repository(owner:$owner,name:$repo){pullRequest(number:$n){mergeQueueEntry{id} reviewThreads(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{id isResolved}}}}}";
-  const fields = [`owner=${owner}`, `repo=${repo}`, `n=${input.pr}`].flatMap(
+  const fields = [`owner=${owner}`, `repo=${repo}`, `n=${number}`].flatMap(
     (value) => ["-F", value],
   );
   const pages = await api<Page[]>(
@@ -1790,7 +1849,7 @@ async function prState(args: Call<{ pr: number; since?: string }>) {
   const threads = pages.flatMap((page) => page.ids).sort();
   const threadHash = hash(threads);
   const inline = await api<Remark[]>(
-    `repos/${owner}/${repo}/pulls/${input.pr}/comments?per_page=100`,
+    `repos/${owner}/${repo}/pulls/${number}/comments?per_page=100`,
     "[.[]|{id:(.id|tostring),author:(.user.login // (.user|tostring)),time:.created_at}] | @json",
   );
   type Review = { time: string };
@@ -1798,7 +1857,7 @@ async function prState(args: Call<{ pr: number; since?: string }>) {
   const jqText = (text: string) =>
     `([${[...text].map((char) => char.charCodeAt(0)).join(",")}]|implode)`;
   const reviews = await api<Review[]>(
-    `repos/${owner}/${repo}/pulls/${input.pr}/reviews?per_page=100`,
+    `repos/${owner}/${repo}/pulls/${number}/reviews?per_page=100`,
     `[.[]|select(.state != ${jqText("PENDING")} and .submitted_at != null)|{time:.submitted_at}] | @json`,
   );
   type Edits = {
@@ -1943,12 +2002,16 @@ async function prState(args: Call<{ pr: number; since?: string }>) {
           `Round ${reviewRounds} exceeds the review cap (${cap}). Write a three-line threat model, then choose ship, simplify or park; do not patch the same design again.`,
         ]
       : undefined;
-  const current = await gh<Record<string, string>>([
-    ...viewArgs,
-    "headRefOid,state",
-  ]);
+  const last = address && (await live(address));
+  const current =
+    last ??
+    (await gh<Record<string, string>>([...viewArgs, "headRefOid,state"]));
   const moved = current.headRefOid !== pr.head,
-    raced = moved || current.state !== pr.state;
+    raced =
+      moved ||
+      current.state !== pr.state ||
+      last?.branch !== first?.branch ||
+      last?.draft !== first?.draft;
   const remembered = moved ? undefined : old;
   const remarks = [...pr.remarks, ...inline].filter(
     (item) => item.author !== pages[0]!.viewer,
@@ -2041,7 +2104,7 @@ async function prState(args: Call<{ pr: number; since?: string }>) {
   );
   if (input.since && !raced && !news.length) return null;
   return {
-    pr: input.pr,
+    pr: number,
     head: current.headRefOid,
     verdict: raced ? "waiting" : verdict,
     reasons: raced ? [] : reasons,

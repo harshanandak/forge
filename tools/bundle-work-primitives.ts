@@ -59,6 +59,11 @@ if (import.meta.main) {
       module: "contract/display-text.ts",
       specifier: "../../contract/display-text",
     },
+    {
+      block: "check",
+      module: "blocks/check/pr-address.ts",
+      specifier: "./pr-address",
+    },
   ]) {
     const entry = join(root, "dist/src/blocks", block, "entry.cjs");
     const marker = `require("${specifier}.ts")`;
