@@ -9,6 +9,8 @@ import {
   type CredentialEntry,
 } from "../../src/assembly/cloud-profile.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
+import { tmpdir } from "node:os";
+import { cliFixture } from "../tools/lane-step-fixture.ts";
 import * as fx from "./cloud-fixture.ts";
 
 setDefaultTimeout(30_000);
@@ -106,6 +108,43 @@ test("a nested folder and a linked worktree resolve to the same binding", () =>
       expect(cloudBinding(base, s.home)).toEqual(BOUND);
     }
   }));
+
+test("an older linked checkout sees main's binding while its local lease is live", () => {
+  const dir = fs.realpathSync(
+    fs.mkdtempSync(join(tmpdir(), "forge-authority-")),
+  );
+  try {
+    const { repo, request, forge } = cliFixture(dir);
+    const { workspace, issue } = request;
+    const manifest = ".forge/project.json";
+    const binding = ".forge/cloud.json";
+    const home = join(dir, "isolated-home");
+    const lease = forge(["lane", "show", issue]).lease as {
+      generation: number;
+      expiresAt: string;
+    };
+    expect(lease.generation).toBeGreaterThan(0);
+    expect(Date.parse(lease.expiresAt)).toBeGreaterThan(Date.now());
+    expect(fs.existsSync(join(repo, ".forge", "state.sqlite"))).toBe(true);
+    for (const path of [manifest, binding]) {
+      expect(fs.existsSync(join(repo, path))).toBe(false);
+      expect(fs.existsSync(join(workspace, path))).toBe(false);
+    }
+    expect(cloudBinding(workspace, home)).toEqual({ kind: "unbound" });
+    fs.writeFileSync(
+      join(repo, manifest),
+      JSON.stringify({ schema: 1, id: BOUND.identity }),
+    );
+    fs.writeFileSync(join(repo, binding), JSON.stringify(fx.bindingFor()));
+    expect(cloudBinding(repo, home)).toEqual(BOUND);
+    expect(cloudBinding(workspace, home)).toEqual(BOUND);
+    const nested = join(workspace, "src", "deep");
+    fs.mkdirSync(nested, { recursive: true });
+    expect(cloudBinding(nested, home)).toEqual(BOUND);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 const own = (s: Box) => save(s, fx.entry(NOW));
 const lapse = (s: Box) =>
