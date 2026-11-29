@@ -15,7 +15,7 @@ import {
   HOST_KEY_PATTERN,
   HOST_KEY_PREFIX,
 } from "../../src/contract/ids.ts";
-import { TOOL_INPUT_SCHEMAS } from "../../src/contract/mcp.ts";
+import * as mcp from "../../src/contract/mcp.ts";
 import type { HubDb } from "../../src/contract/runtime.ts";
 import { a, fixture } from "../core/fixture.ts";
 import { create } from "./admin-fixtures.ts";
@@ -29,17 +29,14 @@ const bin = fileURLToPath(new URL("../../bin/forge-hub.mjs", import.meta.url));
 const observer = new URL("./serve-observer.fixture.mjs", import.meta.url).href;
 type Route = keyof typeof HOOK_PATHS;
 
-type HubProbe = {
+type Check = (hub: {
   endpoint: string;
   key: string;
   ledger: string;
   signal: AbortSignal;
   db: HubDb;
-};
-async function running(
-  kind: "host" | "token",
-  check: (hub: HubProbe) => Promise<void>,
-) {
+}) => Promise<void>;
+async function running(kind: "host" | "token", check: Check) {
   const hooks = kind === "host";
   const { config, db } = await fixture({
     basePath,
@@ -163,10 +160,20 @@ test("provisioned key reaches all three hooks through Node serve", async () =>
     const expected = "hookSession\nhookMode\nhookStop\n";
     expect(await readFile(ledger, "utf8")).toBe(expected);
   }));
-
 test("Node serve provisions a person and dispatches only valid hello in both JSON eras", async () =>
   running("token", async ({ endpoint, key, ledger, signal, db }) => {
     const hello = { name: "hello", arguments: { host: "other" } };
+    const inputSchema = mcp.TOOL_INPUT_SCHEMAS.hello;
+    const annotations = { readOnlyHint: false, destructiveHint: false };
+    const listing = [{ name: "hello", inputSchema, annotations }];
+    const sessionId: unknown = expect.stringMatching(/^ses_[A-Za-z0-9_-]+$/);
+    const session = { sessionId, bound: false, mode: "reply_only" };
+    const empty = { unread: 0, unreadFromOthers: 0, projects: [] };
+    const person = { personId: a.personId, name: a.displayName };
+    const rules = mcp.HUB_RULES_NO_SLACK;
+    const result = { ...session, ...empty, person, rules };
+    const op = "hub.hello";
+    const ok = { op, ok: true, status: "OK", warnings: [], result } as const;
     for (const era of eras) {
       const send = (method: string, params = {}, bearer = key) => {
         const req = rpc(method, params, era, bearer, endpoint + "/mcp", signal);
@@ -176,26 +183,16 @@ test("Node serve provisions a person and dispatches only valid hello in both JSO
       await negotiate(send, era);
       const listed = await send("tools/list");
       const list = await json<{ result: { tools: unknown[] } }>(listed);
-      expect(list.result.tools).toEqual([
-        {
-          name: "hello",
-          inputSchema: TOOL_INPUT_SCHEMAS.hello,
-          annotations: { readOnlyHint: false, destructiveHint: false },
-        },
-      ]);
+      expect(list.result.tools).toEqual(listing);
       const denied = await send("tools/call", hello, token);
       const missing = { error: { code: "UNAUTHENTICATED" } };
       expect(await json(denied, 401)).toMatchObject(missing);
       const invalid = await send("tools/call", { ...hello, arguments: {} });
-      const problem = { op: "hub.hello", error: { code: "INPUT_INVALID" } };
+      const problem = { op, error: { code: "INPUT_INVALID" } };
       expect(await tool(invalid)).toMatchObject(problem);
       const calls = era === eras[0] ? "" : "hello\n";
       expect(await readFile(ledger, "utf8")).toBe(calls);
-      expect(await tool(await send("tools/call", hello))).toMatchObject({
-        op: "hub.hello",
-        ok: true,
-        result: { person: { personId: a.personId }, mode: "normal" },
-      });
+      expect(await tool(await send("tools/call", hello))).toEqual(ok);
       expect(await readFile(ledger, "utf8")).toBe(calls + "hello\n");
     }
     const sessions = db.prepare("SELECT COUNT(*) AS count FROM sessions");
