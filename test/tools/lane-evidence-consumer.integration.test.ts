@@ -673,6 +673,19 @@ test.each([
   ["fail", "", "FAIL", "REQUIRED_CHECK_FAILED"],
   ["stale-review", "", "FAIL", "REQUIRED_REVIEW_NOT_COVERED"],
   ["incomplete", "", "INCOMPLETE", "GITHUB_EVIDENCE_INVALID"],
+  ["early-incomplete", "", "INCOMPLETE", "GITHUB_EVIDENCE_INVALID"],
+  [
+    "early-incomplete",
+    "gate-result-INVOCATION_TIMEOUT",
+    "INCOMPLETE",
+    "INVOCATION_TIMEOUT",
+  ],
+  [
+    "early-incomplete",
+    "gate-result-INVOCATION_CANCELLED",
+    "INCOMPLETE",
+    "INVOCATION_CANCELLED",
+  ],
   [
     "fail",
     "gate-result-INVOCATION_TIMEOUT",
@@ -691,6 +704,7 @@ test.each([
     const f = setupGate();
     f.receipt();
     const out = await f.run(fault, bucket);
+    const early = bucket === "early-incomplete";
     expect(out.result).toEqual({
       status: "gate",
       verdict,
@@ -702,33 +716,49 @@ test.each([
     });
     expect(out.exit).toBe(0);
     expect(out.data("native-gate")).toMatchObject([
-      { ok: false, verdict: "REFUSED", head: f.context.head },
+      { ok: false, verdict: "REFUSED", head: early ? "" : f.context.head },
     ]);
-    expect(out.data("injected")).toEqual(fault ? [reason] : []);
+    expect(out.data("injected")).toEqual([
+      ...(early ? ["first-native-view"] : []),
+      ...(fault ? [reason] : []),
+    ]);
     expect(out.data("forbidden")).toEqual([]);
     expect(out.data("launch")).toEqual([]);
     expect(writes(out)).toHaveLength(2);
     expect(f.show().evidence).toMatchObject({
       revision: 2,
-      value: { phase: "settled", result: verdict },
+      value: { phase: "settled", result: verdict, pr, head: f.context.head },
     });
   },
 );
 
-test.each(["head", "empty", "malformed", "missing"])(
+test.each([
+  ["head", "pass"],
+  ["empty", "fail"],
+  ["malformed", "pass"],
+  ["missing", "pass"],
+  ["headless-pass", "pass"],
+  ["headless-empty", "early-incomplete"],
+  ["headless-mixed", "early-incomplete"],
+  ["foreign-refusal", "fail"],
+])(
   "gate leaves a reservation pending on %s native result",
-  async (fault) => {
+  async (fault, bucket) => {
     const f = setupGate();
     f.receipt();
-    const out = await f.run(
-      "gate-result-" + fault,
-      fault === "empty" ? "fail" : "pass",
-    );
+    const out = await f.run("gate-result-" + fault, bucket);
+    const early = bucket === "early-incomplete";
     refused(out, "gate", "GATE_RESULT_INVALID", "reconcile-pending");
     expect(out.result.reservation).toBe(1);
-    expect(out.data("injected")).toEqual([fault]);
+    expect(out.data("injected")).toEqual([
+      ...(early ? ["first-native-view"] : []),
+      fault,
+    ]);
     expect(out.data("native-gate")).toMatchObject([
-      { verdict: fault === "empty" ? "REFUSED" : "PASS", head: f.context.head },
+      {
+        verdict: bucket === "pass" ? "PASS" : "REFUSED",
+        head: early ? "" : f.context.head,
+      },
     ]);
     expect(writes(out)).toHaveLength(1);
     expect(f.show().evidence).toMatchObject({

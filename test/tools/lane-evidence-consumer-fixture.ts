@@ -163,7 +163,11 @@ function github(
       ? pr
       : "https://foreign.example/foreign/project/pull/7";
   if (scenario.gate) {
-    if (args[1] === "view")
+    if (args[1] === "view") {
+      if (bucket === "early-incomplete") {
+        emit("injected", "first-native-view");
+        return "{";
+      }
       return {
         url,
         headRefOid: head,
@@ -174,6 +178,7 @@ function github(
         changedFiles: 0,
         author: { login: "builder" },
       };
+    }
     if (args[1]?.includes("/reviews?"))
       return [
         {
@@ -449,8 +454,22 @@ await mock.module(dispatchUrl, () => ({
         if (mutation === "malformed") return { ...response, result: { head } };
         if (mutation === "head")
           return { ...response, result: { ...gate, head: "d".repeat(40) } };
-        const reasons =
-          mutation === "empty" ? [] : [{ code: mutation, detail }];
+        if (mutation === "headless-pass")
+          return { ...response, result: { ...gate, head: "" } };
+        if (mutation === "foreign-refusal")
+          return {
+            ...response,
+            result: {
+              ...gate,
+              head: "d".repeat(40),
+              reasons: [{ code: "GITHUB_EVIDENCE_INVALID", detail }],
+            },
+          };
+        let codes = [mutation];
+        if (mutation === "empty" || mutation === "headless-empty") codes = [];
+        if (mutation === "headless-mixed")
+          codes = ["GITHUB_EVIDENCE_INVALID", "REQUIRED_CHECK_FAILED"];
+        const reasons = codes.map((code) => ({ code, detail }));
         return { ...response, result: { ...gate, reasons } };
       }
     }
