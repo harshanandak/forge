@@ -78,6 +78,8 @@ export function packedReportFixture() {
             result?: unknown;
           };
           if (reply.id !== requestId) continue;
+          if (reply.error !== undefined && request.method === "tools/call")
+            return { error: reply.error };
           if (reply.error !== undefined)
             throw new Error(`Packed MCP rejected ${request.method}`);
           return reply.result;

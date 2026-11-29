@@ -1,13 +1,5 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
-import {
-  cpSync,
-  existsSync,
-  readFileSync,
-  mkdtempSync,
-  rmSync,
-  unlinkSync,
-  writeFileSync,
-} from "node:fs";
+import * as fs from "node:fs";
 import { basename, dirname, join } from "node:path";
 import type { ResultEnvelope } from "../../../src/generated/types.ts";
 import { withCliOwnerApproval } from "../../fixtures/owner-approval.mjs";
@@ -40,14 +32,14 @@ const discovery = tool("catalog_call", {
   input: { message: summary },
 });
 type Fixture = ReturnType<typeof packedReportFixture>;
-const records = (f: Fixture) => existsSync(join(f.device, "records.sqlite"));
+const records = (f: Fixture) => fs.existsSync(join(f.device, "records.sqlite"));
 function config(f: Fixture, mcp: object) {
   const text = JSON.stringify({
     schemaVersion: "forge.config/1",
     blocks: {},
     mcp,
   });
-  writeFileSync(f.config, text);
+  fs.writeFileSync(f.config, text);
   return text;
 }
 function mcpEnvelope(value: unknown) {
@@ -66,13 +58,18 @@ test("packed report access, exact namespace and private CLI and MCP outputs", as
     config(f, exposure);
     const refused = await f.mcp([list, discovery]);
     expect(tools(refused.results[0])).not.toContain("report_create");
-    expect(mcpEnvelope(refused.results[1])).toMatchObject({
-      ok: false,
-      error: { code: "UNKNOWN_COMMAND" },
-    });
+    const result = refused.results[1];
+    expect("readOnly" in exposure ? result : mcpEnvelope(result)).toMatchObject(
+      {
+        error:
+          "readOnly" in exposure
+            ? { code: -32602, message: "Unknown tool." }
+            : { code: "UNKNOWN_COMMAND" },
+      },
+    );
     expect(records(f)).toBe(false);
   }
-  writeFileSync(f.config, "mcp: [");
+  fs.writeFileSync(f.config, "mcp: [");
   await expect(f.mcp([list])).rejects.toThrow(/closed during initialize/);
   const original = config(f, exposed);
   const before = start();
@@ -93,7 +90,7 @@ registerHooks({load(url, context, next) {
 `);
   const first = f.cli(["report", "create", summary]);
   f.env.NODE_OPTIONS = savedOptions;
-  expect(readFileSync(trace, "utf8")).toBe("loaded\n");
+  expect(fs.readFileSync(trace, "utf8")).toBe("loaded\n");
   expect(first.stderr).toBe("");
   expect(envelope(first.stdout)).toMatchObject({
     ok: true,
@@ -113,8 +110,8 @@ registerHooks({load(url, context, next) {
     warnings: [],
   });
   const row = await filed(f, repeatedAt, 2, "mcp", value.firstSeen);
-  expect(readFileSync(f.config, "utf8")).toBe(original);
-  expect(existsSync(join(f.root, ".forge/state.sqlite"))).toBe(false);
+  expect(fs.readFileSync(f.config, "utf8")).toBe(original);
+  expect(fs.existsSync(join(f.root, ".forge/state.sqlite"))).toBe(false);
   const run = withCliOwnerApproval((args: string[], expected = 0) => {
     const response = f.cli(args);
     expect(response.status, response.stderr + response.stdout).toBe(expected);
@@ -140,7 +137,7 @@ registerHooks({load(url, context, next) {
   config(f, exposed);
   const label = basename(f.home);
   const project = "Fixture Manifest";
-  writeFileSync(
+  fs.writeFileSync(
     join(f.root, ".forge/project.json"),
     JSON.stringify({
       schema: 1,
@@ -172,7 +169,7 @@ registerHooks({load(url, context, next) {
   const stored = await f.read(namespace, key);
   expect(stored.row?.value).toMatchObject({ summary: safe });
   const blocked = join(f.home, "FixturePrivateStore");
-  writeFileSync(blocked, "");
+  fs.writeFileSync(blocked, "");
   f.env.FORGE_DEVICE_ROOT = blocked;
   const failed = f.cli(["report", "create", message]);
   expect(envelope(failed.stdout)).toMatchObject({
@@ -187,13 +184,13 @@ registerHooks({load(url, context, next) {
 });
 
 function missingEntry(f: Fixture) {
-  const copy = mkdtempSync(
+  const copy = fs.mkdtempSync(
     join(dirname(f.installed), "private-report-install-"),
   );
   try {
-    cpSync(f.installed, copy, { recursive: true });
+    fs.cpSync(f.installed, copy, { recursive: true });
     const bin = join(copy, "dist/bin/forge.js");
-    unlinkSync(join(copy, "dist/src/blocks/report/entry.cjs"));
+    fs.unlinkSync(join(copy, "dist/src/blocks/report/entry.cjs"));
     for (const blocks of [{}, { report: builtin }]) {
       f.configure(blocks);
       const reply = f.cli(["report", "create", summary], bin);
@@ -212,6 +209,6 @@ function missingEntry(f: Fixture) {
       expect(shown.stdout).toContain(detail);
     expect(f.cli(["catalog", "list"], bin).status).toBe(0);
   } finally {
-    rmSync(copy, { recursive: true, force: true });
+    fs.rmSync(copy, { recursive: true, force: true });
   }
 }

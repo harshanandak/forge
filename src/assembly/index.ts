@@ -1130,7 +1130,7 @@ export async function createAssembly(
     deviceMemory = false,
     invalidMemoryConfig = false,
     configuredShow?: ShowResult,
-    recoverReport = false,
+    reportMode: "default" | "recover" | "configured" = "default",
   ): {
     show: ShowResult;
     document: ConfigDocument;
@@ -1141,6 +1141,7 @@ export async function createAssembly(
     reportReservations: ReturnType<typeof reserveConfiguredReports>;
     problems: readonly string[];
   } {
+    const recoverReport = reportMode === "recover";
     let configured: ShowResult;
     let fallback = false;
     try {
@@ -1235,6 +1236,7 @@ export async function createAssembly(
       }
     }
     const defaultReport =
+      reportMode !== "configured" &&
       firstPartyBlocks[REPORT_SOURCE.builtin] !== undefined &&
       reportReservations.size === 0 &&
       (!configuredShow || show.valid);
@@ -1513,7 +1515,7 @@ export async function createAssembly(
           false,
           false,
           mcp ? mcpConfig(call) : undefined,
-          !mcp && op === REPORT_OP,
+          !mcp && op === REPORT_OP ? "recover" : "default",
         );
       if (
         configOperationNames.has(op) ||
@@ -1659,7 +1661,13 @@ export async function createAssembly(
         if (request.op.endsWith(".create")) {
           const current = mcp
             ? snapshot(call, false, false, mcpConfig(call))
-            : snapshot(call, false, false, undefined, request.op === REPORT_OP);
+            : snapshot(
+                call,
+                false,
+                false,
+                undefined,
+                request.op === REPORT_OP ? "recover" : "default",
+              );
           const target = current.candidates.find(({ op }) => op === request.op);
           if (isReportFiling(target)) {
             if (
@@ -2173,6 +2181,7 @@ export async function createAssembly(
               false,
               false,
               mcp ? show : undefined,
+              "configured",
             );
             const existing = current.blocks.get(name);
             if (existing && existing.manifest.id !== block.manifest.id)
