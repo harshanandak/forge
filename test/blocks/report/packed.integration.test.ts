@@ -136,7 +136,7 @@ registerHooks({load(url, context, next) {
 
   config(f, exposed);
   const label = basename(f.home);
-  const project = "Fixture Manifest";
+  const project = "Fixture-Manifest";
   fs.writeFileSync(
     join(f.root, ".forge/project.json"),
     JSON.stringify({
