@@ -62,10 +62,9 @@ function createMessageSend(
       });
     const result = tx(() => {
       if (caller && !current(caller)) return refused("UNAUTHENTICATED");
-      if (person.personId !== toPersonId && !approvalWorkspace(ctx, toPersonId))
-        return refused("CHAT_UNAVAILABLE");
-      const own = sessions.requireOwnSession(person, sessionId);
-      if (!own.ok) return own;
+      const own = sessions.session(sessionId);
+      if (!own) return refused("SESSION_UNKNOWN");
+      if (own.personId !== person.personId) return refused("SESSION_NOT_YOURS");
       if (!config.projects.some((p) => p.projectId === projectId))
         return refused("PROJECT_UNKNOWN");
       const owner = people.byPersonId(toPersonId);
@@ -75,7 +74,7 @@ function createMessageSend(
         !sessions.isMember(projectId, owner.personId)
       )
         return refused("NOT_PROJECT_MEMBER");
-      if (kind === "cli" && own.value.projectId !== projectId)
+      if (kind === "cli" && own.projectId !== projectId)
         return refused("INPUT_INVALID", "/projectId");
       const chat =
         conversationId === undefined
@@ -104,6 +103,9 @@ function createMessageSend(
             (kind === "cli" || target.projectId !== undefined)))
       )
         return refused("SESSION_UNKNOWN");
+      if (person.personId !== toPersonId && !approvalWorkspace(ctx, toPersonId))
+        return refused("CHAT_UNAVAILABLE");
+      sessions.requireOwnSession(person, sessionId);
       const recorded = kind === "cli" ? storeItem(owner, target) : undefined;
       return { ok: true, value: { owner, target, chat, recorded } } as const;
     });
