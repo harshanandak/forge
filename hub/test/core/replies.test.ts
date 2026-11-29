@@ -1,12 +1,14 @@
 import { expect, test } from "bun:test";
+import { ChatWriteFailure } from "../../src/contract/chat.ts";
 import { LIMITS, TOOL_INPUT_SCHEMAS } from "../../src/contract/mcp.ts";
 import type { T3Change, T3Reader } from "../../src/contract/t3.ts";
+import { createCoreContext } from "../../src/core/core.ts";
 import { createT3Delivery, startT3Readers } from "../../src/core/replies.ts";
 import { createHostReply } from "../../src/core/reply.ts";
 import { createStop } from "../../src/core/stop.ts";
 import { baseFixture, bellFor, front, thread } from "./base-fixture.ts";
 import { refusal } from "./base-fakes.ts";
-import { a, b, p1, p2, seedHost, value } from "./fixture.ts";
+import { a, b, closeDb, openDb, p1, p2, seedHost, value } from "./fixture.ts";
 import { host, slackA } from "./fakes.ts";
 
 const timeout = 30_000;
@@ -18,11 +20,12 @@ function event(
   type: string,
   payload: Record<string, unknown>,
   at = 1_700_001_000_000,
+  threadId = front,
 ): T3Change {
   return {
     kind: "event",
     sequence,
-    event: { type, threadId: front, payload, at },
+    event: { type, threadId, payload, at },
   };
 }
 
@@ -49,13 +52,15 @@ function terminal(sequence: number, id: string, status = "completed") {
   return event(sequence, "run.updated", { id, threadId: front, status });
 }
 
-async function setup() {
+async function setup(threadId = front) {
+  const doorbell = { ...bell, frontThreadId: threadId };
   const f = await baseFixture({ bells: [bellFor(b.personId, "other-front")] });
+  f.config.doorbells[0] = doorbell;
   seedHost(f.db);
   const binding = {
     host: "claude",
     hostSessionId: "stop-fixture",
-    threadId: front,
+    threadId,
   } as const;
   const { sessionId } = value(
     f.core.hookSession(host, { ...binding, source: "startup" }),
@@ -79,9 +84,9 @@ async function setup() {
   const context = {
     ...f.context,
     chat,
-    deps: { ...f.deps, config: { ...f.config, doorbells: [bell] } },
+    deps: { ...f.deps, config: { ...f.config, doorbells: [doorbell] } },
   };
-  const reset = () => createT3Delivery(context, bell, source);
+  const reset = () => createT3Delivery(context, doorbell, source);
   const stop = createStop(context, createHostReply(context));
   return {
     ...f,
@@ -913,6 +918,270 @@ test(
     expect(f.states()).toEqual(["ambiguous"]);
     expect(f.answered()).toEqual([1]);
     expect(f.posts()).toHaveLength(1);
+  },
+  timeout,
+);
+
+type ReplyFixture = Awaited<ReturnType<typeof setup>>;
+
+function reopenDelivery(f: ReplyFixture) {
+  closeDb(f.db);
+  const db = openDb(f.path);
+  const context = createCoreContext({ ...f.context.deps, db });
+  return { db, delivery: createT3Delivery(context, bell, source) };
+}
+
+async function readerSession(
+  f: ReplyFixture,
+  reader: T3Reader,
+  delay?: Parameters<typeof startT3Readers>[2],
+) {
+  const close = startT3Readers(f.context, reader, delay);
+  try {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  } finally {
+    await close();
+  }
+}
+
+test.each(["JWT", "bound thread"] as const)(
+  "T3 redacts the %s before taking the 200-character reconciliation preview",
+  async (form) => {
+    const threadId = "00000000-0000-4000-8000-000000000013";
+    const f = await setup(threadId);
+    await f.owe("question");
+    await f.owe("other question", "slack:C00000001:10.000002");
+    const encoded = (value: object) =>
+      Buffer.from(JSON.stringify(value), "utf8").toString("base64url");
+    const syntheticJwt = [
+      encoded({ alg: "HS256" }),
+      encoded({ sub: "fixture" }),
+      "a".repeat(32),
+    ].join(".");
+    const sensitive = form === "JWT" ? syntheticJwt : threadId;
+    const d = f.reset();
+    collect(
+      d,
+      event(
+        1,
+        "turn-item.updated",
+        {
+          id: "item-review-private",
+          type: "assistant_message",
+          runId: "run-review-private",
+          status: "completed",
+          streaming: false,
+          text: "Excerpt " + "a".repeat(171) + " " + sensitive + " safe ending",
+        },
+        undefined,
+        threadId,
+      ),
+      event(
+        2,
+        "run.updated",
+        { id: "run-review-private", status: "completed" },
+        undefined,
+        threadId,
+      ),
+    );
+    await d.postPending();
+    expect(f.states()).toEqual(["ambiguous_origin"]);
+    expect(f.dms.map(([userId]) => userId)).toEqual([slackA]);
+    const notice = f.dms[0]?.[1] ?? "";
+    expect(notice.includes(sensitive.slice(0, 20))).toBe(false);
+    expect(notice).toContain("Run run-review-private");
+    expect(notice).toContain("https://app.slack.com/archives/C00000001/p");
+    expect((notice.split("\n").at(-1) ?? "").length).toBeLessThanOrEqual(200);
+  },
+  timeout,
+);
+
+test(
+  "T3 snapshot must durably pause without any cursor write, including after reopening",
+  async () => {
+    const f = await setup();
+    await f.owe("question still owed after reopening");
+    const d = f.reset();
+    collect(
+      d,
+      item(4, "queued", "A saved but currently blocked answer."),
+      terminal(10, "queued"),
+    );
+    d.beginReplay();
+    const snapshot = { kind: "snapshot", sequence: 42 } as const;
+    f.db
+      .exec(`CREATE TRIGGER no_snapshot_cursor_insert BEFORE INSERT ON t3_cursor
+      BEGIN SELECT RAISE(ABORT, 'unexpected cursor insert'); END;
+      CREATE TRIGGER no_snapshot_cursor_update BEFORE UPDATE ON t3_cursor
+      BEGIN SELECT RAISE(ABORT, 'unexpected cursor update'); END;
+      CREATE TRIGGER reject_replay_incident BEFORE INSERT ON t3_incidents
+      WHEN NEW.kind='replay_unavailable' BEGIN SELECT RAISE(ABORT, 'fixture incident refusal'); END;`);
+    expect(() => d.accept(snapshot)).toThrow("fixture incident refusal");
+    expect(d.paused()).toBe(false);
+    expect(d.cursor()).toBe(10);
+    expect(f.answered()).toEqual([0]);
+    expect(f.dms).toEqual([]);
+    f.db.exec("DROP TRIGGER reject_replay_incident");
+    d.accept(snapshot);
+
+    const { db, delivery } = reopenDelivery(f);
+    expect(delivery.paused()).toBe(true);
+    expect(delivery.cursor()).toBe(10);
+    expect(
+      db
+        .prepare(
+          "SELECT kind, requested_cursor, snapshot_sequence FROM t3_incidents",
+        )
+        .all(),
+    ).toEqual([
+      {
+        kind: "replay_unavailable",
+        requested_cursor: 10,
+        snapshot_sequence: 42,
+      },
+    ]);
+    delivery.accept(event(50, "thread.updated", {}));
+    await delivery.postPending();
+    expect(delivery.cursor()).toBe(10);
+    expect(db.prepare("SELECT answered FROM reply_owed").all()).toEqual([
+      { answered: 0 },
+    ]);
+    expect(db.prepare("SELECT state FROM t3_outbox").all()).toEqual([
+      { state: "pending" },
+    ]);
+    expect(f.dms.map(([userId]) => userId)).toEqual([slackA]);
+    expect(f.posts()).toEqual([]);
+  },
+  timeout,
+);
+
+test.each(["refused", "unknown"] as const)(
+  "T3 retries only definitively refused reconciliation DMs across DB reopen (%s)",
+  async (effect) => {
+    const f = await setup();
+    await f.owe("question");
+    await f.owe("other question", "slack:C00000001:10.000002");
+    const send = f.context.chat.postDirect.bind(f.context.chat);
+    let attempts = 0;
+    f.context.chat.postDirect = (userId, text) => {
+      if (++attempts === 1)
+        return Promise.reject(new ChatWriteFailure(effect, 1_000));
+      return send(userId, text);
+    };
+    const d = f.reset();
+    collect(
+      d,
+      item(1, "dm-retry", "Check this answer."),
+      terminal(2, "dm-retry"),
+    );
+    await d.postPending();
+    expect(attempts).toBe(1);
+    expect(f.dms).toEqual([]);
+
+    const { delivery } = reopenDelivery(f);
+    f.advance(999);
+    await delivery.postPending();
+    expect(attempts).toBe(1);
+    f.advance(1);
+    await delivery.postPending();
+    await delivery.postPending();
+    expect(f.dms.map(([userId]) => userId)).toEqual(
+      effect === "refused" ? [slackA] : [],
+    );
+    expect(attempts).toBe(effect === "refused" ? 2 : 1);
+    expect(f.posts()).toEqual([]);
+  },
+  timeout,
+);
+
+test(
+  "T3 retries a refused incident DM on restart after Slack's delay",
+  async () => {
+    const f = await setup();
+    const send = f.context.chat.postDirect.bind(f.context.chat);
+    let attempts = 0;
+    f.context.chat.postDirect = (userId, text) => {
+      if (++attempts === 1)
+        return Promise.reject(new ChatWriteFailure("refused", 1_000));
+      return send(userId, text);
+    };
+    const reader: T3Reader = {
+      source,
+      subscribe: () => Promise.resolve("auth"),
+    };
+    await readerSession(f, reader);
+    f.advance(999);
+    await readerSession(f, reader);
+    expect(attempts).toBe(1);
+    f.advance(1);
+    await readerSession(f, reader);
+    await readerSession(f, reader);
+    expect(f.dms.map(([userId]) => userId)).toEqual([slackA]);
+    expect(attempts).toBe(2);
+  },
+  timeout,
+);
+
+test.each(["posting", "ambiguous_origin"] as const)(
+  "T3 reconciles a recovered %s row even when the first subscription fails auth",
+  async (state) => {
+    const f = await setup();
+    await f.owe("question");
+    if (state === "ambiguous_origin")
+      await f.owe("other question", "slack:C00000001:10.000002");
+    const d = f.reset();
+    collect(
+      d,
+      item(1, "recover-before-auth", "Check this answer."),
+      terminal(2, "recover-before-auth"),
+    );
+    if (state === "posting")
+      f.db.exec(
+        "UPDATE reply_owed SET answered=1; UPDATE t3_outbox SET state='posting';",
+      );
+    const reader: T3Reader = {
+      source,
+      subscribe: () => Promise.resolve("auth"),
+    };
+    await readerSession(f, reader);
+    await readerSession(f, reader);
+    const body = f.dms.map(([, text]) => text);
+    expect(
+      body.filter((text) => text.includes("Run recover-before-auth")),
+    ).toHaveLength(1);
+    expect(body.filter((text) => /authenticate/i.test(text))).toHaveLength(1);
+    expect(f.dms.map(([userId]) => userId)).toEqual([slackA, slackA]);
+    expect(f.posts()).toEqual([]);
+    expect(f.states()).toEqual([state === "posting" ? "ambiguous" : state]);
+  },
+  timeout,
+);
+
+test(
+  "T3 keeps one disconnect alert per thread after synchronization and restart",
+  async () => {
+    const f = await setup();
+    for (const _startup of [1, 2]) {
+      let attempts = 0;
+      const reader: T3Reader = {
+        source,
+        async subscribe(_thread, _cursor, signal, receive) {
+          if (++attempts < 3) return "disconnect";
+          await receive({ kind: "synchronized" });
+          if (!signal.aborted)
+            await new Promise<void>((resolve) =>
+              signal.addEventListener("abort", () => resolve(), { once: true }),
+            );
+        },
+      };
+      await readerSession(f, reader, () => {
+        f.advance(120_000);
+        return Promise.resolve();
+      });
+      expect(attempts).toBe(3);
+      expect(f.dms.map(([userId]) => userId)).toEqual([slackA]);
+      expect(f.dms[0]?.[1]).toMatch(/disconnect/i);
+    }
   },
   timeout,
 );
