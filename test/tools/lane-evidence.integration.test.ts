@@ -8,9 +8,9 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
 import { LocalState } from "../../src/assembly/state.ts";
 import schema from "../../src/blocks/work/schemas/lane-evidence.input.json" with { type: "json" };
+import actionSchema from "../../src/blocks/work/schemas/lane-next.output.json" with { type: "json" };
 import { validateWithSchema } from "../../src/contract/schema.ts";
 import type { InspectRefusal } from "../../tools/lane-step-contract.ts";
 import { bindingFor } from "../assembly/cloud-fixture.ts";
@@ -44,30 +44,11 @@ async function store(repo: string) {
 
 function observe() {
   const log = join(root, "effects.log"),
-    preload = join(root, "observe.mjs");
+    preload = new URL("./lane-evidence-observer.mjs", import.meta.url);
   writeFileSync(log, "");
-  writeFileSync(
-    preload,
-    `import cp from "node:child_process";
-import { appendFileSync } from "node:fs";
-import { syncBuiltinESMExports } from "node:module";
-for (const method of ["spawn", "spawnSync", "execFile", "execFileSync"]) {
-  const launch = cp[method];
-  cp[method] = function (file, args, ...options) {
-    const exe = String(file).split(/[\\\\/]/).at(-1).toLowerCase().replace(/\\.(exe|cmd)$/, "");
-    const flags = Array.isArray(args) ? args : [];
-    if (/^(claude|codex|opencode|pi|forge|gh)$/.test(exe) ||
-        (exe === "git" && flags.some((arg) => /^(merge|push|commit|remove)$/.test(arg))) ||
-        flags.some((arg) => /(?:^|[/\\\\])forge\\.js$/.test(arg)))
-      appendFileSync(${JSON.stringify(log)}, "effect\\n");
-    return launch.call(this, file, args, ...options);
-  };
-}
-syncBuiltinESMExports();
-if (process.env.FORGE_EVIDENCE_OBSERVER_PROBE === "1") cp.spawnSync("git", ["push", "-h"]);`,
-  );
   return {
-    args: ["--import", pathToFileURL(preload).href],
+    log,
+    args: ["--import", preload.href],
     reset: () => writeFileSync(log, ""),
     effects: () => read(log).split("\n").filter(Boolean),
   };
@@ -98,12 +79,13 @@ async function setup() {
   function call(args: string[], who = session, probe = "0", input?: string) {
     const env = {
       FORGE_DEVICE_ID: "lane-step-fixture",
+      FORGE_EVIDENCE_OBSERVER_LOG: observer.log,
       FORGE_EVIDENCE_OBSERVER_PROBE: probe,
     };
     return laneCli(root, cli.repo, args, who, env, observer.args, input);
   }
   expect(call(["lane", "show", id], session, "1").ok).toBe(true);
-  expect(observer.effects()).toContain("effect");
+  expect(observer.effects()).toEqual(["node", "node"]);
   let calls = 0;
   function evidence(changes: Record<string, unknown> = {}, hook = false) {
     calls++;
@@ -188,6 +170,12 @@ test.each(cases)("B4/B6/B7 refuses %s", async (fault, inject) => {
   expect(await f.snapshot()).toEqual(before);
 });
 
+test("B6 native evidence rejects a mismatched registered branch", async () => {
+  const before = await f.snapshot();
+  refuses(f.evidence({ branch: "feat/other" }), 4, "INPUT_CONFLICT");
+  expect(await f.snapshot()).toEqual(before);
+});
+
 test("B9 only one writer can use the same expected evidence revision", async () => {
   const before = await f.state();
   const [first, second] = [f.evidence(), f.evidence()];
@@ -213,6 +201,17 @@ test("B1/B11/B15 CLI refuses malformed input and arbitrary actions", async () =>
   const { id: _id, ...missingId } = f.input;
   expect(validateWithSchema(schema, missingId)[0]?.pointer).toBe("/id");
   const forbidden = ["holder", "command", "argv", "env", "prompt"];
+  const action = {
+    lane: f.id,
+    step: "rebuild",
+    n: 1,
+    kind: "run",
+    why: "Read the runtime version",
+    expect: "A version string",
+    budget: { actions: 1, records: 0 },
+    argv: [process.execPath, "--version"],
+  };
+  expect(validateWithSchema(actionSchema, action)).toEqual([]);
   const invalid = [
     ...forbidden.map((field) => ({ [field]: {} })),
     { head: undefined },
@@ -231,18 +230,7 @@ test("B1/B11/B15 CLI refuses malformed input and arbitrary actions", async () =>
     { result: "PASS" },
     { transition: "settle", reservation: 1 },
     { transition: "settle", reservation: 1, result: "observed" },
-    {
-      action: {
-        lane: "sample-1",
-        step: "merge",
-        n: 1,
-        kind: "forge",
-        why: "fixture",
-        expect: {},
-        budget: {},
-        argv: ["pr", "merge", "7"],
-      },
-    },
+    { action },
   ];
   for (const input of invalid) {
     const reply = f.evidence(input);
@@ -255,6 +243,15 @@ test("B1/B11/B15 CLI refuses malformed input and arbitrary actions", async () =>
   const oversized = pr.replace("project", "a".repeat(300_000));
   refuses(f.evidence({ pr: oversized }, true), 6, "INPUT_INVALID");
   expect(await f.snapshot()).toEqual(before);
+  expect(f.evidence().exit).toBe(0);
+  const pending = await f.snapshot();
+  const noReservation = {
+    transition: "settle",
+    expectRevision: 1,
+    result: "PASS",
+  };
+  refuses(f.evidence(noReservation), 6, "INPUT_INVALID");
+  expect(await f.snapshot()).toEqual(pending);
 });
 
 async function ownerRefusesInvalidEvidence() {

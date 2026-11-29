@@ -25,7 +25,14 @@ function unchanged(code: string, run: () => unknown) {
   expect(f.snapshot()).toEqual(before);
 }
 
-test.each(["A", "B"])("B9 %s loses the stale CAS", async (first) => {
+const races = [
+  ["A", 0],
+  ["B", 0],
+  ["A", 1],
+  ["B", 1],
+] as const;
+test.each(races)("B9 %s loses at revision %i", async (first, revision) => {
+  if (revision > 0) expect(f.call().revision).toBe(revision);
   const before = f.snapshot();
   const caller = f.client(first),
     peer = f.client(first === "A" ? "B" : "A");
@@ -38,23 +45,36 @@ test.each(["A", "B"])("B9 %s loses the stale CAS", async (first) => {
       { key: subject, expectRevision: 1 },
       { key: fixture.global, expectRevision: 0 },
     ];
-    expect(args[2]).toEqual({ subject, expectRevision: 0, readSet });
+    expect(args[2]).toEqual({ subject, expectRevision: revision, readSet });
     committed = peer.put(...structuredClone(args));
     attempts += 2;
     return caller.put(...args);
   };
-  const seen = fixture.errorCode(() => f.call({}, { ...caller, put }));
+  const input = revision === 0 ? {} : settle;
+  const seen = fixture.errorCode(() => f.call(input, { ...caller, put }));
   expect(seen).toBe("REVISION_CONFLICT");
   expect(attempts).toBe(2);
-  expect(committed?.revision).toBe(1);
-  expect(committed?.value).toMatchObject(fixture.reserved);
+  const value =
+    revision === 0
+      ? fixture.reserved
+      : { ...fixture.reserved, phase: "settled", result: settle.result };
+  expect(committed?.revision).toBe(revision + 1);
+  expect(committed?.value).toMatchObject(value);
   const after = f.snapshot();
-  expect(after.records).toHaveLength(before.records.length + 1);
+  expect(after.records).toHaveLength(
+    before.records.length + Number(revision === 0),
+  );
   expect(after.events).toHaveLength(before.events.length + 1);
+  const evidenceEvents = after.events.filter(({ key }) => key === fixture.key);
+  expect(evidenceEvents.map((event) => event.revision)).toEqual(
+    revision === 0 ? [1] : [1, 2],
+  );
   fixture.expectUnrelated(after, before);
   await f.reopen();
   expect(f.read()).toEqual(committed);
-  unchanged("INPUT_CONFLICT", () => f.call({ expectRevision: 1 }));
+  if (revision === 0)
+    unchanged("INPUT_CONFLICT", () => f.call({ expectRevision: 1 }));
+  else unchanged("REVISION_CONFLICT", () => f.call(settle));
 });
 
 test("B4/B5 a released lease, stale generation and expired replacement refuse", () => {
@@ -69,7 +89,7 @@ test("B4/B5 a released lease, stale generation and expired replacement refuse", 
 });
 
 const faults = {
-  generation() {
+  generation: () => {
     f.release();
     f.reacquire();
   },
@@ -81,19 +101,55 @@ const faults = {
       withoutReceipt: "fixture",
     }),
 };
-const changes = Object.entries(faults);
-test.each(changes)("B5/B7/B8 %s at put", (fault, inject) => {
+const changes = [
+  ["generation", faults.generation, "LEASE_STALE"],
+  ["stop", faults.stop, "REVISION_CONFLICT"],
+  ["close", faults.close, "REVISION_CONFLICT"],
+  ["expiry", () => f.advance(86_400_000), "LEASE_EXPIRED"],
+  ["release", () => f.release(), "LEASE_NOT_HELD"],
+  ["existing stop", faults.stop, "REVISION_CONFLICT"],
+] as const;
+test.each(changes)("B5/B7/B8 %s at put", (fault, inject, code) => {
+  const running =
+    fault === "existing stop"
+      ? f.seed(fixture.global, { stopped: {} })
+      : undefined;
   const state = f.client("attempt");
   let changed: ReturnType<typeof f.snapshot> | undefined;
   const put = (...args: Put) => {
+    if (running) {
+      expect(running.revision).toBe(1);
+      expect(args[2].readSet).toContainEqual({
+        key: fixture.global,
+        expectRevision: 1,
+      });
+    }
     inject();
     changed = f.snapshot();
     return state.put(...args);
   };
-  const code = fault === "generation" ? "LEASE_STALE" : "REVISION_CONFLICT";
   expect(fixture.errorCode(() => f.call({}, { ...state, put }))).toBe(code);
   expect(changed).toBeDefined();
   expect(f.snapshot()).toEqual(changed!);
+});
+
+const outcomes = ["accepted", "refused"];
+test.each(outcomes)("Registry lock spans %s owner put", (outcome) => {
+  const state = f.client("registry");
+  const put = (...args: Put) => {
+    expect(f.registryLocked()).toBe(true);
+    if (outcome === "refused") faults.stop();
+    try {
+      return state.put(...args);
+    } finally {
+      expect(f.registryLocked()).toBe(true);
+    }
+  };
+  const run = () => f.call({}, { ...state, put });
+  if (outcome === "refused")
+    expect(fixture.errorCode(run)).toBe("REVISION_CONFLICT");
+  else expect(run().revision).toBe(1);
+  expect(f.registryLocked()).toBe(false);
 });
 
 test("P1 reserve and settle bind admission to the owner's generation", () => {
@@ -128,7 +184,9 @@ test("B7 disabled, frozen and unreadable policies refuse", () => {
   unchanged("UNAVAILABLE", () => f.call({}, { ...state, get }));
 });
 
-const loss = ["lost reply", "readback"];
+const loss = ["lost reply", "readback", "altered readback"];
+const changedHead = { head: "b".repeat(40) };
+const changedKind = { kind: "ci-observe" };
 test.each(loss)("B10/B14 pending after %s", async (fault) => {
   const state = f.client(fault);
   let accepted: StateRecord | undefined;
@@ -142,22 +200,28 @@ test.each(loss)("B10/B14 pending after %s", async (fault) => {
     if (fault === "lost reply") throw new Error(fault);
     return accepted;
   };
-  const get = (key: string) =>
-    key === accepted?.key ? undefined : state.get(key);
+  const get = (key: string) => {
+    if (key !== accepted?.key) return state.get(key);
+    if (fault !== "altered readback") return undefined;
+    const value = { ...(accepted.value as Data), ...changedHead };
+    return { ...accepted, value };
+  };
   const run = () => f.call({}, { ...state, put, get });
   if (fault === "lost reply") expect(run).toThrow(fault);
   else expect(fixture.errorCode(run)).toBe("INTERNAL");
   const saved = f.read();
+  expect(saved).toEqual(accepted);
   expect(saved?.revision).toBe(1);
   expect(saved?.value).toMatchObject({ phase: "reserved", actions: 1 });
   await f.reopen();
   unchanged("REVISION_CONFLICT", () => f.call());
-  const different = {
-    expectRevision: 1,
-    kind: "ci-observe",
-    head: "b".repeat(40),
-  };
-  unchanged("INPUT_CONFLICT", () => f.call(different));
+  for (const change of [
+    {},
+    changedHead,
+    changedKind,
+    { ...changedHead, ...changedKind },
+  ])
+    unchanged("INPUT_CONFLICT", () => f.call({ expectRevision: 1, ...change }));
   faults.generation();
   unchanged("INPUT_CONFLICT", () => f.call({ expectRevision: 1 }));
   expect(f.read()).toEqual(saved);

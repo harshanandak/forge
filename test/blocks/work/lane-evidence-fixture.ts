@@ -97,8 +97,8 @@ export function errorCode(run: () => unknown) {
 }
 export function expectUnrelated(after: Store, before: Store) {
   const keep = (row: { key: string }) => row.key !== key;
-  expect(after.records.filter(keep)).toEqual([...before.records]);
-  expect(after.events.filter(keep)).toEqual([...before.events]);
+  expect(after.records.filter(keep)).toEqual(before.records.filter(keep));
+  expect(after.events.filter(keep)).toEqual(before.events.filter(keep));
   expect(after.leases).toEqual(before.leases);
   expect(after.requests).toEqual(before.requests);
 }
@@ -124,7 +124,10 @@ export async function evidenceFixture() {
     locked = false;
   };
   const files = {
-    read: () => JSON.stringify(lanes),
+    read() {
+      expect(locked).toBe(true);
+      return JSON.stringify(lanes);
+    },
     lock(paths: string[]) {
       expect(paths).toEqual(["forge-lanes-registry.lock"]);
       expect(locked).toBe(false);
@@ -170,6 +173,7 @@ export async function evidenceFixture() {
     seed,
     read: () => db.owner.get(ns, key),
     registry: (next: typeof lanes) => (lanes = next),
+    registryLocked: () => locked,
     release: () => db.owner.release(ns, lease),
     reacquire: () => (lease = acquire("second")),
     advance: (ms: number) => (time += ms),
