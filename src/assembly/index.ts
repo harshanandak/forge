@@ -59,11 +59,7 @@ import {
   validateInvocationRequest,
   validateLeaseRecord,
 } from "../generated/validators.ts";
-import {
-  cliOperation,
-  explicitlySelected,
-  type McpCandidate,
-} from "../contract/mcp.ts";
+import { cliOperation, type McpCandidate } from "../contract/mcp.ts";
 import type {
   Actor,
   BlockSource,
@@ -86,6 +82,7 @@ import { discoveryOperations } from "../generated/core-discovery.ts";
 import { createStateClient } from "./state-client.ts";
 import { selectStateNamespace } from "./state-namespace.ts";
 import {
+  exposesReport,
   isReportFiling,
   privateReportResult,
   REPORT_ACTOR,
@@ -1139,6 +1136,7 @@ export async function createAssembly(
     candidates: readonly McpCandidate[];
     unavailable: readonly UnavailableBlock[];
     reportReservations: ReturnType<typeof reserveConfiguredReports>;
+    defaultReportError: ForgeError | undefined;
     problems: readonly string[];
   } {
     const recoverReport = reportMode === "recover";
@@ -1212,6 +1210,7 @@ export async function createAssembly(
       version,
     );
     const nounOwners = new Map<string, string[]>();
+    let unreadableBlock: string | undefined;
     for (const [name, instance] of Object.entries(reservationBlocks)) {
       if (instance.enabled === false) continue;
       try {
@@ -1244,6 +1243,7 @@ export async function createAssembly(
             manifest,
             instance.rename,
           );
+        else if (!fallback) unreadableBlock ??= name;
       }
     }
     const defaultReport =
@@ -1251,7 +1251,16 @@ export async function createAssembly(
       firstPartyBlocks[REPORT_SOURCE.builtin] !== undefined &&
       reportReservations.size === 0 &&
       (!configuredShow || show.valid);
-    if (defaultReport)
+    const defaultReportError =
+      defaultReport && unreadableBlock !== undefined
+        ? configError(
+            [
+              `Cannot verify report ownership while the manifest for configured block "${unreadableBlock}" is unavailable. Restore its source or disable that block in .forge/config.yaml.`,
+            ],
+            "PROVIDER_MISSING",
+          )
+        : undefined;
+    if (defaultReport && defaultReportError === undefined)
       document = {
         ...document,
         blocks: { ...document.blocks, report: { source: REPORT_SOURCE } },
@@ -1438,6 +1447,7 @@ export async function createAssembly(
       ),
       unavailable,
       reportReservations,
+      defaultReportError,
       problems: [
         ...show.problems,
         ...unavailable.map((block) =>
@@ -1528,6 +1538,8 @@ export async function createAssembly(
           mcp ? mcpConfig(call) : undefined,
           !mcp && op === REPORT_OP ? "recover" : "default",
         );
+      if (op === REPORT_OP && current.defaultReportError)
+        return current.defaultReportError;
       if (
         configOperationNames.has(op) ||
         [grantCandidate, ...discoveryOperations, ...current.candidates].some(
@@ -1681,14 +1693,7 @@ export async function createAssembly(
               );
           const target = current.candidates.find(({ op }) => op === request.op);
           if (isReportFiling(target)) {
-            if (
-              mcp &&
-              (current.document.mcp?.readOnly ||
-                !explicitlySelected(
-                  request.op,
-                  current.document.mcp?.expose ?? [],
-                ))
-            )
+            if (mcp && !exposesReport(request.op, current.document.mcp))
               refuse("UNKNOWN_COMMAND", "Operation is not exposed");
             const result = await direct.invoke(
               call,
@@ -3086,7 +3091,10 @@ export async function createAssembly(
         );
         const { renderSkillCatalog } = await loadSkills();
         const files = renderSkillCatalog(
-          candidates,
+          candidates.filter(
+            (entry) =>
+              !isReportFiling(entry) || exposesReport(entry.op, document.mcp),
+          ),
           document.mcp?.toolPrefix,
           templateSkillsFor(call, show),
         );

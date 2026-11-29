@@ -1,8 +1,8 @@
 import { homedir, userInfo } from "node:os";
 import { basename } from "node:path";
 import type { ReportHost } from "../blocks/report/types.ts";
-import type { McpCandidate } from "../contract/mcp.ts";
-import type { Actor, ResultEnvelope } from "../generated/types.ts";
+import { explicitlySelected, type McpCandidate } from "../contract/mcp.ts";
+import type { Actor, McpExposure, ResultEnvelope } from "../generated/types.ts";
 import { version } from "../version.ts";
 import { readProjectManifest } from "./project-manifest.ts";
 
@@ -20,6 +20,16 @@ export function isReportFiling(
     entry?.builtin === true &&
     entry.blockId === REPORT_SOURCE.builtin &&
     entry.declaredOp === REPORT_OP
+  );
+}
+
+export function exposesReport(
+  op: string,
+  exposure: McpExposure | undefined,
+): boolean {
+  return (
+    exposure?.readOnly !== true &&
+    explicitlySelected(op, exposure?.expose ?? [])
   );
 }
 

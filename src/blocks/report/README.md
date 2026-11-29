@@ -23,9 +23,9 @@ backward. The reply contains the fingerprint, count, and unpromoted status.
 ## Device state
 
 Built-in reports are stored in the device namespace `~builtin/forge-report-v1`.
-An admitted path or package copy of `forge/report` uses its captured digest
-to select its own namespace. Existing rows in the former `forge/report`
-namespace are left in place.
+Ordinary state handlers in admitted path or package copies of `forge/report` use
+their captured digest's namespace and cannot access the built-in filing host.
+Existing rows in the former `forge/report` namespace are left in place.
 
 Report context records the Forge version, operating system, and whether filing
 used the CLI or MCP. The stored summary is redacted before it is clipped. File
