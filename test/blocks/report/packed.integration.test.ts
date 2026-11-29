@@ -25,6 +25,8 @@ import {
 
 setDefaultTimeout(30_000);
 const list = { method: "tools/list", params: {} };
+const tools = (value: unknown) =>
+  (value as { tools: { name: string }[] }).tools.map(({ name }) => name);
 const tool = (name: string, args: object) => ({
   method: "tools/call",
   params: { name, arguments: args },
@@ -63,11 +65,7 @@ test("packed report access, exact namespace and private CLI and MCP outputs", as
   for (const exposure of [{}, { ...exposed, readOnly: true }]) {
     config(f, exposure);
     const refused = await f.mcp([list, discovery]);
-    expect(refused.results[0]).not.toMatchObject({
-      tools: expect.arrayContaining([
-        expect.objectContaining({ name: "report_create" }),
-      ]),
-    });
+    expect(tools(refused.results[0])).not.toContain("report_create");
     expect(mcpEnvelope(refused.results[1])).toMatchObject({
       ok: false,
       error: { code: "UNKNOWN_COMMAND" },
@@ -108,11 +106,7 @@ registerHooks({load(url, context, next) {
   const repeatedAt = start();
   const repeated = await f.mcp([list, operation]);
   expect(repeated.stderr).toBe("");
-  expect(repeated.results[0]).toMatchObject({
-    tools: expect.arrayContaining([
-      expect.objectContaining({ name: "report_create" }),
-    ]),
-  });
+  expect(tools(repeated.results[0])).toContain("report_create");
   expect(mcpEnvelope(repeated.results[1])).toMatchObject({
     ok: true,
     result: { fingerprint, count: 2 },
