@@ -492,7 +492,7 @@ test("a submodule keeps its own authority and refuses writes from its linked wor
         "add",
         "--quiet",
         library,
-        "sub",
+        "sub#one",
       ],
       ["add", "-A"],
       ["commit", "--quiet", "-m", "fixture"],
@@ -510,7 +510,10 @@ test("a submodule keeps its own authority and refuses writes from its linked wor
       ),
     ).toBe(0);
     expect(cloudBinding(linked, s.home)).toEqual(BOUND);
-    const submodule = join(linked, "sub");
+    const submodule = join(linked, "sub#one");
+    expect(
+      fs.readFileSync(join(adminDirectory(submodule), "config"), "utf8"),
+    ).toMatch(/worktree\s*=\s*"[^"]*sub#one"/);
     expect(cloudBinding(submodule, s.home)).toEqual({
       kind: "unbound",
     });
@@ -675,11 +678,14 @@ for (const kind of [
   "foreign checkout",
   "project junction",
   "bare common",
+  "inline bare common",
+  "inline redirected checkout",
   "broken backlink",
 ] as const)
   test(`a native write refuses ${kind} without opening a local store`, () =>
     boxed(async (s) => {
-      const linked = worktree(s, kind === "bare common");
+      const bare = kind.endsWith("bare common");
+      const linked = worktree(s, bare);
       let root = linked;
       if (kind === "foreign checkout" || kind === "project junction") {
         root = join(linked, "component");
@@ -700,7 +706,15 @@ for (const kind of [
         );
         if (kind === "project junction") fx.directoryLink(foreign, projected);
       }
-      if (kind === "bare common")
+      const config = join(s.root, ".git/config");
+      if (kind === "inline bare common")
+        fs.writeFileSync(
+          config,
+          "[core] bare = true\nrepositoryformatversion = 0\n[forge]\nbare = false\n",
+        );
+      if (kind === "inline redirected checkout")
+        fs.appendFileSync(config, "\n[core] worktree = ../../linked\n");
+      if (bare || kind === "inline redirected checkout")
         expect(refusal(() => cloudBinding(s.root, s.home))).toEqual(
           missingAuthority.error,
         );
@@ -716,6 +730,35 @@ for (const kind of [
           : undefined,
       );
     }));
+
+test("a native write refuses a case-only mismatch in the canonical backlink", () =>
+  boxed(async (s) => {
+    const linked = worktree(s, false);
+    const native = fs.realpathSync.native;
+    const pointer = join(native(linked), ".git");
+    const distinct = join(native(s.dir), "Linked", ".git");
+    const canonical = spyOn(fs.realpathSync, "native").mockImplementation(
+      new Proxy(native, {
+        apply(target, receiver, args: Parameters<typeof native>) {
+          return String(args[0]) === pointer
+            ? distinct
+            : Reflect.apply<
+                unknown,
+                Parameters<typeof native>,
+                ReturnType<typeof native>
+              >(target, receiver, args);
+        },
+      }),
+    );
+    try {
+      await expectNativeWriteRefusal(s, linked);
+      expect(canonical.mock.calls.some(([path]) => path === pointer)).toBe(
+        true,
+      );
+    } finally {
+      canonical.mockRestore();
+    }
+  }));
 
 const own = (s: Box) => save(s, fx.entry(NOW));
 const lapse = (s: Box) =>
