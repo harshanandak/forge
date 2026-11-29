@@ -7,6 +7,20 @@ import type { ToolEnvelope } from "../../src/contract/mcp.ts";
 export const token = TOKEN_PREFIX + "a".repeat(43);
 export const eras = ["2025-11-25", "2026-07-28"] as const;
 export type Era = (typeof eras)[number];
+export const ok = (op: string, result: unknown) =>
+  ({ op, result, ok: true, status: "OK", warnings: [] }) as const;
+export const fail = (code: string, message = code, pointer?: string) => ({
+  code,
+  message,
+  retry: "never",
+  ...(pointer === undefined ? {} : { pointer }),
+});
+export const denied = (error: ReturnType<typeof fail>, op?: string) => ({
+  ok: false,
+  status: "FAIL",
+  error,
+  ...(op === undefined ? {} : { op, warnings: [] }),
+});
 const clientInfo = { name: "fixture", version: "1" };
 
 export function rpc(

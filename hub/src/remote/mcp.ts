@@ -12,13 +12,16 @@ import {
 import { Ajv } from "@modelcontextprotocol/server/validators/ajv";
 import type { Caller } from "../contract/core.ts";
 import {
+  LIMITS,
   MCP_SERVER_NAME,
   TOOL_INPUT_SCHEMAS,
   type HelloInput,
+  type InboxInput,
+  type WaitInput,
 } from "../contract/mcp.ts";
 import type { RemoteDeps } from "../contract/runtime.ts";
 import { readBody } from "./hook-routes.ts";
-import { internalFailure, operation, refusal } from "./responses.ts";
+import { internalFailure, operation, refusal, type Call } from "./responses.ts";
 
 const noCredential = -32099;
 const messages: Readonly<Record<number, string>> = {
@@ -63,6 +66,12 @@ const rawToolParams: StandardSchemaV1<
 };
 
 type Mutable<T> = { -readonly [K in keyof T]: Mutable<T[K]> };
+const toolNames = ["hello", "inbox", "wait"] as const;
+type ToolName = (typeof toolNames)[number];
+const isToolName = (name: string): name is ToolName =>
+  toolNames.some((tool) => tool === name);
+
+const waitGraceMs = 2_000;
 
 export function mcpHandler(
   { core, log }: RemoteDeps,
@@ -70,11 +79,27 @@ export function mcpHandler(
   auth: { person(request: Request): Caller | undefined },
   make = createMcpHandler,
 ) {
-  const schema = TOOL_INPUT_SCHEMAS.hello;
-  const validate = new Ajv({ allErrors: true }).compile<HelloInput>(schema);
-  const hello = operation(log, "hub.hello", validate, (caller: Caller, value) =>
-    core.hello(caller, value),
-  );
+  const ajv = new Ajv({ allErrors: true });
+  function tool<I, O>(name: ToolName, run: Call<Caller, I, O>) {
+    const validate = ajv.compile<I>(TOOL_INPUT_SCHEMAS[name]);
+    return operation(log, `hub.${name}`, validate, run);
+  }
+  const tools = {
+    hello: tool("hello", (caller, value: HelloInput) =>
+      core.hello(caller, value),
+    ),
+    inbox: tool("inbox", (caller, value: InboxInput) =>
+      core.inbox(caller, value),
+    ),
+    wait: tool("wait", (caller, value: WaitInput, signal) => {
+      const timeout = (value.timeoutMs ?? LIMITS.waitDefaultMs) + waitGraceMs;
+      return core.wait(
+        caller,
+        value,
+        AbortSignal.any([signal, AbortSignal.timeout(timeout)]),
+      );
+    }),
+  };
   function factory({ authInfo, requestInfo }: McpRequestContext) {
     const caller = authInfo?.extra?.caller as Caller | undefined;
     if (!caller || !requestInfo)
@@ -84,20 +109,21 @@ export function mcpHandler(
       { capabilities: { tools: {} } },
     );
     server.setRequestHandler("tools/list", () => ({
-      tools: [
-        {
-          name: "hello",
+      tools: toolNames.map((name) => {
+        const schema = TOOL_INPUT_SCHEMAS[name];
+        return {
+          name,
           inputSchema: structuredClone(schema) as Mutable<typeof schema>,
           annotations: { readOnlyHint: false, destructiveHint: false },
-        },
-      ],
+        };
+      }),
     }));
     server.setRequestHandler(
       "tools/call",
       { params: rawToolParams },
       async (params, ctx) => {
         const { name, arguments: value } = params;
-        if (name !== "hello") throw new ProtocolError(-32602, "Unknown tool");
+        if (!isToolName(name)) throw new ProtocolError(-32602, "Unknown tool");
         const signal = AbortSignal.any([
           requestInfo.signal,
           shutdown,
@@ -108,7 +134,7 @@ export function mcpHandler(
           throw new ProtocolError(-32000, "Request cancelled");
         if (!current || current.tokenId !== caller.tokenId)
           throw new ProtocolError(noCredential, "Unauthenticated");
-        const result = await hello(
+        const result = await tools[name](
           caller,
           value === undefined ? {} : value,
           signal,

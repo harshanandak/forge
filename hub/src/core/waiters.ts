@@ -42,7 +42,6 @@ export function createWait(ctx: CoreContext): HubCore["wait"] {
     )
       return refused("INPUT_INVALID", "/timeoutMs");
     const end = performance.now() + timeout;
-    let next = input;
     for (;;) {
       const { promise, resolve } = Promise.withResolvers<void>();
       const wake = () => resolve();
@@ -55,20 +54,22 @@ export function createWait(ctx: CoreContext): HubCore["wait"] {
       };
       ctx.waiters.pending.add(waiter);
       try {
-        const result = delivery(ctx, caller, next, { token: true, signal });
+        const expired = performance.now() >= end;
+        const result = delivery(ctx, caller, input, {
+          token: true,
+          signal,
+          deferEmpty: !expired,
+        });
         if (!result.ok) return result;
         const { items, answers, mode } = result.value;
         const ready = items.length > 0 || answers.length > 0;
-        if (ready || signal.aborted || performance.now() >= end)
-          return {
-            ok: true,
-            value: {
-              status: ready ? "ready" : "pending",
-              items,
-              answers,
-              mode,
-            },
-          };
+        if (ready)
+          return { ok: true, value: { status: "ready", items, answers, mode } };
+        const pending = {
+          ok: true,
+          value: { status: "pending", items, answers, mode },
+        } as const;
+        if (signal.aborted || expired) return pending;
         const timer = setTimeout(wake, end - performance.now());
         signal.addEventListener("abort", wake, { once: true });
         try {
@@ -77,7 +78,7 @@ export function createWait(ctx: CoreContext): HubCore["wait"] {
           clearTimeout(timer);
           signal.removeEventListener("abort", wake);
         }
-        next = { sessionId: input.sessionId };
+        if (signal.aborted) return pending;
       } finally {
         ctx.waiters.pending.delete(waiter);
       }

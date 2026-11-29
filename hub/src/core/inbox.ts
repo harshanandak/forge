@@ -18,8 +18,8 @@ import { byConversation } from "./thread.ts";
 export const refused = (code: HubErrorCode, pointer?: string) =>
   ({ ok: false, error: fail(code, pointer) }) as const;
 
-function acknowledge(ctx: CoreContext, session: Session, input: InboxInput) {
-  const { db, now } = ctx.deps;
+function canAcknowledge(ctx: CoreContext, session: Session, input: InboxInput) {
+  const { db } = ctx.deps;
   const { sessionId, personId, projectId } = session;
   const items = input.ackItemIds ?? [];
   const answers = input.ackAskIds ?? [];
@@ -33,22 +33,22 @@ function acknowledge(ctx: CoreContext, session: Session, input: InboxInput) {
     JOIN project_members m ON m.project_id = a.project_id AND m.person_id = a.from_person_id
     WHERE x.ask_id = ? AND a.from_session_id = ? AND a.from_person_id = ?
     AND x.delivered_at IS NOT NULL`);
-  if (
-    items.some((id) => !item.get(id, sessionId, personId, projectId ?? null)) ||
-    answers.some(
-      (id) => !ctx.store.asks || !answer.get(id, sessionId, personId),
-    )
-  )
-    return false;
-  for (const id of items)
+  return (
+    items.every((id) => item.get(id, sessionId, personId, projectId ?? null)) &&
+    answers.every((id) => ctx.store.asks && answer.get(id, sessionId, personId))
+  );
+}
+
+function acknowledge(ctx: CoreContext, input: InboxInput) {
+  const { db, now } = ctx.deps;
+  for (const id of input.ackItemIds ?? [])
     db.prepare(
       "UPDATE inbox_items SET acked_at = ? WHERE item_id = ? AND acked_at IS NULL",
     ).run(now(), id);
-  for (const id of answers)
+  for (const id of input.ackAskIds ?? [])
     db.prepare(
       "UPDATE ask_answers SET acked_at = ? WHERE ask_id = ? AND acked_at IS NULL",
     ).run(now(), id);
-  return true;
 }
 
 function itemView(
@@ -135,7 +135,7 @@ export function delivery(
   ctx: CoreContext,
   caller: Caller,
   input: InboxInput,
-  options?: { token?: boolean; signal?: AbortSignal },
+  options?: { token: true; signal?: AbortSignal; deferEmpty?: boolean },
 ): HubResult<InboxOutput> {
   const { tx, sessions, asks, credentials } = ctx.store;
   const { db, now } = ctx.deps;
@@ -149,21 +149,37 @@ export function delivery(
     if (!session) return refused("SESSION_UNKNOWN");
     if (session.personId !== caller.person.personId)
       return refused("SESSION_NOT_YOURS");
-    if (!acknowledge(ctx, session, input)) return refused("ACK_INVALID");
-    sessions.requireOwnSession(caller.person, input.sessionId);
-    if (options?.signal?.aborted)
-      return {
-        ok: true,
-        value: { items: [], answers: [], mode: session.mode, more: false },
-      };
-    const pending = sessions.outstanding(session, limit + 1);
+    const empty = {
+      ok: true,
+      value: { items: [], answers: [], mode: session.mode, more: false },
+    } as const;
+    if (options?.signal?.aborted) return empty;
+    if (!canAcknowledge(ctx, session, input)) return refused("ACK_INVALID");
+    const itemAcks = new Set(input.ackItemIds);
+    const answerAcks = new Set(input.ackAskIds);
+    const pending = sessions
+      .outstanding(session, limit + 1 + itemAcks.size)
+      .filter((item) => !itemAcks.has(item.itemId))
+      .slice(0, limit + 1);
     const fresh = sessions.deliverable(session, limit + 1 - pending.length);
+    const answerRows =
+      asks
+        ?.answerRows(session.sessionId, limit + 1 + answerAcks.size)
+        .filter(({ view }) => !answerAcks.has(view.askId)) ?? [];
+    if (
+      options?.deferEmpty &&
+      !pending.length &&
+      !fresh.length &&
+      !answerRows.length
+    )
+      return empty;
+    acknowledge(ctx, input);
+    sessions.requireOwnSession(caller.person, input.sessionId);
     const items = [...pending, ...fresh]
       .slice(0, limit)
       .map((item) =>
         itemView(ctx, item, session, item.deliveredAt !== undefined),
       );
-    const answerRows = asks?.answerRows(session.sessionId, limit + 1) ?? [];
     const answers = answerRows.slice(0, limit).map(({ view, delivered }) => {
       if (!delivered)
         db.prepare(
