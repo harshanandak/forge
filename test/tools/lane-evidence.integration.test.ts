@@ -1,4 +1,5 @@
 import * as BunTest from "bun:test";
+import { spawnSync } from "node:child_process";
 import {
   mkdtempSync,
   readFileSync,
@@ -76,15 +77,21 @@ async function setup() {
   const { issue: _issue, ...binding } = context;
   const input = { ...fixture.evidenceInput, ...binding, id, generation };
   const observer = observe();
-  function call(args: string[], who = session, probe = "0", input?: string) {
-    const env = {
-      FORGE_DEVICE_ID: "lane-step-fixture",
-      FORGE_EVIDENCE_OBSERVER_LOG: observer.log,
-      FORGE_EVIDENCE_OBSERVER_PROBE: probe,
-    };
+  const env = {
+    FORGE_DEVICE_ID: "lane-step-fixture",
+    FORGE_EVIDENCE_OBSERVER_LOG: observer.log,
+  };
+  function call(args: string[], who = session, input?: string) {
     return laneCli(root, cli.repo, args, who, env, observer.args, input);
   }
-  expect(call(["lane", "show", id], session, "1").ok).toBe(true);
+  const probe = spawnSync("node", [...observer.args, "-e", ""], {
+    cwd: cli.repo,
+    env: { ...process.env, ...env, FORGE_EVIDENCE_OBSERVER_PROBE: "1" },
+    encoding: "utf8",
+    windowsHide: true,
+    timeout: 10_000,
+  });
+  expect(probe.status, probe.stderr).toBe(0);
   expect(observer.effects()).toEqual(["node", "node"]);
   let calls = 0;
   function evidence(changes: Record<string, unknown> = {}, hook = false) {
@@ -92,7 +99,7 @@ async function setup() {
     observer.reset();
     const json = JSON.stringify({ ...input, ...changes });
     const result = hook
-      ? call(["--hook", "lane.evidence"], session, "0", json)
+      ? call(["--hook", "lane.evidence"], session, json)
       : call(["lane", "evidence", "--input", json]);
     expect(observer.effects()).toEqual([]);
     return result;
