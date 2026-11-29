@@ -59,6 +59,39 @@ const initialize = {
   params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo },
 };
 
+test("MCP startup refusal exits while the client holds stdin open", async () => {
+  const node = Bun.which("node");
+  if (!node) throw new Error("Node runtime required");
+  const root = mkdtempSync(join(tmpdir(), "forge-mcp-open-stdin-"));
+  try {
+    mkdirSync(join(root, ".forge"));
+    writeFileSync(join(root, ".forge/config.yaml"), "mcp: [");
+    const child = Bun.spawn([node, resolve("dist/bin/forge.js"), "--mcp"], {
+      cwd: root,
+      stdin: "pipe",
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: 10_000,
+      env: { ...process.env, FORGE_DEVICE_ROOT: join(root, "device") },
+    });
+    child.stdin.write(JSON.stringify(initialize) + "\n");
+    child.stdin.flush();
+    const [code, stdout, stderr] = await Promise.all([
+      child.exited,
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+    ]);
+    expect(code).toBe(1);
+    expect(stdout).toBe("");
+    expect(JSON.parse(stderr)).toMatchObject({
+      ok: false,
+      error: { code: "UNAVAILABLE" },
+    });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 30_000);
+
 for (const era of ["2025-11-25", "2026-07-28"]) {
   test(`MCP ${era} rejects non-string list cursors as invalid params`, async () => {
     const input = new PassThrough();

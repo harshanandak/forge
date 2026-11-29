@@ -70,7 +70,9 @@ test("packed report access, exact namespace and private CLI and MCP outputs", as
     expect(records(f)).toBe(false);
   }
   fs.writeFileSync(f.config, "mcp: [");
-  await expect(f.mcp([list])).rejects.toThrow(/closed during initialize/);
+  await expect(f.mcp([list])).rejects.toThrow(
+    "Packed MCP exited 1 during initialize",
+  );
   const original = config(f, exposed);
   const before = start();
   const trace = join(f.home, "providers.log");

@@ -76,8 +76,15 @@ export function packedReportFixture() {
         send({ id: requestId, ...request });
         for (;;) {
           const next = await iterator.next();
-          if (next.done)
-            throw new Error(`Packed MCP closed during ${request.method}`);
+          if (next.done) {
+            const [code, signal] = (await closed) as [
+              number | null,
+              string | null,
+            ];
+            throw new Error(
+              `Packed MCP exited ${code} during ${request.method} (signal ${signal ?? "none"})`,
+            );
+          }
           const reply = JSON.parse(next.value) as {
             id?: number;
             error?: unknown;
