@@ -26,11 +26,6 @@ const surface = (await import(
 )) as typeof import("../../src/surface/dispatch.ts");
 const repo = process.cwd();
 const root = join(repo, "..");
-const checkoutBin = join(repo, ".git");
-const checkoutGh = join(
-  checkoutBin,
-  process.platform === "win32" ? "gh.exe" : "gh",
-);
 const installedGh = realpathSync(process.execPath);
 const { fault, context, pr, generation, bucket } = JSON.parse(
   readFileSync(join(root, "consumer.json"), "utf8"),
@@ -42,6 +37,12 @@ const { fault, context, pr, generation, bucket } = JSON.parse(
   bucket: string;
 };
 const { issue, workspace, head, branch } = context;
+const checkoutBin =
+  fault === "other-gh" ? join(root, "foreign", "bin") : join(repo, ".git");
+const checkoutGh = join(
+  checkoutBin,
+  process.platform === "win32" ? "gh.exe" : "gh",
+);
 const emit = (event: string, data?: unknown) =>
   appendFileSync(
     join(root, "consumer.log"),
@@ -228,7 +229,7 @@ function observeProcess(adapter: typeof processAdapter) {
             ? {
                 kind: "resolved",
                 path:
-                  fault === "repo-gh" &&
+                  (fault === "repo-gh" || fault === "other-gh") &&
                   Object.entries(env).some(
                     ([key, value]) =>
                       key.toUpperCase() === "PATH" &&

@@ -329,42 +329,73 @@ test("ci-observe settles its last allowed call", async () => {
   });
 });
 
-test("ci-observe skips a checkout GitHub CLI in favor of the installed one", async () => {
-  const f = setup(undefined, gitFixtureDirectory("forge-ci-observe-"));
-  const checkoutBin = join(f.cli.repo, ".git");
-  const candidate = join(
-    checkoutBin,
-    process.platform === "win32" ? "gh.exe" : "gh",
-  );
-  writeFileSync(candidate, "fixture executable; run is mocked", {
-    mode: 0o755,
-  });
-  const port = createProcessPort();
-  const candidateEnv = { PATH: checkoutBin, PATHEXT: ".EXE" };
-  expect(resolveOutside(port, "gh", candidateEnv, [])).toEqual({
-    kind: "resolved",
-    path: realpathSync(candidate),
-  });
-  expect(
-    resolveOutside(port, "gh", candidateEnv, [f.cli.repo, f.context.workspace])
-      .kind,
-  ).toBe("unavailable");
-  const pathKey =
-    Object.keys(process.env).find((key) => key.toUpperCase() === "PATH") ??
-    "PATH";
-  const path = [
-    checkoutBin,
-    dirname(process.execPath),
-    process.env[pathKey],
-  ].join(delimiter);
-  const out = await f.run("repo-gh", "pass", undefined, {
-    [pathKey]: path,
-    GH_TOKEN: "fixture-auth",
-  });
-  expect(out.result.status).toBe("ci-observed");
-  expect(out.data("identity")).toHaveLength(6);
-  expect(out.data("checkout-gh")).toEqual([]);
-});
+test.each(["owning checkout", "separate checkout", "separate linked worktree"])(
+  "ci-observe skips the GitHub CLI in the %s in favor of the installed one",
+  async (kind) => {
+    const f = setup(undefined, gitFixtureDirectory("forge-ci-observe-"));
+    const foreign = kind !== "owning checkout";
+    const checkout = foreign ? join(f.cli.repo, "..", "foreign") : f.cli.repo;
+    const checkoutBin = join(checkout, foreign ? "bin" : ".git");
+    if (foreign) {
+      const linked = kind === "separate linked worktree";
+      const owner = linked ? join(checkout, "..", "foreign-owner") : checkout;
+      laneGit(["init", "--initial-branch=main", owner], f.cli.repo);
+      if (linked) {
+        laneGit(
+          [
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.test",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "Base",
+          ],
+          owner,
+        );
+        laneGit(["worktree", "add", "--detach", checkout], owner);
+      }
+      mkdirSync(checkoutBin);
+    }
+    const candidate = join(
+      checkoutBin,
+      process.platform === "win32" ? "gh.exe" : "gh",
+    );
+    writeFileSync(candidate, "fixture executable; run is mocked", {
+      mode: 0o755,
+    });
+    const port = createProcessPort();
+    const candidateEnv = { PATH: checkoutBin, PATHEXT: ".EXE" };
+    expect(resolveOutside(port, "gh", candidateEnv, [])).toEqual({
+      kind: "resolved",
+      path: realpathSync(candidate),
+    });
+    expect(resolveOutside(port, "gh", candidateEnv, [checkout]).kind).toBe(
+      "unavailable",
+    );
+    const pathKey =
+      Object.keys(process.env).find((key) => key.toUpperCase() === "PATH") ??
+      "PATH";
+    const path = [
+      checkoutBin,
+      dirname(process.execPath),
+      process.env[pathKey],
+    ].join(delimiter);
+    const out = await f.run(
+      foreign ? "other-gh" : "repo-gh",
+      "pass",
+      undefined,
+      {
+        [pathKey]: path,
+        GH_TOKEN: "fixture-auth",
+      },
+    );
+    expect(out.result.status).toBe("ci-observed");
+    expect(out.data("identity")).toHaveLength(6);
+    expect(out.data("checkout-gh")).toEqual([]);
+  },
+);
 
 test("ci-observe keeps a configured auth directory on GitHub calls only", async () => {
   const f = setup();
