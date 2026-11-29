@@ -203,10 +203,9 @@ test("H23 CLI disabled and unknown-person paths dispatch nothing", async () => {
 
 test("H23 CLI redacts output without mutating items or acknowledgements", async () => {
   const f = harness();
-  const secrets = [TOKEN_PREFIX, HOST_KEY_PREFIX]
-    .map((prefix) => prefix + "a".repeat(43))
-    .join(" ");
-  const text = secrets + " " + secrets;
+  const token = TOKEN_PREFIX + "a".repeat(43);
+  const secrets = `${token} ${HOST_KEY_PREFIX}${"a".repeat(43)}`;
+  const text = `${secrets} ${secrets} xoxb-1234567890${token} ${TOKEN_PREFIX}${token}`;
   const item = (text: string) => ({
     itemId: "itm_a",
     text,
@@ -219,7 +218,7 @@ test("H23 CLI redacts output without mutating items or acknowledgements", async 
     value: { ...output, items },
   } as unknown as ReturnType<typeof f.cliInbox>);
   const marker = "[redacted]";
-  const redacted = [item((marker + " ").repeat(4).trim()), { text: marker }];
+  const redacted = [item((marker + " ").repeat(6).trim()), { text: marker }];
   const expected = wire(ok("hub.cli-inbox", { ...output, items: redacted }));
   await f.inbox({ ack: "itm_a" }, expected);
   expect(JSON.stringify(items) === before).toBe(true);
