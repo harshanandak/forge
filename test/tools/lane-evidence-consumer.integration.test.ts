@@ -10,8 +10,11 @@ import {
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { createProcessPort } from "../../src/adapters/process/index.ts";
+import { resolveOutside } from "../../src/assembly/providers.ts";
 import type { LeaseRecord } from "../../src/generated/types.ts";
 import { laneGit } from "../blocks/l7-work/lane-repository-fixture.ts";
+import { gitFixtureDirectory } from "../fixtures/git-resolution.ts";
 import { cliFixture, expectedContext } from "./lane-step-fixture.ts";
 
 setDefaultTimeout(60_000);
@@ -23,8 +26,10 @@ afterEach(() => {
     rmSync(root, { recursive: true, force: true });
 });
 
-function setup(budgets?: object) {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "forge-ci-observe-")));
+function setup(
+  budgets?: object,
+  root = realpathSync(mkdtempSync(join(tmpdir(), "forge-ci-observe-"))),
+) {
   roots.push(root);
   const check =
     "  check:\n    source: { builtin: forge/check }\n    bind: { state: core }\n    config: { commands: {}, environment: [GH_REPO, GH_CONFIG_DIR] }\n";
@@ -325,12 +330,30 @@ test("ci-observe settles its last allowed call", async () => {
 });
 
 test("ci-observe skips a checkout GitHub CLI in favor of the installed one", async () => {
-  const f = setup();
+  const f = setup(undefined, gitFixtureDirectory("forge-ci-observe-"));
+  const checkoutBin = join(f.cli.repo, ".git");
+  const candidate = join(
+    checkoutBin,
+    process.platform === "win32" ? "gh.exe" : "gh",
+  );
+  writeFileSync(candidate, "fixture executable; run is mocked", {
+    mode: 0o755,
+  });
+  const port = createProcessPort();
+  const candidateEnv = { PATH: checkoutBin, PATHEXT: ".EXE" };
+  expect(resolveOutside(port, "gh", candidateEnv, [])).toEqual({
+    kind: "resolved",
+    path: realpathSync(candidate),
+  });
+  expect(
+    resolveOutside(port, "gh", candidateEnv, [f.cli.repo, f.context.workspace])
+      .kind,
+  ).toBe("unavailable");
   const pathKey =
     Object.keys(process.env).find((key) => key.toUpperCase() === "PATH") ??
     "PATH";
   const path = [
-    join(f.cli.repo, ".git"),
+    checkoutBin,
     dirname(process.execPath),
     process.env[pathKey],
   ].join(delimiter);

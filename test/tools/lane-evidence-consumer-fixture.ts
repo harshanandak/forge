@@ -27,7 +27,10 @@ const surface = (await import(
 const repo = process.cwd();
 const root = join(repo, "..");
 const checkoutBin = join(repo, ".git");
-const checkoutGh = join(checkoutBin, "gh");
+const checkoutGh = join(
+  checkoutBin,
+  process.platform === "win32" ? "gh.exe" : "gh",
+);
 const installedGh = realpathSync(process.execPath);
 const { fault, context, pr, generation, bucket } = JSON.parse(
   readFileSync(join(root, "consumer.json"), "utf8"),
