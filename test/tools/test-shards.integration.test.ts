@@ -14,6 +14,11 @@ import { dirname, join, posix, resolve } from "node:path";
 import { parse } from "yaml";
 import { changedPaths, scopeOf } from "../../tools/ci/change-scope.ts";
 
+const windowsAclProofFiles = [
+  "hub/test/core/windows-security.test.ts",
+  "hub/test/core/windows-security-malformed.test.ts",
+];
+
 const quotes = "\"'`";
 const readmeReference = new RegExp(
   `[${quotes}]([^${quotes}\\r\\n]*README\\.md)[${quotes}]`,
@@ -320,6 +325,8 @@ function coverShards(count: number) {
       );
     }
     const selected: string[][] = [[], [], []];
+    const paths = (text: string) =>
+      [...text.matchAll(/^SELECTED:(.+)$/gm)].map((match) => match[1]!.trim());
     for (const shard of [
       "",
       ...Array.from({ length: count }, (_, i) => `${i + 1}/${count}`),
@@ -348,10 +355,6 @@ function coverShards(count: number) {
       const unit = run("test:unit");
       const integration = run("test:integration");
       expect(integration.match(/^BUILD_ONCE\r?$/gm)).toHaveLength(1);
-      const paths = (text: string) =>
-        [...text.matchAll(/^SELECTED:(.+)$/gm)].map((match) =>
-          match[1]!.trim(),
-        );
       const groups = [
         paths(unit),
         paths(integration).filter((path) => expected[1]!.includes(path)),
@@ -370,6 +373,37 @@ function coverShards(count: number) {
         if (!shard)
           expect(groups[index]!.sort()).toEqual(expected[index]!.toSorted());
         else selected[index]!.push(...groups[index]!);
+      }
+    }
+    if (process.platform === "win32") {
+      const { jobs } = parse(
+        readFileSync(join(root, ".github/workflows/ci.yml"), "utf8"),
+      ) as { jobs: Record<string, { steps: { run?: string }[] }> };
+      const proof = jobs["hub-windows-acl"]!;
+      const proofDir = join(work, "hub-acl-proof");
+      mkdirSync(proofDir);
+      expect(
+        expected[0]!.filter((file) => !selected[0]!.includes(file)).sort(),
+      ).toEqual(windowsAclProofFiles.toSorted());
+      for (const file of windowsAclProofFiles) {
+        const step = proof.steps.find((step) =>
+          step.run?.startsWith(`bun test ${file} `),
+        );
+        expect(step?.run).toBeDefined();
+        const result = spawnSync(
+          "bash",
+          ["--noprofile", "--norc", "-eo", "pipefail", "-c", step!.run!],
+          {
+            cwd: work,
+            env: { ...process.env, RUNNER_TEMP: work.replaceAll("\\", "/") },
+            encoding: "utf8",
+            timeout: 10_000,
+          },
+        );
+        expect(result.status, result.stdout + result.stderr).toBe(0);
+        const proofPaths = paths(result.stdout);
+        expect(proofPaths).toEqual([file]);
+        selected[0]!.push(...proofPaths);
       }
     }
     for (let index = 0; index < selected.length; index++) {
