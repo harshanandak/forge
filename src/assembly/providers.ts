@@ -13,6 +13,7 @@ import { createHash, randomUUID } from "node:crypto";
 import {
   createDesktopLauncher,
   createProcessPort,
+  outsideRepository,
   processStartTime,
   ProcessSpawnError,
 } from "../adapters/process/index.ts";
@@ -398,8 +399,10 @@ export function gitCapability(
   let lexical = "";
   try {
     pin = valid(scope)
-      ? resolveOutside(executor, "git", env, roots(scope), (path) => {
-          lexical = path;
+      ? resolveOutside(executor, "git", env, roots(scope), {
+          selected(path) {
+            lexical = path;
+          },
         })
       : unavailable();
   } catch {
@@ -432,7 +435,10 @@ export function resolveOutside(
   name: string,
   env: Readonly<Record<string, string>>,
   root: string | readonly string[],
-  selected?: (lexical: string) => void,
+  options?: {
+    selected?: (lexical: string) => void;
+    rejectRepositories?: boolean;
+  },
 ): ReturnType<ProcessPort["resolve"]> {
   const pathKey =
     Object.keys(env).find((key) => key.toUpperCase() === "PATH") ?? "PATH";
@@ -444,6 +450,9 @@ export function resolveOutside(
       "Install Git outside any repository and add its absolute directory to PATH.",
   });
   const excluded: string[] = [];
+  const admitsDirectories = (...paths: string[]) =>
+    !options?.rejectRepositories ||
+    paths.every((path) => outsideRepository(path, env));
   const temps = [tmpdir()];
   for (const key of Object.keys(env))
     if (["TEMP", "TMP", "TMPDIR"].includes(key.toUpperCase()))
@@ -464,6 +473,10 @@ export function resolveOutside(
     let realDirectory: string;
     try {
       realDirectory = realpathSync(directory);
+      if (!admitsDirectories(directory, realDirectory)) {
+        reason = "Rejected PATH entry inside a repository";
+        continue;
+      }
     } catch {
       reason = `Cannot canonicalize Git PATH entry ${directory}`;
       continue;
@@ -486,6 +499,10 @@ export function resolveOutside(
     let canonical: string;
     try {
       canonical = realpathSync(found.path);
+      if (!admitsDirectories(dirname(found.path), dirname(canonical))) {
+        reason = "Rejected executable inside a repository";
+        continue;
+      }
     } catch {
       reason = `Cannot canonicalize Git candidate ${found.path}`;
       continue;
@@ -501,7 +518,7 @@ export function resolveOutside(
       continue;
     }
     // Launch the path that was checked, not the PATH entry.
-    selected?.(found.path);
+    options?.selected?.(found.path);
     return { kind: "resolved", path: canonical };
   }
   return none();

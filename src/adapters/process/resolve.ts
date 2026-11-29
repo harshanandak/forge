@@ -205,11 +205,11 @@ function searchExecutable(
 const gitPaths = new WeakMap<FileProbe, Map<Platform, ResolvedExecutable>>();
 
 /** Filesystem-only admission, including lexical ancestors of links pointing outside a checkout. */
-function outsideRepository(
+export function outsideRepository(
   directory: string,
-  platform: Platform,
-  probe: FileProbe,
   env: Readonly<Record<string, string>>,
+  platform: Platform = process.platform,
+  probe: FileProbe = realFileProbe,
 ): boolean {
   const path = pathFor(platform);
   const temporary = [
@@ -268,7 +268,7 @@ export function resolveExecutable(
       const canonical = probe.realpath(directory);
       if (
         ![path.resolve(directory), canonical].every((dir) =>
-          outsideRepository(dir, platform, probe, env),
+          outsideRepository(dir, env, platform, probe),
         )
       )
         throw new Error("repository PATH");
@@ -282,7 +282,7 @@ export function resolveExecutable(
       if (found.kind !== "resolved") continue;
       const resolved = probe.realpath(found.path);
       if (
-        !outsideRepository(path.dirname(resolved), platform, probe, env) ||
+        !outsideRepository(path.dirname(resolved), env, platform, probe) ||
         (windows && !/\.(?:exe|com)$/i.test(resolved))
       )
         throw new Error("repository or batch Git");

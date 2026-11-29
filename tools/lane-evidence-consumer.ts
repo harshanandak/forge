@@ -211,6 +211,10 @@ export async function consumeEvidence(
       ...(reservation === undefined ? {} : { reservation }),
     };
   } finally {
-    await runtime.close();
+    try {
+      await runtime.close();
+    } catch {
+      process.stderr.write("ci-observe runtime cleanup failed\n");
+    }
   }
 }

@@ -27,7 +27,7 @@ const surface = (await import(
 const repo = process.cwd();
 const root = join(repo, "..");
 const installedGh = realpathSync(process.execPath);
-const { fault, context, pr, generation, bucket } = JSON.parse(
+const scenario = JSON.parse(
   readFileSync(join(root, "consumer.json"), "utf8"),
 ) as {
   fault: string;
@@ -36,6 +36,8 @@ const { fault, context, pr, generation, bucket } = JSON.parse(
   generation: number;
   bucket: string;
 };
+const { context, pr, generation, bucket } = scenario;
+const fault = scenario.fault.replace(/^close-/, "");
 const { issue, workspace, head, branch } = context;
 const checkoutBin =
   fault === "other-gh" ? join(root, "foreign", "bin") : join(repo, ".git");
@@ -277,6 +279,22 @@ await mock.module(
   () => observedSourceProcess,
 );
 await mock.module(builtProcessUrl, () => observedBuiltProcess);
+
+if (scenario.fault !== fault) {
+  const { createAssembly, localCall } = await import("#built-assembly");
+  await mock.module("#built-assembly", () => ({
+    localCall,
+    async createAssembly(...args: Parameters<typeof createAssembly>) {
+      const opened = await createAssembly(...args);
+      const close = opened.close.bind(opened);
+      opened.close = async () => {
+        await close();
+        throw new Error("synthetic close failure");
+      };
+      return opened;
+    },
+  }));
+}
 
 let racing = false;
 let phase = "";

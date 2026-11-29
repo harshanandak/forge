@@ -47,7 +47,9 @@ export async function openStepRuntime(
     ...(config ? { GH_CONFIG_DIR: config } : {}),
   };
   const resolveGithub = () =>
-    resolveOutside(port, "gh", host, [main, workspace]);
+    resolveOutside(port, "gh", host, [main, workspace], {
+      rejectRepositories: true,
+    });
   const scopedProcess: ProcessPort = {
     ...port,
     resolve: (name, environment) =>

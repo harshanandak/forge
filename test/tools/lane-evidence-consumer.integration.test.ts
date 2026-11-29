@@ -120,7 +120,7 @@ function setup(
       .map((row) => JSON.parse(row) as { event: string; data?: unknown });
     const data = (name: string) =>
       events.filter((e) => e.event === name).map((e) => e.data);
-    return { result, exit: output.exitCode, data };
+    return { result, exit: output.exitCode, stderr: output.stderr, data };
   }
   return { cli, context, show, generation, seed, run };
 }
@@ -152,7 +152,7 @@ test.each([
   "ci-observe settles one native observation with checks %j",
   async (bucket, observation) => {
     const f = setup();
-    const out = await f.run("before-brief", bucket);
+    const out = await f.run("close-before-brief", bucket);
     expect(out.result).toEqual({
       status: "ci-observed",
       pr,
@@ -162,6 +162,7 @@ test.each([
       revision: 2,
     });
     expect(out.exit).toBe(0);
+    expect(out.stderr).toContain("ci-observe runtime cleanup failed");
     expect(out.data("pr.state")).toEqual([
       { input: { url: pr, head: f.context.head, branch: f.context.branch } },
     ]);
@@ -338,24 +339,11 @@ test.each(["owning checkout", "separate checkout", "separate linked worktree"])(
     const checkoutBin = join(checkout, foreign ? "bin" : ".git");
     if (foreign) {
       const linked = kind === "separate linked worktree";
-      const owner = linked ? join(checkout, "..", "foreign-owner") : checkout;
-      laneGit(["init", "--initial-branch=main", owner], f.cli.repo);
       if (linked) {
-        laneGit(
-          [
-            "-c",
-            "user.name=Fixture",
-            "-c",
-            "user.email=fixture@example.test",
-            "commit",
-            "--allow-empty",
-            "-m",
-            "Base",
-          ],
-          owner,
-        );
+        const owner = join(checkout, "..", "foreign-owner");
+        laneGit(["clone", "--quiet", f.cli.repo, owner], f.cli.repo);
         laneGit(["worktree", "add", "--detach", checkout], owner);
-      }
+      } else laneGit(["init", "--initial-branch=main", checkout], f.cli.repo);
       mkdirSync(checkoutBin);
     }
     const candidate = join(
@@ -547,12 +535,15 @@ test.each([
   },
 );
 
-test.each(["null", "malformed", "result-head"])(
+test.each(["close-null", "malformed", "result-head"])(
   "ci-observe leaves a pending record for %s observation",
   async (fault) => {
     const f = setup();
     const out = await f.run(fault);
     refused(out, "observe", "OBSERVATION_INVALID", "reconcile-pending");
+    expect(out.result.reservation).toBe(1);
+    if (fault === "close-null")
+      expect(out.stderr).toContain("ci-observe runtime cleanup failed");
     expect(out.data("pr.state")).toHaveLength(1);
     expect(writes(out)).toHaveLength(1);
     expect(f.show().evidence).toMatchObject({
