@@ -164,8 +164,17 @@ test(legacyCollisions, async () => {
   const f = await setup(() => {
     if (++registered === 2) admitted.resolve();
   });
+  const runWait = f.core.wait.bind(f.core);
+  const endings: ReturnType<typeof runWait>[] = [];
+  f.core.wait = (...args) => {
+    const result = runWait(...args);
+    endings.push(result);
+    return result;
+  };
   const legacy = eras[0];
-  const first = wait(f.sessionId, 1_500, "normal");
+  const wait = (sessionId: string) =>
+    f.send("wait", { sessionId, timeoutMs: 10_000 }, legacy);
+  const first = wait(f.sessionId);
   void first.catch(() => undefined);
   await wire.promptly(f.entered.promise);
   const sendB = (method: string, params?: Record<string, unknown>) =>
@@ -183,23 +192,21 @@ test(legacyCollisions, async () => {
     wire.ok("hub.inbox", { ...empty, more: false }),
   );
   expect(f.context.waiters.pending.size).toBe(1);
-  const second = wait(sessionId, 2_000, mode);
-  const both = Promise.all([first, second]);
+  const before = f.snapshot();
+  f.advance(1);
+  const both = Promise.all([first, wait(sessionId)]);
   void both.catch(() => undefined);
   await wire.promptly(admitted.promise);
   expect(f.context.waiters.pending.size).toBe(2);
   expect((await cancelLegacy(f)).status).toBe(202);
   expect(f.context.waiters.pending.size).toBe(2);
-  await wire.promptly(both);
+  const cleanup = Promise.all([f.remote.close(), both, ...endings]);
+  const [, replies] = await wire.promptly(cleanup);
+  const refusal = wire.denied(wire.fail("INPUT_INVALID"));
+  for (const reply of replies)
+    expect(await wire.json(reply, 503)).toEqual(refusal);
   expect(f.context.waiters.pending.size).toBe(0);
-
-  async function wait(sessionId: string, timeoutMs: number, mode: string) {
-    const start = performance.now();
-    const res = await f.send("wait", { sessionId, timeoutMs }, legacy);
-    const result = { status: "pending", items: [], answers: [], mode };
-    expect<unknown>(await wire.tool(res)).toEqual(wire.ok("hub.wait", result));
-    expect(performance.now() - start).toBeGreaterThanOrEqual(timeoutMs);
-  }
+  expect(f.snapshot()).toEqual(before);
 });
 
 const stopCases = ["disconnect", "shutdown", "cancel", "revoke"] as const;
