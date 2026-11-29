@@ -19,6 +19,7 @@ import * as mcp from "../../src/contract/mcp.ts";
 import type { HubDb } from "../../src/contract/runtime.ts";
 import { configFixture } from "../core/config-fixture.ts";
 import { a, b, fixture, p1 } from "../core/fixture.ts";
+import { cli } from "./hook-client-fixture.ts";
 import { create } from "./admin-fixtures.ts";
 import * as wire from "./mcp-wire.ts";
 
@@ -32,6 +33,7 @@ type Route = keyof typeof HOOK_PATHS;
 
 type Check = (hub: {
   endpoint: string;
+  settings: string;
   key: string;
   ledger: string;
   signal: AbortSignal;
@@ -102,7 +104,7 @@ async function running(kind: "host" | "token" | "chat", check: Check) {
     expect(health.status).toBe(200);
 
     const parked = () => once(lines, "line", { signal });
-    await check({ endpoint, key, ledger, signal, db, parked });
+    await check({ endpoint, key, ledger, signal, db, parked, settings });
   } finally {
     lines.close();
     service.stdin.end();
@@ -376,4 +378,56 @@ async function smoke(chat: boolean) {
 test.each(nodeModes)(
   "H1 seven tools dispatch through Node serve in %s",
   async (mode) => smoke(mode.endsWith("(chat on)")),
+);
+
+test.each(wire.eras)(
+  "H23 E5 Slack-off Node CLI message reaches real MCP in %s",
+  (era: wire.Era) =>
+    running("token", async ({ endpoint, key, signal, db, settings }) => {
+      const send = (method: string, params?: Record<string, unknown>) => {
+        const request = wire.rpc(
+          method,
+          params,
+          era,
+          key,
+          endpoint + "/mcp",
+          signal,
+        );
+        request.headers.set("host", host);
+        return fetch(request);
+      };
+      await wire.negotiate(send, era);
+      const call = wire.tools(send);
+      const hello = { host: "codex", projectId: p1 };
+      const { sessionId: target } = wire.result<mcp.HelloOutput>(
+        await call("hello", hello),
+      );
+      const hubCli = cli(settings);
+      const args = ["--person", a.personId, "--project", p1];
+      const inbox = await hubCli(["inbox", ...args]);
+      expect(inbox.status).toBe(0);
+      const from = JSON.parse(inbox.stdout) as {
+        result: { sessionId: string };
+      };
+      const text = "CLI information";
+      const to = ["--to", a.personId, "--target-session", target, "--stdin"];
+      const sent = await hubCli(
+        ["send", ...args, "--session", from.result.sessionId, ...to],
+        text,
+      );
+      expect(sent.status).toBe(0);
+      const { result } = JSON.parse(sent.stdout) as { result: mcp.SendOutput };
+      const item = {
+        ...result,
+        kind: "cli_message",
+        trust: "cli",
+        notice: mcp.CLI_MESSAGE_NOTICE,
+        text,
+      };
+      const delivered = await call("inbox", { sessionId: target });
+      const expected = { mode: "reply_only", items: [item] };
+      expect(wire.result<mcp.InboxOutput>(delivered)).toMatchObject(expected);
+      const permits = db.prepare("SELECT COUNT(*) AS count FROM permits");
+      expect(permits.get()).toEqual({ count: 0 });
+    }),
 );

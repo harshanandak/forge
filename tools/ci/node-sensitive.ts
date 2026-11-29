@@ -231,6 +231,16 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Reads the T3 wire fixture and exercises the Hub WebSocket client.",
   "hub/test/remote/hook-serve.integration.test.ts":
     "Launches the built hub on selected Node to provision credentials and exercise hooks and MCP.",
+  "hub/test/remote/pre-tool.integration.test.ts":
+    "Exercises the shipped Node pre-tool launcher and Windows paths.",
+  "hub/test/remote/session-start.integration.test.ts":
+    "Exercises the shipped Node session-start launcher.",
+  "hub/test/remote/hook-shared.test.ts":
+    "Conservatively follows the shared Node client fixture for its loopback helpers.",
+  "hub/test/remote/hook-launchers.integration.test.ts":
+    "Exercises launchers and emitted modules with selected Node.",
+  "hub/test/remote/hook-clients.integration.test.ts":
+    "Exercises real hooks and messages with the shipped Node clients.",
   "hub/test/scaffold.integration.test.ts":
     "Launches selected Node and npm on the built hub package.",
   "hub/test/node-entry.integration.test.ts":
