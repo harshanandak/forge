@@ -19,6 +19,17 @@ The server parses at most 1,000 header fields per request. The limit is fixed
 before the listener starts and cannot be changed afterwards, so the Host check
 always sees the same cutoff as the parser.
 
+## T3 final replies
+
+Set `t3.urlEnv` and `t3.tokenEnv` to environment variable names. Use a bearer
+credential with `orchestration:read` and a `wss://` URL, or `ws://` on loopback.
+Call `hello` with the configured doorbell front `threadId` and its `projectId`
+when the session has no hook binding. The reader posts final replies to Slack
+and stops when the socket closes or T3 cannot replay the saved position.
+
+The transcript stream is **unproven against a live T3 build**. The synthetic
+fixture uses protocol 2 shapes from pinned T3 source (`e70368d5`).
+
 ## Recovering inbox items after a legacy project bind
 
 If a session was bound to the wrong project before project checks were added,

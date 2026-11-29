@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { TOOL_INPUT_SCHEMAS } from "../../src/contract/mcp.ts";
-import type { T3Change, T3Fault, T3Reader } from "../../src/contract/t3.ts";
+import type { T3Change, T3Reader } from "../../src/contract/t3.ts";
 import { createT3Delivery, startT3Readers } from "../../src/core/replies.ts";
 import { createHostReply } from "../../src/core/reply.ts";
 import { createStop } from "../../src/core/stop.ts";
@@ -17,8 +17,13 @@ function event(
   sequence: number,
   type: string,
   payload: Record<string, unknown>,
+  at = 1_700_001_000_000,
 ): T3Change {
-  return { kind: "event", sequence, event: { type, threadId: front, payload } };
+  return {
+    kind: "event",
+    sequence,
+    event: { type, threadId: front, payload, at },
+  };
 }
 
 function item(
@@ -64,16 +69,8 @@ async function setup() {
       items.map((item) => item.itemId),
     );
   }
-  const dms: [string, string][] = [];
-  const chat = Object.assign(f.chat, {
-    postDirect: (id: string, text: string) => {
-      dms.push([id, text]);
-      return Promise.resolve();
-    },
-  });
   const context = {
     ...f.context,
-    chat,
     deps: { ...f.deps, config: { ...f.config, doorbells: [bell] } },
   };
   const reset = () => createT3Delivery(context, bell, source);
@@ -83,7 +80,6 @@ async function setup() {
     context,
     reset,
     owe,
-    dms,
     stop: (text: string) => stop(host, { ...binding, text }),
     answered: () => f.col("reply_owed ORDER BY rowid", "answered"),
     states: () => f.col("t3_outbox ORDER BY rowid", "state"),
@@ -191,6 +187,30 @@ test(
       expect.stringContaining("Stop answered first."),
     ]);
     expect(f.answered()).toEqual([1, 0]);
+  },
+  timeout,
+);
+
+test(
+  "T3 replay cannot attach a historical answer to a newer chat delivery",
+  async () => {
+    const f = await setup();
+    await f.owe("new question");
+    const reader = f.reset();
+    reader.accept(item(1, "old-run", "Historical answer."));
+    reader.accept(
+      event(
+        2,
+        "run.updated",
+        { id: "old-run", status: "completed" },
+        1_699_999_000_000,
+      ),
+    );
+    await reader.postPending();
+    expect(reader.cursor()).toBe(2);
+    expect(f.states()).toEqual(["no_origin"]);
+    expect(f.answered()).toEqual([0]);
+    expect(f.posts()).toEqual([]);
   },
   timeout,
 );
@@ -344,18 +364,10 @@ for (const fault of ["safe", "unknown", "crash", "ambiguous origin"] as const) {
       expect(f.posts()).toHaveLength(counts[fault]);
       if (fault === "safe") {
         expect(f.states()).toEqual(["posted"]);
-        expect(f.dms).toEqual([]);
       } else {
         expect(f.states()).toEqual([
           fault === "ambiguous origin" ? "ambiguous_origin" : "ambiguous",
         ]);
-        expect(f.dms).toEqual([
-          ["U00000001", expect.stringContaining("run-reconcile")],
-        ]);
-        expect(f.dms[0]?.[1]).toContain("Review the answer.");
-        expect(f.dms[0]?.[1]).toContain(
-          "https://app.slack.com/archives/C00000001/p",
-        );
         expect(f.answered()).toEqual(
           fault === "ambiguous origin" ? [0, 0] : [1],
         );
@@ -366,7 +378,7 @@ for (const fault of ["safe", "unknown", "crash", "ambiguous origin"] as const) {
 }
 
 test(
-  "T3 holds secret-shaped text before storage, posting or reconciliation",
+  "T3 holds secret-shaped text before storage or posting",
   async () => {
     const f = await setup();
     await f.owe("question");
@@ -380,11 +392,10 @@ test(
     expect(f.posts()).toEqual([
       expect.stringContaining("looked like it contained a secret"),
     ]);
-    expect(f.dms).toHaveLength(1);
     const traces = JSON.stringify([
+      f.rows("t3_candidates"),
       f.rows("t3_outbox"),
       f.chat.calls,
-      f.dms,
       f.logged,
     ]);
     expect(traces).not.toContain(secret);
@@ -394,117 +405,58 @@ test(
 );
 
 test(
-  "T3 snapshot records a retention gap before advancing and preserves owed work",
+  "T3 stops on a snapshot without advancing past unavailable replay",
   async () => {
     const f = await setup();
     await f.owe("question");
-    const d = f.reset();
-    d.accept(item(1, "old-run", "Cannot prove this answer."));
-    expect(d.cursor()).toBe(1);
-    f.db.exec(`CREATE TRIGGER refuse_gap BEFORE UPDATE ON t3_cursor
-    BEGIN SELECT RAISE(ABORT, 'fixture gap rollback'); END`);
-    expect(() => d.accept({ kind: "snapshot", sequence: 20 })).toThrow(
-      "fixture gap rollback",
+    const delivery = f.reset();
+    delivery.accept(item(1, "old-run", "Cannot prove this answer."));
+    expect(() => delivery.accept({ kind: "snapshot", sequence: 20 })).toThrow(
+      "T3 replay unavailable",
     );
-    expect(d.cursor()).toBe(1);
+    expect(delivery.cursor()).toBe(1);
     expect(f.states()).toEqual([]);
-    f.db.exec("DROP TRIGGER refuse_gap");
-    d.accept({ kind: "snapshot", sequence: 20 });
-    d.accept({ kind: "snapshot", sequence: 20 });
-    await d.postPending();
-    expect(d.cursor()).toBe(20);
-    expect(f.states()).toEqual(["gap"]);
-    expect(f.rows("t3_outbox", "gap_from, gap_to")).toEqual([
-      { gap_from: 2, gap_to: 20 },
-    ]);
     expect(f.answered()).toEqual([0]);
-    expect(f.dms).toEqual([["U00000001", expect.stringContaining("gap")]]);
     expect(f.posts()).toEqual([]);
   },
   timeout,
 );
 
 test(
-  "T3 reconnects from the cursor after a partial run, with one DM after grace",
+  "T3 stops on disconnect and resumes from the cursor at the next start",
   async () => {
     const f = await setup();
     await f.owe("question");
     const cursors: number[] = [];
-    const delays: number[] = [];
-    const parked = Promise.withResolvers<void>();
-    const reader: T3Reader = {
-      source,
-      async subscribe(_thread, after, signal, receive) {
-        cursors.push(after);
-        if (cursors.length === 1) {
-          await receive(item(1, "answer", "Partial.", { streaming: true }));
-          expect(f.posts()).toEqual([]);
-          return "disconnect";
-        }
-        if (cursors.length < 4) return "disconnect";
-        await receive(item(5, "answer", "Reconnected answer."));
-        await receive(terminal(8, "answer"));
-        await receive({ kind: "synchronized" });
-        parked.resolve();
-        if (!signal.aborted)
-          await new Promise<void>((resolve) =>
-            signal.addEventListener("abort", () => resolve(), { once: true }),
-          );
-        return "disconnect";
-      },
-    };
-    const close = startT3Readers(f.context, reader, (ms) => {
-      delays.push(ms);
-      if (delays.length === 2) f.advance(120_000);
-      return Promise.resolve();
-    });
-    try {
-      expect(cursors).toEqual([0]);
-      await parked.promise;
-    } finally {
-      await close();
+    for (const receives of [
+      [item(1, "answer", "Partial.", { streaming: true })],
+      [item(5, "answer", "Replayed answer."), terminal(8, "answer")],
+      [item(5, "answer", "Replayed answer."), terminal(8, "answer")],
+    ]) {
+      const finished = Promise.withResolvers<void>();
+      const reader: T3Reader = {
+        source,
+        async subscribe(_thread, after, _signal, receive) {
+          cursors.push(after);
+          try {
+            for (const event of receives) await receive(event);
+          } finally {
+            finished.resolve();
+          }
+        },
+      };
+      const close = startT3Readers(f.context, reader);
+      try {
+        expect(cursors.length).toBeGreaterThan(0);
+        await finished.promise;
+      } finally {
+        await close();
+      }
+      expect(f.posts()).toHaveLength(cursors.length === 1 ? 0 : 1);
     }
-    expect(cursors).toEqual([0, 1, 1, 1]);
-    expect(delays).toEqual([1000, 2000, 4000]);
-    expect(f.posts()).toEqual([expect.stringContaining("Reconnected answer.")]);
-    expect(f.dms).toEqual([
-      ["U00000001", expect.stringContaining("disconnect")],
-    ]);
-  },
-  timeout,
-);
-
-test.each(["auth", "protocol"] as const)(
-  "T3 %s halts retries and alerts the owner once across restart",
-  async (fault) => {
-    const f = await setup();
-    await f.owe("question");
-    let attempts = 0;
-    const reader: T3Reader = {
-      source,
-      subscribe: (): Promise<T3Fault> => {
-        attempts++;
-        return Promise.resolve(fault);
-      },
-    };
-    for (let restart = 0; restart < 2; restart++) {
-      const close = startT3Readers(f.context, reader, () => {
-        throw new Error("Fatal failure must not sleep");
-      });
-      await Promise.resolve();
-      await Promise.resolve();
-      await close();
-    }
-    expect(attempts).toBe(2);
-    expect(f.dms).toEqual([
-      [
-        "U00000001",
-        expect.stringContaining(fault === "protocol" ? "protocol 2" : "auth"),
-      ],
-    ]);
-    expect(f.reset().cursor()).toBe(0);
-    expect(f.answered()).toEqual([0]);
-    expect(f.posts()).toEqual([]);
+    expect(cursors).toEqual([0, 1, 8]);
+    expect(f.logged).toContainEqual(["t3_reader_started", undefined]);
+    expect(f.posts()).toEqual([expect.stringContaining("Replayed answer.")]);
   },
   timeout,
 );

@@ -1,24 +1,224 @@
+import { hasSecretPattern } from "../contract/errors.ts";
+import { LIMITS } from "../contract/mcp.ts";
 import type { DoorbellConfig } from "../contract/runtime.ts";
 import type { T3Change, T3Reader } from "../contract/t3.ts";
+import { unresolvedAgentPost } from "./agent-posts.ts";
 import type { CoreContext } from "./core.ts";
+import { createOwed } from "./owed.ts";
+import { createHostReply } from "./reply.ts";
+import { str } from "./thread.ts";
+
+const held =
+  "The agent's final message looked like it contained a secret and was held.";
+const terminal = /^(completed|failed|cancelled|interrupted|rolled_back)$/;
+const scope = "source_instance=? AND thread_id=?";
+const runScope = scope + " AND run_id=?";
 
 export function createT3Delivery(
-  _ctx: CoreContext,
-  _bell: DoorbellConfig,
-  _source: string,
+  ctx: CoreContext,
+  bell: DoorbellConfig,
+  source: string,
 ) {
-  return {
-    cursor: () => 0,
-    accept(_change: T3Change): void {},
-    recover(): void {},
-    postPending: () => Promise.resolve(),
-  };
+  const { db, people } = ctx.deps;
+  const { tx, guards } = ctx.store;
+  const { personId, projectId, frontThreadId } = bell;
+  const key = [JSON.stringify([source, personId, projectId]), frontThreadId];
+  const person = people.byPersonId(personId);
+  const owed = createOwed(db);
+  const reply = createHostReply(ctx);
+  const unresolved = unresolvedAgentPost(db);
+  const atCursor = db.prepare(`SELECT sequence FROM t3_cursor WHERE ${scope}`);
+  const cursor = () => Number(atCursor.get(...key)?.sequence ?? 0);
+  const advance = db.prepare(`INSERT INTO t3_cursor VALUES (?,?,?)
+    ON CONFLICT(source_instance,thread_id) DO UPDATE SET sequence=excluded.sequence`);
+  const record = db.prepare(`WITH
+    input(source,thread,run,completed,person,project,cutoff) AS (VALUES (?,?,?,?,?,?,?)),
+    answer(text) AS (SELECT coalesce((SELECT text FROM t3_candidates, input
+      WHERE source_instance=source AND thread_id=thread AND run_id=run AND completed
+        AND text<>'' ORDER BY final DESC, ordinal DESC, rowid DESC LIMIT 1),'')),
+    origins AS (SELECT c.conversation_id, c.chat_thread_id, s.session_id,
+      json_group_array(r.item_id) AS items, count(*) OVER () AS total
+      FROM reply_owed r JOIN sessions s USING (session_id)
+      JOIN conversations c ON r.conversation_id=c.conversation_id
+      CROSS JOIN input CROSS JOIN answer
+      WHERE text<>'' AND s.person_id=person AND s.thread_id=thread AND c.person_id=person
+        AND r.answered=0 AND (s.project_id IS NULL OR s.project_id=project)
+        AND (c.project_id=project OR (c.project_id IS NULL AND s.project_id=project))
+        AND r.created_at<=cutoff GROUP BY c.conversation_id,s.session_id LIMIT 1)
+    INSERT INTO t3_outbox
+    (source_instance,thread_id,run_id,destination,session_id,chat_thread,text,state,items)
+    SELECT source,thread,run,CASE WHEN total=1 THEN conversation_id ELSE '' END,
+      session_id,chat_thread_id,text,CASE WHEN text='' THEN 'no_text' WHEN total=1 THEN 'pending'
+      WHEN total>1 THEN 'ambiguous_origin' ELSE 'no_origin' END,items
+    FROM input CROSS JOIN answer LEFT JOIN origins ON true WHERE true
+    ON CONFLICT DO NOTHING`);
+  const hasRun = db.prepare(`SELECT 1 FROM t3_outbox WHERE ${runScope}`);
+  const clear = db.prepare(`DELETE FROM t3_candidates WHERE ${runScope}`);
+  const save = db.prepare(`INSERT INTO t3_candidates VALUES (?,?,?,?,?,?,?)
+    ON CONFLICT(source_instance,thread_id,run_id,item_id)
+    DO UPDATE SET final=excluded.final, ordinal=excluded.ordinal, text=excluded.text`);
+  const state = db.prepare("UPDATE t3_outbox SET state=? WHERE rowid=?");
+  const claimRow = db.prepare(
+    "UPDATE t3_outbox SET state='posting' WHERE rowid=? AND state='pending'",
+  );
+  const pending = db.prepare(`SELECT rowid AS id,* FROM t3_outbox WHERE ${scope}
+    AND state='pending' ORDER BY rowid`);
+
+  function candidate(run: string, payload: Readonly<Record<string, unknown>>) {
+    const { id, status, streaming, delivery, phase, ordinal } = payload;
+    if (typeof id !== "string" || hasSecretPattern(id)) return;
+    const final = phase === "final_answer";
+    let text = "";
+    if (
+      status === "completed" &&
+      streaming === false &&
+      delivery !== "async" &&
+      (phase === undefined || final) &&
+      typeof payload.text === "string"
+    ) {
+      const error = guards.outboundText(payload.text, "/text");
+      if (payload.held === true || error?.code === "SECRET_IN_TEXT")
+        text = held;
+      else if (!error && payload.text.trim())
+        text = payload.text.slice(0, LIMITS.replyText);
+    }
+    const order =
+      typeof ordinal === "number" && Number.isSafeInteger(ordinal)
+        ? ordinal
+        : 0;
+    save.run(...key, run, id, Number(final), order, text);
+  }
+
+  function accept(change: T3Change): void {
+    if (change.kind === "synchronized") return;
+    if (change.kind === "snapshot") throw new Error("T3 replay unavailable");
+    tx(() => {
+      const prior = cursor();
+      const seq = change.sequence;
+      if (seq <= prior) return;
+      const { type, threadId, payload, at } = change.event;
+      if (threadId !== frontThreadId) throw new Error("Wrong T3 thread");
+      const run = type === "run.updated" ? payload.id : payload.runId;
+      if (
+        typeof run === "string" &&
+        !hasSecretPattern(run) &&
+        !hasRun.get(...key, run)
+      ) {
+        if (
+          type === "turn-item.updated" &&
+          payload.type === "assistant_message"
+        )
+          candidate(run, payload);
+        if (
+          type === "run.updated" &&
+          typeof payload.status === "string" &&
+          terminal.test(payload.status)
+        ) {
+          const completed = Number(payload.status === "completed");
+          record.run(...key, run, completed, personId, projectId, at);
+          clear.run(...key, run);
+        }
+      }
+      advance.run(...key, seq);
+    });
+  }
+
+  async function postPending(): Promise<void> {
+    if (!person) return;
+    for (const row of pending.all(...key)) {
+      const id = Number(row.id);
+      const sessionId = str(row.session_id);
+      const conversationId = str(row.destination);
+      const thread = str(row.chat_thread);
+      while (ctx.threadGates.has(thread)) await ctx.threadGates.get(thread);
+      const claimed = tx(() => {
+        if (!claimRow.run(id).changes) return;
+        if (unresolved(sessionId, null)) {
+          state.run("ambiguous", id);
+          return;
+        }
+        const items = owed.claim(sessionId, conversationId, str(row.items));
+        if (items.length) return items;
+        state.run("already_answered", id);
+      });
+      if (!claimed) continue;
+      const input = { sessionId, conversationId, text: str(row.text) };
+      const result = await reply({ person, tokenId: "" }, input).catch(
+        () => undefined,
+      );
+      const retry = result?.ok === false ? result.error.retry : undefined;
+      const outcome = result?.ok
+        ? "posted"
+        : retry === "safe"
+          ? "pending"
+          : retry === "never"
+            ? "failed"
+            : "ambiguous";
+      tx(() => {
+        if (retry === "safe" || retry === "never")
+          owed.restore(sessionId, conversationId, claimed);
+        state.run(outcome, id);
+      });
+    }
+  }
+
+  const abandoned = db.prepare(`UPDATE t3_outbox SET state='ambiguous'
+    WHERE ${scope} AND state='posting'`);
+  return { cursor, accept, postPending, recover: () => abandoned.run(...key) };
 }
 
 export function startT3Readers(
-  _ctx: CoreContext,
-  _reader: T3Reader,
-  _sleep?: (ms: number, signal: AbortSignal) => Promise<void>,
+  ctx: CoreContext,
+  reader: T3Reader,
 ): () => Promise<void> {
-  return () => Promise.resolve();
+  const controller = new AbortController();
+  const { signal } = controller;
+
+  async function run(bell: DoorbellConfig) {
+    const delivery = createT3Delivery(ctx, bell, reader.source);
+    delivery.recover();
+    ctx.deps.log.info("t3_reader_started");
+    let posting: Promise<void> | undefined;
+    let retry: ReturnType<typeof setInterval> | undefined;
+    const drain = () =>
+      (posting ??= delivery.postPending().finally(() => {
+        posting = undefined;
+      }));
+
+    try {
+      await reader.subscribe(
+        bell.frontThreadId,
+        delivery.cursor(),
+        signal,
+        async (change) => {
+          if (signal.aborted) return;
+          delivery.accept(change);
+          if (
+            change.kind === "synchronized" ||
+            (change.kind === "event" && change.event.type === "run.updated")
+          )
+            await drain();
+          if (change.kind === "synchronized" && !signal.aborted)
+            retry ??= setInterval(() => {
+              void drain().catch(() =>
+                ctx.deps.log.warn("t3_reply_drain_failed"),
+              );
+            }, 30_000);
+        },
+      );
+    } finally {
+      clearInterval(retry);
+      await posting;
+    }
+  }
+
+  const tasks = ctx.deps.config.doorbells.map((bell) =>
+    run(bell).catch(() => {
+      if (!signal.aborted) ctx.deps.log.warn("t3_reader_failed");
+    }),
+  );
+  return async () => {
+    controller.abort();
+    await Promise.all(tasks);
+  };
 }

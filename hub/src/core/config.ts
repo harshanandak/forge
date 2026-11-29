@@ -186,6 +186,13 @@ function environmentName(value: unknown, at: string): string {
   return field;
 }
 
+function t3Env(value: unknown, pointer: string): `FORGE_T3_${string}` {
+  const name = string(value, pointer);
+  if (!/^FORGE_T3_[A-Za-z0-9_]+$/.test(name))
+    refuse(pointer, "Expected a FORGE_T3 environment variable name.");
+  return name as `FORGE_T3_${string}`;
+}
+
 export function loadConfig(path: string): HubConfig {
   let input: unknown;
   try {
@@ -196,7 +203,7 @@ export function loadConfig(path: string): HubConfig {
   const root = object(
     input,
     "",
-    "listen publicBaseUrl basePath allowedHosts allowedOrigins dataDir chat slack mcp hooks cli people projects doorbells",
+    "listen publicBaseUrl basePath allowedHosts allowedOrigins dataDir chat slack mcp hooks cli people projects doorbells t3",
   );
   const listen = object(root.listen, "/listen", "host port");
   const port = listen.port;
@@ -368,6 +375,11 @@ export function loadConfig(path: string): HubConfig {
     projects.map((project) => [project.projectId, project]),
   );
   const pairs = new Map<string, string>();
+  const fronts = new Map<string, string>();
+  const t3 =
+    root.t3 === undefined
+      ? undefined
+      : object(root.t3, "/t3", "urlEnv tokenEnv");
   const doorbells = items(root.doorbells, "/doorbells", (value, at) => {
     const row = object(
       value,
@@ -384,10 +396,12 @@ export function loadConfig(path: string): HubConfig {
     if (!project.memberIds.includes(personId))
       refuse(at + "/personId", "Doorbell person must be a member.");
     unique(pairs, projectId + "/" + personId, at);
+    const frontThreadId = string(row.frontThreadId, at + "/frontThreadId");
+    if (t3) unique(fronts, frontThreadId, at + "/frontThreadId");
     return {
       personId,
       projectId,
-      frontThreadId: string(row.frontThreadId, at + "/frontThreadId"),
+      frontThreadId,
       urlEnv: environmentName(row.urlEnv, at + "/urlEnv"),
       secretEnv: environmentName(row.secretEnv, at + "/secretEnv"),
     };
@@ -407,5 +421,13 @@ export function loadConfig(path: string): HubConfig {
     people,
     projects,
     doorbells,
+    ...(t3
+      ? {
+          t3: {
+            urlEnv: t3Env(t3.urlEnv, "/t3/urlEnv"),
+            tokenEnv: t3Env(t3.tokenEnv, "/t3/tokenEnv"),
+          },
+        }
+      : {}),
   };
 }

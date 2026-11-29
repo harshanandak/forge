@@ -28,6 +28,7 @@ import {
   createRemoteHandler,
   runAdminCommand,
 } from "./remote/index.ts";
+import { createT3Reader } from "./remote/t3.ts";
 import { serveHub } from "./service/serve.ts";
 import { runSetupCommand } from "./setup/index.ts";
 
@@ -295,12 +296,20 @@ async function withCore(
       secret && config.doorbells.length > 0
         ? services.createDoorbell({ config, secret, log })
         : noDoorbell;
+    const t3 =
+      config.t3 && secret && chat && selectedChatAdapter(config) === "slack"
+        ? createT3Reader(
+            secret(config.t3.urlEnv) ?? "",
+            secret(config.t3.tokenEnv) ?? "",
+          )
+        : undefined;
     const core = createHubCore({
       config,
       db,
       ...(chat === undefined ? {} : { chat }),
       people,
       doorbell,
+      ...(t3 === undefined ? {} : { t3 }),
       tracker: nullTracker,
       now: Date.now,
       log,

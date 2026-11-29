@@ -29,7 +29,7 @@ class Socket extends EventTarget {
   }
 }
 
-function transport(ticketStatus = 200, upgradeStatus = 101) {
+function transport(ticketStatus = 200) {
   const requests: {
     method: string | undefined;
     path: string;
@@ -37,11 +37,6 @@ function transport(ticketStatus = 200, upgradeStatus = 101) {
     redirect: RequestInit["redirect"];
   }[] = [];
   const opened = Promise.withResolvers<Socket>();
-  const probes: {
-    path: string;
-    protocol: string | null;
-    hasTicket: boolean;
-  }[] = [];
   const script: T3Transport = {
     fetch: (url, init) => {
       requests.push({
@@ -69,16 +64,8 @@ function transport(ticketStatus = 200, upgradeStatus = 101) {
       });
       return socket;
     },
-    probe: (url) => {
-      probes.push({
-        path: url.pathname,
-        protocol: url.searchParams.get("orchestrationProtocol"),
-        hasTicket: url.searchParams.has("wsTicket"),
-      });
-      return Promise.resolve(upgradeStatus);
-    },
   };
-  return { script, requests, opened, probes };
+  return { script, requests, opened };
 }
 
 test(
@@ -112,21 +99,20 @@ test(
           requestCompletionMarker: true,
         },
       });
-      for (const frame of frames.slice(2, -1)) socket!.frame(frame);
+      for (const frame of frames.slice(2)) socket!.frame(frame);
       await ready.promise;
       await Promise.resolve();
-      expect(seen).toEqual([
-        expect.objectContaining({
-          sequence: 5,
-          event: expect.objectContaining({ type: "turn-item.updated" }),
-        }),
-        expect.objectContaining({
-          sequence: 8,
-          event: expect.objectContaining({ type: "run.updated" }),
-        }),
-        expect.objectContaining({ sequence: 9 }),
-        expect.objectContaining({ sequence: 10 }),
-        { kind: "synchronized" },
+      const received = seen.map((change) =>
+        change.kind === "event"
+          ? [change.sequence, change.event.type]
+          : change.kind,
+      );
+      expect(received).toEqual([
+        [5, "turn-item.updated"],
+        [8, "run.updated"],
+        [9, "run.updated"],
+        [10, "run.updated"],
+        "synchronized",
       ]);
       expect(
         socket!.messages.filter(
@@ -150,47 +136,30 @@ test(
   timeout,
 );
 
-for (const status of [401, 403, 426, 502]) {
-  test(
-    "T3 classifies HTTP " + status + " without surfacing credentials",
-    async () => {
-      const f = transport(status === 426 ? 200 : status, status);
-      const open = f.script.open;
-      const reader = createT3Reader(address, token, {
-        ...f.script,
-        open(url) {
-          const socket = open(url) as Socket;
-          queueMicrotask(() => socket.dispatchEvent(new Event("error")));
-          return socket;
-        },
-      });
-      expect(reader).toBeDefined();
-      const seen: T3Change[] = [];
-      const outcome = await reader!.subscribe(
-        thread,
-        0,
-        new AbortController().signal,
-        (change) => {
-          seen.push(change);
-          return Promise.resolve();
-        },
-      );
-      expect(outcome).toBe(
-        status === 426 ? "protocol" : status === 502 ? "disconnect" : "auth",
-      );
-      expect(seen).toEqual([]);
-      expect(f.probes).toEqual(
-        status === 426
-          ? [{ path: "/ws", protocol: "2", hasTicket: false }]
-          : [],
-      );
-      const trace = JSON.stringify({ outcome, probes: f.probes, seen });
-      expect(trace).not.toContain(ticket);
-      expect(trace).not.toContain(token);
-    },
-    timeout,
-  );
-}
+test(
+  "T3 ticket refusal stops the subscription without surfacing credentials",
+  async () => {
+    const f = transport(401);
+    const reader = createT3Reader(address, token, f.script);
+    expect(reader).toBeDefined();
+    const seen: T3Change[] = [];
+    await reader!.subscribe(
+      thread,
+      0,
+      new AbortController().signal,
+      (event) => {
+        seen.push(event);
+        return Promise.resolve();
+      },
+    );
+    const trace = JSON.stringify({ requests: f.requests, seen });
+    expect(f.requests).toHaveLength(1);
+    expect(seen).toEqual([]);
+    expect(trace).not.toContain(ticket);
+    expect(trace).not.toContain(token);
+  },
+  timeout,
+);
 
 test(
   "T3 enforces TLS for non-loopback and rejects URL credentials, query and fragments",
@@ -229,6 +198,7 @@ test(
             event: {
               type: "run.updated",
               threadId: "foreign-thread",
+              occurredAt: "2023-11-14T22:30:00.000Z",
               payload: {},
             },
           },
@@ -236,7 +206,7 @@ test(
       }),
     ]) {
       const f = transport();
-      const open = f.script.open;
+      const open = f.script.open.bind(f.script);
       const reader = createT3Reader(address, token, {
         ...f.script,
         open(url) {
@@ -247,7 +217,7 @@ test(
       });
       expect(reader).toBeDefined();
       const seen: T3Change[] = [];
-      const result = await reader!.subscribe(
+      await reader!.subscribe(
         thread,
         30,
         new AbortController().signal,
@@ -256,7 +226,6 @@ test(
           return Promise.resolve();
         },
       );
-      expect(result).toBe("disconnect");
       expect(seen).toEqual([]);
     }
   },

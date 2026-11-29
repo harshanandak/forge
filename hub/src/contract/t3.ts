@@ -1,5 +1,3 @@
-export type T3Fault = "auth" | "protocol" | "disconnect";
-
 export type T3Change =
   | { readonly kind: "synchronized" }
   | { readonly kind: "snapshot"; readonly sequence: number }
@@ -8,6 +6,7 @@ export type T3Change =
       readonly sequence: number;
       readonly event: {
         readonly type: string;
+        readonly at: number;
         readonly threadId: string;
         readonly payload: Readonly<Record<string, unknown>>;
       };
@@ -20,5 +19,5 @@ export interface T3Reader {
     afterSequence: number,
     signal: AbortSignal,
     receive: (change: T3Change) => Promise<void>,
-  ): Promise<T3Fault>;
+  ): Promise<void>;
 }

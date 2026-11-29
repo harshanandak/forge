@@ -137,6 +137,8 @@ test(
   timeout,
 );
 
+const t3Tables = ["t3_candidates", "t3_cursor", "t3_outbox"];
+
 test(
   "v2 migration preserves queued and outstanding messages from another person",
   async () => {
@@ -171,7 +173,9 @@ test(
     const schema = db
       .prepare("SELECT value FROM meta WHERE key = 'schema_version'")
       .get();
-    expect(schema).toEqual({ value: "3" });
+    expect(schema).toEqual({ value: "4" });
+    for (const table of t3Tables)
+      expect(db.prepare("SELECT * FROM " + table).all()).toEqual([]);
     expect(
       db
         .prepare(
@@ -250,7 +254,7 @@ test(
     const path = await dbPath();
     const db = track(openHubDb(path));
     const oracle = track(new Database(await dbPath()));
-    createTestSchema(oracle, 3);
+    createTestSchema(oracle, 4);
     const literal = "CHECK (kind = 'Case Sensitive')";
     expect(normalizedSchema([{ sql: literal }])[0]?.sql).toBe(literal);
     const rows = normalizedSchema(db.prepare(schemaObjects).all());
@@ -259,7 +263,7 @@ test(
         oracle.query<Record<string, unknown>, []>(schemaObjects).all(),
       ),
     );
-    expect(rows.filter(({ type }) => type === "table")).toHaveLength(27);
+    expect(rows.filter(({ type }) => type === "table")).toHaveLength(30);
     const names = new Set(rows.map(({ name }) => name));
     expect(names.has("conversations_thread_person")).toBe(true);
     expect(names.has("conversations_thread")).toBe(false);
@@ -272,7 +276,7 @@ test(
     });
     expect(
       db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get(),
-    ).toEqual({ value: "3" });
+    ).toEqual({ value: "4" });
     db.exec("PRAGMA wal_autocheckpoint=0");
     seedPeopleAndProject(db);
     const leftover = await dbPath();
@@ -558,6 +562,44 @@ test(
   timeout,
 );
 
+test(
+  "v3 migration adds only T3 tables and preserves holds",
+  async () => {
+    const path = await dbPath();
+    const file = await createPrivateFile(path);
+    if (!file) throw new Error("Expected a private database fixture");
+    await file.close();
+    const previous = track(new DatabaseSync(path));
+    createTestSchema(previous, 3);
+    seedPeopleAndProject(previous);
+    previous.exec(`
+      INSERT INTO inbox_items
+        (item_id,dedupe_key,owner_person_id,kind,sender_kind,sender_person_id,sender_name,not_your_owner,text,received_at)
+      VALUES ('itm_saved','saved','per_a','chat_message','person','per_b','B',1,'saved',1);
+      INSERT INTO message_holds
+        (hold_id,item_id,version,state,owner_person_id,adapter,snapshot_text,snapshot_files_json,prompt_state,created_at,expires_at)
+      VALUES ('hold_saved','itm_saved',1,'legacy','per_a','slack','saved','[]','posted',1,2);
+    `);
+    const before = previous.prepare("SELECT * FROM people").all();
+    const holds = previous.prepare("SELECT * FROM message_holds").all();
+    const prior = normalizedSchema(previous.prepare(schemaObjects).all());
+    const names = new Set(prior.map(({ name }) => name));
+    close(previous);
+    const db = track(openHubDb(path));
+    expect(db.prepare("SELECT * FROM people").all()).toEqual(before);
+    expect(db.prepare("SELECT * FROM message_holds").all()).toEqual(holds);
+    const after = normalizedSchema(db.prepare(schemaObjects).all());
+    expect(after.filter(({ name }) => names.has(name))).toEqual(prior);
+    expect(
+      after.filter(({ name }) => !names.has(name)).map(({ name }) => name),
+    ).toEqual(t3Tables);
+    expect(
+      db.prepare("SELECT value FROM meta WHERE key='schema_version'").get(),
+    ).toEqual({ value: "4" });
+  },
+  timeout,
+);
+
 test.each([false, true])(
   "T1A-MIG2 upgrades a seeded Slack database atomically (injected failure: %s)",
   async (fail) => {
@@ -602,7 +644,7 @@ test.each([false, true])(
     expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
     expect(
       db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get(),
-    ).toEqual({ value: fail ? "1" : "3" });
+    ).toEqual({ value: fail ? "1" : "4" });
     if (fail) {
       expect(
         db

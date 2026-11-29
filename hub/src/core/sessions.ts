@@ -137,7 +137,7 @@ export function createSessionStore(deps: Deps): SessionStore {
   `);
   const byThread = db.prepare(`
     SELECT * FROM sessions WHERE person_id = ? AND thread_id = ?
-      AND host_instance_id IS NOT NULL ORDER BY last_seen_at DESC, session_id
+      ORDER BY last_seen_at DESC, session_id
   `);
   const member = db.prepare(`
     SELECT 1 FROM project_members WHERE project_id = ? AND person_id = ?
@@ -271,7 +271,7 @@ export function createSessionStore(deps: Deps): SessionStore {
         if (deps.current?.(tokenId) === false)
           return refusal("UNAUTHENTICATED");
         const { personId } = person;
-        const { sessionId, projectId, parentSessionId } = input;
+        const { sessionId, projectId, parentSessionId, threadId } = input;
         if (
           parentSessionId !== undefined &&
           (sessionId !== undefined ||
@@ -288,6 +288,23 @@ export function createSessionStore(deps: Deps): SessionStore {
             return refusal("PROJECT_UNKNOWN");
           if (!isMember(projectId, personId))
             return refusal("NOT_PROJECT_MEMBER");
+        }
+        if (threadId !== undefined) {
+          const currentProject = existing?.value.projectId;
+          const currentThread = existing?.value.threadId;
+          if (
+            (currentProject !== undefined &&
+              projectId !== undefined &&
+              currentProject !== projectId) ||
+            (currentThread !== undefined && currentThread !== threadId) ||
+            !config.doorbells.some(
+              (bell) =>
+                bell.personId === personId &&
+                bell.projectId === (projectId ?? currentProject) &&
+                bell.frontThreadId === threadId,
+            )
+          )
+            return refusal("INPUT_INVALID", "/threadId");
         }
         const fields = [parentSessionId ?? null, projectId ?? null];
         const active =
@@ -317,12 +334,19 @@ export function createSessionStore(deps: Deps): SessionStore {
         )
           recoverLegacy.run(id, personId, active.projectId, id, id);
         if (existing) touch.run(now(), projectId ?? null, active.sessionId);
+        if (threadId !== undefined)
+          db.prepare("UPDATE sessions SET thread_id=? WHERE session_id=?").run(
+            threadId,
+            id,
+          );
         const refreshed = session(active.sessionId) ?? active;
         const { unread, unreadFromOthers } = unreadCounts(refreshed);
         return ok({
           sessionId: active.sessionId,
           person: { personId, name: current.displayName },
-          bound: active.hostInstanceId !== undefined,
+          bound:
+            active.hostInstanceId !== undefined ||
+            refreshed.threadId !== undefined,
           mode: active.mode,
           unread,
           unreadFromOthers,
