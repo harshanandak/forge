@@ -215,6 +215,7 @@ export interface SendInput {
 export interface SendOutput {
   readonly itemId: string;
   readonly threadPost?: "posted" | "failed";
+  readonly holdSourceUnbound?: true;
 }
 
 export const LIMITS = {
@@ -273,6 +274,12 @@ export const SEND_POST_FAILED: HubWarning = {
   code: "SEND_POST_FAILED",
   message:
     "The message was delivered, but the visible post in the thread failed. Do not send it again.",
+};
+
+export const SEND_HOLD_SOURCE_UNBOUND: HubWarning = {
+  code: "SEND_HOLD_SOURCE_UNBOUND",
+  message:
+    "The Hub could not save the Slack source reference for approval. Keep the item ID and do not send it again.",
 };
 
 export const HUB_RULES: readonly string[] = [

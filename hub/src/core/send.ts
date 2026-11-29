@@ -1,6 +1,6 @@
 import { ChatWriteFailure } from "../contract/chat.ts";
 import type { Caller, HubCore, HubResult } from "../contract/core.ts";
-import type { Person, Session } from "../contract/domain.ts";
+import type { Conversation, Person, Session } from "../contract/domain.ts";
 import { redactSecretText } from "../contract/errors.ts";
 import { LIMITS, type SendInput } from "../contract/mcp.ts";
 import { AgentPostOutcomeError, recoverAgentPosts } from "./agent-posts.ts";
@@ -51,13 +51,18 @@ function createMessageSend(
     const { guards, sessions } = ctx.store;
     const { projectId, toPersonId, sessionId, targetSessionId, text } = input;
     const conversationId = kind === "agent" ? input.conversationId : undefined;
-    const storeItem = (owner: Person, target: Session | undefined) =>
+    const storeItem = (
+      owner: Person,
+      target: Session | undefined,
+      holdSource?: Conversation,
+    ) =>
       insertItem(ctx, {
         owner,
         sender: person,
         senderSession: { kind, sessionId },
         projectId,
         target,
+        ...(holdSource && { holdSource }),
         text: guards.storedText(text),
       });
     const result = tx(() => {
@@ -111,11 +116,14 @@ function createMessageSend(
     });
     if (!result.ok) return result;
     const { owner, target, chat, recorded } = result.value;
-    const commitItem = () =>
+    const commitItem = (holdSource?: Conversation) =>
       ctx.store.tx(() =>
         caller && !current(caller)
           ? refused("UNAUTHENTICATED")
-          : ({ ok: true, value: storeItem(owner, target) } as const),
+          : ({
+              ok: true,
+              value: storeItem(owner, target, holdSource),
+            } as const),
       );
     const deliver = async (item: ReturnType<typeof storeItem>) => {
       if (item.hold) return postPendingPrompts(ctx, [item.hold]);
@@ -156,14 +164,14 @@ function createMessageSend(
         await postLoopPause(ctx, chat);
         return refused("CONVERSATION_PAUSED");
       }
-      const committed = commitItem();
+      const committed = commitItem(chat);
       if (!committed.ok) return committed;
       const item = committed.value;
       const senderName = redactSecretText(person.displayName);
       const ownerName = redactSecretText(owner.displayName);
-      let threadPost: "posted" | "failed" = "posted";
+      let posted: Awaited<ReturnType<typeof postAgentText>> | undefined;
       try {
-        const posted = await postAgentText(ctx, {
+        posted = await postAgentText(ctx, {
           target: { kind: "thread", chatThreadId: chat.chatThreadId },
           channelId: chat.channelId,
           projectName:
@@ -177,18 +185,32 @@ function createMessageSend(
           sessionId,
           personId: person.personId,
         });
-        if (item.hold) bindHoldSource(db, item.hold, posted.ref);
-        if (posted.projected) await postLoopPause(ctx, chat);
       } catch (error) {
         if (!(
           error instanceof ChatWriteFailure ||
           error instanceof AgentPostOutcomeError
         ))
           throw error;
-        threadPost = "failed";
       }
+      let holdSourceUnbound: true | undefined;
+      if (item.hold) {
+        try {
+          bindHoldSource(db, item.hold, posted?.ref);
+        } catch {
+          holdSourceUnbound = true;
+          ctx.deps.log.warn("send_hold_source_unbound", { itemId: item.id });
+        }
+      }
+      if (posted?.projected) await postLoopPause(ctx, chat);
       await deliver(item);
-      return { ok: true, value: { itemId: item.id, threadPost } };
+      return {
+        ok: true,
+        value: {
+          itemId: item.id,
+          threadPost: posted ? "posted" : "failed",
+          ...(holdSourceUnbound && { holdSourceUnbound }),
+        },
+      };
     } finally {
       release();
     }

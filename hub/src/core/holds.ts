@@ -26,7 +26,7 @@ export const approvedItem = `(i.not_your_owner = 0 OR i.sender_person_id = i.own
   SELECT 1 FROM message_holds h WHERE h.item_id = i.item_id AND h.state IN ('approved','legacy')
 ))`;
 
-const sourceRef = (ref?: ChatMessageRef) =>
+const sourceRef = (ref?: Partial<ChatMessageRef>) =>
   [
     ref?.channelId ?? null,
     ref?.chatThreadId ?? null,
@@ -42,7 +42,7 @@ const select = `SELECT h.*,i.sender_name,i.project_id,i.conversation_id,i.target
 export function createHold(
   ctx: CoreContext,
   itemId: string,
-  source?: ChatMessageEvent,
+  source?: Partial<ChatMessageEvent>,
 ): string {
   const id = randomBytes(16).toString("hex"),
     at = ctx.deps.now();
@@ -63,7 +63,7 @@ export function createHold(
   return id;
 }
 
-export function bindHoldSource(db: HubDb, id: string, ref: ChatMessageRef) {
+export function bindHoldSource(db: HubDb, id: string, ref?: ChatMessageRef) {
   const update =
     "UPDATE message_holds SET channel_id=?,chat_thread_id=?,chat_message_id=? WHERE hold_id=?";
   db.prepare(update).run(...sourceRef(ref), id);
@@ -178,6 +178,12 @@ export async function decideHold(ctx: CoreContext, event: ChatActionEvent) {
       const row = match.get(digest, owner.personId, workspace, ...ref);
       if (!row) return;
       const kind = Number(row.expires_at) <= at ? "expired" : decision;
+      if (
+        kind === "approved" &&
+        row.chat_thread_id !== null &&
+        row.chat_message_id === null
+      )
+        return;
       const update =
         db.prepare(`UPDATE message_holds SET state=?,decided_by_person_id=?,decided_by_chat_user_id=?,decided_at=?
         WHERE hold_id=? AND state='held' AND version=? AND token_hash=?`);

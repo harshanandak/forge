@@ -96,6 +96,7 @@ export function insertItem(
     projectId?: string | undefined;
     text: string;
     event?: ChatMessageEvent;
+    holdSource?: Pick<Conversation, "channelId" | "chatThreadId">;
   },
 ) {
   const { db, now } = ctx.deps;
@@ -152,7 +153,7 @@ export function insertItem(
   const fresh = result.changes !== 0;
   const hold =
     fresh && sender.personId !== owner.personId
-      ? createHold(ctx, id, event)
+      ? createHold(ctx, id, event ?? item.holdSource)
       : undefined;
   return { id, fresh, session, hold };
 }
