@@ -177,7 +177,7 @@ test("lane evidence help explains and illustrates both transitions", () => {
     expect(text).toContain("Settle requires both and a result matching kind.");
     const { operations } = JSON.parse(
       cli(["lane", "evidence", "--help", "--json"]),
-    );
+    ) as { operations: unknown };
     expect(operations).toMatchObject([
       {
         op: "lane.evidence",
