@@ -48,6 +48,18 @@ export interface GateInput {
   /** Merge only: refuse to merge unless the gate reads this exact head. */
   readonly head?: string;
 }
+export interface PullRequestAddress {
+  readonly url: string;
+  readonly repository: string;
+  readonly number: number;
+  readonly argv: string[];
+}
+export interface PullIdentity {
+  readonly headRefOid: string;
+  readonly branch: string;
+  readonly state: "OPEN" | "CLOSED" | "MERGED";
+  readonly draft: boolean;
+}
 export interface GateResult {
   readonly verdict: "PASS" | "REFUSED";
   readonly head: string;

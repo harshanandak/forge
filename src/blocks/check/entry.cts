@@ -1,6 +1,4 @@
 import type { CryptoService, CatalogServices } from "./services.ts";
-const { pullRequestAddress, matchPullIdentity } =
-  require("./pr-address.ts") as typeof import("./pr-address.ts");
 declare const fail: (code: string, message: string) => never;
 function failure(code: string, message: string): never {
   if (typeof fail === "function") return fail(code, message);
@@ -20,6 +18,8 @@ import type {
   GateInput,
   GateResult,
   MergeResult,
+  PullIdentity,
+  PullRequestAddress,
 } from "./types.ts";
 import type { SpawnOptions } from "../../ports/process.ts";
 
@@ -1715,6 +1715,72 @@ function watchToken(text: string, decode = false): string {
   if (!decode && size) output += base[(bits << (6 - size)) & 63];
   return output;
 }
+const pullUrlPattern =
+  /^https:\/\/github\.com\/([A-Za-z0-9][A-Za-z0-9-]*\/(?!\.{1,2}\/)[A-Za-z0-9_.-]+)\/pull\/([1-9][0-9]*)(?![\s\S])/;
+const pullHeadPattern = /^[a-f0-9]{40}(?![\s\S])/;
+const pullIdentityProjection =
+  "{url:.html_url,number,baseRepo:.base.repo.full_name,headRepo:.head.repo.full_name,branch:.head.ref,head:.head.sha,state,merged,draft}";
+
+function pullRequestAddress(url: string): PullRequestAddress | undefined {
+  const parsed = url.length <= 512 ? pullUrlPattern.exec(url) : null;
+  if (!parsed) return undefined;
+  const repository = parsed[1]!;
+  const number = Number(parsed[2]);
+  if (!Number.isSafeInteger(number)) return undefined;
+  return {
+    url,
+    repository,
+    number,
+    argv: [
+      "api",
+      `repos/${repository}/pulls/${number}`,
+      "--hostname",
+      "github.com",
+      "--jq",
+      pullIdentityProjection,
+    ],
+  };
+}
+
+function matchPullIdentity(
+  address: PullRequestAddress,
+  value: unknown,
+  expected: { head?: string; branch?: string } = {},
+): PullIdentity | undefined {
+  if (!isRecord(value)) return undefined;
+  const {
+    url,
+    number,
+    baseRepo,
+    headRepo,
+    head,
+    branch,
+    state,
+    draft,
+    merged,
+  } = value;
+  if (
+    url !== address.url ||
+    number !== address.number ||
+    baseRepo !== address.repository ||
+    headRepo !== address.repository ||
+    typeof head !== "string" ||
+    !pullHeadPattern.test(head) ||
+    typeof branch !== "string" ||
+    !branch ||
+    /[\s\p{Cc}]/u.test(branch) ||
+    (expected.head !== undefined && head !== expected.head.toLowerCase()) ||
+    (expected.branch !== undefined && branch !== expected.branch) ||
+    (state !== "open" && state !== "closed") ||
+    typeof merged !== "boolean" ||
+    (merged && state !== "closed") ||
+    typeof draft !== "boolean"
+  )
+    return undefined;
+  const phase = merged ? "MERGED" : state === "closed" ? "CLOSED" : "OPEN";
+  return { headRefOid: head, branch, state: phase, draft };
+}
+
 type PrStateInput = {
   pr?: number;
   url?: string;
@@ -2276,6 +2342,8 @@ const operations = {
 };
 module.exports = {
   ...operations,
+  pullRequestAddress,
+  matchPullIdentity,
   readbackRecord,
   createCheck,
   commandArguments,
