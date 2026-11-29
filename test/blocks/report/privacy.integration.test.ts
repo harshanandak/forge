@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import {
   chmodSync,
   existsSync,
@@ -15,6 +16,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { PROJECT_MANIFEST } from "../../../src/assembly/project-manifest.ts";
+import { powerShellArgs } from "../../powershell.ts";
 import { type open, readDeviceReport, reportFixture } from "./fixtures.ts";
 import { keyFor, namespace, ok } from "./probes.ts";
 
@@ -33,26 +35,43 @@ test("default filing recovers from absent and malformed configuration without ed
   }
 }, 30_000);
 
-function denyManifestRead(path: string): () => void {
+async function withUnreadableManifest(
+  path: string,
+  prove: () => Promise<void>,
+) {
   if (process.platform !== "win32") {
     chmodSync(path, 0);
-    return () => chmodSync(path, 0o600);
+    try {
+      await prove();
+    } finally {
+      chmodSync(path, 0o600);
+    }
+    return;
   }
-  const system32 = join(process.env["SystemRoot"] ?? "C:/Windows", "System32");
-  const run = (exe: string, args: string[]) => {
-    const result = spawnSync(join(system32, exe), args, {
-      encoding: "utf8",
-      timeout: 5_000,
+  const holder = spawn(
+    "powershell.exe",
+    powerShellArgs(
+      "$held = [IO.File]::Open($env:FORGE_HELD, 'Open', 'Write', 'None'); 'ready'; [Console]::Out.Flush(); Start-Sleep -Seconds 25",
+    ),
+    {
+      env: { ...process.env, FORGE_HELD: path },
+      stdio: ["ignore", "pipe", "inherit"],
       windowsHide: true,
-    });
-    expect(result.status, exe).toBe(0);
-    return result.stdout;
-  };
-  const user = run("whoami.exe", ["/user", "/fo", "csv", "/nh"]);
-  const sid = /"(S-1-[0-9-]+)"\s*$/.exec(user)?.[1];
-  if (sid === undefined) throw Error("Cannot identify the Windows ACL trustee");
-  run("icacls.exe", [path, "/deny", "*" + sid + ":R"]);
-  return () => run("icacls.exe", [path, "/remove:d", "*" + sid]);
+    },
+  );
+  const closed = once(holder, "close");
+  try {
+    await Promise.race([
+      once(holder.stdout, "data", { signal: AbortSignal.timeout(5_000) }),
+      closed.then(() => {
+        throw Error("Manifest holder exited before it was ready");
+      }),
+    ]);
+    await prove();
+  } finally {
+    holder.kill();
+    await closed;
+  }
 }
 
 test("unsafe optional manifests leave device filing available and project writes refused", async () => {
@@ -132,16 +151,13 @@ test("unsafe optional manifests leave device filing available and project writes
   }
 
   writeFileSync(path, valid);
-  const restoreRead = denyManifestRead(path);
-  try {
-    expect(() => readFileSync(path)).toThrow(/EACCES|EPERM/);
+  await withUnreadableManifest(path, async () => {
+    expect(() => readFileSync(path)).toThrow(/EACCES|EPERM|EBUSY/);
     await f.withAssembly((assembly) =>
       prove(assembly, "unreadable file", "PROJECT_MANIFEST_UNSAFE"),
     );
-    expect(() => readFileSync(path)).toThrow(/EACCES|EPERM/);
-  } finally {
-    restoreRead();
-  }
+    expect(() => readFileSync(path)).toThrow(/EACCES|EPERM|EBUSY/);
+  });
   expect(readFileSync(path, "utf8")).toBe(valid);
   unlinkSync(path);
 
