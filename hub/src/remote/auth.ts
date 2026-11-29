@@ -1,6 +1,6 @@
 import { createHash, timingSafeEqual } from "node:crypto";
-import type { HostCaller, HubCore } from "../contract/core.ts";
-import { HOST_KEY_PATTERN } from "../contract/ids.ts";
+import type { Caller, HostCaller, HubCore } from "../contract/core.ts";
+import { HOST_KEY_PATTERN, TOKEN_PATTERN } from "../contract/ids.ts";
 import type { HashSecret } from "../contract/runtime.ts";
 
 export type CompareDigest = (presented: Buffer, stored: Buffer) => boolean;
@@ -31,6 +31,16 @@ export function authentication(
       return row;
   }
   return {
+    person(request: Request): Caller | undefined {
+      const row = lookup(
+        request,
+        TOKEN_PATTERN,
+        (hash) => core.findToken(hash),
+        (row) => row.tokenHash,
+      );
+      const person = row && core.person(row.personId);
+      if (row && person) return { person, tokenId: row.tokenId };
+    },
     host(request: Request): HostCaller | undefined {
       const row = lookup(
         request,

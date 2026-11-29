@@ -1,0 +1,73 @@
+import { expect } from "bun:test";
+import type { CallToolResult } from "@modelcontextprotocol/server";
+import { hasSecretPattern } from "../../src/contract/errors.ts";
+import { TOKEN_PREFIX } from "../../src/contract/ids.ts";
+import type { ToolEnvelope } from "../../src/contract/mcp.ts";
+
+export const token = TOKEN_PREFIX + "a".repeat(43);
+export const eras = ["2025-11-25", "2026-07-28"] as const;
+export type Era = (typeof eras)[number];
+const clientInfo = { name: "fixture", version: "1" };
+
+export function rpc(
+  method: string,
+  params: Record<string, unknown> = {},
+  era: Era = eras[1],
+  bearer = token,
+  url = "http://127.0.0.1/mcp",
+  signal?: AbortSignal,
+) {
+  const headers = new Headers({
+    "content-type": "application/json",
+    accept: "application/json, text/event-stream",
+  });
+  if (bearer) headers.set("authorization", "Bearer " + bearer);
+  if (era === eras[1]) {
+    params = {
+      ...params,
+      _meta: {
+        "io.modelcontextprotocol/protocolVersion": era,
+        "io.modelcontextprotocol/clientInfo": clientInfo,
+        "io.modelcontextprotocol/clientCapabilities": {},
+      },
+    };
+    headers.set("MCP-Protocol-Version", era);
+    headers.set("Mcp-Method", method);
+    if (typeof params.name === "string") headers.set("Mcp-Name", params.name);
+  }
+  const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method, params });
+  const init = { method: "POST", headers, body, signal: signal ?? null };
+  return new Request(url, init);
+}
+
+export async function json<T>(response: Response, status = 200): Promise<T> {
+  expect(response.status).toBe(status);
+  expect(response.headers.get("content-type")).toMatch(/^application\/json\b/);
+  const text = await response.text();
+  expect(hasSecretPattern(text)).toBe(false);
+  return JSON.parse(text) as T;
+}
+
+export async function tool(response: Response) {
+  const { result } = await json<{ result: CallToolResult }>(response);
+  const body = result.structuredContent as ToolEnvelope<unknown>;
+  const text = { type: "text", text: JSON.stringify(body) } as const;
+  expect(result.isError).toBe(!body.ok);
+  expect(result.content).toEqual([text]);
+  return body;
+}
+
+export async function negotiate(
+  send: (method: string, params?: Record<string, unknown>) => Promise<Response>,
+  era: Era,
+) {
+  const params = { protocolVersion: era, capabilities: {}, clientInfo };
+  const legacy = era === eras[0];
+  const response = legacy
+    ? await send("initialize", params)
+    : await send("server/discover");
+  const result = legacy
+    ? { protocolVersion: era }
+    : { supportedVersions: [era] };
+  expect(await json(response)).toMatchObject({ result });
+}

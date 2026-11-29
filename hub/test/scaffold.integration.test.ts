@@ -221,6 +221,7 @@ const ownFiles = [
   "dist/remote/auth.js",
   "dist/remote/hook-routes.js",
   "dist/remote/index.js",
+  "dist/remote/mcp.js",
   "dist/remote/responses.js",
   "dist/service/http.js",
   "dist/service/routes.js",

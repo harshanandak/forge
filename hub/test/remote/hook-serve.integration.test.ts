@@ -10,9 +10,16 @@ import {
   redactSecretText,
 } from "../../src/contract/errors.ts";
 import { HOOK_PATHS } from "../../src/contract/hooks.ts";
-import { HOST_KEY_PATTERN, HOST_KEY_PREFIX } from "../../src/contract/ids.ts";
+import {
+  TOKEN_PATTERN,
+  HOST_KEY_PATTERN,
+  HOST_KEY_PREFIX,
+} from "../../src/contract/ids.ts";
+import { TOOL_INPUT_SCHEMAS } from "../../src/contract/mcp.ts";
+import type { HubDb } from "../../src/contract/runtime.ts";
 import { a, fixture } from "../core/fixture.ts";
 import { create } from "./admin-fixtures.ts";
+import { eras, negotiate, json, rpc, token, tool } from "./mcp-wire.ts";
 
 setDefaultTimeout(30_000);
 const timeout = 30_000;
@@ -22,13 +29,24 @@ const bin = fileURLToPath(new URL("../../bin/forge-hub.mjs", import.meta.url));
 const observer = new URL("./serve-observer.fixture.mjs", import.meta.url).href;
 type Route = keyof typeof HOOK_PATHS;
 
-test("provisioned key reaches all three hooks through Node serve", async () => {
+type HubProbe = {
+  endpoint: string;
+  key: string;
+  ledger: string;
+  signal: AbortSignal;
+  db: HubDb;
+};
+async function running(
+  kind: "host" | "token",
+  check: (hub: HubProbe) => Promise<void>,
+) {
+  const hooks = kind === "host";
   const { config, db } = await fixture({
     basePath,
     allowedHosts: [host],
     slack: { mode: "off", buttons: false },
-    hooks: { enabled: true },
-    mcp: { enabled: false },
+    hooks: { enabled: hooks },
+    mcp: { enabled: !hooks },
     people: [a],
     projects: [],
     doorbells: [],
@@ -38,7 +56,7 @@ test("provisioned key reaches all three hooks through Node serve", async () => {
   const ledger = join(config.dataDir, "hook-calls");
   await writeFile(settings, JSON.stringify(config));
   await writeFile(ledger, "");
-  const args = [...create("host", credential), "--config", settings];
+  const args = [...create(kind, credential), "--config", settings];
   const options = { timeout, windowsHide: true };
   const created = spawnSync("node", [bin, ...args], {
     ...options,
@@ -47,8 +65,9 @@ test("provisioned key reaches all three hooks through Node serve", async () => {
   if (created.error) throw created.error;
   expect(hasSecretPattern(created.stdout + created.stderr)).toBe(false);
   expect(created.status).toBe(0);
-  const key = (await readFile(credential, "utf8")).trimEnd();
-  expect(HOST_KEY_PATTERN.test(key)).toBe(true);
+  const text = (await readFile(credential, "utf8")).trimEnd();
+  const key = hooks ? text : text.replace(/^FORGE_HUB_TOKEN=/, "");
+  expect((hooks ? HOST_KEY_PATTERN : TOKEN_PATTERN).test(key)).toBe(true);
 
   const signal = AbortSignal.timeout(timeout);
   const serve = ["--import", observer, bin, "serve", "--config", settings];
@@ -78,6 +97,19 @@ test("provisioned key reaches all three hooks through Node serve", async () => {
     });
     expect(health.status).toBe(200);
 
+    await check({ endpoint, key, ledger, signal, db });
+  } finally {
+    lines.close();
+    service.stdin.end();
+    await closed;
+  }
+  expect(service.exitCode).toBe(0);
+  if (hooks) expect(stderr.length).toBe(0);
+  else expect(hasSecretPattern(stderr)).toBe(false);
+}
+
+test("provisioned key reaches all three hooks through Node serve", async () =>
+  running("host", async ({ endpoint, key, ledger, signal, db }) => {
     const mode = { host: "claude", hostSessionId: "fixture-session" };
     const inputs = {
       session: { ...mode, source: "startup" },
@@ -130,11 +162,42 @@ test("provisioned key reaches all three hooks through Node serve", async () => {
     expect((await send("stop")).result).toEqual({ result: "skipped" });
     const expected = "hookSession\nhookMode\nhookStop\n";
     expect(await readFile(ledger, "utf8")).toBe(expected);
-  } finally {
-    lines.close();
-    service.stdin.end();
-    await closed;
-  }
-  expect(service.exitCode).toBe(0);
-  expect(stderr.length).toBe(0);
-});
+  }));
+
+test("Node serve provisions a person and dispatches only valid hello in both JSON eras", async () =>
+  running("token", async ({ endpoint, key, ledger, signal, db }) => {
+    const hello = { name: "hello", arguments: { host: "other" } };
+    for (const era of eras) {
+      const send = (method: string, params = {}, bearer = key) => {
+        const req = rpc(method, params, era, bearer, endpoint + "/mcp", signal);
+        req.headers.set("host", host);
+        return fetch(req);
+      };
+      await negotiate(send, era);
+      const listed = await send("tools/list");
+      const list = await json<{ result: { tools: unknown[] } }>(listed);
+      expect(list.result.tools).toEqual([
+        {
+          name: "hello",
+          inputSchema: TOOL_INPUT_SCHEMAS.hello,
+          annotations: { readOnlyHint: false, destructiveHint: false },
+        },
+      ]);
+      const denied = await send("tools/call", hello, token);
+      const missing = { error: { code: "UNAUTHENTICATED" } };
+      expect(await json(denied, 401)).toMatchObject(missing);
+      const invalid = await send("tools/call", { ...hello, arguments: {} });
+      const problem = { op: "hub.hello", error: { code: "INPUT_INVALID" } };
+      expect(await tool(invalid)).toMatchObject(problem);
+      const calls = era === eras[0] ? "" : "hello\n";
+      expect(await readFile(ledger, "utf8")).toBe(calls);
+      expect(await tool(await send("tools/call", hello))).toMatchObject({
+        op: "hub.hello",
+        ok: true,
+        result: { person: { personId: a.personId }, mode: "normal" },
+      });
+      expect(await readFile(ledger, "utf8")).toBe(calls + "hello\n");
+    }
+    const sessions = db.prepare("SELECT COUNT(*) AS count FROM sessions");
+    expect(sessions.get()).toEqual({ count: 2 });
+  }));
