@@ -74,8 +74,8 @@ test("MCP startup refusal exits while the client holds stdin open", async () => 
       timeout: 10_000,
       env: { ...process.env, FORGE_DEVICE_ROOT: join(root, "device") },
     });
-    child.stdin.write(JSON.stringify(initialize) + "\n");
-    child.stdin.flush();
+    await child.stdin.write(JSON.stringify(initialize) + "\n");
+    await child.stdin.flush();
     const [code, stdout, stderr] = await Promise.all([
       child.exited,
       new Response(child.stdout).text(),
