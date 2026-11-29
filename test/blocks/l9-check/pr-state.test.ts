@@ -49,7 +49,13 @@ function fixture() {
     isRequired: boolean;
     databaseId?: number;
     startedAt?: string | null;
-    checkSuite?: { workflowRun: { event: string; workflow: { name: string } } };
+    checkSuite?: {
+      app?: { slug: string };
+      workflowRun?: null | {
+        event: string;
+        workflow: { name: string; databaseId: number };
+      };
+    };
   }[] = [
     {
       __typename: "CheckRun",
@@ -328,7 +334,11 @@ test.each([false, true])(
       ...f.checks[0]!,
       startedAt: "2026-11-29T10:00:00Z",
       checkSuite: {
-        workflowRun: { event: "pull_request", workflow: { name: "CI" } },
+        app: { slug: "github-actions" },
+        workflowRun: {
+          event: "pull_request",
+          workflow: { name: "CI", databaseId: 1 },
+        },
       },
     };
     const newer = {
@@ -342,6 +352,53 @@ test.each([false, true])(
     const result = await f.readUrl();
     expect(result).toMatchObject({ verdict: "waiting", end: false });
     expect(result?.news).not.toContain("required checks passed");
+  },
+);
+
+test.each(["workflow", "app", "unknown"])(
+  "URL-addressed PR state preserves a same-name failure across %s sources",
+  async (source) => {
+    const f = fixture();
+    const older = { ...f.checks[0]!, conclusion: "FAILURE" };
+    const newer = { ...f.checks[0]!, databaseId: 2 };
+    if (source === "workflow") {
+      const app = { slug: "github-actions" };
+      const workflowRun = {
+        event: "pull_request",
+        workflow: { name: "CI", databaseId: 1 },
+      };
+      older.checkSuite = { app, workflowRun };
+      newer.checkSuite = {
+        app,
+        workflowRun: {
+          ...workflowRun,
+          workflow: { ...workflowRun.workflow, databaseId: 2 },
+        },
+      };
+    } else if (source === "app") {
+      older.checkSuite = {
+        app: { slug: "first-check-app" },
+        workflowRun: null,
+      };
+      newer.checkSuite = {
+        app: { slug: "second-check-app" },
+        workflowRun: null,
+      };
+      newer.status = "QUEUED";
+      newer.conclusion = null;
+    }
+    f.checks.splice(0, 1, older, newer);
+    const result = await f.readUrl();
+    expect(result).toMatchObject({
+      verdict: "blocked",
+      reasons: ["check failed: test"],
+      end: false,
+    });
+    const query = f.calls
+      .flatMap(({ args }) => args)
+      .find((arg) => arg.includes("statusCheckRollup"));
+    expect(query).toContain("app{slug}");
+    expect(query).toContain("workflow{databaseId}");
   },
 );
 
