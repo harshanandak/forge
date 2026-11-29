@@ -254,20 +254,15 @@ test("explicit report opt-out still reserves the noun without registering a comm
 }, 30_000);
 
 const builtinReport = { source: { builtin: "forge/report" } };
+const missingOwner = { reporter: { source: { path: "./reporter" } } };
 for (const [name, blocks, available] of [
   ["no report configured", {}, false],
   ["disabled report", { report: { ...builtinReport, enabled: false } }, false],
-  [
-    "missing manifest-only owner",
-    { reporter: { source: { path: "./reporter" } } },
-    false,
-  ],
+  ["missing manifest-only owner", missingOwner, false],
   ["explicit readable report", { report: builtinReport }, true],
 ] as const) {
   test(`invalid config with ${name} exposes only explicit filing`, async () => {
     using fixture = reportFixture();
-    const folder =
-      "reporter" in blocks ? stageDeclaredReport(fixture.root) : undefined;
     const before = JSON.stringify({
       schemaVersion: "forge.config/1",
       blocks,
@@ -275,7 +270,8 @@ for (const [name, blocks, available] of [
       mcp: { expose: ["report.create"] },
     });
     writeFileSync(fixture.config, before);
-    if (folder) rmSync(folder, { recursive: true });
+    if ("reporter" in blocks)
+      rmSync(stageDeclaredReport(fixture.root), { recursive: true });
     await fixture.withAssembly(async ({ assembly, cli, options }) => {
       const mcp = createMcpHandlers(
         assembly.mcpCatalog,

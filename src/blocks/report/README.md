@@ -5,7 +5,9 @@ configured block loses its source, the reservation lets the catalog report the
 block's existing error and point to `config.show`. Command execution still
 requires a captured, admitted block.
 
-The installed report command is available by default. The filing policy requires built-in provenance,
+The installed report command is available by default with valid or absent project
+configuration. Repair invalid configuration before using the default command.
+The filing policy requires built-in provenance,
 block id `forge/report`, and the declared operation `report.create`. A rename or
 CLI alias changes how to reach a command and carries no filing privileges.
 

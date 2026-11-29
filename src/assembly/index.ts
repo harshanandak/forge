@@ -1127,7 +1127,7 @@ export async function createAssembly(
     deviceMemory = false,
     invalidMemoryConfig = false,
     configuredShow?: ShowResult,
-    reportMode: "default" | "recover" | "configured" = "default",
+    reportMode: "default" | "configured" = "default",
   ): {
     show: ShowResult;
     document: ConfigDocument;
@@ -1139,21 +1139,15 @@ export async function createAssembly(
     defaultReportError: ForgeError | undefined;
     problems: readonly string[];
   } {
-    const recoverReport = reportMode === "recover";
     let configured: ShowResult;
     let fallback = false;
-    let recoveredBlocks: ConfigDocument["blocks"] | undefined;
     try {
+      if (invalidMemoryConfig) refuse("INPUT_INVALID", "Invalid memory config");
       configured = configuredShow ?? call.config.show();
-      if (
-        invalidMemoryConfig ||
-        ((deviceMemory || recoverReport) && !configured.valid)
-      ) {
-        recoveredBlocks = composition(configured).blocks;
+      if (deviceMemory && !configured.valid)
         refuse("INPUT_INVALID", "Invalid project config");
-      }
     } catch (error) {
-      if (!deviceMemory && !recoverReport) throw error;
+      if (!deviceMemory) throw error;
       fallback = true;
       call.inProject = false;
       const kind =
@@ -1199,8 +1193,7 @@ export async function createAssembly(
           }
         : configured;
     let document = structuredClone(composition(show));
-    const reservationBlocks = recoveredBlocks ?? document.blocks;
-    const reportReservations = reserveConfiguredReports(reservationBlocks);
+    const reportReservations = reserveConfiguredReports(document.blocks);
     const blocks = new Map<string, CapturedBlock>();
     const candidates: McpCandidate[] = [];
     const unavailable: UnavailableBlock[] = [];
@@ -1211,21 +1204,16 @@ export async function createAssembly(
     );
     const nounOwners = new Map<string, string[]>();
     let unreadableBlock: string | undefined;
-    for (const [name, instance] of Object.entries(reservationBlocks)) {
+    for (const [name, instance] of Object.entries(document.blocks)) {
       if (instance.enabled === false) continue;
       try {
-        const manifest =
-          recoveredBlocks === undefined
-            ? call.captured(instance.source).manifest
-            : readDeclaredManifest(root, instance.source);
-        if (manifest === undefined) continue;
+        const { manifest } = call.captured(instance.source);
         reserveDeclaredReports(
           reportReservations,
           name,
           manifest,
           instance.rename,
         );
-        if (recoveredBlocks !== undefined) continue;
         for (const op of Object.keys(manifest.operations)) {
           const noun = parseOperationName(op)?.noun;
           if (noun === undefined) continue;
@@ -1243,14 +1231,15 @@ export async function createAssembly(
             manifest,
             instance.rename,
           );
-        else if (!fallback) unreadableBlock ??= name;
+        else unreadableBlock ??= name;
       }
     }
     const defaultReport =
       reportMode !== "configured" &&
+      !fallback &&
+      show.valid &&
       firstPartyBlocks[REPORT_SOURCE.builtin] !== undefined &&
-      reportReservations.size === 0 &&
-      (!configuredShow || show.valid);
+      reportReservations.size === 0;
     const defaultReportError =
       defaultReport && unreadableBlock !== undefined
         ? configError(
@@ -1441,9 +1430,7 @@ export async function createAssembly(
       candidates: candidates.filter(
         (entry) =>
           executable.has(entry.op) &&
-          (!fallback ||
-            DEVICE_MEMORY_OPS.has(entry.op) ||
-            isReportFiling(entry)),
+          (!fallback || DEVICE_MEMORY_OPS.has(entry.op)),
       ),
       unavailable,
       reportReservations,
@@ -1531,13 +1518,7 @@ export async function createAssembly(
       const call = diagnostic?.call ?? callScope();
       const current =
         diagnostic?.current ??
-        snapshot(
-          call,
-          false,
-          false,
-          mcp ? mcpConfig(call) : undefined,
-          !mcp && op === REPORT_OP ? "recover" : "default",
-        );
+        snapshot(call, false, false, mcp ? mcpConfig(call) : undefined);
       if (op === REPORT_OP && current.defaultReportError)
         return current.defaultReportError;
       if (
@@ -1548,6 +1529,11 @@ export async function createAssembly(
         current.problems.length === 0
       )
         return undefined;
+      if (op === REPORT_OP && !current.show.valid)
+        return configError([
+          "Fix .forge/config.yaml before using the default report command.",
+          ...current.show.problems,
+        ]);
       // Invalid YAML can hide the whole composition; otherwise only inspect
       // configured or excluded instances, preserving their local noun renames.
       const report = current.unavailable.find(
@@ -1628,7 +1614,7 @@ export async function createAssembly(
           grantCandidate,
           ...snapshot(call, false, false, mcpConfig(call)).candidates,
         ];
-      let candidates = [...snapshot(call, true).candidates];
+      const candidates = [...snapshot(call, true).candidates];
       if (
         call.warnings.some(
           (warning) => warning.code === "PROJECT_CONFIG_UNAVAILABLE",
@@ -1636,15 +1622,9 @@ export async function createAssembly(
       ) {
         try {
           const project = snapshot(callScope([], true));
-          if (project.show.valid)
-            candidates = candidates.filter((entry) => !isReportFiling(entry));
           candidates.unshift(
             ...project.candidates.filter(
-              (entry) =>
-                !DEVICE_MEMORY_OPS.has(entry.op) &&
-                (project.show.valid ||
-                  (entry.op !== REPORT_OP &&
-                    cliOperation(entry) !== REPORT_OP)),
+              (entry) => !DEVICE_MEMORY_OPS.has(entry.op),
             ),
           );
         } catch {
@@ -1684,13 +1664,7 @@ export async function createAssembly(
         if (request.op.endsWith(".create")) {
           const current = mcp
             ? snapshot(call, false, false, mcpConfig(call))
-            : snapshot(
-                call,
-                false,
-                false,
-                undefined,
-                request.op === REPORT_OP ? "recover" : "default",
-              );
+            : snapshot(call);
           const target = current.candidates.find(({ op }) => op === request.op);
           if (isReportFiling(target)) {
             if (mcp && !exposesReport(request.op, current.document.mcp))
