@@ -72,14 +72,49 @@ export async function json<T>(response: Response, status = 200): Promise<T> {
   return JSON.parse(text) as T;
 }
 
-export async function tool(response: Response) {
+export async function tool(
+  response: Response,
+  expected?: { era: Era; body: { ok: boolean } },
+) {
   const reply = await json<{ result?: CallToolResult }>(response);
   const { result } = reply;
+  if (expected) {
+    const block = result?.content?.[0];
+    const text =
+      block?.type === "text" && typeof block.text === "string"
+        ? block.text
+        : "";
+    const metadata =
+      expected.era === eras[1]
+        ? {
+            _meta: {
+              "io.modelcontextprotocol/serverInfo": {
+                name: "forge-hub",
+                version: "0.0.0",
+              },
+            },
+            resultType: "complete",
+          }
+        : {};
+    expect<unknown>(reply).toEqual({
+      jsonrpc: "2.0",
+      id: 1,
+      result: {
+        structuredContent: expected.body,
+        isError: !expected.body.ok,
+        content: [{ type: "text", text }],
+        ...metadata,
+      },
+    });
+    expect<unknown>(JSON.parse(text) as unknown).toEqual(expected.body);
+  }
   if (!result) throw new Error("MCP reply: " + JSON.stringify(reply));
   const body = result.structuredContent as ToolEnvelope<unknown>;
-  const text = { type: "text", text: JSON.stringify(body) } as const;
-  expect(result.isError).toBe(!body.ok);
-  expect(result.content).toEqual([text]);
+  if (!expected) {
+    const text = { type: "text", text: JSON.stringify(body) } as const;
+    expect(result.isError).toBe(!body.ok);
+    expect(result.content).toEqual([text]);
+  }
   return body;
 }
 

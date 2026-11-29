@@ -1,9 +1,5 @@
 import { expect, mock, setDefaultTimeout, spyOn, test } from "bun:test";
-import {
-  Server,
-  type CallToolResult,
-  type ListToolsResult,
-} from "@modelcontextprotocol/server";
+import { Server, type ListToolsResult } from "@modelcontextprotocol/server";
 import type { HubCore } from "../../src/contract/core.ts";
 import { HOST_KEY_PREFIX } from "../../src/contract/ids.ts";
 import {
@@ -85,21 +81,9 @@ function setup(era: wire.Era, settings: Partial<HubConfig> = {}) {
     names.flatMap((name) =>
       fakes[name].mock.calls.map((call) => [name, ...call]),
     );
-  return { remote, core: coreMock, call, ledger, log };
-}
-
-async function match<T extends { ok: boolean }>(response: Response, body: T) {
-  const actual = await wire.json<{ result?: CallToolResult }>(response);
-  const block = actual.result?.content?.[0];
-  const text =
-    block?.type === "text" && typeof block.text === "string" ? block.text : "";
-  const result = {
-    structuredContent: body,
-    isError: !body.ok,
-    content: [{ type: "text", text }],
-  };
-  expect<unknown>(actual).toEqual({ jsonrpc: "2.0", id: 1, result });
-  expect<unknown>(JSON.parse(text) as unknown).toEqual(body);
+  const match = <T extends { ok: boolean }>(response: Response, body: T) =>
+    wire.tool(response, { era, body });
+  return { remote, core: coreMock, call, ledger, log, match };
 }
 
 const telegram = "H1 Telegram advertises ask and report in %s";
@@ -131,12 +115,12 @@ test.each(wire.eras)(invalidInput, async (era) => {
         wire.fail("INPUT_INVALID", "INPUT_INVALID", ptr),
         `hub.${name}`,
       );
-    await match(
+    await f.match(
       await f.call(name, { ...args[name], ...change }),
       invalid(pointer),
     );
     for (const field of ["__proto__", wire.token, key])
-      await match(
+      await f.match(
         await f.call(name, { ...args[name], [field]: null }),
         invalid(""),
       );
@@ -149,7 +133,7 @@ test.each(wire.eras)(invalidInput, async (era) => {
   }
   expect(f.ledger()).toEqual([]);
   for (const name of names)
-    await match(await f.call(name), wire.ok(`hub.${name}`, outputs[name]));
+    await f.match(await f.call(name), wire.ok(`hub.${name}`, outputs[name]));
   expect<unknown>(f.ledger()).toEqual(
     names.map((name) => [name, caller, args[name]]),
   );
@@ -162,7 +146,7 @@ test.each(wire.eras)("H1 write warnings reach the wire in %s", async (era) => {
     const result = { ...outputs.ask, pendingTo };
     f.core.ask = () => done(result);
     const warnings = pendingTo.length ? [ASK_DELIVERY_PENDING] : [];
-    await match(await f.call("ask"), {
+    await f.match(await f.call("ask"), {
       ...wire.ok("hub.ask", result),
       warnings,
     });
@@ -177,7 +161,7 @@ test.each(wire.eras)("H1 write warnings reach the wire in %s", async (era) => {
     f.core.send = () => done(result);
     const input = { ...args.send, conversationId: id };
     const warnings = id && threadPost === "failed" ? [SEND_POST_FAILED] : [];
-    await match(await f.call("send", input), {
+    await f.match(await f.call("send", input), {
       ...wire.ok("hub.send", result),
       warnings,
     });
@@ -220,10 +204,10 @@ test.each(wire.eras)(refusals, async (era) => {
     } as const;
     const blocked = () => Promise.resolve({ ok: false, error } as const);
     f.core[name] = blocked;
-    await match(await f.call(name), wire.denied(error, op));
+    await f.match(await f.call(name), wire.denied(error, op));
     f.core[name] =
       name === "ask" ? thrown : name === "reply" ? reject : internal;
-    await match(await f.call(name), wire.denied(fixed, op));
+    await f.match(await f.call(name), wire.denied(fixed, op));
   }
   const errorId: unknown = expect.stringMatching(
     /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/,
@@ -240,7 +224,7 @@ const cancellation = "H1 cancelled delivered writes record nothing in %j";
 test.each(cancellations)(cancellation, async ({ era, name, close }) => {
   const f = setup(era),
     stop = new AbortController();
-  await match(await f.call(name), wire.ok(`hub.${name}`, outputs[name]));
+  await f.match(await f.call(name), wire.ok(`hub.${name}`, outputs[name]));
   const before = f.ledger();
   const held = Promise.withResolvers<Server>();
   const release = Promise.withResolvers<void>(),
