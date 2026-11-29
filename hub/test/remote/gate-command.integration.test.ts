@@ -25,7 +25,7 @@ import { timeout } from "../core/protect-fixture.ts";
 import { powershell, readInput } from "../core/protect-windows-reference.ts";
 import { create, output } from "./admin-fixtures.ts";
 
-setDefaultTimeout(timeout);
+setDefaultTimeout(30_000);
 const windows = process.platform === "win32";
 const kinds = ["token", "host"] as const;
 const bin = fileURLToPath(new URL("../../bin/forge-hub.mjs", import.meta.url));

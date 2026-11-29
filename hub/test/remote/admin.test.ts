@@ -3,10 +3,10 @@ import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { HOST_KEY_PREFIX, TOKEN_PREFIX } from "../../src/contract/ids.ts";
-import { protectionFixture, timeout } from "../core/protect-fixture.ts";
+import { protectionFixture } from "../core/protect-fixture.ts";
 import { adminFixture, create, output } from "./admin-fixtures.ts";
 
-setDefaultTimeout(timeout);
+setDefaultTimeout(30_000);
 const { temp, cleanup } = protectionFixture();
 afterEach(cleanup);
 const commands = [

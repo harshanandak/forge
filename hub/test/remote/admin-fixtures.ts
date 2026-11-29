@@ -47,15 +47,13 @@ export async function adminFixture(temp: string) {
   };
   const paths = {
     protectDirectoryChain: () => true,
-    createPrivateDirectory: async () => false,
+    createPrivateDirectory: () => Promise.resolve(false),
     async createPrivateFile(path: string) {
       if (!state.fileAllowed) return null;
       file = await open(path, "wx", 0o600);
       sizes.push((await file.stat()).size);
       if (state.failWrite)
-        file.writeFile = async () => {
-          throw new Error("Write failed");
-        };
+        file.writeFile = () => Promise.reject(new Error("Write failed"));
       return file;
     },
   };
