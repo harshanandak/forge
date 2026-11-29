@@ -94,11 +94,7 @@ export interface AnswerRow {
 }
 
 export interface SessionStore {
-  hello(
-    caller: Caller,
-    input: HelloInput,
-    isCurrent?: CredentialStore["isTokenCurrent"],
-  ): HubResult<HelloOutput>;
+  hello(caller: Caller, input: HelloInput): HubResult<HelloOutput>;
   hookSession(
     host: HostCaller,
     input: HookSessionInput,
@@ -128,7 +124,7 @@ export interface CredentialStore {
   ): TokenRecord | undefined;
   revokeToken(tokenId: string): boolean;
   findToken(tokenHash: string): TokenRecord | undefined;
-  isTokenCurrent(this: void, tokenId: string): boolean;
+  isTokenCurrent(tokenId: string): boolean;
   createHostKey(
     personId: string,
     label: string,
