@@ -454,17 +454,47 @@ if ($inputData.op -eq 'fault') {
   Invoke-Fault $inputData.fault $inputData.path $inputData.log
   exit 0
 }
+function Get-LinkSddl($path) {
+  if (!$script:ForgeLinkAclLoaded) { $script:ForgeLinkAclLoaded = $true; Add-Type @'
+using System; using System.ComponentModel; using System.Runtime.InteropServices;
+public static class LinkAcl {
+  [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)] static extern IntPtr CreateFile(string path, uint access, uint share, IntPtr security, uint mode, uint flags, IntPtr template);
+  [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle); [DllImport("kernel32.dll")] static extern IntPtr LocalFree(IntPtr allocation);
+  [DllImport("advapi32.dll")] static extern int GetSecurityInfo(IntPtr handle, int type, uint flags, IntPtr owner, IntPtr group, IntPtr dacl, IntPtr sacl, out IntPtr descriptor); [DllImport("advapi32.dll")] static extern int GetSecurityDescriptorLength(IntPtr descriptor);
+  public static byte[] Read(string path) {
+    IntPtr handle = CreateFile(path, 0x00020000, 7, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero), descriptor;
+    if (handle == new IntPtr(-1)) throw new Win32Exception(Marshal.GetLastWin32Error(), "CreateFileW");
+    try {
+      int result = GetSecurityInfo(handle, 1, 7, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, out descriptor);
+      if (result != 0) throw new Win32Exception(result, "GetSecurityInfo");
+      try { byte[] bytes = new byte[GetSecurityDescriptorLength(descriptor)]; Marshal.Copy(descriptor, bytes, 0, bytes.Length); return bytes; } finally { LocalFree(descriptor); }
+    } finally { CloseHandle(handle); }
+  }
+}
+'@
+  }
+  $descriptor = [Security.AccessControl.RawSecurityDescriptor]::new([LinkAcl]::Read($path), 0)
+  $descriptor.GetSddlForm('Owner, Group, Access') -creplace "(?<=[:;])$alias(?=[;)GDS]|$)", '@'
+}
+function Get-Contents($item) {
+  if ($item.PSIsContainer) { @(Get-ChildItem -LiteralPath $item.FullName -Force).Name -join ',' } else { [IO.File]::ReadAllText($item.FullName) }
+}
+function Get-ReferentState($path) {
+  if (!(Test-Path -LiteralPath $path)) { return 'absent' }
+  $item = Get-Item -LiteralPath $path -Force
+  $kind = if ($item.PSIsContainer) { 'dir' } else { 'file' }
+  "$kind $(Get-Contents $item) $(Get-Sddl $item.FullName 'Owner, Group, Access')"
+}
 function Get-State($side) {
   if ([IO.File]::Exists($side.parent)) { return 'parent file ' + [IO.File]::ReadAllText($side.parent) }
   $entries = if (![IO.Directory]::Exists($side.parent)) { 'parent absent' } else {
     Get-ChildItem -LiteralPath $side.parent -Force | Sort-Object Name | ForEach-Object {
       $name = $_.Name -creplace '^\\.forge-private-[0-9a-f]{32}$', '.forge-private-*'
       if ($_.LinkType) {
-        $referent = if (Test-Path -LiteralPath $_.Target) { Get-Sddl $_.Target 'Owner, Group, Access' } else { 'absent' }
-        "$name $($_.LinkType) $(Split-Path -Leaf $_.Target) $referent"
+        $referent = Get-ReferentState $_.Target
+        "$name $($_.LinkType) $(Split-Path -Leaf $_.Target) $($_.Attributes) $(Get-LinkSddl $_.FullName) $referent"
       } else {
-        $body = if ($_.PSIsContainer) { @(Get-ChildItem -LiteralPath $_.FullName -Force).Name -join ',' } else { [IO.File]::ReadAllText($_.FullName) }
-        "$name $body $(Get-Sddl $_.FullName 'Owner, Group, Access')"
+        "$name $(Get-Contents $_) $(Get-Sddl $_.FullName 'Owner, Group, Access')"
       }
     }
   }
@@ -505,6 +535,33 @@ export function creationFixtures(recipes: CreationRecipe[]) {
   if (!runner)
     throw new Error("Hosted Windows creation comparison requires RUNNER_TEMP");
   const base = mkdtempSync(join(runner, "forge-create-"));
+  const close = () => {
+    const system = process.env.SystemRoot ?? "C:\\Windows";
+    const reset = spawnSync(
+      join(system, "System32", "icacls.exe"),
+      [base, "/reset", "/t", "/c", "/q"],
+      { encoding: "utf8" },
+    );
+    console.log(`CLEANUP RESET ${reset.status} ${reset.stdout}${reset.stderr}`);
+    rmSync(base, { recursive: true });
+  };
+  try {
+    return createCreationFixture(recipes, base, close);
+  } catch (error) {
+    try {
+      close();
+    } catch (cleanup) {
+      console.log(`CLEANUP FAILED ${String(cleanup)}`);
+    }
+    throw error;
+  }
+}
+
+function createCreationFixture(
+  recipes: CreationRecipe[],
+  base: string,
+  close: () => void,
+) {
   const script = (name: string, text: string) => {
     const path = join(base, name);
     writeFileSync(path, "﻿" + text, { flag: "wx" });
@@ -561,9 +618,10 @@ export function creationFixtures(recipes: CreationRecipe[]) {
       states[2 * index + 1]!,
     ]);
   };
+  const before = snapshot("setup");
   return {
     cases,
-    before: snapshot("setup"),
+    before,
     snapshot: () => snapshot("snapshot"),
     reference: (
       side: CreationSide,
@@ -581,17 +639,6 @@ export function creationFixtures(recipes: CreationRecipe[]) {
       ),
     fault: (fault: CreationFault, path: string, log: string) =>
       call({ op: "fault", fault, path, log }),
-    close: () => {
-      const system = process.env.SystemRoot ?? "C:\\Windows";
-      const reset = spawnSync(
-        join(system, "System32", "icacls.exe"),
-        [base, "/reset", "/t", "/c", "/q"],
-        { encoding: "utf8" },
-      );
-      console.log(
-        `CLEANUP RESET ${reset.status} ${reset.stdout}${reset.stderr}`,
-      );
-      rmSync(base, { recursive: true });
-    },
+    close,
   };
 }
