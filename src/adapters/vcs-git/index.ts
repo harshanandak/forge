@@ -170,11 +170,19 @@ function worktreeSetting(
   read: ReadGitMetadata,
 ): string | undefined {
   const settings = new Map<string, string>();
-  for (const file of ["config", "config.worktree"]) {
+  const accounts = "forge/accounts.gitconfig";
+  const accountsIncludeSection =
+    /(?:^|\r?\n)[ \t]*\[include\][ \t]*\r?\n[ \t]*path = "forge\/accounts\.gitconfig"[ \t]*(?:\r?\n[ \t]*(?:[;#][^\r\n]*)?)*(?=\r?\n[ \t]*\[|(?![\s\S]))/;
+  const files = ["config", "config.worktree"];
+  for (const file of files) {
     let core = false;
     const config = read(admin, file) ?? "";
-    if (/\\\r?\n/.test(config)) throw new Error("Unverified Git continuation");
-    for (const row of config.split(/\r?\n/)) {
+    if (/\\\r?\n/.test(config) || (file === accounts && !config))
+      throw new Error("Unverified Git config file");
+    const ownSettings =
+      file === "config" ? config.replace(accountsIncludeSection, "\n") : config;
+    if (ownSettings !== config) files.push(accounts);
+    for (const row of ownSettings.split(/\r?\n/)) {
       let line = row.trim();
       if (line.startsWith("[")) {
         const header =

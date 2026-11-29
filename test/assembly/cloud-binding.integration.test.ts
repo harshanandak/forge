@@ -591,6 +591,43 @@ const missingAuthority = {
   },
 };
 
+test("only the Forge accounts Git include preserves checkout authority", () =>
+  boxed((s) => {
+    const linked = worktree(s, false);
+    const admin = join(s.root, ".git");
+    const config = join(admin, "config");
+    const original = fs.readFileSync(config, "utf8");
+    const accounts = "forge/accounts.gitconfig";
+    fs.mkdirSync(join(admin, "forge"));
+    const include = (path: string) =>
+      fs.writeFileSync(
+        config,
+        original +
+          `\n# forge accounts owned include\n[include]\n\tpath = "${path}"\n# end forge accounts owned include\n`,
+      );
+    include(accounts);
+    const identity =
+      "[user]\n\tname = Forge Test\n\temail = forge@example.test\n\tuseConfigOnly = true\n";
+    fs.writeFileSync(join(admin, accounts), identity);
+    for (const checkout of [s.root, linked])
+      expect(cloudBinding(checkout, s.home)).toEqual({ kind: "unbound" });
+    for (const extra of [
+      "[core] worktree = ../../other\n",
+      "[core] bare = true\n",
+      '[include] path = "other.gitconfig"\n',
+    ]) {
+      fs.writeFileSync(join(admin, accounts), identity + extra);
+      expect(refusal(() => cloudBinding(s.root, s.home))).toEqual(
+        missingAuthority.error,
+      );
+    }
+    fs.writeFileSync(join(admin, accounts), identity);
+    include("other.gitconfig");
+    expect(refusal(() => cloudBinding(s.root, s.home))).toEqual(
+      missingAuthority.error,
+    );
+  }));
+
 async function expectNativeWriteRefusal(
   s: Box,
   root: string,
