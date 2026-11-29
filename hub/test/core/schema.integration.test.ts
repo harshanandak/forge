@@ -131,6 +131,48 @@ test(
   timeout,
 );
 
+test(
+  "v2 migration holds only undelivered messages from another person",
+  async () => {
+    const path = await dbPath();
+    const file = await createPrivateFile(path);
+    if (!file) throw new Error("Expected a private database fixture");
+    await file.close();
+    const original = track(new DatabaseSync(path));
+    createTestSchema(original, 2);
+    seedPeopleAndProject(original);
+    original.exec(`
+      INSERT INTO inbox_items
+        (item_id,dedupe_key,owner_person_id,project_id,kind,sender_kind,sender_person_id,
+         sender_name,not_your_owner,text,received_at,delivered_at)
+      VALUES ('itm_held','held','per_a','prj_a','chat_message','person','per_b','B',1,'held',1,NULL),
+        ('itm_owner','owner','per_a','prj_a','agent_message','agent','per_a','A',1,'own',1,NULL),
+        ('itm_seen','seen','per_a','prj_a','chat_message','person','per_b','B',1,'seen',1,2)
+    `);
+    close(original);
+    const db = track(openHubDb(path));
+    const schema = db
+      .prepare("SELECT value FROM meta WHERE key = 'schema_version'")
+      .get();
+    expect(schema).toEqual({ value: "3" });
+    expect(
+      db
+        .prepare(
+          "SELECT item_id,state,snapshot_text,prompt_state FROM message_holds",
+        )
+        .all(),
+    ).toEqual([
+      {
+        item_id: "itm_held",
+        state: "held",
+        snapshot_text: "held",
+        prompt_state: "pending",
+      },
+    ]);
+  },
+  timeout,
+);
+
 const schemaObjects =
   "SELECT type, name, tbl_name, sql FROM sqlite_schema WHERE type IN ('table', 'index') AND name NOT GLOB 'sqlite_*' ORDER BY type, name";
 
@@ -138,7 +180,7 @@ function normalizedSchema(rows: readonly Record<string, unknown>[]) {
   return rows.map((row) => ({ ...row }));
 }
 
-function seedPeopleAndProject(db: HubDb): void {
+function seedPeopleAndProject(db: Pick<HubDb, "exec">): void {
   db.exec(`
     INSERT INTO people (person_id, display_name) VALUES ('per_a', 'A'), ('per_b', 'B');
     INSERT INTO projects (project_id, name, front_person_id) VALUES ('prj_a', 'A', 'per_a');

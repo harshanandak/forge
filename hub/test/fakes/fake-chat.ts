@@ -14,6 +14,7 @@ import {
   type ChatPostTarget,
   type ChatProbe,
   type ChatWriteDeadline,
+  type HoldCardView,
   type SummaryLookup,
 } from "../../src/contract/chat.ts";
 import type { Summary } from "../../src/contract/domain.ts";
@@ -51,12 +52,24 @@ export class FakeChatPort implements ChatPort {
   readonly calls: Call[] = [];
   readonly writes: Call[] = [];
   readonly askCards: AskCardView[] = [];
+  readonly holdDms: {
+    readonly userId: string;
+    readonly card: HoldCardView;
+    readonly ref: ChatMessageRef;
+  }[] = [];
+  readonly holdEdits: {
+    readonly ref: ChatMessageRef;
+    readonly card: HoldCardView;
+  }[] = [];
+  refuseHoldCard = false;
+  readonly holdFallbacks: string[] = [];
   readonly memberships = new Map<string, boolean>();
   readonly teamId: string;
   nextWrite: NextWrite | undefined;
 
   private inbound: ChatInboundHandlers | undefined;
   private sequence = 0;
+  private holdSequence = 0;
   private readonly summaries = new Map<string, ChatMessageRef>();
 
   constructor(
@@ -162,6 +175,29 @@ export class FakeChatPort implements ChatPort {
   emitMessageChange(event: ChatMessageChangeEvent): Promise<void> {
     this.record("emitMessageChange", event);
     return this.handlers().onMessageChange(event);
+  }
+
+  postHoldDm(
+    userId: string,
+    card: HoldCardView,
+  ): Promise<ChatMessageRef | undefined> {
+    if (this.refuseHoldCard) {
+      this.holdFallbacks.push(userId);
+      return Promise.resolve(undefined);
+    }
+    const channelId = "hold-dm-" + userId;
+    const ref = {
+      channelId,
+      chatThreadId: channelId,
+      chatMessageId: "hold-" + ++this.holdSequence,
+    };
+    this.holdDms.push({ userId, card, ref });
+    return Promise.resolve(ref);
+  }
+
+  editHoldDm(ref: ChatMessageRef, card: HoldCardView): Promise<void> {
+    this.holdEdits.push({ ref, card });
+    return Promise.resolve();
   }
 
   postAskDm(userId: string, card: AskCardView): Promise<ChatMessageRef> {

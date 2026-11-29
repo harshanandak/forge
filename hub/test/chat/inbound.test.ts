@@ -30,6 +30,35 @@ import {
 
 const timeout = 30_000;
 const { started: startedCase } = slackCases(test, timeout);
+startedCase(
+  "Slack hold actions use authenticated workspace and DM message identity",
+  async (h) => {
+    const action = {
+      action_id: "forge_hold_approve",
+      value: "opaque-hold-fixture",
+    };
+    expect(
+      await h.status(
+        click({ team: { id: "T0OTHER" }, team_id: "T0OTHER" }, action),
+      ),
+    ).toBe(200);
+    expect(await h.status(click({}, action), { corruptSignature: true })).toBe(
+      401,
+    );
+    expect(await h.status(click({}, action))).toBe(200);
+    await h.stop();
+    expect(h.actions).toMatchObject([
+      {
+        actionId: action.action_id,
+        value: action.value,
+        workspaceId: team,
+        slackUserId: asha,
+        message: { channelId: ashaDm, chatMessageId: rootTs },
+      },
+    ]);
+  },
+);
+
 const wrongTeam = "T0OTHER";
 const anotherTs = "1800000000.500000";
 

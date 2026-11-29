@@ -239,6 +239,10 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node on hub path protection to time each helper launch.",
   "hub/test/core/node-sqlite.integration.test.ts":
     "Launches selected Node on the built hub store to verify SQLite and answer locking.",
+  "hub/test/core/holds.test.ts":
+    "Exercises persistent hold recovery through the Node SQLite adapter.",
+  "hub/test/core/hold-reads.test.ts":
+    "Exercises held-item visibility through the Node SQLite adapter.",
   "hub/test/core/answers.test.ts":
     "Launches two selected Node contenders to verify concurrent hub answer locking.",
   "hub/test/service/serve.integration.test.ts":
