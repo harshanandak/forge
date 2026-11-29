@@ -131,7 +131,10 @@ export function projectMcpTool(
   };
 }
 
-function explicitlySelected(op: string, expose: readonly string[]): boolean {
+export function explicitlySelected(
+  op: string,
+  expose: readonly string[],
+): boolean {
   const noun = parseOperationName(op)?.noun;
   return expose.includes(op) || (noun !== undefined && expose.includes(noun));
 }

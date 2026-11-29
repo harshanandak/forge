@@ -79,8 +79,8 @@ export const feedbackBlock = {
   rename: { feedback: "report" },
 };
 
-export function stageFeedback(root: string, alias = false) {
-  const folder = join(root, "feedback");
+export function stageFeedback(root: string, alias = false, name = "feedback") {
+  const folder = join(root, name);
   cpSync(
     resolve(import.meta.dirname, "../../../examples/hello-block"),
     folder,
@@ -90,14 +90,13 @@ export function stageFeedback(root: string, alias = false) {
   );
   for (const file of ["forge.block.json", "docs.json", "index.cjs"]) {
     const path = join(folder, file);
-    let text = readFileSync(path, "utf8").replaceAll(
-      "hello.say",
-      "feedback.create",
-    );
+    let text = readFileSync(path, "utf8")
+      .replaceAll("hello.say", `${name}.create`)
+      .replace("example.org/hello", `example.org/${name}`);
     if (alias && file === "forge.block.json")
       text = text.replace(
-        '"feedback.create": {',
-        '"feedback.create": {"cli":"report.create",',
+        `"${name}.create": {`,
+        `"${name}.create": {"cli":"report.create",`,
       );
     writeFileSync(path, text);
   }
@@ -106,11 +105,12 @@ export function stageFeedback(root: string, alias = false) {
 
 export async function admitFeedback(
   call: Awaited<ReturnType<typeof open>>["call"],
+  name = "feedback",
 ) {
-  const added = await call("block.add", { path: "./feedback" });
+  const added = await call("block.add", { path: `./${name}` });
   if (!added.ok) throw Error(JSON.stringify(added));
-  const admitted = await call("block.admit", {
-    digest: record(added.result)?.digest,
-  });
+  const digest = record(added.result)?.digest;
+  const admitted = await call("block.admit", { digest });
   if (!admitted.ok) throw Error(JSON.stringify(admitted));
+  return digest;
 }

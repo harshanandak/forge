@@ -1237,16 +1237,29 @@ export async function createAssembly(
         },
       };
     }
+    for (const [noun, reserved] of reportReservations) {
+      const names = [...reserved].filter(
+        (name) => document.blocks[name]?.enabled !== false,
+      );
+      if (names.length)
+        nounOwners.set(noun, [
+          ...new Set([...(nounOwners.get(noun) ?? []), ...names]),
+        ]);
+    }
     const collisions = new Map(
       nounCollisions(
         [...nounOwners].flatMap(([noun, names]) => names.map(() => noun)),
-      ).map(
-        (pair) =>
-          [
-            JSON.stringify(pair),
-            [...new Set(pair.flatMap((noun) => nounOwners.get(noun)!))].sort(),
-          ] as const,
-      ),
+      )
+        .map(
+          (pair) =>
+            [
+              JSON.stringify(pair),
+              [
+                ...new Set(pair.flatMap((noun) => nounOwners.get(noun)!)),
+              ].sort(),
+            ] as const,
+        )
+        .filter(([, names]) => names.length > 1),
     );
     for (const [name, instance] of Object.entries(document.blocks)) {
       if (instance.enabled === false) continue;
@@ -1258,7 +1271,6 @@ export async function createAssembly(
               `nouns ${pair} collide between blocks ${JSON.stringify(names)}`,
           )
           .join("; ");
-        if (collision) refuse("INPUT_INVALID", collision);
         if ("builtin" in instance.source) {
           const builtin = instance.source.builtin;
           const problems = validateWithSchema(
@@ -1276,6 +1288,7 @@ export async function createAssembly(
             );
         }
         const block = call.captured(instance.source);
+        if (collision) refuse("INPUT_INVALID", collision);
         if (
           deviceMemory &&
           !fallback &&
@@ -1463,7 +1476,8 @@ export async function createAssembly(
     diagnose(op) {
       const parsed = parseOperationName(op);
       if (parsed === undefined) return undefined;
-      const current = snapshot(callScope());
+      const call = callScope();
+      const current = snapshot(call);
       if (
         configOperationNames.has(op) ||
         [grantCandidate, ...discoveryOperations, ...current.candidates].some(
@@ -1491,8 +1505,8 @@ export async function createAssembly(
           : []),
       ]);
       const reserved = current.reportReservations.get(parsed.noun);
-      let configuredOwner: string | undefined;
-      const declared = [...names].find((name) => {
+      let declared: string | undefined;
+      for (const name of names) {
         const instance = current.document.blocks[name];
         const source = instance?.source;
         const sources: BlockSource[] = source === undefined ? [] : [source];
@@ -1516,20 +1530,22 @@ export async function createAssembly(
             op,
           );
         });
-        if (
-          !readable &&
-          reserved?.has(name) &&
-          current.unavailable.some((block) => block.name === name)
-        )
-          configuredOwner ??= name;
-        return matches;
-      });
-      const owner = declared ?? configuredOwner;
-      if (owner === undefined) return undefined;
+        if (matches) declared ??= name;
+        if (reserved?.has(name) && instance && (matches || !readable)) {
+          try {
+            call.captured(instance.source);
+          } catch {
+            declared = name;
+            break;
+          }
+        }
+        if (declared && !reserved) break;
+      }
+      if (declared === undefined) return undefined;
       return configError(
         current.problems,
-        current.unavailable.find((block) => block.name === owner)?.error.code ??
-          "INPUT_INVALID",
+        current.unavailable.find((block) => block.name === declared)?.error
+          .code ?? "INPUT_INVALID",
       );
     },
     list() {

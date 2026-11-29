@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { existsSync, readFileSync, rmSync, unlinkSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { reserveConfiguredReports } from "../../../src/assembly/report-reservation.ts";
@@ -64,6 +64,57 @@ test("a renamed block still owns report.create after its directory is deleted", 
     expect(existsSync(join(fixture.root, ".forge/state.sqlite"))).toBe(false);
   });
 }, 30_000);
+
+for (const [kind, noun] of [
+  ["rename", "report"],
+  ["alias", "report"],
+  ["prefix", "report-extra"],
+] as const) {
+  test(`a surviving ${kind} cannot take over an unavailable report reservation`, async () => {
+    using fixture = reportFixture();
+    const folder = stageFeedback(fixture.root);
+    stageFeedback(fixture.root, kind === "alias", "backup");
+    await fixture.withAssembly(async ({ assembly, cli, call }) => {
+      await admitFeedback(call);
+      await admitFeedback(call, "backup");
+      const backup = {
+        source: { path: "./backup" },
+        ...(kind === "alias" ? {} : { rename: { backup: noun } }),
+      };
+      fixture.configure({ backup });
+      const args = [noun, "create", "--name", "World"];
+      expect((await cli(args)).envelope).toMatchObject({ ok: true });
+      fixture.configure({ backup, feedback: feedbackBlock });
+      const before = readFileSync(fixture.config);
+      const invoke = spyOn(assembly.catalog, "invoke");
+      try {
+        const collision = await cli(["report", "create"]);
+        expect(invoke).not.toHaveBeenCalled();
+        rmSync(folder, { recursive: true });
+        const refused = await cli(["report", "create", "--name", "World"]);
+        const prefixed = kind === "prefix" ? await cli(args) : undefined;
+        expect(invoke).not.toHaveBeenCalled();
+        expect(collision.envelope).toMatchObject({
+          ok: false,
+          error: { code: "INPUT_INVALID" },
+        });
+        expect(collision.stdout).toContain("collide");
+        expect(refused.envelope).toMatchObject({
+          ok: false,
+          error: {
+            code: "PROVIDER_MISSING",
+            retry: "reconcile_first",
+            reconcileWith: "config.show",
+          },
+        });
+        if (prefixed) expect(prefixed.envelope.ok).toBe(false);
+        expect(readFileSync(fixture.config)).toEqual(before);
+      } finally {
+        invoke.mockRestore();
+      }
+    });
+  }, 30_000);
+}
 
 test("an unavailable entry keeps its readable renamed declaration and exact verb", async () => {
   using fixture = reportFixture();

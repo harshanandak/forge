@@ -45,7 +45,9 @@ test("report host takes labels only from the selected home and checkout", () => 
   );
   const checkout = projectManifestRoot(nested);
   expect(checkout).toBe(fixture.root);
-  const host = reportHost(checkout, fixture.root, fixture.home, false);
+  const sharedScope = join(fixture.root, "..", "shared-scope");
+  mkdirSync(sharedScope);
+  const host = reportHost(checkout, sharedScope, fixture.home, false);
   const homeLabel = basename(fixture.home);
   expect(homeLabel).not.toBe(userInfo().username);
   expect(
@@ -67,15 +69,15 @@ test("report host takes labels only from the selected home and checkout", () => 
   });
   writeFileSync(manifest, "{ malformed");
   const safeLabels = host.labels.slice(0, -1);
-  expect(reportHost(checkout, fixture.root, fixture.home, true)).toMatchObject({
+  expect(reportHost(checkout, sharedScope, fixture.home, true)).toMatchObject({
     labels: safeLabels,
     context: { harness: "mcp" },
   });
   rmSync(manifest);
   mkdirSync(manifest);
-  expect(
-    reportHost(checkout, fixture.root, fixture.home, false).labels,
-  ).toEqual(safeLabels);
+  expect(reportHost(checkout, sharedScope, fixture.home, false).labels).toEqual(
+    safeLabels,
+  );
 }, 5000);
 
 test("report replies clear warnings and retain the invoked name and failure class", () => {
