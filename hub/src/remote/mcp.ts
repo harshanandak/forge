@@ -83,7 +83,7 @@ export function mcpHandler(
   make = createMcpHandler,
 ) {
   const ajv = new Ajv({ allErrors: true });
-  const legacyRequests = new Map<string, { cancelWait?: AbortController }>();
+  const legacyWaits = new Map<string, Set<AbortController>>();
   function tool<I, O>(name: ToolName, run: Call<Caller, I, O>) {
     const validate = ajv.compile<I>(TOOL_INPUT_SCHEMAS[name]);
     return operation(log, `hub.${name}`, validate, run);
@@ -189,12 +189,12 @@ export function mcpHandler(
       };
       const options = { authInfo, parsedBody };
       async function legacy() {
-        const key = isJSONRPCRequest(parsedBody)
-          ? legacyKey(caller, parsedBody.id)
-          : undefined;
-        if (key && legacyRequests.has(key)) return rpcError(409, id, -32600);
         const wait = method === "tools/call" && fields(params)?.name === "wait";
-        const cancelWait = wait ? new AbortController() : undefined;
+        const key =
+          wait && isJSONRPCRequest(parsedBody)
+            ? legacyKey(caller, parsedBody.id)
+            : undefined;
+        const cancelWait = key ? new AbortController() : undefined;
         const active = cancelWait
           ? AbortSignal.any([signal, cancelWait.signal])
           : signal;
@@ -208,17 +208,30 @@ export function mcpHandler(
             if (params.requestId === undefined) return;
             const current = auth.person(request);
             if (current?.tokenId !== caller.tokenId) return;
-            legacyRequests
-              .get(legacyKey(caller, params.requestId))
-              ?.cancelWait?.abort();
+            const candidates = legacyWaits.get(
+              legacyKey(caller, params.requestId),
+            );
+            const live = [...(candidates ?? [])].filter(
+              ({ signal }) => !signal.aborted,
+            );
+            if (live.length === 1) live[0]?.abort();
           },
         );
         const transport = new WebStandardStreamableHTTPServerTransport({
           enableJsonResponse: true,
         });
         const aborted = Promise.withResolvers<Response>();
-        const onAbort = () => aborted.resolve(refusal(503));
-        if (key) legacyRequests.set(key, cancelWait ? { cancelWait } : {});
+        const onAbort = () => {
+          cancelWait?.abort();
+          aborted.resolve(refusal(503));
+        };
+        const pending = key
+          ? (legacyWaits.get(key) ?? new Set<AbortController>())
+          : undefined;
+        if (key && pending && cancelWait) {
+          pending.add(cancelWait);
+          legacyWaits.set(key, pending);
+        }
         active.addEventListener("abort", onAbort, { once: true });
         try {
           await server.connect(transport);
@@ -228,7 +241,10 @@ export function mcpHandler(
             transport.handleRequest(request, options),
           ]);
         } finally {
-          if (key) legacyRequests.delete(key);
+          if (key && pending && cancelWait) {
+            pending.delete(cancelWait);
+            if (pending.size === 0) legacyWaits.delete(key);
+          }
           active.removeEventListener("abort", onAbort);
           await server.close();
         }

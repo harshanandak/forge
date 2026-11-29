@@ -1,7 +1,7 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { once } from "node:events";
 import { createServer } from "node:http";
-import { LIMITS } from "../../src/contract/mcp.ts";
+import { LIMITS, type HelloOutput } from "../../src/contract/mcp.ts";
 import { createRemoteHandler, hashSecret } from "../../src/remote/index.ts";
 import { createHubHttpListener } from "../../src/service/routes.ts";
 import { baseFixture } from "../core/base-fixture.ts";
@@ -18,6 +18,11 @@ const endpointHost = "127.0.0.1";
 const params = (name: string, args: object) => ({ name, arguments: args });
 
 type Fixture = Awaited<ReturnType<typeof setup>>;
+const cancelLegacy = (f: Fixture, bearer = token) =>
+  f.remote.handle(
+    wire.rpc("notifications/cancelled", { requestId: 1 }, eras[0], bearer),
+  );
+
 async function loopback(f: Fixture, args: object, signal: AbortSignal) {
   const listener = createHubHttpListener(f);
   const server = createServer((req, res) => void listener(req, res));
@@ -39,7 +44,7 @@ async function loopback(f: Fixture, args: object, signal: AbortSignal) {
   return fetch(req);
 }
 
-async function setup() {
+async function setup(observeWait?: () => void) {
   const f = await baseFixture();
   const alpha = f.core.createToken(a.personId, "fixture", hashSecret(token));
   const beta = f.core.createToken(b.personId, "fixture", hashSecret(betaToken));
@@ -49,6 +54,7 @@ async function setup() {
   const wait: typeof f.core.wait = (...args) => {
     const result = f.core.wait(...args);
     entered.resolve();
+    observeWait?.();
     return result.finally(ended.resolve);
   };
   const core = { ...mainFixture().core, ...f.core, wait };
@@ -103,24 +109,35 @@ const wakeCases = [
   [eras[0], "empty"],
   [eras[1], "empty"],
   [eras[1], "aged conversation"],
+  [eras[1], "parked child"],
 ] as const;
 const wakeLabel =
   "E4 Slack delivery wakes a registered JSON wait in %s with %s";
 test.each(wakeCases)(wakeLabel, async (era, scenario) => {
   const f = await setup();
-  const { sessionId } = f;
-  const aged = scenario === "aged conversation";
+  const parentSessionId = f.sessionId;
+  const child = scenario === "parked child";
+  const sessionId = child
+    ? f.unbound({ parentSessionId }).sessionId
+    : parentSessionId;
+  const aged = scenario !== "empty";
   if (aged) {
     await f.emit("root");
-    const root = f.read(sessionId).items[0];
+    const root = f.read(parentSessionId).items[0];
     if (!root) throw new Error("Expected a conversation root");
-    f.ack(sessionId, [root.itemId]);
+    f.ack(parentSessionId, [root.itemId]);
+    if (child)
+      f.db.prepare("UPDATE conversations SET session_id = ?").run(sessionId);
     f.advance(LIMITS.liveSessionMs + 1);
-    f.bind(a, "newer");
+    if (!child) f.bind(a, "newer");
   }
+  const seen = () =>
+    f.col("sessions WHERE session_id = ?", "last_seen_at", sessionId);
+  const before = seen();
   const waiting = f.send("wait", { sessionId, timeoutMs }, era);
   await f.entered.promise;
   expect(f.context.waiters.pending.size).toBe(1);
+  expect(seen()).toEqual(before);
   const queue = "inbox_items WHERE acked_at IS NULL";
   expect(f.rows(queue)).toEqual([]);
   const thread = aged ? { threadRootMessageId: "root" } : {};
@@ -136,6 +153,53 @@ test.each(wakeCases)(wakeLabel, async (era, scenario) => {
   });
   expect(f.context.waiters.pending.size).toBe(0);
   expect(f.col("conversations", "session_id")).toEqual([sessionId]);
+  if (child) expect(f.read(parentSessionId).items).toEqual([]);
+});
+
+const legacyCollisions =
+  "legacy clients sharing credentials can reuse IDs while waits are parked";
+test(legacyCollisions, async () => {
+  const admitted = Promise.withResolvers<void>();
+  let registered = 0;
+  const f = await setup(() => {
+    if (++registered === 2) admitted.resolve();
+  });
+  const legacy = eras[0];
+  const first = wait(f.sessionId, 1_500, "normal");
+  void first.catch(() => undefined);
+  await wire.promptly(f.entered.promise);
+  const sendB = (method: string, params?: Record<string, unknown>) =>
+    f.remote.handle(wire.rpc(method, params, legacy));
+  await wire.negotiate(sendB, legacy);
+  const hello = await wire.tool(
+    await f.send("hello", { host: "other" }, legacy),
+  );
+  if (!hello.ok) throw new Error("Expected a session for the second client");
+  const { sessionId, mode } = hello.result as HelloOutput;
+  expect(sessionId).not.toBe(f.sessionId);
+  const empty = { items: [], answers: [], mode };
+  const inbox = await wire.tool(await f.send("inbox", { sessionId }, legacy));
+  expect<unknown>(inbox).toEqual(
+    wire.ok("hub.inbox", { ...empty, more: false }),
+  );
+  expect(f.context.waiters.pending.size).toBe(1);
+  const second = wait(sessionId, 2_000, mode);
+  const both = Promise.all([first, second]);
+  void both.catch(() => undefined);
+  await wire.promptly(admitted.promise);
+  expect(f.context.waiters.pending.size).toBe(2);
+  expect((await cancelLegacy(f)).status).toBe(202);
+  expect(f.context.waiters.pending.size).toBe(2);
+  await wire.promptly(both);
+  expect(f.context.waiters.pending.size).toBe(0);
+
+  async function wait(sessionId: string, timeoutMs: number, mode: string) {
+    const start = performance.now();
+    const res = await f.send("wait", { sessionId, timeoutMs }, legacy);
+    const result = { status: "pending", items: [], answers: [], mode };
+    expect<unknown>(await wire.tool(res)).toEqual(wire.ok("hub.wait", result));
+    expect(performance.now() - start).toBeGreaterThanOrEqual(timeoutMs);
+  }
 });
 
 const stopCases = ["disconnect", "shutdown", "cancel", "revoke"] as const;
@@ -187,16 +251,9 @@ test.each(stopCases)(stopLabel, async (reason) => {
     } else {
       if (reason === "shutdown") await f.remote.close();
       else {
-        const method = "notifications/cancelled";
-        const notify = (bearer: string) =>
-          f.remote.handle(wire.rpc(method, { requestId: 1 }, eras[0], bearer));
-        expect((await notify(betaToken)).status).toBe(202);
+        expect((await cancelLegacy(f, betaToken)).status).toBe(202);
         expect(f.context.waiters.pending.size).toBe(1);
-        const duplicate = await f.send("wait", args, eras[0]);
-        const error = { code: -32600, message: "Invalid request" };
-        const refusal = { jsonrpc: "2.0", id: 1, error };
-        expect(await wire.json(duplicate, 409)).toEqual(refusal);
-        expect((await notify(token)).status).toBe(202);
+        expect((await cancelLegacy(f)).status).toBe(202);
       }
       const refusal = wire.denied(wire.fail("INPUT_INVALID"));
       expect(await wire.json(await waiting, 503)).toEqual(refusal);
