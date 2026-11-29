@@ -17,6 +17,7 @@ interface PrivatePaths {
   protectDirectoryChain(path: string): boolean;
   createPrivateDirectory(path: string): Promise<boolean>;
   createPrivateFile(path: string): Promise<FileHandle | null>;
+  removeFile?: typeof unlink;
 }
 
 function refuse(reason: string, status = 1) {
@@ -57,6 +58,7 @@ async function credential(
     return refuse("OUTPUT_UNSAFE");
   const parent = dirname(path);
   let remove = false;
+  let failure: string;
   try {
     if ((await exists(path)) || (await inWorktree(parent)))
       return refuse("OUTPUT_UNSAFE");
@@ -89,15 +91,23 @@ async function credential(
     const id = token
       ? core.createToken(person, label, hash)?.tokenId
       : core.createHostKey(person, label, hash)?.hostInstanceId;
-    if (!id) return refuse("PERSON_UNKNOWN");
-    remove = false;
-    process.stdout.write(id + " " + path + "\n");
-    return 0;
+    if (id) {
+      remove = false;
+      process.stdout.write(id + " " + path + "\n");
+      return 0;
+    }
+    failure = "PERSON_UNKNOWN";
   } catch {
-    return refuse("CREDENTIAL_UNAVAILABLE");
-  } finally {
-    if (remove) await unlink(path).catch(() => undefined);
+    failure = "CREDENTIAL_UNAVAILABLE";
   }
+  if (remove) {
+    try {
+      await (paths?.removeFile ?? unlink)(path);
+    } catch {
+      return refuse("CREDENTIAL_ROLLBACK_FAILED");
+    }
+  }
+  return refuse(failure);
 }
 
 export async function adminWith(

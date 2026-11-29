@@ -1,11 +1,10 @@
 import { mock, spyOn } from "bun:test";
 import { ok } from "node:assert/strict";
-import { open, realpath, type FileHandle } from "node:fs/promises";
+import { open, realpath, unlink, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
 import { hasSecretPattern } from "../../src/contract/errors.ts";
 import { adminWith } from "../../src/remote/admin.ts";
-import { fakeHostCore } from "../core/base-fakes.ts";
-import { configFixture } from "../core/config-fixture.ts";
+import { mainFixture } from "../main/main-fixture.ts";
 
 export const create = (kind: string, path: string, person = "per_a") => [
   kind,
@@ -20,39 +19,34 @@ export const output = (status: number, stdout = "", stderr = "") => ({
   stderr,
 });
 
+export const refusal = (reason: string) => output(1, "", reason + "\n");
+
 export async function adminFixture(temp: string) {
   const root = await realpath(temp);
-  const config = { ...configFixture(), hooks: { enabled: true } };
-  const unused = (): never => {
-    throw new Error("Unexpected fixture call");
-  };
+  const { config: defaults, core } = mainFixture();
+  const config = { ...defaults };
+  const state = { failAt: "" };
   let file: FileHandle | undefined;
   const sizes: number[] = [];
   const registeredFds: (number | undefined)[] = [];
   const register = mock(() => {
     registeredFds.push(file?.fd);
+    if (state.failAt === "register") throw new Error("Registration failed");
     return undefined;
   });
-  const core = {
-    ...fakeHostCore({ hookMode: unused, hookSession: unused }),
-    createToken: register,
-    createHostKey: register,
-  };
-  const state = { private: true, fileAllowed: true, failWrite: false };
-  const deps = {
-    config,
-    core,
-    readStdin: unused,
-    protectPath: mock(() => state.private),
-  };
+  core.createToken = core.createHostKey = register;
+  const protectPath = mock(() => state.failAt !== "parent");
+  const readStdin = () => Promise.resolve("");
+  const removeFile = mock(unlink);
   const paths = {
+    removeFile,
     protectDirectoryChain: () => true,
     createPrivateDirectory: () => Promise.resolve(false),
     async createPrivateFile(path: string) {
-      if (!state.fileAllowed) return null;
+      if (state.failAt === "file") return null;
       file = await open(path, "wx", 0o600);
       sizes.push((await file.stat()).size);
-      if (state.failWrite)
+      if (state.failAt === "write")
         file.writeFile = () => Promise.reject(new Error("Write failed"));
       return file;
     },
@@ -66,7 +60,11 @@ export async function adminFixture(temp: string) {
       }),
     );
     try {
-      const status = await adminWith(args, deps, paths);
+      const status = await adminWith(
+        args,
+        { config, core, protectPath, readStdin },
+        paths,
+      );
       ok(
         !hasSecretPattern(output.stdout + output.stderr),
         "Unexpected credential output",
@@ -79,7 +77,8 @@ export async function adminFixture(temp: string) {
   return {
     config,
     core,
-    deps,
+    protectPath,
+    removeFile,
     register,
     registeredFds,
     sizes,

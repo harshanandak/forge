@@ -154,7 +154,7 @@ function adminConfig(argv: readonly string[]): string | undefined {
     if (
       selected !== undefined ||
       !value ||
-      (!inlineValue && value.startsWith("-"))
+      (!inlineValue && value.length > 1 && value.startsWith("-"))
     )
       throw new InvalidInvocation();
     selected = value;

@@ -20,8 +20,8 @@ function adminFixture(overrides: Partial<MainServices> = {}) {
 for (const argv of [
   ["token", "create", "--person", "per_fixture"],
   ["host", "revoke", "--host", "hst_fixture"],
-  ["inbox", "--project", "P1", "--config=selected.json"],
-  ["send", "--project", "P1", "--config", "selected.json"],
+  ["inbox", "--project", "P1"],
+  ["send", "--project", "P1"],
 ]) {
   test(
     "MN6 dispatches " + argv.join(" ") + " without starting the service",
@@ -30,15 +30,7 @@ for (const argv of [
         Promise.resolve(17),
       );
       const f = adminFixture({ runAdminCommand });
-      const loadConfig = mock(f.services.loadConfig);
-      const env = { FORGE_HUB_CONFIG: "ambient.json" };
-      expect(
-        await mainWithServices(argv, env, { ...f.services, loadConfig }),
-      ).toBe(17);
-      const selected = argv[0] === "inbox" || argv[0] === "send";
-      expect(loadConfig.mock.calls).toEqual([
-        [selected ? "selected.json" : "ambient.json"],
-      ]);
+      expect(await f.run(argv)).toBe(17);
       expect(runAdminCommand).toHaveBeenCalledTimes(1);
       const call = runAdminCommand.mock.calls[0];
       ok(call);
@@ -60,6 +52,45 @@ for (const argv of [
     timeout,
   );
 }
+
+test.each(["token", "host", "inbox", "send"])(
+  "%s validates config before accessing the store",
+  async (command) => {
+    const runAdminCommand = mock(() => Promise.resolve(17));
+    const f = adminFixture({ runAdminCommand });
+    const loadCore = mock(f.services.loadCore);
+    const loadConfig = mock(f.services.loadConfig);
+    const services = { ...f.services, loadCore, loadConfig };
+    const env = { FORGE_HUB_CONFIG: "ambient.json" };
+    const run = (...flags: string[]) =>
+      mainWithServices([command, ...flags], env, services);
+    const invalid = [
+      ["--config"],
+      ["--config", ""],
+      ["--config="],
+      ["--config", "--unknown"],
+      ["--config", "a.json", "--config", "b.json"],
+      ["--config", "a.json", "--config=b.json"],
+      ["--config=a.json", "--config", "b.json"],
+      ["--config=a.json", "--config=b.json"],
+    ];
+    for (const flags of invalid) expect(await run(...flags)).toBe(2);
+    expect(f.stdout).toEqual([]);
+    expect(f.stderr).toEqual(invalid.map(() => "usage: forge-hub <command>\n"));
+    for (const call of [
+      loadConfig,
+      loadCore,
+      f.openHubDb,
+      f.createHubCore,
+      runAdminCommand,
+    ])
+      expect(call).not.toHaveBeenCalled();
+    expect(await run("--config", "-")).toBe(17);
+    expect(await run("--config=-")).toBe(17);
+    expect(loadConfig.mock.calls).toEqual([["-"], ["-"]]);
+  },
+  timeout,
+);
 
 for (const command of ["init", "doctor"]) {
   test(

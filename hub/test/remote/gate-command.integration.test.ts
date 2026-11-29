@@ -3,36 +3,26 @@ import { ok } from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import {
-  chmod,
-  lstat,
-  readFile,
-  realpath,
-  symlink,
-  writeFile,
-} from "node:fs/promises";
+import * as fs from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { hasSecretPattern } from "../../src/contract/errors.ts";
 import { HOST_KEY_PATTERN, TOKEN_PATTERN } from "../../src/contract/ids.ts";
-import {
-  createPrivateDirectory,
-  protectDirectoryChain,
-  protectPath,
-} from "../../src/core/index.ts";
+import * as core from "../../src/core/index.ts";
 import { a, fixture } from "../core/fixture.ts";
 import { timeout } from "../core/protect-fixture.ts";
 import { powershell, readInput } from "../core/protect-windows-reference.ts";
-import { create, output } from "./admin-fixtures.ts";
+import { create, output, refusal } from "./admin-fixtures.ts";
 
 setDefaultTimeout(30_000);
 const windows = process.platform === "win32";
 const kinds = ["token", "host"] as const;
 const bin = fileURLToPath(new URL("../../bin/forge-hub.mjs", import.meta.url));
 
-function run(args: string[], config: string) {
+function run(args: string[], config: string, cwd?: string) {
   const { status, stdout, stderr, error } = spawnSync("node", [bin, ...args], {
     encoding: "utf8",
+    cwd,
     windowsHide: true,
     timeout,
     env: { ...process.env, FORGE_HUB_CONFIG: config },
@@ -51,8 +41,8 @@ async function workspace() {
     projects: [],
     doorbells: [],
   });
-  const settings = join(f.config.dataDir, "settings.json");
-  await writeFile(settings, JSON.stringify(f.config));
+  const settings = join(f.config.dataDir, "-");
+  await fs.writeFile(settings, JSON.stringify(f.config));
   return { ...f, settings };
 }
 
@@ -83,7 +73,7 @@ ConvertTo-Json -InputObject $ok -Compress
 `;
 
 async function verifyPrivate(path: string) {
-  const stat = await lstat(path);
+  const stat = await fs.lstat(path);
   expect(stat.isFile()).toBe(true);
   if (windows) {
     expect(windowsCheck<boolean>(privateFile, path)).toBe(true);
@@ -100,29 +90,34 @@ async function verifyPrivate(path: string) {
   }
 }
 
-test.each(kinds)("%s rejects unsafe output chains", async (kind) => {
+test.each(kinds)("%s refuses unsafe paths and unknown people", async (kind) => {
   const f = await workspace();
-  const ancestor = join(await realpath(f.root), "ancestor");
+  const ancestor = join(await fs.realpath(f.root), "ancestor");
   const parent = join(ancestor, "private");
-  const link = join(await realpath(f.root), "link");
-  expect(await createPrivateDirectory(ancestor)).toBe(true);
-  expect(await createPrivateDirectory(parent)).toBe(true);
-  expect(protectDirectoryChain(parent)).toBe(true);
-  await symlink(f.config.dataDir, link, windows ? "junction" : "dir");
+  const link = join(await fs.realpath(f.root), "link");
+  expect(await core.createPrivateDirectory(ancestor)).toBe(true);
+  expect(await core.createPrivateDirectory(parent)).toBe(true);
+  expect(core.protectDirectoryChain(parent)).toBe(true);
+  await fs.symlink(f.config.dataDir, link, windows ? "junction" : "dir");
   if (windows)
     expect(windowsCheck<boolean>(makeReplaceable, ancestor)).toBe(true);
-  else await chmod(ancestor, 0o770);
-  expect(protectPath(parent, "dir")).toBe(true);
-  expect(protectDirectoryChain(parent)).toBe(false);
+  else await fs.chmod(ancestor, 0o770);
+  expect(core.protectPath(parent, "dir")).toBe(true);
+  expect(core.protectDirectoryChain(parent)).toBe(false);
   const missing = join(ancestor, "missing");
   for (const dir of [parent, missing, link]) {
     const path = join(dir, "credential");
     expect(run(create(kind, path), f.settings)).toEqual(
-      output(1, "", "OUTPUT_PARENT_UNSAFE\n"),
+      refusal("OUTPUT_PARENT_UNSAFE"),
     );
     expect(existsSync(path)).toBe(false);
   }
   expect(existsSync(missing)).toBe(false);
+  const rejected = join(f.config.dataDir, "unknown-person");
+  expect(run(create(kind, rejected, "per_nobody"), f.settings)).toEqual(
+    refusal("PERSON_UNKNOWN"),
+  );
+  expect(existsSync(rejected)).toBe(false);
   for (const table of ["tokens", "host_keys"]) {
     expect(
       f.db.prepare("SELECT COUNT(*) AS count FROM " + table).get(),
@@ -141,20 +136,16 @@ test.each(kinds)("%s uses the selected credential store", async (kind) => {
   const query = `SELECT ${hashColumn} AS hash FROM ${table} WHERE revoked_at IS NULL`;
   const hashes = () =>
     [wanted, ambient].map(({ db }) => db.prepare(query).get()?.hash);
-  const forms = [
-    [],
-    ["--config", wanted.settings],
-    ["--config=" + wanted.settings],
-  ];
+  const forms = [[], ["--config", "-"], ["--config=-"]];
+  const launch = (args: string[]) =>
+    run(args, ambient.settings, wanted.config.dataDir);
   for (const [index, form] of forms.entries()) {
     const path = join(wanted.config.dataDir, kind, String(index));
-    const result = run([...create(kind, path), ...form], ambient.settings);
-    expect(result.status, result.stderr).toBe(0);
-    const id = result.stdout.split(" ")[0];
-    ok(id);
-    expect(id.startsWith(token ? "tok_" : "hst_")).toBe(true);
+    const result = launch([...create(kind, path), ...form]);
+    const [id = ""] = result.stdout.split(" ");
     expect(result).toEqual(output(0, id + " " + path + "\n"));
-    const body = await readFile(path, "utf8");
+    expect(id.startsWith(token ? "tok_" : "hst_")).toBe(true);
+    const body = await fs.readFile(path, "utf8");
     const secret = body.trimEnd().slice(prefix.length);
     expect(pattern.test(secret) && body === prefix + secret + "\n").toBe(true);
     const hash = createHash("sha256").update(secret).digest("hex");
@@ -162,37 +153,30 @@ test.each(kinds)("%s uses the selected credential store", async (kind) => {
     const selected = index === 0 ? 1 : 0;
     expect(stored[selected] === hash).toBe(true);
     expect(stored[1 - selected]).toBeUndefined();
-    if (index === 0) await verifyPrivate(path);
-    expect(run([kind, "revoke", id, ...form], ambient.settings)).toEqual(
+    await verifyPrivate(path);
+    expect(launch([kind, "revoke", id, ...form])).toEqual(
       output(0, "revoked\n"),
     );
     expect(hashes()).toEqual([undefined, undefined]);
   }
 });
 
-test("invalid config flags refuse before opening either store", async () => {
-  const wanted = await workspace();
-  const ambient = await workspace();
-  const path = join(wanted.config.dataDir, "unused");
-  const separate = ["--config", wanted.settings];
-  const inline = ["--config=" + wanted.settings];
-  for (const form of [
-    ["--config"],
-    ["--config="],
-    ["--config", "--unknown"],
-    [...separate, ...separate],
-    [...inline, ...separate],
-    [...inline, ...inline],
-  ]) {
-    const args = [...create("token", path), ...form];
-    expect(run(args, ambient.settings)).toEqual(
-      output(2, "", "usage: forge-hub <command>\n"),
-    );
-  }
+test.skipIf(!windows)("Windows sharing blocks deletion", async () => {
+  const f = await workspace();
+  const path = join(f.config.dataDir, "sharing-control");
+  await fs.writeFile(path, "fixture");
+  const denied = windowsCheck<boolean>(
+    `
+$handle = [IO.File]::Open($request, 'Open', 'Read', 'ReadWrite')
+try {
+  try { [IO.File]::Delete($request); $denied = $false }
+  catch { $denied = ($_.Exception.GetBaseException().HResult -band 0xFFFF) -eq 32 }
+} finally { $handle.Dispose() }
+[IO.File]::Delete($request)
+ConvertTo-Json -InputObject $denied -Compress
+`,
+    path,
+  );
+  expect(denied).toBe(true);
   expect(existsSync(path)).toBe(false);
-  for (const { db } of [wanted, ambient]) {
-    expect(db.prepare("SELECT COUNT(*) AS count FROM people").get()).toEqual({
-      count: 0,
-    });
-  }
 });

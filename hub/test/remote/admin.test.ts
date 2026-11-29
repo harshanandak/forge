@@ -4,7 +4,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { HOST_KEY_PREFIX, TOKEN_PREFIX } from "../../src/contract/ids.ts";
 import { protectionFixture } from "../core/protect-fixture.ts";
-import { adminFixture, create, output } from "./admin-fixtures.ts";
+import { adminFixture, create, output, refusal } from "./admin-fixtures.ts";
 
 setDefaultTimeout(30_000);
 const { temp, cleanup } = protectionFixture();
@@ -13,22 +13,22 @@ const commands = [
   ["token", "mcp", "tok_fixture", "revokeToken"],
   ["host", "hooks", "hst_fixture", "revokeHostKey"],
 ] as const;
+const kinds = ["token", "host"];
 
 test.each(commands)(
   "%s disables creation and permits revocation",
   async (kind, block, id, revoke) => {
     const f = await adminFixture(temp());
     f.config[block] = { enabled: false };
-    const revokeId = mock<(_id: string) => boolean>(
-      () => false,
-    ).mockReturnValueOnce(true);
+    const revokeId = mock((_id: string) => false);
+    revokeId.mockReturnValueOnce(true);
     f.core[revoke] = revokeId;
     const path = f.path("credential");
     expect(await f.run(create(kind, path))).toEqual(
-      output(1, "", "BLOCK_DISABLED: " + block + "\n"),
+      refusal("BLOCK_DISABLED: " + block),
     );
     expect(existsSync(path)).toBe(false);
-    expect(f.deps.protectPath).not.toHaveBeenCalled();
+    expect(f.protectPath).not.toHaveBeenCalled();
     expect(f.register).not.toHaveBeenCalled();
     expect(await f.run([kind, "revoke", id])).toEqual(output(0, "revoked\n"));
     expect(await f.run([kind, "revoke", id])).toEqual(output(1, "not found\n"));
@@ -37,47 +37,44 @@ test.each(commands)(
   },
 );
 
-test.each(["token", "host"])(
-  "%s refuses credential-shaped output paths",
-  async (kind) => {
-    const f = await adminFixture(temp());
-    for (const prefix of [TOKEN_PREFIX, HOST_KEY_PREFIX]) {
-      const path = f.path("export-" + prefix + "x".repeat(43));
-      expect(await f.run(create(kind, path))).toEqual(
-        output(1, "", "OUTPUT_UNSAFE\n"),
+test.each(kinds)("%s refuses credential-shaped paths", async (kind) => {
+  const f = await adminFixture(temp());
+  for (const prefix of [TOKEN_PREFIX, HOST_KEY_PREFIX]) {
+    const path = f.path("export-" + prefix + "x".repeat(43));
+    for (const target of [path, join(path, "credential")])
+      expect(await f.run(create(kind, target))).toEqual(
+        refusal("OUTPUT_UNSAFE"),
       );
-      expect(await f.run(create(kind, join(path, "credential")))).toEqual(
-        output(1, "", "OUTPUT_UNSAFE\n"),
-      );
-      expect(existsSync(path)).toBe(false);
-    }
-    expect(f.deps.protectPath).not.toHaveBeenCalled();
-    expect(f.register).not.toHaveBeenCalled();
-  },
-);
-
-test.each(["token", "host"])(
-  "%s rolls back failed writes and registration",
-  async (kind) => {
-    const f = await adminFixture(temp());
-    const path = f.path("credential");
-    f.state.failWrite = true;
-    expect(await f.run(create(kind, path))).toEqual(
-      output(1, "", "CREDENTIAL_UNAVAILABLE\n"),
-    );
     expect(existsSync(path)).toBe(false);
-    expect(f.register).not.toHaveBeenCalled();
-    f.state.failWrite = false;
-    for (const person of ["per_nobody", "per_a"]) {
-      expect(await f.run(create(kind, path, person))).toEqual(
-        output(1, "", "PERSON_UNKNOWN\n"),
-      );
-      expect(existsSync(path)).toBe(false);
-    }
-    expect(f.sizes).toEqual([0, 0, 0]);
-    expect(f.registeredFds).toEqual([-1, -1]);
-  },
-);
+  }
+  expect(f.protectPath).not.toHaveBeenCalled();
+  expect(f.register).not.toHaveBeenCalled();
+});
+
+test.each(kinds)("%s reports credential rollback outcomes", async (kind) => {
+  const f = await adminFixture(temp());
+  const path = f.path("credential");
+  f.state.failAt = "write";
+  expect(await f.run(create(kind, path))).toEqual(
+    refusal("CREDENTIAL_UNAVAILABLE"),
+  );
+  expect(existsSync(path)).toBe(false);
+  expect(f.register).not.toHaveBeenCalled();
+  f.state.failAt = "register";
+  expect(await f.run(create(kind, path))).toEqual(
+    refusal("CREDENTIAL_UNAVAILABLE"),
+  );
+  expect(existsSync(path)).toBe(false);
+  f.state.failAt = "";
+  const denied = Object.assign(new Error(path), { code: "EPERM" });
+  f.removeFile.mockRejectedValueOnce(denied);
+  expect(await f.run(create(kind, path))).toEqual(
+    refusal("CREDENTIAL_ROLLBACK_FAILED"),
+  );
+  expect(existsSync(path)).toBe(true);
+  expect(f.sizes).toEqual([0, 0, 0]);
+  expect(f.registeredFds).toEqual([-1, -1]);
+});
 
 test("refuses existing files and either git worktree marker", async () => {
   const f = await adminFixture(temp());
@@ -100,23 +97,17 @@ test("refuses existing files and either git worktree marker", async () => {
   expect(f.register).not.toHaveBeenCalled();
 });
 
-test("refuses an unsafe parent or a refused private handle", async () => {
+test("refuses unsafe and malformed create requests", async () => {
   const f = await adminFixture(temp());
   const path = f.path("credential");
-  f.state.private = false;
+  f.state.failAt = "parent";
   expect((await f.run(create("token", path))).stderr).toBe(
     "OUTPUT_PARENT_UNSAFE\n",
   );
-  f.state.private = true;
-  f.state.fileAllowed = false;
+  f.state.failAt = "file";
   expect((await f.run(create("host", path))).stderr).toBe("OUTPUT_UNSAFE\n");
   expect(f.sizes).toEqual([]);
   expect(existsSync(path)).toBe(false);
-  expect(f.register).not.toHaveBeenCalled();
-});
-
-test("invalid commands give one fixed usage line", async () => {
-  const f = await adminFixture(temp());
   const cases = [
     [],
     ["unknown"],
