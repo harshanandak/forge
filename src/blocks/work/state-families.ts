@@ -3,6 +3,7 @@ import evidence from "./schemas/attempt-evidence.input.json" with { type: "json"
 import note from "./schemas/attempt-note.input.json" with { type: "json" };
 import slots from "./schemas/slots.input.json" with { type: "json" };
 import record from "./schemas/lane-record.input.json" with { type: "json" };
+import laneEvidence from "./schemas/lane-evidence.input.json" with { type: "json" };
 import {
   SchemaRegistry,
   jsonEqual,
@@ -136,6 +137,30 @@ const ask = object(
   "lane issue title reason options default queuedAt status".split(" "),
 );
 const runtimeFamilies: Record<string, Family> = {
+  "lane-evidence": {
+    key: /^lane-evidence:work-[1-9][0-9]*$/,
+    schema: {
+      ...object(
+        {
+          ...omit(laneEvidence.properties, ["expectRevision", "transition"]),
+          id,
+          holder,
+          phase: { enum: ["reserved", "settled"] },
+          startedAt: time,
+          actions: positive,
+          reviewRounds: count,
+          ciFixRounds: count,
+        },
+        "id workspace branch head digest pr generation kind reservation holder phase startedAt actions reviewRounds ciFixRounds".split(
+          " ",
+        ),
+      ),
+      if: { properties: { phase: { const: "reserved" } } },
+      then: { not: { required: ["result"] } },
+      else: laneEvidence.else,
+    },
+    rules: [identity],
+  },
   landing: {
     key: /^landing:work-[0-9]+:[1-9][0-9]*$/,
     schema: object({

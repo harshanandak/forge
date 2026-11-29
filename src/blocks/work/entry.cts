@@ -148,7 +148,10 @@ type Lane = {
   base?: string;
 };
 type LaneInput = ItemRef & { branch: string; brief: string; attempt?: string };
-type LaneOutput = Lane & { lease?: TrackerItem["lease"] };
+type LaneOutput = Lane & {
+  lease?: TrackerItem["lease"];
+  evidence?: StateRecord;
+};
 type CloseIssue = (
   call: HandlerCall<TrackerOperations<"issue">["issue.close"][0]>,
   validateOnly?: boolean | "receipt",
@@ -249,6 +252,7 @@ type TailAction = {
   approval?: { request: string; quote: string; source: ReplySource };
 };
 type WorkOperations = TrackerOperations<"issue"> & {
+  readonly "lane.evidence": readonly [LaneEvidenceInput, StateRecord];
   readonly "lane.control": readonly [{ id?: string }, never];
   readonly "lane.dispatch": readonly [unknown, never];
   readonly "attempt.slots": readonly [ItemRef & { count: number }, unknown];
@@ -4654,6 +4658,310 @@ function laneRecord(call: HandlerCall<TailRecordInput>):
   });
   return { lane: ids.shown(id), step: open.step, n: open.n, recorded: true };
 }
+const evidenceKey = (id: string) => "lane-evidence:" + id;
+type LaneEvidenceBinding = {
+  workspace: string;
+  branch: string;
+  head: string;
+  digest: string;
+  pr: string;
+  generation: number;
+  kind: "ci-observe" | "gate" | "reserve-fix";
+};
+type LaneEvidenceInput = ItemRef &
+  LaneEvidenceBinding & {
+    expectRevision: number;
+  } & (
+    | { transition: "reserve" }
+    | {
+        transition: "settle";
+        reservation: number;
+        result: "observed" | "PASS" | "FAIL" | "INCOMPLETE" | "reserved";
+      }
+  );
+type LaneEvidence = LaneEvidenceBinding & {
+  holder: LeaseHolder;
+  reservation: number;
+  phase: "reserved" | "settled";
+  startedAt: string;
+  actions: number;
+  reviewRounds: number;
+  ciFixRounds: number;
+};
+
+async function sampleEvidenceWorkspace(
+  { services, signal, deadline }: HandlerCall<LaneEvidenceInput>,
+  files: FilesService,
+  binding: LaneEvidenceBinding,
+) {
+  const { process: executor, environment } = services as {
+    process?: ProcessService;
+    environment?: EnvironmentService;
+  };
+  if (!executor || !environment)
+    fail(
+      "UNAVAILABLE",
+      "Lane evidence requires process and environment services",
+    );
+  const env = {
+    ...environment.select([
+      "PATH",
+      "PATHEXT",
+      "SystemRoot",
+      "windir",
+      "ComSpec",
+      "HOME",
+      "USERPROFILE",
+      "TEMP",
+      "TMP",
+      "TMPDIR",
+    ]),
+    GIT_OPTIONAL_LOCKS: "0",
+    GIT_NO_LAZY_FETCH: "1",
+    GIT_ALLOW_PROTOCOL: "",
+  };
+  const git = executor.resolve("git", env);
+  if (git.kind !== "resolved") fail("UNAVAILABLE", "Git is unavailable");
+  const now = laneClock(services);
+  const read = async (...args: string[]) => {
+    const result = await executor.run(
+      git,
+      ["-c", "core.fsmonitor=false", ...args],
+      {
+        cwd: files.root,
+        env,
+        signal,
+        timeoutMs: Math.max(1, Math.min(10_000, deadline - now())),
+        maxOutputBytes: 1_048_576,
+      },
+    );
+    if (
+      result.timedOut ||
+      result.truncated ||
+      result.outputEvidence?.stdout.complete === false
+    )
+      fail("UNAVAILABLE", "Could not read Git workspace");
+    if (result.exitCode !== 0) fail("INPUT_CONFLICT", "Git workspace changed");
+    return result.stdout;
+  };
+  const path = (name: string) =>
+    environment.platform === "win32" ? slash(name).toLowerCase() : slash(name);
+  const [top, common, extra] = (
+    await read(
+      "rev-parse",
+      "--path-format=absolute",
+      "--show-toplevel",
+      "--git-common-dir",
+    )
+  )
+    .trimEnd()
+    .split(/\r?\n/);
+  if (
+    !top ||
+    !common ||
+    extra !== undefined ||
+    path(top) !== path(binding.workspace) ||
+    path(top) !== path(files.root) ||
+    path(common) !== path(files.roots.common)
+  )
+    fail(
+      "INPUT_CONFLICT",
+      "Workspace and Git common directory must match the registered lane",
+    );
+  const revision = ["rev-parse", "--verify", "HEAD^{commit}"];
+  const symbolic = ["rev-parse", "--symbolic-full-name", "HEAD"];
+  const verifyHead = async () => {
+    const head = (await read(...revision)).trimEnd();
+    const branch = (await read(...symbolic)).trimEnd();
+    if (head !== binding.head || branch !== "refs/heads/" + binding.branch)
+      fail("INPUT_CONFLICT", "Lane head or branch changed");
+  };
+  await verifyHead();
+  const index = await read("ls-files", "-z", "-v", "--stage");
+  if (/(?:^|\0)(?:[a-zS] |. 160000 )/.test(index))
+    fail("INPUT_CONFLICT", "Lane index could hide changes");
+  const filters = (await read("config", "-z", "--name-only", "--list"))
+    .split("\0")
+    .filter((name) =>
+      /^filter[.].+[.](clean|smudge|process|required)$/.test(name),
+    )
+    .flatMap((name) => [
+      "-c",
+      name + (name.endsWith(".required") ? "=false" : "="),
+    ]);
+  if (
+    await read(
+      ...filters,
+      "status",
+      "--porcelain",
+      "-uall",
+      "--ignore-submodules",
+    )
+  )
+    fail("INPUT_CONFLICT", "Lane workspace is dirty");
+  await verifyHead();
+}
+
+function evidenceControl(
+  record: StateRecord | undefined,
+  id: string,
+  config: unknown,
+) {
+  refuseFrozenRecord(record);
+  try {
+    if (localStop(record, id, config) !== "running")
+      fail("INPUT_CONFLICT", "Lane is stopped or autopilot is disabled");
+  } catch (error) {
+    if (error instanceof StateProblem) fail("UNAVAILABLE", error.message);
+    throw error;
+  }
+}
+
+async function laneEvidence(
+  call: HandlerCall<LaneEvidenceInput>,
+): Promise<StateRecord> {
+  const { input, services, config } = call;
+  let state: LeaseStateClient;
+  try {
+    state = client(services);
+  } catch {
+    return fail("UNAVAILABLE", "Lane evidence requires local state authority");
+  }
+  const id = idsFor(state, config).stored(input.id);
+  const subject = key(id),
+    recordKey = evidenceKey(id);
+  const holder = state.holder(),
+    limits = limitsOf(config);
+  const { workspace, branch, digest, pr, generation, kind, expectRevision } =
+    input;
+  const binding = {
+    workspace,
+    branch,
+    head: input.head.toLowerCase(),
+    digest,
+    pr,
+    generation,
+    kind,
+  };
+  const checkLease = () => {
+    const lease = state.lease(subject);
+    if (
+      !lease ||
+      lease.releasedAt !== undefined ||
+      !matches(lease.holder, holder)
+    )
+      fail("LEASE_NOT_HELD", "Lane lease is not held by this session");
+    if (Date.parse(lease.expiresAt) <= state.now())
+      fail("LEASE_EXPIRED", "Lane lease expired");
+    if (lease.generation !== generation)
+      fail("LEASE_STALE", "Lane lease generation changed");
+  };
+  const files = laneFiles(services);
+  const lock = files.lock([registryLock], { recoverDeadOwner: true });
+  try {
+    const registry = laneRegistry(files);
+    const lanes = registry.lanes.filter(
+      (lane) => !lane.attempt && laneIdentity(lane) === id,
+    );
+    const lane = lanes[0];
+    if (!lane) fail("NOT_FOUND", "No registered lane for this issue");
+    if (
+      lanes.length !== 1 ||
+      lane.worktree !== workspace ||
+      lane.branch !== branch ||
+      QUALIFIED.exec(lane.issue)?.[2] !== id.slice(STORED.length)
+    )
+      fail("INPUT_CONFLICT", "Lane registry differs from the evidence binding");
+    const runLock = files.lock([`forge-lane-${lane.issue}.lock`], {
+      recoverDeadOwner: true,
+    });
+    try {
+      const issue = get(state, id, input.id);
+      const global = state.get(GLOBAL);
+      if (stored(issue).status !== "open")
+        fail("INPUT_CONFLICT", "Lane issue is closed");
+      evidenceControl(global, id, config);
+      checkLease();
+      const prior = state.get(recordKey);
+      if ((prior?.revision ?? 0) !== expectRevision)
+        fail("REVISION_CONFLICT", "Lane evidence revision changed");
+      const saved = prior?.value as LaneEvidence | undefined;
+      let value: LaneEvidence & { id: string; result?: string };
+      if (input.transition === "settle") {
+        if (
+          saved?.phase !== "reserved" ||
+          saved.reservation !== input.reservation ||
+          !matches(saved.holder, holder) ||
+          Object.entries(binding).some(
+            ([field, expected]) =>
+              saved[field as keyof LaneEvidenceBinding] !== expected,
+          )
+        )
+          fail(
+            "INPUT_CONFLICT",
+            "Settlement differs from the pending reservation",
+          );
+        value = { ...saved, id, phase: "settled", result: input.result };
+      } else {
+        if (saved?.phase === "reserved")
+          fail("INPUT_CONFLICT", "Lane has a pending reservation");
+        const now = state.now(),
+          startedAt = saved?.startedAt ?? new Date(now).toISOString();
+        const actions = (saved?.actions ?? 0) + 1;
+        const reviewRounds =
+          (saved?.reviewRounds ?? 0) + Number(kind === "gate");
+        const ciFixRounds =
+          (saved?.ciFixRounds ?? 0) + Number(kind === "reserve-fix");
+        if (
+          actions > limits.calls ||
+          reviewRounds > limits.reviewRounds ||
+          ciFixRounds > limits.ciFixRounds ||
+          now - Date.parse(startedAt) >= limits.activeHours * 3_600_000
+        )
+          fail("INPUT_CONFLICT", "Lane evidence budget exhausted");
+        value = {
+          ...binding,
+          id,
+          holder,
+          startedAt,
+          actions,
+          reviewRounds,
+          ciFixRounds,
+          reservation: (saved?.reservation ?? 0) + 1,
+          phase: "reserved",
+        };
+      }
+
+      await sampleEvidenceWorkspace(call, files, binding);
+      if (
+        (files.read(registryPath, 1_048_576, "common") ?? null) !==
+        registry.text
+      )
+        fail(
+          "INPUT_CONFLICT",
+          "Lane registry changed during workspace admission",
+        );
+      const currentGlobal = state.get(GLOBAL);
+      const globalRevision = global?.revision ?? 0;
+      if ((currentGlobal?.revision ?? 0) !== globalRevision)
+        fail(
+          "REVISION_CONFLICT",
+          "Lane stop policy changed during workspace admission",
+        );
+      evidenceControl(currentGlobal, id, config);
+      checkLease();
+      return persist(state, recordKey, value, expectRevision, subject, [
+        { key: subject, expectRevision: issue.revision },
+        { key: GLOBAL, expectRevision: globalRevision },
+      ]);
+    } finally {
+      releaseRefLock(runLock);
+    }
+  } finally {
+    releaseRefLock(lock);
+  }
+}
+
 const operations: Operations<WorkOperations> = {
   "lane.control": () =>
     fail("UNAVAILABLE", "Lane control requires a cloud-bound project"),
@@ -4666,6 +4974,7 @@ const operations: Operations<WorkOperations> = {
   "lane.unfreeze": laneUnfreeze,
   "lane.status": (call) => laneStatus(call),
   "lane.record": atomicRuntime(laneRecord, pinFreeze),
+  "lane.evidence": laneEvidence,
   "lane.show": ({ input, services, config }) => {
     const state = client(services),
       ids = idsFor(state, config);
@@ -4714,10 +5023,15 @@ const operations: Operations<WorkOperations> = {
       accepted.generation === state.lease(key(identity))?.generation
         ? state.lease(key(identity))
         : undefined);
+    const evidence =
+      input.attempt === undefined
+        ? state.get(evidenceKey(identity))
+        : undefined;
     return {
       ...lane,
       issue: issue.id,
       ...(lease ? { lease } : {}),
+      ...(evidence ? { evidence } : {}),
     };
   },
   "lane.attempt": (call) => operations["lane.start"](call),
@@ -7239,16 +7553,19 @@ for (const name of FROZEN_WRITES) {
   table[name] = (call, ...rest) =>
     run({ ...call, services: refuseFrozen(call.services) }, ...rest);
 }
+function localStop(
+  record: StateRecord | undefined,
+  id: string,
+  config: unknown,
+) {
+  const flags = globalValue(record);
+  return limitsOf(config).enabled &&
+    (flags.stopAll ?? flags.stopped[id] ?? flags.frozen) === undefined
+    ? "running"
+    : "stopped";
+}
 Object.defineProperties(operations, {
-  localStop: {
-    value: (record: StateRecord | undefined, id: string, config: unknown) => {
-      const flags = globalValue(record);
-      return limitsOf(config).enabled &&
-        (flags.stopAll ?? flags.stopped[id] ?? flags.frozen) === undefined
-        ? "running"
-        : "stopped";
-    },
-  },
+  localStop: { value: localStop },
   limitsOf: { value: limitsOf },
   briefProblems: { value: briefProblems },
   laneRegistry: { value: laneRegistry },
