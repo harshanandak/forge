@@ -49,9 +49,8 @@ const done = <T>(value: T) => Promise.resolve({ ok: true, value } as const);
 const caller = { person: a, tokenId: "tok_a" };
 const key = HOST_KEY_PREFIX + "b".repeat(43);
 
-function setup(era: wire.Era, settings: Partial<HubConfig> = {}) {
+function setup(era: wire.Era) {
   const { config, core } = mainFixture();
-  Object.assign(config, settings);
   core.findToken = () => ({
     tokenHash: hashSecret(wire.token),
     tokenId: caller.tokenId,
@@ -86,9 +85,25 @@ function setup(era: wire.Era, settings: Partial<HubConfig> = {}) {
   return { remote, core: coreMock, call, ledger, log, match };
 }
 
-const telegram = "H1 Telegram advertises ask and report in %s";
+function registeredRemote(
+  f: Awaited<ReturnType<typeof baseFixture>>,
+  config: HubConfig = f.config,
+) {
+  const core = createHubCore({ ...f.deps, config });
+  onFixtureCleanup(() => core.close());
+  const remote = createRemoteHandler({ ...f, config, core });
+  onFixtureCleanup(() => remote.close());
+  expect(
+    core.createToken(a.personId, "fixture", hashSecret(wire.token)),
+  ).toBeDefined();
+  return { core, remote };
+}
+
+const telegram = "H1 Telegram hello agrees with tool discovery in %s";
 test.each(wire.eras)(telegram, async (era) => {
-  const { remote } = setup(era, {
+  const f = await baseFixture();
+  const { remote } = registeredRemote(f, {
+    ...f.config,
     chat: { adapter: "telegram" },
     slack: { mode: "off", buttons: false },
   });
@@ -96,6 +111,26 @@ test.each(wire.eras)(telegram, async (era) => {
   const { result } = await wire.json<{ result: ListToolsResult }>(res);
   expect(result.tools.map(({ name }) => name)).toEqual(
     "hello inbox ask wait report send".split(" "),
+  );
+  const hello = await wire.tool(
+    await remote.handle(
+      wire.rpc(
+        "tools/call",
+        { name: "hello", arguments: { host: "claude" } },
+        era,
+      ),
+    ),
+  );
+  expect(hello).toMatchObject({ ok: true });
+  if (!hello.ok) throw new Error("Expected hello rules");
+  const { rules } = hello.result as { rules: readonly string[] };
+  const instructions = rules.join("\n");
+  expect(instructions).toMatch(
+    /work_request ask.*approval in Telegram.*report/,
+  );
+  expect(instructions).toContain("The reply tool is unavailable.");
+  expect(instructions).not.toMatch(
+    /Slack|ask, reply and report are unavailable/,
   );
 });
 
@@ -265,17 +300,58 @@ test.each(cancellations)(cancellation, async ({ era, name, close }) => {
   }
 });
 
+test.each(wire.eras)(
+  "H1 remote close drains the admitted ask in %s",
+  async (era) => {
+    const f = await baseFixture(),
+      post = f.chat.postAskDm.bind(f.chat);
+    const posted = Promise.withResolvers<void>(),
+      release = Promise.withResolvers<void>();
+    f.chat.postAskDm = async (...input) => {
+      const ref = await post(...input);
+      posted.resolve();
+      await release.promise;
+      return ref;
+    };
+    const { remote } = registeredRemote(f);
+    const pending = remote.handle(
+      wire.rpc(
+        "tools/call",
+        {
+          name: "ask",
+          arguments: {
+            ...args.ask,
+            sessionId: f.bind().sessionId,
+            to: [a.personId],
+            choices: [
+              { id: "first", label: "First" },
+              { id: "second", label: "Second" },
+            ],
+          },
+        },
+        era,
+      ),
+    );
+    try {
+      await posted.promise;
+      const statusAtClose = remote
+        .close()
+        .then(() => f.col("ask_deliveries", "delivery_state"));
+      expect((await pending).status).toBe(503);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      release.resolve();
+      expect(await statusAtClose).toEqual(["delivered"]);
+    } finally {
+      release.resolve();
+    }
+  },
+);
+
 const approval = "H1 E3 approval reaches report over MCP in %s";
 test.each(wire.eras)(approval, async (era) => {
-  const f = await baseFixture(),
-    core = createHubCore(f.deps);
-  onFixtureCleanup(() => core.close());
+  const f = await baseFixture();
+  const { core, remote } = registeredRemote(f);
   await core.start();
-  const remote = createRemoteHandler({ ...f, core });
-  onFixtureCleanup(() => remote.close());
-  expect(
-    core.createToken(a.personId, "fixture", hashSecret(wire.token)),
-  ).toBeDefined();
   async function call(name: string, input: object) {
     const response = await remote.handle(
       wire.rpc("tools/call", { name, arguments: input }, era),
