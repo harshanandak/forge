@@ -67,9 +67,14 @@ const internal = {
   retry: "reconcile_first",
 } as const;
 
-export function internalFailure(log: HubLog, op: HubOp) {
+export function internalFailure(log: HubLog, op: HubOp): ToolEnvelope<never>;
+export function internalFailure(log: HubLog): Response;
+export function internalFailure(log: HubLog, op?: HubOp) {
   log.error("hub.remote", { errorId: randomUUID(), code: "INTERNAL" });
-  return envelope(op, { ok: false, error: internal });
+  const result = { ok: false, error: internal } as const;
+  return op
+    ? envelope(op, result)
+    : Response.json({ ...result, status: "FAIL" }, { status: 500 });
 }
 
 export function operation<C, I, O>(

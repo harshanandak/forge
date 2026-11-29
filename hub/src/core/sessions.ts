@@ -256,8 +256,9 @@ export function createSessionStore(deps: Deps): SessionStore {
   }
 
   return {
-    hello({ person }, input) {
+    hello({ person, tokenId }, input, isCurrent) {
       return db.transaction(() => {
+        if (isCurrent && !isCurrent(tokenId)) return refusal("UNAUTHENTICATED");
         const { personId } = person;
         const { sessionId, projectId, parentSessionId } = input;
         if (

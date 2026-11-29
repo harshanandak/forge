@@ -51,20 +51,17 @@ export function remoteWith(
           return refusal(403, "REQUEST_NOT_ALLOWED");
         if (stopped(request.signal)) return refusal(503);
         if (!config.mcp.enabled) return refusal(404);
-        const caller = auth.person(request);
-        if (!caller) return refusal(401, "UNAUTHENTICATED");
-        if (request.method !== "POST") return refusal(405);
-        mcp ??= import("./mcp.ts").then(({ mcpHandler }) =>
-          mcpHandler(deps, stop.signal, services.makeMcp),
-        );
-        const handler = await mcp;
-        if (stopped(request.signal)) return refusal(503);
-        return handler.fetch(request, {
-          token: caller.tokenId,
-          clientId: caller.person.personId,
-          scopes: [],
-          extra: { caller },
-        });
+        try {
+          const caller = auth.person(request);
+          if (!caller) return refusal(401, "UNAUTHENTICATED");
+          if (request.method !== "POST") return refusal(405);
+          mcp ??= import("./mcp.ts").then(({ mcpHandler }) =>
+            mcpHandler(deps, stop.signal, auth, services.makeMcp),
+          );
+          return await (await mcp).fetch(request, caller);
+        } catch {
+          return internalFailure(log);
+        }
       }
       if (route === undefined) return refusal(404);
       const op = `hub.hook-${route}` as const;
@@ -88,7 +85,11 @@ export function remoteWith(
     },
     close() {
       if (!shutdown) {
-        shutdown = mcp?.then((handler) => handler.close()) ?? Promise.resolve();
+        shutdown =
+          mcp?.then(
+            (handler) => handler.close(),
+            () => undefined,
+          ) ?? Promise.resolve();
         stop.abort();
       }
       return shutdown;

@@ -11,7 +11,7 @@ const clientInfo = { name: "fixture", version: "1" };
 
 export function rpc(
   method: string,
-  params: Record<string, unknown> = {},
+  params: Record<string, unknown> & { _meta?: Record<string, unknown> } = {},
   era: Era = eras[1],
   bearer = token,
   url = "http://127.0.0.1/mcp",
@@ -29,6 +29,7 @@ export function rpc(
         "io.modelcontextprotocol/protocolVersion": era,
         "io.modelcontextprotocol/clientInfo": clientInfo,
         "io.modelcontextprotocol/clientCapabilities": {},
+        ...params._meta,
       },
     };
     headers.set("MCP-Protocol-Version", era);

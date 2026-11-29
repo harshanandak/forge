@@ -12,17 +12,19 @@ import { hookResponse, operation, refusal, type Call } from "./responses.ts";
 
 type Route = keyof typeof HOOK_INPUT_SCHEMAS;
 
-async function readBody(request: Request): Promise<string | undefined> {
+export async function readBody(request: Request, signal?: AbortSignal) {
   if (Number(request.headers.get("content-length")) > LIMITS.bodyBytes)
     return undefined;
   const body: ReadableStream<unknown> | null = request.body;
   const reader = body?.getReader();
   if (!reader) return "";
+  const cancel = () => void reader.cancel().catch(() => undefined);
+  signal?.addEventListener("abort", cancel, { once: true });
   const decoder = new TextDecoder("utf-8", { fatal: true });
   let text = "";
   let size = 0;
   try {
-    for (;;) {
+    while (!signal?.aborted) {
       const { done, value } = await reader.read();
       if (done) return text + decoder.decode();
       if (!(value instanceof Uint8Array))
@@ -32,7 +34,8 @@ async function readBody(request: Request): Promise<string | undefined> {
       text += decoder.decode(value, { stream: true });
     }
   } finally {
-    void reader.cancel().catch(() => undefined);
+    signal?.removeEventListener("abort", cancel);
+    cancel();
     reader.releaseLock();
   }
 }

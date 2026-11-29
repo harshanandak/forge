@@ -123,7 +123,8 @@ export const createCoreBase: CreateCoreBase = (ctx, extras) => {
     ...credentials,
     chatHandlers,
     person: (id) => deps.people.byPersonId(id),
-    hello: (caller, input) => sessions.hello(caller, input),
+    hello: (caller, input) =>
+      sessions.hello(caller, input, credentials.isTokenCurrent),
     hookMode: (caller, input) => sessions.hookMode(caller, input),
     hookSession: (caller, input) => sessions.hookSession(caller, input),
     ask: (caller, input) =>
