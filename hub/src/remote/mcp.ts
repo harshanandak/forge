@@ -86,6 +86,11 @@ export function mcpHandler(
 ) {
   const ajv = new Ajv({ allErrors: true });
   const legacyWaits = new Map<string, Set<AbortController>>();
+  const admittedWrites = new Set<Promise<unknown>>();
+  function admitted<T>(write: Promise<T>): Promise<T> {
+    admittedWrites.add(write);
+    return write.finally(() => admittedWrites.delete(write));
+  }
   const advertised =
     config.chat?.adapter === "telegram"
       ? MCP_TOOL_NAMES.filter((name) => name !== "reply")
@@ -105,7 +110,7 @@ export function mcpHandler(
     inbox: tool("inbox", (caller, value) => core.inbox(caller, value)),
     ask: tool(
       "ask",
-      (caller, value) => core.ask(caller, value),
+      (caller, value) => admitted(core.ask(caller, value)),
       ({ pendingTo }) => (pendingTo.length ? [ASK_DELIVERY_PENDING] : []),
     ),
     wait: tool("wait", (caller, value, signal) => {
@@ -116,11 +121,15 @@ export function mcpHandler(
         AbortSignal.any([signal, AbortSignal.timeout(timeout)]),
       );
     }),
-    reply: tool("reply", (caller, value) => core.reply(caller, value)),
-    report: tool("report", (caller, value) => core.report(caller, value)),
+    reply: tool("reply", (caller, value) =>
+      admitted(core.reply(caller, value)),
+    ),
+    report: tool("report", (caller, value) =>
+      admitted(core.report(caller, value)),
+    ),
     send: tool(
       "send",
-      (caller, value) => core.send(caller, value),
+      (caller, value) => admitted(core.send(caller, value)),
       ({ threadPost }, { conversationId }) =>
         threadPost === "failed" && conversationId !== undefined
           ? [SEND_POST_FAILED]
@@ -291,6 +300,12 @@ export function mcpHandler(
         unknown ? message : undefined,
       );
     },
-    close: () => modern.close(),
+    async close() {
+      try {
+        await modern.close();
+      } finally {
+        await Promise.allSettled(admittedWrites);
+      }
+    },
   };
 }
