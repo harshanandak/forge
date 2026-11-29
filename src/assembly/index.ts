@@ -1234,7 +1234,11 @@ export async function createAssembly(
           );
       }
     }
-    if (reportReservations.size === 0 && (!configuredShow || show.valid))
+    const defaultReport =
+      firstPartyBlocks[REPORT_SOURCE.builtin] !== undefined &&
+      reportReservations.size === 0 &&
+      (!configuredShow || show.valid);
+    if (defaultReport)
       document = {
         ...document,
         blocks: { ...document.blocks, report: { source: REPORT_SOURCE } },
@@ -1396,12 +1400,17 @@ export async function createAssembly(
       ASSEMBLY_PROVIDES,
     );
     const executable = new Set(active.list());
+    const effectiveBlocks = {
+      ...record(show.effective.blocks),
+      ...document.blocks,
+    };
+    if (defaultReport) delete effectiveBlocks.report;
     return {
       show: {
         ...show,
         effective: {
           ...show.effective,
-          blocks: { ...record(show.effective.blocks), ...document.blocks },
+          blocks: effectiveBlocks,
         },
       },
       document,
