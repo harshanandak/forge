@@ -20,7 +20,6 @@ export const runAdminCommand: RunAdminCommand = (argv, deps) =>
     ? notBuilt()
     : adminWith(argv, deps);
 
-const routes = Object.keys(HOOK_PATHS) as Array<keyof typeof HOOK_PATHS>;
 type HookHandler = ReturnType<typeof import("./hook-routes.ts").hookHandler>;
 
 export const createRemoteHandler: CreateRemoteHandler = (deps) =>
@@ -31,6 +30,7 @@ export function remoteWith(
   services: { compare?: CompareDigest },
 ) {
   const { config, core, log } = deps;
+  const routes = Object.keys(HOOK_PATHS) as Array<keyof typeof HOOK_PATHS>;
   const auth = authentication(core, services.compare);
   let hooks: Promise<HookHandler> | undefined;
   let shutdown: Promise<void> | undefined;

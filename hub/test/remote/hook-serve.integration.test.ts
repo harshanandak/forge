@@ -12,7 +12,7 @@ import { a, fixture } from "../core/fixture.ts";
 import { create } from "./admin-fixtures.ts";
 
 const timeout = 30_000;
-setDefaultTimeout(timeout);
+setDefaultTimeout(30_000);
 const host = "127.0.0.1";
 const basePath = "/hub";
 const bin = fileURLToPath(new URL("../../bin/forge-hub.mjs", import.meta.url));
