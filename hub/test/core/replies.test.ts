@@ -739,35 +739,96 @@ test(
   timeout,
 );
 
+function replayIncidents(f: Awaited<ReturnType<typeof setup>>) {
+  const table = f.col("sqlite_schema WHERE name='t3_incidents'", "name");
+  return table.length
+    ? f.rows("t3_incidents", "kind, requested_cursor, snapshot_sequence")
+    : [];
+}
+
+test.each([5, 100])(
+  "T3 persists replay unavailability and pauses delivery with snapshot sequence %s",
+  async (sequence) => {
+    const f = await setup();
+    await f.owe("still owed after snapshot fallback");
+    const saved = f.reset();
+    collect(
+      saved,
+      item(3, "queued", "Do not post this while replay is unavailable."),
+      terminal(7, "queued"),
+      event(10, "thread.updated", {}),
+    );
+    expect(f.states()).toEqual(["pending"]);
+    const cursors: number[] = [];
+    const reader: T3Reader = {
+      source,
+      async subscribe(_thread, after, _signal, receive) {
+        cursors.push(after);
+        const snapshot = { kind: "snapshot", sequence } as const;
+        for (const change of [
+          snapshot,
+          snapshot,
+          { kind: "synchronized" } as const,
+          item(101, "later", "Must stay paused."),
+          terminal(102, "later"),
+        ])
+          await receive(change).catch(() => undefined);
+      },
+    };
+    for (const _restart of [1, 2]) {
+      const close = startT3Readers(f.context, reader);
+      try {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      } finally {
+        await close();
+      }
+    }
+    expect(replayIncidents(f)).toEqual([
+      {
+        kind: "replay_unavailable",
+        requested_cursor: 10,
+        snapshot_sequence: sequence,
+      },
+    ]);
+    await f.reset().postPending();
+    expect(cursors).toEqual([10]);
+    expect(f.reset().cursor()).toBe(10);
+    expect(f.dms.map(([userId]) => userId)).toEqual([slackA]);
+    expect(f.dms[0]?.[1]).toMatch(/replay unavailable/i);
+    expect(f.answered()).toEqual([0]);
+    expect(f.states()).toEqual(["pending"]);
+    expect(f.posts()).toEqual([]);
+  },
+  timeout,
+);
+
 test(
-  "T3 records the first replay gap before the cursor moves and rolls back on failure",
+  "T3 accepts sparse, increasing sequences and ignores synchronization and old events",
   async () => {
     const f = await setup();
-    await f.owe("still owed across the gap");
-    f.reset().accept(event(1, "thread.updated", {}));
-    const reader = f.reset();
-    const resumed = event(5, "thread.updated", {});
-    f.db.exec(`CREATE TRIGGER reject_gap BEFORE INSERT ON t3_outbox
-      WHEN NEW.state='gap' BEGIN SELECT RAISE(ABORT, 'injected gap insert refusal'); END`);
-    expect(() => reader.accept(resumed)).toThrow("injected gap insert refusal");
-    expect(reader.cursor()).toBe(1);
-    expect(f.states()).toEqual([]);
-    f.db.exec(`DROP TRIGGER reject_gap;
-      CREATE TRIGGER need_gap BEFORE UPDATE ON t3_cursor
-      WHEN NEW.sequence=5 AND NOT EXISTS (SELECT 1 FROM t3_outbox WHERE state='gap')
-      BEGIN SELECT RAISE(ABORT, 'cursor moved before gap'); END`);
-    reader.accept(resumed);
-    f.reset().accept(resumed);
-    await reader.postPending();
-    await f.reset().postPending();
-    expect(reader.cursor()).toBe(5);
-    expect(f.rows("t3_outbox", "state, gap_from, gap_to")).toEqual([
-      { state: "gap", gap_from: 2, gap_to: 4 },
-    ]);
-    expect(f.dms.map(([userId]) => userId)).toEqual([slackA]);
-    expect(f.dms[0]?.[1]).toMatch(/gap/i);
+    await f.owe("question");
+    f.reset().accept(event(10, "thread.updated", {}));
+    const resumed = f.reset();
+    resumed.accept({ kind: "synchronized" });
+    await resumed.postPending();
+    expect(resumed.cursor()).toBe(10);
     expect(f.answered()).toEqual([0]);
     expect(f.posts()).toEqual([]);
+    expect(replayIncidents(f)).toEqual([]);
+    collect(
+      resumed,
+      item(8, "old", "Duplicate before the saved cursor."),
+      terminal(10, "old"),
+      item(20, "resumed", "Replayed answer."),
+      event(35, "thread.updated", {}),
+      terminal(50, "resumed"),
+    );
+    await resumed.postPending();
+    expect(resumed.cursor()).toBe(50);
+    expect(f.states()).toEqual(["posted"]);
+    expect(f.posts()).toEqual([expect.stringContaining("Replayed answer.")]);
+    expect(replayIncidents(f)).toEqual([]);
+    expect(f.dms).toEqual([]);
   },
   timeout,
 );
