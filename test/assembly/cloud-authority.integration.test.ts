@@ -45,6 +45,7 @@ import { localIdentityResolver } from "../../src/assembly/identity.ts";
 import { createAssembly, localContext } from "../../src/assembly/index.ts";
 import { LocalState } from "../../src/assembly/state.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
+import { evidenceInput } from "../blocks/work/lane-evidence-fixture.ts";
 import { escapeDisplayText } from "../../src/contract/display-text.ts";
 import { mcpToolName } from "../../src/contract/naming.ts";
 import { decideLease } from "../../src/contract/lease.ts";
@@ -1030,6 +1031,7 @@ const LINKED = {
 };
 const HELD = { ...LEASE, generation: 3 };
 const INPUTS: Record<string, object> = {
+  "lane.evidence": { ...evidenceInput, generation: 1 },
   "issue.create": CREATE,
   "issue.comment": COMMENT,
   "issue.update": UPDATE,

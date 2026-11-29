@@ -148,10 +148,8 @@ type Lane = {
   base?: string;
 };
 type LaneInput = ItemRef & { branch: string; brief: string; attempt?: string };
-type LaneOutput = Lane & {
-  lease?: TrackerItem["lease"];
-  evidence?: StateRecord;
-};
+type LaneOutput = Lane & { lease?: TrackerItem["lease"] };
+type LaneShow = LaneOutput & { evidence?: StateRecord };
 type CloseIssue = (
   call: HandlerCall<TrackerOperations<"issue">["issue.close"][0]>,
   validateOnly?: boolean | "receipt",
@@ -316,7 +314,7 @@ type WorkOperations = TrackerOperations<"issue"> & {
     LaneOutput,
   ];
   readonly "lane.start": readonly [LaneInput, LaneOutput];
-  readonly "lane.show": readonly [LaneRef, LaneOutput];
+  readonly "lane.show": readonly [LaneRef, LaneShow];
   readonly "lane.release": readonly [
     LaneRef,
     { issue: string; removed: boolean; keptBranch: string },

@@ -5,6 +5,7 @@ import { createSqliteStore } from "../../../src/adapters/store-sqlite/index.ts";
 import { StateOwner } from "../../../src/core/state/index.ts";
 import type { NamespaceFamilyPolicy } from "../../../src/core/state/families.ts";
 import * as work from "../../../src/blocks/work/state-families.ts";
+import { evidenceFixture } from "./lane-evidence-fixture.ts";
 import {
   boundLaneKey,
   readBoundLaneKey,
@@ -17,7 +18,11 @@ const holder = {
   actor,
   session: { id: "session", device: "device", agent: "test", harness: "test" },
 };
+const fixture = await evidenceFixture();
+const pendingEvidence = fixture.call();
+await fixture.dispose();
 const cases: readonly (readonly [string, string, unknown])[] = [
+  ["lane-evidence", pendingEvidence.key, pendingEvidence.value],
   [
     "issue",
     "issue:work-1",

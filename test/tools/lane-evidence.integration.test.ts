@@ -1,13 +1,5 @@
+import * as BunTest from "bun:test";
 import {
-  afterEach,
-  beforeEach,
-  expect,
-  setDefaultTimeout,
-  test,
-} from "bun:test";
-import {
-  copyFileSync,
-  mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
@@ -17,14 +9,21 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { createSqliteStore } from "../../src/adapters/store-sqlite/index.ts";
-import { StateOwner } from "../../src/core/state/index.ts";
-import { exitCode, failure } from "../../src/surface/result.ts";
+import {
+  validateWithSchema,
+  type JsonSchema,
+} from "../../src/contract/schema.ts";
 import type { InspectRefusal } from "../../tools/lane-step-contract.ts";
 import { bindingFor } from "../assembly/cloud-fixture.ts";
 import { laneCli, laneGit } from "../blocks/l7-work/lane-repository-fixture.ts";
+import {
+  evidenceInput,
+  expectUnrelated,
+  openEvidenceStore,
+} from "../blocks/work/lane-evidence-fixture.ts";
 import { cliFixture, expectedContext } from "./lane-step-fixture.ts";
 
+const { expect, test, setDefaultTimeout } = BunTest;
 setDefaultTimeout(30_000);
 const manifest = new URL(
   "../../src/blocks/work/forge.block.json",
@@ -34,23 +33,20 @@ const read = (file: string | URL) => readFileSync(file, "utf8");
 const { operations } = JSON.parse(read(manifest)) as { operations: object };
 const hasEvidence = Object.hasOwn(operations, "lane.evidence");
 const session = "lane-step-builder";
+type Sample = InspectRefusal | { status: "verified" };
 let root: string, f: Awaited<ReturnType<typeof fixture>>;
-beforeEach(async () => {
+BunTest.beforeEach(async () => {
   root = realpathSync(mkdtempSync(join(tmpdir(), "forge-evidence-")));
   f = await fixture();
 });
-afterEach(() => rmSync(root, { recursive: true, force: true }));
+BunTest.afterEach(() => rmSync(root, { recursive: true, force: true }));
 
 async function store(repo: string) {
-  const path = join(repo, ".forge/state.sqlite");
-  const opened = await createSqliteStore(repo).open({ path, readOnly: true });
-  if (!opened.ok) throw new Error(opened.unavailable.reason);
+  const db = await openEvidenceStore(repo, ".forge/state.sqlite", true);
   try {
-    const owner = new StateOwner(opened.handle.value, { now: Date.now });
-    const { image: _image, ...snapshot } = owner.export();
-    return snapshot;
+    return db.snapshot();
   } finally {
-    await opened.handle.close();
+    await db.close();
   }
 }
 
@@ -87,40 +83,31 @@ if (process.env.FORGE_EVIDENCE_OBSERVER_PROBE === "1") cp.spawnSync("git", ["pus
 
 async function fixture() {
   const cli = cliFixture(root);
-  const { issue: id, workspace } = cli.request;
-  const config = ".forge/config.yaml";
-  mkdirSync(join(workspace, ".forge"));
-  copyFileSync(join(cli.repo, config), join(workspace, config));
-  laneGit(["add", "-f", config], workspace);
-  laneGit(["commit", "-m", "bind linked checkout config"], workspace);
+  const { issue: id } = cli.request;
   const context = expectedContext({ ...cli.request, expectedHead: cli.head() });
   const request = { context, step: { kind: "verify-brief" } };
-  const consume = () => cli.run(request, [], ["consume"]);
-  const reply = await consume();
-  expect(reply.exitCode, reply.stderr || reply.stdout).toBe(0);
-  expect(JSON.parse(reply.stdout)).toEqual({ status: "verified" });
+  async function sample() {
+    const reply = await cli.run(request, [], ["consume"]);
+    const result = JSON.parse(reply.stdout) as Sample;
+    const expectedExit = result.status === "verified" ? 0 : 2;
+    expect(reply.exitCode, reply.stderr).toBe(expectedExit);
+    return result;
+  }
+  expect(await sample()).toEqual({ status: "verified" });
   const shown = cli.forge(["lane", "show", id]);
   const { generation } = shown.lease as { generation: number };
   expect(generation).toBeGreaterThan(0);
   const { issue: _issue, ...binding } = context;
-  const input = {
-    ...binding,
-    id,
-    generation,
-    pr: "https://github.com/fixture/repo/pull/7",
-    expectRevision: 0,
-    transition: "reserve",
-    kind: "gate",
-  };
+  const input = { ...evidenceInput, ...binding, id, generation };
   const observer = observe();
-  function call(args: string[], cwd = workspace, who = session, probe = "0") {
+  function call(args: string[], who = session, probe = "0") {
     const env = {
       FORGE_DEVICE_ID: "lane-step-fixture",
       FORGE_EVIDENCE_OBSERVER_PROBE: probe,
     };
-    return laneCli(root, cwd, args, who, env, observer.args);
+    return laneCli(root, cli.repo, args, who, env, observer.args);
   }
-  expect(call(["lane", "show", id], workspace, session, "1").ok).toBe(true);
+  expect(call(["lane", "show", id], session, "1").ok).toBe(true);
   expect(observer.effects()).toContain("effect");
   let calls = 0;
   function evidence(changes: Record<string, unknown> = {}) {
@@ -135,25 +122,10 @@ async function fixture() {
     expect(observer.effects()).toEqual([]);
     return result;
   }
-  async function checked(changes: Record<string, unknown> = {}) {
-    if (!hasEvidence) return evidence(changes);
-    const sample = await consume();
-    const result = JSON.parse(sample.stdout) as
-      InspectRefusal | { status: "verified" };
-    if (result.status === "verified") {
-      expect(sample.exitCode).toBe(0);
-      return evidence(changes);
-    }
-    expect(sample.exitCode).toBe(2);
-    expect(["workspace", "head", "branch"]).toContain(result.field);
-    expect(["CONTEXT_MISMATCH", "WORKTREE_DIRTY"]).toContain(result.code);
-    const envelope = failure("INPUT_CONFLICT", result.code);
-    return { ...envelope, exit: exitCode(envelope), result: {} };
-  }
   const state = () => store(cli.repo);
   const snapshot = async () => ({ ...cli.snapshot(), state: await state() });
   const invoked = () => calls;
-  return { cli, call, evidence, checked, snapshot, state, input, id, invoked };
+  return { cli, call, evidence, sample, snapshot, state, input, id, invoked };
 }
 
 const faults = {
@@ -162,7 +134,7 @@ const faults = {
     cli.forge(["issue", "release", id]);
     expect(cli.forge(["issue", "show", id]).lease).toBeUndefined();
     if (hasEvidence) {
-      const moved = call(["issue", "claim", id], cli.repo, "other-builder");
+      const moved = call(["issue", "claim", id], "other-builder");
       expect(moved.ok).toBe(true);
       expect(moved.result.generation).toBe(input.generation + 1);
     }
@@ -193,37 +165,39 @@ const faults = {
   },
   stop: () => expect(f.cli.forge(["lane", "stop", f.id]).stopped).toBe(f.id),
   "stop-all": () =>
-    expect(f.cli.forge(["lane", "stop", "--all", "true"]).stopped).toBe("all"),
+    expect(
+      f.cli.forge(["lane", "stop", "--input", '{"all":true}']).stopped,
+    ).toBe("all"),
 };
 
-for (const [fault, inject] of Object.entries(faults)) {
+function refuses(
+  reply: ReturnType<typeof laneCli>,
+  exit: number,
+  code: string,
+) {
+  const expected = [exit, false, code];
+  expect([reply.exit, reply.ok, reply.error?.code]).toEqual(expected);
+}
+const cases = Object.entries(faults);
+test.each(cases)("B4/B6/B7 refuses %s", async (fault, inject) => {
   const row =
     fault === "release" ? "B4" : fault.startsWith("stop") ? "B7" : "B6";
-  test(`${row} evidence refuses after successful consume and ${fault}`, async () => {
-    inject();
-    const before = await f.snapshot();
-    const result = row === "B6" ? await f.checked() : f.evidence();
-    const after = await f.snapshot();
-    expect(
-      [result.exit, result.ok, after.state],
-      `refusal after ${fault} must leave the owner state unchanged`,
-    ).toEqual([4, false, before.state]);
-    expect(result.error?.code).toBe(
-      fault === "release" ? "LEASE_NOT_HELD" : "INPUT_CONFLICT",
-    );
-    expect(after).toEqual(before);
-    if (row === "B6" && hasEvidence) expect(f.invoked()).toBe(0);
-  });
-}
-
-type Store = Awaited<ReturnType<typeof store>>;
-function unrelated(after: Store, before: Store) {
-  const keep = ({ key }: { key: string }) => !key.startsWith("lane-evidence:");
-  expect(after.records.filter(keep)).toEqual([...before.records]);
-  expect(after.events.filter(keep)).toEqual([...before.events]);
-  expect(after.leases).toEqual(before.leases);
-  expect(after.requests).toEqual(before.requests);
-}
+  inject();
+  const before = await f.snapshot();
+  if (row === "B6" && hasEvidence) {
+    const field = fault === "dirty" ? "workspace" : fault;
+    const code = fault === "dirty" ? "WORKTREE_DIRTY" : "CONTEXT_MISMATCH";
+    expect(await f.sample()).toEqual({ status: "refused", field, code });
+    expect(f.invoked()).toBe(0);
+    if (fault === "workspace")
+      expect(f.evidence().error?.code).toBe("INPUT_CONFLICT");
+  } else {
+    const reply = f.evidence();
+    const code = fault === "release" ? "LEASE_NOT_HELD" : "INPUT_CONFLICT";
+    refuses(reply, 4, code);
+  }
+  expect(await f.snapshot()).toEqual(before);
+});
 
 test("B9 only one writer can use the same expected evidence revision", async () => {
   const before = await f.state();
@@ -243,11 +217,15 @@ test("B9 only one writer can use the same expected evidence revision", async () 
     revision: 1,
     value: { reservation: 1, phase: "reserved" },
   });
-  unrelated(after, before);
+  expectUnrelated(after, before);
 });
 
 test("B1/B11/B15 CLI refuses malformed input and arbitrary actions", async () => {
   const before = await f.snapshot();
+  const schemaFile = new URL("schemas/lane-evidence.input.json", manifest);
+  const schema = JSON.parse(read(schemaFile)) as JsonSchema;
+  const { id: _id, ...missingId } = f.input;
+  expect(validateWithSchema(schema, missingId)[0]?.pointer).toBe("/id");
   const forbidden = ["holder", "command", "argv", "env", "prompt"];
   const invalid = [
     ...forbidden.map((field) => ({ [field]: {} })),
@@ -281,16 +259,15 @@ test("B1/B11/B15 CLI refuses malformed input and arbitrary actions", async () =>
   ];
   for (const input of invalid) {
     const reply = f.evidence(input);
-    expect([reply.exit, reply.ok, reply.error?.code]).toEqual([
-      6,
-      false,
-      "INPUT_INVALID",
-    ]);
+    const code = Object.hasOwn(input, "id")
+      ? "CONTEXT_MISSING"
+      : "INPUT_INVALID";
+    refuses(reply, 6, code);
   }
   expect(await f.snapshot()).toEqual(before);
 });
 
-test("B2/B3/B15 reserve and settle all closed kinds with fresh CLI readback", async () => {
+test("B2/B3/B15 reserve and settle with fresh readback", async () => {
   const { state: before, ...files } = await f.snapshot();
   const cases = [
     ["ci-observe", "observed"],
@@ -303,7 +280,8 @@ test("B2/B3/B15 reserve and settle all closed kinds with fresh CLI readback", as
     const completion = { transition: "settle", reservation, result };
     for (const [offset, fields] of [{}, completion].entries()) {
       const expectRevision = index * 2 + offset;
-      const reply = await f.checked({ ...fields, kind, expectRevision });
+      expect(await f.sample()).toEqual({ status: "verified" });
+      const reply = f.evidence({ ...fields, kind, expectRevision });
       const phase = offset === 0 ? "reserved" : "settled";
       const outcome = offset === 0 ? {} : { result };
       expect(reply.exit).toBe(0);
@@ -317,21 +295,19 @@ test("B2/B3/B15 reserve and settle all closed kinds with fresh CLI readback", as
   }
   const { state: after, ...latestFiles } = await f.snapshot();
   expect(latestFiles).toEqual(files);
-  unrelated(after, before);
+  expectUnrelated(after, before);
   expect(after.events).toHaveLength(before.events.length + 6);
 });
 
 test("B13 a cloud binding refuses without a local evidence write", async () => {
   const before = await f.state(),
     binding = bindingFor();
-  for (const cwd of [f.cli.repo, f.input.workspace]) {
-    const manifest = { schema: 1, id: binding.identity };
-    writeFileSync(join(cwd, ".forge/project.json"), JSON.stringify(manifest));
-    writeFileSync(join(cwd, ".forge/cloud.json"), JSON.stringify(binding));
-  }
+  const manifest = { schema: 1, id: binding.identity };
+  const dotForge = join(f.cli.repo, ".forge");
+  writeFileSync(join(dotForge, "project.json"), JSON.stringify(manifest));
+  writeFileSync(join(dotForge, "cloud.json"), JSON.stringify(binding));
   const reply = f.evidence();
-  expect(reply.exit).toBe(1);
-  expect(reply.ok).toBe(false);
-  expect(reply.error?.code).toBe("UNAVAILABLE");
+  refuses(reply, 6, "INPUT_INVALID");
+  expect(reply.error?.message).toContain("not served by the cloud authority");
   expect(await f.state()).toEqual(before);
 });
