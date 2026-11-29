@@ -427,13 +427,7 @@ test.each(["chat_message_id", "prompt_message_id"] as const)(
     expect(result).toMatchObject({
       ok: true,
       result: { itemId, threadPost: "posted" },
-      warnings: [
-        {
-          code: sourceFailed
-            ? "SEND_HOLD_SOURCE_UNBOUND"
-            : "SEND_APPROVAL_STATE_UNSAVED",
-        },
-      ],
+      warnings: [{ code: "SEND_APPROVAL_STATE_UNSAVED" }],
     });
     const card = prompt(f);
     expect(card.userId).toBe(slackB);

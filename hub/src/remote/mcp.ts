@@ -17,7 +17,7 @@ import {
   LIMITS,
   MCP_SERVER_NAME,
   MCP_TOOL_NAMES,
-  SEND_HOLD_SOURCE_UNBOUND,
+  SEND_APPROVAL_STATE_UNSAVED,
   SEND_POST_FAILED,
   TOOL_INPUT_SCHEMAS,
   enabledToolNames,
@@ -131,12 +131,12 @@ export function mcpHandler(
     send: tool(
       "send",
       (caller, value) => admitted(core.send(caller, value)),
-      ({ threadPost, holdSourceUnbound }, { conversationId }) => [
-        ...(threadPost === "failed" && conversationId !== undefined
+      ({ threadPost, approvalStateUnsaved }, { conversationId }) => {
+        if (approvalStateUnsaved) return [SEND_APPROVAL_STATE_UNSAVED];
+        return threadPost === "failed" && conversationId !== undefined
           ? [SEND_POST_FAILED]
-          : []),
-        ...(holdSourceUnbound ? [SEND_HOLD_SOURCE_UNBOUND] : []),
-      ],
+          : [];
+      },
     ),
   };
   function factory(
