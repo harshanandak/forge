@@ -9,16 +9,17 @@ import type { AdminDeps } from "../contract/runtime.ts";
 import { flags, usage } from "./admin.ts";
 import { envelope, problem } from "./responses.ts";
 
-const secrets = SECRET_PATTERNS.map((pattern) => new RegExp(pattern, "g"));
-
-function redact(_key: string, input: unknown): unknown {
-  if (typeof input !== "string") return input;
-  if (/-----(?:BEGIN|END) [A-Z ]*PRIVATE KEY-----/.test(input))
-    return "[redacted]";
-  let value = input;
-  for (const pattern of secrets)
-    value = value.replaceAll(pattern, "[redacted]");
-  return value;
+function redactor() {
+  const secrets = SECRET_PATTERNS.map((pattern) => new RegExp(pattern, "g"));
+  return (_key: string, input: unknown): unknown => {
+    if (typeof input !== "string") return input;
+    if (/-----(?:BEGIN|END) [A-Z ]*PRIVATE KEY-----/.test(input))
+      return "[redacted]";
+    let value = input;
+    for (const pattern of secrets)
+      value = value.replaceAll(pattern, "[redacted]");
+    return value;
+  };
 }
 
 async function readMessage(
@@ -54,7 +55,7 @@ export async function messages(
 ): Promise<number> {
   const output = (result: HubResult<unknown>) => {
     const body = envelope(`hub.cli-${command}`, result);
-    process.stdout.write(JSON.stringify(body, redact) + "\n");
+    process.stdout.write(JSON.stringify(body, redactor()) + "\n");
     return result.ok ? 0 : 1;
   };
   if (!deps.config.cli.enabled) return output(problem("BLOCK_DISABLED"));
