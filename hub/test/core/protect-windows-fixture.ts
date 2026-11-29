@@ -299,6 +299,8 @@ export function fixtures() {
   const user = currentUserSid();
   const sidEnd = performance.now();
   const samples = recipes();
+  const mutation = process.env.FORGE_ACL_PROOF_MUTATION;
+  if (mutation === "extra setup") dotNetDescriptors(samples);
   const { safe, cases } = encodedDescriptors(user, samples);
   return {
     user,
@@ -319,10 +321,23 @@ export function fixtures() {
           continue;
         descriptors[current] = {
           directory: depth !== 0 || recipe.shape !== "file",
-          bytes: variant ? cases[index]! : safe,
+          bytes: variant ? caseBytes() : safe,
         };
       }
       const { row, variant, expected } = recipe;
+      function caseBytes() {
+        if (
+          mutation === "safe split-mask target" &&
+          recipe.variant === "split masks from SDDL"
+        )
+          return safe;
+        if (
+          mutation === "ordinary deny at object-deny depth" &&
+          recipe.variant === "object deny"
+        )
+          return cases[index - 1]!;
+        return cases[index]!;
+      }
       return {
         row,
         variant,
