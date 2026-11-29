@@ -108,8 +108,8 @@ test("issue show loads none of the modules it never calls", () => {
 // The public catalog after removing receipt.admit/show: help, its full contract and the MCP
 // tool listing must stay byte for byte the same until an intentional catalog change.
 const catalog = {
-  help: "6c49de0beb8cc6debdd26b50e151a2bbcfa224275e8048555a8a5b8d8c5fb7de",
-  helpJson: "d469a6b2b722987d1490dd2612601a63e04173608f37300a58fc659ed2bf0bb1",
+  help: "bd0e06bac190b13ec3f2832117e2022cbcdf4bc918eadce4f0f706ee44c4c986",
+  helpJson: "ebf171b56da689c3fd54091925dd6731d211aa10d7d3aea46628bff9698959d0",
   mcpTools: "ca022a6712fd0403dc385f30fb808709594bb9cda2d435e95d90fe184ef671b4",
 };
 

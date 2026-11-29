@@ -16,7 +16,12 @@ import { runCli } from "../../../src/surface/cli.ts";
 import { dispatch, record } from "../../../src/surface/dispatch.ts";
 import { withOwnerApproval } from "../../fixtures/owner-approval.mjs";
 
-async function open(root: string, deviceRoot: string, home: string) {
+export async function open(
+  root: string,
+  deviceRoot: string,
+  home: string,
+  overrides: Assembly.AssemblyOptions["providers"],
+) {
   const url = pathToFileURL(
     resolve(import.meta.dirname, "../../../dist/src/assembly/index.js"),
   );
@@ -26,11 +31,12 @@ async function open(root: string, deviceRoot: string, home: string) {
   const assembly = await createAssembly({
     root,
     deviceRoot,
-    providers: { env: { HOME: home, USERPROFILE: home } },
+    providers: { env: { HOME: home, USERPROFILE: home }, ...overrides },
   });
   const options = localCall(assembly);
   return {
     assembly,
+    options,
     cli: (args: string[]) => runCli(assembly.catalog, args, options),
     call: withOwnerApproval((op: string, input: unknown) =>
       dispatch(assembly.catalog, op, input, options),
@@ -63,8 +69,10 @@ export function reportFixture() {
     },
     async withAssembly(
       run: (opened: Awaited<ReturnType<typeof open>>) => void | Promise<void>,
+      providers?: Assembly.AssemblyOptions["providers"],
+      cwd = root,
     ) {
-      const opened = await open(root, device, home);
+      const opened = await open(cwd, device, home, providers);
       try {
         await run(opened);
       } finally {

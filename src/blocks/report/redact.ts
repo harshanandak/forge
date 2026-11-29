@@ -1,15 +1,32 @@
 const MASK = "[redacted]";
 const CREDENTIAL =
-  /(?:fct_|gh[psour]_|github_pat_|sk-|xox[baprs]-|AKIA|AIza)[a-z\d_-]+/gi;
+  /(?:fct_|gh[psour]_|github_pat_|sk-|xox[abcprs]-|rk_live_|AKIA|AIza)[a-z\d_-]+/gi;
+const BASE64URL =
+  "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+const JWT = /(?<![\w-])(?=([CDIe][\w-]*\.[\w-]+\.[\w-]*)(?![\w-]))/g;
 const AUTHORIZATION = /\b(?:proxy-)?authorization\s*[:=]\s*\S.*$/gi;
 const BASIC = /\bbasic\s+[a-z\d+/]+={0,2}(?=\s|[.,;)\]}]|$)/gi;
-const KEYS =
-  "password|passwd|secret|credential|(?:access[_-]?)?token|api[_-]?key";
-const FLAG_KEYS = `${KEYS}|auth|pat`;
-const ASSIGN_HEAD = `\\b(?:${KEYS})\\s*[:=]\\s*`;
-const FLAG_HEAD = `(?<![\\w-])--?(?:${FLAG_KEYS})(?:\\s*[:=]\\s*|\\s+)`;
+const SECRET_NAMES = [
+  "secret access key",
+  "secret key",
+  "private key",
+  "api key",
+  "access token",
+  "password",
+  "passwd",
+  "secret",
+  "credential",
+  "token",
+];
+const KEYS = SECRET_NAMES.map((name) =>
+  name.replaceAll(" ", "(?:[_-]|\\s+)?"),
+).join("|");
+const NAME_PREFIX = "(?:\\w*_)?";
+const FLAG_NAME = `${NAME_PREFIX}(?:${KEYS}|auth|pat)`;
+const NAMED_HEAD = `\\b${NAME_PREFIX}(?:${KEYS})(?:\\s*[:=]\\s*|\\s+(?:is|was)\\s+)`;
+const FLAG_HEAD = `(?<![\\w-])--?${FLAG_NAME}(?:\\s*[:=]\\s*|\\s+)`;
 const BEARER_HEAD = "\\bbearer\\s+";
-const DELIMITED_VALUE = `[,;]+(?!-(?!-?(?:${FLAG_KEYS})[:=]?(?=[\\s,;]|$)))(?![^\\s,;]*(?:${ASSIGN_HEAD}|${FLAG_HEAD}|${BEARER_HEAD})[^\\s,;])[^\\s,;]+`;
+const DELIMITED_VALUE = `[,;]+(?!-(?!-?${FLAG_NAME}[:=]?(?=[\\s,;]|$)))(?![^\\s,;]*(?:${NAMED_HEAD}|${FLAG_HEAD}|${BEARER_HEAD})[^\\s,;])[^\\s,;]+`;
 const VALUE = `(?:[^\\s,;]+|${DELIMITED_VALUE})(?:${DELIMITED_VALUE})*`;
 const BEARER = new RegExp(
   `${BEARER_HEAD}[^\\s,;]+(?:${DELIMITED_VALUE})*`,
@@ -19,7 +36,7 @@ const QUOTED =
   /"(?:\\(?:.|$)|[^"\\])*(?:"|$)|(?<!\p{L})'(?:\\(?:.|$)|[^'\\])*(?:'|$)|`(?:\\(?:.|$)|[^`\\])*(?:`|$)/gu;
 const EMAIL =
   /(?:"(?:\\.|[^"\\])*"|[\p{L}\p{N}.!#$%&'*+/=?^_`{|}~-]+)@(?:\[[^\]\r\n]+\]|[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*)/gu;
-const ASSIGNMENT = new RegExp(`${ASSIGN_HEAD}${VALUE}`, "gi");
+const NAMED_SECRET = new RegExp(`${NAMED_HEAD}${VALUE}`, "gi");
 const FLAG_VALUE = new RegExp(`${FLAG_HEAD}${VALUE}`, "gi");
 const ROOTED_PATH =
   /(?<![^\s([<{"'=:,;`>|])(?:~?\/|\.\.?[\\/]|[a-z]:[\\/]|\\\\)(?:(?:[^()[\]"'`<>{}=]|\[[^\]]*\]|\([^)]*\))*[\\/])?[^\s)\]}>"'`<={]*/iu;
@@ -38,6 +55,22 @@ const PASTED =
   /[\r\n\u0085\u2028\u2029]|[{}]|<[!?/a-z][^>]*>|^\s*(?:[A-Z_][A-Z0-9_]*\s*=|(?:import|export|function|const|let|var)\s)/u;
 const ESCAPE = /%([0-7][a-f\d])|\\(?:u00|x)([0-7][a-f\d])/gi;
 const QUOTED_PART = new RegExp("(" + QUOTED.source + ")", "gu");
+
+function hasJwtHeader(token: string): boolean {
+  let bits = 0;
+  let buffer = 0;
+  for (const character of token) {
+    if (character === ".") return false;
+    buffer = (buffer << 6) | BASE64URL.indexOf(character);
+    bits += 6;
+    if (bits < 8) continue;
+    bits -= 8;
+    const byte = (buffer >> bits) & 255;
+    if (byte === 0x7b) return true;
+    if (byte !== 0x20 && byte !== 9 && byte !== 10 && byte !== 13) return false;
+  }
+  return false;
+}
 
 function normalize(value: string): string {
   return value
@@ -72,7 +105,7 @@ export function redactReport(
   if (PASTED.test(text)) return MASK;
   const patterns = [
     CREDENTIAL,
-    ASSIGNMENT,
+    NAMED_SECRET,
     FLAG_VALUE,
     AUTHORIZATION,
     BASIC,
@@ -93,6 +126,11 @@ export function redactReport(
       );
   }
   const spans: [start: number, end: number][] = [];
+  for (const match of text.matchAll(JWT)) {
+    const token = match[1]!;
+    if (hasJwtHeader(token))
+      spans.push([match.index, match.index + token.length]);
+  }
   for (const pattern of patterns) {
     for (const match of text.matchAll(pattern))
       spans.push([match.index, match.index + match[0].length]);

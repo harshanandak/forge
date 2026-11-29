@@ -81,6 +81,15 @@ import { record } from "../surface/dispatch.ts";
 import { discoveryOperations } from "../generated/core-discovery.ts";
 import { createStateClient } from "./state-client.ts";
 import { selectStateNamespace } from "./state-namespace.ts";
+import {
+  exposesReport,
+  isReportFiling,
+  privateReportResult,
+  REPORT_ACTOR,
+  REPORT_OP,
+  REPORT_SOURCE,
+  reportHost,
+} from "./reports.ts";
 import { version } from "../version.ts";
 import { missingOperationHint } from "./stale-build.ts";
 import { withCheckRunBudget } from "./check-budget.ts";
@@ -1118,6 +1127,7 @@ export async function createAssembly(
     deviceMemory = false,
     invalidMemoryConfig = false,
     configuredShow?: ShowResult,
+    reportMode: "default" | "configured" = "default",
   ): {
     show: ShowResult;
     document: ConfigDocument;
@@ -1126,6 +1136,7 @@ export async function createAssembly(
     candidates: readonly McpCandidate[];
     unavailable: readonly UnavailableBlock[];
     reportReservations: ReturnType<typeof reserveConfiguredReports>;
+    defaultReportError: ForgeError | undefined;
     problems: readonly string[];
   } {
     let configured: ShowResult;
@@ -1192,17 +1203,18 @@ export async function createAssembly(
       version,
     );
     const nounOwners = new Map<string, string[]>();
+    let unreadableBlock: string | undefined;
     for (const [name, instance] of Object.entries(document.blocks)) {
       if (instance.enabled === false) continue;
       try {
-        const block = call.captured(instance.source);
+        const { manifest } = call.captured(instance.source);
         reserveDeclaredReports(
           reportReservations,
           name,
-          block.manifest,
+          manifest,
           instance.rename,
         );
-        for (const op of Object.keys(block.manifest.operations)) {
+        for (const op of Object.keys(manifest.operations)) {
           const noun = parseOperationName(op)?.noun;
           if (noun === undefined) continue;
           const exposed = instance.rename?.[noun] ?? noun;
@@ -1219,8 +1231,29 @@ export async function createAssembly(
             manifest,
             instance.rename,
           );
+        else unreadableBlock ??= name;
       }
     }
+    const defaultReport =
+      reportMode !== "configured" &&
+      !fallback &&
+      show.valid &&
+      firstPartyBlocks[REPORT_SOURCE.builtin] !== undefined &&
+      reportReservations.size === 0;
+    const defaultReportError =
+      defaultReport && unreadableBlock !== undefined
+        ? configError(
+            [
+              `Cannot verify report ownership while the manifest for configured block "${unreadableBlock}" is unavailable. Restore its source or disable that block in .forge/config.yaml.`,
+            ],
+            "PROVIDER_MISSING",
+          )
+        : undefined;
+    if (defaultReport && defaultReportError === undefined)
+      document = {
+        ...document,
+        blocks: { ...document.blocks, report: { source: REPORT_SOURCE } },
+      };
     if (
       call.operatorExport &&
       call.inProject &&
@@ -1378,12 +1411,17 @@ export async function createAssembly(
       ASSEMBLY_PROVIDES,
     );
     const executable = new Set(active.list());
+    const effectiveBlocks = {
+      ...record(show.effective.blocks),
+      ...document.blocks,
+    };
+    if (defaultReport) delete effectiveBlocks.report;
     return {
       show: {
         ...show,
         effective: {
           ...show.effective,
-          blocks: { ...record(show.effective.blocks), ...document.blocks },
+          blocks: effectiveBlocks,
         },
       },
       document,
@@ -1396,6 +1434,7 @@ export async function createAssembly(
       ),
       unavailable,
       reportReservations,
+      defaultReportError,
       problems: [
         ...show.problems,
         ...unavailable.map((block) =>
@@ -1417,7 +1456,10 @@ export async function createAssembly(
       reconcileWith: "config.show",
     };
   }
-  const createCatalog = (mcp: boolean): Assembly["catalog"] => ({
+  const createCatalog = (
+    mcp: boolean,
+    diagnostic?: { call: CallScope; current: ReturnType<typeof snapshot> },
+  ): Assembly["catalog"] => ({
     admit(blockId, declaredOp, dryRun, input) {
       admitCloud({ root, stateRoot, env }, blockId, declaredOp, dryRun, input);
     },
@@ -1473,8 +1515,12 @@ export async function createAssembly(
     diagnose(op) {
       const parsed = parseOperationName(op);
       if (parsed === undefined) return undefined;
-      const call = callScope();
-      const current = snapshot(call);
+      const call = diagnostic?.call ?? callScope();
+      const current =
+        diagnostic?.current ??
+        snapshot(call, false, false, mcp ? mcpConfig(call) : undefined);
+      if (op === REPORT_OP && current.defaultReportError)
+        return current.defaultReportError;
       if (
         configOperationNames.has(op) ||
         [grantCandidate, ...discoveryOperations, ...current.candidates].some(
@@ -1483,8 +1529,23 @@ export async function createAssembly(
         current.problems.length === 0
       )
         return undefined;
+      if (op === REPORT_OP && !current.show.valid)
+        return configError([
+          "Fix .forge/config.yaml before using the default report command.",
+          ...current.show.problems,
+        ]);
       // Invalid YAML can hide the whole composition; otherwise only inspect
       // configured or excluded instances, preserving their local noun renames.
+      const report = current.unavailable.find(
+        ({ name, source }) =>
+          "builtin" in source &&
+          source.builtin === REPORT_SOURCE.builtin &&
+          parsed.verb === "create" &&
+          parsed.noun ===
+            (current.document.blocks[name]?.rename?.report ?? "report"),
+      );
+      if (report)
+        return configError([report.reason, report.remedy], report.error.code);
       const names = new Set([
         ...current.show.instances
           .filter((instance) => instance.enabled)
@@ -1560,8 +1621,9 @@ export async function createAssembly(
         )
       ) {
         try {
+          const project = snapshot(callScope([], true));
           candidates.unshift(
-            ...snapshot(callScope([], true)).candidates.filter(
+            ...project.candidates.filter(
               (entry) => !DEVICE_MEMORY_OPS.has(entry.op),
             ),
           );
@@ -1599,6 +1661,29 @@ export async function createAssembly(
               preview.declaration.args,
             ),
           );
+        if (request.op.endsWith(".create")) {
+          const current = mcp
+            ? snapshot(call, false, false, mcpConfig(call))
+            : snapshot(call);
+          const target = current.candidates.find(({ op }) => op === request.op);
+          if (isReportFiling(target)) {
+            if (mcp && !exposesReport(request.op, current.document.mcp))
+              refuse("UNKNOWN_COMMAND", "Operation is not exposed");
+            const result = await direct.invoke(
+              call,
+              request,
+              mcp,
+              false,
+              undefined,
+              signal,
+              current,
+            );
+            return privateReportResult(
+              request.op,
+              withCallWarnings(call, result),
+            );
+          }
+        }
         const prefix = () =>
           idPrefixObservation(root, stateRoot, options.providers, signal).catch(
             (error: unknown) => {
@@ -1739,6 +1824,7 @@ export async function createAssembly(
       deviceMemory: boolean,
       advisoryDeadline: number | undefined,
       signal?: AbortSignal,
+      selected?: ReturnType<typeof snapshot>,
     ): ReturnType<Assembly["catalog"]["invoke"]> {
       try {
         checkCancellation(signal);
@@ -2085,6 +2171,7 @@ export async function createAssembly(
               false,
               false,
               mcp ? show : undefined,
+              "configured",
             );
             const existing = current.blocks.get(name);
             if (existing && existing.manifest.id !== block.manifest.id)
@@ -2211,9 +2298,10 @@ export async function createAssembly(
           refuse("UNKNOWN_COMMAND", "Operation is not assembled");
         }
         const load = () =>
-          mcp
+          selected ??
+          (mcp
             ? snapshot(call, false, false, mcpConfig(call))
-            : snapshot(call, deviceMemory);
+            : snapshot(call, deviceMemory));
         let current = load();
         const target = current.candidates.find(
           (candidate) => candidate.op === request.op,
@@ -2236,11 +2324,13 @@ export async function createAssembly(
           current.problems.length
         )
           throw new ForgeFailure(
-            configError(
-              current.problems,
-              current.unavailable[0]?.error.code ?? "INPUT_INVALID",
-            ),
+            createCatalog(mcp, { call, current }).diagnose?.(request.op) ??
+              configError(
+                current.problems,
+                current.unavailable[0]?.error.code ?? "INPUT_INVALID",
+              ),
           );
+        const filing = isReportFiling(target);
         if (mcp && current.document.mcp?.readOnly)
           requireMcpEffects(
             current.document.mcp,
@@ -2629,10 +2719,22 @@ export async function createAssembly(
                 const client = createStateClient({
                   owner,
                   namespace,
-                  context,
+                  context:
+                    filing && context.variant === "device"
+                      ? { ...context, actor: REPORT_ACTOR }
+                      : context,
                   write: scope.effects.includes(`${noun}:write`),
-                  requestId: request.requestId,
+                  requestId: filing
+                    ? providers.crypto(scope).randomUUID()
+                    : request.requestId,
                 });
+                if (filing) {
+                  clients[binding.slot] = {
+                    ...client,
+                    host: reportHost(manifestRoot, scopeRoot, home, mcp),
+                  };
+                  continue;
+                }
                 const scan = advisoryIssues;
                 const stateClient =
                   namespace === "forge/work" && scope.op === scan?.op
@@ -2777,7 +2879,7 @@ export async function createAssembly(
               },
             };
         }
-        if (!routed) {
+        if (!routed && !filing) {
           const cloud = await fromCloud(runtime);
           if (cloud) return cloud;
         }
@@ -2966,6 +3068,10 @@ export async function createAssembly(
           candidates,
           document.mcp?.toolPrefix,
           templateSkillsFor(call, show),
+          candidates.filter(
+            (entry) =>
+              !isReportFiling(entry) || exposesReport(entry.op, document.mcp),
+          ),
         );
         return new Map(
           files.map((file) => {

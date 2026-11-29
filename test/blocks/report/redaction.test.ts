@@ -1,6 +1,30 @@
 import { expect, test } from "bun:test";
 import { redactReport } from "../../../src/blocks/report/redact.ts";
 
+test.each([
+  ["password=", "Password strength matters"],
+  ["passwd:", "The passwd command failed"],
+  ["db_secret=", "Keep the secret safe"],
+  ["credential was ", "The credential cache failed"],
+  ["access-token is ", "Access token refresh failed"],
+  ["API_KEY=", "API keys rotate monthly"],
+  ["secretKey:", "The secret key length varies"],
+  ["private key is ", "The private key format is unsupported"],
+  ["--secret-access-key ", "The secret access key id is missing"],
+  ["token is ", "The token budget is exhausted"],
+  ["xoxc-", "The Slack client disconnected"],
+  ["rk_live_", "Stripe restricted access failed"],
+])(
+  "redacts the %s form and preserves nearby prose",
+  (head, prose) => {
+    expect([
+      redactReport(`Saw ${head}FixtureOpaqueValue during login`, []),
+      redactReport(prose, []),
+    ]).toEqual(["Saw [redacted] during login", prose]);
+  },
+  30_000,
+);
+
 test("FR-REDACT1 strips absolute, relative, drive, UNC, home and URI paths", () => {
   for (const path of [
     "/private/PosixFixture/output",

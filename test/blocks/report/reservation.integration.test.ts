@@ -1,8 +1,14 @@
 import { expect, spyOn, test } from "bun:test";
-import { existsSync, readFileSync, rmSync, unlinkSync } from "node:fs";
+import {
+  existsSync,
+  readFileSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join, resolve } from "node:path";
 import { reserveConfiguredReports } from "../../../src/assembly/report-reservation.ts";
-import { firstPartyBlocks } from "../../../src/assembly/first-party.ts";
+import { createMcpHandlers } from "../../../src/surface/mcp.ts";
 import { spawnBudget } from "../../spawn-budget.ts";
 import {
   admitFeedback,
@@ -10,6 +16,50 @@ import {
   reportFixture,
   stageFeedback,
 } from "./fixtures.ts";
+
+function stageDeclaredReport(root: string) {
+  const folder = stageFeedback(root, false, "reporter");
+  for (const file of ["forge.block.json", "docs.json", "index.cjs"]) {
+    const path = join(folder, file);
+    writeFileSync(
+      path,
+      readFileSync(path, "utf8").replaceAll("reporter.create", "report.create"),
+    );
+  }
+  return folder;
+}
+
+test("a disappeared declared report owner is never replaced by the default", async () => {
+  using fixture = reportFixture();
+  const folder = stageDeclaredReport(fixture.root);
+  await fixture.withAssembly(async ({ cli, call }) => {
+    await admitFeedback(call, "reporter");
+    fixture.configure({ reporter: { source: { path: "./reporter" } } });
+    const before = readFileSync(fixture.config);
+    expect(
+      (await cli(["report", "create", "--name", "World"])).envelope,
+    ).toMatchObject({ ok: true, result: { message: "Hello, World!" } });
+    rmSync(folder, { recursive: true });
+    const failed = await cli(["report", "create", "Missing owner proof"]);
+    expect({
+      envelope: failed.envelope,
+      deviceStore: existsSync(join(fixture.device, "records.sqlite")),
+    }).toMatchObject({
+      envelope: {
+        ok: false,
+        error: {
+          code: "PROVIDER_MISSING",
+          retry: "reconcile_first",
+          reconcileWith: "config.show",
+        },
+      },
+      deviceStore: false,
+    });
+    expect(failed.stdout).toContain("Cannot verify report ownership");
+    expect(failed.stdout).toContain("reporter");
+    expect(readFileSync(fixture.config)).toEqual(before);
+  });
+}, 30_000);
 
 test("a renamed block still owns report.create after its directory is deleted", async () => {
   using fixture = reportFixture();
@@ -42,6 +92,7 @@ test("a renamed block still owns report.create after its directory is deleted", 
         resolve(import.meta.dirname, "../../../dist/bin/forge.js"),
         "report",
         "create",
+        "A synthetic report",
       ],
       {
         cwd: fixture.root,
@@ -163,6 +214,8 @@ test("a configured CLI alias owns its report command until configuration renames
 
 test("removing a configuration-only rename releases ownership on the same assembly", async () => {
   using fixture = reportFixture();
+  const folder = stageFeedback(fixture.root);
+  unlinkSync(join(folder, "index.cjs"));
   fixture.configure({ feedback: feedbackBlock });
   await fixture.withAssembly(({ assembly }) => {
     expect(assembly.catalog.diagnose?.("report.create")?.code).toBe(
@@ -192,7 +245,6 @@ test("explicit report opt-out still reserves the noun without registering a comm
   ]);
   fixture.configure({ report: blocks.report });
   await fixture.withAssembly(({ assembly }) => {
-    expect(firstPartyBlocks["forge/report"]).toBeUndefined();
     expect(
       assembly.catalog.list().some(({ op }) => op === "report.create"),
     ).toBe(false);
@@ -200,3 +252,51 @@ test("explicit report opt-out still reserves the noun without registering a comm
     expect(assembly.catalog.diagnose?.("report.create")).toBeUndefined();
   });
 }, 30_000);
+
+const builtinReport = { source: { builtin: "forge/report" } };
+const missingOwner = { reporter: { source: { path: "./reporter" } } };
+for (const [name, blocks, available] of [
+  ["no report configured", {}, false],
+  ["disabled report", { report: { ...builtinReport, enabled: false } }, false],
+  ["missing manifest-only owner", missingOwner, false],
+  ["explicit readable report", { report: builtinReport }, true],
+] as const) {
+  test(`invalid config with ${name} exposes only explicit filing`, async () => {
+    using fixture = reportFixture();
+    const before = JSON.stringify({
+      schemaVersion: "forge.config/1",
+      blocks,
+      runtime: { timeoutMs: "invalid" },
+      mcp: { expose: ["report.create"] },
+    });
+    writeFileSync(fixture.config, before);
+    if ("reporter" in blocks)
+      rmSync(stageDeclaredReport(fixture.root), { recursive: true });
+    await fixture.withAssembly(async ({ assembly, cli, options }) => {
+      const mcp = createMcpHandlers(
+        assembly.mcpCatalog,
+        assembly.exposure,
+        options,
+      );
+      const message = "Fixture config repair";
+      const replies = [
+        (await cli(["report", "create", message])).envelope,
+        await mcp.callTool("catalog_call", {
+          op: "report.create",
+          input: { message },
+        }),
+      ];
+      for (const result of replies) {
+        expect(result?.ok).toBe(available);
+        if (available || !result || result.ok) continue;
+        expect(result.error.code).toBe("INPUT_INVALID");
+        expect(result.error.message).toContain("runtime");
+        expect(result.error.message).toContain("Fix .forge/config.yaml");
+      }
+      expect(existsSync(join(fixture.device, "records.sqlite"))).toBe(
+        available,
+      );
+      expect(readFileSync(fixture.config, "utf8")).toBe(before);
+    });
+  }, 30_000);
+}

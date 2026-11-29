@@ -31,6 +31,7 @@ async function main(): Promise<void> {
       process.exitCode = code;
     });
     process.exitCode = outputFailureCode ?? exitCode;
+    process.stdin.destroy();
     return;
   }
   const { withLocalCommandAssembly } = await import("../src/assembly/index.ts");

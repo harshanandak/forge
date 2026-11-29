@@ -1,3 +1,4 @@
+import { open as openReportAssembly } from "../blocks/report/fixtures.ts";
 import {
   afterAll,
   beforeAll,
@@ -1079,6 +1080,42 @@ for (const [source, op, input, declared, result] of [
         });
       },
     ));
+
+test("renamed work files only in cloud and report filing in the same binding stays local", () =>
+  using(
+    {
+      config: yaml({ rename: { issue: "report" } }),
+      steps: [() => answer(ISSUE, "issue.create")],
+      sentinel: false,
+    },
+    async (r) => {
+      const request = r.request("report.create", CREATE);
+      const work = await r.assembly.catalog.invoke(request);
+      expect(work.ok && work.result).toEqual(ISSUE);
+      expect(r.net.calls.map(({ body }) => body)).toMatchObject([
+        { op: "issue.create", input: CREATE },
+      ]);
+      const records = join(r.s.deviceRoot, "records.sqlite");
+      expect(existsSync(records)).toBe(false);
+      expect(existsSync(join(r.s.root, ".forge/state.sqlite"))).toBe(false);
+      writeFileSync(
+        join(r.s.root, ".forge/config.yaml"),
+        "schemaVersion: forge.config/1\nblocks: {}\n",
+      );
+      const { assembly } = await openReportAssembly(
+        r.s.root,
+        r.s.deviceRoot,
+        r.s.home,
+        { cloudLogin: { fetch: r.net.fetch } },
+      );
+      const report = await assembly.catalog
+        .invoke({ ...request, input: { message: "Local fixture report" } })
+        .finally(() => assembly.close());
+      expect(report).toMatchObject({ ok: true, result: { count: 1 } });
+      expect(r.net.calls).toHaveLength(1);
+      expect(existsSync(records)).toBe(true);
+    },
+  ));
 
 test("every other work operation is refused by name on a bound project, with no request", () =>
   using({}, async (r) => {
