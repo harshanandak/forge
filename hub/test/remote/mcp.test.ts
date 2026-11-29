@@ -414,6 +414,7 @@ for (const how of ["abort", "close"])
   test.each(eras)(`late ${how} after tool delivery in %s`, async (era) => {
     const [f, signal] = [setup(), new AbortController()];
     const held = Promise.withResolvers<Server>();
+    const ran = Promise.withResolvers<void>();
     const register = Reflect.get(Server.prototype, "setRequestHandler");
     const tap = spyOn(Server.prototype, "setRequestHandler");
     onFixtureCleanup(() => Promise.resolve(tap.mockRestore()));
@@ -423,7 +424,7 @@ for (const how of ["abort", "close"])
         args[2] = async (...call: unknown[]) => {
           held.resolve(this);
           await pending;
-          return handler(...call);
+          return Promise.resolve(handler(...call)).finally(ran.resolve);
         };
       return Reflect.apply(register, this, args) as unknown;
     });
@@ -432,7 +433,7 @@ for (const how of ["abort", "close"])
     const server = await held.promise;
     await (how === "close" ? f.close() : signal.abort());
     expect(await json(await pending, 503)).toEqual(failure(problem()));
-    await new Promise(setImmediate);
+    await ran.promise;
     f.noOps();
     expect(server.transport).toBeUndefined();
   });
