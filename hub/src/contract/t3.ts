@@ -12,6 +12,8 @@ export type T3Change =
       };
     };
 
+export type T3Fault = "auth" | "protocol" | "disconnect";
+
 export interface T3Reader {
   readonly source: string;
   subscribe(
@@ -19,5 +21,5 @@ export interface T3Reader {
     afterSequence: number,
     signal: AbortSignal,
     receive: (change: T3Change) => Promise<void>,
-  ): Promise<void>;
+  ): Promise<T3Fault | void>;
 }

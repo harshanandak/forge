@@ -137,7 +137,7 @@ test(
   timeout,
 );
 
-const t3Tables = ["t3_candidates", "t3_cursor", "t3_outbox"];
+const t3Tables = ["t3_candidates", "t3_cursor", "t3_incidents", "t3_outbox"];
 
 test(
   "v2 migration preserves queued and outstanding messages from another person",
@@ -173,7 +173,7 @@ test(
     const schema = db
       .prepare("SELECT value FROM meta WHERE key = 'schema_version'")
       .get();
-    expect(schema).toEqual({ value: "4" });
+    expect(schema).toEqual({ value: "5" });
     for (const table of t3Tables)
       expect(db.prepare("SELECT * FROM " + table).all()).toEqual([]);
     expect(
@@ -254,7 +254,7 @@ test(
     const path = await dbPath();
     const db = track(openHubDb(path));
     const oracle = track(new Database(await dbPath()));
-    createTestSchema(oracle, 4);
+    createTestSchema(oracle, 5);
     const literal = "CHECK (kind = 'Case Sensitive')";
     expect(normalizedSchema([{ sql: literal }])[0]?.sql).toBe(literal);
     const rows = normalizedSchema(db.prepare(schemaObjects).all());
@@ -263,7 +263,7 @@ test(
         oracle.query<Record<string, unknown>, []>(schemaObjects).all(),
       ),
     );
-    expect(rows.filter(({ type }) => type === "table")).toHaveLength(30);
+    expect(rows.filter(({ type }) => type === "table")).toHaveLength(31);
     const names = new Set(rows.map(({ name }) => name));
     expect(names.has("conversations_thread_person")).toBe(true);
     expect(names.has("conversations_thread")).toBe(false);
@@ -276,7 +276,7 @@ test(
     });
     expect(
       db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get(),
-    ).toEqual({ value: "4" });
+    ).toEqual({ value: "5" });
     db.exec("PRAGMA wal_autocheckpoint=0");
     seedPeopleAndProject(db);
     const leftover = await dbPath();
@@ -595,7 +595,7 @@ test(
     ).toEqual(t3Tables);
     expect(
       db.prepare("SELECT value FROM meta WHERE key='schema_version'").get(),
-    ).toEqual({ value: "4" });
+    ).toEqual({ value: "5" });
   },
   timeout,
 );
@@ -644,7 +644,7 @@ test.each([false, true])(
     expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
     expect(
       db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get(),
-    ).toEqual({ value: fail ? "1" : "4" });
+    ).toEqual({ value: fail ? "1" : "5" });
     if (fail) {
       expect(
         db

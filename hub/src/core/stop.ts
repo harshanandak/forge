@@ -21,6 +21,7 @@ export function createStop(
     store: { guards, sessions, tx },
     pendingAgentPosts,
     threadGates,
+    stopClaims,
   } = ctx;
   const owed = createOwed(db);
   const unconfirmed = db.prepare(
@@ -68,7 +69,8 @@ export function createStop(
         if (!first || conversations.length !== 1) return skipped;
         if (!chat) return refused("BLOCK_DISABLED");
         const thread = str(first.chat_thread_id);
-        const pending = threadGates.get(thread);
+        const pending =
+          stopClaims.get(thread)?.settled ?? threadGates.get(thread);
         if (pending) return { pending } as const;
         if (hasUnresolvedPost(thread, sessionId)) return skipped;
         const { text } = input;
@@ -88,6 +90,7 @@ export function createStop(
           ok: true,
           sessionId,
           conversationId,
+          thread,
           itemIds,
           text: safeText,
           held,
@@ -99,17 +102,24 @@ export function createStop(
       target = claimTarget();
     }
     if (!target.ok || "value" in target) return target;
-    const { sessionId, conversationId, itemIds, text, held } = target;
-    const result = await reply(
-      { person: host.person, tokenId: "" },
-      { sessionId, conversationId, text },
-    );
-    if (!result.ok) {
-      const { retry } = result.error;
-      if (retry === "safe" || retry === "never")
-        owed.restore(sessionId, conversationId, itemIds);
-      return result;
+    const { sessionId, conversationId, thread, itemIds, text, held } = target;
+    const settled = Promise.withResolvers<void>();
+    stopClaims.set(thread, { items: itemIds, settled: settled.promise });
+    try {
+      const result = await reply(
+        { person: host.person, tokenId: "" },
+        { sessionId, conversationId, text },
+      );
+      if (!result.ok) {
+        const { retry } = result.error;
+        if (retry === "safe" || retry === "never")
+          owed.restore(sessionId, conversationId, itemIds);
+        return result;
+      }
+      return { ok: true, value: { result: held ? "held" : "posted" } };
+    } finally {
+      stopClaims.delete(thread);
+      settled.resolve();
     }
-    return { ok: true, value: { result: held ? "held" : "posted" } };
   };
 }

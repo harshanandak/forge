@@ -146,6 +146,7 @@ export interface ChatPort {
   handleWebhook(request: Request): Promise<Response>;
   postAskDm(userId: string, card: AskCardView): Promise<ChatMessageRef>;
   editAskDm(ref: ChatMessageRef, card: AskCardView): Promise<void>;
+  postDirect?(userId: string, text: string): Promise<void>;
   postHoldDm?(
     userId: string,
     card: HoldCardView,

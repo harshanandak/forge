@@ -293,7 +293,7 @@ export const HUB_RULES: readonly string[] = [
   "Asks are for choices and work requests. Merge, deploy, release, publish, force-push and stop-lift approvals stay typed by your owner; ask refuses them.",
   "Before work on an issue, raise a work_request ask naming the issueId and wait for your owner's approval in Slack; report needs that requestAskId.",
   "In a channel thread, use only this project's context. Never post another project's data, personal or device notes, or secrets there; ask in a DM instead.",
-  "In a configured T3 front thread or with a Claude Stop hook, answer a single chat conversation in your final message. Use reply for progress, multiple conversations, or when automatic posting is unavailable.",
+  "The hub reads final replies in configured T3 front threads and shares delivery with the Claude Stop hook. Put a single chat answer in your final message. Use reply for progress, multiple conversations, or when automatic posting is unavailable.",
   "Write a chat answer as 1 to 3 sentences, then a line with only ---, then any detail. The hub posts the short part and puts the full answer on a Slack canvas.",
 ];
 

@@ -1,10 +1,13 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
+import { request as httpRequest } from "node:http";
+import { request as httpsRequest } from "node:https";
 import type { T3Change, T3Reader } from "../contract/t3.ts";
 
 type Socket = Pick<WebSocket, "addEventListener" | "send" | "close">;
 export interface T3Transport {
   fetch(url: URL, init: RequestInit): Promise<Response>;
   open(url: URL): Socket;
+  probe?(url: URL, signal: AbortSignal): Promise<number | undefined>;
 }
 
 function object(value: unknown): Record<string, unknown> {
@@ -22,6 +25,37 @@ function urlFor(address: string): URL | undefined {
   );
   if (url.protocol === "wss:" || (url.protocol === "ws:" && loopback))
     return url;
+}
+
+function probeUpgrade(
+  url: URL,
+  signal: AbortSignal,
+): Promise<number | undefined> {
+  const request = url.protocol === "https:" ? httpsRequest : httpRequest;
+  return new Promise((resolve) => {
+    const req = request(
+      url,
+      {
+        signal,
+        headers: {
+          Connection: "Upgrade",
+          Upgrade: "websocket",
+          "Sec-WebSocket-Version": "13",
+          "Sec-WebSocket-Key": randomBytes(16).toString("base64"),
+        },
+      },
+      (response) => {
+        response.destroy();
+        resolve(response.statusCode);
+      },
+    );
+    req.on("upgrade", (response, socket) => {
+      socket.destroy();
+      resolve(response.statusCode);
+    });
+    req.on("error", () => resolve(undefined));
+    req.end();
+  });
 }
 
 function decode(
@@ -67,9 +101,10 @@ async function readSocket(
   payload: object,
   decodeEvent: (value: unknown) => T3Change,
   receive: Receive,
-): Promise<void> {
+): Promise<boolean> {
   const closed = Promise.withResolvers<void>();
   let stopped = false;
+  let opened = false;
   let processing = Promise.resolve();
   const send = (frame: object) => socket.send(JSON.stringify(frame));
   const stop = () => {
@@ -82,6 +117,7 @@ async function readSocket(
   socket.addEventListener("error", stop);
   socket.addEventListener("open", () => {
     if (stopped) return;
+    opened = true;
     clearTimeout(deadline);
     try {
       send({
@@ -119,18 +155,24 @@ async function readSocket(
   signal.removeEventListener("abort", stop);
   socket.close();
   await processing;
+  return opened;
 }
 
 export function createT3Reader(
   address: string,
   token: string,
-  transport: T3Transport = { fetch, open: (url) => new WebSocket(url) },
+  transport: T3Transport = {
+    fetch,
+    open: (url) => new WebSocket(url),
+    probe: probeUpgrade,
+  },
 ): T3Reader | undefined {
   const origin = urlFor(address);
   if (!origin || !token.trim()) return;
   const wsUrl = new URL("/ws?orchestrationProtocol=2", origin);
   origin.protocol = origin.protocol === "wss:" ? "https:" : "http:";
   const ticketUrl = new URL("/api/auth/websocket-ticket", origin);
+  const probeUrl = new URL(wsUrl.pathname + wsUrl.search, origin);
   return {
     source: createHash("sha256").update(origin.origin).digest("hex"),
     async subscribe(threadId, afterSequence, signal, receive) {
@@ -143,10 +185,12 @@ export function createT3Reader(
           signal: timeout(),
           headers: { authorization: "Bearer " + token },
         });
-        if (!response.ok) return;
+        if (response.status === 401 || response.status === 403) return "auth";
+        if (!response.ok) return "disconnect";
         const body: unknown = await response.json();
         const { ticket } = object(body);
-        if (typeof ticket !== "string" || !ticket || signal.aborted) return;
+        if (typeof ticket !== "string" || !ticket || signal.aborted)
+          return "disconnect";
         const url = new URL(wsUrl);
         url.searchParams.set("wsTicket", ticket);
         const payload = {
@@ -165,10 +209,23 @@ export function createT3Reader(
           typeof value === "string" &&
           credentials.some((entry) => value.includes(entry));
         const read = (value: unknown) => decode(value, threadId, secret);
-        await readSocket(transport.open(url), signal, payload, read, receive);
+        const opened = await readSocket(
+          transport.open(url),
+          signal,
+          payload,
+          read,
+          receive,
+        );
+        if (
+          !opened &&
+          !signal.aborted &&
+          (await transport.probe?.(probeUrl, timeout())) === 426
+        )
+          return "protocol";
       } catch {
-        return;
+        return "disconnect";
       }
+      return "disconnect";
     },
   };
 }

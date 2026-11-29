@@ -41,7 +41,8 @@ function transport(ticketStatus = 200, upgradeStatus = 101) {
     redirect: RequestInit["redirect"];
   }[] = [];
   const opened = Promise.withResolvers<Socket>();
-  const script: T3Transport & { probe: () => Promise<number> } = {
+  const probes: string[] = [];
+  const script: T3Transport = {
     fetch: (url, init) => {
       requests.push({
         method: init.method,
@@ -70,9 +71,12 @@ function transport(ticketStatus = 200, upgradeStatus = 101) {
       });
       return socket;
     },
-    probe: () => Promise.resolve(upgradeStatus),
+    probe: (url) => {
+      probes.push(url.pathname);
+      return Promise.resolve(upgradeStatus);
+    },
   };
-  return { script, requests, opened };
+  return { script, requests, opened, probes };
 }
 
 test(
@@ -324,8 +328,14 @@ test.each([401, 403, 426] as const)(
     const wire = transport(status === 426 ? 200 : status, status);
     const reader = createT3Reader(address, token, wire.script);
     expect(reader).toBeDefined();
+    const retries: number[] = [];
     for (const _restart of [1, 2]) {
-      const close = startT3Readers(context, reader!);
+      const close = startT3Readers(context, reader!, (ms) => {
+        retries.push(ms);
+        return Promise.reject(
+          new Error("Fatal subscription attempted a retry"),
+        );
+      });
       try {
         await new Promise<void>((resolve) => setImmediate(resolve));
       } finally {
@@ -337,6 +347,8 @@ test.each([401, 403, 426] as const)(
     expect(dms[0]?.[1]).toMatch(status === 426 ? /protocol 2/i : /auth/i);
     expect(f.col("t3_incidents", "kind")).toEqual([incident]);
     expect(wire.requests).toHaveLength(2);
+    expect(wire.probes).toEqual(status === 426 ? ["/ws", "/ws"] : []);
+    expect(retries).toEqual([]);
     expect(f.rows("t3_cursor")).toEqual([]);
     expect(f.rows("t3_outbox")).toEqual([]);
     expect(f.col("reply_owed", "answered")).toEqual([0]);
@@ -391,7 +403,7 @@ test(
           return Promise.resolve();
         },
       );
-      expect(String(result)).toBe("protocol");
+      expect(result).toBe("protocol");
       expect(upgrades).toEqual([
         { protocol: "2", ticketed: true, authorized: false },
         { protocol: "2", ticketed: false, authorized: false },

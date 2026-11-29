@@ -527,9 +527,8 @@ test(
     await f.owe("question");
     const delivery = f.reset();
     delivery.accept(item(1, "old-run", "Cannot prove this answer."));
-    expect(() => delivery.accept({ kind: "snapshot", sequence: 20 })).toThrow(
-      "T3 replay unavailable",
-    );
+    delivery.accept({ kind: "snapshot", sequence: 20 });
+    expect(delivery.paused()).toBe(true);
     expect(delivery.cursor()).toBe(1);
     expect(f.states()).toEqual([]);
     expect(f.answered()).toEqual([0]);
@@ -601,6 +600,9 @@ test(
         },
         at + 500,
       ),
+    );
+    const resumed = f.reset();
+    resumed.accept(
       event(
         3,
         "run.updated",
@@ -608,7 +610,7 @@ test(
         at + 1_000,
       ),
     );
-    await d.postPending();
+    await resumed.postPending();
     expect(f.posts()).toEqual([expect.stringContaining("Current answer.")]);
     expect(f.states()).toEqual(["posted"]);
     expect(f.answered()).toEqual([1]);
@@ -635,6 +637,7 @@ test.each(["refused", "confirmed"] as const)(
     };
     const stop = f.stop("Answer from Stop.");
     const d = f.reset();
+    let draining: Promise<void> | undefined;
     try {
       expect(
         await Promise.race([
@@ -649,18 +652,16 @@ test.each(["refused", "confirmed"] as const)(
         terminal(2, "racing-run"),
       );
       expect(d.cursor()).toBe(2);
+      draining = d.postPending();
       expect(f.posts()).toEqual([]);
     } finally {
       release.resolve();
       await stop;
     }
+    await draining;
     const result = await stop;
-    if (outcome === "refused") {
-      expect(refusal(result).retry).toBe("safe");
-      expect(f.answered()).toEqual([0]);
-    } else {
-      expect(value(result)).toEqual({ result: "posted" });
-    }
+    if (outcome === "refused") expect(refusal(result).retry).toBe("safe");
+    else expect(value(result)).toEqual({ result: "posted" });
     await d.postPending();
     await d.postPending();
     expect(f.posts()).toEqual([
@@ -798,6 +799,27 @@ test.each([5, 100])(
     expect(f.answered()).toEqual([0]);
     expect(f.states()).toEqual(["pending"]);
     expect(f.posts()).toEqual([]);
+  },
+  timeout,
+);
+
+test(
+  "T3 pauses on a snapshot without alerting when the thread owes no reply",
+  async () => {
+    const f = await setup();
+    const d = f.reset();
+    d.accept({ kind: "snapshot", sequence: 18 });
+    await d.postPending();
+    expect(d.paused()).toBe(true);
+    expect(d.cursor()).toBe(0);
+    expect(replayIncidents(f)).toEqual([
+      {
+        kind: "replay_unavailable",
+        requested_cursor: 0,
+        snapshot_sequence: 18,
+      },
+    ]);
+    expect(f.dms).toEqual([]);
   },
   timeout,
 );

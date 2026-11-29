@@ -32,6 +32,10 @@ export interface CoreContext {
   readonly waiters: ReturnType<typeof createWaiters>;
   readonly pendingAgentPosts: Map<string, SettledAgentPost>;
   readonly threadGates: Map<string, Promise<void>>;
+  readonly stopClaims: Map<
+    string,
+    { items: readonly string[]; settled: Promise<void> }
+  >;
   readonly notify: (notice: Notice) => Promise<void>;
 }
 export type CreateCoreContext = typeof createCoreContext;
@@ -57,6 +61,7 @@ export const createCoreContext = (deps: CoreDeps, recoverPosts = true) => {
     chat: chatEnabled ? deps.chat : undefined,
     waiters: createWaiters(),
     threadGates: new Map(),
+    stopClaims: new Map(),
     pendingAgentPosts: new Map(),
     notify: (notice) =>
       notify(ctx, notice).catch(() =>

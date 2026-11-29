@@ -196,6 +196,21 @@ export const createSlackChatPort: CreateChatPort = (deps) => {
         );
       });
     },
+    postDirect(userId, text) {
+      return slackOperation(async () => {
+        const { channel } = adapter.decodeThreadId(
+          await adapter.openDM(userId),
+        );
+        if (!channelId(channel)) throw new ChatWriteFailure("refused");
+        await adapter.webClient.chat.postMessage({
+          channel,
+          text,
+          mrkdwn: false,
+          unfurl_links: false,
+          unfurl_media: false,
+        });
+      });
+    },
     postHoldDm(userId, view) {
       return slackOperation(async () => {
         const { channel } = adapter.decodeThreadId(

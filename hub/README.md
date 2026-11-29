@@ -22,15 +22,47 @@ always sees the same cutoff as the parser.
 ## T3 final replies
 
 Set `t3.urlEnv` and `t3.tokenEnv` to environment variable names. Use a bearer
-credential with `orchestration:read` and a `wss://` URL, or `ws://` on loopback.
-Call `hello` with the configured doorbell front `threadId` and its `projectId`
-when the session has no hook binding. The reader posts final replies to Slack
-and stops when the socket closes or T3 cannot replay the saved position.
+credential scoped to `orchestration:read`. Agent MCP credentials work only on
+T3's `/mcp` endpoint. Use a `wss://` URL, or `ws://` on loopback. Call `hello`
+with the configured doorbell front `threadId` and its `projectId` when the
+session has no hook binding.
 
-The hub and T3 must share a clock (same machine, or both NTP-synced); a hub clock ahead of T3 can drop a reply as no_origin.
+The reader resumes from its saved cursor with exponential backoff from one
+second to five minutes. A disconnect can alert the doorbell owner after two
+minutes. Authentication refusal or protocol mismatch alerts the owner and
+pauses retries until restart or configuration change. A snapshot on resume
+means T3 offered a snapshot in place of replay. The hub keeps its cursor and
+outstanding replies, pauses automatic delivery for that thread, and alerts the
+owner once if a reply is owed. The snapshot sequence does not identify a range
+of lost events.
+
+An ambiguous reply means the hub could not confirm the Slack write, or it
+found more than one chat origin. The owner gets a private reconciliation note
+and the hub does not resend automatically. Verify the result in Slack before
+replying again. The reader uses observations of live answers to associate them
+with owed replies even when clocks differ. For answers it only sees during
+replay, keep the hub and T3 clocks synchronized so older answers cannot attach
+to newer chat deliveries.
 
 The transcript stream is **unproven against a live T3 build**. The synthetic
 fixture uses protocol 2 shapes from pinned T3 source (`e70368d5`).
+
+### Host coverage
+
+| Host                   | Slack approval hold | Automatic T3 final-reply reading |
+| ---------------------- | ------------------- | -------------------------------- |
+| Claude Code            | Every Hub MCP read  | Configured front thread in T3    |
+| Codex                  | Every Hub MCP read  | Configured front thread in T3    |
+| OpenCode               | Every Hub MCP read  | Configured front thread in T3    |
+| Cursor                 | Every Hub MCP read  | Configured front thread in T3    |
+| Pi                     | Every Hub MCP read  | Configured front thread in T3    |
+| ACP agents             | Every Hub MCP read  | Configured front thread in T3    |
+| MCP clients outside T3 | Every Hub MCP read  | Use the Hub `reply` tool         |
+
+Use `reply` outside T3. A configured Claude Stop hook can also post a final
+reply. The agent instruction banner is best effort. The Hub service does not
+enable Telegram routing or approval actions, and Telegram's standard Bot API
+does not send deletion events.
 
 ## Recovering inbox items after a legacy project bind
 
