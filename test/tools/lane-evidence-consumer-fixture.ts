@@ -1,6 +1,11 @@
 import { expect, mock } from "bun:test";
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import {
+  appendFileSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from "node:fs";
+import { delimiter, join } from "node:path";
 import * as processAdapter from "../../src/adapters/process/index.ts";
 import * as projectFiles from "../../src/adapters/fs/project-files.ts";
 import { record } from "../../src/surface/dispatch.ts";
@@ -21,6 +26,9 @@ const surface = (await import(
 )) as typeof import("../../src/surface/dispatch.ts");
 const repo = process.cwd();
 const root = join(repo, "..");
+const checkoutBin = join(repo, ".git");
+const checkoutGh = join(checkoutBin, "gh");
+const installedGh = realpathSync(process.execPath);
 const { fault, context, pr, generation, bucket } = JSON.parse(
   readFileSync(join(root, "consumer.json"), "utf8"),
 ) as {
@@ -122,6 +130,7 @@ function github(
   args: readonly string[],
   env: Readonly<Record<string, string>>,
 ) {
+  emit("github-config", env.GH_CONFIG_DIR ?? null);
   if (args.includes("repos/example/project/pulls/7")) {
     emit("identity", args);
     expect(args).toContain("github.com");
@@ -213,11 +222,27 @@ function observeProcess(adapter: typeof processAdapter) {
         ...port,
         resolve: (name: string, env: Record<string, string>) =>
           name === "gh"
-            ? { kind: "resolved", path: join(root, "gh") }
+            ? {
+                kind: "resolved",
+                path:
+                  fault === "repo-gh" &&
+                  Object.entries(env).some(
+                    ([key, value]) =>
+                      key.toUpperCase() === "PATH" &&
+                      value.split(delimiter)[0] === checkoutBin,
+                  )
+                    ? checkoutGh
+                    : installedGh,
+              }
             : port.resolve(name, env),
         async run(...args: Parameters<typeof port.run>) {
           const [executable, argv, options] = args;
-          if (executable.path === join(root, "gh")) {
+          if (executable.path === checkoutGh)
+            emit("checkout-gh", options.env.GH_TOKEN !== undefined);
+          if (
+            executable.path === checkoutGh ||
+            (executable.path === installedGh && argv[0] !== "-e")
+          ) {
             const stdout = JSON.stringify(github(argv, options.env));
             return {
               stdout,
@@ -231,8 +256,10 @@ function observeProcess(adapter: typeof processAdapter) {
           }
           if (argv[0] === "-e" || !/[/\\]git(?:\.exe)?$/i.test(executable.path))
             emit("launch");
-          else
+          else {
             emit("git", argv.some((a) => a === "status") ? "status" : "read");
+            if (options.env.GH_CONFIG_DIR !== undefined) emit("git-config");
+          }
           return port.run(...args);
         },
       };
@@ -272,6 +299,18 @@ await mock.module(dispatchUrl, () => ({
       emit("committed", record(response.result)?.revision);
       if (fault === "lost-" + transition)
         throw new Error("synthetic lost reply");
+      if (fault === "internal-reserve" && transition === "reserve")
+        return {
+          ok: false,
+          op,
+          status: "FAIL",
+          error: {
+            code: "INTERNAL",
+            message: "Accepted write did not match its readback",
+            retry: "reconcile_first",
+          },
+          warnings: [],
+        };
     }
     if (
       op.endsWith(".show") &&

@@ -1,5 +1,6 @@
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import {
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
@@ -7,8 +8,9 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { LeaseRecord } from "../../src/generated/types.ts";
 import { laneGit } from "../blocks/l7-work/lane-repository-fixture.ts";
 import { cliFixture, expectedContext } from "./lane-step-fixture.ts";
 
@@ -25,7 +27,7 @@ function setup(budgets?: object) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "forge-ci-observe-")));
   roots.push(root);
   const check =
-    "  check:\n    source: { builtin: forge/check }\n    bind: { state: core }\n    config: { commands: {}, environment: [GH_REPO] }\n";
+    "  check:\n    source: { builtin: forge/check }\n    bind: { state: core }\n    config: { commands: {}, environment: [GH_REPO, GH_CONFIG_DIR] }\n";
   const cli = cliFixture(
     root,
     (config) =>
@@ -73,7 +75,12 @@ function setup(budgets?: object) {
         expectRevision: reserve.revision,
       });
   };
-  async function run(fault = "", bucket = "pass", input?: unknown) {
+  async function run(
+    fault = "",
+    bucket = "pass",
+    input?: unknown,
+    env?: Record<string, string>,
+  ) {
     const step = { kind: "ci-observe", pr, generation: generation() };
     const log = join(root, "consumer.log");
     writeFileSync(log, "");
@@ -95,6 +102,7 @@ function setup(budgets?: object) {
       {
         GH_REPO: "foreign/project",
         GH_HOST: "foreign.example",
+        ...env,
       },
     );
     const result = JSON.parse(output.stdout) as Record<string, unknown>;
@@ -311,6 +319,102 @@ test("ci-observe settles its last allowed call", async () => {
   expect(f.show().evidence).toMatchObject({
     revision: 2,
     value: { actions: 1, phase: "settled" },
+  });
+});
+
+test("ci-observe skips a checkout GitHub CLI in favor of the installed one", async () => {
+  const f = setup();
+  const pathKey =
+    Object.keys(process.env).find((key) => key.toUpperCase() === "PATH") ??
+    "PATH";
+  const path = [
+    join(f.cli.repo, ".git"),
+    dirname(process.execPath),
+    process.env[pathKey],
+  ].join(delimiter);
+  const out = await f.run("repo-gh", "pass", undefined, {
+    [pathKey]: path,
+    GH_TOKEN: "fixture-auth",
+  });
+  expect(out.result.status).toBe("ci-observed");
+  expect(out.data("identity")).toHaveLength(6);
+  expect(out.data("checkout-gh")).toEqual([]);
+});
+
+test("ci-observe keeps a configured auth directory on GitHub calls only", async () => {
+  const f = setup();
+  const config = join(f.cli.repo, "..", "gh-config");
+  mkdirSync(config);
+  const out = await f.run("", "pass", undefined, { GH_CONFIG_DIR: config });
+  expect(out.result.status).toBe("ci-observed");
+  expect(out.data("identity")).toHaveLength(6);
+  expect(out.data("github-config")).toHaveLength(6 + out.data("github").length);
+  expect(new Set(out.data("github-config"))).toEqual(new Set([config]));
+  expect(out.data("git-config")).toEqual([]);
+});
+
+test.each(["project/", "project.git/"])(
+  "ci-observe accepts a matching origin ending in %s",
+  async (suffix) => {
+    const f = setup();
+    laneGit(
+      ["remote", "set-url", "origin", `https://github.com/example/${suffix}`],
+      f.context.workspace,
+    );
+    const out = await f.run();
+    expect(out.result.status).toBe("ci-observed");
+    expect(writes(out)).toHaveLength(2);
+  },
+);
+
+test("ci-observe reconciles an INTERNAL response after reserve committed", async () => {
+  const f = setup();
+  const out = await f.run("internal-reserve");
+  refused(out, "reserve", "INTERNAL", "reconcile-pending");
+  expect(out.data("committed")).toEqual([1]);
+  expect(out.data("pr.state")).toEqual([]);
+  expect(f.show().evidence).toMatchObject({
+    revision: 1,
+    value: { phase: "reserved", actions: 1 },
+  });
+});
+
+test("ci-observe settles a lease claimed by the same MCP session", async () => {
+  const f = setup();
+  const { holder } = f.show().lease as LeaseRecord;
+  f.cli.forge(["issue", "release", f.context.issue]);
+  const { createAssembly, localContext } = await import("#built-assembly");
+  const { dispatch } = await import("#built-dispatch");
+  const assembly = await createAssembly({
+    root: f.cli.repo,
+    deviceRoot: join(f.cli.repo, "..", "device"),
+    oneShot: true,
+  });
+  const actor = { kind: "agent", id: "mcp" } as const;
+  try {
+    const context = localContext(assembly, actor, holder.session.id);
+    const claimed = await dispatch(
+      assembly.catalog,
+      "issue.claim",
+      { id: f.context.issue },
+      {
+        caller: "agent",
+        context: { ...context, session: holder.session },
+      },
+    );
+    expect(claimed.ok).toBe(true);
+  } finally {
+    await assembly.close();
+  }
+  expect(f.show().lease).toMatchObject({
+    holder: { actor, session: holder.session },
+  });
+  const out = await f.run();
+  expect(out.result.status).toBe("ci-observed");
+  expect(f.show().evidence).toMatchObject({
+    revision: 2,
+    updatedBy: holder.actor,
+    value: { phase: "settled", holder },
   });
 });
 
