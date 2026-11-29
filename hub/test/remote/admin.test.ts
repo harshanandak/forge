@@ -1,6 +1,6 @@
 import { afterEach, expect, mock, setDefaultTimeout, test } from "bun:test";
 import { existsSync } from "node:fs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { HOST_KEY_PREFIX, TOKEN_PREFIX } from "../../src/contract/ids.ts";
 import { protectionFixture } from "../core/protect-fixture.ts";
@@ -15,27 +15,24 @@ const commands = [
 ] as const;
 const kinds = ["token", "host"];
 
-test.each(commands)(
-  "%s disables creation and permits revocation",
-  async (kind, block, id, revoke) => {
-    const f = await adminFixture(temp());
-    f.config[block] = { enabled: false };
-    const revokeId = mock((_id: string) => false);
-    revokeId.mockReturnValueOnce(true);
-    f.core[revoke] = revokeId;
-    const path = f.path("credential");
-    expect(await f.run(create(kind, path))).toEqual(
-      refusal("BLOCK_DISABLED: " + block),
-    );
-    expect(existsSync(path)).toBe(false);
-    expect(f.protectPath).not.toHaveBeenCalled();
-    expect(f.register).not.toHaveBeenCalled();
-    expect(await f.run([kind, "revoke", id])).toEqual(output(0, "revoked\n"));
-    expect(await f.run([kind, "revoke", id])).toEqual(output(1, "not found\n"));
-    expect((await f.run([kind, "revoke", "per_a"])).status).toBe(2);
-    expect(revokeId.mock.calls).toEqual([[id], [id]]);
-  },
-);
+test.each(commands)("%s blocks creation", async (kind, block, id, revoke) => {
+  const f = await adminFixture(temp());
+  f.config[block] = { enabled: false };
+  const revokeId = mock((_id: string) => false);
+  revokeId.mockReturnValueOnce(true);
+  f.core[revoke] = revokeId;
+  const path = f.path("credential");
+  expect(await f.run(create(kind, path))).toEqual(
+    refusal("BLOCK_DISABLED: " + block),
+  );
+  expect(existsSync(path)).toBe(false);
+  expect(f.protectPath).not.toHaveBeenCalled();
+  expect(f.register).not.toHaveBeenCalled();
+  expect(await f.run([kind, "revoke", id])).toEqual(output(0, "revoked\n"));
+  expect(await f.run([kind, "revoke", id])).toEqual(output(1, "not found\n"));
+  expect((await f.run([kind, "revoke", "per_a"])).status).toBe(2);
+  expect(revokeId.mock.calls).toEqual([[id], [id]]);
+});
 
 test.each(kinds)("%s refuses credential-shaped paths", async (kind) => {
   const f = await adminFixture(temp());
@@ -54,25 +51,32 @@ test.each(kinds)("%s refuses credential-shaped paths", async (kind) => {
 test.each(kinds)("%s reports credential rollback outcomes", async (kind) => {
   const f = await adminFixture(temp());
   const path = f.path("credential");
+  const run = (target = path) => f.run(create(kind, target));
+  const unavailable = refusal("CREDENTIAL_UNAVAILABLE");
+  const incomplete = refusal("CREDENTIAL_ROLLBACK_FAILED");
   f.state.failAt = "write";
-  expect(await f.run(create(kind, path))).toEqual(
-    refusal("CREDENTIAL_UNAVAILABLE"),
-  );
+  expect(await run()).toEqual(unavailable);
   expect(existsSync(path)).toBe(false);
   expect(f.register).not.toHaveBeenCalled();
   f.state.failAt = "register";
-  expect(await f.run(create(kind, path))).toEqual(
-    refusal("CREDENTIAL_UNAVAILABLE"),
-  );
+  expect(await run()).toEqual(unavailable);
   expect(existsSync(path)).toBe(false);
   f.state.failAt = "";
   const denied = Object.assign(new Error(path), { code: "EPERM" });
   f.removeFile.mockRejectedValueOnce(denied);
-  expect(await f.run(create(kind, path))).toEqual(
-    refusal("CREDENTIAL_ROLLBACK_FAILED"),
-  );
+  expect(await run()).toEqual(incomplete);
   expect(existsSync(path)).toBe(true);
-  expect(f.sizes).toEqual([0, 0, 0]);
+  const replaced = f.path("replaced");
+  f.afterClose.mockImplementationOnce(async () => {
+    await rename(replaced, replaced + ".original");
+    await writeFile(replaced, "keep");
+    throw new Error("Close failed");
+  });
+  f.register.mockClear();
+  expect(await run(replaced)).toEqual(incomplete);
+  expect(await readFile(replaced, "utf8")).toBe("keep");
+  expect(f.register).not.toHaveBeenCalled();
+  expect(f.sizes).toEqual([0, 0, 0, 0]);
   expect(f.registeredFds).toEqual([-1, -1]);
 });
 

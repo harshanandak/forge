@@ -13,11 +13,9 @@ export const create = (kind: string, path: string, person = "per_a") => [
   "--label=fixture",
   "--output=" + path,
 ];
-export const output = (status: number, stdout = "", stderr = "") => ({
-  status,
-  stdout,
-  stderr,
-});
+export function output(status: number, stdout = "", stderr = "") {
+  return { status, stdout, stderr };
+}
 
 export const refusal = (reason: string) => output(1, "", reason + "\n");
 
@@ -37,6 +35,8 @@ export async function adminFixture(temp: string) {
   core.createToken = core.createHostKey = register;
   const protectPath = mock(() => state.failAt !== "parent");
   const readStdin = () => Promise.resolve("");
+  const deps = { config, core, protectPath, readStdin };
+  const afterClose = mock(() => Promise.resolve());
   const removeFile = mock(unlink);
   const paths = {
     removeFile,
@@ -46,6 +46,8 @@ export async function adminFixture(temp: string) {
       if (state.failAt === "file") return null;
       file = await open(path, "wx", 0o600);
       sizes.push((await file.stat()).size);
+      const close = file.close.bind(file);
+      file.close = () => close().then(afterClose);
       if (state.failAt === "write")
         file.writeFile = () => Promise.reject(new Error("Write failed"));
       return file;
@@ -60,11 +62,7 @@ export async function adminFixture(temp: string) {
       }),
     );
     try {
-      const status = await adminWith(
-        args,
-        { config, core, protectPath, readStdin },
-        paths,
-      );
+      const status = await adminWith(args, deps, paths);
       ok(
         !hasSecretPattern(output.stdout + output.stderr),
         "Unexpected credential output",
@@ -75,6 +73,7 @@ export async function adminFixture(temp: string) {
     }
   }
   return {
+    afterClose,
     config,
     core,
     protectPath,

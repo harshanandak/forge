@@ -1,10 +1,12 @@
 import { randomBytes } from "node:crypto";
+import { lstatSync, type BigIntStats } from "node:fs";
 import { lstat, realpath, unlink, type FileHandle } from "node:fs/promises";
 import { dirname, join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { hasSecretPattern } from "../contract/errors.ts";
 import * as ids from "../contract/ids.ts";
 import type { AdminDeps } from "../contract/runtime.ts";
+import { sameObject } from "../core/protect.ts";
 import { hashSecret } from "./auth.ts";
 
 function flags<T extends string>(...names: T[]) {
@@ -58,6 +60,7 @@ async function credential(
     return refuse("OUTPUT_UNSAFE");
   const parent = dirname(path);
   let remove = false;
+  let identity: BigIntStats | undefined;
   let failure: string;
   try {
     if ((await exists(path)) || (await inWorktree(parent)))
@@ -80,6 +83,7 @@ async function credential(
     remove = true;
     let hash: string;
     try {
+      identity = await handle.stat({ bigint: true });
       const prefix = token ? ids.TOKEN_PREFIX : ids.HOST_KEY_PREFIX;
       const secret = prefix + randomBytes(32).toString("base64url");
       await handle.writeFile((token ? "FORGE_HUB_TOKEN=" : "") + secret + "\n");
@@ -102,6 +106,8 @@ async function credential(
   }
   if (remove) {
     try {
+      if (!identity || !sameObject(identity, lstatSync(path, { bigint: true })))
+        return refuse("CREDENTIAL_ROLLBACK_FAILED");
       await (paths?.removeFile ?? unlink)(path);
     } catch {
       return refuse("CREDENTIAL_ROLLBACK_FAILED");
