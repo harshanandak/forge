@@ -307,14 +307,20 @@ function observeProcess(adapter: typeof processAdapter) {
             (executable.path === installedGh &&
               (argv[0] === "api" || argv[0] === "pr"))
           ) {
-            const result = github(argv, options.env);
+            const authenticated =
+              fault !== "config-dir-auth" ||
+              (options.env.GH_CONFIG_DIR === join(root, "gh-auth") &&
+                options.env.GH_TOKEN === undefined &&
+                options.env.GITHUB_TOKEN === undefined &&
+                options.env.GH_ENTERPRISE_TOKEN === undefined);
+            const result = authenticated ? github(argv, options.env) : "";
             const stdout =
               typeof result === "string" ? result : JSON.stringify(result);
             return {
               stdout,
               stderr: "",
               durationMs: 1,
-              exitCode: 0,
+              exitCode: authenticated ? 0 : 1,
               signal: null,
               timedOut: false,
               truncated: false,

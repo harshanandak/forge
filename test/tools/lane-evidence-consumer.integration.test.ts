@@ -643,6 +643,28 @@ test("ci-observe does not retry a lost CAS race on a positive revision", async (
 
 const setupGate = (budgets?: object) => setup(budgets, undefined, true);
 
+test("gate preserves GitHub authentication from the configuration directory alone", async () => {
+  const f = setupGate();
+  f.receipt();
+  const config = join(f.cli.repo, "..", "gh-auth");
+  mkdirSync(config);
+  const out = await f.run("config-dir-auth", "pass", undefined, {
+    GH_CONFIG_DIR: config,
+  });
+  expect(out.data("check.gate")).toHaveLength(1);
+  expect(out.result).toMatchObject({
+    status: "merge-ready",
+    head: f.context.head,
+  });
+  expect(out.data("identity")).toHaveLength(4);
+  expect(out.data("github-config")).toHaveLength(4 + out.data("github").length);
+  expect(new Set(out.data("github-config"))).toEqual(new Set([config]));
+  expect(out.data("git-config")).toEqual([]);
+  expect(f.show().evidence).toMatchObject({
+    value: { phase: "settled", result: "PASS" },
+  });
+});
+
 test("gate returns merge-ready only after native PASS and its last allowed settlement", async () => {
   const f = setupGate({ calls: 1, reviewRounds: 1 });
   const receipt = f.receipt();
