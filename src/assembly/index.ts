@@ -82,6 +82,7 @@ import type { SurfaceCatalog } from "../surface/catalog.ts";
 import { record } from "../surface/dispatch.ts";
 import { discoveryOperations } from "../generated/core-discovery.ts";
 import { createStateClient } from "./state-client.ts";
+import { selectStateNamespace } from "./state-namespace.ts";
 import { version } from "../version.ts";
 import { missingOperationHint } from "./stale-build.ts";
 import { withCheckRunBudget } from "./check-budget.ts";
@@ -2363,6 +2364,7 @@ export async function createAssembly(
           drainServicePreparation: true,
           async services(instance, context, scope) {
             const clients: Record<string, unknown> = {};
+            let namespace: string | undefined;
             if (
               workOperation === "lane.start" &&
               scope.op === request.op &&
@@ -2525,7 +2527,10 @@ export async function createAssembly(
                   clients[binding.slot] = lease.value;
                   continue;
                 }
-                const namespace = current.blocks.get(instance)!.manifest.id;
+                namespace ??= selectStateNamespace(
+                  current.blocks.get(instance)!,
+                  current.document.blocks[instance]!.source,
+                );
                 // This host's project and, read-only, other projects: a declared capability,
                 // bound to the host's project and never to a project named in the request.
                 const asyncLevels = interfaceSatisfies(
