@@ -8,6 +8,8 @@ import {
   assignShards,
   discoverSourceFiles,
   requireShardFiles,
+  selectShardFiles,
+  windowsAclProofFiles,
 } from "../../tools/ci/test-shards.ts";
 import { readFileSync } from "node:fs";
 
@@ -31,6 +33,27 @@ test("an empty source shard fails before running a test phase", () => {
     "No source tests selected for shard 1/1",
   );
 });
+
+test("only Windows shards hand both PowerShell reference files to the ACL proof job", () => {
+  const proof = [
+    "hub/test/core/windows-security.test.ts",
+    "hub/test/core/windows-security-malformed.test.ts",
+  ];
+  const other = [
+    "hub/test/core/windows-security-native.test.ts",
+    "test/tools/source-selection.test.ts",
+  ];
+  const selected = selectSourceFiles([...proof, ...other], "24");
+  expect([...windowsAclProofFiles].sort()).toEqual(proof.toSorted());
+  for (const platform of ["linux", "darwin"] as const) {
+    expect(selectShardFiles(selected, platform)).toEqual(selected);
+  }
+  const windows = selectShardFiles(selected, "win32");
+  expect(windows).toEqual(other);
+  expect([...windows, ...windowsAclProofFiles].sort()).toEqual(
+    selected.toSorted(),
+  );
+}, 30_000);
 
 test("source legs preserve every file and both majors cover every Node-sensitive file", () => {
   const files = discoverSourceFiles();

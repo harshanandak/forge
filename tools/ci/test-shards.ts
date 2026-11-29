@@ -7,6 +7,20 @@ import { selectSourceFiles } from "./source-selection.ts";
 // records, wall time fit about 20 s + parallel sum / 2.5 + serial sum.
 export const SERIAL_WEIGHT = 2.5;
 
+export const windowsAclProofFiles: ReadonlySet<string> = new Set([
+  "hub/test/core/windows-security.test.ts",
+  "hub/test/core/windows-security-malformed.test.ts",
+]);
+
+export function selectShardFiles(
+  files: string[],
+  platform: NodeJS.Platform,
+): string[] {
+  return platform === "win32"
+    ? files.filter((file) => !windowsAclProofFiles.has(file))
+    : files;
+}
+
 // Timings are whole-file milliseconds; unmeasured files get one second.
 export function assignShards(
   files: string[],
@@ -58,9 +72,9 @@ if (import.meta.main) {
     readFileSync("test/timings.json", "utf8"),
   ) as { files: Record<string, number> };
   const files = discoverSourceFiles();
-  const selectedFiles = selectSourceFiles(
-    files,
-    options.includes("--node26") ? "26" : "24",
+  const selectedFiles = selectShardFiles(
+    selectSourceFiles(files, options.includes("--node26") ? "26" : "24"),
+    process.platform,
   );
   const { scripts } = JSON.parse(readFileSync("package.json", "utf8")) as {
     scripts: Record<string, string>;
