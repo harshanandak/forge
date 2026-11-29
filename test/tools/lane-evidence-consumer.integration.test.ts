@@ -37,7 +37,7 @@ function setup(
         commands: {
           probe: { argv: ["git", "--version"], report: "exit-code" },
         },
-        environment: ["PATH", "PATHEXT", "SystemRoot", "GH_REPO"],
+        environment: ["PATH", "PATHEXT", "SystemRoot"],
         gate: {
           requiredChecks: ["build"],
           receiptChecks: ["probe"],

@@ -7,7 +7,7 @@ import type {
   PullRequestAddress,
 } from "../src/blocks/check/types.ts";
 import { validateResultEnvelope } from "../src/generated/validators.ts";
-import type { ProcessPort } from "../src/ports/process.ts";
+import type { ProcessPort, ResolvedExecutable } from "../src/ports/process.ts";
 import { record } from "../src/surface/dispatch.ts";
 import type { EvidenceStep, LaneStepContext } from "./lane-step-contract.ts";
 
@@ -32,7 +32,7 @@ export class StepFailure extends Error {
 
 export async function openStepRuntime(
   { workspace, branch, head }: LaneStepContext,
-  { address, generation }: EvidenceStep,
+  { address, generation, kind }: EvidenceStep,
   port: ProcessPort,
   git: Git,
   host: Record<string, string>,
@@ -52,10 +52,25 @@ export async function openStepRuntime(
     resolveOutside(port, "gh", host, [main, workspace], {
       rejectRepositories: true,
     });
+  const gateExecutables = new WeakSet<ResolvedExecutable>();
   const scopedProcess: ProcessPort = {
     ...port,
-    resolve: (name, environment) =>
-      name === "gh" ? resolveGithub() : port.resolve(name, environment),
+    resolve(name, environment) {
+      if (name !== "gh") return port.resolve(name, environment);
+      const executable = resolveGithub();
+      if (kind === "gate" && executable.kind === "resolved")
+        gateExecutables.add(executable);
+      return executable;
+    },
+    run(executable, argv, options) {
+      return port.run(
+        executable,
+        argv,
+        gateExecutables.has(executable)
+          ? { ...options, env: { ...options.env, GH_REPO: repository } }
+          : options,
+      );
+    },
   };
   const { createAssembly, localCall } = await import("#built-assembly");
   const { dispatch } = await import("#built-dispatch");

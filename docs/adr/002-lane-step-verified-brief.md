@@ -36,9 +36,11 @@ authority refusals retain their codes with lane-step exit 2.
 
 `gate` uses the same lifecycle and spends one review round. It runs
 `check.gate` for the pinned PR using the configured receipts, checks, reviews,
-threads and door rules. A matching PASS returns merge-ready only after
-settlement, complete readback and fresh authority samples. Complete refusals
-settle as FAIL or INCOMPLETE. An unknown result leaves the reservation pending.
+threads and door rules. Gate's GitHub calls use the pinned repository even
+when the check configuration omits `GH_REPO`. A matching PASS returns
+merge-ready only after settlement, complete readback and fresh authority
+samples. Complete refusals settle as FAIL or INCOMPLETE. An unknown result
+leaves the reservation pending.
 The lead rechecks the exact head before its separate merge.
 
 Run `bun run build` before using these actions from a source checkout. They
