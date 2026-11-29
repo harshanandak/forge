@@ -5,6 +5,7 @@ import { nodeRunIsolation } from "../../../src/adapters/node-runtime/isolation.t
 import { blockCapture } from "../../../src/assembly/capture.ts";
 import { createStateClient } from "../../../src/assembly/state-client.ts";
 import { privateReportResult } from "../../../src/assembly/reports.ts";
+import { recordOccurrence } from "../../../src/blocks/report/store.ts";
 import { Catalog, captureBlock } from "../../../src/core/catalog/index.ts";
 import { Runtime } from "../../../src/core/runtime/index.ts";
 import { admit, grant, TrustStore } from "../../fixtures/owner-approval.ts";
@@ -161,8 +162,13 @@ test("invalid input, missing report grant and dry run leave device rows and even
     ["missing", {}],
     ["empty", { message: "" }],
     ["blank", { message: " \t " }],
-    ["newline", { message: "Line\nBreak" }],
-    ["Unicode line break", { message: "Line\u2028Break" }],
+    ["CR", { message: "Line\rBreak" }],
+    ["LF", { message: "Line\nBreak" }],
+    ["vertical tab", { message: "Line\u000bBreak" }],
+    ["form feed", { message: "Line\u000cBreak" }],
+    ["NEL", { message: "Line\u0085Break" }],
+    ["Unicode line separator", { message: "Line\u2028Break" }],
+    ["Unicode paragraph separator", { message: "Line\u2029Break" }],
     ["too long", { message: "a".repeat(4097) }],
     ["extra field", { message, labels: ["Fixture"] }],
     ["invalid kind", { message, kind: "comment" }],
@@ -180,6 +186,58 @@ test("invalid input, missing report grant and dry run leave device rows and even
     "UNAVAILABLE",
   );
   expect(await read(f.device)).toEqual(empty);
+});
+
+test.each(["--password ,", "--password ;", "password=,", "Bearer ;"])(
+  "masks punctuation-leading credentials after %j in the reopened row and event",
+  async (prefix) => {
+    using f = reportFixture();
+    const input = {
+      message: `Deploy ${prefix}FixtureOnlyValue now`,
+    };
+    const reply = await invoke(f.device, firstSeen, { input });
+    if (!reply.ok) throw new Error("Report filing failed");
+    const { fingerprint: key } = reply.result as { fingerprint: string };
+    const { row, rows, events } = await readDeviceReport(
+      f.device,
+      namespace,
+      key,
+    );
+    const summary = "Deploy [redacted] now";
+    expect(row?.value).toMatchObject({ summary });
+    expect(rows).toHaveLength(1);
+    expect(events).toMatchObject([{ key, data: { summary } }]);
+    const expected = sha256(
+      JSON.stringify(["fp1", "unknown", "unknown", "bug", summary]),
+    );
+    expect(key).toBe("fp1:" + expected);
+  },
+);
+
+test("the report state client refuses a write with a writable owner", async () => {
+  using f = reportFixture();
+  const before = await read(f.device);
+  await withDeviceReportState(f.device, async (store) => {
+    const owner = await store.open(true);
+    if (!owner) throw new Error("Device records owner did not open");
+    const client = createStateClient({
+      owner,
+      namespace,
+      context: { variant: "device", ...request.context },
+      write: false,
+      requestId: request.requestId,
+    });
+    expect(() =>
+      recordOccurrence(request.input, {
+        state: {
+          ...client,
+          host: { labels: [], context, now: () => Date.parse(firstSeen) },
+        },
+        crypto: { sha256 },
+      }),
+    ).toThrow(/^GRANT_REQUIRED:/);
+  });
+  expect(await read(f.device)).toEqual(before);
 });
 
 const valid = { count: 1, firstSeen, lastSeen: firstSeen };
