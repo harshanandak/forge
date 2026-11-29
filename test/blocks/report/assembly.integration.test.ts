@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { runCli } from "../../../src/surface/cli.ts";
 import { createMcpHandlers } from "../../../src/surface/mcp.ts";
@@ -8,6 +8,7 @@ import {
   fingerprint,
   keyFor,
   namespace,
+  ok,
   proveCopies,
   start,
   summary,
@@ -84,8 +85,8 @@ for (const [shape, message, expected] of [
     "Saw [redacted] on startup",
   ],
   [
-    "whitespace separated token",
-    "Saw token FixtureOpaqueValue on startup",
+    "token with an explicit prose separator",
+    "Saw token is FixtureOpaqueValue on startup",
     "Saw [redacted] on startup",
   ],
 ] as const) {
@@ -105,6 +106,76 @@ for (const [shape, message, expected] of [
     });
   }, 30_000);
 }
+
+test("ordinary token prose files distinct summaries and fingerprints", async () => {
+  using f = reportFixture();
+  await f.withAssembly(async ({ cli }) => {
+    for (const word of ["budget", "limit"]) {
+      const summary = `The token ${word} is exhausted`;
+      const fingerprint = keyFor(summary);
+      expect(
+        ok((await cli(["report", "create", summary])).envelope),
+      ).toMatchObject({
+        fingerprint,
+        count: 1,
+      });
+      const { row } = await readDeviceReport(f.device, namespace, fingerprint);
+      expect(row?.value).toMatchObject({ summary, fingerprint, count: 1 });
+    }
+  });
+}, 30_000);
+
+test("MCP skill lint knows report CLI commands that MCP does not expose", async () => {
+  using f = reportFixture();
+  f.configure({});
+  const template = "tpl/forge.template.json";
+  const skillDir = join(f.root, "tpl/skills/reporting");
+  mkdirSync(skillDir, { recursive: true });
+  writeFileSync(
+    join(f.root, template),
+    JSON.stringify({
+      schemaVersion: "forge.template/1",
+      id: "fixture/reporting",
+      version: "1.0.0",
+      summary: "Report a problem.",
+      config: { schemaVersion: "forge.config/1", blocks: {} },
+    }),
+  );
+  const command = 'forge report create "Fixture report"';
+  writeFileSync(
+    join(skillDir, "SKILL.md"),
+    `---\nname: reporting\ndescription: Report a problem.\n---\n\nUse \`${command}\`.\n`,
+  );
+  await f.withAssembly(async ({ call, assembly }) => {
+    const expectRevision = String(ok(await call("config.show", {})).revision);
+    ok(await call("template.import", { template, expectRevision }));
+    const catalog = await assembly.mcpSkills.catalog();
+    expect(catalog.has("skill://report/SKILL.md")).toBe(false);
+    expect(
+      new TextDecoder().decode(
+        catalog.get("skill://reporting/SKILL.md")?.bytes,
+      ),
+    ).toContain(command);
+  });
+}, 30_000);
+
+test("disk report skill retains CLI guidance and states the MCP prerequisite", async () => {
+  using f = reportFixture();
+  await f.withAssembly(async ({ call }) => {
+    ok(await call("skills.sync", {}));
+    const skill = readFileSync(
+      join(f.root, ".agents/skills/report/SKILL.md"),
+      "utf8",
+    );
+    expect(skill).toContain("forge <noun> <verb>");
+    expect(skill).toContain("`report.create`");
+    expect(skill).toContain(
+      "For exposed operations omitted from the tool list",
+    );
+    expect(skill).toContain("`mcp.expose`");
+    expect(skill).toContain("`mcp.readOnly`");
+  });
+}, 30_000);
 
 test("MCP report guidance follows exposure even when the operation overflows", async () => {
   using f = reportFixture();
