@@ -7,7 +7,6 @@ import { actor, fixture } from "./retention.fixture.ts";
 
 setDefaultTimeout(30_000);
 
-const builtin = "~builtin/forge-report-v1";
 const digest = "0123456789abcdef".repeat(4);
 const copy = `~copy/report/${digest}`;
 const create = { expectRevision: 0 };
@@ -27,7 +26,7 @@ async function withOwner(
 }
 
 test.each([
-  builtin,
+  "~builtin/forge-report-v1",
   copy,
   `~builtin/${"a".repeat(64)}`,
   `~copy/${"a".repeat(61)}/${digest}`,

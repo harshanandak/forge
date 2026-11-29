@@ -36,7 +36,7 @@ const record = {
   updatedBy: actor,
 };
 const event = {
-  type: "forge/state:record.updated@1",
+  type: `${common.namespace}:record.updated@1`,
   namespace: common.namespace,
   key: "a",
   revision: 2,

@@ -75,9 +75,8 @@ test.each(["~builtin/forge-report-v1", `~copy/report/${"a".repeat(64)}`])(
   (namespace) => {
     const input = encodeCheckpoint(value()).replaceAll("forge/test", namespace);
     expect(encodeCheckpoint(decodeCheckpoint(input))).toBe(input);
-    expect(() =>
-      decodeCheckpoint(input.replace(namespace, `${namespace}\\n`)),
-    ).toThrow(/checkpoint/i);
+    const malformed = input.replace(namespace, `${namespace}\\n`);
+    expect(() => decodeCheckpoint(malformed)).toThrow(/checkpoint/i);
   },
 );
 
