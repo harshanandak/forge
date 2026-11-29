@@ -9,14 +9,18 @@ const FLAG_KEYS = `${KEYS}|auth|pat`;
 const ASSIGN_HEAD = `\\b(?:${KEYS})\\s*[:=]\\s*`;
 const FLAG_HEAD = `(?<![\\w-])--?(?:${FLAG_KEYS})(?:\\s*[:=]\\s*|\\s+)`;
 const BEARER_HEAD = "\\bbearer\\s+";
-const CONTINUATION = `(?:[,;]+(?!-(?!-?(?:${FLAG_KEYS})[:=]?(?=[\\s,;]|$)))(?![^\\s,;]*(?:${ASSIGN_HEAD}|${FLAG_HEAD}|${BEARER_HEAD})[^\\s,;])[^\\s,;]+)*`;
-const BEARER = new RegExp(`${BEARER_HEAD}[^\\s,;]+${CONTINUATION}`, "gi");
+const DELIMITED_VALUE = `[,;]+(?!-(?!-?(?:${FLAG_KEYS})[:=]?(?=[\\s,;]|$)))(?![^\\s,;]*(?:${ASSIGN_HEAD}|${FLAG_HEAD}|${BEARER_HEAD})[^\\s,;])[^\\s,;]+`;
+const VALUE = `(?:[^\\s,;]+|${DELIMITED_VALUE})(?:${DELIMITED_VALUE})*`;
+const BEARER = new RegExp(
+  `${BEARER_HEAD}[^\\s,;]+(?:${DELIMITED_VALUE})*`,
+  "gi",
+);
 const QUOTED =
   /"(?:\\(?:.|$)|[^"\\])*(?:"|$)|(?<!\p{L})'(?:\\(?:.|$)|[^'\\])*(?:'|$)|`(?:\\(?:.|$)|[^`\\])*(?:`|$)/gu;
 const EMAIL =
   /(?:"(?:\\.|[^"\\])*"|[\p{L}\p{N}.!#$%&'*+/=?^_`{|}~-]+)@(?:\[[^\]\r\n]+\]|[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*)/gu;
-const ASSIGNMENT = new RegExp(`${ASSIGN_HEAD}[^\\s,;]+${CONTINUATION}`, "gi");
-const FLAG_VALUE = new RegExp(`${FLAG_HEAD}[^\\s,;]+${CONTINUATION}`, "gi");
+const ASSIGNMENT = new RegExp(`${ASSIGN_HEAD}${VALUE}`, "gi");
+const FLAG_VALUE = new RegExp(`${FLAG_HEAD}${VALUE}`, "gi");
 const ROOTED_PATH =
   /(?<![^\s([<{"'=:,;`>|])(?:~?\/|\.\.?[\\/]|[a-z]:[\\/]|\\\\)(?:(?:[^()[\]"'`<>{}=]|\[[^\]]*\]|\([^)]*\))*[\\/])?[^\s)\]}>"'`<={]*/iu;
 const UNROOTED_PATH =

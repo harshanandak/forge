@@ -11,6 +11,7 @@ import { tmpdir, userInfo } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type * as Assembly from "../../../src/assembly/index.ts";
+import { LocalState } from "../../../src/assembly/state.ts";
 import { runCli } from "../../../src/surface/cli.ts";
 import { dispatch, record } from "../../../src/surface/dispatch.ts";
 import { withOwnerApproval } from "../../fixtures/owner-approval.mjs";
@@ -113,4 +114,31 @@ export async function admitFeedback(
   const admitted = await call("block.admit", { digest });
   if (!admitted.ok) throw Error(JSON.stringify(admitted));
   return digest;
+}
+
+export async function withDeviceReportState<T>(
+  device: string,
+  run: (state: LocalState) => T | Promise<T>,
+) {
+  const state = LocalState.deviceRecords(device);
+  try {
+    return await run(state);
+  } finally {
+    await state.close();
+  }
+}
+
+export function readDeviceReport(
+  device: string,
+  namespace: string,
+  fingerprint: string,
+) {
+  return withDeviceReportState(device, async (state) => {
+    const owner = await state.open(false);
+    return {
+      row: owner?.get(namespace, fingerprint),
+      rows: owner?.list(namespace) ?? [],
+      events: owner?.events(namespace) ?? [],
+    };
+  });
 }
