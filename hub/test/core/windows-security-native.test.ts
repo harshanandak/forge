@@ -1,5 +1,5 @@
-import { expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
+import { expect, spyOn, test } from "bun:test";
+import * as childProcess from "node:child_process";
 import { existsSync } from "node:fs";
 import { win32 } from "node:path";
 import type { WindowsSecurityReader } from "../../src/contract/windows-security.ts";
@@ -8,7 +8,13 @@ import {
   readSid,
 } from "../../src/core/windows-security-read.ts";
 import { verifyWindowsDescriptor } from "../../src/core/windows-security.ts";
-import { fixtures as portableFixtures } from "./protect-windows-fixture.ts";
+import { currentUserSid } from "./protect-windows-bytes.fixture.ts";
+import {
+  dotNetDescriptors,
+  encodedDescriptors,
+  fixtures as portableFixtures,
+  recipes,
+} from "./protect-windows-fixture.ts";
 import {
   nativeFixtures,
   type HandleProbe,
@@ -19,43 +25,64 @@ test.skipIf(process.platform !== "win32")(
   "portable fixture construction starts zero PowerShell processes",
   () => {
     const launches: string[] = [];
-    const fixture = portableFixtures((...args) => {
-      launches.push(win32.basename(args[0]).toLowerCase());
-      return spawnSync(...args);
+    const { user } = portableFixtures((file, args, options) => {
+      launches.push(win32.basename(file).toLowerCase());
+      expect(win32.isAbsolute(file)).toBe(true);
+      expect(args).toEqual(["/user", "/fo", "csv", "/nh"]);
+      expect(options.timeout).toBe(5_000);
+      return childProcess.spawnSync(file, args, options);
     });
-    for (const { row, variant, request } of fixture.cases) {
-      if (
-        ![
-          "null DACL",
-          "absent DACL",
-          "callback allow",
-          "callback deny",
-          "object allow",
-          "object deny",
-        ].includes(variant)
-      )
-        continue;
-      const bytes = Buffer.from(
-        Object.values(request.descriptors)[
-          row === "23" || row === "25" ? 1 : 0
-        ]!.bytes,
-        "base64",
-      );
-      const acl = bytes.readUInt32LE(16);
-      console.log(
-        "DOTNET FIXTURE",
-        row,
-        variant,
-        bytes.subarray(0, 20).toString("hex"),
-        acl ? bytes.subarray(acl).toString("hex") : "",
-      );
-    }
     expect(launches.filter((file) => file === "powershell.exe")).toHaveLength(
       0,
     );
+    expect(launches).toEqual(["whoami.exe"]);
+    if (process.env.GITHUB_JOB !== "hub-windows-acl") return;
+    const samples = recipes();
+    const actual = encodedDescriptors(user, samples);
+    const expected = dotNetDescriptors(samples);
+    const decode = (bytes: string) => Buffer.from(bytes, "base64");
+    expect(expected.cases).toHaveLength(87);
+    expect(user).toEqual(decode(expected.user));
+    expect(decode(actual.safe)).toEqual(decode(expected.safe));
+    expect(actual.cases.map(decode)).toEqual(expected.cases.map(decode));
+    console.log("DOTNET BYTE PARITY: safe descriptor, SID and 87 cases");
   },
   60_000,
 );
+
+test("ACL identity and oracle reject unsuccessful children", () => {
+  const stdout = '"a, ""b""","S-1-5-32-545"\r\n';
+  const normalExit = { pid: 1, status: 0, signal: null, stderr: "" };
+  const success = { ...normalExit, output: [], stdout };
+  expect(currentUserSid(() => success).toString("hex")).toBe(
+    "01020000000000052000000021020000",
+  );
+  const badExits = [
+    { status: 1 },
+    { status: null },
+    { error: new Error("ETIMEDOUT") },
+    { stderr: "error" },
+  ];
+  for (const failure of [
+    ...badExits,
+    { stdout: stdout + stdout },
+    { stdout: stdout + "\n" },
+    { stdout: stdout.replace("545", "4294967296") },
+    { stdout: "S-1-5-32-545" },
+  ]) {
+    expect(() => currentUserSid(() => ({ ...success, ...failure }))).toThrow();
+  }
+  const oracle = spyOn(childProcess, "spawnSync");
+  try {
+    for (const failure of badExits) {
+      oracle.mockReturnValueOnce({ ...success, ...failure });
+      expect(() => reference([])).toThrow("PowerShell fixture failed");
+    }
+    expect(oracle).toHaveBeenCalledTimes(badExits.length);
+  } finally {
+    oracle.mockRestore();
+  }
+}, 5_000);
 
 const adapter = new URL(
   "../../src/adapters/windows-security.ts",

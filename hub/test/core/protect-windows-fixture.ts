@@ -1,11 +1,11 @@
-import {
-  spawnSync,
-  type SpawnSyncOptionsWithStringEncoding,
-  type SpawnSyncReturns,
-} from "node:child_process";
 import { win32 } from "node:path";
 import {
-  powershellCommand,
+  currentUserSid,
+  descriptorBytes,
+  type FixtureLaunch,
+} from "./protect-windows-bytes.fixture.ts";
+import {
+  powershell,
   readInput,
   type Request,
 } from "./protect-windows-reference.ts";
@@ -278,37 +278,33 @@ $cases = foreach ($recipe in $inputData) {
 ConvertTo-Json -InputObject @{ user = (Encode $sid); safe = $safe; cases = @($cases) } -Compress
 `;
 
-type FixtureLaunch = (
-  file: string,
-  args: readonly string[],
-  options: SpawnSyncOptionsWithStringEncoding,
-) => SpawnSyncReturns<string>;
-
-export function fixtures(launch: FixtureLaunch = spawnSync) {
-  const samples = recipes();
-  const [file, args] = powershellCommand(
-    "-EncodedCommand",
-    Buffer.from(setup, "utf16le").toString("base64"),
-  );
-  const result = launch(file, args, {
-    encoding: "utf8",
-    timeout: 5_000,
-    windowsHide: true,
-    input: Buffer.from(JSON.stringify(samples)).toString("base64"),
-  });
-  if (result.error || result.status !== 0 || result.stderr)
-    throw new Error(
-      `PowerShell fixture failed: ${result.status} ${result.stderr} ${String(result.error)}`,
-    );
-  const { user, safe, cases } = JSON.parse(result.stdout) as {
+export function dotNetDescriptors(samples: Recipe[]) {
+  return powershell<{
     user: string;
     safe: string;
     cases: string[];
-  };
-  if (cases.length !== samples.length)
-    throw new Error("Missing reference descriptor");
+  }>(setup, samples, 5_000);
+}
+
+export function encodedDescriptors(user: Buffer, samples: Recipe[]) {
   return {
-    user: Buffer.from(user, "base64"),
+    safe: descriptorBytes(user).toString("base64"),
+    cases: samples.map(({ sddl, inject }) =>
+      descriptorBytes(user, sddl, inject).toString("base64"),
+    ),
+  };
+}
+
+export function fixtures(launch?: FixtureLaunch) {
+  const start = performance.now();
+  const user = currentUserSid(launch);
+  const sidEnd = performance.now();
+  const samples = recipes();
+  const { safe, cases } = encodedDescriptors(user, samples);
+  return {
+    user,
+    sidLookupMs: sidEnd - start,
+    descriptorBuildMs: performance.now() - sidEnd,
     cases: samples.map((recipe, index) => {
       const root = "C:\\";
       const ancestor = win32.join(root, `forge-acl-case-${index}`);

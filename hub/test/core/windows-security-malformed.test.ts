@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { decodeWindowsDescriptor } from "../../src/core/windows-security-read.ts";
 import { verifyWindowsDescriptor } from "../../src/core/windows-security.ts";
-import { fixtures } from "./protect-windows-fixture.ts";
+import { currentUserSid } from "./protect-windows-bytes.fixture.ts";
 import { reference } from "./protect-windows-reference.ts";
 
 const systemSid = Buffer.from("010100000000000512000000", "hex");
@@ -119,8 +119,9 @@ test("the chain refuses an immediate ancestor owned by Network Service", () => {
 test.skipIf(process.platform !== "win32")(
   "portable ACL byte cases match Windows PowerShell 5.1",
   () => {
-    const { user } = fixtures();
+    const user = currentUserSid();
     const vectors = cases(user);
+    expect(vectors).toHaveLength(6);
     const oracle = reference(
       vectors.map(({ bytes }) => ({
         path,
