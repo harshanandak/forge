@@ -545,7 +545,7 @@ jobs:
           # Without deleted keys, a project whose only issue was deleted gets a floor below the number it used.
           restore_cf undeleted src/core/state/index.ts 's/        number\(event\.namespace, event\.key\);/        void 0;/' "whole restore of only deleted history" 'JSON.parse(String(record?.body))'
           # A floor written on every page, not only the last, shows up in the staged rows.
-          restore_cf early cloud/src/dump.ts 's/(    if \(page\.last\) settleFloor\(db, owner, limits, verifyRestored\(db\), finalize\);)/$1\n    else settleFloor(db, owner, limits, { found: { highest: 0, earlier: 0 }, events: Number(db.get("SELECT COUNT(*) AS n FROM state_events")!.n) });/' "paged restore of a legacy project with no floor" 'differing(tablesOf(t.db), staged)'
+          restore_cf early cloud/src/dump.ts 's/(      settleFloor\(db, owner, limits, verifyRestored\(db\), finalize\);\n    \})/$1 else settleFloor(db, owner, limits, { found: { highest: 0, earlier: 0 }, events: Number(db.get("SELECT COUNT(*) AS n FROM state_events")!.n) });/' "paged restore of a legacy project with no floor" 'differing(tablesOf(t.db), staged)'
           # Without the final limit check, the generated pair can cross a cap the imported rows fit under.
           restore_cf unmeasured cloud/src/dump.ts 's/^  assertLimits\(db, limits, "RESTORE_TOO_LARGE", "The restored project"\);/  void 0;/m' "whole restore whose generated event crosses" '[got.status, got.json.error?.code]'
           # A floor written after the restore transaction commits leaves the imported rows behind when it fails.

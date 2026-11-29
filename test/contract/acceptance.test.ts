@@ -80,6 +80,11 @@ test("both templates and the §4 example block validate against the one schema",
     ok(validateConfigDocument(template.config));
   }
   ok(validateBlockManifest(semver));
+  for (const id of ["~builtin/semver", `~copy/semver/${"a".repeat(64)}`]) {
+    const manifest = validateBlockManifest({ ...semver, id });
+    const problems = manifest.ok ? [] : manifest.problems;
+    expect(problems.map(({ pointer }) => pointer)).toContain("/id");
+  }
   ok(validateConfigDocument(semverConfig));
   // per-block config is validated by the block's own configSchema
   const configSchema = fixture("blocks/semver/schemas/config.json") as Record<

@@ -1,5 +1,5 @@
 import { ForgeFailure } from "../../contract/failure.ts";
-import { validateBlockId } from "../../generated/validators.ts";
+import { validateStateNamespace } from "../../generated/validators.ts";
 
 export interface RecordFamilyPolicy {
   readonly key: RegExp;
@@ -25,7 +25,7 @@ export class RecordFamilyRegistry {
   constructor(declarations: NamespaceFamilyPolicies = []) {
     for (const declaration of declarations) {
       if (
-        !validateBlockId(declaration.namespace).ok ||
+        !validateStateNamespace(declaration.namespace).ok ||
         this.#namespaces.has(declaration.namespace)
       )
         refuse("STATE_FAMILY_DECLARATION");

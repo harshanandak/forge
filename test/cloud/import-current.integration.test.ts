@@ -245,7 +245,7 @@ test.each(rows)(
                 const dump = await moduleUrl("../../cloud/src/dump.ts", [
                   ["admitFamilies(owner, page.tables.state_records!);", ""],
                   [
-                    "if (page.last) settleFloor(db, owner, limits, verifyRestored(db), finalize);",
+                    "settleFloor(db, owner, limits, verifyRestored(db), finalize);",
                     "",
                   ],
                 ]);

@@ -738,6 +738,7 @@ export function parseDump(text: string): Dump | Page {
 }
 
 const REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+const INTERNAL_NAMESPACE_PREFIX = "~";
 const rejectedRow = (table: string, key: string): ForgeFailure =>
   new ForgeFailure({
     code: "RESTORE_INVALID_ROW",
@@ -810,7 +811,11 @@ function admitJson(tables: Record<string, Row[]>): void {
   for (const [table, columns] of Object.entries(JSON_COLUMNS))
     for (const row of tables[table] ?? [])
       for (const column of columns)
-        if (!withinRestoreBudget(String(row[column])))
+        if (
+          (typeof row.namespace === "string" &&
+            row.namespace.startsWith(INTERNAL_NAMESPACE_PREFIX)) ||
+          !withinRestoreBudget(String(row[column]))
+        )
           throw rejectedRow(
             table,
             table === "domain_cloud_requests" || table === COMMAND_RECEIPTS
@@ -893,6 +898,21 @@ const NUMBERED = {
   family: FAMILY,
 };
 const SEEDER = { kind: "agent", id: "cloud-restore" } as const;
+
+function admitStagedNamespaces(db: SqlDatabase): void {
+  for (const [table, key] of [
+    ["state_records", "key"],
+    ["state_events", "key"],
+    ["state_leases", "subject"],
+    ["state_requests", "request_id"],
+  ] as const) {
+    const row = db.get(
+      `SELECT namespace,${key} AS key FROM ${table} WHERE namespace GLOB ? LIMIT 1`,
+      [`${INTERNAL_NAMESPACE_PREFIX}*`],
+    );
+    if (row) throw rejectedRow(table, JSON.stringify([row.namespace, row.key]));
+  }
+}
 
 // The row checks of a restore, over every row now in the project (a whole dump, or all staged pages):
 // the server's receipts, then the state owner's own check of an imported image. Every body parses with
@@ -1038,7 +1058,10 @@ export function restorePage(
     admitJson(page.tables);
     admitFamilies(owner, page.tables.state_records!);
     // Only the last page looks at the whole staged set, so nothing is derived or written before it.
-    if (page.last) settleFloor(db, owner, limits, verifyRestored(db), finalize);
+    if (page.last) {
+      admitStagedNamespaces(db);
+      settleFloor(db, owner, limits, verifyRestored(db), finalize);
+    }
     return counts(page.tables);
   });
 }
