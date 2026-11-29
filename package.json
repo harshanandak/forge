@@ -15,6 +15,16 @@
   "bin": {
     "forge": "dist/bin/forge.js"
   },
+  "imports": {
+    "#built-assembly": {
+      "types": "./src/assembly/index.ts",
+      "default": "./dist/src/assembly/index.js"
+    },
+    "#built-dispatch": {
+      "types": "./src/surface/dispatch.ts",
+      "default": "./dist/src/surface/dispatch.js"
+    }
+  },
   "exports": {
     "./checks/no-comments": "./dist/bin/no-comments.js",
     "./lint/no-comments": "./dist/tools/lint/no-comments.js",

@@ -1,4 +1,3 @@
-import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import checkEntry from "../src/blocks/check/entry.cts";
@@ -12,7 +11,6 @@ import type { LaneStepContext, ObserveStep } from "./lane-step-contract.ts";
 
 type Native = "issue.show" | "lane.show" | "lane.evidence" | "pr.state";
 type Git = (cwd: string, ...args: string[]) => Promise<string>;
-const require = createRequire(import.meta.url);
 const { matchPullIdentity } = checkEntry as unknown as {
   matchPullIdentity: (
     address: PullRequestAddress,
@@ -44,10 +42,8 @@ export async function openStepRuntime(
     GH_REPO: repository,
     ...(token ? { GH_TOKEN: token } : {}),
   };
-  const { createAssembly, localCall } =
-    require("../dist/src/assembly/index.js") as typeof import("../src/assembly/index.ts");
-  const { dispatch } =
-    require("../dist/src/surface/dispatch.js") as typeof import("../src/surface/dispatch.ts");
+  const { createAssembly, localCall } = await import("#built-assembly");
+  const { dispatch } = await import("#built-dispatch");
   const assembly = await createAssembly({
     root: workspace,
     deviceRoot: process.env.FORGE_DEVICE_ROOT ?? join(homedir(), ".forge"),
