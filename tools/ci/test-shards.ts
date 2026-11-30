@@ -17,6 +17,11 @@ export const windowsAclProofFiles: ReadonlySet<string> = new Set([
   "hub/test/core/windows-security-malformed.test.ts",
 ]);
 
+const windowsSeparateIntegrationFiles: ReadonlySet<string> = new Set([
+  "test/tools/lane-evidence-consumer.integration.test.ts",
+  "test/tools/lane-evidence-reserve-fix.integration.test.ts",
+]);
+
 export function selectShardFiles(
   files: string[],
   platform: NodeJS.Platform,
@@ -33,6 +38,7 @@ export function assignShards(
   count: number,
   serial: ReadonlySet<string> = new Set(),
   firstShardFixedMs = 0,
+  separate: ReadonlySet<string> = new Set(),
 ): string[][] {
   const shards = Array.from({ length: count }, () => [] as string[]);
   const loads = shards.map((_, index) =>
@@ -43,7 +49,15 @@ export function assignShards(
   for (const file of files.toSorted(
     (a, b) => weight(b) - weight(a) || a.localeCompare(b),
   )) {
-    const index = loads.indexOf(Math.min(...loads));
+    const available =
+      separate.has(file) && count >= separate.size
+        ? loads.map((load, index) =>
+            shards[index]!.some((assigned) => separate.has(assigned))
+              ? Infinity
+              : load,
+          )
+        : loads;
+    const index = available.indexOf(Math.min(...available));
     shards[index]!.push(file);
     loads[index]! += weight(file);
   }
@@ -89,20 +103,21 @@ if (import.meta.main) {
   };
   const testPaths = /(?:hub\/)?test\/\S+\.test\.ts/g;
   // The integration script names its serial files; one assignment serves both suites.
-  const serialWeights = new Set(
+  const serial = new Set(
     scripts["test:integration"]!.split(" && ").flatMap(
       (command) => command.match(testPaths) ?? [],
     ),
   );
-  if (process.platform === "win32")
-    serialWeights.add("test/tools/lane-evidence-consumer.integration.test.ts");
   const assigned = requireShardFiles(
     assignShards(
       selectedFiles,
       timings,
       count,
-      serialWeights,
+      serial,
       firstShardPackSmokeMs[process.platform],
+      process.platform === "win32"
+        ? windowsSeparateIntegrationFiles
+        : undefined,
     )[index - 1]!,
     shard!,
   );
