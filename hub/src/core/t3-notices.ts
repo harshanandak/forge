@@ -6,7 +6,8 @@ import type { CoreContext } from "./core.ts";
 import { str } from "./thread.ts";
 
 type Incident = T3Fault | "replay_unavailable";
-const eligible = "notice_state IN ('pending','refused') AND notice_retry_at<=?";
+const eligible =
+  "notice_state IN ('pending','refused') AND notice_retry_at<=? AND (NOT ? OR notice_state='refused')";
 const settleNotice =
   "SET notice_state=?, notice_retry_at=? WHERE rowid=? AND notice_state='sending'";
 const compactJwt = /eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*\.[A-Za-z0-9_.-]*/;
@@ -42,6 +43,8 @@ export function createT3Notices(
   const claim = db.prepare(`UPDATE t3_incidents SET notice_state='sending'
     WHERE ${scope} AND kind=? AND ${eligible} AND opened_at<=? RETURNING id`);
   const settleIncident = db.prepare("UPDATE t3_incidents " + settleNotice);
+  const refusedIncidents = db.prepare(`SELECT kind FROM t3_incidents
+    WHERE ${scope} AND notice_state='refused' AND notice_retry_at<=?`);
   const resolve = db.prepare(
     `DELETE FROM t3_incidents WHERE ${scope} AND kind<>'replay_unavailable'`,
   );
@@ -79,7 +82,11 @@ export function createT3Notices(
     return redactSecretText(text).slice(0, 200);
   }
 
-  return {
+  const alerts = {
+    openedAt: (kind: Incident) => {
+      const row = incident.get(...key, kind);
+      return row && Number(row.opened_at);
+    },
     paused: () => !!incident.get(...key, "replay_unavailable"),
     connect: () => resolve.run(...key),
     open(
@@ -91,16 +98,18 @@ export function createT3Notices(
       open.run(...key, kind, at, requested, snapshot);
       return Number(incident.get(...key, kind)?.opened_at ?? at);
     },
-    async alert(kind: Incident, through = now()) {
+    async alert(kind: Incident, through = now(), retryOnly = false) {
       if (!send) return;
-      const row = claim.get(...key, kind, now(), through);
+      const row = claim.get(...key, kind, now(), Number(retryOnly), through);
       if (row) await post(notices[kind], Number(row.id), settleIncident);
     },
-    async reconcile() {
+    async reconcile(retryOnly = false, signal?: AbortSignal) {
       if (!send) return;
-      for (const row of ambiguous.all(...key, now())) {
+      const mode = Number(retryOnly);
+      for (const row of ambiguous.all(...key, now(), mode)) {
+        if (signal?.aborted) return;
         const id = Number(row.id);
-        if (!claimRow.run(id, now()).changes) continue;
+        if (!claimRow.run(id, now(), mode).changes) continue;
         const target = /^slack:([A-Z][A-Z0-9]+):(\d+)\.(\d+)$/.exec(
           str(row.chat_thread),
         );
@@ -127,5 +136,16 @@ export function createT3Notices(
         );
       }
     },
+    async retryRefused(signal: AbortSignal): Promise<void> {
+      if (!send) return;
+      for (const row of refusedIncidents.all(...key, now())) {
+        if (signal.aborted) return;
+        const kind = str(row.kind);
+        if (Object.hasOwn(notices, kind))
+          await alerts.alert(kind as Incident, now(), true);
+      }
+      if (!signal.aborted) await alerts.reconcile(true, signal);
+    },
   };
+  return alerts;
 }

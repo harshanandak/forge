@@ -250,14 +250,20 @@ export function startT3Readers(
   ctx: CoreContext,
   reader: T3Reader,
   delay = waitRetry,
+  scheduleNoticeRetry = (tick: () => Promise<void>) => {
+    const timer = setInterval(() => void tick(), 1_000);
+    return () => clearInterval(timer);
+  },
 ): () => Promise<void> {
   const controller = new AbortController();
   const { signal } = controller;
   const { now, log } = ctx.deps;
+  const noticeRetries: ((signal: AbortSignal) => Promise<void>)[] = [];
 
   async function run(bell: DoorbellConfig) {
     const delivery = createT3Delivery(ctx, bell, reader.source);
     const { notices } = delivery;
+    noticeRetries.push((signal) => notices.retryRefused(signal));
     delivery.recover();
     log.info("t3_reader_started");
     let posting: Promise<void> | undefined;
@@ -272,8 +278,19 @@ export function startT3Readers(
       }));
     const alertDisconnect = () =>
       notices.alert("disconnect", now() - disconnectGrace);
+    const armGrace = (remaining: number) => {
+      grace ??= setTimeout(() => {
+        if (!signal.aborted)
+          alerting = alertDisconnect().catch(() =>
+            log.warn("t3_owner_alert_failed"),
+          );
+      }, remaining);
+    };
 
     try {
+      const startedOffline = notices.openedAt("disconnect");
+      if (startedOffline !== undefined && !delivery.paused())
+        armGrace(Math.max(0, startedOffline + disconnectGrace - now()));
       while (!signal.aborted) {
         if (delivery.paused()) {
           await drain();
@@ -292,6 +309,7 @@ export function startT3Readers(
           delivery.accept(change);
           if (delivery.paused()) {
             connection.abort();
+            await posting;
             await drain();
             return;
           }
@@ -333,16 +351,8 @@ export function startT3Readers(
         }
         const opened = notices.open("disconnect");
         const remaining = opened + disconnectGrace - now();
-        if (remaining > 0) {
-          grace ??= setTimeout(() => {
-            if (!signal.aborted)
-              alerting = alertDisconnect().catch(() =>
-                log.warn("t3_owner_alert_failed"),
-              );
-          }, remaining);
-        } else {
-          await alertDisconnect();
-        }
+        if (remaining > 0) armGrace(remaining);
+        else await alertDisconnect();
         await delay(backoff, signal);
         backoff = Math.min(backoff * 2, 300_000);
       }
@@ -357,8 +367,20 @@ export function startT3Readers(
       if (!signal.aborted) log.warn("t3_reader_failed");
     }),
   );
+  let noticeWork: Promise<void[]> | undefined;
+  const stopNoticeRetry = scheduleNoticeRetry(async () => {
+    if (signal.aborted) return;
+    await (noticeWork ??= Promise.all(
+      noticeRetries.map((retry) =>
+        retry(signal).catch(() => log.warn("t3_owner_alert_failed")),
+      ),
+    ).finally(() => {
+      noticeWork = undefined;
+    }));
+  });
   return async () => {
     controller.abort();
-    await Promise.all(tasks);
+    stopNoticeRetry();
+    await Promise.all([...tasks, noticeWork]);
   };
 }

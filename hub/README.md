@@ -49,15 +49,15 @@ fixture uses protocol 2 shapes from pinned T3 source (`e70368d5`).
 
 ### Host coverage
 
-| Host                   | Slack approval hold | Automatic T3 final-reply reading |
-| ---------------------- | ------------------- | -------------------------------- |
-| Claude Code            | Every Hub MCP read  | Configured front thread in T3    |
-| Codex                  | Every Hub MCP read  | Configured front thread in T3    |
-| OpenCode               | Every Hub MCP read  | Configured front thread in T3    |
-| Cursor                 | Every Hub MCP read  | Configured front thread in T3    |
-| Pi                     | Every Hub MCP read  | Configured front thread in T3    |
-| ACP agents             | Every Hub MCP read  | Configured front thread in T3    |
-| MCP clients outside T3 | Every Hub MCP read  | Use the Hub `reply` tool         |
+| Host                   | Slack approval-rule coverage | Automatic T3 final-reply reading |
+| ---------------------- | ---------------------------- | -------------------------------- |
+| Claude Code            | Every Hub MCP read           | Configured front thread in T3    |
+| Codex                  | Every Hub MCP read           | Configured front thread in T3    |
+| OpenCode               | Every Hub MCP read           | Configured front thread in T3    |
+| Cursor                 | Every Hub MCP read           | Configured front thread in T3    |
+| Pi                     | Every Hub MCP read           | Configured front thread in T3    |
+| ACP agents             | Every Hub MCP read           | Configured front thread in T3    |
+| MCP clients outside T3 | Every Hub MCP read           | Use the Hub `reply` tool         |
 
 Use `reply` outside T3. A configured Claude Stop hook can also post a final
 reply. The agent instruction banner is best effort. The Hub service does not
