@@ -341,13 +341,13 @@ jobs:
       fail-fast: false
       matrix:
         # macOS hosted runners are capacity-limited and jobs were never picked up (PRs #46, #50).
-        # macOS and Linux each split their Node 24 tests into two shards (Linux Node 26 too);
-        # only shard 1 also runs pack smoke. One Linux job took 7.6 min at the median (forge-852).
+        # Linux splits its tests into two shards per Node version. macOS uses three shards.
+        # Shard 1 reserves time for pack smoke on Linux and macOS.
         # Windows splits tests and pack smoke into two jobs: together they reached 1095 s of the
         # 1200 s limit once the spawn-heavy files ran serially (forge-648).
         # Each Windows tests leg now has three time-balanced shards; spawn-heavy files
         # stay serial inside each shard. Pack and the other platforms retain their coverage.
-        # Timings: median Windows Node 24 file times over 12 main runs (forge-852); serial files
+        # Timings use hosted file measurements (forge-852, forge-2235); serial files
         # weigh 2.5x because they run alone while parallel files overlap.
         # Assignment spans unit, parallel integration and serial integration together.
         include:
@@ -451,8 +451,9 @@ jobs:
         include:
           - { os: ubuntu-latest, node: "26", suite: all, shard: "1/2" }
           - { os: ubuntu-latest, node: "26", suite: tests, shard: "2/2" }
-          - { os: macos-latest, node: "24", suite: all, shard: "1/2" }
-          - { os: macos-latest, node: "24", suite: tests, shard: "2/2" }
+          - { os: macos-latest, node: "24", suite: all, shard: "1/3" }
+          - { os: macos-latest, node: "24", suite: tests, shard: "2/3" }
+          - { os: macos-latest, node: "24", suite: tests, shard: "3/3" }
           - { os: windows-latest, node: "24", suite: pack }
     steps: *verify-steps
 

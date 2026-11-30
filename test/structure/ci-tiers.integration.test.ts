@@ -272,8 +272,9 @@ test("CI pins the exact verification matrices and their event policy", () => {
     include: [
       { os: "ubuntu-latest", node: "26", suite: "all", shard: "1/2" },
       { os: "ubuntu-latest", node: "26", suite: "tests", shard: "2/2" },
-      { os: "macos-latest", node: "24", suite: "all", shard: "1/2" },
-      { os: "macos-latest", node: "24", suite: "tests", shard: "2/2" },
+      { os: "macos-latest", node: "24", suite: "all", shard: "1/3" },
+      { os: "macos-latest", node: "24", suite: "tests", shard: "2/3" },
+      { os: "macos-latest", node: "24", suite: "tests", shard: "3/3" },
       { os: "windows-latest", node: "24", suite: "pack" },
     ],
   });

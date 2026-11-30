@@ -258,8 +258,9 @@ for (const [name, latest] of [
 // The CI Gate reports them as 'abandoned'. Names mirror ci.yml's `needs`.
 const node26Name =
   "Verify Node 26 (${{ matrix.os }}, ${{ matrix.suite }}) ${{ matrix.shard }}";
+const speedMainName = "Speed main (${{ matrix.os }}, Node 24)";
 const mainOnlyNames = [
-  "Speed main (${{ matrix.os }}, Node 24)",
+  speedMainName,
   "Verify main (${{ matrix.os }}, Node ${{ matrix.node }}${{ (((matrix.suite != 'all') && format(', {0}', matrix.suite)) || '') }}${{ ((matrix.shard && format(', shard {0}', matrix.shard)) || '') }})",
 ];
 const needed = [
@@ -345,6 +346,33 @@ test("does not treat missing jobs as a problem without a needed list", () => {
   expect(decision.rerun).toBe(false);
 }, 1000);
 
+const ciWorkflow = readFileSync(
+  join(import.meta.dir, "../../.github/workflows/ci.yml"),
+  "utf8",
+);
+const ciJobs = (
+  Bun.YAML.parse(ciWorkflow) as {
+    jobs: {
+      "ci-gate": { needs: string[] };
+      "verify-main": {
+        strategy: {
+          matrix: {
+            include: {
+              os: string;
+              node: string;
+              suite: string;
+              shard?: string;
+            }[];
+          };
+        };
+      };
+    };
+  }
+).jobs;
+const verifyMainNames = ciJobs["verify-main"].strategy.matrix.include.map(
+  ({ os, node, suite, shard }) =>
+    `Verify main (${os}, Node ${node}${suite === "all" ? "" : `, ${suite}`}${shard ? `, shard ${shard}` : ""})`,
+);
 const complete = [
   ...created,
   named("Pack artifact"),
@@ -358,7 +386,8 @@ const complete = [
     "windows-latest, Node 24, tests, shard 2/3",
     "windows-latest, Node 24, tests, shard 3/3",
   ].map((leg) => named(`Verify (${leg})`)),
-  ...[node26Name, ...mainOnlyNames].map((name) => ({ ...skipped, name })),
+  ...verifyMainNames.map(named),
+  ...[node26Name, speedMainName].map((name) => ({ ...skipped, name })),
 ];
 
 test("does not rerun when every needed job exists and only the gate failed", () => {
@@ -381,19 +410,9 @@ test("reruns everything when a never-acquired job and a missing job mix", () => 
 }, 1000);
 
 // Drift guard: the needed jobs come from ci.yml's CI Gate, never a second list.
-const ciWorkflow = readFileSync(
-  join(import.meta.dir, "../../.github/workflows/ci.yml"),
-  "utf8",
-);
-
 test("reads the needed jobs from the CI Gate in ci.yml", () => {
   const detected = neededJobNames(ciWorkflow);
-  const gateNeeds = (
-    Bun.YAML.parse(ciWorkflow) as {
-      jobs: Record<string, { needs: string[] }>;
-    }
-  ).jobs["ci-gate"]?.needs;
-  expect(detected).toHaveLength(gateNeeds?.length ?? -1);
+  expect(detected).toHaveLength(ciJobs["ci-gate"].needs.length);
   const jobs = [...complete, gate];
   expect(
     decideRerun(
@@ -434,7 +453,7 @@ test("a failed ready PR with main-only jobs skipped has no missing legs", () => 
   ).toHaveLength(1);
   expect(
     detected.filter((name) => name.startsWith("Verify main (")),
-  ).toHaveLength(5);
+  ).toHaveLength(verifyMainNames.length);
   const decision = decideRerun(
     { ...run, jobs: [...complete, gate] },
     current,
@@ -476,6 +495,17 @@ const output = (jobs: CiJob[], run_attempt = 1) =>
     { RUN_CONCLUSION: "failure", RUN_ATTEMPT: String(run_attempt) },
     ciWorkflow,
   ).split("\n");
+
+test.each(verifyMainNames)(
+  "reruns everything when the ready PR is missing %s",
+  (name) => {
+    const jobs = complete.filter((job) => job.name !== name);
+    const lines = output([...jobs, gate]);
+    expect(lines).toContain("rerun=true");
+    expect(lines).toContain("scope=all");
+  },
+  1000,
+);
 
 test("does not rerun a red draft with GitHub's rewritten Verify name", () => {
   const jobs = [

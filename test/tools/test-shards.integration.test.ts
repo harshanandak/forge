@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, posix, resolve } from "node:path";
 import { parse } from "yaml";
 import { changedPaths, scopeOf } from "../../tools/ci/change-scope.ts";
+import { assignShards } from "../../tools/ci/test-shards.ts";
 
 const windowsAclProofFiles = [
   "hub/test/core/windows-security.test.ts",
@@ -27,6 +28,32 @@ const readmeReference = new RegExp(
 const possibleReader = new RegExp(
   `\\breadFile(?:Sync)?\\s*\\(|\\bBun\\.file\\s*\\(|(?:from|import)\\s*[${quotes}][^${quotes}]*README\\.md`,
 );
+
+test("shard one reserves fixed work at the serial rate", () => {
+  const allocate: (
+    files: string[],
+    timings: Record<string, number>,
+    count: number,
+    serial: ReadonlySet<string>,
+    firstShardFixedMs: number,
+  ) => string[][] = assignShards;
+  const files = ["serial", "long-parallel", "short-parallel"];
+  const timings = {
+    serial: 4_000,
+    "long-parallel": 8_000,
+    "short-parallel": 7_000,
+  };
+  const serial = new Set(["serial"]);
+
+  expect(allocate(files, timings, 2, serial, 2_000)).toEqual([
+    ["long-parallel"],
+    ["serial", "short-parallel"],
+  ]);
+  expect(assignShards(files, timings, 2, serial)).toEqual([
+    ["serial"],
+    ["long-parallel", "short-parallel"],
+  ]);
+}, 1000);
 
 test("CI Gate warns above the documented 12-minute budget (720 seconds)", () => {
   const workflow = readFileSync(".github/workflows/ci.yml", "utf8");
