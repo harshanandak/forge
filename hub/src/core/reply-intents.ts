@@ -66,7 +66,7 @@ export function createReplyIntents({ deps: { db }, store }: CoreContext) {
         AND c.adapter=reply_intents.adapter AND c.chat_thread_id=reply_intents.chat_thread_id
         AND c.channel_id=?)`);
   const refused = db.prepare(`UPDATE reply_intents SET phase='refused'
-    WHERE intent_id=? AND phase IN ('prepared','sending')`);
+    WHERE intent_id=? AND (phase IN ('prepared','sending') OR (? AND phase='unknown'))`);
   const unknown = db.prepare(`UPDATE reply_intents SET phase='unknown'
     WHERE intent_id=? AND phase='sending'`);
   const settleItems = db.prepare(`
@@ -77,15 +77,15 @@ export function createReplyIntents({ deps: { db }, store }: CoreContext) {
   const inspect = `SELECT intent_id AS intentId, kind, person_id AS personId,
     session_id AS sessionId, conversation_id AS conversationId, adapter,
     chat_thread_id AS chatThreadId, items, text, source_instance AS sourceInstance,
-    thread_id AS threadId, run_id AS runId, phase FROM reply_intents
+    thread_id AS threadId, run_id AS runId, phase,
+    EXISTS (${replayPaused}) AS replayPaused FROM reply_intents
     WHERE phase IN ('prepared','sending','unknown') AND`;
   const byThread = db.prepare(`${inspect} chat_thread_id=?`);
   const byItem = db.prepare(
     `${inspect} ? IN (SELECT value FROM json_each(items))`,
   );
   const recovering = db.prepare(
-    `${inspect} (phase='sending' OR (phase='prepared' AND NOT EXISTS (${replayPaused})))
-    ORDER BY rowid`,
+    `${inspect} phase IN ('sending','prepared') ORDER BY rowid`,
   );
   const settleOutbox = db.prepare(`UPDATE t3_outbox SET state=?
     WHERE state IN ('posting','ambiguous') AND
@@ -144,7 +144,13 @@ export function createReplyIntents({ deps: { db }, store }: CoreContext) {
       );
     },
     refuse: (id: string, retry = false) =>
-      finish(id, retry ? "pending" : "failed", () => refused.run(id).changes),
+      finish(
+        id,
+        retry ? "pending" : "failed",
+        () => refused.run(id, 0).changes,
+      ),
+    refuseFromJournal: (id: string) =>
+      finish(id, "pending", () => refused.run(id, 1).changes),
     markUnknown: (id: string) =>
       finish(id, "ambiguous", () => unknown.run(id).changes),
     recovering: () => recovering.all(),

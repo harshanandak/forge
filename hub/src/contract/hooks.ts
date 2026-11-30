@@ -1,5 +1,5 @@
 import type { HookSessionSource, HostKind, SessionMode } from "./domain.ts";
-import { MCP_TOOL_NAMES } from "./mcp.ts";
+import { MCP_TOOL_NAMES, type HubWarning } from "./mcp.ts";
 
 export const HOOK_PATHS = {
   session: "/hook/session",
@@ -45,6 +45,8 @@ export interface HookStopInput {
 
 export interface HookStopOutput {
   readonly result: "posted" | "skipped" | "held";
+  readonly chatMessageId?: string;
+  readonly persistenceWarning?: HubWarning;
 }
 
 export const DOORBELL_PROMPT_PREFIX = "[forge-doorbell]";

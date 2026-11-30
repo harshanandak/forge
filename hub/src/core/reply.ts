@@ -3,7 +3,7 @@ import type { ChatMessageRef } from "../contract/chat.ts";
 import type { Caller, HubCore } from "../contract/core.ts";
 import type { Conversation } from "../contract/domain.ts";
 import { redactSecretText, type HubError } from "../contract/errors.ts";
-import { LIMITS } from "../contract/mcp.ts";
+import { LIMITS, REPLY_STATE_UNSAVED } from "../contract/mcp.ts";
 import {
   recoverAgentPosts,
   reserveAgentPost,
@@ -92,21 +92,30 @@ export async function postAgentText(ctx: CoreContext, input: AgentPostInput) {
       const projected = settleAgentPost(ctx, reservation, {
         phase: refused ? "refused" : "unknown",
       });
-      if (projected && !refused)
+      if (projected && !refused && !reservation.conversation.isDirect)
         await postLoopPause(ctx, reservation.conversation);
     }
     throw error;
   }
-  if (
-    input.intentId &&
-    !reservation &&
-    !createReplyIntents(ctx).confirm(input.intentId, ref)
-  )
-    throw new ChatWriteFailure("unknown");
-  const projected =
-    reservation &&
-    settleAgentPost(ctx, reservation, { phase: "confirmed", ref });
-  return { ref, text: posted, projected };
+  try {
+    const projected =
+      reservation &&
+      settleAgentPost(ctx, reservation, { phase: "confirmed", ref });
+    return {
+      ref,
+      text: posted,
+      projected: projected && !conversation?.isDirect,
+    };
+  } catch (error) {
+    if (!input.intentId) throw error;
+    ctx.deps.log.warn("reply_state_unsaved");
+    return {
+      ref,
+      text: posted,
+      projected: false,
+      persistenceWarning: REPLY_STATE_UNSAVED,
+    };
+  }
 }
 
 export function createReply(ctx: CoreContext): HubCore["reply"] {
@@ -202,9 +211,12 @@ function replyWith(
         .prepare(
           `SELECT sender_person_id FROM inbox_items
     WHERE conversation_id = ? AND kind = 'chat_message' AND delivered_at IS NOT NULL
+    AND (? IS NULL OR item_id IN (
+      SELECT item.value FROM reply_intents AS intent CROSS JOIN json_each(intent.items) AS item
+      WHERE intent.intent_id = ?))
     ORDER BY received_at DESC, rowid DESC LIMIT 1`,
         )
-        .get(existing.conversationId);
+        .get(existing.conversationId, intentId ?? null, intentId ?? null);
       const senderId =
         typeof latest?.sender_person_id === "string"
           ? latest.sender_person_id
@@ -357,7 +369,7 @@ function replyWith(
         return { ok: true, owed } as const;
       });
       if (!ready.ok) return reject(ready);
-      if (!conv.isDirect) recoverAgentPosts(ctx, conv.chatThreadId);
+      recoverAgentPosts(ctx, conv.chatThreadId);
       if (paused(db, conv.chatThreadId)) {
         const refusal = reject(refused("CONVERSATION_PAUSED"));
         await postLoopPause(ctx, conv);
@@ -373,14 +385,14 @@ function replyWith(
         personId: person.personId,
         ...(intentId && { intentId }),
       });
-      ctx.store.tx(() => {
-        if (ready.owed.length > 0)
+      if (ready.owed.length > 0)
+        ctx.store.tx(() => {
           db.prepare(
             "UPDATE reply_owed SET answered = 1 WHERE item_id IN (" +
               ready.owed.map(() => "?").join(",") +
               ")",
           ).run(...ready.owed);
-      });
+        });
       if (posted.projected) await postLoopPause(ctx, conv);
       return {
         ok: true,
@@ -388,6 +400,9 @@ function replyWith(
           conversationId: result.conversation.conversationId,
           chatMessageId: posted.ref.chatMessageId,
           postedAs: result.label,
+          ...(posted.persistenceWarning && {
+            persistenceWarning: posted.persistenceWarning,
+          }),
         },
       };
     } catch (error) {

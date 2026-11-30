@@ -131,7 +131,14 @@ export function createStop(
         target.intentId,
       );
       if (!result.ok) return result;
-      return { ok: true, value: { result: held ? "held" : "posted" } };
+      const { chatMessageId, persistenceWarning } = result.value;
+      return {
+        ok: true,
+        value: {
+          result: held ? "held" : "posted",
+          ...(persistenceWarning && { chatMessageId, persistenceWarning }),
+        },
+      };
     } finally {
       stopClaims.delete(thread);
       settled.resolve();

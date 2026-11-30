@@ -22,6 +22,7 @@ export async function recoverReplyIntents(ctx: CoreContext) {
     const id = str(row.intentId);
     const person = ctx.deps.people.byPersonId(str(row.personId));
     if (row.phase === "sending") intents.markUnknown(id);
+    else if (row.replayPaused) intents.refuse(id, true);
     else if (!person) intents.refuse(id);
     else
       await reply(
