@@ -715,10 +715,34 @@ test(
   timeout,
 );
 
+const replaceActiveIndex = (definition: string) =>
+  `DROP INDEX reply_intents_active_thread;
+    CREATE ${definition};`;
+const activeIndexKeys = "reply_intents_active_thread ON reply_intents";
+const activeIndexPhases = "WHERE phase IN ('prepared','sending','unknown')";
+
 test.each([
   [5, "ALTER TABLE t3_candidates RENAME COLUMN live_seen_at TO missing"],
   [6, "ALTER TABLE reply_intents RENAME COLUMN chat_ref TO missing"],
   [6, "DROP INDEX reply_intents_active_thread"],
+  [
+    6,
+    replaceActiveIndex(
+      `INDEX ${activeIndexKeys}(adapter, chat_thread_id) ${activeIndexPhases}`,
+    ),
+  ],
+  [
+    6,
+    replaceActiveIndex(
+      `UNIQUE INDEX ${activeIndexKeys}(chat_thread_id, adapter) ${activeIndexPhases}`,
+    ),
+  ],
+  [
+    6,
+    replaceActiveIndex(
+      `UNIQUE INDEX ${activeIndexKeys}(adapter, chat_thread_id) WHERE phase='prepared'`,
+    ),
+  ],
 ] as const)(
   "refuses incomplete version %s (%s)",
   async (version, fault) => {
@@ -799,7 +823,12 @@ test.each([
     if (fault === "stamp")
       previous.exec(`
         CREATE TRIGGER stop_reply_upgrade BEFORE UPDATE ON meta
-        WHEN OLD.key='schema_version' BEGIN SELECT RAISE(ABORT, 'reply stamp fault'); END
+        WHEN OLD.key='schema_version' BEGIN
+          SELECT CASE WHEN EXISTS (SELECT 1 FROM t3_outbox
+            WHERE state IN ('pending','posting'))
+          THEN RAISE(ABORT, 'stamp preceded quarantine')
+          ELSE RAISE(ABORT, 'reply stamp fault') END;
+        END
       `);
     const before = migrationSnapshot(previous);
     close(previous);
@@ -915,6 +944,88 @@ test.each([
           ]
         : [],
     );
+  },
+  timeout,
+);
+
+test.each([
+  [
+    "pending",
+    "BEFORE UPDATE ON t3_outbox WHEN OLD.state='pending'",
+    "quarantine",
+  ],
+  [
+    "posting",
+    "BEFORE UPDATE ON t3_outbox WHEN OLD.state='posting'",
+    "quarantine",
+  ],
+  [
+    "version stamp",
+    "BEFORE UPDATE ON meta WHEN OLD.key='schema_version'",
+    "stamp",
+  ],
+] as const)(
+  "an ignored %s migration write aborts and leaves v5 intact",
+  async (_case, trigger, message) => {
+    const path = await dbPath();
+    const file = await createPrivateFile(path);
+    if (!file) throw new Error("Expected a private database fixture");
+    await file.close();
+    const previous = track(new DatabaseSync(path));
+    createTestSchema(previous, 5);
+    seedOldReplies(previous, 5);
+    previous.exec(`CREATE TRIGGER skip_write ${trigger}
+      BEGIN SELECT RAISE(IGNORE); END`);
+    const before = migrationSnapshot(previous);
+    close(previous);
+    expect(() => track(openHubDb(path))).toThrow(message);
+    const rolledBack = track(new DatabaseSync(path));
+    expect(migrationSnapshot(rolledBack)).toEqual(before);
+    expect(readSchemaVersion(rolledBack)).toBe(5);
+    rolledBack.exec("DROP TRIGGER skip_write");
+    close(rolledBack);
+    expect(readSchemaVersion(track(openHubDb(path)))).toBe(6);
+  },
+  timeout,
+);
+
+test.each(["foreign keys", "integrity check"] as const)(
+  "a failing %s check rolls back v6 before stamping",
+  async (fault) => {
+    const path = await dbPath();
+    const file = await createPrivateFile(path);
+    if (!file) throw new Error("Expected a private database fixture");
+    await file.close();
+    const previous = track(new DatabaseSync(path));
+    createTestSchema(previous, 5);
+    seedOldReplies(previous, 5);
+    if (fault === "foreign keys")
+      previous.exec(`PRAGMA foreign_keys=OFF;
+        INSERT INTO reply_owed VALUES ('absent_item','ses_a','conv_a',0,2)`);
+    previous.exec(`CREATE TRIGGER forbid_stamp BEFORE UPDATE ON meta
+      WHEN OLD.key='schema_version'
+      BEGIN SELECT RAISE(ABORT,'stamp preceded validation'); END`);
+    const before = migrationSnapshot(previous);
+    close(previous);
+    const open =
+      fault === "foreign keys"
+        ? openHubDb
+        : createOpenHubDb(
+            (path, options, filename) =>
+              new (class extends DatabaseSync {
+                override prepare(sql: string) {
+                  return super.prepare(
+                    /^PRAGMA integrity_check/i.test(sql)
+                      ? "SELECT 'injected fault' AS integrity_check"
+                      : sql,
+                  );
+                }
+              })(filename ?? path, options),
+          );
+    expect(() => track(open(path))).toThrow(fault);
+    const rolledBack = track(new DatabaseSync(path));
+    expect(migrationSnapshot(rolledBack)).toEqual(before);
+    expect(readSchemaVersion(rolledBack)).toBe(5);
   },
   timeout,
 );

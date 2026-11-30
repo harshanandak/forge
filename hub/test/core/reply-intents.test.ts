@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test";
+import { LIMITS } from "../../src/contract/mcp.ts";
+import { createEffectWorker } from "../../src/core/effects.ts";
 import { createOwed } from "../../src/core/owed.ts";
 import { createReplyIntents } from "../../src/core/reply-intents.ts";
 import { readSchemaVersion } from "../../src/core/schema.ts";
@@ -188,6 +190,70 @@ test(
     expect(intents.confirm(input.intentId, ref)).toBe(true);
     expect(owed()).toEqual([1, 0]);
     expect(intents.unresolved({ itemId })).toEqual([]);
+  },
+  timeout,
+);
+
+test.each(["prepared", "sending", "unknown"] as const)(
+  "retention preserves only the captured old item of a %s intent",
+  async (phase) => {
+    const f = await setup();
+    const { intents, input, itemId } = f;
+    await f.addLater();
+    expect(f.owed()).toEqual([0, 0]);
+    f.advance(LIMITS.threadKeepDays * 86_400_000 - 1);
+    expect(intents.prepare(input)).toEqual({
+      status: "prepared",
+      itemIds: [itemId],
+    });
+    expect(f.journal()).toMatchObject([{ items: JSON.stringify([itemId]) }]);
+    expect(f.owed()).toEqual([1, 0]);
+    if (phase !== "prepared")
+      expect(intents.markSending(input.intentId)).toBe(true);
+    if (phase === "unknown")
+      expect(intents.markUnknown(input.intentId)).toBe(true);
+    f.advance(2);
+    const worker = createEffectWorker(f.context, () => () => {});
+    try {
+      await worker.start();
+      expect(f.rows("reply_owed", "item_id, answered")).toEqual([
+        { item_id: itemId, answered: Number(phase !== "unknown") },
+      ]);
+      if (phase === "unknown") {
+        expect(intents.unresolved({ itemId })).toMatchObject([
+          { phase: "unknown" },
+        ]);
+        expect(f.claim([itemId])).toEqual([]);
+      } else {
+        expect(intents.refuse(input.intentId)).toBe(true);
+        expect(f.claim([itemId])).toEqual([itemId]);
+      }
+    } finally {
+      await worker.close();
+    }
+  },
+  timeout,
+);
+
+test.each(["sending", "unknown"] as const)(
+  "confirmation in %s binds the receipt to the saved thread and conversation channel",
+  async (phase) => {
+    const { intents, input, itemId, owed, journal, ref } = await setup();
+    expect(intents.prepare(input)).toEqual({
+      status: "prepared",
+      itemIds: [itemId],
+    });
+    expect(intents.markSending(input.intentId)).toBe(true);
+    if (phase === "unknown")
+      expect(intents.markUnknown(input.intentId)).toBe(true);
+    expect([
+      intents.confirm(input.intentId, { ...ref, chatThreadId: "other-thread" }),
+      intents.confirm(input.intentId, { ...ref, channelId: "other-channel" }),
+    ]).toEqual([false, false]);
+    expect(journal()).toMatchObject([{ phase, chat_ref: null }]);
+    expect(owed()).toEqual([Number(phase === "sending")]);
+    expect(intents.confirm(input.intentId, ref)).toBe(true);
+    expect(owed()).toEqual([1]);
   },
   timeout,
 );
