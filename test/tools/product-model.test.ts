@@ -126,6 +126,11 @@ function withFeature(feature: unknown) {
   return { ...registry, features: [feature] };
 }
 
+function omitField<T extends object, K extends keyof T>(value: T, key: K) {
+  const { [key]: _omitted, ...remaining } = value;
+  return remaining;
+}
+
 test.each([
   ["missing root object", null, "$"],
   [
@@ -189,14 +194,14 @@ test.each([
   ],
   [
     "missing provenance",
-    withFeature({ ...shipped, evidence: undefined }),
+    withFeature(omitField(shipped, "evidence")),
     "features[0].evidence",
   ],
   [
     "shipped without a main witness commit",
     withFeature({
       ...shipped,
-      evidence: { ...shipped.evidence, commit: undefined },
+      evidence: omitField(shipped.evidence, "commit"),
     }),
     "features[0].evidence.commit",
   ],
@@ -212,9 +217,33 @@ test.each([
     "shipped without a release tag",
     withFeature({
       ...shipped,
-      evidence: { ...shipped.evidence, releaseTag: undefined },
+      evidence: omitField(shipped.evidence, "releaseTag"),
     }),
     "features[0].evidence.releaseTag",
+  ],
+  [
+    "shipped without a release version",
+    withFeature({
+      ...shipped,
+      evidence: omitField(shipped.evidence, "sinceVersion"),
+    }),
+    "features[0].evidence.sinceVersion",
+  ],
+  [
+    "shipped without witness source paths",
+    withFeature({
+      ...shipped,
+      evidence: omitField(shipped.evidence, "sourcePaths"),
+    }),
+    "features[0].evidence.sourcePaths",
+  ],
+  [
+    "shipped with empty witness source paths",
+    withFeature({
+      ...shipped,
+      evidence: { ...shipped.evidence, sourcePaths: [] },
+    }),
+    "features[0].evidence.sourcePaths",
   ],
   [
     "empty witness paths",
@@ -236,7 +265,7 @@ test.each([
   ],
   [
     "planned without an issue",
-    withFeature({ ...planned, issue: undefined }),
+    withFeature(omitField(planned, "issue")),
     "features[0].issue",
   ],
   [
