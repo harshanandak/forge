@@ -113,7 +113,7 @@ async function apply(f: Fixture, input: ReportConfiguration) {
   return next.apply(await approve(f, next));
 }
 
-async function register(f: Fixture) {
+async function register(f: Fixture, secondPrefix = "fixture") {
   f.configure({});
   const root = realpathSync.native(f.root);
   const manifest = join(root, ".forge", "project.json");
@@ -132,9 +132,13 @@ async function register(f: Fixture) {
     );
     for (const sequence of [1, 2]) {
       const id = `work-${sequence}`;
-      owner.put("forge/work", `issue:${id}`, { id, prefix: "fixture" }, actor, {
-        expectRevision: 0,
-      });
+      owner.put(
+        "forge/work",
+        `issue:${id}`,
+        { id, prefix: sequence === 1 ? "fixture" : secondPrefix },
+        actor,
+        { expectRevision: 0 },
+      );
     }
   } finally {
     await state.close();
@@ -262,6 +266,30 @@ test("a link binds the selected report and existing local issue", async () => {
     tracker: { root: realpathSync.native(f.root), storeId, projectId },
     links: { [fingerprint]: issue },
   });
+});
+
+test("linking an old issue accepts the current and historical tracker prefixes", async () => {
+  using f = reportFixture();
+  await register(f, "previous");
+  f.configure({
+    work: {
+      source: { builtin: "forge/work" },
+      config: { idPrefix: "current" },
+    },
+  });
+  const input = { ...debug, tracker: storeId, fingerprint };
+  expect(
+    await outcome(() => prepared(f, { ...input, issue: "foreign-1" })),
+    "an unrelated tracker prefix stays refused",
+  ).toEqual({ code: "NOT_FOUND" });
+  expect(
+    await outcome(() => apply(f, { ...input, issue: "current-1" })),
+    "linking an old issue through the current display prefix succeeds",
+  ).toEqual({ result: { level: "debug", revision: 1 } });
+  expect(
+    await outcome(() => apply(f, { ...input, issue: "previous-1" })),
+    "a prefix minted for another issue in this tracker still resolves",
+  ).toEqual({ result: { level: "debug", revision: 2 } });
 });
 
 test("a replaced identity or cloud binding refuses a pinned local tracker", async () => {
