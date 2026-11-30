@@ -685,10 +685,10 @@ function workFixture(row: string, f: Fixture) {
   const counts: Work = {};
   (observer as Observer)(db, counts);
   let substr = 0;
-  const exec = f.storage.sql.exec.bind(f.storage.sql);
+  const executeSql = f.storage.sql.exec.bind(f.storage.sql);
   f.storage.sql.exec = (statement, ...bindings) => {
     if (/^SELECT substr\(CAST\(body AS BLOB\)/i.test(statement)) substr++;
-    return exec(statement, ...bindings);
+    return executeSql(statement, ...bindings);
   };
   return {
     db,
