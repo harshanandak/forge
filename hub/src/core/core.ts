@@ -59,7 +59,7 @@ export const createCoreContext = (deps: CoreDeps, recoverPosts = true) => {
     deps,
     store,
     chat: chatEnabled ? deps.chat : undefined,
-    waiters: createWaiters(),
+    waiters: createWaiters(sessionDeps.current),
     threadGates: new Map(),
     stopClaims: new Map(),
     pendingAgentPosts: new Map(),
