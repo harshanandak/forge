@@ -1,5 +1,5 @@
-import { realpathSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
+import { resolveIn } from "../adapters/fs/index.ts";
 import type { StateOwner } from "../core/state/index.ts";
 import { digest, refuse, type OwnerApproval } from "../core/trust/index.ts";
 import { ForgeFailure } from "../contract/failure.ts";
@@ -96,7 +96,7 @@ async function resolveTracker(
   if (typeof root !== "string" || !isAbsolute(root))
     refuse("NOT_FOUND", "The tracker is not registered on this device.");
   try {
-    if (realpathSync.native(root) !== root)
+    if (resolveIn(root, ".", "refuse-all") !== root)
       refuse("INPUT_CONFLICT", "The registered tracker root changed.");
     refuseUnsupportedProjectWrite(root, home, root);
     const state = new LocalState(
