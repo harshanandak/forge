@@ -308,10 +308,16 @@ async function login(
       process.stderr.write(`${line}
 `));
   const link = `${target.origin}/device?code=${encodeURIComponent(challenge.userCode)}`;
-  progress(`Open ${link}`);
-  progress(`Code: ${challenge.userCode}`);
+  const expiresAt = new Date(deadline).toISOString();
   progress(
-    `Waiting for the owner to approve; the code expires in ${challenge.expiresIn} seconds.`,
+    `Open this link on any device where you can sign in as the project owner: ${link}`,
+  );
+  progress(
+    `Code: ${challenge.userCode} (check that the approval page shows this code)`,
+  );
+  progress(`Waiting for approval; the code expires at ${expiresAt}.`);
+  progress(
+    `forge-login-pending ${JSON.stringify({ url: link, code: challenge.userCode, expiresAt })}`,
   );
   await openBrowser(deps, link);
   const text = await pollForCredential(deps, http, challenge, signal, deadline);
