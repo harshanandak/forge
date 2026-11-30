@@ -462,6 +462,40 @@ interface Verification {
   sealed: (image: V3Image, discovery: Discovery) => void;
 }
 
+type WorkCounts = Record<string, number>;
+type TranscriptMode = "archived" | "portable";
+const observedWork = new WeakMap<object, WorkCounts>();
+const transcriptModes = new WeakMap<V3Image, TranscriptMode>();
+
+export function observeV3Work(db: SqlDatabase, counts: WorkCounts): void {
+  observedWork.set(db, counts);
+}
+
+export function inheritV3Work(target: object, source: object): void {
+  const counts = observedWork.get(source);
+  if (counts) observedWork.set(target, counts);
+}
+
+function incrementWork(counts: WorkCounts, kind: string, amount = 1) {
+  return (counts[kind] = (counts[kind] ?? 0) + amount);
+}
+
+export function countWork(target: object, kind: string, amount = 1): void {
+  const counts = observedWork.get(target);
+  if (counts) incrementWork(counts, kind, amount);
+}
+
+function beginWorkPass(
+  image: V3Image,
+  phase: TranscriptMode | "tail" | "append" | "publish",
+) {
+  const counts = observedWork.get(image);
+  if (!counts) return undefined;
+  const ordinal = incrementWork(counts, `passes.${phase}`);
+  incrementWork(counts, "records.start", image.entries.record.size);
+  return { counts, frameKey: `frames.${phase}.${ordinal}` };
+}
+
 function recoveryImage(
   db: SqlDatabase,
   root: V3Image["root"],
@@ -496,6 +530,7 @@ function recoveryImage(
     staged: [],
     load: (collection, key) => readV3Value(db, image, collection, key, pages),
   };
+  inheritV3Work(image, db);
   return image;
 }
 
@@ -543,6 +578,7 @@ function applyActivation(db: SqlDatabase, seal: Seal, image: V3Image) {
 }
 
 function foldActivation(db: SqlDatabase, image: V3Image, body: string) {
+  countWork(image, "frames.activation");
   if (Buffer.byteLength(body) > ACTIVATION_BYTES) throw unavailable();
   const frame = parse(body);
   if (!isObject(frame) || !isObject(frame.control)) throw unavailable();
@@ -568,6 +604,7 @@ function foldActivation(db: SqlDatabase, image: V3Image, body: string) {
   )
     throw unavailable();
   const leases = [...image.entries.lease.keys()].map((subject) => {
+    countWork(image, "leases.activation");
     const lease = readV3Value(db, image, "lease", subject);
     if (!lease) throw unavailable();
     return [subject, lease] as const;
@@ -608,6 +645,7 @@ function foldPromote(
   frame: Record<string, unknown>,
   mode: FoldMode,
 ) {
+  countWork(image, "frames.promotion");
   const fold = image.fold!;
   const { pending } = fold;
   const { activationDigest, approval, operation, sequence, time } = frame;
@@ -758,8 +796,11 @@ export function recoverV3(
     current: isObject(first) && first.operation === "restore.activate",
   });
   const verify = (row: Frame) => verifyLeaseFrame(db, image, row, verification);
-  for (const { sequence, body } of rows)
+  const pass = beginWorkPass(image, "tail");
+  for (const { sequence, body } of rows) {
+    if (pass) incrementWork(pass.counts, pass.frameKey);
     foldRow(image, sequence, body, verify, db);
+  }
   const { pending, segmentIncarnation, segmentEpoch } = image.fold!;
   if (
     pending ||
@@ -805,6 +846,8 @@ export function foldTranscript(
   context?: { root: V3Image["root"]; boundary?: number },
 ): V3Image {
   const image = recoveryImage(db, genesis("portable", "portable"), 0);
+  const pass = beginWorkPass(image, mode);
+  if (pass) transcriptModes.set(image, mode);
   const fold = image.fold!;
   const boundary = context?.boundary ?? 0;
   if (context) {
@@ -824,6 +867,7 @@ export function foldTranscript(
     events: [],
   };
   for (const [index, raw] of frames.entries()) {
+    if (pass) incrementWork(pass.counts, pass.frameKey);
     const frame: unknown = raw;
     const rowMode = index + 1 < boundary ? "portable" : mode;
     const portable = rowMode === "portable";
@@ -881,6 +925,7 @@ function foldRow(
     authorityFault(frame, mode !== "live") !== undefined
   )
     throw unavailable();
+  countWork(image, "frames.ordinary");
   const { record } = image.entries;
   const read = (key: string) => record.get(key);
   const records = verifyRecordFrame(
@@ -920,7 +965,11 @@ function foldRow(
 }
 
 export function publishV3(image: V3Image) {
-  for (const [sequence, body] of image.staged) foldRow(image, sequence, body);
+  const pass = beginWorkPass(image, "publish");
+  for (const [sequence, body] of image.staged) {
+    if (pass) incrementWork(pass.counts, pass.frameKey);
+    foldRow(image, sequence, body);
+  }
   image.staged.length = 0;
   image.stale = false;
 }
@@ -1031,6 +1080,23 @@ export function readV3Value<C extends Collection>(
   pages?: ReadonlyMap<string, Buffer>,
 ): Values[C] | undefined {
   const slot = image.entries[collection].get(key);
+  const counts = observedWork.get(image);
+  if (counts) {
+    const backing = !slot
+      ? "missing"
+      : "deleted" in slot
+        ? "tombstone"
+        : "value" in slot
+          ? "memory"
+          : pages
+            ? "buffer"
+            : "sql";
+    incrementWork(counts, "reads");
+    incrementWork(counts, `reads.${backing}`);
+    incrementWork(counts, `reads.${backing}.${collection}`);
+    const mode = transcriptModes.get(image);
+    if (mode) incrementWork(counts, `reads.${mode}.${backing}`);
+  }
   if (!slot || "deleted" in slot) return undefined;
   if ("value" in slot) {
     if (
@@ -1140,7 +1206,12 @@ function append(
     const read = (key: string) =>
       pending.get(key) ?? image.entries.record.get(key);
     const refuse = () => fail("INPUT_INVALID", "Invalid v3 record transition");
+    const pass = beginWorkPass(image, "append");
     const prepared = bodies.map((body, i) => {
+      if (pass) {
+        incrementWork(pass.counts, pass.frameKey);
+        incrementWork(pass.counts, "frames.ordinary");
+      }
       const frame = JSON.parse(body) as Frame & Record<string, unknown>;
       const fault = authorityFault(frame);
       if (fault !== undefined)
@@ -1402,6 +1473,7 @@ function admitFrames(
   const after = { ...before };
   const initial = new Map<string, LeaseBudget>();
   for (const subject of image.entries.lease.keys()) {
+    countWork(image, "leases.admission");
     const lease = readV3Value(db, image, "lease", subject);
     if (lease && lease.releasedAt === undefined)
       initial.set(subject, { lease, cost: releaseBudget(lease) });
@@ -1457,6 +1529,7 @@ function apply(
     if (slot === undefined) image.entries[collection].delete(key);
     else image.entries[collection].set(key, slot);
     if (collection !== "record") continue;
+    countWork(image, "records.changed");
     const counts = image.aliases;
     const byKey = image.aliasByKey;
     if (!counts || !byKey) continue;
@@ -1525,6 +1598,7 @@ export function revokeV3Leases(
   const batch: Frame[] = [];
   const released: string[] = [];
   for (const subject of [...image.entries.lease.keys()].sort()) {
+    countWork(image, "leases.revoke");
     const rawId = `revoke/${id}/${subject}`;
     const requestId = scopeRequestId(family, principal, rawId);
     if (revokedAt !== null) {
