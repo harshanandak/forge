@@ -33,6 +33,15 @@ interface Settings {
   readonly links: Readonly<Record<string, string>>;
 }
 
+interface PreparedSettings {
+  readonly binding: Readonly<Record<string, unknown>>;
+  readonly ask: string;
+  apply(approval: OwnerApproval): Promise<{
+    level: ReportConfiguration["level"];
+    revision: number;
+  }>;
+}
+
 const isStoreId = (value: unknown): value is string =>
   typeof value === "string" && STORE_ID.test(value);
 const isIssueId = (value: unknown): value is string =>
@@ -158,7 +167,7 @@ export async function prepareReportSettings(
   input: ReportConfiguration,
   home: string | undefined,
   signal?: AbortSignal,
-) {
+): Promise<PreparedSettings> {
   const { level, fingerprint, issue } = input;
   const requestedTracker = input.tracker;
   if ((fingerprint === undefined) !== (issue === undefined))
