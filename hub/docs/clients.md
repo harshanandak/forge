@@ -1,5 +1,12 @@
 # Connect a Forge hub client
 
+> The Hub is paused until after the cloud launch and is not ready for use.
+> It ships off by default and has not been released.
+> Do not release it or turn it on until forge-2240 lands.
+>
+> When the Hub restarts, agents will answer through the explicit Hub reply tool
+> using exact item IDs. T3 final messages will no longer auto-post (forge-2240).
+
 Use a person bearer for MCP. Use a separate host key file for the Claude Code hooks. Load the bearer into the client's environment as `FORGE_HUB_TOKEN`.
 
 Choose the hub URL from your deployment. For a local hub, use the numeric loopback address configured in `allowedHosts`, such as `http://127.0.0.1:3775` or `http://[::1]:3775`. Keep any configured base path. Set `FORGE_HUB_URL` to the base without a trailing slash or the `/mcp` suffix. Remote hook connections use HTTPS.
