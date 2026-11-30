@@ -343,15 +343,52 @@ create table t3_incidents (
 );
 `;
 
+export const replySchemaFixture = `
+create table t3_origin_reads (
+  source_instance text not null, thread_id text not null, tool_item_id text not null,
+  run_id text not null, sequence integer not null,
+  state text not null default 'pending' check (state in ('pending','resolved')),
+  retry_at integer not null default 0,
+  primary key (source_instance, thread_id, tool_item_id)
+);
+create index t3_origin_reads_pending on t3_origin_reads(source_instance, thread_id, retry_at, sequence)
+  where state = 'pending';
+create table t3_run_items (
+  source_instance text not null, thread_id text not null, run_id text not null,
+  item_id text not null references inbox_items(item_id),
+  session_id text not null references sessions(session_id),
+  conversation_id text not null references conversations(conversation_id),
+  primary key (source_instance, thread_id, run_id, item_id)
+);
+create table reply_intents (
+  intent_id text primary key not null,
+  kind text not null check (kind in ('stop','t3')),
+  person_id text not null references people(person_id),
+  session_id text not null references sessions(session_id),
+  conversation_id text not null references conversations(conversation_id),
+  adapter text not null, chat_thread_id text not null,
+  items text not null, text text not null,
+  source_instance text, thread_id text, run_id text,
+  phase text not null check (phase in ('prepared','sending','confirmed','refused','unknown')),
+  chat_ref text,
+  check ((kind = 't3' AND source_instance IS NOT NULL AND thread_id IS NOT NULL AND run_id IS NOT NULL)
+    OR (kind = 'stop' AND source_instance IS NULL AND thread_id IS NULL AND run_id IS NULL)),
+  check ((phase = 'confirmed') = (chat_ref IS NOT NULL))
+);
+create unique index reply_intents_active_thread on reply_intents(adapter, chat_thread_id)
+  where phase in ('prepared','sending','unknown');
+`;
+
 export function createTestSchema(
   db: Pick<HubDb, "exec">,
-  version: 1 | 2 | 3 | 4 | 5 = 1,
+  version: 1 | 2 | 3 | 4 | 5 | 6 = 1,
 ): void {
   db.exec("PRAGMA foreign_keys=ON");
   db.exec(version === 1 ? hubDdl : version === 2 ? hubDdlV2 : hubDdlV3);
   for (const sql of CHAT_STATE_DDL) db.exec(sql);
   if (version >= 4) db.exec(t3Ddl);
-  if (version === 5) db.exec(t3IncidentSchema);
+  if (version >= 5) db.exec(t3IncidentSchema);
+  if (version >= 6) db.exec(replySchemaFixture);
   db.exec(
     `INSERT INTO meta (key, value) VALUES ('schema_version', '${version}')`,
   );

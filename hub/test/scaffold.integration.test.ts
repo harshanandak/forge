@@ -205,6 +205,7 @@ const ownFiles = [
   "dist/core/owed.js",
   "dist/core/protect.js",
   "dist/core/replies.js",
+  "dist/core/reply-intents.js",
   "dist/core/reply.js",
   "dist/core/report.js",
   "dist/core/routing.js",

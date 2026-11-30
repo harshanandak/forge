@@ -1,7 +1,7 @@
 import { CHAT_STATE_DDL } from "../contract/chat-state.ts";
 import type { HubDb } from "../contract/runtime.ts";
 
-export const CURRENT_SCHEMA_VERSION = 5;
+export const CURRENT_SCHEMA_VERSION = 6;
 const adapterColumn =
   "adapter text not null default 'slack' check (adapter in ('slack','telegram'))";
 
@@ -336,49 +336,119 @@ create table t3_incidents (
 );
 `;
 
+const replyIndexes = {
+  t3_origin_reads_pending: `create index t3_origin_reads_pending on t3_origin_reads(source_instance, thread_id, retry_at, sequence)
+  where state = 'pending'`,
+  reply_intents_active_thread: `create unique index reply_intents_active_thread on reply_intents(adapter, chat_thread_id)
+  where phase in ('prepared','sending','unknown')`,
+};
+
+const replySchema = `
+create table t3_origin_reads (
+  source_instance text not null, thread_id text not null, tool_item_id text not null,
+  run_id text not null, sequence integer not null,
+  state text not null default 'pending' check (state in ('pending','resolved')),
+  retry_at integer not null default 0,
+  primary key (source_instance, thread_id, tool_item_id)
+);
+${replyIndexes.t3_origin_reads_pending};
+create table t3_run_items (
+  source_instance text not null, thread_id text not null, run_id text not null,
+  item_id text not null references inbox_items(item_id),
+  session_id text not null references sessions(session_id),
+  conversation_id text not null references conversations(conversation_id),
+  primary key (source_instance, thread_id, run_id, item_id)
+);
+create table reply_intents (
+  intent_id text primary key not null,
+  kind text not null check (kind in ('stop','t3')),
+  person_id text not null references people(person_id),
+  session_id text not null references sessions(session_id),
+  conversation_id text not null references conversations(conversation_id),
+  adapter text not null, chat_thread_id text not null,
+  items text not null, text text not null,
+  source_instance text, thread_id text, run_id text,
+  phase text not null check (phase in ('prepared','sending','confirmed','refused','unknown')),
+  chat_ref text,
+  check ((kind = 't3' AND source_instance IS NOT NULL AND thread_id IS NOT NULL AND run_id IS NOT NULL)
+    OR (kind = 'stop' AND source_instance IS NULL AND thread_id IS NULL AND run_id IS NULL)),
+  check ((phase = 'confirmed') = (chat_ref IS NOT NULL))
+);
+${replyIndexes.reply_intents_active_thread};
+`;
+
+function indexTokens(sql: string) {
+  return sql
+    .match(/'[^']*'|\w+|\S/g)
+    ?.map((token) => (token.startsWith("'") ? token : token.toLowerCase()))
+    .join(" ");
+}
+
 export function readSchemaVersion(
   db: Pick<HubDb, "prepare">,
-): 0 | 1 | 2 | 3 | 4 | 5 {
+): 0 | 1 | 2 | 3 | 4 | 5 | 6 {
   const objects = db
     .prepare(
-      "SELECT type || ':' || name AS key FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'",
+      "SELECT type || ':' || name AS key, sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'",
     )
     .all();
   if (objects.length === 0) return 0;
-  const present = new Set(objects.map(({ key }) => key));
+  const present = new Map(objects.map(({ key, sql }) => [key, sql]));
   if (!present.has("table:meta"))
     throw new Error("Hub database is missing its schema version");
   const value: unknown = db
     .prepare("SELECT value FROM meta WHERE key = 'schema_version'")
     .get()?.value;
-  const current = String(CURRENT_SCHEMA_VERSION);
-  if (
-    value !== "1" &&
-    value !== "2" &&
-    value !== "3" &&
-    value !== "4" &&
-    value !== current
-  )
+  const version = ([1, 2, 3, 4, 5, CURRENT_SCHEMA_VERSION] as const).find(
+    (supported) => String(supported) === value,
+  );
+  if (version === undefined)
     throw new Error("Unsupported hub database schema version");
   const objectPattern = /^create (?:unique )?(table|index) (\w+)\b/gm;
   const definitions = [schema, ...CHAT_STATE_DDL];
-  if (value === "3" || value === "4" || value === current)
-    definitions.push(holdSchema);
-  if (value === "4" || value === current) definitions.push(t3Schema);
-  if (value === current) definitions.push(t3IncidentSchema);
+  if (version >= 3) definitions.push(holdSchema);
+  if (version >= 4) definitions.push(t3Schema);
+  if (version >= 5) definitions.push(t3IncidentSchema);
+  if (version >= 6) definitions.push(replySchema);
   for (const ddl of definitions)
     for (const [, type, name] of ddl.matchAll(objectPattern))
       if (!present.has(`${type}:${name}`))
         throw new Error("Hub database schema is incomplete");
-  return value === "1"
-    ? 1
-    : value === "2"
-      ? 2
-      : value === "3"
-        ? 3
-        : value === "4"
-          ? 4
-          : CURRENT_SCHEMA_VERSION;
+  if (version >= 5) {
+    const columns = db.prepare("SELECT name FROM pragma_table_info(?)");
+    const requireColumns = (table: string, names: string) => {
+      const present = new Set(columns.all(table).map(({ name }) => name));
+      if (names.split(" ").some((name) => !present.has(name)))
+        throw new Error("Hub database schema is incomplete");
+    };
+    requireColumns("t3_candidates", "live_seen_at");
+    requireColumns("t3_outbox", "notice_state notice_retry_at");
+    requireColumns(
+      "t3_incidents",
+      "id source_instance thread_id kind opened_at notice_state notice_retry_at requested_cursor snapshot_sequence",
+    );
+    if (version >= 6) {
+      for (const [name, definition] of Object.entries(replyIndexes)) {
+        const sql = present.get(`index:${name}`);
+        if (
+          typeof sql !== "string" ||
+          indexTokens(sql) !== indexTokens(definition)
+        )
+          throw new Error("Hub database schema is incomplete");
+      }
+      const replyColumns = {
+        t3_origin_reads:
+          "source_instance thread_id tool_item_id run_id sequence state retry_at",
+        t3_run_items:
+          "source_instance thread_id run_id item_id session_id conversation_id",
+        reply_intents:
+          "intent_id kind person_id session_id conversation_id adapter chat_thread_id items text source_instance thread_id run_id phase chat_ref",
+      };
+      for (const [table, names] of Object.entries(replyColumns))
+        requireColumns(table, names);
+    }
+  }
+  return version;
 }
 
 export function schemaVersion(db: Pick<HubDb, "prepare">): 0 | 1 {
@@ -434,8 +504,6 @@ function upgradeV1(db: HubDb): void {
     "event_key, ask_id, slack_user_id, choice_id, outcome, at",
   );
   db.exec("ALTER TABLE ask_deliveries ADD COLUMN " + adapterColumn);
-  if (db.prepare("PRAGMA foreign_key_check").get())
-    throw new Error("Hub database has invalid foreign keys");
 }
 
 function upgradeV2(db: HubDb): void {
@@ -466,10 +534,33 @@ export function migrate(db: HubDb): void {
         upgradeV2(db);
       }
       if (version < 4) db.exec(t3Schema);
-      db.exec(t3IncidentSchema);
-      db.prepare(
+      if (version < 5) db.exec(t3IncidentSchema);
+      db.exec(replySchema);
+      const legacyOutbox = "state IN ('pending','posting')";
+      const legacyCount = db.prepare(
+        `SELECT count(*) AS total FROM t3_outbox WHERE ${legacyOutbox}`,
+      );
+      const expected = legacyCount.get()?.total;
+      const quarantine = db.prepare(`
+        UPDATE t3_outbox
+        SET state=CASE state WHEN 'pending' THEN 'ambiguous_origin' ELSE 'ambiguous' END
+        WHERE ${legacyOutbox}`);
+      if (
+        Number(quarantine.run().changes) !== Number(expected) ||
+        Number(legacyCount.get()?.total) !== 0
+      )
+        throw new Error("Hub database failed to quarantine legacy outbox rows");
+      if (db.prepare("PRAGMA foreign_key_check").get())
+        throw new Error("Hub database has invalid foreign keys");
+      if (
+        db.prepare("PRAGMA integrity_check(1)").get()?.integrity_check !== "ok"
+      )
+        throw new Error("Hub database failed its integrity check");
+      const stamp = db.prepare(
         "INSERT INTO meta (key, value) VALUES ('schema_version', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-      ).run(String(CURRENT_SCHEMA_VERSION));
+      );
+      if (Number(stamp.run(String(CURRENT_SCHEMA_VERSION)).changes) !== 1)
+        throw new Error("Hub database failed to stamp its schema version");
     });
   } finally {
     if (foreignKeys === 1) db.exec("PRAGMA foreign_keys=ON");
