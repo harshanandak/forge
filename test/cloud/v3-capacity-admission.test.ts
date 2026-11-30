@@ -917,7 +917,9 @@ workTest(
   async (f, work, image) => {
     for (let i = 1; i <= 16; i++)
       useLease(f, image, "claim", `work-${i}`, `claim-${i}`);
-    const admission = await work.measure(() => write(f, image, [note()]));
+    const admission = await work.measure(() =>
+      write(f, image, [record("admission probe")]),
+    );
     expect(admission.counts["leases.admission"]).toBe(16);
     assertLoadBound(admission.counts);
     const root = await drain(f);
