@@ -105,7 +105,7 @@ const registry = {
 };
 
 test("parses representative rows for all four statuses", () => {
-  expect(parseProductRegistry(registry)).toEqual(registry);
+  expect(parseProductRegistry(registry)).toEqual<unknown>(registry);
 });
 
 test("parses a planned capability without commands and a cut with issue evidence", () => {
@@ -119,7 +119,7 @@ test("parses a planned capability without commands and a cut with issue evidence
       { ...cut, issue: "forge-2", evidence: { reason: "Declined." } },
     ],
   };
-  expect(parseProductRegistry(value)).toEqual(value);
+  expect(parseProductRegistry(value)).toEqual<unknown>(value);
 });
 
 function withFeature(feature: unknown) {
