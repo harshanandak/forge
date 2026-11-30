@@ -1,5 +1,10 @@
 {
   "operations": {
+    "report.configure": {
+      "title": "Configure device reports",
+      "summary": "With the owner's relayed approval, set local or debug and optionally link a device report to an existing issue in a registered local tracker.",
+      "examples": [{ "input": { "level": "local" } }]
+    },
     "report.create": {
       "title": "File a field report",
       "summary": "Record a Forge bug, wrong result, suggestion, or missing capability in one line. Leave out credentials, project names, paths, and file contents.",

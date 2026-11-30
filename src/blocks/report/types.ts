@@ -6,6 +6,14 @@ export interface ReportInput {
   readonly kind?: ReportKind;
 }
 
+export interface ReportConfigureHost {
+  configure(): Promise<{ level: "local" | "debug"; revision: number }>;
+}
+
+export interface ReportConfigureServices {
+  readonly state: { readonly host: ReportConfigureHost };
+}
+
 export interface ReportHost {
   readonly labels: readonly string[];
   readonly context: Readonly<Record<string, string>>;

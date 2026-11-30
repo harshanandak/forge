@@ -8,6 +8,7 @@ import { readProjectManifest } from "./project-manifest.ts";
 
 export const REPORT_SOURCE = { builtin: "forge/report" } as const;
 export const REPORT_OP = "report.create";
+const REPORT_CONFIGURE = "report.configure";
 export const REPORT_ACTOR: Actor = Object.freeze({
   kind: "agent",
   id: "forge-report",
@@ -16,10 +17,23 @@ export const REPORT_ACTOR: Actor = Object.freeze({
 export function isReportFiling(
   entry: Pick<McpCandidate, "builtin" | "blockId" | "declaredOp"> | undefined,
 ): boolean {
+  return isBuiltinReportOperation(entry, REPORT_OP);
+}
+
+export function isReportConfigure(
+  entry: Pick<McpCandidate, "builtin" | "blockId" | "declaredOp"> | undefined,
+): boolean {
+  return isBuiltinReportOperation(entry, REPORT_CONFIGURE);
+}
+
+function isBuiltinReportOperation(
+  entry: Pick<McpCandidate, "builtin" | "blockId" | "declaredOp"> | undefined,
+  op: string,
+): boolean {
   return (
     entry?.builtin === true &&
     entry.blockId === REPORT_SOURCE.builtin &&
-    entry.declaredOp === REPORT_OP
+    entry.declaredOp === op
   );
 }
 

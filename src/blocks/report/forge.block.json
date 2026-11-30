@@ -22,6 +22,17 @@
       "destructive": false,
       "callers": ["agent", "human"],
       "stability": "experimental"
+    },
+    "report.configure": {
+      "input": "schemas/configure.input.json",
+      "output": "schemas/configure.output.json",
+      "context": "device",
+      "timeoutMs": 15000,
+      "effects": ["report:write"],
+      "idempotent": false,
+      "destructive": false,
+      "callers": ["agent", "human"],
+      "stability": "experimental"
     }
   }
 }

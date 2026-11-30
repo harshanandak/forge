@@ -87,6 +87,7 @@ import { createStateClient } from "./state-client.ts";
 import { selectStateNamespace } from "./state-namespace.ts";
 import {
   exposesReport,
+  isReportConfigure,
   isReportFiling,
   privateReportResult,
   REPORT_ACTOR,
@@ -94,6 +95,11 @@ import {
   REPORT_SOURCE,
   reportHost,
 } from "./reports.ts";
+import {
+  prepareReportSettings,
+  type ReportConfiguration,
+} from "./report-settings.ts";
+import type { ReportConfigureHost } from "../blocks/report/types.ts";
 import { version } from "../version.ts";
 import { missingOperationHint } from "./stale-build.ts";
 import { withCheckRunBudget } from "./check-budget.ts";
@@ -1681,12 +1687,16 @@ export async function createAssembly(
               preview.declaration.args,
             ),
           );
-        if (request.op.endsWith(".create")) {
+        if (
+          request.op.endsWith(".create") ||
+          request.op.endsWith(".configure")
+        ) {
           const current = mcp
             ? snapshot(call, false, false, mcpConfig(call))
             : snapshot(call);
           const target = current.candidates.find(({ op }) => op === request.op);
-          if (isReportFiling(target)) {
+          const filing = isReportFiling(target);
+          if (filing || isReportConfigure(target)) {
             if (mcp && !exposesReport(request.op, current.document.mcp))
               refuse("UNKNOWN_COMMAND", "Operation is not exposed");
             const result = await direct.invoke(
@@ -1698,10 +1708,9 @@ export async function createAssembly(
               signal,
               current,
             );
-            return privateReportResult(
-              request.op,
-              withCallWarnings(call, result),
-            );
+            return filing
+              ? privateReportResult(request.op, withCallWarnings(call, result))
+              : result;
           }
         }
         const prefix = () =>
@@ -2398,6 +2407,7 @@ export async function createAssembly(
               ),
           );
         const filing = isReportFiling(target);
+        const configuring = isReportConfigure(target);
         if (mcp && current.document.mcp?.readOnly)
           requireMcpEffects(
             current.document.mcp,
@@ -2554,6 +2564,9 @@ export async function createAssembly(
         let advisoryIssues:
           { op: string; leaseUnavailable: boolean } | undefined;
         let laneSnapshot: DefaultLaneSnapshot | undefined;
+        let reportConfiguration:
+          | { host: ReportConfigureHost; cancellation: AbortController }
+          | undefined;
         const runtime = runtimeFor(runtimeCatalog, {
           isolation: nodeRunIsolation,
           drainServicePreparation: true,
@@ -2585,6 +2598,24 @@ export async function createAssembly(
                     `Missing provider for ${binding.slot}`,
                   );
                 ownContext(context);
+                if (reportConfiguration && binding.slot === "state") {
+                  const { host, cancellation } = reportConfiguration;
+                  const cancel = () => cancellation.abort(scope.signal.reason);
+                  scope.signal.throwIfAborted();
+                  scope.signal.addEventListener("abort", cancel, {
+                    once: true,
+                  });
+                  leases.push({
+                    ownership: "owned",
+                    value: undefined,
+                    close() {
+                      scope.signal.removeEventListener("abort", cancel);
+                      return Promise.resolve();
+                    },
+                  });
+                  clients[binding.slot] = { host };
+                  continue;
+                }
                 if (
                   interfaceSatisfies("forge.process@1.0.0", binding.interface)
                 ) {
@@ -2957,7 +2988,40 @@ export async function createAssembly(
               },
             };
         }
-        if (!routed && !filing) {
+        if (configuring) {
+          const flight = runtime.preflight(request);
+          ownContext(flight.context);
+          const input = flight.request.input as ReportConfiguration & {
+            approval?: unknown;
+          };
+          const cancellation = new AbortController();
+          const configureSignal =
+            signal === undefined
+              ? cancellation.signal
+              : AbortSignal.any([signal, cancellation.signal]);
+          const setting = await prepareReportSettings(
+            deviceRoot,
+            request.op,
+            input,
+            home,
+            configureSignal,
+          );
+          const { binding, ask } = setting;
+          const proof = await approve(
+            {
+              ...request,
+              input: { ...binding, approval: input.approval },
+            },
+            ask,
+            ask,
+            true,
+          );
+          reportConfiguration = {
+            host: { configure: () => setting.apply(proof) },
+            cancellation,
+          };
+        }
+        if (!routed && !filing && !configuring) {
           const cloud = await fromCloud(runtime);
           if (cloud) return cloud;
         }
@@ -3148,7 +3212,8 @@ export async function createAssembly(
           templateSkillsFor(call, show),
           candidates.filter(
             (entry) =>
-              !isReportFiling(entry) || exposesReport(entry.op, document.mcp),
+              (!isReportFiling(entry) && !isReportConfigure(entry)) ||
+              exposesReport(entry.op, document.mcp),
           ),
         );
         return new Map(

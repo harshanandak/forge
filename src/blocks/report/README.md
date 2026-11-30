@@ -45,3 +45,15 @@ Existing rows in the former `forge/report` namespace are left in place.
 Report context records the Forge version, operating system, and whether filing
 used the CLI or MCP. The stored summary is redacted before it is clipped. File
 a short description and keep private details out of the message.
+
+## Debug setup
+
+Device reports default to local. Use `forge report configure --level debug`
+and relay the owner's reply to Forge's approval request. Use `--level local`
+with the same approval process to disable debug. To pin a registered local
+tracker, pass its registered store ID as `tracker`. To link a report, pass its
+`fingerprint` and the existing issue ID as `issue`. Changing trackers
+clears the previous links. Send relayed approval as part of `--input` JSON with
+the same configuration arguments. The receipt carries the saved level and
+revision. Configure stores the setting and links for later diagnostic capture
+and delivery. MCP requires explicit exposure and write access.
