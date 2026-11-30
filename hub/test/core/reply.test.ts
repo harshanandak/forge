@@ -78,7 +78,13 @@ test(
     expect(phases).toEqual([["sending"]]);
     expect(f.col("reply_intents", "phase")).toEqual(["unknown"]);
     expect(f.col("reply_owed ORDER BY rowid", "answered")).toEqual([0, 0]);
-    expect(f.writes("postText")).toHaveLength(1);
+    const writes = f.writes("postText");
+    expect(writes).toHaveLength(2);
+    expect(writes[0]?.args[1]).toMatch(/^Which project\?/);
+    expect(writes[1]?.args.slice(0, 2)).toEqual([
+      { kind: "thread", chatThreadId: target.chatThreadId },
+      expect.stringContaining("Short answer."),
+    ]);
   },
   timeout,
 );
