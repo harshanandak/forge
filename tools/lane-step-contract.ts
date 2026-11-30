@@ -30,26 +30,35 @@ export type InspectResult =
 
 export interface ConsumeRequest {
   readonly context: LaneStepContext;
-  readonly step: Readonly<{ kind: "verify-brief" }> | ObserveStep;
+  readonly step: Readonly<{ kind: "verify-brief" }> | EvidenceStep;
 }
 
-export type ObserveStep = Readonly<{
-  kind: "ci-observe";
+export type EvidenceStep = Readonly<{
+  kind: "ci-observe" | "gate";
   pr: string;
   address: PullRequestAddress;
   generation: number;
 }>;
 
+type EvidenceReference = Readonly<{
+  pr: string;
+  head: string;
+  reservation: number;
+  revision: number;
+}>;
+
 export type ConsumeResult =
   | { readonly status: "verified"; readonly brief: Uint8Array }
-  | {
+  | (EvidenceReference & {
       readonly status: "ci-observed";
-      readonly pr: string;
-      readonly head: string;
       readonly observation: "ready" | "waiting" | "blocked";
-      readonly reservation: number;
-      readonly revision: number;
-    }
+    })
+  | (EvidenceReference & { readonly status: "merge-ready" })
+  | (EvidenceReference & {
+      readonly status: "gate";
+      readonly verdict: "FAIL" | "INCOMPLETE";
+      readonly reasons: readonly string[];
+    })
   | InspectRefusal;
 
 export function refuse(field: string, code: string): InspectRefusal {
@@ -132,7 +141,7 @@ export function parseConsumeRequest(
   if (!revision(head)) return invalid("context.head");
   if (!digestId(digest)) return invalid("context.digest");
   if (!object(step)) return invalid("step");
-  if (step.kind === "ci-observe") {
+  if (step.kind === "ci-observe" || step.kind === "gate") {
     const { pr, generation } = step;
     if (unexpected(step, ["kind", "pr", "generation"]) !== undefined)
       return invalid("step");

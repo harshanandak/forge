@@ -32,7 +32,7 @@ import type {
   InspectRequest,
   InspectResult,
   LaneStepContext,
-  ObserveStep,
+  EvidenceStep,
 } from "./lane-step-contract.ts";
 import { consumeBrief } from "./lane-step-consumer.ts";
 import type { ConsumeReads, PreflightRequest } from "./lane-step-consumer.ts";
@@ -252,7 +252,7 @@ async function localReads(cwd = process.cwd()) {
   const briefFiles = nodeProjectFiles(main, { strict: true });
   const filter = /^filter[.].+[.](clean|smudge|process|required)$/;
   return {
-    open: (context: LaneStepContext, step: ObserveStep) =>
+    open: (context: LaneStepContext, step: EvidenceStep) =>
       openStepRuntime(context, step, proc, git, env, main),
     lane(issue: string) {
       requireLocal(main);

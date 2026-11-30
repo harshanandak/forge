@@ -1,5 +1,6 @@
+import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { resolveOutside } from "../src/assembly/providers.ts";
 import checkEntry from "../src/blocks/check/entry.cts";
 import type {
@@ -8,9 +9,11 @@ import type {
 } from "../src/blocks/check/types.ts";
 import { validateResultEnvelope } from "../src/generated/validators.ts";
 import type { ProcessPort } from "../src/ports/process.ts";
-import type { LaneStepContext, ObserveStep } from "./lane-step-contract.ts";
+import { record } from "../src/surface/dispatch.ts";
+import type { EvidenceStep, LaneStepContext } from "./lane-step-contract.ts";
 
-type Native = "issue.show" | "lane.show" | "lane.evidence" | "pr.state";
+type Native =
+  "issue.show" | "lane.show" | "lane.evidence" | "pr.state" | "check.gate";
 type Git = (cwd: string, ...args: string[]) => Promise<string>;
 const { matchPullIdentity } = checkEntry as unknown as {
   matchPullIdentity: (
@@ -30,7 +33,7 @@ export class StepFailure extends Error {
 
 export async function openStepRuntime(
   { workspace, branch, head }: LaneStepContext,
-  { address, generation }: ObserveStep,
+  { address, generation, kind }: EvidenceStep,
   port: ProcessPort,
   git: Git,
   host: Record<string, string>,
@@ -50,10 +53,55 @@ export async function openStepRuntime(
     resolveOutside(port, "gh", host, [main, workspace], {
       rejectRepositories: true,
     });
+  const gateGithubPaths = new Set<string>();
   const scopedProcess: ProcessPort = {
     ...port,
-    resolve: (name, environment) =>
-      name === "gh" ? resolveGithub() : port.resolve(name, environment),
+    resolve(name, environment) {
+      if (name === "gh") {
+        const executable = resolveGithub();
+        if (kind === "gate" && executable.kind === "resolved")
+          gateGithubPaths.add(executable.path);
+        return executable;
+      }
+      const executable = port.resolve(name, environment);
+      if (executable.kind !== "resolved" || gateGithubPaths.size === 0)
+        return executable;
+      let canonical: string;
+      try {
+        canonical = realpathSync(executable.path);
+      } catch {
+        return {
+          kind: "unavailable",
+          reason: "Cannot canonicalize executable after resolving GitHub CLI",
+          remedy: "Restore access to the executable.",
+        };
+      }
+      for (const gatePath of gateGithubPaths) {
+        if (relative(gatePath, canonical) === "")
+          return {
+            kind: "unavailable",
+            reason: "Executable shares the gate GitHub CLI path",
+            remedy: "Configure Git and GitHub CLI to use separate executables.",
+          };
+      }
+      return executable;
+    },
+    run(executable, argv, options) {
+      return port.run(
+        executable,
+        argv,
+        gateGithubPaths.has(executable.path)
+          ? {
+              ...options,
+              env: {
+                ...options.env,
+                GH_REPO: repository,
+                ...(config ? { GH_CONFIG_DIR: config } : {}),
+              },
+            }
+          : options,
+      );
+    },
   };
   const { createAssembly, localCall } = await import("#built-assembly");
   const { dispatch } = await import("#built-dispatch");
@@ -74,7 +122,10 @@ export async function openStepRuntime(
     actor: local.context?.actor,
     close: () => assembly.close(),
     async call(declared: Native, input: object) {
-      const block = declared === "pr.state" ? "forge/check" : "forge/work";
+      const block =
+        declared === "pr.state" || declared === "check.gate"
+          ? "forge/check"
+          : "forge/work";
       const matches = catalog
         .list()
         .filter(
@@ -94,9 +145,15 @@ export async function openStepRuntime(
       );
       if (!result.ok || result.value.op !== operation.op)
         throw new Error("Incomplete native reply");
-      if (!result.value.ok)
-        throw new StepFailure(declared, result.value.error.code);
-      return result.value.result;
+      const { value } = result;
+      if (value.ok) return value.result;
+      if (
+        declared === "check.gate" &&
+        value.error.code === "CHECK_GATE_REFUSED" &&
+        record(value.result)?.verdict === "REFUSED"
+      )
+        return value.result;
+      throw new StepFailure(declared, value.error.code);
     },
     async checkPr() {
       for (const flags of [[], ["--push"]]) {

@@ -109,7 +109,7 @@ test("issue show loads none of the modules it never calls", () => {
 // tool listing must stay byte for byte the same until an intentional catalog change.
 const catalog = {
   help: "bd0e06bac190b13ec3f2832117e2022cbcdf4bc918eadce4f0f706ee44c4c986",
-  helpJson: "c118f8e6ddf28a31f8345d6e5a1889445cb3a3cd925bf4c2dd92151c33254b51",
+  helpJson: "d1624b538a0f69c369133d7025886f38878e0a6bc806ab3a5de2d0a676f12b7d",
   mcpTools: "ca022a6712fd0403dc385f30fb808709594bb9cda2d435e95d90fe184ef671b4",
 };
 
@@ -168,6 +168,44 @@ async function mcpTools(root: string, env: NodeJS.ProcessEnv): Promise<string> {
     if (child.pid !== undefined) await exited;
   }
 }
+
+test("lane evidence help explains and illustrates both transitions", () => {
+  const { root, cli } = project();
+  try {
+    const text = cli(["lane", "evidence", "--help"]);
+    expect(text).toContain("Reserve forbids reservation and result.");
+    expect(text).toContain("Settle requires both and a result matching kind.");
+    const help: unknown = JSON.parse(
+      cli(["lane", "evidence", "--help", "--json"]),
+    );
+    expect(help).toMatchObject({
+      ok: true,
+      op: "catalog.list",
+      result: {
+        operations: [
+          {
+            op: "lane.evidence",
+            docs: {
+              examples: [
+                {
+                  input: {
+                    transition: "settle",
+                    reservation: 1,
+                    kind: "gate",
+                    result: "PASS",
+                  },
+                },
+                { input: { transition: "reserve", kind: "gate" } },
+              ],
+            },
+          },
+        ],
+      },
+    });
+  } finally {
+    removeQuietly(root);
+  }
+}, 30_000);
 
 test("help, the help contract and the MCP tool listing are unchanged", async () => {
   const { root, env, cli } = project();

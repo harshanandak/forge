@@ -896,6 +896,7 @@ async function gate(
         Math.min(config.timeoutMs, deadline - services.clock.now()),
       ),
       maxOutputBytes: 262144,
+      sensitive: true,
       ...(scope ? { signal: scope.signal } : {}),
     });
     timedOut = result.timedOut;

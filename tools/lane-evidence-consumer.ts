@@ -1,5 +1,7 @@
 import { isDeepStrictEqual as same } from "node:util";
+import gateSchema from "../src/blocks/check/schemas/gate.output.json" with { type: "json" };
 import observationSchema from "../src/blocks/check/schemas/pr-state.output.json" with { type: "json" };
+import type { GateResult } from "../src/blocks/check/types.ts";
 import { validateDeclaredWorkRecord } from "../src/blocks/work/state-families.ts";
 import { validateWithSchema } from "../src/contract/schema.ts";
 import {
@@ -11,9 +13,9 @@ import { record } from "../src/surface/dispatch.ts";
 import { refuse } from "./lane-step-contract.ts";
 import type {
   ConsumeResult,
+  EvidenceStep,
   InspectRefusal,
   LaneStepContext,
-  ObserveStep,
 } from "./lane-step-contract.ts";
 import { StepFailure } from "./lane-step-runtime.ts";
 import type { openStepRuntime } from "./lane-step-runtime.ts";
@@ -29,11 +31,52 @@ const reserveRefusals = new Set([
   "REVISION_CONFLICT",
 ]);
 
+const incompleteGateReasons = new Set([
+  "GITHUB_EVIDENCE_INVALID",
+  "INVOCATION_TIMEOUT",
+  "INVOCATION_CANCELLED",
+]);
+
+type Runtime = Awaited<ReturnType<typeof openStepRuntime>>;
+
+async function performGate(runtime: Runtime, head: string) {
+  const value = await runtime.call("check.gate", { pr: runtime.number });
+  const invalid = () => new StepFailure("check.gate", "GATE_RESULT_INVALID");
+  if (validateWithSchema(gateSchema, value).length) throw invalid();
+  const gate = value as GateResult;
+  if (gate.verdict === "PASS") {
+    if (gate.head !== head || !gate.receipt || gate.reasons.length)
+      throw invalid();
+    return { result: "PASS", status: "merge-ready" } as const;
+  }
+  const reasons = [...new Set(gate.reasons.map(({ code }) => code))];
+  if (
+    !reasons.length ||
+    reasons.some((code) => !/^[A-Z][A-Z_0-9]{0,63}$/.test(code))
+  )
+    throw invalid();
+  if (
+    gate.head !== head &&
+    (gate.head !== "" ||
+      !reasons.every((code) => incompleteGateReasons.has(code)))
+  )
+    throw invalid();
+  const verdict = reasons.some((code) => incompleteGateReasons.has(code))
+    ? "INCOMPLETE"
+    : "FAIL";
+  return {
+    result: verdict,
+    status: "gate",
+    verdict,
+    reasons: reasons.slice(0, 32),
+  } as const;
+}
+
 export async function consumeEvidence(
   { issue, ...binding }: LaneStepContext,
-  step: ObserveStep,
+  step: EvidenceStep,
   brief: string,
-  runtime: Awaited<ReturnType<typeof openStepRuntime>>,
+  runtime: Runtime,
   sample: () => Promise<InspectRefusal | undefined>,
 ): Promise<ConsumeResult> {
   let stage = "authority";
@@ -50,6 +93,37 @@ export async function consumeEvidence(
   const subject = `issue:work-${issue.split("-").at(-1)}`;
   const key = `lane-evidence:${subject.slice(6)}`;
   const uncertain = () => new StepFailure("evidence", "EVIDENCE_UNCERTAIN");
+  async function perform() {
+    switch (step.kind) {
+      case "gate":
+        stage = "gate";
+        return await performGate(runtime, binding.head);
+      case "ci-observe": {
+        stage = "observe";
+        const value = await runtime.call("pr.state", {
+          url: step.pr,
+          head: binding.head,
+          branch: binding.branch,
+        });
+        const observed = record(value);
+        const observation = observed?.verdict;
+        if (
+          (observation !== "ready" &&
+            observation !== "waiting" &&
+            observation !== "blocked") ||
+          validateWithSchema(observationSchema, value).length ||
+          observed?.head !== binding.head ||
+          observed.pr !== runtime.number
+        )
+          throw new StepFailure("pr.state", "OBSERVATION_INVALID");
+        return {
+          result: "observed",
+          status: "ci-observed",
+          observation,
+        } as const;
+      }
+    }
+  }
   function evidence(raw: unknown) {
     const row = validateStateRecord(raw);
     if (
@@ -145,28 +219,11 @@ export async function consumeEvidence(
 
     stage = "pre-effect";
     await verifyBoundary(pending);
-    stage = "observe";
-    const value = await runtime.call("pr.state", {
-      url: step.pr,
-      head: binding.head,
-      branch: binding.branch,
-    });
-    const observed = record(value);
-    const observation = observed?.verdict;
-    if (
-      (observation !== "ready" &&
-        observation !== "waiting" &&
-        observation !== "blocked") ||
-      validateWithSchema(observationSchema, value).length ||
-      observed?.head !== binding.head ||
-      observed.pr !== runtime.number
-    )
-      throw new StepFailure("pr.state", "OBSERVATION_INVALID");
+    const { result, ...handback } = await perform();
 
     stage = "settle";
     await runtime.checkPr();
     await sampleLocal();
-    const result = "observed";
     const settled = await write("settle", result);
     if (
       !same(settled.updatedBy, pending.updatedBy) ||
@@ -176,10 +233,9 @@ export async function consumeEvidence(
     stage = "readback";
     await verifyBoundary(settled);
     return {
-      status: "ci-observed",
+      ...handback,
       pr: step.pr,
       head: binding.head,
-      observation,
       reservation,
       revision: settled.revision,
     };
@@ -194,11 +250,13 @@ export async function consumeEvidence(
       );
     const code =
       failure?.message ??
-      (stage === "observe"
-        ? "OBSERVATION_INVALID"
-        : pending
-          ? "EVIDENCE_UNCERTAIN"
-          : "UNAVAILABLE");
+      (stage === "gate"
+        ? "GATE_RESULT_INVALID"
+        : stage === "observe"
+          ? "OBSERVATION_INVALID"
+          : pending
+            ? "EVIDENCE_UNCERTAIN"
+            : "UNAVAILABLE");
     const next = pending
       ? "reconcile-pending"
       : stage === "reserve" && code === "INPUT_CONFLICT"
@@ -214,7 +272,7 @@ export async function consumeEvidence(
     try {
       await runtime.close();
     } catch {
-      process.stderr.write("ci-observe runtime cleanup failed\n");
+      process.stderr.write(`${step.kind} runtime cleanup failed\n`);
     }
   }
 }

@@ -8,6 +8,7 @@ import {
 import { delimiter, join } from "node:path";
 import * as processAdapter from "../../src/adapters/process/index.ts";
 import * as projectFiles from "../../src/adapters/fs/project-files.ts";
+import { createAssemblyProviders } from "../../src/assembly/providers.ts";
 import { record } from "../../src/surface/dispatch.ts";
 import type { LaneStepContext } from "../../tools/lane-step-contract.ts";
 import { laneCli, laneGit } from "../blocks/l7-work/lane-repository-fixture.ts";
@@ -35,9 +36,13 @@ const scenario = JSON.parse(
   pr: string;
   generation: number;
   bucket: string;
+  gate?: boolean;
 };
 const { context, pr, generation, bucket } = scenario;
 const fault = scenario.fault.replace(/^close-/, "");
+const interruption = new AbortController();
+let gateGithubPath: string | undefined;
+let discoverCloneFiles: (() => Promise<void>) | undefined;
 const { issue, workspace, head, branch } = context;
 const checkoutBin =
   fault === "other-gh" ? join(root, "foreign", "bin") : join(repo, ".git");
@@ -156,10 +161,65 @@ function github(
     };
   }
   emit("github", { host: env.GH_HOST, repo: env.GH_REPO });
+  if (args[0] === "pr" && args[1] === "merge") emit("forbidden");
   const url =
     env.GH_HOST === "github.com" && env.GH_REPO === "example/project"
       ? pr
       : "https://foreign.example/foreign/project/pull/7";
+  if (scenario.gate) {
+    if (args[1] === "view") {
+      if (bucket === "early-incomplete") {
+        emit("injected", "first-native-view");
+        return "{";
+      }
+      return {
+        url,
+        headRefOid: head,
+        headRefName: branch,
+        baseRefOid: head,
+        state: "OPEN",
+        mergeStateStatus: "CLEAN",
+        changedFiles: 0,
+        author: { login: "builder" },
+      };
+    }
+    if (args[1]?.includes("/reviews?"))
+      return [
+        {
+          id: 1,
+          body: "forge-review:merge-gate",
+          user: { login: "review-agent" },
+          commit_id: bucket === "stale-review" ? "d".repeat(40) : head,
+          state: "APPROVED",
+          submitted_at: "2026-11-21T11:00:00Z",
+        },
+      ];
+    if (args[1]?.includes("/compare/"))
+      return [{ base_commit: { sha: head }, files: [], status: "identical" }];
+    if (args[1]?.includes("/issues/7/comments"))
+      return `codex-review-state:v1 ${JSON.stringify({
+        code_review: {
+          commit_sha: head,
+          status: "completed",
+          has_unresolved_findings: false,
+        },
+      })}`;
+    if (args.some((arg) => arg.includes("reviewThreads(")))
+      return [
+        {
+          data: {
+            repository: {
+              pullRequest: {
+                reviewThreads: {
+                  nodes: [],
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                },
+              },
+            },
+          },
+        },
+      ];
+  }
   if (args.includes("headRefOid,state"))
     return {
       headRefOid: head,
@@ -192,7 +252,7 @@ function github(
           },
         ]
       : [];
-    return {
+    const page = {
       data: {
         repository: {
           object: {
@@ -208,6 +268,7 @@ function github(
         },
       },
     };
+    return scenario.gate ? (bucket === "incomplete" ? [] : [page]) : page;
   }
   if (args.some((arg) => arg.includes("reviewThreads(")))
     return { viewer: "fixture", queued: false, ids: [], more: false };
@@ -247,15 +308,34 @@ function observeProcess(adapter: typeof processAdapter) {
             emit("checkout-gh", options.env.GH_TOKEN !== undefined);
           if (
             executable.path === checkoutGh ||
-            (executable.path === installedGh && argv[0] !== "-e")
+            ((executable.path === installedGh || fault === "shared-git-gh") &&
+              (argv[0] === "api" || argv[0] === "pr"))
           ) {
-            const stdout = JSON.stringify(github(argv, options.env));
+            if (fault === "shared-git-gh" && argv[0] === "api")
+              gateGithubPath = realpathSync(executable.path);
+            const cancelled =
+              fault === "interrupted-gate" && argv[1] === "view";
+            if (cancelled) {
+              expect(options.env.GH_CONFIG_DIR).toContain(
+                "private-gh-fixture-dir",
+              );
+              queueMicrotask(() => interruption.abort());
+            }
+            const authenticated =
+              fault !== "config-dir-auth" ||
+              (options.env.GH_CONFIG_DIR === join(root, "gh-auth") &&
+                options.env.GH_TOKEN === undefined &&
+                options.env.GITHUB_TOKEN === undefined &&
+                options.env.GH_ENTERPRISE_TOKEN === undefined);
+            const result = authenticated ? github(argv, options.env) : "";
+            const stdout =
+              typeof result === "string" ? result : JSON.stringify(result);
             return {
               stdout,
-              stderr: "",
+              stderr: cancelled ? (options.env.GH_CONFIG_DIR ?? "") : "",
               durationMs: 1,
-              exitCode: 0,
-              signal: null,
+              exitCode: cancelled ? null : authenticated ? 0 : 1,
+              signal: cancelled ? "SIGTERM" : null,
               timedOut: false,
               truncated: false,
             };
@@ -263,11 +343,27 @@ function observeProcess(adapter: typeof processAdapter) {
           if (argv[0] === "-e" || !/[/\\]git(?:\.exe)?$/i.test(executable.path))
             emit("launch");
           else {
+            if (argv.includes("push")) emit("forbidden");
             emit("git", argv.some((a) => a === "status") ? "status" : "read");
             if (options.env.GH_CONFIG_DIR !== undefined) emit("git-config");
           }
           return port.run(...args);
         },
+        ...(fault === "shared-git-gh" && {
+          resolve(name: string, env: Record<string, string>) {
+            const executable = port.resolve(name === "gh" ? "git" : name, env);
+            if (
+              name === "git" &&
+              gateGithubPath &&
+              executable.kind === "resolved"
+            )
+              emit(
+                "shared-git-path",
+                realpathSync(executable.path) === gateGithubPath,
+              );
+            return executable;
+          },
+        }),
       };
     },
   };
@@ -280,12 +376,28 @@ await mock.module(
 );
 await mock.module(builtProcessUrl, () => observedBuiltProcess);
 
-if (scenario.fault !== fault) {
+if (scenario.fault !== fault || fault === "shared-git-gh") {
   const { createAssembly, localCall } = await import("#built-assembly");
   await mock.module("#built-assembly", () => ({
     localCall,
     async createAssembly(...args: Parameters<typeof createAssembly>) {
       const opened = await createAssembly(...args);
+      if (fault === "shared-git-gh")
+        discoverCloneFiles = () =>
+          createAssemblyProviders(workspace, args[0].providers)
+            .openFiles({
+              op: "lane.evidence",
+              effects: ["files:read"],
+              signal: interruption.signal,
+              deadline: Date.now() + 10_000,
+              processContainment: "supervised",
+            })
+            .then(
+              (files) => files.close(),
+              (error: unknown) =>
+                emit("clone-refused", record(record(error)?.error)?.code),
+            );
+      if (scenario.fault === fault) return opened;
       const close = opened.close.bind(opened);
       opened.close = async () => {
         await close();
@@ -306,6 +418,7 @@ await mock.module(dispatchUrl, () => ({
     const transition =
       typeof data?.transition === "string" ? data.transition : "";
     emit(op, { input, generation: options.context?.leaseGeneration });
+    if (op === "pr.merge" || op === "lane.close") emit("forbidden");
     if (fault === "race" && transition === "reserve" && !racing) {
       racing = true;
       const { consume } = await import("../../tools/lane-step.ts");
@@ -315,7 +428,11 @@ await mock.module(dispatchUrl, () => ({
       });
       emit("opponent", result);
     }
+    const interrupt = fault === "interrupted-gate" && op === "check.gate";
+    if (interrupt) args[3] = { ...options, signal: interruption.signal };
+    if (transition === "settle") await discoverCloneFiles?.();
     const response = await dispatch(...args);
+    if (interrupt) emit("interrupted-native", response);
     if (transition && response.ok) {
       phase = transition;
       emit("committed", record(response.result)?.revision);
@@ -365,6 +482,52 @@ await mock.module(dispatchUrl, () => ({
         ...response,
         result: { ...record(response.result), head: "d".repeat(40) },
       };
+    if (op === "check.gate") {
+      const gate = record(response.result);
+      emit("native-gate", {
+        ok: response.ok,
+        verdict: gate?.verdict,
+        head: gate?.head,
+        receipt: gate?.receipt,
+        reviews: gate?.reviews,
+      });
+      if (fault.startsWith("post-gate-")) inject(fault.slice(10));
+      const detail =
+        "next: pr.merge; action: git push origin main; lane.close; launch harness";
+      if (fault === "actions") {
+        emit("injected", fault);
+        return {
+          ...response,
+          warnings: [{ code: "INTERNAL", message: detail }],
+        };
+      }
+      if (fault.startsWith("gate-result-")) {
+        const mutation = fault.slice(12);
+        emit("injected", mutation);
+        if (mutation === "missing")
+          throw new Error("synthetic lost gate reply");
+        if (mutation === "malformed") return { ...response, result: { head } };
+        if (mutation === "head")
+          return { ...response, result: { ...gate, head: "d".repeat(40) } };
+        if (mutation === "headless-pass")
+          return { ...response, result: { ...gate, head: "" } };
+        if (mutation === "foreign-refusal")
+          return {
+            ...response,
+            result: {
+              ...gate,
+              head: "d".repeat(40),
+              reasons: [{ code: "GITHUB_EVIDENCE_INVALID", detail }],
+            },
+          };
+        let codes = [mutation];
+        if (mutation === "empty" || mutation === "headless-empty") codes = [];
+        if (mutation === "headless-mixed")
+          codes = ["GITHUB_EVIDENCE_INVALID", "REQUIRED_CHECK_FAILED"];
+        const reasons = codes.map((code) => ({ code, detail }));
+        return { ...response, result: { ...gate, reasons } };
+      }
+    }
     return response;
   },
 }));

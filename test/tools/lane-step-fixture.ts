@@ -69,12 +69,13 @@ export function expectedContext(request: InspectRequest) {
   };
 }
 
-export function cliFixture(
+export function prepareLaneStepRepository(
   root: string,
+  relativeBrief: string,
   configure?: (config: string) => string,
 ) {
-  const relativeBrief = ".worktrees/briefs/lane.md";
-  const { repo } = laneRepository(root, relativeBrief);
+  const prepared = laneRepository(root, relativeBrief);
+  const { repo } = prepared;
   if (configure) {
     const path = join(repo, ".forge/config.yaml");
     writeFileSync(path, configure(readFileSync(path, "utf8")));
@@ -82,6 +83,16 @@ export function cliFixture(
     laneGit(["commit", "-m", "Configure observation"], repo);
     laneGit(["push", "origin", "main"], repo);
   }
+  return prepared;
+}
+
+export function cliFixture(
+  root: string,
+  configure?: (config: string) => string,
+  prepare = prepareLaneStepRepository,
+) {
+  const relativeBrief = ".worktrees/briefs/lane.md";
+  const { repo } = prepare(root, relativeBrief, configure);
   const session = "lane-step-builder";
   const device = "lane-step-fixture";
   const forge = (args: string[]) => {
@@ -94,7 +105,9 @@ export function cliFixture(
   const issue = String(
     forge(["issue", "create", "--title", "Inspect lane"]).id,
   );
-  forge(["issue", "claim", issue]);
+  const { generation } = forge(["issue", "claim", issue]);
+  if (typeof generation !== "number")
+    throw new Error("Expected a lease generation");
   const branch = "feat/inspect";
   const lane = forge([
     "lane",
@@ -114,11 +127,19 @@ export function cliFixture(
     branch,
     expectedHead: laneGit(["rev-parse", "HEAD"], workspace),
   };
-  const gitDirectory = laneGit(["rev-parse", "--absolute-git-dir"], workspace);
+  let gitDirectory: string | undefined;
   const snapshot = () => ({
     registry: readFileSync(join(repo, ".git", "forge-lanes.json"), "utf8"),
     brief: readFileSync(path),
-    index: readFileSync(join(gitDirectory, "index")),
+    index: readFileSync(
+      join(
+        (gitDirectory ??= laneGit(
+          ["rev-parse", "--absolute-git-dir"],
+          workspace,
+        )),
+        "index",
+      ),
+    ),
     refs: laneGit(["show-ref"], repo),
     branch: laneGit(["symbolic-ref", "HEAD"], workspace),
     status: laneGit(
@@ -202,5 +223,14 @@ mock.module(${JSON.stringify(adapter)}, () => ({
     return run(request, ["--preload", preload]);
   }
   const head = () => laneGit(["rev-parse", "HEAD"], workspace);
-  return { repo, request, snapshot, run, runWithBranchSwitch, head, forge };
+  return {
+    repo,
+    request,
+    snapshot,
+    run,
+    runWithBranchSwitch,
+    head,
+    forge,
+    generation,
+  };
 }
