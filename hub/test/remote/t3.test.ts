@@ -1,8 +1,8 @@
-import { expect, test } from "bun:test";
+import { expect, jest, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { T3Change } from "../../src/contract/t3.ts";
-import { startT3Readers } from "../../src/core/replies.ts";
+import { createT3Delivery, startT3Readers } from "../../src/core/replies.ts";
 import { baseFixture } from "../core/base-fixture.ts";
 import { slackA } from "../core/fakes.ts";
 import { createT3Reader, type T3Transport } from "../../src/remote/t3.ts";
@@ -42,6 +42,7 @@ function transport(ticketStatus = 200, upgradeStatus = 101) {
   }[] = [];
   const opened = Promise.withResolvers<Socket>();
   const probes: string[] = [];
+  let latestTicket = ticket;
   const script: T3Transport = {
     fetch: (url, init) => {
       requests.push({
@@ -51,9 +52,10 @@ function transport(ticketStatus = 200, upgradeStatus = 101) {
           new Headers(init.headers).get("authorization") === "Bearer " + token,
         redirect: init.redirect,
       });
+      latestTicket = requests.length === 1 ? ticket : ticket + requests.length;
       return Promise.resolve(
         Response.json(
-          { ticket, expiresAt: "2026-11-29T00:00:00Z" },
+          { ticket: latestTicket, expiresAt: "2026-11-29T00:00:00Z" },
           { status: ticketStatus },
         ),
       );
@@ -61,7 +63,7 @@ function transport(ticketStatus = 200, upgradeStatus = 101) {
     open: (url) => {
       expect(url.pathname).toBe("/ws");
       expect(url.searchParams.get("orchestrationProtocol")).toBe("2");
-      expect(url.searchParams.get("wsTicket") === ticket).toBe(true);
+      expect(url.searchParams.get("wsTicket") === latestTicket).toBe(true);
       const socket = new Socket();
       queueMicrotask(() => {
         socket.dispatchEvent(
@@ -213,6 +215,78 @@ test.each(["fixture", "public endpoint", "bearer", "ticket URL"] as const)(
 );
 
 test(
+  "T3 synchronization clears disconnect grace while a replayed Slack post is pending",
+  async () => {
+    const f = await baseFixture();
+    const { sessionId } = f.bind();
+    await f.emit("question");
+    expect(f.read(sessionId).items).toHaveLength(1);
+    const wire = transport();
+    const reader = createT3Reader(address, token, wire.script);
+    const bell = f.config.doorbells[0];
+    if (!reader || !bell) throw new Error("Expected a T3 reader and doorbell");
+    const delivery = createT3Delivery(f.context, bell, reader.source);
+    delivery.notices.open("disconnect");
+    const remainingGrace = 5_000;
+    f.advance(120_000 - remainingGrace);
+
+    const dms: [string, string][] = [];
+    const posting = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const post = f.chat.postText.bind(f.chat);
+    let postsStarted = 0;
+    f.chat.postText = async (...args) => {
+      postsStarted++;
+      posting.resolve();
+      await release.promise;
+      return post(...args);
+    };
+    const context = {
+      ...f.context,
+      chat: Object.assign(f.chat, {
+        postDirect(userId: string, text: string) {
+          dms.push([userId, text]);
+          return Promise.resolve();
+        },
+      }),
+    };
+    jest.useFakeTimers();
+    const close = startT3Readers(context, reader);
+    try {
+      const socket = await wire.opened.promise;
+      socket.frame(frames[1]!);
+      socket.frame(
+        JSON.stringify({
+          _tag: "Chunk",
+          requestId: "0",
+          values: [{ kind: "synchronized" }],
+        }),
+      );
+      await posting.promise;
+      await Promise.resolve();
+      f.advance(remainingGrace);
+      jest.advanceTimersByTime(remainingGrace);
+
+      expect(f.posts()).toEqual([]);
+      expect(dms).toEqual([]);
+      expect(delivery.notices.openedAt("disconnect")).toBeUndefined();
+    } finally {
+      release.resolve();
+      try {
+        await close();
+      } finally {
+        jest.useRealTimers();
+      }
+    }
+    expect(postsStarted).toBe(1);
+    expect(f.posts()).toEqual([expect.stringContaining("Claude finished.")]);
+    expect(f.col("t3_outbox", "state")).toEqual(["posted"]);
+    expect(delivery.cursor()).toBe(3);
+  },
+  timeout,
+);
+
+test(
   "T3 ticket refusal stops the subscription without surfacing credentials",
   async () => {
     const f = transport(401);
@@ -346,7 +420,7 @@ test.each([401, 403, 426] as const)(
     expect(dms.map(([userId]) => userId)).toEqual([slackA]);
     expect(dms[0]?.[1]).toMatch(status === 426 ? /protocol 2/i : /auth/i);
     expect(f.col("t3_incidents", "kind")).toEqual([incident]);
-    expect(wire.requests).toHaveLength(2);
+    expect(wire.requests).toHaveLength(status === 426 ? 4 : 2);
     expect(wire.probes).toEqual(status === 426 ? ["/ws", "/ws"] : []);
     expect(retries).toEqual([]);
     expect(f.rows("t3_cursor")).toEqual([]);
@@ -360,27 +434,39 @@ test.each([401, 403, 426] as const)(
   timeout,
 );
 
-test(
-  "T3 detects 426 via a Node upgrade probe without exposing a bearer or ticket",
-  async () => {
+test.each([
+  { ticketed: 426, ticketless: 426, fault: "protocol" },
+  { ticketed: 426, ticketless: 403, fault: "protocol" },
+  { ticketed: 403, ticketless: 426, fault: "auth" },
+] as const)(
+  "T3 classifies ticketed upgrade $ticketed when ticketless routing returns $ticketless",
+  async ({ ticketed, ticketless, fault }) => {
     const upgrades: {
       protocol: string | null;
       ticketed: boolean;
       authorized: boolean;
     }[] = [];
-    const server = createServer((_request, response) => {
+    const issued = new Set<string>();
+    const ticketRequests: boolean[] = [];
+    const server = createServer((request, response) => {
+      const fresh = ticket + ticketRequests.length;
+      ticketRequests.push(request.headers.authorization === "Bearer " + token);
+      issued.add(fresh);
       response.setHeader("content-type", "application/json");
-      response.end(JSON.stringify({ ticket }));
+      response.end(JSON.stringify({ ticket: fresh }));
     });
     server.on("upgrade", (request, socket) => {
       const url = new URL(request.url ?? "/", address);
+      const valid = issued.delete(url.searchParams.get("wsTicket") ?? "");
       upgrades.push({
         protocol: url.searchParams.get("orchestrationProtocol"),
-        ticketed: url.searchParams.has("wsTicket"),
+        ticketed: valid,
         authorized: request.headers.authorization !== undefined,
       });
+      const status = valid ? ticketed : ticketless;
+      const reason = status === 426 ? "Upgrade Required" : "Forbidden";
       socket.end(
-        "HTTP/1.1 426 Upgrade Required\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        `HTTP/1.1 ${status} ${reason}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n`,
       );
     });
     await new Promise<void>((resolve, reject) => {
@@ -403,11 +489,12 @@ test(
           return Promise.resolve();
         },
       );
-      expect(result).toBe("protocol");
+      expect(result).toBe(fault);
       expect(upgrades).toEqual([
         { protocol: "2", ticketed: true, authorized: false },
-        { protocol: "2", ticketed: false, authorized: false },
+        { protocol: "2", ticketed: true, authorized: false },
       ]);
+      expect(ticketRequests).toEqual([true, true]);
       expect(seen).toEqual([]);
     } finally {
       await new Promise<void>((resolve, reject) =>
