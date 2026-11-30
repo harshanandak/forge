@@ -100,6 +100,72 @@ test(
   timeout,
 );
 
+test.each([false, true])(
+  "F04 Stop prepares the intent before claiming and rolls back an interrupted claim (%s)",
+  async (abort) => {
+    const f = await stopFixture();
+    await f.owe("original question");
+    const original = f.db.prepare("SELECT * FROM reply_owed").get();
+    if (!original) throw new Error("Expected an owed question");
+    f.db.exec(`
+      CREATE TEMP TABLE intent_at_claim AS SELECT kind, phase, items FROM reply_intents WHERE 0;
+      CREATE TEMP TRIGGER observe_claim AFTER UPDATE OF answered ON reply_owed
+      WHEN OLD.answered=0 AND NEW.answered=1
+      BEGIN
+        INSERT INTO intent_at_claim SELECT kind, phase, items FROM reply_intents
+        WHERE phase='prepared' AND NEW.item_id IN (SELECT value FROM json_each(items));
+        ${abort ? "SELECT RAISE(ABORT, 'interrupted claim') WHERE EXISTS (SELECT 1 FROM intent_at_claim);" : ""}
+      END;`);
+    if (abort) {
+      await expect(f.stop("Answer.")).rejects.toThrow("interrupted claim");
+      expect(f.rows("SELECT * FROM reply_owed")).toEqual([original]);
+      expect(f.rows("SELECT * FROM reply_intents")).toEqual([]);
+      await f.owe("later question");
+      expect(f.owed()).toEqual([0, 0]);
+      expect(f.posts()).toEqual([]);
+      return;
+    }
+    expect(value(await f.stop("Answer."))).toEqual({ result: "posted" });
+    expect(f.rows("SELECT * FROM intent_at_claim")).toEqual([
+      {
+        kind: "stop",
+        phase: "prepared",
+        items: JSON.stringify([original.item_id]),
+      },
+    ]);
+  },
+  timeout,
+);
+
+test(
+  "F04 a refused Stop releases its original claim and leaves a later question owed",
+  async () => {
+    const f = await stopFixture();
+    await f.owe("already answered");
+    value(await f.stop("Previous answer."));
+    await f.owe("original question");
+    const post = f.chat.postText.bind(f.chat);
+    f.chat.postText = async (...args) => {
+      await f.owe("later question");
+      expect(f.owed()).toEqual([1, 1, 0]);
+      f.chat.nextWrite = { kind: "refused" };
+      return post(...args);
+    };
+    expect(refusal(await f.stop("Refused answer."))).toMatchObject({
+      retry: "safe",
+    });
+    expect(f.owed()).toEqual([1, 0, 0]);
+    const [, original] = f.rows(
+      "SELECT item_id FROM reply_owed ORDER BY rowid",
+    );
+    expect(
+      f.rows("SELECT items FROM reply_intents WHERE phase='refused'"),
+    ).toEqual([{ items: JSON.stringify([original?.item_id]) }]);
+    expect(f.posts()).toEqual([expect.stringContaining("Previous answer.")]);
+  },
+  timeout,
+);
+
 test(
   "H1 concurrent and repeated Stop calls skip an uncertain post",
   async () => {
