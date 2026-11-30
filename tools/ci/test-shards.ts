@@ -7,6 +7,11 @@ import { selectSourceFiles } from "./source-selection.ts";
 // records, wall time fit about 20 s + parallel sum / 2.5 + serial sum.
 export const SERIAL_WEIGHT = 2.5;
 
+const firstShardPackSmokeMs: Partial<Record<NodeJS.Platform, number>> = {
+  darwin: 256_000,
+  linux: 204_000,
+};
+
 export const windowsAclProofFiles: ReadonlySet<string> = new Set([
   "hub/test/core/windows-security.test.ts",
   "hub/test/core/windows-security-malformed.test.ts",
@@ -27,9 +32,12 @@ export function assignShards(
   timings: Record<string, number>,
   count: number,
   serial: ReadonlySet<string> = new Set(),
+  firstShardFixedMs = 0,
 ): string[][] {
   const shards = Array.from({ length: count }, () => [] as string[]);
-  const loads = Array<number>(count).fill(0);
+  const loads = shards.map((_, index) =>
+    index === 0 ? firstShardFixedMs * SERIAL_WEIGHT : 0,
+  );
   const weight = (file: string) =>
     (timings[file] ?? 1000) * (serial.has(file) ? SERIAL_WEIGHT : 1);
   for (const file of files.toSorted(
@@ -87,7 +95,13 @@ if (import.meta.main) {
     ),
   );
   const assigned = requireShardFiles(
-    assignShards(selectedFiles, timings, count, serial)[index - 1]!,
+    assignShards(
+      selectedFiles,
+      timings,
+      count,
+      serial,
+      firstShardPackSmokeMs[process.platform],
+    )[index - 1]!,
     shard!,
   );
   console.log(
