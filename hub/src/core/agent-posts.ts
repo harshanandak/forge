@@ -4,6 +4,10 @@ import type { Conversation } from "../contract/domain.ts";
 import { redactSecretText } from "../contract/errors.ts";
 import type { HubDb } from "../contract/runtime.ts";
 import type { CoreContext } from "./core.ts";
+import {
+  createReplyIntents,
+  REPLY_INTENT_POST_PREFIX,
+} from "./reply-intents.ts";
 import { recordAgentPost, UNCONFIRMED_MESSAGE_PREFIX } from "./thread.ts";
 
 type Reservation = {
@@ -159,10 +163,11 @@ export function reserveAgentPost(
   sessionId: string,
   personId: string,
   text: string,
+  intentId?: string,
 ) {
   if (conversation.isDirect || conversation.projectId === undefined) return;
   const post = {
-    id: UNCONFIRMED_MESSAGE_PREFIX + randomUUID(),
+    id: intentId ?? UNCONFIRMED_MESSAGE_PREFIX + randomUUID(),
     conversation,
     sessionId,
     personId,
@@ -193,6 +198,22 @@ function storedRead(
     .get(key);
   if (!row) return undefined;
   return { key, read: readJournalPost(key, row.value) };
+}
+
+function settleReplyIntent(ctx: CoreContext, post: JournalPost) {
+  if (!post.id.startsWith(REPLY_INTENT_POST_PREFIX)) return;
+  const intents = createReplyIntents(ctx);
+  const [active] = intents.unresolved({
+    chatThreadId: post.conversation.chatThreadId,
+  });
+  if (active?.intentId !== post.id) return;
+  if (post.phase === "confirmed") {
+    if (!intents.confirm(post.id, post.ref))
+      throw new AgentPostOutcomeError(
+        "Chat receipt does not match its reply intent",
+      );
+  } else if (post.phase === "refused") intents.refuse(post.id, true);
+  else intents.markUnknown(post.id);
 }
 
 function projectPost(ctx: CoreContext, key: string, post: JournalPost) {
@@ -230,6 +251,7 @@ export function settleAgentPost(
       throw new AgentPostOutcomeError("Journal write failed", { cause });
     }
   }
+  settleReplyIntent(ctx, post);
   try {
     projectPost(ctx, journalKey(post.conversation.chatThreadId), post);
     return true;
@@ -257,6 +279,7 @@ export function recoverAgentPosts(ctx: CoreContext, thread?: string) {
     }
     const post = pending ?? agentPost(ctx, thread);
     if (!post) return;
+    settleReplyIntent(ctx, post);
     projectPost(ctx, journalKey(thread), post);
     return post.conversation;
   }
@@ -271,6 +294,7 @@ export function recoverAgentPosts(ctx: CoreContext, thread?: string) {
       continue;
     }
     try {
+      settleReplyIntent(ctx, read.post);
       projectPost(ctx, key, read.post);
     } catch {
       ctx.deps.log.warn("agent_post_journal_projection_failed", { key });

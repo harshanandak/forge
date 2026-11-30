@@ -1,15 +1,21 @@
+import { randomUUID } from "node:crypto";
 import type { ChatMessageRef } from "../contract/chat.ts";
 import { redactSecretText } from "../contract/errors.ts";
 import type { CoreContext } from "./core.ts";
 import { createOwed } from "./owed.ts";
+import { UNCONFIRMED_MESSAGE_PREFIX } from "./thread.ts";
+
+export const REPLY_INTENT_POST_PREFIX = UNCONFIRMED_MESSAGE_PREFIX + "intent:";
+export const newReplyIntentId = () => REPLY_INTENT_POST_PREFIX + randomUUID();
 
 interface IntentInput {
   readonly intentId: string;
   readonly personId: string;
   readonly sessionId: string;
   readonly conversationId: string;
-  readonly itemIds: readonly string[];
+  readonly itemIds: readonly string[] | string;
   readonly text: string;
+  readonly inTransaction?: true;
 }
 
 export type PrepareReplyIntent = IntentInput &
@@ -44,8 +50,14 @@ export function createReplyIntents({ deps: { db }, store }: CoreContext) {
   const saveItems = db.prepare(
     "UPDATE reply_intents SET items=? WHERE intent_id=?",
   );
+  const replayPaused = `SELECT 1 FROM t3_incidents WHERE kind='replay_unavailable'
+    AND source_instance=reply_intents.source_instance AND thread_id=reply_intents.thread_id`;
   const sending = db.prepare(`UPDATE reply_intents SET phase='sending'
-    WHERE intent_id=? AND phase='prepared'`);
+    WHERE intent_id=? AND phase='prepared' AND NOT EXISTS (${replayPaused}) AND NOT EXISTS (
+      SELECT 1 FROM json_each(items) AS item WHERE NOT EXISTS (
+        SELECT 1 FROM reply_owed AS owed WHERE owed.item_id=item.value
+        AND owed.session_id=reply_intents.session_id
+        AND owed.conversation_id=reply_intents.conversation_id AND owed.answered=1))`);
   const confirmed =
     db.prepare(`UPDATE reply_intents SET phase='confirmed', chat_ref=?
     WHERE intent_id=? AND phase IN ('sending','unknown') AND chat_thread_id=?
@@ -71,20 +83,33 @@ export function createReplyIntents({ deps: { db }, store }: CoreContext) {
   const byItem = db.prepare(
     `${inspect} ? IN (SELECT value FROM json_each(items))`,
   );
+  const recovering = db.prepare(
+    `${inspect} (phase='sending' OR (phase='prepared' AND NOT EXISTS (${replayPaused})))
+    ORDER BY rowid`,
+  );
+  const settleOutbox = db.prepare(`UPDATE t3_outbox SET state=?
+    WHERE state IN ('posting','ambiguous') AND
+      (source_instance,thread_id,run_id,destination,session_id) = (
+        SELECT source_instance,thread_id,run_id,conversation_id,session_id
+        FROM reply_intents WHERE intent_id=? AND kind='t3')`);
 
-  const finish = (id: string, answered: 0 | 1, move: () => number | bigint) =>
+  const finish = (id: string, state: string, move: () => number | bigint) =>
     store.tx(() => {
       if (!Number(move())) return false;
-      settleItems.run(answered, id);
+      settleItems.run(Number(state === "posted"), id);
+      settleOutbox.run(state, id);
       return true;
     });
 
   return {
-    prepare: (input: PrepareReplyIntent): PrepareResult =>
-      store.tx(() => {
+    prepare: (input: PrepareReplyIntent): PrepareResult => {
+      const write = (): PrepareResult => {
         const { intentId, kind, personId, sessionId, conversationId } = input;
         const origin = kind === "t3" ? input.origin : undefined;
-        const items = JSON.stringify(input.itemIds);
+        const items =
+          typeof input.itemIds === "string"
+            ? input.itemIds
+            : JSON.stringify(input.itemIds);
         const inserted = insert.run(
           intentId,
           kind,
@@ -105,19 +130,24 @@ export function createReplyIntents({ deps: { db }, store }: CoreContext) {
         }
         saveItems.run(JSON.stringify(itemIds), intentId);
         return { status: "prepared", itemIds };
-      }),
+      };
+      return input.inTransaction ? write() : store.tx(write);
+    },
     markSending: (id: string) => Number(sending.run(id).changes) === 1,
     confirm: (id: string, ref: ChatMessageRef) => {
       const { chatThreadId, channelId } = ref;
       const receipt = JSON.stringify(ref);
       return finish(
         id,
-        1,
+        "posted",
         () => confirmed.run(receipt, id, chatThreadId, channelId).changes,
       );
     },
-    refuse: (id: string) => finish(id, 0, () => refused.run(id).changes),
-    markUnknown: (id: string) => finish(id, 0, () => unknown.run(id).changes),
+    refuse: (id: string, retry = false) =>
+      finish(id, retry ? "pending" : "failed", () => refused.run(id).changes),
+    markUnknown: (id: string) =>
+      finish(id, "ambiguous", () => unknown.run(id).changes),
+    recovering: () => recovering.all(),
     unresolved: (scope: { chatThreadId: string } | { itemId: string }) =>
       "chatThreadId" in scope
         ? byThread.all(scope.chatThreadId)

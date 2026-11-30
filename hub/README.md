@@ -69,6 +69,13 @@ reply. The agent instruction banner is best effort. The Hub service does not
 enable Telegram routing or approval actions, and Telegram's standard Bot API
 does not send deletion events.
 
+Stop and T3 save the reply and the exact questions it answers before delivery
+starts. On startup, the hub resumes a saved reply when delivery had yet to
+begin, including in DMs and with the T3 reader disabled. A confirmed reply stays
+settled. If delivery started without a confirmed result, the hub keeps the
+questions outstanding and blocks another reply in that thread until
+reconciliation. A definite refusal releases only that reply's questions.
+
 ## Recovering inbox items after a legacy project bind
 
 If a session was bound to the wrong project before project checks were added,

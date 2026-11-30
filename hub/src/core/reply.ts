@@ -14,6 +14,7 @@ import type { CoreContext } from "./core.ts";
 import { createCallerCurrent } from "./credentials.ts";
 import { fail } from "./errors.ts";
 import { refused } from "./inbox.ts";
+import { createReplyIntents } from "./reply-intents.ts";
 import {
   byConversation,
   channelBindingRefusal,
@@ -36,6 +37,7 @@ export interface AgentPostInput {
   readonly conversation?: Conversation;
   readonly sessionId?: string;
   readonly personId?: string;
+  readonly intentId?: string;
 }
 
 export async function postAgentText(ctx: CoreContext, input: AgentPostInput) {
@@ -69,7 +71,14 @@ export async function postAgentText(ctx: CoreContext, input: AgentPostInput) {
   const { conversation, sessionId, personId } = input;
   const reservation =
     conversation && sessionId && personId
-      ? reserveAgentPost(ctx, conversation, sessionId, personId, posted)
+      ? reserveAgentPost(
+          ctx,
+          conversation,
+          sessionId,
+          personId,
+          posted,
+          input.intentId,
+        )
       : undefined;
   let ref: ChatMessageRef;
   try {
@@ -88,6 +97,12 @@ export async function postAgentText(ctx: CoreContext, input: AgentPostInput) {
     }
     throw error;
   }
+  if (
+    input.intentId &&
+    !reservation &&
+    !createReplyIntents(ctx).confirm(input.intentId, ref)
+  )
+    throw new ChatWriteFailure("unknown");
   const projected =
     reservation &&
     settleAgentPost(ctx, reservation, { phase: "confirmed", ref });
@@ -98,26 +113,36 @@ export function createReply(ctx: CoreContext): HubCore["reply"] {
   return replyWith(ctx, createCallerCurrent(ctx.deps));
 }
 
-export function createHostReply(
-  ctx: CoreContext,
-  owedItemIds?: readonly string[],
-): HubCore["reply"] {
-  return replyWith(ctx, "host", owedItemIds);
+export function createHostReply(ctx: CoreContext) {
+  return replyWith(ctx, "host");
 }
+
+type HostReply = (
+  ...args: [...Parameters<HubCore["reply"]>, intentId?: string]
+) => ReturnType<HubCore["reply"]>;
 
 function replyWith(
   ctx: CoreContext,
   auth: "host" | ((caller: Caller) => boolean),
-  owedItemIds?: readonly string[],
-): HubCore["reply"] {
-  return async (caller, input) => {
+): HostReply {
+  const intents = createReplyIntents(ctx);
+  return async (caller, input, intentId) => {
     const { config, db, people } = ctx.deps;
     const { guards, sessions } = ctx.store;
     const { person } = caller;
     const { sessionId, conversationId, projectId, text } = input;
     const chat = ctx.chat;
+    const reject = (result: ReturnType<typeof refused>) => {
+      const { retry } = result.error;
+      if (
+        intentId &&
+        !(retry === "reconcile_first" && intents.markUnknown(intentId))
+      )
+        intents.refuse(intentId, retry !== "never");
+      return result;
+    };
     if (!chat || config.chat?.adapter === "telegram")
-      return refused("BLOCK_DISABLED");
+      return reject(refused("BLOCK_DISABLED"));
     const result = ctx.store.tx(() => {
       if (auth !== "host" && !auth(caller)) return refused("UNAUTHENTICATED");
       const own = sessions.requireOwnSession(person, sessionId);
@@ -127,6 +152,7 @@ function replyWith(
       if (conversationId !== undefined && projectId !== undefined)
         return refused("INPUT_INVALID", "/conversationId");
       if (conversationId === undefined) {
+        if (intentId) return refused("INPUT_INVALID", "/conversationId");
         if (own.value.mode !== "normal") return refused("REPLY_ONLY");
         const project = config.projects.find(
           (entry) => entry.projectId === projectId,
@@ -188,6 +214,7 @@ function replyWith(
         if (asker !== undefined)
           prefix = name + "'s agent, answering <@" + asker + ">:";
       }
+      const owedItemIds = intentId ? [] : undefined;
       const owedCandidates =
         owedItemIds ??
         db
@@ -205,7 +232,7 @@ function replyWith(
         sessionId: own.value.sessionId,
       } as const;
     });
-    if (!result.ok) return result;
+    if (!result.ok) return reject(result);
     let releaseThread: (() => void) | undefined;
     try {
       const channelId =
@@ -300,8 +327,26 @@ function replyWith(
         if (auth !== "host" && !auth(caller)) return refused("UNAUTHENTICATED");
         const fresh = byConversation(db, conv.conversationId);
         if (!fresh) return refused("CONVERSATION_UNKNOWN");
+        if (
+          fresh.personId !== person.personId ||
+          (fresh.projectId !== undefined &&
+            !sessions.isMember(fresh.projectId, person.personId))
+        )
+          return refused("CONVERSATION_NOT_YOURS");
+        const own = sessions.requireOwnSession(person, sessionId);
+        if (!own.ok) return own;
         const binding = channelBindingRefusal(db, fresh, fresh.projectId);
         if (binding) return binding;
+        const [intent] = intents.unresolved({
+          chatThreadId: conv.chatThreadId,
+        });
+        if (intent?.intentId !== intentId) return refused("CHAT_UNAVAILABLE");
+        if (
+          intent &&
+          (intent.sessionId !== sessionId ||
+            intent.conversationId !== conversationId)
+        )
+          return refused("CONVERSATION_NOT_YOURS");
         const owed = db
           .prepare(
             `SELECT item_id FROM reply_owed WHERE answered = 0
@@ -311,18 +356,22 @@ function replyWith(
           .map((row) => str(row.item_id));
         return { ok: true, owed } as const;
       });
-      if (!ready.ok) return ready;
+      if (!ready.ok) return reject(ready);
       if (!conv.isDirect) recoverAgentPosts(ctx, conv.chatThreadId);
       if (paused(db, conv.chatThreadId)) {
+        const refusal = reject(refused("CONVERSATION_PAUSED"));
         await postLoopPause(ctx, conv);
-        return refused("CONVERSATION_PAUSED");
+        return refusal;
       }
+      if (intentId && !intents.markSending(intentId))
+        return reject(refused("CHAT_UNAVAILABLE"));
       const posted = await postAgentText(ctx, {
         ...postInput,
         target: { kind: "thread", chatThreadId: conv.chatThreadId },
         conversation: conv,
         sessionId: result.sessionId,
         personId: person.personId,
+        ...(intentId && { intentId }),
       });
       ctx.store.tx(() => {
         if (ready.owed.length > 0)
@@ -343,10 +392,10 @@ function replyWith(
       };
     } catch (error) {
       if (error instanceof ChatWriteFailure && error.effect === "refused")
-        return {
+        return reject({
           ok: false,
           error: { ...fail("CHAT_UNAVAILABLE"), retry: "safe" as const },
-        };
+        });
       if (result.form === "channel") {
         const failure: HubError = {
           ...fail("CHAT_UNAVAILABLE"),
@@ -359,7 +408,7 @@ function replyWith(
         repair: "Inspect that Slack thread before repeating the text.",
         conversationId: result.conversation.conversationId,
       };
-      return { ok: false, error: failure };
+      return reject({ ok: false, error: failure });
     } finally {
       releaseThread?.();
     }
