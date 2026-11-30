@@ -95,6 +95,8 @@ export async function consumeEvidence(
   const uncertain = () => new StepFailure("evidence", "EVIDENCE_UNCERTAIN");
   async function perform() {
     switch (step.kind) {
+      case "reserve-fix":
+        return { result: "reserved", status: "fix-reserved" } as const;
       case "gate":
         stage = "gate";
         return await performGate(runtime, binding.head);

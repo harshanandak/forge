@@ -38,6 +38,7 @@ export async function consumeBrief(
   switch (request.step.kind) {
     case "ci-observe":
     case "gate":
+    case "reserve-fix":
       return act(checked, request.step);
     case "verify-brief": {
       const result = await verify(checked);

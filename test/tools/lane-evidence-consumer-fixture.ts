@@ -146,8 +146,8 @@ function github(
     emit("identity", args);
     expect(args).toContain("github.com");
     expect(env.GH_HOST).toBe("github.com");
-    ++identities;
-    if (identities === 1 && fault.startsWith("before-")) inject(fault.slice(7));
+    if (++identities === 1 && fault.startsWith("before-"))
+      inject(fault.slice(7));
     if (identities === 3 && fault.startsWith("fix-settle-"))
       inject(fault.slice(11));
     return {
