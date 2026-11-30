@@ -212,8 +212,11 @@ export function createT3Delivery(
   }
 
   async function postPending(): Promise<void> {
-    if (!notices.paused()) await postRows();
-    else if (hasOwed.get(frontThreadId, personId, projectId, stopItems()))
+    await postRows();
+    if (
+      notices.paused() &&
+      hasOwed.get(frontThreadId, personId, projectId, stopItems())
+    )
       await notices.alert("replay_unavailable");
     await notices.reconcile();
   }
