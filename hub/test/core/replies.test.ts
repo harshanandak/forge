@@ -3,6 +3,7 @@ import { ChatWriteFailure } from "../../src/contract/chat.ts";
 import { LIMITS, TOOL_INPUT_SCHEMAS } from "../../src/contract/mcp.ts";
 import type { T3Change, T3Reader } from "../../src/contract/t3.ts";
 import { createCoreContext } from "../../src/core/core.ts";
+import { createHubCore } from "../../src/core/index.ts";
 import { createT3Delivery, startT3Readers } from "../../src/core/replies.ts";
 import { createHostReply } from "../../src/core/reply.ts";
 import { createStop } from "../../src/core/stop.ts";
@@ -549,6 +550,67 @@ test(
         ],
       },
     ]);
+  },
+  timeout,
+);
+
+test(
+  "F04 startup settles a durable refusal even after the intent became unknown",
+  async () => {
+    const f = await setup();
+    await f.owe("original question");
+    const delivery = f.reset();
+    collect(
+      delivery,
+      item(1, "refused-journal", "Refused answer."),
+      terminal(2, "refused-journal"),
+    );
+    await f.owe("later question");
+    f.db
+      .exec(`CREATE TRIGGER fail_refusal BEFORE UPDATE OF phase ON reply_intents
+      WHEN NEW.phase='refused' BEGIN SELECT RAISE(ABORT,'cannot save intent refusal'); END`);
+    f.chat.nextWrite = { kind: "refused" };
+    await delivery.postPending();
+    expect(f.col("reply_intents", "phase")).toEqual(["unknown"]);
+    expect(f.states()).toEqual(["ambiguous"]);
+    expect(
+      f.rows(
+        "meta WHERE key GLOB 'agent-post:*'",
+        "json_extract(value,'$.phase') AS phase",
+      ),
+    ).toEqual([{ phase: "refused" }]);
+    f.db.exec("DROP TRIGGER fail_refusal");
+    closeDb(f.db);
+    const db = openDb(f.path);
+    const core = createHubCore({ ...f.context.deps, db, chat: f.chat });
+    try {
+      await core.start();
+      expect(db.prepare("SELECT phase,items FROM reply_intents").all()).toEqual(
+        [
+          {
+            phase: "refused",
+            items: JSON.stringify([
+              db.prepare("SELECT item_id FROM reply_owed ORDER BY rowid").get()
+                ?.item_id,
+            ]),
+          },
+        ],
+      );
+      expect(db.prepare("SELECT state FROM t3_outbox").get()).toEqual({
+        state: "pending",
+      });
+      expect(
+        db.prepare("SELECT answered FROM reply_owed ORDER BY rowid").all(),
+      ).toEqual([{ answered: 0 }, { answered: 0 }]);
+      expect(
+        db
+          .prepare("SELECT value FROM meta WHERE key GLOB 'agent-post:*'")
+          .all(),
+      ).toEqual([]);
+      expect(f.posts()).toEqual([]);
+    } finally {
+      await core.close();
+    }
   },
   timeout,
 );

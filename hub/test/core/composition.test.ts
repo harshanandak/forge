@@ -1,14 +1,11 @@
 import { expect, spyOn, test } from "bun:test";
-import { spawnSync } from "node:child_process";
 import { setImmediate as nextTurn } from "node:timers/promises";
-import { fileURLToPath } from "node:url";
 import { createHubCore, nullTracker } from "../../src/core/index.ts";
 import { FakeChatPort } from "../fakes/fake-chat.ts";
 import { FakeHostBridge } from "../fakes/fake-host.ts";
 import { mainFixture } from "../main/main-fixture.ts";
-import { baseFixture, channel, thread } from "./base-fixture.ts";
 import { doorbellFake, fakeHostCore } from "./base-fakes.ts";
-import { button, host, slackA } from "./fakes.ts";
+import { button, host } from "./fakes.ts";
 import {
   a,
   caller,
@@ -16,172 +13,13 @@ import {
   configPeople,
   fixture,
   onFixtureCleanup,
-  openDb,
   p1,
   seedHost,
   seedToken,
-  value,
 } from "./fixture.ts";
-import { crashAnswer, crashBinding, crashExit } from "./reply-crash.fixture.ts";
 
 const timeout = 30_000;
 const sweepMs = 60_000;
-
-for (const kind of ["stop", "t3"] as const) {
-  for (const direct of [false, true]) {
-    const boundaries = direct
-      ? (["claim", "sending"] as const)
-      : (["claim", "sending", "recovery refusal"] as const);
-    test.each(boundaries)(
-      "F04 recovers " +
-        kind +
-        (direct ? " in a DM" : " in a shared thread") +
-        " after %s",
-      async (boundary) => {
-        const f = await baseFixture();
-        seedHost(f.db);
-        const { sessionId } = value(
-          f.core.hookSession(host, { ...crashBinding, source: "startup" }),
-        );
-        const target = {
-          channelId: direct ? "D00000001" : channel,
-          chatThreadId: direct ? "slack:D00000001:10.000001" : thread,
-          slackUserId: slackA,
-          isDirect: direct,
-          mentionsBot: !direct,
-        };
-        await f.emit("original question", target);
-        if (direct) await f.emit(p1, target);
-        const original = f
-          .read(sessionId)
-          .items.find((item) => item.text === "original question");
-        expect(original?.conversationId).toBeDefined();
-        const itemId = original!.itemId;
-        f.ack(sessionId, [itemId]);
-
-        const entry = fileURLToPath(
-          new URL("./reply-crash.fixture.ts", import.meta.url),
-        );
-        const child = spawnSync(
-          process.execPath,
-          [
-            "run",
-            "--no-env-file",
-            "--no-install",
-            entry,
-            f.path,
-            kind,
-            boundary === "recovery refusal" ? "claim" : boundary,
-            itemId,
-          ],
-          {
-            encoding: "utf8",
-            env: { SystemRoot: process.env.SystemRoot },
-            timeout: 10_000,
-            windowsHide: true,
-          },
-        );
-        if (child.error) throw child.error;
-        if (child.status !== crashExit)
-          throw new Error(
-            "Crash fixture did not reach the requested boundary: " +
-              child.stderr,
-          );
-        expect(f.col("reply_owed", "answered")).toEqual([1]);
-        if (boundary !== "sending")
-          expect(f.col("meta WHERE key GLOB 'agent-post:*'", "key")).toEqual(
-            [],
-          );
-
-        await f.emit("later question", target);
-        const later = f
-          .read(sessionId)
-          .items.find((item) => item.text === "later question");
-        expect(later?.conversationId).toBe(original!.conversationId);
-        expect(f.col("reply_owed ORDER BY rowid", "answered")).toEqual([1, 0]);
-        closeDb(f.db);
-
-        async function restart(refuseRecovery = false) {
-          const db = openDb(f.path);
-          const chat = new FakeChatPort(f.config.slack.teamId);
-          if (refuseRecovery) chat.nextWrite = { kind: "refused" };
-          const core = createHubCore({ ...f.deps, db, chat });
-          try {
-            await core.start();
-            return {
-              posts: chat.writes.filter((call) => call.name === "postText"),
-              intents: db
-                .prepare(
-                  "SELECT kind, phase, items, chat_ref FROM reply_intents",
-                )
-                .all(),
-              owed: db
-                .prepare(
-                  "SELECT item_id, answered FROM reply_owed ORDER BY rowid",
-                )
-                .all(),
-              outbox: db.prepare("SELECT state FROM t3_outbox").all(),
-            };
-          } finally {
-            await core.close();
-            closeDb(db);
-          }
-        }
-        const refused = boundary === "recovery refusal";
-        const first = await restart(refused);
-        const confirmed = boundary === "claim";
-        expect(first.posts.map(({ args }) => args.slice(0, 2))).toEqual(
-          confirmed
-            ? [
-                [
-                  { kind: "thread", chatThreadId: target.chatThreadId },
-                  expect.stringContaining(crashAnswer),
-                ],
-              ]
-            : [],
-        );
-        expect(
-          first.intents.map(({ chat_ref: _ref, ...intent }) => intent),
-        ).toEqual([
-          {
-            kind,
-            phase: confirmed ? "confirmed" : refused ? "refused" : "unknown",
-            items: JSON.stringify([itemId]),
-          },
-        ]);
-        const receipt = first.intents[0]?.chat_ref;
-        if (confirmed) {
-          if (typeof receipt !== "string")
-            throw new Error("Expected a saved chat reference");
-          const ref: unknown = JSON.parse(receipt);
-          expect(ref).toMatchObject({
-            channelId: target.channelId,
-            chatThreadId: target.chatThreadId,
-          });
-        } else expect(receipt).toBeNull();
-        expect(first.owed).toEqual([
-          { item_id: itemId, answered: Number(confirmed) },
-          { item_id: later!.itemId, answered: 0 },
-        ]);
-        expect(first.outbox).toEqual(
-          kind === "t3"
-            ? [
-                {
-                  state: confirmed
-                    ? "posted"
-                    : refused
-                      ? "pending"
-                      : "ambiguous",
-                },
-              ]
-            : [],
-        );
-        expect(await restart()).toEqual({ ...first, posts: [] });
-      },
-      timeout,
-    );
-  }
-}
 
 async function compositionFixture() {
   const f = await fixture();

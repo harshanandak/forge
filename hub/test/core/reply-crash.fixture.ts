@@ -18,6 +18,7 @@ export const crashBinding = {
 } as const;
 export const crashExit = 73;
 export const crashAnswer = "Answer saved before the process stopped.";
+export const crashSource = "crash-fixture";
 
 if (import.meta.main) {
   const [, , path, kind, boundary, itemId] = process.argv;
@@ -31,6 +32,27 @@ if (import.meta.main) {
   let armed = false;
   const db = {
     ...actual,
+    prepare(sql: string) {
+      const stmt = actual.prepare(sql);
+      if (
+        boundary !== "confirmed journal" ||
+        !sql.startsWith("UPDATE meta SET value = ?")
+      )
+        return stmt;
+      return {
+        get: stmt.get.bind(stmt),
+        all: stmt.all.bind(stmt),
+        run(...args: Parameters<typeof stmt.run>) {
+          const result = stmt.run(...args);
+          if (
+            String(args[1]).startsWith("agent-post:") &&
+            String(args[0]).includes('"phase":"confirmed"')
+          )
+            process.exit(crashExit);
+          return result;
+        },
+      };
+    },
     transaction<T>(work: () => T): T {
       const value = actual.transaction(work);
       if (armed && boundary === "claim" && claimed.get(itemId)?.answered === 1)
@@ -44,11 +66,12 @@ if (import.meta.main) {
     hooks: { enabled: true },
   };
   const chat = new FakeChatPort(config.slack.teamId);
-  chat.postText = () => {
-    if (boundary === "sending" && claimed.get(itemId)?.answered === 1)
-      process.exit(crashExit);
-    throw new Error("Crash boundary was missed before the chat write");
-  };
+  if (boundary !== "confirmed journal")
+    chat.postText = () => {
+      if (boundary === "sending" && claimed.get(itemId)?.answered === 1)
+        process.exit(crashExit);
+      throw new Error("Crash boundary was missed before the chat write");
+    };
   const ctx = createCoreContext({
     db,
     config,
@@ -71,7 +94,7 @@ if (import.meta.main) {
     );
   } else {
     const bell = config.doorbells[0]!;
-    const delivery = createT3Delivery(ctx, bell, "crash-fixture");
+    const delivery = createT3Delivery(ctx, bell, crashSource);
     const event = (
       sequence: number,
       type: string,
