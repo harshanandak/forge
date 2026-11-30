@@ -10,6 +10,7 @@ import { AGENT_POST_JOURNAL_PREFIX } from "./agent-posts.ts";
 import { createAskEditCompletion, integer, oneOf, text } from "./askEffects.ts";
 import type { CoreContext } from "./core.ts";
 import { readStoredDisplayName } from "./directory.ts";
+import { unresolvedIntentForOwedItem } from "./owed.ts";
 import { keepLoopGuardRows } from "./thread.ts";
 
 export interface EffectWorker {
@@ -172,9 +173,8 @@ export function createEffectWorker(
       WHERE (created_at < ? AND seq NOT IN protected)
         OR seq IN (SELECT seq FROM ranked WHERE position > ?)
   `);
-  const pruneReplyOwed = db.prepare(
-    "DELETE FROM reply_owed WHERE created_at < ?",
-  );
+  const pruneReplyOwed = db.prepare(`DELETE FROM reply_owed WHERE created_at < ?
+    AND NOT EXISTS (${unresolvedIntentForOwedItem})`);
   const summaryWaiters = new Set<SummaryWaiter>();
   let draining: Promise<void> | undefined;
   let drainRequested = false;

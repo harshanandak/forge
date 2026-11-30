@@ -48,7 +48,11 @@ export function createReplyIntents({ deps: { db }, store }: CoreContext) {
     WHERE intent_id=? AND phase='prepared'`);
   const confirmed =
     db.prepare(`UPDATE reply_intents SET phase='confirmed', chat_ref=?
-    WHERE intent_id=? AND phase IN ('sending','unknown')`);
+    WHERE intent_id=? AND phase IN ('sending','unknown') AND chat_thread_id=?
+      AND EXISTS (SELECT 1 FROM conversations AS c
+        WHERE c.conversation_id=reply_intents.conversation_id
+        AND c.adapter=reply_intents.adapter AND c.chat_thread_id=reply_intents.chat_thread_id
+        AND c.channel_id=?)`);
   const refused = db.prepare(`UPDATE reply_intents SET phase='refused'
     WHERE intent_id=? AND phase IN ('prepared','sending')`);
   const unknown = db.prepare(`UPDATE reply_intents SET phase='unknown'
@@ -103,8 +107,15 @@ export function createReplyIntents({ deps: { db }, store }: CoreContext) {
         return { status: "prepared", itemIds };
       }),
     markSending: (id: string) => Number(sending.run(id).changes) === 1,
-    confirm: (id: string, ref: ChatMessageRef) =>
-      finish(id, 1, () => confirmed.run(JSON.stringify(ref), id).changes),
+    confirm: (id: string, ref: ChatMessageRef) => {
+      const { chatThreadId, channelId } = ref;
+      const receipt = JSON.stringify(ref);
+      return finish(
+        id,
+        1,
+        () => confirmed.run(receipt, id, chatThreadId, channelId).changes,
+      );
+    },
     refuse: (id: string) => finish(id, 0, () => refused.run(id).changes),
     markUnknown: (id: string) => finish(id, 0, () => unknown.run(id).changes),
     unresolved: (scope: { chatThreadId: string } | { itemId: string }) =>

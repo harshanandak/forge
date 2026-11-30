@@ -336,6 +336,13 @@ create table t3_incidents (
 );
 `;
 
+const replyIndexes = {
+  t3_origin_reads_pending: `create index t3_origin_reads_pending on t3_origin_reads(source_instance, thread_id, retry_at, sequence)
+  where state = 'pending'`,
+  reply_intents_active_thread: `create unique index reply_intents_active_thread on reply_intents(adapter, chat_thread_id)
+  where phase in ('prepared','sending','unknown')`,
+};
+
 const replySchema = `
 create table t3_origin_reads (
   source_instance text not null, thread_id text not null, tool_item_id text not null,
@@ -344,8 +351,7 @@ create table t3_origin_reads (
   retry_at integer not null default 0,
   primary key (source_instance, thread_id, tool_item_id)
 );
-create index t3_origin_reads_pending on t3_origin_reads(source_instance, thread_id, retry_at, sequence)
-  where state = 'pending';
+${replyIndexes.t3_origin_reads_pending};
 create table t3_run_items (
   source_instance text not null, thread_id text not null, run_id text not null,
   item_id text not null references inbox_items(item_id),
@@ -368,20 +374,26 @@ create table reply_intents (
     OR (kind = 'stop' AND source_instance IS NULL AND thread_id IS NULL AND run_id IS NULL)),
   check ((phase = 'confirmed') = (chat_ref IS NOT NULL))
 );
-create unique index reply_intents_active_thread on reply_intents(adapter, chat_thread_id)
-  where phase in ('prepared','sending','unknown');
+${replyIndexes.reply_intents_active_thread};
 `;
+
+function indexTokens(sql: string) {
+  return sql
+    .match(/'[^']*'|\w+|\S/g)
+    ?.map((token) => (token.startsWith("'") ? token : token.toLowerCase()))
+    .join(" ");
+}
 
 export function readSchemaVersion(
   db: Pick<HubDb, "prepare">,
 ): 0 | 1 | 2 | 3 | 4 | 5 | 6 {
   const objects = db
     .prepare(
-      "SELECT type || ':' || name AS key FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'",
+      "SELECT type || ':' || name AS key, sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'",
     )
     .all();
   if (objects.length === 0) return 0;
-  const present = new Set(objects.map(({ key }) => key));
+  const present = new Map(objects.map(({ key, sql }) => [key, sql]));
   if (!present.has("table:meta"))
     throw new Error("Hub database is missing its schema version");
   const value: unknown = db
@@ -416,18 +428,24 @@ export function readSchemaVersion(
       "id source_instance thread_id kind opened_at notice_state notice_retry_at requested_cursor snapshot_sequence",
     );
     if (version >= 6) {
-      requireColumns(
-        "t3_origin_reads",
-        "source_instance thread_id tool_item_id run_id sequence state retry_at",
-      );
-      requireColumns(
-        "t3_run_items",
-        "source_instance thread_id run_id item_id session_id conversation_id",
-      );
-      requireColumns(
-        "reply_intents",
-        "intent_id kind person_id session_id conversation_id adapter chat_thread_id items text source_instance thread_id run_id phase chat_ref",
-      );
+      for (const [name, definition] of Object.entries(replyIndexes)) {
+        const sql = present.get(`index:${name}`);
+        if (
+          typeof sql !== "string" ||
+          indexTokens(sql) !== indexTokens(definition)
+        )
+          throw new Error("Hub database schema is incomplete");
+      }
+      const replyColumns = {
+        t3_origin_reads:
+          "source_instance thread_id tool_item_id run_id sequence state retry_at",
+        t3_run_items:
+          "source_instance thread_id run_id item_id session_id conversation_id",
+        reply_intents:
+          "intent_id kind person_id session_id conversation_id adapter chat_thread_id items text source_instance thread_id run_id phase chat_ref",
+      };
+      for (const [table, names] of Object.entries(replyColumns))
+        requireColumns(table, names);
     }
   }
   return version;
@@ -518,17 +536,31 @@ export function migrate(db: HubDb): void {
       if (version < 4) db.exec(t3Schema);
       if (version < 5) db.exec(t3IncidentSchema);
       db.exec(replySchema);
-      db.exec(`UPDATE t3_outbox SET state='ambiguous_origin' WHERE state='pending';
-        UPDATE t3_outbox SET state='ambiguous' WHERE state='posting';`);
+      const legacyOutbox = "state IN ('pending','posting')";
+      const legacyCount = db.prepare(
+        `SELECT count(*) AS total FROM t3_outbox WHERE ${legacyOutbox}`,
+      );
+      const expected = legacyCount.get()?.total;
+      const quarantine = db.prepare(`
+        UPDATE t3_outbox
+        SET state=CASE state WHEN 'pending' THEN 'ambiguous_origin' ELSE 'ambiguous' END
+        WHERE ${legacyOutbox}`);
+      if (
+        Number(quarantine.run().changes) !== Number(expected) ||
+        Number(legacyCount.get()?.total) !== 0
+      )
+        throw new Error("Hub database failed to quarantine legacy outbox rows");
       if (db.prepare("PRAGMA foreign_key_check").get())
         throw new Error("Hub database has invalid foreign keys");
       if (
         db.prepare("PRAGMA integrity_check(1)").get()?.integrity_check !== "ok"
       )
         throw new Error("Hub database failed its integrity check");
-      db.prepare(
+      const stamp = db.prepare(
         "INSERT INTO meta (key, value) VALUES ('schema_version', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-      ).run(String(CURRENT_SCHEMA_VERSION));
+      );
+      if (Number(stamp.run(String(CURRENT_SCHEMA_VERSION)).changes) !== 1)
+        throw new Error("Hub database failed to stamp its schema version");
     });
   } finally {
     if (foreignKeys === 1) db.exec("PRAGMA foreign_keys=ON");
