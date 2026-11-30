@@ -12,22 +12,19 @@ type Waiter = {
   wake: () => void;
 };
 
-export function createWaiters() {
+export function createWaiters(isTokenCurrent: (tokenId: string) => boolean) {
   const pending = new Set<Waiter>();
+  const canDeliver = (waiter: Waiter) =>
+    !waiter.signal.aborted && isTokenCurrent(waiter.tokenId);
   return {
     pending,
-    isParked(sessionId: string, current: (tokenId: string) => boolean) {
+    isParked(sessionId: string) {
       for (const waiter of pending)
-        if (
-          waiter.session === sessionId &&
-          !waiter.signal.aborted &&
-          current(waiter.tokenId)
-        )
-          return true;
+        if (waiter.session === sessionId && canDeliver(waiter)) return true;
       return false;
     },
     wake(person: string, project: string, session?: string) {
-      let found = false;
+      let hasEligibleWaiter = false;
       for (const waiter of pending) {
         if (
           waiter.person !== person ||
@@ -37,9 +34,9 @@ export function createWaiters() {
         )
           continue;
         waiter.wake();
-        found = true;
+        hasEligibleWaiter ||= canDeliver(waiter);
       }
-      return found;
+      return hasEligibleWaiter;
     },
   };
 }

@@ -200,9 +200,7 @@ export async function decideHold(ctx: CoreContext, event: ChatActionEvent) {
         (target.projectId === undefined ||
           target.projectId === row.project_id) &&
         (at - target.lastSeenAt <= LIMITS.liveSessionMs ||
-          ctx.waiters.isParked(target.sessionId, (id) =>
-            ctx.store.credentials.isTokenCurrent(id),
-          ))
+          ctx.waiters.isParked(target.sessionId))
           ? targetId
           : undefined;
       let itemId = String(row.item_id);
