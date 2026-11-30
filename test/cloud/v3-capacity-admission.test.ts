@@ -2408,8 +2408,8 @@ function packedOverlayBytes(items: readonly Item[]) {
     size += directory(item);
     if (item[2] === null) continue;
     const length = Buffer.byteLength(item[2]);
-    // Replace both six-digit placeholders with their packed decimal widths.
-    size += String(offset).length + String(length).length - 12;
+    const packedDecimalWidth = String(offset).length + String(length).length;
+    size += packedDecimalWidth - 2 * 6;
     offset += length;
   }
   return size;
