@@ -674,7 +674,10 @@ function applyTyped(f: Fixture, image: Image, call: object) {
 }
 
 type Work = Record<string, number>;
-type Observer = (db: ReturnType<typeof dbOf>, counts: Work) => void;
+type Observer = (
+  db: ReturnType<typeof dbOf>,
+  counts: Work,
+) => { snapshot(): Work } | undefined;
 
 function workFixture(row: string, f: Fixture) {
   const observer = exported("observeV3Work");
@@ -683,7 +686,7 @@ function workFixture(row: string, f: Fixture) {
   const seal = f.seal();
   const admit = Project.admitLeaseRequest;
   const counts: Work = {};
-  (observer as Observer)(db, counts);
+  const observation = (observer as Observer)(db, counts);
   let substr = 0;
   const executeSql = f.storage.sql.exec.bind(f.storage.sql);
   f.storage.sql.exec = (statement, ...bindings) => {
@@ -692,6 +695,7 @@ function workFixture(row: string, f: Fixture) {
   };
   return {
     db,
+    snapshot: () => observation?.snapshot(),
     provision: () =>
       store.provisionV3(
         db,
@@ -738,13 +742,12 @@ function assertPass(counts: Work, phase: string, ...evaluations: number[]) {
 
 function assertLoadBound(
   counts: Work,
-  typedDecisions = 0,
   recordsAtStart = counts["records.start"] ?? 0,
 ) {
   const count = (key: string) => counts[key] ?? 0;
   expect(count("reads")).toBeLessThanOrEqual(
     recordsAtStart +
-      4 * (count("frames.ordinary") + typedDecisions) +
+      4 * (count("frames.ordinary") + count("decisions.typed")) +
       count("records.changed") +
       count("leases.activation") +
       count("leases.admission") +
@@ -760,18 +763,18 @@ function seedWorkHistory(f: Fixture, image: Image) {
 workTest(
   "P1 measures typed decision, append verification and warm publish",
   async (f, work, image) => {
-    const typedDecisions = 1;
     const { result, counts } = await work.measure(() =>
       applyTyped(f, image, calls.create.call),
     );
     expect(result.status).toBe(200);
     assertPass(counts, "append", 1);
     assertPass(counts, "publish", 1);
+    expect(counts["decisions.typed"]).toBe(1);
     expect(counts).toMatchObject({
       "frames.ordinary": 2,
-      "reads.missing.outcome": typedDecisions,
+      "reads.missing.outcome": 1,
     });
-    assertLoadBound(counts, typedDecisions);
+    assertLoadBound(counts);
   },
 );
 
@@ -1020,13 +1023,14 @@ for (const row of ["L1", "L2", "L3", "L4"]) {
       } else if (row === "L1") flood(0, 48);
       else {
         const { counts } = await work.measure(() => flood(0, 48));
-        assertLoadBound(counts, 48, 48);
+        expect(counts["decisions.typed"]).toBe(48);
+        assertLoadBound(counts, 48);
         expect(counts["reads.sql"] ?? 0).toBeLessThanOrEqual(624);
       }
       const { result, counts } = await work.measure(work.recover);
       assertPass(counts, "archived", 4);
       assertPass(counts, "tail", row === "L4" ? 89 : 48);
-      assertLoadBound(counts, 0, 48);
+      assertLoadBound(counts, 48);
       expect(counts["reads.sql"] ?? 0).toBeLessThanOrEqual(
         row === "L4" ? 436 : 240,
       );
@@ -1039,6 +1043,10 @@ workTest(
   "L1 distinguishes missing, tombstone and in-memory record reads",
   async (f, work, image) => {
     write(f, image, [record("deleted"), remove("r1", 2), record("live", "r2")]);
+    const snapshot = work.snapshot();
+    expect(snapshot).toBeDefined();
+    Object.freeze(Object.assign(snapshot ?? {}, { reads: 100 }));
+    expect(work.snapshot()?.reads).not.toBe(100);
     const { result, counts } = await work.measure(() =>
       ["r0", "r1", "r2"].map((key) =>
         store.readV3Value(work.db, image, "record", key),
