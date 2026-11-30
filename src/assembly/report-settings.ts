@@ -1,12 +1,16 @@
-import { isAbsolute, join } from "node:path";
-import { resolveIn } from "../adapters/fs/index.ts";
+import { isAbsolute } from "node:path";
+import { nodeConfigFiles, resolveIn } from "../adapters/fs/index.ts";
 import type { StateOwner } from "../core/state/index.ts";
 import { digest, refuse, type OwnerApproval } from "../core/trust/index.ts";
+import { getIn } from "../core/config/pointer.ts";
 import { ForgeFailure } from "../contract/failure.ts";
+import { jsonEqual } from "../contract/schema.ts";
 import { record } from "../surface/dispatch.ts";
 import { consumeOwnerApproval } from "./approval.ts";
 import { refuseUnsupportedProjectWrite } from "./cloud-authority.ts";
+import { createConfig, yamlConfigCodec } from "./config.ts";
 import { PROJECT_ID_PATTERN, readProjectManifest } from "./project-manifest.ts";
+import { idPrefixObservation } from "./providers.ts";
 import { REPORT_ACTOR } from "./reports.ts";
 import { LocalState } from "./state.ts";
 
@@ -62,15 +66,14 @@ function trackerPin(value: unknown): TrackerPin | undefined {
 }
 
 export function readReportSettings(value: unknown): Settings {
-  const fields = record(value);
-  const tracker = trackerPin(fields?.tracker);
-  const links = record(fields?.links);
-  const level = fields?.level;
+  const { level, tracker: rawTracker, links: rawLinks } = record(value) ?? {};
+  const tracker = trackerPin(rawTracker);
+  const links = record(rawLinks);
   if (
     (level === "local" || level === "debug") &&
     links &&
     (tracker !== undefined ||
-      (fields?.tracker === undefined && Object.keys(links).length === 0)) &&
+      (rawTracker === undefined && Object.keys(links).length === 0)) &&
     Object.entries(links).every(
       ([key, val]) => FINGERPRINT.test(key) && isIssueId(val),
     )
@@ -81,6 +84,33 @@ export function readReportSettings(value: unknown): Settings {
       links: links as Settings["links"],
     };
   return { level: "local", links: {} };
+}
+
+async function acceptsCurrentPrefix(
+  root: string,
+  prefix: string,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  const shown = createConfig({
+    files: nodeConfigFiles(root),
+    codec: yamlConfigCodec,
+    clock: { now: Date.now },
+    detect: () => [],
+    builtinSource: (name) =>
+      name === "work" ? { builtin: "forge/work" } : undefined,
+  }).show();
+  for (const { name, source, enabled } of shown.instances) {
+    if (!enabled || !("builtin" in source) || source.builtin !== "forge/work")
+      continue;
+    const config = getIn(shown.effective, ["blocks", name, "config"]);
+    const configured = record(config)?.idPrefix;
+    const observed =
+      configured === undefined && name === "work"
+        ? (await idPrefixObservation(root, root, undefined, signal))[0]?.value
+        : undefined;
+    if (prefix === (configured ?? observed ?? "work")) return true;
+  }
+  return false;
 }
 
 async function resolveTracker(
@@ -100,11 +130,7 @@ async function resolveTracker(
       refuse("INPUT_CONFLICT", "The registered tracker root changed.");
     refuseUnsupportedProjectWrite(root, home, root);
     const state = new LocalState(
-      join(root, ".forge", "state.sqlite"),
-      undefined,
-      undefined,
-      undefined,
-      root,
+      resolveIn(root, ".forge/state.sqlite", "refuse"),
     );
     try {
       const owner = await state.open(false, signal);
@@ -113,6 +139,7 @@ async function resolveTracker(
       );
       const manifest = readProjectManifest(root);
       if (
+        !owner ||
         identity?.id !== storeId ||
         (identity.projectId !== undefined &&
           identity.projectId !== manifest?.id)
@@ -121,8 +148,16 @@ async function resolveTracker(
       if (issue !== undefined) {
         const [, prefix, sequence] = ISSUE.exec(issue)!;
         const id = `work-${sequence}`;
-        const item = record(owner?.get("forge/work", `issue:${id}`)?.value);
-        if (item?.id !== id || (item.prefix ?? "work") !== prefix)
+        const item = record(owner.get("forge/work", `issue:${id}`)?.value);
+        const history =
+          item?.id === id ? owner.list("forge/work", "issue:") : [];
+        const minted = history.some(
+          ({ value }) => (record(value)?.prefix ?? "work") === prefix,
+        );
+        if (
+          item?.id !== id ||
+          (!minted && !(await acceptsCurrentPrefix(root, prefix!, signal)))
+        )
           refuse(
             "NOT_FOUND",
             "The issue was not found in the registered tracker.",
@@ -142,11 +177,7 @@ async function resolveTracker(
 }
 
 function requireSamePin(actual: TrackerPin, expected: TrackerPin): void {
-  if (
-    actual.root !== expected.root ||
-    actual.storeId !== expected.storeId ||
-    actual.projectId !== expected.projectId
-  )
+  if (!jsonEqual(actual, expected))
     refuse("INPUT_CONFLICT", "The pinned tracker identity changed.");
 }
 
@@ -168,8 +199,7 @@ export async function prepareReportSettings(
   home: string | undefined,
   signal?: AbortSignal,
 ): Promise<PreparedSettings> {
-  const { level, fingerprint, issue } = input;
-  const requestedTracker = input.tracker;
+  const { level, fingerprint, issue, tracker: requestedTracker } = input;
   if ((fingerprint === undefined) !== (issue === undefined))
     refuse(
       "INPUT_INVALID",
