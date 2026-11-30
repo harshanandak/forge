@@ -1,5 +1,10 @@
 # Forge Hub
 
+## Connect a client
+
+The [client guide](docs/clients.md) covers Claude Code SessionStart and
+PreToolUse, MCP setup for Codex and OpenCode, CLI messages and session recovery.
+
 ## Running the service
 
 `forge-hub serve` runs the hub until it receives SIGTERM or SIGINT, then exits

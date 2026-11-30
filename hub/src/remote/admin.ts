@@ -9,7 +9,9 @@ import type { AdminDeps } from "../contract/runtime.ts";
 import { sameObject } from "../core/protect.ts";
 import { hashSecret } from "./auth.ts";
 
-function flags<T extends string>(...names: T[]) {
+export function flags<T extends string>(
+  ...names: T[]
+): Record<T, { type: "string" }> {
   return Object.fromEntries(
     names.map((name) => [name, { type: "string" }]),
   ) as Record<T, { type: "string" }>;
@@ -26,7 +28,7 @@ function refuse(reason: string, status = 1) {
   process.stderr.write(reason + "\n");
   return status;
 }
-const usage = () =>
+export const usage = (): number =>
   refuse("usage: forge-hub token|host create|revoke, inbox, send", 2);
 
 async function exists(path: string) {

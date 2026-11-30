@@ -5,6 +5,11 @@ import { hasSecretPattern } from "../../src/contract/errors.ts";
 import { TOKEN_PREFIX } from "../../src/contract/ids.ts";
 import type { ToolEnvelope } from "../../src/contract/mcp.ts";
 
+import { createHubCore } from "../../src/core/index.ts";
+import { createRemoteHandler, hashSecret } from "../../src/remote/index.ts";
+import type { BaseFixture } from "../core/base-fixture.ts";
+import { a, onFixtureCleanup } from "../core/fixture.ts";
+
 export const token = TOKEN_PREFIX + "a".repeat(43);
 export const eras = ["2025-11-25", "2026-07-28"] as const;
 export type Era = (typeof eras)[number];
@@ -131,4 +136,32 @@ export async function negotiate(
     ? { protocolVersion: era }
     : { supportedVersions: [era] };
   expect(await json(response)).toMatchObject({ result });
+}
+
+export function result<T>(body: Awaited<ReturnType<typeof tool>>): T {
+  expect(body.ok).toBe(true);
+  if (!body.ok) throw new Error(body.error.code);
+  return body.result as T;
+}
+
+type Send = (
+  method: string,
+  params?: Record<string, unknown>,
+) => Promise<Response>;
+export const tools = (send: Send) => async (name: string, args: object) =>
+  tool(await send("tools/call", { name, arguments: args }));
+
+export function fixtureRemote(f: BaseFixture, era: Era = eras[1]) {
+  const core = createHubCore(f.deps);
+  const remote = createRemoteHandler({ ...f, core });
+  onFixtureCleanup(async () => {
+    await remote.close();
+    await core.close();
+  });
+  expect(
+    core.createToken(a.personId, "fixture", hashSecret(token)),
+  ).toBeDefined();
+  const send: Send = (method, params) =>
+    remote.handle(rpc(method, params, era));
+  return { core, remote, send, call: tools(send) };
 }

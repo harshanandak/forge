@@ -32,13 +32,12 @@ function run(args: string[], config: string, cwd?: string) {
   return { status, stdout, stderr };
 }
 
-async function workspace() {
+async function workspace(messages = false) {
   const f = await fixture({
     chat: { adapter: "off" },
     slack: { mode: "off", buttons: false },
     hooks: { enabled: true },
-    people: [a],
-    projects: [],
+    ...(messages ? {} : { people: [a], projects: [] }),
     doorbells: [],
   });
   const settings = join(f.config.dataDir, "-");
@@ -180,3 +179,67 @@ ConvertTo-Json -InputObject $denied -Compress
   expect(denied).toBe(true);
   expect(existsSync(path)).toBe(false);
 });
+
+const forms = [
+  ["ambient", [], 1],
+  ["separate", ["--config", "-"], 0],
+  ["inline", ["--config=-"], 0],
+  ["invalid", [], -1],
+] as const;
+
+test.each(forms)(
+  "H23 messages use the selected store for %s",
+  async (_form, flags, selected) => {
+    const wanted = await workspace(true);
+    const ambient = await workspace(true);
+    const execute = (args: string[]) =>
+      run(args, ambient.settings, wanted.config.dataDir);
+    const common = ["--person", a.personId, "--project", "prj_one"];
+    const inbox = ["inbox", ...common];
+    const message = join(wanted.config.dataDir, "message");
+    await fs.writeFile(message, "Selected store");
+    const send = (id: string) => [
+      "send",
+      ...common,
+      "--session",
+      id,
+      "--to",
+      a.personId,
+      "--file",
+      message,
+    ];
+    const rows = (table: string) =>
+      [wanted, ambient].map(({ db }) =>
+        db.prepare("SELECT * FROM " + table).all(),
+      );
+    const snapshot = () => ["sessions", "inbox_items"].map(rows);
+    if (selected < 0) {
+      const before = snapshot();
+      const invalid = [
+        ["--config"],
+        ["--config="],
+        ["--config", ""],
+        ["--config", "-", "--config", "-"],
+        ["--config=-", "--config", "-"],
+      ];
+      for (const extra of invalid)
+        for (const args of [inbox, send("ses_unknown")])
+          expect(execute([...args, ...extra]).status).toBe(2);
+      expect(snapshot()).toEqual(before);
+      return;
+    }
+    const opened = execute([...inbox, ...flags]);
+    expect(opened.status).toBe(0);
+    const parsed = JSON.parse(opened.stdout) as {
+      result: { sessionId: string };
+    };
+    const { sessionId } = parsed.result;
+    expect(execute([...send(sessionId), ...flags]).status).toBe(0);
+    expect(rows("sessions")[selected]).toMatchObject([
+      { session_id: sessionId },
+    ]);
+    const item = { kind: "cli_message", text: "Selected store" };
+    expect(rows("inbox_items")[selected]).toMatchObject([item]);
+    expect(snapshot().map((stores) => stores[1 - selected])).toEqual([[], []]);
+  },
+);
