@@ -39,6 +39,7 @@ const scenario = JSON.parse(
 };
 const { context, pr, generation, bucket } = scenario;
 const fault = scenario.fault.replace(/^close-/, "");
+const interruption = new AbortController();
 const { issue, workspace, head, branch } = context;
 const checkoutBin =
   fault === "other-gh" ? join(root, "foreign", "bin") : join(repo, ".git");
@@ -304,9 +305,17 @@ function observeProcess(adapter: typeof processAdapter) {
             emit("checkout-gh", options.env.GH_TOKEN !== undefined);
           if (
             executable.path === checkoutGh ||
-            (executable.path === installedGh &&
+            ((executable.path === installedGh || fault === "shared-git-gh") &&
               (argv[0] === "api" || argv[0] === "pr"))
           ) {
+            const cancelled =
+              fault === "interrupted-gate" && argv[1] === "view";
+            if (cancelled) {
+              expect(options.env.GH_CONFIG_DIR).toContain(
+                "private-gh-fixture-dir",
+              );
+              queueMicrotask(() => interruption.abort());
+            }
             const authenticated =
               fault !== "config-dir-auth" ||
               (options.env.GH_CONFIG_DIR === join(root, "gh-auth") &&
@@ -318,10 +327,10 @@ function observeProcess(adapter: typeof processAdapter) {
               typeof result === "string" ? result : JSON.stringify(result);
             return {
               stdout,
-              stderr: "",
+              stderr: cancelled ? (options.env.GH_CONFIG_DIR ?? "") : "",
               durationMs: 1,
-              exitCode: authenticated ? 0 : 1,
-              signal: null,
+              exitCode: cancelled ? null : authenticated ? 0 : 1,
+              signal: cancelled ? "SIGTERM" : null,
               timedOut: false,
               truncated: false,
             };
@@ -332,9 +341,15 @@ function observeProcess(adapter: typeof processAdapter) {
             if (argv.includes("push")) emit("forbidden");
             emit("git", argv.some((a) => a === "status") ? "status" : "read");
             if (options.env.GH_CONFIG_DIR !== undefined) emit("git-config");
+            if (fault === "shared-git-gh" && options.env.GH_REPO !== undefined)
+              emit("git-repo");
           }
           return port.run(...args);
         },
+        ...(fault === "shared-git-gh" && {
+          resolve: (name: string, env: Record<string, string>) =>
+            port.resolve(name === "gh" ? "git" : name, env),
+        }),
       };
     },
   };
@@ -383,7 +398,10 @@ await mock.module(dispatchUrl, () => ({
       });
       emit("opponent", result);
     }
+    const interrupt = fault === "interrupted-gate" && op === "check.gate";
+    if (interrupt) args[3] = { ...options, signal: interruption.signal };
     const response = await dispatch(...args);
+    if (interrupt) emit("interrupted-native", response);
     if (transition && response.ok) {
       phase = transition;
       emit("committed", record(response.result)?.revision);

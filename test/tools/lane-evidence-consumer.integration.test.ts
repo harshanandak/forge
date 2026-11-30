@@ -643,6 +643,34 @@ test("ci-observe does not retry a lost CAS race on a positive revision", async (
 
 const setupGate = (budgets?: object) => setup(budgets, undefined, true);
 
+test("interrupted gate omits the GitHub configuration directory from diagnostics", async () => {
+  const f = setupGate();
+  const marker = "private-gh-fixture-dir";
+  const out = await f.run("interrupted-gate", "pass", undefined, {
+    GH_CONFIG_DIR: join(f.cli.repo, "..", marker),
+  });
+  refused(out, "gate", "INVOCATION_CANCELLED", "reconcile-pending");
+  const native = out.data("interrupted-native");
+  expect(native).toMatchObject([{ error: { code: "INVOCATION_CANCELLED" } }]);
+  expect(JSON.stringify(native)).toContain('"processes"');
+  const evidence = f.show().evidence;
+  expect(evidence).toMatchObject({ value: { phase: "reserved" } });
+  expect(
+    JSON.stringify([native, out.result, out.stderr, evidence]),
+  ).not.toContain(marker);
+});
+
+test("gate does not pass GitHub environment to an executable also resolved as Git", async () => {
+  const f = setupGate();
+  f.receipt();
+  const out = await f.run("shared-git-gh", "pass", undefined, {
+    GH_CONFIG_DIR: join(f.cli.repo, "..", "gh-auth"),
+  });
+  expect(out.data("native-gate")).toMatchObject([{ verdict: "PASS" }]);
+  expect(out.data("git-config")).toEqual([]);
+  expect(out.data("git-repo")).toEqual([]);
+});
+
 test("gate preserves GitHub authentication from the configuration directory alone", async () => {
   const f = setupGate();
   f.receipt();
