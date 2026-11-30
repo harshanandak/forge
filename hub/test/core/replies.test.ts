@@ -623,24 +623,28 @@ test(
   timeout,
 );
 
+function gatedStop(f: ReplyFixture, outcome: "refused" | "confirmed") {
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const post = f.chat.postText.bind(f.chat);
+  f.chat.postText = async (...args) => {
+    if (String(args[1]).includes("Answer from Stop.")) {
+      entered.resolve();
+      await release.promise;
+      if (outcome === "refused")
+        f.chat.nextWrite = { kind: "refused", retryAfterMs: 1_000 };
+    }
+    return post(...args);
+  };
+  return { entered, release, stop: f.stop("Answer from Stop.") };
+}
+
 test.each(["refused", "confirmed"] as const)(
   "T3 records a final result while Stop owns the claim (%s)",
   async (outcome) => {
     const f = await setup();
     await f.owe("question claimed by Stop");
-    const entered = Promise.withResolvers<void>();
-    const release = Promise.withResolvers<void>();
-    const post = f.chat.postText.bind(f.chat);
-    f.chat.postText = async (...args) => {
-      if (String(args[1]).includes("Answer from Stop.")) {
-        entered.resolve();
-        await release.promise;
-        if (outcome === "refused")
-          f.chat.nextWrite = { kind: "refused", retryAfterMs: 1_000 };
-      }
-      return post(...args);
-    };
-    const stop = f.stop("Answer from Stop.");
+    const { entered, release, stop } = gatedStop(f, outcome);
     const d = f.reset();
     let draining: Promise<void> | undefined;
     try {
@@ -1309,6 +1313,88 @@ test.each(["auth", "snapshot", "startup reconciliation"] as const)(
       await close();
     }
     expect(scheduler.tick).toBeUndefined();
+  },
+  timeout,
+);
+
+test.each(["refused", "confirmed"] as const)(
+  "T3 checks for owed work after a snapshot interrupts a drain waiting on Stop (%s)",
+  async (outcome) => {
+    const f = await setup();
+    await f.owe("question claimed by Stop");
+    const { entered, release, stop } = gatedStop(f, outcome);
+    let close: (() => Promise<void>) | undefined;
+    try {
+      expect(
+        await Promise.race([
+          entered.promise.then(() => "entered"),
+          stop.then(() => "settled"),
+        ]),
+      ).toBe("entered");
+      close = startT3Readers(f.context, {
+        source,
+        async subscribe(_thread, _after, _signal, receive) {
+          await receive(item(1, "snapshot-race", "Answer from T3."));
+          await Promise.all([
+            receive(terminal(2, "snapshot-race")),
+            receive({ kind: "snapshot", sequence: 90 }),
+          ]);
+        },
+      });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(f.reset().paused()).toBe(true);
+      expect(f.states()).toEqual(["pending"]);
+      expect(f.dms).toEqual([]);
+      release.resolve();
+      const result = await stop;
+      if (outcome === "refused") expect(refusal(result).retry).toBe("safe");
+      else expect(value(result)).toEqual({ result: "posted" });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(f.dms.map(([userId]) => userId)).toEqual(
+        outcome === "refused" ? [slackA] : [],
+      );
+      if (outcome === "refused")
+        expect(f.dms[0]?.[1]).toMatch(/replay unavailable/i);
+      expect(f.answered()).toEqual([outcome === "refused" ? 0 : 1]);
+      expect(f.states()).toEqual(["pending"]);
+      expect(f.reset().cursor()).toBe(2);
+      expect(f.posts()).toHaveLength(outcome === "refused" ? 0 : 1);
+    } finally {
+      release.resolve();
+      await stop;
+      await close?.();
+    }
+  },
+  timeout,
+);
+
+test.each([true, false])(
+  "T3 restores only an existing disconnect deadline before a subscription that never synchronizes (%s)",
+  async (existing) => {
+    const f = await setup();
+    if (existing) f.reset().notices.open("disconnect");
+    f.advance(120_000);
+    let subscriptions = 0;
+    const close = startT3Readers(f.context, {
+      source,
+      subscribe(_thread, _after, signal) {
+        subscriptions++;
+        return new Promise<void>((resolve) =>
+          signal.addEventListener("abort", () => resolve(), { once: true }),
+        );
+      },
+    });
+    try {
+      await new Promise<void>((resolve) => setTimeout(resolve, 25));
+      expect(subscriptions).toBe(1);
+      expect(f.dms.map(([userId]) => userId)).toEqual(existing ? [slackA] : []);
+      if (existing) expect(f.dms[0]?.[1]).toMatch(/disconnect/i);
+      expect(f.col("t3_incidents", "kind")).toEqual(
+        existing ? ["disconnect"] : [],
+      );
+    } finally {
+      await close();
+    }
   },
   timeout,
 );
