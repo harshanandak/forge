@@ -34,7 +34,7 @@ export interface ConsumeRequest {
 }
 
 export type EvidenceStep = Readonly<{
-  kind: "ci-observe" | "gate";
+  kind: "ci-observe" | "gate" | "reserve-fix";
   pr: string;
   address: PullRequestAddress;
   generation: number;
@@ -54,6 +54,7 @@ export type ConsumeResult =
       readonly observation: "ready" | "waiting" | "blocked";
     })
   | (EvidenceReference & { readonly status: "merge-ready" })
+  | (EvidenceReference & { readonly status: "fix-reserved" })
   | (EvidenceReference & {
       readonly status: "gate";
       readonly verdict: "FAIL" | "INCOMPLETE";
@@ -141,7 +142,11 @@ export function parseConsumeRequest(
   if (!revision(head)) return invalid("context.head");
   if (!digestId(digest)) return invalid("context.digest");
   if (!object(step)) return invalid("step");
-  if (step.kind === "ci-observe" || step.kind === "gate") {
+  if (
+    step.kind === "ci-observe" ||
+    step.kind === "gate" ||
+    step.kind === "reserve-fix"
+  ) {
     const { pr, generation } = step;
     if (unexpected(step, ["kind", "pr", "generation"]) !== undefined)
       return invalid("step");

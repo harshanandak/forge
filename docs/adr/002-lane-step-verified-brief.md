@@ -43,5 +43,30 @@ samples. Complete refusals settle as FAIL or INCOMPLETE. An unknown result
 leaves the reservation pending.
 The lead rechecks the exact head before its separate merge.
 
+`reserve-fix` takes the same verified context as the other evidence steps:
+
+```json
+{
+  "kind": "reserve-fix",
+  "pr": "https://github.com/example/project/pull/7",
+  "generation": 3
+}
+```
+
+Set this object as `step` in the consume request. This step prepares a fix
+intent for the pinned PR and head. The owner charges one action and one CI fix
+round at reserve, preserves the review count, and settles with `reserved`.
+After complete readback and fresh authority samples, the consumer returns
+`fix-reserved` with the PR URL, head, reservation number and evidence
+revision. These fields describe the accepted intent. Dispatch has its own
+admission and must verify current authority and the pinned head. CI failure
+is outside the meaning of this result.
+
+A pending reservation requires reconciliation even across processes or lease
+generations. After a known settlement, another explicit request reserves and
+charges a new round if budgets permit. Changes to the PR, local checkout or
+lease discovered after settlement withhold the handback and preserve the
+accepted record.
+
 Run `bun run build` before using these actions from a source checkout. They
 load the built native assembly and its packaged block entries.
