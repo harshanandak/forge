@@ -382,9 +382,10 @@ const complete = [
   ...[
     "ubuntu-latest, Node 24, shard 1/2",
     "ubuntu-latest, Node 24, tests, shard 2/2",
-    "windows-latest, Node 24, tests, shard 1/3",
-    "windows-latest, Node 24, tests, shard 2/3",
-    "windows-latest, Node 24, tests, shard 3/3",
+    "windows-latest, Node 24, tests, shard 1/4",
+    "windows-latest, Node 24, tests, shard 2/4",
+    "windows-latest, Node 24, tests, shard 3/4",
+    "windows-latest, Node 24, tests, shard 4/4",
   ].map((leg) => named(`Verify (${leg})`)),
   ...verifyMainNames.map(named),
   ...[node26Name, speedMainName].map((name) => ({ ...skipped, name })),

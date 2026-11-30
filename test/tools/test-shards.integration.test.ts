@@ -441,7 +441,7 @@ function coverShards(count: number) {
     rmSync(work, { recursive: true, force: true });
   }
 }
-test.each([2, 3])(
+test.each([2, 3, 4])(
   "%i shards cover every suite file exactly once",
   coverShards,
   120_000,
@@ -536,10 +536,18 @@ test("Windows admission uses the guarded paths and Node 26 verify runs after PRs
     ...mainOnly.strategy!.matrix.include,
   ];
   const windows24 = fullMatrix.filter((leg) => leg.os === "windows-latest");
-  expect(windows24).toHaveLength(4);
-  expect(windows24.every((leg) => leg.node === "24")).toBe(true);
+  expect(windows24).toEqual([
+    { os: "windows-latest", node: "24", suite: "tests", shard: "1/4" },
+    { os: "windows-latest", node: "24", suite: "tests", shard: "2/4" },
+    { os: "windows-latest", node: "24", suite: "tests", shard: "3/4" },
+    { os: "windows-latest", node: "24", suite: "tests", shard: "4/4" },
+    { os: "windows-latest", node: "24", suite: "pack" },
+  ]);
   expect(node26.strategy!.matrix.include).toEqual([
-    ...windows24.map((leg) => ({ ...leg, node: "26" })),
+    { os: "windows-latest", node: "26", suite: "tests", shard: "1/3" },
+    { os: "windows-latest", node: "26", suite: "tests", shard: "2/3" },
+    { os: "windows-latest", node: "26", suite: "tests", shard: "3/3" },
+    { os: "windows-latest", node: "26", suite: "pack" },
     { os: "macos-latest", node: "26", suite: "pack" },
   ]);
   expect(

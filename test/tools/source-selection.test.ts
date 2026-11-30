@@ -60,7 +60,7 @@ test("source legs preserve every file and both majors cover every Node-sensitive
   const { files: timings } = JSON.parse(
     readFileSync("test/timings.json", "utf8"),
   ) as { files: Record<string, number> };
-  for (const count of [1, 3]) {
+  for (const count of [1, 2, 3, 4]) {
     const legs = ["24", "26"].map((major) =>
       assignShards(selectSourceFiles(files, major), timings, count).flat(),
     );
