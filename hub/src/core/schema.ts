@@ -1,7 +1,7 @@
 import { CHAT_STATE_DDL } from "../contract/chat-state.ts";
 import type { HubDb } from "../contract/runtime.ts";
 
-export const CURRENT_SCHEMA_VERSION = 4;
+export const CURRENT_SCHEMA_VERSION = 5;
 const adapterColumn =
   "adapter text not null default 'slack' check (adapter in ('slack','telegram'))";
 
@@ -322,9 +322,23 @@ create table t3_outbox (
 );
 `;
 
+const t3IncidentSchema = `
+alter table t3_candidates add column live_seen_at integer;
+alter table t3_outbox add column notice_state text not null default 'pending';
+alter table t3_outbox add column notice_retry_at integer not null default 0;
+create table t3_incidents (
+  id integer primary key autoincrement,
+  source_instance text not null, thread_id text not null, kind text not null,
+  opened_at integer not null, notice_state text not null default 'pending',
+  notice_retry_at integer not null default 0,
+  requested_cursor integer, snapshot_sequence integer,
+  unique (source_instance, thread_id, kind)
+);
+`;
+
 export function readSchemaVersion(
   db: Pick<HubDb, "prepare">,
-): 0 | 1 | 2 | 3 | 4 {
+): 0 | 1 | 2 | 3 | 4 | 5 {
   const objects = db
     .prepare(
       "SELECT type || ':' || name AS key FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'",
@@ -338,12 +352,20 @@ export function readSchemaVersion(
     .prepare("SELECT value FROM meta WHERE key = 'schema_version'")
     .get()?.value;
   const current = String(CURRENT_SCHEMA_VERSION);
-  if (value !== "1" && value !== "2" && value !== "3" && value !== current)
+  if (
+    value !== "1" &&
+    value !== "2" &&
+    value !== "3" &&
+    value !== "4" &&
+    value !== current
+  )
     throw new Error("Unsupported hub database schema version");
   const objectPattern = /^create (?:unique )?(table|index) (\w+)\b/gm;
   const definitions = [schema, ...CHAT_STATE_DDL];
-  if (value === "3" || value === current) definitions.push(holdSchema);
-  if (value === current) definitions.push(t3Schema);
+  if (value === "3" || value === "4" || value === current)
+    definitions.push(holdSchema);
+  if (value === "4" || value === current) definitions.push(t3Schema);
+  if (value === current) definitions.push(t3IncidentSchema);
   for (const ddl of definitions)
     for (const [, type, name] of ddl.matchAll(objectPattern))
       if (!present.has(`${type}:${name}`))
@@ -354,7 +376,9 @@ export function readSchemaVersion(
       ? 2
       : value === "3"
         ? 3
-        : CURRENT_SCHEMA_VERSION;
+        : value === "4"
+          ? 4
+          : CURRENT_SCHEMA_VERSION;
 }
 
 export function schemaVersion(db: Pick<HubDb, "prepare">): 0 | 1 {
@@ -441,7 +465,8 @@ export function migrate(db: HubDb): void {
       } else if (version < 3) {
         upgradeV2(db);
       }
-      db.exec(t3Schema);
+      if (version < 4) db.exec(t3Schema);
+      db.exec(t3IncidentSchema);
       db.prepare(
         "INSERT INTO meta (key, value) VALUES ('schema_version', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
       ).run(String(CURRENT_SCHEMA_VERSION));

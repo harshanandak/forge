@@ -329,14 +329,29 @@ create table t3_outbox (
 );
 `;
 
+const t3IncidentSchema = `
+alter table t3_candidates add column live_seen_at integer;
+alter table t3_outbox add column notice_state text not null default 'pending';
+alter table t3_outbox add column notice_retry_at integer not null default 0;
+create table t3_incidents (
+  id integer primary key autoincrement,
+  source_instance text not null, thread_id text not null, kind text not null,
+  opened_at integer not null, notice_state text not null default 'pending',
+  notice_retry_at integer not null default 0,
+  requested_cursor integer, snapshot_sequence integer,
+  unique (source_instance, thread_id, kind)
+);
+`;
+
 export function createTestSchema(
   db: Pick<HubDb, "exec">,
-  version: 1 | 2 | 3 | 4 = 1,
+  version: 1 | 2 | 3 | 4 | 5 = 1,
 ): void {
   db.exec("PRAGMA foreign_keys=ON");
   db.exec(version === 1 ? hubDdl : version === 2 ? hubDdlV2 : hubDdlV3);
   for (const sql of CHAT_STATE_DDL) db.exec(sql);
-  if (version === 4) db.exec(t3Ddl);
+  if (version >= 4) db.exec(t3Ddl);
+  if (version === 5) db.exec(t3IncidentSchema);
   db.exec(
     `INSERT INTO meta (key, value) VALUES ('schema_version', '${version}')`,
   );

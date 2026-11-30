@@ -1,11 +1,12 @@
 import { hasSecretPattern } from "../contract/errors.ts";
 import { LIMITS } from "../contract/mcp.ts";
 import type { DoorbellConfig } from "../contract/runtime.ts";
-import type { T3Change, T3Reader } from "../contract/t3.ts";
+import type { T3Change, T3Fault, T3Reader } from "../contract/t3.ts";
 import { unresolvedAgentPost } from "./agent-posts.ts";
 import type { CoreContext } from "./core.ts";
 import { createOwed } from "./owed.ts";
 import { createHostReply } from "./reply.ts";
+import { createT3Notices } from "./t3-notices.ts";
 import { str } from "./thread.ts";
 
 const held =
@@ -19,43 +20,57 @@ export function createT3Delivery(
   bell: DoorbellConfig,
   source: string,
 ) {
-  const { db, people } = ctx.deps;
+  const { db, now, people } = ctx.deps;
   const { tx, guards } = ctx.store;
   const { personId, projectId, frontThreadId } = bell;
   const key = [JSON.stringify([source, personId, projectId]), frontThreadId];
   const person = people.byPersonId(personId);
+  const notices = createT3Notices(ctx, key, person?.slackUserId);
+  const stopItems = () =>
+    JSON.stringify(
+      Array.from(ctx.stopClaims.values()).flatMap(({ items }) => items),
+    );
   const owed = createOwed(db);
   const unresolved = unresolvedAgentPost(db);
   const atCursor = db.prepare(`SELECT sequence FROM t3_cursor WHERE ${scope}`);
   const cursor = () => Number(atCursor.get(...key)?.sequence ?? 0);
   const advance = db.prepare(`INSERT INTO t3_cursor VALUES (?,?,?)
     ON CONFLICT(source_instance,thread_id) DO UPDATE SET sequence=excluded.sequence`);
+  const matchingOwed = `FROM reply_owed r JOIN sessions s USING (session_id)
+    JOIN conversations c ON r.conversation_id=c.conversation_id AND r.session_id=c.session_id
+    CROSS JOIN input
+    WHERE s.person_id=person AND s.thread_id=thread AND c.person_id=person
+      AND (r.answered=0 OR r.item_id IN (SELECT value FROM json_each(stop_items)))
+      AND (s.project_id IS NULL OR s.project_id=project)
+      AND (c.project_id=project OR (c.project_id IS NULL AND s.project_id=project))`;
+  const hasOwed =
+    db.prepare(`WITH input(thread,person,project,stop_items) AS (VALUES (?,?,?,?))
+    SELECT 1 ${matchingOwed} LIMIT 1`);
   const record = db.prepare(`WITH
-    input(source,thread,run,completed,person,project,cutoff) AS (VALUES (?,?,?,?,?,?,?)),
-    answer(text) AS (SELECT coalesce((SELECT text FROM t3_candidates, input
+    input(source,thread,run,completed,person,project,cutoff,stop_items) AS (VALUES (?,?,?,?,?,?,?,?)),
+    answer AS (SELECT text, live_seen_at FROM t3_candidates, input
       WHERE source_instance=source AND thread_id=thread AND run_id=run AND completed
-        AND text<>'' ORDER BY final DESC, ordinal DESC, rowid DESC LIMIT 1),'')),
+        AND text<>'' ORDER BY final DESC, ordinal DESC, rowid DESC LIMIT 1),
     origins AS (SELECT c.conversation_id, c.chat_thread_id, s.session_id,
       json_group_array(r.item_id) AS items, count(*) OVER () AS total
-      FROM reply_owed r JOIN sessions s USING (session_id)
-      JOIN conversations c ON r.conversation_id=c.conversation_id AND r.session_id=c.session_id
-      CROSS JOIN input CROSS JOIN answer
-      WHERE text<>'' AND s.person_id=person AND s.thread_id=thread AND c.person_id=person
-        AND r.answered=0 AND (s.project_id IS NULL OR s.project_id=project)
-        AND (c.project_id=project OR (c.project_id IS NULL AND s.project_id=project))
-        AND r.created_at<=cutoff GROUP BY c.conversation_id LIMIT 1)
+      ${matchingOwed}
+      AND r.created_at<=max(cutoff, coalesce((SELECT live_seen_at FROM answer), cutoff))
+      AND EXISTS (SELECT 1 FROM answer)
+      GROUP BY c.conversation_id LIMIT 1)
     INSERT INTO t3_outbox
     (source_instance,thread_id,run_id,destination,session_id,chat_thread,text,state,items)
     SELECT source,thread,run,CASE WHEN total=1 THEN conversation_id ELSE '' END,
-      session_id,chat_thread_id,text,CASE WHEN text='' THEN 'no_text' WHEN total=1 THEN 'pending'
-      WHEN total>1 THEN 'ambiguous_origin' ELSE 'no_origin' END,items
-    FROM input CROSS JOIN answer LEFT JOIN origins ON true WHERE true
+      session_id,chat_thread_id,coalesce(answer.text,''),CASE WHEN answer.text IS NULL THEN 'no_text'
+      WHEN total=1 THEN 'pending' WHEN total>1 THEN 'ambiguous_origin' ELSE 'no_origin' END,items
+    FROM input LEFT JOIN answer ON true LEFT JOIN origins ON true WHERE true
     ON CONFLICT DO NOTHING`);
   const hasRun = db.prepare(`SELECT 1 FROM t3_outbox WHERE ${runScope}`);
   const clear = db.prepare(`DELETE FROM t3_candidates WHERE ${runScope}`);
-  const save = db.prepare(`INSERT INTO t3_candidates VALUES (?,?,?,?,?,?,?)
-    ON CONFLICT(source_instance,thread_id,run_id,item_id)
-    DO UPDATE SET final=excluded.final, ordinal=excluded.ordinal, text=excluded.text`);
+  const save = db.prepare(`INSERT INTO t3_candidates
+    (source_instance,thread_id,run_id,item_id,final,ordinal,text,live_seen_at) VALUES (?,?,?,?,?,?,?,?)
+    ON CONFLICT(source_instance,thread_id,run_id,item_id) DO UPDATE SET
+      final=excluded.final, ordinal=excluded.ordinal, text=excluded.text,
+      live_seen_at=coalesce(t3_candidates.live_seen_at,excluded.live_seen_at)`);
   const state = db.prepare("UPDATE t3_outbox SET state=? WHERE rowid=?");
   const claimRow = db.prepare(
     "UPDATE t3_outbox SET state='posting' WHERE rowid=? AND state='pending'",
@@ -63,6 +78,13 @@ export function createT3Delivery(
   const pending = db.prepare(`SELECT rowid AS id,* FROM t3_outbox WHERE ${scope}
     AND state='pending' ORDER BY rowid`);
 
+  let live = false;
+  let requestedCursor = cursor();
+  function beginReplay() {
+    live = false;
+    requestedCursor = cursor();
+    return requestedCursor;
+  }
   function candidate(run: string, payload: Readonly<Record<string, unknown>>) {
     const { id, status, streaming, delivery, phase, ordinal } = payload;
     if (typeof id !== "string" || hasSecretPattern(id)) return;
@@ -85,12 +107,28 @@ export function createT3Delivery(
       typeof ordinal === "number" && Number.isSafeInteger(ordinal)
         ? ordinal
         : 0;
-    save.run(...key, run, id, Number(final), order, text);
+    save.run(
+      ...key,
+      run,
+      id,
+      Number(final),
+      order,
+      text,
+      live && text ? now() : null,
+    );
   }
 
   function accept(change: T3Change): void {
-    if (change.kind === "synchronized") return;
-    if (change.kind === "snapshot") throw new Error("T3 replay unavailable");
+    if (notices.paused()) return;
+    if (change.kind === "synchronized") {
+      live = true;
+      notices.connect();
+      return;
+    }
+    if (change.kind === "snapshot") {
+      notices.open("replay_unavailable", requestedCursor, change.sequence);
+      return;
+    }
     tx(() => {
       const prior = cursor();
       const seq = change.sequence;
@@ -114,7 +152,15 @@ export function createT3Delivery(
           terminal.test(payload.status)
         ) {
           const completed = Number(payload.status === "completed");
-          record.run(...key, run, completed, personId, projectId, at);
+          record.run(
+            ...key,
+            run,
+            completed,
+            personId,
+            projectId,
+            at,
+            stopItems(),
+          );
           clear.run(...key, run);
         }
       }
@@ -122,14 +168,17 @@ export function createT3Delivery(
     });
   }
 
-  async function postPending(): Promise<void> {
+  async function postRows(): Promise<void> {
     if (!person) return;
     for (const row of pending.all(...key)) {
       const id = Number(row.id);
       const sessionId = str(row.session_id);
       const conversationId = str(row.destination);
       const thread = str(row.chat_thread);
-      while (ctx.threadGates.has(thread)) await ctx.threadGates.get(thread);
+      const gate = () =>
+        ctx.stopClaims.get(thread)?.settled ?? ctx.threadGates.get(thread);
+      for (let waiting = gate(); waiting; waiting = gate()) await waiting;
+      if (notices.paused()) return;
       const claimed = tx(() => {
         if (!claimRow.run(id).changes) return;
         if (unresolved(sessionId, null)) {
@@ -162,63 +211,176 @@ export function createT3Delivery(
     }
   }
 
+  async function postPending(): Promise<void> {
+    if (!notices.paused()) await postRows();
+    else if (hasOwed.get(frontThreadId, personId, projectId, stopItems()))
+      await notices.alert("replay_unavailable");
+    await notices.reconcile();
+  }
+
   const abandoned = db.prepare(`UPDATE t3_outbox SET state='ambiguous'
     WHERE ${scope} AND state='posting'`);
-  return { cursor, accept, postPending, recover: () => abandoned.run(...key) };
+  return {
+    cursor,
+    beginReplay,
+    accept,
+    postPending,
+    notices,
+    paused: notices.paused,
+    recover: () => abandoned.run(...key),
+  };
+}
+
+const disconnectGrace = 120_000;
+
+function waitRetry(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const finish = () => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, ms);
+    signal.addEventListener("abort", finish, { once: true });
+  });
 }
 
 export function startT3Readers(
   ctx: CoreContext,
   reader: T3Reader,
+  delay = waitRetry,
+  scheduleNoticeRetry = (tick: () => Promise<void>) => {
+    const timer = setInterval(() => void tick(), 1_000);
+    return () => clearInterval(timer);
+  },
 ): () => Promise<void> {
   const controller = new AbortController();
   const { signal } = controller;
+  const { now, log } = ctx.deps;
+  const noticeRetries: ((signal: AbortSignal) => Promise<void>)[] = [];
 
   async function run(bell: DoorbellConfig) {
     const delivery = createT3Delivery(ctx, bell, reader.source);
+    const { notices } = delivery;
+    noticeRetries.push((signal) => notices.retryRefused(signal));
     delivery.recover();
-    ctx.deps.log.info("t3_reader_started");
+    log.info("t3_reader_started");
     let posting: Promise<void> | undefined;
+    let reconciling: Promise<void> | undefined;
     let retry: ReturnType<typeof setInterval> | undefined;
+    let grace: ReturnType<typeof setTimeout> | undefined;
+    let alerting: Promise<void> | undefined;
+    let backoff = 1_000;
     const drain = () =>
       (posting ??= delivery.postPending().finally(() => {
         posting = undefined;
       }));
+    const alertDisconnect = () =>
+      notices.alert("disconnect", now() - disconnectGrace);
+    const armGrace = (remaining: number) => {
+      grace ??= setTimeout(() => {
+        if (!signal.aborted)
+          alerting = alertDisconnect().catch(() =>
+            log.warn("t3_owner_alert_failed"),
+          );
+      }, remaining);
+    };
 
     try {
-      await reader.subscribe(
-        bell.frontThreadId,
-        delivery.cursor(),
-        signal,
-        async (change) => {
-          if (signal.aborted) return;
+      const startedOffline = notices.openedAt("disconnect");
+      if (startedOffline !== undefined && !delivery.paused())
+        armGrace(Math.max(0, startedOffline + disconnectGrace - now()));
+      while (!signal.aborted) {
+        if (delivery.paused()) {
+          await drain();
+          return;
+        }
+        reconciling ??= notices
+          .reconcile()
+          .catch(() => log.warn("t3_owner_alert_failed"))
+          .finally(() => {
+            reconciling = undefined;
+          });
+        const connection = new AbortController();
+        const connected = AbortSignal.any([signal, connection.signal]);
+        const receive = async (change: T3Change) => {
+          if (connected.aborted) return;
           delivery.accept(change);
+          if (delivery.paused()) {
+            connection.abort();
+            await posting;
+            await drain();
+            return;
+          }
+          if (change.kind === "synchronized") {
+            backoff = 1_000;
+            clearTimeout(grace);
+            grace = undefined;
+            retry ??= setInterval(() => {
+              void drain().catch(() => log.warn("t3_reply_drain_failed"));
+            }, 30_000);
+          }
           if (
             change.kind === "synchronized" ||
             (change.kind === "event" && change.event.type === "run.updated")
           )
             await drain();
-          if (change.kind === "synchronized" && !signal.aborted)
-            retry ??= setInterval(() => {
-              void drain().catch(() =>
-                ctx.deps.log.warn("t3_reply_drain_failed"),
-              );
-            }, 30_000);
-        },
-      );
+        };
+        let fault: T3Fault | void;
+        try {
+          fault = await reader.subscribe(
+            bell.frontThreadId,
+            delivery.beginReplay(),
+            connected,
+            receive,
+          );
+        } catch {
+          fault = "disconnect";
+        } finally {
+          connection.abort();
+          clearInterval(retry);
+          retry = undefined;
+          await posting;
+        }
+        if (signal.aborted || delivery.paused()) return;
+        if (fault === "auth" || fault === "protocol") {
+          notices.open(fault);
+          await notices.alert(fault);
+          return;
+        }
+        const opened = notices.open("disconnect");
+        const remaining = opened + disconnectGrace - now();
+        if (remaining > 0) armGrace(remaining);
+        else await alertDisconnect();
+        await delay(backoff, signal);
+        backoff = Math.min(backoff * 2, 300_000);
+      }
     } finally {
-      clearInterval(retry);
-      await posting;
+      clearTimeout(grace);
+      await Promise.all([alerting, reconciling]);
     }
   }
 
   const tasks = ctx.deps.config.doorbells.map((bell) =>
     run(bell).catch(() => {
-      if (!signal.aborted) ctx.deps.log.warn("t3_reader_failed");
+      if (!signal.aborted) log.warn("t3_reader_failed");
     }),
   );
+  let noticeWork: Promise<void[]> | undefined;
+  const stopNoticeRetry = scheduleNoticeRetry(async () => {
+    if (signal.aborted) return;
+    await (noticeWork ??= Promise.all(
+      noticeRetries.map((retry) =>
+        retry(signal).catch(() => log.warn("t3_owner_alert_failed")),
+      ),
+    ).finally(() => {
+      noticeWork = undefined;
+    }));
+  });
   return async () => {
     controller.abort();
-    await Promise.all(tasks);
+    stopNoticeRetry();
+    await Promise.all([...tasks, noticeWork]);
   };
 }

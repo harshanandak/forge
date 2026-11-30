@@ -1,8 +1,10 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
+import { createServer } from "node:http";
 import type { T3Change } from "../../src/contract/t3.ts";
 import { startT3Readers } from "../../src/core/replies.ts";
 import { baseFixture } from "../core/base-fixture.ts";
+import { slackA } from "../core/fakes.ts";
 import { createT3Reader, type T3Transport } from "../../src/remote/t3.ts";
 
 const timeout = 30_000;
@@ -31,7 +33,7 @@ class Socket extends EventTarget {
   }
 }
 
-function transport(ticketStatus = 200) {
+function transport(ticketStatus = 200, upgradeStatus = 101) {
   const requests: {
     method: string | undefined;
     path: string;
@@ -39,6 +41,7 @@ function transport(ticketStatus = 200) {
     redirect: RequestInit["redirect"];
   }[] = [];
   const opened = Promise.withResolvers<Socket>();
+  const probes: string[] = [];
   const script: T3Transport = {
     fetch: (url, init) => {
       requests.push({
@@ -61,13 +64,19 @@ function transport(ticketStatus = 200) {
       expect(url.searchParams.get("wsTicket") === ticket).toBe(true);
       const socket = new Socket();
       queueMicrotask(() => {
-        socket.dispatchEvent(new Event("open"));
+        socket.dispatchEvent(
+          new Event(upgradeStatus === 426 ? "error" : "open"),
+        );
         opened.resolve(socket);
       });
       return socket;
     },
+    probe: (url) => {
+      probes.push(url.pathname);
+      return Promise.resolve(upgradeStatus);
+    },
   };
-  return { script, requests, opened };
+  return { script, requests, opened, probes };
 }
 
 test(
@@ -294,6 +303,116 @@ test(
         },
       );
       expect(seen).toEqual([]);
+    }
+  },
+  timeout,
+);
+
+test.each([401, 403, 426] as const)(
+  "T3 alerts the configured Slack owner once and halts retrying across restarts (HTTP %s)",
+  async (status) => {
+    const f = await baseFixture();
+    const { sessionId } = f.bind();
+    await f.emit("still awaiting an answer");
+    expect(f.read(sessionId).items).toHaveLength(1);
+    const dms: [string, string][] = [];
+    const context = {
+      ...f.context,
+      chat: Object.assign(f.chat, {
+        postDirect(userId: string, text: string) {
+          dms.push([userId, text]);
+          return Promise.resolve();
+        },
+      }),
+    };
+    const wire = transport(status === 426 ? 200 : status, status);
+    const reader = createT3Reader(address, token, wire.script);
+    expect(reader).toBeDefined();
+    const retries: number[] = [];
+    for (const _restart of [1, 2]) {
+      const close = startT3Readers(context, reader!, (ms) => {
+        retries.push(ms);
+        return Promise.reject(
+          new Error("Fatal subscription attempted a retry"),
+        );
+      });
+      try {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      } finally {
+        await close();
+      }
+    }
+    const incident = status === 426 ? "protocol" : "auth";
+    expect(dms.map(([userId]) => userId)).toEqual([slackA]);
+    expect(dms[0]?.[1]).toMatch(status === 426 ? /protocol 2/i : /auth/i);
+    expect(f.col("t3_incidents", "kind")).toEqual([incident]);
+    expect(wire.requests).toHaveLength(2);
+    expect(wire.probes).toEqual(status === 426 ? ["/ws", "/ws"] : []);
+    expect(retries).toEqual([]);
+    expect(f.rows("t3_cursor")).toEqual([]);
+    expect(f.rows("t3_outbox")).toEqual([]);
+    expect(f.col("reply_owed", "answered")).toEqual([0]);
+    expect(f.posts()).toEqual([]);
+    const trace = JSON.stringify([f.logged, dms]);
+    expect(trace).not.toContain(token);
+    expect(trace).not.toContain(ticket);
+  },
+  timeout,
+);
+
+test(
+  "T3 detects 426 via a Node upgrade probe without exposing a bearer or ticket",
+  async () => {
+    const upgrades: {
+      protocol: string | null;
+      ticketed: boolean;
+      authorized: boolean;
+    }[] = [];
+    const server = createServer((_request, response) => {
+      response.setHeader("content-type", "application/json");
+      response.end(JSON.stringify({ ticket }));
+    });
+    server.on("upgrade", (request, socket) => {
+      const url = new URL(request.url ?? "/", address);
+      upgrades.push({
+        protocol: url.searchParams.get("orchestrationProtocol"),
+        ticketed: url.searchParams.has("wsTicket"),
+        authorized: request.headers.authorization !== undefined,
+      });
+      socket.end(
+        "HTTP/1.1 426 Upgrade Required\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+      );
+    });
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    try {
+      const bound = server.address();
+      if (!bound || typeof bound === "string")
+        throw new Error("Expected a TCP listener");
+      const reader = createT3Reader("ws://127.0.0.1:" + bound.port, token);
+      expect(reader).toBeDefined();
+      const seen: T3Change[] = [];
+      const result = await reader!.subscribe(
+        thread,
+        0,
+        new AbortController().signal,
+        (change) => {
+          seen.push(change);
+          return Promise.resolve();
+        },
+      );
+      expect(result).toBe("protocol");
+      expect(upgrades).toEqual([
+        { protocol: "2", ticketed: true, authorized: false },
+        { protocol: "2", ticketed: false, authorized: false },
+      ]);
+      expect(seen).toEqual([]);
+    } finally {
+      await new Promise<void>((resolve, reject) =>
+        server.close((error) => (error ? reject(error) : resolve())),
+      );
     }
   },
   timeout,

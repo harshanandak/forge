@@ -216,6 +216,7 @@ const ownFiles = [
   "dist/core/storage.js",
   "dist/core/store-impl.js",
   "dist/core/store.js",
+  "dist/core/t3-notices.js",
   "dist/core/thread.js",
   "dist/core/waiters.js",
   "dist/core/windows-security-create.js",

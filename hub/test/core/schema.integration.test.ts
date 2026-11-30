@@ -137,7 +137,7 @@ test(
   timeout,
 );
 
-const t3Tables = ["t3_candidates", "t3_cursor", "t3_outbox"];
+const t3Tables = ["t3_candidates", "t3_cursor", "t3_incidents", "t3_outbox"];
 
 test(
   "v2 migration preserves queued and outstanding messages from another person",
@@ -173,7 +173,7 @@ test(
     const schema = db
       .prepare("SELECT value FROM meta WHERE key = 'schema_version'")
       .get();
-    expect(schema).toEqual({ value: "4" });
+    expect(schema).toEqual({ value: "5" });
     for (const table of t3Tables)
       expect(db.prepare("SELECT * FROM " + table).all()).toEqual([]);
     expect(
@@ -254,7 +254,7 @@ test(
     const path = await dbPath();
     const db = track(openHubDb(path));
     const oracle = track(new Database(await dbPath()));
-    createTestSchema(oracle, 4);
+    createTestSchema(oracle, 5);
     const literal = "CHECK (kind = 'Case Sensitive')";
     expect(normalizedSchema([{ sql: literal }])[0]?.sql).toBe(literal);
     const rows = normalizedSchema(db.prepare(schemaObjects).all());
@@ -263,7 +263,7 @@ test(
         oracle.query<Record<string, unknown>, []>(schemaObjects).all(),
       ),
     );
-    expect(rows.filter(({ type }) => type === "table")).toHaveLength(30);
+    expect(rows.filter(({ type }) => type === "table")).toHaveLength(31);
     const names = new Set(rows.map(({ name }) => name));
     expect(names.has("conversations_thread_person")).toBe(true);
     expect(names.has("conversations_thread")).toBe(false);
@@ -276,7 +276,7 @@ test(
     });
     expect(
       db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get(),
-    ).toEqual({ value: "4" });
+    ).toEqual({ value: "5" });
     db.exec("PRAGMA wal_autocheckpoint=0");
     seedPeopleAndProject(db);
     const leftover = await dbPath();
@@ -595,7 +595,7 @@ test(
     ).toEqual(t3Tables);
     expect(
       db.prepare("SELECT value FROM meta WHERE key='schema_version'").get(),
-    ).toEqual({ value: "4" });
+    ).toEqual({ value: "5" });
   },
   timeout,
 );
@@ -644,7 +644,7 @@ test.each([false, true])(
     expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
     expect(
       db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get(),
-    ).toEqual({ value: fail ? "1" : "4" });
+    ).toEqual({ value: fail ? "1" : "5" });
     if (fail) {
       expect(
         db
@@ -673,6 +673,52 @@ test.each([false, true])(
           .run().lastInsertRowid,
       ).toBe(10);
     }
+  },
+  timeout,
+);
+
+test.each([3, 4] as const)(
+  "T3 incident migration from v%s rolls back before the stamp and preserves reply state",
+  async (version) => {
+    const path = await dbPath();
+    const file = await createPrivateFile(path);
+    if (!file) throw new Error("Expected a private database fixture");
+    await file.close();
+    const previous = track(new DatabaseSync(path));
+    createTestSchema(previous, version);
+    if (version === 4)
+      previous.exec(`
+        INSERT INTO t3_cursor VALUES ('source-fixture','thread-fixture',9);
+        INSERT INTO t3_candidates VALUES ('source-fixture','thread-fixture','run-fixture','item-fixture',1,1,'answer');
+        INSERT INTO t3_outbox VALUES ('source-fixture','thread-fixture','settled-fixture','','','','saved answer','posted','[]');
+      `);
+    previous.exec(`
+      CREATE TRIGGER stop_incident_upgrade BEFORE UPDATE ON meta
+      WHEN OLD.key='schema_version' BEGIN SELECT RAISE(ABORT, 'incident stamp fault'); END
+    `);
+    const t3Schema =
+      "SELECT name, sql FROM sqlite_schema WHERE name GLOB 't3_*' ORDER BY name";
+    const stamp = "SELECT value FROM meta WHERE key='schema_version'";
+    const before = previous.prepare(t3Schema).all();
+    close(previous);
+    expect(() => track(openHubDb(path))).toThrow("incident stamp fault");
+    const rolledBack = track(new DatabaseSync(path));
+    expect(rolledBack.prepare(t3Schema).all()).toEqual(before);
+    expect(rolledBack.prepare(stamp).get()).toEqual({ value: String(version) });
+    rolledBack.exec("DROP TRIGGER stop_incident_upgrade");
+    close(rolledBack);
+    const upgraded = track(openHubDb(path));
+    expect(upgraded.prepare(stamp).get()).toEqual({ value: "5" });
+    expect(upgraded.prepare("SELECT * FROM t3_incidents").all()).toEqual([]);
+    expect(upgraded.prepare("SELECT sequence FROM t3_cursor").all()).toEqual(
+      version === 4 ? [{ sequence: 9 }] : [],
+    );
+    expect(upgraded.prepare("SELECT state,text FROM t3_outbox").all()).toEqual(
+      version === 4 ? [{ state: "posted", text: "saved answer" }] : [],
+    );
+    expect(upgraded.prepare("SELECT text FROM t3_candidates").all()).toEqual(
+      version === 4 ? [{ text: "answer" }] : [],
+    );
   },
   timeout,
 );
