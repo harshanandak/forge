@@ -146,8 +146,10 @@ function github(
     emit("identity", args);
     expect(args).toContain("github.com");
     expect(env.GH_HOST).toBe("github.com");
-    if (++identities === 1 && fault.startsWith("before-"))
-      inject(fault.slice(7));
+    ++identities;
+    if (identities === 1 && fault.startsWith("before-")) inject(fault.slice(7));
+    if (identities === 3 && fault.startsWith("fix-settle-"))
+      inject(fault.slice(11));
     return {
       url: fault === "url" ? pr.replace("project", "elsewhere") : pr,
       number: fault === "number" ? 8 : 7,
@@ -436,8 +438,10 @@ await mock.module(dispatchUrl, () => ({
     if (transition && response.ok) {
       phase = transition;
       emit("committed", record(response.result)?.revision);
-      if (fault === "lost-" + transition)
+      if (fault === "lost-" + transition) {
+        emit("injected", fault);
         throw new Error("synthetic lost reply");
+      }
       if (fault === "internal-reserve" && transition === "reserve")
         return {
           ok: false,
@@ -458,10 +462,12 @@ await mock.module(dispatchUrl, () => ({
       const lane = record(response.ok && response.result)!;
       const evidence = record(lane.evidence)!;
       if (phase && fault === "missing-" + phase) {
+        emit("injected", fault);
         const { evidence: _removed, ...result } = lane;
         return { ...response, result };
       }
       if (phase && fault === "altered-" + phase) {
+        emit("injected", fault);
         const value = { ...record(evidence.value), actions: 99 };
         return {
           ...response,

@@ -641,6 +641,204 @@ test("ci-observe does not retry a lost CAS race on a positive revision", async (
   });
 });
 
+function setupFix(budgets?: object) {
+  const f = setup(budgets);
+  const run = (fault = "", step: object = {}) =>
+    f.run(fault, "pass", {
+      context: f.context,
+      step: { kind: "reserve-fix", pr, generation: f.cli.generation, ...step },
+    });
+  return { ...f, run };
+}
+
+function expectFixIntentOnly(out: Run) {
+  for (const event of [
+    "pr.state",
+    "check.gate",
+    "lane.dispatch",
+    "lane.next",
+    "github",
+    "launch",
+    "forbidden",
+  ])
+    expect(out.data(event)).toEqual([]);
+}
+
+const fixUsage = (round: number) => ({
+  kind: "reserve-fix",
+  reservation: round,
+  actions: round,
+  ciFixRounds: round,
+  reviewRounds: 0,
+});
+
+const fixRecord = (revision: number, reservation = 1) => ({
+  revision,
+  value: {
+    ...fixUsage(reservation),
+    ...(revision % 2
+      ? { phase: "reserved" }
+      : { phase: "settled", result: "reserved" }),
+  },
+});
+
+test("reserve-fix settles two explicit rounds and charges each one once", async () => {
+  const f = setupFix({ calls: 2, ciFixRounds: 2, reviewRounds: 1 });
+  const probe = await f.run("probe", { argv: ["invalid"] });
+  expect(probe.data("launch")).toEqual([undefined]);
+  for (const event of ["git", "issue.show", "identity", "brief"])
+    expect(probe.data(event)).toEqual([]);
+  expect(probe.result).toMatchObject({
+    status: "refused",
+    code: "INPUT_INVALID",
+  });
+  for (const reservation of [1, 2]) {
+    const revision = reservation * 2;
+    const { head, issue: id, ...binding } = f.context;
+    const out = await f.run();
+    expect(out.result).toEqual({
+      status: "fix-reserved",
+      pr,
+      head,
+      reservation,
+      revision,
+    });
+    expect(out.exit).toBe(0);
+    expect(out.data("identity")).toHaveLength(4);
+    expect(out.data("brief")).toHaveLength(1);
+    expectFixIntentOnly(out);
+    expect(writes(out)).toMatchObject([
+      {
+        ...binding,
+        kind: "reserve-fix",
+        id,
+        pr,
+        head,
+        generation: f.cli.generation,
+        transition: "reserve",
+        expectRevision: revision - 2,
+      },
+      {
+        transition: "settle",
+        expectRevision: revision - 1,
+        result: "reserved",
+        reservation,
+      },
+    ]);
+    expect(f.show().evidence).toMatchObject(fixRecord(revision, reservation));
+  }
+});
+
+test.each([
+  ["calls", "ci-observe", "observed"],
+  ["reviewRounds", "gate", "PASS"],
+  ["ciFixRounds", "reserve-fix", "reserved"],
+  ["activeHours", "ci-observe", "observed"],
+])(
+  "reserve-fix pauses at an exhausted %s budget",
+  async (budget, kind, result) => {
+    const f = setupFix({ [budget]: budget === "activeHours" ? 0.00001 : 1 });
+    f.seed(kind, result);
+    const before = f.show().evidence;
+    const out = await f.run();
+    refused(out, "reserve", "INPUT_CONFLICT", "paused");
+    expect(writes(out)).toMatchObject([
+      { transition: "reserve", expectRevision: 2 },
+    ]);
+    expectFixIntentOnly(out);
+    expect(f.show().evidence).toEqual(before);
+  },
+);
+
+test.each(["same", "head", "kind", "generation"])(
+  "reserve-fix refuses pending evidence after restart with %s binding",
+  async (fault) => {
+    const f = setupFix();
+    f.seed(
+      fault === "kind" ? "ci-observe" : "reserve-fix",
+      undefined,
+      fault === "head" ? "a".repeat(40) : f.context.head,
+    );
+    const before = f.show().evidence;
+    let { generation } = f.cli;
+    if (fault === "generation") {
+      f.cli.forge(["issue", "release", f.context.issue]);
+      f.cli.forge(["issue", "claim", f.context.issue]);
+      generation++;
+      expect(f.generation()).toBe(generation);
+    }
+    const out = await f.run("", { generation });
+    refused(out, "authority", "INPUT_CONFLICT", "reconcile-pending");
+    expect(writes(out)).toEqual([]);
+    expect(out.data("identity")).toEqual([]);
+    expectFixIntentOnly(out);
+    expect(f.show().evidence).toEqual(before);
+  },
+);
+
+test("reserve-fix refuses a stale pinned generation before PR identity or writes", async () => {
+  const f = setupFix();
+  const out = await f.run("", { generation: f.cli.generation + 1 });
+  refused(out, "authority", "LEASE_STALE");
+  expect(out.data("identity")).toEqual([]);
+  expect(writes(out)).toEqual([]);
+  expectFixIntentOnly(out);
+  expect(f.show().evidence).toBeUndefined();
+});
+
+test.each([
+  ["before-pr", "pr-preflight", "PR_IDENTITY_MISMATCH", 0],
+  ["pre-effect-head", "pre-effect", "CONTEXT_MISMATCH", 1],
+  ["pre-effect-pr", "pre-effect", "PR_IDENTITY_MISMATCH", 1],
+  ["pre-effect-release", "pre-effect", "LEASE_NOT_HELD", 1],
+  ["pre-effect-stop", "pre-effect", "LANE_STOPPED", 1],
+  ["fix-settle-head", "settle", "CONTEXT_MISMATCH", 1],
+  ["fix-settle-release", "settle", "LEASE_NOT_HELD", 1],
+  ["fix-settle-stop", "settle", "LANE_STOPPED", 1],
+  ["post-settle-head", "readback", "CONTEXT_MISMATCH", 2],
+  ["post-settle-release", "readback", "LEASE_NOT_HELD", 2],
+] as const)(
+  "reserve-fix withholds fix-reserved after %s",
+  async (fault, stage, code, revision) => {
+    const f = setupFix();
+    const out = await f.run(fault);
+    refused(out, stage, code, revision ? "reconcile-pending" : "stop");
+    expect(out.data("injected")).toEqual([fault.split("-").at(-1)]);
+    expect(writes(out)).toHaveLength(revision);
+    expectFixIntentOnly(out);
+    if (revision) expect(f.show().evidence).toMatchObject(fixRecord(revision));
+    else expect(f.show().evidence).toBeUndefined();
+  },
+);
+
+test.each([
+  ["lost-reserve", "reserve", 1],
+  ["missing-reserve", "pre-effect", 1],
+  ["altered-reserve", "pre-effect", 1],
+  ["lost-settle", "settle", 2],
+  ["missing-settle", "readback", 2],
+  ["altered-settle", "readback", 2],
+])(
+  "reserve-fix withholds fix-reserved after %s",
+  async (fault, stage, revision) => {
+    const f = setupFix();
+    const out = await f.run(fault);
+    refused(out, stage, "EVIDENCE_UNCERTAIN", "reconcile-pending");
+    expect(writes(out)).toHaveLength(revision);
+    expect(out.data("committed").at(-1)).toBe(revision);
+    expect(out.data("injected")).toEqual([fault]);
+    expectFixIntentOnly(out);
+    expect(f.show().evidence).toMatchObject(fixRecord(revision));
+    if (fault === "lost-reserve") {
+      const restarted = await f.run();
+      refused(restarted, "authority", "INPUT_CONFLICT", "reconcile-pending");
+      expect(writes(restarted)).toEqual([]);
+      expectFixIntentOnly(restarted);
+      expect(f.show().evidence).toMatchObject(fixRecord(1));
+    }
+  },
+);
+
 const setupGate = (budgets?: object) => setup(budgets, undefined, true);
 
 test("interrupted gate omits the GitHub configuration directory from diagnostics", async () => {
