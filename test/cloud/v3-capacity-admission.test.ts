@@ -43,6 +43,7 @@ import {
 } from "./v3-project.fixture.ts";
 import {
   buffers as pageBuffers,
+  capacityMatrices,
   jsonBytes as bytes,
   pages as pagesOf,
   rootedRecount,
@@ -774,7 +775,7 @@ test(
   timeout,
 );
 
-test.each([
+const holderProfiles = [
   [
     "ASCII",
     { ...holder, session: { ...holder.session, agent: "a".repeat(200) } },
@@ -799,7 +800,9 @@ test.each([
       },
     },
   ],
-] as const)(
+] as const;
+
+test.each(holderProfiles)(
   "A3 release reserve dominates both encodings with %s",
   async (_label, leaseHolder) => {
     const f = guardFixture();
@@ -1883,9 +1886,9 @@ function activateComponent(f: Fixture, artifact: Artifact) {
 }
 
 type ActivationFrame = { control: unknown; time: number };
-function activatedUsage(artifact: Artifact, body: string) {
+function activatedItems(source: readonly Item[], body: string) {
   const { control, time } = JSON.parse(body) as ActivationFrame;
-  const items: Item[] = artifact.sorted
+  const items: Item[] = source
     .filter(([collection]) => collection !== "control")
     .map((item) => {
       const [collection, key, value, revision] = item;
@@ -1904,7 +1907,14 @@ function activatedUsage(artifact: Artifact, body: string) {
         : item;
     });
   items.push(["control", "global", canonicalJson(control), undefined]);
-  return recount(items, [...artifact.members, JSON.parse(body)]);
+  return items;
+}
+
+function activatedUsage(artifact: Artifact, body: string) {
+  return recount(activatedItems(artifact.sorted, body), [
+    ...artifact.members,
+    JSON.parse(body),
+  ]);
 }
 
 const pageKinds = ["transcript", "snapshot", "directory"] as const;
@@ -2373,6 +2383,426 @@ test(
       });
       expect(await send()).toEqual(first);
       expect(effects()).toEqual(noWrites);
+    }
+  },
+  timeout,
+);
+
+type HolderProfile = (typeof holderProfiles)[number][0];
+type MatrixCase = {
+  holderProfile: HolderProfile;
+  holderBytes: number;
+  holderCounts: Partial<Record<HolderProfile, number>>;
+  sourceGuardedLeases: number;
+};
+
+const matrixFixture = (id = "a") =>
+  guardFixture(typedEnv, { id: id.repeat(64) });
+const packedDirectory = (f: Fixture) =>
+  Buffer.byteLength(pagesOf(f).get("directory:0") ?? "[]");
+
+function packedOverlayBytes(items: readonly Item[]) {
+  let offset = 0;
+  let size = 2 - Number(items.length > 0);
+  for (const item of items) {
+    size += directory(item);
+    if (item[2] === null) continue;
+    const length = Buffer.byteLength(item[2]);
+    // Replace both six-digit placeholders with their packed decimal widths.
+    size += String(offset).length + String(length).length - 12;
+    offset += length;
+  }
+  return size;
+}
+
+function byteRow(
+  kind: string,
+  profile: HolderProfile | null,
+  before: Usage,
+  after: Usage,
+  body: string,
+  member: unknown,
+  packed: {
+    before: number;
+    after: number;
+    method: "stored-pages" | "overlay-pack";
+  },
+  sourceGuardedLeases?: number,
+) {
+  const archivedElementBytes = bytes(member);
+  const transcriptContributionBytes =
+    archivedElementBytes + Number(before.transcript > 2);
+  const packedDirectoryBytes = packed.after;
+  expect(after.transcript - before.transcript, kind).toBe(
+    transcriptContributionBytes,
+  );
+  expect(packedDirectoryBytes, kind).toBeLessThanOrEqual(after.directory);
+  return {
+    kind,
+    method: packed.method,
+    holderIndependent: profile === null,
+    holderProfile: profile,
+    sourceGuardedLeases,
+    rawBodyBytes: Buffer.byteLength(body),
+    archivedElementBytes,
+    transcriptContributionBytes,
+    snapshotDeltaBytes: after.snapshot - before.snapshot,
+    conservativeDirectoryDeltaBytes: after.directory - before.directory,
+    packedDirectoryBytes,
+    packedDirectoryDeltaBytes: packedDirectoryBytes - packed.before,
+  };
+}
+
+const { byteMatrix, reserveMatrix } = capacityMatrices;
+
+function readMatrixFrame(f: Fixture, head: number, operation: string) {
+  const rows = rowsOf(f, head);
+  expect(rows, operation).toHaveLength(1);
+  const { body, sequence } = rows[0]!;
+  const frame = JSON.parse(body) as Body;
+  expect(sequence).toBe(head + 1);
+  expect(frame).toMatchObject({ operation, time: now, sequence });
+  expect(body).toBe(canonicalJson(frame));
+  return { body, frame };
+}
+
+async function measureFrame(
+  f: Fixture,
+  profile: HolderProfile | null,
+  kind: string,
+  operation: string,
+  status: string,
+  invoke: () => Promise<unknown> | void,
+) {
+  const before = projection(f, cold(f));
+  const priorDirectory = packedDirectory(f);
+  await invoke();
+  const { body, frame } = readMatrixFrame(f, before.head, operation);
+  expect(frame.outcome?.status, kind).toBe(status);
+  const expected = advance(before, frame);
+  const image = await drain(f);
+  const members = membersOf(f);
+  expect(members).toEqual(expected.members);
+  const usage = recount([...expected.items.values()], members);
+  expect(image.usage).toEqual(usage);
+  const packedItems = [...projection(f, image).items.values()];
+  const directoryPage = packedDirectory(f);
+  expect(directoryPage, kind).toBe(packedOverlayBytes(packedItems));
+  expect(Buffer.byteLength(pagesOf(f).get("snapshot:0")!), kind).toBe(
+    usage.snapshot,
+  );
+  byteMatrix.push(
+    byteRow(kind, profile, measure(before), usage, body, members.at(-1), {
+      before: priorDirectory,
+      after: directoryPage,
+      method: "stored-pages",
+    }),
+  );
+  return frame;
+}
+
+test.each(holderProfiles)(
+  "5d B1 CONTROL measures typed and raw lease frames with %s",
+  async (profile, leaseHolder) => {
+    const f = matrixFixture();
+    using _db = f.db;
+    await provision(f);
+    if (profile === "ASCII") {
+      for (const [kind, call, status] of [
+        ["create success", calls.create.call, "ok"],
+        ["create input refusal", invalidCall, "INPUT_INVALID"],
+      ] as const)
+        await measureFrame(f, null, kind, call.op, status, () =>
+          typed(f, call),
+        );
+    } else {
+      expect((await typed(f, calls.create.call)).status).toBe(200);
+      await drain(f);
+    }
+
+    const { actor, session } = leaseHolder;
+    const subject = "work-100";
+    let prior: LeaseRecord | undefined;
+    for (const [kind, route, id, status] of [
+      ["raw lease claim", "claim", "raw-claim", "ok"],
+      ["lease refusal", "claim", "raw-held", "LEASE_HELD"],
+      ["raw lease renew", "renew", "raw-renew", "ok"],
+      ["raw lease release", "release", "raw-release", "ok"],
+    ] as const) {
+      const frame = await measureFrame(
+        f,
+        profile,
+        kind,
+        "lease." + route,
+        status,
+        () => sendLease(f, route, subject, id, leaseHolder),
+      );
+      if (kind === "raw lease claim")
+        expect(frame.lease?.holder).toEqual(leaseHolder);
+      if (route === "renew") prior = frame.lease;
+      if (route === "release") expectReleaseFits(prior!, frame);
+    }
+
+    const revokedSubject = "work-101";
+    const revokedLease = useLease(
+      f,
+      cold(f),
+      "claim",
+      revokedSubject,
+      "revoke-claim",
+      leaseHolder,
+    );
+    await drain(f);
+    const revoke = await measureFrame(
+      f,
+      profile,
+      "revoke-shaped lease release",
+      "lease.release",
+      "ok",
+      () => {
+        const token = {
+          id: "0".repeat(32),
+          hash: "0".repeat(64),
+          device: session.device ?? owner,
+          session: session.id,
+          agent: session.agent ?? null,
+          harness: session.harness ?? null,
+          expiresAt: expiry,
+          revokedAt: null,
+        };
+        expect(
+          store.revokeV3Leases(dbOf(f), f.seal(), cold(f), token, now),
+        ).toEqual([revokedSubject]);
+        f.restart();
+      },
+    );
+    expectReleaseFits(revokedLease, revoke);
+
+    for (const [kind, call, status] of [
+      ["claim success", calls.claim.call, "ok"],
+      ["update success", calls.update.call, "ok"],
+      [
+        "update state refusal",
+        calls.revisionConflict.call,
+        "REVISION_CONFLICT",
+      ],
+      [
+        "claim state refusal",
+        { ...calls.claim.call, requestId: "held" },
+        "LEASE_HELD",
+      ],
+    ] as const) {
+      const input = { ...call, context: { ...call.context, actor, session } };
+      const frame = await measureFrame(f, profile, kind, call.op, status, () =>
+        f.send(probe + "/command", input, headers(session.device)),
+      );
+      if (kind === "claim success")
+        expect(frame.lease?.holder).toEqual(leaseHolder);
+    }
+  },
+  timeout,
+);
+
+function expectReleaseFits(lease: LeaseRecord, frame: Body) {
+  const budget = releaseBudget(lease);
+  expect(store.releaseBudget(lease)).toEqual(budget);
+  const cost = releaseCost(lease, frame, frame.sequence);
+  for (const dim of dimensions)
+    expect(cost[dim], dim).toBeLessThanOrEqual(budget[dim]);
+}
+
+function reserveRow(
+  info: MatrixCase,
+  phase: "ordinary" | "activated",
+  leases: LeaseRecord[],
+  retainedLeaseEntries: number,
+  admitted = true,
+) {
+  const fixed = phase === "ordinary" ? ordinary : remaining;
+  const releaseBudgets = leases.map(releaseBudget).reduce(add, empty);
+  return {
+    ...info,
+    phase,
+    admitted,
+    guardedLeases: leases.length,
+    retainedLeaseEntries,
+    fixed,
+    releaseBudgets,
+    reserve: add(fixed, releaseBudgets),
+  };
+}
+
+function captureReserve(
+  info: MatrixCase,
+  f: Fixture,
+  image: Image,
+  phase: "ordinary" | "activated",
+) {
+  const state = projection(f, image);
+  const leases = guarded(state.items.values(), now);
+  expect(leases).toHaveLength(
+    phase === "ordinary" ? info.sourceGuardedLeases : 0,
+  );
+  expect(Boolean(image.root.activationDigest)).toBe(phase === "activated");
+  const used = measure(state);
+  const row = reserveRow(info, phase, leases, used.leases);
+  for (const dimension of dimensions)
+    expect(
+      used[dimension] + row.reserve[dimension],
+      dimension,
+    ).toBeLessThanOrEqual(cap[dimension]);
+  reserveMatrix.push(row);
+}
+
+function captureActivation(
+  source: Fixture,
+  target: Fixture,
+  image: Image,
+  info: MatrixCase,
+) {
+  const before = projection(source, cold(source));
+  const { body, frame } = readMatrixFrame(
+    target,
+    before.head,
+    "restore.activate",
+  );
+  expect(frame.sequence).toBe(image.head);
+  const priorDirectory = packedDirectory(source);
+  expect(packedDirectory(target)).toBe(priorDirectory);
+  const slots = activatedItems([...before.items.values()], body);
+  const after = recount(slots, [...before.members, frame]);
+  expect(image.usage).toEqual(after);
+  const entries = slots.map<[string, Item]>((item) => [
+    itemKey(item[0], item[1]),
+    item,
+  ]);
+  entries.sort(([a], [b]) => (a < b ? -1 : 1));
+  expect([...projection(target, image).items]).toEqual(entries);
+  const count = info.sourceGuardedLeases;
+  for (const [method, directoryPage] of [
+    ["stored-pages", packedDirectory(target)],
+    ["overlay-pack", packedOverlayBytes(entries.map(([, item]) => item))],
+  ] as const)
+    byteMatrix.push(
+      byteRow(
+        "restore activation",
+        count === 0 ? null : info.holderProfile,
+        measure(before),
+        after,
+        body,
+        frame,
+        { before: priorDirectory, after: directoryPage, method },
+        count,
+      ),
+    );
+}
+
+const reserveClaim = (index: number, leaseHolder: LeaseHolder) => {
+  const subject = "work-" + (100 + index);
+  return leaseFrame(
+    "claim",
+    subject,
+    leaseHolder,
+    "claim-" + subject,
+    now,
+    expiry,
+    1,
+    hour,
+  );
+};
+
+test.each(holderProfiles)(
+  "5d B2 CONTROL measures both reserve phases with %s",
+  async (profile, leaseHolder) => {
+    expect(directory(["control", "global", "null", undefined])).toBe(
+      activation.directory,
+    );
+    expect(ordinary).toEqual({
+      transcript: 13313,
+      snapshot: 10928,
+      directory: 1711,
+      rows: 4,
+      raw: 13312,
+      leases: 0,
+    });
+    expect(remaining).toEqual({
+      transcript: 7168,
+      snapshot: 4096,
+      directory: 1024,
+      rows: 2,
+      raw: 7168,
+      leases: 0,
+    });
+    let nextUuid = 0;
+    const random = spyOn(crypto, "randomUUID").mockImplementation(
+      () => `00000000-0000-4000-8000-${String(++nextUuid).padStart(12, "0")}`,
+    );
+    try {
+      const holderBytes = bytes(leaseHolder);
+      expect(holderBytes).toBeLessThanOrEqual(8192);
+      for (const count of [0, 1, 16]) {
+        const source = matrixFixture();
+        const target = matrixFixture("b");
+        using _source = source.db;
+        using _target = target.db;
+        const image = await provision(source);
+        const mixed = count === 16 && profile === "maximum escaped labels";
+        const holderCounts: MatrixCase["holderCounts"] = {
+          [profile]: mixed ? 1 : count,
+        };
+        if (mixed) holderCounts.ASCII = 15;
+        if (count < 16) {
+          useLease(
+            source,
+            image,
+            "claim",
+            "work-190",
+            "expired",
+            holder,
+            hour,
+            now - 2 * hour,
+          );
+          useLease(source, image, "claim", "work-191", "retained");
+          useLease(source, image, "release", "work-191", "released");
+        }
+        const frames = Array.from({ length: count }, (_, index) =>
+          reserveClaim(
+            index,
+            mixed && index > 0 ? holderProfiles[0][1] : leaseHolder,
+          ),
+        );
+        if (frames.length) write(source, image, frames, false);
+        const info = {
+          holderProfile: profile,
+          holderBytes,
+          holderCounts,
+          sourceGuardedLeases: count,
+        };
+        expect(image.entries.lease.size).toBe(count + (count < 16 ? 2 : 0));
+        assertUsage(source, image);
+        captureReserve(info, source, image, "ordinary");
+        await drain(source);
+        const activated = await restore(target, portableOf(source));
+        expect(activated.entries.lease.size).toBe(image.entries.lease.size);
+        captureReserve(info, target, activated, "activated");
+        if (count > 0 || profile === "ASCII")
+          captureActivation(source, target, activated, info);
+        if (mixed) {
+          const homogeneous = { ...info, holderCounts: { [profile]: count } };
+          const leases = Array.from(
+            { length: count },
+            (_, index) => reserveClaim(index, leaseHolder).lease!,
+          );
+          reserveMatrix.push(
+            reserveRow(homogeneous, "ordinary", leases, count, false),
+          );
+          reserveMatrix.push(
+            reserveRow(homogeneous, "activated", [], count, false),
+          );
+        }
+      }
+    } finally {
+      random.mockRestore();
     }
   },
   timeout,

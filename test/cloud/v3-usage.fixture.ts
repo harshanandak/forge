@@ -111,3 +111,13 @@ export function assertUsage(seen: readonly Observation[]) {
   for (const { label, actual, expected } of seen)
     expect(actual, label).toEqual(expected);
 }
+
+export const capacityMatrices = {
+  byteMatrix: [] as Record<string, unknown>[],
+  reserveMatrix: [] as Record<string, unknown>[],
+};
+
+export const capacityMatrixReport = () => ({
+  byteMatrix: [...capacityMatrices.byteMatrix],
+  reserveMatrix: [...capacityMatrices.reserveMatrix],
+});
