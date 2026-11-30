@@ -4,6 +4,7 @@ import { LIMITS } from "../../src/contract/mcp.ts";
 import { baseFixture, bellFor } from "./base-fixture.ts";
 import {
   failQueueNoticeThreadRecord,
+  refusal,
   refuseNextChatPost,
   unknownNextChatPost,
   until,
@@ -93,6 +94,68 @@ test(
     expect(f.posts()).toEqual([
       "Queued for Fixture Beta's agent. It is offline and will see this when it reconnects.",
     ]);
+  },
+  timeout,
+);
+
+test(
+  "a revoked parked waiter allows one offline notice and delivery on reconnect",
+  async () => {
+    const f = await baseFixture({ bells: [bellFor(b.personId, "beta")] });
+    const { sessionId } = f.bind(b, "parked", "beta");
+    f.advance(LIMITS.liveSessionMs + 1);
+    const waiting = f.wait(sessionId, LIMITS.waitMinMs, undefined, b);
+    const credentials = f.context.store.credentials;
+    expect(credentials.revokeToken(f.caller(b).tokenId)).toBe(true);
+
+    const notice =
+      "Queued for Fixture Beta's agent. It is offline and will see this when it reconnects.";
+    await f.emit("revoked-waiter-first", { slackUserId: slackB });
+    expect(f.posts()).toEqual([notice]);
+    f.advance(1);
+    await f.emit("revoked-waiter-second", {
+      slackUserId: slackB,
+      threadRootMessageId: "revoked-waiter-first",
+    });
+    expect(f.posts()).toEqual([notice]);
+    expect(refusal(await waiting).code).toBe("UNAUTHENTICATED");
+
+    const replacement = credentials.createToken(
+      b.personId,
+      "replacement",
+      "1".repeat(64),
+    );
+    if (!replacement) throw new Error("Missing replacement token");
+    const reconnected = await f.core.wait(
+      { person: b, tokenId: replacement.tokenId },
+      { sessionId, timeoutMs: LIMITS.waitMinMs },
+      new AbortController().signal,
+    );
+    expect(value(reconnected)).toMatchObject({
+      status: "ready",
+      items: [
+        { text: "revoked-waiter-first", redelivered: false },
+        { text: "revoked-waiter-second", redelivered: false },
+      ],
+    });
+  },
+  timeout,
+);
+
+test(
+  "a current parked waiter receives the item without an offline notice",
+  async () => {
+    const f = await baseFixture({ bells: [bellFor(b.personId, "beta")] });
+    const { sessionId } = f.bind(b, "parked", "beta");
+    f.advance(LIMITS.liveSessionMs + 1);
+    const waiting = f.wait(sessionId, LIMITS.waitMinMs, undefined, b);
+
+    await f.emit("current-waiter", { slackUserId: slackB });
+    expect(f.posts()).toEqual([]);
+    expect(value(await waiting)).toMatchObject({
+      status: "ready",
+      items: [{ text: "current-waiter" }],
+    });
   },
   timeout,
 );
