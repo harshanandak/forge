@@ -89,17 +89,19 @@ if (import.meta.main) {
   };
   const testPaths = /(?:hub\/)?test\/\S+\.test\.ts/g;
   // The integration script names its serial files; one assignment serves both suites.
-  const serial = new Set(
+  const serialWeights = new Set(
     scripts["test:integration"]!.split(" && ").flatMap(
       (command) => command.match(testPaths) ?? [],
     ),
   );
+  if (process.platform === "win32")
+    serialWeights.add("test/tools/lane-evidence-consumer.integration.test.ts");
   const assigned = requireShardFiles(
     assignShards(
       selectedFiles,
       timings,
       count,
-      serial,
+      serialWeights,
       firstShardPackSmokeMs[process.platform],
     )[index - 1]!,
     shard!,
