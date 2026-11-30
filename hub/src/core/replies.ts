@@ -267,15 +267,27 @@ export function startT3Readers(
     delivery.recover();
     log.info("t3_reader_started");
     let posting: Promise<void> | undefined;
+    let drainRequested = false;
     let reconciling: Promise<void> | undefined;
     let retry: ReturnType<typeof setInterval> | undefined;
     let grace: ReturnType<typeof setTimeout> | undefined;
     let alerting: Promise<void> | undefined;
     let backoff = 1_000;
-    const drain = () =>
-      (posting ??= delivery.postPending().finally(() => {
-        posting = undefined;
+    const drain = () => {
+      drainRequested = true;
+      return (posting ??= Promise.resolve().then(async () => {
+        try {
+          while (drainRequested) {
+            drainRequested = false;
+            await delivery
+              .postPending()
+              .catch(() => log.warn("t3_reply_drain_failed"));
+          }
+        } finally {
+          posting = undefined;
+        }
       }));
+    };
     const alertDisconnect = () =>
       notices.alert("disconnect", now() - disconnectGrace);
     const armGrace = (remaining: number) => {
@@ -309,7 +321,6 @@ export function startT3Readers(
           delivery.accept(change);
           if (delivery.paused()) {
             connection.abort();
-            await posting;
             await drain();
             return;
           }
@@ -317,15 +328,13 @@ export function startT3Readers(
             backoff = 1_000;
             clearTimeout(grace);
             grace = undefined;
-            retry ??= setInterval(() => {
-              void drain().catch(() => log.warn("t3_reply_drain_failed"));
-            }, 30_000);
+            retry ??= setInterval(() => void drain(), 30_000);
           }
           if (
             change.kind === "synchronized" ||
             (change.kind === "event" && change.event.type === "run.updated")
           )
-            await drain();
+            void drain();
         };
         let fault: T3Fault | void;
         try {
@@ -341,7 +350,6 @@ export function startT3Readers(
           connection.abort();
           clearInterval(retry);
           retry = undefined;
-          await posting;
         }
         if (signal.aborted || delivery.paused()) return;
         if (fault === "auth" || fault === "protocol") {
@@ -358,7 +366,7 @@ export function startT3Readers(
       }
     } finally {
       clearTimeout(grace);
-      await Promise.all([alerting, reconciling]);
+      await Promise.all([posting, alerting, reconciling]);
     }
   }
 

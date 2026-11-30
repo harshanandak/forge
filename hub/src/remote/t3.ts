@@ -172,25 +172,31 @@ export function createT3Reader(
   const wsUrl = new URL("/ws?orchestrationProtocol=2", origin);
   origin.protocol = origin.protocol === "wss:" ? "https:" : "http:";
   const ticketUrl = new URL("/api/auth/websocket-ticket", origin);
-  const probeUrl = new URL(wsUrl.pathname + wsUrl.search, origin);
+  const fetchTicket = async (signal: AbortSignal) => {
+    const response = await transport.fetch(ticketUrl, {
+      method: "POST",
+      redirect: "error",
+      signal,
+      headers: { authorization: "Bearer " + token },
+    });
+    if (response.status === 401 || response.status === 403)
+      return { fault: "auth" } as const;
+    if (!response.ok) return { fault: "disconnect" } as const;
+    const body: unknown = await response.json();
+    const { ticket } = object(body);
+    return typeof ticket === "string" && ticket && !signal.aborted
+      ? { ticket }
+      : ({ fault: "disconnect" } as const);
+  };
   return {
     source: createHash("sha256").update(origin.origin).digest("hex"),
     async subscribe(threadId, afterSequence, signal, receive) {
       try {
         const timeout = () =>
           AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
-        const response = await transport.fetch(ticketUrl, {
-          method: "POST",
-          redirect: "error",
-          signal: timeout(),
-          headers: { authorization: "Bearer " + token },
-        });
-        if (response.status === 401 || response.status === 403) return "auth";
-        if (!response.ok) return "disconnect";
-        const body: unknown = await response.json();
-        const { ticket } = object(body);
-        if (typeof ticket !== "string" || !ticket || signal.aborted)
-          return "disconnect";
+        const issued = await fetchTicket(timeout());
+        if ("fault" in issued) return issued.fault;
+        const { ticket } = issued;
         const url = new URL(wsUrl);
         url.searchParams.set("wsTicket", ticket);
         const payload = {
@@ -216,12 +222,17 @@ export function createT3Reader(
           read,
           receive,
         );
-        if (
-          !opened &&
-          !signal.aborted &&
-          (await transport.probe?.(probeUrl, timeout())) === 426
-        )
-          return "protocol";
+        if (opened || signal.aborted || !transport.probe) return "disconnect";
+        const probeSignal = timeout();
+        const fresh = await fetchTicket(probeSignal);
+        if ("fault" in fresh) return fresh.fault;
+        if (fresh.ticket === ticket) return "disconnect";
+        const probeUrl = new URL(url);
+        probeUrl.protocol = origin.protocol;
+        probeUrl.searchParams.set("wsTicket", fresh.ticket);
+        const status = await transport.probe(probeUrl, probeSignal);
+        if (status === 426) return "protocol";
+        if (status === 401 || status === 403) return "auth";
       } catch {
         return "disconnect";
       }
