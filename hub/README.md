@@ -1,5 +1,15 @@
 # Forge Hub
 
+## Status
+
+The Hub is paused until after the cloud launch and is not ready for use.
+It ships off by default and has not been released.
+Do not release it or turn it on until forge-2240 lands.
+
+- F01. If the Hub clock is ahead, replay can drop a valid reply.
+- F02. If the Hub clock is behind, replay can post an old answer to a newer item.
+- F03. After Stop answers an item, that run's late final message can be posted to a newer item.
+
 ## Connect a client
 
 The [client guide](docs/clients.md) covers Claude Code SessionStart and
