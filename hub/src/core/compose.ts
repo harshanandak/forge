@@ -5,7 +5,7 @@ import { createCoreBase, createCoreContext } from "./core.ts";
 import { createEffectWorker } from "./effects.ts";
 import { postPendingPrompts } from "./holds.ts";
 import { createReport } from "./report.ts";
-import { startT3Readers } from "./replies.ts";
+import { recoverReplyIntents, startT3Readers } from "./replies.ts";
 import { createHostReply } from "./reply.ts";
 import { createStop } from "./stop.ts";
 
@@ -14,6 +14,7 @@ export const createHubCore: CreateHubCore = (deps) => {
   const { chat } = ctx;
   const telegram = deps.config.chat?.adapter === "telegram";
   const worker = createEffectWorker(ctx);
+  const stop = createStop(ctx, createHostReply(ctx));
   let running = false;
   let closed = false;
   let chatAttempted = false;
@@ -67,7 +68,10 @@ export const createHubCore: CreateHubCore = (deps) => {
             if (closed) return;
             chatAttempted = true;
             await chat.start(base.chatHandlers);
-            if (!closed && !telegram) await postPendingPrompts(ctx);
+            if (!closed && !telegram) {
+              await recoverReplyIntents(ctx);
+              if (!closed) await postPendingPrompts(ctx);
+            }
           });
           await chatStartup;
         }
@@ -107,7 +111,10 @@ export const createHubCore: CreateHubCore = (deps) => {
     ...base,
     ...createCli(ctx),
     report: createReport(ctx, { ...worker, drain: drainEffects }),
-    hookStop: createStop(ctx, createHostReply(ctx)),
+    async hookStop(...args) {
+      if (startup && !running) await startup;
+      return stop(...args);
+    },
     start,
     close,
   };

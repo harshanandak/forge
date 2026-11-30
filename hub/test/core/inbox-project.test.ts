@@ -88,9 +88,9 @@ test(
       return posting.promise;
     };
     const hostReply = createHostReply(f.context);
-    const stop = createStop(f.context, async (caller, input) => {
+    const stop = createStop(f.context, async (caller, input, intentId) => {
       await claimed.promise;
-      return hostReply(caller, input);
+      return hostReply(caller, input, intentId);
     });
     const host = { person: a, hostInstanceId: "hst_" + a.personId };
     const input = {

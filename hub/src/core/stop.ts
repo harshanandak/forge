@@ -5,6 +5,8 @@ import { agentPost, AgentPostJournalError } from "./agent-posts.ts";
 import type { CoreContext } from "./core.ts";
 import { refused } from "./inbox.ts";
 import { createOwed } from "./owed.ts";
+import type { createHostReply } from "./reply.ts";
+import { createReplyIntents, newReplyIntentId } from "./reply-intents.ts";
 import { str, UNCONFIRMED_MESSAGE_PREFIX } from "./thread.ts";
 
 const heldNotice =
@@ -13,7 +15,7 @@ const skipped = { ok: true, value: { result: "skipped" } } as const;
 
 export function createStop(
   ctx: CoreContext,
-  reply: HubCore["reply"],
+  reply: ReturnType<typeof createHostReply>,
 ): HubCore["hookStop"] {
   const {
     chat,
@@ -24,6 +26,10 @@ export function createStop(
     stopClaims,
   } = ctx;
   const owed = createOwed(db);
+  const intents = createReplyIntents(ctx);
+  const owedItems =
+    db.prepare(`SELECT json_group_array(item_id) AS items FROM reply_owed
+    WHERE session_id=? AND conversation_id=? AND answered=0`);
   const unconfirmed = db.prepare(
     `SELECT 1 FROM thread_messages WHERE adapter = 'slack' AND kind = 'agent'
      AND chat_message_id LIKE ? AND (chat_thread_id = ? OR session_id = ?)
@@ -84,8 +90,20 @@ export function createStop(
         const held = error?.code === "SECRET_IN_TEXT";
         if (error && !held) return { ok: false, error } as const;
         const conversationId = str(first.conversation_id);
-        const itemIds = owed.claim(sessionId, conversationId);
         const safeText = held ? heldNotice : text.slice(0, LIMITS.replyText);
+        const intentId = newReplyIntentId();
+        const prepared = intents.prepare({
+          intentId,
+          kind: "stop",
+          personId: host.person.personId,
+          sessionId,
+          conversationId,
+          text: safeText,
+          itemIds: str(owedItems.get(sessionId, conversationId)?.items),
+          inTransaction: true,
+        });
+        if (prepared.status !== "prepared") return skipped;
+        const { itemIds } = prepared;
         return {
           ok: true,
           sessionId,
@@ -94,6 +112,7 @@ export function createStop(
           itemIds,
           text: safeText,
           held,
+          intentId,
         } as const;
       });
     let target = claimTarget();
@@ -109,14 +128,17 @@ export function createStop(
       const result = await reply(
         { person: host.person, tokenId: "" },
         { sessionId, conversationId, text },
+        target.intentId,
       );
-      if (!result.ok) {
-        const { retry } = result.error;
-        if (retry === "safe" || retry === "never")
-          owed.restore(sessionId, conversationId, itemIds);
-        return result;
-      }
-      return { ok: true, value: { result: held ? "held" : "posted" } };
+      if (!result.ok) return result;
+      const { chatMessageId, persistenceWarning } = result.value;
+      return {
+        ok: true,
+        value: {
+          result: held ? "held" : "posted",
+          ...(persistenceWarning && { chatMessageId, persistenceWarning }),
+        },
+      };
     } finally {
       stopClaims.delete(thread);
       settled.resolve();

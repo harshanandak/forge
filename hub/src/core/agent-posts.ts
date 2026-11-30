@@ -4,6 +4,10 @@ import type { Conversation } from "../contract/domain.ts";
 import { redactSecretText } from "../contract/errors.ts";
 import type { HubDb } from "../contract/runtime.ts";
 import type { CoreContext } from "./core.ts";
+import {
+  createReplyIntents,
+  REPLY_INTENT_POST_PREFIX,
+} from "./reply-intents.ts";
 import { recordAgentPost, UNCONFIRMED_MESSAGE_PREFIX } from "./thread.ts";
 
 type Reservation = {
@@ -59,10 +63,14 @@ function validConversation(value: unknown): value is Conversation {
   if (value.adapter !== "slack") return false;
   if (typeof value.chatThreadId !== "string") return false;
   if (typeof value.channelId !== "string") return false;
-  if (value.isDirect !== false) return false;
+  if (typeof value.isDirect !== "boolean") return false;
   if (!validCreatedBy(value.createdBy)) return false;
   if (!validJournalTime(value.createdAt)) return false;
-  if (typeof value.projectId !== "string") return false;
+  if (
+    (!value.isDirect || value.projectId !== undefined) &&
+    typeof value.projectId !== "string"
+  )
+    return false;
   if (value.sessionId !== undefined && typeof value.sessionId !== "string")
     return false;
   return true;
@@ -103,6 +111,8 @@ function readJournalPost(key: string, value: unknown): JournalRead {
   const at = parsed.at;
   if (typeof id !== "string") return { ok: false };
   if (!validConversation(conversation)) return { ok: false };
+  if (conversation.isDirect && !id.startsWith(REPLY_INTENT_POST_PREFIX))
+    return { ok: false };
   if (conversation.chatThreadId !== key.slice(AGENT_POST_JOURNAL_PREFIX.length))
     return { ok: false };
   if (typeof sessionId !== "string") return { ok: false };
@@ -159,10 +169,15 @@ export function reserveAgentPost(
   sessionId: string,
   personId: string,
   text: string,
+  intentId?: string,
 ) {
-  if (conversation.isDirect || conversation.projectId === undefined) return;
+  if (
+    !intentId &&
+    (conversation.isDirect || conversation.projectId === undefined)
+  )
+    return;
   const post = {
-    id: UNCONFIRMED_MESSAGE_PREFIX + randomUUID(),
+    id: intentId ?? UNCONFIRMED_MESSAGE_PREFIX + randomUUID(),
     conversation,
     sessionId,
     personId,
@@ -193,6 +208,32 @@ function storedRead(
     .get(key);
   if (!row) return undefined;
   return { key, read: readJournalPost(key, row.value) };
+}
+
+function settleReplyIntent(ctx: CoreContext, post: JournalPost) {
+  if (!post.id.startsWith(REPLY_INTENT_POST_PREFIX)) return;
+  const intents = createReplyIntents(ctx);
+  const [active] = intents.unresolved({
+    chatThreadId: post.conversation.chatThreadId,
+  });
+  if (active?.intentId !== post.id) return;
+  if (
+    active.conversationId !== post.conversation.conversationId ||
+    active.sessionId !== post.sessionId ||
+    active.personId !== post.personId
+  )
+    throw new AgentPostOutcomeError(
+      "Agent post does not match its reply intent",
+    );
+  if (post.phase === "confirmed") {
+    if (!intents.confirm(post.id, post.ref))
+      throw new AgentPostOutcomeError(
+        "Chat receipt does not match its reply intent",
+      );
+  } else if (post.phase === "refused") {
+    if (!intents.refuseFromJournal(post.id))
+      throw new AgentPostOutcomeError("Could not settle journal refusal");
+  } else intents.markUnknown(post.id);
 }
 
 function projectPost(ctx: CoreContext, key: string, post: JournalPost) {
@@ -230,6 +271,7 @@ export function settleAgentPost(
       throw new AgentPostOutcomeError("Journal write failed", { cause });
     }
   }
+  settleReplyIntent(ctx, post);
   try {
     projectPost(ctx, journalKey(post.conversation.chatThreadId), post);
     return true;
@@ -257,6 +299,7 @@ export function recoverAgentPosts(ctx: CoreContext, thread?: string) {
     }
     const post = pending ?? agentPost(ctx, thread);
     if (!post) return;
+    settleReplyIntent(ctx, post);
     projectPost(ctx, journalKey(thread), post);
     return post.conversation;
   }
@@ -270,6 +313,7 @@ export function recoverAgentPosts(ctx: CoreContext, thread?: string) {
       ctx.deps.log.warn("agent_post_journal_invalid", { key });
       continue;
     }
+    settleReplyIntent(ctx, read.post);
     try {
       projectPost(ctx, key, read.post);
     } catch {

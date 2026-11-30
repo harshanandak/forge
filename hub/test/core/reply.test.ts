@@ -7,6 +7,8 @@ import {
   type ReplyInput,
 } from "../../src/contract/mcp.ts";
 import { createCoreBase, createCoreContext } from "../../src/core/core.ts";
+import { createHostReply } from "../../src/core/reply.ts";
+import { createStop } from "../../src/core/stop.ts";
 import { enterThread } from "../../src/core/thread.ts";
 import {
   baseFixture,
@@ -17,11 +19,75 @@ import {
 } from "./base-fixture.ts";
 import { refusal } from "./base-fakes.ts";
 import { a, b, configPeople, p1, value } from "./fixture.ts";
-import { slackA, slackB } from "./fakes.ts";
+import { host, slackA, slackB } from "./fakes.ts";
 import { approveHolds } from "./hold-fixture.ts";
 
 const timeout = 30_000;
 const c = { personId: "per_c", displayName: "Fixture Gamma" };
+
+test(
+  "F04 an unknown DM intent blocks explicit reply and later Stop",
+  async () => {
+    const f = await baseFixture();
+    const { sessionId } = f.bind(a, "dm-intent");
+    const target = {
+      channelId: "D00000001",
+      chatThreadId: "slack:D00000001:10.000001",
+      isDirect: true,
+      mentionsBot: false,
+    };
+    await f.emit("original question", target);
+    await f.emit(p1, target);
+    const original = f
+      .read(sessionId)
+      .items.find(({ text }) => text === "original question");
+    const conversationId = original?.conversationId;
+    expect(conversationId).toBeDefined();
+    const stop = createStop(f.context, createHostReply(f.context));
+    const caller = { ...host, hostInstanceId: "hst_" + a.personId };
+    const binding = { host: "claude", hostSessionId: "dm-intent" } as const;
+    const phases: unknown[] = [];
+    const canvas = f.chat.createLongAnswer.bind(f.chat);
+    f.chat.createLongAnswer = (...args) => {
+      phases.push(f.col("reply_intents", "phase"));
+      return canvas(...args);
+    };
+    const post = f.chat.postText.bind(f.chat);
+    f.chat.postText = (...args) => {
+      f.chat.nextWrite = { kind: "unknown" };
+      return post(...args);
+    };
+    const text = "Short answer.\n" + LONG_ANSWER_SEPARATOR + "\nMore detail.";
+    expect(refusal(await stop(caller, { ...binding, text }))).toMatchObject({
+      retry: "reconcile_first",
+    });
+    f.chat.postText = post;
+    await f.emit("later question", target);
+    f.read(sessionId);
+    const explicit = await f.core.reply(f.caller(), {
+      sessionId,
+      conversationId: conversationId!,
+      text: "Explicit repeat.",
+    });
+    expect(refusal(explicit)).toMatchObject({ retry: "reconcile_first" });
+    expect(
+      value(await stop(caller, { ...binding, text: "Automatic repeat." })),
+    ).toEqual({
+      result: "skipped",
+    });
+    expect(phases).toEqual([["sending"]]);
+    expect(f.col("reply_intents", "phase")).toEqual(["unknown"]);
+    expect(f.col("reply_owed ORDER BY rowid", "answered")).toEqual([0, 0]);
+    const writes = f.writes("postText");
+    expect(writes).toHaveLength(2);
+    expect(writes[0]?.args[1]).toMatch(/^Which project\?/);
+    expect(writes[1]?.args.slice(0, 2)).toEqual([
+      { kind: "thread", chatThreadId: target.chatThreadId },
+      expect.stringContaining("Short answer."),
+    ]);
+  },
+  timeout,
+);
 
 const replyFixture = async () => {
   const f = await baseFixture();

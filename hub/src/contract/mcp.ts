@@ -166,7 +166,14 @@ export interface ReplyOutput {
   readonly conversationId: string;
   readonly chatMessageId: string;
   readonly postedAs: string;
+  readonly persistenceWarning?: HubWarning;
 }
+
+export const REPLY_STATE_UNSAVED: HubWarning = {
+  code: "REPLY_STATE_UNSAVED",
+  message:
+    "Chat confirmed the reply, but the Hub could not save its settlement. Keep the message ID and do not send the reply again.",
+};
 
 export interface AskInput {
   readonly sessionId: string;

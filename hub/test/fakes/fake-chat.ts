@@ -218,9 +218,13 @@ export class FakeChatPort implements ChatPort {
     options?: ChatPostOptions,
   ): Promise<ChatMessageRef> {
     return this.write("postText", [target, text, options], () =>
-      this.ref(
-        target.kind === "channel" ? target.channelId : target.chatThreadId,
-      ),
+      target.kind === "channel"
+        ? this.ref(target.channelId)
+        : this.ref(
+            /^slack:([^:]+):/.exec(target.chatThreadId)?.[1] ??
+              target.chatThreadId,
+            target.chatThreadId,
+          ),
     );
   }
 

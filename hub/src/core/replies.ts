@@ -4,8 +4,8 @@ import type { DoorbellConfig } from "../contract/runtime.ts";
 import type { T3Change, T3Fault, T3Reader } from "../contract/t3.ts";
 import { unresolvedAgentPost } from "./agent-posts.ts";
 import type { CoreContext } from "./core.ts";
-import { createOwed } from "./owed.ts";
 import { createHostReply } from "./reply.ts";
+import { createReplyIntents, newReplyIntentId } from "./reply-intents.ts";
 import { createT3Notices } from "./t3-notices.ts";
 import { str } from "./thread.ts";
 
@@ -14,6 +14,28 @@ const held =
 const terminal = /^(completed|failed|cancelled|interrupted|rolled_back)$/;
 const scope = "source_instance=? AND thread_id=?";
 const runScope = scope + " AND run_id=?";
+
+export async function recoverReplyIntents(ctx: CoreContext) {
+  const intents = createReplyIntents(ctx);
+  const reply = createHostReply(ctx);
+  for (const row of intents.recovering()) {
+    const id = str(row.intentId);
+    const person = ctx.deps.people.byPersonId(str(row.personId));
+    if (row.phase === "sending") intents.markUnknown(id);
+    else if (row.replayPaused) intents.refuse(id, true);
+    else if (!person) intents.refuse(id);
+    else
+      await reply(
+        { person, tokenId: "" },
+        {
+          sessionId: str(row.sessionId),
+          conversationId: str(row.conversationId),
+          text: str(row.text),
+        },
+        id,
+      );
+  }
+}
 
 export function createT3Delivery(
   ctx: CoreContext,
@@ -30,7 +52,8 @@ export function createT3Delivery(
     JSON.stringify(
       Array.from(ctx.stopClaims.values()).flatMap(({ items }) => items),
     );
-  const owed = createOwed(db);
+  const intents = createReplyIntents(ctx);
+  const reply = createHostReply(ctx);
   const unresolved = unresolvedAgentPost(db);
   const atCursor = db.prepare(`SELECT sequence FROM t3_cursor WHERE ${scope}`);
   const cursor = () => Number(atCursor.get(...key)?.sequence ?? 0);
@@ -75,6 +98,7 @@ export function createT3Delivery(
   const claimRow = db.prepare(
     "UPDATE t3_outbox SET state='posting' WHERE rowid=? AND state='pending'",
   );
+  const outboxState = db.prepare("SELECT state FROM t3_outbox WHERE rowid=?");
   const pending = db.prepare(`SELECT rowid AS id,* FROM t3_outbox WHERE ${scope}
     AND state='pending' ORDER BY rowid`);
 
@@ -174,40 +198,46 @@ export function createT3Delivery(
       const id = Number(row.id);
       const sessionId = str(row.session_id);
       const conversationId = str(row.destination);
+      const input = { sessionId, conversationId, text: str(row.text) };
       const thread = str(row.chat_thread);
       const gate = () =>
         ctx.stopClaims.get(thread)?.settled ?? ctx.threadGates.get(thread);
       for (let waiting = gate(); waiting; waiting = gate()) await waiting;
       if (notices.paused()) return;
       const claimed = tx(() => {
-        if (!claimRow.run(id).changes) return;
+        if (outboxState.get(id)?.state !== "pending") return;
         if (unresolved(sessionId, null)) {
           state.run("ambiguous", id);
           return;
         }
-        const items = owed.claim(sessionId, conversationId, str(row.items));
-        if (items.length) return items;
-        state.run("already_answered", id);
+        const intentId = newReplyIntentId();
+        const prepared = intents.prepare({
+          ...input,
+          intentId,
+          kind: "t3",
+          personId,
+          itemIds: str(row.items),
+          origin: {
+            sourceInstance: str(row.source_instance),
+            threadId: frontThreadId,
+            runId: str(row.run_id),
+          },
+          inTransaction: true,
+        });
+        if (prepared.status === "prepared") {
+          if (!claimRow.run(id).changes)
+            throw new Error(
+              "Could not move the claimed T3 outbox row to posting",
+            );
+          return intentId;
+        }
+        state.run(
+          prepared.status === "blocked" ? "ambiguous" : "already_answered",
+          id,
+        );
       });
       if (!claimed) continue;
-      const input = { sessionId, conversationId, text: str(row.text) };
-      const reply = createHostReply(ctx, claimed);
-      const result = await reply({ person, tokenId: "" }, input).catch(
-        () => undefined,
-      );
-      const retry = result?.ok === false ? result.error.retry : undefined;
-      const outcome = result?.ok
-        ? "posted"
-        : retry === "safe"
-          ? "pending"
-          : retry === "never"
-            ? "failed"
-            : "ambiguous";
-      tx(() => {
-        if (retry === "safe" || retry === "never")
-          owed.restore(sessionId, conversationId, claimed);
-        state.run(outcome, id);
-      });
+      await reply({ person, tokenId: "" }, input, claimed);
     }
   }
 
@@ -222,7 +252,10 @@ export function createT3Delivery(
   }
 
   const abandoned = db.prepare(`UPDATE t3_outbox SET state='ambiguous'
-    WHERE ${scope} AND state='posting'`);
+    WHERE ${scope} AND state='posting' AND NOT EXISTS (
+      SELECT 1 FROM reply_intents AS i WHERE i.source_instance=t3_outbox.source_instance
+      AND i.thread_id=t3_outbox.thread_id AND i.run_id=t3_outbox.run_id
+      AND i.conversation_id=t3_outbox.destination AND i.phase='prepared')`);
   return {
     cursor,
     beginReplay,
