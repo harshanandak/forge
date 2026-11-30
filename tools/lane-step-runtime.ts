@@ -1,5 +1,6 @@
+import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { resolveOutside } from "../src/assembly/providers.ts";
 import checkEntry from "../src/blocks/check/entry.cts";
 import type {
@@ -56,10 +57,33 @@ export async function openStepRuntime(
   const scopedProcess: ProcessPort = {
     ...port,
     resolve(name, environment) {
-      if (name !== "gh") return port.resolve(name, environment);
-      const executable = resolveGithub();
-      if (kind === "gate" && executable.kind === "resolved")
-        gateGithubPaths.add(executable.path);
+      if (name === "gh") {
+        const executable = resolveGithub();
+        if (kind === "gate" && executable.kind === "resolved")
+          gateGithubPaths.add(executable.path);
+        return executable;
+      }
+      const executable = port.resolve(name, environment);
+      if (executable.kind !== "resolved" || gateGithubPaths.size === 0)
+        return executable;
+      let canonical: string;
+      try {
+        canonical = realpathSync(executable.path);
+      } catch {
+        return {
+          kind: "unavailable",
+          reason: "Cannot canonicalize executable after resolving GitHub CLI",
+          remedy: "Restore access to the executable.",
+        };
+      }
+      for (const gatePath of gateGithubPaths) {
+        if (relative(gatePath, canonical) === "")
+          return {
+            kind: "unavailable",
+            reason: "Executable shares the gate GitHub CLI path",
+            remedy: "Configure Git and GitHub CLI to use separate executables.",
+          };
+      }
       return executable;
     },
     run(executable, argv, options) {

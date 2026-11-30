@@ -8,6 +8,7 @@ import {
 import { delimiter, join } from "node:path";
 import * as processAdapter from "../../src/adapters/process/index.ts";
 import * as projectFiles from "../../src/adapters/fs/project-files.ts";
+import { createAssemblyProviders } from "../../src/assembly/providers.ts";
 import { record } from "../../src/surface/dispatch.ts";
 import type { LaneStepContext } from "../../tools/lane-step-contract.ts";
 import { laneCli, laneGit } from "../blocks/l7-work/lane-repository-fixture.ts";
@@ -40,6 +41,8 @@ const scenario = JSON.parse(
 const { context, pr, generation, bucket } = scenario;
 const fault = scenario.fault.replace(/^close-/, "");
 const interruption = new AbortController();
+let gateGithubPath: string | undefined;
+let discoverCloneFiles: (() => Promise<void>) | undefined;
 const { issue, workspace, head, branch } = context;
 const checkoutBin =
   fault === "other-gh" ? join(root, "foreign", "bin") : join(repo, ".git");
@@ -308,6 +311,8 @@ function observeProcess(adapter: typeof processAdapter) {
             ((executable.path === installedGh || fault === "shared-git-gh") &&
               (argv[0] === "api" || argv[0] === "pr"))
           ) {
+            if (fault === "shared-git-gh" && argv[0] === "api")
+              gateGithubPath = realpathSync(executable.path);
             const cancelled =
               fault === "interrupted-gate" && argv[1] === "view";
             if (cancelled) {
@@ -341,14 +346,23 @@ function observeProcess(adapter: typeof processAdapter) {
             if (argv.includes("push")) emit("forbidden");
             emit("git", argv.some((a) => a === "status") ? "status" : "read");
             if (options.env.GH_CONFIG_DIR !== undefined) emit("git-config");
-            if (fault === "shared-git-gh" && options.env.GH_REPO !== undefined)
-              emit("git-repo");
           }
           return port.run(...args);
         },
         ...(fault === "shared-git-gh" && {
-          resolve: (name: string, env: Record<string, string>) =>
-            port.resolve(name === "gh" ? "git" : name, env),
+          resolve(name: string, env: Record<string, string>) {
+            const executable = port.resolve(name === "gh" ? "git" : name, env);
+            if (
+              name === "git" &&
+              gateGithubPath &&
+              executable.kind === "resolved"
+            )
+              emit(
+                "shared-git-path",
+                realpathSync(executable.path) === gateGithubPath,
+              );
+            return executable;
+          },
         }),
       };
     },
@@ -362,12 +376,28 @@ await mock.module(
 );
 await mock.module(builtProcessUrl, () => observedBuiltProcess);
 
-if (scenario.fault !== fault) {
+if (scenario.fault !== fault || fault === "shared-git-gh") {
   const { createAssembly, localCall } = await import("#built-assembly");
   await mock.module("#built-assembly", () => ({
     localCall,
     async createAssembly(...args: Parameters<typeof createAssembly>) {
       const opened = await createAssembly(...args);
+      if (fault === "shared-git-gh")
+        discoverCloneFiles = () =>
+          createAssemblyProviders(workspace, args[0].providers)
+            .openFiles({
+              op: "lane.evidence",
+              effects: ["files:read"],
+              signal: interruption.signal,
+              deadline: Date.now() + 10_000,
+              processContainment: "supervised",
+            })
+            .then(
+              (files) => files.close(),
+              (error: unknown) =>
+                emit("clone-refused", record(record(error)?.error)?.code),
+            );
+      if (scenario.fault === fault) return opened;
       const close = opened.close.bind(opened);
       opened.close = async () => {
         await close();
@@ -400,6 +430,7 @@ await mock.module(dispatchUrl, () => ({
     }
     const interrupt = fault === "interrupted-gate" && op === "check.gate";
     if (interrupt) args[3] = { ...options, signal: interruption.signal };
+    if (transition === "settle") await discoverCloneFiles?.();
     const response = await dispatch(...args);
     if (interrupt) emit("interrupted-native", response);
     if (transition && response.ok) {

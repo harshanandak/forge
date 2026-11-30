@@ -667,8 +667,8 @@ test("gate does not pass GitHub environment to an executable also resolved as Gi
     GH_CONFIG_DIR: join(f.cli.repo, "..", "gh-auth"),
   });
   expect(out.data("native-gate")).toMatchObject([{ verdict: "PASS" }]);
-  expect(out.data("git-config")).toEqual([]);
-  expect(out.data("git-repo")).toEqual([]);
+  expect(out.data("shared-git-path")).toContain(true);
+  expect(out.data("clone-refused")).toEqual(["UNAVAILABLE"]);
 });
 
 test("gate preserves GitHub authentication from the configuration directory alone", async () => {
