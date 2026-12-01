@@ -180,7 +180,7 @@ test("a login prints the code and verification URL, saves the credential private
     expect(r.lines.slice(0, 3)).toEqual([
       `Open this link on any device where you can sign in as the project owner: ${link}`,
       `Code: ${USER_CODE} (check that the approval page shows this code)`,
-      `Waiting for approval; the code expires at ${expiresAt}.`,
+      `Waiting for approval. The CLI stops waiting by ${expiresAt}.`,
     ]);
     expect(r.clk.waits).toEqual([5_000, 5_000]);
     expect(net.calls.map((c) => c.url)).toEqual([

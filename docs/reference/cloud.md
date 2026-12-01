@@ -314,9 +314,10 @@ Deny needs no confirmation. The short-lived, single-use code needs the owner's C
 The stable catalog/result operation ID stays `cloud.login`; its CLI command is `forge auth login`.
 
 The code and link are sensitive, short-lived login information. Anyone who has them before they expire can
-see the project, device and session on the approval page and can use up this login's browser slots. They cannot
-approve the login or get a token without the owner's sign-in and the device's private polling code.
-Do not paste them into public logs or CI output.
+see the project and device on the approval page, along with the session for a session-bound login. They can
+also use up this login's browser slots. Approval requires browser confirmation and verified sign-in by the
+project owner. After approval, the device that started the login uses its private polling code to redeem
+the credential. Do not paste the code or link into public logs or CI output.
 
 Before opening the browser, the command emits one `forge-login-pending ` line on stderr with a JSON object containing
 `url`, `code` and `expiresAt`. The expiry is the polling deadline in UTC. A refused start produces no pending line.

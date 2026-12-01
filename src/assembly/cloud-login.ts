@@ -315,7 +315,7 @@ async function login(
   progress(
     `Code: ${challenge.userCode} (check that the approval page shows this code)`,
   );
-  progress(`Waiting for approval; the code expires at ${expiresAt}.`);
+  progress(`Waiting for approval. The CLI stops waiting by ${expiresAt}.`);
   progress(
     `forge-login-pending ${JSON.stringify({ url: link, code: challenge.userCode, expiresAt })}`,
   );
