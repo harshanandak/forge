@@ -467,8 +467,15 @@ type TranscriptMode = "archived" | "portable";
 const observedWork = new WeakMap<object, WorkCounts>();
 const transcriptModes = new WeakMap<V3Image, TranscriptMode>();
 
-export function observeV3Work(db: SqlDatabase, counts: WorkCounts): void {
+export function observeV3Work(db: SqlDatabase) {
+  const counts = Object.create(null) as WorkCounts;
   observedWork.set(db, counts);
+  return {
+    snapshot: () => ({ ...counts }),
+    reset() {
+      for (const kind of Object.keys(counts)) delete counts[kind];
+    },
+  };
 }
 
 export function inheritV3Work(target: object, source: object): void {

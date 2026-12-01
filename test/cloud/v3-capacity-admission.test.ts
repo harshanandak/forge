@@ -674,10 +674,6 @@ function applyTyped(f: Fixture, image: Image, call: object) {
 }
 
 type Work = Record<string, number>;
-type Observer = (
-  db: ReturnType<typeof dbOf>,
-  counts: Work,
-) => { snapshot(): Work } | undefined;
 
 function workFixture(row: string, f: Fixture) {
   const observer = exported("observeV3Work");
@@ -685,8 +681,7 @@ function workFixture(row: string, f: Fixture) {
   const db = dbOf(f);
   const seal = f.seal();
   const admit = Project.admitLeaseRequest;
-  const counts: Work = {};
-  const observation = (observer as Observer)(db, counts);
+  const observation = (observer as typeof store.observeV3Work)(db);
   let substr = 0;
   const executeSql = f.storage.sql.exec.bind(f.storage.sql);
   f.storage.sql.exec = (statement, ...bindings) => {
@@ -695,7 +690,7 @@ function workFixture(row: string, f: Fixture) {
   };
   return {
     db,
-    snapshot: () => observation?.snapshot(),
+    snapshot: observation.snapshot,
     provision: () =>
       store.provisionV3(
         db,
@@ -707,11 +702,12 @@ function workFixture(row: string, f: Fixture) {
     checkpoint: (warm?: Image) =>
       checkpointV3(db, seal, f.storage, warm, () => {}, admit),
     async measure<T>(run: () => T | Promise<T>) {
-      for (const key of Object.keys(counts)) delete counts[key];
+      observation.reset();
       substr = 0;
       const result = await run();
+      const counts = observation.snapshot();
       expect(counts["reads.sql"] ?? 0).toBe(substr);
-      return { result, counts: { ...counts } };
+      return { result, counts };
     },
   };
 }
@@ -1045,8 +1041,9 @@ workTest(
     write(f, image, [record("deleted"), remove("r1", 2), record("live", "r2")]);
     const snapshot = work.snapshot();
     expect(snapshot).toBeDefined();
-    Object.freeze(Object.assign(snapshot ?? {}, { reads: 100 }));
-    expect(work.snapshot()?.reads).not.toBe(100);
+    snapshot.reads = 100;
+    Object.freeze(snapshot);
+    expect(work.snapshot().reads).not.toBe(100);
     const { result, counts } = await work.measure(() =>
       ["r0", "r1", "r2"].map((key) =>
         store.readV3Value(work.db, image, "record", key),

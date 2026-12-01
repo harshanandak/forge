@@ -71,6 +71,7 @@ function updateLease(state: Call, id: string, replay = false) {
 const commands: Readonly<Record<string, Command>> = {
   "issue.create": {
     write({ image, call, prefix, now }) {
+      store.countWork(image, "decisions.typed");
       const number = image.recordFloor + 1;
       const id = `work-${number}`;
       const key = `r${number}`;
@@ -95,6 +96,7 @@ const commands: Readonly<Record<string, Command>> = {
   "issue.claim": {
     refusalCodes: CLAIM_REFUSALS,
     write({ image, call, device, principal, prefix, now, expiresAt }) {
+      store.countWork(image, "decisions.typed");
       const { op, requestId, input, context } = call;
       const checked = validateClaimInput(input);
       if (!checked.ok) throw store.fail("INPUT_INVALID", CLAIM_INVALID);
@@ -161,6 +163,7 @@ const commands: Readonly<Record<string, Command>> = {
     refusalCodes: UPDATE_REFUSALS,
     write(state) {
       const { image, call, now, prefix } = state;
+      store.countWork(image, "decisions.typed");
       const {
         id: given,
         expectRevision,
