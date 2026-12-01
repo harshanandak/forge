@@ -1,4 +1,4 @@
-import { join, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { consumeDirectRequest } from "../../bin/forge.ts";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -29,7 +29,11 @@ import {
   captureBlock,
   type CapturedBlock,
 } from "../core/catalog/index.ts";
-import { Runtime, refuseDryRun } from "../core/runtime/index.ts";
+import {
+  Runtime,
+  refuseDryRun,
+  type RuntimeOptions,
+} from "../core/runtime/index.ts";
 import { nodeRunIsolation } from "../adapters/node-runtime/isolation.ts";
 import { localForgeCommand } from "../adapters/node-runtime/catalog.ts";
 import { TrustStore, refuse, type TrustRecord } from "../core/trust/index.ts";
@@ -232,6 +236,18 @@ function deviceMemoryRequest(op: string, input: unknown): boolean {
     fields?.level !== "project" &&
     !(typeof fields?.id === "string" && fields.id.startsWith("project/")) &&
     !(Array.isArray(fields?.projects) && fields.projects.length > 0)
+  );
+}
+function privateInput(entry: McpCandidate, input: unknown): boolean {
+  return (
+    (entry.builtin === true &&
+      entry.blockId === "forge/report" &&
+      entry.declaredOp === "report.configure") ||
+    Object.hasOwn(
+      record((entry.argumentSchema ?? entry.inputSchema).properties) ?? {},
+      "approval",
+    ) ||
+    Object.hasOwn(record(input) ?? {}, "approval")
   );
 }
 const grantCandidate: McpCandidate = {
@@ -1655,7 +1671,11 @@ export async function createAssembly(
           throw new ForgeFailure(
             inputError(
               request.op,
-              validateWithSchema(preview.inputSchema, request.input, true),
+              validateWithSchema(
+                preview.inputSchema,
+                request.input,
+                privateInput(preview, request.input) ? "redacted" : true,
+              ),
               preview.docs,
               preview.inputSchema,
               preview.declaration.args,
@@ -1861,7 +1881,7 @@ export async function createAssembly(
           const problems = validateWithSchema(
             entry.inputSchema,
             request.input,
-            true,
+            privateInput(entry, request.input) ? "redacted" : true,
           );
           if (problems.length > 0)
             throw new ForgeFailure(
@@ -2152,12 +2172,11 @@ export async function createAssembly(
             checkCancellation(signal);
             const spec = String(input.path);
             const source = sourceFor(spec);
-            const block = captureBlock(
+            const folder =
               request.op === "block.add"
                 ? resolveConfiguredBlock(root, source)
-                : resolveBlock(root, source),
-              blockCapture,
-            );
+                : resolveBlock(root, source);
+            const incoming = captureBlock(folder, blockCapture);
             const show = mcp ? mcpConfig(call) : call.config.show();
             if (mcp)
               requireMcpEffects(
@@ -2175,24 +2194,53 @@ export async function createAssembly(
             const matching =
               request.op === "block.add"
                 ? Object.entries(current.document.blocks).filter(
-                    ([, instance]) => jsonEqual(instance.source, source),
+                    ([, { source: configured }]) => {
+                      if (jsonEqual(configured, source)) return true;
+                      if (!("path" in source) || !("path" in configured))
+                        return false;
+                      try {
+                        return (
+                          relative(
+                            folder,
+                            resolveConfiguredBlock(root, configured),
+                          ) === ""
+                        );
+                      } catch {
+                        return false;
+                      }
+                    },
                   )
                 : [];
             const registered = matching.find(
-              ([, instance]) => instance.enabled !== false,
+              ([name, instance]) =>
+                instance.enabled !== false && current.blocks.has(name),
             );
-            if (registered === undefined && matching.length > 0)
-              refuse(
-                "UNAVAILABLE",
-                "This source is configured only in disabled block instances.",
-                {
-                  repair:
-                    "Enable an existing instance with config.apply before attaching this source.",
-                },
-              );
             const name =
-              registered?.[0] ?? block.manifest.id.split("/").at(-1)!;
+              registered?.[0] ?? incoming.manifest.id.split("/").at(-1)!;
+            if (request.op === "block.add" && registered === undefined) {
+              const unavailable = current.unavailable.find((item) =>
+                matching.some(([match]) => match === item.name),
+              );
+              if (unavailable)
+                throw new ForgeFailure({
+                  ...unavailable.error,
+                  repair: unavailable.error.repair ?? unavailable.remedy,
+                });
+              if (
+                matching.length > 0 ||
+                current.document.blocks[name]?.enabled === false
+              )
+                refuse(
+                  "UNAVAILABLE",
+                  "This source or its default instance name is already configured in a disabled block.",
+                  {
+                    repair:
+                      "Enable an existing instance with config.apply before attaching this source.",
+                  },
+                );
+            }
             const existing = current.blocks.get(name);
+            const block = registered === undefined ? incoming : existing!;
             if (existing && existing.manifest.id !== block.manifest.id)
               refuse("NOUN_COLLISION", "Block instance name is already in use");
             const document = { value: composition(show) };
@@ -2437,8 +2485,19 @@ export async function createAssembly(
             ? cloudRoute(target.blockId, target.declaredOp ?? "")
             : "local";
         const routed = route === "cloud" || route === "coordinator";
+        const validationTarget = current.candidates.find(
+          ({ op }) => op === request.op,
+        );
+        const redactInput =
+          validationTarget !== undefined &&
+          privateInput(validationTarget, request.input);
+        const runtimeFor = (catalog: Catalog, options?: RuntimeOptions) =>
+          new Runtime(catalog, trust, {
+            ...options,
+            redactInput: redactInput || options?.redactInput === true,
+          });
         if (routed) {
-          const cloud = await fromCloud(new Runtime(current.catalog, trust));
+          const cloud = await fromCloud(runtimeFor(current.catalog));
           if (cloud) return cloud;
         }
         // The owner's words for memory forget, restore and adopt are relayed through Forge's own
@@ -2495,7 +2554,7 @@ export async function createAssembly(
         let advisoryIssues:
           { op: string; leaseUnavailable: boolean } | undefined;
         let laneSnapshot: DefaultLaneSnapshot | undefined;
-        const runtime = new Runtime(runtimeCatalog, trust, {
+        const runtime = runtimeFor(runtimeCatalog, {
           isolation: nodeRunIsolation,
           drainServicePreparation: true,
           async services(instance, context, scope) {

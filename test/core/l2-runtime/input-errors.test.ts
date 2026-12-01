@@ -15,7 +15,7 @@ import { candidate, fakeCatalog } from "../../surface/fixtures/catalog.ts";
 
 setDefaultTimeout(30_000);
 
-function fixture(redactInput = false) {
+function fixture(redactInput = false, inputSchema?: object) {
   const block = captureBlock(
     resolve(import.meta.dirname, "../../../src/blocks/work"),
     {
@@ -24,10 +24,13 @@ function fixture(redactInput = false) {
         return {
           ownership: "borrowed",
           value: {
-            read: (name, budget) =>
-              name === "entry.cjs"
-                ? new TextEncoder().encode("module.exports = {};")
-                : handle.value.read(name, budget),
+            read: (name, budget) => {
+              if (name === "entry.cjs")
+                return new TextEncoder().encode("module.exports = {};");
+              if (name === "schemas/CreateItemInput.json" && inputSchema)
+                return new TextEncoder().encode(JSON.stringify(inputSchema));
+              return handle.value.read(name, budget);
+            },
           },
         };
       },
@@ -180,6 +183,84 @@ test("private runtime diagnostics retain declared pointers, keywords and bounds"
     });
     expect(cli.stdout).not.toContain(marker);
     if (keyword === "minLength") expect(cli.stdout).toContain("at least 1");
+  }
+});
+
+test("private diagnostics retain declared locations through maps, references, alternatives and arrays", async () => {
+  const schema = {
+    $id: "https://test.invalid/private",
+    type: "object",
+    properties: {
+      labels: { type: "object", propertyNames: { pattern: "^safe$" } },
+      metrics: { type: "object", additionalProperties: { type: "number" } },
+      settings: {
+        type: "array",
+        items: {
+          type: "object",
+          additionalProperties: { $ref: "#/$defs/setting" },
+        },
+      },
+    },
+    $defs: {
+      setting: {
+        anyOf: [
+          {
+            type: "object",
+            properties: { limit: { minimum: 10 } },
+            additionalProperties: false,
+          },
+          { type: "string" },
+        ],
+      },
+    },
+  };
+  const marker = "planted-private-key/~";
+  const input = {
+    labels: { [marker]: 1 },
+    metrics: { [marker]: false },
+    settings: [{ [marker]: { limit: 2, [marker]: true } }],
+  };
+  const registry = new SchemaRegistry([schema]);
+  const direct = registry.validate(schema.$id, input, "redacted");
+  expect(JSON.stringify(direct)).not.toContain("planted-private-key");
+  expect(
+    direct.find(({ keyword }) => keyword === "anyOf")?.alternatives?.[0],
+  ).toMatchObject([
+    {
+      pointer: "/settings/0/limit",
+      keyword: "minimum",
+      expected: "must be at least 10",
+    },
+    { pointer: "/settings/0", keyword: "additionalProperties" },
+  ]);
+  const catalog = fixture(true, schema);
+  const cli = await runCli(
+    catalog,
+    ["issue", "create", "--input", JSON.stringify(input)],
+    {
+      caller: "agent",
+      context,
+    },
+  );
+  const mcp = await createMcpHandlers(
+    catalog,
+    { expose: ["issue"] },
+    { context },
+  ).callTool("issue_create", input);
+  expect(mcp).toEqual(cli.envelope);
+  expect(cli.envelope).toMatchObject({
+    ok: false,
+    error: { code: "INPUT_INVALID" },
+  });
+  expect(cli.stdout).not.toContain("planted-private-key");
+  for (const [keyword, pointer, message] of [
+    ["propertyNames", "/labels", "must match ^safe$"],
+    ["type", "/metrics", "must be number"],
+    ["anyOf", "/settings/0", "matches none"],
+  ]) {
+    expect(cli.stdout).toContain(keyword!);
+    expect(cli.stdout).toContain(pointer!);
+    expect(cli.stdout).toContain(message!);
   }
 });
 
