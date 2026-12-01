@@ -235,7 +235,23 @@ export async function runCli(
         : first.includes(".")
           ? first
           : `${first}.${tokens.shift() ?? ""}`;
-    const entries = catalog.list(op);
+    const describing = op === "catalog.describe" && !helpRequested;
+    let input: unknown;
+    if (describing) {
+      if (rawInput !== undefined && tokens.length !== 0)
+        throw new Error("Do not mix --input with operation arguments.");
+      input =
+        rawInput === undefined
+          ? mapArguments(
+              tokens,
+              discoveryOperations.find((entry) => entry.op === op),
+            )
+          : JSON.parse(rawInput);
+    }
+    const describedOp = record(input)?.op;
+    const entries = catalog.list(
+      typeof describedOp === "string" ? describedOp : op,
+    );
     const commands = entries.map((entry) => ({
       ...entry,
       op: cliOperation(entry),
@@ -266,10 +282,7 @@ export async function runCli(
       // One read uses one discovery view for arguments, visibility and dispatch.
       // The next CLI call asks the host again, including after config or trust edits.
       catalog = {
-        list: (requestedOp) =>
-          requestedOp === undefined || requestedOp === op
-            ? entries
-            : source.list(requestedOp),
+        list: () => entries,
         invoke: (request) => source.invoke(request),
         ...(source.admit === undefined
           ? {}
@@ -328,12 +341,11 @@ export async function runCli(
           : await dispatch(catalog, op, {}, options),
         text,
       );
-    let input: unknown;
-    if (rawInput !== undefined) {
+    if (!describing && rawInput !== undefined) {
       if (tokens.length !== 0)
         throw new Error("Do not mix --input with operation arguments.");
       input = JSON.parse(rawInput);
-    } else {
+    } else if (!describing) {
       const properties = inputPropertyNames(
         entry?.argumentSchema ?? entry?.inputSchema,
       );

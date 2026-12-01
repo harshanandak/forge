@@ -64,7 +64,6 @@ import {
   validateLeaseRecord,
 } from "../generated/validators.ts";
 import { cliOperation, type McpCandidate } from "../contract/mcp.ts";
-import { jsonEqual } from "../contract/schema.ts";
 import type {
   Actor,
   BlockSource,
@@ -489,6 +488,7 @@ export async function createAssembly(
     ask: string,
     displayAsk: string,
     relayedOnly = false,
+    expectedQuote?: string,
   ) {
     const { direct, input } = await openApproval(request);
     checkCancellation(signal);
@@ -513,6 +513,7 @@ export async function createAssembly(
       ...direct,
       ask,
       displayAsk,
+      ...(expectedQuote === undefined ? {} : { expectedQuote }),
       ...(warning === undefined ? {} : { warning }),
     });
   }
@@ -1159,7 +1160,6 @@ export async function createAssembly(
     candidates: readonly McpCandidate[];
     unavailable: readonly UnavailableBlock[];
     reportReservations: ReturnType<typeof reserveConfiguredReports>;
-    defaultReport: boolean;
     defaultReportError: ForgeError | undefined;
     problems: readonly string[];
   } {
@@ -1458,7 +1458,6 @@ export async function createAssembly(
       ),
       unavailable,
       reportReservations,
-      defaultReport,
       defaultReportError,
       problems: [
         ...show.problems,
@@ -1645,13 +1644,7 @@ export async function createAssembly(
           ),
         ];
       }
-      const current = snapshot(call, true);
-      const candidates = current.candidates.filter(
-        (entry) =>
-          !current.defaultReport ||
-          !isReportConfigure(entry) ||
-          entry.op === requestedOp,
-      );
+      const candidates = [...snapshot(call, true).candidates];
       if (
         call.warnings.some(
           (warning) => warning.code === "PROJECT_CONFIG_UNAVAILABLE",
@@ -1668,7 +1661,13 @@ export async function createAssembly(
           // An unreadable config has no healthy project candidates to retain.
         }
       }
-      return [...configCandidates(), grantCandidate, ...candidates];
+      return [
+        ...configCandidates(),
+        grantCandidate,
+        ...candidates.filter(
+          (entry) => !isReportConfigure(entry) || entry.op === requestedOp,
+        ),
+      ];
     },
     async invoke(request, signal) {
       const advisoryDeadline =
@@ -2394,7 +2393,7 @@ export async function createAssembly(
             ? snapshot(call, false, false, mcpConfig(call))
             : snapshot(call, deviceMemory));
         let current = load();
-        const target = current.candidates.find(
+        let target = current.candidates.find(
           (candidate) => candidate.op === request.op,
         );
         if (
@@ -2409,6 +2408,9 @@ export async function createAssembly(
         if (target && !target.admitted) {
           await trustState.open(false);
           current = load();
+          target = current.candidates.find(
+            (candidate) => candidate.op === request.op,
+          );
         }
         if (
           !current.catalog.list().includes(request.op) &&
@@ -2423,6 +2425,12 @@ export async function createAssembly(
           );
         const filing = isReportFiling(target);
         const configuring = isReportConfigure(target);
+        if (
+          mcp &&
+          (filing || configuring) &&
+          !exposesReport(request.op, current.document.mcp)
+        )
+          refuse("UNKNOWN_COMMAND", "Operation is not exposed");
         if (mcp && current.document.mcp?.readOnly)
           requireMcpEffects(
             current.document.mcp,
@@ -2585,6 +2593,7 @@ export async function createAssembly(
         const runtime = runtimeFor(runtimeCatalog, {
           isolation: nodeRunIsolation,
           drainServicePreparation: true,
+          redactInput: configuring,
           async services(instance, context, scope) {
             const clients: Record<string, unknown> = {};
             let namespace: string | undefined;
@@ -3021,7 +3030,9 @@ export async function createAssembly(
             home,
             configureSignal,
           );
-          const { binding, ask } = setting;
+          const { binding } = setting;
+          const affirmative = "yes";
+          const ask = `${setting.ask} Reply exactly "${affirmative}" to approve.`;
           const proof = await approve(
             {
               ...request,
@@ -3030,6 +3041,7 @@ export async function createAssembly(
             ask,
             ask,
             true,
+            affirmative,
           );
           reportConfiguration = {
             host: { configure: () => setting.apply(proof) },
