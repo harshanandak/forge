@@ -78,6 +78,7 @@ export function ownerApproval(options: {
   projectRoot: string;
   ask: string;
   displayAsk?: string;
+  expectedQuote?: string;
   relay: RelayingSession;
   warning?: string;
   now?: () => number;
@@ -127,6 +128,13 @@ export function ownerApproval(options: {
   )
     throw new ApprovalRequired(
       "Approval needs a request id, the owner's verbatim reply, and its harness and thread.",
+    );
+  if (
+    options.expectedQuote !== undefined &&
+    approval.quote !== options.expectedQuote
+  )
+    throw new ApprovalRequired(
+      "The owner's reply must exactly match the affirmative phrase in the request.",
     );
   const { harness, thread, message, link } = source;
   if (typeof link === "string") {

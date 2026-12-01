@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "level": { "enum": ["local", "debug"] },
+    "tracker": { "type": "string", "pattern": "^[a-f0-9]{16}$" },
+    "fingerprint": { "type": "string", "pattern": "^fp1:[a-f0-9]{64}$" },
+    "issue": {
+      "type": "string",
+      "maxLength": 200,
+      "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*-[1-9][0-9]*$"
+    },
+    "approval": {
+      "type": "object",
+      "properties": {
+        "request": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "quote": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "source": {
+          "type": "object",
+          "properties": {
+            "harness": { "type": "string", "minLength": 1, "maxLength": 200 },
+            "thread": { "type": "string", "minLength": 1, "maxLength": 500 },
+            "message": { "type": "string", "minLength": 1, "maxLength": 500 },
+            "link": { "type": "string", "minLength": 1, "maxLength": 2000 }
+          },
+          "required": ["harness", "thread"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["request", "quote", "source"],
+      "additionalProperties": false
+    }
+  },
+  "required": ["level"],
+  "additionalProperties": false
+}

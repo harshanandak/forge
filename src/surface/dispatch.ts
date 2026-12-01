@@ -41,8 +41,9 @@ export function visible(
   catalog: SurfaceCatalog,
   caller: Caller,
   readOnly = false,
+  requestedOp?: string,
 ): ReturnType<SurfaceCatalog["list"]> {
-  return [...discoveryOperations, ...catalog.list()].filter(
+  return [...discoveryOperations, ...catalog.list(requestedOp)].filter(
     (c) =>
       c.admitted &&
       (c.declaration.callers?.includes(caller) ?? caller === "human") &&
@@ -84,7 +85,6 @@ async function dispatchRaw(
   input: unknown,
   options: CallOptions,
 ): Promise<ResultEnvelope> {
-  const entries = visible(catalog, options.caller, options.readOnly);
   if (
     options.readOnly &&
     discoveryOperations.some(
@@ -128,10 +128,16 @@ async function dispatchRaw(
         warnings: [],
       };
   }
-  if (op === "catalog.list") return success(op, entries.map(publicEntry));
+  if (op === "catalog.list")
+    return success(
+      op,
+      visible(catalog, options.caller, options.readOnly).map(publicEntry),
+    );
   if (op === "catalog.describe") {
-    const name = record(input)?.op;
-    const entry = entries.find((c) => c.op === name);
+    const { op: name } = input as { op: string };
+    const entry = visible(catalog, options.caller, options.readOnly, name).find(
+      (c) => c.op === name,
+    );
     return entry === undefined
       ? failure("UNKNOWN_COMMAND", `Unknown operation: ${String(name)}`)
       : success(op, publicEntry(entry));
@@ -173,19 +179,17 @@ async function dispatchRaw(
         : { dryRun: options.dryRun === true || request.dryRun === true }),
     });
   }
-  const entry = [...discoveryOperations, ...catalog.list()].find(
+  const entry = [...discoveryOperations, ...catalog.list(op)].find(
     (entry) => entry.op === op,
   );
   const declaration = entry?.declaration;
   if (options.readOnly && declaration && declaration.effects.length > 0)
     return failure("UNKNOWN_COMMAND", `Unknown operation: ${op}`);
   if (
-    ![...discoveryOperations, ...catalog.list()].some(
-      (c) =>
-        c.op === op &&
-        (c.declaration.callers?.includes(options.caller) ??
-          options.caller === "human") &&
-        (!options.readOnly || c.declaration.effects.length === 0),
+    entry === undefined ||
+    !(
+      entry.declaration.callers?.includes(options.caller) ??
+      options.caller === "human"
     )
   ) {
     const error = catalog.diagnose?.(op);

@@ -235,7 +235,23 @@ export async function runCli(
         : first.includes(".")
           ? first
           : `${first}.${tokens.shift() ?? ""}`;
-    const entries = catalog.list();
+    const describing = op === "catalog.describe" && !helpRequested;
+    let input: unknown;
+    if (describing) {
+      if (rawInput !== undefined && tokens.length !== 0)
+        throw new Error("Do not mix --input with operation arguments.");
+      input =
+        rawInput === undefined
+          ? mapArguments(
+              tokens,
+              discoveryOperations.find((entry) => entry.op === op),
+            )
+          : JSON.parse(rawInput);
+    }
+    const describedOp = record(input)?.op;
+    const entries = catalog.list(
+      typeof describedOp === "string" ? describedOp : op,
+    );
     const commands = entries.map((entry) => ({
       ...entry,
       op: cliOperation(entry),
@@ -325,12 +341,11 @@ export async function runCli(
           : await dispatch(catalog, op, {}, options),
         text,
       );
-    let input: unknown;
-    if (rawInput !== undefined) {
+    if (!describing && rawInput !== undefined) {
       if (tokens.length !== 0)
         throw new Error("Do not mix --input with operation arguments.");
       input = JSON.parse(rawInput);
-    } else {
+    } else if (!describing) {
       const properties = inputPropertyNames(
         entry?.argumentSchema ?? entry?.inputSchema,
       );
