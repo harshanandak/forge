@@ -2427,7 +2427,6 @@ function byteRow(
     after: number;
     method: "stored-pages" | "overlay-pack";
   },
-  sourceGuardedLeases?: number,
 ) {
   const archivedElementBytes = bytes(member);
   const transcriptContributionBytes =
@@ -2442,7 +2441,6 @@ function byteRow(
     method: packed.method,
     holderIndependent: profile === null,
     holderProfile: profile,
-    sourceGuardedLeases,
     rawBodyBytes: Buffer.byteLength(body),
     archivedElementBytes,
     transcriptContributionBytes,
@@ -2521,6 +2519,7 @@ test.each(holderProfiles)(
     }
 
     const { actor, session } = leaseHolder;
+    const measureHolderFrame = measureFrame.bind(null, f, profile);
     const subject = "work-100";
     let prior: LeaseRecord | undefined;
     for (const [kind, route, id, status] of [
@@ -2529,9 +2528,7 @@ test.each(holderProfiles)(
       ["raw lease renew", "renew", "raw-renew", "ok"],
       ["raw lease release", "release", "raw-release", "ok"],
     ] as const) {
-      const frame = await measureFrame(
-        f,
-        profile,
+      const frame = await measureHolderFrame(
         kind,
         "lease." + route,
         status,
@@ -2553,9 +2550,7 @@ test.each(holderProfiles)(
       leaseHolder,
     );
     await drain(f);
-    const revoke = await measureFrame(
-      f,
-      profile,
+    const revoke = await measureHolderFrame(
       "revoke-shaped lease release",
       "lease.release",
       "ok",
@@ -2593,7 +2588,7 @@ test.each(holderProfiles)(
       ],
     ] as const) {
       const input = { ...call, context: { ...call.context, actor, session } };
-      const frame = await measureFrame(f, profile, kind, call.op, status, () =>
+      const frame = await measureHolderFrame(kind, call.op, status, () =>
         f.send(probe + "/command", input, headers(session.device)),
       );
       if (kind === "claim success")
@@ -2603,12 +2598,29 @@ test.each(holderProfiles)(
   timeout,
 );
 
-function expectReleaseFits(lease: LeaseRecord, frame: Body) {
+function expectReleaseFits(lease: LeaseRecord, ...frames: Body[]) {
   const budget = releaseBudget(lease);
   expect(store.releaseBudget(lease)).toEqual(budget);
-  const cost = releaseCost(lease, frame, frame.sequence);
-  for (const dim of dimensions)
-    expect(cost[dim], dim).toBeLessThanOrEqual(budget[dim]);
+  for (const frame of frames) {
+    const cost = releaseCost(lease, frame, frame.sequence);
+    for (const dim of dimensions)
+      expect(cost[dim], dim).toBeLessThanOrEqual(budget[dim]);
+  }
+  return budget;
+}
+
+function checkedReleaseBudget(lease: LeaseRecord) {
+  const { subject, holder, generation, expiresAt } = lease;
+  const release = leaseFrame.bind(null, "release", subject, holder);
+  const requests = [
+    ["release", expiry],
+    ["revoke/token/" + subject, Date.parse(expiresAt)],
+  ] as const;
+  const frames = requests.map(([id, retryUntil]) => {
+    const frame = release(id, now, retryUntil, generation, null, lease);
+    return encoded(frame, Number.MAX_SAFE_INTEGER);
+  });
+  return expectReleaseFits(lease, ...frames);
 }
 
 function reserveRow(
@@ -2619,7 +2631,8 @@ function reserveRow(
   admitted = true,
 ) {
   const fixed = phase === "ordinary" ? ordinary : remaining;
-  const releaseBudgets = leases.map(releaseBudget).reduce(add, empty);
+  const reserveFor = admitted ? checkedReleaseBudget : releaseBudget;
+  const releaseBudgets = leases.map(reserveFor).reduce(add, empty);
   return {
     ...info,
     phase,
@@ -2652,6 +2665,7 @@ function captureReserve(
       dimension,
     ).toBeLessThanOrEqual(cap[dimension]);
   reserveMatrix.push(row);
+  return leases;
 }
 
 function captureActivation(
@@ -2683,8 +2697,8 @@ function captureActivation(
     ["stored-pages", packedDirectory(target)],
     ["overlay-pack", packedOverlayBytes(entries.map(([, item]) => item))],
   ] as const)
-    byteMatrix.push(
-      byteRow(
+    byteMatrix.push({
+      ...byteRow(
         "restore activation",
         count === 0 ? null : info.holderProfile,
         measure(before),
@@ -2692,24 +2706,12 @@ function captureActivation(
         body,
         frame,
         { before: priorDirectory, after: directoryPage, method },
-        count,
       ),
-    );
+      sourceGuardedLeases: count,
+      holderCounts: info.holderCounts,
+      retainedLeaseEntries: image.entries.lease.size,
+    });
 }
-
-const reserveClaim = (index: number, leaseHolder: LeaseHolder) => {
-  const subject = "work-" + (100 + index);
-  return leaseFrame(
-    "claim",
-    subject,
-    leaseHolder,
-    "claim-" + subject,
-    now,
-    expiry,
-    1,
-    hour,
-  );
-};
 
 test.each(holderProfiles)(
   "5d B2 CONTROL measures both reserve phases with %s",
@@ -2746,32 +2748,29 @@ test.each(holderProfiles)(
         using _source = source.db;
         using _target = target.db;
         const image = await provision(source);
+        const lease = useLease.bind(null, source, image);
         const mixed = count === 16 && profile === "maximum escaped labels";
         const holderCounts: MatrixCase["holderCounts"] = {
           [profile]: mixed ? 1 : count,
         };
         if (mixed) holderCounts.ASCII = 15;
         if (count < 16) {
-          useLease(
-            source,
-            image,
-            "claim",
-            "work-190",
-            "expired",
-            holder,
-            hour,
-            now - 2 * hour,
-          );
-          useLease(source, image, "claim", "work-191", "retained");
-          useLease(source, image, "release", "work-191", "released");
+          for (const [route, subject, id, time] of [
+            ["claim", "work-190", "expired", now - 2 * hour],
+            ["claim", "work-191", "retained", now],
+            ["release", "work-191", "released", now],
+          ] as const)
+            lease(route, subject, id, holder, hour, time);
         }
-        const frames = Array.from({ length: count }, (_, index) =>
-          reserveClaim(
-            index,
-            mixed && index > 0 ? holderProfiles[0][1] : leaseHolder,
-          ),
-        );
-        if (frames.length) write(source, image, frames, false);
+        const startHead = image.head;
+        for (let index = 0; index < count; index++) {
+          const subject = "work-" + (100 + index);
+          const sample =
+            mixed && index > 0 ? holderProfiles[0][1] : leaseHolder;
+          lease("claim", subject, "claim-" + subject, sample);
+        }
+        expect(image.head).toBe(startHead + count);
+        expect(rowsOf(source, startHead, image.head)).toHaveLength(count);
         const info = {
           holderProfile: profile,
           holderBytes,
@@ -2780,7 +2779,7 @@ test.each(holderProfiles)(
         };
         expect(image.entries.lease.size).toBe(count + (count < 16 ? 2 : 0));
         assertUsage(source, image);
-        captureReserve(info, source, image, "ordinary");
+        const leases = captureReserve(info, source, image, "ordinary");
         await drain(source);
         const activated = await restore(target, portableOf(source));
         expect(activated.entries.lease.size).toBe(image.entries.lease.size);
@@ -2789,14 +2788,12 @@ test.each(holderProfiles)(
           captureActivation(source, target, activated, info);
         if (mixed) {
           const homogeneous = { ...info, holderCounts: { [profile]: count } };
-          const leases = Array.from(
-            { length: count },
-            (_, index) => reserveClaim(index, leaseHolder).lease!,
-          );
+          const projected = leases.map((lease) => ({
+            ...lease,
+            holder: leaseHolder,
+          }));
           reserveMatrix.push(
-            reserveRow(homogeneous, "ordinary", leases, count, false),
-          );
-          reserveMatrix.push(
+            reserveRow(homogeneous, "ordinary", projected, count, false),
             reserveRow(homogeneous, "activated", [], count, false),
           );
         }
