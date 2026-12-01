@@ -2,6 +2,13 @@
 // answered by the cloud, an unsupported operation is refused, and no local project store is ever opened.
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { resolve } from "node:path";
+import {
+  credentialJson,
+  DEVICE_CODE,
+  PROJECT,
+  startBody,
+  USER_CODE,
+} from "../cloud-fixture.ts";
 import { cloudRig, proveRead, READS, refuse, SHOW } from "./fixture.ts";
 
 setDefaultTimeout(60_000);
@@ -17,6 +24,42 @@ for (const read of READS)
       await f.close();
     }
   }, 60_000);
+
+test("the built CLI prints one pending line on stderr and only the result on stdout", async () => {
+  const f = await cloudRig(
+    bin,
+    ({ url }) => ({
+      status: 200,
+      body:
+        url === `/p/${PROJECT}/loginstart`
+          ? startBody({ interval: 1 })
+          : { ok: true, credential: credentialJson(Date.now()) },
+    }),
+    "unbound",
+    { device: "dev-1", session: "cloud-dist-test" },
+  );
+  try {
+    const out = await f.run([
+      "auth",
+      "login",
+      "--origin",
+      f.origin,
+      "--project",
+      PROJECT,
+    ]);
+    expect(out.status).toBe(0);
+    expect(out.envelope).toMatchObject({ ok: true, op: "cloud.login" });
+    expect(out.stdout.trim()).toBe(JSON.stringify(out.envelope));
+    expect(out.stdout).not.toContain(USER_CODE);
+    expect(out.stdout + out.stderr).not.toContain(DEVICE_CODE);
+    const pending = out.stderr
+      .split("\n")
+      .filter((line) => line.startsWith("forge-login-pending "));
+    expect(pending).toHaveLength(1);
+  } finally {
+    await f.close();
+  }
+}, 60_000);
 
 test("the built CLI refuses issue board on a bound project by name, sends no request and opens no store", async () => {
   const f = await cloudRig(bin);

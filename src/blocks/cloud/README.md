@@ -6,8 +6,19 @@ Consumer: the owner of a Forge cloud project, logging a second machine or a clou
 Enable the `forge/cloud` built-in block in `.forge/config.yaml` (`blocks: { cloud: { source: { builtin: forge/cloud } } }`).
 
 `forge auth login --origin <https origin> --project <name>` starts a device login against the Forge cloud Worker,
-prints the verification address and a short code on stderr, and polls at the server's pace until the owner approves
-it in a browser. It then saves this device's credential in `~/.forge/cloud/credentials.json` and writes the project's
+prints the approval link and a short code on stderr, and polls at the server's pace until the owner approves
+it in a browser. Open the link on any device where you can sign in as the project owner, including a phone.
+Check that the approval page shows the code from your terminal. Sign-in needs no administrator privileges.
+
+The code and link are sensitive, short-lived login information. Anyone who has them before they expire can
+see the project and device on the approval page, along with the session for a session-bound login. They can
+also use up this login's browser slots. Approval requires browser confirmation and verified sign-in by the
+project owner. After approval, the device that started the login uses its private polling code to redeem
+the credential. Do not paste the code or link into public logs or CI output.
+
+Before opening the browser, the command prints one `forge-login-pending ` line on stderr followed by JSON with
+`url`, `code` and `expiresAt`. The expiry is the polling deadline in UTC.
+After approval, the command saves this device's credential in `~/.forge/cloud/credentials.json` and writes the project's
 `.forge/cloud.json` binding last. The final result on stdout holds the origin, project, device, token id and expiry;
 it never holds the token. Later logins need no flags: the binding supplies the origin and project, and login never
 changes an established binding.

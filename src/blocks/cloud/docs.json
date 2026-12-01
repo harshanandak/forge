@@ -3,6 +3,7 @@
     "cloud.login": {
       "title": "Log in to Forge cloud",
       "summary": "Standard Worker entry points refuse cloud requests until v3 launches. Existing rehearsal and custom deployments fall outside Forge 0.0.1 support. Log in to a compatible deployment with the owner's approval, save the credential privately and bind the project. Never prints the token.",
+      "description": "Open the printed link on any device where you can sign in as the project owner, including a phone. Check that the approval page shows the code from your terminal. Sign-in needs no administrator privileges. The code and link are sensitive, short-lived login information. Anyone who has them before they expire can see the project and device on the approval page, along with the session for a session-bound login. They can also use up this login's browser slots. Approval requires browser confirmation and verified sign-in by the project owner. After approval, the device that started the login uses its private polling code to redeem the credential. Do not paste the code or link into public logs or CI output.",
       "examples": [
         {
           "command": "forge auth login --origin https://forge.example.com --project my-project"

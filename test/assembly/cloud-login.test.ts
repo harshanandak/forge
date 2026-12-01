@@ -42,6 +42,7 @@ import {
 setDefaultTimeout(30_000);
 
 const INPUT = { origin: ORIGIN, project: PROJECT };
+const PENDING_PREFIX = "forge-login-pending ";
 
 interface Rig {
   readonly sb: Sandbox;
@@ -136,10 +137,21 @@ const goodPoll =
 test("a login prints the code and verification URL, saves the credential privately, then binds the project", async () => {
   const r = rig();
   try {
+    const challenge = startBody();
+    const start = r.clk.now();
+    const expiresAt = new Date(
+      start + challenge.expires_in * 1_000,
+    ).toISOString();
     const { envelope, net, exit } = await login(
       r,
-      [() => json(startBody()), pending, goodPoll(r)],
-      { env: { FORGE_DEVICE_ID: "dev-1", FORGE_SESSION: "ignored" } },
+      [() => json(challenge), pending, goodPoll(r)],
+      {
+        env: {
+          FORGE_DEVICE_ID: "dev-1",
+          FORGE_NO_BROWSER: "1",
+          FORGE_SESSION: "ignored",
+        },
+      },
     );
     expect(exit).toBe(0);
     expect(envelope).toMatchObject({
@@ -155,11 +167,21 @@ test("a login prints the code and verification URL, saves the credential private
       },
     });
     expectNoSecrets(envelope, r.lines);
-    expect(
-      r.lines.some(
-        (l) => l.includes(`${ORIGIN}/device`) && l.includes(USER_CODE),
-      ),
-    ).toBe(true);
+    const link = `${ORIGIN}/device?code=${USER_CODE}`;
+    const pendingLines = r.lines.filter((line) =>
+      line.startsWith(PENDING_PREFIX),
+    );
+    expect(pendingLines).toHaveLength(1);
+    expect(JSON.parse(pendingLines[0]!.slice(PENDING_PREFIX.length))).toEqual({
+      url: link,
+      code: USER_CODE,
+      expiresAt,
+    });
+    expect(r.lines.slice(0, 3)).toEqual([
+      `Open this link on any device where you can sign in as the project owner: ${link}`,
+      `Code: ${USER_CODE} (check that the approval page shows this code)`,
+      `Waiting for approval. The CLI stops waiting by ${expiresAt}.`,
+    ]);
     expect(r.clk.waits).toEqual([5_000, 5_000]);
     expect(net.calls.map((c) => c.url)).toEqual([
       `${ORIGIN}/p/proj/loginstart`,
@@ -225,16 +247,31 @@ test("a long slow_down never sleeps past the challenge lifetime", async () => {
   const r = rig();
   try {
     const start = r.clk.now();
-    const { envelope, exit, net } = await login(r, [
-      () => json(startBody({ expires_in: 20 })),
-      () => refusal("slow_down", 300),
-    ]);
+    const { envelope, exit, net } = await login(
+      r,
+      [
+        () => json(startBody({ expires_in: 20 })),
+        () => refusal("slow_down", 300),
+      ],
+      {
+        now: () => {
+          const current = r.clk.now();
+          if (current === start) r.clk.advance(1_000);
+          return current;
+        },
+      },
+    );
     expect(exit).toBe(1);
     expect(failure(envelope).code).toBe("LOGIN_EXPIRED");
-    // The 300 second interval is cut to the 15 seconds left, and no further poll follows it.
-    expect(r.clk.waits).toEqual([5_000, 15_000]);
+    expect(r.clk.waits).toEqual([5_000, 14_000]);
     expect(r.clk.now() - start).toBe(20_000);
     expect(net.calls).toHaveLength(2);
+    const line = r.lines.find((line) => line.startsWith(PENDING_PREFIX));
+    expect(line).toBeDefined();
+    expect(JSON.parse(line!.slice(PENDING_PREFIX.length))).toHaveProperty(
+      "expiresAt",
+      new Date(r.clk.now()).toISOString(),
+    );
     expect(snapshot(r.sb)).toEqual({ credentials: null, binding: null });
   } finally {
     r.sb.close();
@@ -371,7 +408,7 @@ for (const [error, code] of refusals)
     }
   }, 30_000);
 
-test("a refusal at start never reaches a poll", async () => {
+test("a refusal at start prints no pending line and never reaches a poll", async () => {
   const r = rig();
   try {
     const { envelope, net } = await login(r, [
@@ -971,6 +1008,7 @@ for (const [platform, env, result, expected] of [
   test(`browser opening: ${platform} ${JSON.stringify(env)} ${result}`, async () => {
     const r = rig();
     const calls: string[][] = [];
+    let pendingAtLaunch = false;
     const browser: DesktopLauncher = {
       resolve(name) {
         return result === "missing"
@@ -978,6 +1016,9 @@ for (const [platform, env, result, expected] of [
           : { kind: "resolved", path: name };
       },
       launch(executable, args) {
+        pendingAtLaunch = r.lines.some((line) =>
+          line.startsWith(PENDING_PREFIX),
+        );
         calls.push([executable.path, ...args]);
         if (result === "throw") return Promise.reject(new Error("no browser"));
         return Promise.resolve();
@@ -992,12 +1033,8 @@ for (const [platform, env, result, expected] of [
       const out = await login(r, [() => json(startBody()), goodPoll(r)], more);
       const link = `${ORIGIN}/device?code=${USER_CODE}`;
       expect(out.exit).toBe(0);
-      expect(r.lines).toContain(`Open ${link}`);
-      expect(r.lines).toContain(`Code: ${USER_CODE}`);
-      expect(r.lines).toContain(
-        "Waiting for the owner to approve; the code expires in 600 seconds.",
-      );
       expect(calls).toEqual(expected.length ? [[...expected, link]] : []);
+      expect(pendingAtLaunch).toBe(expected.length > 0);
     } finally {
       r.sb.close();
     }
