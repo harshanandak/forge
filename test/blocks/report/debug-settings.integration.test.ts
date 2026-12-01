@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { LocalState } from "../../../src/assembly/state.ts";
 import type { ResultEnvelope } from "../../../src/generated/types.ts";
-import { dispatch } from "../../../src/surface/dispatch.ts";
+import { dispatch, record } from "../../../src/surface/dispatch.ts";
 import { createMcpHandlers } from "../../../src/surface/mcp.ts";
 import { approvalReply } from "../../fixtures/owner-approval.mjs";
 import {
@@ -219,10 +219,11 @@ test("R2 approved link pins only the selected device report and existing issue",
       "APPROVAL_REQUIRED",
     );
   });
-  expect((await settings(f)).row?.value).toMatchObject({
+  const stored = record((await settings(f)).row?.value);
+  expect(stored).toMatchObject({
     tracker: { storeId: other.storeId, projectId: replacementId },
-    links: {},
   });
+  expect(stored?.links).toStrictEqual({});
   await f.withAssembly(
     async ({ call }) => {
       for (const id of [t.issue, t.another]) {
