@@ -521,7 +521,7 @@ export class SchemaRegistry {
   validate(
     reference: string,
     value: unknown,
-    detailed = false,
+    detailed: boolean | "redacted" = false,
   ): SchemaProblem[] {
     const uri = this.resolve(reference);
     const located = this.#locate(uri);
@@ -539,7 +539,7 @@ export class SchemaRegistry {
   #validateValue(
     located: Located,
     value: unknown,
-    detailed: boolean,
+    detailed: boolean | "redacted",
   ): SchemaProblem[] {
     const spend = validationBudget();
     const problems = this.#evaluate(
@@ -581,6 +581,12 @@ export class SchemaRegistry {
           0,
           problem.pointer.lastIndexOf("/"),
         );
+        if (detailed === "redacted")
+          return {
+            ...problem,
+            pointer: parent,
+            message: "contains an unknown property",
+          };
         const otherNames = declared.get(parent);
         charge(problem.knownProperties.length + (otherNames?.size ?? 0));
         const names = [

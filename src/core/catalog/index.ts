@@ -191,7 +191,11 @@ export class CapturedBlock {
   }
 
   /** Problems with a value against a captured schema, with its captured `$ref`s resolved. */
-  problems(path: string, value: unknown, detailed = false): SchemaProblem[] {
+  problems(
+    path: string,
+    value: unknown,
+    detailed: boolean | "redacted" = false,
+  ): SchemaProblem[] {
     return this.#registry.validate(
       capturedUri(path, this.#base),
       value,

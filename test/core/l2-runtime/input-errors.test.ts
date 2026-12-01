@@ -15,7 +15,7 @@ import { candidate, fakeCatalog } from "../../surface/fixtures/catalog.ts";
 
 setDefaultTimeout(30_000);
 
-function fixture() {
+function fixture(redactInput = false) {
   const block = captureBlock(
     resolve(import.meta.dirname, "../../../src/blocks/work"),
     {
@@ -42,7 +42,7 @@ function fixture() {
     undefined,
     ASSEMBLY_PROVIDES,
   );
-  const runtime = new Runtime(catalog, new TrustStore());
+  const runtime = new Runtime(catalog, new TrustStore(), { redactInput });
   const docs = (
     JSON.parse(block.text(block.manifest.docs)) as {
       operations: Record<string, OperationDocs>;
@@ -147,6 +147,40 @@ test("positional misuse includes input-free advice and a canonical example", asy
   expect(reply.envelope.error.message).not.toContain("/arguments/0");
   expect(reply.stdout).not.toContain('"Task"');
   expect(reply.stdout).toContain("Example: forge issue create --title");
+});
+
+test("private runtime diagnostics retain declared pointers, keywords and bounds", async () => {
+  const catalog = fixture(true);
+  const handlers = createMcpHandlers(
+    catalog,
+    { expose: ["issue"] },
+    { context },
+  );
+  const marker = "planted-invalid-input";
+  for (const [input, keyword, pointer] of [
+    [{ title: { marker } }, "type", "/title"],
+    [{ title: "" }, "minLength", "/title"],
+    [{ title: "Task", [marker]: marker }, "additionalProperties", ""],
+  ] as const) {
+    const cli = await runCli(
+      catalog,
+      ["issue", "create", "--input", JSON.stringify(input)],
+      { caller: "agent", context },
+    );
+    const mcp = await handlers.callTool("issue_create", input);
+    expect(mcp).toEqual(cli.envelope);
+    expect(cli.envelope).toMatchObject({
+      ok: false,
+      error: {
+        code: "INPUT_INVALID",
+        observed: {
+          problems: [{ keyword, pointer, received: "[redacted]" }],
+        },
+      },
+    });
+    expect(cli.stdout).not.toContain(marker);
+    if (keyword === "minLength") expect(cli.stdout).toContain("at least 1");
+  }
 });
 
 test("all failing fields, nested references, array paths and escaped names retain diagnostics", () => {

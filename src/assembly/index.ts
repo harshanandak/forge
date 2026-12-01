@@ -41,7 +41,7 @@ import { ForgeFailure } from "../contract/failure.ts";
 import { interfaceSatisfies } from "../contract/version.ts";
 import { decideLease } from "../contract/lease.ts";
 import { bindContext } from "../contract/context.ts";
-import { validateWithSchema } from "../contract/schema.ts";
+import { jsonEqual, validateWithSchema } from "../contract/schema.ts";
 import {
   inputError,
   formatProblem as schemaDiagnostic,
@@ -2158,7 +2158,6 @@ export async function createAssembly(
                 : resolveBlock(root, source),
               blockCapture,
             );
-            const name = block.manifest.id.split("/").at(-1)!;
             const show = mcp ? mcpConfig(call) : call.config.show();
             if (mcp)
               requireMcpEffects(
@@ -2173,6 +2172,26 @@ export async function createAssembly(
               mcp ? show : undefined,
               "configured",
             );
+            const matching =
+              request.op === "block.add"
+                ? Object.entries(current.document.blocks).filter(
+                    ([, instance]) => jsonEqual(instance.source, source),
+                  )
+                : [];
+            const registered = matching.find(
+              ([, instance]) => instance.enabled !== false,
+            );
+            if (registered === undefined && matching.length > 0)
+              refuse(
+                "UNAVAILABLE",
+                "This source is configured only in disabled block instances.",
+                {
+                  repair:
+                    "Enable an existing instance with config.apply before attaching this source.",
+                },
+              );
+            const name =
+              registered?.[0] ?? block.manifest.id.split("/").at(-1)!;
             const existing = current.blocks.get(name);
             if (existing && existing.manifest.id !== block.manifest.id)
               refuse("NOUN_COLLISION", "Block instance name is already in use");
@@ -2193,7 +2212,7 @@ export async function createAssembly(
             );
             for (const name of blocks.keys())
               readyBindings(checkedCatalog, name);
-            if (request.op === "block.add")
+            if (request.op === "block.add" && registered === undefined)
               call.config.apply({
                 patch: [
                   { op: "set", path: `/blocks/${name}`, value: instance },
