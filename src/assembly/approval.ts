@@ -106,19 +106,49 @@ export function ownerApproval(options: {
   }
   const approval = object(evidence);
   const source = object(approval?.source);
-  const nonempty = (value: unknown): value is string =>
-    typeof value === "string" && value.trim().length > 0;
+  const text = (value: unknown, limit: number): value is string =>
+    typeof value === "string" &&
+    value.length <= 2 * limit &&
+    value.trim().length > 0 &&
+    [...value].length <= limit;
   if (
-    !nonempty(approval?.request) ||
-    !nonempty(approval.quote) ||
-    !nonempty(source?.harness) ||
-    !nonempty(source.thread) ||
-    (source.message !== undefined && !nonempty(source.message)) ||
-    (source.link !== undefined && !nonempty(source.link))
+    !text(approval?.request, 200) ||
+    !text(approval.quote, 2000) ||
+    !text(source?.harness, 200) ||
+    !text(source.thread, 500) ||
+    (Object.hasOwn(source, "message") && !text(source.message, 500)) ||
+    (Object.hasOwn(source, "link") && !text(source.link, 2000)) ||
+    Object.keys(approval).some(
+      (key) => !["request", "quote", "source"].includes(key),
+    ) ||
+    Object.keys(source).some(
+      (key) => !["harness", "thread", "message", "link"].includes(key),
+    )
   )
     throw new ApprovalRequired(
       "Approval needs a request id, the owner's verbatim reply, and its harness and thread.",
     );
+  const { harness, thread, message, link } = source;
+  if (typeof link === "string") {
+    const scheme = /^[a-z][a-z\d+.-]*:/i.test(
+      link.replace(/[\t\n\r]/g, "").replace(/^[\s\p{Cc}]+/u, ""),
+    );
+    let reference = URL.parse(
+      link,
+      scheme ? undefined : "https://approval.invalid/",
+    );
+    if (reference?.protocol === "blob:")
+      reference = URL.parse(reference.pathname);
+    if (
+      reference === null ||
+      reference.username ||
+      reference.password ||
+      (!reference.host && !reference.pathname.startsWith("/"))
+    )
+      throw new ApprovalRequired(
+        "The approval reference must be valid and contain no URL user information.",
+      );
+  }
   const stored = options.state.get(approval.request);
   const request = object(stored?.value);
   if (
@@ -149,13 +179,18 @@ export function ownerApproval(options: {
       method: "relayed",
       quote: {
         kind: "untrusted",
-        source: `${source.harness}:${source.thread}:approval`,
+        source: `${harness}:${thread}:approval`,
         text: approval.quote.split("⟦").join("(").split("⟧").join(")"),
       },
-      source,
+      source: {
+        harness,
+        thread,
+        ...(typeof message === "string" ? { message } : {}),
+        ...(typeof link === "string" ? { link } : {}),
+      },
       relay: options.relay,
       warnings:
-        source.thread === options.relay.id
+        thread === options.relay.id
           ? []
           : [
               "Source thread differs from the relaying session; a lead may relay a reply to a child.",

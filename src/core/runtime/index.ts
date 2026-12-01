@@ -100,6 +100,7 @@ export interface RuntimeOptions {
   readonly isolation?: RunIsolationPort;
   readonly limits?: Partial<RuntimeLimits>;
   readonly drainServicePreparation?: boolean;
+  readonly redactInput?: boolean;
   /** Constructs clients exposing only scope.effects, never block-wide grants.
    * The embedding owns capability enforcement and partial-open rollback.
    */
@@ -372,7 +373,11 @@ export class Runtime {
     if (request.dryRun === true) refuseDryRun();
     const bound = bindContext(declaration, request.context);
     if (!bound.ok) throw new ForgeFailure(bound.error);
-    const problems = block.problems(declaration.input, request.input, true);
+    const problems = block.problems(
+      declaration.input,
+      request.input,
+      this.#options.redactInput ? "redacted" : true,
+    );
     if (problems.length > 0) {
       const docs = JSON.parse(block.text(block.manifest.docs)) as DocsRecords;
       throw new ForgeFailure(

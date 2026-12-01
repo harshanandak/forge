@@ -521,13 +521,14 @@ export class SchemaRegistry {
   validate(
     reference: string,
     value: unknown,
-    detailed = false,
+    detailed: boolean | "redacted" = false,
   ): SchemaProblem[] {
     const uri = this.resolve(reference);
     const located = this.#locate(uri);
     if (located === undefined) throw new Error(`no schema at ${uri}`);
     const outside = findNonJson(value);
-    if (outside !== undefined) return [outside];
+    if (outside !== undefined)
+      return [detailed === "redacted" ? { ...outside, pointer: "" } : outside];
     try {
       return this.#validateValue(located, value, detailed);
     } catch (error) {
@@ -539,7 +540,7 @@ export class SchemaRegistry {
   #validateValue(
     located: Located,
     value: unknown,
-    detailed: boolean,
+    detailed: boolean | "redacted",
   ): SchemaProblem[] {
     const spend = validationBudget();
     const problems = this.#evaluate(
@@ -554,8 +555,9 @@ export class SchemaRegistry {
         located.schema["x-redact-received"] === true
         ? "redacted"
         : detailed,
+      detailed === "redacted" ? "" : undefined,
     );
-    if (problems.length === 0) return problems;
+    if (detailed === "redacted" || problems.length === 0) return problems;
     const declared = this.#declaredProperties(
       located.schema,
       located.base,
@@ -906,13 +908,15 @@ export class SchemaRegistry {
     schema: JsonSchema,
     base: string,
     value: unknown,
-    at: string,
+    valueAt: string,
     spend: ValidationBudget,
     depth: number,
     detailed: boolean | "redacted" = false,
+    privateAt?: string,
   ): SchemaProblem[] {
-    spend(depth, at);
+    spend(depth, valueAt);
     if (schema === true) return [];
+    const at = privateAt ?? valueAt;
     const charge = (units: number) => spend(depth, undefined, units);
     const render = (data: unknown) => diagnosticJson(data, spend, depth);
     const problems: SchemaProblem[] = [];
@@ -955,8 +959,22 @@ export class SchemaRegistry {
       add("false", "no value is allowed here", at, "no value");
       return problems;
     }
-    const sub = (s: unknown, v: unknown, p: string): SchemaProblem[] =>
-      this.#evaluate(s as JsonSchema, base, v, p, spend, depth + 1, detailed);
+    const sub = (
+      s: unknown,
+      v: unknown,
+      p: string,
+      location = privateAt,
+    ): SchemaProblem[] =>
+      this.#evaluate(
+        s as JsonSchema,
+        base,
+        v,
+        p,
+        spend,
+        depth + 1,
+        detailed,
+        location,
+      );
     const equal = (left: unknown, right: unknown) =>
       equalJson(
         left,
@@ -977,10 +995,11 @@ export class SchemaRegistry {
             target.schema,
             target.base,
             value,
-            at,
+            valueAt,
             spend,
             depth + 1,
             detailed,
+            privateAt,
           ),
         );
     }
@@ -1116,7 +1135,12 @@ export class SchemaRegistry {
       if (schema.items !== undefined) {
         value.forEach((item, index) => {
           append(
-            sub(schema.items, item, budgetedPointer(at, index, spend, depth)),
+            sub(
+              schema.items,
+              item,
+              budgetedPointer(valueAt, index, spend, depth),
+              privateAt === undefined ? undefined : `${privateAt}/${index}`,
+            ),
           );
         });
       }
@@ -1163,19 +1187,31 @@ export class SchemaRegistry {
         }
       }
       for (const key of keys) {
-        const pointer = budgetedPointer(at, key, spend, depth);
+        const pointer = budgetedPointer(valueAt, key, spend, depth);
+        const declared = Object.hasOwn(properties, key);
+        const location =
+          privateAt !== undefined && declared
+            ? budgetedPointer(privateAt, key, spend, depth)
+            : privateAt;
         if (schema.propertyNames !== undefined) {
-          for (const problem of sub(schema.propertyNames, key, pointer)) {
+          for (const problem of sub(
+            schema.propertyNames,
+            key,
+            pointer,
+            location,
+          )) {
             charge(Math.ceil((key.length + problem.message.length) / 8));
             add(
               "propertyNames",
-              `property name "${key}": ${problem.message}`,
-              pointer,
+              privateAt === undefined
+                ? `property name "${key}": ${problem.message}`
+                : `property name ${problem.message}`,
+              location ?? pointer,
             );
           }
         }
-        if (Object.hasOwn(properties, key)) {
-          append(sub(properties[key], value[key], pointer));
+        if (declared) {
+          append(sub(properties[key], value[key], pointer, location));
         } else if (schema.additionalProperties !== undefined) {
           if (schema.additionalProperties === false) {
             charge(Math.ceil(key.length / 8));
@@ -1183,25 +1219,29 @@ export class SchemaRegistry {
             for (const name of known) charge(1 + Math.ceil(name.length / 8));
             add(
               "additionalProperties",
-              `unknown property "${key}"`,
-              pointer,
+              privateAt === undefined
+                ? `unknown property "${key}"`
+                : "contains an unknown property",
+              location ?? pointer,
               () => `one of ${known.join(", ") || "no properties"}`,
               () => render(value[key]),
               undefined,
               known,
             );
           } else {
-            append(sub(schema.additionalProperties, value[key], pointer));
+            append(
+              sub(schema.additionalProperties, value[key], pointer, location),
+            );
           }
         }
       }
     }
 
     if (Array.isArray(schema.allOf)) {
-      for (const part of schema.allOf) append(sub(part, value, at));
+      for (const part of schema.allOf) append(sub(part, value, valueAt));
     }
     if (Array.isArray(schema.anyOf)) {
-      const results = schema.anyOf.map((part) => sub(part, value, at));
+      const results = schema.anyOf.map((part) => sub(part, value, valueAt));
       if (!results.some((r) => r.length === 0)) {
         add(
           "anyOf",
@@ -1217,7 +1257,7 @@ export class SchemaRegistry {
       }
     }
     if (Array.isArray(schema.oneOf)) {
-      const results = schema.oneOf.map((part) => sub(part, value, at));
+      const results = schema.oneOf.map((part) => sub(part, value, valueAt));
       const matches = results.filter((r) => r.length === 0).length;
       if (matches === 0) {
         add(
@@ -1235,13 +1275,16 @@ export class SchemaRegistry {
         add("oneOf", `matches ${matches} alternatives; exactly one is allowed`);
       }
     }
-    if (schema.not !== undefined && sub(schema.not, value, at).length === 0) {
+    if (
+      schema.not !== undefined &&
+      sub(schema.not, value, valueAt).length === 0
+    ) {
       add("not", "matches a shape that is not allowed here");
     }
     if (schema.if !== undefined) {
       const branch =
-        sub(schema.if, value, at).length === 0 ? schema.then : schema.else;
-      if (branch !== undefined) append(sub(branch, value, at));
+        sub(schema.if, value, valueAt).length === 0 ? schema.then : schema.else;
+      if (branch !== undefined) append(sub(branch, value, valueAt));
     }
     return problems;
   }
@@ -1293,10 +1336,11 @@ function closest(results: readonly SchemaProblem[][]): SchemaProblem[] {
 export function validateWithSchema(
   schema: JsonSchema,
   value: unknown,
-  detailed = false,
+  detailed: boolean | "redacted" = false,
 ): SchemaProblem[] {
   const outside = findNonJson(value);
-  if (outside !== undefined) return [outside];
+  if (outside !== undefined)
+    return [detailed === "redacted" ? { ...outside, pointer: "" } : outside];
   if (typeof schema === "boolean") {
     return schema
       ? []

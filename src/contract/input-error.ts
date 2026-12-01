@@ -70,6 +70,11 @@ export function formatProblem(
   if (problem.keyword === "required") return `${field} is required`;
   if (problem.keyword === "type")
     return `${field} must be ${problem.expected === "string" ? "text" : (problem.expected ?? "a valid value")}; received ${problem.received ?? "missing"}`;
+  if (
+    problem.keyword === "additionalProperties" &&
+    problem.message === "contains an unknown property"
+  )
+    return `${field} contains an unknown property`;
   if (problem.keyword === "additionalProperties")
     return `Unknown field ${JSON.stringify(field)}${problem.suggestion === undefined ? "" : `; did you mean ${JSON.stringify(problem.suggestion)}?`}`;
   if (problem.message.startsWith("Unexpected argument "))
