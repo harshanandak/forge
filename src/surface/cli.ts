@@ -235,7 +235,7 @@ export async function runCli(
         : first.includes(".")
           ? first
           : `${first}.${tokens.shift() ?? ""}`;
-    const entries = catalog.list();
+    const entries = catalog.list(helpRequested ? undefined : op);
     const commands = entries.map((entry) => ({
       ...entry,
       op: cliOperation(entry),

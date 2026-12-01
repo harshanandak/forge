@@ -173,19 +173,17 @@ async function dispatchRaw(
         : { dryRun: options.dryRun === true || request.dryRun === true }),
     });
   }
-  const entry = [...discoveryOperations, ...catalog.list()].find(
+  const entry = [...discoveryOperations, ...catalog.list(op)].find(
     (entry) => entry.op === op,
   );
   const declaration = entry?.declaration;
   if (options.readOnly && declaration && declaration.effects.length > 0)
     return failure("UNKNOWN_COMMAND", `Unknown operation: ${op}`);
   if (
-    ![...discoveryOperations, ...catalog.list()].some(
-      (c) =>
-        c.op === op &&
-        (c.declaration.callers?.includes(options.caller) ??
-          options.caller === "human") &&
-        (!options.readOnly || c.declaration.effects.length === 0),
+    entry === undefined ||
+    !(
+      entry.declaration.callers?.includes(options.caller) ??
+      options.caller === "human"
     )
   ) {
     const error = catalog.diagnose?.(op);

@@ -64,6 +64,7 @@ import {
   validateLeaseRecord,
 } from "../generated/validators.ts";
 import { cliOperation, type McpCandidate } from "../contract/mcp.ts";
+import { jsonEqual } from "../contract/schema.ts";
 import type {
   Actor,
   BlockSource,
@@ -1158,6 +1159,7 @@ export async function createAssembly(
     candidates: readonly McpCandidate[];
     unavailable: readonly UnavailableBlock[];
     reportReservations: ReturnType<typeof reserveConfiguredReports>;
+    defaultReport: boolean;
     defaultReportError: ForgeError | undefined;
     problems: readonly string[];
   } {
@@ -1456,6 +1458,7 @@ export async function createAssembly(
       ),
       unavailable,
       reportReservations,
+      defaultReport,
       defaultReportError,
       problems: [
         ...show.problems,
@@ -1628,15 +1631,27 @@ export async function createAssembly(
           .code ?? "INPUT_INVALID",
       );
     },
-    list() {
+    list(requestedOp) {
       const call = callScope([], true);
-      if (mcp)
+      if (mcp) {
+        const current = snapshot(call, false, false, mcpConfig(call));
         return [
           ...configCandidates(),
           grantCandidate,
-          ...snapshot(call, false, false, mcpConfig(call)).candidates,
+          ...current.candidates.filter(
+            (entry) =>
+              !isReportConfigure(entry) ||
+              exposesReport(entry.op, current.document.mcp),
+          ),
         ];
-      const candidates = [...snapshot(call, true).candidates];
+      }
+      const current = snapshot(call, true);
+      const candidates = current.candidates.filter(
+        (entry) =>
+          !current.defaultReport ||
+          !isReportConfigure(entry) ||
+          entry.op === requestedOp,
+      );
       if (
         call.warnings.some(
           (warning) => warning.code === "PROJECT_CONFIG_UNAVAILABLE",
