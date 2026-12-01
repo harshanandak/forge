@@ -43,10 +43,16 @@ test("credential-bearing approval references leave rows and events unchanged", a
           },
         },
       });
-    const refusal = () => retry(`https://owner:${marker}@example.test/path`);
-    expect(refusal).toThrow("contain no URL user information");
-    expect(owner.list(namespace)).toEqual(pending);
-    expect(owner.events(namespace)).toEqual(events);
+    for (const reference of [
+      `https://owner:${marker}@example.test/path`,
+      `https:owner:${marker}@example.test/path`,
+      "https:own%65r:planted%2Dsource%2Duserinfo@example.test/path",
+      `HTTPS:owner:${marker}@example.test/path`,
+    ]) {
+      expect(() => retry(reference)).toThrow("contain no URL user information");
+      expect(owner.list(namespace)).toEqual(pending);
+      expect(owner.events(namespace)).toEqual(events);
+    }
     retry(link);
     for (const audit of [owner.list(namespace), owner.events(namespace)]) {
       expect(JSON.stringify(audit)).toContain(link);

@@ -120,7 +120,13 @@ export function ownerApproval(options: {
       "Approval needs a request id, the owner's verbatim reply, and its harness and thread.",
     );
   if (source.link !== undefined) {
-    const reference = URL.parse(source.link, "https://approval.invalid/");
+    const scheme = /^[a-z][a-z\d+.-]*:/i.test(
+      source.link.replace(/[\t\n\r]/g, "").replace(/^[\s\p{Cc}]+/u, ""),
+    );
+    const reference = URL.parse(
+      source.link,
+      scheme ? undefined : "https://approval.invalid/",
+    );
     if (reference === null || reference.username || reference.password)
       throw new ApprovalRequired(
         "The approval reference must be valid and contain no URL user information.",
