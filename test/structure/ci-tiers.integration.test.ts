@@ -261,9 +261,10 @@ test("CI pins the exact verification matrices and their event policy", () => {
       include: [
         { os: "ubuntu-latest", node: "24", suite: "all", shard: "1/2" },
         { os: "ubuntu-latest", node: "24", suite: "tests", shard: "2/2" },
-        { os: "windows-latest", node: "24", suite: "tests", shard: "1/3" },
-        { os: "windows-latest", node: "24", suite: "tests", shard: "2/3" },
-        { os: "windows-latest", node: "24", suite: "tests", shard: "3/3" },
+        { os: "windows-latest", node: "24", suite: "tests", shard: "1/4" },
+        { os: "windows-latest", node: "24", suite: "tests", shard: "2/4" },
+        { os: "windows-latest", node: "24", suite: "tests", shard: "3/4" },
+        { os: "windows-latest", node: "24", suite: "tests", shard: "4/4" },
       ],
     },
     "Verify on a ready PR must contain only Ubuntu and Windows Node 24 shards",
