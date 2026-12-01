@@ -41,8 +41,9 @@ export function visible(
   catalog: SurfaceCatalog,
   caller: Caller,
   readOnly = false,
+  requestedOp?: string,
 ): ReturnType<SurfaceCatalog["list"]> {
-  return [...discoveryOperations, ...catalog.list()].filter(
+  return [...discoveryOperations, ...catalog.list(requestedOp)].filter(
     (c) =>
       c.admitted &&
       (c.declaration.callers?.includes(caller) ?? caller === "human") &&
@@ -84,7 +85,6 @@ async function dispatchRaw(
   input: unknown,
   options: CallOptions,
 ): Promise<ResultEnvelope> {
-  const entries = visible(catalog, options.caller, options.readOnly);
   if (
     options.readOnly &&
     discoveryOperations.some(
@@ -128,10 +128,16 @@ async function dispatchRaw(
         warnings: [],
       };
   }
-  if (op === "catalog.list") return success(op, entries.map(publicEntry));
+  if (op === "catalog.list")
+    return success(
+      op,
+      visible(catalog, options.caller, options.readOnly).map(publicEntry),
+    );
   if (op === "catalog.describe") {
-    const name = record(input)?.op;
-    const entry = entries.find((c) => c.op === name);
+    const { op: name } = input as { op: string };
+    const entry = visible(catalog, options.caller, options.readOnly, name).find(
+      (c) => c.op === name,
+    );
     return entry === undefined
       ? failure("UNKNOWN_COMMAND", `Unknown operation: ${String(name)}`)
       : success(op, publicEntry(entry));

@@ -244,6 +244,31 @@ test("help, the help contract and the MCP tool listing are unchanged", async () 
   }
 }, 60_000);
 
+test("explicit report configure help and description include the approval contract", () => {
+  const { root, cli } = project();
+  try {
+    const contract = {
+      op: "report.configure",
+      inputSchema: {
+        required: ["level"],
+        properties: { approval: { required: ["request", "quote", "source"] } },
+      },
+    };
+    const help = cli(["report", "configure", "--help", "--json"]);
+    expect(JSON.parse(help) as unknown).toMatchObject({
+      ok: true,
+      result: { operations: [contract] },
+    });
+    const describe = cli(["catalog", "describe", "report.configure"]);
+    expect(JSON.parse(describe) as unknown).toMatchObject({
+      ok: true,
+      result: contract,
+    });
+  } finally {
+    removeQuietly(root);
+  }
+}, 30_000);
+
 test.each([{}, { id: "work-7" }])(
   "unbound local lane.control reports unavailable for %j",
   (input) => {

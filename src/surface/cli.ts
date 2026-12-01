@@ -235,7 +235,7 @@ export async function runCli(
         : first.includes(".")
           ? first
           : `${first}.${tokens.shift() ?? ""}`;
-    const entries = catalog.list(helpRequested ? undefined : op);
+    const entries = catalog.list(op);
     const commands = entries.map((entry) => ({
       ...entry,
       op: cliOperation(entry),
@@ -266,7 +266,10 @@ export async function runCli(
       // One read uses one discovery view for arguments, visibility and dispatch.
       // The next CLI call asks the host again, including after config or trust edits.
       catalog = {
-        list: () => entries,
+        list: (requestedOp) =>
+          requestedOp === undefined || requestedOp === op
+            ? entries
+            : source.list(requestedOp),
         invoke: (request) => source.invoke(request),
         ...(source.admit === undefined
           ? {}
