@@ -239,6 +239,24 @@ test("assembly redacts approval diagnostics at the CLI and writable MCP boundari
       const pending = approvalReply(
         (await run("block.admit", { digest })).envelope,
       );
+      const text = "Keep a pending rule for the approval privacy fixture.";
+      const { id } = ok(
+        (await run("memory.add", { text, level: "device", tags: ["rule"] }))
+          .envelope,
+      );
+      const { note } = ok((await run("memory.show", { id })).envelope);
+      expect(note).toMatchObject({ status: "proposed" });
+      const reject = {
+        items: [{ id, revision: record(note)?.revision, text }],
+      };
+      const memoryPending = approvalReply(
+        (
+          await run("memory.reject", {
+            ...reject,
+            approval: { by: "owner", quote: "Reject this pending rule." },
+          })
+        ).envelope,
+      );
       const trust = new LocalState(join(f.device, "trust.sqlite"));
       try {
         const audit = (await trust.open(false))!;
@@ -261,8 +279,11 @@ test("assembly redacts approval diagnostics at the CLI and writable MCP boundari
           const wire = record(
             (
               await mcp.call("memory.reject", {
-                items: [{ id: "note-1", revision: 1 }],
-                approval,
+                ...reject,
+                approval: {
+                  ...memoryPending,
+                  source: { ...memoryPending.source, ...extra },
+                },
               })
             )?.result,
           );
@@ -303,7 +324,7 @@ test("assembly redacts approval diagnostics at the CLI and writable MCP boundari
       const request = "unused";
       const base = { harness: "fixture", thread: "owner" };
       for (const [op, input] of [
-        ["memory.reject", { items: [{ id: "note-1", revision: 1 }] }],
+        ["memory.reject", reject],
         ["report.configure", { level: "debug" }],
       ] as const) {
         if (op === "report.configure" && !configure) {
@@ -365,6 +386,26 @@ test("assembly redacts approval diagnostics at the CLI and writable MCP boundari
           expect(JSON.stringify(wire)).not.toContain(marker);
         }
       }
+      expect(
+        await mcp.call("memory.reject", {
+          ...reject,
+          approval: {
+            ...memoryPending,
+            source: {
+              ...memoryPending.source,
+              link: "t3-thread://device/approval",
+            },
+          },
+        }),
+      ).toMatchObject({
+        result: {
+          isError: false,
+          structuredContent: {
+            ok: true,
+            result: { results: [{ id, status: "rejected" }] },
+          },
+        },
+      });
     } finally {
       await mcp.close();
     }
