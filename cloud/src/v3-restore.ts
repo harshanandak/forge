@@ -33,6 +33,7 @@ import {
   fail,
   hasPriorV3RestoreState,
   hasV3Root,
+  inheritV3Work,
   PAGES,
   readV3Root,
   recoverV3,
@@ -124,6 +125,7 @@ function watch(db: SqlDatabase) {
     watched.called = true;
     return run();
   }
+  inheritV3Work(watched, db);
   return watched;
 }
 

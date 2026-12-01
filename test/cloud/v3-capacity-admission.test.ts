@@ -10,10 +10,14 @@ import { CREATE_SCHEMA } from "../../cloud/src/issue-create.ts";
 import { Project } from "../../cloud/src/project.ts";
 import { writableStore } from "../../cloud/src/store.ts";
 import {
+  archivedCheck,
+  checkpointV3,
   digestProjection,
   inventory,
   roster,
 } from "../../cloud/src/v3-checkpoint.ts";
+import { commandV3 } from "../../cloud/src/v3-commands.ts";
+import { restoreV3Page } from "../../cloud/src/v3-restore.ts";
 import { authenticateManifest } from "../../cloud/src/v3-seal.ts";
 import * as store from "../../cloud/src/v3-store.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
@@ -30,6 +34,7 @@ import type {
 } from "../../src/generated/types.ts";
 import { exitCode } from "../../src/surface/result.ts";
 import {
+  copyTables,
   expectTypedReply,
   guardFixture,
   noWrites,
@@ -656,6 +661,443 @@ const invalidError: ForgeError = {
 };
 const typed = (f: Fixture, call: object) =>
   f.send(probe + "/command", call, headers());
+
+function applyTyped(f: Fixture, image: Image, call: object) {
+  return commandV3(dbOf(f), f.seal(), image, JSON.stringify(call), {
+    project: "a",
+    prefix: "forge",
+    principal: ["owner", owner, owner],
+    device: owner,
+    expiresAt: expiry,
+    now,
+  });
+}
+
+type Work = Record<string, number>;
+
+function workFixture(row: string, f: Fixture) {
+  const observer = exported("observeV3Work");
+  expect(typeof observer, `${row} passive v3 work observer`).toBe("function");
+  const db = dbOf(f);
+  const seal = f.seal();
+  const admit = Project.admitLeaseRequest;
+  const observation = (observer as typeof store.observeV3Work)(db);
+  let substr = 0;
+  const executeSql = f.storage.sql.exec.bind(f.storage.sql);
+  f.storage.sql.exec = (statement, ...bindings) => {
+    if (/^SELECT substr\(CAST\(body AS BLOB\)/i.test(statement)) substr++;
+    return executeSql(statement, ...bindings);
+  };
+  return {
+    db,
+    snapshot: observation.snapshot,
+    provision: () =>
+      store.provisionV3(
+        db,
+        seal,
+        false,
+        archivedCheck(db, { admit, failure: store.unavailable }),
+      ),
+    recover: () => recovered(db, seal),
+    checkpoint: (warm?: Image) =>
+      checkpointV3(db, seal, f.storage, warm, () => {}, admit),
+    async measure<T>(run: () => T | Promise<T>) {
+      observation.reset();
+      substr = 0;
+      const result = await run();
+      const counts = observation.snapshot();
+      expect(counts["reads.sql"] ?? 0).toBe(substr);
+      return { result, counts };
+    },
+  };
+}
+
+type WorkFixture = ReturnType<typeof workFixture>;
+
+function workTest(
+  row: string,
+  run: (f: Fixture, work: WorkFixture, image: Image) => Promise<void>,
+) {
+  test(
+    row,
+    async () => {
+      const f = guardFixture(typedEnv, { id: "a".repeat(64) });
+      using _db = f.db;
+      const work = workFixture(row, f);
+      await run(f, work, work.provision());
+    },
+    timeout,
+  );
+}
+
+function assertPass(counts: Work, phase: string, ...evaluations: number[]) {
+  expect(counts[`passes.${phase}`] ?? 0, phase).toBe(evaluations.length);
+  for (const [index, count] of evaluations.entries())
+    expect(counts[`frames.${phase}.${index + 1}`] ?? 0, phase).toBe(count);
+}
+
+function assertLoadBound(
+  counts: Work,
+  recordsAtStart = counts["records.start"] ?? 0,
+) {
+  const count = (key: string) => counts[key] ?? 0;
+  expect(count("reads")).toBeLessThanOrEqual(
+    recordsAtStart +
+      4 * (count("frames.ordinary") + count("decisions.typed")) +
+      count("records.changed") +
+      count("leases.activation") +
+      count("leases.admission") +
+      count("leases.revoke"),
+  );
+}
+
+function seedWorkHistory(f: Fixture, image: Image) {
+  for (const { call } of [calls.create, calls.claim])
+    expect(applyTyped(f, image, call).status).toBe(200);
+}
+
+workTest(
+  "P1 measures typed decision, append verification and warm publish",
+  async (f, work, image) => {
+    const { result, counts } = await work.measure(() =>
+      applyTyped(f, image, calls.create.call),
+    );
+    expect(result.status).toBe(200);
+    assertPass(counts, "append", 1);
+    assertPass(counts, "publish", 1);
+    expect(counts["decisions.typed"]).toBe(1);
+    expect(counts).toMatchObject({
+      "frames.ordinary": 2,
+      "reads.missing.outcome": 1,
+    });
+    assertLoadBound(counts);
+  },
+);
+
+workTest(
+  "P2 and L1 measure rooted recovery with empty and nonempty tails",
+  async (f, work, image) => {
+    seedWorkHistory(f, image);
+    await work.checkpoint(image);
+    for (const tail of [0, 1]) {
+      if (tail)
+        expect(applyTyped(f, work.recover(), calls.update.call).status).toBe(
+          200,
+        );
+      const expected = store.viewV3(cold(f));
+      const effects = f.observeEffects();
+      const { result, counts } = await work.measure(work.recover);
+      assertPass(counts, "archived", 2);
+      assertPass(counts, "tail", tail);
+      expect(counts["reads.archived.memory"]).toBeGreaterThan(0);
+      expect(counts["reads.archived.sql"] ?? 0).toBe(0);
+      expect((counts["reads.sql"] ?? 0) > 0).toBe(tail > 0);
+      assertLoadBound(counts);
+      expect(store.viewV3(result)).toEqual(expected);
+      expect(effects()).toEqual(noWrites);
+    }
+  },
+);
+
+workTest(
+  "P3 measures genesis, a matching warm checkpoint and a partial cut",
+  async (f, work, first) => {
+    seedWorkHistory(f, first);
+    const turns = [
+      [0, 2, 0, [4, 15], [2, 10]],
+      [2, 1, 0, [4, 23], [3, 17]],
+      [3, 12, 1, [3, 18], [3, 18]],
+    ] as const;
+    for (const [
+      archived,
+      cut,
+      left,
+      [inventory, items],
+      [reconcile, checked],
+    ] of turns) {
+      const warm = archived ? work.recover() : first;
+      if (archived === 2)
+        expect(applyTyped(f, warm, calls.update.call).status).toBe(200);
+      if (left)
+        write(
+          f,
+          warm,
+          Array.from({ length: cut + left }, () => note()),
+        );
+      const { result, counts } = await work.measure(() =>
+        work.checkpoint(warm),
+      );
+      expect(result).toMatchObject({
+        coveredHead: archived + cut,
+        more: left > 0,
+      });
+      assertPass(counts, "archived", archived, archived + cut);
+      assertPass(counts, "tail", cut, 0);
+      expect(counts).toMatchObject({
+        "passes.inventory": inventory,
+        "visits.inventory": items,
+        "passes.reconcile": reconcile,
+        "visits.reconcile": checked,
+      });
+      if (archived === 2) expect(counts["reads.buffer"]).toBeGreaterThan(0);
+      assertLoadBound(counts);
+    }
+  },
+);
+
+async function stageFinalPage(
+  target: Fixture,
+  work: WorkFixture,
+  backup: Portable,
+) {
+  const upload = portableUpload(
+    {
+      ...target,
+      send: (_route, payload, headers) => {
+        const value = restoreV3Page(
+          work.db,
+          target.seal(),
+          JSON.stringify(payload),
+          headers?.["X-Forge-Manifest-Digest"] ?? null,
+          false,
+          Project.admitLeaseRequest,
+        );
+        return Promise.resolve({ status: 200, body: { ok: true, value } });
+      },
+    },
+    backup,
+  );
+  for (const page of [0, 1]) expect((await upload(page)).status).toBe(200);
+  return () => upload(2);
+}
+
+test.each(["P4", "P5"])(
+  "%s measures an accepted final restore page and exact retry",
+  async (row) => {
+    const target = guardFixture(typedEnv, { id: "b".repeat(64) });
+    using _target = target.db;
+    const work = workFixture(row, target);
+    const source = guardFixture(typedEnv, { id: "a".repeat(64) });
+    using _source = source.db;
+    seedWorkHistory(source, await provision(source));
+    await drain(source);
+    const backup = portableOf(source);
+    const finish = await stageFinalPage(target, work, backup);
+    const prior = row === "P5" ? await finish() : undefined;
+    const effects = target.observeEffects();
+    const { result, counts } = await work.measure(finish);
+    expect(result).toEqual({
+      status: 200,
+      body: { ok: true, value: { page: 2, verified: true } },
+    });
+    for (const pass of ["portable", "archived"]) {
+      assertPass(counts, pass, 2);
+      expect(counts[`reads.${pass}.memory`]).toBeGreaterThan(0);
+      expect(counts[`reads.${pass}.sql`] ?? 0).toBe(0);
+    }
+    assertPass(counts, "tail");
+    expect(counts).toMatchObject({
+      "frames.activation": 1,
+      "leases.activation": 1,
+    });
+    assertLoadBound(counts);
+    if (prior) {
+      const off = await portableUpload(target, backup)(2);
+      expect(JSON.stringify(result)).toBe(JSON.stringify(prior));
+      expect(JSON.stringify(result)).toBe(JSON.stringify(off));
+      expect(effects()).toEqual(noWrites);
+    }
+  },
+  timeout,
+);
+
+workTest(
+  "L2 measures sixteen lease visits in admission, activation and revoke",
+  async (f, work, image) => {
+    for (let i = 1; i <= 16; i++)
+      useLease(f, image, "claim", `work-${i}`, `claim-${i}`);
+    const admission = await work.measure(() =>
+      write(f, image, [record("admission probe")]),
+    );
+    expect(admission.counts["leases.admission"]).toBe(16);
+    assertLoadBound(admission.counts);
+    const root = await drain(f);
+    const target = guardFixture(typedEnv, { id: "b".repeat(64) });
+    using _target = target.db;
+    const targetWork = workFixture("L2 restore", target);
+    const finish = await stageFinalPage(target, targetWork, portableOf(f));
+    const activation = await targetWork.measure(finish);
+    expect(activation.counts["leases.activation"]).toBe(16);
+    assertLoadBound(activation.counts);
+    const warm = work.recover();
+    expect(warm.head).toBe(root.head);
+    const revoked = await work.measure(() =>
+      store.revokeV3Leases(
+        work.db,
+        f.seal(),
+        warm,
+        {
+          id: "fixture",
+          hash: "",
+          device: owner,
+          session: holder.session.id,
+          agent: null,
+          harness: null,
+          expiresAt: expiry,
+          revokedAt: null,
+        },
+        now,
+      ),
+    );
+    expect(revoked.result).toHaveLength(16);
+    expect(revoked.counts["leases.revoke"]).toBe(16);
+    assertLoadBound(revoked.counts);
+  },
+);
+
+function workRecord(number: number, revision: number, prefix: string) {
+  return {
+    key: `r${number}`,
+    revision,
+    value: {
+      id: `work-${number}`,
+      title: `Issue ${number}`,
+      status: "open",
+      prefix,
+      createdAt: new Date(now).toISOString(),
+      labels: [],
+      dependsOn: [],
+    },
+  };
+}
+
+for (const row of ["L1", "L2", "L3", "L4"]) {
+  workTest(
+    `L1 value loads cover inherited alias history ${row}`,
+    async (f, work, image) => {
+      for (let start = 1; start <= 48; start += 12)
+        write(f, image, [
+          put(
+            ...Array.from({ length: 12 }, (_, i) =>
+              workRecord(
+                start + i,
+                1,
+                row === "L3" && start + i === 9 ? "old" : "forge",
+              ),
+            ),
+          ),
+        ]);
+
+      await drain(f);
+      const warm = work.recover();
+      const id = row === "L3" ? "old-9" : "zz-1";
+      const flood = (start: number, quantity: number) => {
+        for (let i = start; i < start + quantity; i++) {
+          const requestId = `alias-${String(i).padStart(4, "0")}`;
+          const call = {
+            ...calls.update.call,
+            requestId,
+            input: { ...calls.update.call.input, id },
+          };
+          expect(caught(() => applyTyped(f, warm, call))?.code).toBe(
+            row === "L3" ? "LEASE_NOT_HELD" : "INPUT_INVALID",
+          );
+        }
+      };
+      if (row === "L4") {
+        flood(0, 1);
+        for (let batch = 0; batch < 8; batch++) {
+          write(f, warm, [
+            put(
+              ...Array.from({ length: 4 }, (_, i) =>
+                workRecord(i + 1, batch + 2, batch % 2 ? "old" : "new"),
+              ),
+            ),
+          ]);
+          flood(batch * 10 + 1, 10);
+        }
+      } else if (row === "L1") flood(0, 48);
+      else {
+        const { counts } = await work.measure(() => flood(0, 48));
+        expect(counts["decisions.typed"]).toBe(48);
+        assertLoadBound(counts, 48);
+        expect(counts["reads.sql"] ?? 0).toBeLessThanOrEqual(624);
+      }
+      const { result, counts } = await work.measure(work.recover);
+      assertPass(counts, "archived", 4);
+      assertPass(counts, "tail", row === "L4" ? 89 : 48);
+      assertLoadBound(counts, 48);
+      expect(counts["reads.sql"] ?? 0).toBeLessThanOrEqual(
+        row === "L4" ? 436 : 240,
+      );
+      expect(store.viewV3(result)).toEqual(store.viewV3(warm));
+    },
+  );
+}
+
+workTest(
+  "L1 distinguishes missing, tombstone and in-memory record reads",
+  async (f, work, image) => {
+    write(f, image, [record("deleted"), remove("r1", 2), record("live", "r2")]);
+    const snapshot = work.snapshot();
+    expect(snapshot).toBeDefined();
+    snapshot.reads = 100;
+    Object.freeze(snapshot);
+    expect(work.snapshot().reads).not.toBe(100);
+    const { result, counts } = await work.measure(() =>
+      ["r0", "r1", "r2"].map((key) =>
+        store.readV3Value(work.db, image, "record", key),
+      ),
+    );
+    expect(result).toEqual([undefined, undefined, "live"]);
+    expect(counts).toMatchObject({
+      reads: 3,
+      "reads.missing.record": 1,
+      "reads.tombstone.record": 1,
+      "reads.memory.record": 1,
+    });
+  },
+);
+
+test(
+  "observer registration preserves accepted writes, bytes, digests and capacity refusal",
+  async () => {
+    const setup = {
+      key: Buffer.alloc(32, 5).toString("base64url"),
+      id: "4".repeat(64),
+    };
+    const plain = guardFixture(typedEnv, setup);
+    const measured = guardFixture(typedEnv, setup);
+    using _plain = plain.db;
+    using _measured = measured.db;
+    const work = workFixture("neutrality", measured);
+    work.provision();
+    const start = await provision(plain);
+    write(
+      plain,
+      start,
+      Array.from({ length: cap.rows - ordinary.rows - 1 }, () => note()),
+    );
+    copyTables(plain, measured);
+    const comparable = work.recover();
+    for (const frames of [[note()], [note()]]) {
+      const effectsPlain = plain.observeEffects();
+      const effectsMeasured = measured.observeEffects();
+      const head = start.head;
+      const off = caught(() => write(plain, start, frames));
+      const on = caught(() => write(measured, comparable, frames));
+      expect(on).toEqual(off);
+      expect(off).toEqual(
+        head + ordinary.rows === cap.rows ? historyFull : undefined,
+      );
+      expect(effectsMeasured()).toEqual(effectsPlain());
+      expect(stateOf(measured, comparable)).toEqual(stateOf(plain, start));
+      if (off) expect(effectsMeasured()).toEqual(noWrites);
+    }
+    expect(store.viewV3(comparable)).toEqual(store.viewV3(start));
+  },
+  timeout,
+);
 
 function fillTranscript(
   f: Fixture,

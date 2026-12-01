@@ -12,8 +12,10 @@ import {
   archive,
   COLLECTIONS,
   COMMITS,
+  countWork,
   entryDigest,
   foldTranscript,
+  inheritV3Work,
   PAGE_BYTES,
   PAGES,
   PAGE_SCHEMA,
@@ -75,8 +77,10 @@ export function inventory(
   pages: ReadonlyMap<string, Buffer>,
   collections: readonly (typeof COLLECTIONS)[number][] = COLLECTIONS,
 ): Item[] {
-  return collections.flatMap((collection) =>
-    [...image.entries[collection].keys()].sort().map((key) => {
+  countWork(image, "passes.inventory");
+  const items = collections.flatMap((collection) =>
+    [...image.entries[collection].keys()].sort().map((key): Item => {
+      countWork(image, "visits.inventory");
       const slot = image.entries[collection].get(key)!;
       if ("deleted" in slot) return [collection, key, null, slot.revision];
       if ("value" in slot)
@@ -92,6 +96,8 @@ export function inventory(
       return [collection, key, body, slot.revision];
     }),
   );
+  inheritV3Work(items, image);
+  return items;
 }
 
 export function storedPages(db: SqlDatabase, table: string) {
@@ -181,6 +187,7 @@ export function reconcile(
   expected: readonly Item[],
   transcript: string,
 ) {
+  countWork(expected, "passes.reconcile");
   const body = pages.get("directory:0");
   const snapshot = pages.get(SNAPSHOT);
   requireCheckpoint(
@@ -191,6 +198,7 @@ export function reconcile(
   const bytes = Buffer.from(snapshot);
   let offset = 0;
   const entries = expected.map(([collection, key, value, revision]) => {
+    countWork(expected, "visits.reconcile");
     const metadata = revision === undefined ? {} : { revision };
     if (value === null) return { collection, key, ...metadata, deleted: true };
     const length = Buffer.byteLength(value);
