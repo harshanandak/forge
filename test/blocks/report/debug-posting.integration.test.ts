@@ -224,12 +224,13 @@ test("R6 sends the complete bundle to the pinned local tracker and refuses a new
   expect(fetches).toBe(0);
 }, 30_000);
 
-test.each(["refused", "lost acknowledgement"] as const)(
+test.each(["refused", "lost acknowledgement", "altered body"] as const)(
   "R7 a %s preserves the occurrence and records a verified delivery outcome",
   async (fault) => {
     using f = reportFixture();
     const t = await tracker(f);
-    const older = fault === "refused" ? 0 : 98;
+    const altered = fault === "altered body";
+    const older = fault === "lost acknowledgement" ? 98 : 0;
     await f.withAssembly(
       async ({ call }) => {
         const note = { id: t.issue, body: "Earlier note" };
@@ -262,12 +263,32 @@ test.each(["refused", "lost acknowledgement"] as const)(
         ).toBe(false);
         const first = (await comments(f, t)).slice(older);
         expect(first).toHaveLength(refused ? 0 : 1);
-        if (!refused)
+        if (!refused && !altered)
           expect(first[0]?.value.body).toBe(
             body(latest(await savedReport(f))?.value),
           );
 
+        if (older)
+          writeFileSync(
+            t.manifest,
+            JSON.stringify({ schema: 1, id: replacementId }),
+          );
         await file(cli, 3);
+        if (older) {
+          expect(
+            (await posting(f)).row?.value,
+            "temporary refusal preserves the original receipt",
+          ).toMatchObject({
+            status: "uncertain",
+            revision: 2,
+            commentId: first[0]?.key,
+          });
+          writeFileSync(
+            t.manifest,
+            JSON.stringify({ schema: 1, id: projectId }),
+          );
+          await file(cli, 4);
+        }
         const after = (await comments(f, t)).slice(older);
         const settled = await posting(f);
         if (!refused)
@@ -280,8 +301,8 @@ test.each(["refused", "lost acknowledgement"] as const)(
                 receipt.commentId === first[0]?.key
               );
             }),
-            "R7 reconciles the original marker before posting the new revision",
-          ).toBe(true);
+            "R7 reconciles only the complete original body",
+          ).toBe(!altered);
         expect(after).toHaveLength(refused ? 1 : 2);
         expect(after.slice(0, first.length)).toEqual(first);
         expect(after.at(-1)?.value.body).toBe(
@@ -289,7 +310,7 @@ test.each(["refused", "lost acknowledgement"] as const)(
         );
         expect(settled.row?.value).toMatchObject({
           status: "posted",
-          revision: 3,
+          revision: older ? 4 : 3,
           commentId: after.at(-1)?.key,
         });
       });
