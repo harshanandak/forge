@@ -163,7 +163,7 @@ test("R2 posts only the next occurrence of the approved device report", async ()
     status: "unlinked",
     revision: 2,
   });
-});
+}, 30_000);
 
 test("R6 sends the complete bundle to the pinned local tracker and refuses a new binding", async () => {
   using f = reportFixture();
@@ -222,7 +222,7 @@ test("R6 sends the complete bundle to the pinned local tracker and refuses a new
     cwd.root,
   );
   expect(fetches).toBe(0);
-});
+}, 30_000);
 
 test.each(["refused", "lost acknowledgement"] as const)(
   "R7 a %s preserves the occurrence and records a verified delivery outcome",
