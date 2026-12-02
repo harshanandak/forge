@@ -104,8 +104,24 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: ${{ env.BUN_VERSION }}
+      - &exclude-workflow-actions
+        name: Exclude the local actions checkout from source enumeration
+        shell: bash
+        run: |
+          exclude=$(git rev-parse --git-path info/exclude)
+          mkdir -p "$(dirname "$exclude")"
+          printf '\n%s\n' '/.workflow-actions/' >> "$exclude"
+      - &checkout-workflow-actions
+        name: Check out local actions from the workflow commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: .workflow-actions
+          sparse-checkout: /.github/actions/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
       - &cache-all-bun-packages
-        uses: ./.github/actions/bun-cache
+        uses: ./.workflow-actions/.github/actions/bun-cache
         with:
           extra-lock-hash: ${{ hashFiles('cloud/bun.lock', 'hub/bun.lock') }}
       - run: bun install --frozen-lockfile
@@ -164,6 +180,8 @@ jobs:
       - *install-lint-runtime
       - *preserve-lint-runtime
       - run: bun --revision
+      - *exclude-workflow-actions
+      - *checkout-workflow-actions
       - *cache-all-bun-packages
       - run: bun install --frozen-lockfile
       - run: bun install --frozen-lockfile --ignore-scripts --production
@@ -330,7 +348,9 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
           bun-version: ${{ env.BUN_VERSION }}
-      - uses: ./.github/actions/bun-cache
+      - *exclude-workflow-actions
+      - *checkout-workflow-actions
+      - uses: ./.workflow-actions/.github/actions/bun-cache
       - run: bun install --frozen-lockfile
       - name: Admit comment guard on Windows
         run: |
@@ -547,7 +567,9 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
           bun-version: ${{ env.BUN_VERSION }}
-      - uses: ./.github/actions/bun-cache
+      - *exclude-workflow-actions
+      - *checkout-workflow-actions
+      - uses: ./.workflow-actions/.github/actions/bun-cache
         with:
           extra-lock-hash: ${{ hashFiles('hub/bun.lock') }}
       - run: bun install --frozen-lockfile

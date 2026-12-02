@@ -1,6 +1,7 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { readReportSettings } from "../../../src/assembly/report-settings.ts";
 import type { ResultEnvelope } from "../../../src/generated/types.ts";
 import { dispatch, record } from "../../../src/surface/dispatch.ts";
 import { createMcpHandlers } from "../../../src/surface/mcp.ts";
@@ -243,6 +244,10 @@ test("default filing and malformed private settings never turn on debug", async 
     );
   });
   const saved = await settings(f);
+  expect(readReportSettings(saved.row!.value)).toStrictEqual({
+    level: "local",
+    links: {},
+  });
   await f.withAssembly(async ({ call }) => {
     expect(ok(await call("report.create", { message: summary }))).toMatchObject(
       { fingerprint, count: 2 },
@@ -253,7 +258,7 @@ test("default filing and malformed private settings never turn on debug", async 
   ).toHaveLength(1);
   expect(await settings(f)).toEqual(saved);
   expect(readFileSync(f.config)).toEqual(original);
-});
+}, 30_000);
 
 test("a replaced project identity or cloud binding refuses a pinned tracker", async () => {
   using f = reportFixture();

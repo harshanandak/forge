@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { setDefaultTimeout, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import { parse } from "yaml";
 
 setDefaultTimeout(1_000);
@@ -14,7 +14,7 @@ type Step = {
   env?: Record<string, string>;
   id?: string;
   uses?: string;
-  with?: { ref?: string; name?: string; path?: string };
+  with?: { ref?: string; name?: string; path?: string; repository?: string };
 };
 type RunDefaults = { run?: { shell?: string } };
 type Job = {
@@ -194,6 +194,63 @@ test("Changes preserves the diff, outputs and setup steps", () => {
   );
 }, 1_000);
 
+test("CI loads local actions from the workflow commit", () => {
+  const workflowSha = "${{ github.sha }}";
+  const workflowRepository = "${{ github.repository }}";
+  const envPrefix = "${{ env.";
+  const envSuffix = " }}";
+  function resolveWorkflowEnv(value: string | undefined) {
+    if (!value?.startsWith(envPrefix) || !value.endsWith(envSuffix)) {
+      return value;
+    }
+    const name = value.slice(envPrefix.length, -envSuffix.length);
+    return Object.hasOwn(workflow.env, name) ? workflow.env[name] : value;
+  }
+  const failures: string[] = [];
+  for (const [job, { steps }] of Object.entries(jobs)) {
+    const checkouts: Step[] = [];
+    let excludesWorkflowActions = false;
+    for (const step of steps ?? []) {
+      if (step.uses?.startsWith("actions/checkout@")) {
+        if (
+          step.with?.path === ".workflow-actions" &&
+          !excludesWorkflowActions
+        ) {
+          failures.push(
+            `${job} checks out .workflow-actions before excluding it`,
+          );
+        }
+        checkouts.unshift(step);
+      }
+      if (
+        step.run?.includes("info/exclude") &&
+        step.run.includes("/.workflow-actions/")
+      ) {
+        excludesWorkflowActions = true;
+      }
+      if (!step.uses?.startsWith("./")) continue;
+
+      const actionPath = posix.resolve("/", step.uses);
+      const checkout = checkouts.find(({ with: inputs }) => {
+        const directory = posix.resolve("/", inputs?.path ?? "");
+        return directory === "/" || actionPath.startsWith(`${directory}/`);
+      });
+      const ref = resolveWorkflowEnv(checkout?.with?.ref);
+      const repository = resolveWorkflowEnv(checkout?.with?.repository);
+      if (
+        !checkout ||
+        (ref && ref !== workflowSha) ||
+        (repository && repository !== workflowRepository)
+      ) {
+        failures.push(
+          `${job} loads ${step.uses} outside the workflow checkout`,
+        );
+      }
+    }
+  }
+  assert.deepEqual(failures, []);
+}, 1_000);
+
 test("Structure checks merges from main on pull requests after the Quick checks", () => {
   const steps = jobs.structure!.steps;
   const checkout = steps.find((step) =>
@@ -282,7 +339,8 @@ test("CI restores Bun's package cache before each job's first install", () => {
       .find(
         (step) =>
           step.uses?.startsWith("actions/cache@") ||
-          step.uses === "./.github/actions/bun-cache",
+          step.uses === "./.github/actions/bun-cache" ||
+          step.uses === "./.workflow-actions/.github/actions/bun-cache",
       );
     assert.ok(cache, `${id} must restore the Bun cache before installing`);
     assert.equal(cache.if, undefined, `${id} must cache on every runner`);
