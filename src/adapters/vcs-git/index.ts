@@ -196,13 +196,15 @@ function worktreeSetting(
         core && /^(bare|worktree)(?=[\s=;#]|$)\s*(.*)$/i.exec(line);
       if (!setting) continue;
       const key = setting[1]!.toLowerCase();
+      const raw = setting[2]!;
       const value =
-        /^=\s*(?:"((?:[^"\\]|\\["\\ntb])*)"|((?:[^"\\;#]|\\["\\ntb])*?))\s*(?:[;#].*)?$/.exec(
-          setting[2]!,
+        raw.startsWith("=") &&
+        /^(?:"((?:[^"\\]|\\["\\ntb])*)"\s*|((?:[^"\\;#]|\\["\\ntb])*))(?:[;#].*)?$/.exec(
+          raw.slice(1).trimStart(),
         );
       if (!value || file !== "config" || settings.has(key))
         throw new Error("Unverified Git config value");
-      const decoded = (value[1] ?? value[2]!).replace(
+      const decoded = (value[1] ?? value[2]!.trimEnd()).replace(
         /\\(["\\ntb])/g,
         (_, escape: string) =>
           (({ n: "\n", t: "\t", b: "\b" }) as Record<string, string>)[escape] ??
