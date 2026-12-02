@@ -7177,7 +7177,7 @@ test("local comment refuses a cloud binding published after writable acquisition
       owner.events("forge/work"),
     ];
     const before = snapshot();
-    const acquire = LocalState.prototype.acquire;
+    const acquire = Reflect.get(LocalState.prototype, "acquire");
     let acquisitions = 0;
     const hook = spyOn(LocalState.prototype, "acquire").mockImplementation(
       async function (this: LocalState, write, signal) {
@@ -7254,7 +7254,7 @@ test("writable promotion refuses a replacement project store before changing its
           r.request("issue.show", { id: "forge-1" }),
         ),
       );
-      const acquire = LocalState.prototype.acquire;
+      const acquire = Reflect.get(LocalState.prototype, "acquire");
       let swapped = false;
       hook = spyOn(LocalState.prototype, "acquire").mockImplementation(
         async function (this: LocalState, write, signal) {
