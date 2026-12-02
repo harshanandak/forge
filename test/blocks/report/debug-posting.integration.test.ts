@@ -228,17 +228,9 @@ test.each(["refused", "lost acknowledgement", "altered body"] as const)(
   "R7 a %s preserves the occurrence and records a verified delivery outcome",
   async (fault) => {
     using f = reportFixture();
-    const t = await tracker(f);
     const altered = fault === "altered body";
     const older = fault === "lost acknowledgement" ? 98 : 0;
-    await f.withAssembly(
-      async ({ call }) => {
-        const note = { id: t.issue, body: "Earlier note" };
-        for (let i = 0; i < older; i++) ok(await call("issue.comment", note));
-      },
-      undefined,
-      t.root,
-    );
+    const t = await tracker(f, projectId, older);
     await f.withAssembly(async ({ cli }) => {
       await file(cli, 1);
       await approveLink(cli, t);

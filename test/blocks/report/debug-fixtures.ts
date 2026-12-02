@@ -38,6 +38,7 @@ export const replacementId = "cc424fc6-1a83-463b-aa8d-4cde59031fa7";
 export async function tracker(
   f: ReturnType<typeof reportFixture>,
   id = projectId,
+  earlierComments = 0,
 ) {
   const root = join(
     f.root,
@@ -78,10 +79,20 @@ export async function tracker(
   );
   const state = new LocalState(join(root, ".forge", "state.sqlite"));
   try {
-    const row = (await state.open(false))?.get(
-      "forge/core-project",
-      "identity",
-    );
+    const owner = await state.open(earlierComments > 0);
+    if (earlierComments > 0) {
+      const storedIssue = issue.replace("fixture-", "work-");
+      owner!.putMany(
+        "forge/work",
+        Array.from({ length: earlierComments }, (_, index) => ({
+          key: `comment:${storedIssue}:${index + 1}`,
+          value: { id: storedIssue, body: "Earlier note" },
+          expectRevision: 0,
+        })),
+        { kind: "human", id: "report-fixture" },
+      );
+    }
+    const row = owner?.get("forge/core-project", "identity");
     expect(row?.value).toMatchObject({ projectId: id });
     const storeId = String((row?.value as { id?: string }).id);
     expect(storeId).toMatch(/^[a-f0-9]{16}$/u);
