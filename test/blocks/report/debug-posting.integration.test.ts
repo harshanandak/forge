@@ -1,9 +1,10 @@
 import { expect, spyOn, test } from "bun:test";
-import { writeFileSync } from "node:fs";
+import { cpSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { LocalState } from "../../../src/assembly/state.ts";
 import type { StateRecord } from "../../../src/generated/types.ts";
 import { dispatch, record } from "../../../src/surface/dispatch.ts";
+import { LocalState as BuiltLocalState } from "../../assembly/existing-store.fixture.ts";
 import { bindingFor } from "../../assembly/cloud-fixture.ts";
 import { approvalReply } from "../../fixtures/owner-approval.mjs";
 import { withCommentFault } from "./counterfactuals.ts";
@@ -422,5 +423,42 @@ test("a changed approval during writer preparation stops the comment append", as
     status: "failed",
     revision: 2,
     code: "APPROVAL_CHANGED",
+  });
+}, 30_000);
+
+test("a tracker replaced before writable acquisition records a definite refusal", async () => {
+  using f = reportFixture();
+  const t = await tracker(f);
+  const donor = await tracker(f, replacementId);
+  await f.withAssembly(async ({ cli }) => {
+    await file(cli, 1);
+    await approveLink(cli, t);
+    const acquire = BuiltLocalState.prototype.acquire;
+    let swapped = false;
+    const hook = spyOn(BuiltLocalState.prototype, "acquire").mockImplementation(
+      async function (this: BuiltLocalState, write, signal) {
+        const identity = record(
+          this.current?.get("forge/core-project", "identity")?.value,
+        );
+        if (write && !swapped && identity?.id === t.storeId) {
+          swapped = true;
+          cpSync(
+            join(donor.root, ".forge/state.sqlite"),
+            join(t.root, ".forge/state.sqlite"),
+          );
+        }
+        return acquire.call(this, write, signal);
+      },
+    );
+    try {
+      await file(cli, 2);
+      expect(swapped).toBe(true);
+      expect((await posting(f)).row?.value).toMatchObject({
+        status: "failed",
+        code: "TRACKER_REFUSED",
+      });
+    } finally {
+      hook.mockRestore();
+    }
   });
 }, 30_000);
