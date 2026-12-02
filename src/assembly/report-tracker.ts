@@ -21,7 +21,7 @@ const deliveries = new Map<string, Promise<void>>();
 const refused =
   /^(?:ADMISSION_REQUIRED|GRANT_REQUIRED|INPUT_INVALID|NOT_FOUND|UNKNOWN_COMMAND)$/u;
 export type TrackerGuard = ((opened?: StateOwner) => void) & {
-  allocated(commentId: string): undefined;
+  allocated(this: void, commentId: string): undefined;
 };
 interface Host {
   deviceState: LocalState;
@@ -60,8 +60,8 @@ async function deliver(host: Host, [key, revision, settingRevision]: Commit) {
   )
     return;
   const journal = openReportJournal(owner, key);
-  const { previous, save } = journal;
-  const priorRevision = Number(previous?.revision ?? 0);
+  const save = journal.save.bind(journal);
+  const priorRevision = Number(journal.previous?.revision ?? 0);
   if (journal.active || priorRevision >= revision) return;
   const fail = (code: string) => save({ revision, status: "failed", code });
   const issue = links[key];
