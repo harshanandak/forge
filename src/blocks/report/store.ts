@@ -1,3 +1,4 @@
+import type { BatchEntry } from "../../ports/state.ts";
 import { FINGERPRINT_VERSION, reportFingerprint } from "./fingerprint.ts";
 import { redactReport } from "./redact.ts";
 import type { ReportInput, ReportServices } from "./types.ts";
@@ -39,10 +40,23 @@ function previousOccurrence(value: unknown): {
   return { count, firstSeen, lastSeen };
 }
 
+export interface PreparedOccurrence extends BatchEntry {
+  value: ReturnType<typeof previousOccurrence> & {
+    v: 1;
+    fingerprintVersion: typeof FINGERPRINT_VERSION;
+    fingerprint: string;
+    kind: NonNullable<ReportInput["kind"]>;
+    op: typeof UNKNOWN;
+    code: typeof UNKNOWN;
+    summary: string;
+    context: Record<"forgeVersion" | "os" | "harness", string>;
+  };
+}
+
 function prepareOccurrence(
   input: ReportInput,
   { state, crypto }: ReportServices,
-) {
+): PreparedOccurrence {
   const { labels, context } = state.host;
   const { forgeVersion = "", os = "", harness = "" } = context;
   const kind = input.kind ?? "bug";
@@ -79,8 +93,6 @@ function prepareOccurrence(
     expectRevision: previous?.revision ?? 0,
   };
 }
-
-export type PreparedOccurrence = ReturnType<typeof prepareOccurrence>;
 
 export function recordOccurrence(
   input: ReportInput,

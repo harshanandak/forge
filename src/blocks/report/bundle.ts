@@ -25,6 +25,22 @@ export interface Observations {
   omitted: { stack: number; recent: number };
 }
 
+interface ReportBundle extends Observations {
+  v: 1;
+  fingerprint: string;
+  revision: number;
+  count: number;
+  capturedAt: string;
+  summary: string;
+  command: string;
+  build: { forge: string; sha: string | null; node: string; bun: string };
+  project: string;
+  timings: [];
+  model: typeof UNAVAILABLE;
+  thread: typeof UNAVAILABLE;
+  transcript: typeof UNAVAILABLE;
+}
+
 export function emptyObservations(): Observations {
   return { recent: [], stack: UNAVAILABLE, omitted: { stack: 0, recent: 0 } };
 }
@@ -55,7 +71,7 @@ export function buildReportBundle(
   },
   project: string | undefined,
   hasKind: boolean,
-) {
+): ReportBundle {
   const { key: fingerprint, value, expectRevision } = occurrence;
   const { summary, count, lastSeen: capturedAt } = value;
   const revision = expectRevision + 1;
@@ -74,7 +90,7 @@ export function buildReportBundle(
       (hasKind ? " --kind [input redacted]" : ""),
     [],
   );
-  const bundle = {
+  const bundle: ReportBundle = {
     v: 1,
     fingerprint,
     revision,
