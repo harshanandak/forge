@@ -2886,6 +2886,7 @@ async function assemble(
                   requestId: filing
                     ? providers.crypto(scope).randomUUID()
                     : request.requestId,
+                  ...(tracker && { allocated: tracker.allocated }),
                 });
                 if (filing) {
                   const host = reportHost(manifestRoot, scopeRoot, home, mcp);
@@ -3102,8 +3103,12 @@ async function assemble(
           request,
           signal === undefined ? undefined : { signal },
         );
+        const configured = options.providers;
         const open = (root: string, guard: TrackerGuard) =>
-          assemble({ ...options, root }, guard);
+          assemble(
+            { root, deviceRoot, ...(configured && { providers: configured }) },
+            guard,
+          );
         if (debug)
           await postReport(
             { deviceState, deviceRoot, home, signal, open },
