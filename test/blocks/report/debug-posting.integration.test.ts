@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -374,4 +374,44 @@ test("R7 concurrent occurrences serialize pending claims for one fingerprint", a
   expect(new Set(posted.map(({ value }) => value.body)).size).toBe(
     posted.length,
   );
+}, 30_000);
+
+test("a changed approval during writer preparation stops the comment append", async () => {
+  using f = reportFixture();
+  const t = await tracker(f);
+  const url = new URL(
+    "../../../dist/src/adapters/node-runtime/isolation.js",
+    import.meta.url,
+  );
+  const { nodeRunIsolation } = (await import(
+    url.href
+  )) as typeof import("../../../src/adapters/node-runtime/isolation.ts");
+  const open: typeof nodeRunIsolation.open = Reflect.get(
+    nodeRunIsolation,
+    "open",
+  );
+  await f.withAssembly(async ({ cli }) => {
+    await file(cli, 1);
+    await approveLink(cli, t);
+    const gate = spyOn(nodeRunIsolation, "open").mockImplementation(
+      async () => {
+        if (record((await posting(f)).row?.value)?.status === "pending") {
+          gate.mockRestore();
+          await setLevel(cli, "local");
+        }
+        return open.call(nodeRunIsolation);
+      },
+    );
+    try {
+      await file(cli, 2);
+    } finally {
+      gate.mockRestore();
+    }
+  });
+  expect(await comments(f, t), "approval changed before append").toEqual([]);
+  expect((await posting(f)).row?.value).toMatchObject({
+    status: "failed",
+    revision: 2,
+    code: "APPROVAL_CHANGED",
+  });
 }, 30_000);
