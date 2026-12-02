@@ -99,14 +99,16 @@ test("a stale claim from another process aborts the numbered comment append", as
         await Promise.race([ready.promise, exited]);
         const prior = owner.get(posting, fingerprint);
         const holder = record(prior?.value);
-        const scope = String(holder?.scope ?? "");
+        const scope = typeof holder?.scope === "string" ? holder.scope : "";
+        const started =
+          typeof holder?.started === "string" ? holder.started : "";
         const pending = { ...holder, ...claim, revision: 2, status: "pending" };
         const winner = owner.put(
           posting,
           fingerprint,
           {
             ...pending,
-            started: `${String(holder?.started)}0`,
+            started: `${started}0`,
             scope: scope.replace(/time:\[\d+\]/u, "time:[0]"),
           },
           actor,
