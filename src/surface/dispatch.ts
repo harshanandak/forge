@@ -87,6 +87,7 @@ async function dispatchRaw(
 ): Promise<ResultEnvelope> {
   if (
     options.readOnly &&
+    op !== "catalog.call" &&
     discoveryOperations.some(
       (entry) => entry.op === op && entry.declaration.effects.length > 0,
     )

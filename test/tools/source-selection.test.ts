@@ -21,11 +21,15 @@ test("source discovery retains root and hub test files", () => {
     ...new Bun.Glob("hub/test/**/*.test.ts").scanSync("."),
   ]
     .map((file) => file.replaceAll("\\", "/"))
-    .filter((file) => !file.endsWith("/packed.integration.test.ts"));
+    .filter((file) => !file.endsWith("packed.integration.test.ts"));
   const files = discoverSourceFiles();
   expect(files.toSorted()).toEqual(expected.toSorted());
   expect(files).toContain("test/tools/source-selection.test.ts");
   expect(files).toContain("hub/test/scaffold.integration.test.ts");
+  expect(files).toContain("test/blocks/report/debug-show.integration.test.ts");
+  expect(files).not.toContain(
+    "test/blocks/report/debug-packed.integration.test.ts",
+  );
 });
 
 test("an empty source shard fails before running a test phase", () => {

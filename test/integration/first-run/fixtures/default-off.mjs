@@ -172,7 +172,7 @@ for (const ecosystem of ["pnpm", "python", "npm"]) {
     catalog
       .filter(({ blockId }) => blockId === "forge/report")
       .map(({ op }) => op),
-    ["report.create"],
+    ["report.create", "report.show"],
   );
   const preview = cli([
     "config",

@@ -3,7 +3,7 @@ import {
   withCliOwnerApproval,
   approvalReply,
 } from "../../fixtures/owner-approval.mjs";
-import { briefFor, latest } from "./debug-fixtures.ts";
+import { briefFor, bundleKey, latest } from "./debug-fixtures.ts";
 import { packedReportFixture } from "./packed-fixtures.ts";
 import {
   fingerprint,
@@ -99,7 +99,6 @@ test("R9 installed CLI and MCP expose show only by selection and read it in read
     tool("report_show", args),
     create,
     configure({ level: "local" }),
-    catalog("report.show", args),
   ]);
   expect(
     tools(response.results[0]).find(({ name }) => name === "report_show"),
@@ -111,13 +110,24 @@ test("R9 installed CLI and MCP expose show only by selection and read it in read
     },
   });
   expect(f.mcpEnvelope(response.results[1])).toEqual(envelope);
-  for (const refused of response.results.slice(2, 5))
+  for (const refused of response.results.slice(2))
     expect(refused).toEqual({
       error: { code: -32602, message: "Unknown tool." },
     });
-  f.configureMcp({ expose: ["report"], budget: 0 });
-  const overflow = await f.mcp([list, catalog("report.show", args)]);
+  f.configureMcp({ ...readonly, budget: 0 });
+  const overflow = await f.mcp([
+    list,
+    catalog("report.show", args),
+    catalog("report.create", { message }),
+  ]);
+  expect(tools(overflow.results[0]).map(({ name }) => name)).not.toContain(
+    "report_show",
+  );
   expect(f.mcpEnvelope(overflow.results[1])).toEqual(envelope);
+  expect(f.mcpEnvelope(overflow.results[2])).toMatchObject({
+    ok: false,
+    error: { code: "UNKNOWN_COMMAND" },
+  });
   expect(await f.read(namespace, key)).toEqual(saved);
   expect([
     hidden.stderr,
@@ -152,15 +162,25 @@ test("R9 renamed shipped show keeps its provenance and an admitted same-id show 
     probe: { source: { path: "./probe" }, rename: { report: "probe" } },
   };
   f.configureMcp({ expose: ["diagnostic", "probe"], readOnly: true }, blocks);
+  const configure = ["diagnostic", "configure", "--input"];
+  const level = "debug";
+  const approval = approvalReply(
+    run([...configure, JSON.stringify({ level })], 1),
+  );
+  expect(
+    ok(run([...configure, JSON.stringify({ level, approval })])),
+  ).toMatchObject({ level });
   expect(ok(run(["diagnostic", "create", summary]))).toMatchObject({
     fingerprint,
   });
   const stored = ok(run(["diagnostic", "show", fingerprint, "--bundle"]));
-  expect(stored).toMatchObject({ bundle: null });
+  const bundle = latest(await f.read(namespace, fingerprint));
+  expect(bundle).toBeDefined();
+  expect(stored.bundle).toEqual(bundle!.value);
   const response = await f.mcp([
     list,
     tool("diagnostic_show", input),
-    tool("probe_show", { key: fingerprint }),
+    tool("probe_show", { key: bundleKey(fingerprint) }),
     show,
     {
       method: "resources/read",

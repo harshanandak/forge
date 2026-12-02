@@ -1471,25 +1471,33 @@ export class StateOwner {
     );
   }
   getBounded(
-    namespace: string,
-    key: string,
-    maxBytes: number,
-  ): StateRecord | undefined {
-    namespaceValid(namespace);
-    keyValid(key);
-    const row = this.#db.get(
-      "SELECT revision, CASE WHEN length(CAST(body AS BLOB)) <= ? THEN body END AS body FROM state_records WHERE namespace=? AND key=?",
-      [maxBytes, namespace, key],
-    );
-    if (row === undefined) return undefined;
-    const saved = body<StateRecord>(row);
-    if (
-      saved?.namespace !== namespace ||
-      saved.key !== key ||
-      saved.revision !== Number(row.revision)
-    )
-      invalid("Invalid bounded state record");
-    return saved;
+    ...keys: [string, string, number][]
+  ): (StateRecord | null | undefined)[] {
+    return this.#db
+      .all(
+        `SELECT r.namespace, r.key, r.revision,
+        CASE WHEN length(CAST(r.body AS BLOB)) <= json_extract(w.value, '$[2]') THEN r.body END AS body
+        FROM json_each(?) w LEFT JOIN state_records r
+        ON r.namespace=json_extract(w.value, '$[0]') AND r.key=json_extract(w.value, '$[1]')
+        ORDER BY w.key`,
+        [JSON.stringify(keys)],
+      )
+      .map((row) => {
+        if (row.revision === null) return undefined;
+        try {
+          const saved = body<StateRecord>(row);
+          if (
+            saved &&
+            saved.namespace === row.namespace &&
+            saved.key === row.key &&
+            saved.revision === Number(row.revision)
+          )
+            return saved;
+        } catch {
+          return null;
+        }
+        return null;
+      });
   }
   list(namespace: string, prefix = ""): readonly StateRecord[] {
     namespaceValid(namespace);

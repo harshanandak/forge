@@ -125,15 +125,9 @@ test("packed report access, exact namespace and private CLI and MCP outputs", as
     config(f, exposure);
     const refused = await f.mcp([list, discovery]);
     expect(tools(refused.results[0])).not.toContain("report_create");
-    const result = refused.results[1];
-    expect("readOnly" in exposure ? result : mcpEnvelope(result)).toMatchObject(
-      {
-        error:
-          "readOnly" in exposure
-            ? { code: -32602, message: "Unknown tool." }
-            : { code: "UNKNOWN_COMMAND" },
-      },
-    );
+    expect(mcpEnvelope(refused.results[1])).toMatchObject({
+      error: { code: "UNKNOWN_COMMAND" },
+    });
     expect(records(f)).toBe(false);
   }
   fs.writeFileSync(f.config, "mcp: [");

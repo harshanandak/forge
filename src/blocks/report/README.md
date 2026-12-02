@@ -60,6 +60,5 @@ and delivery. MCP requires explicit exposure and write access.
 The next debug occurrence can post to the approved local issue. Filing succeeds
 independently. Later filings can verify a lost acknowledgement without retrying.
 
-Use `forge report show <fingerprint> --bundle` for the saved bundle, brief and
-delivery status, including after debug is off. Local-only reports return
-`bundle: null`. The same redaction limits apply. Explicit exposure enables read-only MCP.
+Use `forge report show <fingerprint> --bundle` for the current bundle, brief and delivery status.
+Local-only occurrences return `bundle: null`. The same redaction limits apply. Explicit exposure enables read-only MCP.

@@ -392,7 +392,7 @@ test("stable budget is configurable; discovery preserves human and read-only bou
   const readonly = createMcpHandlers(catalog, { readOnly: true });
   expect(
     await readonly.callTool("catalog_call", { op: "sample.write" }),
-  ).toBeUndefined();
+  ).toMatchObject({ ok: false, error: { code: "UNKNOWN_COMMAND" } });
   const write = createMcpHandlers(catalog, {
     expose: ["sample.write"],
   }).listTools()[0];

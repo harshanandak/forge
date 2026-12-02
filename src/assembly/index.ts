@@ -250,8 +250,9 @@ function deviceMemoryRequest(op: string, input: unknown): boolean {
 }
 function privateInput(entry: McpCandidate, input: unknown): boolean {
   return (
-    isReportConfigure(entry) ||
-    isReportShow(entry) ||
+    (entry.builtin === true &&
+      entry.blockId === "forge/report" &&
+      entry.declaredOp === "report.configure") ||
     Object.hasOwn(
       record((entry.argumentSchema ?? entry.inputSchema).properties) ?? {},
       "approval",
@@ -1711,7 +1712,7 @@ async function assemble(
         if (
           request.op.endsWith(".create") ||
           request.op.endsWith(".configure") ||
-          request.op.endsWith(".show")
+          request.op === "report.show"
         ) {
           const current = mcp
             ? snapshot(call, false, false, mcpConfig(call))
@@ -1733,9 +1734,7 @@ async function assemble(
             );
             return filing
               ? privateReportResult(request.op, withCallWarnings(call, result))
-              : showing
-                ? { ...result, warnings: [] }
-                : result;
+              : result;
           }
         }
         const prefix = () =>
@@ -2451,6 +2450,7 @@ async function assemble(
         const filing = isReportFiling(target);
         const configuring = isReportConfigure(target);
         const showing = isReportShow(target);
+        if (showing) call.warnings.length = 0;
         if (mcp && !exposesReport(target, current.document.mcp))
           refuse("UNKNOWN_COMMAND", "Operation is not exposed");
         if (mcp && current.document.mcp?.readOnly)

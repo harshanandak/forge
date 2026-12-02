@@ -61,7 +61,9 @@ function release(value: string | undefined): string {
 }
 
 export function buildReportBundle(
-  occurrence: PreparedOccurrence,
+  occurrence: Omit<PreparedOccurrence, "value"> & {
+    value: Pick<PreparedOccurrence["value"], "summary" | "count" | "lastSeen">;
+  },
   observed: Observations,
   build: {
     forge: string;

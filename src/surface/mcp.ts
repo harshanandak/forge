@@ -253,6 +253,13 @@ export function createMcpHandlers(
       checkProjection(tool.name, "output", tool.outputSchema);
     return [tool];
   };
+  const coreTools = discoveryOperations.flatMap((entry) => {
+    if (!exposure.readOnly || entry.declaration.effects.length === 0)
+      return [entry];
+    return entry.op === "catalog.call"
+      ? [{ ...entry, declaration: { ...entry.declaration, effects: [] } }]
+      : [];
+  });
   return {
     listTools: () => [
       ...selected.tools.flatMap((tool) => {
@@ -261,20 +268,16 @@ export function createMcpHandlers(
           ? []
           : listed(candidate, exposure.toolPrefix);
       }),
-      ...discoveryOperations.flatMap((c) =>
-        exposure.readOnly && c.declaration.effects.length > 0 ? [] : listed(c),
-      ),
+      ...coreTools.flatMap((entry) => listed(entry)),
     ],
     callTool: async (name, args, signal) => {
       const call = signal === undefined ? options : { ...options, signal };
-      const core = discoveryOperations.find(
+      const core = coreTools.find(
         (entry) =>
           entry.declaration.callers.includes("agent") &&
           name === mcpToolName(entry.op),
       );
       if (core !== undefined) {
-        if (exposure.readOnly && core.declaration.effects.length > 0)
-          return undefined;
         return dispatch(restricted, core.op, args, {
           ...call,
           caller: "agent",

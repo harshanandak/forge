@@ -4,6 +4,7 @@ import { digest, refuse } from "../../core/trust/index.ts";
 import { validateTimestamp } from "../../generated/validators.ts";
 import { record } from "../../surface/dispatch.ts";
 import {
+  buildReportBundle,
   emptyObservations,
   renderReportBundle,
   UNAVAILABLE,
@@ -16,15 +17,16 @@ const validSummary = (s: unknown): s is string =>
   s.isWellFormed() &&
   /^[^\p{Cc}\p{Cf}\u2028\u2029]+(?![\s\S])/u.test(s) &&
   [...s].length <= 300;
-const RELEASE = /^(unavailable|\d+\.\d+\.\d+(-[\w.-]+)?)(?![\s\S])/u;
-const SHA = /^(unavailable|[a-f0-9]{40})(?![\s\S])/u;
-const COMMAND = "forge report create [input redacted]";
 const POSTING = ["unlinked", "pending", "posted", "failed", "uncertain"];
 
 function reportFields(value: unknown, fingerprint: string) {
   const row = record(value);
   if (row?.fingerprint !== fingerprint) return;
-  const { count, firstSeen, lastSeen, summary, kind } = row;
+  const { count, summary, kind } = row;
+  const { firstSeen, lastSeen } = row as {
+    firstSeen: string;
+    lastSeen: string;
+  };
   if (
     positive(count) &&
     validSummary(summary) &&
@@ -37,72 +39,30 @@ function reportFields(value: unknown, fingerprint: string) {
 
 function validBundle(
   value: unknown,
-  fingerprint: string,
+  report: NonNullable<ReturnType<typeof reportFields>>,
+  revision: number,
   runtimeKeys: readonly string[],
 ): value is Parameters<typeof renderReportBundle>[0] {
   const bundle = record(value);
-  if (!bundle) return false;
-  const {
-    revision,
-    count,
-    capturedAt,
-    summary,
-    command,
-    build,
-    project,
-    ...fixed
-  } = bundle;
-  const runtime = record(build);
-  if (!runtime || Object.keys(runtime).length !== runtimeKeys.length + 2)
-    return false;
-  return (
-    positive(revision) &&
-    positive(count) &&
-    validSummary(summary) &&
-    validateTimestamp(capturedAt).ok &&
-    (command === COMMAND || command === COMMAND + " --kind [input redacted]") &&
-    ["forge", ...runtimeKeys].every((key) => {
-      const version = runtime[key];
-      return (
-        typeof version === "string" &&
-        version.length <= 64 &&
-        RELEASE.test(version)
-      );
-    }) &&
-    typeof runtime.sha === "string" &&
-    SHA.test(runtime.sha) &&
-    (project === UNAVAILABLE || project === "[redacted]") &&
-    isDeepStrictEqual(fixed, {
-      v: 1,
-      fingerprint,
-      ...emptyObservations(),
-      timings: [],
-      model: UNAVAILABLE,
-      thread: UNAVAILABLE,
-      transcript: UNAVAILABLE,
-    })
+  const build = record(bundle?.build);
+  if (!bundle || !build) return false;
+  const field = (key: string) => {
+    const value = build[key];
+    return typeof value === "string" ? value : UNAVAILABLE;
+  };
+  const expected = buildReportBundle(
+    { key: report.fingerprint, value: report, expectRevision: revision - 1 },
+    emptyObservations(),
+    {
+      forge: field("forge"),
+      sha: field("sha"),
+      runtime: Object.fromEntries(runtimeKeys.map((key) => [key, field(key)])),
+    },
+    bundle.project === "[redacted]" ? bundle.project : undefined,
+    bundle.command ===
+      "forge report create [input redacted] --kind [input redacted]",
   );
-}
-
-function posting(
-  owner: StateOwner | undefined,
-  fingerprint: string,
-  revision: number,
-) {
-  try {
-    for (const key of [`failed/${fingerprint}`, fingerprint]) {
-      const receipt = record(
-        owner?.getBounded("~builtin/forge-report-posting-v1", key, 2048)?.value,
-      );
-      if (receipt?.revision !== revision) continue;
-      const { status } = receipt;
-      if (status === "appending") return "pending";
-      if (typeof status === "string" && POSTING.includes(status)) return status;
-    }
-  } catch {
-    return UNAVAILABLE;
-  }
-  return UNAVAILABLE;
+  return isDeepStrictEqual(value, expected);
 }
 
 export function showReport(
@@ -111,34 +71,35 @@ export function showReport(
   { fingerprint, bundle: requested }: { fingerprint: string; bundle?: boolean },
   runtimeKeys: readonly string[],
 ): object {
-  const read = (key: string, limit: number, message: string) => {
-    try {
-      return owner?.getBounded(ns, key, limit);
-    } catch {
-      refuse("UNAVAILABLE", message);
-    }
-  };
-  const invalidReport = "Stored report is invalid.";
-  const saved = read(fingerprint, 4096, invalidReport);
-  if (!saved) refuse("NOT_FOUND", "Device report was not found.");
-  const report = reportFields(saved.value, fingerprint);
-  if (!report) refuse("UNAVAILABLE", invalidReport);
+  const keys: Parameters<StateOwner["getBounded"]> = [[ns, fingerprint, 4096]];
+  const journal = "~builtin/forge-report-posting-v1";
+  if (requested)
+    keys.push(
+      [ns, `bundle/${fingerprint}`, 24 * 1024],
+      [journal, `failed/${fingerprint}`, 2048],
+      [journal, fingerprint, 2048],
+    );
+  const [saved, diagnostic, ...receipts] = owner?.getBounded(...keys) ?? [];
+  if (saved === undefined) refuse("NOT_FOUND", "Device report was not found.");
+  const report = reportFields(saved?.value, fingerprint);
+  if (!saved || !report) refuse("UNAVAILABLE", "Stored report is invalid.");
   if (!requested) return { report };
 
-  const invalidBundle = "Stored report bundle is invalid.";
-  const diagnostic = read(`bundle/${fingerprint}`, 24 * 1024, invalidBundle);
-  if (!diagnostic) return { report, bundle: null, unavailable: "no-bundle" };
-  const bundle = diagnostic.value;
-  if (
-    !validBundle(bundle, fingerprint, runtimeKeys) ||
-    bundle.revision > saved.revision ||
-    bundle.count > report.count
-  )
-    refuse("UNAVAILABLE", invalidBundle);
+  const bundle = diagnostic?.value;
+  const revision = record(bundle)?.revision;
+  const stale = positive(revision) && revision !== saved.revision;
+  if (diagnostic === undefined || stale)
+    return { report, bundle: null, unavailable: "no-bundle" };
+  if (!validBundle(bundle, report, saved.revision, runtimeKeys))
+    refuse("UNAVAILABLE", "Stored report bundle is invalid.");
+  const status = receipts
+    .map((r) => record(r?.value))
+    .find((r) => r?.revision === revision)?.status;
+  const posting = status === "appending" ? "pending" : (status as string);
   return {
     report,
     bundle,
     brief: renderReportBundle(bundle, digest(JSON.stringify(bundle)).slice(7)),
-    posting: posting(owner, fingerprint, bundle.revision),
+    posting: POSTING.includes(posting) ? posting : UNAVAILABLE,
   };
 }

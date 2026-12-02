@@ -31,7 +31,6 @@
       "effects": [],
       "args": ["fingerprint"],
       "idempotent": true,
-      "destructive": false,
       "callers": ["agent", "human"],
       "stability": "experimental"
     },

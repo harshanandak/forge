@@ -286,7 +286,7 @@ function coverShards(count: number) {
     files.filter(
       (path) =>
         path.endsWith(".integration.test.ts") &&
-        !["packed", ...serial].some((name) =>
+        !["packed", "debug-packed", ...serial].some((name) =>
           path.endsWith(`/${name}.integration.test.ts`),
         ),
     ),
