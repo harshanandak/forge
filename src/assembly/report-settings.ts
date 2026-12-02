@@ -280,9 +280,13 @@ export async function prepareReportSettings(
       issue === undefined
         ? ""
         : ` and link report ${fingerprint} to issue ${issue}`;
+    const disclosure =
+      sameTracker || previous.tracker === undefined
+        ? ""
+        : " Changing the tracker clears existing report links.";
     return {
       binding,
-      ask: `Set device reports to ${level}${target}${link} at revision ${revision}.`,
+      ask: `Set device reports to ${level}${target}${link} at revision ${revision}.${disclosure}`,
       async apply(approval: OwnerApproval) {
         if (!consumeOwnerApproval(approval, op, binding))
           refuse(

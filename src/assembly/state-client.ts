@@ -94,6 +94,7 @@ export function createStateClient(options: {
   readonly context: BoundContext;
   readonly write: boolean;
   readonly requestId: string;
+  readonly allocated?: (key: string) => undefined;
 }): LeaseStateClient {
   const { owner, namespace, context, write, requestId } = options;
   const acquired = new Map<string, LeaseRecord>();
@@ -261,6 +262,7 @@ export function createStateClient(options: {
       const cloned = (key: string, number: number) =>
         structuredClone(build(key, number));
       return state.putNext(namespace, prefix, cloned, context.actor, {
+        ...(options.allocated && { allocated: options.allocated }),
         ...(context.variant === "leased" && next?.subject !== undefined
           ? { fence: fence(next.subject) }
           : {}),

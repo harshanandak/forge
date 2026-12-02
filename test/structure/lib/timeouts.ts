@@ -11,6 +11,9 @@ const FILE_DEFAULT = /^[ \t]*setDefaultTimeout\(\s*\d[\d_]*\s*\)/m;
 /** Modifiers that return the real test function: `test.each(table)(name, fn, timeout)`, `test.skipIf(cond)(...)`. */
 const CURRIED = ["each", "skipIf", "if", "todoIf"];
 const TEST_CALL = /(?<![\w.$])(?:test|it)((?:\.\w+)*)\s*\(/g;
+const LINE_END = /[\n\r\u2028\u2029]/;
+const REGEX_PREFIX =
+  /(?<=[([{:;,=!&|?}*/%<>^~]|(?<!\+)\+|(?<!-)-|(?<![\w$.])(?:return|throw|case|yield|await|typeof|void|delete|in|instanceof))/y;
 
 function blank(text: string, from: number, to: number): string {
   return text.slice(from, to).replace(/[^\n]/g, " ");
@@ -36,12 +39,32 @@ function templateEnd(text: string, start: number): number {
   return i + 1;
 }
 
+function regexEnd(text: string, start: number): number {
+  let inClass = false;
+  let end = start + 1;
+  for (; end < text.length; end += 1) {
+    const ch = text.charAt(end);
+    if (LINE_END.test(ch)) break;
+    if (ch === "\\" && !LINE_END.test(text.charAt(end + 1))) end += 1;
+    else if (ch === "[") inClass = true;
+    else if (ch === "]") inClass = false;
+    else if (ch === "/" && !inClass) {
+      do end += 1;
+      while (/[a-z]/i.test(text.charAt(end)));
+      return end;
+    }
+  }
+  return -end;
+}
+
 /** Same text with comment and string contents blanked, so scanning sees only code. */
 export function maskLiterals(text: string): string {
   let out = "";
   let i = 0;
+  let canStartRegex = true;
+  let failedRegexUntil = 0;
   while (i < text.length) {
-    const ch = text[i];
+    const ch = text.charAt(i);
     const next = text[i + 1];
     let end = i;
     if (ch === "/" && next === "/") {
@@ -50,6 +73,9 @@ export function maskLiterals(text: string): string {
     } else if (ch === "/" && next === "*") {
       const close = text.indexOf("*/", i + 2);
       end = close === -1 ? text.length : close + 2;
+    } else if (ch === "/" && canStartRegex && i >= failedRegexUntil) {
+      end = regexEnd(text, i);
+      if (end < 0) failedRegexUntil = -end;
     } else if (ch === '"' || ch === "'") {
       end = i + 1;
       while (end < text.length && text[end] !== ch && text[end] !== "\n") {
@@ -61,9 +87,14 @@ export function maskLiterals(text: string): string {
     }
     if (end > i) {
       out += blank(text, i, Math.min(end, text.length));
+      if (ch !== "/" || (next !== "/" && next !== "*")) canStartRegex = false;
       i = end;
     } else {
       out += ch;
+      if (!/\s/.test(ch)) {
+        REGEX_PREFIX.lastIndex = i + 1;
+        canStartRegex = REGEX_PREFIX.test(text);
+      }
       i += 1;
     }
   }

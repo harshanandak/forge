@@ -21,6 +21,8 @@ export type { FileProbe } from "./resolve.ts";
 export {
   outsideRepository,
   processStartTime,
+  processScope,
+  processIsGone,
   proveAdvisoryGit,
 } from "./resolve.ts";
 export { immediateProcessAbort } from "./process-tree.ts";
