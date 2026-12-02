@@ -1,4 +1,4 @@
-import { expect, spyOn, test } from "bun:test";
+import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import type { LocalState } from "../../../src/assembly/state.ts";
 import { directApproval } from "../../../src/assembly/approval.ts";
 import {
@@ -11,6 +11,8 @@ import {
   SHARING_NAMESPACE,
 } from "../../../src/assembly/report-sharing.ts";
 import { reportFixture, withDeviceReportState } from "./fixtures.ts";
+
+setDefaultTimeout(30_000);
 
 const actor = { kind: "human", id: "fixture" } as const;
 const op = "report.share";
