@@ -40,6 +40,7 @@ import {
 } from "./migrations.ts";
 import { registerTables, exportTables, type DomainData } from "./domains.ts";
 import { parseRestoreJson } from "./restore-json.ts";
+import { refuse } from "../trust/index.ts";
 import { allocationFloorNumber } from "./allocation-floor.ts";
 import { writeRecordCheckpoint } from "./record-checkpoint.ts";
 import {
@@ -1904,7 +1905,11 @@ export class StateOwner {
         copyReadSet(built.readSet) ?? [],
       );
       const stored = JSON.parse(json(built.value)) as unknown;
-      options.allocated?.(key);
+      try {
+        options.allocated?.(key);
+      } catch {
+        refuse("REVISION_CONFLICT", "Numbered write allocation refused");
+      }
       // The floor covers every allocated number, so the key is new and needs no history lookup.
       const record = this.#apply(
         namespace,
