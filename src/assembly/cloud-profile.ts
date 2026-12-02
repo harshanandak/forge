@@ -555,6 +555,19 @@ export function checkBindingBytes(root: string, expected: Uint8Array): void {
     throw removeConflict(BINDING_PATH);
 }
 
+export function projectWrite<T>(root: string, commit: () => T): T {
+  const files = nodeConfigFiles(root);
+  const path = ".forge/state-write.lock";
+  const bytes = new Uint8Array();
+  if (!files.createExclusive(path, bytes))
+    throw conflict("Project write lock is held");
+  try {
+    return commit();
+  } finally {
+    files.remove(path, bytes);
+  }
+}
+
 /** Create the binding once. An identical existing one is fine; any other is never changed. */
 export function writeBinding(
   root: string,
@@ -565,7 +578,9 @@ export function writeBinding(
   );
   let created: boolean;
   try {
-    created = nodeConfigFiles(root).createExclusive(BINDING_PATH, bytes);
+    created = projectWrite(root, () =>
+      nodeConfigFiles(root).createExclusive(BINDING_PATH, bytes),
+    );
   } catch {
     throw invalidInput(`${BINDING_PATH} could not be written safely`);
   }

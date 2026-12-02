@@ -11,6 +11,8 @@ export interface SqlRunResult {
 }
 
 export interface SqlDatabase {
+  readonly identity?:
+    { readonly dev: bigint; readonly ino: bigint } | undefined;
   exec(sql: string): void;
   run(sql: string, params?: readonly SqlValue[]): SqlRunResult;
   get(sql: string, params?: readonly SqlValue[]): SqlRow | undefined;
@@ -22,6 +24,9 @@ export interface SqlDatabase {
 export interface StoreOpenOptions {
   readonly path: string;
   readonly readOnly: boolean;
+  readonly expected?: SqlDatabase["identity"];
+  readonly verify?: ((database: SqlDatabase) => void) | undefined;
+  readonly commit?: (<T>(body: () => T) => T) | undefined;
 }
 
 export type StorePort = LifetimeProvider<SqlDatabase, StoreOpenOptions>;

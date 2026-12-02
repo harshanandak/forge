@@ -16,6 +16,7 @@ import {
   type Stats,
 } from "node:fs";
 import { tmpdir } from "node:os";
+import { ForgeFailure } from "../../contract/failure.ts";
 import { randomUUID } from "node:crypto";
 import { inspectRecoveryFile } from "./recovery.ts";
 import { probeFilesystem, type FilesystemProbe } from "./filesystem.ts";
@@ -359,6 +360,15 @@ export function createSqliteStore(
               : existsSync(path)
                 ? statSync(path, { bigint: true })
                 : undefined;
+        if (
+          options.expected &&
+          (!expectedIdentity ||
+            options.expected.dev !== expectedIdentity.dev ||
+            options.expected.ino !== expectedIdentity.ino)
+        )
+          throw new Error(
+            "Store identity changed before writable open; reopen required",
+          );
         if (deviceRecords) assertDeviceRecordIdentity(path, expectedIdentity);
         else assertSingleLink(path, expectedIdentity);
         hooks.step?.("identity-checked");
@@ -439,6 +449,7 @@ export function createSqliteStore(
           }
         };
         const wrap = (raw: Binding): SqlDatabase => ({
+          identity,
           exec(sql) {
             raw.exec(sql);
           },
@@ -498,6 +509,7 @@ export function createSqliteStore(
           statement.setReadBigInts?.(true);
           return statement;
         };
+        if (expectedIdentity?.size) options.verify?.(wrap(db));
         db.exec("PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;");
         if (!options.readOnly) applyDurability(db, path);
         let closed = false;
@@ -538,7 +550,7 @@ export function createSqliteStore(
             throw storeError(error);
           }
         };
-        const transact = <T>(body: () => T): T => {
+        const transactOpen = <T>(body: () => T): T => {
           assertOpen();
           if (active) throw new Error("Nested transactions are refused");
           hooks.step?.("write-pre-lock");
@@ -573,6 +585,10 @@ export function createSqliteStore(
             active = false;
           }
         };
+        const transact = <T>(body: () => T): T =>
+          options.commit
+            ? options.commit(() => transactOpen(body))
+            : transactOpen(body);
         const execute = <T>(body: () => T): T =>
           storeCall(() => {
             assertOpen();
@@ -580,6 +596,7 @@ export function createSqliteStore(
             return transact(body);
           });
         const value: StateImageStore = {
+          identity,
           exportImage(inspect) {
             assertOpen();
             if (active) throw new Error("Cannot export during a transaction");
@@ -874,6 +891,7 @@ export function createSqliteStore(
       } catch (error) {
         if (pinned !== undefined) closeSync(pinned);
         binding?.close();
+        if (error instanceof ForgeFailure) throw error;
         return {
           ok: false,
           unavailable: {

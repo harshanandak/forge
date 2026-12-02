@@ -1,5 +1,7 @@
 ﻿import { dirname, join } from "node:path";
 import { closeSync, existsSync } from "node:fs";
+import { projectWrite } from "./cloud-profile.ts";
+import { readProjectManifest } from "./project-manifest.ts";
 import { StateOwner } from "../core/state/index.ts";
 import {
   createSqliteStore,
@@ -55,6 +57,10 @@ export class StateUnavailable extends ForgeFailure {
   }
 }
 
+export interface ExpectedStore {
+  readonly file: SqlDatabase["identity"];
+  readonly id: string | undefined;
+}
 interface Entry {
   readonly handle: OwnedHandle<SqlDatabase>;
   readonly owner: StateOwner;
@@ -77,6 +83,7 @@ export class LocalState {
   readonly #queue = new Set<() => void>();
   #closed = false;
   #deviceRecords = false;
+  #verified: ExpectedStore | undefined;
   constructor(
     path: string,
     store: StorePort = sqliteStore,
@@ -84,6 +91,7 @@ export class LocalState {
     missing?: (write: boolean, signal?: AbortSignal) => Promise<void>,
     projectRoot?: string,
     beforeWrite?: () => void,
+    expected?: ExpectedStore,
   ) {
     this.#path = path;
     this.#projectRoot = projectRoot;
@@ -91,6 +99,7 @@ export class LocalState {
     this.#directories = directories;
     this.#missing = missing;
     this.#beforeWrite = beforeWrite;
+    this.#verified = expected;
   }
   static deviceRecords(root: string): LocalState {
     const state = new LocalState(join(root, "records.sqlite"));
@@ -206,6 +215,7 @@ export class LocalState {
   async #entry(
     write: boolean,
     signal?: AbortSignal,
+    expected = this.#verified,
   ): Promise<Entry | undefined> {
     if (this.#closed) refuse("UNAVAILABLE", "State lifetime is closed");
     if (write) this.#beforeWrite?.();
@@ -226,7 +236,42 @@ export class LocalState {
         this.#beforeWrite?.();
       }
       if (write) ensurePrivateDirectory(dirname(this.#path), this.#directories);
-      result = await this.#store.open({ path: this.#path, readOnly: !write });
+      result = await this.#store.open({
+        path: this.#path,
+        readOnly: !write,
+        expected: expected?.file,
+        verify:
+          this.#projectRoot === undefined
+            ? undefined
+            : (database) => {
+                const record = new StateOwner(database, { now: Date.now }).get(
+                  "forge/core-project",
+                  "identity",
+                )?.value as { id?: string; projectId?: string } | undefined;
+                const manifest = readProjectManifest(this.#projectRoot!);
+                if (
+                  write &&
+                  record?.projectId &&
+                  manifest &&
+                  record.projectId !== manifest.id
+                )
+                  refuse("PROJECT_ID_CONFLICT", "Store and manifest disagree");
+                if (expected && record?.id !== expected.id)
+                  refuse(
+                    "UNAVAILABLE",
+                    "Store identity changed; reopen required",
+                  );
+                this.#verified = { file: database.identity, id: record?.id };
+              },
+        commit:
+          this.#projectRoot === undefined
+            ? undefined
+            : (body) =>
+                projectWrite(this.#projectRoot!, () => {
+                  this.#beforeWrite?.();
+                  return body();
+                }),
+      });
     }
     if (!result.ok)
       throw new StateUnavailable({
