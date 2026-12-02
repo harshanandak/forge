@@ -659,6 +659,18 @@ test("a malformed worktree setting refuses linked checkout authority", () =>
     );
   }));
 
+test("a long whitespace-prefixed unfinished worktree value refuses linked checkout authority", () =>
+  boxed((s) => {
+    const linked = worktree(s, false);
+    fs.appendFileSync(
+      join(s.root, ".git", "config"),
+      `\n[core]\n\tworktree = ${" ".repeat(64 * 1024)}"\n`,
+    );
+    expect(refusal(() => cloudBinding(linked, s.home))).toEqual(
+      missingAuthority.error,
+    );
+  }));
+
 test("only the Forge accounts Git include preserves checkout authority", () =>
   boxed((s) => {
     const linked = worktree(s, false);
