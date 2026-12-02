@@ -48,6 +48,16 @@ Each one gets an entry here and an adapter in the same pull request.
 
 ## Development dependencies
 
+### @arethetypeswrong/cli
+
+- **Saves:** checking the packed tarball's TypeScript resolution across module systems without maintaining our own resolution checker.
+- **Maintenance:** maintained in the [Are the Types Wrong? repository](https://github.com/arethetypeswrong/arethetypeswrong.github.io). Version 0.18.5 was published on 2026-07-09. [Registry history](https://registry.npmjs.org/@arethetypeswrong%2fcli)
+- **Transitive packages:** seven direct dependencies, including `@arethetypeswrong/core` 0.18.5, with the full graph recorded in `bun.lock`. [Pinned manifest](https://registry.npmjs.org/@arethetypeswrong%2fcli/0.18.5)
+- **Fit:** declares Node >=20. Bun installs the tool for development, and the Pack job calls its local `attw` binary on Node 24. The package has no install script.
+- **Licence:** MIT.
+- **Trust:** the upstream scoped npm package was already used by Pack. The exact version and integrity now live in `bun.lock`.
+- **Swap proof:** `check:attw` is the sole invocation. A replacement must check the same tarball and report the same Node 16 resolution failures.
+
 ### typescript
 
 - **Saves:** the emit of the published `dist/**/*.js` and `.d.ts` files, which Bun cannot produce; type checking itself is `bun check`.

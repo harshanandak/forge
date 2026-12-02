@@ -268,6 +268,34 @@ test("a link binds the selected report and existing local issue", async () => {
   });
 });
 
+test("changing the report tracker discloses that it clears existing report links", async () => {
+  using f = reportFixture();
+  await register(f);
+  const previousStoreId = "f1e2d3c4b5a69780";
+  await withDeviceReportState(f.device, async (device) => {
+    const owner = (await device.open(true))!;
+    owner.put(
+      settingsNamespace,
+      "settings",
+      {
+        ...debug,
+        tracker: {
+          root: join(f.root, "previous-tracker"),
+          storeId: previousStoreId,
+          projectId: replacementId,
+        },
+        links: { [fingerprint]: issue },
+      },
+      actor,
+      { expectRevision: 0 },
+    );
+  });
+  const next = await prepared(f, { ...debug, tracker: storeId });
+  expect(next.ask).toContain("clears existing report links");
+  await next.apply(await approve(f, next));
+  expect((await saved(f)).row?.value).toMatchObject({ links: {} });
+}, 30_000);
+
 test("linking an old issue accepts the current and historical tracker prefixes", async () => {
   using f = reportFixture();
   await register(f, "previous");
