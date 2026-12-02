@@ -101,7 +101,7 @@ export interface NumberedBuild {
 }
 export interface NumberedOptions {
   readonly fence?: Fence;
-  readonly allocated?: (key: string) => void;
+  readonly allocated?: (key: string) => undefined;
   /** With no floor, refuse with this message when live keys or record history exist, instead of backfilling. */
   readonly refuseMissing?: string;
 }
@@ -1906,7 +1906,11 @@ export class StateOwner {
       );
       const stored = JSON.parse(json(built.value)) as unknown;
       try {
-        options.allocated?.(key);
+        const response: unknown = options.allocated?.(key);
+        if (response !== undefined) {
+          void Promise.resolve(response).catch(() => undefined);
+          throw new Error("Allocation must be synchronous");
+        }
       } catch {
         refuse("REVISION_CONFLICT", "Numbered write allocation refused");
       }

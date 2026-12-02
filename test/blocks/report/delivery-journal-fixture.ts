@@ -10,7 +10,6 @@ export const claim = {
   target: digest("fixture target"),
   hash: digest(body),
 };
-
 export async function withAllocation<T>(
   allocated: (key: string, owner: Owner) => void,
   run: () => Promise<T>,
@@ -24,11 +23,11 @@ export async function withAllocation<T>(
     "putNext",
   );
   StateOwner.prototype.putNext = function (ns, prefix, build, actor, options) {
-    if (ns !== "forge/work" || !prefix.startsWith("comment:"))
-      return putNext.call(this, ns, prefix, build, actor, options);
     const journal = {
       ...options,
-      allocated: (key: string) => allocated(key, this),
+      allocated: (key: string): undefined => {
+        allocated(key, this);
+      },
     };
     return putNext.call(this, ns, prefix, build, actor, journal);
   };
@@ -37,4 +36,25 @@ export async function withAllocation<T>(
   } finally {
     StateOwner.prototype.putNext = putNext;
   }
+}
+
+export const journalUrl = new URL(
+  "../../../dist/src/assembly/report-journal.js",
+  import.meta.url,
+);
+export async function loadJournal() {
+  return (await import(journalUrl.href)) as {
+    openReportJournal: (
+      device: Owner,
+      key: string,
+    ) => {
+      readonly active: boolean;
+      begin(next: typeof claim): (key: string) => undefined;
+      reconcile(
+        reader: Pick<Owner, "get">,
+        target: string,
+        issue: string,
+      ): string | undefined;
+    };
+  };
 }

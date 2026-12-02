@@ -94,7 +94,7 @@ export function createStateClient(options: {
   readonly context: BoundContext;
   readonly write: boolean;
   readonly requestId: string;
-  readonly allocated?: (key: string) => void;
+  readonly allocated?: (key: string) => undefined;
 }): LeaseStateClient {
   const { owner, namespace, context, write, requestId } = options;
   const acquired = new Map<string, LeaseRecord>();

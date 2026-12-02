@@ -21,25 +21,11 @@ export type { FileProbe } from "./resolve.ts";
 export {
   outsideRepository,
   processStartTime,
+  processScope,
+  processIsGone,
   proveAdvisoryGit,
 } from "./resolve.ts";
 export { immediateProcessAbort } from "./process-tree.ts";
-
-export function processIsGone(pid: unknown): boolean {
-  if (
-    typeof pid !== "number" ||
-    !Number.isSafeInteger(pid) ||
-    pid <= 1 ||
-    pid > 0x7fff_ffff
-  )
-    return false;
-  try {
-    process.kill(pid, 0);
-    return false;
-  } catch (error) {
-    return error instanceof Error && "code" in error && error.code === "ESRCH";
-  }
-}
 
 export function hostRuntimeVersions(): Readonly<Record<string, string>> {
   return {
