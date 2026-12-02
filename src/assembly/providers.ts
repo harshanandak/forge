@@ -595,7 +595,11 @@ export function projectAuthorityRoots(
 ): ReturnType<typeof gitAuthorityLayout> {
   try {
     const layout = gitAuthorityLayout(root, (base, path) => {
-      const bytes = nodeConfigFiles(base, { strict: true }).read(path, 4_096);
+      const maxBytes = path === "config" ? 1024 * 1024 : 4_096;
+      const bytes = nodeConfigFiles(base, { strict: true }).read(
+        path,
+        maxBytes,
+      );
       return (
         bytes &&
         new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes)

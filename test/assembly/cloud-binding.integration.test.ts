@@ -591,6 +591,110 @@ const missingAuthority = {
   },
 };
 
+test("a large common Git config preserves linked checkout authority", () =>
+  boxed((s) => {
+    const linked = worktree(s, false);
+    const config = join(s.root, ".git", "config");
+    const branches = Array.from(
+      { length: 1_600 },
+      (_, index) =>
+        `[branch "feature-${index}"]\n\tremote = origin\n\tmerge = refs/heads/main\n`,
+    );
+    fs.appendFileSync(config, `\n${branches.join("")}`);
+    expect(fs.statSync(config).size).toBeGreaterThan(96 * 1024);
+    expect(cloudBinding(linked, s.home, undefined, s.root)).toEqual({
+      kind: "unbound",
+    });
+  }));
+
+test("a common Git config over 1 MiB refuses linked checkout authority", () =>
+  boxed((s) => {
+    const linked = worktree(s, false);
+    fs.appendFileSync(
+      join(s.root, ".git", "config"),
+      "\n# branch metadata\n".repeat(60_000),
+    );
+    expect(refusal(() => cloudBinding(linked, s.home))).toEqual(
+      missingAuthority.error,
+    );
+  }));
+
+test("invalid UTF-8 in the common Git config refuses linked checkout authority", () =>
+  boxed((s) => {
+    const linked = worktree(s, false);
+    fs.appendFileSync(
+      join(s.root, ".git", "config"),
+      Buffer.from([0x0a, 0x23, 0xff, 0x0a]),
+    );
+    expect(refusal(() => cloudBinding(linked, s.home))).toEqual(
+      missingAuthority.error,
+    );
+  }));
+
+for (const style of ["quoted", "unquoted"] as const) {
+  test(`a long ${style} worktree setting still refuses linked checkout authority`, () =>
+    boxed((s) => {
+      const linked = worktree(s, false);
+      const path = "a".repeat(64 * 1024);
+      const value = style === "quoted" ? `"${path}"` : path;
+      fs.appendFileSync(
+        join(s.root, ".git", "config"),
+        `\n[core]\n\tworktree = ${value}\n`,
+      );
+      expect(refusal(() => cloudBinding(linked, s.home))).toEqual(
+        missingAuthority.error,
+      );
+    }));
+}
+
+test("a malformed worktree setting refuses linked checkout authority", () =>
+  boxed((s) => {
+    const linked = worktree(s, false);
+    fs.appendFileSync(
+      join(s.root, ".git", "config"),
+      '\n[core]\n\tworktree = "unfinished\n',
+    );
+    expect(refusal(() => cloudBinding(linked, s.home))).toEqual(
+      missingAuthority.error,
+    );
+  }));
+
+test("a long whitespace-prefixed unfinished worktree value refuses linked checkout authority", () =>
+  boxed((s) => {
+    const linked = worktree(s, false);
+    fs.appendFileSync(
+      join(s.root, ".git", "config"),
+      `\n[core]\n\tworktree = ${" ".repeat(64 * 1024)}"\n`,
+    );
+    expect(refusal(() => cloudBinding(linked, s.home))).toEqual(
+      missingAuthority.error,
+    );
+  }));
+
+test("a long section header with an internal line separator refuses linked checkout authority", () =>
+  boxed((s) => {
+    const linked = worktree(s, false);
+    fs.appendFileSync(
+      join(s.root, ".git", "config"),
+      `\n[branch]${" ".repeat(64 * 1024)}x\u2028x\n`,
+    );
+    expect(refusal(() => cloudBinding(linked, s.home))).toEqual(
+      missingAuthority.error,
+    );
+  }));
+
+test("a long core setting with an internal line separator refuses linked checkout authority", () =>
+  boxed((s) => {
+    const linked = worktree(s, false);
+    fs.appendFileSync(
+      join(s.root, ".git", "config"),
+      `\n[core]\n\tworktree${" ".repeat(64 * 1024)}x\u2028x\n`,
+    );
+    expect(refusal(() => cloudBinding(linked, s.home))).toEqual(
+      missingAuthority.error,
+    );
+  }));
+
 test("only the Forge accounts Git include preserves checkout authority", () =>
   boxed((s) => {
     const linked = worktree(s, false);
