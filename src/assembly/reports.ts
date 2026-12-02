@@ -27,6 +27,20 @@ export function isReportConfigure(
   return isBuiltinReportOperation(entry, REPORT_CONFIGURE);
 }
 
+export function reportSharingOperation(
+  entry: Pick<McpCandidate, "builtin" | "blockId" | "declaredOp"> | undefined,
+): "report.share" | "report.sharing" | "report.preview" | undefined {
+  const op = entry?.declaredOp;
+  if (
+    (op === "report.share" ||
+      op === "report.sharing" ||
+      op === "report.preview") &&
+    isBuiltinReportOperation(entry, op)
+  )
+    return op;
+  return undefined;
+}
+
 function isBuiltinReportOperation(
   entry: Pick<McpCandidate, "builtin" | "blockId" | "declaredOp"> | undefined,
   op: string,
@@ -39,12 +53,12 @@ function isBuiltinReportOperation(
 }
 
 export function exposesReport(
-  op: string,
+  entry: McpCandidate,
   exposure: McpExposure | undefined,
 ): boolean {
   return (
-    exposure?.readOnly !== true &&
-    explicitlySelected(op, exposure?.expose ?? [])
+    (entry.declaration.effects.length === 0 || exposure?.readOnly !== true) &&
+    explicitlySelected(entry.op, exposure?.expose ?? [])
   );
 }
 

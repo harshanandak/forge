@@ -15,11 +15,16 @@ export interface ReportConfigureServices {
   readonly state: { readonly host: ReportConfigureHost };
 }
 
+export interface ReportSharingHost {
+  sharing(): Promise<unknown>;
+}
+
 export interface ReportHost {
   readonly labels: readonly string[];
   readonly context: Readonly<Record<string, string>>;
   readonly project?: string;
   saveDebug?(occurrence: PreparedOccurrence): boolean;
+  observe?(fingerprint: string, kind: ReportKind): void;
   now(): number;
 }
 

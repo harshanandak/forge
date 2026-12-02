@@ -59,3 +59,15 @@ revision. Configure stores the setting and links for later diagnostic capture
 and delivery. MCP requires explicit exposure and write access.
 The next debug occurrence can post to the approved local issue. Filing succeeds
 independently. Later filings can verify a lost acknowledgement without retrying.
+
+## Field report sharing
+
+Sharing starts off. `forge report share --mode on` asks for exact owner
+approval for this device, policy revision and recipient. Use `--mode off`
+with owner approval to revoke consent and discard pending observations and the
+live install ID. `forge report sharing` shows consent and suppression.
+`forge report preview` shows the exact JSON bytes for the oldest eligible
+UTC day and their byte count. Without an eligible payload it shows a labeled
+example. A nonempty `DO_NOT_TRACK` other than `0` suppresses capture and
+preview until cleared. Sharing captures only future filings and uses fixed
+public lines. Its random install ID rotates every 30 UTC days.
