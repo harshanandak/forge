@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
+import { isIPv4 } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -2326,9 +2327,11 @@ if (phase === "main") {
       const project = `${run}-big`;
       const device = await issue(project, "tablet");
       const oversizedBytes = 1_000_000;
-      const loopback = ["127.0.0.1", "localhost", "[::1]"].includes(
-        new URL(base).hostname,
-      );
+      const hostname = new URL(base).hostname;
+      const loopback =
+        hostname === "localhost" ||
+        hostname === "[::1]" ||
+        (isIPv4(hostname) && hostname.startsWith("127."));
       const probe = (headers: Record<string, string>) =>
         loopback
           ? refusedBeforeUpload(project, "claim", oversizedBytes, {
