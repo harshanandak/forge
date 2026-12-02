@@ -1096,6 +1096,18 @@ workTest(
       "L admission lease loads": 16,
       "A activation lease loads": 16,
     });
+    expect({
+      "L warm admission reader loads":
+        admission.counts["reads.admission.memory.lease"],
+      "A activation reader loads":
+        activation.counts["reads.activation.sql.lease"],
+      "L revoke admission reader loads":
+        revoked.counts["reads.admission.sql.lease"],
+    }).toEqual({
+      "L warm admission reader loads": 16,
+      "A activation reader loads": 16,
+      "L revoke admission reader loads": 16,
+    });
   },
 );
 
@@ -1367,11 +1379,13 @@ function fillMix(f: Fixture, image: Image, mix: CapacityMix) {
       const next =
         previous && nextMixFrame(previous, step.requestId, number, head + 1);
       const effects = f.observeEffects();
+      const before = structuredClone(stateOf(f, image));
       const error = caught(step.invoke);
       if (error?.code === historyFull.code) {
         expect(error).toEqual(historyFull);
         expect(effects()).toEqual(noWrites);
         expect(image.head).toBe(head);
+        expect(stateOf(f, image)).toEqual(before);
         expect(next).toBeDefined();
         const state = projection(f, image);
         const proposed = advance(state, next!);
@@ -1483,6 +1497,7 @@ async function projectMix(
   const source = assertCapacity(f, recovered, sourceReserve);
   const covered = turn.result.more ? await drain(f) : recovered;
   expect(covered.root.coveredHead).toBe(covered.head);
+  const beforeRestore = projection(f, covered);
 
   const target = matrixFixture("b");
   using _target = target.db;
@@ -1507,6 +1522,7 @@ async function projectMix(
   expect(guarded(projection(target, activated).items.values(), now)).toEqual(
     [],
   );
+  assertActivatedProjection(target, activated, beforeRestore);
   mixes.push({
     row: "M2 CONTROL",
     fixture,
@@ -3526,21 +3542,17 @@ function captureReserve(
   return leases;
 }
 
-function captureActivation(
-  source: Fixture,
+function assertActivatedProjection(
   target: Fixture,
   image: Image,
-  info: MatrixCase,
+  before: Projection,
 ) {
-  const before = projection(source, cold(source));
   const { body, frame } = readMatrixFrame(
     target,
     before.head,
     "restore.activate",
   );
   expect(frame.sequence).toBe(image.head);
-  const priorDirectory = packedDirectory(source);
-  expect(packedDirectory(target)).toBe(priorDirectory);
   const slots = activatedItems([...before.items.values()], body);
   const after = recount(slots, [...before.members, frame]);
   expect(image.usage).toEqual(after);
@@ -3550,6 +3562,23 @@ function captureActivation(
   ]);
   entries.sort(([a], [b]) => (a < b ? -1 : 1));
   expect([...projection(target, image).items]).toEqual(entries);
+  return { body, frame, after, entries };
+}
+
+function captureActivation(
+  source: Fixture,
+  target: Fixture,
+  image: Image,
+  info: MatrixCase,
+) {
+  const before = projection(source, cold(source));
+  const { body, frame, after, entries } = assertActivatedProjection(
+    target,
+    image,
+    before,
+  );
+  const priorDirectory = packedDirectory(source);
+  expect(packedDirectory(target)).toBe(priorDirectory);
   const count = info.sourceGuardedLeases;
   for (const [method, directoryPage] of [
     ["stored-pages", packedDirectory(target)],
@@ -3644,27 +3673,32 @@ test.each(holderProfiles)(
         captureReserve(info, target, activated, "activated");
         if (count > 0 || profile === "ASCII")
           captureActivation(source, target, activated, info);
+        const full = cold(source);
+        if (mixed) fillTranscript(source, full, 0);
+        const expected = reserve(projection(source, full).items.values(), now);
+        const db = dbOf(source);
+        const observation = store.observeV3Work(db);
+        store.inheritV3Work(full, db);
         if (mixed) {
-          const full = cold(source);
-          fillTranscript(source, full, 0);
-          const db = dbOf(source);
-          const observation = store.observeV3Work(db);
-          store.inheritV3Work(full, db);
           const effects = source.observeEffects();
           expect(
             caught(() => store.append(db, source.seal(), full, [note()])),
           ).toEqual(historyFull);
           expect(effects()).toEqual(noWrites);
-          const counts = observation.snapshot();
-          const expected = reserve(
-            projection(source, full).items.values(),
-            now,
+        } else {
+          const probe = record(
+            "B2 ordinary reserve probe",
+            `r${full.recordFloor + 1}`,
           );
-          for (const dim of dimensions)
-            expect(
-              counts[`reserve.before.${dim}`],
-              `B2 ordinary reserve parity ${dim}`,
-            ).toBe(expected[dim]);
+          write(source, full, [probe], false);
+        }
+        const counts = observation.snapshot();
+        for (const dim of dimensions)
+          expect(
+            counts[`reserve.before.${dim}`],
+            `B2 ordinary reserve parity ${dim}`,
+          ).toBe(expected[dim]);
+        if (mixed) {
           const homogeneous = { ...info, holderCounts: { [profile]: count } };
           const projected = leases.map((lease) => ({
             ...lease,
