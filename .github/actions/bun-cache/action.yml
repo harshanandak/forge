@@ -1,0 +1,19 @@
+name: Cache Bun packages
+description: Share Bun's downloaded packages between CI jobs on the same platform
+inputs:
+  extra-lock-hash:
+    description: Hash of the additional lockfiles this job installs from
+    default: root
+runs:
+  using: composite
+  steps:
+    - id: cache-dir
+      shell: bash
+      run: echo "dir=$(bun pm cache)" >> "$GITHUB_OUTPUT"
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.cache-dir.outputs.dir }}
+        key: bun-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock') }}-${{ inputs.extra-lock-hash }}
+        restore-keys: |
+          bun-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock') }}-
+          bun-v2-${{ runner.os }}-${{ runner.arch }}-
