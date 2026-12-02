@@ -1,0 +1,324 @@
+import { setDefaultTimeout, test, expect } from "bun:test";
+import { preflight, report } from "../../tools/ci/main-failure.ts";
+
+setDefaultTimeout(1_000);
+
+const repo = { full_name: "harshanandak/forge", default_branch: "main" };
+const completed = "2026-12-02T10:00:00Z";
+const now = Date.parse("2026-12-02T11:00:00Z");
+const run = {
+  id: 101,
+  run_attempt: 1,
+  repository: repo,
+  head_repository: repo,
+  head_branch: "main",
+  head_sha: "b".repeat(40),
+  path: ".github/workflows/ci.yml@refs/heads/main",
+  event: "push",
+  status: "completed",
+  conclusion: "failure",
+  updated_at: completed,
+};
+const env = {
+  GITHUB_REPOSITORY: repo.full_name,
+  GITHUB_REF: "refs/heads/main",
+  GITHUB_EVENT_NAME: "workflow_run",
+  GH_TOKEN: "fake-github",
+  FORGE_CI_DEVICE_TOKEN: "fake-device",
+  FORGE_CI_CLOUD_URL: "https://forge.invalid",
+  FORGE_CI_CLOUD_PROJECT: "forge",
+};
+const event = { action: "completed", repository: repo, workflow_run: run };
+const scheduled = { ...env, GITHUB_EVENT_NAME: "schedule" };
+const jobsPath = "/actions/runs/101/attempts/1/jobs";
+const marker = "ci-main-run:101:1";
+const page = (key: string, rows: unknown[], total = rows.length) => ({
+  [key]: rows,
+  total_count: total,
+});
+
+interface Command {
+  op: string;
+  requestId: string;
+  context: object;
+  input: {
+    id?: string;
+    title?: string;
+    body?: string;
+    labels?: string[];
+    kind?: string;
+  };
+}
+
+function fake(
+  github: (url: URL) => unknown = (url) =>
+    url.pathname.endsWith(jobsPath) ? page("jobs", []) : run,
+) {
+  const calls: Command[] = [];
+  const paths: string[] = [];
+  const store: Command["input"][] = [];
+  const state = {
+    calls,
+    paths,
+    store,
+    drop: "",
+    showWrong: false,
+    truncate: false,
+    refusal: false,
+    fetch: async (href: string, init: RequestInit) => {
+      const url = new URL(href);
+      if (url.origin === "https://api.github.com") {
+        paths.push(url.pathname + url.search);
+        return Response.json(github(url));
+      }
+      expect(href).toBe("https://forge.invalid/p/forge/command");
+      const command = JSON.parse(
+        await new Request(href, init).text(),
+      ) as Command;
+      calls.push(command);
+      let result: unknown;
+      switch (command.op) {
+        case "issue.list":
+          result = {
+            items: store.filter(({ labels }) =>
+              labels?.includes(
+                String((command.input as { label?: string }).label),
+              ),
+            ),
+            truncated: state.truncate,
+          };
+          break;
+        case "issue.create":
+          if (state.refusal)
+            return Response.json(
+              { ok: false, error: "private server text" },
+              { status: 403 },
+            );
+          if (state.drop === "before") throw new Error("lost before commit");
+          result = { ...command.input, id: `forge-${42 + store.length}` };
+          store.push(result as Command["input"]);
+          if (state.drop === "after") throw new Error("lost after commit");
+          break;
+        case "issue.show":
+          result = state.showWrong
+            ? { ...store[0], id: "forge-99" }
+            : store.find(({ id }) => id === command.input.id);
+          break;
+        default:
+          throw new Error("unexpected command");
+      }
+      return Response.json({
+        ok: true,
+        op: command.op,
+        status: "OK",
+        result,
+        warnings: [],
+      });
+    },
+  };
+  return state;
+}
+
+test("only the exact repository, default ref, source workflow and source event are admitted", () => {
+  preflight(env, event);
+  preflight(env, {
+    ...event,
+    workflow_run: {
+      ...run,
+      path: ".github/workflows/ci-macos-nightly.yml",
+      event: "schedule",
+      conclusion: "cancelled",
+    },
+  });
+  preflight(scheduled, {});
+
+  for (const [scope, payload] of [
+    [{ ...env, GITHUB_REPOSITORY: "Harshanandak/forge" }, event],
+    [{ ...env, GITHUB_REF: "refs/pull/9/merge" }, event],
+    [env, { ...event, repository: { ...repo, default_branch: "trunk" } }],
+    [{ ...env, GITHUB_EVENT_NAME: "pull_request" }, event],
+    [env, { ...event, action: "requested" }],
+    ...[
+      { head_branch: "Main" },
+      { repository: { full_name: "somebody/forge" } },
+      { head_repository: { full_name: "somebody/forge" } },
+      { event: "pull_request" },
+      { path: ".github/workflows/ci.yml@refs/pull/9/merge" },
+      { path: ".github/workflows/other.yml" },
+      { path: ".github/workflows/ci-macos-nightly.yml" },
+      { status: "in_progress" },
+      { conclusion: "success" },
+    ].map(
+      (patch) =>
+        [env, { ...event, workflow_run: { ...run, ...patch } }] as const,
+    ),
+  ] as const) {
+    expect(() => preflight(scope, payload)).toThrow(
+      /outside the admitted scope/,
+    );
+  }
+});
+
+test("refused scope and missing credential fail before any transport call", async () => {
+  const transport = fake();
+  await expect(
+    report(
+      { ...env, GITHUB_REF: "refs/pull/1/merge" },
+      event,
+      transport.fetch,
+      now,
+    ),
+  ).rejects.toThrow(/scope/);
+  await expect(
+    report({ ...env, FORGE_CI_DEVICE_TOKEN: "" }, event, transport.fetch, now),
+  ).rejects.toThrow(/FORGE_CI_DEVICE_TOKEN is missing/);
+  expect(transport.paths).toEqual([]);
+  expect(transport.calls).toEqual([]);
+});
+
+test("ambiguous retries rebuild identical request fields and look up committed issues after token rotation", async () => {
+  const transport = fake();
+  transport.drop = "before";
+  await expect(report(env, event, transport.fetch, now)).rejects.toThrow(
+    /issue.create/,
+  );
+  transport.drop = "after";
+  await expect(report(env, event, transport.fetch, now + 1000)).rejects.toThrow(
+    /issue.create/,
+  );
+  const creates = transport.calls.filter(({ op }) => op === "issue.create");
+  expect(creates).toHaveLength(2);
+  expect(creates[0]).toEqual(creates[1]);
+  expect(creates[0]?.requestId).toBe(
+    "ci-main-failure:harshanandak.forge:101:1",
+  );
+  transport.drop = "";
+  await report(
+    { ...env, FORGE_CI_DEVICE_TOKEN: "rotated-device" },
+    event,
+    transport.fetch,
+    now + 2000,
+  );
+  await report(env, event, transport.fetch, now + 3000);
+  expect(transport.store).toHaveLength(1);
+  expect(transport.calls.slice(-4).map(({ op }) => op)).toEqual([
+    "issue.list",
+    "issue.show",
+    "issue.list",
+    "issue.show",
+  ]);
+});
+
+test("a refusal, incomplete marker search, or mismatched readback makes the reporter fail", async () => {
+  const transport = fake();
+  transport.truncate = true;
+  await expect(report(env, event, transport.fetch, now)).rejects.toThrow(
+    /marker search/,
+  );
+  expect(transport.calls.map(({ op }) => op)).toEqual(["issue.list"]);
+  transport.truncate = false;
+  transport.refusal = true;
+  await expect(report(env, event, transport.fetch, now)).rejects.toThrow(
+    /issue.create.*403/,
+  );
+  transport.refusal = false;
+  transport.showWrong = true;
+  await expect(report(env, event, transport.fetch, now)).rejects.toThrow(
+    /readback/,
+  );
+  expect(transport.store).toHaveLength(1);
+});
+
+test("every red job from the exact attempt is reported across pages", async () => {
+  const firstJobs = Array.from({ length: 100 }, (_, i) => ({
+    id: i + 1,
+    name: i === 0 ? "Failed Linux" : "Successful job",
+    conclusion: i === 0 ? "failure" : "success",
+  }));
+  const transport = fake((url) => {
+    if (!url.pathname.endsWith(jobsPath)) return run;
+    return page(
+      "jobs",
+      url.searchParams.get("page") === "1"
+        ? firstJobs
+        : [
+            { id: 101, name: "Cancelled macOS", conclusion: "cancelled" },
+            { id: 102, name: "Failed Windows", conclusion: "failure" },
+          ],
+      102,
+    );
+  });
+  await report(env, event, transport.fetch, now);
+  const created = transport.store[0];
+  expect(created?.kind).toBe("bug");
+  expect(created?.labels).toEqual([
+    "p1",
+    "area:ci",
+    "ci-main-breakage",
+    marker,
+  ]);
+  for (const line of [
+    "Failed Linux (failure)",
+    "Cancelled macOS (cancelled)",
+    "Failed Windows (failure)",
+    run.head_sha,
+    "https://github.com/harshanandak/forge/actions/runs/101/attempts/1",
+    "2026-12-03T10:00:00.000Z",
+  ])
+    expect(created?.body).toContain(line);
+  expect(created?.body).not.toContain("Successful job");
+});
+
+test("an incomplete jobs page fails before issue creation", async () => {
+  const transport = fake((url) =>
+    url.pathname.endsWith(jobsPath) ? page("jobs", [], 1) : run,
+  );
+  await expect(report(env, event, transport.fetch, now)).rejects.toThrow(
+    /incomplete.*jobs/i,
+  );
+  expect(transport.store).toEqual([]);
+});
+
+test("reconciliation covers a failed first attempt under a green rerun and the nightly caller", async () => {
+  const nightly = {
+    ...run,
+    id: 202,
+    path: ".github/workflows/ci-macos-nightly.yml",
+    event: "schedule",
+    conclusion: "cancelled",
+  };
+  const green = { ...run, run_attempt: 2, conclusion: "success" };
+  const transport = fake((url) => {
+    const path = url.pathname;
+    if (path.endsWith("/ci.yml/runs")) return page("workflow_runs", [green]);
+    if (path.endsWith("/ci-macos-nightly.yml/runs"))
+      return page("workflow_runs", [nightly]);
+    if (path.endsWith("/jobs")) return page("jobs", []);
+    if (path.endsWith("/101/attempts/2")) return green;
+    if (path.endsWith("/202/attempts/1")) return nightly;
+    return run;
+  });
+  await report(scheduled, { repository: repo }, transport.fetch, now);
+  expect(transport.store.map(({ labels }) => labels?.at(-1))).toEqual([
+    marker,
+    "ci-main-run:202:1",
+  ]);
+});
+
+test("reconciliation rejects incomplete run pagination", async () => {
+  const first = Array.from({ length: 100 }, (_, i) => ({
+    ...run,
+    id: i + 1000,
+  }));
+  const transport = fake((url) =>
+    page(
+      "workflow_runs",
+      url.searchParams.get("page") === "1" ? first : [first[0]],
+      101,
+    ),
+  );
+  await expect(
+    report(scheduled, { repository: repo }, transport.fetch, now),
+  ).rejects.toThrow(/incomplete.*workflow_runs/i);
+  expect(transport.store).toEqual([]);
+});
