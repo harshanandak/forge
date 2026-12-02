@@ -1,5 +1,7 @@
 import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import type { LocalState } from "../../../src/assembly/state.ts";
+import { createSqliteStore } from "../../../src/adapters/store-sqlite/index.ts";
+import { StateOwner } from "../../../src/core/state/index.ts";
 import { directApproval } from "../../../src/assembly/approval.ts";
 import {
   observeSharing,
@@ -50,6 +52,185 @@ async function evidence(
     await holder.close();
   }
 }
+
+const fingerprintFor = (index: number) =>
+  "fp1:" + index.toString(16).padStart(64, "0");
+
+async function withConsent(
+  run: (
+    state: LocalState,
+    owner: StateOwner,
+    device: string,
+  ) => void | Promise<void>,
+) {
+  using fixture = reportFixture();
+  await withDeviceReportState(fixture.device, async (state) => {
+    const enable = await prepare(state, fixture.device, "on");
+    await enable.apply(await evidence(state, fixture.device, enable));
+    await run(state, (await state.open(true))!, fixture.device);
+  });
+}
+
+function file(owner: StateOwner, now: number, index = 1, dnt?: string) {
+  observeSharing(
+    owner,
+    dnt,
+    {
+      labels: [],
+      context: { forgeVersion: "0.0.12", harness: "cli", os: "linux" },
+      now: () => now,
+    },
+    fingerprintFor(index),
+    "bug",
+  );
+}
+
+test("revocation conflicts with the first observation admitted during its write", async () => {
+  await withConsent(async (state, owner, device) => {
+    const disable = await prepare(state, device, "off");
+    const proof = await evidence(state, device, disable);
+    const original = owner.putMany.bind(owner);
+    const intercept = spyOn(owner, "putMany").mockImplementationOnce(
+      (...args) => {
+        owner.put(SHARING_NAMESPACE, "pending", [], actor, {
+          expectRevision: 0,
+        });
+        return original(...args);
+      },
+    );
+    try {
+      await expect(disable.apply(proof)).rejects.toMatchObject({
+        error: { code: "REVISION_CONFLICT" },
+      });
+      expect(currentSharing(owner).enabled).toBe(true);
+    } finally {
+      intercept.mockRestore();
+    }
+    const retry = await prepare(state, device, "off");
+    await retry.apply(await evidence(state, device, retry));
+    expect(owner.get(SHARING_NAMESPACE, "pending")?.value).toBeNull();
+  });
+});
+
+test("busy timeout changes take no write lock and restore the previous value", async () => {
+  using fixture = reportFixture();
+  let attempts = 0;
+  const result = await createSqliteStore(fixture.root, {
+    step(name) {
+      if (name === "write-lock-attempt") attempts++;
+    },
+  }).open({ path: ":memory:", readOnly: false });
+  if (!result.ok) throw Error(result.unavailable.reason);
+  try {
+    const db = result.handle.value;
+    db.exec("PRAGMA busy_timeout=2500");
+    const before = attempts;
+    const owner = new StateOwner(db, { now: Date.now });
+    const stop = new Error("stop observation");
+    expect(() =>
+      owner.withoutBusyWait(() => {
+        throw stop;
+      }),
+    ).toThrow(stop);
+    expect(attempts).toBe(before);
+    expect(Number(db.get("PRAGMA busy_timeout")?.timeout)).toBe(2500);
+  } finally {
+    await result.handle.close();
+  }
+});
+
+test("opening a new day preserves the receiver's final eligible day and the seven-day cap", async () => {
+  const clock = spyOn(Date, "now").mockReturnValue(start);
+  try {
+    await withConsent((_state, owner) => {
+      for (let age = 0; age < 7; age++) file(owner, start + age * day, age);
+      file(owner, start + 7 * day, 7, "0");
+      const full = sharingSnapshot(owner, undefined, start + 7 * day);
+      expect(full.days.map((entry) => entry.day)).toEqual(
+        Array.from(
+          { length: 7 },
+          (_, offset) => Math.floor(start / day) + offset,
+        ),
+      );
+      file(owner, start + 8 * day, 8);
+      const afterExpiry = sharingSnapshot(owner, undefined, start + 8 * day);
+      expect(afterExpiry.days).toHaveLength(7);
+      expect(afterExpiry.days[0]?.day).toBe(Math.floor(start / day) + 1);
+      expect(afterExpiry.days.at(-1)?.day).toBe(Math.floor(start / day) + 8);
+    });
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+test("malformed pending days or rows fail closed without modifying pending state", async () => {
+  const clock = spyOn(Date, "now").mockReturnValue(start);
+  try {
+    await withConsent((_state, owner) => {
+      {
+        file(owner, start);
+        const control = sharingSnapshot(owner, undefined, start);
+        expect(control.days[0]?.rows).toHaveLength(1);
+        const valid = control.days[0]!;
+        const row = valid.rows[0]!;
+        for (const bad of [
+          { ...valid, day: -1 },
+          { ...valid, installId: "invalid" },
+          { ...valid, rows: null },
+          { ...valid, rows: Array.from({ length: 51 }, () => row) },
+          { ...valid, rows: [row, row] },
+          { ...valid, rows: [{ ...row, count: 0 }] },
+          { ...valid, rows: [{ ...row, line: "unexpected" }] },
+          {
+            ...valid,
+            rows: [{ ...row, firstSeen: "2025-01-01T00:00:00.000Z" }],
+          },
+        ]) {
+          const pending = owner.put(
+            SHARING_NAMESPACE,
+            "pending",
+            [bad],
+            actor,
+            {
+              expectRevision: owner.get(SHARING_NAMESPACE, "pending")!.revision,
+            },
+          );
+          expect(sharingSnapshot(owner, undefined, start)).toMatchObject({
+            reason: "invalid-pending",
+            days: [],
+          });
+          file(owner, start, 2);
+          expect(owner.get(SHARING_NAMESPACE, "pending")).toEqual(pending);
+        }
+      }
+    });
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+test("DNT, backward clocks and invalid clocks leave consent, identity and pending observations untouched", async () => {
+  const clock = spyOn(Date, "now").mockReturnValue(start);
+  try {
+    await withConsent((_state, owner) => {
+      file(owner, start + 2 * day);
+      expect(
+        sharingSnapshot(owner, undefined, start + 2 * day).days[0]?.rows,
+      ).toHaveLength(1);
+      const saved = owner.list(SHARING_NAMESPACE);
+      for (const [now, dnt] of [
+        [start + 3 * day, "1"],
+        [start + day, undefined],
+        [NaN, undefined],
+      ] as const) {
+        file(owner, now, 2, dnt);
+        expect(owner.list(SHARING_NAMESPACE)).toEqual(saved);
+      }
+    });
+  } finally {
+    clock.mockRestore();
+  }
+});
 
 test("policy and install identity advance together under exact revision and origin consent", async () => {
   using fixture = reportFixture();
