@@ -13,15 +13,13 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { blockCapture } from "../../src/assembly/capture.ts";
 import { createAssembly, localContext } from "../../src/assembly/index.ts";
+import { reportFixture } from "../blocks/report/fixtures.ts";
 
 setDefaultTimeout(30_000);
 
 const example = resolve(import.meta.dirname, "../../examples/hello-block");
 
-async function fixture(
-  kind: "plain" | "internal" | "outside" | "parent",
-  source = example,
-) {
+async function fixture(kind: "plain" | "internal" | "outside" | "parent") {
   const sandbox = mkdtempSync(join(tmpdir(), "forge-block-root-"));
   const root = join(sandbox, "project");
   const outside = join(sandbox, "project-other");
@@ -33,7 +31,7 @@ async function fixture(
       kind === "outside" || kind === "parent"
         ? join(outside, "sample")
         : join(root, "real", "sample");
-    cpSync(source, target, { recursive: true });
+    cpSync(example, target, { recursive: true });
     let path = "./real/sample";
     if (kind === "parent") {
       symlinkSync(outside, join(root, "alias"), "junction");
@@ -196,36 +194,33 @@ for (const kind of ["plain", "internal"] as const) {
 test.skipIf(process.platform !== "win32")(
   "block.add replaces built-in work with an unadmitted path copy and reuses it on Windows",
   async () => {
-    const f = await fixture(
-      "plain",
-      resolve(import.meta.dirname, "../../src/blocks/work"),
+    using f = reportFixture();
+    f.configure({ work: { source: { builtin: "forge/work" } } });
+    const path = "./real/sample";
+    cpSync(
+      resolve(import.meta.dirname, "../../dist/src/blocks/work"),
+      join(f.root, path),
+      { recursive: true },
     );
-    try {
-      writeFileSync(
-        f.config,
-        JSON.stringify({
-          schemaVersion: "forge.config/1",
-          blocks: { work: { source: { builtin: "forge/work" } } },
-        }),
-      );
-      const first = await f.call("block.add", { path: f.path });
+    await f.withAssembly(async ({ assembly, call }) => {
+      expect(assembly.catalog.unavailable()).toEqual([]);
+      const first = await call("block.add", { path });
       if (!first.ok)
         throw new Error(`${first.error.code}: ${first.error.message}`);
       expect(first.result).toMatchObject({ admitted: false });
-      expect(await f.call("issue.show", { id: "project-1" })).toMatchObject({
+      expect(await call("issue.show", { id: "project-1" })).toMatchObject({
         ok: false,
         error: { code: "ADMISSION_REQUIRED" },
       });
       const before = readFileSync(f.config);
+      expect(before.toString("utf8")).toContain(path);
       expect(
-        await f.call("block.add", { path: ".\\REAL\\SAMPLE" }),
+        await call("block.add", { path: ".\\REAL\\SAMPLE" }),
       ).toMatchObject({
         ok: true,
         result: first.result,
       });
       expect(readFileSync(f.config)).toEqual(before);
-    } finally {
-      await f.close();
-    }
+    });
   },
 );
