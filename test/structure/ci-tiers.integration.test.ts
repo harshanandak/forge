@@ -57,7 +57,7 @@ const packageJson = JSON.parse(
 
 test("workflows and package scripts do not download attw at run time", () => {
   const downloader =
-    /\b(?:bunx|bun[ \t]+x|npx)\b[^\r\n;&|]*?[\s="'](?:@arethetypeswrong\/cli|attw)(?=[@\s"';&|]|$)/i;
+    /\b(?:bunx|bun[ \t]+x|npx)\b[^\r\n;&|]*?[\s=\x22\x27](?:@arethetypeswrong\/cli|attw)(?=[@\s\x22\x27;&|]|$)/i;
   const assertLocal = (command: string, location: string) => {
     assert.doesNotMatch(command.replace(/\\\r?\n/g, " "), downloader, location);
   };
