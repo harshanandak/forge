@@ -89,6 +89,7 @@ export async function buildFieldReportBatch(
     const rows: wire.FieldReportRow[] = [];
     const rejectedRows: BuiltFieldReportBatch["rejectedRows"] = [];
     for (let index = 0; index < reports.length; index += 1) {
+      if (!Object.hasOwn(reports, index)) wire.invalidReport();
       try {
         rows.push(projectRow(ownData(reports, index), day, labels));
       } catch {

@@ -1,3 +1,4 @@
+import { parseJsonWithUniqueNames } from "../../src/contract/json-unique-names.ts";
 import { SchemaRegistry } from "../../src/contract/schema.ts";
 import schema from "../schemas/batch.json" with { type: "json" };
 
@@ -94,7 +95,7 @@ export async function decodeFieldReportBatch(
   const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
   let value: unknown;
   try {
-    value = JSON.parse(decoder.decode(input));
+    value = parseJsonWithUniqueNames(decoder.decode(input));
   } catch {
     invalidReport();
   }

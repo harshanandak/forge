@@ -371,6 +371,25 @@ test("accepts 50 bounded distinct rows and rejects excess or duplicate local row
   ).rejects.toThrow(invalid);
 });
 
+test("rejects repeated decoded member names in the raw batch", async () => {
+  const json = JSON.stringify(batch).replace(
+    '"count":7',
+    String.raw`"count":0,"\u0063ount":7`,
+  );
+  await expect(
+    decodeFieldReportBatch(new TextEncoder().encode(json), now),
+  ).rejects.toThrow(invalid);
+});
+
+test("rejects a sparse local reports array with an undeclared own key", async () => {
+  const reports = [local];
+  reports.length = 2;
+  Object.defineProperty(reports, "extra", { value: "private marker" });
+  await expect(
+    buildFieldReportBatch({ ...input, reports }, now),
+  ).rejects.toThrow(invalid);
+});
+
 test("rejects oversized raw requests, invalid UTF-8, malformed JSON and empty local batches", async () => {
   const json = JSON.stringify(batch);
   const padding = " ".repeat(48 * 1024 - bytes(batch).length);
