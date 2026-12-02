@@ -244,6 +244,31 @@ test("help, the help contract and the MCP tool listing are unchanged", async () 
   }
 }, 60_000);
 
+test("MCP marks report configure destructive and report create non-destructive", async () => {
+  const { root, env } = project();
+  try {
+    writeFileSync(
+      join(root, ".forge/config.yaml"),
+      `${config}  report:\n    source:\n      builtin: forge/report\nmcp:\n  expose: [report.create, report.configure]\n`,
+    );
+    const { result } = JSON.parse(await mcpTools(root, env)) as {
+      result: { tools: { name: string; annotations?: unknown }[] };
+    };
+    expect(
+      result.tools.find(({ name }) => name === "report_configure"),
+    ).toMatchObject({
+      annotations: { destructiveHint: true },
+    });
+    expect(
+      result.tools.find(({ name }) => name === "report_create"),
+    ).toMatchObject({
+      annotations: { destructiveHint: false },
+    });
+  } finally {
+    removeQuietly(root);
+  }
+}, 30_000);
+
 test("explicit report configure help and description include the approval contract", () => {
   const { root, cli } = project();
   try {
