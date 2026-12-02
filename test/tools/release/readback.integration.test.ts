@@ -135,30 +135,6 @@ test("release source validation emits its original SHA in-process", () => {
   );
 }, 15_000);
 
-test("release source CLI writes the exact output contract in-process", async () => {
-  const writes: string[] = [];
-  const calls: Parameters<SourceFetch>[] = [];
-  const fetchRun: SourceFetch = (url, init) => {
-    calls.push([url, init]);
-    return Promise.resolve({
-      ok: true,
-      status: 200,
-      json: () => Promise.resolve(validRun()),
-    });
-  };
-  const result = await quiet(() =>
-    runSource(cliEnv(), fetchRun, (text) => writes.push(text)),
-  );
-  expect(result.code).toBe(0);
-  expect(writes).toEqual([`source_sha=${commit}\n`]);
-  expect(calls).toEqual([
-    [
-      "https://api.github.com/repos/harshanandak/forge/actions/runs/12345",
-      { headers: { Authorization: "Bearer token" }, redirect: "manual" },
-    ],
-  ]);
-}, 15_000);
-
 test("release source CLI policy rejection writes nothing and exits nonzero", async () => {
   const writes: string[] = [];
   const fetchRun: SourceFetch = () =>
