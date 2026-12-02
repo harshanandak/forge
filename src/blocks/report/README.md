@@ -57,3 +57,5 @@ clears the previous links. Send relayed approval as part of `--input` JSON with
 the same configuration arguments. The receipt carries the saved level and
 revision. Configure stores the setting and links for later diagnostic capture
 and delivery. MCP requires explicit exposure and write access.
+The next debug occurrence can post to the approved local issue. Filing succeeds
+independently. Later filings can verify a lost acknowledgement without retrying.

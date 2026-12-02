@@ -119,3 +119,13 @@ export function buildReportBundle(
     throw new Error("Report bundle exceeds its byte limit");
   return bundle;
 }
+
+export function renderReportBundle(
+  bundle: ReportBundle,
+  digest: string,
+): string {
+  const text = `Report ${bundle.fingerprint} revision ${bundle.revision} digest ${digest}\n\nRecent operations are limited to available local observations.\n\n${JSON.stringify(bundle, null, 2)}`;
+  if (Buffer.byteLength(text) > 32 * 1024)
+    throw new Error("Report brief exceeds its byte limit");
+  return text;
+}
