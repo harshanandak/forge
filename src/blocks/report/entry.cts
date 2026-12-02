@@ -4,12 +4,17 @@ import type {
   ReportServices,
 } from "./types.ts";
 
+declare const fail: (code: string, message: string) => never;
+
 const { recordOccurrence } =
   require("./store.ts") as typeof import("./store.ts");
 
 module.exports = {
-  "report.create": (call: { input: ReportInput; services: ReportServices }) =>
-    recordOccurrence(call.input, call.services),
+  "report.create": (call: { input: ReportInput; services: ReportServices }) => {
+    if (!call.input.message.isWellFormed())
+      fail("INPUT_INVALID", "Could not file a device report.");
+    return recordOccurrence(call.input, call.services);
+  },
   "report.configure": ({ services }: { services: ReportConfigureServices }) =>
     services.state.host.configure(),
 };
