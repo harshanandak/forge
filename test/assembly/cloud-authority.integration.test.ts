@@ -7165,11 +7165,11 @@ test("local lane asks quote caller fields and still require relayed approval", a
 
 test("local comment refuses a cloud binding published after writable acquisition without rows or events", async () => {
   await using({ bind: false, creds: false, sentinel: false }, async (r) => {
-    done(
+    const { id } = done(
       await r.assembly.catalog.invoke(
         r.request("issue.create", { title: "seed", kind: "task" }),
       ),
-    );
+    ) as { id: string };
     const observer = new LocalState(STORE(r.s));
     const owner = (await observer.open(false))!;
     const snapshot = () => [
@@ -7194,7 +7194,7 @@ test("local comment refuses a cloud binding published after writable acquisition
     try {
       const result = await runCli(
         r.assembly.catalog,
-        ["issue", "comment", "forge-1", "--body", "refuse"],
+        ["issue", "comment", id, "--body", "refuse"],
         {
           caller: "human",
           context: localContext(r.assembly, human),
@@ -7225,11 +7225,11 @@ test("writable promotion refuses a replacement project store before changing its
     let assembly = r.assembly;
     let hook: ReturnType<typeof spyOn<LocalState, "acquire">> | undefined;
     try {
-      done(
+      const { id } = done(
         await assembly.catalog.invoke(
           r.request("issue.create", { title: "seed", kind: "task" }),
         ),
-      );
+      ) as { id: string };
       done(
         await other.assembly.catalog.invoke(
           other.request("issue.create", { title: "other", kind: "task" }),
@@ -7249,11 +7249,7 @@ test("writable promotion refuses a replacement project store before changing its
         caller: "human" as const,
         context: localContext(assembly, human),
       };
-      done(
-        await assembly.catalog.invoke(
-          r.request("issue.show", { id: "forge-1" }),
-        ),
-      );
+      done(await assembly.catalog.invoke(r.request("issue.show", { id })));
       const acquire = Reflect.get(LocalState.prototype, "acquire");
       let swapped = false;
       hook = spyOn(LocalState.prototype, "acquire").mockImplementation(
@@ -7268,7 +7264,7 @@ test("writable promotion refuses a replacement project store before changing its
       const result = await dispatch(
         assembly.catalog,
         "issue.comment",
-        { id: "forge-1", body: "refuse" },
+        { id, body: "refuse" },
         options,
       );
       expect(readFileSync(STORE(r.s))).toEqual(replacement);
