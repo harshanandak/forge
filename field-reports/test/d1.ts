@@ -8,7 +8,7 @@ export class LocalD1 {
   readonly bindings: Value[][] = [];
   calls = 0;
 
-  constructor(migrations: readonly string[]) {
+  constructor(migrations: ReadonlyArray<string>) {
     this.sqlite.exec("PRAGMA foreign_keys = ON");
     for (const migration of migrations) this.sqlite.exec(migration);
   }

@@ -1,4 +1,11 @@
-import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import {
+  afterEach,
+  beforeEach,
+  expect,
+  setDefaultTimeout,
+  spyOn,
+  test,
+} from "bun:test";
 import {
   decodeFieldReportBatch,
   FIELD_REPORT_SCHEMA,
@@ -7,6 +14,8 @@ import {
 import { createWorker } from "../src/worker.ts";
 import { ingestMigration, LocalD1 } from "./d1.ts";
 import { DAY, id, IP, KEYRING, NOW, payload, request } from "./fixtures.ts";
+
+setDefaultTimeout(5_000);
 
 let db: LocalD1;
 let rateKeys: string[];
