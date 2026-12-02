@@ -203,7 +203,7 @@ console.log('consumer on Node');
     if (process.platform === "win32")
       writeFileSync(
         join(bins, "smoke-bin.cmd"),
-        '@node "%~dp0\\..\\smoke-bin\\cli.cjs" %*\r\n',
+        '@node "node_modules\\smoke-bin\\cli.cjs" %*\r\n',
       );
     else {
       chmodSync(join(fixture, "cli.cjs"), 0o755);
