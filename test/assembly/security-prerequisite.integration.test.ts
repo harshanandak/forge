@@ -1,5 +1,5 @@
-import { expect, setDefaultTimeout, test } from "bun:test";
-import { readFileSync, writeFileSync } from "node:fs";
+import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
+import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { PassThrough, Readable, Writable } from "node:stream";
@@ -15,7 +15,7 @@ import { record } from "../../src/surface/dispatch.ts";
 import { createMcpHandlers } from "../../src/surface/mcp.ts";
 import { approvalReply } from "../fixtures/owner-approval.mjs";
 import { reportFixture, stageFeedback } from "../blocks/report/fixtures.ts";
-import { ok } from "../blocks/report/probes.ts";
+import { ok, stageProbe } from "../blocks/report/probes.ts";
 
 setDefaultTimeout(30_000);
 
@@ -140,6 +140,99 @@ test("block.add refuses colliding aliases and returns usable admission for an av
     });
   });
   expect(readFileSync(f.config)).toEqual(enabled);
+});
+
+test("block.add refuses a path copy at an occupied built-in instance name", async () => {
+  using f = reportFixture();
+  stageProbe(f.root, "probe", "local copy");
+  f.configure({
+    report: {
+      source: { builtin: "forge/report" },
+      rename: { report: "feedback" },
+    },
+  });
+  const before = readFileSync(f.config);
+  await f.withAssembly(async ({ call }) => {
+    const reply = await call("block.add", { path: "./probe" });
+    expect({ reply, config: readFileSync(f.config) }).toMatchObject({
+      reply: { ok: false, error: { code: "NOUN_COLLISION" } },
+      config: before,
+    });
+  });
+});
+
+for (const [platform, title, expected] of [
+  ["win32", "reuses the same Windows path", "example.org/sample"],
+  ["linux", "keeps distinct case-sensitive paths separate", "example.org/echo"],
+] as const)
+  test.skipIf(process.platform !== platform)(
+    `CONTROL: block.add ${title}`,
+    async () => {
+      using f = reportFixture();
+      renameSync(stageFeedback(f.root, false, "sample"), join(f.root, "Echo"));
+      if (platform === "linux") stageFeedback(f.root, false, "echo");
+      f.configure({ parked: { source: { path: "./Echo" } } });
+      const before = readFileSync(f.config, "utf8");
+      await f.withAssembly(async ({ call }) => {
+        expect(ok(await call("block.add", { path: "./echo" })).blockId).toBe(
+          expected,
+        );
+      });
+      const after = readFileSync(f.config, "utf8");
+      if (platform === "win32") expect(after).toBe(before);
+      else expect(after).toContain("./echo");
+    },
+  );
+
+test("CLI block.add validates reuse from one config snapshot", async () => {
+  using f = reportFixture();
+  stageFeedback(f.root, false, "sample");
+  const parked = { source: { path: "./sample" } };
+  const replacement = f.config + ".replacement";
+  f.configure({ parked });
+  const replacementBytes = JSON.stringify({
+    schemaVersion: "forge.config/1",
+    blocks: { parked: { ...parked, enabled: false } },
+  });
+  writeFileSync(replacement, replacementBytes);
+
+  const adapter = (await import(
+    new URL("../../dist/src/adapters/fs/index.js", import.meta.url).href
+  )) as typeof import("../../src/adapters/fs/index.ts");
+  const nodeConfigFiles = adapter.nodeConfigFiles;
+  await f.withAssembly(async ({ cli }) => {
+    let replaced = false;
+    const spy = spyOn(adapter, "nodeConfigFiles").mockImplementation(
+      (root, options) => {
+        const files = nodeConfigFiles(root, options);
+        let reads = 0;
+        return {
+          ...files,
+          read(path, maxBytes) {
+            const bytes = files.read(path, maxBytes);
+            if (
+              !replaced &&
+              root === f.root &&
+              path === ".forge/config.yaml" &&
+              ++reads === 2
+            ) {
+              renameSync(replacement, f.config);
+              replaced = true;
+            }
+            return bytes;
+          },
+        };
+      },
+    );
+    try {
+      const { envelope } = await cli(["block", "add", "./sample"]);
+      expect(replaced).toBe(true);
+      expect(readFileSync(f.config, "utf8")).toBe(replacementBytes);
+      expect(ok(envelope).blockId).toBe("example.org/sample");
+    } finally {
+      spy.mockRestore();
+    }
+  });
 });
 
 async function mcpSession(handlers: McpHandlers) {
