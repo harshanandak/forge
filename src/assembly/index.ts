@@ -385,7 +385,8 @@ function checkCancellation(signal?: AbortSignal): void {
 }
 
 /** First-party detection is registered here; it enables no block and executes no project command. */
-export const createAssembly = (options: AssemblyOptions) => assemble(options);
+export const createAssembly = (options: AssemblyOptions): Promise<Assembly> =>
+  assemble(options);
 
 async function assemble(
   options: AssemblyOptions,

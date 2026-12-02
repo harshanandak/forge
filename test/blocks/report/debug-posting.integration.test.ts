@@ -229,6 +229,15 @@ test.each(["refused", "lost acknowledgement"] as const)(
   async (fault) => {
     using f = reportFixture();
     const t = await tracker(f);
+    const older = fault === "refused" ? 0 : 98;
+    await f.withAssembly(
+      async ({ call }) => {
+        const note = { id: t.issue, body: "Earlier note" };
+        for (let i = 0; i < older; i++) ok(await call("issue.comment", note));
+      },
+      undefined,
+      t.root,
+    );
     await f.withAssembly(async ({ cli }) => {
       await file(cli, 1);
       await approveLink(cli, t);
@@ -251,7 +260,7 @@ test.each(["refused", "lost acknowledgement"] as const)(
         expect(
           saved.events.some(({ data }) => record(data)?.status === "posted"),
         ).toBe(false);
-        const first = await comments(f, t);
+        const first = (await comments(f, t)).slice(older);
         expect(first).toHaveLength(refused ? 0 : 1);
         if (!refused)
           expect(first[0]?.value.body).toBe(
@@ -259,12 +268,7 @@ test.each(["refused", "lost acknowledgement"] as const)(
           );
 
         await file(cli, 3);
-        const after = await comments(f, t);
-        expect(after).toHaveLength(refused ? 1 : 2);
-        expect(after.slice(0, first.length)).toEqual(first);
-        expect(after.at(-1)?.value.body).toBe(
-          body(latest(await savedReport(f))?.value),
-        );
+        const after = (await comments(f, t)).slice(older);
         const settled = await posting(f);
         if (!refused)
           expect(
@@ -278,6 +282,11 @@ test.each(["refused", "lost acknowledgement"] as const)(
             }),
             "R7 reconciles the original marker before posting the new revision",
           ).toBe(true);
+        expect(after).toHaveLength(refused ? 1 : 2);
+        expect(after.slice(0, first.length)).toEqual(first);
+        expect(after.at(-1)?.value.body).toBe(
+          body(latest(await savedReport(f))?.value),
+        );
         expect(settled.row?.value).toMatchObject({
           status: "posted",
           revision: 3,

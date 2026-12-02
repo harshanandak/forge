@@ -30,7 +30,7 @@ interface Host {
 }
 
 type Commit = [key: string, revision: number, settingRevision: number];
-export async function postReport(host: Host, commit: Commit) {
+export async function postReport(host: Host, commit: Commit): Promise<void> {
   const [key, revision] = commit;
   if (!FINGERPRINT.test(key) || !Number.isSafeInteger(revision) || revision < 1)
     return;

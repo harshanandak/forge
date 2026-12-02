@@ -17,7 +17,7 @@ import { LocalState } from "./state.ts";
 const NAMESPACE = "~builtin/forge-report-settings-v1";
 const KEY = "settings";
 const STORE_ID = /^[a-f0-9]{16}(?![\s\S])/u;
-export const FINGERPRINT = /^fp1:[a-f0-9]{64}(?![\s\S])/u;
+export const FINGERPRINT: RegExp = /^fp1:[a-f0-9]{64}(?![\s\S])/u;
 const ISSUE = /^([a-z0-9]+(?:-[a-z0-9]+)*)-([1-9][0-9]*)(?![\s\S])/u;
 
 export function reportSettingsRecord(
