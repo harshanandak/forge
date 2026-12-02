@@ -1,0 +1,40 @@
+name: Main CI failure reporter
+on:
+  workflow_run:
+    workflows: [CI, Nightly Node 26 verification]
+    types: [completed]
+    branches: [main]
+  schedule:
+    - cron: "13,43 * * * *"
+permissions:
+  actions: read
+  contents: read
+concurrency:
+  group: ci-main-failure
+  queue: max
+jobs:
+  report:
+    if: >-
+      github.repository == 'harshanandak/forge' &&
+      (github.event_name == 'schedule' ||
+       (github.event_name == 'workflow_run' &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
+        (github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'cancelled')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: harshanandak/forge
+          ref: refs/heads/main
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: "1.4.4"
+      - run: bun tools/ci/main-failure.ts --preflight
+      - run: bun tools/ci/main-failure.ts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORGE_CI_DEVICE_TOKEN: ${{ secrets.FORGE_CI_DEVICE_TOKEN }}
+          FORGE_CI_CLOUD_URL: ${{ vars.FORGE_CI_CLOUD_URL }}
+          FORGE_CI_CLOUD_PROJECT: ${{ vars.FORGE_CI_CLOUD_PROJECT }}
