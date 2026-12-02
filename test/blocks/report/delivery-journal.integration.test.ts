@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
 import { fileURLToPath } from "node:url";
-import * as processes from "../../../src/adapters/process/index.ts";
-import { lockHostIdentity } from "../../../src/adapters/fs/clone-files.ts";
+import { record } from "../../../src/surface/dispatch.ts";
 import type { StateOwner } from "../../../src/core/state/index.ts";
 import { digest } from "../../../src/core/trust/index.ts";
 import {
@@ -98,14 +97,27 @@ test("a stale claim from another process aborts the numbered comment append", as
       });
       try {
         await Promise.race([ready.promise, exited]);
+        const prior = owner.get(posting, fingerprint);
+        const holder = record(prior?.value);
+        const scope = String(holder?.scope ?? "");
+        const pending = { ...holder, ...claim, revision: 2, status: "pending" };
         const winner = owner.put(
           posting,
           fingerprint,
-          { ...claim, revision: 2, status: "pending" },
+          {
+            ...pending,
+            started: `${String(holder?.started)}0`,
+            scope: scope.replace(/time:\[\d+\]/u, "time:[0]"),
+          },
           actor,
-          { expectRevision: owner.get(posting, fingerprint)?.revision ?? 0 },
+          { expectRevision: prior?.revision ?? 0 },
         );
-        const started = processes.processStartTime(child.pid);
+        const journal = prior && (await loadJournal());
+        if (process.platform === "linux" && journal) {
+          const live = journal.openReportJournal(owner, fingerprint);
+          expect(live.active, "other time namespace keeps claim").toBe(true);
+          expect(() => live.begin({ ...claim, revision: 3 })).toThrow();
+        }
         child.send("competing claim committed");
         expect(
           await Promise.race([result.promise, exited]),
@@ -117,29 +129,12 @@ test("a stale claim from another process aborts the numbered comment append", as
         expect(await child.exited).toBe(0);
         expect(owner.get(posting, fingerprint)).toEqual(winner);
         expect(ok(await call("issue.comments", { id })).records).toEqual([]);
-        const { openReportJournal } = await loadJournal();
-        const holder = {
-          pid: child.pid,
-          machine: lockHostIdentity(),
-          started: started ?? null,
-        };
-        const active = (scope: string | undefined) => {
-          const current = owner.get(posting, fingerprint)!;
-          owner.put(
-            posting,
-            fingerprint,
-            { ...claim, ...holder, status: "pending", scope: scope ?? null },
-            actor,
-            { expectRevision: current.revision },
-          );
-          return openReportJournal(owner, fingerprint).active;
-        };
-        expect(active("different namespace")).toBe(true);
-        const scope: () => string | undefined = Reflect.get(
-          processes,
-          "processScope",
+        owner.put(posting, fingerprint, pending, actor, {
+          expectRevision: winner.revision,
+        });
+        expect(journal?.openReportJournal(owner, fingerprint).active).toBe(
+          false,
         );
-        expect(active(scope())).toBe(false);
       } finally {
         if (child.exitCode === null) child.kill();
         await child.exited;

@@ -57,7 +57,7 @@ export function processScope(): string | undefined {
   if (process.platform !== "linux") return process.platform;
   try {
     if (readlinkSync("/proc/self") !== String(process.pid)) return undefined;
-    return readlinkSync("/proc/self/ns/pid");
+    return `${readlinkSync("/proc/self/ns/pid")}/${readlinkSync("/proc/self/ns/time")}`;
   } catch {
     return undefined;
   }
