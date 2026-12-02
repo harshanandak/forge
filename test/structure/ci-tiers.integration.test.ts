@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { setDefaultTimeout, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import { parse } from "yaml";
 
 setDefaultTimeout(1_000);
@@ -14,7 +14,7 @@ type Step = {
   env?: Record<string, string>;
   id?: string;
   uses?: string;
-  with?: { ref?: string; name?: string; path?: string };
+  with?: { ref?: string; name?: string; path?: string; repository?: string };
 };
 type RunDefaults = { run?: { shell?: string } };
 type Job = {
@@ -192,6 +192,36 @@ test("Changes preserves the diff, outputs and setup steps", () => {
     changes.steps[3]?.run?.trim(),
     'bun tools/ci/change-scope.ts | tee -a "$GITHUB_OUTPUT"',
   );
+}, 1_000);
+
+test("CI loads local actions from the workflow commit", () => {
+  const workflowSha = "${{ github.sha }}";
+  const workflowRepository = "${{ github.repository }}";
+  const failures: string[] = [];
+  for (const [job, { steps }] of Object.entries(jobs)) {
+    const checkouts: Step[] = [];
+    for (const step of steps ?? []) {
+      if (step.uses?.startsWith("actions/checkout@")) checkouts.unshift(step);
+      if (!step.uses?.startsWith("./")) continue;
+
+      const actionPath = posix.resolve("/", step.uses);
+      const checkout = checkouts.find(({ with: inputs }) => {
+        const directory = posix.resolve("/", inputs?.path ?? "");
+        return directory === "/" || actionPath.startsWith(`${directory}/`);
+      });
+      if (
+        !checkout ||
+        (checkout.with?.ref && checkout.with.ref !== workflowSha) ||
+        (checkout.with?.repository &&
+          checkout.with.repository !== workflowRepository)
+      ) {
+        failures.push(
+          `${job} loads ${step.uses} outside the workflow checkout`,
+        );
+      }
+    }
+  }
+  assert.deepEqual(failures, []);
 }, 1_000);
 
 test("Structure checks merges from main on pull requests after the Quick checks", () => {
