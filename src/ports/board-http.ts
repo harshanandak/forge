@@ -1,21 +1,19 @@
 export type BoardHttpRequest = {
   method: string;
+  target: string;
   path: string;
-  authorization: string | undefined;
   origin: string;
+  headers: Headers;
+  body: Uint8Array;
+  signal: AbortSignal;
 };
 
 export type BoardHttpResponse = { status: number; body: object };
 
 export type BoardHttpListener = (
   port: number,
-  route: (request: BoardHttpRequest) => BoardHttpResponse,
+  route: (
+    request: BoardHttpRequest,
+  ) => BoardHttpResponse | Promise<BoardHttpResponse>,
+  options?: { readonly bind?: string; readonly hosts?: readonly string[] },
 ) => Promise<string>;
-
-export function boardHttpError(
-  status: number,
-  code: string,
-  message: string,
-): BoardHttpResponse {
-  return { status, body: { error: { code, message } } };
-}

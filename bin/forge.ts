@@ -18,11 +18,6 @@ async function main(): Promise<void> {
     process.exitCode = 0;
     return;
   }
-  if (argv[0] === "board" && argv[1] === "serve") {
-    const { serveBoard } = await import("../src/assembly/board/serve.ts");
-    process.exitCode = await serveBoard(argv.slice(2));
-    return;
-  }
   // A command is a short, allocation-heavy start-up. Letting V8 grow its young generation to 16 MB
   // costs about 6 MB of resident memory for no speed a one-shot process can use; growth stays at
   // the initial size. The flag is read when the heap would grow, so setting it here takes effect.

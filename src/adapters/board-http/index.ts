@@ -3,16 +3,13 @@ import {
   type IncomingMessage,
   type ServerResponse,
 } from "node:http";
-import {
-  boardHttpError as error,
-  type BoardHttpListener,
+import type {
+  BoardHttpListener,
+  BoardHttpResponse,
 } from "../../ports/board-http.ts";
 
-const loopback = "127.0.0.1";
 const bodyLimit = 1024 * 1024;
-const invalidHost = error(403, "forbidden", "Untrusted Host.");
-const invalidTarget = error(400, "invalid_request", "Invalid target.");
-const tooLarge = error(413, "payload_too_large", "Body too large.");
+const rawHeaderLimit = 1000 * 2;
 
 function targetPath(target: string): string | undefined {
   if (
@@ -24,46 +21,131 @@ function targetPath(target: string): string | undefined {
   if (!/(?:^|\/)(?:\.|%2e){1,2}(?:\/|$)/i.test(path)) return path;
 }
 
-export const listenBoardHttp: BoardHttpListener = (port, route) =>
-  new Promise((resolve, reject) => {
-    let host = "";
-    function answer(input: IncomingMessage) {
-      const { host: hosts, authorization } = input.headersDistinct;
-      if (hosts?.length !== 1 || hosts[0] !== host) return invalidHost;
-      const path = targetPath(input.url ?? "");
-      if (path === undefined) return invalidTarget;
-      if (Number(input.headers["content-length"]) > bodyLimit) return tooLarge;
-      return route({
-        method: input.method ?? "",
-        path,
-        authorization:
-          authorization?.length === 1 ? authorization[0] : undefined,
-        origin: `http://${host}`,
+function requestHeaders(raw: readonly string[]): Headers {
+  const headers = new Headers();
+  for (let i = 0; i < raw.length; i += 2) {
+    const name = raw[i]?.toLowerCase();
+    if (name && name !== "forwarded" && !name.startsWith("x-forwarded-"))
+      headers.append(name, raw[i + 1] ?? "");
+  }
+  return headers;
+}
+
+async function readBody(input: IncomingMessage): Promise<Buffer | undefined> {
+  const chunks: Buffer[] = [];
+  let length = 0;
+  for await (const chunk of input.iterator({
+    destroyOnReturn: false,
+  }) as AsyncIterable<Buffer>) {
+    length += chunk.length;
+    if (length > bodyLimit) return;
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks, length);
+}
+
+function write(
+  output: ServerResponse,
+  { status, body }: BoardHttpResponse,
+): void {
+  const json = JSON.stringify(body);
+  output
+    .writeHead(status, {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+      connection: "close",
+    })
+    .end(json);
+}
+
+function reject(
+  output: ServerResponse,
+  status: number,
+  code: string,
+  message: string,
+): void {
+  write(output, { status, body: { error: { code, message } } });
+}
+
+export const listenBoardHttp: BoardHttpListener = (port, route, options) =>
+  new Promise((resolve, rejectListen) => {
+    const bind = options?.bind ?? "127.0.0.1";
+    let hosts = options?.hosts?.map((host) => host.toLowerCase());
+    let origin = "";
+    async function serve(
+      input: IncomingMessage,
+      output: ServerResponse,
+      expectContinue = false,
+    ) {
+      const controller = new AbortController();
+      const { signal } = controller;
+      input.once("close", () => {
+        if (!input.complete) controller.abort();
       });
-    }
-    function serve(input: IncomingMessage, output: ServerResponse) {
-      const { status, body } = answer(input);
-      output.writeHead(status, {
-        "content-type": "application/json; charset=utf-8",
-        "cache-control": "no-store",
-        connection: "close",
+      output.once("close", () => {
+        if (!output.writableFinished) controller.abort();
       });
-      output.end(JSON.stringify(body));
+      try {
+        if (input.rawHeaders.length > rawHeaderLimit)
+          return reject(
+            output,
+            431,
+            "too_many_headers",
+            "Too many request headers.",
+          );
+        const { host, origin: origins } = input.headersDistinct;
+        if (
+          host?.length !== 1 ||
+          !hosts?.includes(host[0]?.toLowerCase() ?? "") ||
+          origins !== undefined
+        )
+          return reject(output, 403, "forbidden", "Untrusted Host or Origin.");
+        const target = input.url ?? "";
+        const path = targetPath(target);
+        if (path === undefined)
+          return reject(output, 400, "invalid_request", "Invalid target.");
+        if (Number(input.headers["content-length"]) > bodyLimit)
+          return reject(output, 413, "too_large", "Body too large.");
+        if (expectContinue) output.writeContinue();
+        const body = await readBody(input);
+        if (signal.aborted) return;
+        if (!body) return reject(output, 413, "too_large", "Body too large.");
+        const result = await route({
+          method: input.method ?? "",
+          target,
+          path,
+          origin,
+          headers: requestHeaders(input.rawHeaders),
+          body,
+          signal,
+        });
+        if (!signal.aborted) write(output, result);
+      } catch {
+        if (!signal.aborted && !output.destroyed)
+          reject(output, 500, "internal_error", "Board request failed.");
+      }
     }
     const server = createServer(
       { requireHostHeader: false, headersTimeout: 10_000 },
-      serve,
+      (input, output) => void serve(input, output),
     );
     server.maxHeadersCount = 0;
-    server.on("checkContinue", serve);
-    server.once("error", reject);
-    server.listen(port, loopback, () => {
+    server.on(
+      "checkContinue",
+      (input, output) => void serve(input, output, true),
+    );
+    server.once("error", rejectListen);
+    server.listen(port, bind, () => {
       const address = server.address();
       if (!address || typeof address === "string") {
         server.close();
-        return reject(new Error("Board listener has no TCP address."));
+        return rejectListen(new Error("Board listener has no TCP address."));
       }
-      host = `${loopback}:${address.port}`;
-      resolve(`http://${host}`);
+      const hostname =
+        address.family === "IPv6" ? `[${address.address}]` : address.address;
+      const host = `${hostname}:${address.port}`;
+      hosts ??= [host];
+      origin = `http://${host}`;
+      resolve(origin);
     });
   });

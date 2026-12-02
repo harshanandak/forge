@@ -66,7 +66,7 @@ Each one gets an entry here and an adapter in the same pull request.
 - **Fit:** declares Node >=22.18. Installed by Bun for tests and absent from the runtime dependency graph.
 - **Licence:** Apache-2.0.
 - **Trust:** Vercel's scoped npm package, pinned by exact version and registry integrity.
-- **Swap proof:** the SDK asserts the same loopback wire contract as direct requests. Changing the client only affects tests.
+- **Swap proof:** the conformance inventory and report comparator use its pinned report contract. Changing the kit only affects tests.
 
 ### typescript
 

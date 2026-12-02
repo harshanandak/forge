@@ -17,5 +17,10 @@ export function compareBoardReport(
   expected: ExpectedCheck[],
   rows: string[],
 ): void {
+  const key = ({ group, name }: CheckResult) => `${group}: ${name}`;
+  const byKey = (a: CheckResult, b: CheckResult) =>
+    key(a).localeCompare(key(b));
+  expect(expected.map(key).sort()).toEqual([...rows].sort());
   expect(report.ok).toBe(true);
+  expect([...report.checks].sort(byKey)).toEqual([...expected].sort(byKey));
 }
