@@ -84,7 +84,7 @@ test.each(["test:integration", "test:changed"])(
       ...new Bun.Glob("hub/test/**/*.integration.test.ts").scanSync("."),
     ]
       .map((path) => path.replaceAll("\\", "/"))
-      .filter((path) => !path.endsWith("/packed.integration.test.ts"));
+      .filter((path) => !path.endsWith("packed.integration.test.ts"));
     const parallelPaths = integrationPaths.filter(
       (path) => !ignore.match(path),
     );
@@ -94,6 +94,12 @@ test.each(["test:integration", "test:changed"])(
     expect(
       ignore.match("test/integration/custom-block/packed.integration.test.ts"),
     ).toBe(true);
+    expect(
+      ignore.match("test/blocks/report/debug-packed.integration.test.ts"),
+    ).toBe(true);
+    expect(
+      ignore.match("test/blocks/report/debug-show.integration.test.ts"),
+    ).toBe(false);
     expect(ignore.match("test/assembly/sqlite-acl.integration.test.ts")).toBe(
       false,
     );

@@ -429,11 +429,11 @@ try {
   variants.push({
     label: "block reuse within one command switched off",
     bin: variantBin("dist-no-reuse", (dir) => {
-      const file = join(dir, "src/assembly/command.js");
+      const file = join(dir, "bin/forge.js");
       const source = readFileSync(file, "utf8");
       const changed = source.replace(
-        'oneShot: argv[0] !== "--mcp"',
-        "oneShot: false",
+        "withLocalCommandAssembly(true,",
+        "withLocalCommandAssembly(false,",
       );
       if (changed === source) throw new Error("oneShot line not found");
       writeFileSync(file, changed);
@@ -550,13 +550,10 @@ try {
     };
     patch("bin/forge.js", [
       [
-        'const { runLocalCommand } = await import("../src/assembly/command.js");',
-        `${mark("bin: before importing the command graph")} const { runLocalCommand } = await import("../src/assembly/command.js"); ${mark("command graph imported (every static import loaded)")}`,
+        'const { runLocalCommand, dispatchLocalCommand, localCommandResult } = await import("../src/assembly/command.js");',
+        `${mark("bin: before importing the command graph")} const { runLocalCommand, dispatchLocalCommand, localCommandResult } = await import("../src/assembly/command.js"); ${mark("command graph imported (every static import loaded)")}`,
       ],
-      [
-        "process.exitCode = await runLocalCommand(argv);",
-        `process.exitCode = await runLocalCommand(argv); ${mark("command finished")}`,
-      ],
+      ["\n    })));\n}", `\n    }))); ${mark("command finished")}\n}`],
     ]);
     patch("src/assembly/index.js", [
       [
@@ -564,16 +561,16 @@ try {
         `${mark("block capture starts")} found = captureBlock(resolveConfiguredBlock(root, source), blockCapture, undefined, "builtin" in source); ${mark("block capture ends")}`,
       ],
       [
-        "async invoke(request) {",
-        `async invoke(request) { ${mark("invoke starts")}`,
+        "async invoke(request, signal) {",
+        `async invoke(request, signal) { ${mark("invoke starts")}`,
       ],
       [
         "derived.push(...(await pending));",
         `derived.push(...(await pending)); ${mark("git answer received")}`,
       ],
       [
-        "const result = await direct.invoke(call, request);",
-        `${mark("call dispatch starts")} const result = await direct.invoke(call, request); ${mark("call dispatch ends")}`,
+        "const result = await direct.invoke(call, request, mcp, deviceMemory, advisoryDeadline, signal);",
+        `${mark("call dispatch starts")} const result = await direct.invoke(call, request, mcp, deviceMemory, advisoryDeadline, signal); ${mark("call dispatch ends")}`,
       ],
     ]);
     // Inside each block capture: reading the manifest, checking it, then reading the rest of the block's files.

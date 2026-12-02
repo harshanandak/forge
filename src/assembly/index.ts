@@ -91,6 +91,7 @@ import {
   exposesReport,
   isReportConfigure,
   isReportFiling,
+  isReportShow,
   privateReportResult,
   REPORT_ACTOR,
   REPORT_OP,
@@ -113,6 +114,7 @@ import {
   createProcessPort,
   immediateProcessAbort,
   proveAdvisoryGit,
+  hostRuntimeVersions,
 } from "../adapters/process/index.ts";
 import {
   blockCapture,
@@ -1645,10 +1647,8 @@ async function assemble(
         return [
           ...configCandidates(),
           grantCandidate,
-          ...current.candidates.filter(
-            (entry) =>
-              !isReportConfigure(entry) ||
-              exposesReport(entry.op, current.document.mcp),
+          ...current.candidates.filter((entry) =>
+            exposesReport(entry, current.document.mcp),
           ),
         ];
       }
@@ -1711,15 +1711,17 @@ async function assemble(
           );
         if (
           request.op.endsWith(".create") ||
-          request.op.endsWith(".configure")
+          request.op.endsWith(".configure") ||
+          request.op === "report.show"
         ) {
           const current = mcp
             ? snapshot(call, false, false, mcpConfig(call))
             : snapshot(call);
           const target = current.candidates.find(({ op }) => op === request.op);
           const filing = isReportFiling(target);
-          if (filing || isReportConfigure(target)) {
-            if (mcp && !exposesReport(request.op, current.document.mcp))
+          const showing = isReportShow(target);
+          if (filing || showing || isReportConfigure(target)) {
+            if (mcp && !exposesReport(target, current.document.mcp))
               refuse("UNKNOWN_COMMAND", "Operation is not exposed");
             const result = await direct.invoke(
               call,
@@ -2447,11 +2449,9 @@ async function assemble(
           );
         const filing = isReportFiling(target);
         const configuring = isReportConfigure(target);
-        if (
-          mcp &&
-          (filing || configuring) &&
-          !exposesReport(request.op, current.document.mcp)
-        )
+        const showing = isReportShow(target);
+        if (showing) call.warnings.length = 0;
+        if (mcp && !exposesReport(target, current.document.mcp))
           refuse("UNKNOWN_COMMAND", "Operation is not exposed");
         if (mcp && current.document.mcp?.readOnly)
           requireMcpEffects(
@@ -2618,7 +2618,7 @@ async function assemble(
         const runtime = runtimeFor(runtimeCatalog, {
           isolation: nodeRunIsolation,
           drainServicePreparation: true,
-          redactInput: configuring,
+          redactInput: configuring || showing,
           async services(instance, context, scope) {
             const clients: Record<string, unknown> = {};
             let namespace: string | undefined;
@@ -2875,6 +2875,17 @@ async function assemble(
                 );
                 leases.push(lease);
                 const owner = lease.value;
+                if (showing) {
+                  const { showReport } =
+                    await import("../blocks/report/show.ts");
+                  const input = request.input as Parameters<
+                    typeof showReport
+                  >[2];
+                  const keys = Object.keys(hostRuntimeVersions());
+                  const show = () => showReport(owner, namespace!, input, keys);
+                  clients[binding.slot] = { host: { show } };
+                  continue;
+                }
                 const client = createStateClient({
                   owner,
                   namespace,
@@ -3095,7 +3106,7 @@ async function assemble(
             cancellation,
           };
         }
-        if (!routed && !filing && !configuring) {
+        if (!routed && !filing && !configuring && !showing) {
           const cloud = await fromCloud(runtime);
           if (cloud) return cloud;
         }
@@ -3295,11 +3306,7 @@ async function assemble(
           candidates,
           document.mcp?.toolPrefix,
           templateSkillsFor(call, show),
-          candidates.filter(
-            (entry) =>
-              (!isReportFiling(entry) && !isReportConfigure(entry)) ||
-              exposesReport(entry.op, document.mcp),
-          ),
+          candidates.filter((entry) => exposesReport(entry, document.mcp)),
         );
         return new Map(
           files.map((file) => {

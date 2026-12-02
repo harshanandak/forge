@@ -707,20 +707,12 @@ test("MCP diagnoses a deleted report owner only through explicitly exposed tools
         );
       }
     };
-    const refused = async (rpc: Rpc, readOnly = false) => {
+    const refused = async (rpc: Rpc) => {
       const reply = await catalog(rpc);
-      if (readOnly) {
-        expect(reply.error).toMatchObject({
-          code: -32602,
-          message: "Unknown tool.",
-        });
-        expect(reply.result).toBeUndefined();
-      } else {
-        expect(reply.result?.structuredContent).toMatchObject({
-          ok: false,
-          error: { code: "UNKNOWN_COMMAND" },
-        });
-      }
+      expect(reply.result?.structuredContent).toMatchObject({
+        ok: false,
+        error: { code: "UNKNOWN_COMMAND" },
+      });
       expect(await directCall(rpc)).toMatchObject({ error: { code: -32602 } });
     };
     const runtime = spyOn(assembly.mcpCatalog, "invoke");
@@ -736,7 +728,7 @@ test("MCP diagnoses a deleted report owner only through explicitly exposed tools
         runtime.mockClear();
         for (const mcp of restricted) {
           configure(mcp);
-          await refused(rpc, mcp.readOnly);
+          await refused(rpc);
         }
         configure({ expose });
         rmSync(folder, { recursive: true });
@@ -761,7 +753,7 @@ test("MCP diagnoses a deleted report owner only through explicitly exposed tools
       expect(readFileSync(file)).toEqual(before);
       for (const mcp of restricted) {
         configure(mcp);
-        await withConnection(assembly, (rpc) => refused(rpc, mcp.readOnly));
+        await withConnection(assembly, refused);
       }
       expect(runtime).not.toHaveBeenCalled();
       expect(existsSync(join(assembly.deviceRoot, "records.sqlite"))).toBe(

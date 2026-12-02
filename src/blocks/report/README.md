@@ -59,3 +59,6 @@ revision. Configure stores the setting and links for later diagnostic capture
 and delivery. MCP requires explicit exposure and write access.
 The next debug occurrence can post to the approved local issue. Filing succeeds
 independently. Later filings can verify a lost acknowledgement without retrying.
+
+Use `forge report show <fingerprint> --bundle` for the current bundle, brief and delivery status.
+Local-only occurrences return `bundle: null`. The same redaction limits apply. Explicit exposure enables read-only MCP.

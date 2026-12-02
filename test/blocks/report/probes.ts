@@ -84,7 +84,12 @@ const observe = `({input, services:{state}}) => {
     history: state.history({key, limit: 10}), events: state.events(key) };
 }`;
 
-export function stageProbe(root: string, path: string, marker: string) {
+export function stageProbe(
+  root: string,
+  path: string,
+  marker: string,
+  verb = "create",
+) {
   const where = join(root, path);
   mkdirSync(where, { recursive: true });
   const op = {
@@ -95,6 +100,7 @@ export function stageProbe(root: string, path: string, marker: string) {
     stability: "stable",
     timeoutMs: 15000,
   };
+  const read = "report." + verb;
   const docs = { title: "Probe", summary: "Probe report state." };
   const files = {
     "forge.block.json": JSON.stringify({
@@ -102,15 +108,15 @@ export function stageProbe(root: string, path: string, marker: string) {
       entry: "index.cjs",
       requires: [manifest.requires[0]],
       operations: {
-        "report.create": { ...op, idempotent: true, effects: [] },
+        [read]: { ...op, idempotent: true, effects: [] },
         "report.save": { ...op, idempotent: false, effects: ["report:write"] },
       },
     }),
     "docs.json": JSON.stringify({
-      operations: { "report.create": docs, "report.save": docs },
+      operations: { [read]: docs, "report.save": docs },
     }),
     "shape.json": "{}",
-    "index.cjs": `module.exports = { "report.create": ${observe},
+    "index.cjs": `module.exports = { ${JSON.stringify(read)}: ${observe},
       "report.save": ({input, services:{state}}) => {
         state.put(input.key, {...input.row, summary: ${JSON.stringify(marker)}}, {expectRevision: 0});
         return {};

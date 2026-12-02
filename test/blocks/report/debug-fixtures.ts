@@ -1,4 +1,5 @@
 import { expect } from "bun:test";
+import { createHash } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { LocalState } from "../../../src/assembly/state.ts";
@@ -100,4 +101,20 @@ export async function tracker(
   } finally {
     await state.close();
   }
+}
+
+export function briefFor(bundle: {
+  fingerprint: string;
+  revision: number;
+}): string {
+  const digest = createHash("sha256")
+    .update(JSON.stringify(bundle))
+    .digest("hex");
+  return [
+    `Report ${bundle.fingerprint} revision ${bundle.revision} digest ${digest}`,
+    "",
+    "Recent operations are limited to available local observations.",
+    "",
+    JSON.stringify(bundle, null, 2),
+  ].join("\n");
 }

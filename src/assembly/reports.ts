@@ -27,6 +27,9 @@ export function isReportConfigure(
   return isBuiltinReportOperation(entry, REPORT_CONFIGURE);
 }
 
+export const isReportShow = (entry: McpCandidate | undefined): boolean =>
+  isBuiltinReportOperation(entry, "report.show");
+
 function isBuiltinReportOperation(
   entry: Pick<McpCandidate, "builtin" | "blockId" | "declaredOp"> | undefined,
   op: string,
@@ -39,12 +42,16 @@ function isBuiltinReportOperation(
 }
 
 export function exposesReport(
-  op: string,
+  entry: McpCandidate | undefined,
   exposure: McpExposure | undefined,
 ): boolean {
+  if (!entry) return true;
+  const showing = isReportShow(entry);
+  if (!showing && !isReportFiling(entry) && !isReportConfigure(entry))
+    return true;
   return (
-    exposure?.readOnly !== true &&
-    explicitlySelected(op, exposure?.expose ?? [])
+    (showing || exposure?.readOnly !== true) &&
+    explicitlySelected(entry.op, exposure?.expose ?? [])
   );
 }
 
