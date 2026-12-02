@@ -58,6 +58,16 @@ Each one gets an entry here and an adapter in the same pull request.
 - **Trust:** the upstream scoped npm package was already used by Pack. The exact version and integrity now live in `bun.lock`.
 - **Swap proof:** `check:attw` is the sole invocation. A replacement must check the same tarball and report the same Node 16 resolution failures.
 
+### @vercel/board
+
+- **Saves:** an independent Board protocol client for discovery conformance and SDK and CLI tests.
+- **Maintenance:** Vercel maintains the Board SDK. Forge pins 0.57.0 for the wire contract.
+- **Transitive packages:** direct dependencies are `@vercel/oidc`, `jose`, and `zod`; see `bun.lock` for their graph.
+- **Fit:** declares Node >=22.18. Installed by Bun for tests and absent from the runtime dependency graph.
+- **Licence:** Apache-2.0.
+- **Trust:** Vercel's scoped npm package, pinned by exact version and registry integrity.
+- **Swap proof:** the SDK asserts the same loopback wire contract as direct requests. Changing the client only affects tests.
+
 ### typescript
 
 - **Saves:** the emit of the published `dist/**/*.js` and `.d.ts` files, which Bun cannot produce; type checking itself is `bun check`.
