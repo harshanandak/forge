@@ -4,14 +4,16 @@ import { createSqliteStore } from "../../src/adapters/store-sqlite/index.ts";
 import { done } from "../blocks/memory/lib.ts";
 import { LocalState, STORE, using } from "./existing-store.fixture.ts";
 
-for (const fault of ["missing", "empty", "empty-grow", "truncate"] as const)
+for (const fault of [
+  "caller-missing",
+  "missing",
+  "empty",
+  "empty-grow",
+  "truncate",
+] as const)
   test(`existing-store open refuses ${fault} without creating or changing it`, async () => {
     await using({}, async (r) => {
-      done(
-        await r.assembly.catalog.invoke(
-          r.request("issue.create", { title: "seed", kind: "task" }),
-        ),
-      );
+      done(await r.call("issue.create", { title: "seed", kind: "task" }));
       await r.assembly.close();
       const path = STORE(r.s),
         saved = readFileSync(path);
@@ -24,6 +26,25 @@ for (const fault of ["missing", "empty", "empty-grow", "truncate"] as const)
           if (fault === "empty-grow") writeFileSync(path, saved);
         },
       });
+      if (fault === "caller-missing") {
+        const state = new LocalState(
+          path,
+          {
+            open(options) {
+              renameSync(path, path + ".retained");
+              return store.open(options);
+            },
+          },
+          undefined,
+          async () => {
+            throw new Error("restore store");
+          },
+        );
+        await expect(state.open(true)).rejects.toThrow("restore store");
+        expect(existsSync(path)).toBe(false);
+        await state.close();
+        return;
+      }
       const result = await store.open({ path, readOnly: false });
       if (result.ok) await result.handle.close();
       expect(existsSync(path)).toBe(fault !== "missing");
@@ -43,10 +64,8 @@ test("an explicit first initialization publishes a usable store", async () => {
     });
     expect(existsSync(STORE(r.s))).toBe(true);
     const { id } = done(
-      await r.assembly.catalog.invoke(
-        r.request("issue.create", { title: "first", kind: "task" }),
-      ),
+      await r.call("issue.create", { title: "first", kind: "task" }),
     ) as { id: string };
-    done(await r.assembly.catalog.invoke(r.request("issue.show", { id })));
+    done(await r.call("issue.show", { id }));
   });
 }, 30_000);

@@ -180,12 +180,15 @@ const cases = {
         : ["identity-checked", "opening", "connected"]) {
         const path = join(dir, `${boundary}.db`);
         const initial = await store(path);
+        new StateOwner(initial.value, { now: () => 2000 }).initialize();
         await initial.close();
+        writeFileSync(`${path}.replacement`, readFileSync(path));
+        if (boundary === "opening") writeFileSync(`${path}.replacement`, "");
         const result = await createSqliteStore(dir, {
           step(step) {
             if (step === boundary) {
               renameSync(path, `${path}.old`);
-              writeFileSync(path, "");
+              renameSync(`${path}.replacement`, path);
             }
           },
         }).open({ path, readOnly: false });

@@ -1,18 +1,17 @@
 import { localContext } from "#built-assembly";
-import type { LocalState as State } from "../../src/assembly/state.ts";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { open } from "../blocks/report/fixtures.ts";
 import { request as invocation } from "../contract/lib/fixtures.ts";
 import * as fx from "./cloud-fixture.ts";
 
-export type LocalState = State;
+export type LocalState = import("../../src/assembly/state.ts").LocalState;
 export const { LocalState } = (await import(
   new URL("../../dist/src/assembly/state.js", import.meta.url).href
 )) as typeof import("../../src/assembly/state.ts");
 export const human = { kind: "human", id: "h1" } as const;
 export const STORE = (s: { root: string }) =>
-  join(s.root, ".forge", "state.sqlite");
+  join(s.root, ".forge/state.sqlite");
 export { fx };
 export async function rig(_setup: unknown) {
   const s = fx.sandbox();
@@ -28,7 +27,9 @@ export async function rig(_setup: unknown) {
   const assembly = await reopen();
   const request = (op: string, input: object) =>
     invocation(op, input, localContext(assembly, human));
-  return { s, open: reopen, assembly, request };
+  const call = (op: string, input: object) =>
+    assembly.catalog.invoke(request(op, input));
+  return { s, open: reopen, assembly, request, call };
 }
 type Rig = Awaited<ReturnType<typeof rig>>;
 export async function using(setup: unknown, run: (r: Rig) => Promise<void>) {
