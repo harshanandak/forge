@@ -1,6 +1,7 @@
 ﻿import { dirname, join } from "node:path";
 import { closeSync, existsSync } from "node:fs";
 import { StateOwner } from "../core/state/index.ts";
+import { assertStoreSchema } from "../core/state/migrations.ts";
 import {
   createSqliteStore,
   openDeviceRecordStore,
@@ -73,6 +74,7 @@ export class LocalState {
   readonly #missing:
     ((write: boolean, signal?: AbortSignal) => Promise<void>) | undefined;
   readonly #beforeWrite: (() => void) | undefined;
+  readonly #verifyOwner: ((owner: StateOwner) => void) | undefined;
   readonly #entries = new Map<boolean, Entry>();
   readonly #queue = new Set<() => void>();
   #closed = false;
@@ -85,6 +87,7 @@ export class LocalState {
     missing?: (write: boolean, signal?: AbortSignal) => Promise<void>,
     projectRoot?: string,
     beforeWrite?: () => void,
+    verifyOwner?: (owner: StateOwner) => void,
   ) {
     this.#path = path;
     this.#projectRoot = projectRoot;
@@ -92,6 +95,7 @@ export class LocalState {
     this.#directories = directories;
     this.#missing = missing;
     this.#beforeWrite = beforeWrite;
+    this.#verifyOwner = verifyOwner;
   }
   static deviceRecords(root: string): LocalState {
     const state = new LocalState(join(root, "records.sqlite"));
@@ -216,6 +220,8 @@ export class LocalState {
       this.#entries.get(true) ??
       (!write ? this.#entries.get(false) : undefined);
     if (current) return current;
+    let verifiedExisting = false;
+    const clock = { now: () => Date.now() };
     let result: Awaited<ReturnType<StorePort["open"]>> | undefined;
     if (this.#deviceRecords) {
       result = await openDeviceRecordStore(this.#path, !write, storeSecurity);
@@ -234,6 +240,11 @@ export class LocalState {
         readOnly: !write,
         initializing: this.#initializing,
         existingOnly,
+        verifyExisting: (db) => {
+          assertStoreSchema(db);
+          this.#verifyOwner?.(new StateOwner(db, clock));
+          verifiedExisting = true;
+        },
       });
     }
     if (!result.ok && !this.#deviceRecords && !existsSync(this.#path))
@@ -251,9 +262,8 @@ export class LocalState {
             .localEvidenceFamilies
         : [];
       signal?.throwIfAborted();
-      const clock = { now: () => Date.now() };
       const owner = new StateOwner(result.handle.value, clock, families);
-      if (write) owner.initialize();
+      if (write) owner.initialize([], false, verifiedExisting);
       let finish!: () => void;
       const drained = new Promise<void>((resolve) => {
         finish = resolve;

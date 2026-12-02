@@ -180,6 +180,7 @@ import {
   openLevels,
   PROJECT_STATE,
   requireRegisteredStore,
+  verifyProjectOwner,
 } from "./levels.ts";
 import { createLocalAsyncStateClient } from "./async-state-client.ts";
 import {
@@ -422,6 +423,10 @@ async function assemble(
       requireRegisteredStore(deviceState, stateRoot, missingStore, signal),
     stateRoot,
     beforeProjectWrite,
+    (owner) => {
+      verifyProjectOwner(owner, manifestRoot);
+      tracker?.(owner);
+    },
   );
   let trustActor: Actor | undefined;
   const trust = new TrustStore(

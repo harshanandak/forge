@@ -2,6 +2,14 @@ import type { SqlDatabase } from "../../ports/store.ts";
 import { checkpointTables } from "./checkpoint.ts";
 import { ForgeFailure } from "../../contract/failure.ts";
 
+export function assertStoreSchema(db: SqlDatabase): void {
+  const tables = db.get(
+    "SELECT count(*) AS found FROM sqlite_schema WHERE type='table' AND name IN ('state_migrations','state_records')",
+  );
+  if (Number(tables?.found) !== 2)
+    throw new Error("Existing file is missing the Forge store schema");
+}
+
 export interface Migration {
   readonly id: string;
   readonly statements: readonly string[];
@@ -262,6 +270,7 @@ export function migrate(
   db: SqlDatabase,
   migrations: readonly Migration[] = stateMigrations,
   after?: () => void,
+  existingOnly = false,
 ): void {
   const ids = new Set<string>();
   for (const migration of migrations) {
@@ -271,6 +280,7 @@ export function migrate(
     ids.add(migration.id);
   }
   db.transaction(() => {
+    if (existingOnly) assertStoreSchema(db);
     const newestKnown = [...ids].sort().at(-1) ?? "none";
     const schemaVersion = Number(
       db.get("PRAGMA user_version")?.user_version ?? 0,

@@ -43,6 +43,7 @@ import type {
   SqlRow,
 } from "../../ports/store.ts";
 import { assertFilesystem } from "../../core/state/fs-class.ts";
+import { ForgeFailure } from "../../contract/failure.ts";
 import type { PrivateFileGuard } from "./private-files.ts";
 
 interface Binding {
@@ -521,7 +522,11 @@ export function createSqliteStore(
           return statement;
         };
         db.exec("PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;");
-        if (!options.readOnly) applyDurability(db, path);
+        if (!options.readOnly) {
+          if (expectedIdentity && !options.initializing)
+            options.verifyExisting?.(wrap(db));
+          applyDurability(db, path);
+        }
         let closed = false;
         let active = false;
         const assertOpen = (): void => {
@@ -896,6 +901,7 @@ export function createSqliteStore(
       } catch (error) {
         if (pinned !== undefined) closeSync(pinned);
         binding?.close();
+        if (error instanceof ForgeFailure) throw error;
         return {
           ok: false,
           unavailable: {

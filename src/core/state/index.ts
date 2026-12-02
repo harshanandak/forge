@@ -1276,6 +1276,7 @@ export class StateOwner {
   initialize(
     domains: readonly ReviewedDomain[] = [],
     stagedRestore = false,
+    existingOnly = false,
   ): void {
     for (const domain of domains) {
       namespaceValid(domain.namespace);
@@ -1325,6 +1326,7 @@ export class StateOwner {
             ),
           );
       },
+      existingOnly,
     );
     this.#knownMigrations = new Set([
       ...stateMigrations.map((migration) => migration.id),
