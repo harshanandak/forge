@@ -631,6 +631,34 @@ test("invalid UTF-8 in the common Git config refuses linked checkout authority",
     );
   }));
 
+for (const style of ["quoted", "unquoted"] as const) {
+  test(`a long ${style} worktree setting still refuses linked checkout authority`, () =>
+    boxed((s) => {
+      const linked = worktree(s, false);
+      const path = "a".repeat(64 * 1024);
+      const value = style === "quoted" ? `"${path}"` : path;
+      fs.appendFileSync(
+        join(s.root, ".git", "config"),
+        `\n[core]\n\tworktree = ${value}\n`,
+      );
+      expect(refusal(() => cloudBinding(linked, s.home))).toEqual(
+        missingAuthority.error,
+      );
+    }));
+}
+
+test("a malformed worktree setting refuses linked checkout authority", () =>
+  boxed((s) => {
+    const linked = worktree(s, false);
+    fs.appendFileSync(
+      join(s.root, ".git", "config"),
+      '\n[core]\n\tworktree = "unfinished\n',
+    );
+    expect(refusal(() => cloudBinding(linked, s.home))).toEqual(
+      missingAuthority.error,
+    );
+  }));
+
 test("only the Forge accounts Git include preserves checkout authority", () =>
   boxed((s) => {
     const linked = worktree(s, false);
