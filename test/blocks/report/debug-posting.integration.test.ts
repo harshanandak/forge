@@ -438,7 +438,10 @@ test("a tracker replaced before writable acquisition records a definite refusal"
     const hook = spyOn(BuiltLocalState.prototype, "acquire").mockImplementation(
       async function (this: BuiltLocalState, write, signal) {
         const identity = record(
-          this.current?.get("forge/core-project", "identity")?.value,
+          (await this.open(false, signal))?.get(
+            "forge/core-project",
+            "identity",
+          )?.value,
         );
         if (write && !swapped && identity?.id === t.storeId) {
           swapped = true;
