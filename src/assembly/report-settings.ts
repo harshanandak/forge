@@ -20,6 +20,20 @@ const STORE_ID = /^[a-f0-9]{16}(?![\s\S])/u;
 const FINGERPRINT = /^fp1:[a-f0-9]{64}(?![\s\S])/u;
 const ISSUE = /^([a-z0-9]+(?:-[a-z0-9]+)*)-([1-9][0-9]*)(?![\s\S])/u;
 
+export function reportSettingsRecord(
+  owner: StateOwner | undefined,
+): ReturnType<StateOwner["get"]> {
+  return owner?.get(NAMESPACE, KEY);
+}
+
+export function requireReportSettingsRevision(
+  owner: StateOwner,
+  revision: number,
+): void {
+  if (reportSettingsRecord(owner)?.revision !== revision)
+    refuse("REVISION_CONFLICT", "Report settings changed during capture");
+}
+
 export interface ReportConfiguration {
   readonly level: "local" | "debug";
   readonly tracker?: string;
@@ -218,7 +232,7 @@ export async function prepareReportSettings(
   const state = LocalState.deviceRecords(deviceRoot);
   try {
     const device = await state.open(false, signal);
-    const row = device?.get(NAMESPACE, KEY);
+    const row = reportSettingsRecord(device);
     const previous = readReportSettings(row?.value);
     requireReport(device, fingerprint);
     const storeId = requestedTracker ?? previous.tracker?.storeId;

@@ -38,19 +38,19 @@ const EMAIL =
   /(?:"(?:\\.|[^"\\])*"|[\p{L}\p{N}.!#$%&'*+/=?^_`{|}~-]+)@(?:\[[^\]\r\n]+\]|[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*)/gu;
 const NAMED_SECRET = new RegExp(`${NAMED_HEAD}${VALUE}`, "gi");
 const FLAG_VALUE = new RegExp(`${FLAG_HEAD}${VALUE}`, "gi");
-const ROOTED_PATH =
-  /(?<![^\s([<{"'=:,;`>|])(?:~?\/|\.\.?[\\/]|[a-z]:[\\/]|\\\\)(?:(?:[^()[\]"'`<>{}=]|\[[^\]]*\]|\([^)]*\))*[\\/])?[^\s)\]}>"'`<={]*/iu;
-const UNROOTED_PATH =
-  /(?<![^\s"'`<>{}=])(?:[a-z][a-z\d+.-]*:\/\/|[\p{L}\p{N}][^\s"'`<>{}=:,;]*[\\/])[^\s"'`<>{}=]+/iu;
-const PATH = new RegExp(
-  QUOTED.source +
-    "|(?<path>" +
-    ROOTED_PATH.source +
-    "|" +
-    UNROOTED_PATH.source +
-    ")",
-  "giu",
+const ROOTED_BOUNDARY = /(?<![^\s([<{"'=:,;`>|])/u;
+const ROOTED_SUFFIX =
+  /(?:(?:[^()[\]"'`<>{}=]|\[[^\]]*\]|\([^)]*\))*[\\/])?[^\s)\]}>"'`<={]*/u;
+const ROOTED_PATHS = [/\//, /\.\.?[\\/]/, /~\//, /[a-z]:[\\/]/, /\\\\/].map(
+  (start) =>
+    new RegExp(
+      ROOTED_BOUNDARY.source + start.source + ROOTED_SUFFIX.source,
+      "giu",
+    ),
 );
+const UNROOTED_PATH =
+  /(?<![^\s"'`<>{}=])[\p{L}\p{N}_][^\s"'`<>{}=:,;]*[\\/][^\s"'`<>{}=]+/giu;
+const URI_PATH = /(?<![^\s"'`<>{}=])[a-z][a-z\d+.-]*:\/\/[^\s"'`<>{}=]+/giu;
 const PASTED =
   /[\r\n\u0085\u2028\u2029]|[{}]|<[!?/a-z][^>]*>|^\s*(?:[A-Z_][A-Z0-9_]*\s*=|(?:import|export|function|const|let|var)\s)/u;
 const ESCAPE = /%([0-7][a-f\d])|\\(?:u00|x)([0-7][a-f\d])/gi;
@@ -112,6 +112,9 @@ export function redactReport(
     BEARER,
     QUOTED,
     EMAIL,
+    ...ROOTED_PATHS,
+    UNROOTED_PATH,
+    URI_PATH,
   ];
   for (const label of labels) {
     const literal = normalize(label);
@@ -133,10 +136,6 @@ export function redactReport(
   }
   for (const pattern of patterns) {
     for (const match of text.matchAll(pattern))
-      spans.push([match.index, match.index + match[0].length]);
-  }
-  for (const match of text.matchAll(PATH)) {
-    if (match.groups?.path)
       spans.push([match.index, match.index + match[0].length]);
   }
   spans.sort(([left], [right]) => left - right);

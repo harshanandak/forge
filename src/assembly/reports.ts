@@ -1,5 +1,6 @@
 import { homedir, userInfo } from "node:os";
 import { basename } from "node:path";
+import { redactReport } from "../blocks/report/redact.ts";
 import type { ReportHost } from "../blocks/report/types.ts";
 import { explicitlySelected, type McpCandidate } from "../contract/mcp.ts";
 import type { Actor, McpExposure, ResultEnvelope } from "../generated/types.ts";
@@ -60,14 +61,19 @@ export function reportHost(
   } catch {
     labels.push("");
   }
+  let project: string | undefined;
   try {
     const name = readProjectManifest(manifestRoot)?.name;
-    if (name !== undefined) labels.push(name);
+    if (name !== undefined) {
+      labels.push(name);
+      project = redactReport(name, labels);
+    }
   } catch {
     labels.push("");
   }
   return {
     labels: labels.filter(Boolean),
+    ...(project === undefined ? {} : { project }),
     context: {
       forgeVersion: version,
       os: process.platform,

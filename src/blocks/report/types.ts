@@ -1,5 +1,6 @@
 import type { StateClient } from "../../ports/state.ts";
 import type { ReportKind } from "./fingerprint.ts";
+import type { PreparedOccurrence } from "./store.ts";
 
 export interface ReportInput {
   readonly message: string;
@@ -17,6 +18,8 @@ export interface ReportConfigureServices {
 export interface ReportHost {
   readonly labels: readonly string[];
   readonly context: Readonly<Record<string, string>>;
+  readonly project?: string;
+  saveDebug?(occurrence: PreparedOccurrence): boolean;
   now(): number;
 }
 
