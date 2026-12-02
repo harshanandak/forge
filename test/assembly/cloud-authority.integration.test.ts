@@ -1,4 +1,5 @@
 import { open as openReportAssembly } from "../blocks/report/fixtures.ts";
+import { Database } from "bun:sqlite";
 import {
   afterAll,
   beforeAll,
@@ -7160,4 +7161,123 @@ test("local lane asks quote caller fields and still require relayed approval", a
       }
     },
   );
+}, 30_000);
+
+test("local comment refuses a cloud binding published after writable acquisition without rows or events", async () => {
+  await using({ bind: false, creds: false, sentinel: false }, async (r) => {
+    done(
+      await r.assembly.catalog.invoke(
+        r.request("issue.create", { title: "seed", kind: "task" }),
+      ),
+    );
+    const observer = new LocalState(STORE(r.s));
+    const owner = (await observer.open(false))!;
+    const snapshot = () => [
+      owner.list("forge/work"),
+      owner.events("forge/work"),
+    ];
+    const before = snapshot();
+    const acquire = LocalState.prototype.acquire;
+    let acquisitions = 0;
+    const hook = spyOn(LocalState.prototype, "acquire").mockImplementation(
+      async function (this: LocalState, write, signal) {
+        const lease = await acquire.call(this, write, signal);
+        if (
+          write &&
+          lease.value?.get("forge/work", "issue:work-1") &&
+          ++acquisitions === 2
+        )
+          writeFileSync(r.s.binding, JSON.stringify(fx.bindingFor()));
+        return lease;
+      },
+    );
+    try {
+      const result = await runCli(
+        r.assembly.catalog,
+        ["issue", "comment", "forge-1", "--body", "refuse"],
+        {
+          caller: "human",
+          context: localContext(r.assembly, human),
+        },
+      );
+      expect(snapshot()).toEqual(before);
+      expect(result.envelope).toMatchObject({
+        ok: false,
+        error: { code: "UNAVAILABLE", message: FENCE_MESSAGE, retry: "never" },
+      });
+    } finally {
+      hook.mockRestore();
+      await observer.close();
+    }
+  });
+}, 30_000);
+test("writable promotion refuses a replacement project store before changing its durability or bytes", async () => {
+  await using({ bind: false, creds: false, sentinel: false }, async (r) => {
+    const other = await rig({
+      bind: false,
+      creds: false,
+      sentinel: false,
+    });
+    writeFileSync(
+      join(other.s.root, ".forge", "project.json"),
+      JSON.stringify({ schema: 1, id: fx.OTHER_PROJECT_ID }),
+    );
+    let assembly = r.assembly;
+    let hook: ReturnType<typeof spyOn<LocalState, "acquire">> | undefined;
+    try {
+      done(
+        await assembly.catalog.invoke(
+          r.request("issue.create", { title: "seed", kind: "task" }),
+        ),
+      );
+      done(
+        await other.assembly.catalog.invoke(
+          other.request("issue.create", { title: "other", kind: "task" }),
+        ),
+      );
+      await other.assembly.close();
+      const database = new Database(STORE(other.s));
+      try {
+        database.exec("PRAGMA journal_mode=WAL");
+      } finally {
+        database.close();
+      }
+      const replacement = readFileSync(STORE(other.s));
+      await assembly.close();
+      assembly = await r.open();
+      const options = {
+        caller: "human" as const,
+        context: localContext(assembly, human),
+      };
+      done(
+        await assembly.catalog.invoke(
+          r.request("issue.show", { id: "forge-1" }),
+        ),
+      );
+      const acquire = LocalState.prototype.acquire;
+      let swapped = false;
+      hook = spyOn(LocalState.prototype, "acquire").mockImplementation(
+        async function (this: LocalState, write, signal) {
+          if (write && !swapped) {
+            swapped = true;
+            cpSync(STORE(other.s), STORE(r.s));
+          }
+          return acquire.call(this, write, signal);
+        },
+      );
+      const result = await dispatch(
+        assembly.catalog,
+        "issue.comment",
+        { id: "forge-1", body: "refuse" },
+        options,
+      );
+      expect(readFileSync(STORE(r.s))).toEqual(replacement);
+      failed(result, "PROJECT_ID_CONFLICT");
+    } finally {
+      hook?.mockRestore();
+      await assembly.close();
+      await other.assembly.close();
+      other.s.close();
+    }
+  });
 }, 30_000);
