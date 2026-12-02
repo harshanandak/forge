@@ -322,7 +322,8 @@ test("CI restores Bun's package cache before each job's first install", () => {
       .find(
         (step) =>
           step.uses?.startsWith("actions/cache@") ||
-          step.uses === "./.github/actions/bun-cache",
+          step.uses === "./.github/actions/bun-cache" ||
+          step.uses === "./.workflow-actions/.github/actions/bun-cache",
       );
     assert.ok(cache, `${id} must restore the Bun cache before installing`);
     assert.equal(cache.if, undefined, `${id} must cache on every runner`);

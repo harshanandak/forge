@@ -5,6 +5,7 @@ coverage/
 *.tgz
 *.tsbuildinfo
 .worktrees/
+/.workflow-actions/
 tmp/
 .DS_Store
 .env
