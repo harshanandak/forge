@@ -18,7 +18,10 @@ setDefaultTimeout(30_000);
 
 const example = resolve(import.meta.dirname, "../../examples/hello-block");
 
-async function fixture(kind: "plain" | "internal" | "outside" | "parent") {
+async function fixture(
+  kind: "plain" | "internal" | "outside" | "parent",
+  source = example,
+) {
   const sandbox = mkdtempSync(join(tmpdir(), "forge-block-root-"));
   const root = join(sandbox, "project");
   const outside = join(sandbox, "project-other");
@@ -30,7 +33,7 @@ async function fixture(kind: "plain" | "internal" | "outside" | "parent") {
       kind === "outside" || kind === "parent"
         ? join(outside, "sample")
         : join(root, "real", "sample");
-    cpSync(example, target, { recursive: true });
+    cpSync(source, target, { recursive: true });
     let path = "./real/sample";
     if (kind === "parent") {
       symlinkSync(outside, join(root, "alias"), "junction");
@@ -191,12 +194,28 @@ for (const kind of ["plain", "internal"] as const) {
 }
 
 test.skipIf(process.platform !== "win32")(
-  "block.add reuses its default instance for a differently spelled Windows path",
+  "block.add replaces built-in work with an unadmitted path copy and reuses it on Windows",
   async () => {
-    const f = await fixture("plain");
+    const f = await fixture(
+      "plain",
+      resolve(import.meta.dirname, "../../src/blocks/work"),
+    );
     try {
+      writeFileSync(
+        f.config,
+        JSON.stringify({
+          schemaVersion: "forge.config/1",
+          blocks: { work: { source: { builtin: "forge/work" } } },
+        }),
+      );
       const first = await f.call("block.add", { path: f.path });
-      if (!first.ok) throw new Error(first.error.message);
+      if (!first.ok)
+        throw new Error(`${first.error.code}: ${first.error.message}`);
+      expect(first.result).toMatchObject({ admitted: false });
+      expect(await f.call("issue.show", { id: "project-1" })).toMatchObject({
+        ok: false,
+        error: { code: "ADMISSION_REQUIRED" },
+      });
       const before = readFileSync(f.config);
       expect(
         await f.call("block.add", { path: ".\\REAL\\SAMPLE" }),

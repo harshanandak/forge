@@ -2278,8 +2278,10 @@ export async function createAssembly(
               (existing && existing.manifest.id !== block.manifest.id)
             )
               refuse("NOUN_COLLISION", "Block instance name is already in use");
-            const document = { value: composition(show) };
-            const instance = { ...document.value.blocks[name], source };
+            const instance = registered?.[1] ?? {
+              ...composition(show).blocks[name],
+              source,
+            };
             const prepared = ready(block, instance, name, call);
             const proposed = {
               ...current.document,
