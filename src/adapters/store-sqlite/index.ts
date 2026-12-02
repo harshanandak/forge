@@ -362,6 +362,8 @@ export function createSqliteStore(
                 : undefined;
         if (deviceRecords) assertDeviceRecordIdentity(path, expectedIdentity);
         else assertSingleLink(path, expectedIdentity);
+        if (options.existingOnly && expectedIdentity === undefined)
+          throw new Error("Existing store is missing; reopen required");
         hooks.step?.("identity-checked");
         // Keep the opened inode pinned across SQLite's open; reject either side
         // of a pathname replacement rather than adopting its newer identity.
@@ -423,15 +425,6 @@ export function createSqliteStore(
         assertSingleLink(path, identity);
         assertSingleLink(path, current);
         if (
-          !deviceRecords &&
-          expectedIdentity &&
-          !options.initializing &&
-          (expectedIdentity.size === 0n || current?.size === 0n)
-        )
-          throw new Error(
-            "Existing store is empty; explicit initialization required",
-          );
-        if (
           identity &&
           current &&
           ((expectedIdentity !== undefined &&
@@ -442,6 +435,15 @@ export function createSqliteStore(
         )
           throw new Error(
             "Store identity changed while opening; reopen required",
+          );
+        if (
+          !deviceRecords &&
+          expectedIdentity &&
+          !options.initializing &&
+          (expectedIdentity.size === 0n || current?.size === 0n)
+        )
+          throw new Error(
+            "Existing store is empty; explicit initialization required",
           );
         if (pinned !== undefined) {
           closeSync(pinned);

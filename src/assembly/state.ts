@@ -221,7 +221,8 @@ export class LocalState {
       result = await openDeviceRecordStore(this.#path, !write, storeSecurity);
       if (!result) return undefined;
     } else {
-      if (!existsSync(this.#path)) {
+      const existingOnly = existsSync(this.#path);
+      if (!existingOnly) {
         await this.#missing?.(write, signal);
         signal?.throwIfAborted();
         if (!write) return undefined;
@@ -232,8 +233,11 @@ export class LocalState {
         path: this.#path,
         readOnly: !write,
         initializing: this.#initializing,
+        existingOnly,
       });
     }
+    if (!result.ok && !this.#deviceRecords && !existsSync(this.#path))
+      await this.#missing?.(write, signal);
     if (!result.ok)
       throw new StateUnavailable({
         ...result.unavailable,
