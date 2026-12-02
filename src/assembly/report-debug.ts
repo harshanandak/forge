@@ -19,12 +19,12 @@ export function saveReportBundle(
   occurrence: PreparedOccurrence,
   project: string | undefined,
   hasKind: boolean,
-): boolean {
+): [string, number, number] | undefined {
   const key = `bundle/${occurrence.key}`;
   try {
     const setting = reportSettingsRecord(owner);
     if (!setting || readReportSettings(setting.value).level !== "debug")
-      return false;
+      return undefined;
     const bundle = {
       key,
       value: buildReportBundle(
@@ -43,8 +43,8 @@ export function saveReportBundle(
     owner.putMany(namespace, [occurrence, bundle], REPORT_ACTOR, {
       admit: () => requireReportSettingsRevision(owner, setting.revision),
     });
-    return true;
+    return [occurrence.key, occurrence.expectRevision + 1, setting.revision];
   } catch {
-    return false;
+    return undefined;
   }
 }

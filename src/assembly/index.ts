@@ -36,6 +36,7 @@ import {
 } from "../core/runtime/index.ts";
 import { nodeRunIsolation } from "../adapters/node-runtime/isolation.ts";
 import { saveReportBundle } from "./report-debug.ts";
+import { postReport, type TrackerGuard } from "./report-tracker.ts";
 import { localForgeCommand } from "../adapters/node-runtime/catalog.ts";
 import { TrustStore, refuse, type TrustRecord } from "../core/trust/index.ts";
 import {
@@ -384,8 +385,11 @@ function checkCancellation(signal?: AbortSignal): void {
 }
 
 /** First-party detection is registered here; it enables no block and executes no project command. */
-export async function createAssembly(
+export const createAssembly = (options: AssemblyOptions) => assemble(options);
+
+async function assemble(
   options: AssemblyOptions,
+  tracker?: TrackerGuard,
 ): Promise<Assembly> {
   const root = resolve(options.root);
   const deviceRoot = resolve(options.deviceRoot);
@@ -401,8 +405,10 @@ export async function createAssembly(
   const deviceState = LocalState.deviceRecords(deviceRoot);
   const env = options.providers?.env ?? process.env;
   const home = env.HOME ?? env.USERPROFILE;
-  const beforeProjectWrite = () =>
-    refuseUnsupportedProjectWrite(root, home, stateRoot);
+  if (tracker && stateRoot !== root)
+    refuse("INPUT_CONFLICT", "Report tracker store changed");
+  const beforeProjectWrite =
+    tracker ?? (() => refuseUnsupportedProjectWrite(root, home, stateRoot));
   const missingStore = (path: string) =>
     boundMissingStoreRemedy(root, home, path, stateRoot);
   const projectState = new LocalState(
@@ -2532,6 +2538,8 @@ export async function createAssembly(
           target?.blockId === "forge/work"
             ? cloudRoute(target.blockId, target.declaredOp ?? "")
             : "local";
+        if (tracker && workOperation !== "issue.comment")
+          refuse("UNKNOWN_COMMAND", "Built-in issue.comment is unavailable");
         const routed = route === "cloud" || route === "coordinator";
         const validationTarget = current.candidates.find(
           ({ op }) => op === request.op,
@@ -2544,7 +2552,7 @@ export async function createAssembly(
             ...options,
             redactInput: redactInput || options?.redactInput === true,
           });
-        if (routed) {
+        if (routed && !tracker) {
           const cloud = await fromCloud(runtimeFor(current.catalog));
           if (cloud) return cloud;
         }
@@ -2599,6 +2607,7 @@ export async function createAssembly(
           request.input,
           processCleanupBudgetMs(options.providers?.supervision),
         );
+        let debug: ReturnType<typeof saveReportBundle>;
         let advisoryIssues:
           { op: string; leaseUnavailable: boolean } | undefined;
         let laneSnapshot: DefaultLaneSnapshot | undefined;
@@ -2838,6 +2847,7 @@ export async function createAssembly(
                       ? { checking: beforeProjectWrite }
                       : {}),
                     requestId: request.requestId,
+                    ...(tracker && { verifyOwner: tracker }),
                   });
                   leases.push({
                     ownership: "owned",
@@ -2885,8 +2895,8 @@ export async function createAssembly(
                           ...host,
                           saveDebug: (
                             occurrence: import("../blocks/report/store.ts").PreparedOccurrence,
-                          ) =>
-                            saveReportBundle(
+                          ) => {
+                            debug = saveReportBundle(
                               owner,
                               namespace!,
                               occurrence,
@@ -2895,7 +2905,9 @@ export async function createAssembly(
                                 record(request.input) ?? {},
                                 "kind",
                               ),
-                            ),
+                            );
+                            return debug !== undefined;
+                          },
                         }
                       : host,
                   };
@@ -3089,6 +3101,13 @@ export async function createAssembly(
           request,
           signal === undefined ? undefined : { signal },
         );
+        const open = (root: string, guard: TrackerGuard) =>
+          assemble({ ...options, root }, guard);
+        if (debug)
+          await postReport(
+            { deviceState, deviceRoot, home, signal, open },
+            debug,
+          );
         if (
           result.ok &&
           !request.dryRun &&

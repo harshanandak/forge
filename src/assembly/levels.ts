@@ -247,6 +247,7 @@ export function openLevels(options: {
   readonly write: boolean;
   readonly signal?: AbortSignal | undefined;
   readonly checking?: () => void;
+  readonly verifyOwner?: (owner: StateOwner | undefined) => void;
   readonly requestId: string;
   readonly warnings?: readonly Warning[];
   /** Only the explicit recovery invocation replaces registrations for this root. */
@@ -376,6 +377,7 @@ export function openLevels(options: {
     const lease = await acquire(options.projectState);
     handles.push(lease);
     const owner = lease.value;
+    options.verifyOwner?.(owner);
     const name = projectName(options.stateRoot);
     let id = identityOf(owner);
     // A reader looks at the manifest only for a store that already has an identity.
