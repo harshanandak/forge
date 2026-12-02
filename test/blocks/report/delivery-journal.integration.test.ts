@@ -25,10 +25,10 @@ async function loadJournal() {
     import.meta.url,
   );
   return (await import(url.href)) as {
-    openReportJournal(
+    openReportJournal: (
       device: StateOwner,
       key: string,
-    ): {
+    ) => {
       readonly active: boolean;
       reconcile(
         reader: Pick<StateOwner, "get">,
