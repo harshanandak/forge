@@ -11,6 +11,7 @@ CREATE TABLE daily_rank (
 ) STRICT;
 CREATE INDEX daily_rank_order ON daily_rank (day, rank);
 CREATE INDEX daily_rank_fingerprint ON daily_rank (fingerprint);
+CREATE INDEX daily_rank_pending ON daily_rank (day) WHERE status = 'pending';
 
 CREATE TABLE promotion_budget (
   day TEXT PRIMARY KEY,

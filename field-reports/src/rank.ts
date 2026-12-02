@@ -12,7 +12,7 @@ const FINGERPRINT = /^fp1:[0-9a-f]{64}$/;
 const RANK = `WITH scores AS (
     SELECT day, fingerprint, COUNT(DISTINCT install_tag) AS installs,
       MIN(SUM(count), ?3) AS occurrences, MIN(kind) AS kind, MIN(line) AS line
-    FROM report_days WHERE day >= date(?1, '-7 days') AND day < ?1
+    FROM report_days WHERE day >= date(?1, '-8 days') AND day < ?1
     GROUP BY day, fingerprint
   )
   INSERT INTO daily_rank (day, fingerprint, installs, occurrences, kind, line, rank, status)
@@ -32,7 +32,7 @@ const PROMOTE = `WITH eligible AS (
     SELECT *, ROW_NUMBER() OVER (
       PARTITION BY fingerprint ORDER BY installs DESC, occurrences DESC, day DESC
     ) AS preference
-    FROM daily_rank WHERE day >= date(?1, '-7 days') AND day < ?1 AND status = 'pending'
+    FROM daily_rank WHERE status = 'pending' AND day >= date(?1, '-90 days') AND day < ?1
       AND NOT EXISTS (SELECT 1 FROM promotion_keys WHERE fingerprint = daily_rank.fingerprint)
   )
   INSERT INTO promotion_keys (fingerprint, qualifying_day, ready_day, installs, occurrences, kind, line)
@@ -64,10 +64,19 @@ export async function rankDaily(db: Database, now: number): Promise<void> {
       (SELECT fingerprint FROM promotion_keys WHERE ready_day = ?)`,
       )
       .bind(today),
-    db.prepare(EXPIRE_BATCHES).bind(today),
-    db.prepare(EXPIRE_ADMISSIONS).bind(today),
-    db.prepare(EXPIRE_RANKS).bind(today),
   ]);
+}
+
+export async function expireReports(db: Database, now: number): Promise<void> {
+  const today = utcDay(now);
+  for (let chunk = 0; chunk < 4; chunk++) {
+    const outcomes = await db.batch([
+      db.prepare(EXPIRE_BATCHES).bind(today),
+      db.prepare(EXPIRE_ADMISSIONS).bind(today),
+      db.prepare(EXPIRE_RANKS).bind(today),
+    ]);
+    if (outcomes.every(({ meta }) => meta.changes === 0)) return;
+  }
 }
 
 const CANDIDATES = `SELECT fingerprint, qualifying_day AS day, installs, occurrences, kind, line,

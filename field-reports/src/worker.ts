@@ -1,6 +1,6 @@
 import { error, ingest } from "./ingest.ts";
 import type { IngestEnv } from "./ingest.ts";
-import { admin, rankDaily } from "./rank.ts";
+import { admin, expireReports, rankDaily } from "./rank.ts";
 
 interface Env extends IngestEnv {
   ADMIN_TOKEN?: string;
@@ -30,9 +30,12 @@ export function createWorker(clock = Date.now) {
       event: { cron: string; scheduledTime: number },
       env: Env,
     ): Promise<void> {
-      if (event.cron !== "0 1 * * *") return;
+      const ranking = event.cron === "0 1 * * *";
+      if (!ranking && event.cron !== "15 * * * *") return;
       try {
-        await rankDaily(env.DB, clock());
+        const now = clock();
+        if (ranking) await rankDaily(env.DB, now);
+        await expireReports(env.DB, now);
       } catch {
         throw new Error("field reports daily job failed");
       }

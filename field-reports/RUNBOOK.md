@@ -14,10 +14,10 @@ Admission writes the receipt key, updates both counters and inserts the validate
 
 ## Ranking and promotion feed
 
-The lead enables the Cron Trigger with `"triggers": { "crons": ["0 1 * * *"] }` after validating the migrations. Each run ranks the seven closed days ending before the executing server's UTC day. Ranking uses daily distinct tags, then occurrence totals capped at 65,535, then fingerprints. Three tags qualify a fingerprint. A durable ledger allows five new ready keys per execution day across retries.
+The lead enables Cron Triggers with `"triggers": { "crons": ["0 1 * * *", "15 * * * *"] }` after validating the migrations. The 01:00 UTC job ranks eight closed days to give arrivals after the last eligible day's 01:00 pass another chance. Ranking uses daily distinct tags, then occurrence totals capped at 65,535, then fingerprints. Three tags qualify a fingerprint. Retained qualifying scores stay eligible for promotion. A durable ledger allows five new ready keys per execution day across retries.
 
-The job deletes data whose UTC day is older than the 30-day batch and global counter, 2-day IP counter, or 90-day rank cutoff. Batch deletion cascades to its reports. Each run bounds the number of deleted rows per table. Promotion keys and their daily budget ledger persist. A ready key keeps the public aggregate from the day it qualified so it can still be fetched after its rank row expires.
+The job deletes data whose UTC day is older than the 30-day batch and global counter, 2-day IP counter, or 90-day rank cutoff. Batch deletion cascades to its reports. The 01:00 UTC job drains expired rows in bounded chunks. Each invocation runs up to four chunks per table. The hourly :15 retention trigger continues any backlog. Promotion keys and their daily budget ledger persist. A ready key keeps the public aggregate from the day it qualified so it can still be fetched after its rank row expires.
 
 Set the Worker secret `ADMIN_TOKEN` and the promotion runner's matching credential through the lead's secret store. Both admin routes require `Authorization: Bearer <credential>`. `GET /v1/admin/candidates` returns up to 100 ready entries in fingerprint order and a `next` cursor. Pass it as `?after=<encoded fingerprint>` until `next` is null. `POST /v1/admin/ack` takes only `{"fingerprint":"fp1:…"}`. Send it after verifying the local issue. An accepted or repeated acknowledgement returns 204.
 
-When restoring a prior Worker, disable the Cron Trigger along with ingress. Keep the pre-migration export for the lead's recovery.
+When restoring a prior Worker, disable both Cron Triggers along with ingress. Keep the pre-migration export for the lead's recovery.

@@ -1,4 +1,10 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import {
+  afterEach,
+  beforeEach,
+  expect,
+  setDefaultTimeout,
+  test,
+} from "bun:test";
 import { createWorker } from "../src/worker.ts";
 import { ingestMigration, LocalD1 } from "./d1.ts";
 import {
@@ -9,6 +15,8 @@ import {
   payload,
   request,
 } from "./fixtures.ts";
+
+setDefaultTimeout(5_000);
 
 const migration = await Bun.file(
   new URL("../migrations/0002.sql", import.meta.url),
@@ -143,7 +151,7 @@ test("ranks a looping install below three installs and clamps occurrence totals 
   ]);
 });
 
-test("uses seven closed days, scores each day independently and admits late batches on a repeated job", async () => {
+test("scores closed days independently and admits late batches on a repeated job", async () => {
   await send(1, [1], "2026-11-24");
   await send(1, [1], "2026-11-25");
   await send(1, [1], DAY);
@@ -253,6 +261,92 @@ test("retains each day at its cutoff and purges older or shorter-lived ledger ro
     },
   ]);
   expect((await candidates()).candidates[0]?.fingerprint).toBe(fingerprint(1));
+});
+
+test("ranks a third install arriving after the last admissible day's scheduled pass", async () => {
+  const oldest = "2026-11-24";
+  await send(1, [1], oldest);
+  await send(2, [1], oldest);
+  await job();
+  expect(scores(oldest)[0]?.installs).toBe(2);
+  expect(ready()).toEqual([]);
+  now += 3_600_000;
+  await send(3, [1], oldest);
+  now = NOW + 86_400_000;
+  await job();
+  expect(scores(oldest)[0]).toMatchObject({ installs: 3, status: "ready" });
+  expect(ready()).toEqual([
+    { fingerprint: fingerprint(1), qualifying_day: oldest, state: "ready" },
+  ]);
+});
+
+test.each([1, 2])(
+  "promotes the pending oldest-day candidate at the next job %i days later",
+  async (days) => {
+    const oldest = "2026-11-24";
+    for (const install of [1, 2, 3])
+      await send(install, [1, 2, 3, 4, 5, 6], oldest);
+    await job();
+    expect(ready()).toHaveLength(5);
+    expect(
+      scores(oldest).find((row) => row.fingerprint === fingerprint(6))?.status,
+    ).toBe("pending");
+    now += days * 86_400_000;
+    await job();
+    expect(ready()).toHaveLength(6);
+    expect(
+      scores(oldest).find((row) => row.fingerprint === fingerprint(6))?.status,
+    ).toBe("ready");
+  },
+);
+
+function seedExpiredBatches(count: number) {
+  db.sqlite.run(
+    `WITH RECURSIVE ids(n) AS (
+    VALUES (1) UNION ALL SELECT n + 1 FROM ids WHERE n < ?
+  )
+  INSERT INTO ingest_batches (day, install_tag, digest, row_count)
+  SELECT '2026-10-31', printf('%064x', n), printf('%064x', n), 1 FROM ids`,
+    [count],
+  );
+  db.sqlite.run(`INSERT INTO report_days
+    (day, install_tag, fingerprint, kind, count, first_seen, last_seen, forge_version, os, harness, op, code, line)
+  SELECT day, install_tag, 'fp1:' || digest, 'bug', 1, day || 'T00:00:00.000Z', day || 'T00:00:00.000Z',
+    'unknown', 'unknown', 'unknown', 'unknown', 'unknown', 'Forge bug report; operation unknown; code unknown.'
+  FROM ingest_batches`);
+}
+
+function expiredRowCounts() {
+  return db.sqlite
+    .query(
+      `SELECT
+    (SELECT COUNT(*) FROM ingest_batches) AS batches,
+    (SELECT COUNT(*) FROM report_days) AS reports,
+    (SELECT COUNT(*) FROM daily_rank) AS ranks`,
+    )
+    .get();
+}
+
+test("drains more than one chunk of both expired batches and ranks in one scheduled cycle", async () => {
+  seedExpiredBatches(2001);
+  db.sqlite.run(`WITH RECURSIVE ids(n) AS (
+    VALUES (1) UNION ALL SELECT n + 1 FROM ids WHERE n < 20001
+  )
+  INSERT INTO daily_rank (day, fingerprint, installs, occurrences, kind, line, rank, status)
+  SELECT '2026-09-01', 'fp1:' || printf('%064x', n), 3, 3,
+    'bug', 'Forge bug report; operation unknown; code unknown.', n, 'pending' FROM ids`);
+  await job();
+  expect(expiredRowCounts()).toEqual({ batches: 0, reports: 0, ranks: 0 });
+  expect(ready()).toEqual([]);
+});
+
+test("retention continuation drains expired reports after the scheduled work budget", async () => {
+  seedExpiredBatches(8001);
+  await job();
+  expect(expiredRowCounts()).toEqual({ batches: 1, reports: 1, ranks: 0 });
+  now += 900_000;
+  await worker.scheduled({ scheduledTime: now, cron: "15 * * * *" }, env());
+  expect(expiredRowCounts()).toEqual({ batches: 0, reports: 0, ranks: 0 });
 });
 
 test("authenticates before D1, serves public candidate fields with a bounded cursor, and acknowledges only a fingerprint", async () => {
