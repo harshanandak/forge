@@ -28,6 +28,23 @@ test("the guard accepts a per-test timeout, an options object and a file default
   expect(check('test.todo("a");\ntest.skip("b", () => {});\n')).toBe(0);
 }, 30_000);
 
+test("the guard reads the timeout after a regex literal containing quotes", () => {
+  expect(
+    check(`test("a", () => { const pattern = /["'/),]\\/end/gi; }, 1_000);\n`),
+  ).toBe(0);
+}, 30_000);
+
+test("the guard rejects a missing timeout after a regex literal containing quotes", () => {
+  expect(
+    check(`test("a", () => { const pattern = /["'/),]\\/end/gi; });\n`),
+  ).toBe(1);
+}, 30_000);
+
+test("the guard reads the timeout after consecutive division operators", () => {
+  expect(check('test("a", () => a / b / c, 1_000);\n')).toBe(0);
+  expect(maskLiterals("a / b / c")).toBe("a / b / c");
+}, 30_000);
+
 test("the guard reads the timeout in the curried call of skipIf, if and todoIf", () => {
   for (const form of ["skipIf", "if", "todoIf"]) {
     expect(check(`test.${form}(x)("n", () => {}, 30_000);\n`)).toBe(0);
