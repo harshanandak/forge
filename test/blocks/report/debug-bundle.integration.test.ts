@@ -1,5 +1,5 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type * as State from "../../../src/core/state/index.ts";
@@ -142,6 +142,13 @@ test("R4 stores only the allowlisted, redacted bundle fields and clips the summa
       });
       const saved = await savedReport(f, key);
       const value = latest(saved, key)?.value;
+      const { commit } = JSON.parse(
+        readFileSync(
+          new URL("../../../dist/build.json", import.meta.url),
+          "utf8",
+        ),
+      ) as { commit: unknown };
+      expect(commit).toMatch(/^[a-f0-9]{40}$/u);
       expect(
         value,
         "R4 stored bundle contains only allowed fields",
@@ -158,7 +165,7 @@ test("R4 stores only the allowlisted, redacted bundle fields and clips the summa
         omitted: { stack: 0, recent: 0 },
         build: {
           forge: version,
-          sha: "unavailable",
+          sha: commit,
           node: process.versions.node,
           bun: process.versions.bun ?? "unavailable",
         },
