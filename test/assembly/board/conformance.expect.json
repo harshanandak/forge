@@ -1,0 +1,17 @@
+{
+  "passed": ["discovery"],
+  "skipped": [
+    "channels",
+    "messages",
+    "threads",
+    "events",
+    "search",
+    "schedules",
+    "tasks",
+    "grants",
+    "schemas",
+    "attachments",
+    "watchers",
+    "sync"
+  ]
+}
