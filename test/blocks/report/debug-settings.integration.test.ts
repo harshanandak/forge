@@ -1,11 +1,11 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { LocalState } from "../../../src/assembly/state.ts";
 import type { ResultEnvelope } from "../../../src/generated/types.ts";
 import { dispatch, record } from "../../../src/surface/dispatch.ts";
 import { createMcpHandlers } from "../../../src/surface/mcp.ts";
 import { approvalReply } from "../../fixtures/owner-approval.mjs";
+import { projectId, replacementId, tracker } from "./debug-fixtures.ts";
 import {
   type open,
   readDeviceReport,
@@ -26,8 +26,6 @@ setDefaultTimeout(30_000);
 type Fixture = ReturnType<typeof reportFixture>;
 type Opened = Awaited<ReturnType<typeof open>>;
 const settingsNamespace = "~builtin/forge-report-settings-v1";
-const projectId = "7d7775a5-3784-4869-9eaf-369406fa2a45";
-const replacementId = "cc424fc6-1a83-463b-aa8d-4cde59031fa7";
 const unlinked = "Show separate next action";
 const settings = (f: Fixture) =>
   readDeviceReport(f.device, settingsNamespace, "settings");
@@ -57,59 +55,6 @@ async function configure(cli: Opened["cli"], input: object, noun = "report") {
 
 function refused(reply: ResultEnvelope | undefined, code: string) {
   expect(reply).toMatchObject({ ok: false, error: { code } });
-}
-
-async function tracker(f: Fixture, id = projectId) {
-  const root = join(
-    f.root,
-    id === projectId ? "pinned-tracker" : "other-tracker",
-  );
-  mkdirSync(join(root, ".forge"), { recursive: true });
-  const manifest = join(root, ".forge", "project.json");
-  writeFileSync(manifest, JSON.stringify({ schema: 1, id }));
-  writeFileSync(
-    join(root, ".forge", "config.yaml"),
-    JSON.stringify({
-      schemaVersion: "forge.config/1",
-      blocks: {
-        work: {
-          source: { builtin: "forge/work" },
-          config: { idPrefix: "fixture" },
-        },
-      },
-    }),
-  );
-  let issue = "";
-  let another = "";
-  await f.withAssembly(
-    async ({ call }) => {
-      issue = String(
-        ok(await call("issue.create", { title: "Existing issue" })).id,
-      );
-      another = String(
-        ok(await call("issue.create", { title: "Different issue" })).id,
-      );
-      expect(issue).not.toBe(another);
-      expect(ok(await call("issue.show", { id: issue })).title).toBe(
-        "Existing issue",
-      );
-    },
-    undefined,
-    root,
-  );
-  const state = new LocalState(join(root, ".forge", "state.sqlite"));
-  try {
-    const row = (await state.open(false))?.get(
-      "forge/core-project",
-      "identity",
-    );
-    expect(row?.value).toMatchObject({ projectId: id });
-    const storeId = String((row?.value as { id?: string }).id);
-    expect(storeId).toMatch(/^[a-f0-9]{16}$/u);
-    return { root, manifest, storeId, issue, another };
-  } finally {
-    await state.close();
-  }
 }
 
 test("R1 approved debug setting persists across assemblies and keeps its root private", async () => {
