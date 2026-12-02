@@ -35,12 +35,70 @@ const workflow = parse(readFileSync(ci, "utf8"), { maxAliasCount: 200 }) as {
   jobs: Record<string, Job>;
 };
 const jobs = workflow.jobs;
+const capacityWriter = readFileSync(
+  new URL("../cloud/v3-capacity-admission.test.ts", import.meta.url),
+  "utf8",
+);
 const gate = jobs["ci-gate"]!;
 const gateStep = gate.steps[0]!;
 const quickTier = "needs.changes.outputs.tier == 'quick'";
 const outsideQuick = "needs.changes.outputs.tier != 'quick'";
 const fullScope = "needs.changes.outputs.scope == 'full'";
 const outsideSchedule = "github.event_name != 'schedule'";
+
+test("capacity report records the tested checkout SHA separately from the PR head", () => {
+  const steps = jobs.verify!.steps;
+  const identify = steps.find((step) => step.id === "capacity-report")!;
+  const unit = steps.find((step) => step.id === "unit-tests")!;
+  assert.match(identify.run!, /tested_sha=\$\(git rev-parse HEAD\)/);
+  assert.match(
+    identify.run!,
+    /echo "tested-sha=\$tested_sha" >> "\$GITHUB_OUTPUT"/,
+  );
+  assert.equal(
+    unit.env?.FORGE_CAPACITY_TESTED_SHA,
+    "${{ steps.capacity-report.outputs.tested-sha }}",
+  );
+  assert.equal(unit.env?.FORGE_CAPACITY_HEAD, "${{ env.CI_HEAD }}");
+  assert.match(
+    capacityWriter,
+    /testedSha: process\.env\.FORGE_CAPACITY_TESTED_SHA,/,
+  );
+  assert.match(capacityWriter, /headSha: process\.env\.FORGE_CAPACITY_HEAD,/);
+});
+
+test("capacity artifact identity and JSON both include the GitHub run attempt", () => {
+  const steps = jobs.verify!.steps;
+  const identify = steps.find((step) => step.id === "capacity-report")!;
+  const upload = steps.find(
+    (step) => step.name === "Upload v3 capacity report",
+  )!;
+  assert.match(
+    identify.run!,
+    /echo "name=\$GITHUB_JOB-\$JOB_INDEX-\$GITHUB_RUN_ATTEMPT"/,
+  );
+  assert.equal(
+    upload.with?.name,
+    "v3-capacity-${{ steps.capacity-report.outputs.name }}",
+  );
+  assert.match(capacityWriter, /runAttempt: process\.env\.GITHUB_RUN_ATTEMPT,/);
+});
+
+test("capacity writer and finalizer reject separators and dot segments before joining paths", () => {
+  const finalize = jobs.verify!.steps.find(
+    (step) => step.name === "Finalize v3 capacity report",
+  )!;
+  const guard =
+    /if \(\/\[\^a-zA-Z0-9_-\]\/\.test\(FORGE_CAPACITY_REPORT\)\) \{\s*throw new Error\(/;
+  const path = "join(RUNNER_TEMP, `v3-capacity-${FORGE_CAPACITY_REPORT}.json`)";
+  for (const [label, source] of [
+    ["writer", capacityWriter],
+    ["finalizer", finalize.run!],
+  ] as const) {
+    const guardIndex = source.search(guard);
+    assert.ok(guardIndex !== -1 && guardIndex < source.indexOf(path), label);
+  }
+});
 
 test("Hub Windows ACL proof runs both PowerShell reference files in required steps", () => {
   const proof = jobs["hub-windows-acl"]!;
