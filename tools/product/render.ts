@@ -1,47 +1,28 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { writeGenerated } from "../gen/write.ts";
-import {
-  parseProductRegistry,
-  type ProductFeature,
-  type ProductOperation,
-  type ProductRegistry,
-} from "./model.ts";
+import { parseProductRegistry } from "./model.ts";
+import type * as Product from "./model.ts";
 
-const sections = {
-  shipped: "Shipped",
-  beta: "Beta",
-  planned: "Planned",
-  cut: "Cut",
-} as const;
-
-const referenceLabels = {
-  vendorChoice: "Vendor choice",
-  selfHosting: "Self-hosting",
-  mcpHttp: "MCP over HTTP",
-  phoneApproval: "Phone approval",
-  mergeReceipts: "Merge receipts",
-} as const;
+const statuses = ["shipped", "beta", "planned", "cut"] as const;
 
 function compareText(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
 function code(value: string): string {
-  const delimiter = "`".repeat(
-    1 +
-      Math.max(0, ...Array.from(value.matchAll(/`+/g), ([run]) => run.length)),
-  );
-  return delimiter === "`"
-    ? `${delimiter}${value}${delimiter}`
-    : `${delimiter} ${value} ${delimiter}`;
+  const runs = value.match(/`+/g) ?? [];
+  if (!runs.length) return `\`${value}\``;
+  const longest = runs.reduce((length, run) => Math.max(length, run.length), 0);
+  const fence = "`".repeat(longest + 1);
+  return `${fence} ${value} ${fence}`;
 }
 
 function list(values: readonly string[]): string {
-  return values.toSorted(compareText).map(code).join(", ");
+  return values.toSorted().map(code).join(", ");
 }
 
-function operationLine(operation: ProductOperation): string {
+function operationLine(operation: Product.ProductOperation): string {
   const owner =
     "blockId" in operation ? operation.blockId : operation.namespace;
   const cli = operation.cli === null ? "" : ` · CLI ${code(operation.cli)}`;
@@ -49,26 +30,21 @@ function operationLine(operation: ProductOperation): string {
   return `- ${code(owner)} / ${code(operation.declaredOp)}${cli} · MCP ${operation.mcp.exposure}${mcp}`;
 }
 
-function featureLines(feature: ProductFeature): string[] {
-  const evidence = feature.evidence;
+function featureBlock(feature: Product.ProductFeature): string {
+  const { evidence } = feature;
   const lines = [
-    `### ${feature.title}`,
-    "",
-    feature.summary,
-    "",
+    `### ${feature.title}\n\n${feature.summary}\n`,
     `- ID ${code(feature.id)}`,
   ];
-  if (feature.status === "shipped") {
-    lines.push(
-      `- Since ${code(feature.evidence.sinceVersion)} · release ${code(feature.evidence.releaseTag)}`,
-    );
+  if ("sinceVersion" in evidence) {
+    const release = code(evidence.releaseTag);
+    lines.push(`- Since ${code(evidence.sinceVersion)} · release ${release}`);
   }
-  if (feature.status === "beta")
-    lines.push(`- Support limitation: ${feature.evidence.supportLimitation}`);
+  if ("supportLimitation" in evidence)
+    lines.push(`- Support limitation: ${evidence.supportLimitation}`);
   if ("commit" in evidence) {
-    lines.push(
-      `- Main witness ${code(evidence.commit)} · source ${list(evidence.sourcePaths)} · tests ${list(evidence.testPaths)}`,
-    );
+    const paths = `source ${list(evidence.sourcePaths)} · tests ${list(evidence.testPaths)}`;
+    lines.push(`- Main witness ${code(evidence.commit)} · ${paths}`);
   }
   if ("issue" in feature && feature.issue)
     lines.push(`- Issue ${code(feature.issue)}`);
@@ -83,88 +59,81 @@ function featureLines(feature: ProductFeature): string[] {
   if (feature.docs.length) lines.push(`- Docs ${list(feature.docs)}`);
   if (feature.relatedFeatures?.length)
     lines.push(`- Related features ${list(feature.relatedFeatures)}`);
-  if (feature.status === "cut" && feature.retiredOperations?.length) {
+  if (feature.status === "cut" && feature.retiredOperations?.length)
     lines.push(`- Retired operations ${list(feature.retiredOperations)}`);
-  }
   if (feature.status === "planned" && feature.plannedOperations?.length) {
-    lines.push(
-      "- Planned operations",
-      ...feature.plannedOperations
-        .map(operationLine)
-        .toSorted(compareText)
-        .map((line) => `  ${line}`),
-    );
+    lines.push("- Planned operations");
+    for (const line of feature.plannedOperations.map(operationLine).sort())
+      lines.push(`  ${line}`);
   }
-  return [
-    ...lines,
-    ...feature.operations.map(operationLine).toSorted(compareText),
-    "",
-  ];
+  return lines.concat(feature.operations.map(operationLine).sort()).join("\n");
 }
 
-export function renderProduct(registry: ProductRegistry): string {
-  const lines = [
+export function renderProduct(registry: Product.ProductRegistry): string {
+  const { definition, positioning, release } = registry;
+  const refs = positioning.references;
+  const sections = [
     "# Forge product",
-    "",
     "Generated from `docs/product.json` by `bun tools/product/render.ts`.",
-    "",
-    "## Definition",
-    "",
-    registry.definition.text,
-    "",
-    "## Positioning",
-    "",
-    registry.positioning.text,
-    "",
+    `## Definition\n\n${definition.text}`,
+    `## Positioning\n\n${positioning.text}`,
+    `- Vendor choice: ${list(refs.vendorChoice)}\n` +
+      `- Self-hosting: ${list(refs.selfHosting)}\n` +
+      `- MCP over HTTP: ${list(refs.mcpHttp)}\n` +
+      `- Phone approval: ${list(refs.phoneApproval)}\n` +
+      `- Merge receipts: ${list(refs.mergeReceipts)}`,
+    `## Release and support\n\nVersion ${code(release.version)}.\n\n${release.support}`,
   ];
-  for (const key of Object.keys(
-    referenceLabels,
-  ) as (keyof typeof referenceLabels)[]) {
-    lines.push(
-      `- ${referenceLabels[key]}: ${list(registry.positioning.references[key])}`,
-    );
-  }
-  lines.push(
-    "",
-    "## Release and support",
-    "",
-    `Version ${code(registry.release.version)}.`,
-    "",
-    registry.release.support,
-    "",
-  );
   const features = registry.features.toSorted((a, b) =>
     compareText(a.id, b.id),
   );
-  for (const status of Object.keys(sections) as (keyof typeof sections)[]) {
+  for (const status of statuses) {
     const group = features.filter((feature) => feature.status === status);
-    if (group.length)
-      lines.push(`## ${sections[status]}`, "", ...group.flatMap(featureLines));
+    if (!group.length) continue;
+    sections.push(`## ${status.charAt(0).toUpperCase()}${status.slice(1)}`);
+    sections.push(...group.map(featureBlock));
   }
-  return lines.join("\n");
+  return sections.join("\n\n") + "\n";
+}
+
+function matchesOutput(output: string, markdown: string): boolean {
+  try {
+    return readFileSync(output).equals(Buffer.from(markdown));
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT")
+      return false;
+    throw error;
+  }
 }
 
 export function main(
   args: readonly string[],
-  root = process.cwd(),
+  root = ".",
   report = console.error,
 ): number {
-  if (args.length) {
-    report("Usage: bun tools/product/render.ts");
+  const compare = args.length === 1 && args[0] === "--compare";
+  if (args.length && !compare) {
+    report("Usage: bun tools/product/render.ts [--compare]");
     return 2;
   }
   try {
-    const input: unknown = JSON.parse(
-      readFileSync(join(root, "docs/product.json"), "utf8"),
-    );
-    writeGenerated(
-      join(root, "docs/product.md"),
-      renderProduct(parseProductRegistry(input)),
-    );
+    const json = readFileSync(join(root, "docs/product.json"), "utf8");
+    const input: unknown = JSON.parse(json);
+    const markdown = renderProduct(parseProductRegistry(input));
+    const output = join(root, "docs/product.md");
+    if (!compare) writeGenerated(output, markdown);
+    else if (!matchesOutput(output, markdown)) {
+      report(
+        "docs/product.md is missing or out of date. Run bun tools/product/render.ts.",
+      );
+      return 1;
+    }
     return 0;
   } catch (error) {
     report(
-      error instanceof Error && "code" in error
+      error instanceof Error &&
+        "code" in error &&
+        typeof error.code === "string"
         ? `Product docs I/O failed (${error.code}).`
         : String(error),
     );
