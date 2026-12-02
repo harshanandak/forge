@@ -1272,6 +1272,18 @@ export class StateOwner {
         : new RecordFamilyRegistry(families);
   }
 
+  withoutBusyWait<T>(body: () => T): T {
+    const timeout = Number(this.#db.get("PRAGMA busy_timeout")?.timeout);
+    if (!Number.isSafeInteger(timeout) || timeout < 0)
+      throw new Error("Could not read the SQLite busy timeout");
+    this.#db.exec("PRAGMA busy_timeout=0");
+    try {
+      return body();
+    } finally {
+      this.#db.exec(`PRAGMA busy_timeout=${timeout}`);
+    }
+  }
+
   /** Explicit write setup; stagedRestore is only for unpublished restore pages. */
   initialize(
     domains: readonly ReviewedDomain[] = [],
