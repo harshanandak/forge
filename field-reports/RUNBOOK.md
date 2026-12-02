@@ -1,8 +1,8 @@
 # Field reports service
 
-Use `bun test field-reports/test/ingest.test.ts` on the build box. The tests run the migration and the Worker's prepared statements in local SQLite with D1 batch rollback semantics.
+Use `bun test field-reports/test` on the build box. The tests run the migration and the Worker's prepared statements in local SQLite with D1 batch rollback semantics.
 
-The lead provisions a dedicated Worker and D1 database, configures an approved HTTPS origin and platform abuse protection, and applies the migrations before serving traffic. Use the example config from the ranking slice as a starting point and keep actual deployment settings out of Git. Keep body and header tracing and invocation logging disabled. Review and disclose provider access-log retention before opening ingest.
+The lead provisions a dedicated Worker and D1 database, configures an approved HTTPS origin and platform abuse protection, and applies the migrations before serving traffic. Use the example config as a starting point and keep actual deployment settings out of Git. Keep body and header tracing and invocation logging disabled. Review and disclose provider access-log retention before opening ingest.
 
 Set the Worker secret `HMAC_KEYS` to a JSON object mapping effective UTC dates to independently generated random secrets. Each day uses the key with the latest effective date at or before it. Introduce future epochs and preserve the same key mapping for all seven closed ingest days and the current UTC day. Dropping an old key early breaks replay. The Worker uses the edge-provided `CF-Connecting-IP` header.
 
@@ -11,3 +11,13 @@ Set the Worker secret `HMAC_KEYS` to a JSON object mapping effective UTC dates t
 Before changing production, capture the prior Worker version and config and export the D1 database. Roll back by disabling ingress, restoring the prior Worker and retaining the pre-migration backup. Open ingest only after the full service and retention job pass lead verification.
 
 Admission writes the receipt key, updates both counters and inserts the validated reports in one D1 transaction. An accepted key always has report rows. Their presence lets a replay skip both writes and read the existing receipt.
+
+## Ranking and promotion feed
+
+The lead enables the Cron Trigger with `"triggers": { "crons": ["0 1 * * *"] }` after validating the migrations. Each run ranks the seven closed days ending before the executing server's UTC day. Ranking uses daily distinct tags, then occurrence totals capped at 65,535, then fingerprints. Three tags qualify a fingerprint. A durable ledger allows five new ready keys per execution day across retries.
+
+The job deletes data whose UTC day is older than the 30-day batch and global counter, 2-day IP counter, or 90-day rank cutoff. Batch deletion cascades to its reports. Each run bounds the number of deleted rows per table. Promotion keys and their daily budget ledger persist. A ready key keeps the public aggregate from the day it qualified so it can still be fetched after its rank row expires.
+
+Set the Worker secret `ADMIN_TOKEN` and the promotion runner's matching credential through the lead's secret store. Both admin routes require `Authorization: Bearer <credential>`. `GET /v1/admin/candidates` returns up to 100 ready entries in fingerprint order and a `next` cursor. Pass it as `?after=<encoded fingerprint>` until `next` is null. `POST /v1/admin/ack` takes only `{"fingerprint":"fp1:…"}`. Send it after verifying the local issue. An accepted or repeated acknowledgement returns 204.
+
+When restoring a prior Worker, disable the Cron Trigger along with ingress. Keep the pre-migration export for the lead's recovery.
