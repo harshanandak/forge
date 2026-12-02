@@ -1,7 +1,11 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { LocalState } from "../../../src/assembly/state.ts";
+import { recordOccurrence } from "../../../src/blocks/report/store.ts";
+import { jsonEqual } from "../../../src/contract/schema.ts";
 import type * as State from "../../../src/core/state/index.ts";
 import { record } from "../../../src/surface/dispatch.ts";
 import { createMcpHandlers } from "../../../src/surface/mcp.ts";
@@ -328,7 +332,12 @@ test("R3 corrupt prior occurrence leaves the occurrence and latest bundle untouc
   expect(await savedReport(f)).toEqual(before);
 });
 
-test.each(["lookup", "transaction", "acknowledgement"] as const)(
+test.each([
+  "lookup",
+  "transaction",
+  "acknowledgement",
+  "competing rollback",
+] as const)(
   "R3 preserves filing through a bundle %s failure",
   async (fault) => {
     using f = reportFixture();
@@ -350,6 +359,15 @@ test.each(["lookup", "transaction", "acknowledgement"] as const)(
     const key = bundleKey(fingerprint);
     let injections = 0;
     let rolledBack: unknown;
+    const competing = fault === "competing rollback";
+    const rivalState = competing
+      ? LocalState.deviceRecords(f.device)
+      : undefined;
+    const rival = await rivalState?.open(true);
+    const now = Date.now;
+    const at = now();
+    let successes = 1;
+    let identical = false;
     StateOwner.prototype.get = function (ns, requested) {
       if (fault === "lookup" && ns === namespace && requested === key) {
         injections++;
@@ -360,7 +378,7 @@ test.each(["lookup", "transaction", "acknowledgement"] as const)(
     StateOwner.prototype.putMany = function (ns, entries, actor, options) {
       if (ns !== namespace || !entries.some((entry) => entry.key === key))
         return putMany.call(this, ns, entries, actor, options);
-      if (fault === "transaction") {
+      if (fault === "transaction" || competing) {
         try {
           return putMany.call(this, ns, entries, actor, {
             ...options,
@@ -372,6 +390,34 @@ test.each(["lookup", "transaction", "acknowledgement"] as const)(
           });
         } catch (error) {
           rolledBack = get.call(this, ns, fingerprint);
+          if (rival && error === failure) {
+            recordOccurrence(
+              { message: summary },
+              {
+                crypto: {
+                  sha256: (text) =>
+                    createHash("sha256").update(text).digest("hex"),
+                },
+                state: {
+                  ...rival.client(ns, actor),
+                  host: {
+                    labels: [],
+                    context: {
+                      forgeVersion: version,
+                      os: process.platform,
+                      harness: "cli",
+                    },
+                    now: () => at,
+                  },
+                },
+              },
+            );
+            successes++;
+            const prepared = entries.find(
+              ({ key }) => key === fingerprint,
+            )?.value;
+            identical = jsonEqual(rival.get(ns, fingerprint)?.value, prepared);
+          }
           throw error;
         }
       }
@@ -383,21 +429,41 @@ test.each(["lookup", "transaction", "acknowledgement"] as const)(
       return written;
     };
     try {
+      if (competing) Date.now = () => at;
       await f.withAssembly(async ({ cli }) => {
         const result = await cli(["report", "create", summary]);
         expect(injections).toBe(1);
         if (fault === "transaction") expect(rolledBack).toEqual(before.row);
-        expect(
-          result.envelope,
-          "R3 filing succeeds despite bundle-only failure",
-        ).toMatchObject({
-          ok: true,
-          result: { fingerprint, count: 2, promotion: "unpromoted" },
-        });
+        if (competing) {
+          expect(rolledBack).toEqual(before.row);
+          expect(
+            identical,
+            "both owners prepared the same occurrence value",
+          ).toBe(true);
+          if (result.envelope.ok) successes++;
+        } else if (fault === "acknowledgement") {
+          expect(
+            result.envelope,
+            "R3 filing reports failure after a lost acknowledgement",
+          ).toMatchObject({
+            ok: false,
+            error: { message: "Could not file a device report." },
+          });
+        } else {
+          expect(
+            result.envelope,
+            "R3 filing succeeds despite bundle-only failure",
+          ).toMatchObject({
+            ok: true,
+            result: { fingerprint, count: 2, promotion: "unpromoted" },
+          });
+        }
       });
     } finally {
       StateOwner.prototype.get = get;
       StateOwner.prototype.putMany = putMany;
+      Date.now = now;
+      await rivalState?.close();
     }
     const after = await savedReport(f);
     expect(after.row).toMatchObject({ revision: 2, value: { count: 2 } });
@@ -405,6 +471,12 @@ test.each(["lookup", "transaction", "acknowledgement"] as const)(
       (event) => event.key === fingerprint,
     );
     expect(occurrenceEvents.map((event) => event.revision)).toEqual([1, 2]);
+    if (competing) {
+      expect(successes, "R3 successful filings match occurrence events").toBe(
+        occurrenceEvents.length,
+      );
+      expect(after.row?.value).toMatchObject({ count: successes });
+    }
     if (fault === "acknowledgement") {
       expect(latest(after)).toMatchObject({ revision: 2 });
       expect(after.events).toHaveLength(4);
