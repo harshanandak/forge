@@ -1,4 +1,5 @@
 import { appendFileSync } from "node:fs";
+import { fullTierJobNames } from "../ci/full-tier.ts";
 
 const shaPattern = /^[a-f0-9]{40}$/;
 
@@ -64,6 +65,152 @@ const required = (env: NodeJS.ProcessEnv, name: string): string => {
   return value;
 };
 
+type GitHub = (path: string) => Promise<unknown>;
+type ProofRun = { id: number; attempt: number; sha: string };
+
+function github(fetchRun: SourceFetch, base: string, token: string): GitHub {
+  return async (path) => {
+    let response: SourceResponse;
+    try {
+      response = await fetchRun(base + path, {
+        headers: { Authorization: `Bearer ${token}` },
+        redirect: "manual",
+      });
+    } catch {
+      failure("release source: GitHub API request failed");
+    }
+    if (!response.ok)
+      failure(`release source: GitHub API HTTP ${response.status}`);
+    try {
+      return await response.json();
+    } catch {
+      failure("release source: unreadable JSON");
+    }
+  };
+}
+
+function integer(value: unknown, field: string, minimum = 1): number {
+  if (
+    typeof value !== "number" ||
+    !Number.isSafeInteger(value) ||
+    value < minimum
+  )
+    mismatch(field);
+  return value;
+}
+
+async function* pages(
+  get: GitHub,
+  path: string,
+  key: "jobs" | "workflow_runs",
+) {
+  const separator = path.includes("?") ? "&" : "?";
+  let total = 0;
+  let seen = 0;
+  for (let page = 1; ; page++) {
+    const data = object(
+      await get(`${path}${separator}per_page=100&page=${page}`),
+    );
+    const count = integer(data?.total_count, `${key} total_count`, 0);
+    const rows: unknown = data?.[key];
+    if (page === 1) total = count;
+    if (
+      count !== total ||
+      !Array.isArray(rows) ||
+      rows.length > 100 ||
+      seen + rows.length > total ||
+      (rows.length === 0 && seen < total)
+    )
+      mismatch(`${key} pagination`);
+    seen += rows.length;
+    for (const row of rows) {
+      const value = object(row);
+      if (!value) mismatch(`${key} row`);
+      yield value;
+    }
+    if (seen === total) return;
+  }
+}
+
+async function mainTip(get: GitHub): Promise<string> {
+  const ref = object(await get("/git/ref/heads/main"));
+  const sha = object(ref?.object)?.sha;
+  if (
+    ref?.ref !== "refs/heads/main" ||
+    typeof sha !== "string" ||
+    !shaPattern.test(sha)
+  )
+    mismatch("main ref");
+  return sha;
+}
+
+function proofRun(run: unknown, input: SourceInput): ProofRun {
+  const sha = sourceSha(run, input);
+  const value = object(run);
+  return {
+    id: integer(value?.id, "run ID"),
+    attempt: integer(value?.run_attempt, "run attempt"),
+    sha,
+  };
+}
+
+async function latestMainRun(
+  get: GitHub,
+  repo: string,
+  sha: string,
+): Promise<ProofRun> {
+  const path = `/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=${sha}`;
+  const known = new Set<number>();
+  let latest: RunObject | undefined;
+  let highest = 0;
+  for await (const row of pages(get, path, "workflow_runs")) {
+    const ordinal = integer(row.run_number, "run number");
+    if (known.has(ordinal)) mismatch("duplicate run number");
+    known.add(ordinal);
+    if (ordinal > highest) {
+      latest = row;
+      highest = ordinal;
+    }
+  }
+  if (!latest) failure("release source: missing main push CI");
+  return proofRun(latest, { repo, sha, recovery: false });
+}
+
+function assertSameAttempt(old: ProofRun, current: ProofRun): void {
+  if (
+    current.id !== old.id ||
+    current.attempt !== old.attempt ||
+    current.sha !== old.sha
+  )
+    mismatch("latest CI run or attempt");
+}
+
+async function requireFullTier(get: GitHub, run: ProofRun): Promise<void> {
+  const required = new Set<string>(fullTierJobNames);
+  const seen = new Set<string>();
+  const path = `/actions/runs/${run.id}/attempts/${run.attempt}/jobs`;
+  for await (const job of pages(get, path, "jobs")) {
+    const { name } = job;
+    if (typeof name !== "string") mismatch("CI job name");
+    if (!required.has(name)) continue;
+    if (
+      seen.has(name) ||
+      job.status !== "completed" ||
+      job.conclusion !== "success" ||
+      job.run_id !== run.id ||
+      job.run_attempt !== run.attempt ||
+      job.head_sha !== run.sha
+    )
+      mismatch(`CI job ${name}`);
+    seen.add(name);
+  }
+  const missing = fullTierJobNames.filter((name) => !seen.has(name));
+  if (missing.length)
+    failure(
+      `release source: missing CI jobs: ${missing.join(", ")}. Re-run all jobs.`,
+    );
+}
+
 export async function runSource(
   env: NodeJS.ProcessEnv,
   fetchRun: SourceFetch = fetch,
@@ -78,31 +225,36 @@ export async function runSource(
     const sha = required(env, "GITHUB_SHA");
     const output = required(env, "GITHUB_OUTPUT");
     assertRunId(runId);
-    let response: SourceResponse;
-    try {
-      response = await fetchRun(`${api}/repos/${repo}/actions/runs/${runId}`, {
-        headers: { Authorization: `Bearer ${token}` },
-        redirect: "manual",
-      });
-    } catch {
-      failure("release source: GitHub API request failed");
+    const get = github(fetchRun, `${api}/repos/${repo}`, token);
+    const recovery = readbackOnly === "true";
+    const sourcePath = `/actions/runs/${runId}`;
+    const source = proofRun(await get(sourcePath), { repo, sha, recovery });
+    if (String(source.id) !== runId) mismatch("source run ID");
+
+    const live = await mainTip(get);
+    if (!recovery && live !== sha) mismatch("live main SHA");
+    if (env.APPROVED_MAIN_SHA !== undefined && env.APPROVED_MAIN_SHA !== live)
+      mismatch("approved main SHA");
+
+    const current = await latestMainRun(get, repo, live);
+    if (source.sha === live) {
+      assertSameAttempt(source, current);
+    } else {
+      await requireFullTier(get, source);
     }
-    if (!response.ok)
-      failure(`release source: GitHub API HTTP ${response.status}`);
-    let body: unknown;
+    await requireFullTier(get, current);
+
+    if (source.sha !== live)
+      assertSameAttempt(
+        source,
+        proofRun(await get(sourcePath), { repo, sha, recovery }),
+      );
+    assertSameAttempt(current, await latestMainRun(get, repo, live));
+    if ((await mainTip(get)) !== live) mismatch("live main SHA");
+    const result = `source_sha=${source.sha}\nmain_sha=${live}\n`;
     try {
-      body = await response.json();
-    } catch {
-      failure("release source: unreadable JSON");
-    }
-    const source = sourceSha(body, {
-      repo,
-      sha,
-      recovery: readbackOnly === "true",
-    });
-    try {
-      if (writeOutput) writeOutput(`source_sha=${source}\n`);
-      else appendFileSync(output, `source_sha=${source}\n`);
+      if (writeOutput) writeOutput(result);
+      else appendFileSync(output, result);
     } catch {
       failure("release source: output write failed");
     }
