@@ -66,12 +66,15 @@ async function deliver(host: Host, [key, revision, settingRevision]: Commit) {
   if (!issue || !tracker) return void save({ status: "unlinked", revision });
   const { root, storeId, projectId } = tracker;
   const target = digest(JSON.stringify([tracker, issue]));
-  let refusedTracker = false;
+  let refusal: "APPROVAL_CHANGED" | "TRACKER_REFUSED" | undefined;
   const verify = (opened?: StateOwner) => {
-    refusedTracker = true;
+    if (reportSettingsRecord(owner)?.revision !== settingRevision) {
+      refusal = "APPROVAL_CHANGED";
+      refuse("INPUT_CONFLICT", "Report approval changed");
+    }
+    refusal = "TRACKER_REFUSED";
     const registration = owner.get("forge/core-projects", `project/${storeId}`);
     if (
-      reportSettingsRecord(owner)?.revision !== settingRevision ||
       record(registration?.value)?.root !== root ||
       resolveIn(root, ".", "refuse-all") !== root ||
       (readProjectManifest(root)?.id ?? storeId) !== projectId
@@ -86,15 +89,17 @@ async function deliver(host: Host, [key, revision, settingRevision]: Commit) {
         (identity.projectId ?? projectId) !== projectId)
     )
       refuse("INPUT_CONFLICT", "Report tracker store changed");
-    refusedTracker = false;
+    refusal = undefined;
   };
   let state: LocalState | undefined;
   let pinned: Assembly | undefined;
+  let reader: StateOwner | undefined;
   let allocate: ReturnType<typeof journal.begin> | undefined;
   let acknowledged: string | undefined;
   const check = Object.assign(verify, {
     allocated(commentId: string): undefined {
       if (!allocate) refuse("REVISION_CONFLICT", "Report claim is missing");
+      verify(reader);
       allocate(commentId);
       acknowledged = commentId;
     },
@@ -106,7 +111,7 @@ async function deliver(host: Host, [key, revision, settingRevision]: Commit) {
     verify();
     const path = resolveIn(root, ".forge/state.sqlite", "refuse-all");
     state = new LocalState(path);
-    const reader = await state.open(false, host.signal);
+    reader = await state.open(false, host.signal);
     if (!reader) refuse("UNAVAILABLE", "Report tracker store is missing");
     verify(reader);
     const earlier = journal.reconcile(reader, target, issue);
@@ -127,7 +132,7 @@ async function deliver(host: Host, [key, revision, settingRevision]: Commit) {
     const options = { caller, context, ...(signal && { signal }) };
     const input = { id: issue, body };
     const result = await dispatch(pinned.catalog, op, input, options);
-    if (refusedTracker) return void fail("TRACKER_REFUSED");
+    if (refusal) return void fail(refusal);
     if (!result.ok && refused.test(result.error.code))
       return void fail("COMMENT_REFUSED");
     verify(reader);
@@ -147,7 +152,7 @@ async function deliver(host: Host, [key, revision, settingRevision]: Commit) {
         code: "DELIVERY_UNCERTAIN",
         ...(acknowledged && { commentId: acknowledged }),
       });
-    else fail("TRACKER_REFUSED");
+    else fail(refusal ?? "TRACKER_REFUSED");
   } finally {
     await Promise.all([state?.close(), pinned?.close()]);
   }
