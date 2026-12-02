@@ -671,6 +671,30 @@ test("a long whitespace-prefixed unfinished worktree value refuses linked checko
     );
   }));
 
+test("a long section header with an internal line separator refuses linked checkout authority", () =>
+  boxed((s) => {
+    const linked = worktree(s, false);
+    fs.appendFileSync(
+      join(s.root, ".git", "config"),
+      `\n[branch]${" ".repeat(64 * 1024)}x\u2028x\n`,
+    );
+    expect(refusal(() => cloudBinding(linked, s.home))).toEqual(
+      missingAuthority.error,
+    );
+  }));
+
+test("a long core setting with an internal line separator refuses linked checkout authority", () =>
+  boxed((s) => {
+    const linked = worktree(s, false);
+    fs.appendFileSync(
+      join(s.root, ".git", "config"),
+      `\n[core]\n\tworktree${" ".repeat(64 * 1024)}x\u2028x\n`,
+    );
+    expect(refusal(() => cloudBinding(linked, s.home))).toEqual(
+      missingAuthority.error,
+    );
+  }));
+
 test("only the Forge accounts Git include preserves checkout authority", () =>
   boxed((s) => {
     const linked = worktree(s, false);
