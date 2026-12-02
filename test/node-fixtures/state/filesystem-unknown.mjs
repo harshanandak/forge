@@ -3,6 +3,7 @@ import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createSqliteStore } from "../../../src/adapters/store-sqlite/index.ts";
+import { StateOwner } from "../../../src/core/state/index.ts";
 
 const work = realpathSync(mkdtempSync(join(tmpdir(), "forge-unknown-fs-")));
 try {
@@ -19,6 +20,7 @@ try {
       readOnly: false,
     });
     assert.equal(opened.ok, true);
+    new StateOwner(opened.handle.value, { now: () => 0 }).initialize();
     await opened.handle.close();
   }
 } finally {

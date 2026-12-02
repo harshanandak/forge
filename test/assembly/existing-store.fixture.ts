@@ -10,8 +10,7 @@ export const { LocalState } = (await import(
   new URL("../../dist/src/assembly/state.js", import.meta.url).href
 )) as typeof import("../../src/assembly/state.ts");
 export const human = { kind: "human", id: "h1" } as const;
-export const STORE = (s: { root: string }) =>
-  join(s.root, ".forge/state.sqlite");
+export const STORE = (s: fx.Sandbox) => join(s.root, ".forge/state.sqlite");
 export { fx };
 export async function rig(_setup: unknown) {
   const s = fx.sandbox();
