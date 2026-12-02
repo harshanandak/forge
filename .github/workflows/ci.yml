@@ -407,7 +407,9 @@ jobs:
             files=$(bun tools/ci/test-shards.ts test:unit "$SHARD" "${options[@]}" --list)
             if ! grep -Fq '"test/cloud/v3-capacity-admission.test.ts"' <<< "$files"; then exit 0; fi
           fi
-          echo "name=$GITHUB_JOB-$JOB_INDEX" >> "$GITHUB_OUTPUT"
+          tested_sha=$(git rev-parse HEAD)
+          echo "tested-sha=$tested_sha" >> "$GITHUB_OUTPUT"
+          echo "name=$GITHUB_JOB-$JOB_INDEX-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
       - name: Start Windows runner trace
         if: runner.os == 'Windows'
         continue-on-error: true
@@ -425,6 +427,7 @@ jobs:
           FORGE_CAPACITY_SHARD: ${{ matrix.shard || matrix.suite }}
           FORGE_CAPACITY_BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || github.sha }}
           FORGE_CAPACITY_HEAD: ${{ env.CI_HEAD }}
+          FORGE_CAPACITY_TESTED_SHA: ${{ steps.capacity-report.outputs.tested-sha }}
         run: ${{ matrix.shard && format('bun tools/ci/test-shards.ts test:unit {0} {1}', matrix.shard, matrix.node == '26' && '--node26' || '') || 'bun run test:unit' }} 2>&1 | tee -a "$RUNNER_TEMP/ci-tests.log"
       - name: Integration tests
         if: matrix.suite != 'pack'
@@ -448,6 +451,12 @@ jobs:
           bun -e '
             import { join } from "node:path";
             const { RUNNER_TEMP, FORGE_CAPACITY_REPORT, UNIT_RESULT } = process.env;
+            if (!RUNNER_TEMP || !FORGE_CAPACITY_REPORT) {
+              throw new Error("Invalid capacity report location");
+            }
+            if (/[^a-zA-Z0-9_-]/.test(FORGE_CAPACITY_REPORT)) {
+              throw new Error("Invalid capacity report name");
+            }
             const file = Bun.file(join(RUNNER_TEMP, `v3-capacity-${FORGE_CAPACITY_REPORT}.json`));
             if (await file.exists()) {
               const report = await file.json();

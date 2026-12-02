@@ -703,6 +703,9 @@ afterAll(() => {
   const { RUNNER_TEMP, FORGE_CAPACITY_REPORT, FORGE_CAPACITY_SHARD } =
     process.env;
   if (!RUNNER_TEMP || !FORGE_CAPACITY_REPORT) return;
+  if (/[^a-zA-Z0-9_-]/.test(FORGE_CAPACITY_REPORT)) {
+    throw new Error("Invalid capacity report name");
+  }
   const largest = operations.reduce<(typeof operations)[number] | null>(
     (prior, sample) =>
       !prior || sample.heapSampleMax > prior.heapSampleMax ? sample : prior,
@@ -715,7 +718,9 @@ afterAll(() => {
       status: "pending",
       baseSha: process.env.FORGE_CAPACITY_BASE,
       headSha: process.env.FORGE_CAPACITY_HEAD,
+      testedSha: process.env.FORGE_CAPACITY_TESTED_SHA,
       run: process.env.GITHUB_RUN_ID,
+      runAttempt: process.env.GITHUB_RUN_ATTEMPT,
       job: process.env.GITHUB_JOB,
       shard: FORGE_CAPACITY_SHARD,
       platform: process.platform,

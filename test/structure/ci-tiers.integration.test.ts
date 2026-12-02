@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
-import { test } from "bun:test";
+import { setDefaultTimeout, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parse } from "yaml";
+
+setDefaultTimeout(1_000);
 
 type Step = {
   name?: string;
