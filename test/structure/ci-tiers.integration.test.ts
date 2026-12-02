@@ -52,7 +52,8 @@ const gateStep = gate.steps[0]!;
 const quickTier = "needs.changes.outputs.tier == 'quick'";
 const outsideQuick = "needs.changes.outputs.tier != 'quick'";
 const fullScope = "needs.changes.outputs.scope == 'full'";
-const outsideSchedule = "github.event_name != 'schedule'";
+const fullEvent =
+  "github.event_name == 'push' || github.event_name == 'schedule'";
 
 const packageJson = JSON.parse(
   readFileSync(new URL("../../package.json", import.meta.url), "utf8"),
@@ -352,12 +353,28 @@ test("CI_HEAD uses the queued commit and Speed compares its base", () => {
     workflow.env.CI_HEAD,
     "${{ github.event.pull_request.head.sha || github.sha }}",
   );
-  const base = jobs.speed?.steps.find(
-    (step) => step.id === "speed-base-checkout",
+  const steps = jobs.speed!.steps;
+  assert.deepEqual(jobs["speed-windows"]?.steps, steps);
+  const checkout = steps.find((step) =>
+    step.uses?.startsWith("actions/checkout@"),
+  );
+  assert.deepEqual(checkout?.with, {
+    "fetch-depth": "${{ github.event_name == 'schedule' && 2 || 1 }}",
+  });
+  const base = steps.find((step) => step.id === "speed-base-checkout");
+  const scheduledBase = steps[steps.indexOf(base!) - 1];
+  assert.equal(scheduledBase?.id, "speed-schedule-base");
+  assert.equal(scheduledBase?.if, "github.event_name == 'schedule'");
+  assert.equal(
+    scheduledBase?.run?.trim(),
+    [
+      "base=$(git rev-parse --verify HEAD^1)",
+      'echo "sha=$base" >> "$GITHUB_OUTPUT"',
+    ].join("\n"),
   );
   assert.equal(
     base?.with?.ref,
-    "${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}",
+    "${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || steps.speed-schedule-base.outputs.sha }}",
   );
 }, 1_000);
 
@@ -399,7 +416,7 @@ test("CI restores Bun's package cache before each job's first install", () => {
 test("Quick runs structure, lint, format and typecheck", () => {
   const structure = jobs.structure!;
   assert.equal(structure.needs, "changes");
-  assert.equal(structure.if, outsideSchedule);
+  assert.equal(structure.if, undefined);
   assert.equal(
     structure.name,
     `\${{ ${quickTier} && 'Quick' || 'Structure guards' }}`,
@@ -416,26 +433,43 @@ test("Quick runs structure, lint, format and typecheck", () => {
 }, 1_000);
 
 test("Heavy jobs wait for Changes and skip Quick", () => {
-  const scoped = `${outsideSchedule} && ${fullScope}`;
-  const guard = `${outsideSchedule} && (github.event_name != 'pull_request' || needs.changes.outputs.comment_guard == 'true')`;
+  const guard =
+    "(github.event_name != 'pull_request' || needs.changes.outputs.comment_guard == 'true')";
   for (const [id, predicate] of Object.entries({
     "pr-title": "github.event_name == 'pull_request'",
-    static: outsideSchedule,
+    static: undefined,
     pack: fullScope,
-    speed: scoped,
+    speed: fullScope,
     "comment-guard": guard,
-    verify: scoped,
+    verify: fullScope,
   })) {
     assert.deepEqual(
       jobs[id]?.needs,
       id === "verify" ? ["changes", "pack"] : "changes",
       id,
     );
-    assert.equal(jobs[id]?.if, `${predicate} && ${outsideQuick}`, id);
+    assert.equal(
+      jobs[id]?.if,
+      [predicate, outsideQuick].filter(Boolean).join(" && "),
+      id,
+    );
   }
   const otherJobs = Object.keys(jobs).filter((id) => id !== "ci-gate");
   assert.equal(gate.if, "always()");
   assert.deepEqual([...(gate.needs ?? [])].sort(), otherJobs.sort());
+  assert.deepEqual(
+    Object.fromEntries(
+      Object.entries(gateStep.env ?? {}).filter(([, value]) =>
+        value.endsWith(".result }}"),
+      ),
+    ),
+    Object.fromEntries(
+      otherJobs.map((id) => [
+        id.toUpperCase().replaceAll("-", "_"),
+        `\${{ needs.${id}.result }}`,
+      ]),
+    ),
+  );
 }, 1_000);
 
 test("CI pins the exact verification matrices and their event policy", () => {
@@ -477,18 +511,15 @@ test("CI pins the exact verification matrices and their event policy", () => {
   assert.deepEqual(jobs["speed-windows"]?.strategy?.matrix, {
     os: ["windows-latest"],
   });
-  assert.equal(
-    jobs["verify-node26"]?.if,
-    "github.event_name == 'push' || github.event_name == 'schedule'",
-  );
-  const pushOnly = "github.event_name == 'push'";
+  assert.equal(jobs["verify-node26"]?.if, fullEvent);
+  assert.equal(jobs["verify-node26"]?.needs, "pack");
   for (const [id, needs, predicate] of [
     [
       "verify-main",
       ["changes", "pack"],
-      `${pushOnly} || (github.event_name == 'pull_request' && ${fullScope} && ${outsideQuick})`,
+      `${fullEvent} || (github.event_name == 'pull_request' && ${fullScope} && ${outsideQuick})`,
     ],
-    ["speed-windows", "changes", pushOnly],
+    ["speed-windows", "changes", fullEvent],
   ] as const) {
     assert.equal(jobs[id]?.if, predicate, id);
     assert.deepEqual(jobs[id]?.needs, needs, id);
@@ -515,7 +546,6 @@ const ready = `${readyFull} COMMENT_GUARD`;
 const draft = { DRAFT: "true", TIER: "quick" };
 const full = { DRAFT: "", TIER: "full" };
 const push = `CHANGES STRUCTURE STATIC PACK SPEED SPEED_WINDOWS VERIFY VERIFY_MAIN VERIFY_NODE26 COMMENT_GUARD ${windowsProof}`;
-const schedule = `CHANGES PACK VERIFY_NODE26 ${windowsProof}`;
 const mergeGroup = { EVENT: "merge_group", DRAFT: "", GUARD_CHANGED: "false" };
 const mergeGroupFull = `CHANGES STRUCTURE STATIC PACK SPEED VERIFY COMMENT_GUARD ${windowsProof}`;
 
@@ -579,29 +609,34 @@ for (const scope of ["docs", "full"]) {
 
 for (const [event, passed] of Object.entries({
   push,
-  schedule,
+  schedule: push,
 })) {
-  test(`${event} CI Gate passes with its existing jobs`, () => {
+  test(`${event} CI Gate passes with the full tier`, () => {
     const result = evaluateGate(passed, { ...full, EVENT: event });
     assert.equal(result.exit, 0, result.log);
   }, 10_000);
 }
 
 const expectedJobs: [string, string, Record<string, string>][] = [
-  ["draft push", `CHANGES STRUCTURE ${windowsProof}`, draft],
+  ["draft PR", `CHANGES STRUCTURE ${windowsProof}`, draft],
   ["ready code PR", ready, {}],
+  ["ready code PR without admission", readyFull, { GUARD_CHANGED: "false" }],
+  [
+    "docs-only PR with admission",
+    `${readyDocs} COMMENT_GUARD`,
+    { SCOPE: "docs" },
+  ],
   ["docs-only PR", readyDocs, { SCOPE: "docs", GUARD_CHANGED: "false" }],
   ["push to main", push, { ...full, EVENT: "push" }],
-  ["schedule", schedule, { ...full, EVENT: "schedule" }],
+  ["schedule", push, { ...full, EVENT: "schedule" }],
   ["merge group code", mergeGroupFull, mergeGroup],
 ];
 for (const [event, passed, env] of expectedJobs) {
-  for (const key of passed.split(" ")) {
+  const required = passed.split(" ");
+  for (const key of required) {
     const name = key.toLowerCase().replaceAll("_", "-");
-    test(`${event} CI Gate rejects skipped or missing ${name}`, () => {
-      for (const outcome of env.EVENT === "merge_group"
-        ? ["skipped", "", "failure", "cancelled"]
-        : ["skipped", ""]) {
+    test(`${event} CI Gate requires success from ${name}`, () => {
+      for (const outcome of ["skipped", "", "failure", "cancelled"]) {
         const result = evaluateGate(passed, { ...env, [key]: outcome });
         const diagnostic = `${name} finished as '${outcome}', expected 'success'`;
         assert.ok(result.log.includes(diagnostic), diagnostic);
@@ -609,15 +644,10 @@ for (const [event, passed, env] of expectedJobs) {
       }
     }, 10_000);
   }
-  if (event === "push to main") continue;
-  const skipped =
-    env.EVENT === "merge_group"
-      ? ["PR_TITLE", "SPEED_WINDOWS", "VERIFY_MAIN", "VERIFY_NODE26"]
-      : event === "ready code PR"
-        ? ["SPEED_WINDOWS"]
-        : ["SPEED_WINDOWS", "VERIFY_MAIN"];
-  for (const key of skipped) {
-    const name = key.toLowerCase().replace("_", "-");
+  for (const key of resultKeys
+    .split(" ")
+    .filter((job) => !required.includes(job))) {
+    const name = key.toLowerCase().replaceAll("_", "-");
     test(`${event} CI Gate refuses unexpected success from ${name}`, () => {
       const result = evaluateGate(passed, { ...env, [key]: "success" });
       const diagnostic = `${name} finished as 'success', expected 'skipped'`;
@@ -646,6 +676,11 @@ const failures: [string, Record<string, string>, string][] = [
     "unexpected scope",
   ],
   ["unknown scope", { SCOPE: "other" }, "unexpected scope"],
+  [
+    "schedule docs",
+    { ...full, EVENT: "schedule", SCOPE: "docs" },
+    "unexpected scope",
+  ],
   ["push docs", { ...full, EVENT: "push", SCOPE: "docs" }, "unexpected scope"],
   [
     "malformed guard selection",
