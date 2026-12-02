@@ -424,8 +424,8 @@ async function assemble(
     stateRoot,
     beforeProjectWrite,
     (owner) => {
-      verifyProjectOwner(owner, manifestRoot);
       tracker?.(owner);
+      verifyProjectOwner(owner, manifestRoot);
     },
   );
   let trustActor: Actor | undefined;

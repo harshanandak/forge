@@ -44,6 +44,7 @@ import type {
 } from "../../ports/store.ts";
 import { assertFilesystem } from "../../core/state/fs-class.ts";
 import { ForgeFailure } from "../../contract/failure.ts";
+import { NewerStoreError } from "../../core/state/migrations.ts";
 import type { PrivateFileGuard } from "./private-files.ts";
 
 interface Binding {
@@ -901,7 +902,8 @@ export function createSqliteStore(
       } catch (error) {
         if (pinned !== undefined) closeSync(pinned);
         binding?.close();
-        if (error instanceof ForgeFailure) throw error;
+        if (error instanceof ForgeFailure || error instanceof NewerStoreError)
+          throw error;
         return {
           ok: false,
           unavailable: {
