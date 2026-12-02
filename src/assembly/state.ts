@@ -28,10 +28,25 @@ import { ForgeFailure } from "../contract/failure.ts";
 import type { Unavailable } from "../generated/types.ts";
 
 let security: PrivateFileGuard | undefined;
+let deviceSecurity: PrivateFileGuard | undefined;
+let strictDeviceSecurity: PrivateFileGuard | undefined;
 function storeSecurity(): PrivateFileGuard | undefined {
   if (process.platform === "win32")
     security ??= privateFileGuard(windowsPrivateFiles());
   return security;
+}
+function deviceStoreSecurity(
+  verifyOnly: boolean,
+): PrivateFileGuard | undefined {
+  if (process.platform !== "win32") return undefined;
+  if (verifyOnly)
+    return (strictDeviceSecurity ??= privateFileGuard(windowsPrivateFiles(), {
+      requireOwner: "current",
+      verifyOnly: true,
+    }));
+  return (deviceSecurity ??= privateFileGuard(windowsPrivateFiles(), {
+    requireOwner: "current",
+  }));
 }
 const sqliteStore: StorePort = {
   open(options) {
@@ -79,6 +94,7 @@ export class LocalState {
   readonly #queue = new Set<() => void>();
   #closed = false;
   #deviceRecords = false;
+  #strictDeviceRead = false;
   #initializing = false;
   constructor(
     path: string,
@@ -97,9 +113,10 @@ export class LocalState {
     this.#beforeWrite = beforeWrite;
     this.#verifyOwner = verifyOwner;
   }
-  static deviceRecords(root: string): LocalState {
+  static deviceRecords(root: string, strictRead = false): LocalState {
     const state = new LocalState(join(root, "records.sqlite"));
     state.#deviceRecords = true;
+    state.#strictDeviceRead = strictRead;
     return state;
   }
   #resolveProjectPath(): void {
@@ -224,7 +241,13 @@ export class LocalState {
     const clock = { now: () => Date.now() };
     let result: Awaited<ReturnType<StorePort["open"]>> | undefined;
     if (this.#deviceRecords) {
-      result = await openDeviceRecordStore(this.#path, !write, storeSecurity);
+      const strictRead = !write && this.#strictDeviceRead;
+      result = await openDeviceRecordStore(
+        this.#path,
+        !write,
+        () => deviceStoreSecurity(strictRead),
+        strictRead,
+      );
       if (!result) return undefined;
     } else {
       const existingOnly = existsSync(this.#path);

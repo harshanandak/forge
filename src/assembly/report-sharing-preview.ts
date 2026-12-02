@@ -1,8 +1,15 @@
-import { publicLine } from "../../field-reports/src/contract.ts";
+import {
+  eligibleClosedDay,
+  publicLine,
+} from "../../field-reports/src/contract.ts";
 import { buildFieldReportBatch } from "../blocks/report/export.ts";
 import type { StateOwner } from "../core/state/index.ts";
 import { sharingSnapshot } from "./report-sharing-observations.ts";
-import { SHARING_POLICY_VERSION, sharingTimestamp } from "./report-sharing.ts";
+import {
+  SHARING_NAMESPACE,
+  SHARING_POLICY_VERSION,
+  sharingTimestamp,
+} from "./report-sharing.ts";
 
 const EMPTY_PREVIEW = { body: null, byteCount: 0, example: publicLine("bug") };
 
@@ -27,7 +34,7 @@ export async function readSharing(
       nextEligibleAttempt: null,
     };
   if (reason !== "ready") return EMPTY_PREVIEW;
-  const oldest = days.find((entry) => entry.day < day && entry.day >= day - 7);
+  const oldest = days.find((entry) => eligibleClosedDay(entry.day, day));
   if (!oldest) return EMPTY_PREVIEW;
   try {
     const { body } = await buildFieldReportBatch(
@@ -38,7 +45,9 @@ export async function readSharing(
       },
       now,
     );
-    return { body, byteCount: Buffer.byteLength(body) };
+    return owner?.get(SHARING_NAMESPACE, "policy")?.revision === revision
+      ? { body, byteCount: Buffer.byteLength(body) }
+      : EMPTY_PREVIEW;
   } catch {
     return EMPTY_PREVIEW;
   }

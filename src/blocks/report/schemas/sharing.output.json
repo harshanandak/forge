@@ -14,7 +14,9 @@
     "enabled": { "type": "boolean" },
     "revision": { "type": "integer", "minimum": 0 },
     "policyVersion": { "const": 1 },
-    "reason": { "enum": ["off", "do-not-track", "clock", "ready"] },
+    "reason": {
+      "enum": ["off", "do-not-track", "clock", "invalid-pending", "ready"]
+    },
     "lastSuccessfulBatchDay": { "type": ["string", "null"] },
     "nextEligibleAttempt": { "type": ["string", "null"] }
   }

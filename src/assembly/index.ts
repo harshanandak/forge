@@ -100,7 +100,7 @@ import {
   reportSharingOperation,
 } from "./reports.ts";
 import { prepareReportSharing, type ShareInput } from "./report-sharing.ts";
-import { observeSharing } from "./report-sharing-observations.ts";
+import { sharingObserver } from "./report-sharing-observations.ts";
 import { readSharing } from "./report-sharing-preview.ts";
 import {
   prepareReportSettings,
@@ -460,8 +460,15 @@ async function assemble(
     typedConfirmation(op, ask);
   async function openApproval(
     request: Parameters<Assembly["catalog"]["invoke"]>[0],
+    privateFailure = false,
   ) {
-    const owner = (await trustState.open(true))!;
+    const owner = (await trustState.open(true).catch((error: unknown) => {
+      if (!privateFailure) throw error;
+      refuse(
+        error instanceof ForgeFailure ? error.error.code : "INTERNAL",
+        "Report sharing approval storage is unavailable.",
+      );
+    }))!;
     const input = request.input as Record<string, unknown>;
     return {
       input,
@@ -507,8 +514,9 @@ async function assemble(
     displayAsk: string,
     relayedOnly = false,
     expectedQuote?: string,
+    privateFailure = false,
   ) {
-    const { direct, input } = await openApproval(request);
+    const { direct, input } = await openApproval(request, privateFailure);
     checkCancellation(signal);
     let warning: string | undefined;
     if (input.approval === undefined && !relayedOnly) {
@@ -2680,18 +2688,18 @@ async function assemble(
                   clients[binding.slot] = {
                     host: {
                       sharing: async () => {
-                        const reader = await deviceState.acquire(
-                          false,
-                          scope.signal,
+                        const state = LocalState.deviceRecords(
+                          deviceRoot,
+                          true,
                         );
                         try {
                           return await readSharing(
-                            reader.value,
+                            await state.open(false, scope.signal),
                             env.DO_NOT_TRACK,
                             sharing === "report.preview",
                           );
                         } finally {
-                          await reader.close();
+                          await state.close();
                         }
                       },
                     },
@@ -2939,8 +2947,7 @@ async function assemble(
                     host: owner
                       ? {
                           ...host,
-                          observe: observeSharing.bind(
-                            undefined,
+                          observe: sharingObserver(
                             owner,
                             env.DO_NOT_TRACK,
                             host,
@@ -3149,6 +3156,7 @@ async function assemble(
             ask,
             true,
             affirmative,
+            sharingWrite,
           );
           reportConfiguration = {
             host: {

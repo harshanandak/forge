@@ -1,5 +1,11 @@
 import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
-import { existsSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { decodeFieldReportBatch } from "../../../field-reports/src/contract.ts";
 import { dispatch } from "../../../src/surface/dispatch.ts";
@@ -22,6 +28,8 @@ type Cli = Awaited<ReturnType<typeof open>>["cli"];
 const sharing = "~builtin/forge-report-sharing-v1";
 const dayMs = 86_400_000;
 const start = Date.UTC(2026, 11, 1);
+const built = "../../../dist/src/";
+const actor = { kind: "human", id: "fixture" } as const;
 const markers = [
   "fixture-secret-value",
   "/home/albatross-observation/private.txt",
@@ -60,6 +68,164 @@ async function payload(preview: Record<string, unknown>, now: number) {
   expect(body).toBe(encoded.body);
   return encoded.batch;
 }
+
+test("a filing committed before re-enabling stays out of the new consent revision", async () => {
+  using f = reportFixture();
+  const { StateOwner } = (await import(
+    built + "core/state/index.js"
+  )) as typeof import("../../../src/core/state/index.ts");
+  await f.withAssembly(async ({ cli, call }) => {
+    await consent(cli, "on");
+    const enabled = await rows(f);
+    await consent(cli, "off");
+    await withDeviceReportState(f.device, async (state) => {
+      const writer = (await state.open(true))!;
+      const original = StateOwner.prototype.put;
+      let committed = false;
+      const primary = spyOn(StateOwner.prototype, "put").mockImplementation(
+        function (this: InstanceType<typeof StateOwner>, ...args) {
+          const written = original.apply(this, args);
+          if (args[0] === namespace && !committed) {
+            committed = true;
+            writer.putMany(
+              sharing,
+              enabled
+                .filter(({ key }) => key !== "pending")
+                .map(({ key, value }) => ({
+                  key,
+                  value,
+                  expectRevision: writer.get(sharing, key)!.revision,
+                })),
+              actor,
+            );
+          }
+          return written;
+        },
+      );
+      try {
+        expect(ok(await call("report.create", { message })).count).toBe(1);
+        expect(committed).toBe(true);
+        expect(writer.get(sharing, "pending")?.value ?? null).toBeNull();
+      } finally {
+        primary.mockRestore();
+      }
+    });
+    expect(ok(await call("report.create", { message })).count).toBe(2);
+    expect(
+      (await rows(f)).find(({ key }) => key === "pending")?.value,
+    ).toBeArray();
+  });
+});
+
+test("preview discards its serialized payload if consent is revoked while the digest is pending", async () => {
+  using f = reportFixture();
+  const clock = spyOn(Date, "now").mockReturnValue(start);
+  try {
+    await f.withAssembly(async ({ cli, call }) => {
+      await consent(cli, "on");
+      expect(ok(await call("report.create", { message })).count).toBe(1);
+      clock.mockReturnValue(start + dayMs);
+      expect(
+        (await payload(ok(await call("report.preview", {})), Date.now()))
+          .reports,
+      ).toHaveLength(1);
+      const approval = approvalReply((await share(cli, "off")).envelope);
+      const original = crypto.subtle.digest.bind(crypto.subtle);
+      const digest = spyOn(crypto.subtle, "digest").mockImplementationOnce(
+        async (...args) => {
+          expect(ok((await share(cli, "off", approval)).envelope).enabled).toBe(
+            false,
+          );
+          return original(...args);
+        },
+      );
+      try {
+        expect(ok(await call("report.preview", {}))).toMatchObject({
+          body: null,
+          byteCount: 0,
+        });
+        expect(digest).toHaveBeenCalledTimes(1);
+      } finally {
+        digest.mockRestore();
+      }
+    });
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+test("approval-store I/O failures keep the error code and redact path-bearing diagnostics", async () => {
+  using f = reportFixture();
+  const { LocalState, StateUnavailable } = (await import(
+    built + "assembly/state.js"
+  )) as typeof import("../../../src/assembly/state.ts");
+  const path = join(f.device, "trust.sqlite");
+  await f.withAssembly(async ({ cli }) => {
+    const open = spyOn(LocalState.prototype, "open").mockRejectedValueOnce(
+      new StateUnavailable({
+        kind: "unavailable",
+        reason: `Private ACL verification failed for ${path}.`,
+        remedy: "Check the device directory.",
+      }),
+    );
+    try {
+      const reply = await share(cli, "on");
+      expect(reply.envelope).toMatchObject({
+        ok: false,
+        error: {
+          code: "UNAVAILABLE",
+          message: "Report sharing approval storage is unavailable.",
+        },
+      });
+      expect(JSON.stringify(reply).includes("trust.sqlite")).toBe(false);
+      expect(open).toHaveBeenCalledTimes(1);
+    } finally {
+      open.mockRestore();
+    }
+  });
+});
+
+test.skipIf(process.platform === "win32")(
+  "sharing status and preview refuse loose device-store permissions without changing modes",
+  async () => {
+    using f = reportFixture();
+    const records = join(f.device, "records.sqlite");
+    await f.withAssembly(async ({ call }) => {
+      expect(ok(await call("report.create", { message })).count).toBe(1);
+      for (const [path, mode, restored] of [
+        [f.device, 0o755, 0o700],
+        [records, 0o644, 0o600],
+      ] as const) {
+        chmodSync(path, mode);
+        try {
+          for (const op of ["report.sharing", "report.preview"]) {
+            const refused = await call(op, {});
+            expect(refused).toMatchObject({
+              ok: false,
+              error: { code: "UNAVAILABLE" },
+            });
+            expect(JSON.stringify(refused).includes("records.sqlite")).toBe(
+              false,
+            );
+            expect(statSync(path).mode & 0o777).toBe(mode);
+          }
+        } finally {
+          chmodSync(path, restored);
+        }
+      }
+      expect(ok(await call("report.preview", {})).body).toBeNull();
+    });
+  },
+);
+
+test("preview documentation identifies the envelope field to extract for canonical bytes", () => {
+  const readme = readFileSync(
+    new URL("../../../src/blocks/report/README.md", import.meta.url),
+    "utf8",
+  );
+  expect(readme).toContain("`result.body`");
+  expect(readme).toContain("without a trailing newline");
+});
 
 test("fresh sharing reads are off, write-free, and show only an example", async () => {
   using f = reportFixture();
