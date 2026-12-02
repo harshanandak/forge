@@ -4,6 +4,7 @@ import { basename, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type * as State from "../../../src/core/state/index.ts";
 import { record } from "../../../src/surface/dispatch.ts";
+import { createMcpHandlers } from "../../../src/surface/mcp.ts";
 import { version } from "../../../src/version.ts";
 import { bundleKey, latest, savedReport, setLevel } from "./debug-fixtures.ts";
 import { reportFixture, withDeviceReportState } from "./fixtures.ts";
@@ -97,6 +98,56 @@ test("R3 approved debug saves a versioned bundle beside each revision", async ()
   expect(off.row?.revision).toBe(3);
   expect(latest(off)).toEqual(beforeOff);
   expect(off.events).toHaveLength(5);
+});
+
+test("R4 redacts underscore-leading paths from the occurrence, bundle, events and replies", async () => {
+  using f = reportFixture();
+  const path = "_privateFixture/log.txt";
+  const message = `Cannot open ${path}`;
+  const redacted = "Cannot open [redacted]";
+  const key = keyFor(redacted);
+  writeFileSync(
+    f.config,
+    JSON.stringify({
+      schemaVersion: "forge.config/1",
+      blocks: {},
+      mcp: { expose: ["report.create"] },
+    }),
+  );
+  await f.withAssembly(async ({ assembly, cli, options }) => {
+    await setLevel(cli, "debug");
+    const cliReply = await cli(["report", "create", message]);
+    const handlers = createMcpHandlers(
+      assembly.mcpCatalog,
+      assembly.exposure,
+      options,
+    );
+    const mcpReply = await handlers.callTool("report_create", { message });
+    const first = ok(cliReply.envelope);
+    expect(mcpReply).toMatchObject({
+      ok: true,
+      result: { fingerprint: first.fingerprint, count: 2 },
+    });
+    const saved = await savedReport(f, String(first.fingerprint));
+    expect(saved.rows).toHaveLength(2);
+    expect(saved.events).toHaveLength(4);
+    expect(
+      JSON.stringify([saved.rows, saved.events]),
+      "R4 persisted report records redact the underscore-leading path",
+    ).not.toContain(path);
+    expect(first.fingerprint).toBe(key);
+    expect(saved.row).toMatchObject({
+      revision: 2,
+      value: { fingerprint: key, summary: redacted },
+    });
+    expect(latest(saved, key)).toMatchObject({
+      revision: 2,
+      value: { fingerprint: key, summary: redacted },
+    });
+    for (const event of saved.events)
+      expect(event.data).toMatchObject({ fingerprint: key, summary: redacted });
+    expect(JSON.stringify([cliReply, mcpReply])).not.toContain(path);
+  });
 });
 
 test("R4 stores only the allowlisted, redacted bundle fields and clips the summary by code points", async () => {
@@ -276,6 +327,97 @@ test("R3 corrupt prior occurrence leaves the occurrence and latest bundle untouc
   });
   expect(await savedReport(f)).toEqual(before);
 });
+
+test.each(["lookup", "transaction", "acknowledgement"] as const)(
+  "R3 preserves filing through a bundle %s failure",
+  async (fault) => {
+    using f = reportFixture();
+    await f.withAssembly(async ({ cli }) => {
+      await setLevel(cli, "debug");
+      expect(
+        ok((await cli(["report", "create", summary])).envelope).count,
+      ).toBe(1);
+    });
+    const before = await savedReport(f);
+    expect(latest(before)).toMatchObject({ revision: 1 });
+    const module = pathToFileURL(
+      resolve(import.meta.dirname, "../../../dist/src/core/state/index.js"),
+    );
+    const { StateOwner } = (await import(module.href)) as typeof State;
+    const get = Reflect.get(StateOwner.prototype, "get");
+    const putMany = Reflect.get(StateOwner.prototype, "putMany");
+    const failure = new Error("Injected bundle-only failure");
+    const key = bundleKey(fingerprint);
+    let injections = 0;
+    let rolledBack: unknown;
+    StateOwner.prototype.get = function (ns, requested) {
+      if (fault === "lookup" && ns === namespace && requested === key) {
+        injections++;
+        throw failure;
+      }
+      return get.call(this, ns, requested);
+    };
+    StateOwner.prototype.putMany = function (ns, entries, actor, options) {
+      if (ns !== namespace || !entries.some((entry) => entry.key === key))
+        return putMany.call(this, ns, entries, actor, options);
+      if (fault === "transaction") {
+        try {
+          return putMany.call(this, ns, entries, actor, {
+            ...options,
+            admit: (records, events) => {
+              options?.admit?.(records, events);
+              injections++;
+              throw failure;
+            },
+          });
+        } catch (error) {
+          rolledBack = get.call(this, ns, fingerprint);
+          throw error;
+        }
+      }
+      const written = putMany.call(this, ns, entries, actor, options);
+      if (fault === "acknowledgement") {
+        injections++;
+        throw failure;
+      }
+      return written;
+    };
+    try {
+      await f.withAssembly(async ({ cli }) => {
+        const result = await cli(["report", "create", summary]);
+        expect(injections).toBe(1);
+        if (fault === "transaction") expect(rolledBack).toEqual(before.row);
+        expect(
+          result.envelope,
+          "R3 filing succeeds despite bundle-only failure",
+        ).toMatchObject({
+          ok: true,
+          result: { fingerprint, count: 2, promotion: "unpromoted" },
+        });
+      });
+    } finally {
+      StateOwner.prototype.get = get;
+      StateOwner.prototype.putMany = putMany;
+    }
+    const after = await savedReport(f);
+    expect(after.row).toMatchObject({ revision: 2, value: { count: 2 } });
+    const occurrenceEvents = after.events.filter(
+      (event) => event.key === fingerprint,
+    );
+    expect(occurrenceEvents.map((event) => event.revision)).toEqual([1, 2]);
+    if (fault === "acknowledgement") {
+      expect(latest(after)).toMatchObject({ revision: 2 });
+      expect(after.events).toHaveLength(4);
+    } else {
+      expect(latest(after)).toEqual(latest(before));
+      expect(after.events.slice(0, -1)).toEqual([...before.events]);
+      expect(after.events.at(-1)).toMatchObject({
+        key: fingerprint,
+        revision: 2,
+      });
+    }
+  },
+);
 
 test("R3 a stale bundle revision rolls back its occurrence update before core fallback", async () => {
   using f = reportFixture();

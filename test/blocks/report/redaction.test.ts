@@ -30,6 +30,7 @@ test("FR-REDACT1 strips absolute, relative, drive, UNC, home and URI paths", () 
     "/private/PosixFixture/output",
     "./RelativeFixture/output",
     "NestedFixture/src/file.txt",
+    "_privateFixture/log.txt",
     String.raw`C:\DriveFixture\output`,
     String.raw`\\UncFixture\share\output`,
     "~/HomeFixture/output",

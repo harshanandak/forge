@@ -47,6 +47,7 @@ test.each([
   ["Run build>/var/lib/PrivateFixture/output.log", "Run build>[redacted]"],
   ["Open |/var/lib/PrivateFixture/output.log", "Open |[redacted]"],
   ["Cannot open Jane  Doe settings", "Cannot open [redacted] settings"],
+  ["Cannot open _privateFixture/log.txt", "Cannot open [redacted]"],
   ["Deploy --password Alpha,PrivateTail= now", "Deploy [redacted] now"],
   ["Bearer Alpha;PrivateTail= done", "[redacted] done"],
 ])("stores and hashes the exact redacted text for %j", (message, safe) => {
