@@ -124,10 +124,8 @@ Leave secrets, project names, and file contents out of your report.
 
 Report filing works outside a Forge project. To expose it to an MCP client,
 add `report.create` to `mcp.expose` in the project's Forge configuration.
-Local is the default. With the owner's approval, `forge report configure --level debug`
-enables diagnostic bundles. Read them with `forge report show <fingerprint> --bundle`.
-An approved `--level local` turns capture off. See the [report guide](src/blocks/report/README.md)
-for local tracker setup, MCP exposure and privacy limits.
+Read saved diagnostic bundles with `forge report show <fingerprint> --bundle`.
+See the [report guide](src/blocks/report/README.md) for owner opt-in and the off switch.
 
 ## MCP
 

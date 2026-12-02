@@ -35,8 +35,6 @@ import {
   type RuntimeOptions,
 } from "../core/runtime/index.ts";
 import { nodeRunIsolation } from "../adapters/node-runtime/isolation.ts";
-import { showReport } from "../blocks/report/show.ts";
-import type { ReportShowInput } from "../blocks/report/types.ts";
 import { saveReportBundle } from "./report-debug.ts";
 import { postReport, type TrackerGuard } from "./report-tracker.ts";
 import { localForgeCommand } from "../adapters/node-runtime/catalog.ts";
@@ -116,6 +114,7 @@ import {
   createProcessPort,
   immediateProcessAbort,
   proveAdvisoryGit,
+  hostRuntimeVersions,
 } from "../adapters/process/index.ts";
 import {
   blockCapture,
@@ -2877,8 +2876,13 @@ async function assemble(
                 leases.push(lease);
                 const owner = lease.value;
                 if (showing) {
-                  const input = request.input as ReportShowInput;
-                  const show = () => showReport(owner, namespace!, input);
+                  const { showReport } =
+                    await import("../blocks/report/show.ts");
+                  const input = request.input as Parameters<
+                    typeof showReport
+                  >[2];
+                  const keys = Object.keys(hostRuntimeVersions());
+                  const show = () => showReport(owner, namespace!, input, keys);
                   clients[binding.slot] = { host: { show } };
                   continue;
                 }

@@ -8,7 +8,6 @@ import {
   renderReportBundle,
   UNAVAILABLE,
 } from "./bundle.ts";
-import type { ReportShowInput } from "./types.ts";
 
 const positive = (n: unknown): n is number =>
   typeof n === "number" && Number.isSafeInteger(n) && n > 0;
@@ -39,6 +38,7 @@ function reportFields(value: unknown, fingerprint: string) {
 function validBundle(
   value: unknown,
   fingerprint: string,
+  runtimeKeys: readonly string[],
 ): value is Parameters<typeof renderReportBundle>[0] {
   const bundle = record(value);
   if (!bundle) return false;
@@ -53,16 +53,22 @@ function validBundle(
     ...fixed
   } = bundle;
   const runtime = record(build);
-  if (!runtime || Object.keys(runtime).length !== 4) return false;
+  if (!runtime || Object.keys(runtime).length !== runtimeKeys.length + 2)
+    return false;
   return (
     positive(revision) &&
     positive(count) &&
     validSummary(summary) &&
     validateTimestamp(capturedAt).ok &&
     (command === COMMAND || command === COMMAND + " --kind [input redacted]") &&
-    [runtime.forge, runtime.node, runtime.bun].every(
-      (v) => typeof v === "string" && v.length <= 64 && RELEASE.test(v),
-    ) &&
+    ["forge", ...runtimeKeys].every((key) => {
+      const version = runtime[key];
+      return (
+        typeof version === "string" &&
+        version.length <= 64 &&
+        RELEASE.test(version)
+      );
+    }) &&
     typeof runtime.sha === "string" &&
     SHA.test(runtime.sha) &&
     (project === UNAVAILABLE || project === "[redacted]") &&
@@ -102,7 +108,8 @@ function posting(
 export function showReport(
   owner: StateOwner | undefined,
   ns: string,
-  { fingerprint, bundle: requested }: ReportShowInput,
+  { fingerprint, bundle: requested }: { fingerprint: string; bundle?: boolean },
+  runtimeKeys: readonly string[],
 ): object {
   const read = (key: string, limit: number, message: string) => {
     try {
@@ -123,7 +130,7 @@ export function showReport(
   if (!diagnostic) return { report, bundle: null, unavailable: "no-bundle" };
   const bundle = diagnostic.value;
   if (
-    !validBundle(bundle, fingerprint) ||
+    !validBundle(bundle, fingerprint, runtimeKeys) ||
     bundle.revision > saved.revision ||
     bundle.count > report.count
   )

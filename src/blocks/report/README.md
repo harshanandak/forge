@@ -60,7 +60,6 @@ and delivery. MCP requires explicit exposure and write access.
 The next debug occurrence can post to the approved local issue. Filing succeeds
 independently. Later filings can verify a lost acknowledgement without retrying.
 
-Use `forge report show <fingerprint> --bundle` for the latest saved bundle, its
-brief and delivery status. Local-only reports return `bundle: null`. Show can
-read old bundles after debug is disabled. Debug uses the same finite redaction
-rules as filing. Explicitly expose `report.show` to use it in read-only MCP.
+Use `forge report show <fingerprint> --bundle` for the saved bundle, brief and
+delivery status, including after debug is off. Local-only reports return
+`bundle: null`. The same redaction limits apply. Explicit exposure enables read-only MCP.

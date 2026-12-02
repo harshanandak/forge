@@ -9,7 +9,6 @@ import { readProjectManifest } from "./project-manifest.ts";
 
 export const REPORT_SOURCE = { builtin: "forge/report" } as const;
 export const REPORT_OP = "report.create";
-const REPORT_SHOW = "report.show";
 const REPORT_CONFIGURE = "report.configure";
 export const REPORT_ACTOR: Actor = Object.freeze({
   kind: "agent",
@@ -28,9 +27,8 @@ export function isReportConfigure(
   return isBuiltinReportOperation(entry, REPORT_CONFIGURE);
 }
 
-export function isReportShow(entry: McpCandidate | undefined): boolean {
-  return isBuiltinReportOperation(entry, REPORT_SHOW);
-}
+export const isReportShow = (entry: McpCandidate | undefined): boolean =>
+  isBuiltinReportOperation(entry, "report.show");
 
 function isBuiltinReportOperation(
   entry: Pick<McpCandidate, "builtin" | "blockId" | "declaredOp"> | undefined,
@@ -47,13 +45,12 @@ export function exposesReport(
   entry: McpCandidate | undefined,
   exposure: McpExposure | undefined,
 ): boolean {
-  if (
-    !entry ||
-    !(isReportFiling(entry) || isReportConfigure(entry) || isReportShow(entry))
-  )
+  if (!entry) return true;
+  const showing = isReportShow(entry);
+  if (!showing && !isReportFiling(entry) && !isReportConfigure(entry))
     return true;
   return (
-    (isReportShow(entry) || exposure?.readOnly !== true) &&
+    (showing || exposure?.readOnly !== true) &&
     explicitlySelected(entry.op, exposure?.expose ?? [])
   );
 }
