@@ -40,6 +40,7 @@ import {
 } from "./migrations.ts";
 import { registerTables, exportTables, type DomainData } from "./domains.ts";
 import { parseRestoreJson } from "./restore-json.ts";
+import { refuse } from "../trust/index.ts";
 import { allocationFloorNumber } from "./allocation-floor.ts";
 import { writeRecordCheckpoint } from "./record-checkpoint.ts";
 import {
@@ -100,6 +101,7 @@ export interface NumberedBuild {
 }
 export interface NumberedOptions {
   readonly fence?: Fence;
+  readonly allocated?: (key: string) => undefined;
   /** With no floor, refuse with this message when live keys or record history exist, instead of backfilling. */
   readonly refuseMissing?: string;
 }
@@ -1903,6 +1905,15 @@ export class StateOwner {
         copyReadSet(built.readSet) ?? [],
       );
       const stored = JSON.parse(json(built.value)) as unknown;
+      try {
+        const response: unknown = options.allocated?.(key);
+        if (response !== undefined) {
+          void Promise.resolve(response).catch(() => undefined);
+          throw new Error("Allocation must be synchronous");
+        }
+      } catch {
+        refuse("REVISION_CONFLICT", "Numbered write allocation refused");
+      }
       // The floor covers every allocated number, so the key is new and needs no history lookup.
       const record = this.#apply(
         namespace,

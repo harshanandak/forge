@@ -3,6 +3,7 @@ import {
   constants,
   lstatSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   statSync,
 } from "node:fs";
@@ -51,6 +52,28 @@ export const realFileProbe: FileProbe = {
     }
   },
 };
+
+export function processScope(): string | undefined {
+  if (process.platform !== "linux") return process.platform;
+  try {
+    if (readlinkSync("/proc/self") !== String(process.pid)) return undefined;
+    return `${readlinkSync("/proc/self/ns/pid")}/${readlinkSync("/proc/self/ns/time")}`;
+  } catch {
+    return undefined;
+  }
+}
+
+export function processIsGone(pid: unknown, started: unknown): boolean {
+  if (typeof pid !== "number" || pid !== (pid | 0) || pid <= 1) return false;
+  if (typeof started !== "string") return false;
+  try {
+    process.kill(pid, 0);
+    const current = processStartTime(pid);
+    return current !== undefined && current !== started;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ESRCH";
+  }
+}
 
 /** Unknown identities preserve the lock; only two observed start times can prove reuse. */
 export function processStartTime(pid: number): string | undefined {
