@@ -2265,15 +2265,16 @@ export async function createAssembly(
             const existing = current.blocks.get(name);
             const block = registered === undefined ? incoming : existing!;
             const configuredSource = current.document.blocks[name]?.source;
-            const replacesBuiltin =
+            const replacesBuiltinReport =
               request.op === "block.add" &&
               registered === undefined &&
               "path" in source &&
               configuredSource !== undefined &&
               "builtin" in configuredSource &&
-              configuredSource.builtin === incoming.manifest.id;
+              configuredSource.builtin === REPORT_SOURCE.builtin &&
+              incoming.manifest.id === REPORT_SOURCE.builtin;
             if (
-              replacesBuiltin ||
+              replacesBuiltinReport ||
               (existing && existing.manifest.id !== block.manifest.id)
             )
               refuse("NOUN_COLLISION", "Block instance name is already in use");

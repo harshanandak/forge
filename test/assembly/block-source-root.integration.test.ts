@@ -189,3 +189,24 @@ for (const kind of ["plain", "internal"] as const) {
     }
   });
 }
+
+test.skipIf(process.platform !== "win32")(
+  "block.add reuses its default instance for a differently spelled Windows path",
+  async () => {
+    const f = await fixture("plain");
+    try {
+      const first = await f.call("block.add", { path: f.path });
+      if (!first.ok) throw new Error(first.error.message);
+      const before = readFileSync(f.config);
+      expect(
+        await f.call("block.add", { path: ".\\REAL\\SAMPLE" }),
+      ).toMatchObject({
+        ok: true,
+        result: first.result,
+      });
+      expect(readFileSync(f.config)).toEqual(before);
+    } finally {
+      await f.close();
+    }
+  },
+);
