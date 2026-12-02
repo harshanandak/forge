@@ -33,7 +33,7 @@ interface ReportBundle extends Observations {
   capturedAt: string;
   summary: string;
   command: string;
-  build: { forge: string; sha: string | null; node: string; bun: string };
+  build: Readonly<Record<string, string>> & { forge: string; sha: string };
   project: string;
   timings: [];
   model: typeof UNAVAILABLE;
@@ -66,8 +66,7 @@ export function buildReportBundle(
   build: {
     forge: string;
     sha: string | null;
-    node: string;
-    bun: string | undefined;
+    runtime: Readonly<Record<string, string>>;
   },
   project: string | undefined,
   hasKind: boolean,
@@ -75,6 +74,7 @@ export function buildReportBundle(
   const { key: fingerprint, value, expectRevision } = occurrence;
   const { summary, count, lastSeen: capturedAt } = value;
   const revision = expectRevision + 1;
+  const sha = build.sha ?? "";
   if (
     !/^fp1:[a-f0-9]{64}(?![\s\S])/u.test(fingerprint) ||
     !natural(revision) ||
@@ -101,9 +101,13 @@ export function buildReportBundle(
     ...observed,
     build: {
       forge: release(build.forge),
-      sha: /^[a-f0-9]{40}$/u.test(build.sha ?? "") ? build.sha : UNAVAILABLE,
-      node: release(build.node),
-      bun: release(build.bun),
+      sha: /^[a-f0-9]{40}$/u.test(sha) ? sha : UNAVAILABLE,
+      ...Object.fromEntries(
+        Object.entries(build.runtime).map(([name, version]) => [
+          name,
+          release(version),
+        ]),
+      ),
     },
     project: project ?? UNAVAILABLE,
     timings: [],

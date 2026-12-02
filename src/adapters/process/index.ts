@@ -25,6 +25,13 @@ export {
 } from "./resolve.ts";
 export { immediateProcessAbort } from "./process-tree.ts";
 
+export function hostRuntimeVersions(): Readonly<Record<string, string>> {
+  return {
+    node: process.versions.node,
+    bun: process.versions.bun ?? "unavailable",
+  };
+}
+
 export interface ProcessAdapterOptions extends ContainmentOptions {
   /** Defaults to the running platform; tests pass another to exercise its rules. */
   readonly platform?: Platform;

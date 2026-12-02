@@ -1,3 +1,4 @@
+import { hostRuntimeVersions } from "../adapters/process/index.ts";
 import {
   buildReportBundle,
   emptyObservations,
@@ -32,8 +33,7 @@ export function saveReportBundle(
       {
         forge: buildIdentity.version,
         sha: buildIdentity.commit,
-        node: process.versions.node,
-        bun: process.versions.bun,
+        runtime: hostRuntimeVersions(),
       },
       project,
       hasKind,
