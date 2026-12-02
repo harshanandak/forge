@@ -13,7 +13,7 @@ const CURRIED = ["each", "skipIf", "if", "todoIf"];
 const TEST_CALL = /(?<![\w.$])(?:test|it)((?:\.\w+)*)\s*\(/g;
 const LINE_END = /[\n\r\u2028\u2029]/;
 const REGEX_PREFIX =
-  /(?<=[([{:;,=!&|?}*/%<^~]|=>|(?<!\+)\+|(?<!-)-|(?<![\w$.])(?:return|throw|case|yield|await|typeof|void|delete|in|instanceof))/y;
+  /(?<=[([{:;,=!&|?}*/%<>^~]|(?<!\+)\+|(?<!-)-|(?<![\w$.])(?:return|throw|case|yield|await|typeof|void|delete|in|instanceof))/y;
 
 function blank(text: string, from: number, to: number): string {
   return text.slice(from, to).replace(/[^\n]/g, " ");
@@ -86,17 +86,12 @@ export function maskLiterals(text: string): string {
       end = templateEnd(text, i);
     }
     if (end > i) {
-      const masked = blank(text, i, Math.min(end, text.length));
-      out += masked;
-      canStartRegex =
-        ch === "/" &&
-        (next === "/" || next === "*") &&
-        (canStartRegex || masked.includes("\n"));
+      out += blank(text, i, Math.min(end, text.length));
+      if (ch !== "/" || (next !== "/" && next !== "*")) canStartRegex = false;
       i = end;
     } else {
       out += ch;
-      if (LINE_END.test(ch)) canStartRegex = true;
-      else if (!/\s/.test(ch)) {
+      if (!/\s/.test(ch)) {
         REGEX_PREFIX.lastIndex = i + 1;
         canStartRegex = REGEX_PREFIX.test(text);
       }
