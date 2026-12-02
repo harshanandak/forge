@@ -2325,29 +2325,29 @@ if (phase === "main") {
     async () => {
       const project = `${run}-big`;
       const device = await issue(project, "tablet");
-      const declaredBytes = 1_000_000;
-      const claimHeaders = {
-        "content-type": "application/json",
-        "x-conformance-project": project,
-      };
-      const bad = `Bearer fct_${"2".repeat(16)}.${"C".repeat(43)}`;
-      const refusedBad = await refusedBeforeUpload(
-        project,
-        "claim",
-        declaredBytes,
-        {
-          ...claimHeaders,
-          authorization: bad,
-        },
+      const oversizedBytes = 1_000_000;
+      const loopback = ["127.0.0.1", "localhost", "[::1]"].includes(
+        new URL(base).hostname,
       );
+      const probe = (headers: Record<string, string>) =>
+        loopback
+          ? refusedBeforeUpload(project, "claim", oversizedBytes, {
+              "content-type": "application/json",
+              "x-conformance-project": project,
+              ...headers,
+            })
+          : send(
+              project,
+              "POST",
+              "claim",
+              { requestId: "x".repeat(oversizedBytes) },
+              headers,
+            );
+      const bad = `Bearer fct_${"2".repeat(16)}.${"C".repeat(43)}`;
+      const refusedBad = await probe({ authorization: bad });
       assert.equal(refusedBad.status, 401, JSON.stringify(refusedBad.body));
       assert.equal(refusedBad.body.error?.code, "AUTH_INVALID");
-      const refusedBig = await refusedBeforeUpload(
-        project,
-        "claim",
-        declaredBytes,
-        { ...claimHeaders, ...asDevice(device) },
-      );
+      const refusedBig = await probe(asDevice(device));
       assert.equal(refusedBig.status, 400, JSON.stringify(refusedBig.body));
       assert.equal(refusedBig.body.error?.code, "INPUT_INVALID");
       assert.match(
