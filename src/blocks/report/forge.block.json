@@ -30,7 +30,7 @@
       "timeoutMs": 15000,
       "effects": ["report:write"],
       "idempotent": false,
-      "destructive": false,
+      "destructive": true,
       "callers": ["agent", "human"],
       "stability": "experimental"
     }
