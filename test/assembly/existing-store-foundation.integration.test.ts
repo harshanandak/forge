@@ -36,7 +36,7 @@ for (const fault of [
             },
           },
           undefined,
-          async () => {
+          () => {
             throw new Error("restore store");
           },
         );
