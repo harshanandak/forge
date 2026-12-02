@@ -464,8 +464,10 @@ interface Verification {
 
 type WorkCounts = Record<string, number>;
 type TranscriptMode = "archived" | "portable";
+type LeaseReadPhase = "activation" | "admission";
 const observedWork = new WeakMap<object, WorkCounts>();
 const transcriptModes = new WeakMap<V3Image, TranscriptMode>();
+const leaseReadPhases = new WeakMap<V3Image, LeaseReadPhase>();
 
 export function observeV3Work(db: SqlDatabase) {
   const counts = Object.create(null) as WorkCounts;
@@ -490,6 +492,22 @@ function incrementWork(counts: WorkCounts, kind: string, amount = 1) {
 export function countWork(target: object, kind: string, amount = 1): void {
   const counts = observedWork.get(target);
   if (counts) incrementWork(counts, kind, amount);
+}
+
+function withLeaseReadPhase<T>(
+  image: V3Image,
+  phase: LeaseReadPhase,
+  read: () => T,
+): T {
+  if (!observedWork.has(image)) return read();
+  const previous = leaseReadPhases.get(image);
+  leaseReadPhases.set(image, phase);
+  try {
+    return read();
+  } finally {
+    if (previous === undefined) leaseReadPhases.delete(image);
+    else leaseReadPhases.set(image, previous);
+  }
 }
 
 function beginWorkPass(
@@ -610,12 +628,14 @@ function foldActivation(db: SqlDatabase, image: V3Image, body: string) {
     fold.restoreEpochs.has(restoreEpoch)
   )
     throw unavailable();
-  const leases = [...image.entries.lease.keys()].map((subject) => {
-    countWork(image, "leases.activation");
-    const lease = readV3Value(db, image, "lease", subject);
-    if (!lease) throw unavailable();
-    return [subject, lease] as const;
-  });
+  const leases = withLeaseReadPhase(image, "activation", () =>
+    [...image.entries.lease.keys()].map((subject) => {
+      countWork(image, "leases.activation");
+      const lease = readV3Value(db, image, "lease", subject);
+      if (!lease) throw unavailable();
+      return [subject, lease] as const;
+    }),
+  );
   const writes: SlotWrite[] = [];
   for (const [subject, lease] of leases) {
     if (lease.releasedAt === undefined)
@@ -1101,6 +1121,12 @@ export function readV3Value<C extends Collection>(
     incrementWork(counts, "reads");
     incrementWork(counts, `reads.${backing}`);
     incrementWork(counts, `reads.${backing}.${collection}`);
+    const phase =
+      collection === "lease" ? leaseReadPhases.get(image) : undefined;
+    if (phase) {
+      incrementWork(counts, `reads.${phase}.lease`);
+      incrementWork(counts, `reads.${phase}.${backing}.lease`);
+    }
     const mode = transcriptModes.get(image);
     if (mode) incrementWork(counts, `reads.${mode}.${backing}`);
   }
@@ -1479,12 +1505,14 @@ function admitFrames(
   };
   const after = { ...before };
   const initial = new Map<string, LeaseBudget>();
-  for (const subject of image.entries.lease.keys()) {
-    countWork(image, "leases.admission");
-    const lease = readV3Value(db, image, "lease", subject);
-    if (lease && lease.releasedAt === undefined)
-      initial.set(subject, { lease, cost: releaseBudget(lease) });
-  }
+  withLeaseReadPhase(image, "admission", () => {
+    for (const subject of image.entries.lease.keys()) {
+      countWork(image, "leases.admission");
+      const lease = readV3Value(db, image, "lease", subject);
+      if (lease && lease.releasedAt === undefined)
+        initial.set(subject, { lease, cost: releaseBudget(lease) });
+    }
+  });
   const budgets = new Map(initial);
   const slots = new Map<string, Slot | undefined>();
   const readSlot = (collection: Collection, key: string) => {
@@ -1514,6 +1542,9 @@ function admitFrames(
     for (const [collection, key, slot] of writes)
       slots.set(collection + ":" + key, slot);
     const reserveBefore = reserveOf(initial.values(), time);
+    if (observedWork.has(image))
+      for (const key of dimensions)
+        countWork(image, `reserve.before.${key}`, reserveBefore[key]);
     const reserveAfter = reserveOf(
       retained ? [...budgets.values(), retained] : budgets.values(),
       time,

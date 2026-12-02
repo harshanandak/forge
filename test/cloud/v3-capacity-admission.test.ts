@@ -1,4 +1,5 @@
 import {
+  afterAll,
   afterEach,
   beforeEach,
   expect,
@@ -6,6 +7,8 @@ import {
   spyOn,
   test,
 } from "bun:test";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { CREATE_SCHEMA } from "../../cloud/src/issue-create.ts";
 import { Project } from "../../cloud/src/project.ts";
 import { writableStore } from "../../cloud/src/store.ts";
@@ -48,6 +51,7 @@ import {
 } from "./v3-project.fixture.ts";
 import {
   buffers as pageBuffers,
+  capacityMatrixReport,
   capacityMatrices,
   jsonBytes as bytes,
   pages as pagesOf,
@@ -676,6 +680,67 @@ function applyTyped(f: Fixture, image: Image, call: object) {
 
 type Work = Record<string, number>;
 
+const operations: {
+  row: string;
+  inputBytes: number;
+  elapsedMs: number;
+  heapBefore: number;
+  heapAfter: number;
+  heapSampleMax: number;
+  heapDelta: number;
+  sampledHeapToInputRatio: number | null;
+  counts: Work;
+}[] = [];
+const mixes: Record<string, unknown>[] = [];
+
+const retainedBytes = (f: Fixture) =>
+  [...pagesOf(f).values(), ...rowsOf(f).map(({ body }) => body)].reduce(
+    (total, body) => total + Buffer.byteLength(body),
+    0,
+  );
+
+afterAll(() => {
+  const { RUNNER_TEMP, FORGE_CAPACITY_REPORT, FORGE_CAPACITY_SHARD } =
+    process.env;
+  if (!RUNNER_TEMP || !FORGE_CAPACITY_REPORT) return;
+  if (/[^a-zA-Z0-9_-]/.test(FORGE_CAPACITY_REPORT)) {
+    throw new Error("Invalid capacity report name");
+  }
+  const largest = operations.reduce<(typeof operations)[number] | null>(
+    (prior, sample) =>
+      !prior || sample.heapSampleMax > prior.heapSampleMax ? sample : prior,
+    null,
+  );
+  writeFileSync(
+    join(RUNNER_TEMP, `v3-capacity-${FORGE_CAPACITY_REPORT}.json`),
+    JSON.stringify({
+      schemaVersion: 1,
+      status: "pending",
+      baseSha: process.env.FORGE_CAPACITY_BASE,
+      headSha: process.env.FORGE_CAPACITY_HEAD,
+      testedSha: process.env.FORGE_CAPACITY_TESTED_SHA,
+      run: process.env.GITHUB_RUN_ID,
+      runAttempt: process.env.GITHUB_RUN_ATTEMPT,
+      job: process.env.GITHUB_JOB,
+      shard: FORGE_CAPACITY_SHARD,
+      platform: process.platform,
+      runtime: Bun.version,
+      units: { elapsed: "ms", size: "bytes", work: "count" },
+      instrumentation: true,
+      fixture: { time: now, caps: cap, dependencyVisits: 0 },
+      ...capacityMatrixReport(),
+      mixes,
+      operations,
+      largest,
+      limitations: [
+        "Heap samples are Bun operation boundaries; internal peaks and isolate resource use are unknown.",
+        "Capacity covers the longest admitted prefix of each fixture history.",
+        "Replay counters cover value loads and traversals, with hashing and other SQL work outside the bound.",
+      ],
+    }),
+  );
+});
+
 function workFixture(row: string, f: Fixture) {
   const observer = exported("observeV3Work");
   expect(typeof observer, `${row} passive v3 work observer`).toBe("function");
@@ -702,10 +767,33 @@ function workFixture(row: string, f: Fixture) {
     recover: () => recovered(db, seal),
     checkpoint: (warm?: Image) =>
       checkpointV3(db, seal, f.storage, warm, () => {}, admit),
-    async measure<T>(run: () => T | Promise<T>) {
+    async measure<T>(run: () => T | Promise<T>, label = row, input?: number) {
+      const inputBytes = input ?? retainedBytes(f);
       observation.reset();
       substr = 0;
-      const result = await run();
+      const heapBefore = process.memoryUsage().heapUsed;
+      const start = performance.now();
+      let result: T;
+      try {
+        result = await run();
+      } finally {
+        const elapsedMs = performance.now() - start;
+        const heapAfter = process.memoryUsage().heapUsed;
+        const heapSampleMax = Math.max(heapBefore, heapAfter);
+        operations.push({
+          row: label,
+          inputBytes,
+          elapsedMs,
+          heapBefore,
+          heapAfter,
+          heapSampleMax,
+          heapDelta: heapAfter - heapBefore,
+          sampledHeapToInputRatio: inputBytes
+            ? heapSampleMax / inputBytes
+            : null,
+          counts: observation.snapshot(),
+        });
+      }
       const counts = observation.snapshot();
       expect(counts["reads.sql"] ?? 0).toBe(substr);
       return { result, counts };
@@ -769,9 +857,26 @@ workTest(
     expect(counts["decisions.typed"]).toBe(1);
     expect(counts).toMatchObject({
       "frames.ordinary": 2,
+      "records.changed": 1,
       "reads.missing.outcome": 1,
     });
     assertLoadBound(counts);
+  },
+);
+
+workTest(
+  "P1 CONTROL publishes a multi-frame warm append",
+  async (f, work, image) => {
+    const frames = [record("first"), record("second", "r2")];
+    const { counts } = await work.measure(() => write(f, image, frames));
+    assertPass(counts, "append", frames.length);
+    assertPass(counts, "publish", frames.length);
+    expect(counts).toMatchObject({
+      "frames.ordinary": 2 * frames.length,
+      "records.changed": frames.length,
+    });
+    expect(counts.reads ?? 0).toBe(0);
+    assertUsage(f, image);
   },
 );
 
@@ -790,6 +895,8 @@ workTest(
       const { result, counts } = await work.measure(work.recover);
       assertPass(counts, "archived", 2);
       assertPass(counts, "tail", tail);
+      expect(counts["frames.ordinary"]).toBe(2 + tail);
+      expect(counts["records.changed"]).toBe(1 + tail);
       expect(counts["reads.archived.memory"]).toBeGreaterThan(0);
       expect(counts["reads.archived.sql"] ?? 0).toBe(0);
       expect((counts["reads.sql"] ?? 0) > 0).toBe(tail > 0);
@@ -869,7 +976,12 @@ async function stageFinalPage(
     backup,
   );
   for (const page of [0, 1]) expect((await upload(page)).status).toBe(200);
-  return () => upload(2);
+  return Object.assign(() => upload(2), {
+    inputBytes: backup.pages.reduce(
+      (total, page) => total + Buffer.byteLength(page.body),
+      0,
+    ),
+  });
 }
 
 test.each(["P4", "P5"])(
@@ -886,7 +998,11 @@ test.each(["P4", "P5"])(
     const finish = await stageFinalPage(target, work, backup);
     const prior = row === "P5" ? await finish() : undefined;
     const effects = target.observeEffects();
-    const { result, counts } = await work.measure(finish);
+    const { result, counts } = await work.measure(
+      finish,
+      row,
+      finish.inputBytes,
+    );
     expect(result).toEqual({
       status: 200,
       body: { ok: true, value: { page: 2, verified: true } },
@@ -907,6 +1023,27 @@ test.each(["P4", "P5"])(
       expect(JSON.stringify(result)).toBe(JSON.stringify(prior));
       expect(JSON.stringify(result)).toBe(JSON.stringify(off));
       expect(effects()).toEqual(noWrites);
+      const route = matrixFixture("c");
+      using _route = route.db;
+      const upload = portableUpload(
+        {
+          ...route,
+          send: async (...args) => {
+            const reply = await route.fetch(route.request(...args));
+            return {
+              status: reply.status,
+              body: new Uint8Array(await reply.arrayBuffer()),
+            };
+          },
+        },
+        backup,
+      );
+      for (const page of [0, 1]) expect((await upload(page)).status).toBe(200);
+      const accepted = await upload(2);
+      expect(accepted.status).toBe(200);
+      const retryEffects = route.observeEffects();
+      expect(await upload(2)).toEqual(accepted);
+      expect(retryEffects()).toEqual(noWrites);
     }
   },
   timeout,
@@ -927,7 +1064,11 @@ workTest(
     using _target = target.db;
     const targetWork = workFixture("L2 restore", target);
     const finish = await stageFinalPage(target, targetWork, portableOf(f));
-    const activation = await targetWork.measure(finish);
+    const activation = await targetWork.measure(
+      finish,
+      "L2 activation",
+      finish.inputBytes,
+    );
     expect(activation.counts["leases.activation"]).toBe(16);
     assertLoadBound(activation.counts);
     const warm = work.recover();
@@ -953,6 +1094,25 @@ workTest(
     expect(revoked.result).toHaveLength(16);
     expect(revoked.counts["leases.revoke"]).toBe(16);
     assertLoadBound(revoked.counts);
+    expect({
+      "L admission lease loads": admission.counts["reads.admission.lease"],
+      "A activation lease loads": activation.counts["reads.activation.lease"],
+    }).toEqual({
+      "L admission lease loads": 16,
+      "A activation lease loads": 16,
+    });
+    expect({
+      "L warm admission reader loads":
+        admission.counts["reads.admission.memory.lease"],
+      "A activation reader loads":
+        activation.counts["reads.activation.sql.lease"],
+      "L revoke admission reader loads":
+        revoked.counts["reads.admission.sql.lease"],
+    }).toEqual({
+      "L warm admission reader loads": 16,
+      "A activation reader loads": 16,
+      "L revoke admission reader loads": 16,
+    });
   },
 );
 
@@ -1053,6 +1213,9 @@ workTest(
     expect(result).toEqual([undefined, undefined, "live"]);
     expect(counts).toMatchObject({
       reads: 3,
+      "reads.missing": 1,
+      "reads.tombstone": 1,
+      "reads.memory": 1,
       "reads.missing.record": 1,
       "reads.tombstone.record": 1,
       "reads.memory.record": 1,
@@ -1143,6 +1306,280 @@ async function restore(target: Fixture, backup: Portable) {
   assertUsage(target, image);
   return image;
 }
+
+const capacityMixes = [
+  "create-only",
+  "lifecycle",
+  "refusal-only",
+  "unknown-prefix flood",
+] as const;
+type CapacityMix = (typeof capacityMixes)[number];
+
+function mixSteps(f: Fixture, image: Image, mix: CapacityMix, number: number) {
+  const id = `forge-${number}`;
+  const step = (call: typeof calls.create.call) => {
+    const requestId = `mix-${call.op}-${String(number).padStart(4, "0")}`;
+    return {
+      operation: call.op,
+      requestId,
+      invoke: () => applyTyped(f, image, { ...call, requestId }),
+    };
+  };
+  if (mix === "create-only") return [step(calls.create.call)];
+  if (mix === "refusal-only") return [step(invalidCall)];
+  if (mix === "unknown-prefix flood")
+    return [
+      step({
+        ...calls.update.call,
+        input: { ...calls.update.call.input, id: "zz-1" },
+      }),
+    ];
+  const requestId = `mix-release-${String(number).padStart(4, "0")}`;
+  return [
+    step(calls.create.call),
+    step({ ...calls.claim.call, input: { ...calls.claim.call.input, id } }),
+    step({ ...calls.update.call, input: { ...calls.update.call.input, id } }),
+    {
+      operation: "lease.release",
+      requestId,
+      invoke: () =>
+        useLease(f, image, "release", `issue:work-${number}`, requestId),
+    },
+  ];
+}
+
+function nextMixFrame(
+  prior: { frame: Body; number: number },
+  requestId: string,
+  number: number,
+  sequence: number,
+) {
+  const template = canonicalJson(prior.frame).replaceAll(
+    new RegExp(`\\b(forge-|work-|r)${prior.number}\\b`, "g"),
+    (_match: string, prefix: string) => prefix + number,
+  );
+  const frame = JSON.parse(template) as Body;
+  const { outcome, witness } = frame;
+  const family = outcome!.scope.family;
+  const digest = digestValue([2, family, ["owner", owner, owner], requestId]);
+  const id = (family === "lease" ? "l2:" : "c2:") + digest.slice(7);
+  return {
+    ...frame,
+    sequence,
+    outcome: { ...outcome!, id },
+    ...(witness && { witness: { ...witness, id } }),
+  };
+}
+
+function fillMix(f: Fixture, image: Image, mix: CapacityMix) {
+  const start = image.head;
+  const last = new Map<string, { frame: Body; number: number }>();
+  const refusal = mix === "refusal-only" || mix === "unknown-prefix flood";
+  for (let complete = 0; complete < cap.rows; complete++) {
+    const number = complete + 1;
+    const steps = mixSteps(f, image, mix, number);
+    for (const step of steps) {
+      const head = image.head;
+      const previous = last.get(step.operation);
+      const next =
+        previous && nextMixFrame(previous, step.requestId, number, head + 1);
+      const effects = f.observeEffects();
+      const before = structuredClone(stateOf(f, image));
+      const error = caught(step.invoke);
+      if (error?.code === historyFull.code) {
+        expect(error).toEqual(historyFull);
+        expect(effects()).toEqual(noWrites);
+        expect(image.head).toBe(head);
+        expect(stateOf(f, image)).toEqual(before);
+        expect(next).toBeDefined();
+        const state = projection(f, image);
+        const proposed = advance(state, next!);
+        const used = measure(state);
+        const beforeRoom = room(state);
+        const afterRoom = room(proposed);
+        const binding = dimensions.filter((dim) => afterRoom[dim] < 0);
+        expect(binding.length).toBeGreaterThan(0);
+        if (mix === "lifecycle" && binding.includes("leases"))
+          expect(complete).toBe(16);
+        expect(head - start).toBe(
+          complete * steps.length + steps.indexOf(step),
+        );
+        for (const dim of dimensions)
+          expect(beforeRoom[dim], dim).toBeGreaterThanOrEqual(0);
+        assertUsage(f, image);
+        expect(store.viewV3(cold(f))).toEqual(store.viewV3(image));
+        mixes.push({
+          row: "M1 CONTROL",
+          fixture: mix,
+          operations: steps.map(({ operation }) => operation),
+          seedFrames: start,
+          acceptedFrames: head - start,
+          completeCycles: complete,
+          partialCycleFrames: steps.indexOf(step),
+          refusedOperation: step.operation,
+          refusalCode: error.code,
+          used,
+          reserve: reserve(state.items.values(), now),
+          binding,
+          proposedCost: add(measure(proposed), negate(used)),
+          proposedRoom: afterRoom,
+        });
+        return;
+      }
+      expect(error?.code).toBe(refusal ? "INPUT_INVALID" : undefined);
+      const { frame, body } = readMatrixFrame(f, head, step.operation);
+      if (next) {
+        expect(Buffer.byteLength(body)).toBe(bytes(next));
+        expect(bytes(archived(frame))).toBe(bytes(archived(next)));
+      }
+      last.set(step.operation, { number, frame });
+    }
+  }
+  throw new Error("capacity mix did not reach its first refusal");
+}
+
+const appliedRecords = (frames: readonly Body[]) =>
+  frames.reduce((total, { changes }) => total + (changes?.length ?? 0), 0);
+
+function assertCapacity(f: Fixture, image: Image, expectedReserve: Measure) {
+  assertUsage(f, image);
+  const used = measure(projection(f, image));
+  for (const dim of dimensions)
+    expect(used[dim] + expectedReserve[dim], dim).toBeLessThanOrEqual(cap[dim]);
+  const pageSizes = Object.fromEntries(
+    [...pagesOf(f)].map(([key, body]) => [key, Buffer.byteLength(body)]),
+  );
+  for (const size of Object.values(pageSizes))
+    expect(size).toBeLessThanOrEqual(cap.transcript);
+  return { used, pageSizes, reserve: expectedReserve };
+}
+
+async function projectMix(
+  f: Fixture,
+  work: WorkFixture,
+  image: Image,
+  fixture: string,
+) {
+  const archive = membersOf(f) as Body[];
+  const tail = rowsOf(f, image.root.coveredHead);
+  let cut = 0;
+  let cutBytes = 0;
+  const sizes = tail.map(({ body }) => Buffer.byteLength(body));
+  expect(Math.max(...sizes)).toBeLessThanOrEqual(262_144);
+  for (const size of sizes.slice(0, 12)) {
+    if (cutBytes + size > 524_288) break;
+    cut++;
+    cutBytes += size;
+  }
+  const pending = tail.map(({ body }) => JSON.parse(body) as Body);
+  const selected = pending.slice(0, cut);
+  const turn = await work.measure(
+    () => work.checkpoint(image),
+    `M2 ${fixture} checkpoint`,
+  );
+  expect(turn.result).toMatchObject({
+    coveredHead: image.root.coveredHead + cut,
+    more: cut < tail.length,
+  });
+  assertPass(turn.counts, "archived", archive.length, archive.length + cut);
+  assertPass(turn.counts, "tail", cut, 0);
+  expect(turn.counts["frames.ordinary"]).toBe(2 * (archive.length + cut));
+  expect(turn.counts["records.changed"] ?? 0).toBe(
+    2 * (appliedRecords(archive) + appliedRecords(selected)),
+  );
+  assertLoadBound(turn.counts);
+
+  const recovery = await work.measure(work.recover, `M2 ${fixture} recovery`);
+  const recovered = recovery.result;
+  expect(recovered.head).toBe(image.head);
+  assertPass(recovery.counts, "archived", archive.length + cut);
+  assertPass(recovery.counts, "tail", tail.length - cut);
+  expect(recovery.counts["frames.ordinary"]).toBe(archive.length + tail.length);
+  const changed = appliedRecords(archive) + appliedRecords(pending);
+  expect(recovery.counts["records.changed"] ?? 0).toBe(changed);
+  assertLoadBound(recovery.counts);
+  const sourceReserve = reserve(projection(f, recovered).items.values(), now);
+  const source = assertCapacity(f, recovered, sourceReserve);
+  const covered = turn.result.more ? await drain(f) : recovered;
+  expect(covered.root.coveredHead).toBe(covered.head);
+  const beforeRestore = projection(f, covered);
+
+  const target = matrixFixture("b");
+  using _target = target.db;
+  const targetWork = workFixture(`M2 ${fixture} restore`, target);
+  const finish = await stageFinalPage(target, targetWork, portableOf(f));
+  const restored = await targetWork.measure(
+    finish,
+    `M2 ${fixture} restore`,
+    finish.inputBytes,
+  );
+  expect(restored.result).toEqual({
+    status: 200,
+    body: { ok: true, value: { page: 2, verified: true } },
+  });
+  assertPass(restored.counts, "portable", covered.head);
+  assertPass(restored.counts, "archived", covered.head);
+  expect(restored.counts["frames.ordinary"]).toBe(2 * covered.head);
+  expect(restored.counts["records.changed"] ?? 0).toBe(2 * changed);
+  assertLoadBound(restored.counts);
+  const activated = cold(target);
+  expect(activated.head).toBe(covered.head + 1);
+  expect(guarded(projection(target, activated).items.values(), now)).toEqual(
+    [],
+  );
+  assertActivatedProjection(target, activated, beforeRestore);
+  mixes.push({
+    row: "M2 CONTROL",
+    fixture,
+    cut,
+    cutBytes,
+    rowsLeft: tail.length - cut,
+    source,
+    activation: assertCapacity(target, activated, remaining),
+  });
+}
+
+for (const mix of capacityMixes)
+  workTest(`M1/M2 CONTROL capacity of ${mix}`, async (f, work, warm) => {
+    let image = warm;
+    if (mix === "unknown-prefix flood") {
+      for (let start = 1; start <= 48; start += 12)
+        write(f, image, [
+          put(
+            ...Array.from({ length: 12 }, (_, i) =>
+              workRecord(start + i, 1, "forge"),
+            ),
+          ),
+        ]);
+      await drain(f);
+      image = work.recover();
+      expect(image.entries.record.size).toBe(48);
+    }
+    fillMix(f, image, mix);
+    await projectMix(f, work, image, mix);
+  });
+
+workTest(
+  "M2 CONTROL sixteen guarded leases and a partial checkpoint",
+  async (f, work, image) => {
+    const claims = claimFrames(16);
+    write(f, image, claims, false);
+    expect(guarded(projection(f, image).items.values(), now)).toHaveLength(16);
+    await projectMix(f, work, image, "sixteen guarded leases");
+    const recovered = work.recover();
+    for (const { lease } of claims)
+      expect(
+        useLease(
+          f,
+          recovered,
+          "release",
+          lease!.subject,
+          `release-${lease!.subject}`,
+          lease!.holder,
+        ).releasedAt,
+      ).toBe(new Date(now).toISOString());
+  },
+);
 
 type Admits = (
   before: Measure,
@@ -3110,21 +3547,17 @@ function captureReserve(
   return leases;
 }
 
-function captureActivation(
-  source: Fixture,
+function assertActivatedProjection(
   target: Fixture,
   image: Image,
-  info: MatrixCase,
+  before: Projection,
 ) {
-  const before = projection(source, cold(source));
   const { body, frame } = readMatrixFrame(
     target,
     before.head,
     "restore.activate",
   );
   expect(frame.sequence).toBe(image.head);
-  const priorDirectory = packedDirectory(source);
-  expect(packedDirectory(target)).toBe(priorDirectory);
   const slots = activatedItems([...before.items.values()], body);
   const after = recount(slots, [...before.members, frame]);
   expect(image.usage).toEqual(after);
@@ -3134,6 +3567,23 @@ function captureActivation(
   ]);
   entries.sort(([a], [b]) => (a < b ? -1 : 1));
   expect([...projection(target, image).items]).toEqual(entries);
+  return { body, frame, after, entries };
+}
+
+function captureActivation(
+  source: Fixture,
+  target: Fixture,
+  image: Image,
+  info: MatrixCase,
+) {
+  const before = projection(source, cold(source));
+  const { body, frame, after, entries } = assertActivatedProjection(
+    target,
+    image,
+    before,
+  );
+  const priorDirectory = packedDirectory(source);
+  expect(packedDirectory(target)).toBe(priorDirectory);
   const count = info.sourceGuardedLeases;
   for (const [method, directoryPage] of [
     ["stored-pages", packedDirectory(target)],
@@ -3156,7 +3606,7 @@ function captureActivation(
 }
 
 test.each(holderProfiles)(
-  "5d B2 CONTROL measures both reserve phases with %s",
+  "5d B2 measures both reserve phases with %s",
   async (profile, leaseHolder) => {
     expect(directory(["control", "global", "null", undefined])).toBe(
       activation.directory,
@@ -3228,6 +3678,31 @@ test.each(holderProfiles)(
         captureReserve(info, target, activated, "activated");
         if (count > 0 || profile === "ASCII")
           captureActivation(source, target, activated, info);
+        const full = cold(source);
+        if (mixed) fillTranscript(source, full, 0);
+        const expected = reserve(projection(source, full).items.values(), now);
+        const db = dbOf(source);
+        const observation = store.observeV3Work(db);
+        store.inheritV3Work(full, db);
+        if (mixed) {
+          const effects = source.observeEffects();
+          expect(
+            caught(() => store.append(db, source.seal(), full, [note()])),
+          ).toEqual(historyFull);
+          expect(effects()).toEqual(noWrites);
+        } else {
+          const probe = record(
+            "B2 ordinary reserve probe",
+            `r${full.recordFloor + 1}`,
+          );
+          write(source, full, [probe], false);
+        }
+        const counts = observation.snapshot();
+        for (const dim of dimensions)
+          expect(
+            counts[`reserve.before.${dim}`],
+            `B2 ordinary reserve parity ${dim}`,
+          ).toBe(expected[dim]);
         if (mixed) {
           const homogeneous = { ...info, holderCounts: { [profile]: count } };
           const projected = leases.map((lease) => ({
