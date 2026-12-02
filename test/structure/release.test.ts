@@ -342,3 +342,40 @@ for (const change of [
     expect(() => requiredReadback(w)).toThrow();
   }, 1000);
 }
+
+test("release validates live main before both approved registry mutations", () => {
+  const { jobs } = workflow();
+  expect(jobs.verify?.outputs?.main_sha).toBe(
+    "${{ steps.source.outputs.main_sha }}",
+  );
+  for (const [name, mutation] of [
+    ["publish", "npm publish"],
+    ["promote", "npm dist-tag add"],
+  ] as const) {
+    const job = jobs[name]!;
+    const write = job.steps.findIndex((step) => step.run?.includes(mutation));
+    const proof = job.steps[write - 1];
+    expect(proof).toMatchObject({
+      run: "bun tools/release/source.ts",
+      env: {
+        RUN_ID: "${{ inputs.run_id }}",
+        READBACK_ONLY: "${{ inputs.readback_only }}",
+        GH_TOKEN: "${{ github.token }}",
+        APPROVED_MAIN_SHA: "${{ needs.verify.outputs.main_sha }}",
+      },
+    });
+    expect(proof?.if).toBeUndefined();
+    expect(proof?.["continue-on-error"]).toBeUndefined();
+    expect(job.permissions?.actions).toBe("read");
+    expect(
+      job.steps
+        .slice(0, write - 1)
+        .some((step) => step.uses?.startsWith("actions/checkout@")),
+    ).toBe(true);
+    expect(
+      job.steps
+        .slice(0, write - 1)
+        .some((step) => step.uses?.startsWith("oven-sh/setup-bun@")),
+    ).toBe(true);
+  }
+}, 1000);
