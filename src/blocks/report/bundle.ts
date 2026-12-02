@@ -1,0 +1,110 @@
+import { Buffer } from "node:buffer";
+import { validateTimestamp } from "../../generated/validators.ts";
+import { redactReport } from "./redact.ts";
+import type { PreparedOccurrence } from "./store.ts";
+
+export const UNAVAILABLE = "unavailable";
+interface Frame {
+  module: string;
+  symbol: string;
+  line: number;
+  column: number;
+}
+
+export interface RecentOperation {
+  op: string;
+  status: "OK" | "FAIL" | "INCOMPLETE";
+  code: string | null;
+  durationMs: number;
+  at: string;
+}
+
+export interface Observations {
+  recent: RecentOperation[];
+  stack: typeof UNAVAILABLE | { op: string; frames: Frame[] };
+  omitted: { stack: number; recent: number };
+}
+
+export function emptyObservations(): Observations {
+  return { recent: [], stack: UNAVAILABLE, omitted: { stack: 0, recent: 0 } };
+}
+
+function bytes(value: unknown): number {
+  return Buffer.byteLength(JSON.stringify(value));
+}
+
+const natural = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+
+function release(value: string | undefined): string {
+  return value &&
+    value.length <= 64 &&
+    /^\d+\.\d+\.\d+(?:-[\w.-]+)?$/u.test(value)
+    ? value
+    : UNAVAILABLE;
+}
+
+export function buildReportBundle(
+  occurrence: PreparedOccurrence,
+  observed: Observations,
+  build: {
+    forge: string;
+    sha: string | null;
+    node: string;
+    bun: string | undefined;
+  },
+  project: string | undefined,
+  hasKind: boolean,
+) {
+  const { key: fingerprint, value, expectRevision } = occurrence;
+  const { summary, count, lastSeen: capturedAt } = value;
+  const revision = expectRevision + 1;
+  if (
+    !/^fp1:[a-f0-9]{64}(?![\s\S])/u.test(fingerprint) ||
+    !natural(revision) ||
+    revision < 1 ||
+    !natural(count) ||
+    count < 1 ||
+    !summary.isWellFormed() ||
+    !validateTimestamp(capturedAt).ok
+  )
+    throw new Error("Invalid report bundle identity");
+  const command = redactReport(
+    "forge report create [input redacted]" +
+      (hasKind ? " --kind [input redacted]" : ""),
+    [],
+  );
+  const bundle = {
+    v: 1,
+    fingerprint,
+    revision,
+    count,
+    capturedAt,
+    summary,
+    command,
+    ...observed,
+    build: {
+      forge: release(build.forge),
+      sha: /^[a-f0-9]{40}$/u.test(build.sha ?? "") ? build.sha : UNAVAILABLE,
+      node: release(build.node),
+      bun: release(build.bun),
+    },
+    project: project ?? UNAVAILABLE,
+    timings: [],
+    model: UNAVAILABLE,
+    thread: UNAVAILABLE,
+    transcript: UNAVAILABLE,
+  };
+  if (bytes(bundle) > 24 * 1024)
+    throw new Error("Report bundle exceeds its byte limit");
+  return bundle;
+}
+
+export function renderReportBundle(
+  bundle: ReturnType<typeof buildReportBundle>,
+): string {
+  const text = `Report ${bundle.fingerprint} revision ${bundle.revision}\n\nRecent operations are limited to available local observations.\n\n${JSON.stringify(bundle, null, 2)}`;
+  if (Buffer.byteLength(text) > 32 * 1024)
+    throw new Error("Report brief exceeds its byte limit");
+  return text;
+}

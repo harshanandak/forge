@@ -39,10 +39,10 @@ function previousOccurrence(value: unknown): {
   return { count, firstSeen, lastSeen };
 }
 
-export function recordOccurrence(
+function prepareOccurrence(
   input: ReportInput,
   { state, crypto }: ReportServices,
-): { fingerprint: string; count: number; promotion: "unpromoted" } {
+) {
   const { labels, context } = state.host;
   const { forgeVersion = "", os = "", harness = "" } = context;
   const kind = input.kind ?? "bug";
@@ -57,9 +57,9 @@ export function recordOccurrence(
   const previous = state.get(fingerprint);
   const validated = previous && previousOccurrence(previous.value);
   const count = (validated?.count ?? 0) + 1;
-  state.put(
-    fingerprint,
-    {
+  return {
+    key: fingerprint,
+    value: {
       v: 1,
       fingerprintVersion: FINGERPRINT_VERSION,
       fingerprint,
@@ -76,7 +76,19 @@ export function recordOccurrence(
       firstSeen: validated?.firstSeen ?? at,
       lastSeen: validated && validated.lastSeen > at ? validated.lastSeen : at,
     },
-    { expectRevision: previous?.revision ?? 0 },
-  );
-  return { fingerprint, count, promotion: "unpromoted" };
+    expectRevision: previous?.revision ?? 0,
+  };
+}
+
+export type PreparedOccurrence = ReturnType<typeof prepareOccurrence>;
+
+export function recordOccurrence(
+  input: ReportInput,
+  services: ReportServices,
+): { fingerprint: string; count: number; promotion: "unpromoted" } {
+  const occurrence = prepareOccurrence(input, services);
+  const { key, value, expectRevision } = occurrence;
+  if (!services.state.host.saveDebug?.(occurrence))
+    services.state.put(key, value, { expectRevision });
+  return { fingerprint: key, count: value.count, promotion: "unpromoted" };
 }

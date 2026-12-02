@@ -35,6 +35,7 @@ import {
   type RuntimeOptions,
 } from "../core/runtime/index.ts";
 import { nodeRunIsolation } from "../adapters/node-runtime/isolation.ts";
+import { saveReportBundle } from "./report-debug.ts";
 import { localForgeCommand } from "../adapters/node-runtime/catalog.ts";
 import { TrustStore, refuse, type TrustRecord } from "../core/trust/index.ts";
 import {
@@ -2862,9 +2863,27 @@ export async function createAssembly(
                     : request.requestId,
                 });
                 if (filing) {
+                  const host = reportHost(manifestRoot, scopeRoot, home, mcp);
                   clients[binding.slot] = {
                     ...client,
-                    host: reportHost(manifestRoot, scopeRoot, home, mcp),
+                    host: owner
+                      ? {
+                          ...host,
+                          saveDebug: (
+                            occurrence: import("../blocks/report/store.ts").PreparedOccurrence,
+                          ) =>
+                            saveReportBundle(
+                              owner,
+                              namespace!,
+                              occurrence,
+                              host.project,
+                              Object.hasOwn(
+                                record(request.input) ?? {},
+                                "kind",
+                              ),
+                            ),
+                        }
+                      : host,
                   };
                   continue;
                 }
