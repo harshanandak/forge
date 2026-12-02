@@ -2,8 +2,13 @@ import { expect, setDefaultTimeout, test } from "bun:test";
 import * as fs from "node:fs";
 import { basename, dirname, join } from "node:path";
 import type { ResultEnvelope } from "../../../src/generated/types.ts";
-import { withCliOwnerApproval } from "../../fixtures/owner-approval.mjs";
+import { record } from "../../../src/surface/dispatch.ts";
+import {
+  approvalReply,
+  withCliOwnerApproval,
+} from "../../fixtures/owner-approval.mjs";
 import { replaceOnce } from "./counterfactuals.ts";
+import { latest } from "./debug-fixtures.ts";
 import { packedReportFixture } from "./packed-fixtures.ts";
 import {
   filed,
@@ -50,6 +55,68 @@ function mcpEnvelope(value: unknown) {
   expect(result.structuredContent).toEqual(envelope(result.content[0]!.text));
   return result.structuredContent;
 }
+
+test("R3 installed CLI and exposed MCP replace the same private debug bundle", async () => {
+  using f = packedReportFixture();
+  config(f, exposed);
+  const configure = ["report", "configure", "--input"];
+  const first = f.cli([...configure, JSON.stringify({ level: "debug" })]);
+  const approval = approvalReply(envelope(first.stdout));
+  const enabled = f.cli([
+    ...configure,
+    JSON.stringify({ level: "debug", approval }),
+  ]);
+  expect(enabled.status).toBe(0);
+  expect(envelope(enabled.stdout)).toMatchObject({
+    ok: true,
+    result: { level: "debug" },
+  });
+  const privateInput = "FixturePackedPrivateValue";
+  const message = `Review with --token ${privateInput}`;
+  const key = keyFor("Review with [redacted]");
+  const filed = f.cli(["report", "create", message]);
+  expect(filed.status).toBe(0);
+  expect(envelope(filed.stdout)).toMatchObject({
+    ok: true,
+    result: { fingerprint: key, count: 1 },
+    warnings: [],
+  });
+  const firstSaved = await f.read(namespace, key);
+  expect(
+    latest(firstSaved, key),
+    "R3 packed CLI saves the first bundle",
+  ).toMatchObject({
+    revision: 1,
+    value: {
+      fingerprint: key,
+      revision: 1,
+      build: { bun: "unavailable" },
+    },
+  });
+  const repeated = await f.mcp([tool("report_create", { message })]);
+  expect(mcpEnvelope(repeated.results[0])).toMatchObject({
+    ok: true,
+    result: { fingerprint: key, count: 2 },
+    warnings: [],
+  });
+  expect(filed.stderr).toBe("");
+  expect(repeated.stderr).toBe("");
+  const saved = await f.read(namespace, key);
+  expect(latest(saved, key)).toMatchObject({
+    revision: 2,
+    value: {
+      fingerprint: key,
+      revision: 2,
+      build: { bun: "unavailable" },
+    },
+  });
+  expect(
+    String(record(record(latest(saved, key)?.value)?.build)?.node),
+  ).toMatch(/^\d+\.\d+\.\d+$/u);
+  expect(JSON.stringify([filed, repeated, firstSaved, saved])).not.toContain(
+    privateInput,
+  );
+});
 
 test("packed report access, exact namespace and private CLI and MCP outputs", async () => {
   using f = packedReportFixture();
