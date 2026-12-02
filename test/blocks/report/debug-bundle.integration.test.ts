@@ -104,6 +104,65 @@ test("R3 approved debug saves a versioned bundle beside each revision", async ()
   expect(off.events).toHaveLength(5);
 });
 
+for (const [kind, surrogate] of [
+  ["high", 0xd800],
+  ["low", 0xdc00],
+] as const) {
+  for (const [position, prefix] of [
+    ["before", "Open "],
+    ["after", "Open " + "a".repeat(300)],
+  ] as const) {
+    test(`refuses an isolated ${kind} surrogate ${position} the summary boundary`, async () => {
+      using f = reportFixture();
+      await f.withAssembly(async ({ cli }) => {
+        await setLevel(cli, "debug");
+        const before = await savedReport(f);
+        const message = prefix + String.fromCharCode(surrogate) + " now";
+        const { envelope } = await cli([
+          "report",
+          "create",
+          "--input",
+          JSON.stringify({ message }),
+        ]);
+        expect({ envelope, state: await savedReport(f) }).toEqual({
+          envelope: {
+            ok: false,
+            op: "report.create",
+            status: "FAIL",
+            error: {
+              code: "INPUT_INVALID",
+              message: "Could not file a device report.",
+              retry: "reconcile_first",
+            },
+            warnings: [],
+          },
+          state: before,
+        });
+      });
+    }, 30_000);
+  }
+}
+
+test("files an astral character at the summary boundary", async () => {
+  using f = reportFixture();
+  const summary = "Open " + "a".repeat(294) + "🚀";
+  const message = summary + " now";
+  const key = keyFor(message);
+  await f.withAssembly(async ({ cli }) => {
+    await setLevel(cli, "debug");
+    const { envelope } = await cli([
+      "report",
+      "create",
+      "--input",
+      JSON.stringify({ message }),
+    ]);
+    expect(ok(envelope)).toMatchObject({ fingerprint: key, count: 1 });
+    const saved = await savedReport(f, key);
+    expect(saved.row?.value).toMatchObject({ summary });
+    expect(latest(saved, key)?.value).toMatchObject({ summary });
+  });
+}, 30_000);
+
 test("R4 redacts underscore-leading paths from the occurrence, bundle, events and replies", async () => {
   using f = reportFixture();
   const path = "_privateFixture/log.txt";
