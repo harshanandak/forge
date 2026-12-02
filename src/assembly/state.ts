@@ -77,6 +77,7 @@ export class LocalState {
   readonly #queue = new Set<() => void>();
   #closed = false;
   #deviceRecords = false;
+  #initializing = false;
   constructor(
     path: string,
     store: StorePort = sqliteStore,
@@ -184,6 +185,7 @@ export class LocalState {
     });
     try {
       let result: T;
+      pending.state.#initializing = true;
       try {
         result = await initialize(pending.state);
       } finally {
@@ -219,15 +221,23 @@ export class LocalState {
       result = await openDeviceRecordStore(this.#path, !write, storeSecurity);
       if (!result) return undefined;
     } else {
-      if (!existsSync(this.#path)) {
+      const existingOnly = existsSync(this.#path);
+      if (!existingOnly) {
         await this.#missing?.(write, signal);
         signal?.throwIfAborted();
         if (!write) return undefined;
         this.#beforeWrite?.();
       }
       if (write) ensurePrivateDirectory(dirname(this.#path), this.#directories);
-      result = await this.#store.open({ path: this.#path, readOnly: !write });
+      result = await this.#store.open({
+        path: this.#path,
+        readOnly: !write,
+        initializing: this.#initializing,
+        existingOnly,
+      });
     }
+    if (!result.ok && !this.#deviceRecords && !existsSync(this.#path))
+      await this.#missing?.(write, signal);
     if (!result.ok)
       throw new StateUnavailable({
         ...result.unavailable,

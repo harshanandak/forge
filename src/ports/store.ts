@@ -22,6 +22,8 @@ export interface SqlDatabase {
 export interface StoreOpenOptions {
   readonly path: string;
   readonly readOnly: boolean;
+  readonly initializing?: boolean;
+  readonly existingOnly?: boolean;
 }
 
 export type StorePort = LifetimeProvider<SqlDatabase, StoreOpenOptions>;

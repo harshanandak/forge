@@ -16,6 +16,7 @@ import {
   type Stats,
 } from "node:fs";
 import { tmpdir } from "node:os";
+import { pathToFileURL } from "node:url";
 import { randomUUID } from "node:crypto";
 import { inspectRecoveryFile } from "./recovery.ts";
 import { probeFilesystem, type FilesystemProbe } from "./filesystem.ts";
@@ -361,16 +362,22 @@ export function createSqliteStore(
                 : undefined;
         if (deviceRecords) assertDeviceRecordIdentity(path, expectedIdentity);
         else assertSingleLink(path, expectedIdentity);
+        if (options.existingOnly && expectedIdentity === undefined)
+          throw new Error("Existing store is missing; reopen required");
         hooks.step?.("identity-checked");
         // Keep the opened inode pinned across SQLite's open; reject either side
         // of a pathname replacement rather than adopting its newer identity.
         if (path !== ":memory:")
-          pinned = openStoreFile(
-            path,
-            options.readOnly,
-            hooks.fs,
-            deviceRecords,
-          );
+          pinned =
+            !options.readOnly && expectedIdentity === undefined
+              ? createPrivateFile(path, "wx", hooks.fs)
+              : openStoreFile(
+                  path,
+                  options.readOnly,
+                  hooks.fs,
+                  deviceRecords,
+                  false,
+                );
         hooks.step?.("opening");
         let connect: (path: string, readOnly: boolean) => Binding;
         if ("Bun" in globalThis) {
@@ -389,12 +396,18 @@ export function createSqliteStore(
           connect = (name, readOnly) =>
             new runtime.Database(name, {
               readonly: readOnly,
-              create: !readOnly,
+              create: !readOnly && name === ":memory:",
               safeIntegers: true,
             });
         } else {
           const { DatabaseSync } = await import("node:sqlite");
-          connect = (name, readOnly) => new DatabaseSync(name, { readOnly });
+          connect = (name, readOnly) =>
+            new DatabaseSync(
+              name === ":memory:" || readOnly
+                ? name
+                : `${pathToFileURL(name).href}?mode=rw`,
+              { readOnly },
+            );
         }
         if (deviceRecords)
           assertDeviceRecordIdentity(path, lstatSync(path, { bigint: true }));
@@ -422,6 +435,15 @@ export function createSqliteStore(
         )
           throw new Error(
             "Store identity changed while opening; reopen required",
+          );
+        if (
+          !deviceRecords &&
+          expectedIdentity &&
+          !options.initializing &&
+          (expectedIdentity.size === 0n || current?.size === 0n)
+        )
+          throw new Error(
+            "Existing store is empty; explicit initialization required",
           );
         if (pinned !== undefined) {
           closeSync(pinned);

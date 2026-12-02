@@ -154,6 +154,7 @@ export function openStoreFile(
   readOnly: boolean,
   fs?: DirectorySyncPort,
   noFollow = false,
+  create = true,
 ): number {
   const flags =
     noFollow && constants.O_NOFOLLOW
@@ -172,7 +173,8 @@ export function openStoreFile(
     fs?.security?.file(path);
     return openSync(path, flags);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT" || !create)
+      throw error;
   }
   try {
     return createPrivateFile(path, "wx", fs);
