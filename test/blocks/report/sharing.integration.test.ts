@@ -80,7 +80,7 @@ test("a filing committed before re-enabling stays out of the new consent revisio
     await consent(cli, "off");
     await withDeviceReportState(f.device, async (state) => {
       const writer = (await state.open(true))!;
-      const original = StateOwner.prototype.put;
+      const original = Reflect.get(StateOwner.prototype, "put");
       let committed = false;
       const primary = spyOn(StateOwner.prototype, "put").mockImplementation(
         function (this: InstanceType<typeof StateOwner>, ...args) {
