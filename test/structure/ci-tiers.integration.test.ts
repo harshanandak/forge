@@ -197,6 +197,15 @@ test("Changes preserves the diff, outputs and setup steps", () => {
 test("CI loads local actions from the workflow commit", () => {
   const workflowSha = "${{ github.sha }}";
   const workflowRepository = "${{ github.repository }}";
+  const envPrefix = "${{ env.";
+  const envSuffix = " }}";
+  function resolveWorkflowEnv(value: string | undefined) {
+    if (!value?.startsWith(envPrefix) || !value.endsWith(envSuffix)) {
+      return value;
+    }
+    const name = value.slice(envPrefix.length, -envSuffix.length);
+    return Object.hasOwn(workflow.env, name) ? workflow.env[name] : value;
+  }
   const failures: string[] = [];
   for (const [job, { steps }] of Object.entries(jobs)) {
     const checkouts: Step[] = [];
@@ -209,11 +218,12 @@ test("CI loads local actions from the workflow commit", () => {
         const directory = posix.resolve("/", inputs?.path ?? "");
         return directory === "/" || actionPath.startsWith(`${directory}/`);
       });
+      const ref = resolveWorkflowEnv(checkout?.with?.ref);
+      const repository = resolveWorkflowEnv(checkout?.with?.repository);
       if (
         !checkout ||
-        (checkout.with?.ref && checkout.with.ref !== workflowSha) ||
-        (checkout.with?.repository &&
-          checkout.with.repository !== workflowRepository)
+        (ref && ref !== workflowSha) ||
+        (repository && repository !== workflowRepository)
       ) {
         failures.push(
           `${job} loads ${step.uses} outside the workflow checkout`,
