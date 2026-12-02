@@ -3572,7 +3572,7 @@ function captureActivation(
 }
 
 test.each(holderProfiles)(
-  "5d B2 CONTROL measures both reserve phases with %s",
+  "5d B2 measures both reserve phases with %s",
   async (profile, leaseHolder) => {
     expect(directory(["control", "global", "null", undefined])).toBe(
       activation.directory,

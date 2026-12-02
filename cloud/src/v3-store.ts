@@ -492,6 +492,16 @@ export function countWork(target: object, kind: string, amount = 1): void {
   if (counts) incrementWork(counts, kind, amount);
 }
 
+function readObservedLease(
+  db: SqlDatabase,
+  image: V3Image,
+  subject: string,
+  label: "reads.activation.lease" | "reads.admission.lease",
+) {
+  countWork(image, label);
+  return readV3Value(db, image, "lease", subject);
+}
+
 function beginWorkPass(
   image: V3Image,
   phase: TranscriptMode | "tail" | "append" | "publish",
@@ -612,7 +622,12 @@ function foldActivation(db: SqlDatabase, image: V3Image, body: string) {
     throw unavailable();
   const leases = [...image.entries.lease.keys()].map((subject) => {
     countWork(image, "leases.activation");
-    const lease = readV3Value(db, image, "lease", subject);
+    const lease = readObservedLease(
+      db,
+      image,
+      subject,
+      "reads.activation.lease",
+    );
     if (!lease) throw unavailable();
     return [subject, lease] as const;
   });
@@ -1481,7 +1496,12 @@ function admitFrames(
   const initial = new Map<string, LeaseBudget>();
   for (const subject of image.entries.lease.keys()) {
     countWork(image, "leases.admission");
-    const lease = readV3Value(db, image, "lease", subject);
+    const lease = readObservedLease(
+      db,
+      image,
+      subject,
+      "reads.admission.lease",
+    );
     if (lease && lease.releasedAt === undefined)
       initial.set(subject, { lease, cost: releaseBudget(lease) });
   }
@@ -1514,6 +1534,9 @@ function admitFrames(
     for (const [collection, key, slot] of writes)
       slots.set(collection + ":" + key, slot);
     const reserveBefore = reserveOf(initial.values(), time);
+    if (observedWork.has(image))
+      for (const key of dimensions)
+        countWork(image, `reserve.before.${key}`, reserveBefore[key]);
     const reserveAfter = reserveOf(
       retained ? [...budgets.values(), retained] : budgets.values(),
       time,
