@@ -5,6 +5,7 @@ import {
 } from "../blocks/report/bundle.ts";
 import type { PreparedOccurrence } from "../blocks/report/store.ts";
 import { ForgeFailure } from "../contract/failure.ts";
+import { jsonEqual } from "../contract/schema.ts";
 import type { StateOwner } from "../core/state/index.ts";
 import { buildIdentity } from "../version.ts";
 import {
@@ -21,8 +22,10 @@ export function saveReportBundle(
   project: string | undefined,
   hasKind: boolean,
 ): boolean {
+  const key = `bundle/${occurrence.key}`;
   let setting;
   let value;
+  let bundleRevision;
   try {
     setting = reportSettingsRecord(owner);
     if (!setting || readReportSettings(setting.value).level !== "debug")
@@ -38,10 +41,10 @@ export function saveReportBundle(
       project,
       hasKind,
     );
+    bundleRevision = owner.get(namespace, key)?.revision ?? 0;
   } catch {
     return false;
   }
-  const key = `bundle/${occurrence.key}`;
   const revision = setting.revision;
   try {
     owner.putMany(
@@ -51,7 +54,7 @@ export function saveReportBundle(
         {
           key,
           value,
-          expectRevision: owner.get(namespace, key)?.revision ?? 0,
+          expectRevision: bundleRevision,
         },
       ],
       REPORT_ACTOR,
@@ -59,11 +62,18 @@ export function saveReportBundle(
     );
     return true;
   } catch (error) {
+    if (error instanceof AggregateError) throw error;
+    const saved = owner.get(namespace, occurrence.key);
+    if ((saved?.revision ?? 0) === occurrence.expectRevision) return false;
     if (
-      error instanceof ForgeFailure &&
-      error.error.code === "REVISION_CONFLICT"
+      !(
+        error instanceof ForgeFailure &&
+        error.error.code === "REVISION_CONFLICT"
+      ) &&
+      saved?.revision === occurrence.expectRevision + 1 &&
+      jsonEqual(saved.value, occurrence.value)
     )
-      return false;
+      return true;
     throw error;
   }
 }
