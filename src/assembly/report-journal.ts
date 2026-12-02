@@ -60,9 +60,16 @@ export function openReportJournal(
   };
   const save = (value: Fields): void => {
     if (active) refuse("REVISION_CONFLICT", "Report delivery claim is active");
-    row = owner.put(NAMESPACE, key, value, REPORT_ACTOR, {
-      expectRevision: row?.revision ?? 0,
+    const prior = record(row?.value);
+    const unresolved =
+      prior?.status === "uncertain" || prior?.status === "appending";
+    const receipt =
+      value.status === "failed" && unresolved ? `failed/${key}` : key;
+    const before = receipt === key ? row : owner.get(NAMESPACE, receipt);
+    const written = owner.put(NAMESPACE, receipt, value, REPORT_ACTOR, {
+      expectRevision: before?.revision ?? 0,
     });
+    if (receipt === key) row = written;
   };
   return {
     previous,

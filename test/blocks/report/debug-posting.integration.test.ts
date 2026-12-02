@@ -263,10 +263,12 @@ test.each(["refused", "lost acknowledgement", "altered body"] as const)(
         ).toBe(false);
         const first = (await comments(f, t)).slice(older);
         expect(first).toHaveLength(refused ? 0 : 1);
-        if (!refused && !altered)
+        if (!refused) {
+          const original = body(latest(await savedReport(f))?.value);
           expect(first[0]?.value.body).toBe(
-            body(latest(await savedReport(f))?.value),
+            altered ? original.replace('"v": 1', '"v": 2') : original,
           );
+        }
 
         if (older)
           writeFileSync(
@@ -275,13 +277,22 @@ test.each(["refused", "lost acknowledgement", "altered body"] as const)(
           );
         await file(cli, 3);
         if (older) {
+          const blocked = await posting(f);
           expect(
-            (await posting(f)).row?.value,
+            blocked.row?.value,
             "temporary refusal preserves the original receipt",
           ).toMatchObject({
             status: "uncertain",
             revision: 2,
             commentId: first[0]?.key,
+          });
+          expect(
+            blocked.rows.find(({ key }) => key === `failed/${fingerprint}`)
+              ?.value,
+          ).toEqual({
+            status: "failed",
+            revision: 3,
+            code: "TRACKER_REFUSED",
           });
           writeFileSync(
             t.manifest,

@@ -14,7 +14,6 @@ import {
 } from "./report-settings.ts";
 import { REPORT_ACTOR } from "./reports.ts";
 import { LocalState } from "./state.ts";
-
 const REPORTS = "~builtin/forge-report-v1";
 const WORK = "forge/work";
 const deliveries = new Map<string, Promise<void>>();
@@ -48,9 +47,8 @@ export async function postReport(host: Host, commit: Commit): Promise<void> {
 async function deliver(host: Host, [key, revision, settingRevision]: Commit) {
   const owner = (await host.deviceState.open(true, host.signal))!;
   const setting = reportSettingsRecord(owner);
-  if (setting?.revision !== settingRevision) return;
-  const { level, tracker, links } = readReportSettings(setting.value);
-  if (level !== "debug") return;
+  const { level, tracker, links } = readReportSettings(setting?.value);
+  if (setting?.revision !== settingRevision || level !== "debug") return;
   const bundle = owner.get(REPORTS, `bundle/${key}`)?.value as
     Parameters<typeof renderReportBundle>[0] | undefined;
   if (
@@ -61,14 +59,11 @@ async function deliver(host: Host, [key, revision, settingRevision]: Commit) {
     return;
   const journal = openReportJournal(owner, key);
   const save = journal.save.bind(journal);
-  const priorRevision = Number(journal.previous?.revision ?? 0);
-  if (journal.active || priorRevision >= revision) return;
+  const prior = Number(journal.previous?.revision ?? 0);
+  if (journal.active || prior >= revision) return;
   const fail = (code: string) => save({ revision, status: "failed", code });
   const issue = links[key];
-  if (!issue || !tracker) {
-    save({ status: "unlinked", revision });
-    return;
-  }
+  if (!issue || !tracker) return void save({ status: "unlinked", revision });
   const { root, storeId, projectId } = tracker;
   const target = digest(JSON.stringify([tracker, issue]));
   let refusedTracker = false;
@@ -109,15 +104,14 @@ async function deliver(host: Host, [key, revision, settingRevision]: Commit) {
   const claim = { revision, target, hash: digest(body) };
   try {
     verify();
-    state = new LocalState(
-      resolveIn(root, ".forge/state.sqlite", "refuse-all"),
-    );
+    const path = resolveIn(root, ".forge/state.sqlite", "refuse-all");
+    state = new LocalState(path);
     const reader = await state.open(false, host.signal);
     if (!reader) refuse("UNAVAILABLE", "Report tracker store is missing");
     verify(reader);
     const earlier = journal.reconcile(reader, target, issue);
     if (earlier)
-      save({ revision: priorRevision, status: "posted", commentId: earlier });
+      save({ revision: prior, status: "posted", commentId: earlier });
     pinned = await host.open(root, check);
     const op = pinned.catalog
       .list()
@@ -129,11 +123,8 @@ async function deliver(host: Host, [key, revision, settingRevision]: Commit) {
     allocate = journal.begin(claim);
     const context = { actor: REPORT_ACTOR, project: { id: root, root } };
     const { signal } = host;
-    const options = {
-      caller: "agent" as const,
-      context,
-      ...(signal && { signal }),
-    };
+    const caller = "agent" as const;
+    const options = { caller, context, ...(signal && { signal }) };
     const input = { id: issue, body };
     const result = await dispatch(pinned.catalog, op, input, options);
     if (refusedTracker) return void fail("TRACKER_REFUSED");
