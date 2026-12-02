@@ -77,6 +77,7 @@ export class LocalState {
   readonly #queue = new Set<() => void>();
   #closed = false;
   #deviceRecords = false;
+  #initializing = false;
   constructor(
     path: string,
     store: StorePort = sqliteStore,
@@ -184,6 +185,7 @@ export class LocalState {
     });
     try {
       let result: T;
+      pending.state.#initializing = true;
       try {
         result = await initialize(pending.state);
       } finally {
@@ -226,7 +228,11 @@ export class LocalState {
         this.#beforeWrite?.();
       }
       if (write) ensurePrivateDirectory(dirname(this.#path), this.#directories);
-      result = await this.#store.open({ path: this.#path, readOnly: !write });
+      result = await this.#store.open({
+        path: this.#path,
+        readOnly: !write,
+        initializing: this.#initializing,
+      });
     }
     if (!result.ok)
       throw new StateUnavailable({
