@@ -591,6 +591,46 @@ const missingAuthority = {
   },
 };
 
+test("a large common Git config preserves linked checkout authority", () =>
+  boxed((s) => {
+    const linked = worktree(s, false);
+    const config = join(s.root, ".git", "config");
+    const branches = Array.from(
+      { length: 1_600 },
+      (_, index) =>
+        `[branch "feature-${index}"]\n\tremote = origin\n\tmerge = refs/heads/main\n`,
+    );
+    fs.appendFileSync(config, `\n${branches.join("")}`);
+    expect(fs.statSync(config).size).toBeGreaterThan(96 * 1024);
+    expect(cloudBinding(linked, s.home, undefined, s.root)).toEqual({
+      kind: "unbound",
+    });
+  }));
+
+test("a common Git config over 1 MiB refuses linked checkout authority", () =>
+  boxed((s) => {
+    const linked = worktree(s, false);
+    fs.appendFileSync(
+      join(s.root, ".git", "config"),
+      "\n# branch metadata\n".repeat(60_000),
+    );
+    expect(refusal(() => cloudBinding(linked, s.home))).toEqual(
+      missingAuthority.error,
+    );
+  }));
+
+test("invalid UTF-8 in the common Git config refuses linked checkout authority", () =>
+  boxed((s) => {
+    const linked = worktree(s, false);
+    fs.appendFileSync(
+      join(s.root, ".git", "config"),
+      Buffer.from([0x0a, 0x23, 0xff, 0x0a]),
+    );
+    expect(refusal(() => cloudBinding(linked, s.home))).toEqual(
+      missingAuthority.error,
+    );
+  }));
+
 test("only the Forge accounts Git include preserves checkout authority", () =>
   boxed((s) => {
     const linked = worktree(s, false);
