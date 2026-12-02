@@ -433,7 +433,7 @@ test("a tracker replaced before writable acquisition records a definite refusal"
   await f.withAssembly(async ({ cli }) => {
     await file(cli, 1);
     await approveLink(cli, t);
-    const acquire = BuiltLocalState.prototype.acquire;
+    const acquire = Reflect.get(BuiltLocalState.prototype, "acquire");
     let swapped = false;
     const hook = spyOn(BuiltLocalState.prototype, "acquire").mockImplementation(
       async function (this: BuiltLocalState, write, signal) {
