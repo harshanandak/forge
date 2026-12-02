@@ -39,7 +39,7 @@ export function nodeReferences(
     .filter(
       ({ path }) =>
         path.endsWith(".test.ts") &&
-        !path.endsWith("/packed.integration.test.ts") &&
+        !path.endsWith("packed.integration.test.ts") &&
         references(path, new Set()),
     )
     .map(({ path }) => path);

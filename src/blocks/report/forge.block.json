@@ -23,6 +23,18 @@
       "callers": ["agent", "human"],
       "stability": "experimental"
     },
+    "report.show": {
+      "input": "schemas/show.input.json",
+      "output": "schemas/show.output.json",
+      "context": "device",
+      "timeoutMs": 15000,
+      "effects": [],
+      "args": ["fingerprint"],
+      "idempotent": true,
+      "destructive": false,
+      "callers": ["agent", "human"],
+      "stability": "experimental"
+    },
     "report.configure": {
       "input": "schemas/configure.input.json",
       "output": "schemas/configure.output.json",

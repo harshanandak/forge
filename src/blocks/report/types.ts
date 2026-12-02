@@ -15,6 +15,15 @@ export interface ReportConfigureServices {
   readonly state: { readonly host: ReportConfigureHost };
 }
 
+export interface ReportShowInput {
+  readonly fingerprint: string;
+  readonly bundle?: boolean;
+}
+
+export interface ReportShowServices {
+  readonly state: { readonly host: { show(): unknown } };
+}
+
 export interface ReportHost {
   readonly labels: readonly string[];
   readonly context: Readonly<Record<string, string>>;

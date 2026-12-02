@@ -1470,6 +1470,27 @@ export class StateOwner {
       ),
     );
   }
+  getBounded(
+    namespace: string,
+    key: string,
+    maxBytes: number,
+  ): StateRecord | undefined {
+    namespaceValid(namespace);
+    keyValid(key);
+    const row = this.#db.get(
+      "SELECT revision, CASE WHEN length(CAST(body AS BLOB)) <= ? THEN body END AS body FROM state_records WHERE namespace=? AND key=?",
+      [maxBytes, namespace, key],
+    );
+    if (row === undefined) return undefined;
+    const saved = body<StateRecord>(row);
+    if (
+      saved?.namespace !== namespace ||
+      saved.key !== key ||
+      saved.revision !== Number(row.revision)
+    )
+      invalid("Invalid bounded state record");
+    return saved;
+  }
   list(namespace: string, prefix = ""): readonly StateRecord[] {
     namespaceValid(namespace);
     wellFormedText(prefix, "List prefix");

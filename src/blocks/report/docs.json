@@ -10,8 +10,15 @@
       "summary": "Record a Forge bug, wrong result, suggestion, or missing capability in one line. Leave out credentials, project names, paths, and file contents.",
       "description": "Debug can post a sanitized bundle to an owner-approved local issue. Filing succeeds independently of delivery. Add report.create to mcp.expose to list this experimental MCP tool.",
       "examples": [
-        { "command": "forge report create \"Show the next action\"" }
+        {
+          "command": "forge report create \"Show the next action\""
+        }
       ]
+    },
+    "report.show": {
+      "title": "Show a device report",
+      "summary": "Read a stored report by fingerprint. Add --bundle to see the latest saved debug bundle, its brief and delivery status.",
+      "description": "Explicitly expose report.show to use it in MCP, including in read-only mode."
     }
   }
 }

@@ -1,15 +1,17 @@
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { cpSync } from "node:fs";
+import { cpSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import {
   bunFreeNodeExecutable,
   environmentWithoutBun,
 } from "../../../tools/pack-smoke/environment.ts";
+import type { ResultEnvelope } from "../../../src/generated/types.ts";
 import { packedConsumer } from "../../integration/packed-consumer.ts";
 import { readDeviceReport, reportFixture } from "./fixtures.ts";
 
+const envelope = (text: string) => JSON.parse(text) as ResultEnvelope;
 const maxBuffer = 1_000_000;
 
 export function packedReportFixture() {
@@ -32,6 +34,26 @@ export function packedReportFixture() {
     env,
     installed,
     bin,
+    envelope,
+    mcpEnvelope(value: unknown) {
+      const result = value as {
+        content: { text: string }[];
+        structuredContent: ResultEnvelope;
+      };
+      const structured = result.structuredContent;
+      if (
+        JSON.stringify(structured) !==
+        JSON.stringify(envelope(result.content[0]!.text))
+      )
+        throw Error("MCP text and structured content differ");
+      return structured;
+    },
+    configureMcp(mcp: object, blocks: object = {}) {
+      writeFileSync(
+        f.config,
+        JSON.stringify({ schemaVersion: "forge.config/1", blocks, mcp }),
+      );
+    },
     cli(args: readonly string[], entry = bin) {
       const started = performance.now();
       const result = spawnSync(node, [entry, ...args], {
@@ -91,7 +113,10 @@ export function packedReportFixture() {
             result?: unknown;
           };
           if (reply.id !== requestId) continue;
-          if (reply.error !== undefined && request.method === "tools/call")
+          if (
+            reply.error !== undefined &&
+            ["tools/call", "resources/read"].includes(request.method)
+          )
             return { error: reply.error };
           if (reply.error !== undefined)
             throw new Error(`Packed MCP rejected ${request.method}`);

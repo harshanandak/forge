@@ -1,5 +1,4 @@
 import { expect, spyOn, test } from "bun:test";
-import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { LocalState } from "../../../src/assembly/state.ts";
@@ -9,6 +8,7 @@ import { bindingFor } from "../../assembly/cloud-fixture.ts";
 import { approvalReply } from "../../fixtures/owner-approval.mjs";
 import { withCommentFault } from "./counterfactuals.ts";
 import {
+  briefFor,
   latest,
   projectId,
   replacementId,
@@ -72,17 +72,13 @@ async function comments(f: Fixture, t: Tracker, id = t.issue) {
 }
 
 function body(bundle: unknown) {
-  const { fingerprint, revision } = record(bundle)!;
-  const digest = createHash("sha256")
-    .update(JSON.stringify(bundle))
-    .digest("hex");
-  return [
-    `Report ${String(fingerprint)} revision ${String(revision)} digest ${digest}`,
-    "",
-    "Recent operations are limited to available local observations.",
-    "",
-    JSON.stringify(bundle, null, 2),
-  ].join("\n");
+  return briefFor(bundle as Parameters<typeof briefFor>[0]);
+}
+
+async function showPosting(cli: Opened["cli"], key: string, posting: string) {
+  const shown = await cli(["report", "show", key, "--bundle"]);
+  expect(shown.exitCode, "public show reports delivery").toBe(0);
+  expect(ok(shown.envelope)).toMatchObject({ posting });
 }
 
 test("R2 posts only the next occurrence of the approved device report", async () => {
@@ -149,6 +145,8 @@ test("R2 posts only the next occurrence of the approved device report", async ()
     ).toEqual([]);
     writeFileSync(t.manifest, JSON.stringify({ schema: 1, id: projectId }));
     await file(cli, 3);
+    await showPosting(cli, fingerprint, "posted");
+    await showPosting(cli, keyFor(otherSummary), "unlinked");
   });
   const chosen = await comments(f, t);
   expect(
@@ -199,6 +197,22 @@ test("R6 sends the complete bundle to the pinned local tracker and refuses a new
         revision: 2,
         commentId: comment.key,
       });
+      const snapshot = async () => {
+        const state = new LocalState(join(t.root, ".forge", "state.sqlite"));
+        try {
+          const owner = (await state.open(false))!;
+          return {
+            rows: owner.list("forge/work"),
+            events: owner.events("forge/work"),
+          };
+        } finally {
+          await state.close();
+        }
+      };
+      const before = await snapshot();
+      await showPosting(cli, fingerprint, "posted");
+      expect(await snapshot()).toEqual(before);
+      expect(await comments(f, t)).toEqual(posted);
       expect(await comments(f, cwd)).toEqual([]);
       writeFileSync(
         join(t.root, ".forge", "cloud.json"),
@@ -210,6 +224,7 @@ test("R6 sends the complete bundle to the pinned local tracker and refuses a new
         revision: 3,
         code: "TRACKER_REFUSED",
       });
+      await showPosting(cli, fingerprint, "failed");
       const local = new LocalState(join(t.root, ".forge", "state.sqlite"));
       try {
         const owner = await local.open(false);
@@ -246,6 +261,7 @@ test.each(["refused", "lost acknowledgement", "altered body"] as const)(
           revision: 2,
           code: refused ? "COMMENT_REFUSED" : "DELIVERY_UNCERTAIN",
         });
+        await showPosting(cli, fingerprint, refused ? "failed" : "uncertain");
         expect(attempts()).toBe(1);
         expect(JSON.stringify(saved)).not.toContain(
           "FixturePrivateWriterDetail",
@@ -286,6 +302,7 @@ test.each(["refused", "lost acknowledgement", "altered body"] as const)(
             revision: 3,
             code: "TRACKER_REFUSED",
           });
+          await showPosting(cli, fingerprint, "failed");
           writeFileSync(
             t.manifest,
             JSON.stringify({ schema: 1, id: projectId }),

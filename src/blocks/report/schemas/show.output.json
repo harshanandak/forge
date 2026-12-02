@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "report": { "type": "object" },
+    "bundle": { "type": ["object", "null"] },
+    "brief": { "type": "string", "maxLength": 32768 },
+    "posting": { "type": "string", "maxLength": 11 },
+    "unavailable": { "const": "no-bundle" }
+  },
+  "required": ["report"],
+  "additionalProperties": false
+}

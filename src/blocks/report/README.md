@@ -59,3 +59,8 @@ revision. Configure stores the setting and links for later diagnostic capture
 and delivery. MCP requires explicit exposure and write access.
 The next debug occurrence can post to the approved local issue. Filing succeeds
 independently. Later filings can verify a lost acknowledgement without retrying.
+
+Use `forge report show <fingerprint> --bundle` for the latest saved bundle, its
+brief and delivery status. Local-only reports return `bundle: null`. Show can
+read old bundles after debug is disabled. Debug uses the same finite redaction
+rules as filing. Explicitly expose `report.show` to use it in read-only MCP.
