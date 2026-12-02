@@ -2211,7 +2211,7 @@ export async function createAssembly(
               call,
               false,
               false,
-              mcp ? show : undefined,
+              mcp || request.op === "block.add" ? show : undefined,
               "configured",
             );
             const matching =
@@ -2264,10 +2264,24 @@ export async function createAssembly(
             }
             const existing = current.blocks.get(name);
             const block = registered === undefined ? incoming : existing!;
-            if (existing && existing.manifest.id !== block.manifest.id)
+            const configuredSource = current.document.blocks[name]?.source;
+            const replacesBuiltinReport =
+              request.op === "block.add" &&
+              registered === undefined &&
+              "path" in source &&
+              configuredSource !== undefined &&
+              "builtin" in configuredSource &&
+              configuredSource.builtin === REPORT_SOURCE.builtin &&
+              incoming.manifest.id === REPORT_SOURCE.builtin;
+            if (
+              replacesBuiltinReport ||
+              (existing && existing.manifest.id !== block.manifest.id)
+            )
               refuse("NOUN_COLLISION", "Block instance name is already in use");
-            const document = { value: composition(show) };
-            const instance = { ...document.value.blocks[name], source };
+            const instance = registered?.[1] ?? {
+              ...composition(show).blocks[name],
+              source,
+            };
             const prepared = ready(block, instance, name, call);
             const proposed = {
               ...current.document,
