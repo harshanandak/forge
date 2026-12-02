@@ -100,6 +100,7 @@ export interface NumberedBuild {
 }
 export interface NumberedOptions {
   readonly fence?: Fence;
+  readonly allocated?: (key: string) => void;
   /** With no floor, refuse with this message when live keys or record history exist, instead of backfilling. */
   readonly refuseMissing?: string;
 }
@@ -1903,6 +1904,7 @@ export class StateOwner {
         copyReadSet(built.readSet) ?? [],
       );
       const stored = JSON.parse(json(built.value)) as unknown;
+      options.allocated?.(key);
       // The floor covers every allocated number, so the key is new and needs no history lookup.
       const record = this.#apply(
         namespace,
