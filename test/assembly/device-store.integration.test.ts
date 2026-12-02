@@ -15,6 +15,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { windowsPrivateFiles } from "../../src/adapters/process/windows-acl.ts";
 import type { ResultEnvelope } from "../../src/generated/types.ts";
 import { withCliOwnerApproval } from "../fixtures/owner-approval.mjs";
 
@@ -146,6 +147,41 @@ test.skipIf(!canChangeOwner)(
     }
   },
 );
+
+for (const entry of ["device", "records"] as const)
+  test.skipIf(posix)(
+    `Windows refuses a device store with a foreign-owned ${entry}`,
+    () => {
+      const f = fixture();
+      const native = windowsPrivateFiles();
+      const setOwner = (sid: string) =>
+        execFileSync("icacls.exe", [f[entry], "/setowner", "*" + sid], {
+          windowsHide: true,
+          timeout: 10_000,
+        });
+      try {
+        expect(f.call(add).ok).toBe(true);
+        expect(f.call(search).ok).toBe(true);
+        expect(native.owner(f[entry])).toBe(native.sid);
+        const acl = native.read(f[entry]);
+        const foreign = "S-1-5-32-544";
+        setOwner(foreign);
+        try {
+          expect(native.owner(f[entry])).toBe(foreign);
+          expect(native.read(f[entry])).toBe(acl);
+          expectRefused(f.invoke(search), f.device);
+          expectRefused(f.invoke(add), f.device);
+          expect(native.owner(f[entry])).toBe(foreign);
+          expect(native.read(f[entry])).toBe(acl);
+        } finally {
+          setOwner(native.sid);
+        }
+        expect(f.call(search).ok).toBe(true);
+      } finally {
+        f.close();
+      }
+    },
+  );
 
 test("a device root inside a checkout is refused before the records directory is created", () => {
   const f = fixture();
