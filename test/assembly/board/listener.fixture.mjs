@@ -1,23 +1,35 @@
 import { createHash } from "node:crypto";
 import { listenBoardHttp } from "../../../dist/src/adapters/board-http/index.js";
 
+const pending = [];
+process.on("message", () => {
+  for (const resolve of pending.splice(0)) resolve();
+  setImmediate(() => process.send?.("released"));
+});
+
 const url = await listenBoardHttp(
   0,
   (request) => {
     if (request.path === "/wait") {
       process.send?.("waiting");
-      const reply = { status: 200, body: {} };
-      if (!request.signal) return reply;
-      return new Promise((resolve) => {
-        request.signal.addEventListener(
-          "abort",
-          () => {
-            process.send?.("aborted");
-            resolve(reply);
-          },
-          { once: true },
-        );
-      });
+      request.signal.addEventListener(
+        "abort",
+        () => process.send?.("aborted"),
+        { once: true },
+      );
+      return new Promise((resolve) =>
+        pending.push(() =>
+          resolve({
+            status: 200,
+            body: {
+              toJSON() {
+                process.send?.("serialized");
+                return {};
+              },
+            },
+          }),
+        ),
+      );
     }
     process.send?.("dispatched");
     return {

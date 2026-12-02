@@ -64,3 +64,56 @@ for (const [name, checks] of Object.entries({
     ).toThrow();
   }, 1000);
 }
+
+const failed = {
+  ...schedule,
+  status: "failed",
+  detail: "Missing scheduler.",
+} as const;
+const staged = [{ ...failed, untilPr: 3 }, discovery];
+
+test("accepts an exact failure staged for a later PR independently of report.ok", () => {
+  compareBoardReport(
+    { ...fixture, ok: false, checks: [failed, discovery] },
+    staged as ExpectedCheck[],
+    rows,
+    2,
+  );
+}, 1000);
+
+test("rejects an unlisted failure even alongside an expected failure", () => {
+  expect(() =>
+    compareBoardReport(
+      {
+        ...fixture,
+        ok: false,
+        checks: [failed, discovery, { ...failed, name: "Unlisted failure." }],
+      },
+      staged as ExpectedCheck[],
+      rows,
+      2,
+    ),
+  ).toThrow(/Unlisted failure/);
+}, 1000);
+
+test("rejects a planned failure after its milestone or with changed detail", () => {
+  expect(() =>
+    compareBoardReport(
+      { ...fixture, checks: [failed, discovery] },
+      staged as ExpectedCheck[],
+      rows,
+      3,
+    ),
+  ).toThrow(/milestone/);
+  expect(() =>
+    compareBoardReport(
+      {
+        ...fixture,
+        checks: [{ ...failed, detail: "Changed failure." }, discovery],
+      },
+      staged as ExpectedCheck[],
+      rows,
+      2,
+    ),
+  ).toThrow(/Changed failure/);
+}, 1000);
