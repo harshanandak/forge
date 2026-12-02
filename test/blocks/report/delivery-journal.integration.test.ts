@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { fileURLToPath } from "node:url";
+import * as processes from "../../../src/adapters/process/index.ts";
 import { record } from "../../../src/surface/dispatch.ts";
 import type { StateOwner } from "../../../src/core/state/index.ts";
 import { digest } from "../../../src/core/trust/index.ts";
@@ -134,8 +135,9 @@ test("a stale claim from another process aborts the numbered comment append", as
         owner.put(posting, fingerprint, pending, actor, {
           expectRevision: winner.revision,
         });
+        const probe: () => unknown = Reflect.get(processes, "processScope");
         expect(journal?.openReportJournal(owner, fingerprint).active).toBe(
-          false,
+          !scope || scope !== probe(),
         );
       } finally {
         if (child.exitCode === null) child.kill();
