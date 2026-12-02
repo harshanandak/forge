@@ -105,7 +105,7 @@ function fixture() {
     }
     return jobPages(path, page);
   };
-  const fetchRun: SourceFetch = async (url, init) => {
+  const fetchRun: SourceFetch = (url, init) => {
     expect(init).toEqual({
       headers: { Authorization: "Bearer fixture" },
       redirect: "manual",
@@ -119,7 +119,9 @@ function fixture() {
     calls.push(page ? `${path}#${page}` : path);
     const data = api(path, page, searchParams);
     if (data === undefined) throw new Error("unexpected fixture request");
-    return data instanceof Response ? data : Response.json(data);
+    return Promise.resolve(
+      data instanceof Response ? data : Response.json(data),
+    );
   };
   return {
     calls,
