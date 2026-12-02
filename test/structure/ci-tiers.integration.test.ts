@@ -211,6 +211,24 @@ test("packed CI builds and tests share the event commit", () => {
   }
 }, 1_000);
 
+test("CI restores Bun's package cache before each job's first install", () => {
+  for (const [id, job] of Object.entries(jobs)) {
+    const install = job.steps.findIndex((step) =>
+      /^\s*bun install\b/m.test(step.run ?? ""),
+    );
+    if (install < 0) continue;
+    const cache = job.steps
+      .slice(0, install)
+      .find(
+        (step) =>
+          step.uses?.startsWith("actions/cache@") ||
+          step.uses === "./.github/actions/bun-cache",
+      );
+    assert.ok(cache, `${id} must restore the Bun cache before installing`);
+    assert.equal(cache.if, undefined, `${id} must cache on every runner`);
+  }
+}, 1_000);
+
 test("Quick runs structure, lint, format and typecheck", () => {
   const structure = jobs.structure!;
   assert.equal(structure.needs, "changes");

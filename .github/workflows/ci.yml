@@ -104,9 +104,13 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: ${{ env.BUN_VERSION }}
+      - &cache-all-bun-packages
+        uses: ./.github/actions/bun-cache
+        with:
+          extra-lock-hash: ${{ hashFiles('cloud/bun.lock', 'hub/bun.lock') }}
       - run: bun install --frozen-lockfile
       - run: node tools/checks/no-comments.ts
-      - run: bun install --frozen-lockfile --ignore-scripts
+      - run: bun install --frozen-lockfile --ignore-scripts --production
         working-directory: cloud
       - run: bun install --frozen-lockfile --ignore-scripts --linker hoisted
         working-directory: hub
@@ -160,8 +164,9 @@ jobs:
       - *install-lint-runtime
       - *preserve-lint-runtime
       - run: bun --revision
+      - *cache-all-bun-packages
       - run: bun install --frozen-lockfile
-      - run: bun install --frozen-lockfile --ignore-scripts
+      - run: bun install --frozen-lockfile --ignore-scripts --production
         working-directory: cloud
       - run: bun install --frozen-lockfile --ignore-scripts --linker hoisted
         working-directory: hub
@@ -188,6 +193,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: ${{ env.BUN_VERSION }}
+      - uses: ./.github/actions/bun-cache
       - run: bun install --frozen-lockfile
       - name: Pack and hash once
         id: pack
@@ -248,9 +254,6 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: ${{ env.BUN_VERSION }}
-      - run: bun install --frozen-lockfile
-      - run: bun run build
-      - run: bun run build:team
       # The speed gate compares this build with the base branch's, built here and run on the same runner.
       - name: Check out the base branch
         id: speed-base-checkout
@@ -259,6 +262,12 @@ jobs:
           ref: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
           path: base
           persist-credentials: false
+      - uses: ./.github/actions/bun-cache
+        with:
+          extra-lock-hash: ${{ hashFiles('base/bun.lock') }}
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bun run build:team
       - name: Build the base branch
         id: speed-base-build
         working-directory: base
@@ -321,6 +330,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
           bun-version: ${{ env.BUN_VERSION }}
+      - uses: ./.github/actions/bun-cache
       - run: bun install --frozen-lockfile
       - name: Admit comment guard on Windows
         run: |
@@ -377,22 +387,31 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: ${{ env.BUN_VERSION }}
-      # Windows only: installs take 3-10 s there against about 0.2 s on Linux and macOS.
-      - id: bun-cache
-        if: runner.os == 'Windows'
-        run: echo "dir=$(bun pm cache)" >> "$GITHUB_OUTPUT"
-      - if: runner.os == 'Windows'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - uses: ./.github/actions/bun-cache
         with:
-          path: ${{ steps.bun-cache.outputs.dir }}
-          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          extra-lock-hash: ${{ matrix.suite == 'pack' && 'root' || hashFiles('cloud/bun.lock', 'hub/bun.lock') }}
       - run: bun install --frozen-lockfile
       - if: matrix.suite != 'pack'
-        run: bun install --frozen-lockfile --ignore-scripts
+        run: bun install --frozen-lockfile --ignore-scripts --production
         working-directory: cloud
       - if: matrix.suite != 'pack'
         run: bun install --frozen-lockfile --ignore-scripts --linker hoisted
         working-directory: hub
+      - name: Identify v3 capacity report shard
+        id: capacity-report
+        if: matrix.suite != 'pack'
+        env:
+          SHARD: ${{ matrix.shard }}
+          NODE_VERSION: ${{ matrix.node }}
+          JOB_INDEX: ${{ strategy.job-index }}
+        run: |
+          if [ -n "$SHARD" ]; then
+            options=()
+            if [ "$NODE_VERSION" = 26 ]; then options+=(--node26); fi
+            files=$(bun tools/ci/test-shards.ts test:unit "$SHARD" "${options[@]}" --list)
+            if ! grep -Fq '"test/cloud/v3-capacity-admission.test.ts"' <<< "$files"; then exit 0; fi
+          fi
+          echo "name=$GITHUB_JOB-$JOB_INDEX" >> "$GITHUB_OUTPUT"
       - name: Start Windows runner trace
         if: runner.os == 'Windows'
         continue-on-error: true
@@ -403,7 +422,13 @@ jobs:
         if: matrix.suite != 'pack'
         run: bun run build:hub
       - name: Unit tests
+        id: unit-tests
         if: matrix.suite != 'pack'
+        env:
+          FORGE_CAPACITY_REPORT: ${{ steps.capacity-report.outputs.name }}
+          FORGE_CAPACITY_SHARD: ${{ matrix.shard || matrix.suite }}
+          FORGE_CAPACITY_BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || github.sha }}
+          FORGE_CAPACITY_HEAD: ${{ env.CI_HEAD }}
         run: ${{ matrix.shard && format('bun tools/ci/test-shards.ts test:unit {0} {1}', matrix.shard, matrix.node == '26' && '--node26' || '') || 'bun run test:unit' }} 2>&1 | tee -a "$RUNNER_TEMP/ci-tests.log"
       - name: Integration tests
         if: matrix.suite != 'pack'
@@ -418,6 +443,29 @@ jobs:
         run: bun run test:pack 2>&1 | tee -a "$RUNNER_TEMP/ci-tests.log"
       - *write-record
       - *upload-record
+      - name: Finalize v3 capacity report
+        if: always() && steps.capacity-report.outputs.name != ''
+        env:
+          FORGE_CAPACITY_REPORT: ${{ steps.capacity-report.outputs.name }}
+          UNIT_RESULT: ${{ steps.unit-tests.outcome }}
+        run: |
+          bun -e '
+            import { join } from "node:path";
+            const { RUNNER_TEMP, FORGE_CAPACITY_REPORT, UNIT_RESULT } = process.env;
+            const file = Bun.file(join(RUNNER_TEMP, `v3-capacity-${FORGE_CAPACITY_REPORT}.json`));
+            if (await file.exists()) {
+              const report = await file.json();
+              report.status = UNIT_RESULT === "success" ? "passed" : "failed";
+              await Bun.write(file, JSON.stringify(report));
+            }
+          '
+      - name: Upload v3 capacity report
+        if: always() && steps.capacity-report.outputs.name != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: v3-capacity-${{ steps.capacity-report.outputs.name }}
+          path: ${{ runner.temp }}/v3-capacity-${{ steps.capacity-report.outputs.name }}.json
+          if-no-files-found: error
       - name: Stop and summarize Windows runner trace
         id: trace
         if: always() && runner.os == 'Windows'
@@ -490,6 +538,9 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
           bun-version: ${{ env.BUN_VERSION }}
+      - uses: ./.github/actions/bun-cache
+        with:
+          extra-lock-hash: ${{ hashFiles('hub/bun.lock') }}
       - run: bun install --frozen-lockfile
       - run: bun install --frozen-lockfile --ignore-scripts --linker hoisted
         working-directory: hub

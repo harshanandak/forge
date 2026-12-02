@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { blockCapture } from "../../src/assembly/capture.ts";
 import { createAssembly, localContext } from "../../src/assembly/index.ts";
+import { reportFixture } from "../blocks/report/fixtures.ts";
 
 setDefaultTimeout(30_000);
 
@@ -189,3 +190,37 @@ for (const kind of ["plain", "internal"] as const) {
     }
   });
 }
+
+test.skipIf(process.platform !== "win32")(
+  "block.add replaces built-in work with an unadmitted path copy and reuses it on Windows",
+  async () => {
+    using f = reportFixture();
+    f.configure({ work: { source: { builtin: "forge/work" } } });
+    const path = "./real/sample";
+    cpSync(
+      resolve(import.meta.dirname, "../../dist/src/blocks/work"),
+      join(f.root, path),
+      { recursive: true },
+    );
+    await f.withAssembly(async ({ assembly, call }) => {
+      expect(assembly.catalog.unavailable()).toEqual([]);
+      const first = await call("block.add", { path });
+      if (!first.ok)
+        throw new Error(`${first.error.code}: ${first.error.message}`);
+      expect(first.result).toMatchObject({ admitted: false });
+      expect(await call("issue.show", { id: "project-1" })).toMatchObject({
+        ok: false,
+        error: { code: "ADMISSION_REQUIRED" },
+      });
+      const before = readFileSync(f.config);
+      expect(before.toString("utf8")).toContain(path);
+      expect(
+        await call("block.add", { path: ".\\REAL\\SAMPLE" }),
+      ).toMatchObject({
+        ok: true,
+        result: first.result,
+      });
+      expect(readFileSync(f.config)).toEqual(before);
+    });
+  },
+);
