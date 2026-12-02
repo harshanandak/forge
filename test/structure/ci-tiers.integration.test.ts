@@ -209,8 +209,25 @@ test("CI loads local actions from the workflow commit", () => {
   const failures: string[] = [];
   for (const [job, { steps }] of Object.entries(jobs)) {
     const checkouts: Step[] = [];
+    let excludesWorkflowActions = false;
     for (const step of steps ?? []) {
-      if (step.uses?.startsWith("actions/checkout@")) checkouts.unshift(step);
+      if (step.uses?.startsWith("actions/checkout@")) {
+        if (
+          step.with?.path === ".workflow-actions" &&
+          !excludesWorkflowActions
+        ) {
+          failures.push(
+            `${job} checks out .workflow-actions before excluding it`,
+          );
+        }
+        checkouts.unshift(step);
+      }
+      if (
+        step.run?.includes("info/exclude") &&
+        step.run.includes("/.workflow-actions/")
+      ) {
+        excludesWorkflowActions = true;
+      }
       if (!step.uses?.startsWith("./")) continue;
 
       const actionPath = posix.resolve("/", step.uses);
