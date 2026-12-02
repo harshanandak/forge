@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
+import { isIPv4 } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -225,21 +226,22 @@ async function adminCall(
   }
   return result;
 }
-// An admin restore that declares `length` bytes in Content-Length and sends none of them. The reply is
-// read as soon as the Worker sends it, then the request is dropped.
 function refusedBeforeUpload(
   project: string,
+  route: "claim" | "restore",
   length: number,
+  headers: Record<string, string>,
 ): Promise<{ status: number; body: AdminBody }> {
-  const url = new URL(`${base}/p/${project}/restore`);
+  const url = new URL(`${base}/p/${project}/${route}`);
   return new Promise((resolve, reject) => {
     const send = url.protocol === "https:" ? httpsRequest : httpRequest;
     const call = send(
       url,
       {
+        agent: false,
         method: "POST",
         headers: {
-          authorization: `Bearer ${adminToken}`,
+          ...headers,
           "content-length": String(length),
         },
         timeout: 20_000,
@@ -2324,22 +2326,37 @@ if (phase === "main") {
     async () => {
       const project = `${run}-big`;
       const device = await issue(project, "tablet");
-      const big = JSON.stringify({ requestId: "x".repeat(1_000_000) });
+      const oversizedBytes = 1_000_000;
+      const hostname = new URL(base).hostname;
+      const loopback =
+        hostname === "localhost" ||
+        hostname === "[::1]" ||
+        (isIPv4(hostname) && hostname.startsWith("127."));
+      const probe = (headers: Record<string, string>) =>
+        loopback
+          ? refusedBeforeUpload(project, "claim", oversizedBytes, {
+              "content-type": "application/json",
+              "x-conformance-project": project,
+              ...headers,
+            })
+          : send(
+              project,
+              "POST",
+              "claim",
+              { requestId: "x".repeat(oversizedBytes) },
+              headers,
+            );
       const bad = `Bearer fct_${"2".repeat(16)}.${"C".repeat(43)}`;
-      const refusedBad = await send(project, "POST", "claim", big, {
-        authorization: bad,
-      });
+      const refusedBad = await probe({ authorization: bad });
       assert.equal(refusedBad.status, 401, JSON.stringify(refusedBad.body));
       assert.equal(refusedBad.body.error?.code, "AUTH_INVALID");
-      const refusedBig = await send(
-        project,
-        "POST",
-        "claim",
-        big,
-        asDevice(device),
-      );
+      const refusedBig = await probe(asDevice(device));
       assert.equal(refusedBig.status, 400, JSON.stringify(refusedBig.body));
       assert.equal(refusedBig.body.error?.code, "INPUT_INVALID");
+      assert.match(
+        refusedBig.body.error?.message ?? "",
+        /^body is over \d+ bytes$/,
+      );
     },
   );
 
@@ -3205,7 +3222,14 @@ if (phase === "main") {
       // The Worker refuses from the Content-Length header and closes the connection, so a client that
       // is still uploading 9 MiB can lose the reply (ECONNRESET). This request sends the header and
       // no body, so it always reads the 413.
-      const reply = await refusedBeforeUpload(project, 9 * 1024 * 1024);
+      const reply = await refusedBeforeUpload(
+        project,
+        "restore",
+        9 * 1024 * 1024,
+        {
+          authorization: `Bearer ${adminToken}`,
+        },
+      );
       assert.equal(reply.status, 413, JSON.stringify(reply.body));
       assert.equal(reply.body.error?.code, "RESTORE_TOO_LARGE");
       assert.equal(await initialized(project), false);
