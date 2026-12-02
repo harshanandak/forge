@@ -15,10 +15,11 @@ import { readFileSync } from "node:fs";
 
 setDefaultTimeout(30_000);
 
-test("source discovery retains root and hub test files", () => {
+test("source discovery retains root, hub, and field reports test files", () => {
   const expected = [
     ...new Bun.Glob("{test,src}/**/*.test.ts").scanSync("."),
     ...new Bun.Glob("hub/test/**/*.test.ts").scanSync("."),
+    ...new Bun.Glob("field-reports/test/**/*.test.ts").scanSync("."),
   ]
     .map((file) => file.replaceAll("\\", "/"))
     .filter((file) => !file.endsWith("packed.integration.test.ts"));
@@ -30,6 +31,7 @@ test("source discovery retains root and hub test files", () => {
   expect(files).not.toContain(
     "test/blocks/report/debug-packed.integration.test.ts",
   );
+  expect(files).toContain("field-reports/test/ingest.test.ts");
 });
 
 test("an empty source shard fails before running a test phase", () => {
