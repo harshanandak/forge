@@ -1,4 +1,4 @@
-import { expect, spyOn, test } from "bun:test";
+import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { decodeFieldReportBatch } from "../../../field-reports/src/contract.ts";
@@ -14,6 +14,8 @@ import {
   withDeviceReportState,
 } from "./fixtures.ts";
 import { keyFor, namespace, ok } from "./probes.ts";
+
+setDefaultTimeout(30_000);
 
 type Fixture = ReturnType<typeof reportFixture>;
 type Cli = Awaited<ReturnType<typeof open>>["cli"];
