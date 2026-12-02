@@ -184,6 +184,8 @@ function worktreeSetting(
     if (ownSettings !== config) files.push(accounts);
     for (const row of ownSettings.split(/\r?\n/)) {
       let line = row.trim();
+      if (/[\r\u2028\u2029]/.test(line) && (line.startsWith("[") || core))
+        throw new Error("Unverified Git config section");
       if (line.startsWith("[")) {
         const header =
           /^\[([a-z][\w.-]*)(\s+"(?:[^"\\]|\\.)*")?\s*\]\s*(.*)$/i.exec(line);
