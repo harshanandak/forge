@@ -1,4 +1,5 @@
 import { subtle } from "node:crypto";
+import { parseJsonWithUniqueNames } from "../../contract/json-unique-names.ts";
 import type { ClockPort } from "../../ports/clock.ts";
 import { mintIdentity } from "../../ports/identity-mint.ts";
 import { IdentityVerifier, type IdentityResult } from "../../ports/identity.ts";
@@ -29,23 +30,7 @@ function bytes(part: string): Buffer<ArrayBuffer> {
 }
 function claims(part: string): Record<string, unknown> {
   const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes(part));
-  const parsed = object(JSON.parse(text));
-  const scopes: (Set<string> | undefined)[] = [];
-  // JSON.parse validates syntax but loses duplicate names; scan whole strings
-  // so quoted punctuation cannot alter scope, and decode escaped member names.
-  for (const match of text.matchAll(/"(?:[^"\\]|\\.)*"|[{}[\]]/g)) {
-    const token = match[0];
-    if (token === "{") scopes.push(new Set<string>());
-    else if (token === "[") scopes.push(undefined);
-    else if (token === "}" || token === "]") scopes.pop();
-    else if (/^\s*:/.test(text.slice(match.index + token.length))) {
-      const names = scopes.at(-1);
-      const name = JSON.parse(token) as string;
-      if (!names || names.has(name)) throw new Error("Duplicate member name");
-      names.add(name);
-    }
-  }
-  return parsed;
+  return object(parseJsonWithUniqueNames(text));
 }
 
 function timestamp(value: unknown): value is number {
