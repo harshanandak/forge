@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { on, once } from "node:events";
-import { request } from "node:http";
+import { request, type IncomingMessage } from "node:http";
 import { createConnection } from "node:net";
 import { fileURLToPath } from "node:url";
 
@@ -59,51 +59,34 @@ function listenerTest(
   test(name, () => withListener(run, mode), timeout);
 }
 
-function exchange(
+async function exchange(
   url: URL,
-  fields: string[],
+  headers: string[],
   path = "/",
   body?: Buffer,
   end = true,
   method = body ? "POST" : "GET",
 ) {
-  return new Promise<{
-    status: number | undefined;
-    body: unknown;
-    headers: Record<string, string | string[] | undefined>;
-  }>((resolve, reject) => {
-    const req = request(
-      url,
-      {
-        method,
-        path,
-        headers: fields,
-        setHost: false,
-        signal: AbortSignal.timeout(3000),
-      },
-      (res) => {
-        const chunks: Buffer[] = [];
-        res.on("data", (chunk: Buffer) => chunks.push(chunk));
-        res.on("error", reject);
-        res.on("end", () => {
-          try {
-            resolve({
-              status: res.statusCode,
-              body: chunks.length
-                ? (JSON.parse(Buffer.concat(chunks).toString()) as unknown)
-                : undefined,
-              headers: res.headers,
-            });
-          } catch (err) {
-            reject(err instanceof Error ? err : new Error("Invalid JSON."));
-          }
-        });
-      },
-    );
-    req.on("error", reject);
-    if (body) req.write(body);
-    if (end) req.end();
+  const req = request(url, {
+    method,
+    path,
+    headers,
+    setHost: false,
+    signal: AbortSignal.timeout(3000),
   });
+  const received = once(req, "response");
+  req.on("error", () => {});
+  if (body) req.write(body);
+  if (end) req.end();
+  const [res] = (await received) as [IncomingMessage];
+  const chunks: Buffer[] = [];
+  for await (const chunk of res as AsyncIterable<Buffer>) chunks.push(chunk);
+  const json = Buffer.concat(chunks).toString();
+  return {
+    status: res.statusCode,
+    body: json ? (JSON.parse(json) as unknown) : undefined,
+    headers: res.headers,
+  };
 }
 
 listenerTest("requires exactly one allow-listed raw Host", async (url) => {
@@ -277,10 +260,7 @@ listenerTest(
 listenerTest(
   "drops a partial upload without dispatch",
   async (url, events, nextEvent) => {
-    const socket = createConnection({
-      host: url.hostname,
-      port: Number(url.port),
-    });
+    const socket = createConnection(Number(url.port), url.hostname);
     const closed = once(socket, "close");
     await once(socket, "connect");
     socket.end(
@@ -302,10 +282,7 @@ for (const [event, count] of [
   listenerTest(
     `pipelined disconnect has ${count} ${event} events`,
     async (url, events, nextEvent, release) => {
-      const socket = createConnection({
-        host: url.hostname,
-        port: Number(url.port),
-      });
+      const socket = createConnection(Number(url.port), url.hostname);
       await once(socket, "connect");
       for (let index = 0; index < 2; index++) {
         const waiting = nextEvent();

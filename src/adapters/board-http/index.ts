@@ -72,19 +72,26 @@ export const listenBoardHttp: BoardHttpListener = (port, route, options) =>
     const bind = options?.bind ?? "127.0.0.1";
     let hosts = options?.hosts?.map((host) => host.toLowerCase());
     let origin = "";
+    const sockets = new WeakMap<IncomingMessage["socket"], AbortSignal>();
+    function signalFor(socket: IncomingMessage["socket"]): AbortSignal {
+      const existing = sockets.get(socket);
+      if (existing) return existing;
+      const controller = new AbortController();
+      sockets.set(socket, controller.signal);
+      socket.once("close", () => {
+        sockets.delete(socket);
+        controller.abort();
+      });
+      return controller.signal;
+    }
     async function serve(
       input: IncomingMessage,
       output: ServerResponse,
-      expectContinue = false,
+      expectation?: "continue" | "unsupported",
     ) {
-      const controller = new AbortController();
-      const { signal } = controller;
-      input.once("close", () => {
-        if (!input.complete) controller.abort();
-      });
-      output.once("close", () => {
-        if (!output.writableFinished) controller.abort();
-      });
+      const socket = input.socket;
+      if (socket.destroyed) return;
+      const signal = signalFor(socket);
       try {
         if (input.rawHeaders.length > rawHeaderLimit)
           return reject(
@@ -106,9 +113,16 @@ export const listenBoardHttp: BoardHttpListener = (port, route, options) =>
           return reject(output, 400, "invalid_request", "Invalid target.");
         if (Number(input.headers["content-length"]) > bodyLimit)
           return reject(output, 413, "too_large", "Body too large.");
-        if (expectContinue) output.writeContinue();
+        if (expectation === "unsupported")
+          return reject(
+            output,
+            417,
+            "expectation_failed",
+            "Unsupported Expect.",
+          );
+        if (expectation === "continue") output.writeContinue();
         const body = await readBody(input);
-        if (signal.aborted) return;
+        if (socket.destroyed || signal.aborted) return;
         if (!body) return reject(output, 413, "too_large", "Body too large.");
         const result = await route({
           method: input.method ?? "",
@@ -119,9 +133,9 @@ export const listenBoardHttp: BoardHttpListener = (port, route, options) =>
           body,
           signal,
         });
-        if (!signal.aborted) write(output, result);
+        if (!socket.destroyed && !signal.aborted) write(output, result);
       } catch {
-        if (!signal.aborted && !output.destroyed)
+        if (!socket.destroyed && !signal.aborted && !output.destroyed)
           reject(output, 500, "internal_error", "Board request failed.");
       }
     }
@@ -132,7 +146,11 @@ export const listenBoardHttp: BoardHttpListener = (port, route, options) =>
     server.maxHeadersCount = 0;
     server.on(
       "checkContinue",
-      (input, output) => void serve(input, output, true),
+      (input, output) => void serve(input, output, "continue"),
+    );
+    server.on(
+      "checkExpectation",
+      (input, output) => void serve(input, output, "unsupported"),
     );
     server.once("error", rejectListen);
     server.listen(port, bind, () => {

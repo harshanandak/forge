@@ -37,10 +37,8 @@ const url = await listenBoardHttp(
       body: {
         target: request.target,
         origin: request.origin,
-        headers: request.headers && Object.fromEntries(request.headers),
-        digest:
-          request.body &&
-          createHash("sha256").update(request.body).digest("hex"),
+        headers: Object.fromEntries(request.headers),
+        digest: createHash("sha256").update(request.body).digest("hex"),
       },
     };
   },
