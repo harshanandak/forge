@@ -5,13 +5,16 @@ import { ForgeFailure } from "../../contract/failure.ts";
 export function assertStoreSchema(
   db: SqlDatabase,
   migrations: readonly Migration[] = stateMigrations,
+  onMissing?: () => void,
 ): void {
   compatibilityCheck(db, migrations)();
   const tables = db.get(
     "SELECT count(*) AS found FROM sqlite_schema WHERE type='table' AND name IN ('state_migrations','state_records')",
   );
-  if (Number(tables?.found) !== 2)
+  if (Number(tables?.found) !== 2) {
+    onMissing?.();
     throw new Error("Existing file is missing the Forge store schema");
+  }
 }
 
 export interface Migration {

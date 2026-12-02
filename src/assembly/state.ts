@@ -241,7 +241,9 @@ export class LocalState {
         initializing: this.#initializing,
         existingOnly,
         verifyExisting: (db) => {
-          assertStoreSchema(db);
+          assertStoreSchema(db, undefined, () =>
+            this.#verifyOwner?.(new StateOwner(db, clock)),
+          );
           this.#verifyOwner?.(new StateOwner(db, clock));
           verifiedExisting = true;
         },
