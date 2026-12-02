@@ -77,7 +77,6 @@ jobs:
   structure:
     name: ${{ needs.changes.outputs.tier == 'quick' && 'Quick' || 'Structure guards' }}
     needs: changes
-    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       - &start-record
@@ -169,7 +168,7 @@ jobs:
   static:
     name: Lint and format
     needs: changes
-    if: github.event_name != 'schedule' && needs.changes.outputs.tier != 'quick'
+    if: needs.changes.outputs.tier != 'quick'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -237,7 +236,7 @@ jobs:
   speed:
     name: Speed (${{ matrix.os }}, Node 24)
     needs: changes
-    if: github.event_name != 'schedule' && needs.changes.outputs.scope == 'full' && needs.changes.outputs.tier != 'quick'
+    if: needs.changes.outputs.scope == 'full' && needs.changes.outputs.tier != 'quick'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
@@ -266,18 +265,26 @@ jobs:
             throw "StorSvc is $($service.Status) and $($service.StartType); stop error: $stopError"
           }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: ${{ github.event_name == 'schedule' && 2 || 1 }}
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "24"
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: ${{ env.BUN_VERSION }}
+      - name: Resolve the scheduled commit's first parent
+        id: speed-schedule-base
+        if: github.event_name == 'schedule'
+        run: |
+          base=$(git rev-parse --verify HEAD^1)
+          echo "sha=$base" >> "$GITHUB_OUTPUT"
       # The speed gate compares this build with the base branch's, built here and run on the same runner.
       - name: Check out the base branch
         id: speed-base-checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+          ref: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || steps.speed-schedule-base.outputs.sha }}
           path: base
           persist-credentials: false
       - uses: ./.github/actions/bun-cache
@@ -309,7 +316,7 @@ jobs:
   speed-windows:
     name: Speed main (${{ matrix.os }}, Node 24)
     needs: changes
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' || github.event_name == 'schedule'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
@@ -321,7 +328,7 @@ jobs:
   comment-guard:
     name: Comment guard (windows-latest, Node 24)
     needs: changes
-    if: github.event_name != 'schedule' && (github.event_name != 'pull_request' || needs.changes.outputs.comment_guard == 'true') && needs.changes.outputs.tier != 'quick'
+    if: (github.event_name != 'pull_request' || needs.changes.outputs.comment_guard == 'true') && needs.changes.outputs.tier != 'quick'
     runs-on: windows-latest
     timeout-minutes: 20
     env:
@@ -364,7 +371,7 @@ jobs:
   verify:
     name: Verify (${{ matrix.os }}, Node ${{ matrix.node }}${{ matrix.suite != 'all' && format(', {0}', matrix.suite) || '' }}${{ matrix.shard && format(', shard {0}', matrix.shard) || '' }})
     needs: [changes, pack]
-    if: github.event_name != 'schedule' && needs.changes.outputs.scope == 'full' && needs.changes.outputs.tier != 'quick'
+    if: needs.changes.outputs.scope == 'full' && needs.changes.outputs.tier != 'quick'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
@@ -520,7 +527,7 @@ jobs:
   verify-main:
     name: Verify main (${{ matrix.os }}, Node ${{ matrix.node }}${{ matrix.suite != 'all' && format(', {0}', matrix.suite) || '' }}${{ matrix.shard && format(', shard {0}', matrix.shard) || '' }})
     needs: [changes, pack]
-    if: github.event_name == 'push' || (github.event_name == 'pull_request' && needs.changes.outputs.scope == 'full' && needs.changes.outputs.tier != 'quick')
+    if: github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && needs.changes.outputs.scope == 'full' && needs.changes.outputs.tier != 'quick')
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
@@ -736,12 +743,10 @@ jobs:
           require "changes" "$CHANGES"
 
           title=skipped
-          structure=success
           static=success
           heavy=success
           packed=success
           main_only=skipped
-          node26=skipped
           admission=success
           case "$EVENT:$DRAFT:$TIER" in
             pull_request:true:quick)
@@ -763,16 +768,8 @@ jobs:
               esac
               ;;
             merge_group::merge) ;;
-            push::full)
+            push::full|schedule::full)
               main_only=success
-              node26=success
-              ;;
-            schedule::full)
-              structure=skipped
-              static=skipped
-              heavy=skipped
-              node26=success
-              admission=skipped
               ;;
             *)
               echo "::error::unexpected CI tier '$TIER' for event '$EVENT' and draft '$DRAFT'"
@@ -786,7 +783,7 @@ jobs:
           esac
 
           require "pr-title" "$PR_TITLE" "$title"
-          require "structure" "$STRUCTURE" "$structure"
+          require "structure" "$STRUCTURE"
           require "static" "$STATIC" "$static"
           require "pack" "$PACK" "$packed"
           require "speed" "$SPEED" "$heavy"
@@ -795,7 +792,7 @@ jobs:
           verify_main="$main_only"
           if [ "$EVENT" = "pull_request" ]; then verify_main="$heavy"; fi
           require "verify-main" "$VERIFY_MAIN" "$verify_main"
-          require "verify-node26" "$VERIFY_NODE26" "$node26"
+          require "verify-node26" "$VERIFY_NODE26" "$main_only"
           require "comment-guard" "$COMMENT_GUARD" "$admission"
           require "hub-windows-acl" "$HUB_WINDOWS_ACL"
           [ "$ok" = "1" ]
