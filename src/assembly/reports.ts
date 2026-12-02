@@ -30,6 +30,20 @@ export function isReportConfigure(
 export const isReportShow = (entry: McpCandidate | undefined): boolean =>
   isBuiltinReportOperation(entry, "report.show");
 
+export function reportSharingOperation(
+  entry: Pick<McpCandidate, "builtin" | "blockId" | "declaredOp"> | undefined,
+): "report.share" | "report.sharing" | "report.preview" | undefined {
+  const op = entry?.declaredOp;
+  if (
+    (op === "report.share" ||
+      op === "report.sharing" ||
+      op === "report.preview") &&
+    isBuiltinReportOperation(entry, op)
+  )
+    return op;
+  return undefined;
+}
+
 function isBuiltinReportOperation(
   entry: Pick<McpCandidate, "builtin" | "blockId" | "declaredOp"> | undefined,
   op: string,
@@ -47,10 +61,15 @@ export function exposesReport(
 ): boolean {
   if (!entry) return true;
   const showing = isReportShow(entry);
-  if (!showing && !isReportFiling(entry) && !isReportConfigure(entry))
+  if (
+    !showing &&
+    !isReportFiling(entry) &&
+    !isReportConfigure(entry) &&
+    !reportSharingOperation(entry)
+  )
     return true;
   return (
-    (showing || exposure?.readOnly !== true) &&
+    (entry.declaration.effects.length === 0 || exposure?.readOnly !== true) &&
     explicitlySelected(entry.op, exposure?.expose ?? [])
   );
 }

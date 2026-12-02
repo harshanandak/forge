@@ -97,12 +97,15 @@ import {
   REPORT_OP,
   REPORT_SOURCE,
   reportHost,
+  reportSharingOperation,
 } from "./reports.ts";
+import { prepareReportSharing, type ShareInput } from "./report-sharing.ts";
+import { observeSharing } from "./report-sharing-observations.ts";
+import { readSharing } from "./report-sharing-preview.ts";
 import {
   prepareReportSettings,
   type ReportConfiguration,
 } from "./report-settings.ts";
-import type { ReportConfigureHost } from "../blocks/report/types.ts";
 import { version } from "../version.ts";
 import { missingOperationHint } from "./stale-build.ts";
 import { withCheckRunBudget } from "./check-budget.ts";
@@ -1717,7 +1720,8 @@ async function assemble(
         if (
           request.op.endsWith(".create") ||
           request.op.endsWith(".configure") ||
-          request.op === "report.show"
+          request.op === "report.show" ||
+          /\.(share|sharing|preview)$/.test(request.op)
         ) {
           const current = mcp
             ? snapshot(call, false, false, mcpConfig(call))
@@ -1725,7 +1729,8 @@ async function assemble(
           const target = current.candidates.find(({ op }) => op === request.op);
           const filing = isReportFiling(target);
           const showing = isReportShow(target);
-          if (filing || showing || isReportConfigure(target)) {
+          const sharing = reportSharingOperation(target);
+          if (filing || showing || isReportConfigure(target) || sharing) {
             if (mcp && !exposesReport(target, current.document.mcp))
               refuse("UNKNOWN_COMMAND", "Operation is not exposed");
             const result = await direct.invoke(
@@ -2456,6 +2461,8 @@ async function assemble(
         const configuring = isReportConfigure(target);
         const showing = isReportShow(target);
         if (showing) call.warnings.length = 0;
+        const sharing = reportSharingOperation(target);
+        const sharingWrite = sharing === "report.share";
         if (mcp && !exposesReport(target, current.document.mcp))
           refuse("UNKNOWN_COMMAND", "Operation is not exposed");
         if (mcp && current.document.mcp?.readOnly)
@@ -2618,8 +2625,7 @@ async function assemble(
           { op: string; leaseUnavailable: boolean } | undefined;
         let laneSnapshot: DefaultLaneSnapshot | undefined;
         let reportConfiguration:
-          | { host: ReportConfigureHost; cancellation: AbortController }
-          | undefined;
+          { host: object; cancellation: AbortController } | undefined;
         const runtime = runtimeFor(runtimeCatalog, {
           isolation: nodeRunIsolation,
           drainServicePreparation: true,
@@ -2668,6 +2674,28 @@ async function assemble(
                     },
                   });
                   clients[binding.slot] = { host };
+                  continue;
+                }
+                if (sharing && !sharingWrite && binding.slot === "state") {
+                  clients[binding.slot] = {
+                    host: {
+                      sharing: async () => {
+                        const reader = await deviceState.acquire(
+                          false,
+                          scope.signal,
+                        );
+                        try {
+                          return await readSharing(
+                            reader.value,
+                            env.DO_NOT_TRACK,
+                            sharing === "report.preview",
+                          );
+                        } finally {
+                          await reader.close();
+                        }
+                      },
+                    },
+                  };
                   continue;
                 }
                 if (
@@ -2911,6 +2939,12 @@ async function assemble(
                     host: owner
                       ? {
                           ...host,
+                          observe: observeSharing.bind(
+                            undefined,
+                            owner,
+                            env.DO_NOT_TRACK,
+                            host,
+                          ),
                           saveDebug: (
                             occurrence: import("../blocks/report/store.ts").PreparedOccurrence,
                           ) => {
@@ -3075,10 +3109,12 @@ async function assemble(
               },
             };
         }
-        if (configuring) {
+        if (configuring || (sharingWrite && request.dryRun !== true)) {
           const flight = runtime.preflight(request);
           ownContext(flight.context);
-          const input = flight.request.input as ReportConfiguration & {
+          const input = flight.request.input as (
+            ReportConfiguration | ShareInput
+          ) & {
             approval?: unknown;
           };
           const cancellation = new AbortController();
@@ -3086,13 +3122,21 @@ async function assemble(
             signal === undefined
               ? cancellation.signal
               : AbortSignal.any([signal, cancellation.signal]);
-          const setting = await prepareReportSettings(
-            deviceRoot,
-            request.op,
-            input,
-            home,
-            configureSignal,
-          );
+          const setting = sharingWrite
+            ? await prepareReportSharing(
+                deviceState,
+                deviceRoot,
+                request.op,
+                input as ShareInput,
+                configureSignal,
+              )
+            : await prepareReportSettings(
+                deviceRoot,
+                request.op,
+                input as ReportConfiguration,
+                home,
+                configureSignal,
+              );
           const { binding } = setting;
           const affirmative = "yes";
           const ask = `${setting.ask} Reply exactly "${affirmative}" to approve.`;
@@ -3107,11 +3151,14 @@ async function assemble(
             affirmative,
           );
           reportConfiguration = {
-            host: { configure: () => setting.apply(proof) },
+            host: {
+              [sharingWrite ? "sharing" : "configure"]: () =>
+                setting.apply(proof),
+            },
             cancellation,
           };
         }
-        if (!routed && !filing && !configuring && !showing) {
+        if (!routed && !filing && !configuring && !showing && !sharing) {
           const cloud = await fromCloud(runtime);
           if (cloud) return cloud;
         }
