@@ -393,6 +393,21 @@ jobs:
       - if: matrix.suite != 'pack'
         run: bun install --frozen-lockfile --ignore-scripts --linker hoisted
         working-directory: hub
+      - name: Identify v3 capacity report shard
+        id: capacity-report
+        if: matrix.suite != 'pack'
+        env:
+          SHARD: ${{ matrix.shard }}
+          NODE_VERSION: ${{ matrix.node }}
+          JOB_INDEX: ${{ strategy.job-index }}
+        run: |
+          if [ -n "$SHARD" ]; then
+            options=()
+            if [ "$NODE_VERSION" = 26 ]; then options+=(--node26); fi
+            files=$(bun tools/ci/test-shards.ts test:unit "$SHARD" "${options[@]}" --list)
+            if ! grep -Fq '"test/cloud/v3-capacity-admission.test.ts"' <<< "$files"; then exit 0; fi
+          fi
+          echo "name=$GITHUB_JOB-$JOB_INDEX" >> "$GITHUB_OUTPUT"
       - name: Start Windows runner trace
         if: runner.os == 'Windows'
         continue-on-error: true
@@ -403,7 +418,13 @@ jobs:
         if: matrix.suite != 'pack'
         run: bun run build:hub
       - name: Unit tests
+        id: unit-tests
         if: matrix.suite != 'pack'
+        env:
+          FORGE_CAPACITY_REPORT: ${{ steps.capacity-report.outputs.name }}
+          FORGE_CAPACITY_SHARD: ${{ matrix.shard || matrix.suite }}
+          FORGE_CAPACITY_BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || github.sha }}
+          FORGE_CAPACITY_HEAD: ${{ env.CI_HEAD }}
         run: ${{ matrix.shard && format('bun tools/ci/test-shards.ts test:unit {0} {1}', matrix.shard, matrix.node == '26' && '--node26' || '') || 'bun run test:unit' }} 2>&1 | tee -a "$RUNNER_TEMP/ci-tests.log"
       - name: Integration tests
         if: matrix.suite != 'pack'
@@ -418,6 +439,29 @@ jobs:
         run: bun run test:pack 2>&1 | tee -a "$RUNNER_TEMP/ci-tests.log"
       - *write-record
       - *upload-record
+      - name: Finalize v3 capacity report
+        if: always() && steps.capacity-report.outputs.name != ''
+        env:
+          FORGE_CAPACITY_REPORT: ${{ steps.capacity-report.outputs.name }}
+          UNIT_RESULT: ${{ steps.unit-tests.outcome }}
+        run: |
+          bun -e '
+            import { join } from "node:path";
+            const { RUNNER_TEMP, FORGE_CAPACITY_REPORT, UNIT_RESULT } = process.env;
+            const file = Bun.file(join(RUNNER_TEMP, `v3-capacity-${FORGE_CAPACITY_REPORT}.json`));
+            if (await file.exists()) {
+              const report = await file.json();
+              report.status = UNIT_RESULT === "success" ? "passed" : "failed";
+              await Bun.write(file, JSON.stringify(report));
+            }
+          '
+      - name: Upload v3 capacity report
+        if: always() && steps.capacity-report.outputs.name != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: v3-capacity-${{ steps.capacity-report.outputs.name }}
+          path: ${{ runner.temp }}/v3-capacity-${{ steps.capacity-report.outputs.name }}.json
+          if-no-files-found: error
       - name: Stop and summarize Windows runner trace
         id: trace
         if: always() && runner.os == 'Windows'
