@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parse } from "yaml";
@@ -41,6 +47,49 @@ const quickTier = "needs.changes.outputs.tier == 'quick'";
 const outsideQuick = "needs.changes.outputs.tier != 'quick'";
 const fullScope = "needs.changes.outputs.scope == 'full'";
 const outsideSchedule = "github.event_name != 'schedule'";
+
+const packageJson = JSON.parse(
+  readFileSync(new URL("../../package.json", import.meta.url), "utf8"),
+) as {
+  scripts: Record<string, string>;
+  devDependencies: Record<string, string>;
+};
+
+test("workflows and package scripts do not download attw at run time", () => {
+  const downloader =
+    /\b(?:bunx|bun[ \t]+x|npx)\b[^\r\n;&|]*?[\s="'](?:@arethetypeswrong\/cli|attw)(?=[@\s"';&|]|$)/i;
+  const assertLocal = (command: string, location: string) => {
+    assert.doesNotMatch(command.replace(/\\\r?\n/g, " "), downloader, location);
+  };
+  const workflows = new URL(".", ci);
+  for (const file of readdirSync(workflows)) {
+    if (!/\.ya?ml$/.test(file)) continue;
+    const { jobs: workflowJobs } = parse(
+      readFileSync(new URL(file, workflows), "utf8"),
+      { maxAliasCount: 200 },
+    ) as { jobs: Record<string, { steps?: Step[] }> };
+    for (const [id, job] of Object.entries(workflowJobs)) {
+      for (const step of job.steps ?? []) {
+        if (step.run)
+          assertLocal(
+            step.run,
+            `${file}: ${id} / ${step.name ?? step.id ?? "run"}`,
+          );
+      }
+    }
+  }
+  for (const [name, command] of Object.entries(packageJson.scripts)) {
+    assertLocal(command, `package.json: scripts.${name}`);
+  }
+}, 1_000);
+
+test("attw is an exact-pinned dev dependency", () => {
+  assert.match(
+    packageJson.devDependencies["@arethetypeswrong/cli"] ?? "",
+    /^\d+\.\d+\.\d+$/,
+    "package.json must pin @arethetypeswrong/cli to an exact version",
+  );
+}, 1_000);
 
 test("Hub Windows ACL proof runs both PowerShell reference files in required steps", () => {
   const proof = jobs["hub-windows-acl"]!;
