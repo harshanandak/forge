@@ -29,9 +29,19 @@ const sourceFile = /(?:\.d)?\.(?:[cm][jt]s|[jt]sx?)$/;
 const fsModule = /^(?:node:)?fs(?:\/promises)?$/;
 const fsProbe =
   /^(?:(?:access|exists|l?stat|opendir|readdir)(?:Sync)?|openSync|readSync)$/;
-const moduleLoad =
-  /^(?:require(?:\.resolve)?|module\.require|import\.meta\.resolve)$/;
-const runtimeLoader = /^(?:createRequire|dlopen|eval|registerHooks|chdir)$/;
+const moduleLoad = new Set([
+  "require",
+  "require.resolve",
+  "module.require",
+  "import.meta.resolve",
+]);
+const runtimeLoader = new Set([
+  "createRequire",
+  "dlopen",
+  "eval",
+  "registerHooks",
+  "chdir",
+]);
 const fileReader = /^(?:readFile(?:Sync)?|createReadStream|readJson(?:Sync)?)$/;
 const nonReadingFsMember = /^(?:constants|close(?:Sync)?)$/;
 
@@ -294,7 +304,7 @@ function scanDependencies(
           namespaces.set(item.name.text, true);
         else if (
           (fileSystem && !nonReadingFsMember.test(imported)) ||
-          runtimeLoader.test(imported)
+          runtimeLoader.has(imported)
         )
           loaders.add(item.name.text);
       }
@@ -302,7 +312,7 @@ function scanDependencies(
   }
   const isLoader = (name: string, member: string) =>
     loaders.has(member) ||
-    runtimeLoader.test(member) ||
+    runtimeLoader.has(member) ||
     fsProbe.test(member) ||
     (!readsFile(name, member) &&
       !nonReadingFsMember.test(member) &&
@@ -311,7 +321,7 @@ function scanDependencies(
     const name = prefix + expressionName(node);
     const member = name.split(".").at(-1) ?? "";
     return (
-      readsFile(name, member) || isLoader(name, member) || moduleLoad.test(name)
+      readsFile(name, member) || isLoader(name, member) || moduleLoad.has(name)
     );
   }
 
@@ -351,7 +361,7 @@ function scanDependencies(
         unsupported();
       else if (
         node.expression.kind === ts.SyntaxKind.ImportKeyword ||
-        moduleLoad.test(name)
+        moduleLoad.has(name)
       ) {
         moduleDependency(input);
         if (fsModule.test(literal(input) ?? "")) unsupported();
