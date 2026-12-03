@@ -11,6 +11,33 @@ const sharedInputs = [
 const packageInputs =
   /(?:^|\/)(?:package\.json|bun\.lockb?|bunfig\.toml|npm-shrinkwrap\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|tsconfig(?:\.[^/]+)?\.json)$/;
 
+const linuxOnlyFiles = new Set([
+  "AGENTS.md",
+  "CODE_OF_CONDUCT.md",
+  "CODING_STANDARDS.md",
+  "CONTRIBUTING.md",
+  "CREDITS",
+  "LICENSE",
+  "README.md",
+  "SECURITY.md",
+  "migrations/README.md",
+  "src/index.ts",
+  "src/version.ts",
+]);
+
+const linuxOnlyDirectories = [
+  "docs",
+  "schemas",
+  "src/blocks/memory",
+  "src/blocks/store",
+  "src/contract",
+  "src/core/catalog",
+  "src/core/config",
+  "src/core/trust",
+  "test/contract",
+  "test/version",
+];
+
 const windowsPaths = [
   "src/adapters/fs",
   "src/adapters/process",
@@ -37,6 +64,9 @@ const aclPaths = [
   "hub/bin/windows-security-helper.mjs",
   "hub/src/adapters/windows-security.ts",
   "hub/src/contract/windows-security.ts",
+  "hub/test/koffi-deadline.fixture.ts",
+  "hub/test/koffi-load.fixture.ts",
+  "hub/test/koffi-package.fixture.ts",
 ];
 const aclStems =
   /^hub\/(?:(?:src|test)\/core\/(?:protect|windows-security)|test\/installed-protect)[.-]/;
@@ -60,7 +90,12 @@ export function windowsRisk(
     windows:
       acl ||
       commentGuard ||
-      paths.some((path) => includesPath(windowsPaths, path)),
+      paths.some(
+        (path) =>
+          includesPath(windowsPaths, path) ||
+          (!linuxOnlyFiles.has(path) &&
+            !includesPath(linuxOnlyDirectories, path)),
+      ),
     windows_acl: acl,
     comment_guard: commentGuard,
   };
