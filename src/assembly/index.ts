@@ -3507,12 +3507,35 @@ export function typedConfirmation(op: string, ask?: string): Promise<boolean> {
     async () => (await terminalReply(prompt))?.trim() === `confirm ${op}`,
   );
 }
-function terminalPrompt<T>(read: () => Promise<T>): Promise<T> {
+function terminalPrompt<T>(read: () => Promise<T>): Promise<T>;
+function terminalPrompt<T>(
+  read: () => Promise<T>,
+  signal: AbortSignal,
+): Promise<T | undefined>;
+function terminalPrompt<T>(
+  read: () => Promise<T>,
+  signal?: AbortSignal,
+): Promise<T | undefined> {
+  if (signal?.aborted) return Promise.resolve(undefined);
   const run = () => read().finally(releasePrompt);
-  if (promptBusy)
-    return new Promise((resolve) => promptQueue.push(() => resolve(run())));
-  promptBusy = true;
-  return run();
+  if (!promptBusy) {
+    promptBusy = true;
+    return run();
+  }
+  return new Promise((resolve) => {
+    const start = () => {
+      signal?.removeEventListener("abort", cancel);
+      resolve(run());
+    };
+    const cancel = () => {
+      const index = promptQueue.indexOf(start);
+      if (index === -1) return;
+      promptQueue.splice(index, 1);
+      resolve(undefined);
+    };
+    promptQueue.push(start);
+    signal?.addEventListener("abort", cancel, { once: true });
+  });
 }
 export function readAttendedCode(
   ask: string,
@@ -3524,7 +3547,6 @@ export function readAttendedCode(
   const timer = setTimeout(() => expiry.abort(), ATTENDED_CODE_LIFETIME_MS);
   timer.unref();
   return terminalPrompt(async () => {
-    if (promptSignal.aborted) return;
     const stdin = process.stdin;
     stdin.pause();
     if (stdin.isTTY && !(await discardTerminalInput())) return;
@@ -3533,7 +3555,7 @@ export function readAttendedCode(
       `${ask}\nOwner confirmation: type "${code}" and press Enter: `,
       promptSignal,
     ).finally(() => expiry.abort());
-  }).finally(() => clearTimeout(timer));
+  }, promptSignal).finally(() => clearTimeout(timer));
 }
 function terminalReply(
   prompt: string,
