@@ -55,14 +55,20 @@ function fixture() {
     "blocks:\n  memory: {}\n  work: {}\n",
   );
 
-  function invoke(args: string[], deviceRoot = device, preload?: string) {
+  function invoke(
+    args: string[],
+    deviceRoot: string | null = device,
+    preload?: string,
+    userProfile?: string,
+  ) {
     const nodeArgs = preload ? ["--import", preload] : [];
     const reply = spawnSync("node", [...nodeArgs, bin, ...args], {
       cwd: root,
       env: {
         ...process.env,
-        FORGE_DEVICE_ROOT: deviceRoot,
+        FORGE_DEVICE_ROOT: deviceRoot ?? undefined,
         FORGE_SESSION: "device-store-test",
+        ...(userProfile ? { USERPROFILE: userProfile } : {}),
       },
       encoding: "utf8",
       timeout: 10_000,
@@ -156,6 +162,55 @@ test.skipIf(!canChangeOwner)(
       expect(statSync(f.records).uid).toBe(Number(owner));
       expectRefused(f.invoke(search), f.device);
       expect(statSync(f.records).mode & 0o777).toBe(0o644);
+    } finally {
+      f.close();
+    }
+  },
+);
+
+test.skipIf(posix)(
+  "Windows refuses an other-writable ancestor before creating the device root",
+  () => {
+    const f = fixture();
+    const native = windowsPrivateFiles();
+    const child = join(f.work, "private");
+    const missing = join(child, "missing");
+    const device = join(missing, "device");
+    try {
+      mkdirSync(child);
+      native.protect(child, `D:P(A;OICI;FA;;;${native.sid})`);
+      native.protect(f.work, `D:P(A;OICI;FA;;;${native.sid})(A;;FW;;;AU)`);
+      expect(f.invoke(add, device).result).toMatchObject({
+        ok: false,
+        error: {
+          code: "UNAVAILABLE",
+          retry: "never",
+          message: `Device record store refused an unsafe Windows ancestor: ${f.work}; Use a private local device directory outside Git work trees`,
+        },
+      });
+      expect(existsSync(missing)).toBe(false);
+    } finally {
+      f.close();
+    }
+  },
+);
+
+test.skipIf(posix)(
+  "Windows creates a store in the default USERPROFILE layout",
+  () => {
+    const f = fixture();
+    const profile = join(f.work, "profile");
+    const native = windowsPrivateFiles();
+    try {
+      mkdirSync(profile);
+      native.protect(
+        profile,
+        `D:P(A;OICI;FA;;;${native.sid})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)`,
+      );
+      expect(f.invoke(add, null, undefined, profile).result).toMatchObject({
+        ok: true,
+      });
+      expect(existsSync(join(profile, ".forge", "records.sqlite"))).toBe(true);
     } finally {
       f.close();
     }
