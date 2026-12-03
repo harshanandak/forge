@@ -262,3 +262,46 @@ for (const phase of ["acl", "sync"] as const)
       expect(existsSync(directory!)).toBe(false);
     });
   }, 30_000);
+
+for (const changed of [false, true])
+  test(`inspection ${changed ? "refuses" : "admits"} the store after the connected hook`, async () => {
+    const root = mkdtempSync(join(tmpdir(), "forge-inspection-connected-"));
+    const path = join(root, "state.sqlite");
+    const seed = await createSqliteStore(root).open({ path, readOnly: false });
+    if (!seed.ok) throw new Error(seed.unavailable.reason);
+    try {
+      seed.handle.value.exec(
+        "CREATE TABLE identity (id TEXT); INSERT INTO identity VALUES ('own')",
+      );
+    } finally {
+      await seed.handle.close();
+    }
+    let connected = false;
+    try {
+      const result = await createSqliteStore(root, {
+        step(phase) {
+          if (phase !== "connected") return;
+          connected = true;
+          if (!changed) return;
+          const writer = api.connect(path, false);
+          try {
+            writer.exec("UPDATE identity SET id='foreign'");
+          } finally {
+            writer.close();
+          }
+        },
+      }).open({
+        path,
+        readOnly: false,
+        verifyExisting(db) {
+          expect(db.get("SELECT id FROM identity")?.id).toBe("own");
+        },
+      });
+      if (result.ok) await result.handle.close();
+      expect(connected).toBe(true);
+      expect(result.ok).toBe(!changed);
+      if (!result.ok) expect(result.unavailable.reason).toContain("changed");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 30_000);
