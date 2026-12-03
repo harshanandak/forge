@@ -33,8 +33,8 @@ function scan(
   );
   expect(result.status).toBe(0);
   expect(result.stderr).toBe("");
-  expect(result.stdout).not.toContain(box.dir);
-  expect(result.stdout).not.toContain(marker);
+  expect(result.stdout.includes(box.dir)).toBe(false);
+  expect(result.stdout.includes(marker)).toBe(false);
   return JSON.parse(result.stdout) as Finding[];
 }
 

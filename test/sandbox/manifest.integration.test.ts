@@ -8,7 +8,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import schema from "../../sandbox/manifest.schema.json";
+import schema from "../../sandbox/manifest.schema.json" with { type: "json" };
 import { cleanFixtures, fixture, marker, sandboxUrl } from "./fixture.ts";
 
 const linux = test.skipIf(process.platform !== "linux");
@@ -32,7 +32,7 @@ function check(
   expect(result.stdout.trim()).toBe(
     result.status === 0 ? "valid" : "invalid manifest",
   );
-  expect([0, 40]).toContain(result.status);
+  expect(result.status === 0 || result.status === 40).toBe(true);
   return result.status === 0;
 }
 

@@ -3,6 +3,20 @@ import { cleanFixtures, fixture, marker, sandboxUrl } from "./fixture.ts";
 
 afterEach(cleanFixtures);
 
+test("subprocess wrapper passes a bounded deadline", () => {
+  const box = fixture();
+  const script =
+    'const {createRequire,syncBuiltinESMExports}=await import("node:module");' +
+    'const child=createRequire(import.meta.url)("node:child_process");' +
+    "child.spawnSync=(_file,_args,options)=>({stdout:String(options.timeout)});syncBuiltinESMExports();" +
+    'const {command}=await import("' +
+    sandboxUrl +
+    'command.mjs");console.log(command("fixture",[]).stdout);';
+  const result = box.runNode(["--input-type=module", "-e", script]);
+  expect(result.status).toBe(0);
+  expect(result.stdout.trim()).toBe("30000");
+}, 30_000);
+
 test.skipIf(process.platform !== "linux")(
   "subprocess wrapper isolates environment, input and output limits",
   () => {
