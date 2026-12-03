@@ -221,7 +221,6 @@ export function verifyCheckout(
         GIT_WORK_TREE: repo,
       },
     });
-  const index = git(["ls-files", "-v", "-z"]);
   const replacements = git([
     "for-each-ref",
     "--format=%(refname)",
@@ -231,6 +230,16 @@ export function verifyCheckout(
     throw new Error("Unverified Git replacement refs");
   if (replacements.stdout)
     return recordFinding(findings, "git:replace-refs", "[checkout]");
+  const index = git(["ls-files", "-v", "--stage", "-z"]);
+  const tree = git(["ls-tree", "-r", "-z", commit]);
+  if (gitFailed(index) || gitFailed(tree))
+    throw new Error("Unverified Git tree or index");
+  const indexEntries = index.stdout.split("\0");
+  if (
+    indexEntries.some((entry) => /^. 160000 /.test(entry)) ||
+    tree.stdout.split("\0").some((entry) => entry.startsWith("160000 "))
+  )
+    return recordFinding(findings, "git:submodules", "[checkout]");
   const status = git([
     "status",
     "--porcelain",
@@ -238,11 +247,7 @@ export function verifyCheckout(
     "--untracked-files=all",
     "--ignore-submodules=none",
   ]);
-  if (gitFailed(index) || gitFailed(status))
-    throw new Error("Unverified Git checkout");
-  if (
-    status.stdout ||
-    index.stdout.split("\0").some((entry) => /^[a-zS] /.test(entry))
-  )
+  if (gitFailed(status)) throw new Error("Unverified Git checkout");
+  if (status.stdout || indexEntries.some((entry) => /^[a-zS] /.test(entry)))
     recordFinding(findings, "git:CHECKOUT_DIRTY", "[checkout]");
 }
