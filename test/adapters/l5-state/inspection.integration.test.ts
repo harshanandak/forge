@@ -112,13 +112,18 @@ for (const phase of ["copy", "authority"] as const)
     let closed = false;
     const checkpoint = () => {
       expect(existsSync(path + "-wal")).toBe(true);
+      if (phase === "authority")
+        writer.exec("UPDATE identity SET id='foreign'");
       writer.close();
       closed = true;
       expect(existsSync(path + "-wal")).toBe(false);
     };
     try {
+      writer.exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;");
       writer.exec(
-        "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; UPDATE identity SET id='foreign'",
+        phase === "copy"
+          ? "UPDATE identity SET id='foreign'"
+          : "UPDATE identity SET id='own'",
       );
       const before = readFileSync(path);
       let copied = false;
