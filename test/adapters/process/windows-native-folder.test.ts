@@ -25,6 +25,7 @@ test("native folder opens request data access so share-delete exclusion blocks r
   const folder = native.inspectDirectory!("C:\\folder");
   expect(Number(f.access[0]) & 1).toBe(1);
   expect(Number(f.flags[0]) & 0x00200000).toBe(0x00200000);
+  expect(Number(f.flags[0]) & 0x02000000).toBe(0x02000000);
   folder.close();
   expect(f.closed).toEqual(f.handles);
 });
