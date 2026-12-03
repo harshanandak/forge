@@ -1,7 +1,7 @@
 import { afterEach, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { windowsPrivateFiles } from "../../../src/adapters/process/windows-acl.ts";
 import { privateFileGuard } from "../../../src/adapters/store-sqlite/private-files.ts";
@@ -139,6 +139,33 @@ active("rolls back after the caller's hash commit fails", async () => {
   }
   expect(fs.readdirSync(root)).toEqual([]);
 });
+
+active.each(["removed", "replaced"] as const)(
+  "refuses publication when the final name is %s during stage cleanup",
+  (change) => {
+    const { path, create } = fixture();
+    const rmdir = fs.rmdirSync;
+    const cleanup = spyOn(fs, "rmdirSync").mockImplementation((directory) => {
+      rmdir(directory);
+      if (
+        typeof directory !== "string" ||
+        !basename(directory).startsWith(".private-")
+      )
+        return;
+      fs.unlinkSync(path);
+      if (change === "replaced")
+        fs.writeFileSync(path, other, { flag: "wx", mode: 0o600 });
+    });
+    try {
+      expect(() => create().release()).toThrow("Private file");
+      if (change === "replaced")
+        expect(fs.readFileSync(path).equals(other)).toBe(true);
+      else expect(fs.existsSync(path)).toBe(false);
+    } finally {
+      cleanup.mockRestore();
+    }
+  },
+);
 
 active("refuses rollback after a name is replaced with identical bytes", () => {
   const { root, path, create } = fixture();
