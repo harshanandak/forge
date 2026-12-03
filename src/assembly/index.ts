@@ -431,20 +431,22 @@ async function assemble(
     boundMissingStoreRemedy(root, home, path, stateRoot);
   const openProjectAuthority = () =>
     openAuthorityLock(projectAuthorityRoots(root, stateRoot).shared);
-  const projectState = new LocalState(
-    join(stateRoot, ".forge", "state.sqlite"),
-    undefined,
-    undefined,
-    (_write, signal) =>
-      requireRegisteredStore(deviceState, stateRoot, missingStore, signal),
-    stateRoot,
-    beforeProjectWrite,
-    (owner) => {
-      tracker?.(owner);
-      verifyProjectOwner(owner, manifestRoot);
-    },
-    openProjectAuthority,
-  );
+  const createProjectState = (device: LocalState) =>
+    new LocalState(
+      join(stateRoot, ".forge", "state.sqlite"),
+      undefined,
+      undefined,
+      (_write, signal) =>
+        requireRegisteredStore(device, stateRoot, missingStore, signal),
+      stateRoot,
+      beforeProjectWrite,
+      (owner) => {
+        tracker?.(owner);
+        verifyProjectOwner(owner, manifestRoot);
+      },
+      openProjectAuthority,
+    );
+  const projectState = createProjectState(deviceState);
   let trustActor: Actor | undefined;
   const trust = new TrustStore(
     {
@@ -2484,7 +2486,17 @@ async function assemble(
               },
               { now: Date.now },
             );
-            return serveBoard(root, request, target.inputSchema, timeoutMs);
+            return serveBoard(
+              root,
+              request,
+              target.inputSchema,
+              timeoutMs,
+              () => {
+                beforeProjectWrite();
+                const device = LocalState.deviceRecords(deviceRoot);
+                return { device, project: createProjectState(device) };
+              },
+            );
           }
           refuse(
             "UNAVAILABLE",
