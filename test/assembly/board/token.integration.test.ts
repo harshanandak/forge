@@ -381,3 +381,50 @@ LocalState.prototype.acquire = async function (write, ...args) {
     }),
   timeout,
 );
+
+test.skipIf(process.platform !== "linux")(
+  "A committed Board token keeps its receipt when private-file release fails",
+  () =>
+    fixture(({ forge, cli, root }) => {
+      const hook = join(root, "release.mjs");
+      writeFileSync(
+        hook,
+        `import { registerHooks } from "node:module";
+registerHooks({load(url, context, next) {
+  const loaded = next(url, context);
+  if (!url.endsWith("/adapters/fs/durable-io.js")) return loaded;
+  const source = String(loaded.source);
+  if (!source.includes("release,")) throw new Error("Release fixture did not match");
+  return { ...loaded, source: source.replace("release,", 'release() { release(); throw new Error("Injected release failure"); },') };
+}});`,
+      );
+      const response = forge(
+        [
+          "board",
+          "token",
+          "create",
+          "--name",
+          "worker",
+          "--kind",
+          "agent",
+          "--out",
+          "token",
+        ],
+        ["--import", hook],
+      );
+      expect(response.status).toBe(0);
+      const result = JSON.parse(response.stdout) as { result: { id: string } };
+      expect(result).toMatchObject({
+        ok: true,
+        result: { durability: "confirmed" },
+      });
+      expect(response.stderr).toContain(
+        "Could not close Board token file handles.",
+      );
+      expect(existsSync(join(root, "token"))).toBe(true);
+      expect(JSON.parse(cli("list").stdout)).toMatchObject({
+        result: { tokens: [{ id: result.result.id, revoked: false }] },
+      });
+    }),
+  timeout,
+);
