@@ -108,7 +108,7 @@ function repoPath(path: unknown): path is string {
   );
 }
 
-function gitPaths(output: Buffer): string[] {
+function gitRecords(output: Buffer): string[] {
   if (output.length === 0) return [];
   const paths = new TextDecoder("utf-8", {
     fatal: true,
@@ -116,16 +116,41 @@ function gitPaths(output: Buffer): string[] {
   })
     .decode(output)
     .split("\0");
-  if (paths.pop() !== "" || !paths.every(repoPath))
-    throw new Error("Git returned malformed NUL-delimited paths");
+  if (paths.pop() !== "" || paths.includes(""))
+    throw new Error("Git returned malformed NUL-delimited output");
+  return paths;
+}
+
+function gitPaths(output: Buffer): string[] {
+  const paths = gitRecords(output);
+  if (!paths.every(repoPath)) throw new Error("Git returned invalid paths");
   return paths;
 }
 
 function sourceTests(testedSha: string, cwd: string): string[] {
-  return gitPaths(git(["ls-tree", "-rz", "--name-only", testedSha], cwd))
+  const entries = gitRecords(
+    git(
+      [
+        "ls-tree",
+        "-rz",
+        "--full-tree",
+        "--format=%(objectmode)%x09%(path)",
+        testedSha,
+        "--",
+        "test",
+        "src",
+        "hub/test",
+        "field-reports/test",
+      ],
+      cwd,
+    ),
+  );
+  return entries
+    .filter((entry) => /^(?:100644|100755)\t/.test(entry))
+    .map((entry) => entry.slice(entry.indexOf("\t") + 1))
     .filter(
       (path) =>
-        /^(?:test|src|(?:hub|field-reports)\/test)\//.test(path) &&
+        repoPath(path) &&
         path.endsWith(".test.ts") &&
         !path.endsWith("packed.integration.test.ts") &&
         !path.split("/").some((part) => part.startsWith(".")),
@@ -203,7 +228,7 @@ export function classifyChangeManifest(
       !validSha(headSha) ||
       !Array.isArray(commentGuardPaths) ||
       commentGuardPaths.length === 0 ||
-      ![...commentGuardPaths].every(repoPath)
+      !Array.from<unknown>(commentGuardPaths).every(repoPath)
     )
       throw new Error(
         "Changes requires valid base and head SHAs and guard paths",

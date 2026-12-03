@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, posix, resolve } from "node:path";
 import { parse } from "yaml";
 import {
+  CHANGE_MANIFEST_MAX_BYTES,
   changedPaths,
   classifyChangeManifest,
   scopeOf,
@@ -219,8 +220,12 @@ test("the manifest binds the PR diff and synthetic merge diff to the tested comm
       comment_guard: false,
     });
     expect(emptyDiff.reasons).toContain("empty-diff");
-    for (const event of ["push", "schedule"]) {
-      const full = classifyChangeManifest({ event, testedSha }, work);
+    const small = classifyChangeManifest({ event: "push", testedSha }, work);
+    const scheduled = classifyChangeManifest(
+      { event: "schedule", testedSha },
+      work,
+    );
+    for (const full of [small, scheduled]) {
       expect(full).toMatchObject({
         baseSha: null,
         headSha: testedSha,
@@ -235,6 +240,105 @@ test("the manifest binds the PR diff and synthetic merge diff to the tested comm
       });
       expect(full.reasons).toContain("full-event");
     }
+
+    const sizeOfEntry = (path: string) =>
+      Buffer.byteLength(JSON.stringify(path)) + 1;
+    const prefix = `test/${"é".repeat(60)}/${"x".repeat(55)}`;
+    const paths: string[] = [];
+    let remaining =
+      CHANGE_MANIFEST_MAX_BYTES - Buffer.byteLength(JSON.stringify(small));
+    const marker = "test/cap-.test.ts";
+    for (let index = 0; ; index++) {
+      const path = `${prefix}/${index}.test.ts`;
+      if (remaining - sizeOfEntry(path) < sizeOfEntry(marker)) break;
+      paths.push(path);
+      remaining -= sizeOfEntry(path);
+    }
+    paths.push(
+      `test/cap-${"x".repeat(remaining - sizeOfEntry(marker))}.test.ts`,
+    );
+    execFileSync("git", ["update-index", "-z", "--index-info"], {
+      cwd: work,
+      input: paths.map((path) => `100644 ${sourceBlob}\t${path}\0`).join(""),
+      timeout: 10_000,
+      windowsHide: true,
+    });
+    git("commit", "-qm", "source inventory at byte limit");
+    const atLimit = classifyChangeManifest(
+      { event: "push", testedSha: git("rev-parse", "HEAD") },
+      work,
+    );
+    expect(Buffer.byteLength(JSON.stringify(atLimit))).toBe(
+      CHANGE_MANIFEST_MAX_BYTES,
+    );
+    expect(atLimit.tests).toHaveLength(small.tests.length + paths.length);
+
+    git(
+      "update-index",
+      "--add",
+      "--cacheinfo",
+      `100644,${sourceBlob},test/cap-excess.test.ts`,
+    );
+    git("commit", "-qm", "source inventory above byte limit");
+    const oversized = classifyChangeManifest(
+      { event: "push", testedSha: git("rev-parse", "HEAD") },
+      work,
+    );
+    expect(oversized).toMatchObject({
+      scope: "full",
+      linuxMode: "all",
+      linuxPacked: "all",
+      tests: [],
+    });
+    expect(oversized.reasons).toContain("source-inventory-too-large");
+    const { digest: oversizedDigest, ...oversizedPayload } = oversized;
+    expect(oversizedDigest).toBe(
+      createHash("sha256")
+        .update(JSON.stringify(oversizedPayload))
+        .digest("hex"),
+    );
+
+    const tree = git("rev-parse", `${baseSha}^{tree}`);
+    const unrelated = git("commit-tree", tree, "-m", "unrelated");
+    git("update-ref", "HEAD", testedSha);
+    expect(() =>
+      classifyChangeManifest({ ...synthetic, baseSha: unrelated }, work),
+    ).toThrow();
+
+    const crossBase = git(
+      "commit-tree",
+      tree,
+      "-p",
+      baseSha,
+      "-p",
+      headSha,
+      "-m",
+      "one merge",
+    );
+    const crossHead = git(
+      "commit-tree",
+      tree,
+      "-p",
+      headSha,
+      "-p",
+      baseSha,
+      "-m",
+      "other merge",
+    );
+    git("update-ref", "HEAD", crossHead);
+    const ambiguous = {
+      ...input,
+      baseSha: crossBase,
+      headSha: crossHead,
+      testedSha: crossHead,
+    };
+    expect(() => classifyChangeManifest(ambiguous, work)).toThrow(
+      "Changes requires an unambiguous merge base",
+    );
+    write(".git/shallow", `${crossHead}\n`);
+    expect(() => classifyChangeManifest(ambiguous, work)).toThrow(
+      "Changes requires complete Git history",
+    );
   } finally {
     rmSync(work, { recursive: true, force: true });
   }
