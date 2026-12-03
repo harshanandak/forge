@@ -1,8 +1,14 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import {
   MCP_TOOL_NAMES,
@@ -140,8 +146,9 @@ function manifestOperations(value: unknown): ProductOperation[] {
   );
 }
 
-function firstPartyManifestOperations(): ProductOperation[] {
-  const blocks = new URL("../../src/blocks/", import.meta.url);
+function firstPartyManifestOperations(
+  blocks = new URL("../../src/blocks/", import.meta.url),
+): ProductOperation[] {
   return [
     ...new Bun.Glob("*/forge.block.json").scanSync(fileURLToPath(blocks)),
   ].flatMap((path) =>
@@ -150,6 +157,23 @@ function firstPartyManifestOperations(): ProductOperation[] {
     ),
   );
 }
+
+test("nested source-only block declarations remain in the inventory", () => {
+  const root = mkdtempSync(join(tmpdir(), "forge-product-manifests-"));
+  try {
+    const block = join(root, "group", "unregistered");
+    mkdirSync(block, { recursive: true });
+    writeFileSync(
+      join(block, "forge.block.json"),
+      JSON.stringify({ ...cloud, id: "forge/unregistered" }),
+    );
+    expect(
+      firstPartyManifestOperations(pathToFileURL(root + "/")).map(identity),
+    ).toContain("forge/unregistered/cloud.login");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 5_000);
 
 function hubOperation(name: (typeof MCP_TOOL_NAMES)[number]): ProductOperation {
   return {
