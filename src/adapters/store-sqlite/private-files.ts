@@ -7,6 +7,7 @@ const ADMINISTRATORS = "S-1-5-32-544";
 export interface PrivateFileGuard {
   directory(path: string, created?: boolean): void;
   file(path: string): void;
+  holdDirectory?(path: string): () => void;
 }
 
 function canRepairFile(
@@ -40,8 +41,7 @@ export function privateFileGuard(
   native: PrivateFiles,
   options: {
     readonly protectDirectories?: boolean;
-    /** Refuse an owner other than the current user, whatever the DACL says. */
-    readonly requireOwner?: boolean | "current";
+    readonly requireOwner?: boolean | "device";
     readonly verifyOnly?: boolean;
   } = {},
 ): PrivateFileGuard {
@@ -65,10 +65,11 @@ export function privateFileGuard(
       } catch {
         owner = undefined;
       }
-      if (
-        owner !== native.sid &&
-        (options.requireOwner === "current" || owner !== ADMINISTRATORS)
-      )
+      const group =
+        options.requireOwner === "device"
+          ? native.defaultOwnerGroup
+          : ADMINISTRATORS;
+      if (owner === undefined || (owner !== native.sid && owner !== group))
         fail(path);
     }
     const entry = `(A;OICI;FA;;;${native.sid})`;
@@ -134,5 +135,8 @@ export function privateFileGuard(
   return {
     directory: (path, created) => verify(path, true, created),
     file: (path) => verify(path, false),
+    ...(native.holdDirectory && {
+      holdDirectory: native.holdDirectory.bind(native),
+    }),
   };
 }
