@@ -1980,16 +1980,13 @@ async function assemble(
             boardTokenCommands.includes(entry) &&
             bound.context.variant === "project"
           )
-            return success(
+            return await runBoardTokenCommand(
               request.op,
-              await runBoardTokenCommand(
-                request.op,
-                input,
-                bound.context.actor,
-                { root, stateRoot, manifestRoot },
-                deviceState,
-                signal,
-              ),
+              input,
+              bound.context.actor,
+              { root, stateRoot, manifestRoot },
+              deviceRoot,
+              signal,
             );
           if (request.op === "store.reinit") {
             if (bound.context.variant !== "project")

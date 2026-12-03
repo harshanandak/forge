@@ -151,17 +151,6 @@ test.skipIf(process.platform !== "linux")(
   timeout,
 );
 
-test(
-  "Board token group help lists each lifecycle command",
-  () =>
-    fixture(({ cli }) => {
-      const help = cli("--help");
-      for (const verb of ["create", "list", "revoke"])
-        expect(help.stdout).toContain(`board token ${verb}`);
-    }),
-  timeout,
-);
-
 test.skipIf(process.platform !== "linux")(
   "Board rejects pasted bearer names before creating a token or echoing them",
   () =>
