@@ -45,6 +45,36 @@ const runtimeLoader = new Set([
 ]);
 const fileReader = /^(?:readFile(?:Sync)?|createReadStream|readJson(?:Sync)?)$/;
 const nonReadingFsMember = /^(?:constants|close(?:Sync)?)$/;
+const subprocessModule = /^(?:node:)?child_process$/;
+const subprocessMethods = new Set([
+  "spawn",
+  "spawnSync",
+  "execFile",
+  "execFileSync",
+  "fork",
+]);
+const shellCommands = new Set([
+  "env",
+  "sh",
+  "bash",
+  "cmd",
+  "powershell",
+  "pwsh",
+  "npm",
+  "npx",
+]);
+const subprocessOptions = new Set([
+  "encoding",
+  "stdio",
+  "timeout",
+  "killSignal",
+  "maxBuffer",
+  "windowsHide",
+  "detached",
+  "signal",
+  "serialization",
+  "silent",
+]);
 const nonRelativePath = /^\/|[:\\]/;
 
 function object(value: unknown): Record<string, unknown> {
@@ -258,7 +288,7 @@ function isTypeOnly(node: ts.Node): boolean {
   );
 }
 
-function mightShadowUrl(node: ts.Node): boolean {
+function mightShadow(node: ts.Node, binding: string): boolean {
   if (
     (ts.isImportClause(node) &&
       node.phaseModifier === ts.SyntaxKind.TypeKeyword) ||
@@ -282,12 +312,12 @@ function mightShadowUrl(node: ts.Node): boolean {
     ts.isImportSpecifier(node)
   ) {
     const name = node.name;
-    if (name && ts.isIdentifier(name) && name.text === "URL") return true;
+    if (name && ts.isIdentifier(name) && name.text === binding) return true;
   }
   if (ts.isWithStatement(node)) return true;
   let found = false;
   ts.visitEachChild(node, (child) => {
-    found ||= mightShadowUrl(child);
+    found ||= mightShadow(child, binding);
     return child;
   });
   return found;
@@ -320,6 +350,77 @@ function assetPath(
   }
 }
 
+function subprocessDirectory(options: ts.Node | undefined): string | undefined {
+  if (!options) return ".";
+  options = ts.skipOuterExpressions(options);
+  if (!ts.isObjectLiteralExpression(options)) return undefined;
+  let cwd = ".";
+  for (const property of options.properties) {
+    if (!ts.isPropertyAssignment(property)) return undefined;
+    const key = expressionName(property.name) || literal(property.name);
+    if (key === "cwd") {
+      const value = literal(property.initializer);
+      if (!value || nonRelativePath.test(value)) return undefined;
+      cwd = posix.normalize(value);
+      if (cwd !== "." && !repositoryPath(cwd)) return undefined;
+    } else if (
+      (key === "shell" || key === "windowsVerbatimArguments") &&
+      property.initializer.kind === ts.SyntaxKind.FalseKeyword
+    ) {
+      continue;
+    } else if (!key || !subprocessOptions.has(key)) {
+      return undefined;
+    }
+  }
+  return cwd;
+}
+
+function subprocessTarget(
+  method: string,
+  args: readonly ts.Expression[],
+  importer: string,
+  globalUrl: boolean,
+  globalProcess: boolean,
+): string | null | undefined {
+  if (method === "unsupported") return undefined;
+  const [command, input, options] = args;
+  const executable = literal(command);
+  const runtime =
+    method !== "fork" &&
+    ((executable !== undefined &&
+      /(?:^|[\\/])(?:node|nodejs|bun)(?:\.exe)?$/i.test(executable)) ||
+      (globalProcess && expressionName(command) === "process.execPath"));
+  const argv = input && ts.skipOuterExpressions(input);
+  const array =
+    argv && ts.isArrayLiteralExpression(argv) ? argv.elements : undefined;
+  const settings = array ? options : argv;
+  const callback =
+    method === "execFile" &&
+    settings &&
+    (ts.isArrowFunction(settings) || ts.isFunctionExpression(settings));
+  const cwd = subprocessDirectory(callback ? undefined : settings);
+  if (cwd === undefined) return undefined;
+
+  if (!runtime && method !== "fork") {
+    if (!executable) return undefined;
+    if (/^[\w-]+(?:\.exe)?$/i.test(executable)) {
+      const name = executable.toLowerCase().replace(/\.exe$/, "");
+      return shellCommands.has(name) ? undefined : null;
+    }
+    if (!executable.includes("/")) return undefined;
+  }
+
+  const target = runtime ? array?.[0] : command;
+  const path = literal(target);
+  if (path === undefined)
+    return method === "fork"
+      ? assetPath(importer, target, globalUrl)
+      : undefined;
+  if (!path || path.startsWith("-") || nonRelativePath.test(path))
+    return undefined;
+  return posix.join(cwd, path);
+}
+
 function isReferenceUse(node: ts.Node, parent: ts.Node | undefined): boolean {
   if (!parent) return false;
   if (ts.isCallOrNewExpression(parent) && parent.expression === node)
@@ -339,7 +440,18 @@ function scanDependencies(
   assetDependency: (path: string | undefined) => void,
   unsupported: () => void,
 ): void {
-  const globalUrl = !mightShadowUrl(source);
+  const globalUrl = !mightShadow(source, "URL");
+  const subprocesses = new Map<string, string>();
+  const subprocessMethod = (name: string) => {
+    const [root = "", member, extra] = name.split(".");
+    const imported = subprocesses.get(root);
+    if (imported === undefined) return undefined;
+    if (imported === "namespace")
+      return member && extra === undefined && subprocessMethods.has(member)
+        ? member
+        : "unsupported";
+    return member === undefined ? imported : "unsupported";
+  };
   const readers = new Set<string>();
   const readsFile = (name: string, member: string) =>
     readers.has(name) || fileReader.test(member) || name === "Bun.file";
@@ -353,19 +465,36 @@ function scanDependencies(
     if (!ts.isImportDeclaration(part)) continue;
     const specifier = literal(part.moduleSpecifier)?.replace(/^node:/, "");
     const fileSystem = fsModule.test(specifier ?? "");
-    if (!fileSystem && specifier !== "module" && specifier !== "process")
+    const subprocess = subprocessModule.test(specifier ?? "");
+    if (
+      !fileSystem &&
+      !subprocess &&
+      specifier !== "module" &&
+      specifier !== "process"
+    )
       continue;
     const clause = part.importClause;
     if (clause?.phaseModifier === ts.SyntaxKind.TypeKeyword) continue;
     const bindings = clause?.namedBindings;
-    if (clause?.name) namespaces.set(clause.name.text, fileSystem);
+    const namespace = (name: string) => {
+      if (subprocess) subprocesses.set(name, "namespace");
+      else namespaces.set(name, fileSystem);
+    };
+    if (clause?.name) namespace(clause.name.text);
     if (bindings && ts.isNamespaceImport(bindings))
-      namespaces.set(bindings.name.text, fileSystem);
+      namespace(bindings.name.text);
     if (bindings && ts.isNamedImports(bindings)) {
       for (const item of bindings.elements) {
         if (item.isTypeOnly) continue;
         const imported = (item.propertyName ?? item.name).text;
-        if (fileSystem && fileReader.test(imported))
+        if (subprocess) {
+          if (imported === "default") namespace(item.name.text);
+          else
+            subprocesses.set(
+              item.name.text,
+              subprocessMethods.has(imported) ? imported : "unsupported",
+            );
+        } else if (fileSystem && fileReader.test(imported))
           readers.add(item.name.text);
         else if (fileSystem && /^(default|promises)$/.test(imported))
           namespaces.set(item.name.text, true);
@@ -377,6 +506,8 @@ function scanDependencies(
       }
     }
   }
+  const globalProcess =
+    subprocesses.size > 0 && !mightShadow(source, "process");
   const isLoader = (name: string, member: string) => {
     const root = name.split(".")[0] ?? "";
     return (
@@ -395,7 +526,10 @@ function scanDependencies(
     const name = prefix + expressionName(node);
     const member = name.split(".").at(-1) ?? "";
     return (
-      readsFile(name, member) || isLoader(name, member) || moduleLoad.has(name)
+      readsFile(name, member) ||
+      isLoader(name, member) ||
+      moduleLoad.has(name) ||
+      subprocessMethod(name) !== undefined
     );
   }
 
@@ -411,12 +545,16 @@ function scanDependencies(
     }
     if (ts.isExternalModuleReference(node)) {
       moduleDependency(node.expression);
-      if (fsModule.test(literal(node.expression) ?? "")) unsupported();
+      const specifier = literal(node.expression) ?? "";
+      if (fsModule.test(specifier) || subprocessModule.test(specifier))
+        unsupported();
     }
     if (ts.isExportDeclaration(node)) {
       const { moduleSpecifier, exportClause: clause } = node;
       if (moduleSpecifier) moduleDependency(moduleSpecifier);
-      const fromFs = fsModule.test(literal(moduleSpecifier) ?? "");
+      const specifier = literal(moduleSpecifier) ?? "";
+      const fromFs = fsModule.test(specifier);
+      if (!node.isTypeOnly && subprocessModule.test(specifier)) unsupported();
       if (!node.isTypeOnly && (fromFs || !moduleSpecifier)) {
         const escapes =
           clause && ts.isNamedExports(clause)
@@ -428,6 +566,7 @@ function scanDependencies(
                   : readers.has(name) ||
                       loaders.has(name) ||
                       moduleLoad.has(name) ||
+                      subprocesses.has(name) ||
                       namespaces.get(name) === true;
               })
             : fromFs;
@@ -449,7 +588,21 @@ function scanDependencies(
         moduleLoad.has(name)
       ) {
         moduleDependency(input);
-        if (fsModule.test(literal(input) ?? "")) unsupported();
+        const specifier = literal(input) ?? "";
+        if (fsModule.test(specifier) || subprocessModule.test(specifier))
+          unsupported();
+      }
+      const subprocess = subprocessMethod(name);
+      if (subprocess !== undefined) {
+        const path = subprocessTarget(
+          subprocess,
+          node.arguments ?? [],
+          importer,
+          globalUrl,
+          globalProcess,
+        );
+        if (path === undefined) unsupported();
+        else if (path !== null) assetDependency(path);
       }
       if (readsFile(name, member) || member === "Worker")
         assetDependency(assetPath(importer, input, globalUrl));
