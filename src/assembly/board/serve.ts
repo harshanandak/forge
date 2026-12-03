@@ -9,6 +9,7 @@ import { failure } from "../../surface/result.ts";
 import { record, success } from "../../surface/dispatch.ts";
 import { cloudBinding } from "../cloud-binding.ts";
 import { channelRoutes } from "./channels.ts";
+import { messageRoutes } from "./messages.ts";
 import { boardRoutes, forgePrincipal, unauthorized } from "./routes.ts";
 import type { BoardStore } from "./store.ts";
 import { temporaryAllows, temporaryCan } from "./temporary-caller.ts";
@@ -119,11 +120,10 @@ export async function serveBoard(
     const { listenBoardHttp } =
       await import("../../adapters/board-http/index.ts");
     const authenticate = bootstrap(token);
-    const handler = boardRoutes(
-      authenticate,
-      url?.href.replace(/\/+$/, ""),
-      channelRoutes(store),
-    );
+    const handler = boardRoutes(authenticate, url?.href.replace(/\/+$/, ""), [
+      ...channelRoutes(store),
+      ...messageRoutes(store),
+    ]);
     const origin = await listenBoardHttp(port, handler, {
       bind,
       ...(allowHost === undefined ? {} : { hosts: allowHost }),
