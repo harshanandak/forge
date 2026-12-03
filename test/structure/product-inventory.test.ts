@@ -7,6 +7,8 @@ import {
   MCP_TOOL_NAMES,
   SLACK_TOOL_NAMES,
 } from "../../hub/src/contract/mcp.ts";
+import work from "../../src/blocks/work/forge.block.json" with { type: "json" };
+import { validateBlockManifest } from "../../src/generated/validators.ts";
 import { createAssembly } from "../../src/assembly/index.ts";
 import cloud from "../../src/blocks/cloud/forge.block.json" with { type: "json" };
 import {
@@ -103,7 +105,7 @@ for (const { name, select, replace, findings } of fixture.cases) {
 
 function blockOperation(
   blockId: string,
-  entry: McpCandidate,
+  entry: Pick<McpCandidate, "op" | "declaredOp" | "declaration">,
 ): ProductOperation {
   return {
     blockId,
@@ -119,7 +121,15 @@ function blockOperation(
   };
 }
 
-test("the product registry owns every core operation once", async () => {
+function manifestOperations(value: unknown): ProductOperation[] {
+  const manifest = validateBlockManifest(value);
+  if (!manifest.ok) throw new Error("Invalid first-party block manifest");
+  return Object.entries(manifest.value.operations).map(([op, declaration]) =>
+    blockOperation(manifest.value.id, { op, declaration }),
+  );
+}
+
+test("the product registry owns every core and work operation once", async () => {
   const registry = parseProductRegistry(
     JSON.parse(
       readFileSync(new URL("../../docs/product.json", import.meta.url), "utf8"),
@@ -142,7 +152,7 @@ test("the product registry owns every core operation once", async () => {
         .map((entry) => blockOperation("forge/core", entry));
       expect(
         reconcile(
-          core,
+          [...core, ...manifestOperations(work)],
           registry.features.flatMap((feature) => feature.operations),
         ),
       ).toEqual([]);
