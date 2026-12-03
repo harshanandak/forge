@@ -5,6 +5,19 @@
       "summary": "With the owner's relayed approval, set local or debug and optionally link a device report to an existing issue in a registered local tracker.",
       "examples": [{ "input": { "level": "local" } }]
     },
+    "report.share": {
+      "title": "Set device field report sharing",
+      "summary": "Enable or disable device sharing with exact owner approval.",
+      "examples": [{ "input": { "mode": "on" } }]
+    },
+    "report.sharing": {
+      "title": "Review device sharing settings",
+      "summary": "Show consent and any active sharing suppression."
+    },
+    "report.preview": {
+      "title": "Preview a field report payload",
+      "summary": "Show the exact UTF-8 JSON for the oldest eligible day, or a labeled example."
+    },
     "report.create": {
       "title": "File a field report",
       "summary": "Record a Forge bug, wrong result, suggestion, or missing capability in one line. Leave out credentials, project names, paths, and file contents.",

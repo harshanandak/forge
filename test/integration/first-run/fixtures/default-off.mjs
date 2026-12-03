@@ -172,8 +172,21 @@ for (const ecosystem of ["pnpm", "python", "npm"]) {
     catalog
       .filter(({ blockId }) => blockId === "forge/report")
       .map(({ op }) => op),
-    ["report.create", "report.show"],
+    [
+      "report.create",
+      "report.preview",
+      "report.share",
+      "report.sharing",
+      "report.show",
+    ],
   );
+  const sharing = cli(["report", "sharing"]);
+  assert.equal(sharing.enabled, false);
+  assert.equal(sharing.reason, "off");
+  assert.equal(sharing.revision, 0);
+  const reportPreview = cli(["report", "preview"]);
+  assert.equal(reportPreview.body, null);
+  assert.equal(reportPreview.byteCount, 0);
   const preview = cli([
     "config",
     "preview",

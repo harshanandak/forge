@@ -2,6 +2,7 @@ import type {
   ReportConfigureServices,
   ReportInput,
   ReportServices,
+  ReportSharingHost,
   ReportShowServices,
 } from "./types.ts";
 
@@ -16,8 +17,24 @@ module.exports = {
   "report.create": (call: { input: ReportInput; services: ReportServices }) => {
     if (!call.input.message.isWellFormed())
       fail("INPUT_INVALID", "Could not file a device report.");
-    return recordOccurrence(call.input, call.services);
+    const result = recordOccurrence(call.input, call.services);
+    call.services.state.host.observe?.(
+      result.fingerprint,
+      call.input.kind ?? "bug",
+    );
+    return result;
   },
   "report.configure": ({ services }: { services: ReportConfigureServices }) =>
     services.state.host.configure(),
+  "report.share": sharing,
+  "report.sharing": sharing,
+  "report.preview": sharing,
 };
+
+function sharing({
+  services,
+}: {
+  services: { state: { host: ReportSharingHost } };
+}) {
+  return services.state.host.sharing();
+}

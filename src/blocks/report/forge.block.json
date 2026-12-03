@@ -44,6 +44,37 @@
       "destructive": true,
       "callers": ["agent", "human"],
       "stability": "experimental"
+    },
+    "report.share": {
+      "input": "schemas/share.input.json",
+      "output": "schemas/share.output.json",
+      "context": "device",
+      "timeoutMs": 15000,
+      "effects": ["report:write"],
+      "idempotent": false,
+      "destructive": true,
+      "callers": ["agent", "human"],
+      "stability": "experimental"
+    },
+    "report.sharing": {
+      "input": "schemas/sharing.input.json",
+      "output": "schemas/sharing.output.json",
+      "context": "device",
+      "timeoutMs": 15000,
+      "effects": [],
+      "idempotent": true,
+      "callers": ["agent", "human"],
+      "stability": "experimental"
+    },
+    "report.preview": {
+      "input": "schemas/sharing.input.json",
+      "output": "schemas/preview.output.json",
+      "context": "device",
+      "timeoutMs": 15000,
+      "effects": [],
+      "idempotent": true,
+      "callers": ["agent", "human"],
+      "stability": "experimental"
     }
   }
 }

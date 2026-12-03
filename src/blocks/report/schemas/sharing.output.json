@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "enabled",
+    "revision",
+    "policyVersion",
+    "reason",
+    "lastSuccessfulBatchDay",
+    "nextEligibleAttempt"
+  ],
+  "properties": {
+    "enabled": { "type": "boolean" },
+    "revision": { "type": "integer", "minimum": 0 },
+    "policyVersion": { "const": 1 },
+    "reason": { "enum": ["off", "do-not-track", "clock", "ready"] },
+    "lastSuccessfulBatchDay": { "type": ["string", "null"] },
+    "nextEligibleAttempt": { "type": ["string", "null"] }
+  }
+}
