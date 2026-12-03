@@ -82,7 +82,12 @@ export interface ProductRegistry {
   release: { version: string; support: string };
 }
 
-const text = { type: "string", pattern: "\\S" };
+const singleLine = "(?![\\s\\S]*[\\r\\n\\u0085\\u2028\\u2029])(?=[\\s\\S]*\\S)";
+const text = { type: "string", pattern: `^${singleLine}` };
+const prose = {
+  type: "string",
+  pattern: `^${singleLine}(?!\\s*(?:#{1,6}(?:\\s|$)|<))`,
+};
 const textList = { type: "array", items: text };
 const nonemptyTextList = { ...textList, minItems: 1 };
 
@@ -121,8 +126,8 @@ const inactiveOperations = { type: "array", maxItems: 0 };
 
 const commonFeature = {
   id: text,
-  title: text,
-  summary: text,
+  title: prose,
+  summary: prose,
   docs: textList,
   relatedFeatures: textList,
 };
@@ -151,7 +156,7 @@ const featureSchemas = {
       ...commonFeature,
       status: { const: "beta" },
       operations: activeOperations,
-      evidence: closed({ ...mainWitness, supportLimitation: text }),
+      evidence: closed({ ...mainWitness, supportLimitation: prose }),
     },
     ["relatedFeatures"],
   ),
@@ -174,7 +179,7 @@ const featureSchemas = {
         operations: inactiveOperations,
         retiredOperations: textList,
         issue: text,
-        evidence: closed({ reason: text, decision: text }, ["decision"]),
+        evidence: closed({ reason: prose, decision: text }, ["decision"]),
       },
       ["relatedFeatures", "retiredOperations", "issue"],
     ),
@@ -185,18 +190,16 @@ const featureSchemas = {
 
 const registrySchema = closed({
   schemaVersion: { const: schemaVersion },
-  definition: closed({ id: { const: definitionId }, text }),
+  definition: closed({ id: { const: definitionId }, text: prose }),
   positioning: closed({
     id: { const: positioningId },
-    text,
+    text: prose,
     references: closed(
-      Object.fromEntries(
-        referenceFields.map((field) => [field, nonemptyTextList]),
-      ),
+      Object.fromEntries(referenceFields.map((field) => [field, textList])),
     ),
   }),
   features: { type: "array" },
-  release: closed({ version: text, support: text }),
+  release: closed({ version: text, support: prose }),
 });
 
 function invalid(path: string, message: string): never {
@@ -241,5 +244,39 @@ export function parseProductRegistry(value: unknown): ProductRegistry {
     ids.add(feature.id);
     return feature;
   });
+  const featureIds = new Set(features.map(({ id }) => id));
+  for (const key of referenceFields) {
+    const references = registry.positioning.references[key];
+    const path = `positioning.references.${key}`;
+    if (features.length && !references.length)
+      invalid(path, "expected at least one feature reference");
+    for (const [index, id] of references.entries()) {
+      if (!featureIds.has(id))
+        invalid(`${path}[${index}]`, `unknown feature ${id}`);
+    }
+  }
+  const owners = new Map<string, string>();
+  for (const feature of features) {
+    const operations =
+      feature.status === "planned"
+        ? (feature.plannedOperations ?? [])
+        : feature.operations;
+    for (const operation of operations) {
+      const owner =
+        "blockId" in operation ? operation.blockId : operation.namespace;
+      const key = JSON.stringify([
+        "blockId" in operation,
+        owner,
+        operation.declaredOp,
+      ]);
+      const previous = owners.get(key);
+      if (previous !== undefined)
+        invalid(
+          "features",
+          `operation ${owner}/${operation.declaredOp} claimed by ${previous} and ${feature.id}`,
+        );
+      owners.set(key, feature.id);
+    }
+  }
   return { ...registry, features };
 }

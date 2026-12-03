@@ -153,7 +153,7 @@ test("renders product claims and status evidence from a valid registry", () => {
   );
   expect(markdown).toContain("- Support limitation: Preview deployments only.");
   expect(markdown).toContain(
-    "- Issue `forge-1`\n- Target release `R2`\n- Planned operations\n  - `phone` / `phone.approve` · CLI `forge phone approve` · MCP not-applicable",
+    "- Issue `forge-1`\n- Target release `R2`\n- Planned operations (unavailable)\n  - `phone` / `phone.approve` · CLI `forge phone approve` · MCP not-applicable",
   );
   expect(markdown).toContain(
     "- Reason: Superseded. · decision `ADR-001`\n- Retired operations `forge old approve`\n",

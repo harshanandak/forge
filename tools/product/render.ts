@@ -1,3 +1,4 @@
+import { isUtf8 } from "node:buffer";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { writeGenerated } from "../gen/write.ts";
@@ -25,7 +26,12 @@ function list(values: readonly string[]): string {
 function operationLine(operation: Product.ProductOperation): string {
   const owner =
     "blockId" in operation ? operation.blockId : operation.namespace;
-  const cli = operation.cli === null ? "" : ` · CLI ${code(operation.cli)}`;
+  const cli =
+    operation.cli === null
+      ? ""
+      : operation.cli === "source-only"
+        ? " · CLI source-only"
+        : ` · CLI ${code(operation.cli)}`;
   const mcp = "name" in operation.mcp ? ` ${code(operation.mcp.name)}` : "";
   return `- ${code(owner)} / ${code(operation.declaredOp)}${cli} · MCP ${operation.mcp.exposure}${mcp}`;
 }
@@ -62,7 +68,7 @@ function featureBlock(feature: Product.ProductFeature): string {
   if (feature.status === "cut" && feature.retiredOperations?.length)
     lines.push(`- Retired operations ${list(feature.retiredOperations)}`);
   if (feature.status === "planned" && feature.plannedOperations?.length) {
-    lines.push("- Planned operations");
+    lines.push("- Planned operations (unavailable)");
     for (const line of feature.plannedOperations.map(operationLine).sort())
       lines.push(`  ${line}`);
   }
@@ -77,13 +83,21 @@ export function renderProduct(registry: Product.ProductRegistry): string {
     "Generated from `docs/product.json` by `bun tools/product/render.ts`.",
     `## Definition\n\n${definition.text}`,
     `## Positioning\n\n${positioning.text}`,
-    `- Vendor choice: ${list(refs.vendorChoice)}\n` +
-      `- Self-hosting: ${list(refs.selfHosting)}\n` +
-      `- MCP over HTTP: ${list(refs.mcpHttp)}\n` +
-      `- Phone approval: ${list(refs.phoneApproval)}\n` +
-      `- Merge receipts: ${list(refs.mergeReceipts)}`,
-    `## Release and support\n\nVersion ${code(release.version)}.\n\n${release.support}`,
   ];
+  const references = [
+    ["Vendor choice", refs.vendorChoice],
+    ["Self-hosting", refs.selfHosting],
+    ["MCP and HTTP", refs.mcpHttp],
+    ["Phone approval", refs.phoneApproval],
+    ["Merge receipts", refs.mergeReceipts],
+  ] as const;
+  const referenced = references
+    .filter(([, ids]) => ids.length)
+    .map(([label, ids]) => `- ${label}: ${list(ids)}`);
+  if (referenced.length) sections.push(referenced.join("\n"));
+  sections.push(
+    `## Release and support\n\nVersion ${code(release.version)}.\n\n${release.support}`,
+  );
   const features = registry.features.toSorted((a, b) =>
     compareText(a.id, b.id),
   );
@@ -102,9 +116,19 @@ function matchesOutput(
   readOutput: (file: string) => Buffer,
 ): boolean {
   try {
-    return readOutput(output).equals(Buffer.from(markdown));
+    const current = readOutput(output);
+    return (
+      isUtf8(current) &&
+      current.toString("utf8").replace(/\r\n?/g, "\n") === markdown
+    );
   } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "ENOENT")
+    if (
+      error instanceof Error &&
+      "code" in error &&
+      (error.code === "ENOENT" ||
+        error.code === "EBUSY" ||
+        error.code === "EPERM")
+    )
       return false;
     throw error;
   }
