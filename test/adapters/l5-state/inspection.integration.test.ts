@@ -305,3 +305,36 @@ for (const changed of [false, true])
       rmSync(root, { recursive: true, force: true });
     }
   }, 30_000);
+
+for (const phase of ["directory", "copy"] as const)
+  test(`inspection hides absolute paths from ${phase} filesystem failures`, async () => {
+    await withRecoveryStore(api, "wal", false, async (path) => {
+      let directory: string | undefined;
+      const result = await createSqliteStore(join(path, ".."), {
+        fs: {
+          platform: "linux",
+          openSync: () => 123,
+          fsyncSync() {},
+          closeSync() {},
+          renameSync() {},
+          security: {
+            directory(name, created) {
+              if (!created || !name.includes(".forge-inspect-")) return;
+              directory = name;
+              if (phase === "directory") readFileSync(join(name, "missing"));
+              else rmSync(path);
+            },
+            file() {},
+          },
+        },
+      }).open({ path, readOnly: false, verifyExisting() {} });
+      if (result.ok) await result.handle.close();
+      expect(directory).toBeDefined();
+      expect(result.ok).toBe(false);
+      expect(JSON.stringify(result)).not.toContain(path);
+      expect(JSON.stringify(result)).not.toContain(directory!);
+      if (!result.ok)
+        expect(result.unavailable.reason).not.toMatch(/(?:[A-Za-z]:[\\/]|\/)/);
+      expect(existsSync(directory!)).toBe(false);
+    });
+  }, 30_000);
