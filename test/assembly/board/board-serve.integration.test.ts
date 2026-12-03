@@ -65,6 +65,7 @@ function fixture() {
 async function withBoard(
   run: (origin: string, setup: ReturnType<typeof fixture>) => Promise<void>,
   args: string[] = [],
+  shutdown: NodeJS.Signals = "SIGTERM",
 ) {
   const setup = fixture();
   const { root, token, env, argv } = setup;
@@ -89,9 +90,10 @@ async function withBoard(
     expect(ready?.result?.origin).toMatch(/^http:\/\//);
     await run(ready!.result!.origin, setup);
     expectOnlyConfig(root);
+    return ready!.result!.origin;
   } finally {
     lines.close();
-    server.kill();
+    server.kill(shutdown);
     await closed;
     removeQuietly(root);
     expect(output.includes(token)).toBe(false);
@@ -738,6 +740,17 @@ test(
     } finally {
       removeQuietly(root);
     }
+  },
+  timeout,
+);
+
+test(
+  "SIGINT exits the Board CLI and closes its listener",
+  async () => {
+    const origin = await withBoard(async () => {}, [], "SIGINT");
+    await expect(wire(origin, "/")).rejects.toMatchObject({
+      code: "ECONNREFUSED",
+    });
   },
   timeout,
 );
