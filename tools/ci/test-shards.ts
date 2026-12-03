@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
-import { selectSourceFiles } from "./source-selection.ts";
+import { readSourceManifest, selectSourceFiles } from "./source-selection.ts";
 
 // Parallel files overlap on the runner while serial files run alone, so a serial
 // file costs more shard wall time than its own duration. Across 72 Windows job
@@ -70,7 +70,9 @@ export function discoverSourceFiles(): string[] {
     ...new Bun.Glob("{test,src}/**/*.test.ts").scanSync("."),
     ...new Bun.Glob("{hub,field-reports}/test/**/*.test.ts").scanSync("."),
   ]
-    .map((file) => file.replaceAll("\\", "/"))
+    .map((file) =>
+      process.platform === "win32" ? file.replaceAll("\\", "/") : file,
+    )
     .filter((file) => !file.endsWith("packed.integration.test.ts"));
 }
 
@@ -80,48 +82,105 @@ export function requireShardFiles(files: string[], shard: string): string[] {
   return files;
 }
 
+const suites = ["test:unit", "test:integration"] as const;
+const testPaths = /(?:hub\/)?test\/\S+\.test\.ts/g;
+const buildCommand = "bun run build";
+
+function parseOptions(args: string[]) {
+  let manifest: string | undefined;
+  let list = false;
+  let major = "24";
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index];
+    if (arg === "--list") list = true;
+    else if (arg === "--node26") major = "26";
+    else if (arg === "--manifest" && manifest === undefined) {
+      manifest = args[++index];
+      if (!manifest || manifest.startsWith("--"))
+        throw new Error("Expected a path after --manifest");
+    } else throw new Error("Unknown or repeated source runner option");
+  }
+  return { manifest, list, major };
+}
+
+function sourcePhases(scripts: Record<string, string>) {
+  return suites.flatMap((suite) =>
+    scripts[suite]!.split(" && ").map((command) => {
+      const ignore = /--path-ignore-patterns '([^']+)'/.exec(command);
+      const glob = ignore ? new Bun.Glob(ignore[1]!) : undefined;
+      const explicit = command.match(testPaths);
+      const matches = (file: string) =>
+        command !== buildCommand &&
+        (explicit
+          ? explicit.includes(file)
+          : !glob?.match(file) &&
+            (suite === "test:unit" || file.endsWith(".integration.test.ts")));
+      return { suite, command, explicit, matches };
+    }),
+  );
+}
+
 if (import.meta.main) {
   const [suite, shard, ...options] = process.argv.slice(2);
-  const mode = options.includes("--list") ? "--list" : undefined;
-  const [index, count] = (shard ?? "").split("/").map(Number);
+  const { manifest, list, major } = parseOptions(options);
+  const [index, count, extra] = (shard ?? "").split("/").map(Number);
   if (
-    !/^test:(unit|integration)$/.test(suite ?? "") ||
+    (suite !== "test:unit" && suite !== "test:integration") ||
     !index ||
     !count ||
-    index > count
+    !Number.isSafeInteger(index) ||
+    !Number.isSafeInteger(count) ||
+    index < 1 ||
+    index > count ||
+    extra !== undefined
   )
     throw new Error("expected suite and shard index/count");
   const { files: timings } = JSON.parse(
     readFileSync("test/timings.json", "utf8"),
   ) as { files: Record<string, number> };
   const files = discoverSourceFiles();
-  const selectedFiles = selectShardFiles(
-    selectSourceFiles(files, options.includes("--node26") ? "26" : "24"),
+  const selection =
+    manifest === undefined
+      ? undefined
+      : await readSourceManifest(manifest, files);
+  const eligible = selectShardFiles(
+    selectSourceFiles(files, major),
     process.platform,
   );
   const { scripts } = JSON.parse(readFileSync("package.json", "utf8")) as {
     scripts: Record<string, string>;
   };
-  const testPaths = /(?:hub\/)?test\/\S+\.test\.ts/g;
-  // The integration script names its serial files; one assignment serves both suites.
+  const phases = sourcePhases(scripts);
   const serial = new Set(
-    scripts["test:integration"]!.split(" && ").flatMap(
-      (command) => command.match(testPaths) ?? [],
+    phases.flatMap((phase) =>
+      phase.suite === "test:integration" ? (phase.explicit ?? []) : [],
     ),
   );
-  const assigned = requireShardFiles(
-    assignShards(
-      selectedFiles,
-      timings,
-      count,
-      serial,
-      firstShardPackSmokeMs[process.platform],
-      process.platform === "win32"
-        ? windowsSeparateIntegrationFiles
-        : undefined,
-    )[index - 1]!,
-    shard!,
-  );
+  const affected = selection?.linuxMode === "affected";
+  let selectedFiles = eligible;
+  if (selection) {
+    const requested = affected ? new Set(selection.tests) : undefined;
+    selectedFiles = eligible.filter((file) => {
+      if (requested && !requested.has(file)) return false;
+      const matching = phases.filter((phase) => phase.matches(file)).length;
+      if (matching > 1)
+        throw new Error(
+          "Source manifest selects a file in multiple test phases",
+        );
+      return matching === 1;
+    });
+    if (selectedFiles.length === 0)
+      throw new Error("Source manifest selects no runnable tests");
+  }
+  const assigned = assignShards(
+    selectedFiles,
+    timings,
+    count,
+    serial,
+    firstShardPackSmokeMs[process.platform],
+    process.platform === "win32" ? windowsSeparateIntegrationFiles : undefined,
+  )[index - 1]!;
+  if (!affected) requireShardFiles(assigned, shard!);
   console.log(
     `Source selection: ${selectedFiles.length}/${files.length} files, shard ${shard}`,
   );
@@ -129,22 +188,15 @@ if (import.meta.main) {
     const result = spawnSync(process.execPath, args, { stdio: "inherit" });
     if (result.status !== 0) process.exit(result.status ?? 1);
   };
-  // Parse the existing scripts so phase exclusions and serial membership stay authoritative.
-  for (const command of scripts[suite!]!.split(" && ")) {
-    if (command === "bun run build") {
-      if (mode !== "--list") run(["run", "build"]);
+  for (const phase of phases) {
+    if (phase.suite !== suite) continue;
+    const { command, matches } = phase;
+    if (command === buildCommand) {
+      if (!list && assigned.length) run(["run", "build"]);
       continue;
     }
-    const ignore = /--path-ignore-patterns '([^']+)'/.exec(command);
-    const glob = ignore ? new Bun.Glob(ignore[1]!) : undefined;
-    const explicit = command.match(testPaths);
-    const selected = assigned.filter((file) =>
-      explicit
-        ? explicit.includes(file)
-        : !glob?.match(file) &&
-          (suite === "test:unit" || file.endsWith(".integration.test.ts")),
-    );
-    if (mode === "--list") console.log(JSON.stringify(selected));
+    const selected = assigned.filter(matches);
+    if (list) console.log(JSON.stringify(selected));
     else if (selected.length)
       run([
         "test",
