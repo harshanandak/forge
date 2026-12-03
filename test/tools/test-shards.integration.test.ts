@@ -64,6 +64,20 @@ test("the manifest binds the PR diff and synthetic merge diff to the tested comm
     git("init", "-b", "event-base");
     git("config", "user.name", "Test");
     git("config", "user.email", "test@example.com");
+    write("docs/initial.md");
+    const emptySha = commit("empty source inventory");
+    const empty = classifyChangeManifest(
+      { event: "schedule", testedSha: emptySha },
+      work,
+    );
+    expect(empty).toMatchObject({
+      scope: "full",
+      linuxMode: "all",
+      linuxPacked: "all",
+      tests: [],
+    });
+    expect(empty.reasons).toContain("source-inventory-empty");
+
     const acl = "hub/src/adapters/windows-security.ts";
     const sourceTests = [
       "field-reports/test/field.test.ts",
@@ -71,11 +85,12 @@ test("the manifest binds the PR diff and synthetic merge diff to the tested comm
       "test/z test.test.ts",
     ];
     if (process.platform !== "win32")
-      sourceTests.push("test/line\nbreak.test.ts");
+      sourceTests.push("test/line\nbreak.test.ts", "test/tab\tinside.test.ts");
     for (const path of [
       ...sourceTests,
       acl,
       "hub/test/base-only.test.ts",
+      "test/.hidden/hidden.test.ts",
       "test/example/packed.integration.test.ts",
     ])
       write(path);
@@ -129,7 +144,22 @@ test("the manifest binds the PR diff and synthetic merge diff to the tested comm
     git("merge", "--no-ff", "--no-commit", headSha);
     git("rm", acl);
     write("tools/checks/merge-only.ts");
-    const testedSha = commit("synthetic merge");
+    git("add", ".");
+    git(
+      "update-index",
+      "--add",
+      "--cacheinfo",
+      `160000,${ancestor},test/vendor.test.ts`,
+    );
+    const sourceBlob = git("rev-parse", `${ancestor}:src/a.test.ts`);
+    git(
+      "update-index",
+      "--add",
+      "--cacheinfo",
+      `120000,${sourceBlob},test/link.test.ts`,
+    );
+    git("commit", "-m", "synthetic merge");
+    const testedSha = git("rev-parse", "HEAD");
     const synthetic = { ...input, testedSha };
     const manifest = classifyChangeManifest(synthetic, work);
     expect(manifest).toMatchObject({
@@ -152,6 +182,9 @@ test("the manifest binds the PR diff and synthetic merge diff to the tested comm
         "windows-risk",
       ],
     });
+    expect(classifyChangeManifest(synthetic, join(work, "docs"))).toEqual(
+      manifest,
+    );
     const { digest, ...payload } = manifest;
     expect(digest).toBe(
       createHash("sha256").update(JSON.stringify(payload)).digest("hex"),
@@ -164,6 +197,8 @@ test("the manifest binds the PR diff and synthetic merge diff to the tested comm
       { headSha: "--help" },
       { headSha: ancestor },
       { baseSha: "" },
+      { baseSha: "1".repeat(40) },
+      { baseSha: sourceBlob },
       { commentGuardPaths: [] },
       { commentGuardPaths: ["../tools/checks"] },
     ]) {
@@ -171,35 +206,35 @@ test("the manifest binds the PR diff and synthetic merge diff to the tested comm
         classifyChangeManifest({ ...synthetic, ...invalid }, work),
       ).toThrow();
     }
-    expect(
-      classifyChangeManifest(
-        { ...synthetic, baseSha: testedSha, headSha: testedSha },
-        work,
-      ),
-    ).toMatchObject({
+    const emptyDiff = classifyChangeManifest(
+      { ...synthetic, baseSha: testedSha, headSha: testedSha },
+      work,
+    );
+    expect(emptyDiff).toMatchObject({
       scope: "full",
       linuxMode: "all",
       linuxPacked: "all",
       windows: false,
       windows_acl: false,
       comment_guard: false,
-      reasons: expect.arrayContaining(["empty-diff"]),
     });
-    expect(
-      classifyChangeManifest({ event: "push", testedSha }, work),
-    ).toMatchObject({
-      baseSha: null,
-      headSha: testedSha,
-      testedSha,
-      mergeBaseSha: null,
-      scope: "full",
-      linuxMode: "all",
-      linuxPacked: "all",
-      windows: true,
-      windows_acl: true,
-      comment_guard: true,
-      reasons: expect.arrayContaining(["full-event"]),
-    });
+    expect(emptyDiff.reasons).toContain("empty-diff");
+    for (const event of ["push", "schedule"]) {
+      const full = classifyChangeManifest({ event, testedSha }, work);
+      expect(full).toMatchObject({
+        baseSha: null,
+        headSha: testedSha,
+        testedSha,
+        mergeBaseSha: null,
+        scope: "full",
+        linuxMode: "all",
+        linuxPacked: "all",
+        windows: true,
+        windows_acl: true,
+        comment_guard: true,
+      });
+      expect(full.reasons).toContain("full-event");
+    }
   } finally {
     rmSync(work, { recursive: true, force: true });
   }
