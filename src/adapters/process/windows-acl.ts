@@ -1,3 +1,4 @@
+import { inspectWindowsDirectory } from "./windows-folder.ts";
 import { createRequire } from "node:module";
 import type { PrivateFiles } from "../../ports/private-files.ts";
 
@@ -67,6 +68,15 @@ export function windowsPrivateFiles(): PrivateFiles {
   const close = kernel32.func("bool __stdcall CloseHandle(void *handle)");
   const openDirectory = kernel32.func(
     "intptr_t __stdcall CreateFileW(str16 path, uint32_t access, uint32_t share, void *security, uint32_t disposition, uint32_t flags, void *templateFile)",
+  );
+  const information = kernel32.func(
+    "bool __stdcall GetFileInformationByHandle(intptr_t handle, void *info)",
+  );
+  const finalPath = kernel32.func(
+    "uint32_t __stdcall GetFinalPathNameByHandleW(intptr_t handle, void *path, uint32_t size, uint32_t flags)",
+  );
+  const securityInfo = advapi.func(
+    "uint32_t __stdcall GetSecurityInfo(intptr_t handle, int type, uint32_t info, void *owner, void *group, void *dacl, void *sacl, _Out_ void **descriptor)",
   );
   const closeDirectory = kernel32.func(
     "bool __stdcall CloseHandle(intptr_t handle)",
@@ -156,6 +166,47 @@ export function windowsPrivateFiles(): PrivateFiles {
     sid,
     ...(defaultOwnerGroup === undefined ? {} : { defaultOwnerGroup }),
     aliases,
+    inspectDirectory: (path) =>
+      inspectWindowsDirectory(path, {
+        open: (name) =>
+          openDirectory(
+            name,
+            0x20080,
+            FILE_SHARE_READ_WRITE,
+            null,
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            null,
+          ),
+        information: (handle, bytes) => information(handle, bytes),
+        finalPath: (handle, bytes) =>
+          finalPath(handle, bytes, bytes.length / 2, 0),
+        security(handle) {
+          const descriptor: unknown[] = [null];
+          const status = securityInfo(
+            handle,
+            1,
+            5,
+            null,
+            null,
+            null,
+            null,
+            descriptor,
+          );
+          if (status !== 0) throw new Error("Directory security unavailable");
+          try {
+            const owner = descriptorSid(descriptor[0]);
+            const text: unknown[] = [null];
+            check(toText(descriptor[0], 1, 4, text, null));
+            return { owner, descriptor: takeText(text[0]) };
+          } finally {
+            free(descriptor[0]);
+          }
+        },
+        close: (handle) => {
+          closeDirectory(handle);
+        },
+      }),
     holdDirectory(path) {
       const handle = openDirectory(
         path,
