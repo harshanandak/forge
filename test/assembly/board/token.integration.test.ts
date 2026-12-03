@@ -281,3 +281,46 @@ test.skipIf(process.platform !== "linux")(
     }),
   timeout,
 );
+
+test.skipIf(process.platform !== "linux")(
+  "Board reports unconfirmed directory-entry durability without exposing the token",
+  () =>
+    fixture(({ forge, root }) => {
+      const hook = join(root, "durability.mjs");
+      writeFileSync(
+        hook,
+        `import { registerHooks } from "node:module";
+registerHooks({load(url, context, next) {
+  const loaded = next(url, context);
+  if (!url.endsWith("/adapters/fs/durable-io.js")) return loaded;
+  const source = String(loaded.source);
+  const expected = 'durability: parent ? "confirmed" : "unconfirmed"';
+  if (!source.includes(expected)) throw new Error("Private creation fixture did not match");
+  return { ...loaded, source: source.replace(expected, 'durability: "unconfirmed"') };
+}});`,
+      );
+      const response = forge(
+        [
+          "board",
+          "token",
+          "create",
+          "--name",
+          "worker",
+          "--kind",
+          "agent",
+          "--out",
+          "token",
+        ],
+        ["--import", hook],
+      );
+      expect(response.status).toBe(0);
+      expect(JSON.parse(response.stdout)).toMatchObject({
+        ok: true,
+        result: { durability: "unconfirmed" },
+      });
+      expect(response.stderr).toContain(
+        "directory-entry durability is unconfirmed",
+      );
+    }),
+  timeout,
+);
