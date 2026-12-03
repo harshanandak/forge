@@ -18,6 +18,9 @@ const {
   clockKey,
   MERGE_KEY,
   approvalFor,
+  MERGE_FILE_OUTPUT_LIMIT,
+  learnMergeFiles,
+  readMergeFiles,
   hostedCheck: { hostedGate, repo: hostedRepo },
 } = require("./record-primitives.ts") as typeof import("./record-primitives.ts");
 const {
@@ -150,11 +153,15 @@ type Lane = {
 type LaneInput = ItemRef & { branch: string; brief: string; attempt?: string };
 type LaneOutput = Lane & { lease?: TrackerItem["lease"] };
 type LaneShow = LaneOutput & { evidence?: StateRecord };
+type LearnFiles = (
+  record: StateRecord,
+) => Promise<import("./merge-files.ts").LearnedFiles | undefined>;
 type CloseIssue = (
   call: HandlerCall<TrackerOperations<"issue">["issue.close"][0]>,
   validateOnly?: boolean | "receipt",
   deliveredUrl?: string,
   hostedProof?: string,
+  learnFiles?: LearnFiles,
 ) => Promise<TrackerItem>;
 type LaneRef = ItemRef & { attempt?: string };
 type CloseLaneInput = LaneRef & {
@@ -5574,6 +5581,7 @@ const operations: Operations<WorkOperations> = {
       cwd = checkout,
       github = false,
       removing?: string,
+      capture = false,
     ) => {
       const remaining = deadline - clock();
       if (remaining <= 0)
@@ -5583,13 +5591,16 @@ const operations: Operations<WorkOperations> = {
         return refuse("UNAVAILABLE", "Install gh and put it on PATH");
       const result = await executor.run(executable, args, {
         cwd,
-        env,
+        env: capture ? { ...env, GIT_NO_LAZY_FETCH: "1" } : env,
         signal,
         timeoutMs: Math.min(20000, remaining),
-        maxOutputBytes: 262144,
+        maxOutputBytes: MERGE_FILE_OUTPUT_LIMIT,
+        ...(capture
+          ? { capture: { headBytes: MERGE_FILE_OUTPUT_LIMIT, tailBytes: 0 } }
+          : {}),
         ...(removing ? { leaveDirectory: removing } : {}),
       });
-      if (result.truncated || (result.timedOut && !removing))
+      if (!capture && (result.truncated || (result.timedOut && !removing)))
         refuse(
           "UNAVAILABLE",
           "Lane command timed out or exceeded output limit",
@@ -6091,15 +6102,47 @@ const operations: Operations<WorkOperations> = {
           reason: `PR #${input.pr} merged as ${mergeCommit.slice(0, 7)}`,
         },
       };
-      const hostedProof = hosted ? ([receipt] as const) : ([] as const);
+      const hostedProof = hosted ? receipt : undefined;
       const shouldClose = !keepOpen && current.status !== "closed";
+      const learnedAt = mergeCommit.toLowerCase();
+      let learning: Awaited<ReturnType<LearnFiles>>,
+        learningRevision: number | undefined;
+      const learnFiles: LearnFiles = async (record) => {
+        if (learningRevision !== undefined) {
+          if (learningRevision !== record.revision)
+            refuse(
+              "REVISION_CONFLICT",
+              "Issue changed while learning delivered files; retry",
+            );
+          return learning;
+        }
+        const previous = stored(record);
+        if (keepOpen && previous.filesAt === learnedAt) return undefined;
+        learningRevision = record.revision;
+        const paths = await readMergeFiles(
+          (args) => execute(args, checkout, false, undefined, true),
+          learnedAt,
+          head.toLowerCase(),
+          refuse,
+        );
+        learning = learnMergeFiles(
+          previous,
+          paths,
+          learnedAt,
+          keepOpen,
+          refuse,
+        );
+        return learning;
+      };
       if (!dropped) {
-        await (operations["issue.close"] as CloseIssue)(
+        const checkedIssue = await (operations["issue.close"] as CloseIssue)(
           closing,
           shouldClose ? true : "receipt",
           pull.url,
-          ...hostedProof,
+          hostedProof,
+          recovering ? undefined : learnFiles,
         );
+        if (keepOpen) current = checkedIssue;
         if (!linked)
           await operations["issue.link"]({
             ...call,
@@ -6114,7 +6157,8 @@ const operations: Operations<WorkOperations> = {
           closing,
           false,
           pull.url,
-          ...hostedProof,
+          hostedProof,
+          learnFiles,
         );
       if (!matching) {
         const written = recovering
@@ -6964,6 +7008,7 @@ const operations: Operations<WorkOperations> = {
     validateOnly: boolean | "receipt" = false,
     deliveredUrl?: string,
     hostedProof?: string,
+    learnFiles?: LearnFiles,
   ) => {
     services = withReadFence(services, input.id, config, [
       "slots",
@@ -7135,7 +7180,17 @@ const operations: Operations<WorkOperations> = {
         "Supply a PASS receipt or an explicit withoutReceipt reason",
       );
     }
-    if (validateOnly === "receipt") return item(state, record, ids);
+    const learned = learnFiles ? await learnFiles(record) : undefined;
+    if (validateOnly === "receipt") {
+      if (!learned) return item(state, record, ids);
+      const value = { ...stored(record), ...learned };
+      boundedItem(state, value, record.revision + 1, ids);
+      return item(
+        state,
+        persist(state, key(id), value, record.revision, key(id)),
+        ids,
+      );
+    }
     const {
       receipt: _previousReceipt,
       withoutReceipt: _previousExemption,
@@ -7144,6 +7199,7 @@ const operations: Operations<WorkOperations> = {
     // The reason and status share one accepted record; there is no second close write.
     const value = {
       ...previous,
+      ...learned,
       status: "closed",
       ...(input.receipt === undefined
         ? { withoutReceipt: input.withoutReceipt! }
@@ -7155,7 +7211,7 @@ const operations: Operations<WorkOperations> = {
       value,
       record.revision + 1,
       ids,
-      false,
+      learned !== undefined,
     );
     if (validateOnly) return candidate;
     return item(state, persist(state, key(id), value, record.revision), ids);

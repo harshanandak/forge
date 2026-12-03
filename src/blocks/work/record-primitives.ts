@@ -1,6 +1,11 @@
 import check from "../check/entry.cts";
 import type * as Check from "../check/types.ts";
 export {
+  MERGE_FILE_OUTPUT_LIMIT,
+  learnMergeFiles,
+  readMergeFiles,
+} from "./merge-files.ts";
+export {
   escapeDisplayText,
   quoteDisplayText,
 } from "../../contract/display-text.ts";
