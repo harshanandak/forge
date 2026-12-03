@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { scopeOf } from "../../tools/ci/change-scope.ts";
+import { classifyChange, scopeOf } from "../../tools/ci/change-scope.ts";
 
 test.each([
   "docs/architecture.md",
@@ -79,3 +79,69 @@ test("a mixed change takes the widest scope regardless of order", () => {
   expect(scopeOf(["AGENTS.md", "src/index.ts"])).toBe("full");
   expect(scopeOf(["src/index.ts", "AGENTS.md"])).toBe("full");
 }, 1000);
+
+const diff = {
+  BASE_SHA: "a".repeat(40),
+  HEAD_SHA: "b".repeat(40),
+  COMMENT_GUARD_PATHS: "tools/checks tools/lint package.json",
+};
+const noRisks = { windows: false, windows_acl: false, comment_guard: false };
+const allRisks = { windows: true, windows_acl: true, comment_guard: true };
+
+test("PR and merge group classify their own diff while merge groups keep full scope", () => {
+  for (const [event, scope] of [
+    ["pull_request", "docs"],
+    ["merge_group", "full"],
+  ]) {
+    const read = (base: string, head: string) => {
+      expect([base, head]).toEqual([diff.BASE_SHA, diff.HEAD_SHA]);
+      return ["docs/reference/readme.md"];
+    };
+    expect(classifyChange({ ...diff, EVENT: event }, read)).toEqual({
+      scope,
+      ...noRisks,
+    });
+  }
+  expect(
+    classifyChange({ ...diff, EVENT: "merge_group" }, () => [
+      "tools/checks/no-comments.ts",
+    ]),
+  ).toEqual({
+    scope: "full",
+    windows: true,
+    windows_acl: false,
+    comment_guard: true,
+  });
+}, 1_000);
+
+test("push and schedule select all jobs without reading a diff", () => {
+  for (const event of ["push", "schedule"]) {
+    expect(
+      classifyChange({ EVENT: event }, () => {
+        throw new Error("unexpected diff");
+      }),
+    ).toEqual({ scope: "full", ...allRisks });
+  }
+}, 1_000);
+
+test("Changes refuses unknown events, invalid diff inputs and failed Git reads", () => {
+  for (const event of ["pull_request", "merge_group"]) {
+    for (const missing of [
+      { BASE_SHA: "" },
+      { HEAD_SHA: "--help" },
+      { COMMENT_GUARD_PATHS: " " },
+    ]) {
+      expect(() =>
+        classifyChange({ ...diff, EVENT: event, ...missing }, () => []),
+      ).toThrow();
+    }
+    expect(() =>
+      classifyChange({ ...diff, EVENT: event }, () => {
+        throw new Error("failed Git read");
+      }),
+    ).toThrow("failed Git read");
+  }
+  expect(() =>
+    classifyChange({ EVENT: "workflow_dispatch" }, () => []),
+  ).toThrow();
+}, 1_000);
