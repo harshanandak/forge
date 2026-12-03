@@ -119,10 +119,7 @@ export const isBoardTokenOperation = (op: string): boolean =>
 export function cliWords(op: string): readonly string[] | undefined {
   const parsed = parseOperationName(op);
   if (!parsed) return undefined;
-  if (
-    parsed.noun === "board" &&
-    /^token-(create|revoke|list)$/.test(parsed.verb)
-  )
+  if (isBoardTokenOperation(op))
     return [parsed.noun, "token", parsed.verb.slice(6)];
   return [parsed.noun, parsed.verb];
 }
