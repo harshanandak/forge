@@ -178,6 +178,34 @@ linux(
 );
 
 linux(
+  "the public loader sanitizes filesystem and JSON errors",
+  () => {
+    const box = fixture();
+    writeFileSync(box.manifestPath, ":" + marker);
+    const inspect =
+      'const {loadManifest}=await import("' +
+      sandboxUrl +
+      'manifest.mjs"); try { loadManifest(process.argv[1]); } catch (error) {' +
+      'const keys=Object.getOwnPropertyNames(error).filter(key=>key!=="stack");' +
+      "console.log(JSON.stringify(error,keys)); process.exitCode=40; }";
+    const failures = [
+      join(box.dir, "missing", "manifest.json"),
+      box.manifestPath,
+    ].map((path) => box.runNode(["--input-type=module", "-e", inspect, path]));
+    expect(failures.map(({ status, stderr }) => [status, stderr])).toEqual([
+      [40, ""],
+      [40, ""],
+    ]);
+    const expected = '{"message":"Cannot read or parse sandbox manifest"}';
+    expect(failures.map(({ stdout }) => stdout.trim())).toEqual([
+      expected,
+      expected,
+    ]);
+  },
+  30_000,
+);
+
+linux(
   "manifest file checks refuse unsafe modes, links, special files and size changes",
   () => {
     const box = fixture();

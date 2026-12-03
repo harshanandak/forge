@@ -25,7 +25,12 @@ export const absolutePath = (value) =>
   });
 
 export function loadManifest(path) {
-  const manifest = JSON.parse(decodeText(readPinnedBytes(path)));
+  let manifest;
+  try {
+    manifest = JSON.parse(decodeText(readPinnedBytes(path)));
+  } catch {
+    throw new Error("Cannot read or parse sandbox manifest");
+  }
   if (
     !closedObject(manifest, [
       "schemaVersion",
