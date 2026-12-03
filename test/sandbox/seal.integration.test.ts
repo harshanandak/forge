@@ -419,7 +419,7 @@ linux(
     symlinkSync(box.repo, alias);
     box.manifest.repo.dir = alias;
     writeFileSync(box.manifestPath, JSON.stringify(box.manifest));
-    refusal(box, "git:UNINSPECTABLE", "[checkout]");
+    refusal(box, "sandbox:checkout", "[checkout]");
     expect(existsSync(invoked)).toBe(false);
     box.manifest.repo.dir = box.repo;
     writeFileSync(box.manifestPath, JSON.stringify(box.manifest));
