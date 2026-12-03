@@ -1,0 +1,253 @@
+import { readFileSync } from "node:fs";
+import {
+  validateOrigin,
+  validateProject,
+} from "../../src/adapters/http/origin.ts";
+
+const repository = "harshanandak/forge";
+const ref = "refs/heads/main";
+const workflows = { "ci.yml": "push", "ci-macos-nightly.yml": "schedule" };
+const context = { actor: { kind: "agent", id: "ci-main-failure" } };
+const day = 86_400_000;
+const rerunSearchDays = 32;
+type Fetch = (url: string, init: RequestInit) => Promise<Response>;
+type Job = Pick<Run, "id" | "conclusion"> & { name: string };
+type IssueList = { items: Issue[]; truncated: boolean };
+
+type Run = Record<"id" | "run_attempt", number> &
+  Record<"head_branch" | "head_sha" | "path" | "event" | "status", string> & {
+    repository?: { full_name: string };
+    head_repository?: { full_name: string };
+    conclusion: string | null;
+    updated_at: string;
+  };
+interface Event {
+  repository?: { full_name: string; default_branch: string };
+  action?: string;
+  workflow_run?: Run;
+}
+type Issue = { id: string; kind: string; labels: string[] };
+
+class ReportError extends Error {}
+const positive = (id: number) => Number.isSafeInteger(id) && id > 0;
+
+function admitted(run: Run) {
+  if (
+    run.repository?.full_name !== repository ||
+    run.head_repository?.full_name !== repository ||
+    run.head_branch !== "main"
+  )
+    return false;
+  const path = run.path?.replace(/@(?:main|refs\/heads\/main)$/, "");
+  return Object.entries(workflows).some(
+    ([file, event]) =>
+      path === `.github/workflows/${file}` && run.event === event,
+  );
+}
+
+const red = ({ conclusion }: Job | Run) =>
+  conclusion === "failure" || conclusion === "cancelled";
+
+export function preflight(env: NodeJS.ProcessEnv, value: unknown) {
+  const outside = new ReportError("Event is outside the admitted scope");
+  if (env.GITHUB_REPOSITORY !== repository || env.GITHUB_REF !== ref)
+    throw outside;
+  if (env.GITHUB_EVENT_NAME === "schedule") return;
+  const event = value as Event | null;
+  const run = event?.workflow_run;
+  if (
+    env.GITHUB_EVENT_NAME === "workflow_run" &&
+    event?.repository?.full_name === repository &&
+    event.repository.default_branch === "main" &&
+    event.action === "completed" &&
+    run &&
+    admitted(run) &&
+    positive(run.id) &&
+    positive(run.run_attempt) &&
+    run.status === "completed" &&
+    red(run)
+  )
+    return run;
+  throw outside;
+}
+
+function completion(run: Run) {
+  const time = Date.parse(run.updated_at);
+  if (!Number.isFinite(time)) throw new ReportError("Invalid run timestamp");
+  return time;
+}
+
+export async function report(
+  env: NodeJS.ProcessEnv,
+  event: unknown,
+  fetcher: Fetch,
+  now: number,
+) {
+  const triggered = preflight(env, event);
+  const token = env.FORGE_CI_DEVICE_TOKEN;
+  if (!token?.trim()) throw new ReportError("FORGE_CI_DEVICE_TOKEN is missing");
+  const origin = validateOrigin(env.FORGE_CI_CLOUD_URL ?? "");
+  const project = validateProject(env.FORGE_CI_CLOUD_PROJECT ?? "");
+  const api = `https://api.github.com/repos/${repository}/actions`;
+  const authority = `${origin}/p/${project}/command`;
+
+  async function json<T>(url: string, auth: string, op: string, body?: string) {
+    const response = await fetcher(url, {
+      headers: {
+        authorization: `Bearer ${auth}`,
+        "content-type": "application/json",
+      },
+      redirect: "error",
+      signal: AbortSignal.timeout(15_000),
+      ...(body && { method: "POST", body }),
+    }).catch(() => {
+      throw new ReportError(`${op} transport failed`);
+    });
+    if (!response.ok)
+      throw new ReportError(`${op} failed (HTTP ${response.status})`);
+    return (await response.json()) as T;
+  }
+  const github = <T>(path: string) =>
+    json<T>(`${api}/${path}`, env.GH_TOKEN ?? "", "GitHub Actions read");
+  async function command<T>(op: string, requestId: string, input: object) {
+    const body = JSON.stringify({ op, requestId, input, context });
+    const reply = await json<{ ok: boolean; op: string; result: T }>(
+      authority,
+      token!,
+      op,
+      body,
+    );
+    if (reply?.ok !== true || reply.op !== op || !reply.result)
+      throw new ReportError(`${op} returned an invalid result`);
+    return reply.result;
+  }
+  async function pages<T extends { id: number }>(
+    path: string,
+    key: string,
+    filters = "",
+  ) {
+    const rows: T[] = [];
+    let total = 0;
+    const incomplete = new ReportError(`Incomplete pagination for ${key}`);
+    for (let page = 1; ; page++) {
+      const result = await github<Record<string, unknown>>(
+        `${path}?per_page=100&page=${page}${filters}`,
+      );
+      const batch = result?.[key] as T[];
+      if (page === 1) total = Number(result?.total_count);
+      if (
+        result?.total_count !== total ||
+        (filters !== "" && total >= 1_000) ||
+        !Array.isArray(batch) ||
+        batch.length !== Math.min(100, total - rows.length)
+      )
+        throw incomplete;
+      rows.push(...batch);
+      if (rows.length === total) break;
+    }
+    const ids = rows.map((row) => row?.id);
+    if (!ids.every(positive) || new Set(ids).size !== total) throw incomplete;
+    return rows;
+  }
+  async function file(run: Run, path: string) {
+    const requestId = `ci-main-failure:${repository.replace("/", ".")}:${run.id}:${run.run_attempt}`;
+    const marker = `ci-main-run:${run.id}:${run.run_attempt}`;
+    const list = await command<IssueList>("issue.list", `${requestId}:list`, {
+      labels: [marker],
+      limit: 2,
+    });
+    if (
+      list.truncated !== false ||
+      !Array.isArray(list.items) ||
+      list.items.length > 1
+    )
+      throw new ReportError("Incomplete or ambiguous CI issue marker search");
+    let issue = list.items[0];
+    if (list.items.length === 0) {
+      const jobs = await pages<Job>(`${path}/jobs`, "jobs");
+      const failed = jobs.filter(red).sort((a, b) => a.id - b.id);
+      const deadline = new Date(completion(run) + day).toISOString();
+      const body = [
+        `Commit: ${run.head_sha}`,
+        `Run attempt: https://github.com/${repository}/actions/${path}`,
+        `Triage deadline (UTC): ${deadline}`,
+        "Failed or cancelled jobs:",
+        ...failed.map(({ name, conclusion }) => `- ${name} (${conclusion})`),
+      ].join("\n");
+      issue = await command<Issue>("issue.create", requestId, {
+        title: `Main CI ${run.conclusion}: run ${run.id}, attempt ${run.run_attempt}`,
+        kind: "bug",
+        labels: ["p1", "area:ci", "ci-main-breakage", marker],
+        body,
+      });
+    }
+    if (!issue || !matches(issue, marker))
+      throw new ReportError("Invalid CI issue marker");
+    const { id } = issue;
+    const shown = await command<Issue>("issue.show", `${requestId}:show`, {
+      id,
+    });
+    if (shown.id !== id || !matches(shown, marker))
+      throw new ReportError("CI issue readback mismatch");
+  }
+
+  const cutoff = now - day;
+  async function reconcile(latest: Run) {
+    if (!positive(latest.run_attempt)) throw new ReportError("Invalid attempt");
+    for (let n = latest.run_attempt; n > 0; n--) {
+      const path = `runs/${latest.id}/attempts/${n}`;
+      const run = await github<Run>(path);
+      if (
+        run?.id !== latest.id ||
+        run.run_attempt !== n ||
+        !admitted(run) ||
+        !/^[a-f0-9]{40}$/.test(run.head_sha)
+      )
+        throw new ReportError("Unexpected GitHub run identity");
+      if (!triggered && completion(run) < cutoff) return;
+      if (run.status === "completed" && red(run)) await file(run, path);
+      else if (triggered) throw new ReportError("Expected a completed red run");
+      if (triggered) return;
+    }
+  }
+  if (triggered) return reconcile(triggered);
+  const failures: string[] = [];
+  const created = `>=${new Date(now - rerunSearchDays * day).toISOString()}`;
+  for (const [file, event] of Object.entries(workflows)) {
+    const filters = new URLSearchParams({ branch: "main", event, created });
+    const path = `workflows/${file}/runs`;
+    const runs = await pages<Run>(path, "workflow_runs", `&${filters}`);
+    for (const run of runs.filter(admitted))
+      if (completion(run) >= cutoff)
+        await reconcile(run).catch((error) => failures.push(diagnostic(error)));
+  }
+  if (failures.length) throw new ReportError(failures.join("\n"));
+}
+
+function matches({ id, kind, labels }: Issue, marker: string) {
+  return (
+    kind === "bug" &&
+    /^[a-z0-9-]+-\d+$/.test(id) &&
+    Array.isArray(labels) &&
+    labels.includes(marker)
+  );
+}
+
+function diagnostic(error: unknown) {
+  return error instanceof ReportError
+    ? error.message
+    : "Unexpected main CI reporter failure";
+}
+
+if (import.meta.main) {
+  try {
+    const event: unknown = JSON.parse(
+      readFileSync(process.env.GITHUB_EVENT_PATH ?? "", "utf8"),
+    );
+    if (process.argv[2] === "--preflight") preflight(process.env, event);
+    else await report(process.env, event, fetch, Date.now());
+  } catch (error) {
+    console.error(diagnostic(error));
+    process.exitCode = 1;
+  }
+}
