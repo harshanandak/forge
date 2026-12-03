@@ -1,18 +1,27 @@
 import {
+  type BigIntStats,
+  chmodSync,
   closeSync,
   fchmodSync,
   fsyncSync,
+  fstatSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
   linkSync,
   openSync,
+  readSync,
   renameSync,
   rmdirSync,
+  statfsSync,
   unlinkSync,
+  writeFileSync,
   writeSync,
 } from "node:fs";
-import { dirname } from "node:path";
-import { randomUUID } from "node:crypto";
+import { basename, dirname, join, resolve } from "node:path";
+import { createHash, randomUUID } from "node:crypto";
+import { ForgeFailure } from "../../contract/failure.ts";
+import type { PrivateCreation } from "../../ports/private-creation.ts";
 
 /** Windows does not expose directory fsync through Node's file descriptors. */
 export function syncParentDirectory(path: string): void {
@@ -142,4 +151,418 @@ export function untrustedFileReason(path: string): string | undefined {
     return "it is not owned by the current user";
   if ((info.mode & 0o022) !== 0) return "it is group- or world-writable";
   return undefined;
+}
+
+const linuxFilesystem = {
+  ext: 0xef53,
+  xfs: 0x58465342,
+  btrfs: 0x9123683e,
+  tmpfs: 0x01021994,
+};
+const localPosixAclFilesystems = new Set(Object.values(linuxFilesystem));
+const inspect = (path: string): BigIntStats | undefined =>
+  lstatSync(path, { bigint: true, throwIfNoEntry: false });
+interface NamespaceIo {
+  rename: typeof renameSync;
+  unlink: typeof unlinkSync;
+  syncParent: typeof syncParentDirectory;
+  verifyContents?: () => boolean;
+}
+
+const native: NamespaceIo = {
+  rename: renameSync,
+  unlink: unlinkSync,
+  syncParent: syncParentDirectory,
+};
+
+interface PrivateParent {
+  readonly path: string;
+  readonly info: BigIntStats;
+}
+
+function conflict(
+  message = "Private file namespace operation refused",
+  reason = "private-create-conflict",
+): ForgeFailure {
+  return new ForgeFailure(
+    { code: "ACCOUNT_INTEGRITY", message, retry: "never" },
+    reason,
+  );
+}
+
+function sameEntry(found: BigIntStats | undefined, held: BigIntStats) {
+  return (
+    found !== undefined &&
+    found.ino !== 0n &&
+    found.ino === held.ino &&
+    found.dev === held.dev
+  );
+}
+
+export function admitPrivateParent(parent: string): PrivateParent {
+  const uid = process.geteuid?.();
+  if (process.platform !== "linux" || uid === undefined)
+    throw new ForgeFailure(
+      {
+        code: "UNAVAILABLE",
+        message: "Exclusive private creation requires Linux",
+        retry: "never",
+      },
+      "private-create-unsupported",
+    );
+  if (parent.split("/").includes("..")) throw conflict();
+  const path = resolve(parent);
+  const chain = [path];
+  for (let child = path; dirname(child) !== child;) {
+    child = dirname(child);
+    chain.push(child);
+  }
+  const owner = BigInt(uid);
+  try {
+    for (const directory of chain.reverse()) {
+      const info = inspect(directory);
+      if (
+        !info?.isDirectory() ||
+        (info.uid !== owner && info.uid !== 0n) ||
+        ((info.mode & 0o022n) !== 0n && (info.mode & 0o1000n) === 0n) ||
+        !localPosixAclFilesystems.has(statfsSync(directory).type >>> 0)
+      )
+        throw conflict();
+      if (
+        directory === path &&
+        info.uid === owner &&
+        (info.mode & 0o7777n) === 0o700n
+      )
+        return { path, info };
+    }
+  } catch {
+    throw conflict();
+  }
+  throw conflict();
+}
+
+function recoverCaptured(target: string, captured: string, io: NamespaceIo) {
+  const entry = inspect(captured);
+  if (!entry) return;
+  const directory = entry.isDirectory();
+  const reservation = directory ? undefined : openSync(target, "wx", 0);
+  if (directory) mkdirSync(target, 0);
+  try {
+    if (reservation !== undefined) closeSync(reservation);
+    io.rename(captured, target);
+  } catch (error) {
+    const marker = join(dirname(captured), "reservation");
+    renameSync(target, marker);
+    if (directory) rmdirSync(marker);
+    else unlinkSync(marker);
+    throw error;
+  }
+  io.syncParent(captured);
+  io.syncParent(target);
+}
+
+function removeCaptured(
+  target: string,
+  captured: string,
+  expected: BigIntStats,
+  io: NamespaceIo,
+) {
+  io.rename(target, captured);
+  try {
+    io.syncParent(captured);
+    io.syncParent(target);
+    if (
+      io.verifyContents?.() === false ||
+      !sameEntry(inspect(captured), expected)
+    )
+      throw conflict();
+    io.unlink(captured);
+  } catch (error) {
+    recoverCaptured(target, captured, io);
+    throw error;
+  }
+}
+
+function verifyRemoved(target: string, failed: boolean): void {
+  let replaced: boolean | undefined;
+  try {
+    replaced = Boolean(inspect(target));
+  } catch {
+    if (!failed)
+      throw conflict(
+        "Private file removed; live name could not be verified",
+        "private-create-rollback-live-name-unconfirmed",
+      );
+  }
+  if (failed) {
+    const message = "Private file removed with unconfirmed durability";
+    throw conflict(
+      replaced ? `${message}; replacement preserved` : message,
+      "private-create-rollback-durability-unconfirmed",
+    );
+  }
+  if (replaced) throw conflict();
+}
+
+const quarantineFolder = (parent: string) =>
+  join(parent, `.private-${randomUUID()}`);
+const LINUX_PATH_MAX_BYTES = 4096;
+
+function verifyPrivateDirectory(folder: string, uid: bigint): void {
+  chmodSync(folder, 0o700);
+  const info = inspect(folder);
+  if (
+    !info?.isDirectory() ||
+    info.uid !== uid ||
+    (info.mode & 0o7777n) !== 0o700n
+  )
+    throw conflict();
+}
+
+export function quarantinePrivateEntry(
+  parent: PrivateParent,
+  name: string,
+  originalFd: number,
+  hooks: Partial<NamespaceIo> = {},
+): void {
+  if (!name || basename(name) !== name || name === "." || name === "..")
+    throw conflict();
+  const checked = admitPrivateParent(parent.path);
+  let expected: BigIntStats;
+  try {
+    expected = fstatSync(originalFd, { bigint: true });
+  } catch {
+    throw conflict();
+  }
+  if (
+    !sameEntry(checked.info, parent.info) ||
+    !expected.isFile() ||
+    expected.uid !== checked.info.uid ||
+    expected.ino === 0n
+  )
+    throw conflict();
+
+  const target = join(checked.path, name);
+  const folder = quarantineFolder(checked.path);
+  const captured = join(folder, "entry");
+  const io = { ...native, ...hooks };
+
+  try {
+    if (!inspect(target)) throw conflict();
+    mkdirSync(folder, 0o700);
+    let removed = false;
+    let failure: { error: unknown } | undefined;
+    try {
+      verifyPrivateDirectory(folder, checked.info.uid);
+      removeCaptured(target, captured, expected, io);
+      removed = true;
+      io.syncParent(captured);
+    } catch (error) {
+      failure = { error };
+    }
+    try {
+      if (inspect(captured))
+        throw conflict(
+          `Private file rollback retained an entry at ${basename(folder)}/entry`,
+          "private-create-restoration-incomplete",
+        );
+      rmdirSync(folder);
+      io.syncParent(target);
+    } catch (error) {
+      if (error instanceof ForgeFailure) throw error;
+      failure ??= { error };
+    }
+    if (removed) verifyRemoved(target, Boolean(failure));
+    if (failure) throw failure.error;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "EEXIST") throw conflict();
+    if (code)
+      throw Object.assign(new Error("Private file namespace I/O failed"), {
+        code,
+      });
+    throw error;
+  }
+}
+
+interface WindowsStaging {
+  holdPrivateParent(path: string): { path: string; close: () => void };
+  secureDirectory(path: string): void;
+  verifyFile(path: string): void;
+}
+
+const safeFailure = (error: unknown) =>
+  error instanceof ForgeFailure ? error : conflict();
+const incomplete = (detail: string) =>
+  conflict(
+    `Private file cleanup incomplete: ${detail}`,
+    "private-create-cleanup-incomplete",
+  );
+function matchesContents(fd: number, size: number, digest: string): boolean {
+  if (fstatSync(fd, { bigint: true }).size !== BigInt(size)) return false;
+  const hash = createHash("sha256");
+  const chunk = Buffer.alloc(Math.min(size, 64 * 1024));
+  for (let offset = 0; offset < size;) {
+    const count = readSync(
+      fd,
+      chunk,
+      0,
+      Math.min(chunk.length, size - offset),
+      offset,
+    );
+    if (count === 0) return false;
+    hash.update(chunk.subarray(0, count));
+    offset += count;
+  }
+  return hash.digest("hex") === digest;
+}
+
+const holdsFile = (path: string, fd: number) =>
+  sameEntry(inspect(path), fstatSync(fd, { bigint: true }));
+
+export function createPrivateExclusive(
+  pathname: string,
+  bytes: Uint8Array,
+  windows?: WindowsStaging,
+): PrivateCreation {
+  const staging = process.platform === "win32" ? windows : undefined;
+  const parent = staging ? undefined : admitPrivateParent(dirname(pathname));
+  const name = basename(pathname);
+  if (["", ".", ".."].includes(name) || !pathname.endsWith(name))
+    throw conflict();
+  if (staging && /:|[ .]$/.test(name)) throw conflict();
+  if (
+    parent &&
+    Buffer.byteLength(join(quarantineFolder(parent.path), "reservation")) >=
+      LINUX_PATH_MAX_BYTES
+  )
+    throw conflict("Private file parent is too deep for rollback");
+
+  let closeParent: (() => void) | undefined;
+  let fd: number | undefined;
+  let target: string | undefined;
+  let stage: string | undefined;
+  let staged = false;
+  let linked = false;
+  function clearStage(): void {
+    if (stage === undefined) return;
+    if (staged) {
+      const entry = join(stage, "entry");
+      if (fd === undefined || !holdsFile(entry, fd)) throw conflict();
+      removeDurable(entry);
+      staged = false;
+    }
+    rmdirSync(stage);
+    stage = undefined;
+  }
+  function closeFile(): void {
+    const pinned = fd;
+    fd = undefined;
+    if (pinned !== undefined) closeSync(pinned);
+  }
+  function release(): void {
+    const close = closeParent;
+    closeParent = undefined;
+    try {
+      closeFile();
+    } finally {
+      close?.();
+    }
+  }
+
+  const size = bytes.byteLength;
+  const digest = createHash("sha256").update(bytes).digest("hex");
+  const verifyContents = (pinned: number) =>
+    matchesContents(pinned, size, digest);
+  function removeWindowsOutput(path: string, pinned: number): void {
+    if (!verifyContents(pinned) || !holdsFile(path, pinned)) throw conflict();
+    removeDurable(path);
+  }
+
+  try {
+    const held = staging?.holdPrivateParent(dirname(pathname));
+    closeParent = held?.close;
+    const path = join(parent?.path ?? held!.path, name);
+    target = path;
+    if (inspect(path)) throw conflict();
+    if (parent) {
+      const folder = quarantineFolder(parent.path);
+      mkdirSync(folder, 0o700);
+      stage = folder;
+      verifyPrivateDirectory(stage, parent.info.uid);
+    } else {
+      stage = mkdtempSync(join(held!.path, ".private-"));
+      staging!.secureDirectory(stage);
+    }
+    const source = join(stage, "entry");
+    fd = openSync(source, "wx+", 0o600);
+    staged = true;
+    if (parent) fchmodSync(fd, 0o600);
+    else staging!.verifyFile(source);
+    const file = fstatSync(fd, { bigint: true });
+    if (
+      !file.ino ||
+      file.nlink !== 1n ||
+      (parent && (file.mode & 0o7777n) !== 0o600n)
+    )
+      throw conflict();
+    writeFileSync(fd, bytes);
+    fsyncSync(fd);
+    linkSync(source, path);
+    linked = true;
+    syncParentDirectory(path);
+    clearStage();
+    if (!holdsFile(path, fd)) {
+      linked = false;
+      throw conflict();
+    }
+
+    return {
+      durability: parent ? "confirmed" : "unconfirmed",
+      release,
+      rollback() {
+        const pinned = fd;
+        if (pinned === undefined) return;
+        try {
+          if (parent)
+            quarantinePrivateEntry(parent, name, pinned, {
+              verifyContents: () => verifyContents(pinned),
+            });
+          else removeWindowsOutput(path, pinned);
+        } catch (error) {
+          throw safeFailure(error);
+        }
+        release();
+      },
+    };
+  } catch (error) {
+    try {
+      try {
+        const pinned = fd;
+        if (linked && pinned !== undefined && target !== undefined) {
+          if (parent) {
+            if (!stage) throw conflict();
+            removeCaptured(
+              target,
+              join(stage, "rollback"),
+              fstatSync(pinned, { bigint: true }),
+              { ...native, verifyContents: () => verifyContents(pinned) },
+            );
+            syncParentDirectory(target);
+          } else removeWindowsOutput(target, pinned);
+        }
+      } finally {
+        clearStage();
+      }
+    } catch {
+      throw incomplete(
+        stage
+          ? `staging directory ${basename(stage)}`
+          : "output entry may remain",
+      );
+    } finally {
+      release();
+    }
+    throw safeFailure(error);
+  }
 }
