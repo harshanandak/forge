@@ -33,6 +33,11 @@ export function trustedPath(path, entry) {
   }
 }
 
+export const trustedDirectPath = (path, entry, owner = entry.uid) =>
+  trusted(entry, owner) &&
+  realpathSync.native(path) === path &&
+  trustedPath(path, entry);
+
 export function readBytes(path, allows) {
   const fd = openSync(
     path,
@@ -65,7 +70,7 @@ export function readBytes(path, allows) {
 
 export const decodeText = (bytes) =>
   new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-export const readText = (path) => decodeText(readBytes(path));
+export const readText = (path, allows) => decodeText(readBytes(path, allows));
 
 export function withPinnedDirectory(directory, inspect, allows) {
   const fd = openSync(

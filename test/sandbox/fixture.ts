@@ -71,6 +71,7 @@ export function fixture(
     manifestPath,
     manifest,
     env,
+    node,
     runNode,
   };
 }

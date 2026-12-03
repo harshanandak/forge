@@ -1,7 +1,8 @@
 # Forge sandbox seal
 
-Image publication stays gated until all seal checks and the launcher probe are
-wired together. This slice provides manifest validation.
+Run `node sandbox/forge-sandbox.mjs seal --manifest /etc/forge-sandbox/manifest.json`
+before publishing. Exit 0 seals. Exit 20 refuses, 30 reports a missing
+prerequisite, and 40 reports invalid arguments, manifest, or UTF-8.
 
 Use the [manifest schema](manifest.schema.json) for
 `/etc/forge-sandbox/manifest.json`. The file must be regular, valid UTF-8, and
