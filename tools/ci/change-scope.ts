@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { gitExecutable } from "../git-executable.ts";
+import type { DependencyTree } from "./affected-dependencies.ts";
 import { changeScopeCases } from "./change-scope-cases.ts";
 import { windowsRisk } from "./windows-risk.ts";
 
@@ -32,13 +33,14 @@ export function changedPaths(
     .filter((path) => path !== "");
 }
 
-function git(args: string[], cwd: string): Buffer {
+function git(args: string[], cwd: string, input?: string): Buffer {
   return execFileSync(gitExecutable(), args, {
     shell: false,
     windowsHide: true,
     cwd,
     timeout: 30_000,
     maxBuffer: 16 * 1024 * 1024,
+    input,
   });
 }
 
@@ -127,6 +129,58 @@ function gitPaths(output: Buffer): string[] {
   return paths;
 }
 
+function dependencyTree(ref: string, cwd: string): DependencyTree {
+  const entries = gitRecords(git(["ls-tree", "-rz", "--full-tree", ref], cwd));
+  const files = new Map<string, string>();
+  const requested = new Set<string>();
+  const configFile = /(?:^|\/)(?:package|tsconfig[^/]*)\.json$/;
+  for (const entry of entries) {
+    const match = /^100(?:644|755) blob ([a-f0-9]{40})\t/.exec(entry);
+    const oid = match?.[1];
+    const path = entry.slice(match?.[0].length);
+    if (!oid || !repoPath(path))
+      throw new Error("Unsupported dependency tree entry");
+    files.set(path, oid);
+    if (/\.(?:[cm][jt]s|[jt]sx?)$/.test(path) || configFile.test(path))
+      requested.add(oid);
+  }
+
+  const blobs = new Map<string, string>();
+  if (requested.size) {
+    const data = git(
+      ["cat-file", "--batch"],
+      cwd,
+      [...requested].join("\n") + "\n",
+    );
+    const decoder = new TextDecoder("utf-8", { fatal: true });
+    let offset = 0;
+    for (const oid of requested) {
+      const end = data.indexOf(10, offset);
+      const header = data.toString("ascii", offset, end);
+      const match = /^([a-f0-9]{40}) blob (\d+)$/.exec(header);
+      const size = Number(match?.[2]);
+      offset = end + 1;
+      if (end < 0 || match?.[1] !== oid || data[offset + size] !== 10)
+        throw new Error("Invalid dependency blob response");
+      blobs.set(oid, decoder.decode(data.subarray(offset, offset + size)));
+      offset += size + 1;
+    }
+  }
+  const readFile = (path: string) => blobs.get(files.get(path) ?? "");
+  for (const path of files.keys()) {
+    if (!/(?:^|\/)tsconfig[^/]+\.json$/.test(path)) continue;
+    const config: unknown = JSON.parse(readFile(path) ?? "");
+    if (
+      !config ||
+      typeof config !== "object" ||
+      Array.isArray(config) ||
+      Object.hasOwn(config, "extends")
+    )
+      throw new Error("Unsupported compiler config");
+  }
+  return { paths: [...files.keys()], readFile };
+}
+
 function sourceTests(testedSha: string, cwd: string): string[] {
   const entries = gitRecords(
     git(
@@ -198,10 +252,7 @@ function sealManifest(data: Omit<ChangeManifest, "digest">): ChangeManifest {
   return { ...data, digest };
 }
 
-export function classifyChangeManifest(
-  input: ChangeManifestInput,
-  cwd: string,
-): ChangeManifest {
+function prepareManifest(input: ChangeManifestInput, cwd: string) {
   const { event, testedSha, baseSha, headSha, commentGuardPaths } = input;
   const withDiff = diffEvents.has(event);
   if (!withDiff && !fullEvents.has(event))
@@ -263,24 +314,125 @@ export function classifyChangeManifest(
 
   const selection = pathSelection(event, [...paths], commentGuardPaths ?? []);
   const tests = selection.scope === "full" ? sourceTests(testedSha, cwd) : [];
-  const reasons = [...selection.reasons];
-  if (selection.scope === "full" && tests.length === 0)
+  return {
+    paths: [...paths],
+    data: { version: 1 as const, ...identity, ...selection, tests },
+  };
+}
+
+function finalizeManifest(
+  data: Omit<ChangeManifest, "digest">,
+): ChangeManifest {
+  const reasons = [...data.reasons];
+  if (data.scope === "full" && data.tests.length === 0)
     reasons.push("source-inventory-empty");
-  const data = {
-    version: 1,
-    ...identity,
-    ...selection,
-    tests,
-    reasons: reasons.sort(),
-  } satisfies Omit<ChangeManifest, "digest">;
-  const manifest = sealManifest(data);
+  reasons.sort();
+  const manifest = sealManifest({ ...data, reasons });
   if (Buffer.byteLength(JSON.stringify(manifest)) <= CHANGE_MANIFEST_MAX_BYTES)
     return manifest;
   return sealManifest({
     ...data,
+    linuxMode: "all",
+    linuxPacked: data.scope === "docs" ? "none" : "all",
     tests: [],
     reasons: [...reasons, "source-inventory-too-large"].sort(),
   });
+}
+
+type SelectionInput = ChangeManifestInput & { selectAffected?: boolean };
+
+export function classifyChangeManifest(
+  input: SelectionInput & { selectAffected: true },
+  cwd: string,
+): Promise<ChangeManifest>;
+export function classifyChangeManifest(
+  input: SelectionInput & { selectAffected?: false },
+  cwd: string,
+): ChangeManifest;
+export function classifyChangeManifest(
+  input: SelectionInput,
+  cwd: string,
+): ChangeManifest | Promise<ChangeManifest>;
+export function classifyChangeManifest(input: SelectionInput, cwd: string) {
+  const { paths, data } = prepareManifest(input, cwd);
+  if (!input.selectAffected) return finalizeManifest(data);
+  if (
+    !data.mergeBaseSha ||
+    !data.reasons.includes("affected-selection-inactive")
+  )
+    return Promise.resolve(finalizeManifest(data));
+  return affectedManifest(data, paths, data.mergeBaseSha, cwd);
+}
+
+async function affectedManifest(
+  data: Omit<ChangeManifest, "digest">,
+  paths: string[],
+  mergeBaseSha: string,
+  cwd: string,
+): Promise<ChangeManifest> {
+  const reasons = data.reasons.filter(
+    (reason) => reason !== "affected-selection-inactive",
+  );
+  const fallback = (reason: string) =>
+    finalizeManifest({ ...data, reasons: [...reasons, reason] });
+  try {
+    const { selectAffectedTests } = await import("./affected-domains.ts");
+    const isDocumentation = (path: string) => scopeOf([path]) === "docs";
+    if (!selectAffectedTests(paths, data.tests, isDocumentation))
+      return fallback("unowned-or-shared-change");
+
+    const { inventoryDependencies } =
+      await import("./affected-dependencies.ts");
+    const tested = dependencyTree(data.testedSha, cwd);
+    const ancestor = dependencyTree(mergeBaseSha, cwd);
+    const inventories = [await inventoryDependencies(ancestor, tested)];
+    if (
+      data.testedSha !== data.headSha &&
+      data.baseSha &&
+      data.baseSha !== mergeBaseSha
+    )
+      inventories.push(
+        await inventoryDependencies(dependencyTree(data.baseSha, cwd), tested),
+      );
+    if (inventories.some(({ uncertainties }) => uncertainties.length))
+      return fallback("dependency-inventory-uncertain");
+    const unknownPaths = inventories.map(
+      (inventory) => new Set(inventory.consumersOf(paths).unknownPaths),
+    );
+    if (
+      paths.some((path) => unknownPaths.every((unknown) => unknown.has(path)))
+    )
+      return fallback("unknown-dependency-path");
+
+    const selected = new Set<string>();
+    let linuxPacked: "all" | "none" = "none";
+    for (const changed of paths) {
+      const pending = new Set([changed]);
+      for (const path of pending)
+        for (const inventory of inventories)
+          for (const consumer of inventory.reverseConsumers.get(path) ?? [])
+            pending.add(consumer);
+      const result = selectAffectedTests(
+        [...pending],
+        data.tests,
+        isDocumentation,
+      );
+      if (!result || (!result.tests.length && !isDocumentation(changed)))
+        return fallback("unexplained-consumers");
+      for (const test of result.tests) selected.add(test);
+      if (result.linuxPacked === "all") linuxPacked = "all";
+    }
+    if (!selected.size) return fallback("unexplained-consumers");
+    return finalizeManifest({
+      ...data,
+      tests: [...selected].sort(),
+      linuxPacked,
+      linuxMode: "affected",
+      reasons: [...reasons, "affected-consumers"],
+    });
+  } catch {
+    return fallback("dependency-inventory-unavailable");
+  }
 }
 
 function selfTest(): void {
