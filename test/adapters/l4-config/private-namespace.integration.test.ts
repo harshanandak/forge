@@ -17,7 +17,7 @@ type PrivateNamespace = {
   quarantinePrivateEntry(
     parent: unknown,
     name: string,
-    original: fs.BigIntStats,
+    originalFd: number,
     hooks?: Hooks,
   ): void;
 };
@@ -46,7 +46,10 @@ const conflict = { reasonId: "private-create-conflict" };
 const roots: string[] = [];
 const pins: number[] = [];
 const inspect = (path: string) => fs.lstatSync(path, { bigint: true });
-const identity = (path: string) => [inspect(path).dev, inspect(path).ino];
+function identity(path: string) {
+  const { dev, ino } = inspect(path);
+  return [dev, ino];
+}
 const bytes = (path: string) => fs.readFileSync(path, "utf8");
 
 function pin(path: string) {
@@ -75,10 +78,9 @@ function original(hooks?: Hooks) {
   const api = primitives();
   const admitted = api.admitPrivateParent(parent);
   fs.writeFileSync(path, "original", { mode: 0o600 });
-  pin(path);
-  const file = inspect(path);
+  const fd = pin(path);
   const rollback = () =>
-    api.quarantinePrivateEntry(admitted, "leaf", file, hooks);
+    api.quarantinePrivateEntry(admitted, "leaf", fd, hooks);
   return { parent, path, rollback };
 }
 
@@ -165,7 +167,7 @@ linux.each([0o755, 0o1777])(
     fs.writeFileSync(path, "original");
     const previous = process.umask(0o777);
     try {
-      api.quarantinePrivateEntry(admitted, "leaf", inspect(path), {
+      api.quarantinePrivateEntry(admitted, "leaf", pin(path), {
         unlink(captured) {
           expect(inspect(dirname(captured)).mode & 0o7777n).toBe(0o700n);
           fs.unlinkSync(captured);
@@ -217,14 +219,47 @@ linux("refuses a released descriptor before mutation", () => {
   const api = primitives();
   const admitted = api.admitPrivateParent(parent);
   fs.writeFileSync(path, "original");
-  const file = inspect(path);
   const fd = fs.openSync(path, "r");
   fs.closeSync(fd);
-  expect(() => api.quarantinePrivateEntry(admitted, "leaf", file)).toThrow(
+  expect(() => api.quarantinePrivateEntry(admitted, "leaf", fd)).toThrow(
     expect.objectContaining(conflict),
   );
   expect(fs.readdirSync(parent)).toEqual(["leaf"]);
   expect(bytes(path)).toBe("original");
+});
+
+linux("keeps the captured replacement if restoration rename fails", () => {
+  let captured = "";
+  const { parent, path, rollback } = original({
+    rename(from, to) {
+      if (captured) throw new Error("injected restoration failure");
+      fs.renameSync(from, to);
+      captured = to;
+    },
+  });
+  fs.renameSync(path, join(parent, "moved"));
+  fs.writeFileSync(path, "replacement");
+  const id = identity(path);
+  expect(rollback).toThrow("injected restoration failure");
+  expect(fs.existsSync(path)).toBe(false);
+  expect(identity(captured)).toEqual(id);
+  expect(bytes(captured)).toBe("replacement");
+  expect(fs.readdirSync(dirname(captured))).toEqual(["entry"]);
+});
+
+linux("pins an unlinked original while refusing its replacement", () => {
+  const { parent, path, rollback } = original();
+  const fd = pins.at(-1)!;
+  fs.unlinkSync(path);
+  fs.writeFileSync(path, "replacement");
+  const id = identity(path);
+  const originalEntry = fs.fstatSync(fd, { bigint: true });
+  expect(originalEntry.nlink).toBe(0n);
+  expect(id).not.toEqual([originalEntry.dev, originalEntry.ino]);
+  expect(rollback).toThrow(expect.objectContaining(conflict));
+  expect(identity(path)).toEqual(id);
+  expect(bytes(path)).toBe("replacement");
+  expect(fs.readdirSync(parent)).toEqual(["leaf"]);
 });
 
 linux("reports a completed removal when subsequent durability fails", () => {
@@ -322,7 +357,7 @@ acl(
     const api = primitives();
     const admitted = api.admitPrivateParent(parent);
     fs.writeFileSync(path, "original", { mode: 0o600 });
-    api.quarantinePrivateEntry(admitted, "leaf", inspect(path), {
+    api.quarantinePrivateEntry(admitted, "leaf", pin(path), {
       unlink(captured) {
         expect(inspect(dirname(captured)).mode & 0o7777n).toBe(0o700n);
         fs.unlinkSync(captured);
