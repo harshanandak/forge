@@ -11,6 +11,7 @@ import {
 import pkg from "../../package.json" with { type: "json" };
 import { validateBlockManifest } from "../../src/generated/validators.ts";
 import { firstPartyBlocks } from "../../src/assembly/first-party.ts";
+import { REPORT_SOURCE } from "../../src/assembly/reports.ts";
 import { createAssembly } from "../../src/assembly/index.ts";
 import cloud from "../../src/blocks/cloud/forge.block.json" with { type: "json" };
 import {
@@ -110,7 +111,9 @@ function blockOperation(
   entry: Pick<McpCandidate, "op" | "declaredOp" | "declaration">,
 ): ProductOperation {
   const available =
-    blockId === "forge/core" || Object.hasOwn(firstPartyBlocks, blockId);
+    blockId === "forge/core" ||
+    blockId === REPORT_SOURCE.builtin ||
+    Object.hasOwn(firstPartyBlocks, blockId);
   return {
     blockId,
     declaredOp: entry.declaredOp ?? entry.op,
