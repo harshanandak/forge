@@ -22,7 +22,7 @@ import {
   requireReportSettingsRevision,
 } from "./report-settings.ts";
 import { REPORT_ACTOR } from "./reports.ts";
-import type { LocalState } from "./state.ts";
+import { LocalState } from "./state.ts";
 
 const NAMESPACE = "~builtin/forge-report-observations-v1";
 const KEY = "snapshot";
@@ -145,9 +145,10 @@ interface ReportObservations {
 }
 
 export function reportObservations(
-  state: LocalState,
+  deviceRoot: string,
   root: string,
 ): ReportObservations {
+  const state = LocalState.deviceRecords(deviceRoot, true);
   const scope = digest(root);
   let ops: Set<unknown> | undefined;
   const validate = (value: unknown) => {
@@ -175,7 +176,9 @@ export function reportObservations(
     validate,
     async start(op, signal) {
       try {
-        const owner = await state.open(false, signal);
+        const lease = await state.acquire(false, signal);
+        await using _read = { [Symbol.asyncDispose]: () => lease.close() };
+        const owner = lease.value;
         const row = reportSettingsRecord(owner);
         const setting =
           readReportSettings(row?.value).level === "debug"
@@ -231,11 +234,7 @@ export function reportObservations(
         return;
       }
     },
-    forReport(
-      owner: StateOwner,
-      summary: string,
-      setting: number,
-    ): Observations {
+    forReport(owner, summary, setting) {
       try {
         seed(owner, setting);
         const observed = structuredClone(ring);

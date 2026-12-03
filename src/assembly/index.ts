@@ -421,7 +421,7 @@ async function assemble(
   const scopeRoot = await checkoutScopeRoot(root, options.providers);
   const manifestRoot = projectManifestRoot(root);
   const deviceState = LocalState.deviceRecords(deviceRoot);
-  const observations = reportObservations(deviceState, root);
+  const observations = reportObservations(deviceRoot, root);
   const env = options.providers?.env ?? process.env;
   const home = env.HOME ?? env.USERPROFILE;
   if (tracker && stateRoot !== root)
