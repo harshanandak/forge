@@ -366,7 +366,7 @@ test("writable transactions, get and all enter once each; observer contention sk
       db.get("PRAGMA journal_mode"),
       db.get("PRAGMA synchronous"),
     ];
-    expect(checks).toBe(0);
+    expect(checks).toBe(1);
     const before = pragmas();
     expect(before).toEqual([{ journal_mode: "delete" }, { synchronous: 2n }]);
     const child = spawn(process.execPath, argv(root, "wait"), {
@@ -396,7 +396,7 @@ test("writable transactions, get and all enter once each; observer contention sk
       });
       db.get("SELECT 1");
       db.all("SELECT 1");
-      expect(checks).toBe(5);
+      expect(checks).toBe(6);
       expect(steps.filter((step) => step === "begin")).toHaveLength(3);
       expect(pragmas()).toEqual(before);
     } finally {

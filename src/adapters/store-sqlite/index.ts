@@ -427,12 +427,18 @@ export function createSqliteStore(
         if (options.existingOnly && expectedIdentity === undefined)
           throw new Error("Existing store is missing; reopen required");
         hooks.step?.("identity-checked");
+        const createStoreFile = () => {
+          const exit = options.guard?.();
+          using _section = { [Symbol.dispose]: () => exit?.() };
+          exit?.verify?.();
+          return createPrivateFile(path, "wx", hooks.fs);
+        };
         // Keep the opened inode pinned across SQLite's open; reject either side
         // of a pathname replacement rather than adopting its newer identity.
         if (path !== ":memory:")
           pinned =
             !options.readOnly && expectedIdentity === undefined
-              ? createPrivateFile(path, "wx", hooks.fs)
+              ? createStoreFile()
               : openStoreFile(
                   path,
                   options.readOnly,

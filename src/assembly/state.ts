@@ -217,9 +217,14 @@ export class LocalState {
       } finally {
         await pending.state.close();
       }
+      const authority = await this.#authority?.();
+      using _authority = { [Symbol.dispose]: () => authority?.close() };
       signal?.throwIfAborted();
-      this.#beforeWrite?.();
+      const exit = authority?.enter(() => this.#beforeWrite?.());
+      using _section = { [Symbol.dispose]: () => exit?.() };
+      if (!authority) this.#beforeWrite?.();
       try {
+        exit?.verify?.();
         linkDurable(pending.path, this.#path, pending.files);
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === "EEXIST")

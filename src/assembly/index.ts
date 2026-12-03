@@ -431,6 +431,8 @@ async function assemble(
     tracker ?? (() => refuseUnsupportedProjectWrite(root, home, stateRoot));
   const missingStore = (path: string) =>
     boundMissingStoreRemedy(root, home, path, stateRoot);
+  const openProjectAuthority = () =>
+    openAuthorityLock(projectAuthorityRoots(root, stateRoot).shared);
   const projectState = new LocalState(
     join(stateRoot, ".forge", "state.sqlite"),
     undefined,
@@ -443,7 +445,7 @@ async function assemble(
       tracker?.(owner);
       verifyProjectOwner(owner, manifestRoot);
     },
-    () => openAuthorityLock(projectAuthorityRoots(root, stateRoot).shared),
+    openProjectAuthority,
   );
   let trustActor: Actor | undefined;
   const trust = new TrustStore(
@@ -1972,6 +1974,8 @@ async function assemble(
               undefined,
               stateRoot,
               beforeProjectWrite,
+              undefined,
+              openProjectAuthority,
             );
             recovery.validateCreate();
             const ask = (path: string) =>

@@ -116,6 +116,50 @@ function login(s: fx.Sandbox): unknown {
   return JSON.parse(out.stdout) as unknown;
 }
 
+for (const reinit of [true, false])
+  test(`${reinit ? "reinit" : "first open"} keeps peer login out through store publication`, async () => {
+    const files = (await import(
+      new URL(
+        "../../dist/src/adapters/store-sqlite/file-ops.js",
+        import.meta.url,
+      ).href
+    )) as typeof import("../../src/adapters/store-sqlite/file-ops.ts");
+    const s = fx.sandbox();
+    writeFileSync(join(s.root, ".forge", "config.yaml"), config);
+    const { assembly, call } = await open(s.root, s.deviceRoot, s.home, {});
+    const target = join(realpathSync.native(s.root), ".forge", "state.sqlite");
+    let raced: unknown;
+    const probe = (path: string) => {
+      if (path === target) raced = login(s);
+    };
+    const { linkDurable, createPrivateFile } = files;
+    const boundary = reinit
+      ? spyOn(files, "linkDurable").mockImplementation((from, to, fs) => {
+          probe(to);
+          linkDurable(from, to, fs);
+        })
+      : spyOn(files, "createPrivateFile").mockImplementation(
+          (path, flags, fs) => {
+            probe(path);
+            return createPrivateFile(path, flags, fs);
+          },
+        );
+    try {
+      const result = reinit
+        ? await call("store.reinit", {})
+        : await call("issue.create", { title: "First publication" });
+      expect(raced).toEqual({ code: "UNAVAILABLE", retry: "safe" });
+      expect(result).toMatchObject({ ok: true });
+      expect(existsSync(target)).toBe(true);
+      expect(existsSync(s.binding) || existsSync(s.credentials)).toBe(false);
+      expect(login(s)).toEqual({ binding: "created" });
+    } finally {
+      boundary.mockRestore();
+      await assembly.close();
+      s.close();
+    }
+  });
+
 function git(root: string, ...args: string[]) {
   const out = spawnSync(
     gitExecutable(),
