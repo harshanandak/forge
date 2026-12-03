@@ -266,43 +266,49 @@ test("a child disappears after the parent qualifies for its inherit-only excepti
   }
 });
 
-test("an ancestor with a malformed descriptor is refused and every held folder closes", async () => {
-  const { privateFileGuard } =
-    await import("../../src/adapters/store-sqlite/private-files.ts");
-  const work = mkdtempSync(join(tmpdir(), "forge-malformed-ancestor-"));
-  const opened: string[] = [];
-  const closed: string[] = [];
-  const security = privateFileGuard({
-    sid: "S-1-5-21-123",
-    owner: () => "S-1-5-21-123",
-    read: () => "malformed",
-    protect() {},
-    inspectDirectory(path) {
-      const info = lstatSync(path, { bigint: true });
-      opened.push(path);
-      return {
-        dev: info.dev,
-        ino: info.ino,
-        owner: "S-1-5-21-123",
-        descriptor:
-          path === work ? "malformed" : "D:P(A;OICI;FA;;;S-1-5-21-123)",
-        realPath: path,
-        close() {
-          closed.push(path);
-        },
-      };
-    },
+for (const fault of ["malformed descriptor", "foreign owner"])
+  test(`an ancestor with a ${fault} is refused and every held folder closes`, async () => {
+    const { privateFileGuard } =
+      await import("../../src/adapters/store-sqlite/private-files.ts");
+    const work = mkdtempSync(join(tmpdir(), "forge-malformed-ancestor-"));
+    const opened: string[] = [];
+    const closed: string[] = [];
+    const security = privateFileGuard({
+      sid: "S-1-5-21-123",
+      owner: () => "S-1-5-21-123",
+      read: () => "malformed",
+      protect() {},
+      inspectDirectory(path) {
+        const info = lstatSync(path, { bigint: true });
+        opened.push(path);
+        return {
+          dev: info.dev,
+          ino: info.ino,
+          owner:
+            path === work && fault === "foreign owner"
+              ? "S-1-5-21-999"
+              : "S-1-5-21-123",
+          descriptor:
+            path === work && fault === "malformed descriptor"
+              ? "malformed"
+              : "D:P(A;OICI;FA;;;S-1-5-21-123)",
+          realPath: path,
+          close() {
+            closed.push(path);
+          },
+        };
+      },
+    });
+    try {
+      expect(() =>
+        prepareWindowsDevicePath(join(work, "missing"), security, false),
+      ).toThrow();
+      expect(existsSync(join(work, "missing"))).toBe(false);
+      expect(closed).toEqual(opened.toReversed());
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
   });
-  try {
-    expect(() =>
-      prepareWindowsDevicePath(join(work, "missing"), security, false),
-    ).toThrow();
-    expect(existsSync(join(work, "missing"))).toBe(false);
-    expect(closed).toEqual(opened.toReversed());
-  } finally {
-    rmSync(work, { recursive: true, force: true });
-  }
-});
 
 test("mapped ancestor diagnostics are relative to the physical device root", () => {
   const work = mkdtempSync(join(tmpdir(), "forge-mapped-diagnostic-"));
