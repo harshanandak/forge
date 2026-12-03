@@ -26,9 +26,7 @@ const modulePath = fileURLToPath(
 );
 const primitives = () => require(modulePath) as PrivateNamespace;
 const linux = test.skipIf(process.platform !== "linux");
-const conflict = expect.objectContaining({
-  reasonId: "private-create-conflict",
-});
+const conflict = { reasonId: "private-create-conflict" };
 const roots: string[] = [];
 const inspect = (path: string) => fs.lstatSync(path, { bigint: true });
 const identity = (path: string) => [inspect(path).dev, inspect(path).ino];
@@ -68,7 +66,9 @@ linux.each(guards)("refuses %s without changing mode or names", (kind) => {
   if (kind === "writable ancestor") fs.chmodSync(root, 0o777);
   const target = kind === "linked ancestor" ? join(alias, "private") : parent;
   const before = [inspect(root).mode, inspect(parent).mode];
-  expect(() => primitives().admitPrivateParent(target)).toThrow(conflict);
+  expect(() => primitives().admitPrivateParent(target)).toThrow(
+    expect.objectContaining(conflict),
+  );
   expect([inspect(root).mode, inspect(parent).mode]).toEqual(before);
   expect(fs.readdirSync(parent)).toEqual([]);
 });
@@ -102,7 +102,7 @@ linux.each(replacements)("preserves %s and refuses rollback", (kind) => {
   if (kind === "symlink") fs.symlinkSync(moved, path);
   if (kind === "directory") fs.mkdirSync(path);
   const before = kind === "missing" ? undefined : identity(path);
-  expect(rollback).toThrow(conflict);
+  expect(rollback).toThrow(expect.objectContaining(conflict));
   if (before) expect(identity(path)).toEqual(before);
   expect(bytes(moved)).toBe("original");
   const names = before ? ["leaf", "moved"] : ["moved"];
@@ -120,7 +120,7 @@ linux(
         fs.unlinkSync(captured);
       },
     });
-    expect(rollback).toThrow(conflict);
+    expect(rollback).toThrow(expect.objectContaining(conflict));
     expect(identity(path)).toEqual(replacement);
     expect(bytes(path)).toBe("replacement");
     expect(fs.readdirSync(parent)).toEqual(["leaf"]);
@@ -141,7 +141,7 @@ linux("preserves both unrelated entries when restoration conflicts", () => {
   fs.renameSync(path, join(parent, "moved"));
   fs.writeFileSync(path, "captured replacement");
   const before = identity(path);
-  expect(rollback).toThrow(conflict);
+  expect(rollback).toThrow(expect.objectContaining(conflict));
   expect(identity(captured)).toEqual(before);
   expect(bytes(captured)).toBe("captured replacement");
   expect(identity(path)).toEqual(replacement);
@@ -194,7 +194,9 @@ acl(
       return result.stdout;
     };
     const before = access();
-    expect(() => api.admitPrivateParent(parent)).toThrow(conflict);
+    expect(() => api.admitPrivateParent(parent)).toThrow(
+      expect.objectContaining(conflict),
+    );
     expect(access()).toEqual(before);
     expect(fs.readdirSync(parent)).toEqual([]);
   },
