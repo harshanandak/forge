@@ -207,6 +207,10 @@ export async function openDeviceRecordStore(
   readOnly: boolean,
   getSecurity: () => PrivateFileGuard | undefined,
   strictRead = false,
+  prepareLocation:
+    typeof prepareWindowsDevicePath | undefined = process.platform === "win32"
+    ? prepareWindowsDevicePath
+    : undefined,
 ): Promise<Awaited<ReturnType<StorePort["open"]>> | undefined> {
   const failure = {
     ok: false,
@@ -217,42 +221,51 @@ export async function openDeviceRecordStore(
     },
   } as const;
   let location: ReturnType<typeof prepareWindowsDevicePath> | undefined;
-  try {
-    let security: PrivateFileGuard | undefined;
-    let root: string | undefined;
-    if (process.platform === "win32") {
-      security = getSecurity();
-      location = prepareWindowsDevicePath(
-        resolve(dirname(path)),
-        security,
-        readOnly,
-      );
-      root = location.root;
-    }
-    const records = deviceRecordPath(
-      path,
-      readOnly,
-      readOnly && strictRead,
-      root,
-    );
-    if (records === undefined) return;
-    security ??= getSecurity();
-    const result = await createSqliteStore(
-      dirname(records),
-      security ? { security } : {},
-      true,
-    ).open({ path: records, readOnly });
-    return result.ok ? result : failure;
-  } catch (error) {
-    return error instanceof UnsafeDeviceAncestor
-      ? {
-          ...failure,
-          unavailable: { ...failure.unavailable, reason: error.message },
+  const open = async () => {
+    try {
+      let security: PrivateFileGuard | undefined;
+      let root: string | undefined;
+      if (prepareLocation) {
+        security = getSecurity();
+        location = prepareLocation(resolve(dirname(path)), security, readOnly);
+        root = location.root;
+        if (location.missing) {
+          if (lstatSync(location.missing, { throwIfNoEntry: false }))
+            throw new Error(deviceRecordOpenFailure);
+          return;
         }
-      : failure;
-  } finally {
+      }
+      const records = deviceRecordPath(
+        path,
+        readOnly,
+        readOnly && strictRead,
+        root,
+      );
+      if (records === undefined) return;
+      security ??= getSecurity();
+      const result = await createSqliteStore(
+        dirname(records),
+        security ? { security } : {},
+        true,
+      ).open({ path: records, readOnly });
+      return result.ok ? result : failure;
+    } catch (error) {
+      return error instanceof UnsafeDeviceAncestor
+        ? {
+            ...failure,
+            unavailable: { ...failure.unavailable, reason: error.message },
+          }
+        : failure;
+    }
+  };
+  const result = await open();
+  try {
     location?.close();
+  } catch {
+    if (result?.ok) await result.handle.close();
+    return failure;
   }
+  return result;
 }
 
 export class StoreRestoringError extends Error {
@@ -366,6 +379,16 @@ export function createSqliteStore(
       let binding: Binding | undefined;
       let pinned: number | undefined;
       let releaseDirectory: (() => void) | undefined;
+      const release = (): boolean => {
+        const close = releaseDirectory;
+        releaseDirectory = undefined;
+        try {
+          close?.();
+          return true;
+        } catch {
+          return false;
+        }
+      };
       try {
         const path =
           deviceRecords || options.path === ":memory:"
@@ -377,7 +400,11 @@ export function createSqliteStore(
             platform: process.platform,
             ...(path === ":memory:"
               ? {}
-              : probeFilesystem(dirname(path), hooks.filesystem)),
+              : probeFilesystem(
+                  dirname(path),
+                  hooks.filesystem,
+                  deviceRecords,
+                )),
             cloudRoots: [
               process.env.OneDrive,
               process.env.OneDriveConsumer,
@@ -958,6 +985,8 @@ export function createSqliteStore(
             }
           },
         };
+        if (!release())
+          throw new Error("Store directory handle could not be closed");
         return {
           ok: true,
           handle: {
@@ -979,6 +1008,7 @@ export function createSqliteStore(
           },
         };
       } catch (error) {
+        release();
         if (pinned !== undefined) closeSync(pinned);
         binding?.close();
         if (error instanceof ForgeFailure || error instanceof NewerStoreError)
@@ -991,8 +1021,6 @@ export function createSqliteStore(
             remedy: "Use a supported runtime and a readable local store path",
           },
         };
-      } finally {
-        releaseDirectory?.();
       }
     },
   };

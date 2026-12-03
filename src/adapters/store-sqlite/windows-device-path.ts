@@ -25,11 +25,19 @@ export function prepareWindowsDevicePath(
       lstatSync(path, { bigint: true, throwIfNoEntry: false }),
     mkdir: mkdirSync,
   },
-): { root: string; close(): void } {
+): { root: string; missing?: string; close(): void } {
   const held = new Map<string, DeviceDirectory>();
   const close = () => {
-    for (const folder of [...held.values()].reverse()) folder.close();
+    let failed = false;
+    for (const folder of [...held.values()].reverse()) {
+      try {
+        folder.close();
+      } catch {
+        failed = true;
+      }
+    }
     held.clear();
+    if (failed) throw new Error("Directory close failed");
   };
   const refuse = (): never => {
     throw new Error("Device directory unavailable");
@@ -86,6 +94,7 @@ export function prepareWindowsDevicePath(
       if (readOnly)
         return {
           root: join(real, ...requested.missing.map((path) => basename(path))),
+          missing: join(real, basename(missing)),
           close,
         };
       const child = join(parent, basename(missing));
@@ -98,7 +107,11 @@ export function prepareWindowsDevicePath(
     }
     return { root: parent, close };
   } catch (error) {
-    close();
+    try {
+      close();
+    } catch {
+      throw error;
+    }
     throw error;
   }
 }
