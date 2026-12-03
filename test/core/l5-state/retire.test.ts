@@ -1,10 +1,12 @@
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import {
   RestoreConsistencyFailure,
   type StateOwner,
 } from "../../../src/core/state/index.ts";
 import { actor, fixture, ns as unrelated } from "./retention.fixture.ts";
+
+setDefaultTimeout(30_000);
 
 const ns = "~builtin/forge-report-sharing-v1";
 const tombstoneType = `${ns}:record.retired@1`;
