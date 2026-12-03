@@ -134,7 +134,6 @@ function sourceTests(testedSha: string, cwd: string): string[] {
         "ls-tree",
         "-rz",
         "--full-tree",
-        "--format=%(objectmode)%x09%(path)",
         testedSha,
         "--",
         "test",
@@ -146,7 +145,7 @@ function sourceTests(testedSha: string, cwd: string): string[] {
     ),
   );
   return entries
-    .filter((entry) => /^(?:100644|100755)\t/.test(entry))
+    .filter((entry) => /^100(?:644|755) blob [a-f0-9]{40}\t/.test(entry))
     .map((entry) => entry.slice(entry.indexOf("\t") + 1))
     .filter(
       (path) =>
