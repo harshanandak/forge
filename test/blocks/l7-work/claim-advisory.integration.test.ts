@@ -10,7 +10,8 @@ const built = (path: string) =>
   new URL(`../../../dist/src/${path}.js`, import.meta.url).href;
 
 function claimPreload(mode: string, report: string) {
-  const stalls = mode === "stalls" || mode === "too late to launch";
+  const failed = mode === "kill returns false" || mode === "kill throws late";
+  const stalls = failed || mode === "stalls" || mode === "too late to launch";
   const backward = mode === "finishes across a backward wall-clock step";
   const chunkExpiry = mode === "expires between registry read chunks";
   const resolver = built("adapters/process/resolve");
@@ -18,7 +19,7 @@ function claimPreload(mode: string, report: string) {
     export * from ${JSON.stringify(resolver)};
     export async function proveAdvisoryGit(executable) {
       if (${JSON.stringify(mode)} === "throws") throw new Error("Advisory failed");
-      if (${stalls || backward || chunkExpiry || mode === "finishes across a wall-clock step"})
+      if (${stalls || backward || chunkExpiry || mode === "finishes across a wall-clock step" || mode === "malformed registry"})
         return { executable, unchanged: () => true };
     }
   `);
@@ -29,9 +30,19 @@ function claimPreload(mode: string, report: string) {
     export function spawn(file, args, options) {
       if (!${stalls} || !globalThis.claimed || !args.includes("--absolute-git-dir"))
         return realSpawn(file, args, options);
+      const reference = ${failed} ? setInterval(() => {}, 1000) : undefined;
+      const watchdog = reference && setTimeout(() => {
+        clearInterval(reference);
+        globalThis.missedCutoff = true;
+      }, 1000).unref();
       const child = Object.assign(new EventEmitter(), {
         pid: 2147483647, exitCode: null, signalCode: null,
-        stdin: null, stdout: new PassThrough(), stderr: new PassThrough(),
+        stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
+        unref() {
+          globalThis.released = true;
+          clearInterval(reference);
+          clearTimeout(watchdog);
+        },
       });
       globalThis.advisoryChild = child;
       queueMicrotask(() => globalThis.expireAdvisory());
@@ -44,7 +55,12 @@ function claimPreload(mode: string, report: string) {
     import { runProcess as run } from ${JSON.stringify(runner)};
     export function runProcess(file, args, options, platform, config) {
       if (globalThis.claimed && args.includes("--absolute-git-dir"))
-        return run(file, args, options, "linux", config);
+        return run(file, args, options, "linux", config).catch((error) => {
+          if (globalThis.lateFailure) throw new AggregateError([
+            new AggregateError([error, Error("x".repeat(3000))]),
+          ]);
+          throw error;
+        });
       return run(file, args, options, platform, config);
     }
   `);
@@ -53,6 +69,7 @@ function claimPreload(mode: string, report: string) {
     import fs, { writeFileSync } from "node:fs";
     import timers from "node:timers/promises";
     const mode = ${JSON.stringify(mode)};
+    globalThis.lateFailure = mode === "kill throws late";
     let elapsed = 0;
     let remaining;
     let cleanupSleeps = 0;
@@ -96,12 +113,21 @@ function claimPreload(mode: string, report: string) {
       remaining = ms;
       return new Promise((resolve) => {
         globalThis.expireAdvisory = () => {
-          elapsed += ms;
+          elapsed = globalThis.lateFailure ? 4900 : elapsed + ms;
           resolve(value);
         };
       });
     };
     syncBuiltinESMExports();
+    const schedule = globalThis.setTimeout;
+    globalThis.setTimeout = (fn, ms, ...args) => {
+      if (!${failed} || !globalThis.advisoryChild ||
+          !new Error().stack.includes("at within (")) return schedule(fn, ms, ...args);
+      return schedule(() => {
+        elapsed += ms;
+        fn(...args);
+      }, 0);
+    };
     const kill = process.kill;
     let stopped = false;
     function exitChild() {
@@ -114,6 +140,8 @@ function claimPreload(mode: string, report: string) {
     }
     process.kill = (pid, signal) => {
       if (pid !== -globalThis.advisoryChild?.pid) return kill(pid, signal);
+      if (mode === "kill returns false") return false;
+      if (globalThis.lateFailure) throw new Error("x".repeat(3000));
       if (stopped) throw Object.assign(new Error("Group gone"), { code: "ESRCH" });
       if (signal === "SIGKILL") {
         stopped = true;
@@ -130,8 +158,12 @@ function claimPreload(mode: string, report: string) {
       return write.apply(this, args);
     };
     process.once("exit", () => {
+      const child = globalThis.advisoryChild;
       writeFileSync(${JSON.stringify(report + ".exit")}, JSON.stringify({
         elapsed, cleanupSleeps,
+        released: Boolean(globalThis.released),
+        missedCutoff: Boolean(globalThis.missedCutoff),
+        pipesClosed: child && [child.stdin, child.stdout, child.stderr].every(pipe => pipe.destroyed),
         reaped: globalThis.advisoryChild?.signalCode === "SIGKILL",
       }));
     });
@@ -149,6 +181,15 @@ function claimPreload(mode: string, report: string) {
         return { ...found, url: ${JSON.stringify(spawn)}, format: "module" };
       return found;
     } });
+    const { nodeRunIsolation } = await import(${JSON.stringify(built("adapters/node-runtime/isolation"))});
+    const open = nodeRunIsolation.open;
+    nodeRunIsolation.open = (...args) => {
+      if (mode === "finishes across a wall-clock step" && globalThis.claimed && !stepped) {
+        wallOffset = 30_000;
+        stepped = true;
+      }
+      return open(...args);
+    };
     const { Runtime } = await import(${JSON.stringify(built("core/runtime/index"))});
     const invoke = Runtime.prototype.invoke;
     Runtime.prototype.invoke = async function(request, ...rest) {
@@ -169,8 +210,11 @@ function claimPreload(mode: string, report: string) {
 
 for (const [mode, reason] of [
   ["stalls", "read timed out"],
+  ["kill returns false", "read timed out"],
+  ["kill throws late", "read timed out"],
   ["too late to launch", "read timed out"],
   ["finishes", "advisory Git process cost unavailable"],
+  ["malformed registry", null],
   ["throws", "read unavailable"],
   ["finishes across a wall-clock step", null],
   ["finishes across a backward wall-clock step", null],
@@ -187,6 +231,13 @@ for (const [mode, reason] of [
             : undefined;
         if (holder !== undefined)
           await good("issue.claim", { id: holder }, "holder");
+        if (mode === "malformed registry") {
+          const undeclared = await good("issue.create", {
+            title: "Undeclared",
+          });
+          await good("issue.claim", { id: undeclared.id }, "undeclared");
+          writeFileSync(join(repo, ".git", "forge-lanes.json"), "{");
+        }
         const id = String((await good("issue.create", plan)).id);
         if (mode === "expires between registry read chunks")
           writeFileSync(join(repo, ".git", "forge-lanes.json"), "[]");
@@ -214,10 +265,16 @@ for (const [mode, reason] of [
           code.startsWith("WORK_FILE"),
         );
         if (holder !== undefined) {
-          expect(advisory.map(({ code }) => code)).toEqual([
-            "WORK_FILE_OVERLAP",
-          ]);
-          expect(advisory[0]?.message).toContain(holder);
+          const expected =
+            mode === "malformed registry"
+              ? ["WORK_FILE_MAP_INCOMPLETE", "WORK_FILE_OVERLAP"]
+              : ["WORK_FILE_OVERLAP"];
+          expect(advisory.map(({ code }) => code)).toEqual(expected);
+          expect(advisory.at(-1)?.message).toContain(holder);
+          if (mode === "malformed registry") {
+            expect(advisory[0]?.message).toContain("undeclared");
+            expect(advisory[0]?.message).toContain("lane registry unavailable");
+          }
         } else {
           expect(advisory).toEqual([
             {
@@ -226,7 +283,33 @@ for (const [mode, reason] of [
             },
           ]);
         }
+        const supervision = warnings.filter(
+          ({ code }) => code === "PROCESS_SUPERVISION",
+        );
+        if (mode === "kill returns false" || mode === "kill throws late") {
+          const completion = JSON.parse(readFileSync(report + ".exit", "utf8"));
+          expect({
+            cutoff: completion.elapsed <= 5000 && !completion.missedCutoff,
+            pipesClosed: completion.pipesClosed,
+            released: completion.released,
+            reaped: completion.reaped,
+            warnings: supervision.length,
+            evidence:
+              supervision[0]?.message.includes("2147483647") &&
+              supervision[0]?.message.includes("stop unconfirmed"),
+            bounded: (supervision[0]?.message.length ?? Infinity) <= 2000,
+          }).toEqual({
+            cutoff: true,
+            pipesClosed: true,
+            released: true,
+            reaped: false,
+            warnings: 1,
+            evidence: true,
+            bounded: true,
+          });
+        }
         if (mode === "stalls") {
+          expect(supervision).toEqual([]);
           const response = JSON.parse(readFileSync(report, "utf8")) as {
             remaining: number;
             elapsed: number;
@@ -251,7 +334,10 @@ for (const [mode, reason] of [
             started: false,
           });
         }
-        if (mode === "finishes across a backward wall-clock step") {
+        if (
+          mode === "finishes across a wall-clock step" ||
+          mode === "finishes across a backward wall-clock step"
+        ) {
           expect(JSON.parse(readFileSync(report, "utf8"))).toMatchObject({
             stepped: true,
           });

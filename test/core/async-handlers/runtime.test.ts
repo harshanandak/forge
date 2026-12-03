@@ -478,3 +478,58 @@ test("failed process termination yields typed incomplete cleanup and still close
   });
   expect(closed).toBe(1);
 }, 5000);
+
+for (const offset of [-30_000, 30_000])
+  test(`a shared invocation deadline survives a wall-clock step of ${offset} ms`, async () => {
+    const wallNow = Date.now;
+    let elapsed = 20;
+    let steps = 0;
+    const deadlines: number[] = [];
+    const f = fixture(
+      "({ input, deadline, services }) => { services.record(deadline); if (input === 'exhaust') services.advance(); return services.read(input); }",
+    );
+    const runtime = f.runtime({
+      services: async () => {
+        Date.now = () => wallNow() + offset;
+        steps++;
+        return {
+          ownership: "borrowed",
+          value: {
+            record: (deadline: number) => deadlines.push(deadline - elapsed),
+            advance: () => {
+              elapsed = 100;
+            },
+            read: (input: string) => input,
+          },
+        };
+      },
+    });
+    const options = {
+      signal: new AbortController().signal,
+      deadline: { expiresAt: 100, now: () => elapsed },
+    };
+    try {
+      const healthy = await runtime.invoke(f.request, options);
+      elapsed = 80;
+      const exhausted = await runtime.invoke(
+        { ...f.request, input: "exhaust" },
+        options,
+      );
+      expect({
+        steps,
+        deadlines,
+        healthy: healthy.ok,
+        exhausted: exhausted.ok,
+      }).toEqual({
+        steps: 2,
+        deadlines: [80, 20],
+        healthy: true,
+        exhausted: false,
+      });
+      expect(exhausted).toMatchObject({
+        error: { code: "INVOCATION_TIMEOUT" },
+      });
+    } finally {
+      Date.now = wallNow;
+    }
+  }, 5000);
