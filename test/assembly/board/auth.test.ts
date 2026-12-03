@@ -165,3 +165,24 @@ test.skipIf(process.platform !== "linux")(
     }),
   5_000,
 );
+
+test.skipIf(process.platform !== "linux")(
+  "A null Board token row cannot block authentication or be revoked",
+  () =>
+    fixture((state) => {
+      const project = randomUUID();
+      const tokens = boardTokens(state, project, () => epoch);
+      let token = "";
+      const created = tokens.create("builder", "agent", writer, (bytes) => {
+        token = Buffer.from(bytes).toString("ascii");
+        return { release() {}, rollback() {} };
+      });
+      const id = "ffffffff-ffff-4fff-bfff-ffffffffffff";
+      const key = `token/${project}/${id}`;
+      state.put(namespace, key, null, writer, { expectRevision: 0 });
+      expect(tokens.authenticate(`Bearer ${token}`)).toEqual(created);
+      expect(tokens.revoke(id, writer)).toBe(false);
+      expect(state.get(namespace, key)?.revision).toBe(1);
+    }),
+  5_000,
+);
