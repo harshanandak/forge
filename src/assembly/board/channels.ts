@@ -10,7 +10,6 @@ import {
   createChannel,
   isChannelPath,
   listChannels,
-  maxChannelPath,
   type BoardStore,
 } from "./store.ts";
 
@@ -26,7 +25,7 @@ const unavailable = boardError(503, "unavailable", "Board store unavailable.");
 const conflict = boardError(409, "conflict", "Board state changed.");
 const queryKeys = new Set(["prefix", "after", "limit"]);
 
-function writeFailure(error: unknown) {
+function storeFailure(error: unknown) {
   if (error instanceof ForgeFailure) {
     if (error.error.code === "REVISION_CONFLICT") return conflict;
     if (error.error.code === "UNAVAILABLE") return unavailable;
@@ -43,7 +42,8 @@ function channelQuery(query: URLSearchParams) {
     new Set(keys).size !== keys.length ||
     keys.some((key) => !queryKeys.has(key)) ||
     (prefix !== null && (prefix.length < 1 || prefix.length > 501)) ||
-    (after !== null && (after.length < 1 || after.length > maxChannelPath)) ||
+    (after !== null &&
+      (!after.length || (after.length > 1024 && !isChannelPath(after)))) ||
     !Number.isInteger(limit) ||
     limit < 1 ||
     limit > 500
@@ -60,12 +60,12 @@ export function channelRoutes(store: BoardStore): readonly BoardRoute[] {
       handle({ query, signal }, caller) {
         const options = channelQuery(query);
         if (!options) return invalid;
-        return store(false, signal, (owner) => ({
+        return store(false, caller.actor, signal, (owner) => ({
           status: 200,
           body: listChannels(owner, options, (path) =>
             caller.allows("read", path),
           ),
-        }));
+        })).catch(storeFailure);
       },
     },
     {
@@ -83,11 +83,14 @@ export function channelRoutes(store: BoardStore): readonly BoardRoute[] {
         const path = value.path;
         if (!caller.allows("read", path) || !caller.allows("post", path))
           return forbidden;
-        return store(true, signal, (owner) =>
-          owner
-            ? { status: 200, body: createChannel(owner, path, caller.actor) }
-            : unavailable,
-        ).catch(writeFailure);
+        return store(true, caller.actor, signal, (owner) => {
+          if (!owner) return unavailable;
+          const created = createChannel(owner, path);
+          return {
+            status: created ? 201 : 200,
+            body: { channel: { path }, created },
+          };
+        }).catch(storeFailure);
       },
     },
   ];

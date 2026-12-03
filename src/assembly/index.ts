@@ -2474,6 +2474,7 @@ async function assemble(
             target.declaredOp === "board.serve"
           ) {
             const { serveBoard } = await import("./board/serve.ts");
+            const { boardStore } = await import("./board/store.ts");
             const { operation } = current.catalog.resolve(request.op);
             const { timeoutMs } = invocationDeadline(
               {
@@ -2486,17 +2487,19 @@ async function assemble(
               },
               { now: Date.now },
             );
-            return serveBoard(
+            const device = LocalState.deviceRecords(deviceRoot);
+            const store = boardStore({
               root,
-              request,
-              target.inputSchema,
-              timeoutMs,
-              () => {
-                beforeProjectWrite();
-                const device = LocalState.deviceRecords(deviceRoot);
-                return { device, project: createProjectState(device) };
-              },
-            );
+              stateRoot,
+              manifestRoot,
+              deviceState: device,
+              projectState: createProjectState(device),
+              checking: beforeProjectWrite,
+              beforeRegistration: beforeProjectWrite,
+              requestId: request.requestId,
+            });
+            const schema = target.inputSchema;
+            return serveBoard(root, request, schema, timeoutMs, store);
           }
           refuse(
             "UNAVAILABLE",

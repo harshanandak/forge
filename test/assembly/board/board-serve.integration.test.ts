@@ -177,7 +177,7 @@ test(
           actor: "forge:agent:board-bootstrap",
           principal: "forge:agent:board-bootstrap",
           profile: null,
-          can: {},
+          can: { "*": ["read", "post"] },
         },
       ]);
     }),
@@ -540,7 +540,7 @@ test(
         body: {
           principal: "forge:agent:board-bootstrap",
           profile: null,
-          can: {},
+          can: { "*": ["read", "post"] },
         },
       });
     }),

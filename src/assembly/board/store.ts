@@ -1,33 +1,39 @@
 import { createHash } from "node:crypto";
 import { ForgeFailure } from "../../contract/failure.ts";
-import type { StateOwner } from "../../core/state/index.ts";
+import type { ExtendedStateClient } from "../../ports/state.ts";
 import type { Actor } from "../../generated/types.ts";
 import { record } from "../../surface/dispatch.ts";
-import type { LocalState } from "../state.ts";
+import { openLevels } from "../levels.ts";
 
-export type OpenBoardStores = () => {
-  readonly device: LocalState;
-  readonly project: LocalState;
-};
 export type BoardStore = <T>(
   write: boolean,
+  actor: Actor,
   signal: AbortSignal,
-  run: (owner: StateOwner | undefined) => T | Promise<T>,
+  run: (owner: ExtendedStateClient | undefined) => T | Promise<T>,
 ) => Promise<T>;
 
-export function boardStore(open: OpenBoardStores): BoardStore {
-  return async (write, signal, run) => {
-    const { device, project } = open();
+type BoardLevels = Omit<
+  Parameters<typeof openLevels>[0],
+  "namespace" | "servesProject" | "caller" | "actor" | "write" | "signal"
+>;
+
+export function boardStore(options: BoardLevels): BoardStore {
+  return async (write, actor, signal, run) => {
+    signal.throwIfAborted();
+    const scope = openLevels({
+      ...options,
+      namespace,
+      servesProject: true,
+      write,
+      actor,
+      caller: actor.kind === "human" ? "human" : "agent",
+    });
     try {
-      const lease = await project.acquire(write, signal);
-      try {
-        signal.throwIfAborted();
-        return await run(lease.value);
-      } finally {
-        await lease.close();
-      }
+      const project = await scope.levels.project();
+      signal.throwIfAborted();
+      return await run(project?.state);
     } finally {
-      await Promise.all([project.close(), device.close()]);
+      await scope.close();
     }
   };
 }
@@ -35,7 +41,7 @@ export function boardStore(open: OpenBoardStores): BoardStore {
 const namespace = "~builtin/board";
 const sequenceKey = "sequence";
 const pathPattern = /^[a-z0-9][a-z0-9_-]*(?:\/[a-z0-9][a-z0-9_-]*)*$/;
-export const maxChannelPath = 2048;
+const maxChannelPath = 2048;
 
 export function isChannelPath(path: unknown): path is string {
   return (
@@ -57,8 +63,8 @@ function readChannel(key: string, value: unknown): Channel {
   return { path };
 }
 
-function findChannel(owner: StateOwner, key: string, path: string) {
-  const row = owner.get(namespace, key);
+function findChannel(owner: ExtendedStateClient, key: string, path: string) {
+  const row = owner.get(key);
   if (!row) return;
   const channel = readChannel(key, row.value);
   if (channel.path !== path) throw new Error("Board channel key collision.");
@@ -71,56 +77,44 @@ function counter(value: unknown): string {
 }
 
 export function createChannel(
-  owner: StateOwner,
+  owner: ExtendedStateClient,
   path: string,
-  actor: Actor,
-): {
-  channel: Channel;
-  created: boolean;
-} {
+): boolean {
   const key = channelKey(path);
-  const found = findChannel(owner, key, path);
-  if (found) return { channel: found, created: false };
-  const channel = { path };
-  const sequence = owner.get(namespace, sequenceKey);
-  const next = (
-    BigInt(sequence ? counter(sequence.value) : "0") + 1n
-  ).toString();
+  if (findChannel(owner, key, path)) return false;
+  const sequence = owner.get(sequenceKey);
+  const current = sequence ? counter(sequence.value) : "0";
+  const next = (BigInt(current) + 1n).toString();
   try {
-    owner.putMany(
-      namespace,
-      [
-        { key, value: channel, expectRevision: 0 },
-        {
-          key: sequenceKey,
-          value: counter(next),
-          expectRevision: sequence?.revision ?? 0,
-        },
-      ],
-      actor,
-    );
+    owner.putMany([
+      { key, value: { path }, expectRevision: 0 },
+      {
+        key: sequenceKey,
+        value: counter(next),
+        expectRevision: sequence?.revision ?? 0,
+      },
+    ]);
   } catch (error) {
     if (
       error instanceof ForgeFailure &&
       error.error.code === "REVISION_CONFLICT"
     ) {
-      const existing = findChannel(owner, key, path);
-      if (existing) return { channel: existing, created: false };
+      if (findChannel(owner, key, path)) return false;
     }
     throw error;
   }
-  return { channel, created: true };
+  return true;
 }
 
 export function listChannels(
-  owner: StateOwner | undefined,
+  owner: ExtendedStateClient | undefined,
   query: { prefix: string; after: string; limit: number },
   readable: (path: string) => boolean,
 ): { channels: Channel[]; cursor: string; next: string | null } {
   const channels: Channel[] = [];
-  const sequence = owner?.get(namespace, sequenceKey);
+  const sequence = owner?.get(sequenceKey);
   for (let from = "chan:"; owner;) {
-    const rows = owner.listRange(namespace, { from, to: "chan;", limit: 1000 });
+    const rows = owner.listRange({ from, to: "chan;", limit: 1000 });
     for (const row of rows) {
       const channel = readChannel(row.key, row.value);
       if (
