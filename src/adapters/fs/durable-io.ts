@@ -502,8 +502,11 @@ export function createPrivateExclusive(
     linkSync(source, path);
     linked = true;
     syncParentDirectory(path);
-    if (!holdsFile(path, fd)) throw conflict();
     clearStage();
+    if (!holdsFile(path, fd)) {
+      linked = false;
+      throw conflict();
+    }
 
     return {
       durability: parent ? "confirmed" : "unconfirmed",
@@ -529,7 +532,8 @@ export function createPrivateExclusive(
     try {
       try {
         if (linked && fd !== undefined && target !== undefined) {
-          if (parent && stage) {
+          if (parent) {
+            if (!stage) throw conflict();
             removeCaptured(
               target,
               join(stage, "rollback"),
