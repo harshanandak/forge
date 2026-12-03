@@ -76,6 +76,9 @@ active(
         if (previous !== undefined) process.umask(previous);
       }
     })();
+    expect(created).toMatchObject({
+      durability: windows ? "unconfirmed" : "confirmed",
+    });
     created.release();
     created.rollback();
     if (windows) security!.file(path);
@@ -154,7 +157,7 @@ active("refuses rollback after a name is replaced with identical bytes", () => {
 });
 
 test.skipIf(process.platform !== "linux")(
-  "reports incomplete cleanup when a partial write and rollback both fail",
+  "removes a failed partial write without allocating a quarantine inode",
   () => {
     const { path, create } = fixture();
     const write = spyOn(fs, "writeFileSync").mockImplementation(
@@ -169,41 +172,99 @@ test.skipIf(process.platform !== "linux")(
       throw new Error("Injected quarantine creation failure");
     });
     try {
-      expect(() => create()).toThrow(
-        expect.objectContaining({
-          reasonId: "private-create-cleanup-incomplete",
-        }),
-      );
-      expect(fs.readFileSync(path).equals(first.subarray(0, 1))).toBe(true);
+      expect(() => create()).toThrow("Private file");
+      expect(fs.existsSync(path)).toBe(false);
     } finally {
       mkdir.mockRestore();
       write.mockRestore();
     }
+    create().release();
+  },
+);
+
+active("preserves an in-place rewrite with the same byte length", () => {
+  const { path, create } = fixture();
+  const created = create();
+  try {
+    const before = fs.lstatSync(path, { bigint: true });
+    fs.writeFileSync(path, other);
+    expect(fs.lstatSync(path, { bigint: true })).toMatchObject({
+      dev: before.dev,
+      ino: before.ino,
+      size: before.size,
+    });
+    expect(() => created.rollback()).toThrow("Private file");
+    expect(fs.readFileSync(path).equals(other)).toBe(true);
+  } finally {
+    created.release();
+  }
+});
+
+test.skipIf(process.platform !== "linux")(
+  "a rollback failure keeps the receipt usable for a second attempt",
+  () => {
+    const { root, path, create } = fixture();
+    const created = create();
+    try {
+      const mkdir = spyOn(fs, "mkdirSync").mockImplementation(() => {
+        throw new Error("Injected quarantine creation failure");
+      });
+      try {
+        expect(() => created.rollback()).toThrow("Private file");
+        expect(fs.existsSync(path)).toBe(true);
+      } finally {
+        mkdir.mockRestore();
+      }
+      created.rollback();
+      expect(fs.readdirSync(root)).toEqual([]);
+    } finally {
+      created.release();
+    }
+  },
+);
+
+test.skipIf(process.platform !== "linux")(
+  "refuses creation before writing when the quarantine recovery path cannot fit",
+  () => {
+    const { root } = fixture();
+    const { createPrivateExclusive } = require(modulePath) as {
+      createPrivateExclusive: Create;
+    };
+    let parent = root;
+    while (Buffer.byteLength(parent) < 3900) {
+      parent = join(parent, "nested".repeat(20));
+      fs.mkdirSync(parent, 0o700);
+    }
+    parent = join(parent, "p".repeat(4050 - Buffer.byteLength(parent) - 1));
+    fs.mkdirSync(parent, 0o700);
+    const leaf = join(parent, "leaf");
+    expect(() => createPrivateExclusive(leaf, first).release()).toThrow(
+      "Private file",
+    );
+    expect(fs.readdirSync(parent)).toEqual([]);
   },
 );
 
 test.skipIf(process.platform !== "win32")(
-  "rolls back the published name and reports a staging entry that could not be removed",
+  "rolls back publication and retries cleanup after the first staging unlink fails",
   () => {
     const { root, path, create } = fixture();
     const unlink = fs.unlinkSync;
+    let stageAttempts = 0;
     const removal = spyOn(fs, "unlinkSync").mockImplementation((entry) => {
-      if (typeof entry === "string" && entry.endsWith("\\entry"))
+      if (
+        typeof entry === "string" &&
+        entry.endsWith("\\entry") &&
+        ++stageAttempts === 1
+      )
         throw new Error("Injected stage cleanup failure");
       unlink(entry);
     });
     try {
-      expect(() => create()).toThrow(
-        expect.objectContaining({
-          reasonId: "private-create-cleanup-incomplete",
-        }),
-      );
+      expect(() => create()).toThrow("Private file");
+      expect(stageAttempts).toBe(2);
       expect(fs.existsSync(path)).toBe(false);
-      const [stage] = fs.readdirSync(root);
-      expect(stage).toStartWith(".private-");
-      expect(fs.readFileSync(join(root, stage!, "entry")).equals(first)).toBe(
-        true,
-      );
+      expect(fs.readdirSync(root)).toEqual([]);
     } finally {
       removal.mockRestore();
     }
