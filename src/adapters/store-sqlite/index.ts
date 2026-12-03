@@ -751,6 +751,7 @@ export function createSqliteStore(
           throw new Error(
             "Existing store is empty; explicit initialization required",
           );
+        if (needsInspection) assertInspectionTarget();
         if (pinned !== undefined) {
           closeSync(pinned);
           pinned = undefined;
