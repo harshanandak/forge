@@ -35,6 +35,7 @@ const moduleLoad = new Set([
   "module.require",
   "import.meta.resolve",
 ]);
+const moduleLoaderPrefixes = [...moduleLoad].map((name) => name + ".");
 const runtimeLoader = new Set([
   "createRequire",
   "dlopen",
@@ -383,6 +384,8 @@ function scanDependencies(
       runtimeLoader.has(member) ||
       fsProbe.test(member) ||
       (root !== name && readers.has(root)) ||
+      (!moduleLoad.has(name) &&
+        moduleLoaderPrefixes.some((prefix) => name.startsWith(prefix))) ||
       (!readsFile(name, member) &&
         !nonReadingFsMember.test(member) &&
         namespaces.get(root) === true)
@@ -424,6 +427,7 @@ function scanDependencies(
                   ? !nonReadingFsMember.test(name)
                   : readers.has(name) ||
                       loaders.has(name) ||
+                      moduleLoad.has(name) ||
                       namespaces.get(name) === true;
               })
             : fromFs;
