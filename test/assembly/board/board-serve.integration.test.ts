@@ -66,6 +66,7 @@ async function withBoard(
   run: (origin: string, setup: ReturnType<typeof fixture>) => Promise<void>,
   args: string[] = [],
   shutdown: NodeJS.Signals = "SIGTERM",
+  checkFiles = expectOnlyConfig,
 ) {
   const setup = fixture();
   const { root, token, env, argv } = setup;
@@ -89,7 +90,7 @@ async function withBoard(
     ]);
     expect(ready?.result?.origin).toMatch(/^http:\/\//);
     await run(ready!.result!.origin, setup);
-    expectOnlyConfig(root);
+    checkFiles(root);
     return ready!.result!.origin;
   } finally {
     lines.close();
@@ -105,10 +106,12 @@ async function wire(
   path: string,
   headers?: Record<string, string>,
   method = "GET",
+  requestBody?: string,
 ) {
   const response = await fetch(origin + path, {
     method,
     ...(headers ? { headers } : {}),
+    ...(requestBody === undefined ? {} : { body: requestBody }),
     signal: AbortSignal.timeout(3000),
   });
   const body: unknown = await response.json();
@@ -189,7 +192,6 @@ test(
           "GET",
           "not_implemented",
           [
-            "/channels",
             "/actors",
             "/messages",
             "/messages/example",
@@ -252,7 +254,6 @@ test(
           "POST",
           "not_implemented",
           [
-            "/channels",
             "/messages",
             "/messages/example/edit",
             "/messages/example/delete",
@@ -319,12 +320,84 @@ test(
 );
 
 test(
+  "Board channels persist, list by canonical path and page beyond a 2048-character path",
+  () =>
+    withBoard(
+      async (origin, { root, token }) => {
+        const headers = {
+          authorization: `Bearer ${token}`,
+          "content-type": "application/json",
+        };
+        const read = (query = "") => wire(origin, `/channels${query}`, headers);
+        const write = (body: string) =>
+          wire(origin, "/channels", headers, "POST", body);
+        expect(await read()).toEqual({
+          status: 200,
+          body: { channels: [], cursor: "0", next: null },
+        });
+        expectOnlyConfig(root);
+        const path = "ops/" + "a".repeat(2044);
+        const channel = { path };
+        for (const body of [
+          '{"path":"Ops/invalid"}',
+          JSON.stringify({ path: path + "a" }),
+          JSON.stringify({ path: "ops", unexpected: true }),
+          "[".repeat(33) + "0" + "]".repeat(33),
+        ])
+          expect((await write(body)).status).toBe(400);
+        expect(
+          (await read(`?after=${encodeURIComponent(path + "a")}`)).status,
+        ).toBe(400);
+        expectOnlyConfig(root);
+
+        for (const name of ["outside", "ops/z"])
+          expect(await write(JSON.stringify({ path: name }))).toMatchObject({
+            status: 200,
+            body: { channel: { path: name }, created: true },
+          });
+        expect(await write(JSON.stringify({ path }))).toEqual({
+          status: 200,
+          body: { channel, created: true },
+        });
+        expect(await write(JSON.stringify({ path }))).toEqual({
+          status: 200,
+          body: { channel, created: false },
+        });
+
+        expect(await read("?prefix=ops%2F&limit=1")).toEqual({
+          status: 200,
+          body: { channels: [channel], cursor: "3", next: path },
+        });
+        expect(
+          await read(
+            `?prefix=ops%2F&limit=1&after=${encodeURIComponent(path)}`,
+          ),
+        ).toEqual({
+          status: 200,
+          body: {
+            channels: [{ path: "ops/z" }],
+            cursor: "3",
+            next: null,
+          },
+        });
+      },
+      [],
+      "SIGTERM",
+      (root) =>
+        expect(readdirSync(join(root, ".forge"))).toContain("state.sqlite"),
+    ),
+  timeout,
+);
+
+test(
   "bearer verification precedes deferred, forbidden and unknown routes",
   () =>
     withBoard(async (origin, { token }) => {
       const headers = { authorization: `Bearer ${token}` };
       for (const [path, method] of [
         ["/me", "GET"],
+        ["/channels", "GET"],
+        ["/channels", "POST"],
         ["/tasks", "GET"],
         ["/openapi.json", "GET"],
         ["/avatars/probe", "GET"],
