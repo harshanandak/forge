@@ -1,4 +1,5 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
+import * as fs from "node:fs";
 import {
   lstat,
   mkdir,
@@ -296,7 +297,7 @@ test(
 );
 
 test(
-  "W5 reports a failed release and closes the retained claim after restoration",
+  "W5 closes the descriptor once and preserves the failed release through close",
   async () => {
     const failure = new Error("injected startup failure");
     const f = await lifeFixture(() => {
@@ -304,18 +305,37 @@ test(
     });
     const peer = await f.anotherWorker(f.openPeer());
     const lock = f.path + ".worker.lock";
-    f.worker.prepare();
-    await rename(lock, lock + ".held");
-    const error = await f.worker.start().catch((reason: unknown) => reason);
-    await rename(lock + ".held", lock);
-    if (!(error instanceof AggregateError))
-      throw new Error("Expected startup and cleanup errors", { cause: error });
-    expect(error.message).toContain("startup cleanup failed");
-    expect(error.errors).toEqual([failure, error.cause]);
-    expect(String(error.cause)).toMatch(lockRefusal);
-    await expect(peer.worker.drain()).rejects.toThrow(lockRefusal);
-    await f.worker.close();
-    await expect(peer.worker.drain()).resolves.toBeUndefined();
+    const open = spyOn(fs, "openSync");
+    const close = spyOn(fs, "closeSync");
+    try {
+      f.worker.prepare();
+      const index = open.mock.calls.findIndex(
+        ([path, flags]) => path === lock && flags === "wx",
+      );
+      const descriptor = open.mock.results[index]?.value;
+      expect(typeof descriptor).toBe("number");
+      await rename(lock, lock + ".held");
+      const error = await f.worker.start().catch((reason: unknown) => reason);
+      await rename(lock + ".held", lock);
+      if (!(error instanceof AggregateError))
+        throw new Error("Expected startup and cleanup errors", {
+          cause: error,
+        });
+      expect(error.message).toContain("startup cleanup failed");
+      expect(error.errors).toEqual([failure, error.cause]);
+      expect(String(error.cause)).toMatch(lockRefusal);
+      expect(close.mock.calls.filter(([fd]) => fd === descriptor)).toHaveLength(
+        1,
+      );
+      await expect(f.worker.close()).rejects.toBe(error.cause);
+      expect(close.mock.calls.filter(([fd]) => fd === descriptor)).toHaveLength(
+        1,
+      );
+      await expect(peer.worker.drain()).rejects.toThrow(lockRefusal);
+    } finally {
+      open.mockRestore();
+      close.mockRestore();
+    }
   },
   timeout,
 );
