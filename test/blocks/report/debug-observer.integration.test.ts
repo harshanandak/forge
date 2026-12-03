@@ -346,3 +346,52 @@ test("R5 a diagnostic write failure leaves the original provider result and cann
     t.root,
   );
 });
+
+test("R5 an uninspectable provider error contributes only the operation status", async () => {
+  using f = reportFixture();
+  const t = await tracker(f);
+  const url = new URL("adapters/node-runtime/isolation.js", sourceRoot);
+  const { nodeRunIsolation } = (await import(url.href)) as typeof Isolation;
+  const inspectorFailure = "FixtureObserverStackInspectionFailure";
+  await f.withAssembly(
+    async ({ cli }) => {
+      const issue = ["issue", "show", t.issue];
+      const before = await fail(() => cli(issue));
+      await setLevel(cli, "debug");
+      const fault = spyOn(nodeRunIsolation, "open").mockImplementationOnce(
+        () => {
+          const error = new Error(privateMessage);
+          Object.defineProperty(error, "stack", {
+            get() {
+              throw new Error(inspectorFailure);
+            },
+          });
+          return Promise.reject(error);
+        },
+      );
+      try {
+        expect(
+          await cli(issue),
+          "R5 stack inspection preserves the public provider failure",
+        ).toEqual(before);
+      } finally {
+        fault.mockRestore();
+      }
+      expect((await cli(["report", "create", related])).exitCode).toBe(0);
+      const saved = await savedReport(f, key);
+      const bundle = record(latest(saved, key)?.value);
+      expect(bundle?.stack).toBe("unavailable");
+      expect(
+        bundle?.recent,
+        "R5 uninspectable provider error still records the failure status",
+      ).toHaveLength(1);
+      expect(bundle?.recent).toMatchObject([
+        { op, status: "FAIL", code: "BLOCK_EXECUTION_FAILED" },
+      ]);
+      expect(JSON.stringify(saved)).not.toContain(inspectorFailure);
+      expect(JSON.stringify(saved)).not.toContain(privateMessage);
+    },
+    undefined,
+    t.root,
+  );
+});
