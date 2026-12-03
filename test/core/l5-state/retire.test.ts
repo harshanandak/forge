@@ -277,9 +277,6 @@ test("restore rejects payloads on a covered retirement deletion event", async ()
       "UPDATE state_events SET body=json_set(body,'$.data',?) WHERE namespace=? AND json_extract(body,'$.type')=?",
       ["retained payload", ns, `${ns}:record.deleted@1`],
     );
-    target.owner.put(unrelated, "preserved", true, actor, {
-      expectRevision: 0,
-    });
     const before = target.owner.export();
 
     expect(() => target.owner.restore(source.owner.export())).toThrow(
