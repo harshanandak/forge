@@ -210,7 +210,7 @@ function write(
   owner.putMany(entries, {
     readSet: head ? [{ key: headKey, expectRevision: head.revision }] : [],
   });
-  return answer(message, 201);
+  return answer(message);
 }
 
 async function post(
