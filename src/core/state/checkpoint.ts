@@ -274,7 +274,7 @@ export function checkpointCommitment(db: SqlDatabase, pageSize = 256): string {
     let after = "";
     for (;;) {
       const retired = db.all(
-        "SELECT namespace,through_sequence,at FROM state_retired WHERE namespace>? AND through_sequence<=(SELECT covered_sequence FROM state_checkpoint_header WHERE id=1) ORDER BY namespace LIMIT ?",
+        "SELECT namespace,through_sequence,at FROM state_retired WHERE namespace>? ORDER BY namespace LIMIT ?",
         [after, pageSize],
       );
       for (const row of retired) {

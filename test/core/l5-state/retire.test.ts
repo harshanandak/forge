@@ -176,14 +176,21 @@ test("partial compaction binds a retirement before the final deletion is covered
   }
 });
 
-test.each([false, true])(
-  "restore rejects a forged ledger over an unpurged checkpoint (recomputed commitment: %s)",
-  async (recomputed) => {
+test.each([
+  [false, false],
+  [true, false],
+  [true, true],
+])(
+  "restore rejects a forged ledger over an unpurged checkpoint (recomputed: %s, receipt: %s)",
+  async (recomputed, receipt) => {
     const source = await store();
     const rejected = await store();
     try {
       const marker = randomUUID();
-      source.owner.put(ns, "key", { marker }, actor, { expectRevision: 0 });
+      source.owner.put(ns, "key", { marker }, actor, {
+        expectRevision: 0,
+        ...(receipt ? { requestId: "request" } : {}),
+      });
       expect(source.owner.compact(1, 0, 0)).toBe(1);
       source.owner.delete(ns, "key", actor, { expectRevision: 1 });
       expect(
@@ -213,6 +220,25 @@ test.each([false, true])(
     }
   },
 );
+
+test("retirement refreshes an existing unrelated checkpoint commitment", async () => {
+  const source = await store();
+  const target = await store();
+  try {
+    source.owner.put(unrelated, "key", true, actor, { expectRevision: 0 });
+    expect(source.owner.compact(1, 0, 0)).toBe(1);
+    source.owner.put(ns, "key", true, actor, { expectRevision: 0 });
+    retire(source.owner);
+    target.owner.restore(source.owner.export());
+    expect(target.owner.get(unrelated, "key")?.value).toBe(true);
+    expect(() =>
+      target.owner.put(ns, "key", true, actor, { expectRevision: 0 }),
+    ).toThrow(/retired/i);
+  } finally {
+    await target.close();
+    await source.close();
+  }
+});
 
 test.each(["receipt", "lease", "checkpoint"])(
   "retirement refuses %s coverage without changing the store",

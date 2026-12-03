@@ -686,6 +686,14 @@ function verifyRetirementLedger(
       new Date(at).toISOString() !== row.at ||
       !deletion ||
       db.get(
+        "SELECT 1 FROM state_checkpoint_live WHERE namespace=? AND (sequence>? OR json_extract(body,'$.value') IS NOT ?) LIMIT 1",
+        [namespace, through, json(retirementTombstone)],
+      ) ||
+      db.get(
+        "SELECT 1 FROM state_requests WHERE namespace=? UNION ALL SELECT 1 FROM state_checkpoint_receipts WHERE namespace=? UNION ALL SELECT 1 FROM state_leases WHERE namespace=? UNION ALL SELECT 1 FROM state_checkpoint_leases WHERE namespace=? LIMIT 1",
+        [namespace, namespace, namespace, namespace],
+      ) ||
+      db.get(
         "SELECT 1 FROM state_events WHERE namespace=? AND (json_extract(body,'$.type') NOT IN (?,?) OR json_type(body,'$.requestId') IS NOT NULL) LIMIT 1",
         [
           namespace,
@@ -2027,6 +2035,17 @@ export class StateOwner {
         watermark()!,
         at,
       ]);
+      if (
+        Number(
+          this.#db.get(
+            "SELECT archive_through FROM state_checkpoint_header WHERE id=1",
+          )?.archive_through ?? 0,
+        ) > 0
+      )
+        this.#db.run(
+          "UPDATE state_checkpoint_header SET commitment=? WHERE id=1",
+          [checkpointCommitment(this.#db)],
+        );
     });
   }
 
