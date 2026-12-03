@@ -447,7 +447,9 @@ export function createPrivateExclusive(
   function clearStage(): void {
     if (stage === undefined) return;
     if (staged) {
-      removeDurable(join(stage, "entry"));
+      const entry = join(stage, "entry");
+      if (fd === undefined || !holdsFile(entry, fd)) throw conflict();
+      removeDurable(entry);
       staged = false;
     }
     rmdirSync(stage);
@@ -470,6 +472,13 @@ export function createPrivateExclusive(
 
   const size = bytes.byteLength;
   const digest = createHash("sha256").update(bytes).digest("hex");
+  const verifyContents = (pinned: number) =>
+    matchesContents(pinned, size, digest);
+  function removeWindowsOutput(path: string, pinned: number): void {
+    if (!verifyContents(pinned) || !holdsFile(path, pinned)) throw conflict();
+    removeDurable(path);
+  }
+
   try {
     const held = staging?.holdPrivateParent(dirname(pathname));
     closeParent = held?.close;
@@ -514,14 +523,12 @@ export function createPrivateExclusive(
       rollback() {
         const pinned = fd;
         if (pinned === undefined) return;
-        const verifyContents = () => matchesContents(pinned, size, digest);
         try {
           if (parent)
-            quarantinePrivateEntry(parent, name, pinned, { verifyContents });
-          else {
-            if (!verifyContents() || !holdsFile(path, pinned)) throw conflict();
-            removeDurable(path);
-          }
+            quarantinePrivateEntry(parent, name, pinned, {
+              verifyContents: () => verifyContents(pinned),
+            });
+          else removeWindowsOutput(path, pinned);
         } catch (error) {
           throw safeFailure(error);
         }
@@ -531,27 +538,21 @@ export function createPrivateExclusive(
   } catch (error) {
     try {
       try {
-        if (linked && fd !== undefined && target !== undefined) {
+        const pinned = fd;
+        if (linked && pinned !== undefined && target !== undefined) {
           if (parent) {
             if (!stage) throw conflict();
             removeCaptured(
               target,
               join(stage, "rollback"),
-              fstatSync(fd, { bigint: true }),
-              native,
+              fstatSync(pinned, { bigint: true }),
+              { ...native, verifyContents: () => verifyContents(pinned) },
             );
             syncParentDirectory(target);
-          } else {
-            if (!holdsFile(target, fd)) throw conflict();
-            removeDurable(target);
-          }
+          } else removeWindowsOutput(target, pinned);
         }
       } finally {
-        try {
-          closeFile();
-        } finally {
-          clearStage();
-        }
+        clearStage();
       }
     } catch {
       throw incomplete(
