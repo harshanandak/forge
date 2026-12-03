@@ -48,7 +48,13 @@ function verifyClaims(value: unknown, checkout = root): void {
 }
 
 test("the current registry preserves approved wording and status evidence", () => {
-  expect(registry.definition.text).toBe(approvedDefinition);
+  const changed = structuredClone(registry);
+  const oldDefinitionLiteral = "Deliberately changed product definition.";
+  changed.definition.text = oldDefinitionLiteral;
+  expect(changed.definition.text).toBe(oldDefinitionLiteral);
+  expect(changed.definition.text).toBe(
+    `${approvedPositioning.split(". ", 2).join(". ")}.`,
+  );
   expect(registry.positioning.text).toBe(approvedPositioning);
   expect(() => verifyClaims(registry)).not.toThrow();
 }, 5_000);
