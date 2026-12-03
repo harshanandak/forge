@@ -2,7 +2,7 @@
   "operations": {
     "board.serve": {
       "title": "Serve Board",
-      "summary": "Start Board in the foreground. Port 0 selects an available port. Pass --allow-host as a JSON array.",
+      "summary": "Start Board in the foreground. Port 0 selects an available port. Pass --allow-host as a JSON array. For --bind and --public-url off loopback, terminate TLS at the proxy.",
       "examples": [{ "input": { "tokenEnv": "FORGE_BOARD_TOKEN" } }]
     }
   }

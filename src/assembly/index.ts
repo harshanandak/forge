@@ -47,6 +47,7 @@ import {
   quoteDisplayText,
 } from "../contract/display-text.ts";
 import { ForgeFailure, foregroundRequired } from "../contract/failure.ts";
+import { invocationDeadline } from "../core/runtime/deadline.ts";
 import { interfaceSatisfies } from "../contract/version.ts";
 import { decideLease } from "../contract/lease.ts";
 import { bindContext } from "../contract/context.ts";
@@ -2465,6 +2466,26 @@ async function assemble(
             !target.declaration.callers.includes(request.caller)
           )
             throw new ForgeFailure(foregroundRequired);
+          if (
+            target.builtin &&
+            target.blockId === "forge/board" &&
+            target.declaredOp === "board.serve"
+          ) {
+            const { serveBoard } = await import("./board/serve.ts");
+            const { operation } = current.catalog.resolve(request.op);
+            const { timeoutMs } = invocationDeadline(
+              {
+                declared: target.declaration.timeoutMs,
+                configured:
+                  current.document.blocks[operation.instance]
+                    ?.operationTimeouts?.[operation.declaredOp],
+                host: current.document.runtime?.timeoutMs,
+                embedding: undefined,
+              },
+              { now: Date.now },
+            );
+            return serveBoard(root, request, target.inputSchema, timeoutMs);
+          }
           refuse(
             "UNAVAILABLE",
             "Foreground implementation is unavailable in this build.",
