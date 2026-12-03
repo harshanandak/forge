@@ -15,7 +15,7 @@ import { keepLoopGuardRows } from "./thread.ts";
 
 export interface EffectWorker {
   prepare(): void;
-  start(): Promise<void>;
+  start(options?: { readonly retainClaimOnFailure?: boolean }): Promise<void>;
   close(): Promise<void>;
   drain(): Promise<void>;
   waitForSummary(
@@ -465,7 +465,7 @@ export function createEffectWorker(
     else if (!ran) cancelSweep = cancel;
   }
 
-  function start(): Promise<void> {
+  function start({ retainClaimOnFailure = false } = {}): Promise<void> {
     if (stopped || started) return Promise.resolve();
     starting ??= Promise.resolve(draining)
       .then(() => {
@@ -481,7 +481,7 @@ export function createEffectWorker(
       .catch((error: unknown) => {
         refuseSummaryWaiters();
         stopSweep();
-        if (!stopped && !releasePending) {
+        if (!retainClaimOnFailure && !stopped && !releasePending) {
           try {
             releaseOwnership();
           } catch (cleanupError) {
