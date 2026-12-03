@@ -8,7 +8,10 @@ import type {
 import { failure } from "../../surface/result.ts";
 import { record, success } from "../../surface/dispatch.ts";
 import { cloudBinding } from "../cloud-binding.ts";
+import { channelRoutes } from "./channels.ts";
 import { boardRoutes, forgePrincipal, unauthorized } from "./routes.ts";
+import type { BoardStore } from "./store.ts";
+import { temporaryAllows, temporaryCan } from "./temporary-caller.ts";
 import type { BoardCaller } from "./routes.ts";
 
 const bearer = /^[A-Za-z0-9._~+/-]+=*$/;
@@ -41,9 +44,9 @@ function bootstrap(token: string) {
       avatar: null,
       profile: null,
       expiresAt: null,
-      can: {},
+      can: temporaryCan,
     },
-    allows: () => false,
+    allows: temporaryAllows,
   };
   return (headers: Headers) => {
     const value = headers.get("authorization")?.match(/^Bearer ([^ ]+)$/i)?.[1];
@@ -57,6 +60,7 @@ export async function serveBoard(
   request: InvocationRequest,
   inputSchema: JsonSchema,
   timeoutMs: number,
+  store: BoardStore,
 ): Promise<ResultEnvelope> {
   const invalid = (message: string) => failure("INPUT_INVALID", message);
   if (request.dryRun || validateWithSchema(inputSchema, request.input).length)
@@ -115,7 +119,11 @@ export async function serveBoard(
     const { listenBoardHttp } =
       await import("../../adapters/board-http/index.ts");
     const authenticate = bootstrap(token);
-    const handler = boardRoutes(authenticate, url?.href.replace(/\/+$/, ""));
+    const handler = boardRoutes(
+      authenticate,
+      url?.href.replace(/\/+$/, ""),
+      channelRoutes(store),
+    );
     const origin = await listenBoardHttp(port, handler, {
       bind,
       ...(allowHost === undefined ? {} : { hosts: allowHost }),

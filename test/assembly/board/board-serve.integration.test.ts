@@ -8,6 +8,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   writeFileSync,
 } from "node:fs";
 import { request, type IncomingMessage } from "node:http";
@@ -66,15 +67,22 @@ async function withBoard(
   run: (origin: string, setup: ReturnType<typeof fixture>) => Promise<void>,
   args: string[] = [],
   shutdown: NodeJS.Signals = "SIGTERM",
+  checkFiles = expectOnlyConfig,
+  reuse?: ReturnType<typeof fixture>,
+  preload?: string,
 ) {
-  const setup = fixture();
+  const setup = reuse ?? fixture();
   const { root, token, env, argv } = setup;
-  const server = spawn("node", [...argv, ...args], {
-    cwd: root,
-    env,
-    stdio: ["ignore", "pipe", "pipe"],
-    windowsHide: true,
-  });
+  const server = spawn(
+    "node",
+    [...(preload ? ["--import", preload] : []), ...argv, ...args],
+    {
+      cwd: root,
+      env,
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+    },
+  );
   const closed = once(server, "close");
   const lines = createInterface(server.stdout);
   let output = "";
@@ -89,13 +97,13 @@ async function withBoard(
     ]);
     expect(ready?.result?.origin).toMatch(/^http:\/\//);
     await run(ready!.result!.origin, setup);
-    expectOnlyConfig(root);
+    checkFiles(root);
     return ready!.result!.origin;
   } finally {
     lines.close();
     server.kill(shutdown);
     await closed;
-    removeQuietly(root);
+    if (!reuse) removeQuietly(root);
     expect(output.includes(token)).toBe(false);
   }
 }
@@ -105,10 +113,12 @@ async function wire(
   path: string,
   headers?: Record<string, string>,
   method = "GET",
+  requestBody?: string,
 ) {
   const response = await fetch(origin + path, {
     method,
     ...(headers ? { headers } : {}),
+    ...(requestBody === undefined ? {} : { body: requestBody }),
     signal: AbortSignal.timeout(3000),
   });
   const body: unknown = await response.json();
@@ -167,7 +177,7 @@ test(
           actor: "forge:agent:board-bootstrap",
           principal: "forge:agent:board-bootstrap",
           profile: null,
-          can: {},
+          can: { "*": ["read", "post"] },
         },
       ]);
     }),
@@ -189,7 +199,6 @@ test(
           "GET",
           "not_implemented",
           [
-            "/channels",
             "/actors",
             "/messages",
             "/messages/example",
@@ -252,7 +261,6 @@ test(
           "POST",
           "not_implemented",
           [
-            "/channels",
             "/messages",
             "/messages/example/edit",
             "/messages/example/delete",
@@ -319,12 +327,166 @@ test(
 );
 
 test(
+  "Board channels persist, list by canonical path and page beyond a 2048-character path",
+  () =>
+    withBoard(
+      async (origin, { root, token }) => {
+        const headers = {
+          authorization: `Bearer ${token}`,
+          "content-type": "application/json",
+        };
+        const read = (query = "") => wire(origin, `/channels${query}`, headers);
+        const write = (body: string) =>
+          wire(origin, "/channels", headers, "POST", body);
+        expect(await read()).toEqual({
+          status: 200,
+          body: { channels: [], cursor: "0", next: null },
+        });
+        expectOnlyConfig(root);
+        const path = "ops/" + "a".repeat(2044);
+        const channel = { path };
+        for (const body of [
+          '{"path":"Ops/invalid"}',
+          JSON.stringify({ path: path + "a" }),
+          JSON.stringify({ path: "ops", unexpected: true }),
+          "[".repeat(33) + "0" + "]".repeat(33),
+        ])
+          expect((await write(body)).status).toBe(400);
+        expect(
+          (await read(`?after=${encodeURIComponent(path + "a")}`)).status,
+        ).toBe(400);
+        expect((await read(`?after=${"~".repeat(1025)}`)).status).toBe(400);
+        expectOnlyConfig(root);
+
+        for (const name of ["outside", "ops/z"])
+          expect(await write(JSON.stringify({ path: name }))).toMatchObject({
+            status: 201,
+            body: { channel: { path: name }, created: true },
+          });
+        expect(await write(JSON.stringify({ path }))).toEqual({
+          status: 201,
+          body: { channel, created: true },
+        });
+        expect(await write(JSON.stringify({ path }))).toEqual({
+          status: 200,
+          body: { channel, created: false },
+        });
+
+        expect(await read("?prefix=ops%2F&limit=1")).toEqual({
+          status: 200,
+          body: { channels: [channel], cursor: "3", next: path },
+        });
+        expect(
+          await read(
+            `?prefix=ops%2F&limit=1&after=${encodeURIComponent(path)}`,
+          ),
+        ).toEqual({
+          status: 200,
+          body: {
+            channels: [{ path: "ops/z" }],
+            cursor: "3",
+            next: null,
+          },
+        });
+      },
+      [],
+      "SIGTERM",
+      (root) =>
+        expect(readdirSync(join(root, ".forge"))).toContain("state.sqlite"),
+    ),
+  timeout,
+);
+
+const channelRequest = (origin: string, token: string, path?: string) =>
+  wire(
+    origin,
+    "/channels",
+    { authorization: `Bearer ${token}` },
+    path === undefined ? "GET" : "POST",
+    path === undefined ? undefined : JSON.stringify({ path }),
+  );
+
+test(
+  "a first channel POST interrupted during store initialization leaves the store usable",
+  async () => {
+    const setup = fixture();
+    const preload = new URL("./interrupt-store.fixture.mjs", import.meta.url)
+      .href;
+    try {
+      await withBoard(
+        async (origin, { token }) => {
+          await expect(
+            channelRequest(origin, token, "interrupted"),
+          ).rejects.toThrow();
+          expect(await channelRequest(origin, token, "first")).toMatchObject({
+            status: 201,
+            body: { channel: { path: "first" }, created: true },
+          });
+        },
+        [],
+        "SIGTERM",
+        () => {},
+        setup,
+        preload,
+      );
+      await withBoard(
+        async (origin, { token }) => {
+          expect(await channelRequest(origin, token, "second")).toMatchObject({
+            status: 201,
+            body: { channel: { path: "second" }, created: true },
+          });
+          expect(await channelRequest(origin, token)).toMatchObject({
+            status: 200,
+            body: { channels: [{ path: "first" }, { path: "second" }] },
+          });
+        },
+        [],
+        "SIGTERM",
+        () => {},
+        setup,
+      );
+    } finally {
+      removeQuietly(setup.root);
+    }
+  },
+  timeout,
+);
+
+test(
+  "Board refuses reads and writes when the registered project store is missing",
+  () =>
+    withBoard(
+      async (origin, { root, token }) => {
+        expect(await channelRequest(origin, token, "retained")).toMatchObject({
+          body: { created: true },
+        });
+        renameSync(
+          join(root, ".forge/state.sqlite"),
+          join(root, "displaced.sqlite"),
+        );
+        for (const path of [undefined, "replacement"])
+          expect(await channelRequest(origin, token, path)).toMatchObject({
+            status: 503,
+            body: { error: { code: "unavailable" } },
+          });
+        expect(readdirSync(join(root, ".forge"))).not.toContain("state.sqlite");
+      },
+      [],
+      "SIGTERM",
+      () => {},
+    ),
+  timeout,
+);
+
+test(
   "bearer verification precedes deferred, forbidden and unknown routes",
   () =>
     withBoard(async (origin, { token }) => {
       const headers = { authorization: `Bearer ${token}` };
       for (const [path, method] of [
         ["/me", "GET"],
+        ["/channels", "GET"],
+        ["/channels", "POST"],
         ["/tasks", "GET"],
         ["/openapi.json", "GET"],
         ["/avatars/probe", "GET"],
@@ -377,7 +539,7 @@ test(
         body: {
           principal: "forge:agent:board-bootstrap",
           profile: null,
-          can: {},
+          can: { "*": ["read", "post"] },
         },
       });
     }),

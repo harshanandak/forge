@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { channelRoutes } from "../../../src/assembly/board/channels.ts";
 import {
   type BoardCaller,
   boardRoutes,
@@ -69,4 +70,44 @@ test("an authenticated route gets Forge authority and only query, bounded bytes 
       signal,
     }),
   ).toEqual({ status: 200, body: {} });
+}, 1000);
+
+test("a caller narrowed out of either channel permission cannot open the writer", async () => {
+  const create = channelRoutes(() => {
+    throw new Error("Unexpected Board store access.");
+  }).find(({ method }) => method === "POST")!;
+  const actor = { kind: "agent", id: "limited" } as const;
+  const principal = forgePrincipal(actor);
+  for (const excluded of ["read", "post"] as const) {
+    const result = await create.handle(
+      {
+        path: "/channels",
+        query: new URLSearchParams(),
+        body: new TextEncoder().encode('{"path":"ops/private"}'),
+        signal: new AbortController().signal,
+      },
+      {
+        actor,
+        me: {
+          actor: principal,
+          principal,
+          kind: "agent",
+          handle: actor.id,
+          name: "Limited",
+          avatar: null,
+          profile: null,
+          expiresAt: null,
+          can: {},
+        },
+        allows(permission, channel) {
+          expect(channel).toBe("ops/private");
+          return permission !== excluded;
+        },
+      },
+    );
+    expect(result).toMatchObject({
+      status: 403,
+      body: { error: { code: "forbidden" } },
+    });
+  }
 }, 1000);
