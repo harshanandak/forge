@@ -240,6 +240,58 @@ test("retirement refreshes an existing unrelated checkpoint commitment", async (
   }
 });
 
+test.each([1, 256])(
+  "retirement refuses a missing archived ledger row after compaction batch %s",
+  async (batch) => {
+    const { owner, db, close } = await store();
+    try {
+      owner.put(ns, "first", true, actor, { expectRevision: 0 });
+      retire(owner);
+      expect(owner.compact(batch, 0, 0)).toBe(Math.min(batch, 2));
+      owner.put(unrelated, "second", true, actor, { expectRevision: 0 });
+      db.run("DELETE FROM state_retired WHERE namespace=?", [ns]);
+      const before = owner.export();
+
+      expect(() => owner.retireNamespace(unrelated, actor)).toThrow(
+        /checkpoint commitment/i,
+      );
+      expect(owner.export()).toEqual(before);
+    } finally {
+      await close();
+    }
+  },
+);
+
+test("restore rejects payloads on a covered retirement deletion event", async () => {
+  const source = await store();
+  const target = await store();
+  try {
+    source.owner.put(ns, "key", true, actor, { expectRevision: 0 });
+    retire(source.owner);
+    expect(source.owner.checkpoint()).toBe(2);
+    expect(source.owner.compact(1, 0, 0)).toBe(1);
+    expect(source.db.get("SELECT sequence FROM state_events")?.sequence).toBe(
+      2,
+    );
+    source.db.run(
+      "UPDATE state_events SET body=json_set(body,'$.data',?) WHERE namespace=? AND json_extract(body,'$.type')=?",
+      ["retained payload", ns, `${ns}:record.deleted@1`],
+    );
+    target.owner.put(unrelated, "preserved", true, actor, {
+      expectRevision: 0,
+    });
+    const before = target.owner.export();
+
+    expect(() => target.owner.restore(source.owner.export())).toThrow(
+      RestoreConsistencyFailure,
+    );
+    expect(target.owner.export()).toEqual(before);
+  } finally {
+    await target.close();
+    await source.close();
+  }
+});
+
 test.each(["receipt", "lease", "checkpoint"])(
   "retirement refuses %s coverage without changing the store",
   async (guard) => {
