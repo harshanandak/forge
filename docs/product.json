@@ -301,6 +301,50 @@
       "docs": ["hub/README.md"],
       "operations": [],
       "issue": "forge-1901",
+      "plannedOperations": [
+        {
+          "namespace": "hub",
+          "declaredOp": "hello",
+          "cli": null,
+          "mcp": { "name": "hello", "exposure": "tool" }
+        },
+        {
+          "namespace": "hub",
+          "declaredOp": "inbox",
+          "cli": null,
+          "mcp": { "name": "inbox", "exposure": "tool" }
+        },
+        {
+          "namespace": "hub",
+          "declaredOp": "ask",
+          "cli": null,
+          "mcp": { "name": "ask", "exposure": "conditional" }
+        },
+        {
+          "namespace": "hub",
+          "declaredOp": "wait",
+          "cli": null,
+          "mcp": { "name": "wait", "exposure": "tool" }
+        },
+        {
+          "namespace": "hub",
+          "declaredOp": "reply",
+          "cli": null,
+          "mcp": { "name": "reply", "exposure": "conditional" }
+        },
+        {
+          "namespace": "hub",
+          "declaredOp": "report",
+          "cli": null,
+          "mcp": { "name": "report", "exposure": "conditional" }
+        },
+        {
+          "namespace": "hub",
+          "declaredOp": "send",
+          "cli": null,
+          "mcp": { "name": "send", "exposure": "tool" }
+        }
+      ],
       "evidence": { "targetRelease": "R2" }
     },
     {
@@ -745,6 +789,201 @@
         "sourcePaths": ["src/assembly/store-export.ts"],
         "testPaths": ["test/assembly/store-export.test.ts"],
         "supportLimitation": "Outside the supported release."
+      }
+    },
+    {
+      "id": "forge.memory",
+      "title": "Memory and decisions",
+      "summary": "Record and search scoped notes, review proposed changes, and adopt decisions.",
+      "status": "beta",
+      "docs": ["README.md"],
+      "operations": [
+        {
+          "blockId": "forge/memory",
+          "declaredOp": "memory.scope",
+          "cli": "forge memory scope",
+          "mcp": { "exposure": "tool", "name": "memory_scope" }
+        },
+        {
+          "blockId": "forge/memory",
+          "declaredOp": "memory.rules",
+          "cli": "forge memory rules",
+          "mcp": { "exposure": "tool", "name": "memory_rules" }
+        },
+        {
+          "blockId": "forge/memory",
+          "declaredOp": "memory.attach",
+          "cli": "forge memory attach",
+          "mcp": { "exposure": "tool", "name": "memory_attach" }
+        },
+        {
+          "blockId": "forge/memory",
+          "declaredOp": "memory.add",
+          "cli": "forge memory add",
+          "mcp": { "exposure": "tool", "name": "memory_add" }
+        },
+        {
+          "blockId": "forge/memory",
+          "declaredOp": "memory.search",
+          "cli": "forge memory search",
+          "mcp": { "exposure": "tool", "name": "memory_search" }
+        },
+        {
+          "blockId": "forge/memory",
+          "declaredOp": "memory.show",
+          "cli": "forge memory show",
+          "mcp": { "exposure": "tool", "name": "memory_show" }
+        },
+        {
+          "blockId": "forge/memory",
+          "declaredOp": "memory.propose-forget",
+          "cli": "forge memory propose-forget",
+          "mcp": { "exposure": "tool", "name": "memory_propose-forget" }
+        },
+        {
+          "blockId": "forge/memory",
+          "declaredOp": "memory.forget",
+          "cli": "forge memory forget",
+          "mcp": { "exposure": "tool", "name": "memory_forget" }
+        },
+        {
+          "blockId": "forge/memory",
+          "declaredOp": "memory.move",
+          "cli": "forge memory move",
+          "mcp": { "exposure": "tool", "name": "memory_move" }
+        },
+        {
+          "blockId": "forge/memory",
+          "declaredOp": "memory.export",
+          "cli": "forge memory export",
+          "mcp": { "exposure": "tool", "name": "memory_export" }
+        },
+        {
+          "blockId": "forge/memory",
+          "declaredOp": "memory.restore",
+          "cli": "forge memory restore",
+          "mcp": { "exposure": "tool", "name": "memory_restore" }
+        },
+        {
+          "blockId": "forge/memory",
+          "declaredOp": "memory.accept",
+          "cli": "forge memory accept",
+          "mcp": { "exposure": "tool", "name": "memory_accept" }
+        },
+        {
+          "blockId": "forge/memory",
+          "declaredOp": "memory.reject",
+          "cli": "forge memory reject",
+          "mcp": { "exposure": "tool", "name": "memory_reject" }
+        },
+        {
+          "blockId": "forge/memory",
+          "declaredOp": "memory.withdraw",
+          "cli": "forge memory withdraw",
+          "mcp": { "exposure": "tool", "name": "memory_withdraw" }
+        },
+        {
+          "blockId": "forge/memory",
+          "declaredOp": "memory.proposals",
+          "cli": "forge memory proposals",
+          "mcp": { "exposure": "tool", "name": "memory_proposals" }
+        },
+        {
+          "blockId": "forge/memory",
+          "declaredOp": "decision.propose",
+          "cli": "forge decision propose",
+          "mcp": { "exposure": "tool", "name": "decision_propose" }
+        },
+        {
+          "blockId": "forge/memory",
+          "declaredOp": "decision.adopt",
+          "cli": "forge decision adopt",
+          "mcp": { "exposure": "tool", "name": "decision_adopt" }
+        },
+        {
+          "blockId": "forge/memory",
+          "declaredOp": "decision.list",
+          "cli": "forge decision list",
+          "mcp": { "exposure": "tool", "name": "decision_list" }
+        }
+      ],
+      "evidence": {
+        "commit": "1e2d07dd40ddda4a21e8da17bdec3bd360704adf",
+        "sourcePaths": ["src/blocks/memory/index.cts"],
+        "testPaths": ["test/blocks/memory/conflict-check.test.ts"],
+        "supportLimitation": "Outside the supported release."
+      }
+    },
+    {
+      "id": "forge.field-reports",
+      "title": "Field reports",
+      "summary": "Record and inspect device reports, preview shared content, and manage outbound sharing.",
+      "status": "beta",
+      "docs": ["src/blocks/report/README.md"],
+      "operations": [
+        {
+          "blockId": "forge/report",
+          "declaredOp": "report.create",
+          "cli": "forge report create",
+          "mcp": { "exposure": "conditional", "name": "report_create" }
+        },
+        {
+          "blockId": "forge/report",
+          "declaredOp": "report.show",
+          "cli": "forge report show",
+          "mcp": { "exposure": "conditional", "name": "report_show" }
+        },
+        {
+          "blockId": "forge/report",
+          "declaredOp": "report.configure",
+          "cli": "forge report configure",
+          "mcp": { "exposure": "conditional", "name": "report_configure" }
+        },
+        {
+          "blockId": "forge/report",
+          "declaredOp": "report.share",
+          "cli": "forge report share",
+          "mcp": { "exposure": "conditional", "name": "report_share" }
+        },
+        {
+          "blockId": "forge/report",
+          "declaredOp": "report.sharing",
+          "cli": "forge report sharing",
+          "mcp": { "exposure": "conditional", "name": "report_sharing" }
+        },
+        {
+          "blockId": "forge/report",
+          "declaredOp": "report.preview",
+          "cli": "forge report preview",
+          "mcp": { "exposure": "conditional", "name": "report_preview" }
+        }
+      ],
+      "evidence": {
+        "commit": "a791533d1af418a30e2e8b8242f47dbcc0589b71",
+        "sourcePaths": ["src/assembly/report-sharing.ts"],
+        "testPaths": ["test/blocks/report/sharing.integration.test.ts"],
+        "supportLimitation": "Sharing requires attended owner consent. The report block is outside the supported release."
+      }
+    },
+    {
+      "id": "forge.board",
+      "title": "Board foreground command",
+      "summary": "Run the foreground Board command when the Board block is enabled.",
+      "status": "beta",
+      "docs": ["src/blocks/board/README.md"],
+      "operations": [
+        {
+          "blockId": "forge/board",
+          "declaredOp": "board.serve",
+          "cli": "forge board serve",
+          "mcp": { "exposure": "human-only" }
+        }
+      ],
+      "evidence": {
+        "commit": "164fd7b59ec6143a5d203435d56cfcedc0a3f4ef",
+        "sourcePaths": ["src/blocks/board/forge.block.json"],
+        "testPaths": ["test/assembly/command-graph.integration.test.ts"],
+        "supportLimitation": "Opt-in block. The command requires a human caller and is outside the supported release."
       }
     }
   ],
