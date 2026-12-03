@@ -85,7 +85,7 @@ function file(owner: StateOwner, now: number, index = 1, dnt?: string) {
   );
 }
 
-test("revocation conflicts with the first observation admitted during its write", async () => {
+test("revocation clears the first observation admitted just before its write", async () => {
   await withConsent(async (state, owner, device) => {
     const disable = await prepare(state, device, "off");
     const proof = await evidence(state, device, disable);
@@ -99,16 +99,22 @@ test("revocation conflicts with the first observation admitted during its write"
       },
     );
     try {
-      await expect(disable.apply(proof)).rejects.toMatchObject({
-        error: { code: "REVISION_CONFLICT" },
+      await expect(disable.apply(proof)).resolves.toEqual({
+        enabled: false,
+        revision: 2,
       });
-      expect(currentSharing(owner).enabled).toBe(true);
+      expect(intercept).toHaveBeenCalledTimes(1);
+      expect(currentSharing(owner)).toMatchObject({
+        enabled: false,
+        identity: { value: null },
+      });
+      expect(owner.get(SHARING_NAMESPACE, "pending")).toMatchObject({
+        value: null,
+        revision: 2,
+      });
     } finally {
       intercept.mockRestore();
     }
-    const retry = await prepare(state, device, "off");
-    await retry.apply(await evidence(state, device, retry));
-    expect(owner.get(SHARING_NAMESPACE, "pending")?.value).toBeNull();
   });
 });
 
@@ -139,24 +145,25 @@ test("busy timeout changes take no write lock and restore the previous value", a
   }
 });
 
-test("opening a new day preserves the receiver's final eligible day and the seven-day cap", async () => {
+test("opening an eighth day replaces only the oldest day at the seven-day cap", async () => {
   const clock = spyOn(Date, "now").mockReturnValue(start);
   try {
     await withConsent((_state, owner) => {
       for (let age = 0; age < 7; age++) file(owner, start + age * day, age);
+      const first = Math.floor(start / day);
+      expect(
+        sharingSnapshot(owner, undefined, start + 7 * day).days[0]?.day,
+      ).toBe(first);
       file(owner, start + 7 * day, 7, "0");
       const full = sharingSnapshot(owner, undefined, start + 7 * day);
       expect(full.days.map((entry) => entry.day)).toEqual(
-        Array.from(
-          { length: 7 },
-          (_, offset) => Math.floor(start / day) + offset,
-        ),
+        Array.from({ length: 7 }, (_, offset) => first + offset + 1),
       );
       file(owner, start + 8 * day, 8);
       const afterExpiry = sharingSnapshot(owner, undefined, start + 8 * day);
       expect(afterExpiry.days).toHaveLength(7);
-      expect(afterExpiry.days[0]?.day).toBe(Math.floor(start / day) + 1);
-      expect(afterExpiry.days.at(-1)?.day).toBe(Math.floor(start / day) + 8);
+      expect(afterExpiry.days[0]?.day).toBe(first + 2);
+      expect(afterExpiry.days.at(-1)?.day).toBe(first + 8);
     });
   } finally {
     clock.mockRestore();

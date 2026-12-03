@@ -5,7 +5,6 @@ import {
   MAX_COUNT,
   MAX_ROWS,
   publicContext,
-  publicLine,
   type FieldReportRow,
 } from "../../field-reports/src/contract.ts";
 import { redactReport } from "../blocks/report/redact.ts";
@@ -142,11 +141,10 @@ export function observeSharing(
         (expectedRevision !== undefined && revision !== expectedRevision)
       )
         return;
-      const line = publicLine(kind);
-      if (redactReport(line, host.labels) !== line) return;
+      if (redactReport(kind, host.labels) !== kind) return;
       const previous = days.at(-1);
       const closed = days.filter((entry) => eligibleClosedDay(entry.day, day));
-      if (closed.length === MAX_CLOSED_DAYS) return;
+      if (closed.length === MAX_CLOSED_DAYS) closed.shift();
       const rotated = sharingIdentity(day, install);
       const today =
         previous?.day === day

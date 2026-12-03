@@ -44,9 +44,9 @@ export async function open(
   };
 }
 
-export function reportFixture() {
+export function reportFixture(checkout = "report-checkout") {
   const work = realpathSync(mkdtempSync(join(tmpdir(), "forge-report-")));
-  const root = join(work, "report-checkout");
+  const root = join(work, checkout);
   const device = join(work, "device");
   const planted = "Plover Fixture House";
   const home = join(
