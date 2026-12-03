@@ -223,14 +223,14 @@ test("local close rejects a bad receipt and resumes keep-open cleanup without re
         "INPUT_CONFLICT",
       );
       const learned = await good("issue.show", { id });
+      expect(learned.actualFiles).toEqual(["second"]);
       await good("lane.close", input);
       expect(await good("issue.show", { id })).toEqual(learned);
       expect(await call("lane.close", input)).toMatchObject({
-        error: { code: "NOT_FOUND" },
+        error: { code: "CONTEXT_MISSING" },
       });
       expect(removals).toBe(2);
       expect(existsSync(delivery.worktree)).toBe(false);
-      expect(learned.actualFiles).toEqual(["second"]);
     } finally {
       spy.mockRestore();
     }
