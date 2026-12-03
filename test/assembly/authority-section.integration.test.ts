@@ -55,17 +55,20 @@ test("R1 local issue.comment refuses a binding published after writable acquisit
     if (!seed.ok) throw new Error(seed.error.code);
     const { id } = seed.result as { id: string };
     const before = await history(STORE(s));
-    const acquire = LocalState.prototype.acquire;
+    const acquire = Object.getOwnPropertyDescriptor(
+      LocalState.prototype,
+      "acquire",
+    )!.value as LocalState["acquire"];
     const inject = spyOn(LocalState.prototype, "acquire").mockImplementation(
       async function (this: LocalState, write, signal) {
         const lease = await acquire.call(this, write, signal);
         if (write && lease.value) {
           const owner = lease.value;
-          const putNext = owner.putNext;
+          const putNext = owner.putNext.bind(owner);
           owner.putNext = (...args) => {
             if (!existsSync(s.binding))
               writeFileSync(s.binding, JSON.stringify(fx.bindingFor()));
-            return putNext.call(owner, ...args);
+            return putNext(...args);
           };
         }
         return lease;
@@ -196,6 +199,12 @@ for (const linked of [false, true]) {
     try {
       const owner = (await state.open(true))!;
       const before = await history(path);
+      const beforeStatus = git(
+        s.root,
+        "status",
+        "--porcelain",
+        "--untracked-files=all",
+      );
       const put = (key: string) =>
         owner.put(
           "forge/work",
@@ -208,7 +217,12 @@ for (const linked of [false, true]) {
       put("test-before-login");
       expect(raced).toEqual({ code: "UNAVAILABLE", retry: "safe" });
       expect(localEffects).toBe(false);
-      expect(git(s.root, "status", "--porcelain")).toBe("");
+      expect(
+        git(s.root, "status", "--porcelain", "--untracked-files=all"),
+      ).toBe(beforeStatus);
+      expect(git(s.root, "check-ignore", ".forge/authority.lock")).toBe(
+        ".forge/authority.lock",
+      );
       expect(login(s)).toEqual({ binding: "created" });
       const committed = await history(path);
       expect(committed.rows.length).toBe(before.rows.length + 1);
@@ -217,7 +231,7 @@ for (const linked of [false, true]) {
           error: expect.objectContaining({
             code: "UNAVAILABLE",
             retry: "reconcile_first",
-          }),
+          }) as unknown,
         }),
       );
       expect(await history(path)).toEqual(committed);
@@ -273,27 +287,27 @@ for (const failure of ["abort", "throw", "unavailable"] as const) {
     let opens = 0;
     const abort = new AbortController();
     const fault = new Error("injected open failure");
-    const authority = async () => {
+    const authority = () => {
       opens++;
       if (failure === "abort") abort.abort(fault);
-      return {
+      return Promise.resolve({
         enter: () => () => {},
         close: () => {
           closes++;
         },
-      };
+      });
     };
     const store: StorePort = {
-      async open() {
-        if (failure !== "unavailable") throw fault;
-        return {
+      open() {
+        if (failure !== "unavailable") return Promise.reject(fault);
+        return Promise.resolve({
           ok: false,
           unavailable: {
             kind: "unavailable",
             reason: "injected",
             remedy: "retry",
           },
-        };
+        });
       },
     };
     const s = fx.sandbox();

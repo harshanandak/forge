@@ -20,7 +20,7 @@ import type { FilesystemProbe } from "../../../src/adapters/store-sqlite/filesys
 
 setDefaultTimeout(30_000);
 
-type Lock = { enter(check: () => void): () => void; close(): void };
+type Lock = { enter(check: () => unknown): () => void; close(): void };
 type Options = {
   busyTimeout?: number;
   step?: (step: "begin" | "rollback" | "close") => void;
@@ -36,7 +36,10 @@ const built = new URL(
   import.meta.url,
 ).href;
 const busy = {
-  error: expect.objectContaining({ code: "UNAVAILABLE", retry: "safe" }),
+  error: expect.objectContaining({
+    code: "UNAVAILABLE",
+    retry: "safe",
+  }) as unknown,
 };
 async function openLock(root: string, options?: Options) {
   const { openAuthorityLock } = (await import(source).catch(
@@ -112,11 +115,9 @@ for (const mode of ["graceful", "killed"]) {
       });
       const done = once(child, "exit");
       try {
-        const [line] = await once(
-          createInterface({ input: child.stdout }),
-          "line",
-        );
-        expect(line).toBe("held");
+        expect(
+          (await once(createInterface({ input: child.stdout }), "line"))[0],
+        ).toBe("held");
         expect(() => lock.enter(() => {})).toThrow(
           expect.objectContaining(busy),
         );
@@ -254,7 +255,13 @@ for (const mode of ["check", "commit", "body", "poison"] as const) {
         } else expect(run()).toBe("committed");
         expect(closes).toBe(1);
         if (mode === "poison") {
-          const refused = { error: { code: "UNAVAILABLE", retry: "never" } };
+          const refused = {
+            error: expect.objectContaining({
+              code: "UNAVAILABLE",
+              retry: "never",
+              message: expect.stringContaining("Restart Forge") as unknown,
+            }) as unknown,
+          };
           expect(() => other.enter(() => {})).toThrow(
             expect.objectContaining(refused),
           );
@@ -328,7 +335,7 @@ test("writable transactions, get and all enter once each; observer contention sk
     const lock = await openLock(root, { step: (step) => steps.push(step) });
     let checks = 0;
     const options: StoreOpenOptions & { guard: () => () => void } = {
-      path: ":memory:",
+      path: join(root, "state.sqlite"),
       readOnly: false,
       guard: () =>
         lock.enter(() => {
@@ -337,6 +344,14 @@ test("writable transactions, get and all enter once each; observer contention sk
     };
     const result = await createSqliteStore(root).open(options);
     if (!result.ok) throw new Error(result.unavailable.reason);
+    const db = result.handle.value;
+    const pragmas = () => [
+      db.get("PRAGMA journal_mode"),
+      db.get("PRAGMA synchronous"),
+    ];
+    const before = pragmas();
+    expect(before).toEqual([{ journal_mode: "delete" }, { synchronous: 2n }]);
+    checks = 0;
     const child = spawn(process.execPath, argv(root, "wait"), {
       windowsHide: true,
     });
@@ -345,7 +360,6 @@ test("writable transactions, get and all enter once each; observer contention sk
       expect(
         (await once(createInterface({ input: child.stdout }), "line"))[0],
       ).toBe("held");
-      const db = result.handle.value;
       const start = performance.now();
       expect(() => db.withoutBusyWait!(() => db.get("SELECT 1"))).toThrow(
         expect.objectContaining(busy),
@@ -362,6 +376,7 @@ test("writable transactions, get and all enter once each; observer contention sk
       db.all("SELECT 1");
       expect(checks).toBe(3);
       expect(steps.filter((step) => step === "begin")).toHaveLength(3);
+      expect(pragmas()).toEqual(before);
     } finally {
       child.kill();
       await done;
