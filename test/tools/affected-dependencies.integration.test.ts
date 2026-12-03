@@ -633,3 +633,49 @@ test("selects the full suite for shared configuration even when aliases have con
     expect(selectAffectedSourceFiles(files, [config], graph)).toEqual(files);
   }
 }, 10_000);
+
+test("indirect module loader use forces full source selection", async () => {
+  const { selectAffectedSourceFiles } =
+    await import("../../tools/ci/affected-selection.ts");
+  const dependency = "src/value.cjs";
+  const indirect = "test/indirect.test.ts";
+  const direct = "test/direct.test.ts";
+  const files = [indirect, direct];
+  const snapshot = (expression: string) =>
+    tree({
+      [dependency]: "module.exports = 1;",
+      [indirect]: expression,
+      [direct]:
+        'require("../src/value.cjs"); require.resolve("../src/value.cjs");',
+    });
+  const clean = await inventoryDependencies(
+    noConsumers,
+    snapshot("export {};"),
+  );
+  expect(clean.uncertainties).toEqual([]);
+  expect(selectAffectedSourceFiles(files, [dependency], clean)).toEqual([
+    direct,
+  ]);
+  for (const expression of [
+    'require.call(null, "../src/value.cjs");',
+    'require.apply(null, ["../src/value.cjs"]);',
+    'require.bind(null)("../src/value.cjs");',
+    'Reflect.apply(require, null, ["../src/value.cjs"]);',
+    'module.require.call(module, "../src/value.cjs");',
+    "const method = require[process.argv[2]];",
+    "const resolver = import.meta.resolve.bind(null);",
+  ]) {
+    const graph = await inventoryDependencies(
+      noConsumers,
+      snapshot(expression),
+    );
+    expect(selectAffectedSourceFiles(files, [dependency], graph)).toEqual(
+      files,
+    );
+    expect(graph.uncertainties, expression).toContainEqual({
+      tree: "tested",
+      file: indirect,
+      reason: "unsupported-loader",
+    });
+  }
+}, 10_000);
