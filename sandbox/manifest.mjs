@@ -72,7 +72,14 @@ export function loadManifest(path) {
     names.length > 0 &&
     names.every((name) => textMatches(name, namePattern)) &&
     new Set(names).size === names.length &&
-    closedObject(repo, ["url", "dir", "cloneAt"]) &&
+    closedObject(repo, [
+      "url",
+      "dir",
+      "cloneAt",
+      ...(Object.hasOwn(repo ?? {}, "commit") ? ["commit"] : []),
+    ]) &&
+    (!Object.hasOwn(repo, "commit") ||
+      textMatches(repo.commit, /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/)) &&
     textMatches(repo.url, repoPattern) &&
     absolutePath(repo.dir) &&
     (repo.cloneAt === "image" || repo.cloneAt === "boot") &&

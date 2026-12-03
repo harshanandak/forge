@@ -1,4 +1,4 @@
-import { readdirSync, realpathSync, statSync } from "node:fs";
+import { readdirSync, realpathSync } from "node:fs";
 import { recordFinding } from "./findings.mjs";
 import { readPath, trustedPath } from "./io.mjs";
 import { absolutePath } from "./manifest.mjs";
@@ -51,7 +51,7 @@ export function scanState(manifest, env, findings, systemRuntime) {
     });
   }
   scanPath("[checkout]", () => {
-    const checkout = readPath(manifest.repo.dir, statSync);
+    const checkout = readPath(manifest.repo.dir.replace(/\/+$/, "") || "/");
     if (checkout?.isDirectory()) {
       for (const file of [".env", ".env.local", ".forge-sandbox"])
         state(manifest.repo.dir + "/" + file, "[checkout]/" + file);

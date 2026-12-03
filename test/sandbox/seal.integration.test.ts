@@ -40,7 +40,7 @@ function builtLauncher(box: ReturnType<typeof fixture>, before = "") {
 function seal(box: ReturnType<typeof fixture>, env = {}, setup = "") {
   const boot =
     shim +
-    `const roots = ["/etc/environment", "/etc/profile", "/etc/bash.bashrc",
+    `const roots = ["/etc/environment", "/etc/profile", "/etc/bash.bashrc", "/etc/gitconfig", "/usr/local/etc/gitconfig",
     "/etc/profile.d", "/etc/environment.d", "/run/environment.d",
     "/usr/local/lib/environment.d", "/usr/lib/environment.d"];
     const mapped=p=>typeof p==="string"&&roots.some(root=>p===root||p.startsWith(root+"/"));
@@ -134,6 +134,247 @@ linux("seal accepts a guarded checkout with separate Git metadata", () => {
   writeFileSync(box.common, "gitdir: " + metadata + "\n");
   expect(seal(box)).toEqual({ status: 0, output: { ok: true, sealed: true } });
   expect(readdirSync(box.home)).toEqual([]);
+});
+
+linux("seal refuses a checkout with no reviewed commit", () => {
+  const box = cloneFixture();
+  const { url, dir, cloneAt } = box.manifest.repo;
+  writeFileSync(
+    box.manifestPath,
+    JSON.stringify({ ...box.manifest, repo: { url, dir, cloneAt } }),
+  );
+  const invoked = recordProbe(box);
+  refusal(box, "git:COMMIT_MISMATCH", "[checkout]");
+  expect(existsSync(invoked)).toBe(false);
+});
+
+linux("seal refuses changes to the reviewed tree and another HEAD", () => {
+  const box = cloneFixture();
+  const invoked = recordProbe(box);
+  writeFileSync(join(box.repo, "untracked"), marker);
+  refusal(box, "git:CHECKOUT_DIRTY", "[checkout]");
+  box.git(box.repo, "add", "untracked");
+  refusal(box, "git:CHECKOUT_DIRTY", "[checkout]");
+  box.git(
+    box.repo,
+    "-c",
+    "user.name=Test",
+    "-c",
+    "user.email=test@example.test",
+    "commit",
+    "-m",
+    "Move HEAD",
+  );
+  refusal(box, "git:COMMIT_MISMATCH", "[checkout]");
+  expect(existsSync(invoked)).toBe(false);
+});
+
+linux("seal refuses Git inspection warnings", () => {
+  const box = cloneFixture();
+  recordProbe(box);
+  for (const operation of ["status", "rev-parse"]) {
+    const setup = `import child from "node:child_process"; import {syncBuiltinESMExports} from "node:module";
+      const spawn=child.spawnSync; child.spawnSync=(name,args,options)=>{const result=spawn(name,args,options);
+      if(name==="git"&&args.includes(${JSON.stringify(operation)})) result.stderr=Buffer.from("fixture warning");
+      return result;}; syncBuiltinESMExports();`;
+    refusal(box, "git:UNINSPECTABLE", "[checkout]", {}, setup);
+  }
+});
+
+linux("seal refuses Git settings that can hide checkout changes", () => {
+  for (const [key, value] of [
+    ["core.filemode", "false"],
+    ["core.ignorecase", "true"],
+  ] as const) {
+    const box = cloneFixture();
+    recordProbe(box);
+    box.git(box.repo, "config", key, value);
+    refusal(box, "git:config", "[git common dir]/config");
+    box.git(
+      box.repo,
+      "config",
+      "--add",
+      key,
+      value === "true" ? "false" : "true",
+    );
+    refusal(box, "git:config", "[git common dir]/config");
+  }
+});
+
+linux(
+  "seal accepts the Git configuration written by a fresh default clone",
+  () => {
+    const box = cloneFixture();
+    expect(box.git(box.repo, "config", "--get", "core.filemode")).toBe("true");
+    builtLauncher(box);
+    expect(seal(box)).toEqual({
+      status: 0,
+      output: { ok: true, sealed: true },
+    });
+  },
+);
+
+linux("seal refuses Git config files writable by another user", () => {
+  for (const [file, label] of [
+    [".git/config", "[git common dir]/config"],
+    [".git/config.worktree", "[git common dir]/config.worktree"],
+  ] as const) {
+    const box = cloneFixture();
+    const invoked = recordProbe(box);
+    const path = join(box.repo, file);
+    if (!existsSync(path)) writeFileSync(path, "");
+    chmodSync(path, 0o664);
+    refusal(box, "git:config-untrusted", label);
+    expect(existsSync(invoked)).toBe(false);
+  }
+});
+
+linux("seal refuses Git replacement refs even when they are packed", () => {
+  const box = cloneFixture();
+  recordProbe(box);
+  const head = box.git(box.repo, "rev-parse", "HEAD");
+  const tree = box.git(box.repo, "rev-parse", "HEAD^{tree}");
+  const replacement = box.git(
+    box.repo,
+    "-c",
+    "user.name=Test",
+    "-c",
+    "user.email=test@example.test",
+    "commit-tree",
+    tree,
+    "-m",
+    "Replacement fixture",
+  );
+  box.git(box.repo, "update-ref", "refs/replace/" + head, replacement);
+  box.git(box.repo, "pack-refs", "--all");
+  refusal(box, "git:replace-refs", "[checkout]");
+});
+
+linux("seal refuses submodule markers in the tree and Git metadata", () => {
+  for (const file of [".gitmodules", ".git/modules/fixture/config"]) {
+    const box = cloneFixture();
+    recordProbe(box);
+    if (file === ".gitmodules") writeFileSync(join(box.repo, file), "");
+    else {
+      mkdirSync(join(box.common, "modules", "fixture"), { recursive: true });
+      writeFileSync(join(box.repo, file), "");
+    }
+    refusal(box, "git:submodules", "[checkout]");
+  }
+});
+
+linux("seal refuses a committed gitlink without submodule metadata", () => {
+  const box = cloneFixture();
+  const invoked = recordProbe(box);
+  const target = box.git(box.repo, "rev-parse", "HEAD");
+  box.git(
+    box.repo,
+    "update-index",
+    "--add",
+    "--cacheinfo",
+    "160000," + target + ",nested",
+  );
+  box.git(
+    box.repo,
+    "-c",
+    "user.name=Test",
+    "-c",
+    "user.email=test@example.test",
+    "commit",
+    "-m",
+    "Gitlink fixture",
+  );
+  mkdirSync(join(box.repo, "nested"));
+  box.manifest.repo.commit = box.git(box.repo, "rev-parse", "HEAD");
+  writeFileSync(box.manifestPath, JSON.stringify(box.manifest));
+  refusal(box, "git:submodules", "[checkout]");
+  expect(existsSync(invoked)).toBe(false);
+});
+
+linux(
+  "seal refuses a dangling checkout symlink in boot and image modes",
+  () => {
+    const box = fixture();
+    symlinkSync(join(box.dir, "missing"), box.repo);
+    for (const cloneAt of ["boot", "image"]) {
+      box.manifest.repo.cloneAt = cloneAt;
+      writeFileSync(box.manifestPath, JSON.stringify(box.manifest));
+      refusal(box, "sandbox:checkout", "[checkout]");
+    }
+    box.manifest.repo.cloneAt = "boot";
+    box.manifest.repo.dir += "/";
+    writeFileSync(box.manifestPath, JSON.stringify(box.manifest));
+    refusal(box, "sandbox:checkout", "[checkout]");
+  },
+);
+
+linux("seal refuses NUL bytes in startup text", () => {
+  const box = fixture();
+  mkdirSync(join(box.dir, "etc"));
+  writeFileSync(join(box.dir, "etc", "environment"), "LANG=C\0\n");
+  refusal(box, "sandbox:environment-uninspectable", "[persistent environment]");
+});
+
+linux("seal refuses when the Git index can conceal modified files", () => {
+  const box = cloneFixture();
+  const invoked = recordProbe(box);
+  const file = ".forge/config.yaml";
+  box.git(box.repo, "update-index", "--assume-unchanged", file);
+  writeFileSync(join(box.repo, file), marker);
+  refusal(box, "git:CHECKOUT_DIRTY", "[checkout]");
+  expect(existsSync(invoked)).toBe(false);
+});
+
+linux(
+  "seal propagates Git account files, include markers and config sidecars as refusals",
+  () => {
+    for (const [file, contents, kind, label] of [
+      [
+        "forge/accounts.applied.json",
+        "{}",
+        "forge:account-file",
+        "/forge/accounts.applied.json",
+      ],
+      [
+        "config.worktree",
+        "# forge accounts owned include\n",
+        "forge:account-include",
+        "/config.worktree",
+      ],
+      ["config.lock", "", "git:config-sidecar", ""],
+    ] as const) {
+      const box = cloneFixture();
+      const invoked = recordProbe(box);
+      if (file.startsWith("forge/")) mkdirSync(join(box.common, "forge"));
+      writeFileSync(join(box.common, file), contents);
+      refusal(box, kind, "[git common dir]" + label);
+      expect(existsSync(invoked)).toBe(false);
+    }
+  },
+);
+
+linux("seal refuses a writable sibling Git directory without config", () => {
+  const box = cloneFixture();
+  const invoked = recordProbe(box);
+  box.git(box.repo, "worktree", "add", "--detach", join(box.dir, "sibling"));
+  const store = join(box.common, "worktrees", "sibling");
+  expect(existsSync(join(store, "config"))).toBe(false);
+  expect(existsSync(join(store, "config.worktree"))).toBe(false);
+  chmodSync(store, 0o775);
+  refusal(box, "git:UNINSPECTABLE", "[checkout]");
+  expect(existsSync(invoked)).toBe(false);
+});
+
+linux("seal refuses unmanaged configuration in a sibling worktree", () => {
+  const box = cloneFixture();
+  box.git(box.repo, "worktree", "add", "--detach", join(box.dir, "sibling"));
+  writeFileSync(
+    join(box.common, "worktrees", "sibling", "config"),
+    "[credential]\n helper = store\n",
+  );
+  const invoked = recordProbe(box);
+  refusal(box, "git:config", "[git worktrees]/config");
+  expect(existsSync(invoked)).toBe(false);
 });
 
 linux("seal refuses external Git stores with untrusted path components", () => {
@@ -270,7 +511,7 @@ linux(
     symlinkSync(box.repo, alias);
     box.manifest.repo.dir = alias;
     writeFileSync(box.manifestPath, JSON.stringify(box.manifest));
-    refusal(box, "git:UNINSPECTABLE", "[checkout]");
+    refusal(box, "sandbox:checkout", "[checkout]");
     expect(existsSync(invoked)).toBe(false);
     box.manifest.repo.dir = box.repo;
     writeFileSync(box.manifestPath, JSON.stringify(box.manifest));
@@ -311,17 +552,32 @@ linux(
   },
 );
 
-linux("seal labels an invalid UTF-8 Git pointer", () => {
+linux("seal refuses an invalid UTF-8 Git pointer", () => {
   const box = cloneFixture();
   renameSync(box.common, join(box.dir, "metadata"));
   writeFileSync(
     box.common,
     Buffer.concat([Buffer.from("gitdir: /"), Buffer.from([255])]),
   );
-  expect(seal(box)).toEqual({
-    status: 40,
-    output: { ok: false, code: "SANDBOX_TEXT_INVALID" },
-  });
+  refusal(box, "git:TEXT_INVALID", "[checkout]");
+});
+
+linux("seal refuses saved system Git configuration", () => {
+  const box = cloneFixture();
+  const file = join(box.dir, "system-git-config");
+  writeFileSync(file, "[credential]\n helper = store\n");
+  const invoked = recordProbe(box);
+  const setup =
+    shim +
+    `const at=p=>p==="/etc/gitconfig"?${JSON.stringify(file)}:p;
+  const system=new Set();
+  const open=fs.openSync; fs.openSync=(p,...args)=>{const fd=open(at(p),...args);if(p==="/etc/gitconfig")system.add(fd);return fd;};
+  const close=fs.closeSync; fs.closeSync=fd=>{system.delete(fd);return close(fd);};
+  const fstat=fs.fstatSync; fs.fstatSync=(fd,...args)=>{const stat=fstat(fd,...args);if(system.has(fd))stat.uid=0;return stat;};
+  const lstat=fs.lstatSync; fs.lstatSync=(p,...args)=>{const stat=lstat(at(p),...args);if(p==="/etc/gitconfig")stat.uid=0;return stat;};
+  syncBuiltinESMExports();`;
+  refusal(box, "git:config", "[system git]/gitconfig", {}, setup);
+  expect(existsSync(invoked)).toBe(false);
 });
 
 linux(

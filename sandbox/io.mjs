@@ -68,8 +68,11 @@ export function readBytes(path, allows) {
   }
 }
 
-export const decodeText = (bytes) =>
-  new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+export function decodeText(bytes) {
+  const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  if (text.includes("\0")) throw new Error("NUL in inspected text");
+  return text;
+}
 export const readText = (path, allows) => decodeText(readBytes(path, allows));
 
 export function withPinnedDirectory(directory, inspect, allows) {

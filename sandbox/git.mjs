@@ -1,9 +1,9 @@
 import { lstatSync, readdirSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
-import { command } from "./command.mjs";
+import { command, systemEnvironment } from "./command.mjs";
 import { recordFinding } from "./findings.mjs";
 import * as io from "./io.mjs";
-import { repoPattern } from "./manifest.mjs";
+import { absolutePath, repoPattern } from "./manifest.mjs";
 
 const MARK = "# forge accounts owned include";
 const OWNED = "forge/accounts.gitconfig";
@@ -53,10 +53,14 @@ function gitLayout(repo, owner) {
 }
 
 const booleanSetting =
-  /^(?:core\.(?:filemode|logallrefupdates|ignorecase|symlinks|precomposeunicode)|extensions\.worktreeconfig)$/;
+  /^(?:core\.(?:logallrefupdates|symlinks|precomposeunicode)|extensions\.worktreeconfig)$/;
+const gitFailed = (result) =>
+  result.error || result.status !== 0 || result.stderr?.length;
 function allowedSetting(key, value) {
   if (key === "core.repositoryformatversion") return /^[01]$/.test(value);
-  if (key === "core.bare") return value === "false";
+  if (key === "core.bare" || key === "core.ignorecase")
+    return value === "false";
+  if (key === "core.filemode") return value === "true";
   if (booleanSetting.test(key)) return /^(true|false)$/.test(value);
   if (key === "remote.origin.url") return repoPattern.test(value);
   if (key === "remote.origin.fetch")
@@ -65,11 +69,14 @@ function allowedSetting(key, value) {
   return /^branch\..+\.merge$/.test(key) && /^refs\/heads\/\S+$/.test(value);
 }
 
-function scanConfig(store, name, label, findings) {
+function scanConfig(store, name, label, findings, owner, optional = true) {
   const file = join(store, name);
   const path = label + "/" + name;
-  if (name === "config.worktree" && !io.readPath(file)) return;
-  const config = io.readText(file);
+  const entry = io.readPath(file);
+  if (!entry && optional) return;
+  if (!entry?.isFile() || !io.trustedDirectPath(file, entry, owner))
+    return recordFinding(findings, "git:config-untrusted", path);
+  const config = io.readText(file, (stat) => io.trusted(stat, owner));
   if (config.includes(MARK))
     return recordFinding(findings, "forge:account-include", path);
   const result = command(
@@ -82,35 +89,53 @@ function scanConfig(store, name, label, findings) {
     return at < 0 || !allowedSetting(row.slice(0, at), row.slice(at + 1));
   };
   if (
-    result.status !== 0 ||
+    gitFailed(result) ||
     result.stdout.split("\0").filter(Boolean).some(forbidden)
   )
     recordFinding(findings, "git:config", path);
 }
 
-export function scanGit({ gitDir, common }, findings) {
+export function scanSystemGit(findings) {
+  const result = command("git", ["var", "GIT_CONFIG_SYSTEM"], {
+    cwd: "/",
+    env: { ...systemEnvironment, GIT_CONFIG_NOSYSTEM: "0" },
+  });
+  const path = result.stdout?.replace(/\n$/, "");
+  if (gitFailed(result) || !absolutePath(path))
+    throw new Error("Unknown system Git config");
+  for (const file of new Set(["/etc/gitconfig", path]))
+    scanConfig(dirname(file), basename(file), "[system git]", findings, 0);
+}
+
+export function scanGit({ gitDir, common, owner }, findings) {
+  const requireTrustedStore = (path, entry = io.readPath(path)) => {
+    if (!entry?.isDirectory() || !io.trustedDirectPath(path, entry, owner))
+      throw new Error("Untrusted Git metadata directory");
+  };
+  const stores = new Set([common, gitDir]);
+  for (const store of stores) requireTrustedStore(store);
+  const worktrees = join(common, "worktrees");
+  const siblings = io.readPath(worktrees);
+  if (siblings) {
+    requireTrustedStore(worktrees, siblings);
+    for (const name of readdirSync(worktrees)) {
+      const store = join(worktrees, name);
+      requireTrustedStore(store);
+      stores.add(store);
+    }
+  }
   for (const file of accountPaths)
     if (io.readPath(join(common, file)))
       recordFinding(findings, "forge:account-file", "[git common dir]/" + file);
-  scanConfig(common, "config", "[git common dir]", findings);
-  const stores = new Set([common, gitDir]);
-  const worktrees = join(common, "worktrees");
-  const siblings = io.readPath(worktrees);
-  if (siblings && !siblings.isDirectory())
-    throw new Error("Invalid Git worktree directory");
-  for (const item of siblings
-    ? readdirSync(worktrees, { withFileTypes: true })
-    : []) {
-    if (!item.isDirectory()) throw new Error("Invalid Git worktree entry");
-    stores.add(join(worktrees, item.name));
-  }
+  scanConfig(common, "config", "[git common dir]", findings, owner, false);
   for (const store of stores) {
     const label = store === common ? "[git common dir]" : "[git worktrees]";
     const sidecars = readdirSync(store).filter((name) =>
       /^config(?!$|\.worktree$)/.test(name),
     );
     recordFinding(findings, "git:config-sidecar", label, sidecars.length);
-    scanConfig(store, "config.worktree", label, findings);
+    if (store !== common) scanConfig(store, "config", label, findings, owner);
+    scanConfig(store, "config.worktree", label, findings, owner);
   }
 }
 
@@ -132,22 +157,97 @@ export function inspectGit(repo, identity, findings) {
   if (!entry) return undefined;
   if (!entry.isDirectory() || !io.trustedDirectPath(repo, entry))
     throw new Error("Untrusted checkout");
-  const layout = gitLayout(repo, entry.uid);
+  const layout = { ...gitLayout(repo, entry.uid), owner: entry.uid };
   scanGit(layout, findings);
   if (findings.length) return undefined;
+
+  const hasModules = (store) => {
+    const path = join(store, "modules");
+    const entry = io.readPath(path);
+    return entry && (!entry.isDirectory() || readdirSync(path).length > 0);
+  };
+  if (
+    io.readPath(join(repo, ".gitmodules")) ||
+    hasModules(layout.gitDir) ||
+    hasModules(layout.common)
+  ) {
+    recordFinding(findings, "git:submodules", "[checkout]");
+    return undefined;
+  }
 
   const { uid, gid } = identity;
   const dropRoot = process.getuid() === 0 && uid > 0 && entry.uid === uid;
   const runAs = dropRoot ? { uid, gid } : undefined;
-  const pathQuery =
-    "rev-parse --path-format=absolute --absolute-git-dir --git-common-dir";
-  const args = pathQuery.split(" ");
-  if (runAs) args.unshift("-c", "safe.directory=" + repo);
-  const result = command("git", args, { cwd: repo, encoding: "buffer" });
+  const safe = runAs ? ["-c", "safe.directory=" + repo] : [];
+  const git = (args) =>
+    command("git", [...safe, ...args], { cwd: repo, encoding: "buffer" });
+  const paths = git([
+    "rev-parse",
+    "--path-format=absolute",
+    "--absolute-git-dir",
+    "--git-common-dir",
+  ]);
   if (
-    result.status !== 0 ||
-    io.decodeText(result.stdout) !== `${layout.gitDir}\n${layout.common}\n`
+    gitFailed(paths) ||
+    io.decodeText(paths.stdout) !== `${layout.gitDir}\n${layout.common}\n`
   )
     throw new Error("Unverified Git layout");
-  return { repo, layout, runAs };
+  const head = git([
+    "rev-parse",
+    "--verify",
+    "--end-of-options",
+    "HEAD^{commit}",
+  ]);
+  if (gitFailed(head)) throw new Error("Unverified Git HEAD");
+  const commit = io.decodeText(head.stdout).replace(/\n$/, "");
+  return { repo, layout, runAs, commit };
+}
+
+export function verifyCheckout(
+  { repo, layout, runAs, commit },
+  expected,
+  findings,
+) {
+  if (commit !== expected)
+    return recordFinding(findings, "git:COMMIT_MISMATCH", "[checkout]");
+  const git = (args) =>
+    command("git", args, {
+      ...runAs,
+      cwd: repo,
+      env: {
+        ...systemEnvironment,
+        GIT_DIR: layout.gitDir,
+        GIT_COMMON_DIR: layout.common,
+        GIT_WORK_TREE: repo,
+      },
+    });
+  const replacements = git([
+    "for-each-ref",
+    "--format=%(refname)",
+    "refs/replace",
+  ]);
+  if (gitFailed(replacements))
+    throw new Error("Unverified Git replacement refs");
+  if (replacements.stdout)
+    return recordFinding(findings, "git:replace-refs", "[checkout]");
+  const index = git(["ls-files", "-v", "--stage", "-z"]);
+  const tree = git(["ls-tree", "-r", "-z", commit]);
+  if (gitFailed(index) || gitFailed(tree))
+    throw new Error("Unverified Git tree or index");
+  const indexEntries = index.stdout.split("\0");
+  if (
+    indexEntries.some((entry) => /^. 160000 /.test(entry)) ||
+    tree.stdout.split("\0").some((entry) => entry.startsWith("160000 "))
+  )
+    return recordFinding(findings, "git:submodules", "[checkout]");
+  const status = git([
+    "status",
+    "--porcelain",
+    "--ignored",
+    "--untracked-files=all",
+    "--ignore-submodules=none",
+  ]);
+  if (gitFailed(status)) throw new Error("Unverified Git checkout");
+  if (status.stdout || indexEntries.some((entry) => /^[a-zS] /.test(entry)))
+    recordFinding(findings, "git:CHECKOUT_DIRTY", "[checkout]");
 }
