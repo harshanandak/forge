@@ -494,6 +494,7 @@ function inspectExisting(
   verify: (db: SqlDatabase) => void,
   fs: DirectorySyncPort | undefined,
   pinned: number,
+  allowCopy = true,
 ): string {
   const before = inspectionStamp(path);
   const assertStable = () => {
@@ -537,6 +538,8 @@ function inspectExisting(
     return before;
   }
 
+  if (!allowCopy)
+    throw new StoreRestoringError("Store changed; reopen required");
   const directory = makePrivateTempDirectory(
     join(tmpdir(), ".forge-inspect-"),
     fs,
@@ -685,6 +688,7 @@ export function createSqliteStore(
           verify;
         inspecting = Boolean(needsInspection);
         let inspected: string | undefined;
+        let revalidated = false;
         const assertInspectionTarget = (): number => {
           if (pinned === undefined || !expectedIdentity)
             throw new Error("Store identity could not be pinned");
@@ -699,13 +703,28 @@ export function createSqliteStore(
             pin.dev !== current.dev ||
             pin.ino !== current.ino
           )
-            throw new Error(
+            throw new StoreRestoringError(
               "Store identity changed before opening; reopen required",
             );
-          if (inspected !== undefined && inspectionStamp(path) !== inspected)
-            throw new StoreRestoringError(
+          if (inspected !== undefined && inspectionStamp(path) !== inspected) {
+            const changed = new StoreRestoringError(
               "Store changed after inspection; reopen required",
             );
+            if (revalidated || !verify) throw changed;
+            try {
+              inspected = inspectExisting(
+                path,
+                connect,
+                verify,
+                hooks.fs,
+                pinned,
+                false,
+              );
+              revalidated = true;
+            } catch {
+              throw changed;
+            }
+          }
           if (expectedIdentity.size === 0n || current.size === 0n)
             throw new StoreRestoringError(
               "Existing store is empty; explicit initialization required",
