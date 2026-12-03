@@ -1,0 +1,13 @@
+{
+  "type": "object",
+  "properties": {
+    "name": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$"
+    },
+    "kind": { "type": "string", "enum": ["agent", "person"] },
+    "out": { "type": "string", "minLength": 1 }
+  },
+  "required": ["name", "kind", "out"],
+  "additionalProperties": false
+}

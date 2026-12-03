@@ -1,0 +1,11 @@
+{
+  "type": "object",
+  "properties": {
+    "tokens": {
+      "type": "array",
+      "items": { "$ref": "token-create-output.json#/$defs/token" }
+    }
+  },
+  "required": ["tokens"],
+  "additionalProperties": false
+}

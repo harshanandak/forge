@@ -39,14 +39,13 @@ function projectFixture(root: string) {
       join(settings, "config.yaml"),
       JSON.stringify({
         schemaVersion: "forge.config/1",
-        blocks: enabled
-          ? {
-              board: {
-                source: { builtin: "forge/board" },
-                rename: { board: noun },
-              },
-            }
-          : {},
+        blocks: {
+          board: {
+            source: { builtin: "forge/board" },
+            enabled,
+            rename: { board: noun },
+          },
+        },
       }),
     );
   configure(true);

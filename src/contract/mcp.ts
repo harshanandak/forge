@@ -86,6 +86,11 @@ export function cliOperation(
   return [entry.op.split(".")[0], ...words.slice(1)].join(".");
 }
 
+export const isBoardTokenCandidate = (entry: McpCandidate): boolean =>
+  entry.builtin === true &&
+  entry.blockId === "forge/board" &&
+  /^board\.token-(create|list|revoke)$/.test(entry.declaredOp ?? "");
+
 export function mcpObjectInput(
   schema: SchemaObject,
 ): SchemaObject & { readonly type: "object" } {
