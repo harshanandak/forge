@@ -381,3 +381,87 @@ test("verification preserves the explicit initialization instruction for an empt
     rmSync(root, { recursive: true, force: true });
   }
 }, 30_000);
+
+for (const drift of ["own", "foreign", "replaced"] as const)
+  test(`authority revalidation ${drift === "own" ? "admits" : "refuses"} ${drift} store drift without a copy`, async () => {
+    const root = mkdtempSync(join(tmpdir(), "forge-inspection-revalidate-"));
+    const path = join(root, "state.sqlite");
+    const replacement = join(root, "replacement.sqlite");
+    let inAuthority = false;
+    let copiedUnderAuthority = false;
+    let verified = 0;
+    let afterWrite: Buffer | undefined;
+    try {
+      for (const name of [path, replacement]) {
+        writeFileSync(name, "");
+        const seed = api.connect(name, false);
+        try {
+          seed.exec(
+            "CREATE TABLE identity (project TEXT, store TEXT, payload TEXT); INSERT INTO identity VALUES ('own', 'same', 'before')",
+          );
+        } finally {
+          seed.close();
+        }
+      }
+      const result = await createSqliteStore(root, {
+        fs: {
+          platform: "linux",
+          openSync: () => 123,
+          fsyncSync() {},
+          closeSync() {},
+          renameSync() {},
+          security: {
+            directory(_name, created) {
+              if (inAuthority && created) copiedUnderAuthority = true;
+            },
+            file() {},
+          },
+        },
+      }).open({
+        path,
+        readOnly: false,
+        guard() {
+          inAuthority = true;
+          if (drift === "replaced") {
+            renameSync(path, path + ".previous");
+            renameSync(replacement, path);
+          } else {
+            const writer = api.connect(path, false);
+            try {
+              writer.exec(
+                drift === "own"
+                  ? "UPDATE identity SET payload='after'"
+                  : "UPDATE identity SET project='foreign'",
+              );
+            } finally {
+              writer.close();
+            }
+          }
+          afterWrite = readFileSync(path);
+          return () => {
+            inAuthority = false;
+          };
+        },
+        verifyExisting(db) {
+          verified++;
+          const identity = db.get("SELECT project, store FROM identity");
+          if (identity?.project !== "own" || identity.store !== "same")
+            throw new ForgeFailure({
+              code: "PROJECT_ID_CONFLICT",
+              message: "foreign identity",
+              retry: "never",
+            });
+        },
+      });
+      if (result.ok) await result.handle.close();
+      expect(result.ok).toBe(drift === "own");
+      if (!result.ok)
+        expect(result.unavailable.reason).toContain("StoreRestoringError");
+      if (drift === "own") expect(verified).toBe(2);
+      expect(copiedUnderAuthority).toBe(false);
+      expect(inAuthority).toBe(false);
+      expect(readFileSync(path)).toEqual(afterWrite);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 30_000);
