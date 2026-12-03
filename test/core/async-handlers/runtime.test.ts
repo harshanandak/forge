@@ -489,10 +489,10 @@ for (const offset of [-30_000, 30_000])
       "({ input, deadline, services }) => { services.record(deadline); if (input === 'exhaust') services.advance(); return services.read(input); }",
     );
     const runtime = f.runtime({
-      services: async () => {
+      services: () => {
         Date.now = () => wallNow() + offset;
         steps++;
-        return {
+        return Promise.resolve({
           ownership: "borrowed",
           value: {
             record: (deadline: number) => deadlines.push(deadline - elapsed),
@@ -501,7 +501,7 @@ for (const offset of [-30_000, 30_000])
             },
             read: (input: string) => input,
           },
-        };
+        });
       },
     });
     const options = {

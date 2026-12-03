@@ -287,7 +287,15 @@ for (const [mode, reason] of [
           ({ code }) => code === "PROCESS_SUPERVISION",
         );
         if (mode === "kill returns false" || mode === "kill throws late") {
-          const completion = JSON.parse(readFileSync(report + ".exit", "utf8"));
+          const completion = JSON.parse(
+            readFileSync(report + ".exit", "utf8"),
+          ) as {
+            elapsed: number;
+            missedCutoff: boolean;
+            pipesClosed: boolean;
+            released: boolean;
+            reaped: boolean;
+          };
           expect({
             cutoff: completion.elapsed <= 5000 && !completion.missedCutoff,
             pipesClosed: completion.pipesClosed,
