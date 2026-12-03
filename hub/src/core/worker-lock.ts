@@ -74,9 +74,11 @@ export function claimWorkerLock(database: string): WorkerClaim {
     fsyncSync(fd);
     syncDirectory(parent, directory);
     let held = true;
+    let releaseError: Error | undefined;
     file = undefined;
     return {
       release() {
+        if (releaseError) throw releaseError;
         if (!held) return;
         held = false;
         try {
@@ -85,12 +87,21 @@ export function claimWorkerLock(database: string): WorkerClaim {
           unlinkSync(path);
           syncDirectory(parent, directory);
         } catch {
-          throw new Error(
+          releaseError = new Error(
             "Hub effect worker lock could not be safely released",
           );
-        } finally {
-          closeSync(fd);
         }
+        try {
+          closeSync(fd);
+        } catch (error) {
+          const closeError = new Error(
+            "Hub effect worker lock descriptor could not be closed",
+            { cause: error },
+          );
+          if (releaseError) releaseError.cause = closeError;
+          else releaseError = closeError;
+        }
+        if (releaseError) throw releaseError;
       },
     };
   } catch {

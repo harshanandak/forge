@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { LIMITS, type ReportInput } from "../../src/contract/mcp.ts";
 import { refusal, until } from "./base-fakes.ts";
 import { a, b, p1, seedRemovedMemberName, value } from "./fixture.ts";
@@ -6,6 +6,74 @@ import { holdFirstSummaryEdit } from "./life-fakes.ts";
 import { lifeFixture } from "./life-fixture.ts";
 
 const timeout = 30_000;
+
+test.each(["idle", "draining"] as const)(
+  "close settles existing summary waiters while %s",
+  async (state) => {
+    const f = await lifeFixture(() => () => {});
+    const edit = holdFirstSummaryEdit(f.chat);
+    let draining: Promise<void> | undefined;
+    if (state === "draining") {
+      f.queueSummary();
+      draining = f.worker.drain();
+      await edit.started;
+    }
+    const schedule = spyOn(globalThis, "setTimeout");
+    const cancel = spyOn(globalThis, "clearTimeout");
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      let status: string | undefined;
+      void f.worker.waitForSummary(p1, 1).then((value) => {
+        status = value;
+      });
+      expect(schedule).toHaveBeenCalledWith(
+        expect.any(Function),
+        LIMITS.reportWaitMs,
+      );
+      timer = schedule.mock.results[0]?.value as
+        ReturnType<typeof setTimeout> | undefined;
+      expect(timer).toBeDefined();
+
+      const closing = f.worker.close();
+      expect(f.worker.close()).toBe(closing);
+      for (let turn = 0; turn < 10; turn += 1) await Promise.resolve();
+      expect(status).toBe("queued");
+      expect(
+        cancel.mock.calls.filter(([handle]) => handle === timer),
+      ).toHaveLength(1);
+      await expect(f.worker.waitForSummary(p1, 1)).resolves.toBe("queued");
+
+      edit.release();
+      await closing;
+      expect(status).toBe("queued");
+      expect(
+        cancel.mock.calls.filter(([handle]) => handle === timer),
+      ).toHaveLength(1);
+    } finally {
+      schedule.mockRestore();
+      cancel.mockRestore();
+      clearTimeout(timer);
+      edit.release();
+      await draining;
+      await f.worker.close();
+    }
+  },
+  timeout,
+);
+
+test(
+  "summary publication settles its waiter as edited before close",
+  async () => {
+    const f = await lifeFixture();
+    f.queueSummary();
+    const waiting = f.worker.waitForSummary(p1, 1);
+    await f.worker.drain();
+    await expect(waiting).resolves.toBe("edited");
+    await expect(f.worker.waitForSummary(p1, 1)).resolves.toBe("edited");
+    await f.worker.close();
+  },
+  timeout,
+);
 
 test(
   "summary publication redacts a removed member's stored name",

@@ -70,11 +70,14 @@ export const createSlackChatPort: CreateChatPort = (deps) => {
     return task;
   }
 
+  let stopping = false;
+  let stopSequence = 0;
   const workspace = slackWorkspace(deps);
   const adapter = new PinnedSlackAdapter(
     slackAdapterConfig(deps),
     workspace,
     track,
+    () => !stopping,
   );
   const chat = new Chat(chatConfig(adapter, deps));
   const mode = adapter.isSocketMode ? "socket" : "webhook";
@@ -86,6 +89,16 @@ export const createSlackChatPort: CreateChatPort = (deps) => {
     const next = lifecycle.then(() => slackOperation(work));
     lifecycle = next.catch(() => undefined);
     return next;
+  }
+
+  async function shutdown(): Promise<void> {
+    stopping = true;
+    try {
+      await chat.shutdown();
+    } finally {
+      while (pending.size > 0) await Promise.allSettled(pending);
+      handlers = undefined;
+    }
   }
 
   function prepareAsk(view: AskCardView): AskCardView {
@@ -129,30 +142,29 @@ export const createSlackChatPort: CreateChatPort = (deps) => {
       longAnswers: false,
     },
     start(nextHandlers) {
+      const previousStops = stopSequence;
       return schedule(async () => {
         if (active) return;
         await adapter.identify();
+        if (previousStops === stopSequence) stopping = false;
         handlers = nextHandlers;
         try {
           await chat.initialize();
           active = true;
         } catch (error) {
           handlers = undefined;
-          await chat.shutdown();
+          await shutdown();
           throw error;
         }
       });
     },
     stop() {
+      stopSequence += 1;
+      stopping = true;
       return schedule(async () => {
         if (!active) return;
         active = false;
-        try {
-          await chat.shutdown();
-          while (pending.size > 0) await Promise.all(pending);
-        } finally {
-          handlers = undefined;
-        }
+        await shutdown();
       });
     },
     handleWebhook(request) {
@@ -160,7 +172,8 @@ export const createSlackChatPort: CreateChatPort = (deps) => {
         return Promise.resolve(new Response(null, { status: 401 }));
       if (mode === "socket")
         return Promise.resolve(new Response(null, { status: 404 }));
-      if (!active) return Promise.resolve(new Response(null, { status: 503 }));
+      if (!active || stopping)
+        return Promise.resolve(new Response(null, { status: 503 }));
       const response = chat.webhooks.slack(request, {
         waitUntil: (task) => void track(task),
       });

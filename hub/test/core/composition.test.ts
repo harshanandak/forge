@@ -1,6 +1,8 @@
 import { expect, spyOn, test } from "bun:test";
+import { Chat } from "chat";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { createHubCore, nullTracker } from "../../src/core/index.ts";
+import { click, slackFixture } from "../chat/fixtures.ts";
 import { FakeChatPort } from "../fakes/fake-chat.ts";
 import { FakeHostBridge } from "../fakes/fake-host.ts";
 import { mainFixture } from "../main/main-fixture.ts";
@@ -13,6 +15,7 @@ import {
   configPeople,
   fixture,
   onFixtureCleanup,
+  openDb,
   p1,
   seedHost,
   seedToken,
@@ -288,6 +291,72 @@ test(
     await expect(core.start()).rejects.toThrow("injected chat failure");
     expect(f.chat.calls.map(({ name }) => name)).toEqual(["start", "stop"]);
     expect(f.events).toEqual(["claim", "release"]);
+  },
+  timeout,
+);
+
+test(
+  "C3 failed Slack shutdown keeps the worker claim until the admitted handler settles",
+  async () => {
+    const f = await compositionFixture();
+    const peer = openDb(f.path);
+    await using slack = await slackFixture();
+    const chat = slack.chat;
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const shutdown = Promise.withResolvers<void>();
+    const reconcileError = new Error("injected reconcile failure");
+    const start = chat.start.bind(chat);
+    chat.start = async (handlers) => {
+      await start({
+        ...handlers,
+        async onAction() {
+          entered.resolve();
+          await release.promise;
+          return {};
+        },
+      });
+      expect(await slack.status(click())).toBe(200);
+      await entered.promise;
+      const transaction = f.db.transaction.bind(f.db);
+      f.db.transaction = () => {
+        f.db.transaction = transaction;
+        throw reconcileError;
+      };
+    };
+    const rejectShutdown = spyOn(Chat.prototype, "shutdown").mockImplementation(
+      () => {
+        shutdown.resolve();
+        return Promise.reject(new Error("injected Slack shutdown failure"));
+      },
+    );
+    const core = createHubCore({ ...f.deps, chat });
+    const outcome = core.start().catch((error: unknown) => error);
+    try {
+      await Promise.race([
+        shutdown.promise,
+        outcome.then((error) => {
+          throw error;
+        }),
+      ]);
+      await nextTurn();
+      expect(() => peer.claimWorker().release()).toThrow(/effect worker lock/i);
+      expect(f.events).toEqual(["claim"]);
+
+      release.resolve();
+      const error = await outcome;
+      if (!(error instanceof AggregateError))
+        throw new Error("Expected startup cleanup failure", { cause: error });
+      expect(error.errors[0]).toBe(reconcileError);
+      expect(error.message).toBe("Hub startup and cleanup failed");
+      expect(f.events).toEqual(["claim", "release"]);
+      peer.claimWorker().release();
+      expect(rejectShutdown).toHaveBeenCalledTimes(1);
+    } finally {
+      release.resolve();
+      await outcome;
+      rejectShutdown.mockRestore();
+    }
   },
   timeout,
 );

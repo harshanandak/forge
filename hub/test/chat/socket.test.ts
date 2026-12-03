@@ -1,4 +1,6 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
+import { Chat } from "chat";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { appId, team } from "../fakes/fake-slack-server.ts";
 import {
   slackCases,
@@ -104,4 +106,70 @@ startedCase(
     expect(h.changes).toEqual(subscribedChanges);
   },
   { mode: "socket" },
+);
+
+test(
+  "Socket Mode acknowledges arrivals without admitting them during a failed shutdown drain",
+  async () => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const late = Promise.withResolvers<void>();
+    const shutdown = Promise.withResolvers<void>();
+    await using h = await slackFixture({
+      mode: "socket",
+      handlers: {
+        async onMessage(event) {
+          if (event.chatMessageId === rootTs) {
+            entered.resolve();
+            await release.promise;
+          } else await late.promise;
+        },
+      },
+    });
+    await h.start();
+    const socket = h.fake.socket;
+    if (!socket) throw new Error("socket fixture is unavailable");
+    await socket.send("events_api", callback(dm(), "EvHeld"));
+    await entered.promise;
+    let disconnect: (() => Promise<void>) | undefined;
+    const rejectShutdown = spyOn(Chat.prototype, "shutdown").mockImplementation(
+      function (this: Chat) {
+        disconnect = () => this.shutdown();
+        shutdown.resolve();
+        return Promise.reject(new Error("injected Slack shutdown failure"));
+      },
+    );
+    const stopping = h.stop().catch((error: unknown) => error);
+    let stopped = false;
+    void stopping.then(() => {
+      stopped = true;
+    });
+    try {
+      await shutdown.promise;
+      const keys = eventKeys(h);
+      expect(
+        await socket.send(
+          "events_api",
+          callback(dm({ ts: replyTs }), "EvLate"),
+        ),
+      ).toMatchObject({ envelope_id: "envelope-2" });
+      await nextTurn();
+      expect(h.messages.map(({ chatMessageId }) => chatMessageId)).toEqual([
+        rootTs,
+      ]);
+      expect(eventKeys(h)).toEqual(keys);
+      expect(stopped).toBe(false);
+      release.resolve();
+      await nextTurn();
+      expect(stopped).toBe(true);
+      expect(await stopping).toBeInstanceOf(Error);
+    } finally {
+      release.resolve();
+      late.resolve();
+      await stopping;
+      rejectShutdown.mockRestore();
+      await disconnect?.();
+    }
+  },
+  timeout,
 );

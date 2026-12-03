@@ -15,7 +15,7 @@ import { keepLoopGuardRows } from "./thread.ts";
 
 export interface EffectWorker {
   prepare(): void;
-  start(): Promise<void>;
+  start(options?: { readonly retainClaimOnFailure?: boolean }): Promise<void>;
   close(): Promise<void>;
   drain(): Promise<void>;
   waitForSummary(
@@ -185,6 +185,8 @@ export function createEffectWorker(
   let closeDeadline: number | undefined;
   let closing: Promise<void> | undefined;
   let cancelSweep: (() => void) | undefined;
+  let sweepToken: symbol | undefined;
+  let releasePending = false;
   let ownership: WorkerClaim | undefined;
   const writeDeadline: ChatWriteDeadline = {
     expiresAt: () => closeDeadline,
@@ -193,13 +195,16 @@ export function createEffectWorker(
 
   function prepare(): void {
     if (stopped) return;
+    if (releasePending) releaseOwnership();
     ownership ??= db.claimWorker();
   }
 
   function releaseOwnership(): void {
-    const claim = ownership;
-    claim?.release();
+    if (!ownership) return;
+    releasePending = true;
+    ownership.release();
     ownership = undefined;
+    releasePending = false;
   }
 
   function writeAbandoned(): boolean {
@@ -210,11 +215,19 @@ export function createEffectWorker(
     for (const waiter of summaryWaiters) waiter.refuse();
   }
 
+  function warn(event: string): void {
+    try {
+      log.warn(event);
+    } catch {
+      return;
+    }
+  }
+
   function cancelScheduled(cancel: () => void): void {
     try {
       cancel();
     } catch {
-      log.warn("effect_schedule_cancel_failed");
+      warn("effect_schedule_cancel_failed");
     }
   }
 
@@ -422,38 +435,63 @@ export function createEffectWorker(
   }
 
   function kick(): void {
-    void drain().catch(() => log.warn("effect_drain_failed"));
+    void drain().catch(() => warn("effect_drain_failed"));
   }
 
-  function scheduleSweep(): void {
-    cancelSweep = schedule(() => {
-      if (stopped) return;
-      try {
-        sweep();
-        kick();
-      } catch {
-        log.warn("effect_sweep_failed");
+  function stopSweep(): void {
+    const cancel = cancelSweep;
+    sweepToken = undefined;
+    cancelSweep = undefined;
+    if (cancel) cancelScheduled(cancel);
+  }
+
+  function scheduleSweep(token: symbol): void {
+    let ran = false;
+    const cancel = schedule(() => {
+      if (token !== sweepToken || ran) return;
+      ran = true;
+      cancelSweep = undefined;
+      if (started) {
+        try {
+          sweep();
+          kick();
+        } catch {
+          warn("effect_sweep_failed");
+        }
       }
-      scheduleSweep();
+      if (token === sweepToken) scheduleSweep(token);
     }, sweepMs);
+    if (token !== sweepToken) cancelScheduled(cancel);
+    else if (!ran) cancelSweep = cancel;
   }
 
-  function start(): Promise<void> {
+  function start({ retainClaimOnFailure = false } = {}): Promise<void> {
     if (stopped || started) return Promise.resolve();
-    let claimedByStart = false;
     starting ??= Promise.resolve(draining)
       .then(() => {
         if (stopped) return;
-        const hadOwnership = ownership !== undefined;
         prepare();
-        claimedByStart = !hadOwnership;
         reconcile();
-        scheduleSweep();
-        started = true;
+        if (stopped) return;
+        const token = Symbol();
+        sweepToken = token;
+        scheduleSweep(token);
+        started = !stopped;
       })
       .catch((error: unknown) => {
         refuseSummaryWaiters();
-        if (claimedByStart) releaseOwnership();
+        stopSweep();
+        if (!retainClaimOnFailure && !stopped && !releasePending) {
+          try {
+            releaseOwnership();
+          } catch (cleanupError) {
+            throw new AggregateError(
+              [error, cleanupError],
+              "Hub effect worker startup cleanup failed",
+              { cause: cleanupError },
+            );
+          }
+        }
         throw error;
       })
       .finally(() => {
@@ -464,38 +502,52 @@ export function createEffectWorker(
 
   function close(): Promise<void> {
     if (closing) return closing;
+    const { promise, resolve, reject } = Promise.withResolvers<void>();
+    closing = promise;
     stopped = true;
-    if (cancelSweep) cancelScheduled(cancelSweep);
-    cancelSweep = undefined;
+    refuseSummaryWaiters();
+    stopSweep();
     const active = draining;
-    const release = () => releaseOwnership();
     if (!active) {
-      closing = Promise.resolve().then(release);
+      void Promise.resolve().then(releaseOwnership).then(resolve, reject);
       return closing;
     }
-    closing = new Promise<void>((resolve, reject) => {
-      closeDeadline = now() + closeMs;
-      const cancelLimit = schedule(() => {
-        abandoned = true;
+    let cancelLimit: (() => void) | undefined;
+    let settled = false;
+    const finish = () => {
+      const alreadySettled = settled;
+      settled = true;
+      if (cancelLimit) cancelScheduled(cancelLimit);
+      try {
+        releaseOwnership();
         resolve();
-      }, closeMs);
-      const finish = () => {
-        cancelScheduled(cancelLimit);
-        try {
-          release();
-          resolve();
-        } catch (error) {
-          if (abandoned) log.warn("effect_worker_lock_release_failed");
-          else
-            reject(
-              error instanceof Error
-                ? error
-                : new Error("Hub effect worker lock release failed"),
-            );
-        }
-      };
-      void active.then(finish, finish);
-    });
+      } catch (error) {
+        if (alreadySettled) warn("effect_worker_lock_release_failed");
+        else
+          reject(
+            error instanceof Error
+              ? error
+              : new Error("Hub effect worker lock release failed"),
+          );
+      }
+    };
+    void active.then(finish, finish);
+    const expire = () => {
+      if (settled) return;
+      abandoned = true;
+      if (cancelLimit) {
+        settled = true;
+        resolve();
+      }
+    };
+    try {
+      closeDeadline = now() + closeMs;
+      cancelLimit = schedule(expire, closeMs);
+      if (abandoned) expire();
+    } catch (error) {
+      settled = true;
+      reject(error);
+    }
     return closing;
   }
 

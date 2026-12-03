@@ -76,7 +76,10 @@ export const createHubCore: CreateHubCore = (deps) => {
           await chatStartup;
         }
         if (closed) return;
-        await Promise.race([worker.start(), stopStarting.promise]);
+        await Promise.race([
+          worker.start({ retainClaimOnFailure: true }),
+          stopStarting.promise,
+        ]);
         if (!closed) {
           running = true;
           if (chat && !telegram && deps.t3)

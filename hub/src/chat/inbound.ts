@@ -57,10 +57,18 @@ export class PinnedSlackAdapter extends SlackAdapter {
   private readonly workspace: string;
   private readonly track: Track;
 
-  constructor(config: SlackAdapterConfig, workspace: string, track: Track) {
+  private readonly admitSocketEvent: () => boolean;
+
+  constructor(
+    config: SlackAdapterConfig,
+    workspace: string,
+    track: Track,
+    admitSocketEvent: () => boolean,
+  ) {
     super(config);
     this.workspace = workspace;
     this.track = track;
+    this.admitSocketEvent = admitSocketEvent;
   }
 
   async identify(): Promise<void> {
@@ -173,6 +181,8 @@ export class PinnedSlackAdapter extends SlackAdapter {
   protected override routeSocketEvent(
     ...[body, type, ack, options, retry]: SocketDelivery
   ): Promise<void> {
+    if (!this.admitSocketEvent())
+      return ack().catch(() => this.logger.error("chat.error", { count: 1 }));
     if (
       (type === "events_api" && !this.acceptsEvent(body)) ||
       (type === "interactive" && !this.acceptsAction(body))
