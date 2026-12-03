@@ -27,6 +27,7 @@ jobs:
       sha256: ${{ steps.check.outputs.sha256 }}
       version: ${{ steps.check.outputs.version }}
       source_sha: ${{ steps.source.outputs.source_sha }}
+      main_sha: ${{ steps.source.outputs.main_sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
@@ -81,10 +82,21 @@ jobs:
           bun -e 'import {packInput} from "./tools/pack-smoke/input.ts"; import {hash} from "node:crypto"; import {readFileSync} from "node:fs"; if(hash("sha256",readFileSync(packInput(process.env.TARBALL)))!==process.env.EXPECTED) throw Error("approved sha256 mismatch")'
       - name: Publish to next
         if: inputs.readback_only != true
-        run: npm publish "$TARBALL" --provenance --tag next --access public --ignore-scripts
+        env: &approved-release-source
+          RUN_ID: ${{ inputs.run_id }}
+          READBACK_ONLY: ${{ inputs.readback_only }}
+          GH_TOKEN: ${{ github.token }}
+          APPROVED_MAIN_SHA: ${{ needs.verify.outputs.main_sha }}
+        run: |
+          bun tools/release/source.ts
+          unset GH_TOKEN
+          npm publish "$TARBALL" --provenance --tag next --access public --ignore-scripts
       - name: Record skipped publication
         if: inputs.readback_only == true
-        run: 'echo "recovery: publish skipped after byte check" >> "$GITHUB_STEP_SUMMARY"'
+        env: *approved-release-source
+        run: |
+          bun tools/release/source.ts
+          echo "recovery: publish skipped after byte check" >> "$GITHUB_STEP_SUMMARY"
   readback:
     needs: [verify, publish]
     runs-on: ${{ matrix.os }}
@@ -184,16 +196,18 @@ jobs:
     environment: release
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    permissions: { id-token: write, contents: read }
+    permissions: { id-token: write, contents: read, actions: read }
     env:
       VERSION: ${{ needs.verify.outputs.version }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with: { node-version: "24" }
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with: { bun-version: "1.4.4" }
       - run: npm install --global npm@11.21.0
       - name: Promote only after readback and second owner approval
+        env: *approved-release-source
         run: |
           if [[ "$VERSION" == *-* ]]; then
             TAG=beta
@@ -201,7 +215,7 @@ jobs:
             TAG=latest
           fi
           read_tag() {
-            TAG="$TAG" READ_MODE="$1" bun run - <<'JS'
+            GH_TOKEN= TAG="$TAG" READ_MODE="$1" bun run - <<'JS'
           const {TAG: tag, VERSION: version, READ_MODE: mode} = process.env;
           const url = `https://registry.npmjs.org/-/package/forge-workflow/dist-tags?nocache=${crypto.randomUUID()}`;
           const response = await fetch(url, {
@@ -220,5 +234,7 @@ jobs:
           }
           read_tag before
           echo "Promoting $VERSION to $TAG"
+          bun tools/release/source.ts
+          unset GH_TOKEN
           npm dist-tag add "forge-workflow@$VERSION" "$TAG"
           read_tag after

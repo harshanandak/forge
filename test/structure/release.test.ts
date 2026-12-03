@@ -162,6 +162,8 @@ test("release approvals, dependency chain and OIDC cannot be bypassed", () => {
   expect(publish).toHaveLength(1);
   expect(publish[0]?.if).toBe(publishCondition);
   const summary = steps.find((step) => step.run?.includes(recoverySummary));
+  expect(summary?.env).toEqual(publish[0]?.env);
+  expect(summary?.run).toStartWith("bun tools/release/source.ts\n");
   expect(summary?.run).toContain('>> "$GITHUB_STEP_SUMMARY"');
   expect(summary?.if).toBe(recoveryCondition);
 }, 1000);
@@ -342,3 +344,42 @@ for (const change of [
     expect(() => requiredReadback(w)).toThrow();
   }, 1000);
 }
+
+test("release validates live main before both approved registry mutations", () => {
+  const { jobs } = workflow();
+  expect(jobs.verify?.outputs?.main_sha).toBe(
+    "${{ steps.source.outputs.main_sha }}",
+  );
+  for (const [name, mutation] of [
+    ["publish", "npm publish"],
+    ["promote", "npm dist-tag add"],
+  ] as const) {
+    const job = jobs[name]!;
+    const write = job.steps.findIndex((step) => step.run?.includes(mutation));
+    const step = job.steps[write];
+    expect(step).toMatchObject({
+      env: {
+        RUN_ID: "${{ inputs.run_id }}",
+        READBACK_ONLY: "${{ inputs.readback_only }}",
+        GH_TOKEN: "${{ github.token }}",
+        APPROVED_MAIN_SHA: "${{ needs.verify.outputs.main_sha }}",
+      },
+    });
+    expect(step?.if).toBe(name === "publish" ? publishCondition : undefined);
+    expect(step?.["continue-on-error"]).toBeUndefined();
+    expect(step?.run).toContain(
+      `bun tools/release/source.ts\nunset GH_TOKEN\n${mutation}`,
+    );
+    expect(job.permissions?.actions).toBe("read");
+    expect(
+      job.steps
+        .slice(0, write)
+        .some((step) => step.uses?.startsWith("actions/checkout@")),
+    ).toBe(true);
+    expect(
+      job.steps
+        .slice(0, write)
+        .some((step) => step.uses?.startsWith("oven-sh/setup-bun@")),
+    ).toBe(true);
+  }
+}, 1000);
