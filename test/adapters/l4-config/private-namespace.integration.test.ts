@@ -1,4 +1,4 @@
-import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
@@ -26,13 +26,37 @@ const modulePath = fileURLToPath(
 );
 const primitives = () => require(modulePath) as PrivateNamespace;
 const linux = test.skipIf(process.platform !== "linux");
+test.each(["darwin", "win32"])(
+  "refuses %s before inspecting a path",
+  (platform) => {
+    const host = process.platform;
+    Object.defineProperty(process, "platform", { value: platform });
+    try {
+      const admit = () => primitives().admitPrivateParent("unopened");
+      expect(admit).toThrow("UNAVAILABLE:");
+      expect(admit).toThrow(
+        expect.objectContaining({ reasonId: "private-create-unsupported" }),
+      );
+    } finally {
+      Object.defineProperty(process, "platform", { value: host });
+    }
+  },
+);
 const conflict = { reasonId: "private-create-conflict" };
 const roots: string[] = [];
+const pins: number[] = [];
 const inspect = (path: string) => fs.lstatSync(path, { bigint: true });
 const identity = (path: string) => [inspect(path).dev, inspect(path).ino];
 const bytes = (path: string) => fs.readFileSync(path, "utf8");
 
+function pin(path: string) {
+  const fd = fs.openSync(path, "r");
+  pins.push(fd);
+  return fd;
+}
+
 afterEach(() => {
+  for (const fd of pins.splice(0)) fs.closeSync(fd);
   for (const root of roots.splice(0))
     fs.rmSync(root, { force: true, recursive: true });
 });
@@ -51,18 +75,25 @@ function original(hooks?: Hooks) {
   const api = primitives();
   const admitted = api.admitPrivateParent(parent);
   fs.writeFileSync(path, "original", { mode: 0o600 });
+  pin(path);
   const file = inspect(path);
   const rollback = () =>
     api.quarantinePrivateEntry(admitted, "leaf", file, hooks);
   return { parent, path, rollback };
 }
 
-const guards = ["linked ancestor", "borrowed parent", "writable ancestor"];
+const guards = [
+  "linked ancestor",
+  "borrowed parent",
+  "sticky borrowed parent",
+  "writable ancestor",
+];
 linux.each(guards)("refuses %s without changing mode or names", (kind) => {
   const { root, parent } = fixture();
   const alias = join(root, "alias");
   if (kind === "linked ancestor") fs.symlinkSync(root, alias);
   if (kind === "borrowed parent") fs.chmodSync(parent, 0o750);
+  if (kind === "sticky borrowed parent") fs.chmodSync(parent, 0o1750);
   if (kind === "writable ancestor") fs.chmodSync(root, 0o777);
   const target = kind === "linked ancestor" ? join(alias, "private") : parent;
   const before = [inspect(root).mode, inspect(parent).mode];
@@ -73,25 +104,79 @@ linux.each(guards)("refuses %s without changing mode or names", (kind) => {
   expect(fs.readdirSync(parent)).toEqual([]);
 });
 
-linux("admits sticky ancestors and removes only the captured original", () => {
-  const { root, parent, path } = fixture();
-  fs.chmodSync(root, 0o1777);
-  const api = primitives();
-  const admitted = api.admitPrivateParent(parent);
-  fs.writeFileSync(path, "original");
-  const previous = process.umask(0o777);
+const deniedMounts = [
+  ["OverlayFS", 0x794c7630],
+  ["ramfs", 0x858458f6],
+  ["NFS", 0x6969],
+  ["CIFS", 0xff534d42],
+  ["SMB2", 0xfe534d42],
+  ["FUSE", 0x65735546],
+  ["9p", 0x01021997],
+  ["vboxsf", 0x786f4256],
+  ["unknown", 0],
+] as const;
+linux.each(deniedMounts)(
+  "refuses %s with no parent mutation",
+  (_name, type) => {
+    const { root, parent } = fixture();
+    const paths: string[] = [];
+    const probe = spyOn(fs, "statfsSync").mockImplementation(((
+      path: string,
+    ) => {
+      paths.push(path);
+      return { type: path === root ? type : 0xef53 };
+    }) as typeof fs.statfsSync);
+    try {
+      expect(() => primitives().admitPrivateParent(parent)).toThrow(
+        expect.objectContaining(conflict),
+      );
+      expect(paths.at(-1)).toBe(root);
+      expect(inspect(parent).mode & 0o7777n).toBe(0o700n);
+      expect(fs.readdirSync(parent)).toEqual([]);
+    } finally {
+      probe.mockRestore();
+    }
+  },
+);
+
+linux("fails closed when statfs fails at the immediate parent", () => {
+  const { parent } = fixture();
+  const probe = spyOn(fs, "statfsSync").mockImplementation(((path: string) => {
+    if (path === parent) throw new Error("statfs failed");
+    return { type: 0xef53 };
+  }) as typeof fs.statfsSync);
   try {
-    api.quarantinePrivateEntry(admitted, "leaf", inspect(path), {
-      unlink(captured) {
-        expect(inspect(dirname(captured)).mode & 0o7777n).toBe(0o700n);
-        fs.unlinkSync(captured);
-      },
-    });
+    expect(() => primitives().admitPrivateParent(parent)).toThrow(
+      expect.objectContaining(conflict),
+    );
+    expect(fs.readdirSync(parent)).toEqual([]);
   } finally {
-    process.umask(previous);
+    probe.mockRestore();
   }
-  expect(fs.readdirSync(parent)).toEqual([]);
 });
+
+linux.each([0o755, 0o1777])(
+  "admits ancestor mode %s and removes only the original",
+  (mode) => {
+    const { root, parent, path } = fixture();
+    fs.chmodSync(root, mode);
+    const api = primitives();
+    const admitted = api.admitPrivateParent(parent);
+    fs.writeFileSync(path, "original");
+    const previous = process.umask(0o777);
+    try {
+      api.quarantinePrivateEntry(admitted, "leaf", inspect(path), {
+        unlink(captured) {
+          expect(inspect(dirname(captured)).mode & 0o7777n).toBe(0o700n);
+          fs.unlinkSync(captured);
+        },
+      });
+    } finally {
+      process.umask(previous);
+    }
+    expect(fs.readdirSync(parent)).toEqual([]);
+  },
+);
 
 const replacements = ["same bytes", "symlink", "directory", "missing"];
 linux.each(replacements)("preserves %s and refuses rollback", (kind) => {
@@ -107,6 +192,62 @@ linux.each(replacements)("preserves %s and refuses rollback", (kind) => {
   expect(bytes(moved)).toBe("original");
   const names = before ? ["leaf", "moved"] : ["moved"];
   expect(fs.readdirSync(parent).sort()).toEqual(names);
+});
+
+linux("restores a replacement when hard links are denied", () => {
+  const { parent, path, rollback } = original();
+  fs.renameSync(path, join(parent, "moved"));
+  fs.writeFileSync(path, "replacement");
+  const id = identity(path);
+  const link = spyOn(fs, "linkSync").mockImplementation(() => {
+    throw Object.assign(new Error("hard links denied"), { code: "EPERM" });
+  });
+  try {
+    expect(rollback).toThrow(expect.objectContaining(conflict));
+    expect(identity(path)).toEqual(id);
+    expect(bytes(path)).toBe("replacement");
+    expect(fs.readdirSync(parent).sort()).toEqual(["leaf", "moved"]);
+  } finally {
+    link.mockRestore();
+  }
+});
+
+linux("refuses a released descriptor before mutation", () => {
+  const { parent, path } = fixture();
+  const api = primitives();
+  const admitted = api.admitPrivateParent(parent);
+  fs.writeFileSync(path, "original");
+  const file = inspect(path);
+  const fd = fs.openSync(path, "r");
+  fs.closeSync(fd);
+  expect(() => api.quarantinePrivateEntry(admitted, "leaf", file)).toThrow(
+    expect.objectContaining(conflict),
+  );
+  expect(fs.readdirSync(parent)).toEqual(["leaf"]);
+  expect(bytes(path)).toBe("original");
+});
+
+linux("reports a completed removal when subsequent durability fails", () => {
+  let removed = false;
+  const { parent, path, rollback } = original({
+    unlink(captured) {
+      fs.unlinkSync(captured);
+      removed = true;
+      fs.writeFileSync(path, "replacement");
+    },
+    syncParent() {
+      if (removed) throw new Error("injected durability failure");
+    },
+  });
+  expect(rollback).toThrow(
+    expect.objectContaining({
+      reasonId: "private-create-rollback-durability-unconfirmed",
+      message:
+        "ACCOUNT_INTEGRITY: Private file removed with unconfirmed durability; replacement preserved",
+    }),
+  );
+  expect(fs.readdirSync(parent)).toEqual(["leaf"]);
+  expect(bytes(path)).toBe("replacement");
 });
 
 linux(
