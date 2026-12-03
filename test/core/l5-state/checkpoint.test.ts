@@ -327,6 +327,7 @@ async function open(beforeCheckpoint = false, migrations = stateMigrations) {
             "008_record_checkpoint_reader",
             "009_checkpoint_compaction",
             "010_internal_namespaces",
+            "011_state_private",
           ].includes(entry.id),
       ),
     );
@@ -386,6 +387,7 @@ for (const table of ["empty", ...Object.keys(rows)])
 const downgrade = [
   ["009_checkpoint_compaction", "008_record_checkpoint_reader"],
   ["010_internal_namespaces", "009_checkpoint_compaction"],
+  ["011_state_private", "010_internal_namespaces"],
 ];
 test.each(downgrade)("reader refuses %s", async (marker, previous) => {
   const index = stateMigrations.findIndex(({ id }) => id === marker);

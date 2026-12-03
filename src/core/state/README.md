@@ -101,6 +101,24 @@ The recovery adapter binds approval to file identity and content, pins open desc
 
 Filesystem classification is pure over host signals; its adapter rejects recognized cloud and network paths, naming the store path and directing the user to a local unsynced disk. Missing platform probes remain unknown and produce no warning. Cross-filesystem access warns once per process. Hosts should supply drive and mount evidence to `classifyFilesystem` when available.
 
+## Private slots
+
+Migration `011_state_private` adds current JSON slots for trusted state-owner
+callers. `getPrivate(namespace, key)` returns the epoch and value, or undefined
+when absent. The ordinary bound client has no slot methods. Slots use the
+owner's key admission rules and a positive, safe-integer epoch supplied by the
+caller. Each encoded JSON body is limited to 256 KiB.
+
+The `private` option to `putMany` takes an array of `{ key, epoch, value }`
+changes. Slot changes commit with the journaled batch and its read-set and lease
+checks. A null value deletes the slot. Slot writes generate no events and count
+toward retention usage. SQLite secure deletion is enabled for writes that
+replace or purge slot bodies.
+
+Database images produced by `export()` and `backup()` contain current slots,
+so keep those images private. Restore clears slots in the staged image before
+publishing it. Journal replay carries no slot history.
+
 ## Integration and evidence
 
 The compiled modules are present in the tarball. Assembly must add public package subpath exports for the owner and storage adapter; this lane does not own `package.json` or the root entry point. The fixture deliberately imports the installed tarball's compiled modules, never a source checkout.

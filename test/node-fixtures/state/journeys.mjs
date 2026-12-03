@@ -936,7 +936,7 @@ const cases = {
           () => owner.initialize(),
           (error) => {
             assert.equal(error.name, "NewerStoreError");
-            assert.equal(error.newestKnownVersion, "010_internal_namespaces");
+            assert.equal(error.newestKnownVersion, "011_state_private");
             assert.equal(
               error.foundVersion,
               future === "schema" ? "schema:999" : future,

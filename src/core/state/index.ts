@@ -37,6 +37,8 @@ import {
   assertRetention,
   assertRetentionAuthority,
   stateColumns,
+  PRIVATE_SLOT_BODY_LIMIT,
+  PRIVATE_SLOT_MIGRATION_ID,
 } from "./migrations.ts";
 import { registerTables, exportTables, type DomainData } from "./domains.ts";
 import { parseRestoreJson } from "./restore-json.ts";
@@ -85,6 +87,11 @@ export interface BatchWriteOptions {
   readonly appendEntries?: () => readonly BatchEntry[];
   readonly fence?: Fence;
   readonly readSet?: WriteOptions["readSet"];
+  readonly private?: readonly {
+    readonly key: string;
+    readonly epoch: number;
+    readonly value: unknown;
+  }[];
   /** Admits the prepared batch inside its transaction, before any record or event write. */
   readonly admit?: (
     records: readonly StateRecord[],
@@ -1196,6 +1203,7 @@ const metadataTables = new Set([
 ]);
 const stateDataTables = new Set([
   ...Object.keys(checkpointTables),
+  "state_private",
   "state_records",
   "state_events",
   "state_leases",
@@ -1479,6 +1487,31 @@ export class StateOwner {
       ),
     );
   }
+  getPrivate(
+    namespace: string,
+    key: string,
+  ): { epoch: number; value: unknown } | undefined {
+    this.#assertPrivateKey(namespace, key);
+    if (
+      !this.#db.get("SELECT 1 FROM state_migrations WHERE id=?", [
+        PRIVATE_SLOT_MIGRATION_ID,
+      ])
+    )
+      return undefined;
+    const row = this.#db.get(
+      "SELECT epoch,body FROM state_private WHERE namespace=? AND key=?",
+      [namespace, key],
+    );
+    return row && { epoch: Number(row.epoch), value: body<unknown>(row) };
+  }
+
+  #assertPrivateKey(namespace: string, key: string): void {
+    namespaceValid(namespace);
+    keyValid(key);
+    wellFormedText(key, "Private slot key");
+    this.#families.assertKey(namespace, key);
+  }
+
   getBounded(
     ...keys: [string, string, number][]
   ): (StateRecord | null | undefined)[] {
@@ -1868,6 +1901,25 @@ export class StateOwner {
       };
     };
     const prepared = entries.map(prepare);
+    const privateKeys = new Set<string>();
+    const privateWrites = (options.private ?? []).map(
+      ({ key, epoch, value }) => {
+        this.#assertPrivateKey(namespace, key);
+        if (!Number.isSafeInteger(epoch) || epoch <= 0 || privateKeys.has(key))
+          invalid("Invalid private slot epoch or repeated key");
+        privateKeys.add(key);
+        if (value === null) return { key, epoch, body: null };
+        const encoded = json(value);
+        if (Buffer.byteLength(encoded) > PRIVATE_SLOT_BODY_LIMIT)
+          invalid("Private slot body exceeds 256 KiB");
+        this.#families.assertValue(
+          namespace,
+          key,
+          JSON.parse(encoded) as unknown,
+        );
+        return { key, epoch, body: encoded };
+      },
+    );
     return this.#db.transaction(() => {
       const now = this.#now();
       if (options.fence) this.#held(namespace, options.fence, now);
@@ -1898,9 +1950,23 @@ export class StateOwner {
           records.map((record) => recordEvent(record)),
         );
       }
-      return batch.map((entry) =>
+      const records = batch.map((entry) =>
         this.#apply(namespace, entry.key, entry.stored, actor, now, undefined),
       );
+      if (privateWrites.length) this.#db.run("PRAGMA secure_delete=ON");
+      for (const slot of privateWrites) {
+        if (slot.body === null)
+          this.#db.run(
+            "DELETE FROM state_private WHERE namespace=? AND key=?",
+            [namespace, slot.key],
+          );
+        else
+          this.#db.run(
+            "INSERT INTO state_private(namespace,key,epoch,body) VALUES (?,?,?,?) ON CONFLICT(namespace,key) DO UPDATE SET epoch=excluded.epoch, body=excluded.body",
+            [namespace, slot.key, slot.epoch, slot.body],
+          );
+      }
+      return records;
     });
   }
 
@@ -2570,6 +2636,10 @@ export class StateOwner {
         new StateOwner(candidate, this.#clock, this.#families).initialize(
           this.#domains,
         );
+        candidate.transaction(() => {
+          candidate.run("PRAGMA secure_delete=ON");
+          candidate.run("DELETE FROM state_private");
+        });
         migrated = true;
         eventHighWaterMark += new StateOwner(
           candidate,
