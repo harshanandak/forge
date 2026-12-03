@@ -150,7 +150,7 @@ function firstPartyManifestOperations(
   blocks = new URL("../../src/blocks/", import.meta.url),
 ): ProductOperation[] {
   return [
-    ...new Bun.Glob("*/forge.block.json").scanSync(fileURLToPath(blocks)),
+    ...new Bun.Glob("**/forge.block.json").scanSync(fileURLToPath(blocks)),
   ].flatMap((path) =>
     manifestOperations(
       JSON.parse(readFileSync(new URL(path, blocks), "utf8")) as unknown,

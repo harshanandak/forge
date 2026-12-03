@@ -964,6 +964,27 @@
         "testPaths": ["test/blocks/report/sharing.integration.test.ts"],
         "supportLimitation": "Sharing requires attended owner consent. The report block is outside the supported release."
       }
+    },
+    {
+      "id": "forge.board",
+      "title": "Board foreground command",
+      "summary": "Run the foreground Board command when the Board block is enabled.",
+      "status": "beta",
+      "docs": ["src/blocks/board/README.md"],
+      "operations": [
+        {
+          "blockId": "forge/board",
+          "declaredOp": "board.serve",
+          "cli": "forge board serve",
+          "mcp": { "exposure": "human-only" }
+        }
+      ],
+      "evidence": {
+        "commit": "164fd7b59ec6143a5d203435d56cfcedc0a3f4ef",
+        "sourcePaths": ["src/blocks/board/forge.block.json"],
+        "testPaths": ["test/assembly/command-graph.integration.test.ts"],
+        "supportLimitation": "Opt-in block. The command requires a human caller and is outside the supported release."
+      }
     }
   ],
   "release": {
