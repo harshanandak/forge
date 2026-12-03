@@ -7,15 +7,11 @@ import {
   spyOn,
   test,
 } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import native from "koffi";
 import { discardTerminalInput } from "../../src/adapters/process/terminal.ts";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import {
-  createAssembly,
   localCall,
   readAttendedCode,
   typedConfirmation,
@@ -302,31 +298,6 @@ test("one typed answer approves one prompt, never two", async () => {
   expect(await second).toBe(false);
 }, 30_000);
 
-async function withAssembly(
-  run: (assembly: Awaited<ReturnType<typeof createAssembly>>) => Promise<void>,
-) {
-  const root = mkdtempSync(join(tmpdir(), "forge-terminal-"));
-  const markers = [...AGENT_MARKERS, "FORGE_HARNESS"].map(
-    (key) => [key, process.env[key]] as const,
-  );
-  for (const [key] of markers) delete process.env[key];
-  try {
-    const assembly = await createAssembly({
-      root,
-      deviceRoot: join(root, "device"),
-    });
-    try {
-      await run(assembly);
-    } finally {
-      await assembly.close();
-    }
-  } finally {
-    for (const [key, value] of markers)
-      if (value !== undefined) process.env[key] = value;
-    rmSync(root, { recursive: true, force: true });
-  }
-}
-
 const listenerCounts = () =>
   ["data", "end", "close", "error"].map((event) => input.listenerCount(event));
 
@@ -348,71 +319,50 @@ function attended(onRead?: () => void) {
   };
 }
 
-test("cancelling a live memory.forget leaves the note and approvals intact", async () => {
-  await withAssembly(async () => {
-    const h = await openHarness(["memory"]);
-    const { id } = done(
-      await h.call("memory.add", { level: "device", text: "keep" }),
-    ) as { id: string };
-    const before = await approvalRows(h);
-    const restore = attended();
-    const prompted = Promise.withResolvers<void>();
-    afterPrompt = prompted.resolve;
-    const controller = new AbortController();
-    const request = dispatch(
-      h.assembly.catalog,
-      "memory.forget",
-      { id },
-      {
-        ...localCall(h.assembly),
-        signal: controller.signal,
-      },
+test.each([
+  ["owner.policy", "queued"],
+  ["owner.policy", "active"],
+  ["memory.forget", "active"],
+] as const)(
+  "%s cancels once while %s using the default terminal",
+  async (op, position) => {
+    const markers = [...AGENT_MARKERS, "FORGE_HARNESS"].map(
+      (key) => [key, process.env[key]] as const,
     );
+    for (const [key] of markers) delete process.env[key];
+    const h = await openHarness(op === "memory.forget" ? ["memory"] : []);
     try {
-      expect(await Promise.race([prompted.promise, request])).toBeUndefined();
-      controller.abort();
-      expect(await Promise.race([request, nextTurn("pending")])).toMatchObject({
-        error: { code: "INVOCATION_CANCELLED" },
-      });
-      expect(await approvalRows(h)).toEqual(before);
-      expect(done(await h.call("memory.show", { id }))).toMatchObject({
-        status: "found",
-      });
-    } finally {
-      input.destroy();
-      await request;
-      restore();
-      await h.close();
-    }
-  });
-});
-
-test.each(["queued", "active"])(
-  "owner.policy cancels once while %s using the default terminal",
-  async (position) => {
-    await withAssembly(async (assembly) => {
+      const note =
+        op === "memory.forget"
+          ? (done(
+              await h.call("memory.add", { level: "device", text: "keep" }),
+            ) as { id: string })
+          : undefined;
+      const noteInput = note && { id: note.id };
+      const approvals = noteInput ? await approvalRows(h) : [];
       const baseline = listenerCounts();
       const blocker =
         position === "queued" ? typedConfirmation("block.admit") : undefined;
-      const options = localCall(assembly);
-      const reachedTerminal = Promise.withResolvers<void>();
+      const options = localCall(h.assembly);
+      const reached = Promise.withResolvers<void>();
       const restore = attended(
-        position === "queued" ? reachedTerminal.resolve : undefined,
+        position === "queued" ? reached.resolve : undefined,
       );
-      if (position === "active") afterPrompt = reachedTerminal.resolve;
+      if (position === "active") afterPrompt = reached.resolve;
       const controller = new AbortController();
       const settled = jest.fn();
       const request = dispatch(
-        assembly.catalog,
-        "owner.policy",
-        { unattended: [] },
-        { ...options, signal: controller.signal },
+        h.assembly.catalog,
+        op,
+        noteInput ?? { unattended: [] },
+        {
+          ...options,
+          signal: controller.signal,
+        },
       );
       void request.then(settled);
       try {
-        expect(
-          await Promise.race([reachedTerminal.promise, request]),
-        ).toBeUndefined();
+        expect(await Promise.race([reached.promise, request])).toBeUndefined();
         controller.abort();
         expect(
           await Promise.race([request, nextTurn("pending")]),
@@ -420,25 +370,33 @@ test.each(["queued", "active"])(
           error: { code: "INVOCATION_CANCELLED" },
         });
         if (blocker) {
-          input.emit("data", "confirm block.admit\n");
+          input.emit("data", "no\n");
           await blocker;
         }
-        input.emit("data", "confirm owner.policy\n");
+        input.emit("data", `${confirmationPhrase()}\n`);
         await nextTurn();
         expect(settled).toHaveBeenCalledTimes(1);
         expect(listenerCounts()).toEqual(baseline);
-        expect(written.map(String).join("")).toContain(
-          position === "queued"
-            ? "confirm block.admit"
-            : "confirm owner.policy",
-        );
         expect(written).toHaveLength(1);
+        expect(confirmationPhrase()).toContain(
+          position === "queued" ? "block.admit" : op,
+        );
+        if (noteInput) {
+          expect(await approvalRows(h)).toEqual(approvals);
+          expect(done(await h.call("memory.show", noteInput))).toMatchObject({
+            status: "found",
+          });
+        }
       } finally {
         input.destroy();
         await Promise.allSettled([request, blocker]);
         restore();
       }
-    });
+    } finally {
+      await h.close();
+      for (const [key, value] of markers)
+        if (value !== undefined) process.env[key] = value;
+    }
   },
 );
 

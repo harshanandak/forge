@@ -2,6 +2,7 @@ import { join, relative, resolve } from "node:path";
 import { consumeDirectRequest } from "../../bin/forge.ts";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
+import { randomBytes } from "node:crypto";
 import { Buffer } from "node:buffer";
 import { setTimeout as delay } from "node:timers/promises";
 import {
@@ -506,18 +507,16 @@ async function assemble(
     request: Parameters<Assembly["catalog"]["invoke"]>[0],
     ask: string,
     displayAsk: string,
+    signal?: AbortSignal,
   ) {
     const { stdin, stderr } = tty();
-    if (
-      !attendedTerminal(process.env, stdin, stderr) ||
-      !(await confirm(request.op, displayAsk))
-    )
-      return undefined;
-    return directApproval({
-      ...(await openApproval(request)).direct,
-      ask,
-      method: "attended",
-    });
+    if (!attendedTerminal(process.env, stdin, stderr)) return undefined;
+    const confirmed = await confirm(request.op, displayAsk, signal);
+    checkCancellation(signal);
+    if (!confirmed) return undefined;
+    const { direct } = await openApproval(request);
+    checkCancellation(signal);
+    return directApproval({ ...direct, ask, method: "attended" });
   }
   async function approveWithSignal(
     signal: AbortSignal | undefined,
@@ -3131,6 +3130,7 @@ async function assemble(
               request,
               memoryOwnerAsk(target.declaredOp!, request.input),
               memoryOwnerDisplayAsk(target.declaredOp!, request.input),
+              signal,
             )
           )
             request = {
@@ -3510,12 +3510,14 @@ export function typedConfirmation(
   ask?: string,
   signal?: AbortSignal,
 ): Promise<boolean> {
-  const prompt = escapeDisplayText(
-    `${ask === undefined ? "" : `${ask}\n`}Owner confirmation: type "confirm ${escapeDisplayText(op, "fragment")}" to proceed: `,
-  );
-  return terminalPrompt(() => terminalReply(prompt, signal), signal).then(
-    (reply) => reply?.trim() === `confirm ${op}`,
-  );
+  return terminalPrompt(async () => {
+    const code = randomBytes(8).toString("hex");
+    const prompt = escapeDisplayText(
+      `${ask === undefined ? "" : `${ask}\n`}Owner confirmation: type "confirm ${escapeDisplayText(op, "fragment")} ${code}" to proceed: `,
+    );
+    const reply = await terminalReply(prompt, signal);
+    return reply?.trim() === `confirm ${op} ${code}`;
+  }, signal).then((confirmed) => confirmed === true);
 }
 function terminalPrompt<T>(
   read: () => Promise<T>,
