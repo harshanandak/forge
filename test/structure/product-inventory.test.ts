@@ -1,0 +1,155 @@
+import { expect, test } from "bun:test";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import {
+  MCP_TOOL_NAMES,
+  SLACK_TOOL_NAMES,
+} from "../../hub/src/contract/mcp.ts";
+import { createAssembly } from "../../src/assembly/index.ts";
+import cloud from "../../src/blocks/cloud/forge.block.json" with { type: "json" };
+import {
+  cliOperation,
+  isAgentCallable,
+  type McpCandidate,
+} from "../../src/contract/mcp.ts";
+import { mcpToolName, cliWords } from "../../src/contract/naming.ts";
+import { discoveryOperations } from "../../src/surface/discovery.ts";
+import {
+  parseProductRegistry,
+  type ProductOperation,
+} from "../../tools/product/model.ts";
+import { fakeProcess } from "../adapters/process/fake-process.ts";
+import fixture from "./fixtures/product-cases.json" with { type: "json" };
+
+function identity(operation: ProductOperation): string {
+  const owner =
+    "blockId" in operation ? operation.blockId : operation.namespace;
+  return `${owner}/${operation.declaredOp}`;
+}
+
+function reconcile(
+  expected: readonly ProductOperation[],
+  supplied: readonly ProductOperation[],
+): string[] {
+  const declarations = new Map(expected.map((op) => [identity(op), op]));
+  const seen = new Set<string>();
+  const findings: string[] = [];
+  for (const operation of supplied) {
+    const key = identity(operation);
+    const declaration = declarations.get(key);
+    if (seen.has(key)) findings.push(`duplicate ${key}`);
+    if (!declaration) findings.push(`unknown ${key}`);
+    else if (
+      operation.cli !== declaration.cli ||
+      !isDeepStrictEqual(operation.mcp, declaration.mcp)
+    )
+      findings.push(`projection ${key}`);
+    seen.add(key);
+  }
+  for (const key of declarations.keys()) {
+    if (!seen.has(key)) findings.push(`missing ${key}`);
+  }
+  return findings.sort();
+}
+
+const operations = fixture.operations as ProductOperation[];
+
+test("reconciliation fixtures use declared operation identities", () => {
+  const discovery = discoveryOperations.find(
+    ({ op }) => op === "catalog.list",
+  )!;
+  const expected: ProductOperation[] = [
+    {
+      blockId: discovery.blockId!,
+      declaredOp: discovery.declaredOp!,
+      cli: `forge ${cliWords(discovery.op)!.join(" ")}`,
+      mcp: { exposure: "tool", name: mcpToolName(discovery.op)! },
+    },
+    {
+      blockId: cloud.id,
+      declaredOp: "cloud.login",
+      cli: `forge ${cliWords(cloud.operations["cloud.login"].cli)!.join(" ")}`,
+      mcp: { exposure: "human-only" },
+    },
+    ...MCP_TOOL_NAMES.filter((name) => name === "ask").map(
+      (name): ProductOperation => ({
+        namespace: "hub",
+        declaredOp: name,
+        cli: null,
+        mcp: {
+          exposure: SLACK_TOOL_NAMES.includes(name) ? "conditional" : "tool",
+          name,
+        },
+      }),
+    ),
+  ];
+  expect(cloud.operations["cloud.login"].callers).toEqual(["human"]);
+  expect(discovery.declaration.callers).toContain("agent");
+  expect(reconcile(expected, operations)).toEqual([]);
+}, 5_000);
+
+for (const { name, select, replace, findings } of fixture.cases) {
+  test(`product inventory reconciliation: ${name}`, () => {
+    const supplied = select.map((index) => {
+      const { index: _, ...changes } =
+        replace?.find((change) => change.index === index) ?? {};
+      return { ...operations[index]!, ...changes } as ProductOperation;
+    });
+    expect(reconcile(operations, supplied)).toEqual(findings);
+  }, 5_000);
+}
+
+function blockOperation(
+  blockId: string,
+  entry: McpCandidate,
+): ProductOperation {
+  return {
+    blockId,
+    declaredOp: entry.declaredOp ?? entry.op,
+    cli: `forge ${cliWords(cliOperation(entry))!.join(" ")}`,
+    mcp: isAgentCallable(entry.declaration)
+      ? {
+          exposure:
+            entry.declaration.stability === "stable" ? "tool" : "conditional",
+          name: mcpToolName(entry.op)!,
+        }
+      : { exposure: "human-only" },
+  };
+}
+
+test("the product registry owns every core operation once", async () => {
+  const registry = parseProductRegistry(
+    JSON.parse(
+      readFileSync(new URL("../../docs/product.json", import.meta.url), "utf8"),
+    ) as unknown,
+  );
+  const root = mkdtempSync(join(tmpdir(), "forge-product-"));
+  try {
+    const assembly = await createAssembly({
+      root,
+      deviceRoot: join(root, "device"),
+      project: true,
+      providers: { processPort: fakeProcess([]), env: {} },
+    });
+    try {
+      const core = [...discoveryOperations, ...assembly.catalog.list()]
+        .filter(
+          (entry) =>
+            entry.blockId === undefined || entry.blockId === "forge/core",
+        )
+        .map((entry) => blockOperation("forge/core", entry));
+      expect(
+        reconcile(
+          core,
+          registry.features.flatMap((feature) => feature.operations),
+        ),
+      ).toEqual([]);
+    } finally {
+      await assembly.close();
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 5_000);
