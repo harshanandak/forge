@@ -474,13 +474,32 @@ function assertStandaloneJournal(path: string): void {
   }
 }
 
+function inspectionStamp(path: string): string {
+  return ["", "-journal", "-wal"]
+    .map((suffix) => {
+      const file = lstatSync(path + suffix, {
+        bigint: true,
+        throwIfNoEntry: false,
+      });
+      return file
+        ? [file.dev, file.ino, file.size, file.mtimeNs].join(":")
+        : "missing";
+    })
+    .join("|");
+}
+
 function inspectExisting(
   path: string,
   connect: Awaited<ReturnType<typeof loadBinding>>,
   verify: (db: SqlDatabase) => void,
   fs: DirectorySyncPort | undefined,
   pinned: number,
-): void {
+): string {
+  const before = inspectionStamp(path);
+  const assertStable = () => {
+    if (inspectionStamp(path) !== before)
+      throw new Error("Store changed during inspection; reopen required");
+  };
   const sidecars = ["-journal", "-wal", "-shm"];
   const inspect = (name: string, readOnly: boolean): void => {
     const db = connect(name, readOnly);
@@ -511,13 +530,17 @@ function inspectExisting(
       return false;
     }
   };
-  if (inspectReadOnly()) return;
+  if (inspectReadOnly()) {
+    assertStable();
+    return before;
+  }
 
   const directory = makePrivateTempDirectory(
     join(tmpdir(), ".forge-inspect-"),
     fs,
   );
   const copy = join(directory, "state.sqlite");
+  let failure: unknown;
   try {
     copyFileSync(path, copy);
     adoptPrivateFile(copy, fs);
@@ -530,9 +553,15 @@ function inspectExisting(
       adoptPrivateFile(copy + suffix, fs);
       if (suffix === "-journal") assertStandaloneJournal(copy + suffix);
     }
+    assertStable();
     inspect(copy, false);
+    assertStable();
+    return before;
+  } catch (error) {
+    failure = error;
+    throw error;
   } finally {
-    removeDurable(directory, { recursive: true, force: true }, fs);
+    removeDurable(directory, { recursive: true, force: true }, fs, failure);
   }
 }
 
@@ -651,6 +680,7 @@ export function createSqliteStore(
           expectedIdentity &&
           !options.initializing &&
           verify;
+        let inspected: string | undefined;
         const assertInspectionTarget = (): number => {
           if (pinned === undefined || !expectedIdentity)
             throw new Error("Store identity could not be pinned");
@@ -668,6 +698,8 @@ export function createSqliteStore(
             throw new Error(
               "Store identity changed before opening; reopen required",
             );
+          if (inspected !== undefined && inspectionStamp(path) !== inspected)
+            throw new Error("Store changed after inspection; reopen required");
           if (expectedIdentity.size === 0n || current.size === 0n)
             throw new Error(
               "Existing store is empty; explicit initialization required",
@@ -675,7 +707,7 @@ export function createSqliteStore(
           return pinned;
         };
         if (needsInspection)
-          inspectExisting(
+          inspected = inspectExisting(
             path,
             connect,
             verify,

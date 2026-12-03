@@ -272,9 +272,18 @@ export function removeDurable(
   path: string,
   options?: { recursive?: boolean; force?: boolean },
   fs?: DirectorySyncPort,
+  primary?: unknown,
 ): void {
-  rmSync(path, options);
-  syncParentDirectory(path, fs);
+  try {
+    rmSync(path, options);
+    syncParentDirectory(path, fs);
+  } catch (error) {
+    if (!(primary instanceof Error)) throw error;
+    Object.defineProperty(primary, "cause", {
+      value: error,
+      configurable: true,
+    });
+  }
 }
 
 export function makePrivateTempDirectory(
@@ -283,9 +292,14 @@ export function makePrivateTempDirectory(
 ): string {
   const path = `${prefix}${randomUUID()}`;
   mkdirSync(path, { mode: 0o700 });
-  fs?.security?.directory(path, true);
-  syncParentDirectory(path, fs);
-  return path;
+  try {
+    fs?.security?.directory(path, true);
+    syncParentDirectory(path, fs);
+    return path;
+  } catch (error) {
+    removeDurable(path, { recursive: true, force: true }, fs, error);
+    throw error;
+  }
 }
 
 export interface AuthorityPin {
