@@ -187,7 +187,11 @@ test.skipIf(posix)(
           f.work,
           `D:P(A;OICI;FA;;;${native.sid})(A;;${rights};;;AU)`,
         );
-        expectRefused(f.invoke(add, device), f.work);
+        expectRefused(
+          f.invoke(add, device),
+          f.work,
+          `Device record store refused an unsafe Windows ancestor: ${join("..", "..", "..")} (relative to the device root); Use a private local device directory outside Git work trees`,
+        );
         expect(existsSync(missing)).toBe(false);
       }
     } finally {

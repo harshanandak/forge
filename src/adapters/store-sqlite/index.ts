@@ -1,4 +1,7 @@
-import { prepareWindowsDevicePath } from "./windows-device-path.ts";
+import {
+  prepareWindowsDevicePath,
+  UnsafeDeviceAncestor,
+} from "./windows-device-path.ts";
 import {
   realpathSync,
   lstatSync,
@@ -214,6 +217,7 @@ export async function openDeviceRecordStore(
     },
   } as const;
   let location: ReturnType<typeof prepareWindowsDevicePath> | undefined;
+  let result: Awaited<ReturnType<StorePort["open"]>> | undefined;
   try {
     let security: PrivateFileGuard | undefined;
     let root: string | undefined;
@@ -234,16 +238,26 @@ export async function openDeviceRecordStore(
     );
     if (records === undefined) return;
     security ??= getSecurity();
-    const result = await createSqliteStore(
+    result = await createSqliteStore(
       dirname(records),
       security ? { security } : {},
       true,
     ).open({ path: records, readOnly });
     return result.ok ? result : failure;
-  } catch {
-    return failure;
+  } catch (error) {
+    return error instanceof UnsafeDeviceAncestor
+      ? {
+          ...failure,
+          unavailable: { ...failure.unavailable, reason: error.message },
+        }
+      : failure;
   } finally {
-    location?.close();
+    try {
+      location?.close();
+    } catch {
+      if (result?.ok) await result.handle.close();
+      return failure;
+    }
   }
 }
 
@@ -369,7 +383,11 @@ export function createSqliteStore(
             platform: process.platform,
             ...(path === ":memory:"
               ? {}
-              : probeFilesystem(dirname(path), hooks.filesystem)),
+              : probeFilesystem(
+                  dirname(path),
+                  hooks.filesystem,
+                  deviceRecords,
+                )),
             cloudRoots: [
               process.env.OneDrive,
               process.env.OneDriveConsumer,
