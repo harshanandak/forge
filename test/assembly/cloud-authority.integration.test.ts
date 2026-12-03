@@ -420,6 +420,7 @@ afterAll(() => {
 
 interface Setup {
   head?: () => string;
+  preparedBranch?: string;
   bind?: Partial<CloudBinding> | string | false;
   creds?: Partial<CredentialEntry> | false;
   device?: string | false;
@@ -496,20 +497,40 @@ async function rig(o: Setup) {
       terminal,
     });
   const nativeRun = launch.runProcess;
+  const preparedRoot = o.preparedBranch
+    ? realpathSync.native(s.root)
+    : undefined;
   const headRead = o.head
-    ? spyOn(launch, "runProcess").mockImplementation((...args) =>
-        args[1].join(" ") === "rev-parse --verify HEAD"
-          ? Promise.resolve({
-              exitCode: 0,
-              signal: null,
-              stdout: o.head!(),
-              stderr: "",
-              timedOut: false,
-              truncated: false,
-              durationMs: 0,
-            })
-          : nativeRun(...args),
-      )
+    ? spyOn(launch, "runProcess").mockImplementation((...args) => {
+        const command = args[1].join(" ");
+        let stdout: string | undefined;
+        let exitCode = 0;
+        if (command === "rev-parse --verify HEAD") stdout = o.head!();
+        if (
+          preparedRoot &&
+          (args[2].cwd === s.root || args[2].cwd === preparedRoot)
+        ) {
+          if (command === "rev-parse --show-toplevel")
+            stdout = preparedRoot.replaceAll("\\", "/");
+          if (command === "symbolic-ref --quiet --short HEAD")
+            stdout = o.preparedBranch;
+          if (command === "config --get remote.origin.url") {
+            stdout = "";
+            exitCode = 1;
+          }
+        }
+        if (stdout !== undefined)
+          return Promise.resolve({
+            exitCode,
+            signal: null,
+            stdout,
+            stderr: "",
+            timedOut: false,
+            truncated: false,
+            durationMs: 0,
+          });
+        return nativeRun(...args);
+      })
     : undefined;
   const assembly = await open(); // requests carry the context a real CLI or MCP call builds
   const request = (
@@ -1632,6 +1653,9 @@ for (const [name, variants] of [
       await using(
         {
           head: () => checkoutHead,
+          ...(name === "Budget reached" && variant.startsWith("regrant ")
+            ? { preparedBranch: attachment.branch }
+            : {}),
           now: () => time,
           config: yaml({
             config: {
