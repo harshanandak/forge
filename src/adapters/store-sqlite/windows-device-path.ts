@@ -94,9 +94,12 @@ export function prepareWindowsDevicePath(
     );
     if (canonical.kind !== "existing") return refuse();
     let parent = real;
+    if (
+      requested.missing.length &&
+      !held.get(parent)!.safe(dirname(parent) === parent, false)
+    )
+      return refuse();
     for (const missing of requested.missing) {
-      const folder = held.get(parent)!;
-      if (!folder.safe(dirname(parent) === parent, false)) return refuse();
       if (readOnly)
         return {
           root: join(real, ...requested.missing.map((path) => basename(path))),

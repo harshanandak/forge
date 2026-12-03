@@ -333,3 +333,31 @@ test("mapped ancestor diagnostics are relative to the physical device root", () 
     rmSync(work, { recursive: true, force: true });
   }
 });
+
+test("an unsafe created intermediate refuses before any later mkdir", () => {
+  const work = mkdtempSync(join(tmpdir(), "forge-created-ancestor-"));
+  const intermediate = join(work, "intermediate");
+  const made: string[] = [];
+  const security: PrivateFileGuard = {
+    directory() {},
+    file() {},
+    inspectDeviceDirectory(path) {
+      return { realPath: path, safe: () => path !== intermediate, close() {} };
+    },
+  };
+  try {
+    expect(() =>
+      prepareWindowsDevicePath(join(intermediate, "device"), security, false, {
+        stat: (path) =>
+          lstatSync(path, { bigint: true, throwIfNoEntry: false }),
+        mkdir(path, options) {
+          made.push(path);
+          mkdirSync(path, options);
+        },
+      }),
+    ).toThrow();
+    expect(made).toEqual([intermediate]);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
