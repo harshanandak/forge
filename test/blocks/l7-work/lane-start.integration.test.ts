@@ -595,13 +595,21 @@ test("lane CLI reclaims a legacy registry marker with a dead PID", () => {
   }
 }, 30000);
 
-function closeFixture() {
+function closeFixture(deliveredFile?: string) {
   configure(30);
   const id = issue();
   const closeRecord = start(id).result;
   expect(call("issue.claim", { id }).ok).toBe(true);
-  const head = git(["rev-parse", "HEAD"], String(closeRecord.worktree));
-  const merge = landFixtureMerge(repo, head);
+  const worktree = String(closeRecord.worktree);
+  let head = git(["rev-parse", "HEAD"], worktree);
+  const firstParent = deliveredFile === undefined ? undefined : head;
+  if (deliveredFile !== undefined) {
+    writeFileSync(join(worktree, deliveredFile), "fixture delivery\n");
+    git(["add", "--", deliveredFile], worktree);
+    git(["commit", "-m", "Deliver fixture file"], worktree);
+    head = git(["rev-parse", "HEAD"], worktree);
+  }
+  const merge = landFixtureMerge(repo, head, firstParent);
   git(["merge", "--ff-only", merge]);
   const pull = {
     state: "MERGED",
@@ -765,9 +773,14 @@ function registry(cwd = repo) {
   ) as Record<string, unknown>[];
 }
 
-test("lane close CLI removes a merged lane with a verified receipt", () => {
-  const { id, lane } = closeFixture(),
+test("lane close CLI learns delivered files on a legacy issue with a verified receipt", () => {
+  const path = "legacy-delivery.txt";
+  const { id, lane, pull } = closeFixture(path),
     proof = receipt();
+  const previous = call("issue.show", { id }).result;
+  expect(previous).not.toHaveProperty("expectedFiles");
+  expect(previous).not.toHaveProperty("actualFiles");
+  expect(previous).not.toHaveProperty("filesAt");
   expect(close(id, { receipt: "missing" }).error?.code).toBe("RECEIPT_INVALID");
   expect(existsSync(join(repo, `.git/forge-lane-close-${id}.json`))).toBe(
     false,
@@ -793,6 +806,9 @@ finally { fs.rmSync(staged, { recursive: true, force: true }); }
   expect(call("issue.show", { id }).result).toMatchObject({
     status: "closed",
     receipt: proof,
+    expectedFiles: [path],
+    actualFiles: [path],
+    filesAt: pull.mergeCommit.oid,
   });
   expect(result.result.leftover).toBeUndefined();
   expect(existsSync(String(lane.worktree))).toBe(false);

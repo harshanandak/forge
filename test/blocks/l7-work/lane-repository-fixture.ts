@@ -92,10 +92,15 @@ export function laneGit(args: string[], cwd: string) {
   return result.stdout.trim();
 }
 
-export function landFixtureMerge(repo: string, head: string) {
+export function landFixtureMerge(
+  repo: string,
+  head: string,
+  firstParent?: string,
+) {
   const git = (args: string[]) => laneGit(args, repo);
   const tree = `${head}^{tree}`;
-  const base = git(["commit-tree", tree, "-p", head, "-m", "Advance main"]);
+  const base =
+    firstParent ?? git(["commit-tree", tree, "-p", head, "-m", "Advance main"]);
   const merge = git([
     "commit-tree",
     tree,
