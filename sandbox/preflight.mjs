@@ -51,7 +51,7 @@ export function scanState(manifest, env, findings, systemRuntime) {
     });
   }
   scanPath("[checkout]", () => {
-    const checkout = readPath(manifest.repo.dir);
+    const checkout = readPath(manifest.repo.dir.replace(/\/+$/, "") || "/");
     if (checkout?.isDirectory()) {
       for (const file of [".env", ".env.local", ".forge-sandbox"])
         state(manifest.repo.dir + "/" + file, "[checkout]/" + file);
