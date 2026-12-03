@@ -43,11 +43,10 @@ outsideLinux("refuses the platform before inspecting a path", () => {
   const probe = () => {
     throw new Error("unexpected filesystem probe");
   };
-  expect(() => admit("unopened", probe)).toThrow(
-    expect.objectContaining({
-      error: expect.objectContaining({ code: "UNAVAILABLE" }),
-      reasonId: "private-create-unsupported",
-    }),
+  const operation = () => admit("unopened", probe);
+  expect(operation).toThrow("UNAVAILABLE:");
+  expect(operation).toThrow(
+    expect.objectContaining({ reasonId: "private-create-unsupported" }),
   );
 });
 
