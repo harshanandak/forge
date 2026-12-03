@@ -1603,6 +1603,13 @@ for (const [name, variants] of [
 ] as const)
   test(`bound progress table: ${name}`, async () => {
     for (const variant of variants) {
+      const measure = (step: string, started: number) => {
+        if (name === "Budget reached")
+          console.info(
+            `forge-2342 ${variant} ${step} ${Math.round(performance.now() - started)} ms`,
+          );
+      };
+      const started = performance.now();
       let time = NOW;
       let lease: LeaseRecord = OWN_GRANT;
       let recordingGeneration = lease.generation;
@@ -1659,6 +1666,7 @@ for (const [name, variants] of [
                 )) ||
               variant.startsWith("regrant ")
             ) {
+              const gitStarted = performance.now();
               expect(
                 spawnSync("git", [
                   "init",
@@ -1667,12 +1675,14 @@ for (const [name, variants] of [
                   s.root,
                 ]).status,
               ).toBe(0);
+              measure("git-init", gitStarted);
               writeFileSync(join(s.root, "brief.md"), PREPARED_BRIEF);
               writeFileSync(
                 join(s.root, "old-result.log"),
                 JSON.stringify({ head, done: true }),
               );
             }
+            const seedStarted = performance.now();
             await seedJournal(s, {
               ...journal,
               lane: {
@@ -1689,12 +1699,15 @@ for (const [name, variants] of [
                 ? { releaseNeeded: true, releaseRequestId: "release-1" }
                 : {}),
             });
+            measure("seed", seedStarted);
           },
           steps: [() => answer({ ...ISSUE, lease })],
         },
         async (r) => {
-          const invoke = (op: string, input: object) =>
-            r.assembly.catalog.invoke(
+          measure("setup-total", started);
+          const invoke = async (op: string, input: object) => {
+            const invokeStarted = performance.now();
+            const result = await r.assembly.catalog.invoke(
               r.request(
                 op,
                 { id: ISSUE.id, ...input },
@@ -1708,10 +1721,14 @@ for (const [name, variants] of [
                 },
               ),
             );
+            measure(op, invokeStarted);
+            return result;
+          };
           const next = (at = head) => invoke("lane.next", { head: at });
           const record = (result: object, action = 1) =>
             invoke("lane.record", { action, result: JSON.stringify(result) });
           const saved = async () => {
+            const readStarted = performance.now();
             const state = new LocalState(
               join(r.s.deviceRoot, "records.sqlite"),
             );
@@ -1722,6 +1739,7 @@ for (const [name, variants] of [
               )!;
             } finally {
               await state.close();
+              measure("readback", readStarted);
             }
           };
           const original = await saved();
@@ -2140,6 +2158,7 @@ for (const [name, variants] of [
           ).toBe(true);
         },
       );
+      measure("variant-total", started);
     }
   });
 test("bound attachment: concurrent clones reserve before registry publication", async () => {
