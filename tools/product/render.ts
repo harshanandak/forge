@@ -1,7 +1,7 @@
 import { isUtf8 } from "node:buffer";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { writeGenerated } from "../gen/write.ts";
+import { whileBusy, writeGenerated } from "../gen/write.ts";
 import { parseProductRegistry } from "./model.ts";
 import type * as Product from "./model.ts";
 
@@ -116,28 +116,30 @@ function matchesOutput(
   readOutput: (file: string) => Buffer,
 ): boolean {
   try {
-    const current = readOutput(output);
+    const current = whileBusy(() => readOutput(output));
     return (
       isUtf8(current) &&
       current.toString("utf8").replace(/\r\n?/g, "\n") === markdown
     );
   } catch (error) {
-    if (
+    const code =
       error instanceof Error &&
       "code" in error &&
-      (error.code === "ENOENT" ||
-        error.code === "EBUSY" ||
-        error.code === "EPERM")
-    )
-      return false;
-    throw error;
+      typeof error.code === "string"
+        ? error.code
+        : undefined;
+    if (code === "ENOENT") return false;
+    const detail = code ? ` (${code})` : "";
+    throw new Error(`Could not read docs/product.md${detail}.`, {
+      cause: error,
+    });
   }
 }
 
 export function main(
   args: readonly string[],
   root = ".",
-  report = console.error,
+  report: (message: string) => void = console.error,
   readOutput: (file: string) => Buffer = readFileSync,
 ): number {
   const compare = args.length === 1 && args[0] === "--compare";
@@ -164,7 +166,9 @@ export function main(
         "code" in error &&
         typeof error.code === "string"
         ? `Product docs I/O failed (${error.code}).`
-        : String(error),
+        : error instanceof Error
+          ? error.message
+          : String(error),
     );
     return 2;
   }

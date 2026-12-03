@@ -85,10 +85,10 @@ export interface ProductRegistry {
 const singleLine = "(?![\\s\\S]*[\\r\\n\\u0085\\u2028\\u2029])(?=[\\s\\S]*\\S)";
 const text = { type: "string", pattern: `^${singleLine}` };
 const blockStarter =
-  /(?: {4}| {0,3}\t| {0,3}(?:#{1,6}(?:[ \t]|$)|<|`{3}|~{3}|\||(?:=+|-+)[ \t]*$))/;
+  /(?: {4}| {0,3}\t| {0,3}(?:#{1,6}(?:[ \t]|$)|`{3}|~{3}|\||(?:=+|-+)[ \t]*$))/;
 const prose = {
   type: "string",
-  pattern: `^${singleLine}(?!${blockStarter.source})`,
+  pattern: `^${singleLine}(?![^<]*<)(?!${blockStarter.source})`,
 };
 const textList = { type: "array", items: text };
 const nonemptyTextList = { ...textList, minItems: 1 };

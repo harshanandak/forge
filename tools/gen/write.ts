@@ -24,7 +24,7 @@ function code(error: unknown): string | undefined {
 }
 
 /** Runs `step` again while the file is busy, up to a bound; any other error, or the bound, throws. */
-function whileBusy<T>(step: () => T): T {
+export function whileBusy<T>(step: () => T): T {
   const deadline = Date.now() + BUSY_RETRY_MS;
   for (let wait = 1; ; wait = Math.min(wait * 2, 50)) {
     try {
