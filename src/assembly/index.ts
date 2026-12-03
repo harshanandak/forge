@@ -2465,6 +2465,14 @@ async function assemble(
             !target.declaration.callers.includes(request.caller)
           )
             throw new ForgeFailure(foregroundRequired);
+          if (
+            target.builtin &&
+            target.blockId === "forge/board" &&
+            target.declaredOp === "board.serve"
+          ) {
+            const { serveBoard } = await import("./board/serve.ts");
+            return serveBoard(root, request, target.inputSchema);
+          }
           refuse(
             "UNAVAILABLE",
             "Foreground implementation is unavailable in this build.",

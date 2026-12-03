@@ -49,6 +49,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node for Windows launcher parity and containment coverage.",
   "test/assembly/board/board-http.integration.test.ts":
     "Launches selected Node to verify Board HTTP ingress and pipelined cancellation.",
+  "test/assembly/board/board-serve.integration.test.ts":
+    "Launches selected Node to verify the built Board command and SDK.",
   "test/assembly/check-outcomes.integration.test.ts":
     "Launches selected Node for check outcomes coverage.",
   "test/assembly/cloud-authority.integration.test.ts":
