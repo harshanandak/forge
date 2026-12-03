@@ -654,3 +654,94 @@ linux(
     expect(existsSync(invoked)).toBe(true);
   },
 );
+
+linux(
+  "seal runs the pinned launcher when its absolute path is replaced",
+  () => {
+    const box = cloneFixture();
+    const invoked = recordProbe(box);
+    const executable = join(box.bin, "forge");
+    const replacement = join(box.bin, "replacement");
+    const substituted = join(box.bin, "substituted");
+    writeFileSync(replacement, `#!/bin/sh\n: > '${substituted}'\nexit 1\n`, {
+      mode: 0o755,
+    });
+    const setup =
+      shim +
+      `import child from "node:child_process";
+    const spawn = child.spawnSync;
+    child.spawnSync = (name, args, options) => {
+      if (args[0] === "accounts" && args[1] === "check")
+        fs.renameSync(${JSON.stringify(replacement)}, ${JSON.stringify(executable)});
+      return spawn(name, args, options);
+    };
+    syncBuiltinESMExports();`;
+    expect(seal(box, {}, setup)).toEqual({
+      status: 0,
+      output: { ok: true, sealed: true },
+    });
+    expect(existsSync(invoked)).toBe(true);
+    expect(existsSync(substituted)).toBe(false);
+  },
+);
+
+linux(
+  "seal refuses a launcher selected from inside the reviewed checkout",
+  () => {
+    const box = cloneFixture();
+    const bin = join(box.repo, "bin");
+    mkdirSync(bin);
+    const invoked = join(box.dir, "checkout-launcher-invoked");
+    writeFileSync(
+      join(bin, "forge"),
+      `#!/bin/sh\n: > '${invoked}'\nprintf '%s\\n' '{"ok":false,"error":{"code":"ACCOUNT_UNBOUND"}}'\nexit 1\n`,
+      { mode: 0o755 },
+    );
+    box.git(box.repo, "add", "bin/forge");
+    box.git(
+      box.repo,
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.test",
+      "commit",
+      "-m",
+      "Add checkout-local launcher",
+    );
+    box.manifest.repo.commit = box.git(box.repo, "rev-parse", "HEAD");
+    writeFileSync(box.manifestPath, JSON.stringify(box.manifest));
+    recordProbe(box);
+    const env = { PATH: bin + ":" + box.env.PATH };
+    expect(seal(box, env).status).toBe(0);
+    expect(existsSync(invoked)).toBe(false);
+    box.manifest.launcher.bin = bin;
+    writeFileSync(box.manifestPath, JSON.stringify(box.manifest));
+    refusal(box, "guard:UNTRUSTED_LAUNCHER", "[launcher]", env);
+    expect(existsSync(invoked)).toBe(false);
+  },
+);
+
+test.skipIf(process.platform !== "linux" || process.getuid?.() === 0)(
+  "seal requires a non-root scratch parent owned by the seal operator",
+  () => {
+    const box = cloneFixture();
+    const invoked = recordProbe(box);
+    const setup =
+      shim +
+      `import {dirname} from "node:path";
+      const roots = new Set();
+      for (let p = ${JSON.stringify(box.home)}; !roots.has(p); p = dirname(p))
+        roots.add(p);
+      const lstat = fs.lstatSync;
+      fs.lstatSync = (p,...args) => {
+        const stat = lstat(p,...args);
+        if (roots.has(p)) stat.uid = 0;
+        return stat;
+      };
+      syncBuiltinESMExports();`;
+    refusal(box, "guard:UNTRUSTED_SCRATCH", "[launcher]", {}, setup);
+    expect(existsSync(invoked)).toBe(false);
+    expect(seal(box).status).toBe(0);
+    expect(existsSync(invoked)).toBe(true);
+  },
+);
