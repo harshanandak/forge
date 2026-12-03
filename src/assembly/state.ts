@@ -245,7 +245,7 @@ export class LocalState {
       result = await openDeviceRecordStore(
         this.#path,
         !write,
-        () => deviceStoreSecurity(strictRead),
+        () => deviceStoreSecurity(!write),
         strictRead,
       );
       if (!result) return undefined;

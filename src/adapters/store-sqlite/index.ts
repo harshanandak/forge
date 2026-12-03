@@ -208,6 +208,7 @@ export async function openDeviceRecordStore(
     const records = deviceRecordPath(path, readOnly, readOnly && strictRead);
     if (records === undefined) return;
     const security = getSecurity();
+    if (readOnly) security?.directory(dirname(records));
     const result = await createSqliteStore(
       dirname(records),
       security ? { security } : {},
