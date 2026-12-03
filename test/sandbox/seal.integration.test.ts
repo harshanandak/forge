@@ -40,7 +40,7 @@ function builtLauncher(box: ReturnType<typeof fixture>, before = "") {
 function seal(box: ReturnType<typeof fixture>, env = {}, setup = "") {
   const boot =
     shim +
-    `const roots = ["/etc/environment", "/etc/profile", "/etc/bash.bashrc",
+    `const roots = ["/etc/environment", "/etc/profile", "/etc/bash.bashrc", "/etc/gitconfig", "/usr/local/etc/gitconfig",
     "/etc/profile.d", "/etc/environment.d", "/run/environment.d",
     "/usr/local/lib/environment.d", "/usr/lib/environment.d"];
     const mapped=p=>typeof p==="string"&&roots.some(root=>p===root||p.startsWith(root+"/"));
