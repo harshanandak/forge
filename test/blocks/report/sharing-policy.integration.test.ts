@@ -1,4 +1,8 @@
 import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
+import { Database } from "bun:sqlite";
+import { join } from "node:path";
+import { decodeFieldReportBatch } from "../../../field-reports/src/contract.ts";
+import { readSharing } from "../../../src/assembly/report-sharing-preview.ts";
 import type { LocalState } from "../../../src/assembly/state.ts";
 import { createSqliteStore } from "../../../src/adapters/store-sqlite/index.ts";
 import { StateOwner } from "../../../src/core/state/index.ts";
@@ -330,6 +334,148 @@ test("daily observations cap rows and retain each closed day's identity through 
       } finally {
         await writer.close();
       }
+    });
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+const fixtureSecret = "A".repeat(43);
+const startDay = Math.floor(start / day);
+const legacySharing = "~builtin/forge-report-sharing-v1";
+
+async function atConsentStart(run: Parameters<typeof withConsent>[0]) {
+  const clock = spyOn(Date, "now").mockReturnValue(start);
+  try {
+    await withConsent(run);
+  } finally {
+    clock.mockRestore();
+  }
+}
+
+async function previewId(owner: StateOwner) {
+  const preview = (await readSharing(owner, undefined, true)) as {
+    body: string;
+  };
+  const decoded = await decodeFieldReportBatch(
+    new TextEncoder().encode(preview.body),
+    Date.now(),
+  );
+  expect(preview.body).toBe(decoded.body);
+  return decoded.batch.installId;
+}
+
+function seedIdentity(owner: StateOwner, epoch: number, consentDay = startDay) {
+  owner.putMany(SHARING_NAMESPACE, [], actor, {
+    private: [
+      {
+        key: "identity",
+        epoch,
+        value: { secret: fixtureSecret, startDay: consentDay },
+      },
+    ],
+  });
+}
+
+test("preview matches the v1 HMAC vector for its pending day and consent epoch", async () => {
+  await atConsentStart(async (state, owner, device) => {
+    seedIdentity(owner, 1);
+    file(owner, start + 28 * day);
+    file(owner, start + 29 * day);
+    file(owner, start + 30 * day);
+    const clock = spyOn(Date, "now");
+    clock.mockReturnValue(start + 30 * day);
+    const before = await previewId(owner);
+    expect(await previewId(owner)).toBe(before);
+    clock.mockReturnValue(start + 36 * day);
+    const sameWindow = await previewId(owner);
+    clock.mockReturnValue(start + 37 * day);
+    const nextWindow = await previewId(owner);
+    for (const mode of ["off", "on"] as const) {
+      const change = await prepare(state, device, mode);
+      await change.apply(await evidence(state, device, change));
+    }
+    seedIdentity(owner, 3, startDay + 37);
+    file(owner, Date.now());
+    clock.mockReturnValue(start + 38 * day);
+    const nextEpoch = await previewId(owner);
+    expect(
+      [before, sameWindow, nextWindow, nextEpoch].every(
+        (id) => !JSON.stringify(owner.list(SHARING_NAMESPACE)).includes(id),
+      ),
+      "wire IDs are absent from journaled records",
+    ).toBe(true);
+    expect([before, sameWindow, nextWindow, nextEpoch]).toEqual([
+      "bceeb52a-03ca-4daf-8763-2858730d2021",
+      "bceeb52a-03ca-4daf-8763-2858730d2021",
+      "ab27a97a-5a11-477e-b130-d5bd14f1a0c7",
+      "fcc3ac46-f26c-49de-87fe-ca174aef34a0",
+    ]);
+  });
+});
+
+test("twenty filings grow sharing event history by zero events", async () => {
+  await atConsentStart((_state, owner) => {
+    const before = owner.events(SHARING_NAMESPACE).length;
+    for (let index = 1; index <= 20; index++) file(owner, start, index);
+    expect(sharingSnapshot(owner, undefined, start).days[0]?.rows).toHaveLength(
+      20,
+    );
+    expect(owner.events(SHARING_NAMESPACE).length - before).toBe(0);
+  });
+});
+
+test("revoke removes the secret, wire ID and planted fingerprint from all state tables", async () => {
+  await atConsentStart(async (state, owner, device) => {
+    seedIdentity(owner, 1);
+    file(owner, start);
+    spyOn(Date, "now").mockReturnValue(start + day);
+    const wireId = await previewId(owner);
+    const change = await prepare(state, device, "off");
+    await change.apply(await evidence(state, device, change));
+    using db = new Database(join(device, "records.sqlite"), { readonly: true });
+    for (const table of ["state_events", "state_records", "state_private"]) {
+      const found = db
+        .query(
+          `SELECT count(*) AS n FROM ${table}
+         WHERE instr(body, ?) > 0 OR instr(body, ?) > 0 OR instr(body, ?) > 0`,
+        )
+        .get(fixtureSecret, wireId, fingerprintFor(1));
+      expect(found, table).toEqual({ n: 0 });
+    }
+  });
+});
+
+test("fresh consent is required before a legacy sharing record can contribute to preview", async () => {
+  using fixture = reportFixture();
+  const clock = spyOn(Date, "now").mockReturnValue(start);
+  try {
+    await withDeviceReportState(fixture.device, async (state) => {
+      const owner = (await state.open(true))!;
+      const id = "12345678-1234-4321-8123-123456789abc";
+      owner.putMany(
+        legacySharing,
+        [
+          {
+            key: "policy",
+            expectRevision: 0,
+            value: {
+              enabled: true,
+              policyVersion: 2,
+              confirmation: "attended-code",
+              origin: "https://field-reports.invalid",
+              consentAt: start,
+              consentDigest: `sha256:${"a".repeat(64)}`,
+            },
+          },
+          { key: "identity", expectRevision: 0, value: { id, day: startDay } },
+        ],
+        actor,
+      );
+      expect(await readSharing(owner, undefined, false)).toMatchObject({
+        enabled: false,
+        reason: "off",
+      });
     });
   } finally {
     clock.mockRestore();
