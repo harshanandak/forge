@@ -10,7 +10,6 @@ import {
 import type { PreparedOccurrence } from "../blocks/report/store.ts";
 import type { StateOwner } from "../core/state/index.ts";
 import { digest } from "../core/trust/index.ts";
-import type { McpCandidate } from "../contract/mcp.ts";
 import type { ResultEnvelope } from "../generated/types.ts";
 import { validateTimestamp } from "../generated/validators.ts";
 import { record } from "../surface/dispatch.ts";
@@ -135,16 +134,14 @@ function validateObservations(
 
 interface Attempt {
   capture(this: void, error: unknown): void;
-  finish(result: ResultEnvelope): Promise<void>;
+  finish(result: ResultEnvelope): void;
 }
 
 interface ReportObservations {
   validate(this: void, value: unknown): Observations | undefined;
-  start(
-    target: McpCandidate,
-    signal?: AbortSignal,
-  ): Promise<Attempt | undefined>;
+  start(op: string, signal?: AbortSignal): Promise<Attempt | undefined>;
   forReport(owner: StateOwner, summary: string, setting: number): Observations;
+  persist(owner: StateOwner, setting: number): void;
 }
 
 export function reportObservations(
@@ -176,7 +173,7 @@ export function reportObservations(
   }
   return {
     validate,
-    async start({ declaredOp: op, declaration }, signal) {
+    async start(op, signal) {
       try {
         const owner = await state.open(false, signal);
         const row = reportSettingsRecord(owner);
@@ -190,7 +187,7 @@ export function reportObservations(
         const started = performance.now();
         return {
           capture: (error: unknown) => captureFrames(error, capture, op),
-          async finish(result) {
+          finish(result) {
             try {
               if (revision !== setting) return;
               ring.recent.push({
@@ -208,19 +205,6 @@ export function reportObservations(
               if (result.ok) return;
               ring.stack = capture.stack;
               ring.omitted.stack = capture.omitted.stack;
-              if (declaration.effects.length) return;
-              const observed = structuredClone(ring);
-              const owner = await state.open(true, signal);
-              owner?.withoutBusyWait(() => {
-                const snapshot = {
-                  key: KEY,
-                  value: { scope, revision: setting, observed },
-                  expectRevision: owner.get(NAMESPACE, KEY)?.revision ?? 0,
-                };
-                owner.putMany(NAMESPACE, [snapshot], REPORT_ACTOR, {
-                  admit: () => requireReportSettingsRevision(owner, setting),
-                });
-              });
             } catch {
               return;
             }
@@ -228,6 +212,23 @@ export function reportObservations(
         };
       } catch {
         return undefined;
+      }
+    },
+    persist(owner, setting) {
+      try {
+        if (revision !== setting || !ring.recent.length) return;
+        owner.withoutBusyWait(() => {
+          const snapshot = {
+            key: KEY,
+            value: { scope, revision: setting, observed: ring },
+            expectRevision: owner.get(NAMESPACE, KEY)?.revision ?? 0,
+          };
+          owner.putMany(NAMESPACE, [snapshot], REPORT_ACTOR, {
+            admit: () => requireReportSettingsRevision(owner, setting),
+          });
+        });
+      } catch {
+        return;
       }
     },
     forReport(
@@ -300,6 +301,7 @@ export function saveReportBundle(
     owner.putMany(namespace, [occurrence, bundle], REPORT_ACTOR, {
       admit: () => requireReportSettingsRevision(owner, setting.revision),
     });
+    observations.persist(owner, setting.revision);
     return [occurrence.key, occurrence.expectRevision + 1, setting.revision];
   } catch {
     return undefined;

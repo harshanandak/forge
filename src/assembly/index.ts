@@ -2703,7 +2703,7 @@ async function assemble(
           !tracker &&
           target?.builtin &&
           target.blockId !== REPORT_SOURCE.builtin
-            ? await observations.start(target, signal)
+            ? await observations.start(target.declaredOp ?? "", signal)
             : undefined;
         let advisoryIssues:
           { op: string; leaseUnavailable: boolean } | undefined;
@@ -3294,7 +3294,7 @@ async function assemble(
           request,
           signal === undefined ? undefined : { signal },
         );
-        await observed?.finish(result);
+        observed?.finish(result);
         const configured = options.providers;
         const open = (root: string, guard: TrackerGuard) =>
           assemble(
