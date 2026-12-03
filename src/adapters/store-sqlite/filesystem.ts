@@ -40,6 +40,7 @@ const localLinux = new Set([
 export function probeFilesystem(
   parent: string,
   probe: FilesystemProbe = nativeProbe,
+  required = false,
 ): Pick<FilesystemSignals, "driveType"> {
   try {
     if (probe.platform === "win32") {
@@ -65,7 +66,8 @@ export function probeFilesystem(
       // https://github.com/libuv/libuv/blob/v1.x/src/unix/fs.c (uv__fs_statfs)
       return { driveType: "network" };
     }
-  } catch {
+  } catch (error) {
+    if (required) throw error;
     // An unavailable platform signal remains unknown.
   }
   return { driveType: "unknown" };
