@@ -1,3 +1,5 @@
+import { isSharedCiInput } from "./windows-risk.ts";
+
 const blocks = new Map<string, readonly string[]>([
   ["accounts", ["test/blocks/accounts"]],
   ["agent", ["test/blocks/agent"]],
@@ -51,8 +53,6 @@ const testRoots = [
   "test/tools",
   "test/version",
 ];
-const sharedInput =
-  /(?:^|\/)(?:package\.json|bunfig\.toml|tsconfig[^/]*\.json|[^/]+\.lockb?|package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml)$/;
 const sharedRoots = [
   "test/fixtures",
   "test/node-fixtures",
@@ -93,7 +93,7 @@ export function selectAffectedTests(
   const cohorts = new Set<string>();
   let linuxPacked: "all" | "none" = "none";
   for (const path of paths) {
-    if (sharedInput.test(path) || sharedRoots.some((root) => under(path, root)))
+    if (isSharedCiInput(path) || sharedRoots.some((root) => under(path, root)))
       return undefined;
     if (documentationOnly(path)) continue;
     const owners = domain(path);

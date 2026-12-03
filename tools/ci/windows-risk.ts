@@ -9,7 +9,7 @@ const sharedInputs = [
 ];
 
 const packageInputs =
-  /(?:^|\/)(?:package\.json|bun\.lockb?|bunfig\.toml|npm-shrinkwrap\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|tsconfig(?:\.[^/]+)?\.json)$/;
+  /(?:^|\/)(?:package\.json|\.npmrc|bunfig\.toml|tsconfig[^/]*\.json|[^/]+\.lockb?|package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml)$/;
 
 const linuxOnlyFiles = new Set([
   "AGENTS.md",
