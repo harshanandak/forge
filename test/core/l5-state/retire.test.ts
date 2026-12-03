@@ -1,5 +1,6 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { randomUUID } from "node:crypto";
+import { checkpointCommitment } from "../../../src/core/state/checkpoint.ts";
 import {
   RestoreConsistencyFailure,
   type StateOwner,
@@ -143,6 +144,75 @@ test("compaction preserves the retirement ledger and its restore evidence", asyn
     await source.close();
   }
 });
+
+test("partial compaction binds a retirement before the final deletion is covered", async () => {
+  const source = await store();
+  const valid = await store();
+  const rejected = await store();
+  try {
+    source.owner.put(ns, "key", "previous payload", actor, {
+      expectRevision: 0,
+    });
+    retire(source.owner);
+    expect(source.owner.compact(1, 0, 0)).toBe(1);
+    expect(
+      Number(source.db.get("SELECT sequence FROM state_events")?.sequence),
+    ).toBe(2);
+    valid.owner.restore(source.owner.export());
+    expect(() =>
+      valid.owner.put(ns, "key", true, actor, { expectRevision: 0 }),
+    ).toThrow(/retired/i);
+
+    source.db.run("DELETE FROM state_retired WHERE namespace=?", [ns]);
+    const before = rejected.owner.export();
+    expect(() => rejected.owner.restore(source.owner.export())).toThrow(
+      /checkpoint commitment/i,
+    );
+    expect(rejected.owner.export()).toEqual(before);
+  } finally {
+    await rejected.close();
+    await valid.close();
+    await source.close();
+  }
+});
+
+test.each([false, true])(
+  "restore rejects a forged ledger over an unpurged checkpoint (recomputed commitment: %s)",
+  async (recomputed) => {
+    const source = await store();
+    const rejected = await store();
+    try {
+      const marker = randomUUID();
+      source.owner.put(ns, "key", { marker }, actor, { expectRevision: 0 });
+      expect(source.owner.compact(1, 0, 0)).toBe(1);
+      source.owner.delete(ns, "key", actor, { expectRevision: 1 });
+      expect(
+        source.db.get(
+          "SELECT body FROM state_checkpoint_live WHERE namespace=?",
+          [ns],
+        )?.body,
+      ).toContain(marker);
+      source.db.run("INSERT INTO state_retired VALUES (?,?,?)", [
+        ns,
+        2,
+        new Date(1000).toISOString(),
+      ]);
+      if (recomputed)
+        source.db.run("UPDATE state_checkpoint_header SET commitment=?", [
+          checkpointCommitment(source.db),
+        ]);
+
+      const before = rejected.owner.export();
+      expect(() => rejected.owner.restore(source.owner.export())).toThrow(
+        recomputed ? /state_retired/ : /checkpoint commitment/i,
+      );
+      expect(rejected.owner.export()).toEqual(before);
+    } finally {
+      await rejected.close();
+      await source.close();
+    }
+  },
+);
 
 test.each(["receipt", "lease", "checkpoint"])(
   "retirement refuses %s coverage without changing the store",
