@@ -69,6 +69,10 @@ test("R5 a related report recovers a sanitized provider stack across assembly re
   using f = reportFixture();
   const t = await tracker(f);
   const issue = ["issue", "show", t.issue];
+  const paths = [
+    join(f.device, "records.sqlite"),
+    join(t.root, ".forge/state.sqlite"),
+  ];
   const failure: ResultEnvelope = {
     ok: false,
     op,
@@ -88,6 +92,7 @@ test("R5 a related report recovers a sanitized provider stack across assembly re
       expect(local.exitCode, "R5 local provider exit").toBe(1);
       expect(local.envelope, "R5 local provider envelope").toEqual(failure);
       await setLevel(cli, "debug");
+      const beforeFailure = paths.map(state);
       const debug = await fail(() => cli(issue));
       expect(debug.exitCode, "R5 debug preserves the provider exit").toBe(
         local.exitCode,
@@ -100,12 +105,10 @@ test("R5 a related report recovers a sanitized provider stack across assembly re
         (await savedReport(f, key)).rows,
         "R5 observation never files a report",
       ).toEqual([]);
-    },
-    undefined,
-    t.root,
-  );
-  await f.withAssembly(
-    async ({ cli }) => {
+      expect(
+        paths.map(state),
+        "R5 a failed read makes zero durable writes",
+      ).toEqual(beforeFailure);
       expect((await cli(["report", "create", unrelated])).exitCode).toBe(0);
       const otherKey = keyFor(unrelated);
       expect(
@@ -113,6 +116,12 @@ test("R5 a related report recovers a sanitized provider stack across assembly re
       ).toMatchObject({
         stack: "unavailable",
       });
+    },
+    undefined,
+    t.root,
+  );
+  await f.withAssembly(
+    async ({ cli }) => {
       expect((await cli(["report", "create", related])).exitCode).toBe(0);
     },
     undefined,
@@ -132,10 +141,6 @@ test("R5 a related report recovers a sanitized provider stack across assembly re
   });
   const frames = record(record(bundle)?.stack)?.frames as { module: string }[];
   expect(frames.map((frame) => frame.module)).toContain(module);
-  const paths = [
-    join(f.device, "records.sqlite"),
-    join(t.root, ".forge/state.sqlite"),
-  ];
   const before = paths.map(state);
   await f.withAssembly(
     async ({ cli }) => {
@@ -303,7 +308,7 @@ test("R4 populated bounds and private markers survive the bundle and posting jou
   );
 });
 
-test("R5 a diagnostic write failure leaves the original provider result and cannot file recursively", async () => {
+test("R5 a diagnostic write failure leaves the explicit filing intact and cannot recurse", async () => {
   using f = reportFixture();
   const t = await tracker(f);
   const url = new URL("core/state/index.js", sourceRoot);
@@ -331,13 +336,30 @@ test("R5 a diagnostic write failure leaves the original provider result and cann
         const after = await fail(() => cli(issue));
         expect(
           after,
-          "R5 diagnostic failure preserves the public response",
+          "R5 debug observation preserves the public read failure",
         ).toEqual(before);
         expect((await savedReport(f, key)).rows).toEqual([]);
         expect(
           attempts,
-          "R5 failed observation attempts one diagnostic write",
+          "R5 a failed read never attempts a diagnostic write",
+        ).toBe(0);
+        const filed = await cli(["report", "create", related]);
+        expect(
+          filed.exitCode,
+          "R5 diagnostic write failure preserves the filing exit",
+        ).toBe(0);
+        expect(ok(filed.envelope)).toEqual({
+          fingerprint: key,
+          count: 1,
+          promotion: "unpromoted",
+        });
+        expect(
+          attempts,
+          "R5 explicit filing attempts one diagnostic write",
         ).toBe(1);
+        const saved = await savedReport(f, key);
+        expect(saved.rows).toHaveLength(2);
+        expect(latest(saved, key)?.value).toMatchObject({ stack: { op } });
       } finally {
         write.mockRestore();
       }
