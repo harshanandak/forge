@@ -64,6 +64,23 @@ function claimPreload(mode: string, report: string) {
       return run(file, args, options, platform, config);
     }
   `);
+  const fsAdapter = built("adapters/fs/index");
+  const cleanupFault = dataModule(`
+    export * from ${JSON.stringify(fsAdapter)};
+    import { createCloneFilesLease as open } from ${JSON.stringify(fsAdapter)};
+    import { ProcessSpawnError } from ${JSON.stringify(built("adapters/process/errors"))};
+    export function createCloneFilesLease(options) {
+      const lease = open(options);
+      if (!globalThis.claimed) return lease;
+      return { ...lease, close() {
+        lease.close();
+        throw new AggregateError([new AggregateError([
+          new ProcessSpawnError("TREE_KILL_FAILED", "stop unconfirmed", undefined,
+            { pid: 1234, groupConfirmed: false, leaderExited: false }),
+        ])]);
+      } };
+    }
+  `);
   return dataModule(`
     import { registerHooks, syncBuiltinESMExports } from "node:module";
     import fs, { writeFileSync } from "node:fs";
@@ -175,6 +192,9 @@ function claimPreload(mode: string, report: string) {
       const found = next(specifier, context);
       if (found.url === ${JSON.stringify(resolver)} && context.parentURL !== shim)
         return { ...found, url: shim };
+      if (mode === "malformed registry" && found.url === ${JSON.stringify(fsAdapter)} &&
+          context.parentURL !== ${JSON.stringify(cleanupFault)})
+        return { ...found, url: ${JSON.stringify(cleanupFault)} };
       if (${stalls} && found.url === ${JSON.stringify(runner)} &&
           context.parentURL !== runOnPosix)
         return { ...found, url: runOnPosix };
@@ -325,6 +345,13 @@ for (const [mode, reason] of [
             bounded: true,
           });
         }
+        if (mode === "malformed registry")
+          expect(supervision).toEqual([
+            {
+              code: "PROCESS_SUPERVISION",
+              message: "Claim advisory process stop unconfirmed (PID 1234).",
+            },
+          ]);
         if (mode === "stalls") {
           expect(supervision).toEqual([]);
           const response = JSON.parse(readFileSync(report, "utf8")) as {
