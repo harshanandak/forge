@@ -322,6 +322,42 @@ export interface RestoreHooks {
   };
 }
 
+export async function loadBinding(): Promise<
+  (path: string, readOnly: boolean) => Binding
+> {
+  let connect: (path: string, readOnly: boolean) => Binding;
+  if ("Bun" in globalThis) {
+    // A variable specifier keeps the Node-only declaration build independent of Bun types.
+    const specifier = "bun:sqlite";
+    const runtime = (await import(specifier)) as {
+      Database: new (
+        path: string,
+        options: {
+          readonly: boolean;
+          create: boolean;
+          safeIntegers: boolean;
+        },
+      ) => Binding;
+    };
+    connect = (name, readOnly) =>
+      new runtime.Database(name, {
+        readonly: readOnly,
+        create: !readOnly && name === ":memory:",
+        safeIntegers: true,
+      });
+  } else {
+    const { DatabaseSync } = await import("node:sqlite");
+    connect = (name, readOnly) =>
+      new DatabaseSync(
+        name === ":memory:" || readOnly
+          ? name
+          : `${pathToFileURL(name).href}?mode=rw`,
+        { readOnly },
+      );
+  }
+  return connect;
+}
+
 export function createSqliteStore(
   basePath: string,
   hooks: RestoreHooks = {},
@@ -404,36 +440,7 @@ export function createSqliteStore(
                   false,
                 );
         hooks.step?.("opening");
-        let connect: (path: string, readOnly: boolean) => Binding;
-        if ("Bun" in globalThis) {
-          // A variable specifier keeps the Node-only declaration build independent of Bun types.
-          const specifier = "bun:sqlite";
-          const runtime = (await import(specifier)) as {
-            Database: new (
-              path: string,
-              options: {
-                readonly: boolean;
-                create: boolean;
-                safeIntegers: boolean;
-              },
-            ) => Binding;
-          };
-          connect = (name, readOnly) =>
-            new runtime.Database(name, {
-              readonly: readOnly,
-              create: !readOnly && name === ":memory:",
-              safeIntegers: true,
-            });
-        } else {
-          const { DatabaseSync } = await import("node:sqlite");
-          connect = (name, readOnly) =>
-            new DatabaseSync(
-              name === ":memory:" || readOnly
-                ? name
-                : `${pathToFileURL(name).href}?mode=rw`,
-              { readOnly },
-            );
-        }
+        const connect = await loadBinding();
         if (deviceRecords)
           assertDeviceRecordIdentity(
             path,
