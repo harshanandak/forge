@@ -1,18 +1,14 @@
-import store from "../../src/blocks/store/forge.block.json" with { type: "json" };
-import project from "../../src/blocks/project/forge.block.json" with { type: "json" };
-import check from "../../src/blocks/check/forge.block.json" with { type: "json" };
-import agent from "../../src/blocks/agent/forge.block.json" with { type: "json" };
-import accounts from "../../src/blocks/accounts/forge.block.json" with { type: "json" };
 import { expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import {
   MCP_TOOL_NAMES,
   SLACK_TOOL_NAMES,
 } from "../../hub/src/contract/mcp.ts";
-import work from "../../src/blocks/work/forge.block.json" with { type: "json" };
+import pkg from "../../package.json" with { type: "json" };
 import { validateBlockManifest } from "../../src/generated/validators.ts";
 import { firstPartyBlocks } from "../../src/assembly/first-party.ts";
 import { createAssembly } from "../../src/assembly/index.ts";
@@ -141,12 +137,45 @@ function manifestOperations(value: unknown): ProductOperation[] {
   );
 }
 
-test("the product registry owns every operation in the recorded blocks once", async () => {
+function firstPartyManifestOperations(): ProductOperation[] {
+  const blocks = new URL("../../src/blocks/", import.meta.url);
+  return [
+    ...new Bun.Glob("*/forge.block.json").scanSync(fileURLToPath(blocks)),
+  ].flatMap((path) =>
+    manifestOperations(
+      JSON.parse(readFileSync(new URL(path, blocks), "utf8")) as unknown,
+    ),
+  );
+}
+
+function hubOperation(name: (typeof MCP_TOOL_NAMES)[number]): ProductOperation {
+  return {
+    namespace: "hub",
+    declaredOp: name,
+    cli: null,
+    mcp: {
+      exposure: SLACK_TOOL_NAMES.includes(name) ? "conditional" : "tool",
+      name,
+    },
+  };
+}
+
+test("the product registry owns every first-party declaration once", async () => {
   const registry = parseProductRegistry(
     JSON.parse(
       readFileSync(new URL("../../docs/product.json", import.meta.url), "utf8"),
     ) as unknown,
   );
+  expect(registry.release.version).toBe(pkg.version);
+  const featureIds = new Set(registry.features.map(({ id }) => id));
+  for (const id of Object.values(registry.positioning.references).flat())
+    expect(featureIds.has(id)).toBe(true);
+  const active = registry.features.flatMap((feature) => feature.operations);
+  const planned = registry.features.flatMap((feature) =>
+    feature.status === "planned" ? (feature.plannedOperations ?? []) : [],
+  );
+  expect(active.every((operation) => "blockId" in operation)).toBe(true);
+  expect(planned.every((operation) => "namespace" in operation)).toBe(true);
   const root = mkdtempSync(join(tmpdir(), "forge-product-"));
   try {
     const assembly = await createAssembly({
@@ -166,11 +195,10 @@ test("the product registry owns every operation in the recorded blocks once", as
         reconcile(
           [
             ...core,
-            ...[work, accounts, agent, check, cloud, project, store].flatMap(
-              manifestOperations,
-            ),
+            ...firstPartyManifestOperations(),
+            ...MCP_TOOL_NAMES.map(hubOperation),
           ],
-          registry.features.flatMap((feature) => feature.operations),
+          [...active, ...planned],
         ),
       ).toEqual([]);
     } finally {
