@@ -40,9 +40,26 @@ export function sharingTimestamp(day: number): string {
   return new Date(day * DAY_MS).toISOString();
 }
 
-export function currentSharing(owner: StateOwner | undefined): SharingState {
-  const policy = owner?.get(SHARING_NAMESPACE, "policy");
-  const identity = owner?.get(SHARING_NAMESPACE, "identity");
+export function validSharingDay(day: unknown): day is number {
+  return (
+    typeof day === "number" &&
+    Number.isInteger(day) &&
+    sharingDay(day * DAY_MS) === day
+  );
+}
+
+export function validSharingId(id: unknown): id is string {
+  return typeof id === "string" && id.length === 36 && UUID.test(id);
+}
+
+export function currentSharing(
+  owner: StateOwner | undefined,
+  records: ReturnType<StateOwner["list"]> | undefined = owner?.list(
+    SHARING_NAMESPACE,
+  ),
+): SharingState {
+  const policy = records?.find(({ key }) => key === "policy");
+  const identity = records?.find(({ key }) => key === "identity");
   const fields = record(policy?.value);
   const id = record(identity?.value);
   const enabled =
@@ -55,11 +72,7 @@ export function currentSharing(owner: StateOwner | undefined): SharingState {
     /^sha256:[a-f0-9]{64}$/u.test(fields.consentDigest) &&
     Object.keys(fields).length === 5;
   const install =
-    typeof id?.id === "string" &&
-    UUID.test(id.id) &&
-    typeof id.day === "number" &&
-    Number.isInteger(id.day) &&
-    id.day >= 0
+    validSharingId(id?.id) && validSharingDay(id?.day)
       ? { id: id.id, day: id.day }
       : undefined;
   return {
@@ -141,10 +154,10 @@ export async function prepareReportSharing(
               value: enabled ? sharingIdentity(sharingDay(now)) : null,
             });
           const pending = owner.get(SHARING_NAMESPACE, "pending");
-          if (pending)
+          if (!enabled || pending)
             writes.push({
               key: "pending",
-              expectRevision: pending.revision,
+              expectRevision: pending?.revision ?? 0,
               value: null,
             });
         }

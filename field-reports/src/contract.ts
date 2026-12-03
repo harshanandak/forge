@@ -5,6 +5,7 @@ import schema from "../schemas/batch.json" with { type: "json" };
 export const FIELD_REPORT_SCHEMA = "forge.field-reports/1";
 export const MAX_BATCH_BYTES: number = 48 * 1024;
 const DAY_MS = 86_400_000;
+export const MAX_CLOSED_DAYS: number = 7;
 const registry = new SchemaRegistry([schema]);
 const rowPath = "#/properties/reports/items";
 const rowSchema = schema.properties.reports.items;
@@ -45,6 +46,11 @@ export interface EncodedFieldReportBatch {
 
 export function invalidReport(): never {
   throw new Error("FIELD_REPORT_INVALID");
+}
+
+export function eligibleClosedDay(day: number, current: number): boolean {
+  const age = current - day;
+  return age >= 1 && age <= MAX_CLOSED_DAYS;
 }
 
 export function publicLine(kind: unknown): string {
@@ -103,8 +109,10 @@ export async function decodeFieldReportBatch(
   const { schemaVersion, installId, day, reports } = value as FieldReportBatch;
   const midnight = day + "T00:00:00.000Z";
   const at = Date.parse(midnight);
-  const age = Math.floor(now / DAY_MS) - at / DAY_MS;
-  if (!(age >= 1 && age <= 7) || new Date(at).toISOString() !== midnight)
+  if (
+    !eligibleClosedDay(at / DAY_MS, Math.floor(now / DAY_MS)) ||
+    new Date(at).toISOString() !== midnight
+  )
     invalidReport();
   const rows = reports.map((row) => canonicalRow(row, midnight));
   if (new Set(rows.map((row) => row.fingerprint)).size !== rows.length)

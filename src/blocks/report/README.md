@@ -74,3 +74,7 @@ UTC day and their byte count. Without an eligible payload it shows a labeled
 example. A nonempty `DO_NOT_TRACK` other than `0` suppresses capture and
 preview until cleared. Sharing captures only future filings and uses fixed
 public lines. Its random install ID rotates every 30 UTC days.
+
+CLI stdout is a result envelope. When `result.body` is a string, extract it
+and write it as UTF-8 without a trailing newline. The resulting byte length
+equals `result.byteCount`. A null body means no payload is available.

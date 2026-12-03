@@ -17,6 +17,7 @@ export interface SqlDatabase {
   all(sql: string, params?: readonly SqlValue[]): readonly SqlRow[];
   /** Runs `body` in one immediate transaction; a throw rolls everything back. */
   transaction<T>(body: () => T): T;
+  withoutBusyWait?<T>(body: () => T): T;
 }
 
 export interface StoreOpenOptions {

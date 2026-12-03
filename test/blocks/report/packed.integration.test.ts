@@ -1,6 +1,8 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import * as fs from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { decodeFieldReportBatch } from "../../../field-reports/src/contract.ts";
 import type { ResultEnvelope } from "../../../src/generated/types.ts";
 import { record } from "../../../src/surface/dispatch.ts";
 import {
@@ -55,6 +57,40 @@ function mcpEnvelope(value: unknown) {
   expect(result.structuredContent).toEqual(envelope(result.content[0]!.text));
   return result.structuredContent;
 }
+
+test("the installed preview envelope exposes byte-exact UTF-8 through result.body", async () => {
+  using f = packedReportFixture();
+  const now = Date.UTC(2026, 11, 2);
+  const clock = join(f.root, "preview-clock.mjs");
+  f.env.NODE_OPTIONS = "--import=" + pathToFileURL(clock).href;
+  fs.writeFileSync(clock, `Date.now = () => ${now - 86_400_000};`);
+  const first = f.cli(["report", "share", "--mode", "on"]);
+  const approval = approvalReply(envelope(first.stdout));
+  expect(
+    f.cli([
+      "report",
+      "share",
+      "--input",
+      JSON.stringify({ mode: "on", approval }),
+    ]).status,
+  ).toBe(0);
+  expect(f.cli(["report", "create", summary]).status).toBe(0);
+  fs.writeFileSync(clock, `Date.now = () => ${now};`);
+  const preview = f.cli(["report", "preview"]);
+  expect(preview.status).toBe(0);
+  const reply = envelope(preview.stdout);
+  expect(reply.ok).toBe(true);
+  if (!reply.ok) return;
+  const result = record(reply.result);
+  expect(typeof result?.body).toBe("string");
+  const bytes = Buffer.from(String(result?.body), "utf8");
+  expect(result?.byteCount).toBe(bytes.byteLength);
+  const decoded = await decodeFieldReportBatch(bytes, now);
+  expect(bytes).toEqual(Buffer.from(decoded.body, "utf8"));
+  expect(decoded.batch.reports.map(({ fingerprint }) => fingerprint)).toEqual([
+    fingerprint,
+  ]);
+});
 
 test("R3 installed CLI and exposed MCP replace the same private debug bundle", async () => {
   using f = packedReportFixture();

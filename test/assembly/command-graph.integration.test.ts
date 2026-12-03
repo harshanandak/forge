@@ -109,7 +109,7 @@ test("issue show loads none of the modules it never calls", () => {
 // tool listing must stay byte for byte the same until an intentional catalog change.
 const catalog = {
   help: "198cf94578edbd2d2385173400aae822683e2833b52ba933a96dae1cc40c0f31",
-  helpJson: "2a6fb5856be7f605df990a06c7236f0bf338cb1095fbfc855e6fd40f884e4b9b",
+  helpJson: "4167df7806a54da6d206e295528954ff14e8f150aa77d0d87455546ca2bdd1d6",
   mcpTools: "ca022a6712fd0403dc385f30fb808709594bb9cda2d435e95d90fe184ef671b4",
 };
 
@@ -224,9 +224,15 @@ test("help, the help contract and the MCP tool listing are unchanged", async () 
       (JSON.parse(json) as { result: { tools: { name: string }[] } }).result
         .tools;
     const defaults = listed(defaultListing);
+    const added = [
+      "lane_dispatch",
+      "report_preview",
+      "report_share",
+      "report_sharing",
+    ];
     const expose = [
       ...defaults.map(({ name }) => name.replace("_", ".")),
-      "lane.dispatch",
+      ...added.map((name) => name.replace("_", ".")),
     ];
     writeFileSync(
       join(root, ".forge/config.yaml"),
@@ -235,10 +241,17 @@ test("help, the help contract and the MCP tool listing are unchanged", async () 
     const explicit = listed(await mcpTools(root, env));
     expect({
       added: explicit
-        .filter(({ name }) => name === "lane_dispatch")
+        .filter(({ name }) => added.includes(name))
         .map(({ name }) => name),
-      rest: explicit.filter(({ name }) => name !== "lane_dispatch"),
-    }).toEqual({ added: ["lane_dispatch"], rest: defaults });
+      rest: explicit.filter(({ name }) => !added.includes(name)),
+    }).toEqual({ added, rest: defaults });
+    for (const name of ["report_preview", "report_sharing"])
+      expect(explicit.find((entry) => entry.name === name)).toMatchObject({
+        annotations: { readOnlyHint: true },
+      });
+    expect(explicit.find(({ name }) => name === "report_share")).toMatchObject({
+      annotations: { readOnlyHint: false, destructiveHint: true },
+    });
   } finally {
     removeQuietly(root);
   }

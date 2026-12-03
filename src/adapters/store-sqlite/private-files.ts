@@ -41,7 +41,8 @@ export function privateFileGuard(
   options: {
     readonly protectDirectories?: boolean;
     /** Refuse an owner other than the current user, whatever the DACL says. */
-    readonly requireOwner?: boolean;
+    readonly requireOwner?: boolean | "current";
+    readonly verifyOnly?: boolean;
   } = {},
 ): PrivateFileGuard {
   const fail = (path: string): never => {
@@ -57,14 +58,18 @@ export function privateFileGuard(
       (!directory && info.nlink !== 1n)
     )
       fail(path);
-    if (options.requireOwner === true) {
+    if (options.requireOwner) {
       let owner: string | undefined;
       try {
         owner = native.owner(path);
       } catch {
         owner = undefined;
       }
-      if (owner !== native.sid && owner !== ADMINISTRATORS) fail(path);
+      if (
+        owner !== native.sid &&
+        (options.requireOwner === "current" || owner !== ADMINISTRATORS)
+      )
+        fail(path);
     }
     const entry = `(A;OICI;FA;;;${native.sid})`;
     const ownTrustees = [native.sid, ...(native.aliases ?? [])];
@@ -76,7 +81,11 @@ export function privateFileGuard(
       ).test(sddl);
     try {
       if (!privateAcl(native.read(path))) {
-        if (!directory || (options.protectDirectories === false && !created))
+        if (
+          options.verifyOnly ||
+          !directory ||
+          (options.protectDirectories === false && !created)
+        )
           fail(path);
         const before = lstatSync(path, { bigint: true });
         if (before.dev !== info.dev || before.ino !== info.ino) fail(path);

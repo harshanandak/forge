@@ -82,11 +82,17 @@ function realStorePath(path: string): string {
 
 const deviceRecordOpenFailure = "Device record store could not be opened";
 
-function enforceDeviceMode(path: string, info: Stats, mode: number): void {
+function enforceDeviceMode(
+  path: string,
+  info: Stats,
+  mode: number,
+  verifyOnly: boolean,
+): void {
   const uid = process.geteuid?.();
   if (uid === undefined) return;
   if (info.uid !== uid) throw new Error(deviceRecordOpenFailure);
   if ((info.mode & 0o7777) === mode) return;
+  if (verifyOnly) throw new Error(deviceRecordOpenFailure);
   const fd = openSync(
     path,
     constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
@@ -114,7 +120,11 @@ function deviceRecordEntry(records: string): Stats | undefined {
   return file;
 }
 
-function deviceRecordPath(path: string, readOnly: boolean): string | undefined {
+function deviceRecordPath(
+  path: string,
+  readOnly: boolean,
+  strictRead: boolean,
+): string | undefined {
   const root = realStorePath(dirname(path));
   const directories = [root];
   for (let directory = root; dirname(directory) !== directory;) {
@@ -154,11 +164,11 @@ function deviceRecordPath(path: string, readOnly: boolean): string | undefined {
   if (!readOnly && posixUid === undefined) ensurePrivateDirectory(root);
   const directory = lstatSync(root);
   if (!directory.isDirectory()) throw new Error(deviceRecordOpenFailure);
-  enforceDeviceMode(root, directory, 0o700);
+  enforceDeviceMode(root, directory, 0o700, strictRead);
   if (lstatSync(join(root, ".git"), { throwIfNoEntry: false }))
     throw new Error(deviceRecordOpenFailure);
   const file = deviceRecordEntry(records);
-  if (file) enforceDeviceMode(records, file, 0o600);
+  if (file) enforceDeviceMode(records, file, 0o600, strictRead);
   if (!readOnly || file) return records;
 }
 
@@ -184,6 +194,7 @@ export async function openDeviceRecordStore(
   path: string,
   readOnly: boolean,
   getSecurity: () => PrivateFileGuard | undefined,
+  strictRead = false,
 ): Promise<Awaited<ReturnType<StorePort["open"]>> | undefined> {
   const failure = {
     ok: false,
@@ -194,9 +205,10 @@ export async function openDeviceRecordStore(
     },
   } as const;
   try {
-    const records = deviceRecordPath(path, readOnly);
+    const records = deviceRecordPath(path, readOnly, readOnly && strictRead);
     if (records === undefined) return;
     const security = getSecurity();
+    if (readOnly) security?.directory(dirname(records));
     const result = await createSqliteStore(
       dirname(records),
       security ? { security } : {},
@@ -877,6 +889,27 @@ export function createSqliteStore(
           },
           transaction(body) {
             return storeCall(() => transact(body));
+          },
+          withoutBusyWait(body) {
+            assertOpen();
+            const timeoutQuery = prepare("PRAGMA busy_timeout");
+            let timeout: number;
+            try {
+              timeout = Number(
+                (timeoutQuery.get() as SqlRow | undefined)?.timeout,
+              );
+            } finally {
+              timeoutQuery.finalize?.();
+            }
+            if (!Number.isSafeInteger(timeout) || timeout < 0)
+              throw new Error("Could not read the SQLite busy timeout");
+            const connection = db;
+            connection.exec("PRAGMA busy_timeout=0");
+            try {
+              return body();
+            } finally {
+              connection.exec(`PRAGMA busy_timeout=${timeout}`);
+            }
           },
         };
         return {
