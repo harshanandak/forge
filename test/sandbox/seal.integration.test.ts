@@ -190,6 +190,42 @@ linux("seal refuses Git settings that can hide checkout changes", () => {
     recordProbe(box);
     box.git(box.repo, "config", key, value);
     refusal(box, "git:config", "[git common dir]/config");
+    box.git(
+      box.repo,
+      "config",
+      "--add",
+      key,
+      value === "true" ? "false" : "true",
+    );
+    refusal(box, "git:config", "[git common dir]/config");
+  }
+});
+
+linux(
+  "seal accepts the Git configuration written by a fresh default clone",
+  () => {
+    const box = cloneFixture(true);
+    expect(box.git(box.repo, "config", "--get", "core.filemode")).toBe("true");
+    builtLauncher(box);
+    expect(seal(box)).toEqual({
+      status: 0,
+      output: { ok: true, sealed: true },
+    });
+  },
+);
+
+linux("seal refuses Git config files writable by another user", () => {
+  for (const [file, label] of [
+    [".git/config", "[git common dir]/config"],
+    [".git/config.worktree", "[git common dir]/config.worktree"],
+  ] as const) {
+    const box = cloneFixture();
+    const invoked = recordProbe(box);
+    const path = join(box.repo, file);
+    if (!existsSync(path)) writeFileSync(path, "");
+    chmodSync(path, 0o664);
+    refusal(box, "git:config-untrusted", label);
+    expect(existsSync(invoked)).toBe(false);
   }
 });
 
