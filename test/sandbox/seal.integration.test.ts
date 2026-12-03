@@ -824,8 +824,10 @@ for (const layout of ["separate", "linked"] as const)
         box.manifest.repo.dir = linked;
       }
       const invoked = recordProbe(box);
-      renameSync(join(box.bin, "forge"), join(metadata, "forge"));
-      box.manifest.launcher.bin = metadata;
+      const bin = join(metadata, "bin");
+      mkdirSync(bin);
+      renameSync(join(box.bin, "forge"), join(bin, "forge"));
+      box.manifest.launcher.bin = bin;
       writeFileSync(box.manifestPath, JSON.stringify(box.manifest));
       refusal(box, "guard:UNTRUSTED_LAUNCHER", "[launcher]");
       expect(existsSync(invoked)).toBe(false);
@@ -866,16 +868,26 @@ linux("seal runs the built Node shebang launcher directly", () => {
   box.manifest.launcher.names = ["forge.js"];
   chmodSync(join(box.manifest.launcher.bin, "forge.js"), 0o755);
   writeFileSync(box.manifestPath, JSON.stringify(box.manifest));
-  const setup = `import child from "node:child_process";
-    import {syncBuiltinESMExports} from "node:module";
+  const diagnostic = join(box.dir, "launcher-diagnostic");
+  const setup =
+    shim +
+    `import child from "node:child_process";
     const spawn = child.spawnSync;
     child.spawnSync = (path, args, options) => {
-      if (args[0] === "accounts" && args[1] === "check")
+      const accountCheck = args[0] === "accounts" && args[1] === "check";
+      if (accountCheck)
         options.env.PATH = ${JSON.stringify(dirname(box.node) + ":")} + options.env.PATH;
-      return spawn(path, args, options);
+      const result = spawn(path, args, options);
+      if (accountCheck)
+        fs.writeFileSync(${JSON.stringify(diagnostic)}, result.stderr ?? "");
+      return result;
     };
     syncBuiltinESMExports();`;
-  expect(seal(box, {}, setup)).toEqual({
+  const result = seal(box, {}, setup);
+  expect(
+    result,
+    existsSync(diagnostic) ? readFileSync(diagnostic, "utf8") : "",
+  ).toEqual({
     status: 0,
     output: { ok: true, sealed: true },
   });
