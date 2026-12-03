@@ -15,6 +15,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
+import { inspectRecoveryStore } from "./inspection.fixture.ts";
 const root = process.argv[2];
 const selected = process.argv[3] ?? "all";
 const load = (path) => import(pathToFileURL(join(root, "dist/src", path)).href);
@@ -75,7 +76,24 @@ async function filePair() {
     },
   }));
 }
+async function inspection(recovery, own) {
+  const { loadBinding } = await load("adapters/store-sqlite/index.js");
+  await inspectRecoveryStore(
+    {
+      ...(await load("assembly/state.js")),
+      ...(await load("assembly/levels.js")),
+      connect: await loadBinding(),
+      privateDirectory: privateStoreParent,
+    },
+    recovery,
+    own,
+  );
+}
 const cases = {
+  foreignjournal: () => inspection("journal", false),
+  foreignwal: () => inspection("wal", false),
+  ownjournal: () => inspection("journal", true),
+  ownwal: () => inspection("wal", true),
   async derivedstate() {
     for (const mutation of selected.includes(":")
       ? [selected.split(":")[1]]

@@ -7,6 +7,7 @@ import {
   lstatSync,
   mkdirSync,
   readFileSync,
+  copyFileSync,
   readSync,
   openSync,
   closeSync,
@@ -404,6 +405,171 @@ export async function loadBinding(): Promise<
   return connect;
 }
 
+function wrap(raw: Binding): SqlDatabase {
+  return {
+    exec(sql) {
+      raw.exec(sql);
+    },
+    run(sql, params = []) {
+      const statement = raw.prepare(sql);
+      statement.setReadBigInts?.(true);
+      try {
+        const result = statement.run(...params);
+        return {
+          changes: Number(result.changes),
+          lastInsertRowid: result.lastInsertRowid,
+        };
+      } finally {
+        statement.finalize?.();
+      }
+    },
+    get(sql, params = []) {
+      const statement = raw.prepare(sql);
+      statement.setReadBigInts?.(true);
+      try {
+        return (statement.get(...params) ?? undefined) as SqlRow | undefined;
+      } finally {
+        statement.finalize?.();
+      }
+    },
+    all(sql, params = []) {
+      const statement = raw.prepare(sql);
+      statement.setReadBigInts?.(true);
+      try {
+        return statement.all(...params) as SqlRow[];
+      } finally {
+        statement.finalize?.();
+      }
+    },
+    transaction(body) {
+      raw.exec("BEGIN IMMEDIATE");
+      try {
+        const result = body();
+        raw.exec("COMMIT");
+        return result;
+      } catch (error) {
+        raw.exec("ROLLBACK");
+        throw error;
+      }
+    },
+  };
+}
+
+const superJournalTrailerMagic = Buffer.from("d9d505f920a163d7", "hex");
+
+function assertStandaloneJournal(path: string): void {
+  const fd = openSync(path, "r");
+  try {
+    const magic = Buffer.alloc(superJournalTrailerMagic.length);
+    const size = fstatSync(fd).size;
+    if (
+      size >= magic.length &&
+      readSync(fd, magic, 0, magic.length, size - magic.length) ===
+        magic.length &&
+      magic.equals(superJournalTrailerMagic)
+    )
+      throw new Error("Multi-database rollback journals are refused");
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function inspectionStamp(path: string): string {
+  return ["", "-journal", "-wal"]
+    .map((suffix) => {
+      const file = lstatSync(path + suffix, {
+        bigint: true,
+        throwIfNoEntry: false,
+      });
+      return file
+        ? [file.dev, file.ino, file.size, file.mtimeNs].join(":")
+        : "missing";
+    })
+    .join("|");
+}
+
+function inspectExisting(
+  path: string,
+  connect: Awaited<ReturnType<typeof loadBinding>>,
+  verify: (db: SqlDatabase) => void,
+  fs: DirectorySyncPort | undefined,
+  pinned: number,
+  allowCopy = true,
+): string {
+  const before = inspectionStamp(path);
+  const assertStable = () => {
+    if (inspectionStamp(path) !== before)
+      throw new StoreRestoringError(
+        "Store changed during inspection; reopen required",
+      );
+  };
+  const sidecars = ["-journal", "-wal", "-shm"];
+  const inspect = (name: string, readOnly: boolean): void => {
+    const db = connect(name, readOnly);
+    try {
+      db.exec("PRAGMA busy_timeout=5000");
+      verify(wrap(db));
+    } finally {
+      db.close();
+    }
+  };
+  const inspectReadOnly = (): boolean => {
+    try {
+      const header = Buffer.alloc(100);
+      if (
+        readSync(pinned, header, 0, header.length, 0) !== header.length ||
+        header[18] !== 1 ||
+        header[19] !== 1 ||
+        sidecars.some((suffix) =>
+          lstatSync(path + suffix, { throwIfNoEntry: false }),
+        )
+      )
+        return false;
+      inspect(path, true);
+      return true;
+    } catch (error) {
+      if (error instanceof ForgeFailure || error instanceof NewerStoreError)
+        throw error;
+      return false;
+    }
+  };
+  if (inspectReadOnly()) {
+    if (!allowCopy) assertStable();
+    return before;
+  }
+
+  if (!allowCopy)
+    throw new StoreRestoringError("Store changed; reopen required");
+  const directory = makePrivateTempDirectory(
+    join(tmpdir(), ".forge-inspect-"),
+    fs,
+  );
+  const copy = join(directory, "state.sqlite");
+  let failure: unknown;
+  try {
+    copyFileSync(path, copy);
+    adoptPrivateFile(copy, fs);
+    for (const suffix of sidecars) {
+      const entry = lstatSync(path + suffix, { throwIfNoEntry: false });
+      if (!entry) continue;
+      if (!entry.isFile())
+        throw new Error("Store sidecar is not a regular file");
+      copyFileSync(path + suffix, copy + suffix);
+      adoptPrivateFile(copy + suffix, fs);
+      if (suffix === "-journal") assertStandaloneJournal(copy + suffix);
+    }
+    assertStable();
+    inspect(copy, false);
+    assertStable();
+    return before;
+  } catch (error) {
+    failure = error;
+    throw error;
+  } finally {
+    removeDurable(directory, { recursive: true, force: true }, fs, failure);
+  }
+}
+
 export function createSqliteStore(
   basePath: string,
   hooks: RestoreHooks = {},
@@ -416,6 +582,7 @@ export function createSqliteStore(
     async open(options) {
       let binding: Binding | undefined;
       let pinned: number | undefined;
+      let inspecting = false;
       let releaseDirectory: (() => void) | undefined;
       const release = (): boolean => {
         const close = releaseDirectory;
@@ -513,8 +680,70 @@ export function createSqliteStore(
             lstatSync(path, { bigint: true }),
             directory,
           );
+        const verify = options.verifyExisting;
+        const needsInspection =
+          !options.readOnly &&
+          expectedIdentity &&
+          !options.initializing &&
+          verify;
+        inspecting = Boolean(needsInspection);
+        let inspected: string | undefined;
+        let revalidated = false;
+        const assertInspectionTarget = (): number => {
+          if (pinned === undefined || !expectedIdentity)
+            throw new Error("Store identity could not be pinned");
+          const pin = fstatSync(pinned, { bigint: true });
+          const current = statStore(path, { bigint: true });
+          assertUnfenced();
+          assertSingleLink(path, pin);
+          assertSingleLink(path, current);
+          if (
+            pin.dev !== expectedIdentity.dev ||
+            pin.ino !== expectedIdentity.ino ||
+            pin.dev !== current.dev ||
+            pin.ino !== current.ino
+          )
+            throw new StoreRestoringError(
+              "Store identity changed before opening; reopen required",
+            );
+          if (inspected !== undefined && inspectionStamp(path) !== inspected) {
+            const changed = new StoreRestoringError(
+              "Store changed after inspection; reopen required",
+            );
+            if (revalidated || !verify) throw changed;
+            try {
+              inspected = inspectExisting(
+                path,
+                connect,
+                verify,
+                hooks.fs,
+                pinned,
+                false,
+              );
+              revalidated = true;
+            } catch {
+              throw changed;
+            }
+          }
+          if (expectedIdentity.size === 0n || current.size === 0n)
+            throw new StoreRestoringError(
+              "Existing store is empty; explicit initialization required",
+            );
+          return pinned;
+        };
+        if (needsInspection)
+          inspected = inspectExisting(
+            path,
+            connect,
+            verify,
+            hooks.fs,
+            assertInspectionTarget(),
+          );
+        const exit = needsInspection ? options.guard?.() : undefined;
+        using _section = { [Symbol.dispose]: () => exit?.() };
+        exit?.verify?.();
+        if (needsInspection) assertInspectionTarget();
         binding = connect(path, options.readOnly);
-        let db = binding;
         hooks.step?.("connected");
         let identity =
           pinned === undefined
@@ -547,10 +776,15 @@ export function createSqliteStore(
           throw new Error(
             "Existing store is empty; explicit initialization required",
           );
+        if (needsInspection) assertInspectionTarget();
         if (pinned !== undefined) {
           closeSync(pinned);
           pinned = undefined;
         }
+        inspecting = false;
+        binding.exec("PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;");
+        if (!options.readOnly) applyDurability(binding, path);
+        let db = binding;
         let restoring = false;
         let ownsFence = false;
         let memoryDirectory: string | undefined;
@@ -562,54 +796,6 @@ export function createSqliteStore(
             closeSync(fd);
           }
         };
-        const wrap = (raw: Binding): SqlDatabase => ({
-          exec(sql) {
-            raw.exec(sql);
-          },
-          run(sql, params = []) {
-            const statement = raw.prepare(sql);
-            statement.setReadBigInts?.(true);
-            try {
-              const result = statement.run(...params);
-              return {
-                changes: Number(result.changes),
-                lastInsertRowid: result.lastInsertRowid,
-              };
-            } finally {
-              statement.finalize?.();
-            }
-          },
-          get(sql, params = []) {
-            const statement = raw.prepare(sql);
-            statement.setReadBigInts?.(true);
-            try {
-              return (statement.get(...params) ?? undefined) as
-                SqlRow | undefined;
-            } finally {
-              statement.finalize?.();
-            }
-          },
-          all(sql, params = []) {
-            const statement = raw.prepare(sql);
-            statement.setReadBigInts?.(true);
-            try {
-              return statement.all(...params) as SqlRow[];
-            } finally {
-              statement.finalize?.();
-            }
-          },
-          transaction(body) {
-            raw.exec("BEGIN IMMEDIATE");
-            try {
-              const result = body();
-              raw.exec("COMMIT");
-              return result;
-            } catch (error) {
-              raw.exec("ROLLBACK");
-              throw error;
-            }
-          },
-        });
         const check = (candidate: SqlDatabase): void => {
           const rows = candidate.all("PRAGMA integrity_check");
           if (rows.length !== 1 || rows[0]?.integrity_check !== "ok")
@@ -622,12 +808,6 @@ export function createSqliteStore(
           statement.setReadBigInts?.(true);
           return statement;
         };
-        db.exec("PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;");
-        if (!options.readOnly) {
-          if (expectedIdentity && !options.initializing)
-            options.verifyExisting?.(wrap(db));
-          applyDurability(db, path);
-        }
         let closed = false;
         let active = false;
         const assertOpen = (): void => {
@@ -1045,7 +1225,10 @@ export function createSqliteStore(
           ok: false,
           unavailable: {
             kind: "unavailable",
-            reason: String(error),
+            reason:
+              inspecting && !(error instanceof StoreRestoringError)
+                ? "Store could not be inspected; reopen required"
+                : String(error),
             remedy: "Use a supported runtime and a readable local store path",
           },
         };
