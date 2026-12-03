@@ -10,14 +10,14 @@ import { prepareWindowsDevicePath } from "../../../src/adapters/store-sqlite/win
 setDefaultTimeout(30_000);
 
 const modulePath = fileURLToPath(
-  new URL("../../../src/adapters/fs/private-create.ts", import.meta.url),
+  new URL("../../../src/adapters/fs/durable-io.ts", import.meta.url),
 );
 const active = test.skipIf(!["linux", "win32"].includes(process.platform));
 const roots: string[] = [];
 const first = Buffer.from([1, 2, 3]);
 const other = Buffer.from([4, 5, 6]);
 type Create =
-  typeof import("../../../src/adapters/fs/private-create.ts").createPrivateExclusive;
+  typeof import("../../../src/adapters/fs/durable-io.ts").createPrivateExclusive;
 
 afterEach(() => {
   for (const root of roots.splice(0))

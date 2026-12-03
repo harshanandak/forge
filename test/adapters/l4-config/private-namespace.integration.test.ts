@@ -22,7 +22,7 @@ type PrivateNamespace = {
   ): void;
 };
 const modulePath = fileURLToPath(
-  new URL("../../../src/adapters/fs/private-namespace.ts", import.meta.url),
+  new URL("../../../src/adapters/fs/durable-io.ts", import.meta.url),
 );
 const primitives = () => require(modulePath) as PrivateNamespace;
 const linux = test.skipIf(process.platform !== "linux");
