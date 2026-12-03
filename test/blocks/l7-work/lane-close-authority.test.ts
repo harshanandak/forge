@@ -378,6 +378,28 @@ test("lane close refuses an oversized close before writing a delivery link or la
   }
 });
 
+test("keep-open refuses a close accepted during merge verification", async () => {
+  const f = await fixture();
+  try {
+    const key = `issue:${id}`;
+    const row = f.state.get(key)!;
+    const closed = {
+      ...(row.value as object),
+      status: "closed",
+      receipt: "proof",
+    };
+    f.flags.afterFetch = () => {
+      f.state.put(key, closed, { expectRevision: row.revision });
+    };
+    await expect(f.close({ keepOpen: true })).rejects.toThrow("INPUT_CONFLICT");
+    expect(f.state.get(key)?.value).toEqual(closed);
+    expect(f.flags.present).toBe(true);
+    expect(f.comments()).toEqual([]);
+  } finally {
+    await f.dispose();
+  }
+});
+
 function freeze(f: Awaited<ReturnType<typeof fixture>>) {
   f.owner.put(
     namespace,

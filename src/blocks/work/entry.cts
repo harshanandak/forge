@@ -6117,6 +6117,8 @@ const operations: Operations<WorkOperations> = {
           return learning;
         }
         const previous = stored(record);
+        if (previous.status !== current.status)
+          refuse("INPUT_CONFLICT", "Issue was closed by another landing");
         if (keepOpen && previous.filesAt === learnedAt) return undefined;
         learningRevision = record.revision;
         const paths = await readMergeFiles(
