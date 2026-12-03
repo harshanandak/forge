@@ -55,6 +55,7 @@ async function withCheckout(
     ) => SpawnSyncReturns<string>;
     write: (path: string, content: string | Buffer) => void;
   }) => void | Promise<void>,
+  serialPath = serial,
 ) {
   const work = mkdtempSync(join(tmpdir(), "forge-affected-runner-"));
   const write = (path: string, content: string | Buffer) => {
@@ -90,11 +91,11 @@ async function withCheckout(
     );
     write(
       "test/timings.json",
-      JSON.stringify({ files: { [unit]: 8, [unusual]: 2, [serial]: 4 } }),
+      JSON.stringify({ files: { [unit]: 8, [unusual]: 2, [serialPath]: 4 } }),
     );
     write(provider, "export const value = 42;\n");
     write(bridge, 'export { value } from "../provider/value.ts";\n');
-    for (const file of [unit, unusual, serial, acl, omitted]) {
+    for (const file of [unit, unusual, serialPath, acl, omitted]) {
       const imports =
         file === unit
           ? 'import { value } from "../../src/blocks/consumer/value.ts";\n'
@@ -275,6 +276,30 @@ test("a dependency uncertainty falls back to full test execution", async () => {
   });
 }, 30_000);
 
+test.each(["affected", "all"] as const)(
+  "%s manifest rejects a moved serial test with no matching phase",
+  async (linuxMode) => {
+    const orphan = "test/moved/windows-spawn-speed.integration.test.ts";
+    await withCheckout(({ manifest, run, write }) => {
+      write(
+        "selection.json",
+        seal({
+          ...manifest,
+          linuxMode,
+          tests: linuxMode === "affected" ? [unit, orphan] : manifest.tests,
+        }),
+      );
+      const result = run("test:unit", "1/1", "--manifest", "selection.json");
+      expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(1);
+      expect(result.stderr).toContain(
+        `Source manifest test has no matching phase: ${JSON.stringify(orphan)}`,
+      );
+      expect(result.stdout).toBe("");
+    }, orphan);
+  },
+  30_000,
+);
+
 test("rejects invalid manifests before listing or executing tests", async () => {
   await withCheckout(({ manifest, run, write }) => {
     const selection = {
@@ -309,6 +334,11 @@ test("rejects invalid manifests before listing or executing tests", async () => 
         "unknown paths",
         seal({ ...selection, tests: ["test/missing.test.ts"] }),
       ],
+      [
+        "outside checkout",
+        seal({ ...selection, tests: ["../outside.test.ts"] }),
+      ],
+      ["existing non-test", seal({ ...selection, tests: [provider] })],
       ["empty affected", seal({ ...selection, tests: [] })],
     ] as const;
     for (const [label, bytes] of invalid) {
