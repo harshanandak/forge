@@ -62,7 +62,7 @@ runs:
         $env:TEMP = $testTemp
         $env:TMP = $testTemp
         "TEMP=$env:TEMP", "TMP=$env:TMP", "FORGE_HANDLE_EXE=", "FORGE_HANDLE_UNAVAILABLE=" >> $env:GITHUB_ENV
-        "Windows test temp directory: $testTemp" >> $env:GITHUB_STEP_SUMMARY
+        'Windows test temp directory: %USERPROFILE%\forge-ci-tmp' >> $env:GITHUB_STEP_SUMMARY
         try {
           $zip = Join-Path $env:RUNNER_TEMP 'Handle.zip'
           Invoke-WebRequest 'https://download.sysinternals.com/files/Handle.zip' -OutFile $zip -ErrorAction Stop -TimeoutSec 60 -OperationTimeoutSeconds 60
