@@ -38,15 +38,25 @@ function builtLauncher(box: ReturnType<typeof fixture>, before = "") {
 }
 
 function seal(box: ReturnType<typeof fixture>, env = {}, setup = "") {
-  const args = [cli, "seal", "--manifest", box.manifestPath];
+  const boot =
+    shim +
+    `const roots = ["/etc/environment", "/etc/profile", "/etc/bash.bashrc",
+    "/etc/profile.d", "/etc/environment.d", "/run/environment.d",
+    "/usr/local/lib/environment.d", "/usr/lib/environment.d"];
+    const mapped=p=>typeof p==="string"&&roots.some(root=>p===root||p.startsWith(root+"/"));
+    const at=p=>mapped(p)?${JSON.stringify(box.dir)}+p:p;
+    const lstat=fs.lstatSync; fs.lstatSync=(p,...args)=>{const stat=lstat(at(p),...args);if(mapped(p))stat.uid=0;return stat;};
+    const open=fs.openSync; fs.openSync=(p,...args)=>open(at(p),...args);
+    const list=fs.readdirSync; fs.readdirSync=(p,...args)=>list(at(p),...args);
+    const real=fs.realpathSync.native; fs.realpathSync.native=(p,...args)=>mapped(p)?p:real(p,...args); syncBuiltinESMExports();`;
+  const imports = [boot, setup]
+    .filter(Boolean)
+    .flatMap((source) => [
+      "--import",
+      "data:text/javascript," + encodeURIComponent(source),
+    ]);
   const result = box.runNode(
-    setup
-      ? [
-          "--import",
-          "data:text/javascript," + encodeURIComponent(setup),
-          ...args,
-        ]
-      : args,
+    [...imports, cli, "seal", "--manifest", box.manifestPath],
     env,
   );
   expect(result.stderr).toBe("");
@@ -421,25 +431,12 @@ linux(
     mkdirSync(join(etc, "profile.d"), { recursive: true });
     for (const file of files) writeFileSync(join(box.dir, file), "LANG=C\n");
     const invoked = recordProbe(box);
-    const setup =
-      shim +
-      `const files=new Set(${JSON.stringify([...files, "/etc/profile.d"])}); const at=p=>files.has(p)?${JSON.stringify(box.dir)}+p:p;
-    const lstat=fs.lstatSync; fs.lstatSync=(p,...args)=>{const stat=lstat(at(p),...args);if(files.has(p))stat.uid=0;return stat;};
-    const open=fs.openSync; fs.openSync=(p,...args)=>open(at(p),...args);
-    const list=fs.readdirSync; fs.readdirSync=(p,...args)=>list(at(p),...args);
-    const real=fs.realpathSync.native; fs.realpathSync.native=(p,...args)=>files.has(p)?p:real(p,...args); syncBuiltinESMExports();`;
-    expect(seal(box, {}, setup).status).toBe(0);
+    expect(seal(box).status).toBe(0);
     renameSync(invoked, join(box.bin, "previous-invocation"));
     for (const file of files) {
       const prefix = file === "/etc/environment" ? "" : "export ";
       writeFileSync(join(box.dir, file), `${prefix}GH_TOKEN=${marker}\n`);
-      refusal(
-        box,
-        "sandbox:environment",
-        "[persistent environment]",
-        {},
-        setup,
-      );
+      refusal(box, "sandbox:environment", "[persistent environment]");
       writeFileSync(join(box.dir, file), "LANG=C\n");
     }
     chmodSync(join(box.dir, "/etc/profile.d/fixture.sh"), 0o666);
@@ -447,8 +444,6 @@ linux(
       box,
       "sandbox:environment-uninspectable",
       "[persistent environment]",
-      {},
-      setup,
     );
     expect(existsSync(invoked)).toBe(false);
   },
