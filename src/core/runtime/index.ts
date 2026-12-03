@@ -6,7 +6,7 @@ import {
 import type { ClockPort } from "../../ports/clock.ts";
 import { InvocationServices, type FinalizerState } from "./services.ts";
 import { bindContext } from "../../contract/context.ts";
-import { ForgeFailure } from "../../contract/failure.ts";
+import { ForgeFailure, foregroundRequired } from "../../contract/failure.ts";
 import { inputError, formatConfigProblem } from "../../contract/input-error.ts";
 import {
   parseUntrustedJson,
@@ -370,6 +370,7 @@ export class Runtime {
     accepted?.(request);
     const { block, operation } = this.#catalog.resolve(request.op);
     const declaration = operation.declaration;
+    if (declaration.foregroundOnly) throw new ForgeFailure(foregroundRequired);
     if (!declaration.callers.includes(request.caller))
       refuse("GRANT_REQUIRED", "caller is not permitted");
     if (request.dryRun === true) refuseDryRun();

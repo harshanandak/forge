@@ -359,6 +359,7 @@ export async function runCli(
     }
     const envelope = await dispatch(catalog, target ?? op, input, {
       ...options,
+      foreground: true,
       ...(dryRun === undefined ? {} : { dryRun }),
     });
     const response = respond(envelope, text);

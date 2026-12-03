@@ -6,6 +6,7 @@
 export const firstPartyBlocks: Readonly<Record<string, URL>> = {
   "forge/accounts": new URL("../blocks/accounts/", import.meta.url),
   "forge/agent": new URL("../blocks/agent/", import.meta.url),
+  "forge/board": new URL("../blocks/board/", import.meta.url),
   "forge/check": new URL("../blocks/check/", import.meta.url),
   "forge/cloud": new URL("../blocks/cloud/", import.meta.url),
   "forge/memory": new URL("../blocks/memory/", import.meta.url),

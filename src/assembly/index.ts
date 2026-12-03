@@ -46,7 +46,7 @@ import {
   escapeDisplayText,
   quoteDisplayText,
 } from "../contract/display-text.ts";
-import { ForgeFailure } from "../contract/failure.ts";
+import { ForgeFailure, foregroundRequired } from "../contract/failure.ts";
 import { interfaceSatisfies } from "../contract/version.ts";
 import { decideLease } from "../contract/lease.ts";
 import { bindContext } from "../contract/context.ts";
@@ -1574,6 +1574,17 @@ async function assemble(
       const current =
         diagnostic?.current ??
         snapshot(call, false, false, mcp ? mcpConfig(call) : undefined);
+      if (
+        !mcp &&
+        op === "board.serve" &&
+        !current.candidates.some((entry) => cliOperation(entry) === op)
+      )
+        return {
+          code: "UNAVAILABLE",
+          message:
+            "Enable the forge/board block in .forge/config.yaml to use board serve.",
+          retry: "never",
+        };
       if (op === REPORT_OP && current.defaultReportError)
         return current.defaultReportError;
       if (
@@ -1699,10 +1710,10 @@ async function assemble(
       ];
     },
     async invoke(request, signal) {
-      const advisoryDeadline =
-        !mcp && consumeDirectRequest(request)
-          ? performance.now() + advisoryMs
-          : undefined;
+      const foreground = !mcp && consumeDirectRequest(request);
+      const advisoryDeadline = foreground
+        ? performance.now() + advisoryMs
+        : undefined;
       const derived: DetectionObservation[] = [];
       const deviceMemory =
         !mcp && deviceMemoryRequest(request.op, request.input);
@@ -1871,6 +1882,8 @@ async function assemble(
         deviceMemory,
         advisoryDeadline,
         signal,
+        undefined,
+        foreground,
       );
       if (
         !result.ok &&
@@ -1901,6 +1914,7 @@ async function assemble(
       advisoryDeadline: number | undefined,
       signal?: AbortSignal,
       selected?: ReturnType<typeof snapshot>,
+      foreground = false,
     ): ReturnType<Assembly["catalog"]["invoke"]> {
       try {
         checkCancellation(signal);
@@ -2445,6 +2459,17 @@ async function assemble(
         let target = current.candidates.find(
           (candidate) => candidate.op === request.op,
         );
+        if (target?.declaration.foregroundOnly) {
+          if (
+            !foreground ||
+            !target.declaration.callers.includes(request.caller)
+          )
+            throw new ForgeFailure(foregroundRequired);
+          refuse(
+            "UNAVAILABLE",
+            "Foreground implementation is unavailable in this build.",
+          );
+        }
         if (
           !call.inProject &&
           (target?.declaration.context === "project" ||

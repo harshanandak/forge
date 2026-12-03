@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { ForgeFailure } from "../contract/failure.ts";
+import { ForgeFailure, foregroundRequired } from "../contract/failure.ts";
 import { closestNames, SchemaRegistry } from "../contract/schema.ts";
 import { inputError } from "../contract/input-error.ts";
 import { SCHEMA_DOCUMENTS } from "../generated/schemas.ts";
@@ -17,6 +17,7 @@ import { validateInvocationRequest } from "../generated/validators.ts";
 
 export interface CallOptions {
   readonly caller: Caller;
+  readonly foreground?: boolean;
   readonly signal?: AbortSignal;
   /** Host-owned interactive fallback when an operation requires conversation approval. */
   readonly confirmHuman?: (op: string, input: unknown) => Promise<boolean>;
@@ -184,6 +185,14 @@ async function dispatchRaw(
     (entry) => entry.op === op,
   );
   const declaration = entry?.declaration;
+  if (declaration?.foregroundOnly && !options.foreground)
+    return {
+      ok: false,
+      op,
+      status: "FAIL",
+      error: foregroundRequired,
+      warnings: [],
+    };
   if (options.readOnly && declaration && declaration.effects.length > 0)
     return failure("UNKNOWN_COMMAND", `Unknown operation: ${op}`);
   if (

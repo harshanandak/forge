@@ -26,6 +26,10 @@
       "description": "CLI command name when it differs from the stable operation ID; replaces its default CLI spelling.",
       "$ref": "common.json#/$defs/OperationName"
     },
+    "foregroundOnly": {
+      "description": "Only a direct invocation in the foreground CLI can run this operation.",
+      "type": "boolean"
+    },
     "args": {
       "description": "Ordered required scalar input properties that the CLI also accepts positionally.",
       "type": "array",
