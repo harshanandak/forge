@@ -16,3 +16,7 @@ The invoking and manifest users' homes may contain only regular shell
 skeleton files: `.bashrc`, `.bash_logout`, `.profile`, and `.zshrc`. The
 manifest user's home comes from `getent passwd` on a fixed system PATH.
 Use a checkout path outside the homes when cloning during the image build.
+
+Git inspection validates canonical checkout metadata and allows only basic
+clone settings and credential-free GitHub origins. It checks the common config,
+the selected worktree and siblings without following Git config includes.
