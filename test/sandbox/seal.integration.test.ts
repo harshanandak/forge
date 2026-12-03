@@ -263,6 +263,22 @@ linux("seal refuses submodule markers in the tree and Git metadata", () => {
   }
 });
 
+linux("seal disables system attributes in every Git probe", () => {
+  const box = cloneFixture();
+  const invoked = recordProbe(box);
+  const setup = `import child from "node:child_process"; import {syncBuiltinESMExports} from "node:module";
+    const spawn=child.spawnSync;
+    child.spawnSync=(file,args,options)=>{
+      if(file==="git"&&options.env?.GIT_ATTR_NOSYSTEM!=="1") throw new Error("System attributes enabled");
+      return spawn(file,args,options);
+    }; syncBuiltinESMExports();`;
+  expect(seal(box, {}, setup)).toEqual({
+    status: 0,
+    output: { ok: true, sealed: true },
+  });
+  expect(existsSync(invoked)).toBe(true);
+});
+
 linux("seal refuses local Git attributes that normalize tracked bytes", () => {
   const box = cloneFixture();
   const invoked = recordProbe(box);
