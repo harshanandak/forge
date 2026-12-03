@@ -1,3 +1,4 @@
+import { prepareWindowsDevicePath } from "./windows-device-path.ts";
 import {
   realpathSync,
   lstatSync,
@@ -24,7 +25,6 @@ import {
   adoptPrivateFile,
   copyPrivateFile,
   createPrivateFile,
-  ensurePrivateDirectory,
   makePrivateTempDirectory,
   openStoreFile,
   removeDurable,
@@ -35,14 +35,7 @@ import {
   type DirectorySyncPort,
 } from "./file-ops.ts";
 import type { StateImageStore } from "../../core/state/index.ts";
-import {
-  basename,
-  dirname,
-  isAbsolute,
-  join,
-  relative,
-  resolve,
-} from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import type {
   StorePort,
   SqlDatabase,
@@ -136,34 +129,6 @@ function directoryChain(root: string): string[] {
   return directories.reverse();
 }
 
-function unsafeWindowsAncestor(
-  root: string,
-  security: PrivateFileGuard | undefined,
-): string | undefined {
-  const directories = directoryChain(root);
-  for (const [index, directory] of directories.entries()) {
-    let entry: Stats | undefined;
-    try {
-      entry = lstatSync(directory, { throwIfNoEntry: false });
-    } catch {
-      return directory;
-    }
-    if (!entry) return;
-    if (!entry.isDirectory() || entry.isSymbolicLink())
-      throw new Error(deviceRecordOpenFailure);
-    const child = directories[index + 1];
-    if (!child) return;
-    try {
-      const childExists =
-        lstatSync(child, { throwIfNoEntry: false }) !== undefined;
-      if (!security?.safeDeviceAncestor?.(directory, index === 0, childExists))
-        return directory;
-    } catch {
-      return directory;
-    }
-  }
-}
-
 function deviceRecordPath(
   path: string,
   readOnly: boolean,
@@ -200,7 +165,7 @@ function deviceRecordPath(
   const records = join(root, basename(path));
   const existing = deviceRecordEntry(records);
   if (readOnly && !existing) return;
-  if (!readOnly && posixUid === undefined) ensurePrivateDirectory(root);
+
   const directory = lstatSync(root);
   if (!directory.isDirectory()) throw new Error(deviceRecordOpenFailure);
   enforceDeviceMode(root, directory, 0o700, strictRead);
@@ -248,26 +213,18 @@ export async function openDeviceRecordStore(
       remedy: "Use a private local device directory outside Git work trees",
     },
   } as const;
+  let location: ReturnType<typeof prepareWindowsDevicePath> | undefined;
   try {
     let security: PrivateFileGuard | undefined;
     let root: string | undefined;
     if (process.platform === "win32") {
       security = getSecurity();
-      const requested = resolve(dirname(path));
-      root = requested;
-      let unsafe = unsafeWindowsAncestor(root, security);
-      if (unsafe === undefined) {
-        root = realStorePath(requested);
-        if (root !== requested) unsafe = unsafeWindowsAncestor(root, security);
-      }
-      if (unsafe !== undefined)
-        return {
-          ok: false,
-          unavailable: {
-            ...failure.unavailable,
-            reason: `Device record store refused an unsafe Windows ancestor: ${relative(root, unsafe) || "."} (relative to the device root)`,
-          },
-        };
+      location = prepareWindowsDevicePath(
+        resolve(dirname(path)),
+        security,
+        readOnly,
+      );
+      root = location.root;
     }
     const records = deviceRecordPath(
       path,
@@ -285,6 +242,8 @@ export async function openDeviceRecordStore(
     return result.ok ? result : failure;
   } catch {
     return failure;
+  } finally {
+    location?.close();
   }
 }
 
