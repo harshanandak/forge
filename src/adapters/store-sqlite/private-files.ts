@@ -10,7 +10,16 @@ const AUTHENTICATED_USERS = "S-1-5-11";
 const DIRECTORY_READ_EXECUTE = 0xa01200a9;
 const ADD_SUBDIRECTORY = 0x4;
 
+export interface DeviceDirectory {
+  readonly dev?: bigint;
+  readonly ino?: bigint;
+  readonly realPath: string;
+  safe(volumeRoot: boolean, childExists: boolean): boolean;
+  close(): void;
+}
+
 export interface PrivateFileGuard {
+  inspectDeviceDirectory?(path: string): DeviceDirectory;
   directory(path: string, created?: boolean): void;
   file(path: string): void;
   holdDirectory?(path: string): () => void;
@@ -216,10 +225,56 @@ export function privateFileGuard(
     }
   }
   return {
-    directory: (path, created) => verify(path, true, created),
+    ...(native.inspectDirectory && {
+      inspectDeviceDirectory(path: string) {
+        const folder = native.inspectDirectory!(path);
+        return {
+          dev: folder.dev,
+          ino: folder.ino,
+          realPath: folder.realPath,
+          safe: (volumeRoot: boolean, childExists: boolean) =>
+            safeDeviceAncestor(
+              {
+                ...native,
+                owner: () => folder.owner,
+                read: () => folder.descriptor,
+              },
+              path,
+              volumeRoot,
+              childExists,
+            ),
+          close: () => folder.close(),
+        };
+      },
+    }),
+    directory(path, created) {
+      const folder = native.inspectDirectory?.(path);
+      try {
+        verify(path, true, created);
+      } finally {
+        folder?.close();
+      }
+    },
     file: (path) => verify(path, false),
-    safeDeviceAncestor: (path, volumeRoot, childExists) =>
-      safeDeviceAncestor(native, path, volumeRoot, childExists),
+    safeDeviceAncestor(path, volumeRoot, childExists) {
+      const folder = native.inspectDirectory?.(path);
+      try {
+        return safeDeviceAncestor(
+          folder
+            ? {
+                ...native,
+                owner: () => folder.owner,
+                read: () => folder.descriptor,
+              }
+            : native,
+          path,
+          volumeRoot,
+          childExists,
+        );
+      } finally {
+        folder?.close();
+      }
+    },
     ...(native.holdDirectory && {
       holdDirectory: native.holdDirectory.bind(native),
     }),

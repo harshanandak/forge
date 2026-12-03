@@ -1,3 +1,4 @@
+import { toNamespacedPath } from "node:path";
 import { createRequire } from "node:module";
 import type { PrivateFiles } from "../../ports/private-files.ts";
 
@@ -67,6 +68,15 @@ export function windowsPrivateFiles(): PrivateFiles {
   const close = kernel32.func("bool __stdcall CloseHandle(void *handle)");
   const openDirectory = kernel32.func(
     "intptr_t __stdcall CreateFileW(str16 path, uint32_t access, uint32_t share, void *security, uint32_t disposition, uint32_t flags, void *templateFile)",
+  );
+  const information = kernel32.func(
+    "bool __stdcall GetFileInformationByHandle(intptr_t handle, void *info)",
+  );
+  const finalPath = kernel32.func(
+    "uint32_t __stdcall GetFinalPathNameByHandleW(intptr_t handle, void *path, uint32_t size, uint32_t flags)",
+  );
+  const securityInfo = advapi.func(
+    "uint32_t __stdcall GetSecurityInfo(intptr_t handle, int type, uint32_t info, void *owner, void *group, void *dacl, void *sacl, _Out_ void **descriptor)",
   );
   const closeDirectory = kernel32.func(
     "bool __stdcall CloseHandle(intptr_t handle)",
@@ -156,9 +166,68 @@ export function windowsPrivateFiles(): PrivateFiles {
     sid,
     ...(defaultOwnerGroup === undefined ? {} : { defaultOwnerGroup }),
     aliases,
+    inspectDirectory(path) {
+      const handle = openDirectory(
+        toNamespacedPath(path),
+        0x20080,
+        FILE_SHARE_READ_WRITE,
+        null,
+        OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+        null,
+      );
+      check(handle !== -1 && handle !== -1n);
+      let retained = false;
+      try {
+        const attributes = Buffer.alloc(52);
+        check(information(handle, attributes));
+        check((attributes.readUInt32LE() & 0x410) === 0x10);
+        const name = Buffer.alloc(65536);
+        const length = finalPath(handle, name, name.length / 2, 0);
+        check(
+          typeof length === "number" && length > 0 && length < name.length / 2,
+        );
+        const realPath = name.toString("utf16le", 0, Number(length) * 2);
+        const descriptor: unknown[] = [null];
+        const status = securityInfo(
+          handle,
+          1,
+          5,
+          null,
+          null,
+          null,
+          null,
+          descriptor,
+        );
+        if (status !== 0) throw new Error("Directory security unavailable");
+        try {
+          const owner = descriptorSid(descriptor[0]);
+          const text: unknown[] = [null];
+          check(toText(descriptor[0], 1, 4, text, null));
+          const sddl = takeText(text[0]);
+          retained = true;
+          return {
+            dev: BigInt(attributes.readUInt32LE(28)),
+            ino:
+              (BigInt(attributes.readUInt32LE(44)) << 32n) |
+              BigInt(attributes.readUInt32LE(48)),
+            owner,
+            descriptor: sddl,
+            realPath,
+            close: () => {
+              closeDirectory(handle);
+            },
+          };
+        } finally {
+          free(descriptor[0]);
+        }
+      } finally {
+        if (!retained) closeDirectory(handle);
+      }
+    },
     holdDirectory(path) {
       const handle = openDirectory(
-        path,
+        toNamespacedPath(path),
         FILE_LIST_DIRECTORY,
         FILE_SHARE_READ_WRITE,
         null,
@@ -173,13 +242,22 @@ export function windowsPrivateFiles(): PrivateFiles {
     },
     owner(path) {
       const bytes = Buffer.alloc(65536);
-      check(get(path, 1, bytes, bytes.length, [0]));
+      check(get(toNamespacedPath(path), 1, bytes, bytes.length, [0]));
       return descriptorSid(bytes);
     },
     read(path) {
       // The named API resolves inherited ACE flags that GetFileSecurityW omits.
       const descriptor: unknown[] = [null];
-      const status = getNamed(path, 1, 4, null, null, null, null, descriptor);
+      const status = getNamed(
+        toNamespacedPath(path),
+        1,
+        4,
+        null,
+        null,
+        null,
+        null,
+        descriptor,
+      );
       if (status !== 0)
         throw new Error(`Windows security API failed (${String(status)})`);
       try {
@@ -195,7 +273,7 @@ export function windowsPrivateFiles(): PrivateFiles {
       check(fromText(descriptor, 1, pointer, null));
       try {
         // A protected replacement only removes access; never reset to inherited defaults.
-        check(set(path, 0x80000004, pointer[0]));
+        check(set(toNamespacedPath(path), 0x80000004, pointer[0]));
       } finally {
         free(pointer[0]);
       }
