@@ -265,7 +265,7 @@ linux(
     writeFileSync(box.manifestPath, JSON.stringify(box.manifest));
     const invoked = recordProbe(
       box,
-      `printf '%s' "$HOME" > '${stamp}'`,
+      `printf '%s\\n' "$HOME" "$FORGE_DEVICE_ROOT" > '${stamp}'`,
       "chosen",
     );
     expect(seal(box, { TMPDIR: box.repo })).toEqual({
@@ -273,11 +273,28 @@ linux(
       output: { ok: true, sealed: true },
     });
     expect(existsSync(invoked)).toBe(true);
-    const scratch = readFileSync(stamp, "utf8");
+    const [scratch = "", device] = readFileSync(stamp, "utf8")
+      .trim()
+      .split("\n");
+    expect(scratch).not.toBe("");
+    expect(device).toBe(scratch);
     expect(scratch.startsWith(box.repo + "/")).toBe(false);
     expect(existsSync(scratch)).toBe(false);
   },
 );
+
+linux("seal labels an invalid UTF-8 Git pointer", () => {
+  const box = cloneFixture();
+  renameSync(box.common, join(box.dir, "metadata"));
+  writeFileSync(
+    box.common,
+    Buffer.concat([Buffer.from("gitdir: /"), Buffer.from([255])]),
+  );
+  expect(seal(box)).toEqual({
+    status: 40,
+    output: { ok: false, code: "SANDBOX_TEXT_INVALID" },
+  });
+});
 
 linux(
   "seal refuses persistent credential variable names without printing values",

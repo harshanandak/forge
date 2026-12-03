@@ -1,7 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
 import {
   appendFileSync,
+  existsSync,
   mkdirSync,
+  readFileSync,
   renameSync,
   symlinkSync,
   writeFileSync,
@@ -18,8 +20,13 @@ const script =
   sandboxUrl +
   'git.mjs"; const findings=[]; try { inspectGit(process.argv[1], {uid:65534,gid:65534},findings); } catch (error) { if (error.code === "ERR_ENCODING_INVALID_ENCODED_DATA") process.exit(40); findings.push({kind:"git:UNINSPECTABLE",path:"[checkout]",count:1}); } console.log(JSON.stringify(findings));';
 
-function inspect(box: ReturnType<typeof fixture>, repo = box.repo) {
-  const result = box.runNode(["--input-type=module", "-e", script, repo]);
+function inspect(box: ReturnType<typeof fixture>, repo = box.repo, setup = "") {
+  const result = box.runNode([
+    "--input-type=module",
+    "-e",
+    setup + script,
+    repo,
+  ]);
   expect(result.status).toBe(0);
   expect(result.stderr).toBe("");
   expect(result.stdout).not.toContain(marker);
@@ -107,9 +114,45 @@ linux(
       join(box.common, "config"),
       '# forge accounts owned include\n[include]\n path = "forge/accounts.gitconfig"\n',
     );
-    const paths = inspect(box, sibling).map(({ path }) => path);
+    const findings = inspect(box, sibling);
+    const paths = findings.map(({ path }) => path);
     for (const file of [...accountFiles, "config"])
       expect(paths).toContain("[git common dir]/" + file);
+    expect(findings).toContainEqual({
+      kind: "forge:account-include",
+      path: "[git common dir]/config",
+      count: 1,
+    });
+
+    const worktree = join(box.common, "worktrees", marker);
+    const backlink = join(worktree, "gitdir");
+    const original = readFileSync(backlink);
+    writeFileSync(backlink, join(box.repo, ".git") + "\n");
+    const unrelated = [
+      { kind: "git:UNINSPECTABLE", path: "[checkout]", count: 1 },
+    ];
+    expect(inspect(box, sibling)).toEqual(unrelated);
+    writeFileSync(backlink, original);
+    writeFileSync(join(worktree, "commondir"), box.dir + "\n");
+    expect(inspect(box, sibling)).toEqual(unrelated);
+  },
+  30_000,
+);
+
+linux(
+  "Git config parse failures refuse before rev-parse",
+  () => {
+    const box = cloneFixture();
+    const invoked = join(box.dir, "rev-parse-invocation");
+    const setup =
+      'const {createRequire,syncBuiltinESMExports}=await import("node:module");const require=createRequire(import.meta.url);' +
+      'const fs=require("node:fs");const child=require("node:child_process");const spawn=child.spawnSync;' +
+      `child.spawnSync=(name,args,...rest)=>{if(args.includes("rev-parse"))fs.writeFileSync(${JSON.stringify(invoked)},"");return spawn(name,args,...rest);};syncBuiltinESMExports();`;
+    writeFileSync(join(box.common, "config"), "[unterminated\n");
+    expect(inspect(box, box.repo, setup)).toEqual([
+      { kind: "git:config", path: "[git common dir]/config", count: 1 },
+    ]);
+    expect(existsSync(invoked)).toBe(false);
   },
   30_000,
 );
