@@ -104,7 +104,7 @@ test("integration: packed state journeys and targeted remove-the-fix checks", as
           runtime: string;
           binding: string;
         };
-        expect(report.passed).toHaveLength(20);
+        expect(report.passed).toHaveLength(24);
         expect(report.binding).toBe(
           runtime === process.execPath ? "bun:sqlite" : "node:sqlite",
         );
@@ -191,7 +191,7 @@ test("integration: packed state journeys and targeted remove-the-fix checks", as
     phase("counterfactuals");
     for (const runtime of runtimes)
       console.log(
-        `Packed state ${runtime === process.execPath ? "Bun" : "Node"}: 20 journeys, ${runtime === process.execPath ? counterfactuals.length : nodeMutations.length}/${counterfactuals.length} counterfactuals`,
+        `Packed state ${runtime === process.execPath ? "Bun" : "Node"}: 24 journeys, ${runtime === process.execPath ? counterfactuals.length : nodeMutations.length}/${counterfactuals.length} counterfactuals`,
       );
   } finally {
     rmSync(work, { recursive: true, force: true });
