@@ -287,20 +287,23 @@ test("release source refuses a rerun starting during proof collection", async ()
   expect(await f.run()).toMatchObject({ code: 1, writes: [] });
 }, 1000);
 
-test("recovery requires separate complete historical and current proofs", async () => {
+test("recovery accepts the archived matrix and requires complete current proof", async () => {
   const f = fixture();
   const archived = { ...run, head_sha: historical };
   const current = { ...run, id: 12346, run_number: 56 };
   f.source(archived);
   f.runs([current]);
+  const archivedJobs = [
+    "Pack artifact",
+    "CI Gate",
+    "Verify (windows-latest, Node 24, tests, shard 1/3)",
+  ].map((name) => ({ ...leaf, name, head_sha: historical }));
   f.jobs((path, page) =>
     collection(
       "jobs",
-      jobs.map((job) =>
-        path === attemptJobs(archived.id, 1)
-          ? { ...job, head_sha: historical }
-          : { ...job, run_id: current.id },
-      ),
+      path === attemptJobs(archived.id, 1)
+        ? archivedJobs
+        : jobs.map((job) => ({ ...job, run_id: current.id })),
       page,
     ),
   );
@@ -319,7 +322,7 @@ test("recovery requires separate complete historical and current proofs", async 
     collection(
       "jobs",
       path === attemptJobs(archived.id, 1)
-        ? []
+        ? archivedJobs.filter((job) => job.name !== "CI Gate")
         : jobs.map((job) => ({ ...job, run_id: current.id })),
       page,
     ),
