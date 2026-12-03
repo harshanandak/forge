@@ -1,4 +1,4 @@
-import { lstatSync, mkdirSync } from "node:fs";
+import { lstatSync, mkdirSync, type BigIntStats } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
 import type { DeviceDirectory, PrivateFileGuard } from "./private-files.ts";
 
@@ -13,7 +13,14 @@ export function prepareWindowsDevicePath(
   root: string,
   security: PrivateFileGuard | undefined,
   readOnly: boolean,
-  fs = {
+  fs: {
+    stat(
+      path: string,
+    ):
+      | Pick<BigIntStats, "dev" | "ino" | "isDirectory" | "isSymbolicLink">
+      | undefined;
+    mkdir(path: string, options: { mode: number }): unknown;
+  } = {
     stat: (path: string) =>
       lstatSync(path, { bigint: true, throwIfNoEntry: false }),
     mkdir: mkdirSync,
