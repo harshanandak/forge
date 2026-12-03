@@ -41,7 +41,7 @@ export function boardTokens(
       kind: Kind,
       actor: Actor,
       write: (bytes: Uint8Array) => PrivateCreation,
-    ): TokenInfo {
+    ): TokenInfo & Pick<PrivateCreation, "durability"> {
       if (!owner)
         refuse("PROVIDER_MISSING", "Board device state is unavailable");
       const id = crypto.randomUUID();
@@ -58,19 +58,14 @@ export function boardTokens(
       const token = `fbt_${crypto.randomBytes(32).toString("base64url")}`;
       const file = write(Buffer.from(token));
       try {
-        owner.put(
-          namespace,
-          prefix + id,
-          { ...info, hash: digest(token).toString("hex") },
-          actor,
-          { expectRevision: 0 },
-        );
+        const stored = { ...info, hash: digest(token).toString("hex") };
+        owner.put(namespace, prefix + id, stored, actor, { expectRevision: 0 });
       } catch {
         file.rollback();
         refuse("INTERNAL", "Could not store the Board token.");
       }
       file.release();
-      return info;
+      return { ...info, durability: file.durability };
     },
     list: (): TokenInfo[] => rows().map(metadata),
     revoke(id: string, actor: Actor): boolean {
