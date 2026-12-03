@@ -108,21 +108,26 @@ export function scanSystemGit(findings) {
 }
 
 export function scanGit({ gitDir, common, owner }, findings) {
+  const requireTrustedStore = (path, entry = io.readPath(path)) => {
+    if (!entry?.isDirectory() || !io.trustedDirectPath(path, entry, owner))
+      throw new Error("Untrusted Git metadata directory");
+  };
+  const stores = new Set([common, gitDir]);
+  for (const store of stores) requireTrustedStore(store);
+  const worktrees = join(common, "worktrees");
+  const siblings = io.readPath(worktrees);
+  if (siblings) {
+    requireTrustedStore(worktrees, siblings);
+    for (const name of readdirSync(worktrees)) {
+      const store = join(worktrees, name);
+      requireTrustedStore(store);
+      stores.add(store);
+    }
+  }
   for (const file of accountPaths)
     if (io.readPath(join(common, file)))
       recordFinding(findings, "forge:account-file", "[git common dir]/" + file);
   scanConfig(common, "config", "[git common dir]", findings, owner, false);
-  const stores = new Set([common, gitDir]);
-  const worktrees = join(common, "worktrees");
-  const siblings = io.readPath(worktrees);
-  if (siblings && !siblings.isDirectory())
-    throw new Error("Invalid Git worktree directory");
-  for (const item of siblings
-    ? readdirSync(worktrees, { withFileTypes: true })
-    : []) {
-    if (!item.isDirectory()) throw new Error("Invalid Git worktree entry");
-    stores.add(join(worktrees, item.name));
-  }
   for (const store of stores) {
     const label = store === common ? "[git common dir]" : "[git worktrees]";
     const sidecars = readdirSync(store).filter((name) =>
