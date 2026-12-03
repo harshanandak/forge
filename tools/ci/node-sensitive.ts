@@ -171,6 +171,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node to check the sandbox subprocess wrapper.",
   "test/spawn-budget.test.ts":
     "Conservatively retains Node command literals passed to a fake spawn.",
+  "test/structure/ci-selection.integration.test.ts":
+    "Conservatively retains synthetic Node subprocess fixtures.",
   "test/structure/dependency-boundary.integration.test.ts":
     "Conservatively retains synthetic Node-launch guard fixtures.",
   "test/structure/node-sensitive.integration.test.ts":
