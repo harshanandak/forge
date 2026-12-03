@@ -538,8 +538,10 @@ linux("seal maps unknown launcher error codes to a fixed diagnostic", () => {
 test.skipIf(process.platform !== "linux" || process.getuid?.() !== 0)(
   "a root builder can seal a clean checkout owned by the manifest user",
   () => {
-    const { dir, repo, seal } = fixture();
+    const { bin, dir, repo, seal } = fixture();
     chmodSync(dir, 0o755);
+    chmodSync(bin, 0o755);
+    chmodSync(join(bin, "forge"), 0o755);
     for (const entry of readdirSync(repo, {
       recursive: true,
       withFileTypes: true,
