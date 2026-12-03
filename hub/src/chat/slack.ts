@@ -70,11 +70,14 @@ export const createSlackChatPort: CreateChatPort = (deps) => {
     return task;
   }
 
+  let stopping = false;
+  let stopSequence = 0;
   const workspace = slackWorkspace(deps);
   const adapter = new PinnedSlackAdapter(
     slackAdapterConfig(deps),
     workspace,
     track,
+    () => !stopping,
   );
   const chat = new Chat(chatConfig(adapter, deps));
   const mode = adapter.isSocketMode ? "socket" : "webhook";
@@ -89,6 +92,7 @@ export const createSlackChatPort: CreateChatPort = (deps) => {
   }
 
   async function shutdown(): Promise<void> {
+    stopping = true;
     try {
       await chat.shutdown();
     } finally {
@@ -138,9 +142,11 @@ export const createSlackChatPort: CreateChatPort = (deps) => {
       longAnswers: false,
     },
     start(nextHandlers) {
+      const previousStops = stopSequence;
       return schedule(async () => {
         if (active) return;
         await adapter.identify();
+        if (previousStops === stopSequence) stopping = false;
         handlers = nextHandlers;
         try {
           await chat.initialize();
@@ -153,6 +159,8 @@ export const createSlackChatPort: CreateChatPort = (deps) => {
       });
     },
     stop() {
+      stopSequence += 1;
+      stopping = true;
       return schedule(async () => {
         if (!active) return;
         active = false;
@@ -164,7 +172,8 @@ export const createSlackChatPort: CreateChatPort = (deps) => {
         return Promise.resolve(new Response(null, { status: 401 }));
       if (mode === "socket")
         return Promise.resolve(new Response(null, { status: 404 }));
-      if (!active) return Promise.resolve(new Response(null, { status: 503 }));
+      if (!active || stopping)
+        return Promise.resolve(new Response(null, { status: 503 }));
       const response = chat.webhooks.slack(request, {
         waitUntil: (task) => void track(task),
       });
