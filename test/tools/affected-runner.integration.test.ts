@@ -171,7 +171,7 @@ test("runs the cross-block consumer and the parallel and serial selections exact
       for (const suite of ["test:unit", "test:integration"]) {
         const result = run(suite, shard, ...args);
         expect(result.status, result.stderr).toBe(0);
-        markers.push(...paths(result.stdout, "RAN:"));
+        markers.push(...paths(`${result.stdout}\n${result.stderr}`, "RAN:"));
       }
     }
     expect(markers.sort()).toEqual([unit, unusual, serial].sort());
@@ -266,7 +266,7 @@ test("a dependency uncertainty falls back to full test execution", async () => {
     );
     const result = run("test:unit", "1/1", "--manifest", "selection.json");
     expect(result.status, result.stderr).toBe(0);
-    expect(paths(result.stdout, "RAN:").sort()).toEqual(
+    expect(paths(`${result.stdout}\n${result.stderr}`, "RAN:").sort()).toEqual(
       (process.platform === "win32"
         ? [omitted, unit]
         : [acl, omitted, unit]
