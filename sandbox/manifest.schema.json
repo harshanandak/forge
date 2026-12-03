@@ -1,0 +1,108 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Forge sandbox manifest",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "id",
+    "user",
+    "forge",
+    "launcher",
+    "repo",
+    "account",
+    "skeletonDir"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "forge.sandbox/1"
+    },
+    "id": {
+      "$ref": "#/$defs/name"
+    },
+    "user": {
+      "type": "string",
+      "pattern": "^[A-Za-z_][A-Za-z0-9_.-]*[$]?$"
+    },
+    "forge": {
+      "type": "object",
+      "required": ["version", "integrity"],
+      "properties": {
+        "version": {
+          "type": "string",
+          "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?$"
+        },
+        "integrity": {
+          "type": "string",
+          "pattern": "^sha512-[A-Za-z0-9+/]{85}[AQgw]==$"
+        }
+      },
+      "additionalProperties": false
+    },
+    "launcher": {
+      "type": "object",
+      "required": ["prefix", "bin", "names"],
+      "properties": {
+        "prefix": {
+          "$ref": "#/$defs/absolutePath"
+        },
+        "bin": {
+          "$ref": "#/$defs/absolutePath"
+        },
+        "names": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/name"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "repo": {
+      "type": "object",
+      "required": ["url", "dir", "cloneAt"],
+      "properties": {
+        "url": {
+          "type": "string",
+          "pattern": "^https://github\\.com/[A-Za-z0-9-]+/(?!\\.{1,2}/?$)[A-Za-z0-9_.-]+/?$"
+        },
+        "dir": {
+          "$ref": "#/$defs/absolutePath"
+        },
+        "cloneAt": {
+          "enum": ["image", "boot"]
+        }
+      },
+      "additionalProperties": false
+    },
+    "account": {
+      "type": "object",
+      "required": ["login", "approvalFile"],
+      "properties": {
+        "login": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9-]+$"
+        },
+        "approvalFile": {
+          "$ref": "#/$defs/absolutePath"
+        }
+      },
+      "additionalProperties": false
+    },
+    "skeletonDir": {
+      "$ref": "#/$defs/absolutePath"
+    }
+  },
+  "$defs": {
+    "absolutePath": {
+      "type": "string",
+      "pattern": "^/[^\\u0000-\\u001f\\u007f]*$"
+    },
+    "name": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]*$"
+    }
+  },
+  "additionalProperties": false
+}
