@@ -15,10 +15,13 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, resolve, toNamespacedPath } from "node:path";
 import { pathToFileURL } from "node:url";
 import { windowsPrivateFiles } from "../../src/adapters/process/windows-acl.ts";
-import { createSqliteStore } from "../../src/adapters/store-sqlite/index.ts";
+import {
+  createSqliteStore,
+  openDeviceRecordStore,
+} from "../../src/adapters/store-sqlite/index.ts";
 import { privateFileGuard } from "../../src/adapters/store-sqlite/private-files.ts";
 import type { ResultEnvelope } from "../../src/generated/types.ts";
 import { withCliOwnerApproval } from "../fixtures/owner-approval.mjs";
@@ -55,14 +58,20 @@ function fixture() {
     "blocks:\n  memory: {}\n  work: {}\n",
   );
 
-  function invoke(args: string[], deviceRoot = device, preload?: string) {
+  function invoke(
+    args: string[],
+    deviceRoot: string | null = device,
+    preload?: string,
+    userProfile?: string,
+  ) {
     const nodeArgs = preload ? ["--import", preload] : [];
     const reply = spawnSync("node", [...nodeArgs, bin, ...args], {
       cwd: root,
       env: {
         ...process.env,
-        FORGE_DEVICE_ROOT: deviceRoot,
+        FORGE_DEVICE_ROOT: deviceRoot ?? undefined,
         FORGE_SESSION: "device-store-test",
+        ...(userProfile ? { USERPROFILE: userProfile } : {}),
       },
       encoding: "utf8",
       timeout: 10_000,
@@ -102,6 +111,7 @@ function fixture() {
 function expectRefused(
   reply: { result: ResultEnvelope; stdout: string; stderr: string },
   path: string,
+  message = "Device record store could not be opened; Use a private local device directory outside Git work trees",
 ) {
   const { result, stdout, stderr } = reply;
   expect(result).toMatchObject({
@@ -109,8 +119,7 @@ function expectRefused(
     error: {
       code: "UNAVAILABLE",
       retry: "never",
-      message:
-        "Device record store could not be opened; Use a private local device directory outside Git work trees",
+      message,
     },
   });
   const escaped = JSON.stringify(path).slice(1, -1);
@@ -156,6 +165,57 @@ test.skipIf(!canChangeOwner)(
       expect(statSync(f.records).uid).toBe(Number(owner));
       expectRefused(f.invoke(search), f.device);
       expect(statSync(f.records).mode & 0o777).toBe(0o644);
+    } finally {
+      f.close();
+    }
+  },
+);
+
+test.skipIf(posix)(
+  "Windows refuses an other-writable ancestor before creating the device root",
+  () => {
+    const f = fixture();
+    const native = windowsPrivateFiles();
+    const child = join(f.work, "private");
+    const missing = join(child, "missing");
+    const device = join(missing, "device");
+    try {
+      mkdirSync(child);
+      native.protect(child, `D:P(A;OICI;FA;;;${native.sid})`);
+      for (const rights of ["FW", "0x40", "0x100"]) {
+        native.protect(
+          f.work,
+          `D:P(A;OICI;FA;;;${native.sid})(A;;${rights};;;AU)`,
+        );
+        expectRefused(
+          f.invoke(add, device),
+          f.work,
+          `Device record store refused an unsafe Windows ancestor: ${join("..", "..", "..")} (relative to the device root); Use a private local device directory outside Git work trees`,
+        );
+        expect(existsSync(missing)).toBe(false);
+      }
+    } finally {
+      f.close();
+    }
+  },
+);
+
+test.skipIf(posix)(
+  "Windows creates a store in the default USERPROFILE layout",
+  () => {
+    const f = fixture();
+    const profile = join(f.work, "profile");
+    const native = windowsPrivateFiles();
+    try {
+      mkdirSync(profile);
+      native.protect(
+        profile,
+        `D:P(A;OICI;FA;;;${native.sid})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)`,
+      );
+      expect(f.invoke(add, null, undefined, profile).result).toMatchObject({
+        ok: true,
+      });
+      expect(existsSync(join(profile, ".forge", "records.sqlite"))).toBe(true);
     } finally {
       f.close();
     }
@@ -352,3 +412,190 @@ test("a fresh device store opens and project stores still work inside a checkout
     f.close();
   }
 });
+
+test.skipIf(posix)(
+  "Windows refuses the unsafe real parent of a subst drive",
+  () => {
+    const f = fixture();
+    const native = windowsPrivateFiles();
+    const target = join(f.work, "target");
+    const drive = ["Z:", "Y:", "X:", "W:"].find(
+      (letter) => !existsSync(`${letter}\\`),
+    );
+    expect(drive).toBeDefined();
+    let mapped = false;
+    try {
+      mkdirSync(target);
+      native.protect(target, `D:P(A;OICI;FA;;;${native.sid})`);
+      native.protect(f.work, `D:P(A;OICI;FA;;;${native.sid})(A;;FW;;;AU)`);
+      execFileSync("subst.exe", [drive!, target], {
+        windowsHide: true,
+        timeout: 10_000,
+      });
+      mapped = true;
+      expectRefused(
+        f.invoke(add, join(`${drive}\\`, "device")),
+        f.work,
+        `Device record store refused an unsafe Windows ancestor: ${join("..", "..")} (relative to the device root); Use a private local device directory outside Git work trees`,
+      );
+      expect(existsSync(join(target, "device"))).toBe(false);
+    } finally {
+      if (mapped)
+        execFileSync("subst.exe", [drive!, "/D"], {
+          windowsHide: true,
+          timeout: 10_000,
+        });
+      f.close();
+    }
+  },
+);
+
+test.skipIf(posix)(
+  "Windows inspects the trailing-space folder rather than its sibling",
+  () => {
+    const f = fixture();
+    const native = windowsPrivateFiles();
+    const sibling = join(f.work, "sibling");
+    const spaced = toNamespacedPath(`${sibling} `);
+    try {
+      mkdirSync(sibling);
+      mkdirSync(spaced);
+      native.protect(spaced, `D:P(A;OICI;FA;;;${native.sid})`);
+      execFileSync("icacls.exe", [spaced, "/setowner", `*${native.sid}`], {
+        windowsHide: true,
+        timeout: 10_000,
+      });
+      execFileSync("icacls.exe", [sibling, "/setowner", "*S-1-5-32-544"], {
+        windowsHide: true,
+        timeout: 10_000,
+      });
+      expect(native.owner(spaced)).toBe(native.sid);
+      const folder = native.inspectDirectory!(spaced);
+      try {
+        expect(folder.owner).toBe(native.sid);
+        expect(folder.realPath.endsWith("sibling ")).toBe(true);
+        expect(native.owner(spaced)).toBe(folder.owner);
+        expect(native.owner(sibling)).toBe(administrators);
+        expect(folder.descriptor).toBe(native.read(spaced));
+      } finally {
+        folder.close();
+      }
+      const security = privateFileGuard(native);
+      const checked = security.inspectDeviceDirectory!(spaced);
+      try {
+        expect(checked.safe(false, false)).toBe(true);
+      } finally {
+        checked.close();
+      }
+    } finally {
+      f.close();
+    }
+  },
+);
+
+for (const fault of [
+  "native init",
+  "owner read",
+  "permission read",
+  "final path",
+])
+  test.skipIf(posix)(
+    `Windows returns unavailable for a ${fault} failure`,
+    async () => {
+      const f = fixture();
+      try {
+        const result = await openDeviceRecordStore(f.records, false, () => {
+          if (fault === "native init") throw new Error(fault);
+          return {
+            directory() {},
+            file() {},
+            inspectDeviceDirectory() {
+              throw new Error(fault);
+            },
+          };
+        });
+        expect(result).toMatchObject({
+          ok: false,
+          unavailable: { reason: "Device record store could not be opened" },
+        });
+        expect(existsSync(f.device)).toBe(false);
+      } finally {
+        f.close();
+      }
+    },
+  );
+
+test.skipIf(posix)("Windows opens a safe subst mapping", () => {
+  const f = fixture();
+  const native = windowsPrivateFiles();
+  const target = join(f.work, "target");
+  const drive = ["Z:", "Y:", "X:", "W:"].find(
+    (letter) => !existsSync(`${letter}\\`),
+  );
+  expect(drive).toBeDefined();
+  let mapped = false;
+  try {
+    mkdirSync(target);
+    native.protect(target, `D:P(A;OICI;FA;;;${native.sid})`);
+    execFileSync("subst.exe", [drive!, target], {
+      windowsHide: true,
+      timeout: 10_000,
+    });
+    mapped = true;
+    expect(f.invoke(add, join(`${drive}\\`, "device")).result).toMatchObject({
+      ok: true,
+    });
+    expect(f.invoke(search, join(`${drive}\\`, "device")).result).toMatchObject(
+      { ok: true, result: { matched: 1 } },
+    );
+  } finally {
+    if (mapped)
+      execFileSync("subst.exe", [drive!, "/D"], {
+        windowsHide: true,
+        timeout: 10_000,
+      });
+    f.close();
+  }
+});
+
+for (const suffix of [" ", "."])
+  test.skipIf(posix)(
+    `Windows refuses unsafe literal device${suffix} beside a trusted sibling in Bun and Node`,
+    async () => {
+      const f = fixture();
+      const native = windowsPrivateFiles();
+      const literal = toNamespacedPath(`${f.device}${suffix}`);
+      try {
+        mkdirSync(f.device);
+        native.protect(f.device, `D:P(A;OICI;FA;;;${native.sid})`);
+        execFileSync(
+          "node",
+          ["-e", "require('node:fs').mkdirSync(process.argv[1])", literal],
+          { windowsHide: true, timeout: 10_000 },
+        );
+        native.protect(literal, `D:P(A;OICI;FA;;;${native.sid})(A;;FW;;;AU)`);
+        expectRefused(f.invoke(add, literal), f.work);
+        const result = await openDeviceRecordStore(
+          join(literal, "records.sqlite"),
+          false,
+          () => privateFileGuard(native, { requireOwner: "device" }),
+        );
+        expect(result).toMatchObject({
+          ok: false,
+          unavailable: { reason: "Device record store could not be opened" },
+        });
+        expect(existsSync(f.records)).toBe(false);
+      } finally {
+        execFileSync(
+          "node",
+          [
+            "-e",
+            "require('node:fs').rmSync(process.argv[1],{recursive:true,force:true})",
+            literal,
+          ],
+          { windowsHide: true, timeout: 10_000 },
+        );
+        f.close();
+      }
+    },
+  );

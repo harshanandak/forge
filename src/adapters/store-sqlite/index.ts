@@ -1,4 +1,8 @@
 import {
+  prepareWindowsDevicePath,
+  UnsafeDeviceAncestor,
+} from "./windows-device-path.ts";
+import {
   realpathSync,
   lstatSync,
   mkdirSync,
@@ -24,7 +28,6 @@ import {
   adoptPrivateFile,
   copyPrivateFile,
   createPrivateFile,
-  ensurePrivateDirectory,
   makePrivateTempDirectory,
   openStoreFile,
   removeDurable,
@@ -120,19 +123,23 @@ function deviceRecordEntry(records: string): Stats | undefined {
   return file;
 }
 
-function deviceRecordPath(
-  path: string,
-  readOnly: boolean,
-  strictRead: boolean,
-): string | undefined {
-  const root = realStorePath(dirname(path));
+function directoryChain(root: string): string[] {
   const directories = [root];
   for (let directory = root; dirname(directory) !== directory;) {
     directory = dirname(directory);
     directories.push(directory);
   }
+  return directories.reverse();
+}
+
+function deviceRecordPath(
+  path: string,
+  readOnly: boolean,
+  strictRead: boolean,
+  root = realStorePath(dirname(path)),
+): string | undefined {
   const posixUid = process.geteuid?.();
-  for (const directory of directories.reverse()) {
+  for (const directory of directoryChain(root)) {
     if (posixUid !== undefined) {
       let entry = lstatSync(directory, { throwIfNoEntry: false });
       if (!entry && !readOnly) {
@@ -161,7 +168,7 @@ function deviceRecordPath(
   const records = join(root, basename(path));
   const existing = deviceRecordEntry(records);
   if (readOnly && !existing) return;
-  if (!readOnly && posixUid === undefined) ensurePrivateDirectory(root);
+
   const directory = lstatSync(root);
   if (!directory.isDirectory()) throw new Error(deviceRecordOpenFailure);
   enforceDeviceMode(root, directory, 0o700, strictRead);
@@ -200,6 +207,11 @@ export async function openDeviceRecordStore(
   readOnly: boolean,
   getSecurity: () => PrivateFileGuard | undefined,
   strictRead = false,
+  prepareLocation:
+    typeof prepareWindowsDevicePath | undefined = process.platform === "win32"
+    ? prepareWindowsDevicePath
+    : undefined,
+  hooks: RestoreHooks = {},
 ): Promise<Awaited<ReturnType<StorePort["open"]>> | undefined> {
   const failure = {
     ok: false,
@@ -209,19 +221,52 @@ export async function openDeviceRecordStore(
       remedy: "Use a private local device directory outside Git work trees",
     },
   } as const;
+  let location: ReturnType<typeof prepareWindowsDevicePath> | undefined;
+  const open = async () => {
+    try {
+      let security: PrivateFileGuard | undefined;
+      let root: string | undefined;
+      if (prepareLocation) {
+        security = getSecurity();
+        location = prepareLocation(resolve(dirname(path)), security, readOnly);
+        root = location.root;
+        if (location.missing) {
+          if (lstatSync(location.missing, { throwIfNoEntry: false }))
+            throw new Error(deviceRecordOpenFailure);
+          return;
+        }
+      }
+      const records = deviceRecordPath(
+        path,
+        readOnly,
+        readOnly && strictRead,
+        root,
+      );
+      if (records === undefined) return;
+      security ??= getSecurity();
+      const result = await createSqliteStore(
+        dirname(records),
+        security ? { ...hooks, security } : hooks,
+        true,
+      ).open({ path: records, readOnly });
+      return result.ok ? result : failure;
+    } catch (error) {
+      return error instanceof UnsafeDeviceAncestor
+        ? {
+            ...failure,
+            unavailable: { ...failure.unavailable, reason: error.message },
+          }
+        : failure;
+    }
+  };
+  const result = await open();
   try {
-    const records = deviceRecordPath(path, readOnly, readOnly && strictRead);
-    if (records === undefined) return;
-    const security = getSecurity();
-    const result = await createSqliteStore(
-      dirname(records),
-      security ? { security } : {},
-      true,
-    ).open({ path: records, readOnly });
-    return result.ok ? result : failure;
+    location?.close();
   } catch {
+    if (result?.ok) await result.handle.close();
     return failure;
   }
+  return result;
 }
 
 export class StoreRestoringError extends Error {
@@ -335,6 +380,16 @@ export function createSqliteStore(
       let binding: Binding | undefined;
       let pinned: number | undefined;
       let releaseDirectory: (() => void) | undefined;
+      const release = (): boolean => {
+        const close = releaseDirectory;
+        releaseDirectory = undefined;
+        try {
+          close?.();
+          return true;
+        } catch {
+          return false;
+        }
+      };
       try {
         const path =
           deviceRecords || options.path === ":memory:"
@@ -346,7 +401,11 @@ export function createSqliteStore(
             platform: process.platform,
             ...(path === ":memory:"
               ? {}
-              : probeFilesystem(dirname(path), hooks.filesystem)),
+              : probeFilesystem(
+                  dirname(path),
+                  hooks.filesystem,
+                  deviceRecords,
+                )),
             cloudRoots: [
               process.env.OneDrive,
               process.env.OneDriveConsumer,
@@ -927,6 +986,8 @@ export function createSqliteStore(
             }
           },
         };
+        if (!release())
+          throw new Error("Store directory handle could not be closed");
         return {
           ok: true,
           handle: {
@@ -948,6 +1009,7 @@ export function createSqliteStore(
           },
         };
       } catch (error) {
+        release();
         if (pinned !== undefined) closeSync(pinned);
         binding?.close();
         if (error instanceof ForgeFailure || error instanceof NewerStoreError)
@@ -960,8 +1022,6 @@ export function createSqliteStore(
             remedy: "Use a supported runtime and a readable local store path",
           },
         };
-      } finally {
-        releaseDirectory?.();
       }
     },
   };
