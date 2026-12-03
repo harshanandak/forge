@@ -52,34 +52,16 @@ export function forgePrincipal(actor: Actor): BoardPrincipal {
   return `forge:${actor.kind === "human" ? "person" : "agent"}:${actor.id}`;
 }
 
-const pendingRoutes = {
-  GET: {
-    no_scheduler: /^\/schedules$/,
-    no_grants: /^\/grants(?:\/explain)?$/,
-    no_schemas: /^\/schemas(?:\/[^/]+)?$/,
-    no_files: /^\/attachments\/[^/]+$/,
-    no_tasks: /^\/tasks(?:\/batch\/[^/]+)?$/,
-    not_implemented:
-      /^\/(?:channels|actors|messages(?:\/[^/]+(?:\/sync)?)?|threads|links|events|posts\/[^/]+|inbox\/[^/]+(?:\/next)?|sync\/(?:threads\/[^/]+|find|copies)|sources\/[^/]+\/read|watchers(?:\/matches)?)$/,
-  },
-  POST: {
-    no_scheduler: /^\/schedules(?:\/[^/]+\/cancel)?$/,
-    no_grants: /^\/grants(?:\/batch|\/[^/]+\/(?:update|revoke))?$/,
-    no_schemas: /^\/schemas$/,
-    no_files: /^\/attachments(?:\/uploads(?:\/[^/]+)?)?$/,
-    no_tasks:
-      /^\/tasks(?:\/(?:batch|claim|[^/]+\/(?:claim|renew|release|fail|block|unblock|reopen|assign|needs|cancel)))?$/,
-    not_implemented:
-      /^\/(?:channels|messages(?:\/[^/]+\/(?:edit|delete|reactions|labels|sync|typing))?|inbox\/[^/]+(?:\/[^/]+\/ack)?|sync\/(?:imports|receipts)|sources\/[^/]+\/join|webhooks\/[^/]+|watchers(?:\/matches\/[^/]+\/ack)?)$/,
-  },
-};
 const localDiscovery = {
   version: "0.57.0",
   team_id: null,
   project_id: null,
   sync: [],
 };
-const unauthorized = boardError(401, "unauthorized", "Token required.");
+export const unauthorized: BoardHttpResponse = {
+  status: 401,
+  body: { error: { code: "unauthorized", message: "Token required." } },
+};
 const notFound = boardError(404, "not_found", "Unknown route.");
 
 export function boardRoutes(
@@ -103,11 +85,6 @@ export function boardRoutes(
     const route = routes.find(
       (entry) => entry.method === method && entry.path.test(path),
     );
-    if (route) return route.handle({ path, query, body, signal }, caller);
-    if (method !== "GET" && method !== "POST") return notFound;
-    const pending = Object.entries(pendingRoutes[method]).find(([, pattern]) =>
-      pattern.test(path),
-    );
-    return pending ? boardError(501, pending[0], "Deferred route.") : notFound;
+    return route?.handle({ path, query, body, signal }, caller) ?? notFound;
   };
 }

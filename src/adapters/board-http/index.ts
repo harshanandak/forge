@@ -69,7 +69,7 @@ function reject(
 
 export const listenBoardHttp: BoardHttpListener = (port, route, options) =>
   new Promise((resolve, rejectListen) => {
-    const bind = options?.bind ?? "127.0.0.1";
+    const { bind = "127.0.0.1", beforeBody } = options ?? {};
     let hosts = options?.hosts?.map((host) => host.toLowerCase());
     let origin = "";
     const sockets = new WeakMap<IncomingMessage["socket"], AbortSignal>();
@@ -111,6 +111,9 @@ export const listenBoardHttp: BoardHttpListener = (port, route, options) =>
         const path = targetPath(target);
         if (path === undefined)
           return reject(output, 400, "invalid_request", "Invalid target.");
+        const headers = requestHeaders(input.rawHeaders);
+        const refusal = beforeBody?.(input.method ?? "", path, headers);
+        if (refusal) return write(output, refusal);
         if (Number(input.headers["content-length"]) > bodyLimit)
           return reject(output, 413, "too_large", "Body too large.");
         if (expectation === "unsupported")
@@ -129,7 +132,7 @@ export const listenBoardHttp: BoardHttpListener = (port, route, options) =>
           target,
           path,
           origin,
-          headers: requestHeaders(input.rawHeaders),
+          headers,
           body,
           signal,
         });

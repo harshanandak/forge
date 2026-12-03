@@ -1,4 +1,5 @@
 import { createHash, timingSafeEqual } from "node:crypto";
+import { isIP } from "node:net";
 import { validateWithSchema, type JsonSchema } from "../../contract/schema.ts";
 import type {
   InvocationRequest,
@@ -7,12 +8,13 @@ import type {
 import { failure } from "../../surface/result.ts";
 import { record, success } from "../../surface/dispatch.ts";
 import { cloudBinding } from "../cloud-binding.ts";
-import { boardRoutes, forgePrincipal, type BoardCaller } from "./routes.ts";
+import { boardRoutes, forgePrincipal, unauthorized } from "./routes.ts";
+import type { BoardCaller } from "./routes.ts";
 
 const bearer = /^[A-Za-z0-9._~+/-]+=*$/;
-const tokenEnvDefault = "FORGE_BOARD_TOKEN";
 const bindDefault = "127.0.0.1";
 const nonLoopbackTokenMinLength = 32;
+const maxTokenLength = 1024;
 const bindErrors = ["EACCES", "EADDRINUSE", "EADDRNOTAVAIL", "ENOTFOUND"];
 interface ServeInput {
   readonly bind?: string;
@@ -62,10 +64,11 @@ export async function serveBoard(
   const {
     port = 0,
     bind = bindDefault,
-    tokenEnv = tokenEnvDefault,
+    tokenEnv = "FORGE_BOARD_TOKEN",
     publicUrl,
     allowHost,
   } = request.input as ServeInput;
+  if (!isIP(bind)) return invalid("Use an IP literal for --bind.");
   const url = URL.parse(publicUrl ?? "");
   if (
     publicUrl !== undefined &&
@@ -85,6 +88,7 @@ export async function serveBoard(
     )
       return invalid("Include the public URL host in --allow-host.");
   }
+  if (!url && allowHost) return invalid("Use --public-url with --allow-host.");
   const unavailable = (message: string) => failure("UNAVAILABLE", message);
   try {
     const binding = cloudBinding(
@@ -97,24 +101,29 @@ export async function serveBoard(
     return unavailable("Board cannot verify the Forge project binding.");
   }
   const token = process.env[tokenEnv];
-  if (!token || !bearer.test(token))
-    return invalid(`Set ${tokenEnv} to a valid Board bearer token.`);
-  if (!loopback && token.length < nonLoopbackTokenMinLength)
+  if (!token || token.length > maxTokenLength || !bearer.test(token))
     return invalid(
-      `Set ${tokenEnv} to a Board bearer token of at least ${nonLoopbackTokenMinLength} characters for a non-loopback bind.`,
+      `Set ${tokenEnv} to a valid Board bearer of at most ${maxTokenLength} characters.`,
+    );
+  if (!loopback && token.replace(/=+$/, "").length < nonLoopbackTokenMinLength)
+    return invalid(
+      `Use a Board bearer of at least ${nonLoopbackTokenMinLength} characters before padding.`,
     );
   const startup = new AbortController();
   const timer = setTimeout(() => startup.abort(), timeoutMs);
   try {
     const { listenBoardHttp } =
       await import("../../adapters/board-http/index.ts");
-    const publicOrigin = url?.href.replace(/\/+$/, "");
-    const handler = boardRoutes(bootstrap(token), publicOrigin);
-    const hosts = allowHost === undefined ? {} : { hosts: allowHost };
+    const authenticate = bootstrap(token);
+    const handler = boardRoutes(authenticate, url?.href.replace(/\/+$/, ""));
     const origin = await listenBoardHttp(port, handler, {
       bind,
-      ...hosts,
+      ...(allowHost === undefined ? {} : { hosts: allowHost }),
       startupSignal: startup.signal,
+      beforeBody: (method, path, headers) =>
+        (method === "GET" && path === "/") || authenticate(headers)
+          ? undefined
+          : unauthorized,
     });
     return success(request.op, { origin });
   } catch (error) {

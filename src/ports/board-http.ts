@@ -19,5 +19,10 @@ export type BoardHttpListener = (
     readonly bind?: string;
     readonly hosts?: readonly string[];
     readonly startupSignal?: AbortSignal;
+    readonly beforeBody?: (
+      method: string,
+      path: string,
+      headers: Headers,
+    ) => BoardHttpResponse | undefined;
   },
 ) => Promise<string>;
