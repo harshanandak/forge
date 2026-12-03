@@ -420,6 +420,7 @@ afterAll(() => {
 
 interface Setup {
   head?: () => string;
+  measureGit?: (step: string, started: number) => void;
   bind?: Partial<CloudBinding> | string | false;
   creds?: Partial<CredentialEntry> | false;
   device?: string | false;
@@ -497,19 +498,23 @@ async function rig(o: Setup) {
     });
   const nativeRun = launch.runProcess;
   const headRead = o.head
-    ? spyOn(launch, "runProcess").mockImplementation((...args) =>
-        args[1].join(" ") === "rev-parse --verify HEAD"
-          ? Promise.resolve({
-              exitCode: 0,
-              signal: null,
-              stdout: o.head!(),
-              stderr: "",
-              timedOut: false,
-              truncated: false,
-              durationMs: 0,
-            })
-          : nativeRun(...args),
-      )
+    ? spyOn(launch, "runProcess").mockImplementation((...args) => {
+        const command = args[1].join(" ");
+        if (command === "rev-parse --verify HEAD")
+          return Promise.resolve({
+            exitCode: 0,
+            signal: null,
+            stdout: o.head!(),
+            stderr: "",
+            timedOut: false,
+            truncated: false,
+            durationMs: 0,
+          });
+        const started = performance.now();
+        return nativeRun(...args).finally(() =>
+          o.measureGit?.(`spawn-${args[1][0]}-${args[1][1]}`, started),
+        );
+      })
     : undefined;
   const assembly = await open(); // requests carry the context a real CLI or MCP call builds
   const request = (
@@ -1639,6 +1644,7 @@ for (const [name, variants] of [
       await using(
         {
           head: () => checkoutHead,
+          measureGit: measure,
           now: () => time,
           config: yaml({
             config: {
