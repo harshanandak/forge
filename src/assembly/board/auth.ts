@@ -1,9 +1,4 @@
-import {
-  createHash,
-  randomBytes,
-  randomUUID,
-  timingSafeEqual,
-} from "node:crypto";
+import * as crypto from "node:crypto";
 import { refuse } from "../../core/trust/index.ts";
 import type { StateOwner } from "../../core/state/index.ts";
 import type { Actor } from "../../generated/types.ts";
@@ -11,7 +6,8 @@ import type { PrivateCreation } from "../../ports/private-creation.ts";
 
 const namespace = "~builtin/board";
 const lifetime = 30 * 86_400_000;
-const digest = (token: string) => createHash("sha256").update(token).digest();
+const digest = (token: string) =>
+  crypto.createHash("sha256").update(token).digest();
 type Kind = "person" | "agent";
 type TokenInfo = {
   id: string;
@@ -22,6 +18,10 @@ type TokenInfo = {
   revoked: boolean;
 };
 type StoredToken = TokenInfo & { hash: string };
+const safeMetadata = ({ name, principal }: TokenInfo) =>
+  ![name, principal].some(
+    (value) => typeof value !== "string" || /[\w-]{43}/.test(value),
+  );
 const metadata = ({ hash: _, ...info }: StoredToken) => info;
 export function boardTokens(
   owner: StateOwner | undefined,
@@ -30,9 +30,10 @@ export function boardTokens(
 ) {
   const prefix = `token/${project}/`;
   const rows = () =>
-    (owner?.list(namespace, prefix) ?? []).map(
-      (row) => row.value as StoredToken,
-    );
+    owner
+      ?.list(namespace, prefix)
+      .map((row) => row.value as StoredToken)
+      .filter(safeMetadata) ?? [];
   return {
     create(
       name: string,
@@ -40,21 +41,20 @@ export function boardTokens(
       actor: Actor,
       write: (bytes: Uint8Array) => PrivateCreation,
     ): TokenInfo {
-      if (/^(?:fbt_)?[A-Za-z0-9_-]{43}$/i.test(name))
-        refuse("INPUT_INVALID", "Choose a name that is not a bearer token.");
       if (!owner)
         refuse("PROVIDER_MISSING", "Board device state is unavailable");
-      const id = randomUUID();
-      const token = `fbt_${randomBytes(32).toString("base64url")}`;
-      const principal = `forge:${kind}:${kind === "agent" ? name : id}`;
+      const id = crypto.randomUUID();
       const info = {
         id,
         name,
         kind,
-        principal,
+        principal: `forge:${kind}:${kind === "agent" ? name : id}`,
         expiresAt: new Date(now() + lifetime).toISOString(),
         revoked: false,
       };
+      if (!safeMetadata(info))
+        refuse("INPUT_INVALID", "Choose a name without a bearer token.");
+      const token = `fbt_${crypto.randomBytes(32).toString("base64url")}`;
       const file = write(Buffer.from(token));
       try {
         owner.put(
@@ -74,8 +74,9 @@ export function boardTokens(
     list: (): TokenInfo[] => rows().map(metadata),
     revoke(id: string, actor: Actor): boolean {
       const row = owner?.get(namespace, prefix + id);
-      const info = row?.value as StoredToken | undefined;
-      if (!owner || !row || !info || info.revoked) return false;
+      if (!owner || !row) return false;
+      const info = row.value as StoredToken;
+      if (info.revoked || !safeMetadata(info)) return false;
       owner.put(namespace, row.key, { ...info, revoked: true }, actor, {
         expectRevision: row.revision,
       });
@@ -92,7 +93,7 @@ export function boardTokens(
           Date.parse(expiresAt) > time &&
           typeof hash === "string" &&
           /^[a-f0-9]{64}$/.test(hash) &&
-          timingSafeEqual(candidate, Buffer.from(hash, "hex")),
+          crypto.timingSafeEqual(candidate, Buffer.from(hash, "hex")),
       );
       return match && metadata(match);
     },

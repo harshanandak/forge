@@ -104,12 +104,12 @@ export async function runBoardTokenCommand(
   signal?: AbortSignal,
 ): Promise<SuccessEnvelope> {
   const { root, stateRoot, manifestRoot } = paths;
-  const requireLocal = () => {
+  const localProject = () => {
     if (cloudBinding(root, undefined, undefined, stateRoot).kind === "bound")
       refuse("UNAVAILABLE", "Board requires a local Forge project.");
+    return readProjectManifest(manifestRoot)?.id;
   };
-  requireLocal();
-  const project = readProjectManifest(manifestRoot);
+  const project = localProject();
   if (!project) refuse("CONTEXT_MISSING", "Initialize the Board project.");
   const { boardTokens } = await import("./auth.ts");
   const write = op !== "board.token-list";
@@ -118,10 +118,9 @@ export async function runBoardTokenCommand(
   const warnings: Warning[] = [];
   try {
     signal?.throwIfAborted();
-    requireLocal();
-    if (readProjectManifest(manifestRoot)?.id !== project.id)
+    if (localProject() !== project)
       refuse("INPUT_CONFLICT", "The Board project changed during state open.");
-    const tokens = boardTokens(state.value, project.id);
+    const tokens = boardTokens(state.value, project);
     const result =
       op === "board.token-create"
         ? tokens.create(
