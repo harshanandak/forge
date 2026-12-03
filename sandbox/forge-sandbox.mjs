@@ -127,8 +127,8 @@ function loadManifest(path) {
 
 function command(executable, args, options) {
   return spawnSync(executable, args, {
-    ...options,
     encoding: "utf8",
+    ...options,
     maxBuffer: limit,
     timeout: 30_000,
     stdio: [options.input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
