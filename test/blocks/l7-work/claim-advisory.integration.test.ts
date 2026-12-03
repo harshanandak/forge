@@ -226,7 +226,7 @@ function claimPreload(mode: string, report: string) {
       if (request.op === "issue.claim" && result.ok) {
         globalThis.claimed = true;
         elapsed = mode === "too late to launch" ? 4999
-          : ${backward || chunkExpiry} || mode === "finishes across a wall-clock step" ? 1000 : 4000;
+          : ${backward || chunkExpiry || mode === "malformed registry"} || mode === "finishes across a wall-clock step" ? 1000 : 4000;
       }
       if (mode === "finishes across a wall-clock step" && request.op === "issue.links" && result.ok) {
         wallOffset = 30_000;
