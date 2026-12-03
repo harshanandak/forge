@@ -108,6 +108,7 @@ function fixture() {
 function expectRefused(
   reply: { result: ResultEnvelope; stdout: string; stderr: string },
   path: string,
+  message = "Device record store could not be opened; Use a private local device directory outside Git work trees",
 ) {
   const { result, stdout, stderr } = reply;
   expect(result).toMatchObject({
@@ -115,8 +116,7 @@ function expectRefused(
     error: {
       code: "UNAVAILABLE",
       retry: "never",
-      message:
-        "Device record store could not be opened; Use a private local device directory outside Git work trees",
+      message,
     },
   });
   const escaped = JSON.stringify(path).slice(1, -1);
@@ -184,14 +184,11 @@ test.skipIf(posix)(
           f.work,
           `D:P(A;OICI;FA;;;${native.sid})(A;;${rights};;;AU)`,
         );
-        expect(f.invoke(add, device).result).toMatchObject({
-          ok: false,
-          error: {
-            code: "UNAVAILABLE",
-            retry: "never",
-            message: `Device record store refused an unsafe Windows ancestor: ${f.work}; Use a private local device directory outside Git work trees`,
-          },
-        });
+        expectRefused(
+          f.invoke(add, device),
+          f.work,
+          `Device record store refused an unsafe Windows ancestor: ${join("..", "..", "..")} (relative to the device root); Use a private local device directory outside Git work trees`,
+        );
         expect(existsSync(missing)).toBe(false);
       }
     } finally {

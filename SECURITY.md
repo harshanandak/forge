@@ -33,7 +33,8 @@ The default device directory is `%USERPROFILE%\.forge`. When you set
 `FORGE_DEVICE_ROOT`, use a local path whose ancestor directories grant write,
 delete and permission changes only to your user, `SYSTEM` and
 `BUILTIN\Administrators`. Forge refuses an unsafe ancestor before creating the
-store. The standard volume-root permission to create a new subdirectory is
+store and reports its location relative to the device root. The standard
+volume-root permission to create a new subdirectory is
 accepted when the next directory already exists and passes the checks.
 
 Forge accepts a device record store owned by `BUILTIN\Administrators` only for
