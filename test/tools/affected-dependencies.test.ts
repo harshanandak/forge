@@ -101,6 +101,8 @@ test("reports unsupported loaders, missing inputs and unavailable source separat
     {
       "test/consumer.test.ts": [
         'import { readFileSync as read } from "node:fs";',
+        'import { createRequire as makeLoader } from "node:module";',
+        "makeLoader(import.meta.url);",
         'import missing from "../src/missing.js";',
         "const name = process.argv[2];",
         "import(name);",
@@ -133,6 +135,7 @@ test("reports unsupported loaders, missing inputs and unavailable source separat
     ["tested", "test/consumer.test.ts", "nonliteral-module"],
     ["tested", "test/consumer.test.ts", "unresolved-asset"],
     ["tested", "test/consumer.test.ts", "unresolved-module"],
+    ["tested", "test/consumer.test.ts", "unsupported-loader"],
   ]);
   expect(graph.consumersOf(["absent.ts"])).toEqual({
     consumers: [],
