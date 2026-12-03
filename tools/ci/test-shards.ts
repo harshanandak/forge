@@ -68,7 +68,7 @@ export function assignShards(
 export function discoverSourceFiles(): string[] {
   return [
     ...new Bun.Glob("{test,src}/**/*.test.ts").scanSync("."),
-    ...new Bun.Glob("hub/test/**/*.test.ts").scanSync("."),
+    ...new Bun.Glob("{hub,field-reports}/test/**/*.test.ts").scanSync("."),
   ]
     .map((file) => file.replaceAll("\\", "/"))
     .filter((file) => !file.endsWith("packed.integration.test.ts"));
