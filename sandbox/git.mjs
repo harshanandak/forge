@@ -58,7 +58,9 @@ const gitFailed = (result) =>
   result.error || result.status !== 0 || result.stderr?.length;
 function allowedSetting(key, value) {
   if (key === "core.repositoryformatversion") return /^[01]$/.test(value);
-  if (key === "core.bare") return value === "false";
+  if (key === "core.bare" || key === "core.ignorecase")
+    return value === "false";
+  if (key === "core.filemode") return value === "true";
   if (booleanSetting.test(key)) return /^(true|false)$/.test(value);
   if (key === "remote.origin.url") return repoPattern.test(value);
   if (key === "remote.origin.fetch")
@@ -67,11 +69,14 @@ function allowedSetting(key, value) {
   return /^branch\..+\.merge$/.test(key) && /^refs\/heads\/\S+$/.test(value);
 }
 
-function scanConfig(store, name, label, findings, optional = true) {
+function scanConfig(store, name, label, findings, owner, optional = true) {
   const file = join(store, name);
   const path = label + "/" + name;
-  if (optional && !io.readPath(file)) return;
-  const config = io.readText(file);
+  const entry = io.readPath(file);
+  if (!entry && optional) return;
+  if (!entry?.isFile() || !io.trustedDirectPath(file, entry, owner))
+    return recordFinding(findings, "git:config-untrusted", path);
+  const config = io.readText(file, (stat) => io.trusted(stat, owner));
   if (config.includes(MARK))
     return recordFinding(findings, "forge:account-include", path);
   const result = command(
@@ -99,14 +104,14 @@ export function scanSystemGit(findings) {
   if (gitFailed(result) || !absolutePath(path))
     throw new Error("Unknown system Git config");
   for (const file of new Set(["/etc/gitconfig", path]))
-    scanConfig(dirname(file), basename(file), "[system git]", findings);
+    scanConfig(dirname(file), basename(file), "[system git]", findings, 0);
 }
 
-export function scanGit({ gitDir, common }, findings) {
+export function scanGit({ gitDir, common, owner }, findings) {
   for (const file of accountPaths)
     if (io.readPath(join(common, file)))
       recordFinding(findings, "forge:account-file", "[git common dir]/" + file);
-  scanConfig(common, "config", "[git common dir]", findings, false);
+  scanConfig(common, "config", "[git common dir]", findings, owner, false);
   const stores = new Set([common, gitDir]);
   const worktrees = join(common, "worktrees");
   const siblings = io.readPath(worktrees);
@@ -124,8 +129,8 @@ export function scanGit({ gitDir, common }, findings) {
       /^config(?!$|\.worktree$)/.test(name),
     );
     recordFinding(findings, "git:config-sidecar", label, sidecars.length);
-    if (store !== common) scanConfig(store, "config", label, findings);
-    scanConfig(store, "config.worktree", label, findings);
+    if (store !== common) scanConfig(store, "config", label, findings, owner);
+    scanConfig(store, "config.worktree", label, findings, owner);
   }
 }
 
@@ -147,7 +152,7 @@ export function inspectGit(repo, identity, findings) {
   if (!entry) return undefined;
   if (!entry.isDirectory() || !io.trustedDirectPath(repo, entry))
     throw new Error("Untrusted checkout");
-  const layout = gitLayout(repo, entry.uid);
+  const layout = { ...gitLayout(repo, entry.uid), owner: entry.uid };
   scanGit(layout, findings);
   if (findings.length) return undefined;
 

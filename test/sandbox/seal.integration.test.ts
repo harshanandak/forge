@@ -204,7 +204,7 @@ linux("seal refuses Git settings that can hide checkout changes", () => {
 linux(
   "seal accepts the Git configuration written by a fresh default clone",
   () => {
-    const box = cloneFixture(true);
+    const box = cloneFixture();
     expect(box.git(box.repo, "config", "--get", "core.filemode")).toBe("true");
     builtLauncher(box);
     expect(seal(box)).toEqual({
@@ -526,8 +526,11 @@ linux("seal refuses saved system Git configuration", () => {
   const setup =
     shim +
     `const at=p=>p==="/etc/gitconfig"?${JSON.stringify(file)}:p;
-  const open=fs.openSync; fs.openSync=(p,...args)=>open(at(p),...args);
-  const lstat=fs.lstatSync; fs.lstatSync=(p,...args)=>lstat(at(p),...args);
+  const system=new Set();
+  const open=fs.openSync; fs.openSync=(p,...args)=>{const fd=open(at(p),...args);if(p==="/etc/gitconfig")system.add(fd);return fd;};
+  const close=fs.closeSync; fs.closeSync=fd=>{system.delete(fd);return close(fd);};
+  const fstat=fs.fstatSync; fs.fstatSync=(fd,...args)=>{const stat=fstat(fd,...args);if(system.has(fd))stat.uid=0;return stat;};
+  const lstat=fs.lstatSync; fs.lstatSync=(p,...args)=>{const stat=lstat(at(p),...args);if(p==="/etc/gitconfig")stat.uid=0;return stat;};
   syncBuiltinESMExports();`;
   refusal(box, "git:config", "[system git]/gitconfig", {}, setup);
   expect(existsSync(invoked)).toBe(false);
