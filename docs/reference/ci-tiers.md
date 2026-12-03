@@ -13,11 +13,15 @@ and failed or cancelled required jobs fail the gate.
 | Push to main or nightly          | All 17 verification jobs, Pack artifact, Structure guards, lint, formatting, typecheck, both Speed jobs, both Windows proofs and CI Gate. |
 
 Changes selects four Windows Node 24 source shards for ready code pull requests
-and merge groups when the diff touches Windows-sensitive paths. These include
-process, filesystem and private state adapters, their fixtures, shell examples,
-and generator writes. The Hub ACL proof and Comment guard have separate flags
-and run for their own inputs. Workflow and action files, CI tools, manifests,
-lockfiles, TypeScript configuration and shared build inputs select all three.
+and merge groups unless every changed path is on the Linux-only allowlist and
+no Windows risk rule matches. The allowlist covers documentation, schemas, the
+memory and store block directories, the contract directory, the core catalog,
+config and trust directories, `src/index.ts`, `src/version.ts`, `test/contract`
+and `test/version`. Unknown or new paths outside the allowlist select Windows.
+
+The Hub ACL proof and Comment guard have separate flags and run for their own
+inputs. Workflow and action files, CI tools, package manifests and lockfiles,
+Bun and TypeScript configuration, and shared build inputs select all three.
 
 The nightly caller runs at 03:17 UTC and compares Speed with the tested commit's
 first parent. The release workflow requires full proof from the latest main push
