@@ -546,6 +546,6 @@ test.skipIf(process.platform !== "linux" || process.getuid?.() !== 0)(
     }))
       chownSync(join(entry.parentPath, entry.name), 65534, 65534);
     chownSync(repo, 65534, 65534);
-    expect(seal().status).toBe(0);
+    expect(seal()).toEqual({ status: 0, output: { ok: true, sealed: true } });
   },
 );
