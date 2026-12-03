@@ -1,3 +1,8 @@
+import store from "../../src/blocks/store/forge.block.json" with { type: "json" };
+import project from "../../src/blocks/project/forge.block.json" with { type: "json" };
+import check from "../../src/blocks/check/forge.block.json" with { type: "json" };
+import agent from "../../src/blocks/agent/forge.block.json" with { type: "json" };
+import accounts from "../../src/blocks/accounts/forge.block.json" with { type: "json" };
 import { expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -9,6 +14,7 @@ import {
 } from "../../hub/src/contract/mcp.ts";
 import work from "../../src/blocks/work/forge.block.json" with { type: "json" };
 import { validateBlockManifest } from "../../src/generated/validators.ts";
+import { firstPartyBlocks } from "../../src/assembly/first-party.ts";
 import { createAssembly } from "../../src/assembly/index.ts";
 import cloud from "../../src/blocks/cloud/forge.block.json" with { type: "json" };
 import {
@@ -107,17 +113,23 @@ function blockOperation(
   blockId: string,
   entry: Pick<McpCandidate, "op" | "declaredOp" | "declaration">,
 ): ProductOperation {
+  const available =
+    blockId === "forge/core" || Object.hasOwn(firstPartyBlocks, blockId);
   return {
     blockId,
     declaredOp: entry.declaredOp ?? entry.op,
-    cli: `forge ${cliWords(cliOperation(entry))!.join(" ")}`,
-    mcp: isAgentCallable(entry.declaration)
-      ? {
-          exposure:
-            entry.declaration.stability === "stable" ? "tool" : "conditional",
-          name: mcpToolName(entry.op)!,
-        }
-      : { exposure: "human-only" },
+    cli: available
+      ? `forge ${cliWords(cliOperation(entry))!.join(" ")}`
+      : "source-only",
+    mcp: !available
+      ? { exposure: "not-applicable" }
+      : isAgentCallable(entry.declaration)
+        ? {
+            exposure:
+              entry.declaration.stability === "stable" ? "tool" : "conditional",
+            name: mcpToolName(entry.op)!,
+          }
+        : { exposure: "human-only" },
   };
 }
 
@@ -129,7 +141,7 @@ function manifestOperations(value: unknown): ProductOperation[] {
   );
 }
 
-test("the product registry owns every core and work operation once", async () => {
+test("the product registry owns every operation in the recorded blocks once", async () => {
   const registry = parseProductRegistry(
     JSON.parse(
       readFileSync(new URL("../../docs/product.json", import.meta.url), "utf8"),
@@ -152,7 +164,12 @@ test("the product registry owns every core and work operation once", async () =>
         .map((entry) => blockOperation("forge/core", entry));
       expect(
         reconcile(
-          [...core, ...manifestOperations(work)],
+          [
+            ...core,
+            ...[work, accounts, agent, check, cloud, project, store].flatMap(
+              manifestOperations,
+            ),
+          ],
           registry.features.flatMap((feature) => feature.operations),
         ),
       ).toEqual([]);
