@@ -693,7 +693,7 @@ export function createSqliteStore(
             if (options.readOnly || active)
               throw new Error("Restore requires an idle writable store");
             const exit = options.guard?.();
-            using section = { [Symbol.dispose]: () => exit?.() };
+            using _section = { [Symbol.dispose]: () => exit?.() };
             const memory = path === ":memory:";
             const directory = memory
               ? makePrivateTempDirectory(
