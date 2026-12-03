@@ -303,3 +303,33 @@ test("an ancestor with a malformed descriptor is refused and every held folder c
     rmSync(work, { recursive: true, force: true });
   }
 });
+
+test("mapped ancestor diagnostics are relative to the physical device root", () => {
+  const work = mkdtempSync(join(tmpdir(), "forge-mapped-diagnostic-"));
+  const mapped = join(work, "mapped");
+  const physical = join(work, "physical");
+  const target = join(physical, "target");
+  mkdirSync(mapped);
+  mkdirSync(target, { recursive: true });
+  const security: PrivateFileGuard = {
+    directory() {},
+    file() {},
+    inspectDeviceDirectory(path) {
+      return {
+        realPath: path === mapped ? target : path,
+        safe: () => path !== physical,
+        close() {},
+      };
+    },
+  };
+  try {
+    expect(() =>
+      prepareWindowsDevicePath(join(mapped, "device"), security, false),
+    ).toThrow(
+      `Device record store refused an unsafe Windows ancestor: ${join("..", "..")} (relative to the device root)`,
+    );
+    expect(existsSync(join(target, "device"))).toBe(false);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});

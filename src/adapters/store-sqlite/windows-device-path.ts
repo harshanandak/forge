@@ -1,5 +1,5 @@
 import { lstatSync, mkdirSync, type BigIntStats } from "node:fs";
-import { basename, dirname, join, relative } from "node:path";
+import { basename, dirname, join, relative, isAbsolute } from "node:path";
 import type { DeviceDirectory, PrivateFileGuard } from "./private-files.ts";
 
 export class UnsafeDeviceAncestor extends Error {}
@@ -42,7 +42,7 @@ export function prepareWindowsDevicePath(
   const refuse = (): never => {
     throw new Error("Device directory unavailable");
   };
-  const scan = (path: string): Chain => {
+  const scan = (path: string, deviceRoot = root): Chain => {
     const chain = [path];
     while (dirname(chain[0]!) !== chain[0]) chain.unshift(dirname(chain[0]!));
     let closest: string | undefined;
@@ -66,10 +66,13 @@ export function prepareWindowsDevicePath(
       )
         return { kind: "refused" };
       const parent = chain[index - 1];
-      if (parent && !held.get(parent)!.safe(index === 1, true))
+      if (parent && !held.get(parent)!.safe(index === 1, true)) {
+        const location = relative(deviceRoot, parent) || ".";
+        if (isAbsolute(location)) return refuse();
         throw new UnsafeDeviceAncestor(
-          `Device record store refused an unsafe Windows ancestor: ${relative(root, parent) || "."} (relative to the device root)`,
+          `Device record store refused an unsafe Windows ancestor: ${location} (relative to the device root)`,
         );
+      }
       closest = directory;
     }
     return { kind: "existing", closest: path, missing: [] };
@@ -85,7 +88,10 @@ export function prepareWindowsDevicePath(
       : location.startsWith("\\\\?\\")
         ? location.slice(4)
         : location;
-    const canonical = scan(real);
+    const canonical = scan(
+      real,
+      join(real, ...requested.missing.map((path) => basename(path))),
+    );
     if (canonical.kind !== "existing") return refuse();
     let parent = real;
     for (const missing of requested.missing) {
