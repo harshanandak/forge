@@ -40,6 +40,8 @@ test.each([
   "CREDITS",
   "unknown.md",
   "unknown/path",
+  "docs-old/guide.md",
+  "migrations/README.md.bak",
   "src/index.ts",
   "src/README.md",
   "src/blocks/example/README.md",

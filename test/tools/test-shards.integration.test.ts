@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { nodeSensitive } from "../../tools/ci/node-sensitive.ts";
 import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -12,13 +13,380 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, posix, resolve } from "node:path";
 import { parse } from "yaml";
-import { changedPaths, scopeOf } from "../../tools/ci/change-scope.ts";
+import {
+  CHANGE_MANIFEST_MAX_BYTES,
+  changedPaths,
+  classifyChangeManifest,
+  scopeOf,
+} from "../../tools/ci/change-scope.ts";
 import { assignShards } from "../../tools/ci/test-shards.ts";
 
 const windowsAclProofFiles = [
   "hub/test/core/windows-security.test.ts",
   "hub/test/core/windows-security-malformed.test.ts",
 ];
+
+test("the classifier self-test runs without CI diff environment variables", () => {
+  const result = spawnSync(
+    process.execPath,
+    [resolve("tools/ci/change-scope.ts"), "--self-test"],
+    {
+      env: {},
+      encoding: "utf8",
+      timeout: 5_000,
+      windowsHide: true,
+    },
+  );
+
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stdout.trim()).toBe("change-scope self-test passed");
+}, 10_000);
+
+test("the classifier self-test fails when a named policy case is wrong", () => {
+  const work = mkdtempSync(join(tmpdir(), "forge-change-self-test-"));
+  const tools = join(work, "tools");
+  const ci = join(tools, "ci");
+  try {
+    mkdirSync(ci, { recursive: true });
+    for (const name of ["change-scope.ts", "windows-risk.ts"])
+      writeFileSync(join(ci, name), readFileSync(resolve("tools/ci", name)));
+    writeFileSync(
+      join(tools, "git-executable.ts"),
+      'export function gitExecutable() { throw new Error("Unexpected Git call"); }\n',
+    );
+    writeFileSync(
+      join(ci, "change-scope-cases.ts"),
+      'export const changeScopeCases = [{ name: "wrong docs expectation", paths: ["docs/guide.md"], scope: "full", requiredRisks: [] }];\n',
+    );
+    const result = spawnSync(
+      process.execPath,
+      [join(ci, "change-scope.ts"), "--self-test"],
+      { env: {}, encoding: "utf8", timeout: 5_000, windowsHide: true },
+    );
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(
+      "Change-scope self-test failed: wrong docs expectation",
+    );
+    expect(result.stdout).toBe("");
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+}, 10_000);
+
+test("the manifest binds the PR diff and synthetic merge diff to the tested commit", () => {
+  const work = mkdtempSync(join(tmpdir(), "forge-change-manifest-"));
+  const git = (...args: string[]) =>
+    execFileSync("git", args, {
+      cwd: work,
+      encoding: "utf8",
+      timeout: 10_000,
+      windowsHide: true,
+    }).trim();
+  const write = (path: string, content = "fixture\n") => {
+    const file = join(work, path);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, content);
+  };
+  const commit = (message: string) => {
+    git("add", ".");
+    git("commit", "-m", message);
+    return git("rev-parse", "HEAD");
+  };
+  try {
+    git("init", "-b", "event-base");
+    git("config", "user.name", "Test");
+    git("config", "user.email", "test@example.com");
+    write("docs/initial.md");
+    const emptySha = commit("empty source inventory");
+    const empty = classifyChangeManifest(
+      { event: "schedule", testedSha: emptySha },
+      work,
+    );
+    expect(empty).toMatchObject({
+      scope: "full",
+      linuxMode: "all",
+      linuxPacked: "all",
+      tests: [],
+    });
+    expect(empty.reasons).toContain("source-inventory-empty");
+
+    const acl = "hub/src/adapters/windows-security.ts";
+    const sourceTests = [
+      "field-reports/test/field.test.ts",
+      "src/a.test.ts",
+      "test/z test.test.ts",
+    ];
+    if (process.platform !== "win32")
+      sourceTests.push("test/line\nbreak.test.ts", "test/tab\tinside.test.ts");
+    for (const path of [
+      ...sourceTests,
+      acl,
+      "hub/test/base-only.test.ts",
+      "test/.hidden/hidden.test.ts",
+      "test/example/packed.integration.test.ts",
+    ])
+      write(path);
+    const ancestor = commit("ancestor");
+
+    git("checkout", "-b", "feature");
+    write("docs/review.md");
+    const docsHead = commit("documentation");
+    const guardPath = "tools/checks/parallel-change.ts";
+    write(guardPath);
+    const headSha = commit("PR-side comment guard change");
+
+    git("checkout", "event-base");
+    git("rm", "hub/test/base-only.test.ts");
+    write("hub/test/added-on-base.test.ts");
+    write(acl, "updated on the base\n");
+    write(guardPath);
+    const baseSha = commit("base-only changes");
+    const input = {
+      event: "pull_request",
+      baseSha,
+      headSha,
+      testedSha: headSha,
+      commentGuardPaths: ["tools/checks"],
+    };
+    const docsInput = { ...input, headSha: docsHead, testedSha: docsHead };
+    git("checkout", "--detach", docsHead);
+    const docs = classifyChangeManifest(docsInput, work);
+    expect(docs).toMatchObject({
+      version: 1,
+      scope: "docs",
+      baseSha,
+      headSha: docsHead,
+      testedSha: docsHead,
+      mergeBaseSha: ancestor,
+      linuxMode: "all",
+      linuxPacked: "none",
+      windows: false,
+      windows_acl: false,
+      comment_guard: false,
+      tests: [],
+      reasons: ["documentation-only"],
+    });
+    expect(
+      classifyChangeManifest({ ...docsInput, event: "merge_group" }, work),
+    ).toMatchObject({
+      scope: "full",
+      linuxMode: "all",
+      linuxPacked: "all",
+      windows: false,
+      windows_acl: false,
+      comment_guard: false,
+    });
+
+    git("checkout", "event-base");
+    git("merge", "--no-ff", "--no-commit", headSha);
+    git("rm", acl);
+    write("docs/merge-only.md");
+    git("add", ".");
+    git(
+      "update-index",
+      "--add",
+      "--cacheinfo",
+      `160000,${ancestor},test/vendor.test.ts`,
+    );
+    const sourceBlob = git("rev-parse", `${ancestor}:src/a.test.ts`);
+    git(
+      "update-index",
+      "--add",
+      "--cacheinfo",
+      `120000,${sourceBlob},test/link.test.ts`,
+    );
+    git("commit", "-m", "synthetic merge");
+    const testedSha = git("rev-parse", "HEAD");
+    expect(git("diff", "--name-only", baseSha, testedSha)).not.toContain(
+      guardPath,
+    );
+    const synthetic = { ...input, testedSha };
+    const manifest = classifyChangeManifest(synthetic, work);
+    expect(manifest).toMatchObject({
+      version: 1,
+      scope: "full",
+      baseSha,
+      headSha,
+      testedSha,
+      mergeBaseSha: ancestor,
+      linuxMode: "all",
+      linuxPacked: "all",
+      windows: true,
+      windows_acl: true,
+      comment_guard: true,
+      tests: [...sourceTests, "hub/test/added-on-base.test.ts"].sort(),
+      reasons: [
+        "affected-selection-inactive",
+        "comment-guard-risk",
+        "windows-acl-risk",
+        "windows-risk",
+      ],
+    });
+    expect(classifyChangeManifest(synthetic, join(work, "docs"))).toEqual(
+      manifest,
+    );
+    const { digest, ...payload } = manifest;
+    expect(digest).toBe(
+      createHash("sha256").update(JSON.stringify(payload)).digest("hex"),
+    );
+    expect(digest).not.toBe(docs.digest);
+
+    for (const invalid of [
+      { testedSha: `${testedSha}\n` },
+      { testedSha: headSha },
+      { headSha: "--help" },
+      { headSha: ancestor },
+      { baseSha: "" },
+      { baseSha: "1".repeat(40) },
+      { baseSha: sourceBlob },
+      { commentGuardPaths: [] },
+      { commentGuardPaths: ["../tools/checks"] },
+    ]) {
+      expect(() =>
+        classifyChangeManifest({ ...synthetic, ...invalid }, work),
+      ).toThrow();
+    }
+    const emptyDiff = classifyChangeManifest(
+      { ...synthetic, baseSha: testedSha, headSha: testedSha },
+      work,
+    );
+    expect(emptyDiff).toMatchObject({
+      scope: "full",
+      linuxMode: "all",
+      linuxPacked: "all",
+      windows: false,
+      windows_acl: false,
+      comment_guard: false,
+    });
+    expect(emptyDiff.reasons).toEqual(["empty-diff"]);
+    const small = classifyChangeManifest({ event: "push", testedSha }, work);
+    const scheduled = classifyChangeManifest(
+      { event: "schedule", testedSha },
+      work,
+    );
+    for (const full of [small, scheduled]) {
+      expect(full).toMatchObject({
+        baseSha: null,
+        headSha: testedSha,
+        testedSha,
+        mergeBaseSha: null,
+        scope: "full",
+        linuxMode: "all",
+        linuxPacked: "all",
+        windows: true,
+        windows_acl: true,
+        comment_guard: true,
+      });
+      expect(full.reasons).toEqual([
+        "comment-guard-risk",
+        "full-event",
+        "windows-acl-risk",
+        "windows-risk",
+      ]);
+    }
+
+    const sizeOfEntry = (path: string) =>
+      Buffer.byteLength(JSON.stringify(path)) + 1;
+    const prefix = `test/${"é".repeat(60)}/${"x".repeat(55)}`;
+    const paths: string[] = [];
+    let remaining =
+      CHANGE_MANIFEST_MAX_BYTES - Buffer.byteLength(JSON.stringify(small));
+    const marker = "test/cap-.test.ts";
+    for (let index = 0; ; index++) {
+      const path = `${prefix}/${index}.test.ts`;
+      if (remaining - sizeOfEntry(path) < sizeOfEntry(marker)) break;
+      paths.push(path);
+      remaining -= sizeOfEntry(path);
+    }
+    paths.push(
+      `test/cap-${"x".repeat(remaining - sizeOfEntry(marker))}.test.ts`,
+    );
+    execFileSync("git", ["update-index", "-z", "--index-info"], {
+      cwd: work,
+      input: paths.map((path) => `100644 ${sourceBlob}\t${path}\0`).join(""),
+      timeout: 10_000,
+      windowsHide: true,
+    });
+    git("commit", "-qm", "source inventory at byte limit");
+    const atLimit = classifyChangeManifest(
+      { event: "push", testedSha: git("rev-parse", "HEAD") },
+      work,
+    );
+    expect(Buffer.byteLength(JSON.stringify(atLimit))).toBe(
+      CHANGE_MANIFEST_MAX_BYTES,
+    );
+    expect(atLimit.tests).toHaveLength(small.tests.length + paths.length);
+
+    git(
+      "update-index",
+      "--add",
+      "--cacheinfo",
+      `100644,${sourceBlob},test/cap-excess.test.ts`,
+    );
+    git("commit", "-qm", "source inventory above byte limit");
+    const oversized = classifyChangeManifest(
+      { event: "push", testedSha: git("rev-parse", "HEAD") },
+      work,
+    );
+    expect(oversized).toMatchObject({
+      scope: "full",
+      linuxMode: "all",
+      linuxPacked: "all",
+      tests: [],
+    });
+    expect(oversized.reasons).toContain("source-inventory-too-large");
+    const { digest: oversizedDigest, ...oversizedPayload } = oversized;
+    expect(oversizedDigest).toBe(
+      createHash("sha256")
+        .update(JSON.stringify(oversizedPayload))
+        .digest("hex"),
+    );
+
+    const tree = git("rev-parse", `${baseSha}^{tree}`);
+    const unrelated = git("commit-tree", tree, "-m", "unrelated");
+    git("update-ref", "HEAD", testedSha);
+    expect(() =>
+      classifyChangeManifest({ ...synthetic, baseSha: unrelated }, work),
+    ).toThrow();
+
+    const crossBase = git(
+      "commit-tree",
+      tree,
+      "-p",
+      baseSha,
+      "-p",
+      headSha,
+      "-m",
+      "one merge",
+    );
+    const crossHead = git(
+      "commit-tree",
+      tree,
+      "-p",
+      headSha,
+      "-p",
+      baseSha,
+      "-m",
+      "other merge",
+    );
+    git("update-ref", "HEAD", crossHead);
+    const ambiguous = {
+      ...input,
+      baseSha: crossBase,
+      headSha: crossHead,
+      testedSha: crossHead,
+    };
+    expect(() => classifyChangeManifest(ambiguous, work)).toThrow(
+      "Changes requires an unambiguous merge base",
+    );
+    write(".git/shallow", `${crossHead}\n`);
+    expect(() => classifyChangeManifest(ambiguous, work)).toThrow(
+      "Changes requires complete Git history",
+    );
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+}, 30_000);
 
 const quotes = "\"'`";
 const readmeReference = new RegExp(
@@ -125,6 +493,23 @@ test("H2: a code-to-doc rename requires full CI through the real selector", () =
       "rename",
     );
     const head = git("rev-parse", "HEAD");
+    expect(
+      classifyChangeManifest(
+        {
+          event: "pull_request",
+          baseSha: base,
+          headSha: head,
+          testedSha: head,
+          commentGuardPaths: ["src/a.ts"],
+        },
+        work,
+      ),
+    ).toMatchObject({
+      scope: "full",
+      linuxMode: "all",
+      linuxPacked: "all",
+      comment_guard: true,
+    });
     for (const [guardPaths, selected, event] of [
       ["other src", true, "pull_request"],
       ["src/a.ts", true, "merge_group"],
