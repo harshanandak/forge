@@ -454,3 +454,139 @@ test("scans repository names inherited by ordinary JavaScript objects", async ()
   expect(graph.uncertainties).toEqual([]);
   expect(graph.reverseConsumers.get(target)).toEqual(["test/reader.ts"]);
 }, 10_000);
+
+test("resolves calls through runtime-transparent callee wrappers", async () => {
+  const fixture = "fixtures/input.json";
+  const callees = {
+    "test/angle.ts": "(<typeof read>read)",
+    "test/asserted.ts": "(fs.readFileSync as typeof read)",
+    "test/non-null.ts": "(read!)",
+    "test/parenthesized.ts": "(read)",
+    "test/satisfies.ts": "(read satisfies typeof read)",
+  };
+  const graph = await inventoryDependencies(
+    noConsumers,
+    tree({
+      ...Object.fromEntries(
+        Object.entries(callees).map(([file, callee]) => [
+          file,
+          `import { readFileSync as read } from "node:fs"; import * as fs from "node:fs"; ${callee}("${fixture}");`,
+        ]),
+      ),
+      [fixture]: "{}",
+    }),
+  );
+  expect(graph.uncertainties).toEqual([]);
+  expect(graph.reverseConsumers.get(fixture)).toEqual(Object.keys(callees));
+}, 10_000);
+
+test("reports reader references used as values inside runtime expressions", async () => {
+  const readers = {
+    "src/object.ts": "const obj = { nested: { read } };",
+    "src/array.ts": "accept([true ? fs.readFileSync : undefined]);",
+    "src/default.ts": "export default { read: (read as typeof read) };",
+    "src/parameter.ts": "function open(load = fs.readFileSync) {}",
+    "src/constructor.ts": "new Reader({ read });",
+  };
+  const tested = tree({
+    ...Object.fromEntries(
+      Object.entries(readers).map(([file, code]) => [
+        file,
+        'import { readFileSync as read } from "node:fs"; import * as fs from "node:fs"; ' +
+          code,
+      ]),
+    ),
+    "src/types.ts":
+      'import { readFileSync as read } from "node:fs"; type Signature = typeof read; const obj = { read: 1 };',
+  });
+  const graph = await inventoryDependencies(noConsumers, tested);
+
+  expect(graph.uncertainties).toEqual(
+    Object.keys(readers)
+      .sort()
+      .map((file) => ({ tree: "tested", file, reason: "unsupported-loader" })),
+  );
+}, 10_000);
+
+test("requires a proven URL constructor for module-relative asset paths", async () => {
+  const fixture = "test/input.json";
+  const other = "test/actual.json";
+  const expression = 'new URL("./input.json", import.meta.url)';
+  const graph = await inventoryDependencies(
+    noConsumers,
+    tree({
+      [fixture]: "{}",
+      [other]: "{}",
+      "test/global.ts": `import type { Alternate as URL } from "./url.ts"; void ${expression};`,
+      "test/imported.ts": `import { Alternate as URL } from "./url.ts"; void ${expression};`,
+      "test/parameter.ts": `function load({ URL }) { return ${expression}; }`,
+      "test/local.ts": `const URL = class { path = "./actual.json"; }; void ${expression};`,
+      "test/reader.ts": `import { readFileSync as read } from "node:fs"; function load(URL) { return read(${expression}); }`,
+      "test/url.ts": 'export class Alternate { path = "./actual.json"; }',
+    }),
+  );
+  expect([...new Set(graph.uncertainties.map(({ file }) => file))]).toEqual([
+    "test/imported.ts",
+    "test/local.ts",
+    "test/parameter.ts",
+    "test/reader.ts",
+  ]);
+  expect(graph.reverseConsumers.get(fixture)).toEqual(["test/global.ts"]);
+}, 10_000);
+
+test("keeps absolute alias targets uncertain despite repository decoys", async () => {
+  const graph = await inventoryDependencies(
+    noConsumers,
+    tree({
+      "tsconfig.json": JSON.stringify({
+        compilerOptions: {
+          baseUrl: "./project",
+          paths: {
+            "@entry/*": ["/outside/*", "./valid/*"],
+            "@windows": ["C:/outside/entry.ts", "./valid/entry.ts"],
+          },
+        },
+      }),
+      "project/outside/entry.ts": "export {};",
+      "project/valid/entry.ts": "export {};",
+      "test/posix.ts": 'import "@entry/entry";',
+      "test/windows.ts": 'import "@windows";',
+    }),
+  );
+  expect(graph.uncertainties).toEqual([
+    { tree: "tested", file: "test/posix.ts", reason: "unresolved-module" },
+    { tree: "tested", file: "test/windows.ts", reason: "unresolved-module" },
+  ]);
+  expect(
+    graph.reverseConsumers.get("project/outside/entry.ts"),
+  ).toBeUndefined();
+  expect(graph.reverseConsumers.get("project/valid/entry.ts")).toEqual([
+    "test/posix.ts",
+    "test/windows.ts",
+  ]);
+}, 10_000);
+
+test("selects the full source suite when a known fixture has an uncertain consumer", async () => {
+  const { selectAffectedSourceFiles } =
+    await import("../../tools/ci/source-selection.ts");
+  const fixture = "fixtures/input.json";
+  const file = "test/reader.test.ts";
+  const files = [file, "test/unrelated.test.ts"];
+  const snapshot = (source: string) =>
+    tree({
+      [fixture]: "{}",
+      [file]: 'import { readFileSync as read } from "node:fs"; ' + source,
+      "test/unrelated.test.ts": "export {};",
+    });
+  const base = snapshot('read("fixtures/input.json");');
+  const clean = await inventoryDependencies(base, base);
+  const uncertain = await inventoryDependencies(
+    base,
+    snapshot("read(process.argv[2]);"),
+  );
+  expect(uncertain.consumersOf([fixture])).toEqual(
+    clean.consumersOf([fixture]),
+  );
+  expect(selectAffectedSourceFiles(files, [fixture], clean)).toEqual([file]);
+  expect(selectAffectedSourceFiles(files, [fixture], uncertain)).toEqual(files);
+}, 10_000);

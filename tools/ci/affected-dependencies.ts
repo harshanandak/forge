@@ -44,6 +44,7 @@ const runtimeLoader = new Set([
 ]);
 const fileReader = /^(?:readFile(?:Sync)?|createReadStream|readJson(?:Sync)?)$/;
 const nonReadingFsMember = /^(?:constants|close(?:Sync)?)$/;
+const nonRelativePath = /^\/|[:\\]/;
 
 function object(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value)
@@ -142,7 +143,7 @@ function moduleTargets(
   const options = object(configuration["compilerOptions"]);
   const tsconfig = posix.join(configDir, "tsconfig.json");
   const baseUrl = options["baseUrl"];
-  if (typeof baseUrl === "string" && /^\/|[:\\]/.test(baseUrl))
+  if (typeof baseUrl === "string" && nonRelativePath.test(baseUrl))
     return [tsconfig, undefined];
   const aliasRoot =
     typeof baseUrl === "string" ? posix.join(configDir, baseUrl) : configDir;
@@ -162,7 +163,9 @@ function moduleTargets(
       return [undefined];
     const targets = values.flatMap((value: string) => {
       const path = value.replaceAll("*", () => capture);
-      return resolvePath(posix.join(aliasRoot, path));
+      return nonRelativePath.test(path)
+        ? [undefined]
+        : resolvePath(posix.join(aliasRoot, path));
     });
     return [tsconfig, ...resolved(targets)];
   }
@@ -217,6 +220,7 @@ function moduleTargets(
 }
 
 function literal(node: ts.Node | undefined): string | undefined {
+  if (node) node = ts.skipOuterExpressions(node);
   return node &&
     (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node))
     ? node.text
@@ -225,6 +229,7 @@ function literal(node: ts.Node | undefined): string | undefined {
 
 function expressionName(node: ts.Node | undefined): string {
   if (!node) return "";
+  node = ts.skipOuterExpressions(node);
   if (ts.isIdentifier(node)) return node.text;
   if (
     ts.isMetaProperty(node) &&
@@ -242,13 +247,53 @@ function expressionName(node: ts.Node | undefined): string {
   return "";
 }
 
+function mightShadowUrl(node: ts.Node): boolean {
+  if (
+    (ts.isImportClause(node) &&
+      node.phaseModifier === ts.SyntaxKind.TypeKeyword) ||
+    (ts.isImportSpecifier(node) && node.isTypeOnly) ||
+    ts.isTypeNode(node) ||
+    ts.isInterfaceDeclaration(node) ||
+    ts.isTypeAliasDeclaration(node)
+  )
+    return false;
+  if (
+    ts.isVariableDeclaration(node) ||
+    ts.isParameterDeclaration(node) ||
+    ts.isBindingElement(node) ||
+    ts.isFunctionDeclaration(node) ||
+    ts.isFunctionExpression(node) ||
+    ts.isClassDeclaration(node) ||
+    ts.isClassExpression(node) ||
+    ts.isEnumDeclaration(node) ||
+    ts.isModuleDeclaration(node) ||
+    ts.isImportClause(node) ||
+    ts.isImportEqualsDeclaration(node) ||
+    ts.isNamespaceImport(node) ||
+    ts.isImportSpecifier(node)
+  ) {
+    const name = node.name;
+    if (name && ts.isIdentifier(name) && name.text === "URL") return true;
+  }
+  if (ts.isWithStatement(node)) return true;
+  let found = false;
+  ts.visitEachChild(node, (child) => {
+    found ||= mightShadowUrl(child);
+    return child;
+  });
+  return found;
+}
+
 function assetPath(
   importer: string,
   node: ts.Node | undefined,
+  globalUrl: boolean,
 ): string | undefined {
   const direct = literal(node);
   if (direct !== undefined) return posix.normalize(direct);
-  if (!node || !ts.isNewExpression(node)) return undefined;
+  if (!node || !globalUrl) return undefined;
+  node = ts.skipOuterExpressions(node);
+  if (!ts.isNewExpression(node)) return undefined;
   const [value, base] = node.arguments ?? [];
   const relative = literal(value);
   if (
@@ -266,6 +311,18 @@ function assetPath(
   }
 }
 
+function isReferenceUse(node: ts.Node, parent: ts.Node | undefined): boolean {
+  if (!parent) return false;
+  if (ts.isCallOrNewExpression(parent) && parent.expression === node)
+    return false;
+  if (ts.isAccessExpression(parent) && parent.expression === node) return false;
+  if (ts.isBindingElement(parent) && parent.propertyName === node) return false;
+  return (
+    !("name" in parent && parent.name === node) ||
+    ts.isShorthandPropertyAssignment(parent)
+  );
+}
+
 function scanDependencies(
   source: ts.SourceFile,
   importer: string,
@@ -273,9 +330,10 @@ function scanDependencies(
   assetDependency: (path: string | undefined) => void,
   unsupported: () => void,
 ): void {
+  const globalUrl = !mightShadowUrl(source);
   const readers = new Set<string>();
   const readsFile = (name: string, member: string) =>
-    readers.has(member) || fileReader.test(member) || name === "Bun.file";
+    readers.has(name) || fileReader.test(member) || name === "Bun.file";
   const loaders = new Set<string>();
   const namespaces = new Map<string, boolean>([
     ["Bun", true],
@@ -310,13 +368,18 @@ function scanDependencies(
       }
     }
   }
-  const isLoader = (name: string, member: string) =>
-    loaders.has(member) ||
-    runtimeLoader.has(member) ||
-    fsProbe.test(member) ||
-    (!readsFile(name, member) &&
-      !nonReadingFsMember.test(member) &&
-      namespaces.get(name.split(".")[0] ?? "") === true);
+  const isLoader = (name: string, member: string) => {
+    const root = name.split(".")[0] ?? "";
+    return (
+      loaders.has(root) ||
+      runtimeLoader.has(member) ||
+      fsProbe.test(member) ||
+      (root !== name && readers.has(root)) ||
+      (!readsFile(name, member) &&
+        !nonReadingFsMember.test(member) &&
+        namespaces.get(root) === true)
+    );
+  };
   function loaderReference(node: ts.Node | undefined, prefix = ""): boolean {
     const name = prefix + expressionName(node);
     const member = name.split(".").at(-1) ?? "";
@@ -325,8 +388,16 @@ function scanDependencies(
     );
   }
 
-  function visit(node: ts.Node): ts.Node {
-    if (ts.isImportDeclaration(node)) moduleDependency(node.moduleSpecifier);
+  function visit(
+    node: ts.Node,
+    parent?: ts.Node,
+    typeOnly = false,
+    reference = node,
+  ): void {
+    if (ts.isImportDeclaration(node)) {
+      moduleDependency(node.moduleSpecifier);
+      return;
+    }
     if (ts.isExternalModuleReference(node)) {
       moduleDependency(node.expression);
       if (fsModule.test(literal(node.expression) ?? "")) unsupported();
@@ -350,31 +421,31 @@ function scanDependencies(
             : fromFs;
         if (escapes) unsupported();
       }
+      return;
     }
     if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument))
       moduleDependency(node.argument.literal);
     if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
-      const name = expressionName(node.expression);
+      const callee = ts.skipOuterExpressions(node.expression);
+      const name = expressionName(callee);
       const member = name.split(".").at(-1) ?? "";
       const input = node.arguments?.[0];
       if (name === "require.resolve" && (node.arguments?.length ?? 0) > 1)
         unsupported();
       else if (
-        node.expression.kind === ts.SyntaxKind.ImportKeyword ||
+        callee.kind === ts.SyntaxKind.ImportKeyword ||
         moduleLoad.has(name)
       ) {
         moduleDependency(input);
         if (fsModule.test(literal(input) ?? "")) unsupported();
       }
       if (readsFile(name, member) || member === "Worker")
-        assetDependency(assetPath(importer, input));
+        assetDependency(assetPath(importer, input, globalUrl));
       if (
         isLoader(name, member) ||
-        (ts.isElementAccessExpression(node.expression) &&
-          literal(node.expression.argumentExpression) === undefined &&
-          namespaces.has(expressionName(node.expression.expression))) ||
-        (ts.isCallExpression(node) &&
-          node.arguments.some((argument) => loaderReference(argument)))
+        (ts.isElementAccessExpression(callee) &&
+          literal(callee.argumentExpression) === undefined &&
+          namespaces.has(expressionName(callee.expression)))
       )
         unsupported();
       if (
@@ -382,31 +453,38 @@ function scanDependencies(
         name === "URL" &&
         expressionName(node.arguments?.[1]) === "import.meta.url"
       )
-        assetDependency(assetPath(importer, node));
+        assetDependency(assetPath(importer, node, globalUrl));
     }
     if (
       ts.isVariableDeclaration(node) &&
-      (loaderReference(node.initializer) ||
-        (ts.isObjectBindingPattern(node.name) &&
-          node.name.elements.some((element) =>
-            loaderReference(
-              element.propertyName ?? element.name,
-              expressionName(node.initializer) + ".",
-            ),
-          )))
+      ts.isObjectBindingPattern(node.name) &&
+      !loaderReference(node.initializer) &&
+      node.name.elements.some((element) =>
+        loaderReference(
+          element.propertyName ?? element.name,
+          expressionName(node.initializer) + ".",
+        ),
+      )
     )
       unsupported();
     if (
-      (ts.isReturnStatement(node) && loaderReference(node.expression)) ||
-      (ts.isExportAssignment(node) && loaderReference(node.expression)) ||
-      (ts.isArrowFunction(node) && loaderReference(node.body)) ||
-      (ts.isBinaryExpression(node) &&
-        node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
-        loaderReference(node.right))
+      !typeOnly &&
+      (ts.isIdentifier(node) || ts.isAccessExpression(node)) &&
+      isReferenceUse(reference, parent) &&
+      loaderReference(node)
     )
       unsupported();
-    ts.visitEachChild(node, visit);
-    return node;
+    const inType =
+      typeOnly ||
+      ts.isTypeNode(node) ||
+      ts.isTypeAliasDeclaration(node) ||
+      ts.isInterfaceDeclaration(node);
+    ts.visitEachChild(node, (child) => {
+      if (ts.isOuterExpression(node) && node.expression === child)
+        visit(child, parent, typeOnly, reference);
+      else visit(child, node, inType);
+      return child;
+    });
   }
   visit(source);
 }

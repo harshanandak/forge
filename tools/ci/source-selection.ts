@@ -1,5 +1,20 @@
 import { posix } from "node:path";
+import type { DependencyInventory } from "./affected-dependencies.ts";
 import { nodeSensitive } from "./node-sensitive.ts";
+
+export function selectAffectedSourceFiles(
+  files: readonly string[],
+  changedPaths: readonly string[],
+  inventory: DependencyInventory,
+): readonly string[] {
+  if (inventory.uncertainties.length > 0 || changedPaths.length === 0)
+    return files;
+  const { consumers, unknownPaths } = inventory.consumersOf(changedPaths);
+  if (unknownPaths.length > 0) return files;
+  const affected = new Set([...changedPaths, ...consumers]);
+  const selected = files.filter((path) => affected.has(path));
+  return selected.length > 0 ? selected : files;
+}
 
 export function selectSourceFiles(files: string[], major: string): string[] {
   if (major !== "24" && major !== "26")
