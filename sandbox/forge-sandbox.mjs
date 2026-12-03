@@ -137,7 +137,7 @@ function withScratch(checkoutRoots, run) {
 }
 
 function accountGuard(launcher, { repo, layout, runAs }, findings) {
-  const roots = [repo, layout.gitDir, layout.common];
+  const roots = [repo, layout.common];
   let fd;
   try {
     fd = pinLauncher(launcher, roots);
