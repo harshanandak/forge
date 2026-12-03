@@ -123,6 +123,8 @@ for (const phase of ["copy", "authority"] as const)
     await opened.handle.close();
     const writer = api.connect(path, false);
     let closed = false;
+    let inAuthority = false;
+    let copiedUnderAuthority = false;
     const checkpoint = () => {
       expect(existsSync(path + "-wal")).toBe(true);
       if (phase === "authority")
@@ -148,7 +150,9 @@ for (const phase of ["copy", "authority"] as const)
           closeSync() {},
           renameSync() {},
           security: {
-            directory() {},
+            directory(_name, created) {
+              if (inAuthority && created) copiedUnderAuthority = true;
+            },
             file(name) {
               if (
                 phase === "copy" &&
@@ -166,8 +170,11 @@ for (const phase of ["copy", "authority"] as const)
         path,
         readOnly: false,
         guard() {
+          inAuthority = true;
           if (phase === "authority") checkpoint();
-          return () => {};
+          return () => {
+            inAuthority = false;
+          };
         },
         verifyExisting(db) {
           if (db.get("SELECT id FROM identity")?.id !== "own")
@@ -180,6 +187,7 @@ for (const phase of ["copy", "authority"] as const)
       });
       if (result.ok) await result.handle.close();
       expect(closed).toBe(true);
+      expect(copiedUnderAuthority).toBe(false);
       expect(readFileSync(path)).not.toEqual(before);
       expect(result.ok).toBe(false);
       if (!result.ok) expect(result.unavailable.reason).toContain("changed");
