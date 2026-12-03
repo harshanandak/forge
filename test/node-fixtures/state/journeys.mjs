@@ -200,6 +200,22 @@ const cases = {
         );
         assert.match(result.unavailable.reason, /identity changed/);
       }
+      const missing = join(dir, "unlinked.db");
+      const initial = await store(missing);
+      new StateOwner(initial.value, { now: () => 2000 }).initialize();
+      await initial.close();
+      const result = await createSqliteStore(dir, {
+        step(step) {
+          if (step === "opening") rmSync(missing);
+        },
+      }).open({ path: missing, readOnly: false });
+      if (result.ok) await result.handle.close();
+      assert.equal(
+        existsSync(missing),
+        false,
+        "SQLite must not recreate the unlinked store",
+      );
+      assert.equal(result.ok, false, "opening the unlinked store must fail");
       const path = join(dir, "fenced.db");
       writeFileSync(`${path}.restore-lock`, "");
       const refused = await createSqliteStore(dir).open({
