@@ -79,7 +79,7 @@ export async function serveBoard(
       /[?#]/.test(publicUrl))
   )
     return invalid("Invalid --public-url. Supply a plain HTTP or HTTPS URL.");
-  const loopback = bind === bindDefault || bind === "::1";
+  const loopback = bind.startsWith("127.") || bind === "::1";
   if (!loopback) {
     if (url?.protocol !== "https:")
       return invalid("Non-loopback Board requires an HTTPS --public-url.");
