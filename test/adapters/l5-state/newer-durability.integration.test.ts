@@ -51,7 +51,7 @@ test("newer ledgers and schema versions refuse initialization without writes", a
       }
       expect(caught).toMatchObject({
         name: "NewerStoreError",
-        newestKnownVersion: "010_internal_namespaces",
+        newestKnownVersion: "011_state_private",
         foundVersion: future === "schema" ? "schema:999" : future,
       });
       expect(String(caught)).toContain("Store written by a newer Forge");

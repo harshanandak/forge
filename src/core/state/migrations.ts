@@ -54,12 +54,22 @@ export const retentionTables: readonly string[] = [
   "state_usage",
   "state_allocation_keys",
 ];
-export const stateColumns: Record<string, readonly string[]> = {
+const journaledStateColumns = {
   state_records: ["namespace", "key", "revision", "body"],
   state_events: ["sequence", "namespace", "key", "body"],
   state_leases: ["namespace", "subject", "generation", "body"],
   state_requests: ["namespace", "request_id", "fingerprint", "result"],
 };
+export const PRIVATE_SLOT_BODY_LIMIT: number = 256 * 1024;
+export const PRIVATE_SLOT_MIGRATION_ID = "011_state_private";
+const privateStateColumns = {
+  state_private: ["namespace", "key", "epoch", "body"],
+};
+export const stateColumns: Record<string, readonly string[]> = {
+  ...journaledStateColumns,
+  ...privateStateColumns,
+};
+
 const bytes = (columns: readonly string[], prefix = "") =>
   columns
     .map((column) => `LENGTH(CAST(${prefix}${column} AS BLOB))`)
@@ -210,7 +220,7 @@ export const stateMigrations: readonly Migration[] = [
       "CREATE TRIGGER retention_allocation AFTER INSERT ON state_events WHEN CASE WHEN json_valid(NEW.body) THEN json_extract(NEW.body,'$.type') IN (NEW.namespace||':record.updated@1',NEW.namespace||':record.deleted@1') ELSE 0 END BEGIN INSERT OR IGNORE INTO state_allocation_keys VALUES (NEW.namespace,NEW.key); END",
       "CREATE TABLE state_usage (table_name TEXT PRIMARY KEY NOT NULL, rows INTEGER NOT NULL CHECK(rows>=0), bytes INTEGER NOT NULL CHECK(bytes>=0))",
       ...requestAgeStatements("state_requests"),
-      ...usageStatements(stateColumns),
+      ...usageStatements(journaledStateColumns),
       "CREATE TRIGGER retention_event AFTER INSERT ON state_events BEGIN UPDATE state_retention SET sequence=MAX(sequence,NEW.sequence) WHERE id=1; INSERT INTO state_namespace_watermarks VALUES (NEW.namespace,NEW.sequence) ON CONFLICT(namespace) DO UPDATE SET sequence=MAX(sequence,excluded.sequence); END",
     ],
   },
@@ -230,6 +240,13 @@ export const stateMigrations: readonly Migration[] = [
     ],
   },
   { id: "010_internal_namespaces", statements: ["SELECT 1"] },
+  {
+    id: PRIVATE_SLOT_MIGRATION_ID,
+    statements: [
+      `CREATE TABLE state_private (namespace TEXT NOT NULL, key TEXT NOT NULL, epoch INTEGER NOT NULL CHECK(typeof(epoch)='integer' AND epoch BETWEEN 1 AND 9007199254740991), body TEXT NOT NULL CHECK(LENGTH(CAST(body AS BLOB))<=${PRIVATE_SLOT_BODY_LIMIT}), PRIMARY KEY(namespace,key))`,
+      ...usageStatements(privateStateColumns),
+    ],
+  },
 ];
 
 export function identifier(value: string): string {

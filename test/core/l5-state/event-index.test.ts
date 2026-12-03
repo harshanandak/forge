@@ -118,6 +118,7 @@ test("an existing store gains the index when it is next opened for writing", asy
       "008_record_checkpoint_reader",
       "009_checkpoint_compaction",
       "010_internal_namespaces",
+      "011_state_private",
     ]);
     // Opening again changes nothing, and history still reads.
     owner.initialize();
