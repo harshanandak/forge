@@ -1,0 +1,141 @@
+import { expect, test } from "bun:test";
+import {
+  inventoryDependencies,
+  type DependencyTree,
+} from "../../tools/ci/affected-dependencies.ts";
+
+function tree(
+  files: Record<string, string>,
+  runtimeLoads: DependencyTree["runtimeLoads"] = [],
+): DependencyTree {
+  return {
+    paths: Object.keys(files),
+    readFile: (path) => files[path],
+    runtimeLoads,
+  };
+}
+
+test("walks source, built aliases, literal dynamic imports and fixture reads", async () => {
+  const snapshot = tree({
+    "package.json": JSON.stringify({
+      name: "fixture",
+      imports: {
+        "#built-value": {
+          types: "./src/value.ts",
+          default: "./dist/src/value.js",
+        },
+      },
+      exports: { "./barrel": "./dist/src/barrel.js" },
+    }),
+    "tsconfig.json": JSON.stringify({
+      compilerOptions: { paths: { "@data/*": ["./src/*"] } },
+    }),
+    "src/value.ts": "export const value = 1;",
+    "src/barrel.ts": 'export { value } from "#built-value";',
+    "src/lazy.mts": 'export { value } from "@data/value";',
+    "test/input.json": "{}",
+    "test/direct.test.ts": [
+      'import { readFileSync as read } from "node:fs";',
+      'import { value } from "fixture/barrel";',
+      'import("../dist/src/lazy.mjs");',
+      'read(new URL("./input.json", import.meta.url));',
+      'void "import(unknown)";',
+    ].join("\n"),
+    "hub/test/indirect.test.ts": 'import "../../test/direct.test.js";',
+  });
+
+  const graph = await inventoryDependencies(snapshot, snapshot);
+
+  expect(graph.uncertainties).toEqual([]);
+  expect(graph.reverseConsumers.get("src/value.ts")).toEqual([
+    "src/barrel.ts",
+    "src/lazy.mts",
+  ]);
+  expect(graph.consumersOf(["src/value.ts", "test/input.json"])).toEqual({
+    consumers: [
+      "hub/test/indirect.test.ts",
+      "src/barrel.ts",
+      "src/lazy.mts",
+      "test/direct.test.ts",
+    ],
+    unknownPaths: [],
+  });
+}, 10_000);
+
+test("keeps transitive consumers and declarations that exist only in the base tree", async () => {
+  const base = tree(
+    {
+      "src/removed.ts": 'import "./cycle.js";',
+      "src/cycle.ts": 'import "./removed.js";',
+      "test/base-only.test.ts": 'import "../src/removed.ts";',
+      "test/current.test.ts": 'import "./base-only.test.js";',
+      "fixtures/runtime.json": "{}",
+    },
+    [
+      {
+        consumer: "test/base-only.test.ts",
+        dependency: "fixtures/runtime.json",
+      },
+    ],
+  );
+  const tested = tree({ "test/current.test.ts": "export {};" });
+
+  const graph = await inventoryDependencies(base, tested);
+
+  expect(graph.uncertainties).toEqual([]);
+  expect(
+    graph.consumersOf(["fixtures/runtime.json", "src/removed.ts"]),
+  ).toEqual({
+    consumers: [
+      "src/cycle.ts",
+      "test/base-only.test.ts",
+      "test/current.test.ts",
+    ],
+    unknownPaths: [],
+  });
+}, 10_000);
+
+test("reports unsupported loaders, missing inputs and unavailable source separately", async () => {
+  const base = tree({ "test/consumer.test.ts": "export {};" });
+  const tested = tree(
+    {
+      "test/consumer.test.ts": [
+        'import { readFileSync as read } from "node:fs";',
+        'import missing from "../src/missing.js";',
+        "const name = process.argv[2];",
+        "import(name);",
+        "read(name);",
+        "require.resolve(name);",
+        'read("test/missing.json");',
+      ].join("\n"),
+      "src/unreadable.ts": "",
+    },
+    [
+      {
+        consumer: "test/consumer.test.ts",
+        dependency: "fixtures/missing.json",
+      },
+    ],
+  );
+  const graph = await inventoryDependencies(base, {
+    ...tested,
+    readFile: (path) =>
+      path === "src/unreadable.ts" ? undefined : tested.readFile(path),
+  });
+
+  expect(
+    graph.uncertainties.map(({ tree, file, reason }) => [tree, file, reason]),
+  ).toEqual([
+    ["tested", "src/unreadable.ts", "missing-source"],
+    ["tested", "test/consumer.test.ts", "missing-runtime-input"],
+    ["tested", "test/consumer.test.ts", "nonliteral-asset"],
+    ["tested", "test/consumer.test.ts", "nonliteral-module"],
+    ["tested", "test/consumer.test.ts", "nonliteral-module"],
+    ["tested", "test/consumer.test.ts", "unresolved-asset"],
+    ["tested", "test/consumer.test.ts", "unresolved-module"],
+  ]);
+  expect(graph.consumersOf(["absent.ts"])).toEqual({
+    consumers: [],
+    unknownPaths: ["absent.ts"],
+  });
+}, 10_000);
