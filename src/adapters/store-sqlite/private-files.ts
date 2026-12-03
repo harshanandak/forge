@@ -247,14 +247,7 @@ export function privateFileGuard(
         };
       },
     }),
-    directory(path, created) {
-      const folder = native.inspectDirectory?.(path);
-      try {
-        verify(path, true, created);
-      } finally {
-        folder?.close();
-      }
-    },
+    directory: (path, created) => verify(path, true, created),
     file: (path) => verify(path, false),
     safeDeviceAncestor(path, volumeRoot, childExists) {
       const folder = native.inspectDirectory?.(path);

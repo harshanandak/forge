@@ -151,3 +151,137 @@ test("Windows refuses a folder replaced between stat and handle inspection", () 
     rmSync(work, { recursive: true, force: true });
   }
 });
+
+test("canonical stat cannot reuse an ACL from a different held identity", () => {
+  const work = mkdtempSync(join(tmpdir(), "forge-canonical-change-"));
+  let seen = false;
+  let mkdirs = 0;
+  const security: PrivateFileGuard = {
+    directory() {},
+    file() {},
+    inspectDeviceDirectory(path) {
+      const info = lstatSync(path, { bigint: true });
+      return {
+        dev: info.dev,
+        ino: info.ino,
+        realPath: path,
+        safe: () => true,
+        close() {},
+      };
+    },
+  };
+  try {
+    expect(() =>
+      prepareWindowsDevicePath(join(work, "missing"), security, false, {
+        stat(path) {
+          const info = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+          if (path !== work || !info) return info;
+          if (seen)
+            return {
+              ...info,
+              ino: info.ino + 1n,
+              isDirectory: () => true,
+              isSymbolicLink: () => false,
+            };
+          seen = true;
+          return info;
+        },
+        mkdir() {
+          mkdirs++;
+        },
+      }),
+    ).toThrow();
+    expect(mkdirs).toBe(0);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+for (const suffix of [" ", "."])
+  test(`Windows refuses a literal component ending in ${JSON.stringify(suffix)} before creation`, () => {
+    const work = mkdtempSync(join(tmpdir(), "forge-component-"));
+    let inspections = 0;
+    const security: PrivateFileGuard = {
+      directory() {},
+      file() {},
+      inspectDeviceDirectory(path) {
+        inspections++;
+        return { realPath: path, safe: () => true, close() {} };
+      },
+    };
+    try {
+      expect(() =>
+        prepareWindowsDevicePath(
+          join(work, `device${suffix}`, "child"),
+          security,
+          false,
+        ),
+      ).toThrow();
+      expect(inspections).toBe(0);
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
+  });
+
+test("closing a chain attempts every folder even if a close throws", () => {
+  const work = mkdtempSync(join(tmpdir(), "forge-close-chain-"));
+  const held: string[] = [];
+  const closed: string[] = [];
+  const security: PrivateFileGuard = {
+    directory() {},
+    file() {},
+    inspectDeviceDirectory(path) {
+      held.push(path);
+      return {
+        realPath: path,
+        safe: () => true,
+        close() {
+          closed.push(path);
+          if (path === work) throw new Error("close");
+        },
+      };
+    },
+  };
+  try {
+    const prepared = prepareWindowsDevicePath(work, security, false);
+    expect(() => prepared.close()).toThrow();
+    expect(closed).toEqual(held.toReversed());
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test("device filesystem probe failure refuses before any store file opens", async () => {
+  const { createSqliteStore } =
+    await import("../../src/adapters/store-sqlite/index.ts");
+  const work = mkdtempSync(join(tmpdir(), "forge-probe-failure-"));
+  const path = join(work, "records.sqlite");
+  let opens = 0;
+  try {
+    const result = await createSqliteStore(
+      work,
+      {
+        filesystem: {
+          platform: "win32",
+          statfs: () => ({ type: 0 }),
+          realpath() {
+            throw new Error("probe failed");
+          },
+        },
+        step() {
+          opens++;
+        },
+      },
+      true,
+    ).open({ path, readOnly: false });
+    if (result.ok) await result.handle.close();
+    expect(result).toMatchObject({
+      ok: false,
+      unavailable: { kind: "unavailable" },
+    });
+    expect(opens).toBe(0);
+    expect(existsSync(path)).toBe(false);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});

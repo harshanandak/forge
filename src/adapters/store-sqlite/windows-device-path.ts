@@ -1,6 +1,8 @@
 import { lstatSync, mkdirSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 import type { DeviceDirectory, PrivateFileGuard } from "./private-files.ts";
+
+export class UnsafeDeviceAncestor extends Error {}
 
 type Chain =
   | { kind: "existing"; closest: string; missing: string[] }
@@ -11,11 +13,24 @@ export function prepareWindowsDevicePath(
   root: string,
   security: PrivateFileGuard | undefined,
   readOnly: boolean,
+  fs = {
+    stat: (path: string) =>
+      lstatSync(path, { bigint: true, throwIfNoEntry: false }),
+    mkdir: mkdirSync,
+  },
 ): { root: string; close(): void } {
   const held = new Map<string, DeviceDirectory>();
   const close = () => {
-    for (const folder of [...held.values()].reverse()) folder.close();
+    let failed = false;
+    for (const folder of [...held.values()].reverse()) {
+      try {
+        folder.close();
+      } catch {
+        failed = true;
+      }
+    }
     held.clear();
+    if (failed) throw new Error("Directory close failed");
   };
   const refuse = (): never => {
     throw new Error("Device directory unavailable");
@@ -25,10 +40,7 @@ export function prepareWindowsDevicePath(
     while (dirname(chain[0]!) !== chain[0]) chain.unshift(dirname(chain[0]!));
     let closest: string | undefined;
     for (const [index, directory] of chain.entries()) {
-      const entry = lstatSync(directory, {
-        bigint: true,
-        throwIfNoEntry: false,
-      });
+      const entry = fs.stat(directory);
       if (!entry)
         return closest === undefined
           ? { kind: "refused" }
@@ -39,20 +51,24 @@ export function prepareWindowsDevicePath(
         const folder = security?.inspectDeviceDirectory?.(directory);
         if (!folder) return { kind: "refused" };
         held.set(directory, folder);
-        if (
-          (folder.dev !== undefined && folder.dev !== entry.dev) ||
-          (folder.ino !== undefined && folder.ino !== entry.ino)
-        )
-          return { kind: "refused" };
       }
+      const folder = held.get(directory)!;
+      if (
+        (folder.dev !== undefined && folder.dev !== entry.dev) ||
+        (folder.ino !== undefined && folder.ino !== entry.ino)
+      )
+        return { kind: "refused" };
       const parent = chain[index - 1];
       if (parent && !held.get(parent)!.safe(index === 1, true))
-        return { kind: "refused" };
+        throw new UnsafeDeviceAncestor(
+          `Device record store refused an unsafe Windows ancestor: ${relative(root, parent) || "."} (relative to the device root)`,
+        );
       closest = directory;
     }
     return { kind: "existing", closest: path, missing: [] };
   };
   try {
+    if (/[ .](?:[\\/]|$)/.test(root)) return refuse();
     const requested = scan(root);
     if (requested.kind === "refused") return refuse();
     const location = held.get(requested.closest)!.realPath;
@@ -74,7 +90,7 @@ export function prepareWindowsDevicePath(
           close,
         };
       const child = join(parent, basename(missing));
-      mkdirSync(child, { mode: 0o700 });
+      fs.mkdir(child, { mode: 0o700 });
       const created = security?.inspectDeviceDirectory?.(child);
       if (!created) return refuse();
       held.set(child, created);
@@ -83,7 +99,11 @@ export function prepareWindowsDevicePath(
     }
     return { root: parent, close };
   } catch (error) {
-    close();
+    try {
+      close();
+    } catch {
+      throw error;
+    }
     throw error;
   }
 }
