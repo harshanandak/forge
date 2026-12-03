@@ -1,9 +1,20 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { createAssembly, localContext } from "#built-assembly";
-import { loadBinding } from "../../../src/adapters/store-sqlite/index.ts";
+import {
+  createSqliteStore,
+  loadBinding,
+} from "../../../src/adapters/store-sqlite/index.ts";
 import { verifyProjectOwner } from "../../../src/assembly/levels.ts";
 import { LocalState } from "../../../src/assembly/state.ts";
 import { gitExecutable } from "../../../tools/git-executable.ts";
@@ -13,6 +24,9 @@ import {
   inspectRecoveryStore,
   withRecoveryStore,
 } from "../../node-fixtures/state/inspection.fixture.ts";
+
+import { ForgeFailure } from "../../../src/contract/failure.ts";
+import { NewerStoreError } from "../../../src/core/state/migrations.ts";
 
 const api = { LocalState, verifyProjectOwner, connect: await loadBinding() };
 
@@ -80,3 +94,166 @@ test("fresh nested assembly refuses a foreign WAL store using the checkout manif
     true,
   );
 }, 30_000);
+
+for (const phase of ["copy", "authority"] as const)
+  test(`inspection refuses a WAL checkpoint during ${phase} before changing foreign durability`, async () => {
+    const root = mkdtempSync(join(tmpdir(), "forge-inspection-checkpoint-"));
+    const path = join(root, "state.sqlite");
+    const opened = await createSqliteStore(root).open({
+      path,
+      readOnly: false,
+    });
+    if (!opened.ok) throw new Error(opened.unavailable.reason);
+    opened.handle.value.exec(
+      "CREATE TABLE identity (id TEXT); INSERT INTO identity VALUES ('own')",
+    );
+    await opened.handle.close();
+    const writer = api.connect(path, false);
+    let closed = false;
+    const checkpoint = () => {
+      expect(existsSync(path + "-wal")).toBe(true);
+      writer.close();
+      closed = true;
+      expect(existsSync(path + "-wal")).toBe(false);
+    };
+    try {
+      writer.exec(
+        "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; UPDATE identity SET id='foreign'",
+      );
+      const before = readFileSync(path);
+      let copied = false;
+      const store = createSqliteStore(root, {
+        fs: {
+          platform: "linux",
+          openSync: () => 123,
+          fsyncSync() {},
+          closeSync() {},
+          renameSync() {},
+          security: {
+            directory() {},
+            file(name) {
+              if (
+                phase === "copy" &&
+                name.includes(".forge-inspect-") &&
+                !copied
+              ) {
+                copied = true;
+                checkpoint();
+              }
+            },
+          },
+        },
+      });
+      const result = await store.open({
+        path,
+        readOnly: false,
+        guard() {
+          if (phase === "authority") checkpoint();
+          return () => {};
+        },
+        verifyExisting(db) {
+          if (db.get("SELECT id FROM identity")?.id !== "own")
+            throw new ForgeFailure({
+              code: "PROJECT_ID_CONFLICT",
+              message: "foreign",
+              retry: "never",
+            });
+        },
+      });
+      if (result.ok) await result.handle.close();
+      expect(closed).toBe(true);
+      expect(readFileSync(path)).not.toEqual(before);
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.unavailable.reason).toContain("changed");
+      const reader = api.connect(path, true);
+      try {
+        expect(reader.prepare("PRAGMA journal_mode").get()).toMatchObject({
+          journal_mode: "wal",
+        });
+      } finally {
+        reader.close();
+      }
+    } finally {
+      if (!closed) writer.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+for (const refusal of [
+  new ForgeFailure({
+    code: "PROJECT_ID_CONFLICT",
+    message: "foreign",
+    retry: "never",
+  }),
+  new NewerStoreError("012_state_retired", "013_fixture"),
+])
+  test(`inspection preserves ${refusal.name} when cleanup sync fails`, async () => {
+    await withRecoveryStore(api, "wal", false, async (path) => {
+      const cleanup = new Error("injected cleanup sync failure");
+      let verified = false;
+      const store = createSqliteStore(join(path, ".."), {
+        fs: {
+          platform: "linux",
+          openSync() {
+            if (verified) throw cleanup;
+            return 123;
+          },
+          fsyncSync() {},
+          closeSync() {},
+          renameSync() {},
+        },
+      });
+      await expect(
+        store.open({
+          path,
+          readOnly: false,
+          verifyExisting(db) {
+            db.all("SELECT * FROM state_migrations");
+            verified = true;
+            throw refusal;
+          },
+        }),
+      ).rejects.toBe(refusal);
+      expect(refusal.cause).toBe(cleanup);
+    });
+  }, 30_000);
+
+for (const phase of ["acl", "sync"] as const)
+  test(`inspection removes its private directory after ${phase} preparation fails`, async () => {
+    await withRecoveryStore(api, "wal", false, async (path) => {
+      let directory: string | undefined;
+      const fail = () => {
+        throw new Error("injected directory preparation failure");
+      };
+      const store = createSqliteStore(join(path, ".."), {
+        fs: {
+          platform: "linux",
+          security: {
+            directory(name, created) {
+              if (created && name.includes(".forge-inspect-")) {
+                directory = name;
+                if (phase === "acl") fail();
+              }
+            },
+            file() {},
+          },
+          openSync() {
+            if (directory && phase === "sync") fail();
+            return 123;
+          },
+          fsyncSync() {},
+          closeSync() {},
+          renameSync() {},
+        },
+      });
+      const result = await store.open({
+        path,
+        readOnly: false,
+        verifyExisting() {},
+      });
+      if (result.ok) await result.handle.close();
+      expect(result.ok).toBe(false);
+      expect(directory).toBeDefined();
+      expect(existsSync(directory!)).toBe(false);
+    });
+  }, 30_000);
