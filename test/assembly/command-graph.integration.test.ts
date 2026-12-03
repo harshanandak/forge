@@ -25,10 +25,12 @@ const config = [
   "",
 ].join("\n");
 
-function project() {
+const boardConfig = `${config}  board:\n    source:\n      builtin: forge/board\n`;
+
+function project(document = config) {
   const root = mkdtempSync(join(tmpdir(), "forge-command-graph-"));
   mkdirSync(join(root, ".forge"));
-  writeFileSync(join(root, ".forge/config.yaml"), config);
+  writeFileSync(join(root, ".forge/config.yaml"), document);
   writeFileSync(join(root, "gitconfig"), "");
   const env = {
     ...process.env,
@@ -38,7 +40,7 @@ function project() {
     GIT_CONFIG_NOSYSTEM: "1",
     GIT_CONFIG_GLOBAL: join(root, "gitconfig"),
   };
-  const cli = (args: string[], preload: string[] = []) => {
+  const run = (args: string[], preload: string[] = []) => {
     const result = spawnSync(node, [...preload, bin, ...args], {
       cwd: root,
       env,
@@ -47,10 +49,14 @@ function project() {
       windowsHide: true,
     });
     expect(result.error).toBeUndefined();
+    return result;
+  };
+  const cli = (args: string[], preload?: string[]) => {
+    const result = run(args, preload);
     expect(result.status, result.stderr + result.stdout).toBe(0);
     return result.stdout;
   };
-  return { root, env, cli };
+  return { root, env, cli, run };
 }
 
 const sha = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -208,7 +214,7 @@ test("lane evidence help explains and illustrates both transitions", () => {
 }, 30_000);
 
 test("help, the help contract and the MCP tool listing are unchanged", async () => {
-  const { root, env, cli } = project();
+  const { root, env, cli } = project(boardConfig);
   try {
     const defaultListing = await mcpTools(root, env);
     expect(
@@ -236,7 +242,7 @@ test("help, the help contract and the MCP tool listing are unchanged", async () 
     ];
     writeFileSync(
       join(root, ".forge/config.yaml"),
-      `${config}mcp:\n  expose: ${JSON.stringify(expose)}\n`,
+      `${boardConfig}mcp:\n  expose: ${JSON.stringify([...expose, "board.serve"])}\n`,
     );
     const explicit = listed(await mcpTools(root, env));
     expect({
@@ -336,3 +342,50 @@ test.each([{}, { id: "work-7" }])(
   },
   30_000,
 );
+
+test("Board is opt-in and its enabled operation is foreground-only", () => {
+  const { root, cli, run } = project();
+  try {
+    const missing = run(["board", "serve"]);
+    expect(missing.status).not.toBe(0);
+    expect(JSON.parse(missing.stdout)).toMatchObject({
+      error: {
+        code: "UNAVAILABLE",
+        message:
+          "Enable the forge/board block in .forge/config.yaml to use board serve.",
+      },
+    });
+    expect(cli(["--help"])).not.toMatch(/^ {2}board\s+serve$/gm);
+
+    writeFileSync(join(root, ".forge/config.yaml"), boardConfig);
+    expect(cli(["--help"])).toMatch(/^ {2}board\s+serve$/gm);
+    expect(cli(["board", "--help"])).toMatch(/^ {2}board serve$/gm);
+    expect(cli(["board", "serve", "--help"])).toContain("--token-env");
+    const help = JSON.parse(cli(["board", "serve", "--help", "--json"])) as {
+      result: { operations: unknown[] };
+    };
+    expect(help.result.operations).toMatchObject([
+      {
+        op: "board.serve",
+        declaration: { foregroundOnly: true },
+        inputSchema: { properties: { tokenEnv: { type: "string" } } },
+      },
+    ]);
+    const nested = run([
+      "catalog",
+      "call",
+      "--input",
+      '{"op":"board.serve","input":{}}',
+    ]);
+    expect(nested.status).not.toBe(0);
+    expect(JSON.parse(nested.stdout)).toMatchObject({
+      error: {
+        code: "UNAVAILABLE",
+        message:
+          "This operation requires a direct foreground Forge CLI invocation.",
+      },
+    });
+  } finally {
+    removeQuietly(root);
+  }
+}, 30_000);
