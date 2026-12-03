@@ -516,11 +516,14 @@ test(
         const rootPost = { channel: "ops/board", text: "root", id: "root/a" };
         const first = await post(rootPost);
         expect(first).toMatchObject({
-          status: 200,
+          status: 201,
           body: { message: { id: "1", text: "root", re: null, version: 1 } },
         });
         expect(await post({ ...rootPost, text: "different" })).toEqual(first);
-        expect(await read("/posts/root%2Fa")).toEqual(first);
+        expect(await read("/posts/root%2Fa")).toEqual({
+          ...first,
+          status: 200,
+        });
         expect(await read("/messages/1")).toMatchObject({
           status: 200,
           body: { message: { id: "1", text: "root" } },
@@ -542,20 +545,20 @@ test(
             }),
           ),
         );
-        expect(racing.map(({ status }) => status).sort()).toEqual([200, 409]);
+        expect(racing.map(({ status }) => status).sort()).toEqual([201, 409]);
         expect(racing.find(({ status }) => status === 409)).toMatchObject(
           code(409, "newer_message"),
         );
-        expect(racing.find(({ status }) => status === 200)).toMatchObject({
+        expect(racing.find(({ status }) => status === 201)).toMatchObject({
           body: { message: { id: "2", re: "1", labels: { state: "open" } } },
         });
         const retry = await post({
           re: "1",
           after: "1",
           text: "reply",
-          id: racing[0]?.status === 200 ? "one" : "two",
+          id: racing[0]?.status === 201 ? "one" : "two",
         });
-        expect(retry).toEqual(racing.find(({ status }) => status === 200)!);
+        expect(retry).toEqual(racing.find(({ status }) => status === 201)!);
         expect(await read("/channels")).toMatchObject({
           body: { channels: [{ path: "ops/board" }] },
         });
