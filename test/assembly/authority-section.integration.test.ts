@@ -13,16 +13,23 @@ import { join } from "node:path";
 import { using, STORE, LocalState } from "./existing-store.fixture.ts";
 import { open } from "../blocks/report/fixtures.ts";
 import { gitExecutable } from "../../tools/git-executable.ts";
-import type { StateOwner } from "../../src/core/state/index.ts";
+import { projectAuthorityRoots } from "../../src/assembly/providers.ts";
+import { refuseUnsupportedProjectWrite } from "../../src/assembly/cloud-authority.ts";
+import { createSqliteStore } from "../../src/adapters/store-sqlite/index.ts";
 import type { StorePort } from "../../src/ports/store.ts";
 import * as fx from "./cloud-fixture.ts";
 
 setDefaultTimeout(30_000);
 
-const sqlite = (await import(
-  new URL("../../dist/src/adapters/store-sqlite/index.js", import.meta.url).href
-)) as typeof import("../../src/adapters/store-sqlite/index.ts");
-const createSqliteStore = sqlite.createSqliteStore;
+type Authority = () => Promise<{
+  enter(check: () => void): () => void;
+  close(): void;
+}>;
+type OpenState = new (
+  ...args: [...ConstructorParameters<typeof LocalState>, Authority?]
+) => LocalState;
+const Open = LocalState as unknown as OpenState;
+
 const config = JSON.stringify({
   schemaVersion: "forge.config/1",
   blocks: { work: { source: { builtin: "forge/work" } } },
@@ -52,8 +59,15 @@ test("R1 local issue.comment refuses a binding published after writable acquisit
     const inject = spyOn(LocalState.prototype, "acquire").mockImplementation(
       async function (this: LocalState, write, signal) {
         const lease = await acquire.call(this, write, signal);
-        if (write && lease.value && !existsSync(s.binding))
-          writeFileSync(s.binding, JSON.stringify(fx.bindingFor()));
+        if (write && lease.value) {
+          const owner = lease.value;
+          const putNext = owner.putNext;
+          owner.putNext = (...args) => {
+            if (!existsSync(s.binding))
+              writeFileSync(s.binding, JSON.stringify(fx.bindingFor()));
+            return putNext.call(owner, ...args);
+          };
+        }
         return lease;
       },
     );
@@ -143,66 +157,62 @@ for (const linked of [false, true]) {
   test(`checkout login excludes a nested ${linked ? "linked" : "primary"} project writer`, async () => {
     const s = fx.sandbox();
     const { root, store } = nested(s, linked);
-    const { assembly, call } = await open(root, s.deviceRoot, s.home, {});
+    const layout = projectAuthorityRoots(root, store);
+    const authorityModule = new URL(
+      "../../src/adapters/store-sqlite/authority-lock.ts",
+      import.meta.url,
+    );
+    const { openAuthorityLock } = (await import(authorityModule.href).catch(
+      (error: NodeJS.ErrnoException) => {
+        if (
+          error.code !== "ERR_MODULE_NOT_FOUND" &&
+          error.code !== "MODULE_NOT_FOUND"
+        )
+          throw error;
+        return {};
+      },
+    )) as { openAuthorityLock?: (shared: string) => ReturnType<Authority> };
+    let armed = false;
+    let raced: unknown;
+    let localEffects: boolean | undefined;
+    const adapter = createSqliteStore(store, {
+      step(name) {
+        if (!armed || name !== "write-locked" || raced !== undefined) return;
+        raced = login(s);
+        localEffects = existsSync(s.binding) || existsSync(s.credentials);
+      },
+    });
+    const path = join(store, ".forge", "state.sqlite");
+    const state = new Open(
+      path,
+      adapter,
+      undefined,
+      undefined,
+      store,
+      () => refuseUnsupportedProjectWrite(root, s.home, store),
+      undefined,
+      openAuthorityLock && (() => openAuthorityLock(layout.shared)),
+    );
     try {
-      const seeded = await call("issue.create", { title: "Before login" });
-      expect(seeded.ok).toBe(true);
-      const id = (seeded.result as { id: string }).id;
-      const path = join(store, ".forge", "state.sqlite");
+      const owner = (await state.open(true))!;
       const before = await history(path);
-      let raced: unknown;
-      let localEffects: boolean | undefined;
-      const inject = spyOn(sqlite, "createSqliteStore").mockImplementation(
-        (base, hooks, device) =>
-          createSqliteStore(
-            base,
-            {
-              ...hooks,
-              step(name) {
-                hooks?.step?.(name);
-                if (name !== "write-locked" || raced !== undefined || device)
-                  return;
-                raced = login(s);
-                localEffects =
-                  existsSync(s.binding) || existsSync(s.credentials);
-              },
-            },
-            device,
-          ),
-      );
-      let retained: StateOwner | undefined;
-      const acquire = LocalState.prototype.acquire;
-      const pin = spyOn(LocalState.prototype, "acquire").mockImplementation(
-        async function (this: LocalState, write, signal) {
-          const lease = await acquire.call(this, write, signal);
-          if (write && lease.value) retained = await this.open(true, signal);
-          return lease;
-        },
-      );
-      try {
-        expect(
-          (await call("issue.comment", { id, body: "before binding" })).ok,
-        ).toBe(true);
-      } finally {
-        pin.mockRestore();
-        inject.mockRestore();
-      }
-      expect(retained).toBeDefined();
+      const put = (key: string) =>
+        owner.put(
+          "forge/work",
+          key,
+          true,
+          { kind: "human", id: "h1" },
+          { expectRevision: 0 },
+        );
+      armed = true;
+      put("test-before-login");
       expect(raced).toEqual({ code: "UNAVAILABLE", retry: "safe" });
       expect(localEffects).toBe(false);
       expect(git(s.root, "status", "--porcelain")).toBe("");
       expect(login(s)).toEqual({ binding: "created" });
       const committed = await history(path);
-      expect(committed.rows.length).toBeGreaterThan(before.rows.length);
-      expect(() =>
-        retained?.put(
-          "test/authority",
-          "after-login",
-          true,
-          { kind: "human", id: "h1" },
-          { expectRevision: 0 },
-        ),
-      ).toThrow(
+      expect(committed.rows.length).toBe(before.rows.length + 1);
+      expect(() => put("test-after-login")).toThrow(
         expect.objectContaining({
           error: expect.objectContaining({
             code: "UNAVAILABLE",
@@ -212,7 +222,7 @@ for (const linked of [false, true]) {
       );
       expect(await history(path)).toEqual(committed);
     } finally {
-      await assembly.close();
+      await state.close();
       s.close();
     }
   });
@@ -287,7 +297,7 @@ for (const failure of ["abort", "throw", "unavailable"] as const) {
       },
     };
     const s = fx.sandbox();
-    const args = [
+    const writer = new Open(
       STORE(s),
       store,
       undefined,
@@ -296,11 +306,7 @@ for (const failure of ["abort", "throw", "unavailable"] as const) {
       undefined,
       undefined,
       authority,
-    ] as const;
-    const Open = LocalState as unknown as new (
-      ...parameters: typeof args
-    ) => LocalState;
-    const writer = new Open(...args);
+    );
     try {
       await expect(writer.acquire(true, abort.signal)).rejects.toThrow(
         failure === "unavailable" ? "injected" : fault.message,
