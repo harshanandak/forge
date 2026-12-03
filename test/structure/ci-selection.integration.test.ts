@@ -8,9 +8,11 @@ import { classifyChangeManifest } from "../../tools/ci/change-scope.ts";
 const workValue = "src/blocks/work/value.ts";
 const oldValue = "src/blocks/work/old.ts";
 const checkValue = "src/blocks/check/value.ts";
+const eventOnlyTarget = "src/blocks/check/value.js";
 const memoryValue = "src/blocks/memory/index.ts";
 const crossBlock = "test/blocks/memory/cross.integration.test.ts";
 const formerReader = "test/blocks/agent/former.test.ts";
+const eventReader = "test/blocks/accounts/event-base.test.ts";
 const changedTest = "hub/test/direct.test.ts";
 const inSource = "src/blocks/memory/local.test.ts";
 const nonConsumer = "test/blocks/project/other.test.ts";
@@ -33,6 +35,7 @@ const fallbackTests = [
   checkTest,
   crossBlock,
   formerReader,
+  eventReader,
   changedTest,
   inSource,
   nonConsumer,
@@ -72,6 +75,7 @@ function fixture(cwd: string) {
   for (const name of [...fallbackTests, packed]) write(name);
   write(workValue, "export const value = 1;");
   write(checkValue, "export const value = 1;");
+  write(eventOnlyTarget);
   write(oldValue, "export {};");
   write(memoryValue, 'export { value } from "../work/value.ts";');
   write(formerReader, 'import "../../../src/blocks/work/old.ts";');
@@ -91,7 +95,7 @@ function fixture(cwd: string) {
       baseSha,
       headSha,
       testedSha,
-      commentGuardPaths: [checkValue],
+      commentGuardPaths: [eventOnlyTarget],
       selectAffected: true as const,
     };
     return classifyChangeManifest(input, cwd);
@@ -110,9 +114,10 @@ test("runs a selected cross-block test and keeps a base-only consumer in the syn
 
     git("checkout", "-q", "base");
     write(formerReader);
-    const base = commit("drop the former reader on base");
+    write(eventReader, 'import "../../../src/blocks/check/value.js";');
+    const base = commit("change readers on the event base");
     git("merge", "-q", "--no-ff", "--no-commit", head);
-    write(checkValue, "export const value = 2;");
+    git("rm", "-q", eventOnlyTarget);
     const tested = commit("synthetic merge with check change");
     const result = await manifest(base, head, tested);
     expect(result).toMatchObject({
@@ -136,6 +141,7 @@ test("runs a selected cross-block test and keeps a base-only consumer in the syn
         checkTest,
         crossBlock,
         formerReader,
+        eventReader,
         changedTest,
         inSource,
       ].sort(),
@@ -157,7 +163,6 @@ test("unknown paths, shared build inputs and uncertain resolution keep full sour
     for (const [file, contents] of [
       ["src/blocks/workbench/entry.ts", "export {};"],
       ["test/node-fixtures/shared.mjs", "export {};"],
-      ["tsconfig.json", '{"extends":"./other.json"}'],
       [workValue, "const path = './input.ts'; await import(path);"],
     ] as const) {
       git("checkout", "-q", "--detach", ancestor);
@@ -173,3 +178,67 @@ test("unknown paths, shared build inputs and uncertain resolution keep full sour
     }
   });
 }, 30_000);
+
+test.each([
+  "docs/sample/package.json",
+  "docs/sample/.npmrc",
+  "docs/sample/tsconfig.build.json",
+])(
+  "a change confined to %s still requires full CI",
+  async (path) => {
+    await withRepo(async ({ write, commit, ancestor, manifest }) => {
+      write(path, "{}");
+      expect(await manifest(ancestor, commit(path))).toMatchObject({
+        scope: "full",
+        linuxMode: "all",
+        linuxPacked: "all",
+        tests: fallbackTests,
+        windows: true,
+        windows_acl: true,
+        comment_guard: true,
+      });
+    });
+  },
+  10_000,
+);
+
+test("truthy values from untyped callers cannot opt in to affected selection", async () => {
+  await withRepo(async ({ cwd, write, commit, ancestor }) => {
+    write(workValue, "export const value = 2;");
+    const head = commit("change the work block");
+    for (const selectAffected of ["false", 1, {}]) {
+      const result: unknown = await Reflect.apply(
+        classifyChangeManifest,
+        undefined,
+        [
+          {
+            event: "pull_request",
+            baseSha: ancestor,
+            headSha: head,
+            testedSha: head,
+            commentGuardPaths: [eventOnlyTarget],
+            selectAffected,
+          },
+          cwd,
+        ],
+      );
+      expect(result).toMatchObject({ linuxMode: "all", tests: fallbackTests });
+    }
+  });
+}, 10_000);
+
+test("an unchanged inherited compiler config prevents narrowing an owned source change", async () => {
+  await withRepo(async ({ write, commit, manifest }) => {
+    write("config/base.json", "{}");
+    write("tsconfig.json", '{"extends":"./config/base.json"}');
+    const base = commit("inherit compiler options");
+    write(workValue, "export const value = 2;");
+    const result = await manifest(base, commit("change an owned work source"));
+    expect(result).toMatchObject({
+      linuxMode: "all",
+      linuxPacked: "all",
+      tests: fallbackTests,
+    });
+    expect(result.reasons).toContain("dependency-inventory-uncertain");
+  });
+}, 10_000);
