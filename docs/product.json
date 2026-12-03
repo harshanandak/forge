@@ -248,7 +248,44 @@
       "summary": "Record check results against a commit. The merge gate requires the newest verified passing receipt for the current PR head and checks the configured merge requirements.",
       "status": "beta",
       "docs": ["src/blocks/check/README.md"],
-      "operations": [],
+      "operations": [
+        {
+          "blockId": "forge/check",
+          "declaredOp": "pr.merge",
+          "cli": "forge pr merge",
+          "mcp": { "exposure": "conditional", "name": "pr_merge" }
+        },
+        {
+          "blockId": "forge/check",
+          "declaredOp": "pr.state",
+          "cli": "forge pr state",
+          "mcp": { "exposure": "conditional", "name": "pr_state" }
+        },
+        {
+          "blockId": "forge/check",
+          "declaredOp": "check.gate",
+          "cli": "forge check gate",
+          "mcp": { "exposure": "conditional", "name": "check_gate" }
+        },
+        {
+          "blockId": "forge/check",
+          "declaredOp": "check.run",
+          "cli": "forge check run",
+          "mcp": { "exposure": "conditional", "name": "check_run" }
+        },
+        {
+          "blockId": "forge/check",
+          "declaredOp": "check.list",
+          "cli": "forge check list",
+          "mcp": { "exposure": "conditional", "name": "check_list" }
+        },
+        {
+          "blockId": "forge/check",
+          "declaredOp": "check.show",
+          "cli": "forge check show",
+          "mcp": { "exposure": "conditional", "name": "check_show" }
+        }
+      ],
       "evidence": {
         "commit": "077bf2b9aa6d2cd9b8c6bde198fe86c5afaa5c47",
         "sourcePaths": ["src/blocks/check/entry.cts"],
@@ -561,6 +598,153 @@
         "sourcePaths": ["src/blocks/work/entry.cts"],
         "testPaths": ["test/blocks/work/lane-evidence.test.ts"],
         "supportLimitation": "Local project storage is the release support boundary. Cloud-backed work remains outside it."
+      }
+    },
+    {
+      "id": "forge.accounts",
+      "title": "GitHub account binding",
+      "summary": "Plan and record an approved repository account binding and check outgoing commit identities.",
+      "status": "beta",
+      "docs": ["src/blocks/accounts/README.md"],
+      "operations": [
+        {
+          "blockId": "forge/accounts",
+          "declaredOp": "accounts.plan",
+          "cli": "forge accounts plan",
+          "mcp": { "exposure": "conditional", "name": "accounts_plan" }
+        },
+        {
+          "blockId": "forge/accounts",
+          "declaredOp": "accounts.use",
+          "cli": "forge accounts use",
+          "mcp": { "exposure": "conditional", "name": "accounts_use" }
+        },
+        {
+          "blockId": "forge/accounts",
+          "declaredOp": "accounts.decline",
+          "cli": "forge accounts decline",
+          "mcp": { "exposure": "conditional", "name": "accounts_decline" }
+        },
+        {
+          "blockId": "forge/accounts",
+          "declaredOp": "accounts.check",
+          "cli": "forge accounts check",
+          "mcp": { "exposure": "conditional", "name": "accounts_check" }
+        }
+      ],
+      "evidence": {
+        "commit": "6f712deb514027cb625befa7ef8776db38b8d912",
+        "sourcePaths": ["src/blocks/accounts/entry.cts"],
+        "testPaths": ["test/blocks/accounts/messages.test.ts"],
+        "supportLimitation": "Outside the supported release."
+      }
+    },
+    {
+      "id": "forge.harness",
+      "title": "Harness guidance",
+      "summary": "Supply agent routing, guarded hook advice, memory guidance, and wait operations.",
+      "status": "beta",
+      "docs": ["templates/delivery/harness/output-guard.md"],
+      "operations": [
+        {
+          "blockId": "forge/agent",
+          "declaredOp": "agent.wait",
+          "cli": "forge agent wait",
+          "mcp": { "exposure": "conditional", "name": "agent_wait" }
+        },
+        {
+          "blockId": "forge/agent",
+          "declaredOp": "agent.memory",
+          "cli": "forge agent memory",
+          "mcp": { "exposure": "conditional", "name": "agent_memory" }
+        },
+        {
+          "blockId": "forge/agent",
+          "declaredOp": "agent.guard",
+          "cli": "forge agent guard",
+          "mcp": { "exposure": "conditional", "name": "agent_guard" }
+        },
+        {
+          "blockId": "forge/agent",
+          "declaredOp": "route.get",
+          "cli": "forge route get",
+          "mcp": { "exposure": "conditional", "name": "route_get" }
+        }
+      ],
+      "evidence": {
+        "commit": "c3a3511ea1e39fb5c62f67de8b0dbc16799a1c65",
+        "sourcePaths": ["src/blocks/agent/entry.cts"],
+        "testPaths": ["test/blocks/agent/wait-guard.test.ts"],
+        "supportLimitation": "Outside the supported release."
+      }
+    },
+    {
+      "id": "forge.cloud-sign-in",
+      "title": "Cloud sign-in",
+      "summary": "Bind or unbind a local checkout using the cloud sign-in flow.",
+      "status": "beta",
+      "docs": ["docs/reference/cloud.md"],
+      "operations": [
+        {
+          "blockId": "forge/cloud",
+          "declaredOp": "cloud.login",
+          "cli": "forge auth login",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/cloud",
+          "declaredOp": "cloud.logout",
+          "cli": "forge auth logout",
+          "mcp": { "exposure": "human-only" }
+        }
+      ],
+      "evidence": {
+        "commit": "0f96618aecff033b590fb2b108405e589d1a430f",
+        "sourcePaths": ["src/blocks/cloud/entry.cts"],
+        "testPaths": ["test/assembly/cloud-logout.test.ts"],
+        "supportLimitation": "Cloud projects are outside the local release support boundary. Sign-in and sign-out require a human caller."
+      }
+    },
+    {
+      "id": "forge.project-detection",
+      "title": "Project capability detection",
+      "summary": "Read project configuration to detect tools and project capabilities.",
+      "status": "beta",
+      "docs": ["src/blocks/project/README.md"],
+      "operations": [
+        {
+          "blockId": "forge/project",
+          "declaredOp": "project.detect",
+          "cli": "forge project detect",
+          "mcp": { "exposure": "not-applicable" }
+        }
+      ],
+      "evidence": {
+        "commit": "9efcd38b5e0329563a826ebf36ea053586982b96",
+        "sourcePaths": ["src/blocks/project/operations.ts"],
+        "testPaths": ["test/project/block.test.ts"],
+        "supportLimitation": "The source declaration is outside the built-in and delivery runtime catalogs."
+      }
+    },
+    {
+      "id": "forge.store-export",
+      "title": "Local store export",
+      "summary": "Export an established local store for a verified backup.",
+      "status": "beta",
+      "docs": ["src/blocks/store/README.md"],
+      "operations": [
+        {
+          "blockId": "forge/store",
+          "declaredOp": "store.export",
+          "cli": "forge store export",
+          "mcp": { "exposure": "human-only" }
+        }
+      ],
+      "evidence": {
+        "commit": "89a202f3735e05568e8cd78d9cdb1e91b406234b",
+        "sourcePaths": ["src/assembly/store-export.ts"],
+        "testPaths": ["test/assembly/store-export.test.ts"],
+        "supportLimitation": "Outside the supported release."
       }
     }
   ],
