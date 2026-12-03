@@ -661,7 +661,7 @@ test("lane close drops a clean no-PR lane at base and records the reason", () =>
 test.each(["no-pr", "merged keep-open"])(
   "a repeated %s close cannot bypass a different session's lease",
   (mode) => {
-    const { id } = closeFixture();
+    const { id, head } = closeFixture();
     const input =
       mode === "no-pr"
         ? { pr: undefined, noPr: true, dropped: "Paused work" }
@@ -670,11 +670,14 @@ test.each(["no-pr", "merged keep-open"])(
     expect(call("issue.release", { id }).ok).toBe(true);
     expect(cli(["issue", "claim", id], repo, "lane-second").ok).toBe(true);
     const { result: secondCheckout } = start(id);
+    if (mode === "merged keep-open")
+      git(["reset", "--keep", head], String(secondCheckout.worktree));
     const before = git(["rev-parse", String(secondCheckout.branch)]);
     expect(close(id, input).ok).toBe(false);
     expect(existsSync(String(secondCheckout.worktree))).toBe(true);
     expect(git(["rev-parse", String(secondCheckout.branch)])).toBe(before);
-    expect(close(id, input, repo, "lane-second").ok).toBe(true);
+    const closed = close(id, input, repo, "lane-second");
+    expect(closed.ok, JSON.stringify(closed)).toBe(true);
     if (mode === "no-pr") {
       const directory = join(repo, ".git/forge-lane-runs", id);
       const archives = readdirSync(directory).filter((name) =>
