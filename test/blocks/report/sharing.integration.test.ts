@@ -1,4 +1,4 @@
-import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
+import { expect, jest, setDefaultTimeout, spyOn, test } from "bun:test";
 import {
   chmodSync,
   existsSync,
@@ -8,11 +8,14 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
+import { setImmediate as nextTurn } from "node:timers/promises";
+import { typedConfirmation } from "#built-assembly";
 import { decodeFieldReportBatch } from "../../../field-reports/src/contract.ts";
 import { AGENT_MARKERS } from "../../../src/assembly/identity.ts";
 import { LocalState } from "../../../src/assembly/state.ts";
 import { digest } from "../../../src/core/trust/index.ts";
-import { record } from "../../../src/surface/dispatch.ts";
+import { dispatch, record } from "../../../src/surface/dispatch.ts";
 import { createMcpHandlers } from "../../../src/surface/mcp.ts";
 import { version } from "../../../src/version.ts";
 import { approvalReply } from "../../fixtures/owner-approval.mjs";
@@ -66,6 +69,7 @@ test.each(["CLI", "MCP"])(
         error: {
           code: "APPROVAL_REQUIRED",
           retry: "never",
+          message: "Sharing requires an attended terminal.",
           repair:
             "Only the owner can enable sharing. Ask them to run `forge report share on` in their own terminal.",
         },
@@ -547,6 +551,107 @@ test("attended consent records its audit binding and allows relayed revocation",
   });
 });
 
+test.each(["timer", "handoff", "abort"])(
+  "queued sharing settles at %s without taking stdin",
+  async (trigger) => {
+    let atTerminal = () => {};
+    using f = baseReportFixture(undefined, {
+      tty: () => {
+        atTerminal();
+        return { stdin: true, stderr: true };
+      },
+      confirm: () => Promise.resolve(false),
+    });
+    await f.withAssembly(async ({ assembly, options }) => {
+      await person(async () => {
+        const stdin = Object.getOwnPropertyDescriptor(process, "stdin")!;
+        const input = new PassThrough();
+        Object.defineProperty(process, "stdin", {
+          configurable: true,
+          value: input,
+        });
+        const output = spyOn(process.stderr, "write").mockReturnValue(true);
+        const blocker = typedConfirmation("block.admit");
+        const scheduled = Promise.withResolvers<number>();
+        jest.useFakeTimers();
+        const clock = spyOn(performance, "now").mockReturnValue(7);
+        atTerminal = () => {
+          clock.mockReturnValueOnce(0);
+        };
+        const timeout = globalThis.setTimeout;
+        const lifetime = 60_000;
+        const schedule = spyOn(globalThis, "setTimeout").mockImplementation(
+          new Proxy(timeout, {
+            apply(
+              target,
+              _receiver: unknown,
+              [callback, delay, ...args]: [() => void, number?, ...unknown[]],
+            ) {
+              if (delay !== undefined && delay >= lifetime - 7)
+                scheduled.resolve(delay);
+              return target(callback, delay, ...args);
+            },
+          }),
+        );
+        const controller = new AbortController();
+        const request = dispatch(
+          assembly.catalog,
+          "report.share",
+          { mode: "on" },
+          {
+            ...options,
+            signal: controller.signal,
+          },
+        );
+        try {
+          expect(await Promise.race([scheduled.promise, request])).toBe(
+            lifetime - 7,
+          );
+          if (trigger === "abort") {
+            controller.abort();
+            expect(
+              await Promise.race([request, nextTurn("pending")]),
+            ).toMatchObject({
+              error: { code: "INVOCATION_CANCELLED" },
+            });
+            expect(output).toHaveBeenCalledTimes(1);
+            return;
+          }
+          clock.mockReturnValue(lifetime);
+          if (trigger === "timer") {
+            jest.advanceTimersByTime(lifetime - 7);
+          } else {
+            const pause = spyOn(input, "pause");
+            input.emit("data", "no\n");
+            input.unshift("buffered input");
+            await blocker;
+            expect(pause).toHaveBeenCalledTimes(1);
+            expect(input.readableLength).toBe("buffered input".length);
+          }
+          expect(
+            await Promise.race([request, nextTurn("pending")]),
+          ).toMatchObject({
+            error: {
+              code: "APPROVAL_REQUIRED",
+              message: "The sharing challenge expired.",
+              repair: "Run `forge report share on` again to get a new code.",
+            },
+          });
+          expect(output).toHaveBeenCalledTimes(1);
+        } finally {
+          input.destroy();
+          await Promise.allSettled([request, blocker]);
+          schedule.mockRestore();
+          clock.mockRestore();
+          jest.useRealTimers();
+          output.mockRestore();
+          Object.defineProperty(process, "stdin", stdin);
+        }
+      });
+    });
+  },
+);
+
 test("a correct code after expiry leaves sharing off and records no approval", async () => {
   const clock = spyOn(performance, "now").mockReturnValue(0);
   using f = reportFixture(undefined, (_ask, code) => {
@@ -558,7 +663,10 @@ test("a correct code after expiry leaves sharing off and records no approval", a
       const reply = await person(() => cli(["report", "share", "on"]));
       expect(reply.envelope).toMatchObject({
         ok: false,
-        error: { code: "APPROVAL_REQUIRED" },
+        error: {
+          code: "APPROVAL_REQUIRED",
+          repair: "Run `forge report share on` again to get a new code.",
+        },
       });
       expect(existsSync(join(f.device, "trust.sqlite"))).toBe(false);
       expect(await rows(f)).toEqual([]);

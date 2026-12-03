@@ -1,5 +1,6 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { PassThrough } from "node:stream";
+import { AGENT_MARKERS } from "../../src/assembly/identity.ts";
 import { localCall } from "../../src/assembly/index.ts";
 import { dispatch } from "../../src/surface/dispatch.ts";
 import { createMcpHandlers } from "../../src/surface/mcp.ts";
@@ -80,13 +81,7 @@ test("noninteractive local calls need conversation approval and preserve notes a
 test("local owner confirmation requires a terminal, an exact answer and no agent harness", async () => {
   h = await openHarness(["memory"]);
   const stdin = Object.getOwnPropertyDescriptor(process, "stdin")!;
-  const keys = [
-    "FORGE_HARNESS",
-    "FORGE_AGENT",
-    "CODEX_SESSION_ID",
-    "CODEX_THREAD_ID",
-    "CLAUDE_CODE_SESSION_ID",
-  ] as const;
+  const keys = [...AGENT_MARKERS, "FORGE_HARNESS"];
   const previous = keys.map((key) => [key, process.env[key]] as const);
   const output = spyOn(process.stderr, "write").mockImplementation(() => true);
   try {
@@ -102,7 +97,10 @@ test("local owner confirmation requires a terminal, an exact answer and no agent
     input.read();
     Object.assign(input, { isTTY: true });
     const yes = confirm("memory.forget", {});
-    input.write("confirm memory.forget\n");
+    const prompt = String(output.mock.calls.at(-1)?.[0]);
+    const phrase = prompt.match(/confirm memory\.forget [a-f0-9]{16}/u)?.[0];
+    expect(phrase).toBeDefined();
+    input.write(`${phrase}\n`);
     expect(await yes).toBe(true);
     const no = confirm("memory.forget", {});
     input.write("yes\n");

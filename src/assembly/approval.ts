@@ -250,21 +250,28 @@ const CODE_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 export const ATTENDED_CODE_LIFETIME_MS = 60_000;
 export async function codeConfirmation(
   ask: string,
-  read: (ask: string, code: string) => Promise<string | undefined>,
-): Promise<boolean> {
+  read: (
+    ask: string,
+    code: string,
+    deadline: number,
+  ) => Promise<string | undefined>,
+): Promise<"confirmed" | "refused" | "expired"> {
   const chars = Array.from({ length: 8 }, () =>
     CODE_ALPHABET.charAt(randomInt(CODE_ALPHABET.length)),
   ).join("");
   const code = `${chars.slice(0, 4)}-${chars.slice(4)}`;
   const deadline = performance.now() + ATTENDED_CODE_LIFETIME_MS;
-  const answer = await read(escapeDisplayText(ask), code);
-  return (
-    performance.now() < deadline &&
-    answer !== undefined &&
-    answer.length === code.length &&
-    /^[0-9A-Za-z]{4}-[0-9A-Za-z]{4}$/u.test(answer) &&
-    timingSafeEqual(Buffer.from(answer.toUpperCase()), Buffer.from(code))
-  );
+  const answer = await read(escapeDisplayText(ask), code, deadline);
+  if (performance.now() >= deadline) return "expired";
+  if (
+    answer === undefined ||
+    answer.length !== code.length ||
+    !/^[0-9A-Za-z]{4}-[0-9A-Za-z]{4}$/u.test(answer)
+  )
+    return "refused";
+  return timingSafeEqual(Buffer.from(answer.toUpperCase()), Buffer.from(code))
+    ? "confirmed"
+    : "refused";
 }
 /** Only these may run unattended from owner.json; recovery, memory and doors never can. */
 export const POLICY_OPS: ReadonlySet<string> = new Set([

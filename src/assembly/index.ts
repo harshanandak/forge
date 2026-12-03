@@ -2,6 +2,7 @@ import { join, relative, resolve } from "node:path";
 import { consumeDirectRequest } from "../../bin/forge.ts";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
+import { randomBytes } from "node:crypto";
 import { Buffer } from "node:buffer";
 import { setTimeout as delay } from "node:timers/promises";
 import {
@@ -463,9 +464,9 @@ async function assemble(
       stdin: process.stdin.isTTY === true,
       stderr: process.stderr.isTTY === true,
     };
-  const confirm = (op: string, ask: string) =>
+  const confirm = (op: string, ask: string, signal?: AbortSignal) =>
     options.terminal?.confirm(op, escapeDisplayText(ask)) ??
-    typedConfirmation(op, ask);
+    typedConfirmation(op, ask, signal);
   async function openApproval(
     request: Parameters<Assembly["catalog"]["invoke"]>[0],
     privateFailure = false,
@@ -502,18 +503,16 @@ async function assemble(
     request: Parameters<Assembly["catalog"]["invoke"]>[0],
     ask: string,
     displayAsk: string,
+    signal?: AbortSignal,
   ) {
     const { stdin, stderr } = tty();
-    if (
-      !attendedTerminal(process.env, stdin, stderr) ||
-      !(await confirm(request.op, displayAsk))
-    )
-      return undefined;
-    return directApproval({
-      ...(await openApproval(request)).direct,
-      ask,
-      method: "attended",
-    });
+    if (!attendedTerminal(process.env, stdin, stderr)) return undefined;
+    const confirmed = await confirm(request.op, displayAsk, signal);
+    checkCancellation(signal);
+    if (!confirmed) return undefined;
+    const { direct } = await openApproval(request);
+    checkCancellation(signal);
+    return directApproval({ ...direct, ask, method: "attended" });
   }
   async function approveWithSignal(
     signal: AbortSignal | undefined,
@@ -532,7 +531,7 @@ async function assemble(
       // agent session may run the operations the owner listed in owner.json.
       const { stdin, stderr } = tty();
       if (attendedTerminal(process.env, stdin, stderr)) {
-        const confirmed = await confirm(request.op, displayAsk);
+        const confirmed = await confirm(request.op, displayAsk, signal);
         checkCancellation(signal);
         if (confirmed)
           return directApproval({ ...direct, ask, method: "attended" });
@@ -3130,6 +3129,7 @@ async function assemble(
               request,
               memoryOwnerAsk(target.declaredOp!, request.input),
               memoryOwnerDisplayAsk(target.declaredOp!, request.input),
+              signal,
             )
           )
             request = {
@@ -3180,13 +3180,19 @@ async function assemble(
           };
           let proof;
           if (enablingSharing) {
-            const confirmed = await codeConfirmation(
+            const readCode = options.terminal?.code;
+            const confirmation = await codeConfirmation(
               setting.ask,
-              options.terminal?.code ??
-                ((text, code) => readAttendedCode(text, code, configureSignal)),
+              (text, code, deadline) =>
+                readCode?.(text, code) ??
+                readAttendedCode(text, code, deadline, configureSignal),
             );
             checkCancellation(configureSignal);
-            if (!confirmed) requireSharingTerminal();
+            if (confirmation === "expired")
+              refuse("APPROVAL_REQUIRED", "The sharing challenge expired.", {
+                repair: "Run `forge report share on` again to get a new code.",
+              });
+            if (confirmation === "refused") requireSharingTerminal();
             const { direct } = await openApproval(approvalRequest, true);
             checkCancellation(configureSignal);
             proof = directApproval({
@@ -3542,25 +3548,29 @@ function releasePrompt(): void {
  * typed answer approves one operation. Closed input, end of input, a partial line or any other
  * text refuses.
  */
-export function typedConfirmation(op: string, ask?: string): Promise<boolean> {
-  const prompt = escapeDisplayText(
-    `${ask === undefined ? "" : `${ask}\n`}Owner confirmation: type "confirm ${escapeDisplayText(op, "fragment")}" to proceed: `,
-  );
-  return terminalPrompt(
-    async () => (await terminalReply(prompt))?.trim() === `confirm ${op}`,
-  );
+export function typedConfirmation(
+  op: string,
+  ask?: string,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  return terminalPrompt(async () => {
+    const code = randomBytes(8).toString("hex");
+    const prompt = escapeDisplayText(
+      `${ask === undefined ? "" : `${ask}\n`}Owner confirmation: type "confirm ${escapeDisplayText(op, "fragment")} ${code}" to proceed: `,
+    );
+    const reply = await terminalReply(prompt, signal);
+    return reply?.trim() === `confirm ${op} ${code}`;
+  }, signal).then((confirmed) => confirmed === true);
 }
-function terminalPrompt<T>(read: () => Promise<T>): Promise<T>;
-function terminalPrompt<T>(
-  read: () => Promise<T>,
-  signal: AbortSignal,
-): Promise<T | undefined>;
 function terminalPrompt<T>(
   read: () => Promise<T>,
   signal?: AbortSignal,
 ): Promise<T | undefined> {
   if (signal?.aborted) return Promise.resolve(undefined);
-  const run = () => read().finally(releasePrompt);
+  const run = () =>
+    (signal?.aborted ? Promise.resolve(undefined) : read()).finally(
+      releasePrompt,
+    );
   if (!promptBusy) {
     promptBusy = true;
     return run();
@@ -3583,21 +3593,32 @@ function terminalPrompt<T>(
 export function readAttendedCode(
   ask: string,
   code: string,
-  signal: AbortSignal = new AbortController().signal,
+  deadline: number = performance.now() + ATTENDED_CODE_LIFETIME_MS,
+  signal?: AbortSignal,
 ): Promise<string | undefined> {
   const expiry = new AbortController();
-  const promptSignal = AbortSignal.any([signal, expiry.signal]);
-  const timer = setTimeout(() => expiry.abort(), ATTENDED_CODE_LIFETIME_MS);
-  timer.unref();
+  const promptSignal = signal
+    ? AbortSignal.any([signal, expiry.signal])
+    : expiry.signal;
+  const canRead = () => !promptSignal.aborted && performance.now() < deadline;
+  const expire = () => {
+    if (performance.now() >= deadline) expiry.abort();
+    else timer = scheduleExpiry();
+  };
+  const scheduleExpiry = () =>
+    setTimeout(expire, Math.ceil(deadline - performance.now())).unref();
+  let timer = scheduleExpiry();
   return terminalPrompt(async () => {
+    if (!canRead()) return;
     const stdin = process.stdin;
     stdin.pause();
-    if (stdin.isTTY && !(await discardTerminalInput())) return;
+    if (stdin.isTTY && !(await discardTerminalInput(canRead))) return;
+    if (!canRead()) return;
     if (stdin.readableLength > 0) stdin.read(stdin.readableLength);
-    return await terminalReply(
+    return terminalReply(
       `${ask}\nOwner confirmation: type "${code}" and press Enter: `,
       promptSignal,
-    ).finally(() => expiry.abort());
+    );
   }, promptSignal).finally(() => clearTimeout(timer));
 }
 function terminalReply(
@@ -3609,13 +3630,19 @@ function terminalReply(
     return Promise.resolve(undefined);
   return new Promise((resolve) => {
     let line = "";
-    const finish = (reply?: string) => {
+    let settled = false;
+    const cleanup = () => {
+      settled = true;
       stdin.off("data", answer);
       stdin.off("end", refused);
       stdin.off("close", refused);
       stdin.off("error", refused);
       signal?.removeEventListener("abort", refused);
       stdin.pause();
+    };
+    const finish = (reply?: string) => {
+      if (settled) return;
+      cleanup();
       resolve(reply);
     };
     const answer = (chunk: Buffer | string) => {
@@ -3629,8 +3656,14 @@ function terminalReply(
     stdin.once("close", refused);
     stdin.once("error", refused);
     signal?.addEventListener("abort", refused, { once: true });
-    process.stderr.write(prompt);
-    stdin.resume();
+    try {
+      process.stderr.write(prompt);
+      if (!settled) stdin.resume();
+    } catch (error) {
+      if (settled) return;
+      cleanup();
+      throw error;
+    }
   });
 }
 function localHarness(): string {

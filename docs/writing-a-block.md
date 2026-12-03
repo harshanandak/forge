@@ -163,8 +163,8 @@ The final command returns `ok: true` and
 `result: {"message":"Hello, World!"}`. Each command runs in a fresh process.
 
 A person at a terminal (stdin and stderr are terminals, no agent session) is asked to
-type `confirm <operation>` instead. Scripts and CI with no agent session can skip both
-once the owner approves `forge owner policy --input '{"unattended":["block.admit","config.grant"]}'`,
+type the prompt's `confirm <operation> <code>` phrase. Scripts and CI with no
+agent session can skip both once the owner approves `forge owner policy --input '{"unattended":["block.admit","config.grant"]}'`,
 which writes `owner.json` in the device folder. `store reinit` never reads it.
 
 Changing captured files changes the digest: check, add and admit again after

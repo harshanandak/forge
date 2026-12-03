@@ -2,17 +2,27 @@ import {
   afterEach,
   beforeEach,
   expect,
+  jest,
   setDefaultTimeout,
   spyOn,
   test,
 } from "bun:test";
 import { PassThrough } from "node:stream";
+import native from "koffi";
+import { discardTerminalInput } from "../../src/adapters/process/terminal.ts";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import {
+  localCall,
   readAttendedCode,
   typedConfirmation,
 } from "../../src/assembly/index.ts";
-import { codeConfirmation } from "../../src/assembly/approval.ts";
+import {
+  ATTENDED_CODE_LIFETIME_MS,
+  codeConfirmation,
+} from "../../src/assembly/approval.ts";
+import { AGENT_MARKERS } from "../../src/assembly/identity.ts";
+import { dispatch } from "../../src/surface/dispatch.ts";
+import { approvalRows, done, openHarness } from "../blocks/memory/lib.ts";
 
 setDefaultTimeout(30_000);
 
@@ -43,7 +53,7 @@ test("attended code discards the correct answer typed before the prompt", async 
     afterPrompt = () => input.end("wrong\n");
     return readAttendedCode(ask, code);
   });
-  expect(confirmed).toBe(false);
+  expect(confirmed).toBe("refused");
   expect(Buffer.concat(written).toString().includes("Enable sharing?")).toBe(
     true,
   );
@@ -59,7 +69,7 @@ test.each(["eof", "close", "partial"])(
       };
       return readAttendedCode(ask, code);
     });
-    expect(confirmed).toBe(false);
+    expect(confirmed).toBe("refused");
   },
 );
 test("an accepted attended code cannot be replayed into the next prompt", async () => {
@@ -69,16 +79,17 @@ test("an accepted attended code cannot be replayed into the next prompt", async 
     afterPrompt = () => input.write(`${code}\n`);
     return readAttendedCode(ask, code);
   });
-  expect(first).toBe(true);
+  expect(first).toBe("confirmed");
   afterPrompt = () => input.end(`${previous}\n`);
   expect(await codeConfirmation("Enable sharing?", readAttendedCode)).toBe(
-    false,
+    "refused",
   );
 }, 30_000);
 
 test.each(["success", "wrong", "eof", "close", "abort", "throw"])(
   "attended prompt disposes its unrefed timer on %s",
   async (exit) => {
+    const clock = spyOn(performance, "now").mockReturnValue(0);
     const schedule = spyOn(globalThis, "setTimeout");
     const cancel = spyOn(globalThis, "clearTimeout");
     const controller = new AbortController();
@@ -107,6 +118,7 @@ test.each(["success", "wrong", "eof", "close", "abort", "throw"])(
       const result = readAttendedCode(
         "Enable sharing?",
         "fixture",
+        undefined,
         controller.signal,
       );
       const index = schedule.mock.calls.findIndex(([, ms]) => ms === 60_000);
@@ -124,22 +136,29 @@ test.each(["success", "wrong", "eof", "close", "abort", "throw"])(
     } finally {
       schedule.mockRestore();
       cancel.mockRestore();
+      clock.mockRestore();
     }
   },
 );
 
 test("challenge expiry closes the prompt and removes terminal listeners", async () => {
   const timeout = spyOn(globalThis, "setTimeout");
-  afterPrompt = () => queueMicrotask(() => timeout.mock.calls[0]?.[0]());
+  const clock = spyOn(performance, "now").mockReturnValue(0);
+  afterPrompt = () =>
+    queueMicrotask(() => {
+      clock.mockReturnValue(ATTENDED_CODE_LIFETIME_MS);
+      timeout.mock.calls[0]?.[0]();
+    });
   try {
     expect(await codeConfirmation("Enable sharing?", readAttendedCode)).toBe(
-      false,
+      "expired",
     );
     expect(timeout.mock.calls[0]?.[1]).toBe(60_000);
     for (const event of ["data", "end", "close", "error"])
       expect(input.listenerCount(event)).toBe(0);
   } finally {
     timeout.mockRestore();
+    clock.mockRestore();
   }
 });
 
@@ -148,16 +167,22 @@ test.each(["caller cancellation", "expiry"])(
   async (reason) => {
     const first = readAttendedCode("First prompt", "first");
     const controller = new AbortController();
+    const clock = spyOn(performance, "now").mockReturnValue(0);
     const schedule = spyOn(globalThis, "setTimeout");
     const second = readAttendedCode(
       "Second prompt",
       "second",
+      undefined,
       controller.signal,
     );
     const [expire, delay] = schedule.mock.calls[0] ?? [];
     schedule.mockRestore();
     const enqueue = spyOn(Array.prototype, "push");
-    const third = readAttendedCode("Third prompt", "third");
+    const third = readAttendedCode(
+      "Third prompt",
+      "third",
+      2 * ATTENDED_CODE_LIFETIME_MS,
+    );
     const queue = enqueue.mock.contexts.find(
       (context): context is Array<() => void> =>
         Array.isArray(context) &&
@@ -169,6 +194,7 @@ test.each(["caller cancellation", "expiry"])(
       expect(queue).toHaveLength(2);
       if (reason === "expiry") {
         expect(delay).toBe(60_000);
+        clock.mockReturnValue(ATTENDED_CODE_LIFETIME_MS);
         expire?.();
       } else {
         controller.abort();
@@ -193,6 +219,7 @@ test.each(["caller cancellation", "expiry"])(
       expect(await third).toBe("third");
       expect(remainingQueued).toBe(1);
     } finally {
+      clock.mockRestore();
       input.destroy();
       await Promise.race([
         Promise.allSettled([first, second, third]),
@@ -208,20 +235,30 @@ afterEach(() => {
   Object.defineProperty(process, "stdin", original);
 });
 
+const confirmationPhrase = () =>
+  written
+    .at(-1)!
+    .toString()
+    .split('Owner confirmation: type "')[1]!
+    .split('" to proceed: ')[0]!;
+
 test("a line that arrives in pieces is compared whole", async () => {
   const answer = typedConfirmation("block.admit");
-  input.write("  confirm block.");
-  input.write("admit\t\r\n");
+  const phrase = confirmationPhrase();
+  input.write(`  ${phrase.slice(0, 10)}`);
+  input.write(`${phrase.slice(10)}\t\r\n`);
   expect(await answer).toBe(true);
 }, 30_000);
 
 test("stderr prints visible escapes and the confirmation still matches the raw operation", async () => {
   const op = 'block.admit"\\\u202e';
   const answer = typedConfirmation(op, "A heading\nA line\r\u001b\u{e0001}");
-  input.write(`confirm ${op}\n`);
+  const code = confirmationPhrase().match(/[a-f0-9]{16}$/u)?.[0];
+  expect(code).toBeDefined();
+  input.write(`confirm ${op} ${code}\n`);
   expect(await answer).toBe(true);
   expect(Buffer.concat(written).toString()).toBe(
-    'A heading\nA line\\u000d\\u001b\\udb40\\udc01\nOwner confirmation: type "confirm block.admit\\"\\\\\\u202e" to proceed: ',
+    `A heading\nA line\\u000d\\u001b\\udb40\\udc01\nOwner confirmation: type "confirm block.admit\\"\\\\\\u202e ${code}" to proceed: `,
   );
 }, 30_000);
 
@@ -249,7 +286,7 @@ test("closed input, a partial line at end of input and other text all refuse", a
 test("one typed answer approves one prompt, never two", async () => {
   const first = typedConfirmation("block.admit");
   const second = typedConfirmation("block.admit");
-  input.write("confirm block.admit\n");
+  input.write(`${confirmationPhrase()}\n`);
   expect(await first).toBe(true);
   let settled = false;
   void second.then(() => {
@@ -260,3 +297,205 @@ test("one typed answer approves one prompt, never two", async () => {
   input.write("no\n");
   expect(await second).toBe(false);
 }, 30_000);
+
+const listenerCounts = () =>
+  ["data", "end", "close", "error"].map((event) => input.listenerCount(event));
+
+function attended(onRead?: () => void) {
+  Object.defineProperty(input, "isTTY", {
+    get() {
+      onRead?.();
+      return true;
+    },
+  });
+  const stderr = Object.getOwnPropertyDescriptor(process.stderr, "isTTY");
+  Object.defineProperty(process.stderr, "isTTY", {
+    configurable: true,
+    value: true,
+  });
+  return () => {
+    if (stderr) Object.defineProperty(process.stderr, "isTTY", stderr);
+    else Reflect.deleteProperty(process.stderr, "isTTY");
+  };
+}
+
+test.each([
+  ["owner.policy", "queued"],
+  ["owner.policy", "active"],
+  ["memory.forget", "active"],
+] as const)(
+  "%s cancels once while %s using the default terminal",
+  async (op, position) => {
+    const markers = [...AGENT_MARKERS, "FORGE_HARNESS"].map(
+      (key) => [key, process.env[key]] as const,
+    );
+    for (const [key] of markers) delete process.env[key];
+    const h = await openHarness(op === "memory.forget" ? ["memory"] : []);
+    try {
+      const note =
+        op === "memory.forget"
+          ? (done(
+              await h.call("memory.add", { level: "device", text: "keep" }),
+            ) as { id: string })
+          : undefined;
+      const noteInput = note && { id: note.id };
+      const approvals = noteInput ? await approvalRows(h) : [];
+      const baseline = listenerCounts();
+      const blocker =
+        position === "queued" ? typedConfirmation("block.admit") : undefined;
+      const options = localCall(h.assembly);
+      const reached = Promise.withResolvers<void>();
+      const restore = attended(
+        position === "queued" ? reached.resolve : undefined,
+      );
+      if (position === "active") afterPrompt = reached.resolve;
+      const controller = new AbortController();
+      const settled = jest.fn();
+      const request = dispatch(
+        h.assembly.catalog,
+        op,
+        noteInput ?? { unattended: [] },
+        {
+          ...options,
+          signal: controller.signal,
+        },
+      );
+      void request.then(settled);
+      try {
+        expect(await Promise.race([reached.promise, request])).toBeUndefined();
+        controller.abort();
+        expect(
+          await Promise.race([request, nextTurn("pending")]),
+        ).toMatchObject({
+          error: { code: "INVOCATION_CANCELLED" },
+        });
+        if (blocker) {
+          input.emit("data", "no\n");
+          await blocker;
+        }
+        input.emit("data", `${confirmationPhrase()}\n`);
+        await nextTurn();
+        expect(settled).toHaveBeenCalledTimes(1);
+        expect(listenerCounts()).toEqual(baseline);
+        expect(written).toHaveLength(1);
+        expect(confirmationPhrase()).toContain(
+          position === "queued" ? "block.admit" : op,
+        );
+        if (noteInput) {
+          expect(await approvalRows(h)).toEqual(approvals);
+          expect(done(await h.call("memory.show", noteInput))).toMatchObject({
+            status: "found",
+          });
+        }
+      } finally {
+        input.destroy();
+        await Promise.allSettled([request, blocker]);
+        restore();
+      }
+    } finally {
+      await h.close();
+      for (const [key, value] of markers)
+        if (value !== undefined) process.env[key] = value;
+    }
+  },
+);
+
+test("the next queued confirmation refuses the cancelled request's late line", async () => {
+  const controller = new AbortController();
+  const first = typedConfirmation("owner.policy", undefined, controller.signal);
+  const second = typedConfirmation("owner.policy");
+  const reply = confirmationPhrase();
+  const split = reply.indexOf(" ");
+  input.emit("data", reply.slice(0, split));
+  controller.abort();
+  expect(await first).toBe(false);
+  expect(written).toHaveLength(2);
+  input.end(`${reply}\n`);
+  expect(await second).toBe(false);
+});
+
+test("the reader receives the issued deadline and refuses a non-ASCII code", async () => {
+  const now = 123;
+  const clock = spyOn(performance, "now").mockReturnValue(now);
+  try {
+    expect(
+      await codeConfirmation("Enable sharing?", (_ask, _code, deadline) => {
+        expect(deadline).toBe(now + ATTENDED_CODE_LIFETIME_MS);
+        return Promise.resolve("Å000-0000");
+      }),
+    ).toBe("refused");
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+function fakeNativeFlush(flush: () => number) {
+  return spyOn(native, "load").mockReturnValue({
+    func: (signature: string) =>
+      signature.includes("GetStdHandle") ? () => -10 : flush,
+  } as unknown as ReturnType<typeof native.load>);
+}
+
+test.each(["linux", "win32"] as const)(
+  "the %s native flush rechecks permission after resolving the function",
+  async (platform) => {
+    const original = Object.getOwnPropertyDescriptor(process, "platform")!;
+    Object.defineProperty(process, "platform", {
+      ...original,
+      value: platform,
+    });
+    const flush = jest.fn(() => (platform === "win32" ? 1 : 0));
+    const load = fakeNativeFlush(flush);
+    try {
+      expect(
+        await discardTerminalInput(() => load.mock.calls.length === 0),
+      ).toBe(false);
+      expect(load).toHaveBeenCalledTimes(1);
+      expect(flush).not.toHaveBeenCalled();
+    } finally {
+      load.mockRestore();
+      Object.defineProperty(process, "platform", original);
+    }
+  },
+);
+
+test("a challenge that expires during native flush leaves buffered input alone", async () => {
+  Object.assign(input, { isTTY: true });
+  input.write("buffered input");
+  const clock = spyOn(performance, "now").mockReturnValue(0);
+  const flush = jest.fn(() => {
+    clock.mockReturnValue(ATTENDED_CODE_LIFETIME_MS);
+    return process.platform === "win32" ? 1 : 0;
+  });
+  const load = fakeNativeFlush(flush);
+  afterPrompt = () => input.end("wrong\n");
+  try {
+    expect(
+      await readAttendedCode(
+        "Enable sharing?",
+        "fixture",
+        ATTENDED_CODE_LIFETIME_MS,
+      ),
+    ).toBeUndefined();
+    expect(flush).toHaveBeenCalledTimes(1);
+    expect(input.readableLength).toBe("buffered input".length);
+    expect(written).toEqual([]);
+  } finally {
+    load.mockRestore();
+    clock.mockRestore();
+  }
+});
+
+test("a typed prompt write failure detaches its listeners exactly once", async () => {
+  const baseline = listenerCounts();
+  const pause = spyOn(input, "pause");
+  const fault = new Error("terminal write failed");
+  afterPrompt = () => {
+    throw fault;
+  };
+  await expect(typedConfirmation("owner.policy")).rejects.toThrow(fault);
+  expect(listenerCounts()).toEqual(baseline);
+  input.emit("data", "confirm owner.policy\n");
+  input.emit("end");
+  expect(pause).toHaveBeenCalledTimes(1);
+});
