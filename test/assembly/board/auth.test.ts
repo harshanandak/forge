@@ -1,6 +1,13 @@
 import { expect, spyOn, test } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createPrivateExclusive } from "../../../src/adapters/fs/durable-io.ts";
@@ -29,20 +36,25 @@ async function fixture(run: (state: StateOwner, root: string) => void) {
 test.skipIf(process.platform !== "linux")(
   "Board device state keeps only the hash and authenticates until expiry or revocation",
   () =>
-    fixture((state) => {
+    fixture((state, root) => {
       let time = epoch;
       const project = randomUUID();
       const tokens = boardTokens(state, project, () => time);
-      let token = "";
+      const path = join(root, "token");
+      const publish = (bytes: Uint8Array) =>
+        createPrivateExclusive(path, bytes);
       const { durability, ...created } = tokens.create(
         "builder",
         "agent",
         writer,
-        (bytes) => {
-          token = Buffer.from(bytes).toString("ascii");
-          return { durability: "confirmed", release() {}, rollback() {} };
-        },
+        publish,
       );
+      const token = readFileSync(path, "utf8");
+      expect(statSync(path).mode & 0o7777).toBe(0o600);
+      expect(() => tokens.create("builder", "agent", writer, publish)).toThrow(
+        "Private file",
+      );
+      expect(readFileSync(path, "utf8") === token).toBe(true);
       expect(durability).toBe("confirmed");
       expect(/^fbt_[A-Za-z0-9_-]{43}$/.test(token)).toBe(true);
       expect(created.principal).toBe("forge:agent:builder");
@@ -199,6 +211,43 @@ test.skipIf(process.platform !== "linux")(
       expect(tokens.authenticate(`Bearer ${token}`)).toEqual(created);
       expect(tokens.revoke(id, writer)).toBe(false);
       expect(state.get(namespace, key)?.revision).toBe(1);
+    }),
+  5_000,
+);
+
+test.skipIf(process.platform !== "linux")(
+  "Board core returns a committed token receipt when file release fails",
+  () =>
+    fixture((state, root) => {
+      const tokens = boardTokens(state, randomUUID());
+      const path = join(root, "token");
+      const warning = spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        const { durability, ...metadata } = tokens.create(
+          "builder",
+          "agent",
+          writer,
+          (bytes) => {
+            const handle = createPrivateExclusive(path, bytes);
+            return {
+              ...handle,
+              release() {
+                handle.release();
+                throw new Error("Injected release failure");
+              },
+            };
+          },
+        );
+        expect(durability).toBe("confirmed");
+        expect(warning).toHaveBeenCalledWith(
+          "Could not close Board token file handles.",
+        );
+        expect(
+          tokens.authenticate(`Bearer ${readFileSync(path, "utf8")}`),
+        ).toEqual(metadata);
+      } finally {
+        warning.mockRestore();
+      }
     }),
   5_000,
 );

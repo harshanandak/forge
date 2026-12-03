@@ -39,7 +39,7 @@ export function renderHelp(
   op?: string,
 ): string {
   const lines = [
-    `Usage: forge${op === undefined ? " <noun> <verb>" : ` ${cliWords(op)?.join(" ") ?? op.replaceAll(".", " ").trimEnd()}${op.endsWith(".") ? " <verb>" : ""}`} [arguments] [flags]`,
+    `Usage: forge${op === undefined ? " <noun> <verb>" : ` ${op.replaceAll(".", " ").trimEnd()}${op.endsWith(".") ? " <verb>" : ""}`} [arguments] [flags]`,
     "",
   ];
   if (op === undefined) {
@@ -51,10 +51,7 @@ export function renderHelp(
       lines.push(
         `  ${noun.padEnd(14)} ${entries
           .filter((entry) => entry.op.startsWith(`${noun}.`))
-          .map(
-            (entry) =>
-              cliWords(entry.op)?.slice(1).join(" ") ?? entry.op.split(".")[1],
-          )
+          .map((entry) => entry.op.split(".")[1])
           .join(", ")}`,
       );
     lines.push(

@@ -112,16 +112,10 @@ export function operationFromMcpToolName(
   return base.replace("_", ".");
 }
 
-export const isBoardTokenOperation = (op: string): boolean =>
-  /^board\.token-(create|revoke|list)$/.test(op);
-
 /** CLI words for an operation: `forge <noun> <verb>`. */
-export function cliWords(op: string): readonly string[] | undefined {
+export function cliWords(op: string): readonly [string, string] | undefined {
   const parsed = parseOperationName(op);
-  if (!parsed) return undefined;
-  if (isBoardTokenOperation(op))
-    return [parsed.noun, "token", parsed.verb.slice(6)];
-  return [parsed.noun, parsed.verb];
+  return parsed === undefined ? undefined : [parsed.noun, parsed.verb];
 }
 
 /** The CLI flag for an input property: `preRelease` maps to `pre-release`. */

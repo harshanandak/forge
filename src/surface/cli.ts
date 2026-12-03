@@ -1,7 +1,7 @@
 import { cliOperation, type McpCandidate } from "../contract/mcp.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import { inputError } from "../contract/input-error.ts";
-import { isBoardTokenOperation, propertyFromFlag } from "../contract/naming.ts";
+import { propertyFromFlag } from "../contract/naming.ts";
 import { pointerFragment } from "../contract/schema.ts";
 import type { SurfaceCatalog } from "./catalog.ts";
 import {
@@ -229,16 +229,6 @@ export async function runCli(
       tokens.push(token);
     }
     const first = tokens.shift();
-    const verb = tokens[1];
-    if (
-      first === "board" &&
-      tokens[0] === "token" &&
-      isBoardTokenOperation(`board.token-${verb}`) &&
-      !catalog
-        .list("board.token")
-        .some((entry) => cliOperation(entry) === "board.token")
-    )
-      tokens.splice(0, 2, `token-${verb}`);
     const op =
       first === undefined
         ? undefined
