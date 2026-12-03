@@ -62,7 +62,7 @@ const args = (root: string) => ["--input-type=module", "-e", peer, root];
 
 test("authority EEXIST keeps the winner's inode and owns one pinned descriptor", async () => {
   await fixture(async (root, path) => {
-    let winner: ReturnType<typeof lstatSync> | undefined;
+    let winner: { dev: number; ino: number } | undefined;
     const descriptors: string[] = [];
     const lock = await open(root, (step) => {
       if (step === "create") {
@@ -72,7 +72,7 @@ test("authority EEXIST keeps the winner's inode and owns one pinned descriptor",
     });
     try {
       const current = lstatSync(path);
-      expect([current.dev, current.ino]).toEqual([winner?.dev, winner?.ino]);
+      expect(winner).toMatchObject({ dev: current.dev, ino: current.ino });
       const exit = lock.enter(() => {});
       expect(descriptors).toEqual(["pin"]);
       exit();
