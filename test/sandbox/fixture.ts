@@ -53,5 +53,5 @@ export function fixture() {
       encoding: "utf8",
     });
   }
-  return { dir, home, repo, bin, manifestPath, manifest, env, runNode };
+  return { dir, home, repo, bin, manifestPath, manifest, env, node, runNode };
 }

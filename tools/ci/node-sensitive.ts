@@ -157,6 +157,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node for passwd and home allowlist coverage.",
   "test/sandbox/preflight.integration.test.ts":
     "Launches selected Node for sandbox manifest and state checks.",
+  "test/sandbox/seal.integration.test.ts":
+    "Launches selected Node for sandbox seal and Forge accounts guard coverage.",
   "test/spawn-budget.test.ts":
     "Conservatively retains Node command literals passed to a fake spawn.",
   "test/structure/dependency-boundary.integration.test.ts":
