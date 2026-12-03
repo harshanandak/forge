@@ -5,6 +5,7 @@ import { join } from "node:path";
 import type * as Isolation from "../../../src/adapters/node-runtime/isolation.ts";
 import type * as State from "../../../src/core/state/index.ts";
 import type { ResultEnvelope } from "../../../src/generated/types.ts";
+import { record } from "../../../src/surface/dispatch.ts";
 import { createMcpHandlers } from "../../../src/surface/mcp.ts";
 import {
   briefFor,
@@ -39,14 +40,12 @@ async function fail<T>(invoke: () => Promise<T>, stack?: string): Promise<T> {
   const url = new URL("adapters/node-runtime/isolation.js", sourceRoot);
   const { nodeRunIsolation } = (await import(url.href)) as typeof Isolation;
   let ran = false;
-  const fault = spyOn(nodeRunIsolation, "open").mockImplementationOnce(
-    async () => {
-      ran = true;
-      const error = new Error(privateMessage);
-      if (stack !== undefined) error.stack = stack;
-      throw error;
-    },
-  );
+  const fault = spyOn(nodeRunIsolation, "open").mockImplementationOnce(() => {
+    ran = true;
+    const error = new Error(privateMessage);
+    if (stack !== undefined) error.stack = stack;
+    return Promise.reject(error);
+  });
   try {
     const result = await invoke();
     expect(ran, "R5 the public operation reached the isolation provider").toBe(
@@ -129,11 +128,10 @@ test("R5 a related report recovers a sanitized provider stack across assembly re
     v: 1,
     fingerprint: key,
     revision: 1,
-    stack: {
-      op,
-      frames: expect.arrayContaining([expect.objectContaining({ module })]),
-    },
+    stack: { op },
   });
+  const frames = record(record(bundle)?.stack)?.frames as { module: string }[];
+  expect(frames.map((frame) => frame.module)).toContain(module);
   const paths = [
     join(f.device, "records.sqlite"),
     join(t.root, ".forge/state.sqlite"),
@@ -209,13 +207,18 @@ test("R4 populated bounds and private markers survive the bundle and posting jou
         expect((await cli(issue)).exitCode).toBe(0);
       expect((await cli(["report", "create", unrelated])).exitCode).toBe(0);
       const control = keyFor(unrelated);
-      expect(
+      const controlBundle = record(
         latest(await savedReport(f, control), control)?.value,
+      );
+      expect(
+        controlBundle?.recent,
         "R4 ring retains exactly the newest fifty entries",
-      ).toMatchObject({
-        recent: Array.from({ length: 50 }, () =>
-          expect.objectContaining({ op, status: "OK" }),
-        ),
+      ).toHaveLength(50);
+      const recent = controlBundle?.recent as { op: string; status: string }[];
+      expect(
+        recent.every((entry) => entry.op === op && entry.status === "OK"),
+      ).toBe(true);
+      expect(controlBundle).toMatchObject({
         omitted: { recent: 1, stack: 0 },
         stack: "unavailable",
       });
@@ -305,7 +308,10 @@ test("R5 a diagnostic write failure leaves the original provider result and cann
   const t = await tracker(f);
   const url = new URL("core/state/index.js", sourceRoot);
   const { StateOwner } = (await import(url.href)) as typeof State;
-  const putMany = StateOwner.prototype.putMany;
+  const putMany: typeof StateOwner.prototype.putMany = Reflect.get(
+    StateOwner.prototype,
+    "putMany",
+  );
   await f.withAssembly(
     async ({ cli }) => {
       const issue = ["issue", "show", t.issue];
