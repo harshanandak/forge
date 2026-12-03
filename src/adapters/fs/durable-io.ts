@@ -308,6 +308,17 @@ const quarantineFolder = (parent: string) =>
   join(parent, `.private-${randomUUID()}`);
 const LINUX_PATH_MAX_BYTES = 4096;
 
+function verifyPrivateDirectory(folder: string, uid: bigint): void {
+  chmodSync(folder, 0o700);
+  const info = inspect(folder);
+  if (
+    !info?.isDirectory() ||
+    info.uid !== uid ||
+    (info.mode & 0o7777n) !== 0o700n
+  )
+    throw conflict();
+}
+
 export function quarantinePrivateEntry(
   parent: PrivateParent,
   name: string,
@@ -342,14 +353,7 @@ export function quarantinePrivateEntry(
     let removed = false;
     let failure: { error: unknown } | undefined;
     try {
-      chmodSync(folder, 0o700);
-      const info = inspect(folder);
-      if (
-        !info?.isDirectory() ||
-        info.uid !== checked.info.uid ||
-        (info.mode & 0o7777n) !== 0o700n
-      )
-        throw conflict();
+      verifyPrivateDirectory(folder, checked.info.uid);
       removeCaptured(target, captured, expected, io);
       removed = true;
       io.syncParent(captured);
@@ -471,14 +475,21 @@ export function createPrivateExclusive(
     closeParent = held?.close;
     const path = join(parent?.path ?? held!.path, name);
     target = path;
-    if (held && inspect(path)) throw conflict();
-    stage = held && mkdtempSync(join(held.path, ".private-"));
-    const source = stage ? join(stage, "entry") : path;
-    if (stage) staging!.secureDirectory(stage);
+    if (inspect(path)) throw conflict();
+    if (parent) {
+      const folder = quarantineFolder(parent.path);
+      mkdirSync(folder, 0o700);
+      stage = folder;
+      verifyPrivateDirectory(stage, parent.info.uid);
+    } else {
+      stage = mkdtempSync(join(held!.path, ".private-"));
+      staging!.secureDirectory(stage);
+    }
+    const source = join(stage, "entry");
     fd = openSync(source, "wx+", 0o600);
-    staged = stage !== undefined;
-    if (stage) staging!.verifyFile(source);
-    else fchmodSync(fd, 0o600);
+    staged = true;
+    if (parent) fchmodSync(fd, 0o600);
+    else staging!.verifyFile(source);
     const file = fstatSync(fd, { bigint: true });
     if (
       !file.ino ||
@@ -488,12 +499,11 @@ export function createPrivateExclusive(
       throw conflict();
     writeFileSync(fd, bytes);
     fsyncSync(fd);
-    if (stage) {
-      publishExclusive(source, path);
-      linked = true;
-      clearStage();
-    } else syncParentDirectory(path);
+    linkSync(source, path);
+    linked = true;
+    syncParentDirectory(path);
     if (!holdsFile(path, fd)) throw conflict();
+    clearStage();
 
     return {
       durability: parent ? "confirmed" : "unconfirmed",
@@ -518,9 +528,19 @@ export function createPrivateExclusive(
   } catch (error) {
     try {
       try {
-        if (fd !== undefined && target !== undefined && (parent || linked)) {
-          if (!holdsFile(target, fd)) throw conflict();
-          removeDurable(target);
+        if (linked && fd !== undefined && target !== undefined) {
+          if (parent && stage) {
+            removeCaptured(
+              target,
+              join(stage, "rollback"),
+              fstatSync(fd, { bigint: true }),
+              native,
+            );
+            syncParentDirectory(target);
+          } else {
+            if (!holdsFile(target, fd)) throw conflict();
+            removeDurable(target);
+          }
         }
       } finally {
         try {

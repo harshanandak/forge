@@ -171,13 +171,10 @@ test.skipIf(process.platform !== "linux")(
       },
     );
     const makeDirectory = fs.mkdirSync;
-    const mkdir = spyOn(fs, "mkdirSync").mockImplementation(((
-      path,
-      options,
-    ) => {
+    const mkdir = spyOn(fs, "mkdirSync").mockImplementation((path, options) => {
       if (partialWrite) throw new Error("Injected quarantine creation failure");
       return makeDirectory(path, options);
-    }) as typeof fs.mkdirSync);
+    });
     try {
       expect(() => create()).toThrow("Private file");
       expect(partialWrite).toBe(true);
