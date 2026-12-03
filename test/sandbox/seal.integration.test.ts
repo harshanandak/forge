@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -241,21 +242,24 @@ linux("seal refuses Forge device state with a clean clone", () => {
   expect(paths).toContain("[device root]");
 });
 
-linux("seal inspects the manifest user's home apart from HOME", () => {
-  const { bin, dir, seal } = fixture(false);
-  const laneHome = join(dir, "lane-home");
-  const forge = join(laneHome, ".forge");
-  mkdirSync(forge, { recursive: true });
-  writeFileSync(
-    join(bin, "getent"),
-    `#!/bin/sh\nprintf '%s\\n' 'nobody:x:65534:65534::${laneHome}:/bin/false'\n`,
-    { mode: 0o755 },
-  );
-  const paths = refused(seal({ PATH: bin + ":" + process.env.PATH })).map(
-    ({ path }) => path,
-  );
-  expect(paths).toContain("[manifest home]/.forge");
-});
+linux(
+  "seal uses the real manifest user's home even when PATH offers a fake getent",
+  () => {
+    const { bin, dir, seal } = fixture(false);
+    const laneHome = join(dir, "lane-home");
+    const forge = join(laneHome, ".forge");
+    mkdirSync(forge, { recursive: true });
+    writeFileSync(
+      join(bin, "getent"),
+      `#!/bin/sh\nprintf '%s\\n' 'nobody:x:65534:65534::${laneHome}:/bin/false'\n`,
+      { mode: 0o755 },
+    );
+    expect(seal({ PATH: bin + ":" + process.env.PATH })).toEqual({
+      status: 0,
+      output: { ok: true, sealed: true },
+    });
+  },
+);
 
 linux(
   "seal reports credential paths and token names without exposing values",
@@ -306,6 +310,118 @@ linux("seal accepts a fresh clone without creating Forge files", () => {
   expect(readdirSync(home)).toEqual([]);
 });
 
+linux("seal refuses saved approvals and explicit device identities", () => {
+  const { dir, manifest, seal } = fixture(false);
+  const override = join(dir, "handoff.json");
+  writeFileSync(manifest.account.approvalFile, marker);
+  writeFileSync(override, marker);
+  const paths = refused(
+    seal({ FORGE_SANDBOX_APPROVAL_FILE: override, FORGE_DEVICE_ID: marker }),
+  ).map(({ path }) => path);
+  for (const path of [
+    "[approval file]",
+    "[approval override]",
+    "FORGE_DEVICE_ID",
+  ])
+    expect(paths).toContain(path);
+});
+
+linux("seal refuses persisted grants in the runtime handoff directory", () => {
+  const { home, seal } = fixture(false);
+  const runtime = join(home, ".forge-sandbox");
+  mkdirSync(runtime);
+  writeFileSync(join(runtime, "standing-grant.json"), marker);
+  expect(refused(seal()).map(({ path }) => path)).toContain(
+    "[home]/.forge-sandbox",
+  );
+});
+
+linux("seal refuses GitHub CLI state under XDG_CONFIG_HOME", () => {
+  const { dir, seal } = fixture(false);
+  const xdg = join(dir, "xdg");
+  mkdirSync(join(xdg, "gh"), { recursive: true });
+  writeFileSync(join(xdg, "gh", "hosts.yml"), marker);
+  expect(
+    refused(seal({ XDG_CONFIG_HOME: xdg })).map(({ path }) => path),
+  ).toContain("[xdg config]/gh/hosts.yml");
+});
+
+linux(
+  "seal refuses an environment file that can persist a device override",
+  () => {
+    const { repo, seal } = fixture();
+    writeFileSync(join(repo, "device.cfg"), "FORGE_DEVICE_ID=" + marker);
+    symlinkSync("device.cfg", join(repo, ".env"));
+    expect(refused(seal()).map(({ path }) => path)).toContain(
+      "[checkout]/.env",
+    );
+  },
+);
+
+linux(
+  "seal refuses remote credentials and Git config it cannot safely inspect",
+  () => {
+    for (const [file, settings, kind] of [
+      [
+        "config",
+        `[remote "mirror"]\n\tpushurl = https://${marker}@github.com/harshanandak/forge.git\n`,
+        "credential:git-url",
+      ],
+      [
+        "config",
+        `[url "https://${marker}@github.com/"]\n\tpushInsteadOf = https://github.com/\n`,
+        "credential:git-url",
+      ],
+      [
+        "config",
+        `[http "https://github.com/"]\n\textraheader = Authorization: Basic ${marker}\n`,
+        "credential:git-header",
+      ],
+      ["config", "[include]\n\tpath = external.config\n", "git:UNINSPECTABLE"],
+      [
+        "config.worktree",
+        "[http]\n\textraheader = Authorization: Basic fixture\n",
+        "git:UNINSPECTABLE",
+      ],
+    ] as const) {
+      const { common, git, repo, seal } = fixture();
+      if (file === "config.worktree")
+        git(repo, "config", "extensions.worktreeConfig", "true");
+      appendFileSync(join(common, file), settings);
+      expect(refused(seal()).map((finding) => finding.kind)).toContain(kind);
+    }
+  },
+);
+
+linux("seal ignores config behind an unrelated Git pointer", () => {
+  const { common } = fixture();
+  appendFileSync(join(common, "config"), include);
+  const { repo, seal } = fixture(false);
+  mkdirSync(repo);
+  writeFileSync(join(repo, ".git"), "gitdir: " + common + "\n");
+  expect(refused(seal())).toEqual([
+    { kind: "git:UNINSPECTABLE", path: "[checkout]" },
+  ]);
+});
+
+linux("seal resolves a symlink before the checkout's parent component", () => {
+  const { dir, repo, manifest, manifestPath, seal } = fixture();
+  const actual = join(dir, "actual");
+  mkdirSync(join(actual, "child"), { recursive: true });
+  renameSync(repo, join(actual, "repo"));
+  symlinkSync(join(actual, "child"), join(dir, "alias"));
+  mkdirSync(join(actual, "repo", ".git", "forge"));
+  writeFileSync(
+    join(actual, "repo", ".git", "forge", "accounts.apply.lock"),
+    "",
+  );
+  manifest.repo.dir = dir + "/alias/../repo";
+  writeFileSync(manifestPath, JSON.stringify(manifest));
+  expect(refused(seal()).map(({ path }) => path)).toContain(
+    "[git common dir]/forge/accounts.apply.lock",
+  );
+});
+
 linux("seal refuses when the launcher cannot establish ACCOUNT_UNBOUND", () => {
   const { bin, seal } = fixture();
   writeFileSync(
@@ -315,6 +431,17 @@ linux("seal refuses when the launcher cannot establish ACCOUNT_UNBOUND", () => {
   expect(refused(seal()).some(({ kind }) => kind.startsWith("guard:"))).toBe(
     true,
   );
+});
+
+linux("seal maps unknown launcher error codes to a fixed diagnostic", () => {
+  const { bin, seal } = fixture();
+  writeFileSync(
+    join(bin, "forge"),
+    '#!/bin/sh\nprintf \'%s\\n\' \'{"ok":false,"error":{"code":"PRIVATE_FIXTURE_CODE"}}\'\nexit 1\n',
+  );
+  expect(refused(seal())).toEqual([
+    { kind: "guard:UNEXPECTED_RESULT", path: "[checkout]" },
+  ]);
 });
 
 linux("seal accepts a clean boot-only image without a clone", () => {
