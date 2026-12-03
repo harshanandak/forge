@@ -7180,8 +7180,8 @@ const operations: Operations<WorkOperations> = {
         "Supply a PASS receipt or an explicit withoutReceipt reason",
       );
     }
-    const learned = learnFiles ? await learnFiles(record) : undefined;
     if (validateOnly === "receipt") {
+      const learned = learnFiles ? await learnFiles(record) : undefined;
       if (!learned) return item(state, record, ids);
       const value = { ...stored(record), ...learned };
       boundedItem(state, value, record.revision + 1, ids);
@@ -7199,22 +7199,25 @@ const operations: Operations<WorkOperations> = {
     // The reason and status share one accepted record; there is no second close write.
     const value = {
       ...previous,
-      ...learned,
       status: "closed",
       ...(input.receipt === undefined
         ? { withoutReceipt: input.withoutReceipt! }
         : { receipt: input.receipt }),
       ...(input.reason === undefined ? {} : { closeReason: input.reason }),
     };
-    const candidate = boundedItem(
+    const revision = record.revision + 1;
+    const candidate = boundedItem(state, value, revision, ids, false);
+    const learned = learnFiles ? await learnFiles(record) : undefined;
+    const delivered = learned ? { ...value, ...learned } : value;
+    const projection = learned
+      ? boundedItem(state, delivered, revision, ids)
+      : candidate;
+    if (validateOnly) return projection;
+    return item(
       state,
-      value,
-      record.revision + 1,
+      persist(state, key(id), delivered, record.revision),
       ids,
-      learned !== undefined,
     );
-    if (validateOnly) return candidate;
-    return item(state, persist(state, key(id), value, record.revision), ids);
   },
   "issue.comment": ({ input, services, config }) => {
     const state = client(services);

@@ -33,16 +33,11 @@ export async function readMergeFiles(
       !output.stderr.complete
     )
       return problem(`Git ${args[0]} did not return complete merge evidence`);
-    const bytes = Buffer.from(output.stdout.head, "base64");
-    if (bytes.length !== output.stdout.totalBytes)
-      return problem("Git merge evidence exceeded the output limit");
-    try {
-      return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
-        bytes,
+    if (args[0] === "diff" && result.stdout.includes("\uFFFD"))
+      return problem(
+        "Git diff contains an ambiguous UTF-8 replacement character",
       );
-    } catch {
-      return problem("Git merge evidence contains invalid UTF-8");
-    }
+    return result.stdout;
   };
   const commit = await git(["cat-file", "commit", merge]);
   const boundary = commit.indexOf("\n\n");
@@ -93,10 +88,6 @@ export async function readMergeFiles(
   const paths = names.slice(0, -1).split("\0");
   if (!names.endsWith("\0") || paths.includes(""))
     return problem("Git returned a malformed NUL-delimited path list");
-  if (paths.some((path) => /[*?]/.test(path)))
-    return problem(
-      "A delivered path contains characters reserved for expected-file patterns",
-    );
   return paths;
 }
 
@@ -110,9 +101,15 @@ export function learnMergeFiles(
   const actualFiles = [
     ...new Set([...(previous.actualFiles ?? []), ...paths]),
   ].sort();
+  const delivered = keepOpen ? [...paths].sort() : actualFiles;
+  if (delivered.some((path) => /[*?]/.test(path)))
+    return refuse(
+      "MERGE_FILES_UNVERIFIABLE",
+      "A delivered path contains characters reserved for expected-file patterns",
+    );
   const expectedFiles = keepOpen
-    ? [...new Set([...(previous.expectedFiles ?? []), ...actualFiles])]
-    : actualFiles;
+    ? [...new Set([...(previous.expectedFiles ?? []), ...delivered])]
+    : delivered;
   const learned = { actualFiles, expectedFiles, filesAt: merge };
   const declarations = normalizeFileDeclarations(learned);
   if (!declarations.ok)
