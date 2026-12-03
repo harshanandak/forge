@@ -8,6 +8,7 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -17,6 +18,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { windowsPrivateFiles } from "../../src/adapters/process/windows-acl.ts";
+import { createSqliteStore } from "../../src/adapters/store-sqlite/index.ts";
+import { privateFileGuard } from "../../src/adapters/store-sqlite/private-files.ts";
 import type { ResultEnvelope } from "../../src/generated/types.ts";
 import { withCliOwnerApproval } from "../fixtures/owner-approval.mjs";
 
@@ -66,6 +69,11 @@ function fixture() {
       windowsHide: true,
     });
     if (reply.error) throw reply.error;
+    if (preload && !reply.stdout)
+      throw new Error(
+        "Windows owner fixture requires Administrators as an owner-capable token group",
+        { cause: reply.stderr.trim() },
+      );
     const result = JSON.parse(reply.stdout) as ResultEnvelope;
     expect(reply.status, reply.stderr).toBe(result.ok ? 0 : 1);
     return { result, stdout: reply.stdout, stderr: reply.stderr };
@@ -173,6 +181,39 @@ test.skipIf(posix)(
         result: { matched: 1 },
       });
       expect([native.read(f.device), native.read(f.records)]).toEqual(acls);
+    } finally {
+      f.close();
+    }
+  },
+);
+
+test.skipIf(posix)(
+  "Windows holds the verified device directory open until SQLite connects",
+  async () => {
+    const f = fixture();
+    const relocated = join(f.work, "relocated");
+    const security = privateFileGuard(windowsPrivateFiles(), {
+      verifyOnly: true,
+    });
+    try {
+      expect(f.call(add).ok).toBe(true);
+      const steps: string[] = [];
+      const result = await createSqliteStore(
+        f.device,
+        {
+          security,
+          step(step) {
+            if (step !== "identity-checked" && step !== "connected") return;
+            steps.push(step);
+            expect(() => renameSync(f.device, relocated)).toThrow();
+          },
+        },
+        true,
+      ).open({ path: f.records, readOnly: true });
+      expect(result).toMatchObject({ ok: true });
+      expect(steps).toEqual(["identity-checked", "connected"]);
+      if (result.ok) await result.handle.close();
+      renameSync(f.device, relocated);
     } finally {
       f.close();
     }

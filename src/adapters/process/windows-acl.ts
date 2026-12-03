@@ -7,7 +7,27 @@ interface Library {
 interface Native {
   load(name: string): Library;
   decode(value: unknown, type: string, length?: number): unknown;
+  decode(
+    value: unknown,
+    offset: number,
+    type: unknown,
+    length: number,
+  ): unknown;
+  struct(fields: Record<string, string>): unknown;
+  sizeof(type: unknown): number;
 }
+
+const TOKEN_USER = 1;
+const TOKEN_GROUPS = 2;
+const TOKEN_OWNER = 4;
+const TOKEN_QUERY = 8;
+const SE_GROUP_OWNER = 0x8;
+const SE_GROUP_USE_FOR_DENY_ONLY = 0x10;
+const FILE_LIST_DIRECTORY = 1;
+const FILE_SHARE_READ_WRITE = 3;
+const OPEN_EXISTING = 3;
+const FILE_FLAG_BACKUP_SEMANTICS = 0x02000000;
+const FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000;
 
 /** Reuse the process adapter's native Windows dependency; never launch a shell. */
 export function windowsPrivateFiles(): PrivateFiles {
@@ -24,6 +44,7 @@ export function windowsPrivateFiles(): PrivateFiles {
   const sidText = advapi.func(
     "bool __stdcall ConvertSidToStringSidW(void *sid, _Out_ void **text)",
   );
+  const equalSid = advapi.func("bool __stdcall EqualSid(void *a, void *b)");
   const get = advapi.func(
     "bool __stdcall GetFileSecurityW(str16 path, uint32_t info, void *descriptor, uint32_t size, _Out_ uint32_t *needed)",
   );
@@ -44,6 +65,12 @@ export function windowsPrivateFiles(): PrivateFiles {
   );
   const free = kernel32.func("void * __stdcall LocalFree(void *memory)");
   const close = kernel32.func("bool __stdcall CloseHandle(void *handle)");
+  const openDirectory = kernel32.func(
+    "intptr_t __stdcall CreateFileW(str16 path, uint32_t access, uint32_t share, void *security, uint32_t disposition, uint32_t flags, void *templateFile)",
+  );
+  const closeDirectory = kernel32.func(
+    "bool __stdcall CloseHandle(intptr_t handle)",
+  );
   const current = kernel32.func("void * __stdcall GetCurrentProcess()");
   const lastError = kernel32.func("uint32_t __stdcall GetLastError()");
   const check = (ok: unknown): void => {
@@ -60,22 +87,58 @@ export function windowsPrivateFiles(): PrivateFiles {
       free(pointer);
     }
   };
+  const sidString = (sid: unknown): string => {
+    const text: unknown[] = [null];
+    check(sidText(sid, text));
+    return takeText(text[0]);
+  };
   const descriptorSid = (descriptor: unknown): string => {
     const owner: unknown[] = [null];
     check(getOwner(descriptor, owner, [0]));
-    const text: unknown[] = [null];
-    check(sidText(owner[0], text));
-    return takeText(text[0]);
+    return sidString(owner[0]);
   };
   const token: unknown[] = [null];
-  check(tokenOpen(current(), 8, token));
+  check(tokenOpen(current(), TOKEN_QUERY, token));
+  const readTokenInfo = (kind: number): Buffer => {
+    const needed = [0];
+    tokenInfo(token[0], kind, null, 0, needed);
+    check(needed[0]);
+    const bytes = Buffer.alloc(needed[0]!);
+    check(tokenInfo(token[0], kind, bytes, bytes.length, needed));
+    return bytes;
+  };
   let sid: string;
+  let defaultOwnerGroup: string | undefined;
   try {
-    const bytes = Buffer.alloc(65536);
-    check(tokenInfo(token[0], 1, bytes, bytes.length, [0]));
-    const text: unknown[] = [null];
-    check(sidText(native.decode(bytes, "void *"), text));
-    sid = takeText(text[0]);
+    const user = readTokenInfo(TOKEN_USER);
+    sid = sidString(native.decode(user, "void *"));
+    user.fill(0);
+    const owner = readTokenInfo(TOKEN_OWNER);
+    const ownerSid = native.decode(owner, "void *");
+    const ownerText = sidString(ownerSid);
+    if (ownerText !== sid) {
+      const groups = readTokenInfo(TOKEN_GROUPS);
+      const count = groups.readUInt32LE();
+      const offset = native.sizeof("void *");
+      const entry = native.struct({ sid: "void *", attributes: "uint32_t" });
+      if (count > 0 && offset + count * native.sizeof(entry) <= groups.length) {
+        const entries = native.decode(groups, offset, entry, count) as {
+          sid: unknown;
+          attributes: number;
+        }[];
+        const ownerMask = SE_GROUP_OWNER | SE_GROUP_USE_FOR_DENY_ONLY;
+        if (
+          entries.some(
+            (group) =>
+              (group.attributes & ownerMask) === SE_GROUP_OWNER &&
+              equalSid(group.sid, ownerSid),
+          )
+        )
+          defaultOwnerGroup = ownerText;
+      }
+      groups.fill(0);
+    }
+    owner.fill(0);
   } finally {
     close(token[0]);
   }
@@ -91,7 +154,23 @@ export function windowsPrivateFiles(): PrivateFiles {
   }
   return {
     sid,
+    ...(defaultOwnerGroup === undefined ? {} : { defaultOwnerGroup }),
     aliases,
+    holdDirectory(path) {
+      const handle = openDirectory(
+        path,
+        FILE_LIST_DIRECTORY,
+        FILE_SHARE_READ_WRITE,
+        null,
+        OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+        null,
+      );
+      check(handle !== -1 && handle !== -1n);
+      return () => {
+        closeDirectory(handle);
+      };
+    },
     owner(path) {
       const bytes = Buffer.alloc(65536);
       check(get(path, 1, bytes, bytes.length, [0]));

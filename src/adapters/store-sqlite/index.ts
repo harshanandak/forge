@@ -175,11 +175,15 @@ function deviceRecordPath(
 function assertDeviceRecordIdentity(
   path: string,
   file: BigIntStats | undefined,
-): void {
+  expectedDirectory?: BigIntStats,
+): BigIntStats {
   const directory = lstatSync(dirname(path), { bigint: true });
   const uid = process.geteuid?.();
   if (
     !directory.isDirectory() ||
+    (expectedDirectory !== undefined &&
+      (directory.dev !== expectedDirectory.dev ||
+        directory.ino !== expectedDirectory.ino)) ||
     (file && (!file.isFile() || file.nlink !== 1n)) ||
     (uid !== undefined &&
       (directory.uid !== BigInt(uid) ||
@@ -188,6 +192,7 @@ function assertDeviceRecordIdentity(
           (file.uid !== BigInt(uid) || (file.mode & 0o7777n) !== 0o600n))))
   )
     throw new Error(deviceRecordOpenFailure);
+  return directory;
 }
 
 export async function openDeviceRecordStore(
@@ -208,7 +213,6 @@ export async function openDeviceRecordStore(
     const records = deviceRecordPath(path, readOnly, readOnly && strictRead);
     if (records === undefined) return;
     const security = getSecurity();
-    if (readOnly) security?.directory(dirname(records));
     const result = await createSqliteStore(
       dirname(records),
       security ? { security } : {},
@@ -330,6 +334,7 @@ export function createSqliteStore(
     async open(options) {
       let binding: Binding | undefined;
       let pinned: number | undefined;
+      let releaseDirectory: (() => void) | undefined;
       try {
         const path =
           deviceRecords || options.path === ":memory:"
@@ -365,6 +370,8 @@ export function createSqliteStore(
             throw new StoreRestoringError();
         };
         assertUnfenced();
+        if (deviceRecords)
+          releaseDirectory = hooks.security?.holdDirectory?.(dirname(path));
         const statStore = deviceRecords ? lstatSync : statSync;
         const expectedIdentity =
           path === ":memory:"
@@ -374,8 +381,12 @@ export function createSqliteStore(
               : existsSync(path)
                 ? statSync(path, { bigint: true })
                 : undefined;
-        if (deviceRecords) assertDeviceRecordIdentity(path, expectedIdentity);
-        else assertSingleLink(path, expectedIdentity);
+        const directory = deviceRecords
+          ? assertDeviceRecordIdentity(path, expectedIdentity)
+          : undefined;
+        if (deviceRecords) {
+          if (options.readOnly) hooks.security?.directory(dirname(path));
+        } else assertSingleLink(path, expectedIdentity);
         if (options.existingOnly && expectedIdentity === undefined)
           throw new Error("Existing store is missing; reopen required");
         hooks.step?.("identity-checked");
@@ -424,7 +435,11 @@ export function createSqliteStore(
             );
         }
         if (deviceRecords)
-          assertDeviceRecordIdentity(path, lstatSync(path, { bigint: true }));
+          assertDeviceRecordIdentity(
+            path,
+            lstatSync(path, { bigint: true }),
+            directory,
+          );
         binding = connect(path, options.readOnly);
         let db = binding;
         hooks.step?.("connected");
@@ -435,7 +450,7 @@ export function createSqliteStore(
         const current =
           path === ":memory:" ? undefined : statStore(path, { bigint: true });
         assertUnfenced();
-        if (deviceRecords) assertDeviceRecordIdentity(path, current);
+        if (deviceRecords) assertDeviceRecordIdentity(path, current, directory);
         assertSingleLink(path, identity);
         assertSingleLink(path, current);
         if (
@@ -945,6 +960,8 @@ export function createSqliteStore(
             remedy: "Use a supported runtime and a readable local store path",
           },
         };
+      } finally {
+        releaseDirectory?.();
       }
     },
   };

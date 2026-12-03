@@ -41,11 +41,11 @@ function deviceStoreSecurity(
   if (process.platform !== "win32") return undefined;
   if (verifyOnly)
     return (strictDeviceSecurity ??= privateFileGuard(windowsPrivateFiles(), {
-      requireOwner: "current",
+      requireOwner: "device",
       verifyOnly: true,
     }));
   return (deviceSecurity ??= privateFileGuard(windowsPrivateFiles(), {
-    requireOwner: "current",
+    requireOwner: "device",
   }));
 }
 const sqliteStore: StorePort = {
