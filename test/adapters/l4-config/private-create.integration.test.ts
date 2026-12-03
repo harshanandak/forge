@@ -303,6 +303,59 @@ test.skipIf(process.platform !== "linux")(
   },
 );
 
+active("leaves a replaced stage entry and reports incomplete cleanup", () => {
+  const { path, create } = fixture();
+  const link = fs.linkSync;
+  let stageEntry: string | undefined;
+  const publish = spyOn(fs, "linkSync").mockImplementation((source, target) => {
+    link(source, target);
+    if (typeof source !== "string") throw new Error("Expected a stage path");
+    fs.unlinkSync(source);
+    fs.writeFileSync(source, other, { flag: "wx", mode: 0o600 });
+    stageEntry = source;
+  });
+  try {
+    expect(() => create().release()).toThrow(
+      expect.objectContaining({
+        reasonId: "private-create-cleanup-incomplete",
+      }),
+    );
+    expect(fs.existsSync(path)).toBe(false);
+    expect(fs.readFileSync(stageEntry!).equals(other)).toBe(true);
+  } finally {
+    publish.mockRestore();
+  }
+});
+
+active("preserves a same-size output rewrite during automatic rollback", () => {
+  const { path, create } = fixture();
+  const unlink = fs.unlinkSync;
+  let rewritten = false;
+  const removal = spyOn(fs, "unlinkSync").mockImplementation((entry) => {
+    if (
+      typeof entry === "string" &&
+      basename(entry) === "entry" &&
+      !rewritten
+    ) {
+      fs.writeFileSync(path, other);
+      rewritten = true;
+      throw new Error("Injected stage cleanup failure after rewrite");
+    }
+    unlink(entry);
+  });
+  try {
+    expect(() => create().release()).toThrow(
+      expect.objectContaining({
+        reasonId: "private-create-cleanup-incomplete",
+      }),
+    );
+    expect(rewritten).toBe(true);
+    expect(fs.readFileSync(path).equals(other)).toBe(true);
+  } finally {
+    removal.mockRestore();
+  }
+});
+
 test.skipIf(process.platform !== "win32")(
   "rolls back publication and retries cleanup after the first staging unlink fails",
   () => {
@@ -328,3 +381,28 @@ test.skipIf(process.platform !== "win32")(
     }
   },
 );
+
+active("reports a staging entry that cannot be removed", () => {
+  const { root, path, create } = fixture();
+  const unlink = fs.unlinkSync;
+  const removal = spyOn(fs, "unlinkSync").mockImplementation((entry) => {
+    if (typeof entry === "string" && basename(entry) === "entry")
+      throw new Error("Injected persistent stage cleanup failure");
+    unlink(entry);
+  });
+  try {
+    expect(() => create().release()).toThrow(
+      expect.objectContaining({
+        reasonId: "private-create-cleanup-incomplete",
+      }),
+    );
+    expect(fs.existsSync(path)).toBe(false);
+    const [stage] = fs.readdirSync(root);
+    expect(stage).toStartWith(".private-");
+    expect(fs.readFileSync(join(root, stage!, "entry")).equals(first)).toBe(
+      true,
+    );
+  } finally {
+    removal.mockRestore();
+  }
+});
