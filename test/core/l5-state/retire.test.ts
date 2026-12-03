@@ -270,9 +270,9 @@ test("restore rejects payloads on a covered retirement deletion event", async ()
     retire(source.owner);
     expect(source.owner.checkpoint()).toBe(2);
     expect(source.owner.compact(1, 0, 0)).toBe(1);
-    expect(source.db.get("SELECT sequence FROM state_events")?.sequence).toBe(
-      2,
-    );
+    expect(
+      Number(source.db.get("SELECT sequence FROM state_events")?.sequence),
+    ).toBe(2);
     source.db.run(
       "UPDATE state_events SET body=json_set(body,'$.data',?) WHERE namespace=? AND json_extract(body,'$.type')=?",
       ["retained payload", ns, `${ns}:record.deleted@1`],
