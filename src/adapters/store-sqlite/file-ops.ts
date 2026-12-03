@@ -18,8 +18,7 @@ import {
   writeSync,
 } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { dirname, join, resolve } from "node:path";
-import { resolveIn } from "../fs/index.ts";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { PrivateFileGuard } from "./private-files.ts";
 
 export interface DirectorySyncPort {
@@ -295,7 +294,24 @@ function fileIdentity(file: { dev: bigint; ino: bigint }): string {
 export function authorityFile(root: string): AuthorityFile {
   const sharedRoot = realpathSync.native(root);
   const name = ".forge/authority.lock";
-  const locate = () => resolveIn(sharedRoot, name, "refuse");
+  const directory = join(sharedRoot, ".forge");
+  const locate = () => {
+    let parent: string;
+    try {
+      parent = realpathSync.native(directory);
+    } catch (error) {
+      if (
+        (error as NodeJS.ErrnoException).code !== "ENOENT" ||
+        lstatSync(directory, { throwIfNoEntry: false })
+      )
+        throw error;
+      parent = directory;
+    }
+    const offset = relative(sharedRoot, parent);
+    if (isAbsolute(offset) || offset === ".." || offset.startsWith(".." + sep))
+      throw new Error("Authority directory leaves the shared checkout");
+    return join(parent, "authority.lock");
+  };
   const path = locate();
   const identity = () => {
     const file = lstatSync(path, { bigint: true, throwIfNoEntry: false });

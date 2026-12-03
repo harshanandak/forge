@@ -137,6 +137,7 @@ for (const mode of ["graceful", "killed"]) {
         let result = probe(root, node, built);
         while (
           mode === "killed" &&
+          process.platform === "win32" &&
           result === "busy" &&
           performance.now() < deadline
         )
