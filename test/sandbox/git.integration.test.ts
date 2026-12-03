@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import {
   appendFileSync,
+  chmodSync,
   existsSync,
   mkdirSync,
   readFileSync,
@@ -135,6 +136,29 @@ linux(
     writeFileSync(backlink, original);
     writeFileSync(join(worktree, "commondir"), box.dir + "\n");
     expect(inspect(box, sibling)).toEqual(unrelated);
+  },
+  30_000,
+);
+
+linux(
+  "Git inspection refuses untrusted paths to linked worktree common metadata",
+  () => {
+    const box = cloneFixture();
+    const sibling = join(box.dir, "linked");
+    box.git(box.repo, "worktree", "add", "--detach", sibling);
+    expect(inspect(box, sibling)).toEqual([]);
+    const gitDir = join(box.common, "worktrees", "linked");
+    const writable = join(gitDir, "writable");
+    mkdirSync(writable);
+    chmodSync(writable, 0o777);
+    writeFileSync(join(gitDir, "commondir"), "writable/../../..\n");
+    appendFileSync(
+      join(box.common, "config"),
+      "[user]\n email = fixture@example.test\n",
+    );
+    expect(inspect(box, sibling)).toEqual([
+      { kind: "git:UNINSPECTABLE", path: "[checkout]", count: 1 },
+    ]);
   },
   30_000,
 );

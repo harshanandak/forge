@@ -3,6 +3,7 @@ import {
   chmodSync,
   chownSync,
   existsSync,
+  mkdirSync,
   readFileSync,
   readdirSync,
   renameSync,
@@ -123,6 +124,23 @@ linux("seal accepts a guarded checkout with separate Git metadata", () => {
   writeFileSync(box.common, "gitdir: " + metadata + "\n");
   expect(seal(box)).toEqual({ status: 0, output: { ok: true, sealed: true } });
   expect(readdirSync(box.home)).toEqual([]);
+});
+
+linux("seal refuses external Git stores with untrusted path components", () => {
+  const box = cloneFixture();
+  const parent = join(box.dir, "external");
+  mkdirSync(parent);
+  const metadata = join(parent, "metadata");
+  renameSync(box.common, metadata);
+  const invoked = recordProbe(box);
+  const alias = join(box.dir, "alias");
+  symlinkSync(parent, alias);
+  writeFileSync(box.common, "gitdir: " + join(alias, "metadata") + "\n");
+  refusal(box, "git:UNINSPECTABLE", "[checkout]");
+  writeFileSync(box.common, "gitdir: " + metadata + "\n");
+  chmodSync(parent, 0o777);
+  refusal(box, "git:UNINSPECTABLE", "[checkout]");
+  expect(existsSync(invoked)).toBe(false);
 });
 
 linux(
@@ -300,19 +318,44 @@ linux(
   "seal refuses persistent credential variable names without printing values",
   () => {
     const box = cloneFixture();
-    const boot = join(box.dir, "persistent-environment");
-    writeFileSync(boot, "LANG=C\n");
+    const files = [
+      "/etc/environment",
+      "/etc/profile.d/fixture.sh",
+      "/etc/bash.bashrc",
+    ];
+    const etc = join(box.dir, "etc");
+    mkdirSync(join(etc, "profile.d"), { recursive: true });
+    for (const file of files) writeFileSync(join(box.dir, file), "LANG=C\n");
     const invoked = recordProbe(box);
     const setup =
       shim +
-      `const boot=${JSON.stringify(boot)}; const at=p=>p==="/etc/environment"?boot:p;
-    const lstat=fs.lstatSync; fs.lstatSync=(p,...args)=>{const stat=lstat(at(p),...args);if(p==="/etc/environment")stat.uid=0;return stat;};
+      `const files=new Set(${JSON.stringify([...files, "/etc/profile.d"])}); const at=p=>files.has(p)?${JSON.stringify(box.dir)}+p:p;
+    const lstat=fs.lstatSync; fs.lstatSync=(p,...args)=>{const stat=lstat(at(p),...args);if(files.has(p))stat.uid=0;return stat;};
     const open=fs.openSync; fs.openSync=(p,...args)=>open(at(p),...args);
-    const real=fs.realpathSync.native; fs.realpathSync.native=(p,...args)=>p==="/etc/environment"?p:real(p,...args); syncBuiltinESMExports();`;
+    const list=fs.readdirSync; fs.readdirSync=(p,...args)=>list(at(p),...args);
+    const real=fs.realpathSync.native; fs.realpathSync.native=(p,...args)=>files.has(p)?p:real(p,...args); syncBuiltinESMExports();`;
     expect(seal(box, {}, setup).status).toBe(0);
     renameSync(invoked, join(box.bin, "previous-invocation"));
-    writeFileSync(boot, `GH_TOKEN=${marker}\n`);
-    refusal(box, "sandbox:environment", "[persistent environment]", {}, setup);
+    for (const file of files) {
+      const prefix = file === "/etc/environment" ? "" : "export ";
+      writeFileSync(join(box.dir, file), `${prefix}GH_TOKEN=${marker}\n`);
+      refusal(
+        box,
+        "sandbox:environment",
+        "[persistent environment]",
+        {},
+        setup,
+      );
+      writeFileSync(join(box.dir, file), "LANG=C\n");
+    }
+    chmodSync(join(box.dir, "/etc/profile.d/fixture.sh"), 0o666);
+    refusal(
+      box,
+      "sandbox:environment-uninspectable",
+      "[persistent environment]",
+      {},
+      setup,
+    );
     expect(existsSync(invoked)).toBe(false);
   },
 );

@@ -1,11 +1,5 @@
 #!/usr/bin/env node
-import {
-  lchownSync,
-  mkdtempSync,
-  readdirSync,
-  realpathSync,
-  rmSync,
-} from "node:fs";
+import fs from "node:fs";
 import { relative } from "node:path";
 import { checkoutStamp, inspectGit, scanGit } from "./git.mjs";
 import { sandboxUser, scanHomes } from "./homes.mjs";
@@ -21,39 +15,46 @@ UNAVAILABLE UNKNOWN_COMMAND INPUT_INVALID CONTEXT_MISSING`.split(/\s+/),
 );
 const isolated =
   "HOME FORGE_DEVICE_ROOT XDG_CONFIG_HOME XDG_STATE_HOME XDG_CACHE_HOME TMPDIR";
-const refuse = (status, code, detail) => [
-  status,
-  { ok: false, code, ...detail },
+const refuse = (status, code) => [status, { ok: false, code }];
+const blocked = (findings) => [
+  20,
+  { ok: false, code: "SANDBOX_STATE_PRESENT", findings },
 ];
-const blocked = (findings) => refuse(20, "SANDBOX_STATE_PRESENT", { findings });
 const bootToken =
   /(?:^|[;\t ])(?:export[ \t]+)?(?:GH_TOKEN|GITHUB_TOKEN|GH_ENTERPRISE_TOKEN|GITHUB_ENTERPRISE_TOKEN|FORGE_DEVICE_ID)[ \t]*=/m;
+const bootLabel = "[persistent environment]";
 
 function scanBootEnvironment(findings) {
-  const label = "[persistent environment]";
-  const files = ["/etc/environment", "/etc/profile"];
-  for (const root of ["/etc", "/run", "/usr/local/lib", "/usr/lib"]) {
-    const dir = root + "/environment.d";
+  const files = ["/etc/environment", "/etc/profile", "/etc/bash.bashrc"];
+  const dirs = ["/etc", "/run", "/usr/local/lib", "/usr/lib"].map(
+    (root) => root + "/environment.d",
+  );
+  for (const dir of ["/etc/profile.d", ...dirs]) {
     const entry = readPath(dir);
     if (!entry) continue;
     if (!trustedDirectPath(dir, entry, 0))
       throw new Error("Untrusted boot environment");
-    for (const name of readdirSync(dir))
-      if (name.endsWith(".conf")) files.push(dir + "/" + name);
+    for (const name of fs.readdirSync(dir))
+      if (name.endsWith(dir === "/etc/profile.d" ? ".sh" : ".conf"))
+        files.push(dir + "/" + name);
   }
-  for (const file of files) {
-    const entry = readPath(file);
+  for (let file of files) {
+    let entry = readPath(file);
     if (!entry) continue;
-    const target = entry.isSymbolicLink() && realpathSync.native(file);
+    const target = entry.isSymbolicLink() && fs.realpathSync.native(file);
     if (
-      file !== "/etc/environment" &&
-      (target === "/etc/environment" || target === "/dev/null")
+      file.endsWith(".conf") &&
+      ["/etc/environment", "/dev/null"].includes(target)
     )
       continue;
-    if (!trustedDirectPath(file, entry, 0))
+    if (file.startsWith("/etc/profile.d/") && target && entry.uid === 0) {
+      file = fs.readlinkSync(file);
+      entry = absolutePath(file) && readPath(file);
+    }
+    if (!entry?.isFile() || !trustedDirectPath(file, entry, 0))
       throw new Error("Untrusted boot environment");
     if (bootToken.test(readText(file)))
-      recordFinding(findings, "sandbox:environment", label);
+      recordFinding(findings, "sandbox:environment", bootLabel);
   }
 }
 
@@ -73,9 +74,9 @@ function accountGuard(launcher, repo, identity, findings) {
     !/^\.\.(?:\/|$)/.test(relative(repo, root))
   )
     return recordFinding(findings, "guard:UNTRUSTED_SCRATCH", "[launcher]");
-  const temp = mkdtempSync(root + "/forge-sandbox-seal-");
+  const temp = fs.mkdtempSync(root + "/forge-sandbox-seal-");
   try {
-    if (identity) lchownSync(temp, identity.uid, identity.gid);
+    if (identity) fs.lchownSync(temp, identity.uid, identity.gid);
     const result = command(executable, ["accounts", "check", "--json"], {
       ...identity,
       cwd: repo,
@@ -95,7 +96,7 @@ function accountGuard(launcher, repo, identity, findings) {
       return "INVALID_RESPONSE";
     }
   } finally {
-    rmSync(temp, { recursive: true, force: true });
+    fs.rmSync(temp, { recursive: true, force: true });
   }
 }
 
@@ -110,7 +111,11 @@ function seal(manifest) {
   const preflight = () => {
     scanHomes(home, user.home, findings, manifest.skeletonDir);
     scanState(manifest, process.env, findings, "/etc/forge-sandbox/runtime");
-    scanBootEnvironment(findings);
+    try {
+      scanBootEnvironment(findings);
+    } catch {
+      recordFinding(findings, "sandbox:environment-uninspectable", bootLabel);
+    }
   };
   preflight();
   if (findings.length) return blocked(findings);
@@ -136,11 +141,8 @@ function seal(manifest) {
 }
 
 function main([action, flag, path, ...extra]) {
-  if (
-    action !== "seal" ||
-    extra.length ||
-    (flag !== undefined && (flag !== "--manifest" || !path))
-  )
+  const validFlag = flag === undefined || (flag === "--manifest" && path);
+  if (action !== "seal" || extra.length || !validFlag)
     return refuse(40, "SANDBOX_USAGE_INVALID");
   let manifest;
   try {
