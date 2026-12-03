@@ -134,11 +134,11 @@ test("state acquire refuses expiry during queue admission before opening storage
     },
   });
   let now = 0;
-  const acquire = state.acquire.bind(state) as (
+  const acquire: (
     write: boolean,
     signal: AbortSignal | undefined,
     check: () => void,
-  ) => ReturnType<LocalState["acquire"]>;
+  ) => ReturnType<LocalState["acquire"]> = state.acquire.bind(state);
   const pending = acquire(false, undefined, () => {
     if (now >= 10) throw Error("deadline expired");
   });

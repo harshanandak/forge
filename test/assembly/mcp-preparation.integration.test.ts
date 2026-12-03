@@ -258,9 +258,7 @@ test("MCP keeps a cancelled call's slot until its state preparation closes", asy
     )!.value as LocalState["acquire"];
     const acquire = spyOn(LocalState.prototype, "acquire").mockImplementation(
       function (this: LocalState, ...args: Parameters<LocalState["acquire"]>) {
-        const lease = Reflect.apply(nativeAcquire, this, args) as ReturnType<
-          typeof nativeAcquire
-        >;
+        const lease = nativeAcquire.call(this, ...args);
         if (args[0] && ++requests === 8) queued.resolve();
         return lease;
       },

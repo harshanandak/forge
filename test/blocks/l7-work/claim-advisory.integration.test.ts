@@ -64,7 +64,7 @@ function claimPreload(mode: string, report: string) {
       return run(file, args, options, platform, config);
     }
   `);
-  const fsAdapter = built("adapters/fs/index");
+  const fsAdapter = built("adapters/fs/clone-files");
   const cleanupFault = dataModule(`
     export * from ${JSON.stringify(fsAdapter)};
     import { createCloneFilesLease as open } from ${JSON.stringify(fsAdapter)};
