@@ -5,7 +5,7 @@ import {
   fsyncSync,
   fstatSync,
   linkSync,
-  lstatSync,
+  lstatSync as inspectAuthorityPath,
   mkdirSync,
   openSync,
   readdirSync,
@@ -303,7 +303,7 @@ export function authorityFile(root: string): AuthorityFile {
     } catch (error) {
       if (
         (error as NodeJS.ErrnoException).code !== "ENOENT" ||
-        lstatSync(directory, { throwIfNoEntry: false })
+        inspectAuthorityPath(directory, { throwIfNoEntry: false })
       )
         throw error;
       parent = directory;
@@ -315,7 +315,10 @@ export function authorityFile(root: string): AuthorityFile {
   };
   const path = locate();
   const identity = () => {
-    const file = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+    const file = inspectAuthorityPath(path, {
+      bigint: true,
+      throwIfNoEntry: false,
+    });
     if (!file) return;
     if (!file.isFile() || file.nlink !== 1n || file.size !== 0n)
       throw new Error("Invalid authority lock file");
@@ -324,7 +327,7 @@ export function authorityFile(root: string): AuthorityFile {
   return {
     path,
     key: join(sharedRoot, name),
-    probePath: lstatSync(dirname(path), { throwIfNoEntry: false })
+    probePath: inspectAuthorityPath(dirname(path), { throwIfNoEntry: false })
       ? dirname(path)
       : sharedRoot,
     identity,
