@@ -211,6 +211,7 @@ export async function openDeviceRecordStore(
     typeof prepareWindowsDevicePath | undefined = process.platform === "win32"
     ? prepareWindowsDevicePath
     : undefined,
+  hooks: RestoreHooks = {},
 ): Promise<Awaited<ReturnType<StorePort["open"]>> | undefined> {
   const failure = {
     ok: false,
@@ -245,7 +246,7 @@ export async function openDeviceRecordStore(
       security ??= getSecurity();
       const result = await createSqliteStore(
         dirname(records),
-        security ? { security } : {},
+        security ? { ...hooks, security } : hooks,
         true,
       ).open({ path: records, readOnly });
       return result.ok ? result : failure;
