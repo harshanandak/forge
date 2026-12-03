@@ -14,6 +14,7 @@ import {
 } from "../../hub/src/contract/mcp.ts";
 import work from "../../src/blocks/work/forge.block.json" with { type: "json" };
 import { validateBlockManifest } from "../../src/generated/validators.ts";
+import { firstPartyBlocks } from "../../src/assembly/first-party.ts";
 import { createAssembly } from "../../src/assembly/index.ts";
 import cloud from "../../src/blocks/cloud/forge.block.json" with { type: "json" };
 import {
@@ -117,7 +118,7 @@ function blockOperation(
     declaredOp: entry.declaredOp ?? entry.op,
     cli: `forge ${cliWords(cliOperation(entry))!.join(" ")}`,
     mcp:
-      blockId === "forge/project"
+      blockId !== "forge/core" && !Object.hasOwn(firstPartyBlocks, blockId)
         ? { exposure: "not-applicable" }
         : isAgentCallable(entry.declaration)
           ? {
