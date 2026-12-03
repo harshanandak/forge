@@ -11,6 +11,8 @@ const all = { ...acl, comment_guard: true };
 test.each([
   ["src/index.ts", none],
   ["docs/src/adapters/process/help.md", none],
+  ["new-platform/windows-spawn.ts", windows],
+  ["new-root-input.txt", windows],
   ["src/adapters/processors/index.ts", none],
   ["hub/src/core/protection.ts", none],
   ["tools/ci-archive/check.ts", none],
@@ -38,6 +40,9 @@ test.each([
   ["hub/test/core/protect-windows-reference.ts", acl],
   ["hub/test/core/windows-security-native.test.ts", acl],
   ["hub/test/installed-protect.fixture.ts", acl],
+  ["hub/test/koffi-package.fixture.ts", acl],
+  ["hub/test/koffi-load.fixture.ts", acl],
+  ["hub/test/koffi-deadline.fixture.ts", acl],
   ["hub/bin/windows-security-helper.mjs", acl],
   ["tools/checks/no-comments.ts", comment],
   ["tools/git-executable.ts", comment],
@@ -64,4 +69,10 @@ test("Windows proof flags accumulate across paths in either order", () => {
   expect(windowsRisk(paths, guards)).toEqual(all);
   expect(windowsRisk(paths.toReversed(), guards)).toEqual(all);
   expect(windowsRisk([], guards)).toEqual(none);
+}, 1_000);
+
+test("docs changes do not hide a new top-level input", () => {
+  expect(
+    windowsRisk(["docs/ci.md", "new-platform/windows-spawn.ts"], guards),
+  ).toEqual(windows);
 }, 1_000);
