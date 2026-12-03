@@ -83,6 +83,7 @@ async function inspection(recovery, own) {
       ...(await load("assembly/state.js")),
       ...(await load("assembly/levels.js")),
       connect: await loadBinding(),
+      privateDirectory: privateStoreParent,
     },
     recovery,
     own,

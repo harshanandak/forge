@@ -24,6 +24,7 @@ type Api = Pick<typeof import("../../../src/assembly/state.ts"), "LocalState"> &
     "verifyProjectOwner"
   > & {
     connect: Connect;
+    privateDirectory(path: string): void | Promise<void>;
   };
 
 const ownId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -54,6 +55,7 @@ export async function withRecoveryStore(
   try {
     mkdirSync(join(checkout, ".forge"));
     if (nested) mkdirSync(dirname(target), { recursive: true });
+    await api.privateDirectory(dirname(target));
     writeFileSync(
       join(checkout, ".forge/project.json"),
       JSON.stringify({ schema: 1, id: ownId }),
@@ -69,8 +71,15 @@ export async function withRecoveryStore(
         actor,
         { expectRevision: 0 },
       );
-      for (const [i, value] of payloads.entries())
-        owner.put(ns, String(i), value, actor, { expectRevision: 0 });
+      owner.putMany(
+        ns,
+        payloads.map((value, i) => ({
+          key: String(i),
+          value,
+          expectRevision: 0,
+        })),
+        actor,
+      );
     } finally {
       await seed.close();
     }
@@ -164,12 +173,14 @@ export async function inspectRecoveryStore(
     }
     assert.equal(existsSync(`${target}-${recovery}`), false);
     const reader = api.connect(target, true);
+    const statement = reader.prepare("PRAGMA journal_mode");
     try {
       assert.deepEqual(
-        { ...(reader.prepare("PRAGMA journal_mode").get() as object) },
+        { ...(statement.get() as object) },
         { journal_mode: "delete" },
       );
     } finally {
+      statement.finalize?.();
       reader.close();
     }
   });

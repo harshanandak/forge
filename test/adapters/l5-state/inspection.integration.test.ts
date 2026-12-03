@@ -4,6 +4,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -28,7 +29,19 @@ import {
 import { ForgeFailure } from "../../../src/contract/failure.ts";
 import { NewerStoreError } from "../../../src/core/state/migrations.ts";
 
-const api = { LocalState, verifyProjectOwner, connect: await loadBinding() };
+import { privateFileGuard } from "../../../src/adapters/store-sqlite/private-files.ts";
+import { windowsPrivateFiles } from "../../../src/adapters/process/windows-acl.ts";
+
+const security =
+  process.platform === "win32"
+    ? privateFileGuard(windowsPrivateFiles())
+    : undefined;
+const api = {
+  LocalState,
+  verifyProjectOwner,
+  connect: await loadBinding(),
+  privateDirectory: (path: string) => security?.directory(path),
+};
 
 for (const [label, recovery, own] of [
   [
@@ -170,12 +183,16 @@ for (const phase of ["copy", "authority"] as const)
       expect(readFileSync(path)).not.toEqual(before);
       expect(result.ok).toBe(false);
       if (!result.ok) expect(result.unavailable.reason).toContain("changed");
+      renameSync(path, path + ".released");
+      renameSync(path + ".released", path);
       const reader = api.connect(path, true);
+      const statement = reader.prepare("PRAGMA journal_mode");
       try {
-        expect(reader.prepare("PRAGMA journal_mode").get()).toMatchObject({
+        expect(statement.get()).toMatchObject({
           journal_mode: "wal",
         });
       } finally {
+        statement.finalize?.();
         reader.close();
       }
     } finally {
