@@ -1,0 +1,147 @@
+import { expect, test } from "bun:test";
+import { randomUUID } from "node:crypto";
+import {
+  RestoreConsistencyFailure,
+  type StateOwner,
+} from "../../../src/core/state/index.ts";
+import { actor, fixture, ns as unrelated } from "./retention.fixture.ts";
+
+const ns = "~builtin/forge-report-sharing-v1";
+const tombstoneType = `${ns}:record.retired@1`;
+
+function retire(owner: StateOwner, namespace = ns) {
+  return (
+    owner as StateOwner & {
+      retireNamespace?: (namespace: string, actor: typeof actor) => void;
+    }
+  ).retireNamespace!(namespace, actor);
+}
+
+async function store() {
+  const result = await fixture();
+  result.owner.initialize();
+  return result;
+}
+
+test("retirement erases historical values, keeps unrelated events, and restores", async () => {
+  const { owner, db, close } = await store();
+  const target = await store();
+  try {
+    const marker = randomUUID();
+    for (let revision = 0; revision < 5; revision++) {
+      owner.put(ns, "deleted", { marker }, actor, { expectRevision: revision });
+      owner.put(ns, "live", { marker }, actor, { expectRevision: revision });
+      owner.put(unrelated, "key", { retired: true }, actor, {
+        expectRevision: revision,
+      });
+    }
+    owner.delete(ns, "deleted", actor, { expectRevision: 5 });
+    const unrelatedEvents = () =>
+      db.all("SELECT * FROM state_events WHERE namespace=? ORDER BY sequence", [
+        unrelated,
+      ]);
+    const persistedMarker = () =>
+      db.get(
+        "SELECT 1 FROM state_events WHERE instr(body,?) UNION ALL SELECT 1 FROM state_records WHERE instr(body,?) LIMIT 1",
+        [marker, marker],
+      );
+    const before = unrelatedEvents();
+    expect(owner.get(ns, "deleted")).toBeUndefined();
+    expect(
+      db.get("SELECT count(*) AS n FROM state_events WHERE instr(body,?)", [
+        marker,
+      ])?.n,
+    ).toBe(10);
+
+    retire(owner);
+
+    expect(persistedMarker()).toBeUndefined();
+    expect(owner.get(ns, "live")).toBeUndefined();
+    const events = owner.events(ns);
+    expect(
+      events
+        .filter((event) => event.type === tombstoneType)
+        .map((event) => event.data),
+    ).toEqual(Array.from({ length: 10 }, () => ({ retired: true })));
+    expect(events.at(-1)?.type).toBe(`${ns}:record.deleted@1`);
+    expect(unrelatedEvents()).toEqual(before);
+    const snapshot = owner.export();
+    retire(owner);
+    expect(owner.export()).toEqual(snapshot);
+    expect(() =>
+      owner.put(ns, "live", true, actor, { expectRevision: 0 }),
+    ).toThrow(/retired/i);
+    target.owner.restore(snapshot);
+    expect(target.owner.events(ns)).toEqual(events);
+    expect(target.owner.get(unrelated, "key")?.value).toEqual({
+      retired: true,
+    });
+  } finally {
+    await target.close();
+    await close();
+  }
+});
+
+test.each([
+  ["tombstone outside the ledger", "DELETE FROM state_retired", "state_events"],
+  [
+    "ledger row without events",
+    "INSERT INTO state_retired VALUES ('forge/absent',1,'1970-01-01T00:00:01.000Z')",
+    "state_retired",
+  ],
+  [
+    "live record under the ledger",
+    "INSERT INTO state_records SELECT '~builtin/forge-report-sharing-v1',key,revision,json_set(body,'$.namespace','~builtin/forge-report-sharing-v1') FROM state_records WHERE namespace='forge/test'",
+    "state_records",
+  ],
+])("restore rejects a %s", async (_name, sql, table) => {
+  const source = await store();
+  const target = await store();
+  try {
+    source.owner.put(ns, "retired", true, actor, { expectRevision: 0 });
+    source.owner.put(unrelated, "unrelated", true, actor, {
+      expectRevision: 0,
+    });
+    retire(source.owner);
+    source.db.run(sql);
+    const before = target.owner.export();
+    expect(() => target.owner.restore(source.owner.export())).toThrow(
+      RestoreConsistencyFailure,
+    );
+    expect(() => target.owner.restore(source.owner.export())).toThrow(
+      new RegExp(`Inconsistent imported ${table}`),
+    );
+    expect(target.owner.export()).toEqual(before);
+  } finally {
+    await target.close();
+    await source.close();
+  }
+});
+
+test.each(["receipt", "lease", "checkpoint"])(
+  "retirement refuses %s coverage without changing the store",
+  async (guard) => {
+    const { owner, close } = await store();
+    try {
+      owner.put(ns, "key", true, actor, {
+        expectRevision: 0,
+        ...(guard === "receipt" ? { requestId: "request" } : {}),
+      });
+      if (guard === "lease") {
+        const holder = { actor, session: { id: "retire-test" } };
+        const lease = owner.acquire(ns, "subject", holder, 100, "claim");
+        owner.release(ns, {
+          subject: "subject",
+          holder,
+          generation: lease.generation,
+        });
+      }
+      if (guard === "checkpoint") owner.checkpoint();
+      const before = owner.export();
+      expect(() => retire(owner)).toThrow(new RegExp(guard));
+      expect(owner.export()).toEqual(before);
+    } finally {
+      await close();
+    }
+  },
+);
