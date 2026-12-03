@@ -197,7 +197,19 @@ linux("seal refuses Git replacement refs even when they are packed", () => {
   const box = cloneFixture();
   recordProbe(box);
   const head = box.git(box.repo, "rev-parse", "HEAD");
-  box.git(box.repo, "update-ref", "refs/replace/" + head, head);
+  const tree = box.git(box.repo, "rev-parse", "HEAD^{tree}");
+  const replacement = box.git(
+    box.repo,
+    "-c",
+    "user.name=Test",
+    "-c",
+    "user.email=test@example.test",
+    "commit-tree",
+    tree,
+    "-m",
+    "Replacement fixture",
+  );
+  box.git(box.repo, "update-ref", "refs/replace/" + head, replacement);
   box.git(box.repo, "pack-refs", "--all");
   refusal(box, "git:replace-refs", "[checkout]");
 });
