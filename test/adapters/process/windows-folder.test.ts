@@ -96,5 +96,15 @@ test("directory inspection preserves its original error when close also throws",
   f.api.close = () => {
     throw new Error("cleanup");
   };
-  expect(() => inspectWindowsDirectory("C:\\folder", f.api)).toThrow("owner");
+  try {
+    inspectWindowsDirectory("C:\\folder", f.api);
+  } catch (error) {
+    expect(error).toMatchObject({
+      code: "PRIVATE_FILES_UNAVAILABLE",
+      cause: expect.objectContaining({ message: "owner" }),
+      cleanupFailure: expect.objectContaining({ message: "cleanup" }),
+    });
+    return;
+  }
+  throw new Error("Expected typed inspection failure");
 });
