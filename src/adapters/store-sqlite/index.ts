@@ -327,7 +327,6 @@ export async function loadBinding(): Promise<
 > {
   let connect: (path: string, readOnly: boolean) => Binding;
   if ("Bun" in globalThis) {
-    // A variable specifier keeps the Node-only declaration build independent of Bun types.
     const specifier = "bun:sqlite";
     const runtime = (await import(specifier)) as {
       Database: new (
