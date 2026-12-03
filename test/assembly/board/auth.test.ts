@@ -129,3 +129,39 @@ test.skipIf(process.platform !== "linux")(
     }),
   5_000,
 );
+
+test.skipIf(process.platform !== "linux")(
+  "Bearer-shaped legacy metadata cannot be returned or copied into revocation events",
+  () =>
+    fixture((state) => {
+      const project = randomUUID();
+      const tokens = boardTokens(state, project, () => epoch);
+      const token = `fbt_${"a".repeat(43)}`;
+      const hash = createHash("sha256").update(token).digest("hex");
+      for (const field of ["name", "principal"]) {
+        const id = randomUUID();
+        const key = `token/${project}/${id}`;
+        state.put(
+          namespace,
+          key,
+          {
+            id,
+            name: "builder",
+            principal: "forge:agent:builder",
+            kind: "agent",
+            expiresAt: new Date(epoch + day).toISOString(),
+            revoked: false,
+            hash,
+            [field]: `copy.${token}.copy`,
+          },
+          writer,
+          { expectRevision: 0 },
+        );
+        expect(JSON.stringify(tokens.list()).includes(token)).toBe(false);
+        expect(tokens.authenticate(`Bearer ${token}`) === undefined).toBe(true);
+        expect(tokens.revoke(id, writer)).toBe(false);
+        expect(state.get(namespace, key)?.revision).toBe(1);
+      }
+    }),
+  5_000,
+);

@@ -156,7 +156,15 @@ test.skipIf(process.platform !== "linux")(
   () =>
     fixture(({ cli, root }) => {
       const bare = "a".repeat(43);
-      for (const name of [bare, `fbt_${bare}`]) {
+      const token = `fbt_${bare}`;
+      for (const name of [
+        bare,
+        token,
+        `${token}-copy`,
+        `copy-${token}`,
+        `a${token}z`,
+        `copy.${token}.copy`,
+      ]) {
         const response = cli(
           "create",
           "--name",
@@ -166,7 +174,8 @@ test.skipIf(process.platform !== "linux")(
           "--out",
           "token",
         );
-        expect((response.stdout + response.stderr).includes(name)).toBe(false);
+        const output = response.stdout + response.stderr;
+        expect(output.includes(name) || output.includes(bare)).toBe(false);
         expect(JSON.parse(response.stdout)).toMatchObject({
           ok: false,
           error: { code: "INPUT_INVALID" },
