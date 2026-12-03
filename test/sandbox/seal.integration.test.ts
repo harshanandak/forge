@@ -263,6 +263,34 @@ linux("seal refuses submodule markers in the tree and Git metadata", () => {
   }
 });
 
+linux("seal refuses a committed gitlink without submodule metadata", () => {
+  const box = cloneFixture();
+  const invoked = recordProbe(box);
+  const target = box.git(box.repo, "rev-parse", "HEAD");
+  box.git(
+    box.repo,
+    "update-index",
+    "--add",
+    "--cacheinfo",
+    "160000," + target + ",nested",
+  );
+  box.git(
+    box.repo,
+    "-c",
+    "user.name=Test",
+    "-c",
+    "user.email=test@example.test",
+    "commit",
+    "-m",
+    "Gitlink fixture",
+  );
+  mkdirSync(join(box.repo, "nested"));
+  box.manifest.repo.commit = box.git(box.repo, "rev-parse", "HEAD");
+  writeFileSync(box.manifestPath, JSON.stringify(box.manifest));
+  refusal(box, "git:submodules", "[checkout]");
+  expect(existsSync(invoked)).toBe(false);
+});
+
 linux(
   "seal refuses a dangling checkout symlink in boot and image modes",
   () => {
