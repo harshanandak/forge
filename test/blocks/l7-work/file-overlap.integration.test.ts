@@ -947,17 +947,28 @@ test("a failed holder read marks the successful claim incomplete", async () => {
 }, 30_000);
 
 test("advisory authority reads do not repeat prefix discovery per issue", async () => {
+  const started = performance.now();
+  const mark = (phase: string) =>
+    console.info(
+      `forge-2357 ${phase}: ${Math.round(performance.now() - started)}ms elapsed`,
+    );
   await project(async ({ good }, repo, root) => {
-    for (let i = 0; i < 64; i++) await good("issue.create", planned);
+    mark("fixture ready");
+    for (let i = 0; i < 64; i++) {
+      await good("issue.create", planned);
+      if ((i + 1) % 16 === 0) mark(`seeded ${i + 1} issues`);
+    }
     const { reply, calls } = observedCli(root, repo, [
       "issue",
       "claim",
       "sample-64",
     ]);
+    mark(`claim completed (${calls.length} process calls)`);
     expect(reply.ok).toBe(true);
     expect(
       calls.filter((args) => args.includes("remote.origin.url")),
     ).toHaveLength(1);
     expect(calls.length).toBeLessThanOrEqual(65);
   });
+  mark("fixture closed");
 }, 30_000);
