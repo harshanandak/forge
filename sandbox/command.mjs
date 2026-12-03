@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 const limit = 1024 * 1024;
 export const systemEnvironment = Object.freeze({
   PATH: "/usr/local/bin:/usr/bin:/bin",
+  GIT_ATTR_NOSYSTEM: "1",
   GIT_CONFIG_NOSYSTEM: "1",
   GIT_CONFIG_GLOBAL: "/dev/null",
   GIT_OPTIONAL_LOCKS: "0",
