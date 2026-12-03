@@ -2,7 +2,7 @@ import { lstatSync, readdirSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { command } from "./command.mjs";
 import { recordFinding } from "./findings.mjs";
-import { readPath, readText } from "./io.mjs";
+import { readPath, readText, trustedDirectPath } from "./io.mjs";
 import { repoPattern } from "./manifest.mjs";
 
 const MARK = "# forge accounts owned include";
@@ -56,24 +56,27 @@ function allowedSetting(key, value) {
   return /^branch\..+\.merge$/.test(key) && /^refs\/heads\/\S+$/.test(value);
 }
 
-function scanConfig(file, path, required, findings) {
-  if (!readPath(file) && !required) return;
+function scanConfig(store, name, label, findings) {
+  const file = join(store, name);
+  const path = label + "/" + name;
+  if (name === "config.worktree" && !readPath(file)) return;
   const config = readText(file);
+  if (config.includes(MARK))
+    return recordFinding(findings, "forge:account-include", path);
   const result = command(
     "git",
     ["config", "--null", "--no-includes", "--file", "-", "--list"],
     { cwd: "/", input: config },
   );
-  const rows =
-    result.status === 0 ? result.stdout.split("\0").filter(Boolean) : [];
-  if (config.includes(MARK))
-    recordFinding(findings, "forge:account-include", path);
-  else if (
+  if (
     result.status !== 0 ||
-    rows.some((row) => {
-      const at = row.indexOf("\n");
-      return at < 0 || !allowedSetting(row.slice(0, at), row.slice(at + 1));
-    })
+    result.stdout
+      .split("\0")
+      .filter(Boolean)
+      .some((row) => {
+        const at = row.indexOf("\n");
+        return at < 0 || !allowedSetting(row.slice(0, at), row.slice(at + 1));
+      })
   )
     recordFinding(findings, "git:config", path);
 }
@@ -83,72 +86,55 @@ export function scanGit({ gitDir, common }, findings) {
     if (readPath(join(common, file)))
       recordFinding(findings, "forge:account-file", "[git common dir]/" + file);
   }
-  scanConfig(join(common, "config"), "[git common dir]/config", true, findings);
+  scanConfig(common, "config", "[git common dir]", findings);
   const stores = new Set([common, gitDir]);
   const worktrees = join(common, "worktrees");
-  if (readPath(worktrees)) {
-    if (!readPath(worktrees).isDirectory())
-      throw new Error("Invalid Git worktree directory");
-    for (const item of readdirSync(worktrees, { withFileTypes: true })) {
-      if (!item.isDirectory()) throw new Error("Invalid Git worktree entry");
-      stores.add(join(worktrees, item.name));
-    }
+  const siblings = readPath(worktrees);
+  if (siblings && !siblings.isDirectory())
+    throw new Error("Invalid Git worktree directory");
+  for (const item of siblings
+    ? readdirSync(worktrees, { withFileTypes: true })
+    : []) {
+    if (!item.isDirectory()) throw new Error("Invalid Git worktree entry");
+    stores.add(join(worktrees, item.name));
   }
   for (const store of stores) {
     const label = store === common ? "[git common dir]" : "[git worktrees]";
-    scanConfig(
-      join(store, "config.worktree"),
-      label + "/config.worktree",
-      false,
-      findings,
+    const sidecars = readdirSync(store).filter(
+      (name) =>
+        name.startsWith("config") &&
+        !["config", "config.worktree"].includes(name),
     );
+    recordFinding(findings, "git:config-sidecar", label, sidecars.length);
+    scanConfig(store, "config.worktree", label, findings);
   }
 }
 
 export function checkoutStamp(repo, common) {
-  const files = [...new Set([repo, common])];
-  const seen = new Set();
+  const files = new Set([repo, common]);
   const rows = [];
+  const metadata = "dev ino mode uid gid size mtimeNs ctimeNs".split(" ");
   for (const path of files) {
-    if (seen.has(path)) continue;
-    seen.add(path);
     const st = lstatSync(path, { bigint: true });
-    rows.push(
-      [
-        path,
-        st.dev,
-        st.ino,
-        st.mode,
-        st.uid,
-        st.gid,
-        st.size,
-        st.mtimeNs,
-        st.ctimeNs,
-      ].map(String),
-    );
+    rows.push([path, ...metadata.map((key) => String(st[key]))]);
     if (st.isDirectory())
-      files.push(
-        ...readdirSync(path)
-          .sort()
-          .map((name) => join(path, name)),
-      );
+      for (const name of readdirSync(path).sort()) files.add(join(path, name));
   }
   return JSON.stringify(rows);
 }
 
-export function inspectGit(path, identity, findings) {
-  if (!readPath(path)) return undefined;
-  const repo = realpathSync.native(path);
+export function inspectGit(repo, identity, findings) {
+  const entry = readPath(repo);
+  if (!entry) return undefined;
+  if (!entry.isDirectory() || !trustedDirectPath(repo, entry))
+    throw new Error("Untrusted checkout");
   const layout = gitLayout(repo);
   scanGit(layout, findings);
   if (findings.length) return undefined;
 
-  const runAs =
-    process.getuid() === 0 &&
-    identity.uid > 0 &&
-    readPath(repo).uid === identity.uid
-      ? { uid: identity.uid, gid: identity.gid }
-      : undefined;
+  const dropRoot =
+    process.getuid() === 0 && identity.uid > 0 && entry.uid === identity.uid;
+  const runAs = dropRoot ? { uid: identity.uid, gid: identity.gid } : undefined;
   const safe = runAs ? ["-c", "safe.directory=" + repo] : [];
   const result = command(
     "git",
@@ -162,12 +148,10 @@ export function inspectGit(path, identity, findings) {
     { cwd: repo, encoding: "buffer" },
   );
   if (
-    result.status !== 0 ||
-    new TextDecoder("utf-8", { fatal: true }).decode(result.stdout) !==
-      layout.gitDir + "\n" + layout.common + "\n"
-  ) {
-    recordFinding(findings, "git:UNINSPECTABLE", "[checkout]");
-    return undefined;
-  }
-  return { repo, layout, runAs };
+    result.status === 0 &&
+    new TextDecoder("utf-8", { fatal: true }).decode(result.stdout) ===
+      `${layout.gitDir}\n${layout.common}\n`
+  )
+    return { repo, layout, runAs };
+  recordFinding(findings, "git:UNINSPECTABLE", "[checkout]");
 }

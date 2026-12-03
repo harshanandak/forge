@@ -33,6 +33,11 @@ export function trustedPath(path, entry) {
   }
 }
 
+export const trustedDirectPath = (path, entry, owner = entry.uid) =>
+  trusted(entry, owner) &&
+  realpathSync.native(path) === path &&
+  trustedPath(path, entry);
+
 export function readBytes(path, allows) {
   const fd = openSync(
     path,

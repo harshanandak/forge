@@ -115,7 +115,7 @@ linux(
 );
 
 linux(
-  "Git inspection resolves symlinks before parent components and rejects malformed pointers",
+  "Git inspection refuses checkout aliases and malformed pointers",
   () => {
     const box = cloneFixture();
     const actual = join(box.dir, "actual");
@@ -127,9 +127,9 @@ linux(
       join(actual, "repo", ".git", "forge", "accounts.apply.lock"),
       "",
     );
-    expect(
-      inspect(box, box.dir + "/alias/../repo").map(({ path }) => path),
-    ).toContain("[git common dir]/forge/accounts.apply.lock");
+    expect(inspect(box, box.dir + "/alias/../repo")).toEqual([
+      { kind: "git:UNINSPECTABLE", path: "[checkout]", count: 1 },
+    ]);
     mkdirSync(box.repo);
     writeFileSync(
       join(box.repo, ".git"),
@@ -143,16 +143,31 @@ linux(
 );
 
 linux(
-  "checkout metadata detects changes outside Git metadata",
+  "Git inspection refuses config sidecars without reading them",
   () => {
     const box = cloneFixture();
+    for (const name of ["config.lock", "config.worktree.lock", "config.backup"])
+      writeFileSync(join(box.common, name), marker);
+    expect(inspect(box)).toEqual([
+      { kind: "git:config-sidecar", path: "[git common dir]", count: 3 },
+    ]);
+  },
+  30_000,
+);
+
+linux(
+  "checkout metadata detects rewrites in the checkout and external Git directory",
+  () => {
+    const box = cloneFixture();
+    const common = join(box.dir, "external-metadata");
+    renameSync(box.common, common);
     const code =
       'import {checkoutStamp} from "' +
       sandboxUrl +
-      'git.mjs"; import {writeFileSync} from "node:fs"; const [repo,common]=process.argv.slice(1); const before=checkoutStamp(repo,common); writeFileSync(repo+"/new-state","fixture"); if (before===checkoutStamp(repo,common)) process.exit(1);';
+      'git.mjs"; import {writeFileSync} from "node:fs"; const [repo,common]=process.argv.slice(1);' +
+      'for(const file of [repo+"/.forge/config.yaml",common+"/config"]){const before=checkoutStamp(repo,common);writeFileSync(file,"fixture");if(before===checkoutStamp(repo,common))process.exit(1);}';
     expect(
-      box.runNode(["--input-type=module", "-e", code, box.repo, box.common])
-        .status,
+      box.runNode(["--input-type=module", "-e", code, box.repo, common]).status,
     ).toBe(0);
   },
   30_000,

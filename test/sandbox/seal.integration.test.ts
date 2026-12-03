@@ -3,8 +3,10 @@ import {
   chmodSync,
   chownSync,
   existsSync,
+  readFileSync,
   readdirSync,
   renameSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -20,16 +22,32 @@ const launcher = fileURLToPath(
 setDefaultTimeout(30_000);
 afterEach(cleanFixtures);
 
-function builtLauncher(box: ReturnType<typeof fixture>) {
+function builtLauncher(box: ReturnType<typeof fixture>, before = "") {
   writeFileSync(
     join(box.bin, "forge"),
-    '#!/bin/sh\nexec "' + box.node + '" "' + launcher + '" "$@"\n',
+    "#!/bin/sh\n" +
+      before +
+      '\nexec "' +
+      box.node +
+      '" "' +
+      launcher +
+      '" "$@"\n',
     { mode: 0o755 },
   );
 }
 
-function seal(box: ReturnType<typeof fixture>) {
-  const result = box.runNode([cli, "seal", "--manifest", box.manifestPath]);
+function seal(box: ReturnType<typeof fixture>, env = {}, setup = "") {
+  const args = [cli, "seal", "--manifest", box.manifestPath];
+  const result = box.runNode(
+    setup
+      ? [
+          "--import",
+          "data:text/javascript," + encodeURIComponent(setup),
+          ...args,
+        ]
+      : args,
+    env,
+  );
   expect(result.stderr).toBe("");
   expect(result.stdout).not.toContain(marker);
   expect(result.stdout).not.toContain(box.dir);
@@ -42,10 +60,34 @@ function seal(box: ReturnType<typeof fixture>) {
   return { status: result.status, output };
 }
 
-function recordProbe(box: ReturnType<typeof fixture>, extra = "") {
+function refusal(
+  box: ReturnType<typeof fixture>,
+  kind: string,
+  path: string,
+  env = {},
+  setup = "",
+) {
+  expect(seal(box, env, setup)).toEqual({
+    status: 20,
+    output: {
+      ok: false,
+      code: "SANDBOX_STATE_PRESENT",
+      findings: [{ kind, path, count: 1 }],
+    },
+  });
+}
+
+const shim =
+  'import fs from "node:fs"; import {syncBuiltinESMExports} from "node:module";';
+
+function recordProbe(
+  box: ReturnType<typeof fixture>,
+  extra = "",
+  name = "forge",
+) {
   const logged = join(box.bin, "invoked");
   writeFileSync(
-    join(box.bin, "forge"),
+    join(box.bin, name),
     '#!/bin/sh\n: > "' +
       logged +
       '"\n' +
@@ -65,7 +107,10 @@ linux(
       output: { ok: true, sealed: true },
     });
     writeFileSync(box.manifestPath, "{}");
-    expect(seal(box).status).toBe(40);
+    expect(seal(box)).toEqual({
+      status: 40,
+      output: { ok: false, code: "SANDBOX_MANIFEST_INVALID" },
+    });
   },
 );
 
@@ -86,9 +131,7 @@ linux(
     const box = cloneFixture();
     const invoked = recordProbe(box);
     box.git(box.repo, "config", "include.path", "outside");
-    expect(seal(box).output.findings).toEqual([
-      { kind: "git:config", path: "[git common dir]/config", count: 1 },
-    ]);
+    refusal(box, "git:config", "[git common dir]/config");
     expect(existsSync(invoked)).toBe(false);
   },
 );
@@ -98,42 +141,48 @@ linux(
   () => {
     const box = cloneFixture();
     const invoked = recordProbe(box, ": > unexpected-file");
-    expect(seal(box).output.findings).toEqual([
-      { kind: "guard:CHECKOUT_CHANGED", path: "[checkout]", count: 1 },
-    ]);
+    refusal(box, "guard:CHECKOUT_CHANGED", "[checkout]");
     expect(existsSync(invoked)).toBe(true);
   },
 );
 
-linux(
-  "seal suppresses arbitrary launcher errors and requires an unbound refusal",
-  () => {
-    const box = cloneFixture();
-    for (const reply of [
-      '{"ok":true}',
+linux("seal suppresses launcher output and requires an unbound refusal", () => {
+  const box = cloneFixture();
+  const probe = join(box.bin, "forge");
+  for (const [reply, status, kind] of [
+    ['{"ok":true,"error":{"code":"ACCOUNT_UNBOUND"}}', 1, "UNEXPECTED_RESULT"],
+    ['{"ok":false,"error":{"code":"ACCOUNT_UNBOUND"}}', 0, "UNEXPECTED_RESULT"],
+    [
       '{"ok":false,"error":{"code":"PRIVATE_FIXTURE_CODE"}}',
-    ]) {
-      writeFileSync(
-        join(box.bin, "forge"),
-        "#!/bin/sh\nprintf '%s\\n' '" +
-          marker +
-          "' >&2\nprintf '%s\\n' '" +
-          reply +
-          "'\nexit 1\n",
-        { mode: 0o755 },
-      );
-      expect(seal(box).output.findings).toEqual([
-        { kind: "guard:UNEXPECTED_RESULT", path: "[checkout]", count: 1 },
-      ]);
-    }
-  },
-);
+      1,
+      "UNEXPECTED_RESULT",
+    ],
+    [marker, 1, "INVALID_RESPONSE"],
+  ]) {
+    writeFileSync(
+      probe,
+      `#!/bin/sh\nprintf '%s\\n' '${marker}' >&2\nprintf '%s\\n' '${reply}'\nexit ${status}\n`,
+      { mode: 0o755 },
+    );
+    refusal(box, "guard:" + kind, "[checkout]");
+  }
+  writeFileSync(probe, "#!/missing-fixture-interpreter\n", { mode: 0o755 });
+  refusal(box, "guard:UNAVAILABLE", "[checkout]");
+  writeFileSync(probe, "#!/bin/sh\nkill -TERM $$\n", { mode: 0o755 });
+  refusal(box, "guard:UNAVAILABLE", "[checkout]");
+});
 
 test.skipIf(process.platform !== "linux" || process.getuid?.() !== 0)(
   "a root builder can seal a checkout owned by the manifest user",
   () => {
     const box = cloneFixture();
-    builtLauncher(box);
+    const invocation = join(box.dir, "effective-identity");
+    writeFileSync(invocation, "");
+    chmodSync(invocation, 0o666);
+    builtLauncher(
+      box,
+      `{ id -u; id -g; printf '%s\\n' "$@"; } > '${invocation}'`,
+    );
     chmodSync(box.dir, 0o755);
     chmodSync(box.bin, 0o755);
     chmodSync(join(box.bin, "forge"), 0o755);
@@ -147,6 +196,13 @@ test.skipIf(process.platform !== "linux" || process.getuid?.() !== 0)(
       status: 0,
       output: { ok: true, sealed: true },
     });
+    expect(readFileSync(invocation, "utf8").trim().split("\n")).toEqual([
+      "65534",
+      "65534",
+      "accounts",
+      "check",
+      "--json",
+    ]);
   },
 );
 
@@ -155,8 +211,135 @@ linux("seal refuses changed startup files before running the launcher", () => {
   writeFileSync(join(box.skeleton, ".profile"), "export LANG=C\n");
   writeFileSync(join(box.home, ".profile"), "export GH_TOKEN=" + marker + "\n");
   const invoked = recordProbe(box);
-  expect(seal(box).output.findings).toEqual([
-    { kind: "sandbox:state", path: "[home]", count: 1 },
-  ]);
+  refusal(box, "sandbox:state", "[home]");
   expect(existsSync(invoked)).toBe(false);
 });
+
+linux("seal refuses launcher aliases and writable launcher ancestors", () => {
+  const box = cloneFixture();
+  const invoked = recordProbe(box, "", "real-forge");
+  const probe = join(box.bin, "forge");
+  symlinkSync("real-forge", probe);
+  refusal(box, "guard:UNTRUSTED_LAUNCHER", "[launcher]");
+  expect(existsSync(invoked)).toBe(false);
+  renameSync(probe, join(box.bin, "old-alias"));
+  recordProbe(box);
+  chmodSync(box.bin, 0o777);
+  try {
+    refusal(box, "guard:UNTRUSTED_LAUNCHER", "[launcher]");
+    expect(existsSync(invoked)).toBe(false);
+  } finally {
+    chmodSync(box.bin, 0o755);
+  }
+});
+
+linux(
+  "seal refuses checkout aliases and other-writable checkout directories",
+  () => {
+    const box = cloneFixture();
+    const invoked = recordProbe(box);
+    const alias = join(box.dir, "alias");
+    symlinkSync(box.repo, alias);
+    box.manifest.repo.dir = alias;
+    writeFileSync(box.manifestPath, JSON.stringify(box.manifest));
+    refusal(box, "git:UNINSPECTABLE", "[checkout]");
+    expect(existsSync(invoked)).toBe(false);
+    box.manifest.repo.dir = box.repo;
+    writeFileSync(box.manifestPath, JSON.stringify(box.manifest));
+    chmodSync(box.repo, 0o777);
+    try {
+      refusal(box, "git:UNINSPECTABLE", "[checkout]");
+      expect(existsSync(invoked)).toBe(false);
+    } finally {
+      chmodSync(box.repo, 0o755);
+    }
+  },
+);
+
+linux(
+  "seal ignores TMPDIR inside the checkout and cleans the configured launcher's scratch",
+  () => {
+    const box = cloneFixture();
+    const stamp = join(box.bin, "scratch-path");
+    box.manifest.launcher.names = ["chosen", "forge"];
+    writeFileSync(box.manifestPath, JSON.stringify(box.manifest));
+    const invoked = recordProbe(
+      box,
+      `printf '%s' "$HOME" > '${stamp}'`,
+      "chosen",
+    );
+    expect(seal(box, { TMPDIR: box.repo })).toEqual({
+      status: 0,
+      output: { ok: true, sealed: true },
+    });
+    expect(existsSync(invoked)).toBe(true);
+    const scratch = readFileSync(stamp, "utf8");
+    expect(scratch.startsWith(box.repo + "/")).toBe(false);
+    expect(existsSync(scratch)).toBe(false);
+  },
+);
+
+linux(
+  "seal refuses persistent credential variable names without printing values",
+  () => {
+    const box = cloneFixture();
+    const boot = join(box.dir, "persistent-environment");
+    writeFileSync(boot, "LANG=C\n");
+    const invoked = recordProbe(box);
+    const setup =
+      shim +
+      `const boot=${JSON.stringify(boot)}; const at=p=>p==="/etc/environment"?boot:p;
+    const lstat=fs.lstatSync; fs.lstatSync=(p,...args)=>{const stat=lstat(at(p),...args);if(p==="/etc/environment")stat.uid=0;return stat;};
+    const open=fs.openSync; fs.openSync=(p,...args)=>open(at(p),...args);
+    const real=fs.realpathSync.native; fs.realpathSync.native=(p,...args)=>p==="/etc/environment"?p:real(p,...args); syncBuiltinESMExports();`;
+    expect(seal(box, {}, setup).status).toBe(0);
+    renameSync(invoked, join(box.bin, "previous-invocation"));
+    writeFileSync(boot, `GH_TOKEN=${marker}\n`);
+    refusal(box, "sandbox:environment", "[persistent environment]", {}, setup);
+    expect(existsSync(invoked)).toBe(false);
+  },
+);
+
+linux(
+  "seal checks state before and after an unbound probe with unchanged checkout",
+  () => {
+    const box = cloneFixture();
+    const approval = (box.manifest.account.approvalFile = join(
+      box.dir,
+      "approval",
+    ));
+    writeFileSync(box.manifestPath, JSON.stringify(box.manifest));
+    const invoked = recordProbe(box, `touch '${approval}'`);
+    writeFileSync(approval, "fixture");
+    refusal(box, "sandbox:state", "[approval file]");
+    expect(existsSync(invoked)).toBe(false);
+    renameSync(approval, join(box.dir, "previous"));
+    refusal(box, "sandbox:state", "[approval file]");
+    expect(existsSync(invoked)).toBe(true);
+  },
+);
+
+linux(
+  "seal rechecks the home after an unbound probe with unchanged checkout",
+  () => {
+    const box = cloneFixture();
+    const invoked = recordProbe(box, `touch '${join(box.home, marker)}'`);
+    refusal(box, "sandbox:state", "[home]");
+    expect(existsSync(invoked)).toBe(true);
+  },
+);
+
+linux(
+  "seal rechecks Git after an unbound probe with unchanged checkout metadata",
+  () => {
+    const box = cloneFixture();
+    const bad = join(box.dir, "disallowed-config");
+    writeFileSync(bad, "[user]\n email=fixture@example.test\n");
+    const invoked = recordProbe(box);
+    const setup =
+      shim +
+      `const open=fs.openSync; fs.openSync=(p,...args)=>open(p===${JSON.stringify(join(box.common, "config"))}&&fs.existsSync(${JSON.stringify(invoked)})?${JSON.stringify(bad)}:p,...args); syncBuiltinESMExports();`;
+    refusal(box, "git:config", "[git common dir]/config", {}, setup);
+    expect(existsSync(invoked)).toBe(true);
+  },
+);
