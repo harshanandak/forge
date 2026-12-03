@@ -154,6 +154,7 @@ linux("seal refuses changes to the reviewed tree and another HEAD", () => {
   writeFileSync(join(box.repo, "untracked"), marker);
   refusal(box, "git:CHECKOUT_DIRTY", "[checkout]");
   box.git(box.repo, "add", "untracked");
+  refusal(box, "git:CHECKOUT_DIRTY", "[checkout]");
   box.git(
     box.repo,
     "-c",
@@ -166,6 +167,72 @@ linux("seal refuses changes to the reviewed tree and another HEAD", () => {
   );
   refusal(box, "git:COMMIT_MISMATCH", "[checkout]");
   expect(existsSync(invoked)).toBe(false);
+});
+
+linux("seal refuses Git inspection warnings", () => {
+  const box = cloneFixture();
+  recordProbe(box);
+  for (const operation of ["status", "rev-parse"]) {
+    const setup = `import child from "node:child_process"; import {syncBuiltinESMExports} from "node:module";
+      const spawn=child.spawnSync; child.spawnSync=(name,args,options)=>{const result=spawn(name,args,options);
+      if(name==="git"&&args.includes(${JSON.stringify(operation)})) result.stderr=Buffer.from("fixture warning");
+      return result;}; syncBuiltinESMExports();`;
+    refusal(box, "git:UNINSPECTABLE", "[checkout]", {}, setup);
+  }
+});
+
+linux("seal refuses Git settings that can hide checkout changes", () => {
+  for (const [key, value] of [
+    ["core.filemode", "false"],
+    ["core.ignorecase", "true"],
+  ] as const) {
+    const box = cloneFixture();
+    recordProbe(box);
+    box.git(box.repo, "config", key, value);
+    refusal(box, "git:config", "[git common dir]/config");
+  }
+});
+
+linux("seal refuses Git replacement refs even when they are packed", () => {
+  const box = cloneFixture();
+  recordProbe(box);
+  const head = box.git(box.repo, "rev-parse", "HEAD");
+  box.git(box.repo, "update-ref", "refs/replace/" + head, head);
+  box.git(box.repo, "pack-refs", "--all");
+  refusal(box, "git:replace-refs", "[checkout]");
+});
+
+linux("seal refuses submodule markers in the tree and Git metadata", () => {
+  for (const file of [".gitmodules", ".git/modules/fixture/config"]) {
+    const box = cloneFixture();
+    recordProbe(box);
+    if (file === ".gitmodules") writeFileSync(join(box.repo, file), "");
+    else {
+      mkdirSync(join(box.common, "modules", "fixture"), { recursive: true });
+      writeFileSync(join(box.repo, file), "");
+    }
+    refusal(box, "git:submodules", "[checkout]");
+  }
+});
+
+linux(
+  "seal refuses a dangling checkout symlink in boot and image modes",
+  () => {
+    const box = fixture();
+    symlinkSync(join(box.dir, "missing"), box.repo);
+    for (const cloneAt of ["boot", "image"]) {
+      box.manifest.repo.cloneAt = cloneAt;
+      writeFileSync(box.manifestPath, JSON.stringify(box.manifest));
+      refusal(box, "sandbox:checkout", "[checkout]");
+    }
+  },
+);
+
+linux("seal refuses NUL bytes in startup text", () => {
+  const box = fixture();
+  mkdirSync(join(box.dir, "etc"));
+  writeFileSync(join(box.dir, "etc", "environment"), "LANG=C\0\n");
+  refusal(box, "sandbox:environment-uninspectable", "[persistent environment]");
 });
 
 linux("seal refuses when the Git index can conceal modified files", () => {
