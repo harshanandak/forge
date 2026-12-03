@@ -53,16 +53,8 @@ const subprocessMethods = new Set([
   "execFileSync",
   "fork",
 ]);
-const shellCommands = new Set([
-  "env",
-  "sh",
-  "bash",
-  "cmd",
-  "powershell",
-  "pwsh",
-  "npm",
-  "npx",
-]);
+const commandLaunchers =
+  /^(?:env|sh|bash|cmd|powershell|pwsh|npm|npx)(?:\.exe)?$/i;
 const subprocessOptions = new Set([
   "encoding",
   "stdio",
@@ -403,10 +395,8 @@ function subprocessTarget(
 
   if (!runtime && method !== "fork") {
     if (!executable) return undefined;
-    if (/^[\w-]+(?:\.exe)?$/i.test(executable)) {
-      const name = executable.toLowerCase().replace(/\.exe$/, "");
-      return shellCommands.has(name) ? undefined : null;
-    }
+    if (/^[\w-]+(?:\.exe)?$/i.test(executable))
+      return commandLaunchers.test(executable) ? undefined : null;
     if (!executable.includes("/")) return undefined;
   }
 
