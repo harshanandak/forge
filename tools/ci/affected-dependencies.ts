@@ -65,7 +65,7 @@ function candidates(path: string): string[] {
     : source.endsWith(".cjs")
       ? [".cts", ".d.cts"]
       : [".ts", ".tsx", ".d.ts", ".js", ".jsx"];
-  if (source === stem) extensions.push(".json");
+  if (source === stem) extensions.push(".mts", ".mjs", ".cts", ".cjs", ".json");
   const roots = source === stem ? [stem, posix.join(stem, "index")] : [stem];
   return files
     .concat(roots.flatMap((root) => extensions.map((ext) => root + ext)))
@@ -237,42 +237,22 @@ function assetPath(
 ): string | undefined {
   const direct = literal(node);
   if (direct !== undefined) return posix.normalize(direct);
-  if (!node) return undefined;
-  const directory = posix.dirname(importer);
-  if (ts.isNewExpression(node) && expressionName(node.expression) === "URL") {
-    const [value, base] = node.arguments ?? [];
-    const relative = literal(value);
-    if (
-      relative &&
-      expressionName(base) === "import.meta.url" &&
-      !/[:\\?#]/.test(relative) &&
-      !relative.startsWith("/")
-    ) {
-      try {
-        return posix.join(directory, decodeURIComponent(relative));
-      } catch {
-        return undefined;
-      }
-    }
-  }
-  if (!ts.isCallExpression(node)) return undefined;
-  const name = expressionName(node.expression).split(".").at(-1);
-  const [base, ...parts] = node.arguments;
-  if (name === "fileURLToPath") return assetPath(importer, base);
-  if (name !== "join" && name !== "resolve") return undefined;
-  const root = expressionName(base);
-  const fromModule = root === "__dirname" || root === "import.meta.dirname";
-  const fromCwd =
-    base &&
-    ts.isCallExpression(base) &&
-    expressionName(base.expression) === "process.cwd";
-  const segments = parts.map(literal);
+  if (!node || !ts.isNewExpression(node)) return undefined;
+  const [value, base] = node.arguments ?? [];
+  const relative = literal(value);
   if (
-    (!fromModule && !fromCwd) ||
-    segments.some((s) => s === undefined || posix.isAbsolute(s))
+    expressionName(node.expression) !== "URL" ||
+    !relative ||
+    expressionName(base) !== "import.meta.url" ||
+    /[:\\?#]/.test(relative) ||
+    relative.startsWith("/")
   )
     return undefined;
-  return posix.join(fromModule ? directory : ".", ...(segments as string[]));
+  try {
+    return posix.join(posix.dirname(importer), decodeURIComponent(relative));
+  } catch {
+    return undefined;
+  }
 }
 
 function scanDependencies(
@@ -364,7 +344,9 @@ function scanDependencies(
       const name = expressionName(node.expression);
       const member = name.split(".").at(-1) ?? "";
       const input = node.arguments?.[0];
-      if (
+      if (name === "require.resolve" && (node.arguments?.length ?? 0) > 1)
+        unsupported();
+      else if (
         node.expression.kind === ts.SyntaxKind.ImportKeyword ||
         moduleLoad.test(name)
       )
@@ -400,9 +382,11 @@ function scanDependencies(
     )
       unsupported();
     if (
-      ts.isBinaryExpression(node) &&
-      node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
-      loaderReference(node.right)
+      (ts.isReturnStatement(node) && loaderReference(node.expression)) ||
+      (ts.isArrowFunction(node) && loaderReference(node.body)) ||
+      (ts.isBinaryExpression(node) &&
+        node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+        loaderReference(node.right))
     )
       unsupported();
     ts.visitEachChild(node, visit);
