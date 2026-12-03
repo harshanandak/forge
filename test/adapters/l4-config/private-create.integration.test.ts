@@ -160,25 +160,59 @@ test.skipIf(process.platform !== "linux")(
   "removes a failed partial write without allocating a quarantine inode",
   () => {
     const { path, create } = fixture();
+    let partialWrite = false;
     const write = spyOn(fs, "writeFileSync").mockImplementation(
       (descriptor) => {
         if (typeof descriptor !== "number")
           throw new Error("Expected a descriptor");
         fs.writeSync(descriptor, first.subarray(0, 1));
+        partialWrite = true;
         throw new Error("Injected write failure");
       },
     );
-    const mkdir = spyOn(fs, "mkdirSync").mockImplementation(() => {
-      throw new Error("Injected quarantine creation failure");
-    });
+    const makeDirectory = fs.mkdirSync;
+    const mkdir = spyOn(fs, "mkdirSync").mockImplementation(((
+      path,
+      options,
+    ) => {
+      if (partialWrite) throw new Error("Injected quarantine creation failure");
+      return makeDirectory(path, options);
+    }) as typeof fs.mkdirSync);
     try {
       expect(() => create()).toThrow("Private file");
+      expect(partialWrite).toBe(true);
       expect(fs.existsSync(path)).toBe(false);
     } finally {
       mkdir.mockRestore();
       write.mockRestore();
     }
     create().release();
+  },
+);
+
+test.skipIf(process.platform !== "linux")(
+  "keeps the final name available during a write that fails",
+  () => {
+    const { path, create } = fixture();
+    const writeFile = fs.writeFileSync;
+    let publishedReplacement = false;
+    const write = spyOn(fs, "writeFileSync").mockImplementation(
+      (descriptor) => {
+        if (typeof descriptor !== "number")
+          throw new Error("Expected a descriptor");
+        fs.writeSync(descriptor, first.subarray(0, 1));
+        writeFile(path, other, { flag: "wx", mode: 0o600 });
+        publishedReplacement = true;
+        throw new Error("Injected write failure");
+      },
+    );
+    try {
+      expect(() => create()).toThrow("Private file");
+      expect(publishedReplacement).toBe(true);
+      expect(fs.readFileSync(path).equals(other)).toBe(true);
+    } finally {
+      write.mockRestore();
+    }
   },
 );
 
