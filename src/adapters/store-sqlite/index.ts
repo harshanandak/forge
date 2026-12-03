@@ -35,7 +35,14 @@ import {
   type DirectorySyncPort,
 } from "./file-ops.ts";
 import type { StateImageStore } from "../../core/state/index.ts";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  relative,
+  resolve,
+} from "node:path";
 import type {
   StorePort,
   SqlDatabase,
@@ -247,7 +254,8 @@ export async function openDeviceRecordStore(
     if (process.platform === "win32") {
       security = getSecurity();
       const requested = resolve(dirname(path));
-      let unsafe = unsafeWindowsAncestor(requested, security);
+      root = requested;
+      let unsafe = unsafeWindowsAncestor(root, security);
       if (unsafe === undefined) {
         root = realStorePath(requested);
         if (root !== requested) unsafe = unsafeWindowsAncestor(root, security);
@@ -257,7 +265,7 @@ export async function openDeviceRecordStore(
           ok: false,
           unavailable: {
             ...failure.unavailable,
-            reason: `Device record store refused an unsafe Windows ancestor: ${unsafe}`,
+            reason: `Device record store refused an unsafe Windows ancestor: ${relative(root, unsafe) || "."} (relative to the device root)`,
           },
         };
     }
