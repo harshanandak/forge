@@ -355,3 +355,30 @@ for (const phase of ["directory", "copy"] as const)
       expect(existsSync(directory!)).toBe(false);
     });
   }, 30_000);
+
+test("verification preserves the explicit initialization instruction for an empty existing store", async () => {
+  const root = mkdtempSync(join(tmpdir(), "forge-inspection-empty-"));
+  const path = join(root, "state.sqlite");
+  writeFileSync(path, "");
+  let verified = false;
+  try {
+    const result = await createSqliteStore(root).open({
+      path,
+      readOnly: false,
+      verifyExisting() {
+        verified = true;
+      },
+    });
+    if (result.ok) await result.handle.close();
+    expect(result).toMatchObject({
+      ok: false,
+      unavailable: {
+        reason: expect.stringContaining("explicit initialization required"),
+      },
+    });
+    expect(verified).toBe(false);
+    expect(readFileSync(path)).toHaveLength(0);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 30_000);
