@@ -1,0 +1,274 @@
+{
+  "schemaVersion": "forge.product/1",
+  "definition": {
+    "id": "forge.authority",
+    "text": "Forge is a vendor-agnostic authority layer for coding agents and their owners. It checks claims and leases, approvals, gates and merge receipts across harnesses."
+  },
+  "positioning": {
+    "id": "forge.positioning",
+    "text": "Forge is a vendor-agnostic authority layer for coding agents and their owners. It checks claims and leases, approvals, gates and merge receipts across harnesses. Its product record states the supported status of self-hosting, MCP and HTTP access, phone approvals and field reports. Chat transport is thin glue behind ChatPort.",
+    "references": {
+      "vendorChoice": ["forge.catalog"],
+      "selfHosting": ["forge.self-hosting"],
+      "mcpHttp": ["forge.catalog", "forge.cloud-http"],
+      "phoneApproval": ["forge.phone-approval"],
+      "mergeReceipts": ["forge.merge-receipts"]
+    }
+  },
+  "features": [
+    {
+      "id": "forge.catalog",
+      "title": "Catalog and MCP",
+      "summary": "Discover block operations over the CLI, expose them to MCP clients over stdio, and generate agent skills.",
+      "status": "beta",
+      "docs": ["README.md"],
+      "operations": [
+        {
+          "blockId": "forge/core",
+          "declaredOp": "catalog.describe",
+          "cli": "forge catalog describe",
+          "mcp": { "exposure": "tool", "name": "catalog_describe" }
+        },
+        {
+          "blockId": "forge/core",
+          "declaredOp": "catalog.list",
+          "cli": "forge catalog list",
+          "mcp": { "exposure": "tool", "name": "catalog_list" }
+        },
+        {
+          "blockId": "forge/core",
+          "declaredOp": "skills.sync",
+          "cli": "forge skills sync",
+          "mcp": { "exposure": "conditional", "name": "skills_sync" }
+        },
+        {
+          "blockId": "forge/core",
+          "declaredOp": "catalog.call",
+          "cli": "forge catalog call",
+          "mcp": { "exposure": "tool", "name": "catalog_call" }
+        }
+      ],
+      "evidence": {
+        "commit": "57f825a3ffb4e6778f43d2277fe4df31b2771091",
+        "sourcePaths": ["src/assembly/mcp.ts"],
+        "testPaths": ["test/assembly/first-run/mcp.test.ts"],
+        "supportLimitation": "Outside the supported release."
+      }
+    },
+    {
+      "id": "forge.configuration",
+      "title": "Project configuration",
+      "summary": "Inspect and edit block settings, check configured laws, and import templates.",
+      "status": "beta",
+      "docs": ["docs/writing-a-block.md"],
+      "operations": [
+        {
+          "blockId": "forge/core",
+          "declaredOp": "config.show",
+          "cli": "forge config show",
+          "mcp": { "exposure": "conditional", "name": "config_show" }
+        },
+        {
+          "blockId": "forge/core",
+          "declaredOp": "config.explain",
+          "cli": "forge config explain",
+          "mcp": { "exposure": "conditional", "name": "config_explain" }
+        },
+        {
+          "blockId": "forge/core",
+          "declaredOp": "config.detect",
+          "cli": "forge config detect",
+          "mcp": { "exposure": "conditional", "name": "config_detect" }
+        },
+        {
+          "blockId": "forge/core",
+          "declaredOp": "config.set",
+          "cli": "forge config set",
+          "mcp": { "exposure": "conditional", "name": "config_set" }
+        },
+        {
+          "blockId": "forge/core",
+          "declaredOp": "config.preview",
+          "cli": "forge config preview",
+          "mcp": { "exposure": "conditional", "name": "config_preview" }
+        },
+        {
+          "blockId": "forge/core",
+          "declaredOp": "config.apply",
+          "cli": "forge config apply",
+          "mcp": { "exposure": "conditional", "name": "config_apply" }
+        },
+        {
+          "blockId": "forge/core",
+          "declaredOp": "config.save",
+          "cli": "forge config save",
+          "mcp": { "exposure": "conditional", "name": "config_save" }
+        },
+        {
+          "blockId": "forge/core",
+          "declaredOp": "laws.check",
+          "cli": "forge laws check",
+          "mcp": { "exposure": "conditional", "name": "laws_check" }
+        },
+        {
+          "blockId": "forge/core",
+          "declaredOp": "template.list",
+          "cli": "forge template list",
+          "mcp": { "exposure": "conditional", "name": "template_list" }
+        },
+        {
+          "blockId": "forge/core",
+          "declaredOp": "template.show",
+          "cli": "forge template show",
+          "mcp": { "exposure": "conditional", "name": "template_show" }
+        },
+        {
+          "blockId": "forge/core",
+          "declaredOp": "template.import",
+          "cli": "forge template import",
+          "mcp": { "exposure": "conditional", "name": "template_import" }
+        },
+        {
+          "blockId": "forge/core",
+          "declaredOp": "template.remove",
+          "cli": "forge template remove",
+          "mcp": { "exposure": "conditional", "name": "template_remove" }
+        }
+      ],
+      "evidence": {
+        "commit": "8aa0e9281ebf6e27ee67d077b2b8014387bec2b1",
+        "sourcePaths": ["src/core/config/operations.json"],
+        "testPaths": ["test/core/l4-config/operations.test.ts"],
+        "supportLimitation": "Outside the supported release."
+      }
+    },
+    {
+      "id": "forge.owner-approval",
+      "title": "Block admission and approvals",
+      "summary": "Check and add blocks, manage admission and grants, and set the owner approval policy.",
+      "status": "beta",
+      "docs": ["docs/writing-a-block.md"],
+      "operations": [
+        {
+          "blockId": "forge/core",
+          "declaredOp": "block.add",
+          "cli": "forge block add",
+          "mcp": { "exposure": "tool", "name": "block_add" }
+        },
+        {
+          "blockId": "forge/core",
+          "declaredOp": "block.check",
+          "cli": "forge block check",
+          "mcp": { "exposure": "tool", "name": "block_check" }
+        },
+        {
+          "blockId": "forge/core",
+          "declaredOp": "block.admit",
+          "cli": "forge block admit",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/core",
+          "declaredOp": "owner.policy",
+          "cli": "forge owner policy",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/core",
+          "declaredOp": "config.grant",
+          "cli": "forge config grant",
+          "mcp": { "exposure": "human-only" }
+        }
+      ],
+      "evidence": {
+        "commit": "a3c3434bf932b3b802163ce375a2eb9e5ec8f4ef",
+        "sourcePaths": ["src/assembly/approval.ts"],
+        "testPaths": ["test/surface/owner-policy.test.ts"],
+        "supportLimitation": "Outside the supported release."
+      }
+    },
+    {
+      "id": "forge.local-store",
+      "title": "Project identity and local storage",
+      "summary": "Initialize a project identity and recover a missing local store with owner approval.",
+      "status": "beta",
+      "docs": ["docs/reference/project-manifest.md"],
+      "operations": [
+        {
+          "blockId": "forge/core",
+          "declaredOp": "store.reinit",
+          "cli": "forge store reinit",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/core",
+          "declaredOp": "project.init",
+          "cli": "forge project init",
+          "mcp": { "exposure": "human-only" }
+        }
+      ],
+      "evidence": {
+        "commit": "89bbe02e4b5ca702904d92e28cd113bbcf2e741b",
+        "sourcePaths": ["src/core/state/operations.ts"],
+        "testPaths": ["test/assembly/project-manifest.test.ts"],
+        "supportLimitation": "Outside the supported release."
+      }
+    },
+    {
+      "id": "forge.self-hosting",
+      "title": "Cloud pilot deployment",
+      "summary": "Deploy a Forge Worker using the documented pilot configuration.",
+      "status": "beta",
+      "docs": ["docs/reference/cloud.md"],
+      "operations": [],
+      "evidence": {
+        "commit": "e53aa1d3c92200e39a08468e91a24ef647e94509",
+        "sourcePaths": ["cloud/src/worker.ts"],
+        "testPaths": ["test/cloud/auth/wiring.test.ts"],
+        "supportLimitation": "Pilot Worker deployment with its documented identity configuration. The supported release covers local project storage only."
+      }
+    },
+    {
+      "id": "forge.cloud-http",
+      "title": "Cloud HTTP access",
+      "summary": "Use the cloud Worker’s authenticated HTTP routes for project commands and permitted state namespaces.",
+      "status": "beta",
+      "docs": ["docs/reference/cloud.md"],
+      "operations": [],
+      "evidence": {
+        "commit": "1e8d9bb79058f14fc897b40dbe917d072e281975",
+        "sourcePaths": ["cloud/src/worker.ts"],
+        "testPaths": ["test/cloud/issue-commands.test.ts"],
+        "supportLimitation": "Cloud access is outside local project support. State routes require a configured namespace allowlist."
+      }
+    },
+    {
+      "id": "forge.merge-receipts",
+      "title": "Check receipts and merge gates",
+      "summary": "Record check results against a commit. The merge gate requires the newest verified passing receipt for the current PR head and checks the configured merge requirements.",
+      "status": "beta",
+      "docs": ["src/blocks/check/README.md"],
+      "operations": [],
+      "evidence": {
+        "commit": "077bf2b9aa6d2cd9b8c6bde198fe86c5afaa5c47",
+        "sourcePaths": ["src/blocks/check/entry.cts"],
+        "testPaths": ["test/blocks/l9-check/gate.test.ts"],
+        "supportLimitation": "Outside the supported release."
+      }
+    },
+    {
+      "id": "forge.phone-approval",
+      "title": "Phone approvals through the Hub",
+      "summary": "The Hub, including its Slack, Telegram, and T3 reply work, is paused until after the cloud launch.",
+      "status": "planned",
+      "docs": ["hub/README.md"],
+      "operations": [],
+      "issue": "forge-1901",
+      "evidence": { "targetRelease": "R2" }
+    }
+  ],
+  "release": {
+    "version": "0.0.12",
+    "support": "The 0.0.12 release candidate supports local project storage only. Cloud projects and the paused Hub are outside this support boundary."
+  }
+}
