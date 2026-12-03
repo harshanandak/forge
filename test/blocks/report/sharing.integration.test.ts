@@ -15,7 +15,7 @@ import { decodeFieldReportBatch } from "../../../field-reports/src/contract.ts";
 import { AGENT_MARKERS } from "../../../src/assembly/identity.ts";
 import { LocalState } from "../../../src/assembly/state.ts";
 import { digest } from "../../../src/core/trust/index.ts";
-import { record } from "../../../src/surface/dispatch.ts";
+import { dispatch, record } from "../../../src/surface/dispatch.ts";
 import { createMcpHandlers } from "../../../src/surface/mcp.ts";
 import { version } from "../../../src/version.ts";
 import { approvalReply } from "../../fixtures/owner-approval.mjs";
@@ -551,14 +551,18 @@ test("attended consent records its audit binding and allows relayed revocation",
   });
 });
 
-test.each(["timer", "handoff"])(
-  "queued sharing reports expiry at %s without taking stdin",
+test.each(["timer", "handoff", "abort"])(
+  "queued sharing settles at %s without taking stdin",
   async (trigger) => {
+    let atTerminal = () => {};
     using f = baseReportFixture(undefined, {
-      tty: () => ({ stdin: true, stderr: true }),
+      tty: () => {
+        atTerminal();
+        return { stdin: true, stderr: true };
+      },
       confirm: () => Promise.resolve(false),
     });
-    await f.withAssembly(async ({ cli }) => {
+    await f.withAssembly(async ({ assembly, options }) => {
       await person(async () => {
         const stdin = Object.getOwnPropertyDescriptor(process, "stdin")!;
         const input = new PassThrough();
@@ -568,9 +572,12 @@ test.each(["timer", "handoff"])(
         });
         const output = spyOn(process.stderr, "write").mockReturnValue(true);
         const blocker = typedConfirmation("block.admit");
-        const scheduled = Promise.withResolvers<void>();
+        const scheduled = Promise.withResolvers<number>();
         jest.useFakeTimers();
-        const clock = spyOn(performance, "now").mockReturnValue(0);
+        const clock = spyOn(performance, "now").mockReturnValue(7);
+        atTerminal = () => {
+          clock.mockReturnValueOnce(0);
+        };
         const timeout = globalThis.setTimeout;
         const lifetime = 60_000;
         const schedule = spyOn(globalThis, "setTimeout").mockImplementation(
@@ -580,25 +587,45 @@ test.each(["timer", "handoff"])(
               _receiver: unknown,
               [callback, delay, ...args]: [() => void, number?, ...unknown[]],
             ) {
-              if (delay === lifetime) scheduled.resolve();
+              if (delay !== undefined && delay >= lifetime - 7)
+                scheduled.resolve(delay);
               return target(callback, delay, ...args);
             },
           }),
         );
-        const request = cli(["report", "share", "on"]).then(
-          (result) => result.envelope,
+        const controller = new AbortController();
+        const request = dispatch(
+          assembly.catalog,
+          "report.share",
+          { mode: "on" },
+          {
+            ...options,
+            signal: controller.signal,
+          },
         );
         try {
-          expect(
-            await Promise.race([scheduled.promise, request]),
-          ).toBeUndefined();
+          expect(await Promise.race([scheduled.promise, request])).toBe(
+            lifetime - 7,
+          );
+          if (trigger === "abort") {
+            controller.abort();
+            expect(
+              await Promise.race([request, nextTurn("pending")]),
+            ).toMatchObject({
+              error: { code: "INVOCATION_CANCELLED" },
+            });
+            expect(output).toHaveBeenCalledTimes(1);
+            return;
+          }
           clock.mockReturnValue(lifetime);
           if (trigger === "timer") {
-            jest.advanceTimersByTime(lifetime);
+            jest.advanceTimersByTime(lifetime - 7);
           } else {
-            input.emit("data", "confirm block.admit\n");
+            const pause = spyOn(input, "pause");
+            input.emit("data", "no\n");
             input.unshift("buffered input");
             await blocker;
+            expect(pause).toHaveBeenCalledTimes(1);
             expect(input.readableLength).toBe("buffered input".length);
           }
           expect(
@@ -636,7 +663,10 @@ test("a correct code after expiry leaves sharing off and records no approval", a
       const reply = await person(() => cli(["report", "share", "on"]));
       expect(reply.envelope).toMatchObject({
         ok: false,
-        error: { code: "APPROVAL_REQUIRED" },
+        error: {
+          code: "APPROVAL_REQUIRED",
+          repair: "Run `forge report share on` again to get a new code.",
+        },
       });
       expect(existsSync(join(f.device, "trust.sqlite"))).toBe(false);
       expect(await rows(f)).toEqual([]);
