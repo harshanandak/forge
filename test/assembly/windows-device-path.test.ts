@@ -63,11 +63,7 @@ test(
       if (path !== dirname(path)) expect(held.has(dirname(path))).toBe(true);
       held.add(path);
       inspected.push(path);
-      return {
-        close: () => {
-          held.delete(path);
-        },
-      };
+      return { close: () => held.delete(path) };
     });
     const result = prepareWindowsDevicePath(root, security, false);
     expect(result.root).toBe(root);
@@ -150,7 +146,7 @@ for (const suffix of [" ", "."])
     `Windows refuses a literal component ending in ${JSON.stringify(suffix)} before creation`,
     withDirectory((work) => {
       let inspections = 0;
-      const security = directoryGuard((path) => {
+      const security = directoryGuard(() => {
         inspections++;
         return { close() {} };
       });
@@ -266,7 +262,6 @@ test(
     const made: string[] = [];
     const security = directoryGuard((path) => ({
       safe: () => path !== intermediate,
-      close() {},
     }));
     expect(() =>
       prepareWindowsDevicePath(join(intermediate, "device"), security, false, {
