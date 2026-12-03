@@ -745,3 +745,64 @@ test.skipIf(process.platform !== "linux" || process.getuid?.() === 0)(
     expect(existsSync(invoked)).toBe(true);
   },
 );
+
+test.skipIf(process.platform !== "linux" || process.getuid?.() === 0)(
+  "seal refuses a scratch parent replaced after its initial inspection",
+  () => {
+    const box = cloneFixture();
+    const invoked = recordProbe(box);
+    const moved = join(box.dir, "original-home");
+    const created = join(box.dir, "scratch-created");
+    const setup =
+      shim +
+      `import child from "node:child_process";
+      let inspectedCheckout = false;
+      const spawn = child.spawnSync;
+      child.spawnSync = (name, args, options) => {
+        const result = spawn(name, args, options);
+        if (name === "git" && args.includes("status")) inspectedCheckout = true;
+        return result;
+      };
+      const lstat = fs.lstatSync;
+      fs.lstatSync = (path, ...args) => {
+        const entry = lstat(path, ...args);
+        if (inspectedCheckout && path === ${JSON.stringify(box.home)}) {
+          inspectedCheckout = false;
+          fs.renameSync(path, ${JSON.stringify(moved)});
+          fs.mkdirSync(path, { mode: 0o700 });
+        }
+        return entry;
+      };
+      const mkdtemp = fs.mkdtempSync;
+      fs.mkdtempSync = (...args) => {
+        const directory = mkdtemp(...args);
+        fs.writeFileSync(${JSON.stringify(created)}, directory);
+        return directory;
+      };
+      syncBuiltinESMExports();`;
+    refusal(box, "guard:UNTRUSTED_SCRATCH", "[launcher]", {}, setup);
+    expect(existsSync(moved)).toBe(true);
+    expect(existsSync(created)).toBe(false);
+    expect(existsSync(invoked)).toBe(false);
+    expect(readdirSync(box.home)).toEqual([]);
+  },
+);
+
+test.skipIf(process.platform !== "linux" || process.getuid?.() === 0)(
+  "seal refuses and preserves a scratch directory replaced during the probe",
+  () => {
+    const box = cloneFixture();
+    const scratchPath = join(box.dir, "scratch-path");
+    const invoked = recordProbe(
+      box,
+      `printf '%s' "$TMPDIR" > '${scratchPath}'
+mv "$TMPDIR" "$TMPDIR.original"
+mkdir "$TMPDIR"
+printf '%s' '${marker}' > "$TMPDIR/replacement"`,
+    );
+    refusal(box, "guard:UNTRUSTED_SCRATCH", "[launcher]");
+    expect(existsSync(invoked)).toBe(true);
+    const scratch = readFileSync(scratchPath, "utf8");
+    expect(readFileSync(join(scratch, "replacement"), "utf8")).toBe(marker);
+  },
+);
