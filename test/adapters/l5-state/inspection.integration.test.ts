@@ -460,7 +460,8 @@ for (const drift of ["own", "foreign", "replaced"] as const)
       if (drift === "own") expect(verified).toBe(2);
       expect(copiedUnderAuthority).toBe(false);
       expect(inAuthority).toBe(false);
-      expect(readFileSync(path)).toEqual(afterWrite);
+      if (afterWrite === undefined) throw new Error("Authority did not run");
+      expect(readFileSync(path).equals(afterWrite)).toBe(true);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
