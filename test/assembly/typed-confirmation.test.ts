@@ -7,6 +7,7 @@ import {
   test,
 } from "bun:test";
 import { PassThrough } from "node:stream";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import {
   readAttendedCode,
   typedConfirmation,
@@ -141,6 +142,65 @@ test("challenge expiry closes the prompt and removes terminal listeners", async 
     timeout.mockRestore();
   }
 });
+
+test.each(["caller cancellation", "expiry"])(
+  "a queued attended code settles on %s without releasing the active prompt",
+  async (reason) => {
+    const first = readAttendedCode("First prompt", "first");
+    const controller = new AbortController();
+    const schedule = spyOn(globalThis, "setTimeout");
+    const second = readAttendedCode(
+      "Second prompt",
+      "second",
+      controller.signal,
+    );
+    const [expire, delay] = schedule.mock.calls[0] ?? [];
+    schedule.mockRestore();
+    const enqueue = spyOn(Array.prototype, "push");
+    const third = readAttendedCode("Third prompt", "third");
+    const queue = enqueue.mock.contexts.find(
+      (context): context is Array<() => void> =>
+        Array.isArray(context) &&
+        context.length === 2 &&
+        context.every((entry) => typeof entry === "function"),
+    );
+    enqueue.mockRestore();
+    try {
+      expect(queue).toHaveLength(2);
+      if (reason === "expiry") {
+        expect(delay).toBe(60_000);
+        expire?.();
+      } else {
+        controller.abort();
+      }
+      const remainingQueued = queue?.length;
+
+      const pending = Symbol("still queued");
+      expect(await Promise.race([second, nextTurn(pending)])).toBeUndefined();
+
+      expect(input.listenerCount("data")).toBe(1);
+      expect(written.map(String)).toEqual([
+        'First prompt\nOwner confirmation: type "first" and press Enter: ',
+      ]);
+
+      input.write("first\n");
+      expect(await first).toBe("first");
+      expect(written.map(String)).toEqual([
+        'First prompt\nOwner confirmation: type "first" and press Enter: ',
+        'Third prompt\nOwner confirmation: type "third" and press Enter: ',
+      ]);
+      input.write("third\n");
+      expect(await third).toBe("third");
+      expect(remainingQueued).toBe(1);
+    } finally {
+      input.destroy();
+      await Promise.race([
+        Promise.allSettled([first, second, third]),
+        nextTurn(),
+      ]);
+    }
+  },
+);
 
 afterEach(() => {
   restoreOutput();
