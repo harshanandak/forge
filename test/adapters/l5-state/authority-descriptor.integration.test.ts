@@ -77,8 +77,8 @@ test("authority EEXIST keeps the winner's inode and owns one pinned descriptor",
       const current = lstatSync(path);
       expect(winner).toMatchObject({ dev: current.dev, ino: current.ino });
       const exit = lock.enter(() => {});
+      using _exit = { [Symbol.dispose]: exit };
       expect(descriptors).toEqual(["pin"]);
-      exit();
     } finally {
       lock.close();
     }
@@ -172,11 +172,15 @@ test("authority wrappers share the holder's descriptor until the last section ex
   await fixture(async (root) => {
     const outerTrace: string[] = [];
     const innerTrace: string[] = [];
-    const outer = await open(root, (step) => outerTrace.push(step));
-    const exit = outer.enter(() => {});
-    const inner = await open(root, (step) => innerTrace.push(step));
-    const leave = inner.enter(() => {});
-    try {
+    {
+      const outer = await open(root, (step) => outerTrace.push(step));
+      using _outer = { [Symbol.dispose]: () => outer.close() };
+      const exit = outer.enter(() => {});
+      using _exit = { [Symbol.dispose]: exit };
+      const inner = await open(root, (step) => innerTrace.push(step));
+      using _inner = { [Symbol.dispose]: () => inner.close() };
+      const leave = inner.enter(() => {});
+      using _leave = { [Symbol.dispose]: leave };
       outer.close();
       inner.close();
       exit();
@@ -191,11 +195,6 @@ test("authority wrappers share the holder's descriptor until the last section ex
         0,
         "busy",
       ]);
-    } finally {
-      leave();
-      exit();
-      inner.close();
-      outer.close();
     }
     expect(outerTrace).toEqual([
       "create",

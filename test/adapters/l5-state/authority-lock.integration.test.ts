@@ -138,23 +138,22 @@ for (const mode of ["graceful", "killed"]) {
 test("nested and duplicate exits keep the actual holder and check each caller", async () => {
   await authorityFixture(async (root) => {
     const outer = await openLock(root);
+    using _outer = { [Symbol.dispose]: () => outer.close() };
+    const checks: string[] = [];
+    const release = outer.enter(() => checks.push("outer"));
+    using _release = { [Symbol.dispose]: release };
     const inner = await openLock(root);
-    try {
-      const checks: string[] = [];
-      const release = outer.enter(() => checks.push("outer"));
-      const leave = inner.enter(() => checks.push("inner"));
-      leave();
-      leave();
-      inner.close();
-      expect(probe(root)).toBe("busy");
-      expect(checks).toEqual(["outer", "inner"]);
-      release();
-      release();
-      expect(probe(root)).toBe("held");
-    } finally {
-      inner.close();
-      outer.close();
-    }
+    using _inner = { [Symbol.dispose]: () => inner.close() };
+    const leave = inner.enter(() => checks.push("inner"));
+    using _leave = { [Symbol.dispose]: leave };
+    leave();
+    leave();
+    inner.close();
+    expect(probe(root)).toBe("busy");
+    expect(checks).toEqual(["outer", "inner"]);
+    release();
+    release();
+    expect(probe(root)).toBe("held");
   });
 });
 
@@ -164,6 +163,13 @@ test("pathname replacement is refused by every wrapper in the process", async ()
     try {
       const exit = lock.enter(() => {});
       try {
+        if (process.platform === "win32") {
+          expect(() => renameSync(path, path + ".old")).toThrow(
+            expect.objectContaining({ code: "EBUSY" }),
+          );
+          exit();
+          lock.close();
+        }
         renameSync(path, path + ".old");
         writeFileSync(path, "");
         await expect(openLock(root)).rejects.toMatchObject({
@@ -402,16 +408,22 @@ test("writable transactions, get and all enter once each; observer contention sk
   });
 });
 
-test("unsupported lock filesystem leaves the directory untouched", async () => {
-  await authorityFixture(async (root) => {
-    const filesystem = {
-      platform: "linux",
-      statfs: () => ({ type: 0x6969 }),
-      realpath: (path: string) => path,
-    };
-    await expect(openLock(root, { filesystem })).rejects.toMatchObject({
-      error: { code: "UNAVAILABLE", retry: "never" },
+for (const existing of [true, false])
+  test(`unsupported lock filesystem leaves the directory untouched (exists=${existing})`, async () => {
+    await authorityFixture(async (root) => {
+      const directory = join(root, ".forge");
+      if (!existing) rmSync(directory, { recursive: true });
+      const filesystem = {
+        platform: "linux",
+        statfs(path: string) {
+          lstatSync(path);
+          return { type: 0x6969 };
+        },
+        realpath: (path: string) => path,
+      };
+      await expect(openLock(root, { filesystem })).rejects.toMatchObject({
+        error: { code: "UNAVAILABLE", retry: "never" },
+      });
+      expect(existing ? readdirSync(directory) : readdirSync(root)).toEqual([]);
     });
-    expect(readdirSync(join(root, ".forge"))).toEqual([]);
   });
-});

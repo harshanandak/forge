@@ -282,6 +282,7 @@ export interface AuthorityPin {
 interface AuthorityFile {
   path: string;
   key: string;
+  probePath: string;
   identity(): string | undefined;
   create(): void;
   pin(): AuthorityPin;
@@ -323,8 +324,15 @@ export function authorityFile(root: string): AuthorityFile {
   return {
     path,
     key: join(sharedRoot, name),
+    probePath: lstatSync(dirname(path), { throwIfNoEntry: false })
+      ? dirname(path)
+      : sharedRoot,
     identity,
-    create: () => closeSync(createPrivateFile(path, "wx")),
+    create() {
+      if (locate() !== path)
+        throw new Error("Authority directory changed before lock creation");
+      closeSync(createPrivateFile(path, "wx"));
+    },
     pin() {
       const fd = openStoreFile(path, true, undefined, true, false);
       return {

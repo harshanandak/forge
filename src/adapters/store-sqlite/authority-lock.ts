@@ -78,7 +78,7 @@ export async function openAuthorityLock(
       classifyFilesystem({
         path: parent,
         platform: process.platform,
-        ...probeFilesystem(parent, hooks.filesystem),
+        ...probeFilesystem(file.probePath, hooks.filesystem),
       }).risk === "refuse"
     )
       throw unsafe();
