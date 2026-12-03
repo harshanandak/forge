@@ -115,7 +115,7 @@ test("issue show loads none of the modules it never calls", () => {
 // tool listing must stay byte for byte the same until an intentional catalog change.
 const catalog = {
   help: "ca14050fff79085a534c937dadf3384e1a97c9b194e2f97b4ed1a095249f49e6",
-  helpJson: "16d441834dfb9eb73ddba972bd3d60e104fcb5bdad3f1ad12834210b9a9fc2c2",
+  helpJson: "479d5a6d0d9b93d4c017dc7b93c09dbaf37992e525c2f0da98a4dfcaa2f34638",
   mcpTools: "ae56ade11f0fbbad688ab689e445e7dd06b6489cab8c41c2e9934961328c53da",
 };
 
@@ -360,7 +360,9 @@ test("Board is opt-in and its enabled operation is foreground-only", () => {
     writeFileSync(join(root, ".forge/config.yaml"), boardConfig);
     expect(cli(["--help"])).toMatch(/^ {2}board\s+serve$/gm);
     expect(cli(["board", "--help"])).toMatch(/^ {2}board serve$/gm);
-    expect(cli(["board", "serve", "--help"])).toContain("--token-env");
+    const usage = cli(["board", "serve", "--help"]);
+    expect(usage).toContain("--token-env");
+    expect(usage).toContain("terminate TLS at the proxy");
     const help = JSON.parse(cli(["board", "serve", "--help", "--json"])) as {
       result: { operations: unknown[] };
     };

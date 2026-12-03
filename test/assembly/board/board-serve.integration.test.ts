@@ -10,6 +10,7 @@ import {
   readFileSync,
   writeFileSync,
 } from "node:fs";
+import { request, type IncomingMessage } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -22,6 +23,8 @@ const bin = fileURLToPath(
 );
 const tokenEnv = "TEST_FORGE_BOARD_BOOTSTRAP";
 const publicUrl = "https://board.example.test";
+const remoteBind = ["--bind", "0.0.0.0", "--public-url", publicUrl];
+const allowedHost = ["--allow-host", '["board.example.test"]'];
 const timeout = 15_000;
 
 function expectOnlyConfig(root: string) {
@@ -120,7 +123,7 @@ const discovery = (url: string) => ({
 });
 
 test(
-  "the built Board command serves live SDK discovery and the reference 501 codes",
+  "the built Board command serves SDK discovery and leaves deferred routes unavailable",
   () =>
     withBoard(async (origin, { token, env, root }) => {
       expect(origin).toMatch(/^http:\/\/127\.0\.0\.1:/);
@@ -167,25 +170,25 @@ test(
       ]);
 
       const headers = { authorization: `Bearer ${token}` };
-      for (const [path, code] of [
-        ["/schedules", "no_scheduler"],
-        ["/grants/explain", "no_grants"],
-        ["/schemas/example", "no_schemas"],
-        ["/attachments/example", "no_files"],
-        ["/threads", "not_implemented"],
-        ["/tasks", "no_tasks"],
-        ["/messages?channel=probe", "not_implemented"],
-        ["/sync/find", "not_implemented"],
-        ["/sources/probe/read", "not_implemented"],
-        ["/watchers/matches", "not_implemented"],
-        ["/links", "not_implemented"],
-      ] as const)
+      for (const path of [
+        "/schedules",
+        "/grants/explain",
+        "/schemas/example",
+        "/attachments/example",
+        "/threads",
+        "/tasks",
+        "/messages?channel=probe",
+        "/sync/find",
+        "/sources/probe/read",
+        "/watchers/matches",
+        "/links",
+      ])
         expect(await wire(origin, path, headers), path).toMatchObject({
-          status: 501,
-          body: { error: { code, message: expect.any(String) as unknown } },
+          status: 404,
+          body: { error: { code: "not_found" } },
         });
       for (const path of ["/webhooks/probe", "/messages/probe/typing"])
-        expect((await wire(origin, path, headers, "POST")).status).toBe(501);
+        expect((await wire(origin, path, headers, "POST")).status).toBe(404);
     }),
   timeout,
 );
@@ -257,6 +260,36 @@ test(
 );
 
 test(
+  "missing and invalid bearers are refused before an upload starts",
+  () =>
+    withBoard(async (origin) => {
+      for (const headers of [
+        { "content-length": "16" },
+        {
+          "content-length": "16",
+          expect: "100-continue",
+          authorization: "Bearer incorrect",
+        },
+      ]) {
+        const upload = request(origin + "/messages", {
+          method: "POST",
+          headers,
+          signal: AbortSignal.timeout(3000),
+        });
+        let continued = false;
+        upload.on("continue", () => (continued = true));
+        const received = once(upload, "response");
+        upload.flushHeaders();
+        const [response] = (await received) as [IncomingMessage];
+        response.resume();
+        expect(response.statusCode).toBe(401);
+        expect(continued).toBe(false);
+      }
+    }),
+  timeout,
+);
+
+test(
   "an explicit HTTPS URL and allowed host permit non-loopback and fix discovery",
   () =>
     withBoard(
@@ -279,14 +312,7 @@ test(
           (await wire(local, "/", { ...headers, origin: publicUrl })).status,
         ).toBe(403);
       },
-      [
-        "--bind",
-        "0.0.0.0",
-        "--public-url",
-        publicUrl,
-        "--allow-host",
-        '["board.example.test"]',
-      ],
+      [...remoteBind, ...allowedHost],
     ),
   timeout,
 );
@@ -298,6 +324,11 @@ test(
     try {
       for (const [args, variable, message] of [
         [
+          ["--bind", "localhost", "--public-url", publicUrl, ...allowedHost],
+          env[tokenEnv],
+          "IP literal for --bind",
+        ],
+        [
           ["--bind", "0.0.0.0", "--allow-host", '["board.example.test"]'],
           env[tokenEnv],
           "HTTPS --public-url",
@@ -308,14 +339,7 @@ test(
           "--allow-host",
         ],
         [
-          [
-            "--bind",
-            "0.0.0.0",
-            "--public-url",
-            publicUrl,
-            "--allow-host",
-            '["other.example.test"]',
-          ],
+          [...remoteBind, "--allow-host", '["other.example.test"]'],
           env[tokenEnv],
           "--allow-host",
         ],
@@ -333,14 +357,12 @@ test(
         ],
         [["--allow-host", '[""]'], env[tokenEnv], "Invalid Board arguments"],
         [
-          [
-            "--bind",
-            "0.0.0.0",
-            "--public-url",
-            publicUrl,
-            "--allow-host",
-            '["board.example.test"]',
-          ],
+          ["--allow-host", '["board.example.test"]'],
+          env[tokenEnv],
+          "Use --public-url",
+        ],
+        [
+          [...remoteBind, ...allowedHost],
           "short-board-token",
           "at least 32 characters",
         ],
@@ -360,6 +382,37 @@ test(
           false,
         );
       }
+      expectOnlyConfig(root);
+    } finally {
+      removeQuietly(root);
+    }
+  },
+  timeout,
+);
+
+test.each([
+  [
+    [...remoteBind, ...allowedHost],
+    "a" + "=".repeat(31),
+    "at least 32 characters",
+  ],
+  [[], "a".repeat(1025), "at most 1024 characters"],
+] as const)(
+  "Board rejects bootstrap input outside the bearer length bounds (%s)",
+  (args, token, message) => {
+    const { root, env, argv } = fixture();
+    try {
+      const result = spawnSync("node", [...argv, ...args], {
+        cwd: root,
+        env: { ...env, [tokenEnv]: token },
+        encoding: "utf8",
+        timeout: 3000,
+        windowsHide: true,
+      });
+      expect(result.error).toBeUndefined();
+      expect(result.status).toBe(6);
+      expect((result.stdout + result.stderr).includes(token)).toBe(false);
+      expect(result.stdout).toContain(message);
       expectOnlyConfig(root);
     } finally {
       removeQuietly(root);
