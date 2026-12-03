@@ -142,6 +142,57 @@ test("challenge expiry closes the prompt and removes terminal listeners", async 
   }
 });
 
+test.each(["caller cancellation", "expiry"])(
+  "a queued attended code settles on %s without releasing the active prompt",
+  async (reason) => {
+    const first = readAttendedCode("First prompt", "first");
+    const controller = new AbortController();
+    const schedule = spyOn(globalThis, "setTimeout");
+    const second = readAttendedCode(
+      "Second prompt",
+      "second",
+      controller.signal,
+    );
+    const [expire, delay] = schedule.mock.calls[0] ?? [];
+    schedule.mockRestore();
+    let third: Promise<string | undefined> | undefined;
+    try {
+      if (reason === "expiry") {
+        expect(delay).toBe(60_000);
+        expire?.();
+      } else {
+        controller.abort();
+      }
+
+      const pending = Symbol("still queued");
+      expect(
+        await Promise.race([
+          second,
+          new Promise((resolve) => setImmediate(() => resolve(pending))),
+        ]),
+      ).toBeUndefined();
+
+      third = readAttendedCode("Third prompt", "third");
+      expect(input.listenerCount("data")).toBe(1);
+      expect(written.map(String)).toEqual([
+        'First prompt\nOwner confirmation: type "first" and press Enter: ',
+      ]);
+
+      input.write("first\n");
+      expect(await first).toBe("first");
+      expect(written.map(String)).toEqual([
+        'First prompt\nOwner confirmation: type "first" and press Enter: ',
+        'Third prompt\nOwner confirmation: type "third" and press Enter: ',
+      ]);
+      input.write("third\n");
+      expect(await third).toBe("third");
+    } finally {
+      input.destroy();
+      await Promise.allSettled([first, second, third]);
+    }
+  },
+);
+
 afterEach(() => {
   restoreOutput();
   input.destroy();
