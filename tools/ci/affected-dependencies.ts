@@ -25,24 +25,13 @@ export type DependencyInventory = {
   };
 };
 
-const sourceFile = /\.(?:[cm][jt]s|[jt]sx?)$/;
-const moduleLoads = new Set([
-  "require",
-  "require.resolve",
-  "module.require",
-  "import.meta.resolve",
-]);
-const runtimeLoaders = new Set([
-  "createRequire",
-  "dlopen",
-  "eval",
-  "registerHooks",
-  "openSync",
-  "readSync",
-  "readdir",
-  "readdirSync",
-  "chdir",
-]);
+const sourceFile = /(?:\.d)?\.(?:[cm][jt]s|[jt]sx?)$/;
+const fsModule = /^(?:node:)?fs(?:\/promises)?$/;
+const fsProbe =
+  /^(?:(?:access|exists|l?stat|opendir|readdir)(?:Sync)?|openSync|readSync)$/;
+const moduleLoad =
+  /^(?:require(?:\.resolve)?|module\.require|import\.meta\.resolve)$/;
+const runtimeLoader = /^(?:createRequire|dlopen|eval|registerHooks|chdir)$/;
 const fileReaders = new Set([
   "readFile",
   "readFileSync",
@@ -70,29 +59,29 @@ function repositoryPath(path: string): boolean {
 }
 
 function candidates(path: string): string[] {
-  const source = path.replace(/(^|\/)dist\//, "$1");
+  const built = path.replace(/(^|\/)dist\//, "$1");
+  const source =
+    built === path ? built : built.replace(/\.d\.([cm]?ts)$/, ".$1");
   const stem = source.replace(/\.[cm]?jsx?$/, "");
+  const files = [path, built, source];
   if (source === stem && posix.extname(source))
-    return [path, source].filter(repositoryPath);
+    return files.filter(repositoryPath);
   const extensions = source.endsWith(".mjs")
     ? [".mts", ".d.mts"]
     : source.endsWith(".cjs")
       ? [".cts", ".d.cts"]
-      : [".ts", ".tsx", ".d.ts", ".js", ".jsx", ".json"];
-  return [
-    path,
-    source,
-    ...extensions.map((ext) => stem + ext),
-    ...extensions.map((ext) => posix.join(source, "index" + ext)),
-  ].filter(repositoryPath);
+      : [".ts", ".tsx", ".d.ts", ".js", ".jsx"];
+  if (source === stem) extensions.push(".json");
+  const roots = source === stem ? [stem, posix.join(stem, "index")] : [stem];
+  return files
+    .concat(roots.flatMap((root) => extensions.map((ext) => root + ext)))
+    .filter(repositoryPath);
 }
 
 function conditionalTargets(value: unknown): (string | undefined)[] {
   if (typeof value === "string") return [value];
   const children = Array.isArray(value) ? value : Object.values(object(value));
-  return children.length > 0
-    ? children.flatMap(conditionalTargets)
-    : [undefined];
+  return children.length ? children.flatMap(conditionalTargets) : [undefined];
 }
 
 function closestConfig(
@@ -123,11 +112,17 @@ function moduleTargets(
   specifier: string,
   configs: ReadonlyMap<string, Record<string, unknown>>,
   paths: ReadonlySet<string>,
-): string[] | undefined {
-  const resolvePath = (path: string) =>
-    candidates(path).filter((entry) => paths.has(entry));
+): (string | undefined)[] {
+  const resolvePath = (path: string): (string | undefined)[] =>
+    paths.has(posix.join(path, "package.json"))
+      ? [undefined]
+      : candidates(path).filter((entry) => paths.has(entry));
+  const resolved = (targets: (string | undefined)[]) =>
+    targets.length ? targets : [undefined];
   if (/^\.{1,2}(\/|$)/.test(specifier))
-    return resolvePath(posix.join(posix.dirname(importer), specifier));
+    return /[%?#]/.test(specifier)
+      ? [undefined]
+      : resolved(resolvePath(posix.join(posix.dirname(importer), specifier)));
   if (
     isBuiltin(specifier) ||
     /^bun:(test|sqlite|ffi|jsc|wrap|internal-for-testing)$/.test(specifier)
@@ -140,7 +135,10 @@ function moduleTargets(
     configs,
   );
   const options = object(configuration["compilerOptions"]);
+  const tsconfig = posix.join(configDir, "tsconfig.json");
   const baseUrl = options["baseUrl"];
+  if (typeof baseUrl === "string" && /^\/|[:\\]/.test(baseUrl))
+    return [tsconfig, undefined];
   const aliasRoot =
     typeof baseUrl === "string" ? posix.join(configDir, baseUrl) : configDir;
   const aliases = object(options["paths"]);
@@ -156,15 +154,16 @@ function moduleTargets(
       !Array.isArray(values) ||
       values.some((value) => typeof value !== "string")
     )
-      return undefined;
-    const targets = values.flatMap((value: string) =>
-      resolvePath(posix.join(aliasRoot, value.replaceAll("*", capture))),
-    );
-    return targets.length > 0 ? targets : undefined;
+      return [undefined];
+    const targets = values.flatMap((value: string) => {
+      const path = value.replaceAll("*", () => capture);
+      return resolvePath(posix.join(aliasRoot, path));
+    });
+    return [tsconfig, ...resolved(targets)];
   }
   if (typeof baseUrl === "string") {
     const local = resolvePath(posix.join(aliasRoot, specifier));
-    if (local.length > 0) return local;
+    if (local.length > 0) return [tsconfig, ...local];
   }
 
   const [packageDir, pkg] = closestConfig(importer, "package.json", configs);
@@ -189,22 +188,27 @@ function moduleTargets(
     const branches = conditionalTargets(target).map((value) =>
       value?.startsWith("./") ? resolvePath(posix.join(packageDir, value)) : [],
     );
-    return branches.every((branch) => branch.length > 0)
-      ? branches.flat()
-      : undefined;
+    const manifest = posix.join(packageDir, "package.json");
+    return [
+      ...(configs.has(manifest) ? [manifest] : []),
+      ...branches.flatMap(resolved),
+    ];
   }
-  const root = configs.get("package.json") ?? {};
-  const external =
-    packageName &&
-    [pkg, root].some((manifest) =>
-      [
-        "dependencies",
-        "devDependencies",
-        "peerDependencies",
-        "optionalDependencies",
-      ].some((field) => Object.hasOwn(object(manifest[field]), packageName)),
-    );
-  return external ? [] : undefined;
+  if (!packageName) return [undefined];
+  const local = /^(?:[.\\/]|[a-z]:|file:|link:|portal:|workspace:)/i;
+  let external = false;
+  for (const manifest of [pkg, configs.get("package.json") ?? {}]) {
+    for (const [field, dependencies] of Object.entries(manifest)) {
+      if (!/^(?:dependencies|(?:dev|peer|optional)Dependencies)$/.test(field))
+        continue;
+      const version = object(dependencies)[packageName];
+      if (version === undefined) continue;
+      if (typeof version !== "string" || local.test(version.trim()))
+        return [undefined];
+      external = true;
+    }
+  }
+  return external ? [] : [undefined];
 }
 
 function literal(node: ts.Node | undefined): string | undefined {
@@ -285,35 +289,46 @@ function scanDependencies(
   unsupported: () => void,
 ): void {
   const readers = new Set(fileReaders);
-  const loaders = new Set(runtimeLoaders);
-  const namespaces = new Set(["Bun", "require", "process"]);
+  const loaders = new Set<string>();
+  const namespaces = new Map<string, boolean>(
+    ["Bun", "require", "process"].map((name) => [name, false]),
+  );
   for (const part of source.statements) {
     if (!ts.isImportDeclaration(part)) continue;
     const specifier = literal(part.moduleSpecifier)?.replace(/^node:/, "");
-    const fileSystem = specifier === "fs" || specifier === "fs/promises";
+    const fileSystem = fsModule.test(specifier ?? "");
     if (!fileSystem && specifier !== "module" && specifier !== "process")
       continue;
     const clause = part.importClause;
     const bindings = clause?.namedBindings;
-    if (clause?.name) namespaces.add(clause.name.text);
+    if (clause?.name) namespaces.set(clause.name.text, fileSystem);
     if (bindings && ts.isNamespaceImport(bindings))
-      namespaces.add(bindings.name.text);
+      namespaces.set(bindings.name.text, fileSystem);
     if (bindings && ts.isNamedImports(bindings)) {
       for (const item of bindings.elements) {
         const imported = (item.propertyName ?? item.name).text;
-        if (runtimeLoaders.has(imported)) loaders.add(item.name.text);
+        if (
+          runtimeLoader.test(imported) ||
+          (fileSystem && (imported === "open" || fsProbe.test(imported)))
+        )
+          loaders.add(item.name.text);
         else if (fileSystem && fileReaders.has(imported))
           readers.add(item.name.text);
       }
     }
   }
-  function loaderReference(node: ts.Node | undefined): boolean {
-    const name = expressionName(node);
+  const isLoader = (name: string, member: string) =>
+    loaders.has(member) ||
+    runtimeLoader.test(member) ||
+    fsProbe.test(member) ||
+    (member === "open" && namespaces.get(name.split(".")[0] ?? "") === true);
+  function loaderReference(node: ts.Node | undefined, prefix = ""): boolean {
+    const name = prefix + expressionName(node);
     const member = name.split(".").at(-1) ?? "";
     return (
       readers.has(member) ||
-      loaders.has(member) ||
-      moduleLoads.has(name) ||
+      isLoader(name, member) ||
+      moduleLoad.test(name) ||
       name === "Bun.file"
     );
   }
@@ -321,8 +336,26 @@ function scanDependencies(
   function visit(node: ts.Node): ts.Node {
     if (ts.isImportDeclaration(node)) moduleDependency(node.moduleSpecifier);
     if (ts.isExternalModuleReference(node)) moduleDependency(node.expression);
-    if (ts.isExportDeclaration(node) && node.moduleSpecifier)
+    if (ts.isExportDeclaration(node) && node.moduleSpecifier) {
       moduleDependency(node.moduleSpecifier);
+      const clause = node.exportClause;
+      if (
+        !node.isTypeOnly &&
+        fsModule.test(literal(node.moduleSpecifier) ?? "") &&
+        (!clause ||
+          !ts.isNamedExports(clause) ||
+          clause.elements.some((item) => {
+            if (item.isTypeOnly) return false;
+            const member = (item.propertyName ?? item.name).text;
+            return (
+              readers.has(member) ||
+              isLoader(member, member) ||
+              ["open", "promises"].includes(member)
+            );
+          }))
+      )
+        unsupported();
+    }
     if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument))
       moduleDependency(node.argument.literal);
     if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
@@ -331,16 +364,18 @@ function scanDependencies(
       const input = node.arguments?.[0];
       if (
         node.expression.kind === ts.SyntaxKind.ImportKeyword ||
-        moduleLoads.has(name)
+        moduleLoad.test(name)
       )
         moduleDependency(input);
       if (readers.has(member) || name === "Bun.file" || member === "Worker")
         assetDependency(assetPath(importer, input));
       if (
-        loaders.has(member) ||
+        isLoader(name, member) ||
         (ts.isElementAccessExpression(node.expression) &&
           literal(node.expression.argumentExpression) === undefined &&
-          namespaces.has(expressionName(node.expression.expression)))
+          namespaces.has(expressionName(node.expression.expression))) ||
+        (ts.isCallExpression(node) &&
+          node.arguments.some((argument) => loaderReference(argument)))
       )
         unsupported();
       if (
@@ -355,7 +390,10 @@ function scanDependencies(
       (loaderReference(node.initializer) ||
         (ts.isObjectBindingPattern(node.name) &&
           node.name.elements.some((element) =>
-            loaderReference(element.propertyName ?? element.name),
+            loaderReference(
+              element.propertyName ?? element.name,
+              expressionName(node.initializer) + ".",
+            ),
           )))
     )
       unsupported();
@@ -364,8 +402,6 @@ function scanDependencies(
       node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
       loaderReference(node.right)
     )
-      unsupported();
-    if (ts.isCallExpression(node) && node.arguments.some(loaderReference))
       unsupported();
     ts.visitEachChild(node, visit);
     return node;
@@ -379,8 +415,9 @@ async function scanTree(
   reverse: Map<string, Set<string>>,
   uncertainties: DependencyUncertainty[],
 ): Promise<void> {
-  const report = (file: string, reason: string) =>
+  const report = (file: string, reason: string) => {
     uncertainties.push({ tree: label, file, reason });
+  };
   const edge = (path: string, consumer: string) => {
     const consumers = reverse.get(path) ?? new Set<string>();
     consumers.add(consumer);
@@ -403,9 +440,10 @@ async function scanTree(
   }
 
   const configs = new Map<string, Record<string, unknown>>();
-  const mount = resolve(".affected-dependencies", label).replaceAll("\\", "/");
+  const mount = resolve("/.affected-dependencies", label).replaceAll("\\", "/");
   const projectPath = mount + "/tsconfig.json";
   const files = new Map<string, string>();
+  const originalPaths = new Map<string, string>();
   for (const path of paths) {
     if (/(^|\/)(package|tsconfig)\.json$/.test(path)) {
       try {
@@ -415,8 +453,9 @@ async function scanTree(
         if (
           config !== value ||
           config["extends"] !== undefined ||
-          options["rootDirs"] !== undefined ||
-          options["moduleSuffixes"] !== undefined
+          ["rootDirs", "moduleSuffixes", "typeRoots"].some(
+            (key) => options[key] !== undefined,
+          )
         )
           report(path, "unsupported-config");
         configs.set(path, config);
@@ -424,13 +463,17 @@ async function scanTree(
         report(path, "invalid-config");
       }
     }
-    if (!sourceFile.test(path)) continue;
+    const suffix = sourceFile.exec(path)?.[0];
+    if (!suffix) continue;
     const contents = tree.readFile(path);
+    const virtual = mount + "/" + files.size + suffix;
     if (contents === undefined) report(path, "missing-source");
-    else files.set(mount + "/" + path, contents);
+    else {
+      files.set(virtual, contents);
+      originalPaths.set(virtual, path);
+    }
   }
   if (files.size === 0) return;
-  const sourcePaths = [...files.keys()];
   files.set(
     projectPath,
     JSON.stringify({
@@ -440,7 +483,7 @@ async function scanTree(
         noResolve: true,
         types: [],
       },
-      files: sourcePaths,
+      files: [...originalPaths.keys()],
     }),
   );
 
@@ -455,14 +498,8 @@ async function scanTree(
       return;
     }
     for (const { fileName } of await program.getSyntacticDiagnostics())
-      report(
-        fileName?.startsWith(mount + "/")
-          ? fileName.slice(mount.length + 1)
-          : ".",
-        "invalid-source",
-      );
-    for (const absolute of sourcePaths) {
-      const importer = absolute.slice(mount.length + 1);
+      report(originalPaths.get(fileName ?? "") ?? ".", "invalid-source");
+    for (const [absolute, importer] of originalPaths) {
       const source = await program.getSourceFile(absolute);
       if (!source) {
         report(importer, "missing-parser-source");
@@ -478,20 +515,16 @@ async function scanTree(
         importer,
         (node) => {
           const specifier = literal(node);
-          if (specifier === undefined) {
-            report(importer, "nonliteral-module");
-            return;
-          }
+          if (specifier === undefined)
+            return report(importer, "nonliteral-module");
           const targets = moduleTargets(importer, specifier, configs, paths);
-          if (
-            !targets ||
-            (targets.length === 0 && /^\.{1,2}(\/|$)/.test(specifier))
-          )
-            report(importer, "unresolved-module");
-          for (const target of targets ?? []) {
-            edge(target, importer);
-            if (!sourceFile.test(target) && !target.endsWith(".json"))
-              report(importer, "unsupported-module-format");
+          for (const target of targets) {
+            if (target === undefined) report(importer, "unresolved-module");
+            else {
+              edge(target, importer);
+              if (!sourceFile.test(target) && !target.endsWith(".json"))
+                report(importer, "unsupported-module-format");
+            }
           }
         },
         (path) => {

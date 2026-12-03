@@ -373,7 +373,7 @@ test("flags reader value re-exports and ignores erased types", async () => {
       "src/namespace.ts": 'export * as files from "node:fs/promises";',
       "src/star.ts": 'export * from "node:fs";',
       "src/types.ts":
-        'export type * from "node:fs"; export { type Stats, constants } from "node:fs";',
+        'export type * from "node:fs"; export { type readFileSync, constants } from "node:fs";',
     }),
   );
   expect(graph.uncertainties.map(({ file, reason }) => [file, reason])).toEqual(
