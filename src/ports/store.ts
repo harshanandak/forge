@@ -20,11 +20,14 @@ export interface SqlDatabase {
   withoutBusyWait?<T>(body: () => T): T;
 }
 
+export type StoreGuardExit = (() => void) & { verify?: () => void };
+
 export interface StoreOpenOptions {
   readonly path: string;
   readonly readOnly: boolean;
   readonly initializing?: boolean;
   readonly existingOnly?: boolean;
+  readonly guard?: () => StoreGuardExit;
   readonly verifyExisting?: (db: SqlDatabase) => void;
 }
 
