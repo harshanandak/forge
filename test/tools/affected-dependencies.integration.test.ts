@@ -9,11 +9,8 @@ function tree(
   files: Record<string, string>,
   runtimeLoads: DependencyTree["runtimeLoads"] = [],
 ): DependencyTree {
-  return {
-    paths: Object.keys(files),
-    readFile: (path) => files[path],
-    runtimeLoads,
-  };
+  const paths = Object.keys(files);
+  return { paths, readFile: (path) => files[path], runtimeLoads };
 }
 
 test("walks source, built aliases, literal dynamic imports and fixture reads", async () => {
@@ -369,15 +366,20 @@ test("flags reader value re-exports and ignores erased types", async () => {
   const graph = await inventoryDependencies(
     noConsumers,
     tree({
+      "src/local.ts":
+        'import { readFileSync as read } from "node:fs"; export { read as loadFixture };',
       "src/named.ts": 'export { readFileSync as readFixture } from "node:fs";',
       "src/namespace.ts": 'export * as files from "node:fs/promises";',
       "src/star.ts": 'export * from "node:fs";',
       "src/types.ts":
-        'export type * from "node:fs"; export { type readFileSync, constants } from "node:fs";',
+        'import { readFileSync as read } from "node:fs"; export type { read }; export { type read }; export type * from "node:fs"; export { type readFileSync, constants } from "node:fs";',
+      "test/local.ts":
+        'import { loadFixture } from "../src/local.js"; loadFixture("fixtures/input.json");',
     }),
   );
   expect(graph.uncertainties.map(({ file, reason }) => [file, reason])).toEqual(
     [
+      ["src/local.ts", "unsupported-loader"],
       ["src/named.ts", "unsupported-loader"],
       ["src/namespace.ts", "unsupported-loader"],
       ["src/star.ts", "unsupported-loader"],

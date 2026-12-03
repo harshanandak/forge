@@ -32,13 +32,7 @@ const fsProbe =
 const moduleLoad =
   /^(?:require(?:\.resolve)?|module\.require|import\.meta\.resolve)$/;
 const runtimeLoader = /^(?:createRequire|dlopen|eval|registerHooks|chdir)$/;
-const fileReaders = new Set([
-  "readFile",
-  "readFileSync",
-  "createReadStream",
-  "readJson",
-  "readJsonSync",
-]);
+const fileReader = /^(?:readFile(?:Sync)?|createReadStream|readJson(?:Sync)?)$/;
 
 function object(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value)
@@ -288,7 +282,9 @@ function scanDependencies(
   assetDependency: (path: string | undefined) => void,
   unsupported: () => void,
 ): void {
-  const readers = new Set(fileReaders);
+  const readers = new Set<string>();
+  const readsFile = (name: string) =>
+    readers.has(name) || fileReader.test(name);
   const loaders = new Set<string>();
   const namespaces = new Map<string, boolean>(
     ["Bun", "require", "process"].map((name) => [name, false]),
@@ -300,20 +296,24 @@ function scanDependencies(
     if (!fileSystem && specifier !== "module" && specifier !== "process")
       continue;
     const clause = part.importClause;
+    if (clause?.phaseModifier === ts.SyntaxKind.TypeKeyword) continue;
     const bindings = clause?.namedBindings;
     if (clause?.name) namespaces.set(clause.name.text, fileSystem);
     if (bindings && ts.isNamespaceImport(bindings))
       namespaces.set(bindings.name.text, fileSystem);
     if (bindings && ts.isNamedImports(bindings)) {
       for (const item of bindings.elements) {
+        if (item.isTypeOnly) continue;
         const imported = (item.propertyName ?? item.name).text;
         if (
           runtimeLoader.test(imported) ||
           (fileSystem && (imported === "open" || fsProbe.test(imported)))
         )
           loaders.add(item.name.text);
-        else if (fileSystem && fileReaders.has(imported))
+        else if (fileSystem && fileReader.test(imported))
           readers.add(item.name.text);
+        else if (fileSystem && /^(default|promises)$/.test(imported))
+          namespaces.set(item.name.text, true);
       }
     }
   }
@@ -326,7 +326,7 @@ function scanDependencies(
     const name = prefix + expressionName(node);
     const member = name.split(".").at(-1) ?? "";
     return (
-      readers.has(member) ||
+      readsFile(member) ||
       isLoader(name, member) ||
       moduleLoad.test(name) ||
       name === "Bun.file"
@@ -336,25 +336,27 @@ function scanDependencies(
   function visit(node: ts.Node): ts.Node {
     if (ts.isImportDeclaration(node)) moduleDependency(node.moduleSpecifier);
     if (ts.isExternalModuleReference(node)) moduleDependency(node.expression);
-    if (ts.isExportDeclaration(node) && node.moduleSpecifier) {
-      moduleDependency(node.moduleSpecifier);
-      const clause = node.exportClause;
-      if (
-        !node.isTypeOnly &&
-        fsModule.test(literal(node.moduleSpecifier) ?? "") &&
-        (!clause ||
-          !ts.isNamedExports(clause) ||
-          clause.elements.some((item) => {
-            if (item.isTypeOnly) return false;
-            const member = (item.propertyName ?? item.name).text;
-            return (
-              readers.has(member) ||
-              isLoader(member, member) ||
-              ["open", "promises"].includes(member)
-            );
-          }))
-      )
-        unsupported();
+    if (ts.isExportDeclaration(node)) {
+      const { moduleSpecifier, exportClause: clause } = node;
+      if (moduleSpecifier) moduleDependency(moduleSpecifier);
+      const fromFs = fsModule.test(literal(moduleSpecifier) ?? "");
+      if (!node.isTypeOnly && (fromFs || !moduleSpecifier)) {
+        const escapes =
+          clause && ts.isNamedExports(clause)
+            ? clause.elements.some((item) => {
+                if (item.isTypeOnly) return false;
+                const name = (item.propertyName ?? item.name).text;
+                return fromFs
+                  ? readsFile(name) ||
+                      isLoader(name, name) ||
+                      /^(default|open|promises)$/.test(name)
+                  : readers.has(name) ||
+                      loaders.has(name) ||
+                      namespaces.get(name) === true;
+              })
+            : fromFs;
+        if (escapes) unsupported();
+      }
     }
     if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument))
       moduleDependency(node.argument.literal);
@@ -367,7 +369,7 @@ function scanDependencies(
         moduleLoad.test(name)
       )
         moduleDependency(input);
-      if (readers.has(member) || name === "Bun.file" || member === "Worker")
+      if (readsFile(member) || name === "Bun.file" || member === "Worker")
         assetDependency(assetPath(importer, input));
       if (
         isLoader(name, member) ||
