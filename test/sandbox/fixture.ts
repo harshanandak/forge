@@ -25,6 +25,16 @@ export function fixture(
   const skeleton = join(dir, "skeleton");
   const manifestPath = join(dir, "manifest.json");
   const env = { PATH: process.env.PATH, HOME: home };
+  const repoManifest: {
+    url: string;
+    dir: string;
+    cloneAt: string;
+    commit?: string;
+  } = {
+    url: "https://github.com/harshanandak/forge.git",
+    dir: repo,
+    cloneAt: "boot",
+  };
   const manifest = {
     schemaVersion: "forge.sandbox/1",
     id: "seal-test",
@@ -39,11 +49,7 @@ export function fixture(
       bin,
       names: ["forge", "forge-next"],
     },
-    repo: {
-      url: "https://github.com/harshanandak/forge.git",
-      dir: repo,
-      cloneAt: "boot",
-    },
+    repo: repoManifest,
     account: {
       login: "harshanandak",
       approvalFile: join(home, "approval.json"),

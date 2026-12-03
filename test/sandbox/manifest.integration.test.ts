@@ -90,6 +90,12 @@ linux(
     const m = box.manifest;
     expect(matches(m, schema)).toBe(true);
     expect(check(box)).toBe(true);
+    for (const length of [40, 64]) {
+      const pinned = { ...m, repo: { ...m.repo, commit: "a".repeat(length) } };
+      writeFileSync(box.manifestPath, JSON.stringify(pinned));
+      expect(matches(pinned, schema)).toBe(true);
+      expect(check(box)).toBe(true);
+    }
     const invalid = [
       null,
       [],
@@ -118,6 +124,8 @@ linux(
       { ...m, repo: { ...m.repo, url: "https://github.com/example/.." } },
       { ...m, repo: { ...m.repo, dir: "relative" } },
       { ...m, repo: { ...m.repo, cloneAt: "later" } },
+      { ...m, repo: { ...m.repo, commit: "abcdef1" } },
+      { ...m, repo: { ...m.repo, commit: "z".repeat(40) } },
       { ...m, account: false },
       { ...m, account: { ...m.account, approval_file: marker } },
       { ...m, account: { ...m.account, login: "bad login" } },

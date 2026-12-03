@@ -1,9 +1,9 @@
 import { lstatSync, readdirSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
-import { command } from "./command.mjs";
+import { command, systemEnvironment } from "./command.mjs";
 import { recordFinding } from "./findings.mjs";
 import * as io from "./io.mjs";
-import { repoPattern } from "./manifest.mjs";
+import { absolutePath, repoPattern } from "./manifest.mjs";
 
 const MARK = "# forge accounts owned include";
 const OWNED = "forge/accounts.gitconfig";
@@ -65,10 +65,10 @@ function allowedSetting(key, value) {
   return /^branch\..+\.merge$/.test(key) && /^refs\/heads\/\S+$/.test(value);
 }
 
-function scanConfig(store, name, label, findings) {
+function scanConfig(store, name, label, findings, optional = true) {
   const file = join(store, name);
   const path = label + "/" + name;
-  if (name === "config.worktree" && !io.readPath(file)) return;
+  if (optional && !io.readPath(file)) return;
   const config = io.readText(file);
   if (config.includes(MARK))
     return recordFinding(findings, "forge:account-include", path);
@@ -88,11 +88,23 @@ function scanConfig(store, name, label, findings) {
     recordFinding(findings, "git:config", path);
 }
 
+export function scanSystemGit(findings) {
+  const result = command("git", ["var", "GIT_CONFIG_SYSTEM"], {
+    cwd: "/",
+    env: { ...systemEnvironment, GIT_CONFIG_NOSYSTEM: "0" },
+  });
+  const path = result.stdout?.replace(/\n$/, "");
+  if (result.status !== 0 || !absolutePath(path))
+    throw new Error("Unknown system Git config");
+  for (const file of new Set(["/etc/gitconfig", path]))
+    scanConfig(dirname(file), basename(file), "[system git]", findings);
+}
+
 export function scanGit({ gitDir, common }, findings) {
   for (const file of accountPaths)
     if (io.readPath(join(common, file)))
       recordFinding(findings, "forge:account-file", "[git common dir]/" + file);
-  scanConfig(common, "config", "[git common dir]", findings);
+  scanConfig(common, "config", "[git common dir]", findings, false);
   const stores = new Set([common, gitDir]);
   const worktrees = join(common, "worktrees");
   const siblings = io.readPath(worktrees);
@@ -110,6 +122,7 @@ export function scanGit({ gitDir, common }, findings) {
       /^config(?!$|\.worktree$)/.test(name),
     );
     recordFinding(findings, "git:config-sidecar", label, sidecars.length);
+    if (store !== common) scanConfig(store, "config", label, findings);
     scanConfig(store, "config.worktree", label, findings);
   }
 }
@@ -140,14 +153,53 @@ export function inspectGit(repo, identity, findings) {
   const dropRoot = process.getuid() === 0 && uid > 0 && entry.uid === uid;
   const runAs = dropRoot ? { uid, gid } : undefined;
   const pathQuery =
-    "rev-parse --path-format=absolute --absolute-git-dir --git-common-dir";
+    "rev-parse --path-format=absolute --absolute-git-dir --git-common-dir HEAD^{commit}";
   const args = pathQuery.split(" ");
   if (runAs) args.unshift("-c", "safe.directory=" + repo);
   const result = command("git", args, { cwd: repo, encoding: "buffer" });
+  const [gitDir, common, commit, end] =
+    result.status === 0 ? io.decodeText(result.stdout).split("\n") : [];
   if (
-    result.status !== 0 ||
-    io.decodeText(result.stdout) !== `${layout.gitDir}\n${layout.common}\n`
+    gitDir !== layout.gitDir ||
+    common !== layout.common ||
+    !commit ||
+    end !== ""
   )
     throw new Error("Unverified Git layout");
-  return { repo, layout, runAs };
+  return { repo, layout, runAs, commit };
+}
+
+export function verifyCheckout(
+  { repo, layout, runAs, commit },
+  expected,
+  findings,
+) {
+  if (commit !== expected)
+    return recordFinding(findings, "git:COMMIT_MISMATCH", "[checkout]");
+  const git = (args) =>
+    command("git", args, {
+      ...runAs,
+      cwd: repo,
+      env: {
+        ...systemEnvironment,
+        GIT_DIR: layout.gitDir,
+        GIT_COMMON_DIR: layout.common,
+        GIT_WORK_TREE: repo,
+      },
+    });
+  const index = git(["ls-files", "-v", "-z"]);
+  const status = git([
+    "status",
+    "--porcelain",
+    "--ignored",
+    "--untracked-files=all",
+    "--ignore-submodules=none",
+  ]);
+  if (index.status !== 0 || status.status !== 0)
+    throw new Error("Unverified Git checkout");
+  if (
+    status.stdout ||
+    index.stdout.split("\0").some((entry) => /^[a-zS] /.test(entry))
+  )
+    recordFinding(findings, "git:CHECKOUT_DIRTY", "[checkout]");
 }

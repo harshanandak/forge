@@ -136,6 +136,88 @@ linux("seal accepts a guarded checkout with separate Git metadata", () => {
   expect(readdirSync(box.home)).toEqual([]);
 });
 
+linux("seal refuses a checkout with no reviewed commit", () => {
+  const box = cloneFixture();
+  const { url, dir, cloneAt } = box.manifest.repo;
+  writeFileSync(
+    box.manifestPath,
+    JSON.stringify({ ...box.manifest, repo: { url, dir, cloneAt } }),
+  );
+  const invoked = recordProbe(box);
+  refusal(box, "git:COMMIT_MISMATCH", "[checkout]");
+  expect(existsSync(invoked)).toBe(false);
+});
+
+linux("seal refuses changes to the reviewed tree and another HEAD", () => {
+  const box = cloneFixture();
+  const invoked = recordProbe(box);
+  writeFileSync(join(box.repo, "untracked"), marker);
+  refusal(box, "git:CHECKOUT_DIRTY", "[checkout]");
+  box.git(box.repo, "add", "untracked");
+  box.git(
+    box.repo,
+    "-c",
+    "user.name=Test",
+    "-c",
+    "user.email=test@example.test",
+    "commit",
+    "-m",
+    "Move HEAD",
+  );
+  refusal(box, "git:COMMIT_MISMATCH", "[checkout]");
+  expect(existsSync(invoked)).toBe(false);
+});
+
+linux("seal refuses when the Git index can conceal modified files", () => {
+  const box = cloneFixture();
+  const invoked = recordProbe(box);
+  const file = ".forge/config.yaml";
+  box.git(box.repo, "update-index", "--assume-unchanged", file);
+  writeFileSync(join(box.repo, file), marker);
+  refusal(box, "git:CHECKOUT_DIRTY", "[checkout]");
+  expect(existsSync(invoked)).toBe(false);
+});
+
+linux(
+  "seal propagates Git account files, include markers and config sidecars as refusals",
+  () => {
+    for (const [file, contents, kind, label] of [
+      [
+        "forge/accounts.applied.json",
+        "{}",
+        "forge:account-file",
+        "/forge/accounts.applied.json",
+      ],
+      [
+        "config.worktree",
+        "# forge accounts owned include\n",
+        "forge:account-include",
+        "/config.worktree",
+      ],
+      ["config.lock", "", "git:config-sidecar", ""],
+    ] as const) {
+      const box = cloneFixture();
+      const invoked = recordProbe(box);
+      if (file.startsWith("forge/")) mkdirSync(join(box.common, "forge"));
+      writeFileSync(join(box.common, file), contents);
+      refusal(box, kind, "[git common dir]" + label);
+      expect(existsSync(invoked)).toBe(false);
+    }
+  },
+);
+
+linux("seal refuses unmanaged configuration in a sibling worktree", () => {
+  const box = cloneFixture();
+  box.git(box.repo, "worktree", "add", "--detach", join(box.dir, "sibling"));
+  writeFileSync(
+    join(box.common, "worktrees", "sibling", "config"),
+    "[credential]\n helper = store\n",
+  );
+  const invoked = recordProbe(box);
+  refusal(box, "git:config", "[git worktrees]/config");
+  expect(existsSync(invoked)).toBe(false);
+});
+
 linux("seal refuses external Git stores with untrusted path components", () => {
   const box = cloneFixture();
   const parent = join(box.dir, "external");
@@ -311,17 +393,29 @@ linux(
   },
 );
 
-linux("seal labels an invalid UTF-8 Git pointer", () => {
+linux("seal refuses an invalid UTF-8 Git pointer", () => {
   const box = cloneFixture();
   renameSync(box.common, join(box.dir, "metadata"));
   writeFileSync(
     box.common,
     Buffer.concat([Buffer.from("gitdir: /"), Buffer.from([255])]),
   );
-  expect(seal(box)).toEqual({
-    status: 40,
-    output: { ok: false, code: "SANDBOX_TEXT_INVALID" },
-  });
+  refusal(box, "git:TEXT_INVALID", "[checkout]");
+});
+
+linux("seal refuses saved system Git configuration", () => {
+  const box = cloneFixture();
+  const file = join(box.dir, "system-git-config");
+  writeFileSync(file, "[credential]\n helper = store\n");
+  const invoked = recordProbe(box);
+  const setup =
+    shim +
+    `const at=p=>p==="/etc/gitconfig"?${JSON.stringify(file)}:p;
+  const open=fs.openSync; fs.openSync=(p,...args)=>open(at(p),...args);
+  const lstat=fs.lstatSync; fs.lstatSync=(p,...args)=>lstat(at(p),...args);
+  syncBuiltinESMExports();`;
+  refusal(box, "git:config", "[system git]/gitconfig", {}, setup);
+  expect(existsSync(invoked)).toBe(false);
 });
 
 linux(

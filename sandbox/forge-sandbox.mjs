@@ -1,7 +1,13 @@
 #!/usr/bin/env node
 import fs from "node:fs";
 import { relative } from "node:path";
-import { checkoutStamp, inspectGit, scanGit } from "./git.mjs";
+import {
+  checkoutStamp,
+  inspectGit,
+  scanGit,
+  scanSystemGit,
+  verifyCheckout,
+} from "./git.mjs";
 import { sandboxUser, scanHomes } from "./homes.mjs";
 import { command, systemEnvironment } from "./command.mjs";
 import { recordFinding } from "./findings.mjs";
@@ -116,6 +122,11 @@ function seal(manifest) {
     } catch {
       recordFinding(findings, "sandbox:environment-uninspectable", bootLabel);
     }
+    try {
+      scanSystemGit(findings);
+    } catch {
+      recordFinding(findings, "git:UNINSPECTABLE", "[system git]");
+    }
   };
   preflight();
   if (findings.length) return blocked(findings);
@@ -124,6 +135,8 @@ function seal(manifest) {
     if (checkout) {
       const { repo, layout, runAs } = checkout;
       const before = checkoutStamp(repo, layout.common);
+      verifyCheckout(checkout, manifest.repo.commit, findings);
+      if (findings.length) return blocked(findings);
       const code = accountGuard(manifest.launcher, repo, runAs, findings);
       if (checkoutStamp(repo, layout.common) !== before)
         recordFinding(findings, "guard:CHECKOUT_CHANGED", "[checkout]");
@@ -133,9 +146,11 @@ function seal(manifest) {
     }
     if (!findings.length) preflight();
   } catch (error) {
-    if (error?.code === "ERR_ENCODING_INVALID_ENCODED_DATA")
-      return refuse(40, "SANDBOX_TEXT_INVALID");
-    recordFinding(findings, "git:UNINSPECTABLE", "[checkout]");
+    const kind =
+      error?.code === "ERR_ENCODING_INVALID_ENCODED_DATA"
+        ? "git:TEXT_INVALID"
+        : "git:UNINSPECTABLE";
+    recordFinding(findings, kind, "[checkout]");
   }
   return findings.length ? blocked(findings) : [0, { ok: true, sealed: true }];
 }
