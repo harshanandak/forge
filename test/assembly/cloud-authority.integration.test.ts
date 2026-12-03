@@ -420,6 +420,7 @@ afterAll(() => {
 
 interface Setup {
   head?: () => string;
+  preparedBranch?: string;
   measureGit?: (step: string, started: number) => void;
   bind?: Partial<CloudBinding> | string | false;
   creds?: Partial<CredentialEntry> | false;
@@ -497,14 +498,33 @@ async function rig(o: Setup) {
       terminal,
     });
   const nativeRun = launch.runProcess;
+  const preparedRoot = o.preparedBranch
+    ? realpathSync.native(s.root)
+    : undefined;
   const headRead = o.head
     ? spyOn(launch, "runProcess").mockImplementation((...args) => {
         const command = args[1].join(" ");
-        if (command === "rev-parse --verify HEAD")
+        let stdout: string | undefined;
+        let exitCode = 0;
+        if (command === "rev-parse --verify HEAD") stdout = o.head!();
+        if (
+          preparedRoot &&
+          (args[2].cwd === s.root || args[2].cwd === preparedRoot)
+        ) {
+          if (command === "rev-parse --show-toplevel")
+            stdout = preparedRoot.replaceAll("\\", "/");
+          if (command === "symbolic-ref --quiet --short HEAD")
+            stdout = o.preparedBranch;
+          if (command === "config --get remote.origin.url") {
+            stdout = "";
+            exitCode = 1;
+          }
+        }
+        if (stdout !== undefined)
           return Promise.resolve({
-            exitCode: 0,
+            exitCode,
             signal: null,
-            stdout: o.head!(),
+            stdout,
             stderr: "",
             timedOut: false,
             truncated: false,
@@ -512,7 +532,12 @@ async function rig(o: Setup) {
           });
         const started = performance.now();
         return nativeRun(...args).finally(() =>
-          o.measureGit?.(`spawn-${args[1][0]}-${args[1][1]}`, started),
+          o.measureGit?.(
+            args[1][0] === "-C"
+              ? "spawn-with-cwd"
+              : `spawn-${args[1][0]}-${args[1][1]}`,
+            started,
+          ),
         );
       })
     : undefined;
@@ -1615,6 +1640,8 @@ for (const [name, variants] of [
           );
       };
       const started = performance.now();
+      const isBudgetRegrant =
+        name === "Budget reached" && variant.startsWith("regrant ");
       let time = NOW;
       let lease: LeaseRecord = OWN_GRANT;
       let recordingGeneration = lease.generation;
@@ -1644,6 +1671,7 @@ for (const [name, variants] of [
       await using(
         {
           head: () => checkoutHead,
+          ...(isBudgetRegrant ? { preparedBranch: attachment.branch } : {}),
           measureGit: measure,
           now: () => time,
           config: yaml({
