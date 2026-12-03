@@ -40,6 +40,7 @@ export function cloneFixture() {
   );
   git(dir, "clone", "--quiet", "--no-local", source, repo);
   git(repo, "remote", "set-url", "origin", manifest.repo.url);
+  git(repo, "config", "--unset-all", "core.filemode");
   manifest.repo.commit = git(repo, "rev-parse", "HEAD");
   writeFileSync(box.manifestPath, JSON.stringify(manifest));
   return { ...box, git, common: join(repo, ".git") };
