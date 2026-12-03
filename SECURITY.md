@@ -27,6 +27,19 @@ Owner approval records consent. Processes running as your OS user can still
 access files that user can access. See [owner approval](README.md#owner-approval)
 and [install and network](README.md#install-and-network).
 
+### Windows device records
+
+The default device directory is `%USERPROFILE%\.forge`. When you set
+`FORGE_DEVICE_ROOT`, use a local path whose ancestor directories grant write,
+delete and permission changes only to your user, `SYSTEM` and
+`BUILTIN\Administrators`. Forge refuses an unsafe ancestor before creating the
+store. The standard volume-root permission to create a new subdirectory is
+accepted when the next directory already exists and passes the checks.
+
+Forge accepts a device record store owned by `BUILTIN\Administrators` only for
+an elevated token whose default owner is that group. Another elevated local
+administrator is trusted and can take ownership of local files.
+
 ## Official sources
 
 The only official sources are [forge-workflow on npm](https://www.npmjs.com/package/forge-workflow)

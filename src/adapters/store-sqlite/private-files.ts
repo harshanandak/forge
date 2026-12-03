@@ -3,22 +3,38 @@ import type { PrivateFiles } from "../../ports/private-files.ts";
 
 /** The Administrators group owns what an elevated user creates; it is the one other owner accepted. */
 const ADMINISTRATORS = "S-1-5-32-544";
+const SYSTEM = "S-1-5-18";
+const TRUSTED_INSTALLER =
+  "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
+const AUTHENTICATED_USERS = "S-1-5-11";
+const DIRECTORY_READ_EXECUTE = 0xa01200a9;
+const ADD_SUBDIRECTORY = 0x4;
 
 export interface PrivateFileGuard {
   directory(path: string, created?: boolean): void;
   file(path: string): void;
   holdDirectory?(path: string): () => void;
+  safeDeviceAncestor?(
+    path: string,
+    volumeRoot: boolean,
+    childExists: boolean,
+  ): boolean;
+}
+
+function accessEntries(descriptor: string): string[][] | undefined {
+  const body = /^D:[A-Z]*((?:\([^()]*\))*)$/.exec(descriptor)?.[1];
+  if (body === undefined) return;
+  return [...body.matchAll(/\(([^()]*)\)/g)].map((match) =>
+    match[1]!.split(";"),
+  );
 }
 
 function canRepairFile(
   descriptor: string,
   trustees: readonly string[],
 ): boolean {
-  const body = /^D:[A-Z]*((?:\([^()]*\))*)$/.exec(descriptor)?.[1];
-  if (body === undefined) return false;
-  const entries = [...body.matchAll(/\(([^()]*)\)/g)].map((match) =>
-    match[1]!.split(";"),
-  );
+  const entries = accessEntries(descriptor);
+  if (!entries) return false;
   if (
     entries.some(
       (ace) =>
@@ -29,6 +45,73 @@ function canRepairFile(
   const own = (ace: readonly string[]): boolean => trustees.includes(ace[5]!);
   return entries.some(
     (ace) => own(ace) && ace[2] === "FA" && !ace[1]!.includes("IO"),
+  );
+}
+
+function safeDirectoryRights(rights: string, allowAddSubdirectory: boolean) {
+  if (/^0x[0-9a-f]{1,8}$/i.test(rights)) {
+    const allowed = allowAddSubdirectory
+      ? DIRECTORY_READ_EXECUTE | ADD_SUBDIRECTORY
+      : DIRECTORY_READ_EXECUTE;
+    return (Number(rights) & ~allowed) === 0;
+  }
+  return (
+    allowAddSubdirectory
+      ? /^(?:GR|GX|FR|FX|RC|CC|SW|WP|LO|LC)+$/
+      : /^(?:GR|GX|FR|FX|RC|CC|SW|WP|LO)+$/
+  ).test(rights);
+}
+
+function safeDeviceAncestor(
+  native: PrivateFiles,
+  path: string,
+  volumeRoot: boolean,
+  childExists: boolean,
+): boolean {
+  const owner = native.owner(path);
+  if (
+    owner !== native.sid &&
+    owner !== SYSTEM &&
+    owner !== ADMINISTRATORS &&
+    !(volumeRoot && owner === TRUSTED_INSTALLER)
+  )
+    return false;
+  const entries = accessEntries(native.read(path));
+  return (
+    entries?.every((ace) => {
+      const [type, flags, rights, object, inheritedObject, trustee] = ace;
+      if (
+        ace.length !== 6 ||
+        flags === undefined ||
+        !rights ||
+        object !== "" ||
+        inheritedObject !== "" ||
+        !trustee
+      )
+        return false;
+      if (type === "D") return true;
+      if (type !== "A") return false;
+      if (
+        trustee === native.sid ||
+        native.aliases?.includes(trustee) ||
+        trustee === "SY" ||
+        trustee === SYSTEM ||
+        trustee === "BA" ||
+        trustee === ADMINISTRATORS
+      )
+        return true;
+      const inheritance: readonly string[] = flags.match(/../g) ?? [];
+      if (
+        inheritance.includes("IO") &&
+        (childExists || !inheritance.includes("CI"))
+      )
+        return true;
+      const allowVolumeRootSubdirectoryCreation =
+        volumeRoot &&
+        childExists &&
+        (trustee === "AU" || trustee === AUTHENTICATED_USERS);
+      return safeDirectoryRights(rights, allowVolumeRootSubdirectoryCreation);
+    }) ?? false
   );
 }
 
@@ -135,6 +218,8 @@ export function privateFileGuard(
   return {
     directory: (path, created) => verify(path, true, created),
     file: (path) => verify(path, false),
+    safeDeviceAncestor: (path, volumeRoot, childExists) =>
+      safeDeviceAncestor(native, path, volumeRoot, childExists),
     ...(native.holdDirectory && {
       holdDirectory: native.holdDirectory.bind(native),
     }),

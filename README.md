@@ -76,6 +76,12 @@ Forge 0.0.11 supports local projects only. The project store and device store
 live on your machine. If Forge reports a missing registered store, restore it
 from backup. See the [local release runbook][release] and [security policy][security].
 
+On Windows, device records default to `%USERPROFILE%\.forge`. An override
+through `FORGE_DEVICE_ROOT` needs a private directory with safe ancestor
+permissions. Forge accepts a device record store owned by
+`BUILTIN\Administrators` only for an elevated token whose default owner is that
+group. Forge trusts other elevated local administrators.
+
 ### Claim identity
 
 Claims belong to a device and session. To keep a claim across scripted calls

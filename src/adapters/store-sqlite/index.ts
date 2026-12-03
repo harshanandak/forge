@@ -120,19 +120,51 @@ function deviceRecordEntry(records: string): Stats | undefined {
   return file;
 }
 
-function deviceRecordPath(
-  path: string,
-  readOnly: boolean,
-  strictRead: boolean,
-): string | undefined {
-  const root = realStorePath(dirname(path));
+function directoryChain(root: string): string[] {
   const directories = [root];
   for (let directory = root; dirname(directory) !== directory;) {
     directory = dirname(directory);
     directories.push(directory);
   }
+  return directories.reverse();
+}
+
+function unsafeWindowsAncestor(
+  root: string,
+  security: PrivateFileGuard | undefined,
+): string | undefined {
+  const directories = directoryChain(root);
+  for (const [index, directory] of directories.entries()) {
+    let entry: Stats | undefined;
+    try {
+      entry = lstatSync(directory, { throwIfNoEntry: false });
+    } catch {
+      return directory;
+    }
+    if (!entry) return;
+    if (!entry.isDirectory() || entry.isSymbolicLink())
+      throw new Error(deviceRecordOpenFailure);
+    const child = directories[index + 1];
+    if (!child) return;
+    try {
+      const childExists =
+        lstatSync(child, { throwIfNoEntry: false }) !== undefined;
+      if (!security?.safeDeviceAncestor?.(directory, index === 0, childExists))
+        return directory;
+    } catch {
+      return directory;
+    }
+  }
+}
+
+function deviceRecordPath(
+  path: string,
+  readOnly: boolean,
+  strictRead: boolean,
+  root = realStorePath(dirname(path)),
+): string | undefined {
   const posixUid = process.geteuid?.();
-  for (const directory of directories.reverse()) {
+  for (const directory of directoryChain(root)) {
     if (posixUid !== undefined) {
       let entry = lstatSync(directory, { throwIfNoEntry: false });
       if (!entry && !readOnly) {
@@ -210,9 +242,33 @@ export async function openDeviceRecordStore(
     },
   } as const;
   try {
-    const records = deviceRecordPath(path, readOnly, readOnly && strictRead);
+    let security: PrivateFileGuard | undefined;
+    let root: string | undefined;
+    if (process.platform === "win32") {
+      security = getSecurity();
+      const requested = resolve(dirname(path));
+      let unsafe = unsafeWindowsAncestor(requested, security);
+      if (unsafe === undefined) {
+        root = realStorePath(requested);
+        if (root !== requested) unsafe = unsafeWindowsAncestor(root, security);
+      }
+      if (unsafe !== undefined)
+        return {
+          ok: false,
+          unavailable: {
+            ...failure.unavailable,
+            reason: `Device record store refused an unsafe Windows ancestor: ${unsafe}`,
+          },
+        };
+    }
+    const records = deviceRecordPath(
+      path,
+      readOnly,
+      readOnly && strictRead,
+      root,
+    );
     if (records === undefined) return;
-    const security = getSecurity();
+    security ??= getSecurity();
     const result = await createSqliteStore(
       dirname(records),
       security ? { security } : {},
