@@ -34,10 +34,16 @@ test.skipIf(process.platform !== "linux")(
       const project = randomUUID();
       const tokens = boardTokens(state, project, () => time);
       let token = "";
-      const created = tokens.create("builder", "agent", writer, (bytes) => {
-        token = Buffer.from(bytes).toString("ascii");
-        return { durability: "confirmed", release() {}, rollback() {} };
-      });
+      const { durability, ...created } = tokens.create(
+        "builder",
+        "agent",
+        writer,
+        (bytes) => {
+          token = Buffer.from(bytes).toString("ascii");
+          return { durability: "confirmed", release() {}, rollback() {} };
+        },
+      );
+      expect(durability).toBe("confirmed");
       expect(/^fbt_[A-Za-z0-9_-]{43}$/.test(token)).toBe(true);
       expect(created.principal).toBe("forge:agent:builder");
       expect(created.expiresAt).toBe(new Date(epoch + 30 * day).toISOString());
@@ -111,10 +117,15 @@ test.skipIf(process.platform !== "linux")(
       const project = randomUUID();
       const tokens = boardTokens(state, project, () => epoch);
       let token = "";
-      const created = tokens.create("builder", "agent", writer, (bytes) => {
-        token = Buffer.from(bytes).toString("ascii");
-        return { durability: "confirmed", release() {}, rollback() {} };
-      });
+      const { durability: _, ...created } = tokens.create(
+        "builder",
+        "agent",
+        writer,
+        (bytes) => {
+          token = Buffer.from(bytes).toString("ascii");
+          return { durability: "confirmed", release() {}, rollback() {} };
+        },
+      );
       state.put(
         namespace,
         `token/${project}/${created.id}`,
@@ -173,10 +184,15 @@ test.skipIf(process.platform !== "linux")(
       const project = randomUUID();
       const tokens = boardTokens(state, project, () => epoch);
       let token = "";
-      const created = tokens.create("builder", "agent", writer, (bytes) => {
-        token = Buffer.from(bytes).toString("ascii");
-        return { durability: "confirmed", release() {}, rollback() {} };
-      });
+      const { durability: _, ...created } = tokens.create(
+        "builder",
+        "agent",
+        writer,
+        (bytes) => {
+          token = Buffer.from(bytes).toString("ascii");
+          return { durability: "confirmed", release() {}, rollback() {} };
+        },
+      );
       const id = "ffffffff-ffff-4fff-bfff-ffffffffffff";
       const key = `token/${project}/${id}`;
       state.put(namespace, key, null, writer, { expectRevision: 0 });

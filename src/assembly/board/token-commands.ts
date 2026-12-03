@@ -31,26 +31,26 @@ const schema = (properties: Record<string, object>) => ({
   additionalProperties: false,
 });
 
-export const boardTokenCommands: readonly McpCandidate[] = [
-  {
-    verb: "create",
-    input: schema({ name, kind, out: { type: "string", minLength: 1 } }),
-    output: schema(metadata),
+const contracts = {
+  create: {
+    input: { name, kind, out: { type: "string", minLength: 1 } },
+    output: { ...metadata, durability: { enum: ["confirmed", "unconfirmed"] } },
     summary: "Write a new Board token to an owner-only file at --out.",
   },
-  {
-    verb: "revoke",
-    input: schema({ id }),
-    output: schema({ revoked: { type: "boolean" } }),
+  revoke: {
+    input: { id },
+    output: { revoked: { type: "boolean" } },
     summary: "Revoke a Board token by ID in this project.",
   },
-  {
-    verb: "list",
-    input: schema({}),
-    output: schema({ tokens: { type: "array", items: schema(metadata) } }),
+  list: {
+    input: {},
+    output: { tokens: { type: "array", items: schema(metadata) } },
     summary: "List Board token metadata for this project.",
   },
-].map(({ verb, input, output, summary }) => ({
+};
+export const boardTokenCommands: readonly McpCandidate[] = Object.entries(
+  contracts,
+).map(([verb, { input, output, summary }]) => ({
   op: `board.token-${verb}`,
   admitted: true,
   declaration: {
@@ -63,8 +63,8 @@ export const boardTokenCommands: readonly McpCandidate[] = [
     idempotent: verb !== "create",
   },
   docs: { title: `${verb} Board tokens`, summary },
-  inputSchema: input,
-  outputSchema: output,
+  inputSchema: schema(input),
+  outputSchema: schema(output),
 }));
 
 function writeToken(root: string, out: string, bytes: Uint8Array) {
@@ -132,6 +132,8 @@ export async function runBoardTokenCommand(
         : write
           ? { revoked: tokens.revoke(input.id as string, actor) }
           : { tokens: tokens.list() };
+    if ("durability" in result && result.durability === "unconfirmed")
+      console.warn("Token file directory-entry durability is unconfirmed.");
     return { ok: true, op, status: "OK", result, warnings };
   } finally {
     await state.close().catch(() =>

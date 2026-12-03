@@ -103,9 +103,12 @@ test.skipIf(process.platform !== "linux")(
       });
       const first = create("first");
       expect(first.status).toBe(0);
-      const { result: info } = JSON.parse(first.stdout) as {
-        result: { id: string };
+      const {
+        result: { durability, ...info },
+      } = JSON.parse(first.stdout) as {
+        result: { id: string; durability: string };
       };
+      expect(durability).toBe("confirmed");
       expect(info).toMatchObject({
         name: "worker",
         kind: "agent",
@@ -321,6 +324,60 @@ registerHooks({load(url, context, next) {
       expect(response.stderr).toContain(
         "directory-entry durability is unconfirmed",
       );
+    }),
+  timeout,
+);
+
+test.skipIf(process.platform !== "linux")(
+  "A cloud binding gained during writable state open refuses Board token creation",
+  () =>
+    fixture(({ forge, cli, root, project, device }) => {
+      const hook = join(root, "bind.mjs");
+      const binding = join(root, ".forge", "cloud.json");
+      const stateModule = pathToFileURL(resolve("dist/src/assembly/state.js"));
+      writeFileSync(
+        hook,
+        `import { LocalState } from ${JSON.stringify(stateModule.href)};
+import { writeFileSync } from "node:fs";
+const acquire = LocalState.prototype.acquire;
+LocalState.prototype.acquire = async function (write, ...args) {
+  const held = await acquire.call(this, write, ...args);
+  if (write) writeFileSync(${JSON.stringify(binding)}, ${JSON.stringify(
+    JSON.stringify({
+      schema: 1,
+      identity: project,
+      origin: "https://forge.example.test",
+      project: "board-fixture",
+    }),
+  )});
+  return held;
+};`,
+      );
+      const response = forge(
+        [
+          "board",
+          "token",
+          "create",
+          "--name",
+          "worker",
+          "--kind",
+          "agent",
+          "--out",
+          "token",
+        ],
+        ["--import", hook],
+      );
+      expect(JSON.parse(response.stdout)).toMatchObject({
+        ok: false,
+        error: { code: "UNAVAILABLE" },
+      });
+      expect(existsSync(join(root, "token"))).toBe(false);
+      expect(existsSync(join(device, "records.sqlite"))).toBe(true);
+      rmSync(binding);
+      expect(JSON.parse(cli("list").stdout)).toMatchObject({
+        ok: true,
+        result: { tokens: [] },
+      });
     }),
   timeout,
 );
