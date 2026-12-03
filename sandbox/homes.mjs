@@ -1,14 +1,18 @@
 import { realpathSync } from "node:fs";
-import { dirname, join, resolve, sep } from "node:path";
+import { join, resolve, sep } from "node:path";
 import { command } from "./command.mjs";
 import { recordFinding } from "./findings.mjs";
-import { readBytes, readPath, withPinnedDirectory } from "./io.mjs";
+import {
+  readBytes,
+  readPath,
+  trusted,
+  trustedPath,
+  withPinnedDirectory,
+} from "./io.mjs";
 import { absolutePath } from "./manifest.mjs";
 import { scanEntries } from "./preflight.mjs";
 
 const shellFiles = new Set([".bashrc", ".bash_logout", ".profile", ".zshrc"]);
-const trusted = (stat, owner = process.getuid()) =>
-  (stat.uid === 0 || stat.uid === owner) && (stat.mode & 0o022) === 0;
 
 export function sandboxUser(user) {
   const passwd = command("getent", ["passwd", user]);
@@ -27,18 +31,13 @@ export function sandboxUser(user) {
 
 function canonicalHome(path) {
   if (!absolutePath(path)) throw new Error("Home path is invalid");
-  let entry = readPath(path);
+  const entry = readPath(path);
   const expected = resolve(path);
   if (entry && realpathSync.native(path) !== expected)
     throw new Error("Home path uses an alias");
-  const owner = entry?.uid ?? process.getuid();
-  for (let current = path; ; current = dirname(current)) {
-    if (entry && (!entry.isDirectory() || !trusted(entry, owner)))
-      throw new Error("Home path is untrusted");
-    const parent = dirname(current);
-    if (parent === current) return expected;
-    entry = readPath(parent);
-  }
+  if ((entry && !entry.isDirectory()) || !trustedPath(path, entry))
+    throw new Error("Home path is untrusted");
+  return expected;
 }
 
 function outsideHomes(directory, homes) {

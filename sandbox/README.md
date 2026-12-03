@@ -19,5 +19,7 @@ home's owner.
 
 The state scan requires the checkout in image mode and detects saved approvals,
 identity variables, and relocated GitHub CLI or XDG state. Diagnostics use
-fixed location labels and counts. Set relocated state overrides to absolute
-paths without `..` components. Place image-time checkouts outside the homes.
+fixed location labels and counts. Set relocated state overrides to direct
+absolute paths without `..` or symlinks. Their paths and ancestors must be
+writable only by root or the override's owner. Place image-time checkouts
+outside the homes.

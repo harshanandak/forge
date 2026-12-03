@@ -103,6 +103,20 @@ linux(
       box.manifest.repo.dir = join(blocked, "checkout");
       writeFileSync(box.manifestPath, JSON.stringify(box.manifest));
       expect(scan(box, {}, dropRoot)).toEqual([uninspectable("[checkout]")]);
+      expect(
+        scan(
+          box,
+          {
+            FORGE_DEVICE_ROOT: join(blocked, "device"),
+            GH_CONFIG_DIR: join(blocked, "gh"),
+          },
+          dropRoot,
+        ),
+      ).toEqual([
+        uninspectable("[checkout]"),
+        uninspectable("[device root]"),
+        uninspectable("[gh config]"),
+      ]);
     }),
   30_000,
 );
@@ -210,11 +224,53 @@ for (const [name, path] of [
       const expected = [{ kind: "sandbox:state", path, count: 2 }];
       expect(scan(box, { [name]: folder })).toEqual(expected);
       symlinkSync(folder, join(box.dir, "alias"));
-      expect(scan(box, { [name]: join(box.dir, "alias") })).toEqual(expected);
+      expect(scan(box, { [name]: join(box.dir, "alias") })).toEqual([
+        invalidOverride(path),
+      ]);
     },
     30_000,
   );
 }
+
+linux(
+  "preflight refuses an empty override reached through a symlink component",
+  () => {
+    const box = fixture();
+    const outside = fixture();
+    const empty = join(outside.dir, "empty");
+    mkdirSync(empty);
+    const alias = join(box.dir, marker);
+    symlinkSync(outside.dir, alias);
+    expect(scan(box, { GH_CONFIG_DIR: empty })).toEqual([]);
+    expect(scan(box, { GH_CONFIG_DIR: join(alias, "empty") })).toEqual([
+      invalidOverride("[gh config]"),
+    ]);
+  },
+  30_000,
+);
+
+linux(
+  "preflight refuses overrides below ancestors writable by another user",
+  () => {
+    const box = fixture();
+    const outside = fixture();
+    const empty = join(outside.dir, "empty");
+    mkdirSync(empty);
+    expect(scan(box, { GH_CONFIG_DIR: empty })).toEqual([]);
+    chmodSync(outside.dir, 0o777);
+    try {
+      expect(
+        scan(box, { GH_CONFIG_DIR: empty, FORGE_DEVICE_ROOT: empty }),
+      ).toEqual([
+        invalidOverride("[device root]"),
+        invalidOverride("[gh config]"),
+      ]);
+    } finally {
+      chmodSync(outside.dir, 0o700);
+    }
+  },
+  30_000,
+);
 
 for (const [name, label] of [
   ["XDG_STATE_HOME", "[xdg state]"],

@@ -1,6 +1,6 @@
 import { readdirSync, realpathSync, statSync } from "node:fs";
 import { recordFinding } from "./findings.mjs";
-import { readPath } from "./io.mjs";
+import { readPath, trustedPath } from "./io.mjs";
 import { absolutePath } from "./manifest.mjs";
 
 const tokenNames = new Set([
@@ -21,22 +21,36 @@ export function scanEntries(root, label, findings, accept = () => false) {
 }
 
 export function scanState(manifest, env, findings, systemRuntime) {
-  let inspecting = "[checkout]";
-  function state(actual, label) {
-    inspecting = label;
-    if (readPath(actual)) recordFinding(findings, "sandbox:state", label);
+  function scanPath(label, inspect) {
+    try {
+      inspect();
+    } catch {
+      recordFinding(findings, "sandbox:state-uninspectable", label);
+    }
   }
-  function overridePath(name, label) {
+  function state(actual, label) {
+    scanPath(label, () => {
+      if (readPath(actual)) recordFinding(findings, "sandbox:state", label);
+    });
+  }
+  function scanOverride(name, label, inspect) {
     const path = env[name];
-    if (!path) return undefined;
+    if (!path) return;
     if (!absolutePath(path) || path.split("/").includes("..")) {
       recordFinding(findings, "sandbox:override-invalid", label);
-      return undefined;
+      return;
     }
-    inspecting = label;
-    return readPath(path) ? realpathSync.native(path) : undefined;
+    scanPath(label, () => {
+      const entry = readPath(path);
+      if (
+        (entry && realpathSync.native(path) !== path) ||
+        !trustedPath(path, entry)
+      )
+        recordFinding(findings, "sandbox:override-invalid", label);
+      else if (entry) inspect(path);
+    });
   }
-  try {
+  scanPath("[checkout]", () => {
     const checkout = readPath(manifest.repo.dir, statSync);
     if (checkout?.isDirectory()) {
       for (const file of [".env", ".env.local", ".forge-sandbox"])
@@ -44,28 +58,24 @@ export function scanState(manifest, env, findings, systemRuntime) {
     } else if (checkout || manifest.repo.cloneAt === "image") {
       recordFinding(findings, "sandbox:checkout", "[checkout]");
     }
-    state(systemRuntime, "[system sandbox]/runtime");
-    state(manifest.account.approvalFile, "[approval file]");
-    for (const [name, label] of [
-      ["FORGE_DEVICE_ROOT", "[device root]"],
-      ["FORGE_SANDBOX_APPROVAL_FILE", "[approval override]"],
-    ]) {
-      if (overridePath(name, label))
-        recordFinding(findings, "sandbox:state", label);
-    }
-    for (const [name, label] of [
-      ["GH_CONFIG_DIR", "[gh config]"],
-      ["XDG_CONFIG_HOME", "[xdg config]"],
-      ["XDG_DATA_HOME", "[xdg data]"],
-      ["XDG_STATE_HOME", "[xdg state]"],
-      ["XDG_CACHE_HOME", "[xdg cache]"],
-    ]) {
-      const root = overridePath(name, label);
-      if (root) scanEntries(root, label, findings);
-    }
-  } catch {
-    recordFinding(findings, "sandbox:state-uninspectable", inspecting);
-  }
+  });
+  state(systemRuntime, "[system sandbox]/runtime");
+  state(manifest.account.approvalFile, "[approval file]");
+  for (const [name, label] of [
+    ["FORGE_DEVICE_ROOT", "[device root]"],
+    ["FORGE_SANDBOX_APPROVAL_FILE", "[approval override]"],
+  ])
+    scanOverride(name, label, () =>
+      recordFinding(findings, "sandbox:state", label),
+    );
+  for (const [name, label] of [
+    ["GH_CONFIG_DIR", "[gh config]"],
+    ["XDG_CONFIG_HOME", "[xdg config]"],
+    ["XDG_DATA_HOME", "[xdg data]"],
+    ["XDG_STATE_HOME", "[xdg state]"],
+    ["XDG_CACHE_HOME", "[xdg cache]"],
+  ])
+    scanOverride(name, label, (root) => scanEntries(root, label, findings));
   const variables = Object.entries(env).filter(
     ([name, value]) =>
       value && (tokenNames.has(name) || gitIdentity.test(name)),

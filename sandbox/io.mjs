@@ -19,6 +19,20 @@ export function readPath(path, inspect = lstatSync) {
   }
 }
 
+export const trusted = (stat, owner = process.getuid()) =>
+  (stat.uid === 0 || stat.uid === owner) && (stat.mode & 0o022) === 0;
+
+export function trustedPath(path, entry) {
+  const owner = entry?.uid ?? process.getuid();
+  if (entry && !trusted(entry, owner)) return false;
+  for (let current = path; ; current = dirname(current)) {
+    const parent = dirname(current);
+    if (parent === current) return true;
+    const stat = readPath(parent);
+    if (stat && (!stat.isDirectory() || !trusted(stat, owner))) return false;
+  }
+}
+
 export function readBytes(path, allows) {
   const fd = openSync(
     path,
