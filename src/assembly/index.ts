@@ -2928,9 +2928,18 @@ async function assemble(
                 const noun = current.catalog
                   .resolve(scope.op)
                   .operation.declaredOp.split(".")[0]!;
+                const deadlineNow = scope.deadlineNow;
                 const lease = await storage.acquire(
                   scope.effects.includes(`${noun}:write`),
                   scope.signal,
+                  deadlineNow &&
+                    (() => {
+                      if (deadlineNow() >= scope.deadline)
+                        refuse(
+                          "INVOCATION_TIMEOUT",
+                          "Invocation deadline exceeded",
+                        );
+                    }),
                 );
                 leases.push(lease);
                 const owner = lease.value;

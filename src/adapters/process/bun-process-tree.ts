@@ -96,9 +96,7 @@ export async function runBunProcessTree(
           captures[name].push(Buffer.from(value));
         }
       } catch (cause) {
-        fail(cause);
-      } finally {
-        readers[name].releaseLock();
+        if (reading) fail(cause);
       }
     }),
   );
@@ -137,8 +135,10 @@ export async function runBunProcessTree(
   );
   const pipesClosed = ended.stdout && ended.stderr;
   reading = false;
-  for (const name of ["stdout", "stderr"] as const)
+  for (const name of ["stdout", "stderr"] as const) {
     if (!ended[name]) void readers[name].cancel().catch(() => undefined);
+    readers[name].releaseLock();
+  }
   const leaderExited = child.exitCode !== null || child.signalCode !== null;
   if (!confirmed || !leaderExited) {
     child.unref();

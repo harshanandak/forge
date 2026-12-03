@@ -428,6 +428,8 @@ export class Runtime {
     try {
       const flight = this.preflight(value, (valid) => (request = valid));
       request = flight.request;
+      if (inherited && !Number.isFinite(expiry))
+        refuse("INPUT_INVALID", "Invocation deadline must be finite");
       const { block, operation, config } = flight;
       const declaration = operation.declaration;
       if (
@@ -570,6 +572,9 @@ export class Runtime {
         this.#checkTrust(block, declaration.effects);
         scope.check();
         started = true;
+        const evaluationDeadline = inherited
+          ? Date.now() + Math.max(0, scope.remainingMs())
+          : scope.deadline;
         encoded = await scope.wait(
           Promise.resolve(
             opened.handle.value.run({
@@ -583,12 +588,12 @@ export class Runtime {
                 config: freezeData(structuredClone(config)),
                 services: scope.wrap(handle?.value ?? Object.freeze({})),
                 signal: scope.controller.signal,
-                deadline: scope.deadline,
+                deadline: evaluationDeadline,
               }),
               encode: (output: unknown) => encodeOutput(output, this.#limits),
               fail: refuse,
               timeoutMs: Math.max(1, Math.floor(scope.remainingMs())),
-              deadline: scope.deadline,
+              deadline: evaluationDeadline,
               ...(inherited && { remainingMs: () => scope.remainingMs() }),
               signal: scope.controller.signal,
               settled: () => scope.expire(),

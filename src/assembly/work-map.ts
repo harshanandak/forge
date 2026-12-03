@@ -198,9 +198,17 @@ export function appendWorkMapWarnings(
     if (first >= 0) rest.splice(first, 0, ...prioritized);
     return rest;
   }
-  const omitted = scan.omitted + total - (maxWarnings - 1);
+  const supervision = scan.warnings.filter(
+    ({ code }) => code === "PROCESS_SUPERVISION",
+  );
+  const ordered = [
+    ...prioritized,
+    ...supervision,
+    ...rest.filter((warning) => !supervision.includes(warning)),
+  ];
+  const omitted = scan.omitted + Math.max(0, total - (maxWarnings - 1));
   return [
-    ...[...prioritized, ...rest].slice(0, maxWarnings - 1),
+    ...ordered.slice(0, maxWarnings - 1),
     {
       code: "WORK_FILE_MAP_TRUNCATED",
       message: `${omitted} warning rows omitted at the envelope limit.`,

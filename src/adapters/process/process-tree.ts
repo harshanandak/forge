@@ -60,7 +60,12 @@ export async function endProcessGroup(
     state = signalGroup(kill, pid, 0);
   }
   if (state === "gone") return true;
-  state = immediateKill?.() ?? signalGroup(kill, pid, "SIGKILL");
+  const immediate = immediateKill?.();
+  if (immediate === "refused") {
+    await within(reaped, deadline - clock.now());
+    return signalGroup(kill, pid, 0) === "gone";
+  }
+  state = immediate ?? signalGroup(kill, pid, "SIGKILL");
   const groupGone = () =>
     immediateKill?.() === "present" && signalGroup(kill, pid, 0) === "gone";
   // A member forking while the first SIGKILL lands can publish a child that misses it, so the
@@ -68,7 +73,7 @@ export async function endProcessGroup(
   // not policy, and they stay inside the cleanup budget.
   let resends = 0;
   while (
-    (state === "refused" && immediateKill?.() !== "refused") ||
+    state === "refused" ||
     (state === "present" && resends < SIGKILL_RESENDS)
   ) {
     if (groupGone()) return true;
