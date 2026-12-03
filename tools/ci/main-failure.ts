@@ -153,7 +153,7 @@ export async function report(
     const requestId = `ci-main-failure:${repository.replace("/", ".")}:${run.id}:${run.run_attempt}`;
     const marker = `ci-main-run:${run.id}:${run.run_attempt}`;
     const list = await command<IssueList>("issue.list", `${requestId}:list`, {
-      label: marker,
+      labels: [marker],
       limit: 2,
     });
     if (

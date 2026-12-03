@@ -78,16 +78,18 @@ function fake(
       calls.push(command);
       let result: unknown;
       switch (command.op) {
-        case "issue.list":
+        case "issue.list": {
+          const filters = command.input.labels;
+          if (!Array.isArray(filters) || filters.length !== 1)
+            return Response.json({ ok: false }, { status: 400 });
           result = {
             items: store.filter(({ labels }) =>
-              labels?.includes(
-                String((command.input as { label?: string }).label),
-              ),
+              filters.every((filter) => labels?.includes(filter)),
             ),
             truncated: state.truncate,
           };
           break;
+        }
         case "issue.create":
           if (state.refusal)
             return Response.json(
