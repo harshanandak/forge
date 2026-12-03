@@ -1,0 +1,459 @@
+import { expect, test } from "bun:test";
+import { spawn, spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
+import { bindingFor, PROJECT_ID } from "../cloud-fixture.ts";
+import { removeQuietly } from "../../spawn-budget.ts";
+
+const bin = fileURLToPath(
+  new URL("../../../dist/bin/forge.js", import.meta.url),
+);
+const tokenEnv = "TEST_FORGE_BOARD_BOOTSTRAP";
+const publicUrl = "https://board.example.test";
+const timeout = 15_000;
+
+function expectOnlyConfig(root: string) {
+  expect(readdirSync(root, { recursive: true }).sort()).toEqual([
+    ".forge",
+    join(".forge", "config.yaml"),
+  ]);
+}
+
+function enableBoard(root: string) {
+  mkdirSync(join(root, ".forge"), { mode: 0o700 });
+  writeFileSync(
+    join(root, ".forge/config.yaml"),
+    "schemaVersion: forge.config/1\nblocks:\n  board:\n    source:\n      builtin: forge/board\n",
+    { mode: 0o600 },
+  );
+}
+
+function fixture() {
+  const root = mkdtempSync(join(tmpdir(), "forge-board-serve-"));
+  enableBoard(root);
+  const token = randomUUID();
+  const env = {
+    ...Object.fromEntries(
+      Object.entries(process.env).filter(
+        ([key]) => !/^VERCEL(?:_|$)/i.test(key),
+      ),
+    ),
+    FORGE_DEVICE_ROOT: join(root, "device"),
+    HOME: join(root, "home"),
+    USERPROFILE: join(root, "home"),
+    [tokenEnv]: token,
+  };
+  const argv = [bin, "board", "serve", "--port", "0", "--token-env", tokenEnv];
+  return { root, token, env, argv };
+}
+
+async function withBoard(
+  run: (origin: string, setup: ReturnType<typeof fixture>) => Promise<void>,
+  args: string[] = [],
+) {
+  const setup = fixture();
+  const { root, token, env, argv } = setup;
+  const server = spawn("node", [...argv, ...args], {
+    cwd: root,
+    env,
+    stdio: ["ignore", "pipe", "pipe"],
+    windowsHide: true,
+  });
+  const closed = once(server, "close");
+  const lines = createInterface(server.stdout);
+  let output = "";
+  for (const stream of [server.stdout, server.stderr])
+    stream.on("data", (chunk: Buffer) => (output += chunk.toString()));
+  try {
+    const ready = await Promise.race([
+      once(lines, "line", { signal: AbortSignal.timeout(5000) }).then(
+        ([line]) => JSON.parse(String(line)) as { result?: { origin: string } },
+      ),
+      closed.then(() => undefined),
+    ]);
+    expect(ready?.result?.origin).toMatch(/^http:\/\//);
+    await run(ready!.result!.origin, setup);
+    expectOnlyConfig(root);
+  } finally {
+    lines.close();
+    server.kill();
+    await closed;
+    removeQuietly(root);
+    expect(output.includes(token)).toBe(false);
+  }
+}
+
+async function wire(
+  origin: string,
+  path: string,
+  headers?: Record<string, string>,
+  method = "GET",
+) {
+  const response = await fetch(origin + path, {
+    method,
+    ...(headers ? { headers } : {}),
+    signal: AbortSignal.timeout(3000),
+  });
+  const body: unknown = await response.json();
+  return { status: response.status, body };
+}
+
+const discovery = (url: string) => ({
+  version: "0.57.0",
+  url,
+  audience: url,
+  team_id: null,
+  project_id: null,
+  sync: [],
+});
+
+test(
+  "the built Board command serves live SDK discovery and the reference 501 codes",
+  () =>
+    withBoard(async (origin, { token, env, root }) => {
+      expect(origin).toMatch(/^http:\/\/127\.0\.0\.1:/);
+      const smoke = await new Promise<{ status: unknown; stdout: string }>(
+        (resolve, reject) => {
+          const sdk = import.meta.resolve("@vercel/board");
+          const child = spawn(
+            "node",
+            [
+              "--input-type=module",
+              "--eval",
+              `
+        import { board } from ${JSON.stringify(sdk)};
+        const client = board();
+        console.log(JSON.stringify([await client.discovery(), await client.me()]));
+      `,
+            ],
+            {
+              cwd: root,
+              env: { ...env, BOARD_URL: origin, BOARD_TOKEN: token },
+              stdio: ["ignore", "pipe", "ignore"],
+              signal: AbortSignal.timeout(5000),
+              windowsHide: true,
+            },
+          );
+          let stdout = "";
+          child.stdout.on(
+            "data",
+            (chunk: Buffer) => (stdout += chunk.toString()),
+          );
+          child.once("error", reject);
+          child.once("close", (status) => resolve({ status, stdout }));
+        },
+      );
+      expect(smoke.status).toBe(0);
+      expect(JSON.parse(smoke.stdout)).toMatchObject([
+        discovery(origin),
+        {
+          actor: "forge:agent:board-bootstrap",
+          principal: "forge:agent:board-bootstrap",
+          profile: null,
+          can: {},
+        },
+      ]);
+
+      const headers = { authorization: `Bearer ${token}` };
+      for (const [path, code] of [
+        ["/schedules", "no_scheduler"],
+        ["/grants/explain", "no_grants"],
+        ["/schemas/example", "no_schemas"],
+        ["/attachments/example", "no_files"],
+        ["/threads", "not_implemented"],
+        ["/threads?text=probe", "not_supported"],
+        ["/tasks", "no_tasks"],
+        ["/messages?channel=probe", "not_implemented"],
+        ["/sync/find", "not_implemented"],
+        ["/sources/probe/read", "not_implemented"],
+        ["/watchers/matches", "not_implemented"],
+        ["/links", "not_implemented"],
+      ] as const)
+        expect(await wire(origin, path, headers), path).toMatchObject({
+          status: 501,
+          body: { error: { code, message: expect.any(String) as unknown } },
+        });
+      for (const path of ["/webhooks/probe", "/messages/probe/typing"])
+        expect((await wire(origin, path, headers, "POST")).status).toBe(501);
+    }),
+  timeout,
+);
+
+test(
+  "bearer verification precedes deferred, forbidden and unknown routes",
+  () =>
+    withBoard(async (origin, { token }) => {
+      const headers = { authorization: `Bearer ${token}` };
+      for (const [path, method] of [
+        ["/me", "GET"],
+        ["/tasks", "GET"],
+        ["/openapi.json", "GET"],
+        ["/avatars/probe", "GET"],
+        ["/absent", "GET"],
+        ["/wake", "POST"],
+        ["/", "POST"],
+        ["/tasks/1/complete", "POST"],
+      ] as const)
+        expect(await wire(origin, path, undefined, method), path).toMatchObject(
+          {
+            status: 401,
+            body: { error: { code: "unauthorized" } },
+          },
+        );
+      for (const authorization of [
+        `Bearer wrong`,
+        `Bearer ${token}, Bearer ${token}`,
+      ])
+        expect((await wire(origin, "/me", { authorization })).status).toBe(401);
+      for (const [path, method] of [
+        ["/openapi.json", "GET"],
+        ["/avatars", "GET"],
+        ["/avatars/probe", "GET"],
+        ["/absent", "GET"],
+        ["/wake", "POST"],
+      ] as const)
+        expect(await wire(origin, path, headers, method), path).toMatchObject({
+          status: 404,
+          body: { error: { code: "not_found" } },
+        });
+      expect(await wire(origin, "/tasks/1/complete", headers, "POST")).toEqual({
+        status: 403,
+        body: {
+          error: {
+            code: "forge_authority_required",
+            message:
+              "Forge keeps this decision. It needs an owner approval or a verified receipt, which a Board request cannot carry. Use forge-next.",
+          },
+        },
+      });
+      expect(
+        await wire(origin, "/me", {
+          ...headers,
+          "x-board-profile": "other",
+          "x-board-can": "all",
+          "x-forwarded-user": "owner",
+        }),
+      ).toMatchObject({
+        status: 200,
+        body: {
+          principal: "forge:agent:board-bootstrap",
+          profile: null,
+          can: {},
+        },
+      });
+    }),
+  timeout,
+);
+
+test(
+  "an explicit HTTPS URL and allowed host permit non-loopback and fix discovery",
+  () =>
+    withBoard(
+      async (origin) => {
+        const local = origin.replace("0.0.0.0", "127.0.0.1");
+        const headers = {
+          host: "BOARD.EXAMPLE.TEST",
+          forwarded: "host=other.example.test;proto=http",
+          "x-forwarded-host": "other.example.test",
+        };
+        expect(origin).toMatch(/^http:\/\/0\.0\.0\.0:/);
+        expect(await wire(local, "/", headers)).toEqual({
+          status: 200,
+          body: discovery(publicUrl),
+        });
+        expect(
+          (await wire(local, "/", { host: "other.example.test" })).status,
+        ).toBe(403);
+        expect(
+          (await wire(local, "/", { ...headers, origin: publicUrl })).status,
+        ).toBe(403);
+      },
+      [
+        "--bind",
+        "0.0.0.0",
+        "--public-url",
+        publicUrl,
+        "--allow-host",
+        '["board.example.test"]',
+      ],
+    ),
+  timeout,
+);
+
+test(
+  "Board refuses each missing non-loopback prerequisite and missing bootstrap token",
+  () => {
+    const { root, env, argv } = fixture();
+    try {
+      for (const [args, variable, message] of [
+        [
+          ["--bind", "0.0.0.0", "--allow-host", '["board.example.test"]'],
+          env[tokenEnv],
+          "HTTPS --public-url",
+        ],
+        [
+          ["--bind", "0.0.0.0", "--public-url", publicUrl],
+          env[tokenEnv],
+          "--allow-host",
+        ],
+        [
+          [
+            "--bind",
+            "0.0.0.0",
+            "--public-url",
+            publicUrl,
+            "--allow-host",
+            '["other.example.test"]',
+          ],
+          env[tokenEnv],
+          "--allow-host",
+        ],
+        [
+          [
+            "--bind",
+            "0.0.0.0",
+            "--public-url",
+            "http://board.example.test",
+            "--allow-host",
+            '["board.example.test"]',
+          ],
+          env[tokenEnv],
+          "HTTPS --public-url",
+        ],
+        [["--allow-host", '[""]'], env[tokenEnv], "Invalid Board arguments"],
+        [[], "", tokenEnv],
+      ] as const) {
+        const result = spawnSync("node", [...argv, ...args], {
+          cwd: root,
+          env: { ...env, [tokenEnv]: variable },
+          encoding: "utf8",
+          timeout: 5000,
+          windowsHide: true,
+        });
+        expect(result.error).toBeUndefined();
+        expect(result.status).toBe(6);
+        expect(result.stdout).toContain(message);
+        expect((result.stdout + result.stderr).includes(env[tokenEnv])).toBe(
+          false,
+        );
+      }
+      expectOnlyConfig(root);
+    } finally {
+      removeQuietly(root);
+    }
+  },
+  timeout,
+);
+
+test(
+  "catalog call cannot start Board or create local state",
+  () => {
+    const { root, env } = fixture();
+    try {
+      const preload = `import { Server } from 'node:net';
+        Server.prototype.listen = function () {
+          throw new Error("Unexpected listener");
+        };`;
+      const result = spawnSync(
+        "node",
+        [
+          "--import",
+          `data:text/javascript,${encodeURIComponent(preload)}`,
+          bin,
+          "catalog",
+          "call",
+          "--input",
+          JSON.stringify({ op: "board.serve", input: { tokenEnv } }),
+        ],
+        { cwd: root, env, encoding: "utf8", timeout: 5000, windowsHide: true },
+      );
+      expect(result.error).toBeUndefined();
+      expect(JSON.parse(result.stdout)).toMatchObject({
+        error: {
+          code: "UNAVAILABLE",
+          message:
+            "This operation requires a direct foreground Forge CLI invocation.",
+        },
+      });
+      expectOnlyConfig(root);
+    } finally {
+      removeQuietly(root);
+    }
+  },
+  timeout,
+);
+
+test(
+  "a nested cloud-bound checkout refuses before listen without creating local state",
+  () => {
+    const { root, env, argv } = fixture();
+    try {
+      expect(
+        spawnSync("git", ["-C", root, "init", "--quiet"], {
+          env,
+          windowsHide: true,
+          timeout: 5000,
+        }).status,
+      ).toBe(0);
+      mkdirSync(join(root, "nested"));
+      enableBoard(join(root, "nested"));
+      writeFileSync(
+        join(root, ".forge/project.json"),
+        JSON.stringify({ schema: 1, id: PROJECT_ID }),
+        { mode: 0o600 },
+      );
+      writeFileSync(
+        join(root, ".forge/cloud.json"),
+        JSON.stringify(bindingFor()),
+        { mode: 0o600 },
+      );
+      const before = readdirSync(root, { recursive: true }).sort();
+      const binding = readFileSync(join(root, ".forge/cloud.json"));
+      const preload = `import { Server } from 'node:net';
+        import { writeFileSync } from 'node:fs';
+        Server.prototype.listen = function () {
+          writeFileSync(${JSON.stringify(join(root, "listener-started"))}, "");
+          throw new Error("Unexpected listener");
+        };`;
+      const result = spawnSync(
+        "node",
+        [
+          "--import",
+          `data:text/javascript,${encodeURIComponent(preload)}`,
+          ...argv,
+        ],
+        {
+          cwd: join(root, "nested"),
+          env,
+          encoding: "utf8",
+          timeout: 5000,
+          windowsHide: true,
+        },
+      );
+      expect(result.error).toBeUndefined();
+      expect(result.status).toBe(1);
+      expect(JSON.parse(result.stdout)).toMatchObject({
+        error: {
+          code: "UNAVAILABLE",
+          message: "Board cannot serve a Forge cloud-bound project.",
+        },
+      });
+      expect(readdirSync(root, { recursive: true }).sort()).toEqual(before);
+      expect(readFileSync(join(root, ".forge/cloud.json"))).toEqual(binding);
+    } finally {
+      removeQuietly(root);
+    }
+  },
+  timeout,
+);
