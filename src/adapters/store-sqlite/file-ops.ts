@@ -3,11 +3,14 @@ import {
   constants,
   closeSync,
   fsyncSync,
+  fstatSync,
   linkSync,
+  lstatSync,
   mkdirSync,
   openSync,
   readdirSync,
   readSync,
+  realpathSync,
   renameSync,
   rmSync,
   statSync,
@@ -16,6 +19,7 @@ import {
 } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
+import { resolveIn } from "../fs/index.ts";
 import type { PrivateFileGuard } from "./private-files.ts";
 
 export interface DirectorySyncPort {
@@ -269,4 +273,58 @@ export function makePrivateTempDirectory(
   fs?.security?.directory(path, true);
   syncParentDirectory(path, fs);
   return path;
+}
+
+export interface AuthorityPin {
+  matches(identity: string): boolean;
+  close(): void;
+}
+
+interface AuthorityFile {
+  path: string;
+  key: string;
+  identity(): string | undefined;
+  create(): void;
+  pin(): AuthorityPin;
+}
+
+function fileIdentity(file: { dev: bigint; ino: bigint }): string {
+  return `${file.dev}:${file.ino}`;
+}
+
+export function authorityFile(root: string): AuthorityFile {
+  const sharedRoot = realpathSync.native(root);
+  const name = ".forge/authority.lock";
+  const locate = () => resolveIn(sharedRoot, name, "refuse");
+  const path = locate();
+  const identity = () => {
+    const file = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+    if (!file) return;
+    if (!file.isFile() || file.nlink !== 1n || file.size !== 0n)
+      throw new Error("Invalid authority lock file");
+    return fileIdentity(file);
+  };
+  return {
+    path,
+    key: join(sharedRoot, name),
+    identity,
+    create: () => closeSync(createPrivateFile(path, "wx")),
+    pin() {
+      const fd = openStoreFile(path, true, undefined, true, false);
+      return {
+        matches(expected) {
+          try {
+            return (
+              locate() === path &&
+              identity() === expected &&
+              fileIdentity(fstatSync(fd, { bigint: true })) === expected
+            );
+          } catch {
+            return false;
+          }
+        },
+        close: () => closeSync(fd),
+      };
+    },
+  };
 }

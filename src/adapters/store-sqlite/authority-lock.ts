@@ -1,12 +1,10 @@
-import { closeSync, fstatSync, lstatSync, realpathSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname } from "node:path";
 import { ForgeFailure } from "../../contract/failure.ts";
 import { classifyFilesystem } from "../../core/state/fs-class.ts";
-import { resolveIn } from "../fs/index.ts";
 import {
-  createPrivateFile,
+  authorityFile,
   ensurePrivateDirectory,
-  openStoreFile,
+  type AuthorityPin,
 } from "./file-ops.ts";
 import { probeFilesystem, type FilesystemProbe } from "./filesystem.ts";
 import type { StoreGuardExit } from "../../ports/store.ts";
@@ -30,7 +28,7 @@ type Connection = ReturnType<Awaited<ReturnType<typeof loadBinding>>>;
 interface Shared {
   readonly identity: string;
   db?: Connection;
-  fd?: number;
+  pin?: AuthorityPin;
   close?: () => void;
   rollback?: () => void;
   refs: number;
@@ -66,28 +64,14 @@ const poisoned = () =>
 const contention =
   "Another Forge process is changing this project's write authority; try again.";
 
-function identity(path: string): string | undefined {
-  const file = lstatSync(path, { bigint: true, throwIfNoEntry: false });
-  if (!file) return;
-  if (!file.isFile() || file.nlink !== 1n || file.size !== 0n) throw unsafe();
-  return fileIdentity(file);
-}
-
-function fileIdentity(file: { dev: bigint; ino: bigint }): string {
-  return `${file.dev}:${file.ino}`;
-}
-
 export async function openAuthorityLock(
   root: string,
   hooks: Hooks = {},
 ): Promise<AuthorityLock> {
   const connect = await loadBinding();
   try {
-    const sharedRoot = realpathSync.native(root);
-    const name = ".forge/authority.lock";
-    const key = join(sharedRoot, name);
-    const resolvePath = () => resolveIn(sharedRoot, name, "refuse");
-    const path = resolvePath();
+    const file = authorityFile(root);
+    const { path, key } = file;
     const parent = dirname(path);
     if (
       (paths.get(key) ?? path) !== path ||
@@ -100,46 +84,35 @@ export async function openAuthorityLock(
       throw unsafe();
     const previous = locks.get(path);
     if (previous?.poisoned) throw poisoned();
-    if (!identity(path) && !previous) {
+    if (!file.identity() && !previous) {
       ensurePrivateDirectory(parent);
       hooks.step?.("create");
       try {
-        closeSync(createPrivateFile(path, "wx"));
+        file.create();
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
       }
     }
-    const current = identity(path);
+    const current = file.identity();
     if (!current || (previous && previous.identity !== current)) throw unsafe();
     const shared: Shared = previous ?? { identity: current, refs: 0, depth: 0 };
     locks.set(path, shared);
     paths.set(key, path);
 
-    const matches = (fd: number) => {
-      try {
-        return (
-          resolvePath() === path &&
-          identity(path) === current &&
-          fileIdentity(fstatSync(fd, { bigint: true })) === current
-        );
-      } catch {
-        return false;
-      }
-    };
     const verify = () => {
-      if (shared.fd === undefined || !matches(shared.fd)) throw unsafe();
+      if (!shared.pin?.matches(current)) throw unsafe();
     };
     const connection = () => {
       if (shared.db) return shared.db;
-      const fd = openStoreFile(path, true, undefined, true, false);
+      const pin = file.pin();
       let db: Connection | undefined;
       shared.close = () => {
         delete shared.db;
-        delete shared.fd;
+        delete shared.pin;
         delete shared.close;
         try {
           db?.close();
-          closeSync(fd);
+          pin.close();
           if (db) hooks.step?.("close");
           hooks.step?.("unpin");
         } catch {
@@ -147,7 +120,7 @@ export async function openAuthorityLock(
         }
       };
       try {
-        shared.fd = fd;
+        shared.pin = pin;
         hooks.step?.("pin");
         verify();
         db = connect(path, false);
@@ -185,7 +158,7 @@ export async function openAuthorityLock(
         if (!shared.depth) {
           for (let attempt = 0; ; attempt++) {
             begin(db, hooks);
-            if (shared.fd !== undefined && matches(shared.fd)) break;
+            if (shared.pin?.matches(current)) break;
             rollback();
             if (shared.poisoned) throw poisoned();
             if (attempt) throw unsafe();
