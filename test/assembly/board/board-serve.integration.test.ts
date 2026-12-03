@@ -3,6 +3,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import {
+  appendFileSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -172,7 +173,6 @@ test(
         ["/schemas/example", "no_schemas"],
         ["/attachments/example", "no_files"],
         ["/threads", "not_implemented"],
-        ["/threads?text=probe", "not_supported"],
         ["/tasks", "no_tasks"],
         ["/messages?channel=probe", "not_implemented"],
         ["/sync/find", "not_implemented"],
@@ -405,6 +405,41 @@ test(
         });
         expect((result.stdout + result.stderr).includes(token)).toBe(false);
       }
+      expectOnlyConfig(root);
+    } finally {
+      removeQuietly(root);
+    }
+  },
+  timeout,
+);
+
+test(
+  "a listener that never becomes ready stops at the configured startup deadline",
+  () => {
+    const { root, env, argv } = fixture();
+    try {
+      appendFileSync(
+        join(root, ".forge/config.yaml"),
+        "    operationTimeouts:\n      board.serve: 50\n",
+      );
+      const preload = `import { Server } from 'node:net';
+        Server.prototype.listen = function () { return this; };`;
+      const result = spawnSync(
+        "node",
+        [
+          "--import",
+          `data:text/javascript,${encodeURIComponent(preload)}`,
+          ...argv,
+        ],
+        { cwd: root, env, encoding: "utf8", timeout: 5000, windowsHide: true },
+      );
+      expect(result.error).toBeUndefined();
+      expect(JSON.parse(result.stdout)).toMatchObject({
+        error: {
+          code: "INVOCATION_TIMEOUT",
+          message: "Board listener startup timed out.",
+        },
+      });
       expectOnlyConfig(root);
     } finally {
       removeQuietly(root);

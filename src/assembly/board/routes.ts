@@ -100,14 +100,6 @@ export function boardRoutes(
     if (method === "POST" && /^\/tasks\/[^/]+\/complete$/.test(path))
       return authorityRequired;
     const query = new URLSearchParams(target.slice(path.length + 1));
-    if (
-      method === "GET" &&
-      path === "/threads" &&
-      (query.has("text") ||
-        query.has("q") ||
-        query.get("channel")?.endsWith("/"))
-    )
-      return boardError(501, "not_supported", "Search is unavailable.");
     const route = routes.find(
       (entry) => entry.method === method && entry.path.test(path),
     );

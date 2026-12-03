@@ -13,12 +13,7 @@ const bearer = /^[A-Za-z0-9._~+/-]+=*$/;
 const tokenEnvDefault = "FORGE_BOARD_TOKEN";
 const bindDefault = "127.0.0.1";
 const nonLoopbackTokenMinLength = 32;
-const listenerErrorCodes = new Set([
-  "EACCES",
-  "EADDRINUSE",
-  "EADDRNOTAVAIL",
-  "ENOTFOUND",
-]);
+const bindErrors = ["EACCES", "EADDRINUSE", "EADDRNOTAVAIL", "ENOTFOUND"];
 interface ServeInput {
   readonly bind?: string;
   readonly port?: number;
@@ -59,6 +54,7 @@ export async function serveBoard(
   root: string,
   request: InvocationRequest,
   inputSchema: JsonSchema,
+  timeoutMs: number,
 ): Promise<ResultEnvelope> {
   const invalid = (message: string) => failure("INPUT_INVALID", message);
   if (request.dryRun || validateWithSchema(inputSchema, request.input).length)
@@ -107,20 +103,30 @@ export async function serveBoard(
     return invalid(
       `Set ${tokenEnv} to a Board bearer token of at least ${nonLoopbackTokenMinLength} characters for a non-loopback bind.`,
     );
+  const startup = new AbortController();
+  const timer = setTimeout(() => startup.abort(), timeoutMs);
   try {
     const { listenBoardHttp } =
       await import("../../adapters/board-http/index.ts");
     const publicOrigin = url?.href.replace(/\/+$/, "");
     const handler = boardRoutes(bootstrap(token), publicOrigin);
     const hosts = allowHost === undefined ? {} : { hosts: allowHost };
-    const origin = await listenBoardHttp(port, handler, { bind, ...hosts });
+    const origin = await listenBoardHttp(port, handler, {
+      bind,
+      ...hosts,
+      startupSignal: startup.signal,
+    });
     return success(request.op, { origin });
   } catch (error) {
+    if (startup.signal.aborted)
+      return failure("INVOCATION_TIMEOUT", "Board listener startup timed out.");
     const code = record(error)?.code;
     return unavailable(
-      typeof code === "string" && listenerErrorCodes.has(code)
+      typeof code === "string" && bindErrors.includes(code)
         ? `Unable to start the Board listener (${code}).`
         : "Unable to start the Board listener.",
     );
+  } finally {
+    clearTimeout(timer);
   }
 }

@@ -153,7 +153,12 @@ export const listenBoardHttp: BoardHttpListener = (port, route, options) =>
       (input, output) => void serve(input, output, "unsupported"),
     );
     server.once("error", rejectListen);
-    server.listen(port, bind, () => {
+    const signal = options?.startupSignal;
+    signal?.throwIfAborted();
+    const cancel = () => rejectListen(new Error("Board listener aborted."));
+    signal?.addEventListener("abort", cancel, { once: true });
+    server.listen({ port, host: bind, signal }, () => {
+      signal?.removeEventListener("abort", cancel);
       const address = server.address();
       if (!address || typeof address === "string") {
         server.close();

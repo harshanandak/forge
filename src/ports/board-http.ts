@@ -15,5 +15,9 @@ export type BoardHttpListener = (
   route: (
     request: BoardHttpRequest,
   ) => BoardHttpResponse | Promise<BoardHttpResponse>,
-  options?: { readonly bind?: string; readonly hosts?: readonly string[] },
+  options?: {
+    readonly bind?: string;
+    readonly hosts?: readonly string[];
+    readonly startupSignal?: AbortSignal;
+  },
 ) => Promise<string>;
