@@ -1,7 +1,7 @@
 # Forge sandbox seal
 
 Image publication stays gated until all seal checks and the launcher probe are
-wired together. This slice provides the manifest and image state checks.
+wired together. This slice provides the manifest, home and image state checks.
 
 Use the [manifest schema](manifest.schema.json) for
 `/etc/forge-sandbox/manifest.json`. The file must be regular, valid UTF-8, and
@@ -11,3 +11,8 @@ The state scan refuses saved approvals, runtime files, identity variables and
 relocated Forge or GitHub CLI configuration. An empty identity environment
 variable is treated as absent. Findings omit absolute roots and credential
 values.
+
+The invoking and manifest users' homes may contain only regular shell
+skeleton files: `.bashrc`, `.bash_logout`, `.profile`, and `.zshrc`. The
+manifest user's home comes from `getent passwd` on a fixed system PATH.
+Use a checkout path outside the homes when cloning during the image build.
