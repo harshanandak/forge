@@ -694,10 +694,11 @@ function verifyRetirementLedger(
         [namespace, namespace, namespace, namespace],
       ) ||
       db.get(
-        "SELECT 1 FROM state_events WHERE namespace=? AND (json_extract(body,'$.type') NOT IN (?,?) OR json_type(body,'$.requestId') IS NOT NULL) LIMIT 1",
+        "SELECT 1 FROM state_events WHERE namespace=? AND (json_extract(body,'$.type') NOT IN (?,?) OR json_type(body,'$.requestId') IS NOT NULL OR (json_extract(body,'$.type')=? AND json_type(body,'$.data') IS NOT NULL)) LIMIT 1",
         [
           namespace,
           retiredEventType(namespace),
+          `${namespace}:record.deleted@1`,
           `${namespace}:record.deleted@1`,
         ],
       )
@@ -2010,6 +2011,14 @@ export class StateOwner {
         )
       )
         invalid("Cannot retire namespace with a request receipt");
+      const checkpoint = this.#db.get(
+        "SELECT archive_through,commitment FROM state_checkpoint_header WHERE id=1",
+      );
+      if (
+        Number(checkpoint?.archive_through ?? 0) > 0 &&
+        checkpoint?.commitment !== checkpointCommitment(this.#db)
+      )
+        invalid("Checkpoint commitment requires repair");
       const at = new Date(this.#now()).toISOString();
       this.#db.run("PRAGMA secure_delete=ON");
       for (const row of this.#db.all(
@@ -2035,13 +2044,7 @@ export class StateOwner {
         watermark()!,
         at,
       ]);
-      if (
-        Number(
-          this.#db.get(
-            "SELECT archive_through FROM state_checkpoint_header WHERE id=1",
-          )?.archive_through ?? 0,
-        ) > 0
-      )
+      if (Number(checkpoint?.archive_through ?? 0) > 0)
         this.#db.run(
           "UPDATE state_checkpoint_header SET commitment=? WHERE id=1",
           [checkpointCommitment(this.#db)],
