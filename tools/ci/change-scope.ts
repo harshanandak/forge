@@ -166,10 +166,10 @@ function dependencyTree(ref: string, cwd: string): DependencyTree {
       offset += size + 1;
     }
   }
-  const readFile = (path: string) => blobs.get(files.get(path) ?? "");
+  const blobText = (path: string) => blobs.get(files.get(path) ?? "");
   for (const path of files.keys()) {
     if (!/(?:^|\/)tsconfig[^/]+\.json$/.test(path)) continue;
-    const config: unknown = JSON.parse(readFile(path) ?? "");
+    const config: unknown = JSON.parse(blobText(path) ?? "");
     if (
       !config ||
       typeof config !== "object" ||
@@ -178,7 +178,7 @@ function dependencyTree(ref: string, cwd: string): DependencyTree {
     )
       throw new Error("Unsupported compiler config");
   }
-  return { paths: [...files.keys()], readFile };
+  return { paths: [...files.keys()], readFile: blobText };
 }
 
 function sourceTests(testedSha: string, cwd: string): string[] {
