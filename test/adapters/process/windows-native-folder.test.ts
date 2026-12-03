@@ -1,7 +1,10 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { windowsPrivateFiles } from "../../../src/adapters/process/windows-acl.ts";
 
-import { nativeFolderFixture as fixture } from "../../fixtures/windows-native-folder.ts";
+import {
+  nativeFolderFixture as fixture,
+  throwNative,
+} from "../../fixtures/windows-native-folder.ts";
 
 setDefaultTimeout(30_000);
 
@@ -60,7 +63,7 @@ for (const fault of ["close-zero", "close-throw", "close-raw"])
 test("native init normalizes a non-Error throw", () => {
   const f = fixture();
   f.native.load = () => {
-    throw null;
+    return throwNative(null);
   };
   expectUnavailable(() => windowsPrivateFiles(f.native));
 });

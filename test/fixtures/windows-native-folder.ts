@@ -1,3 +1,7 @@
+export function throwNative(value: unknown): never {
+  throw value;
+}
+
 export function nativeFolderFixture(fault = "") {
   const handles: number[] = [];
   const closed: unknown[] = [];
@@ -32,7 +36,7 @@ export function nativeFolderFixture(fault = "") {
     if (name === "CreateFileW") {
       access.push(args[1]);
       flags.push(args[5]);
-      if (fault === "open-raw") throw "raw open";
+      if (fault === "open-raw") return throwNative("raw open");
       if (fault === "open") return -1n;
       const handle = handles.length + 10;
       handles.push(handle);
@@ -70,7 +74,7 @@ export function nativeFolderFixture(fault = "") {
         return false;
       if (fault === "close-throw" && args[0] === 11)
         throw new Error("close failed");
-      if (fault === "close-raw" && args[0] === 11) throw null;
+      if (fault === "close-raw" && args[0] === 11) return throwNative(null);
       return true;
     }
     return 0;

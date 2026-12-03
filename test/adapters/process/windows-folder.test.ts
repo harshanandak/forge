@@ -1,3 +1,4 @@
+import { PrivateFilesUnavailable } from "../../../src/ports/private-files.ts";
 import { expect, setDefaultTimeout, test } from "bun:test";
 import {
   inspectWindowsDirectory,
@@ -99,11 +100,13 @@ test("directory inspection preserves its original error when close also throws",
   try {
     inspectWindowsDirectory("C:\\folder", f.api);
   } catch (error) {
-    expect(error).toMatchObject({
-      code: "PRIVATE_FILES_UNAVAILABLE",
-      cause: expect.objectContaining({ message: "owner" }),
-      cleanupFailure: expect.objectContaining({ message: "cleanup" }),
-    });
+    expect(error).toBeInstanceOf(PrivateFilesUnavailable);
+    if (error instanceof PrivateFilesUnavailable) {
+      expect(error.cause).toBeInstanceOf(Error);
+      expect((error.cause as Error).message).toBe("owner");
+      expect(error.cleanupFailure).toBeInstanceOf(Error);
+      expect((error.cleanupFailure as Error).message).toBe("cleanup");
+    }
     return;
   }
   throw new Error("Expected typed inspection failure");
