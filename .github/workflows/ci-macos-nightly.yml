@@ -1,4 +1,4 @@
-name: Nightly Node 26 verification
+name: Nightly full verification
 
 on:
   schedule:

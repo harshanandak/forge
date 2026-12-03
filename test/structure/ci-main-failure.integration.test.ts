@@ -21,7 +21,7 @@ test("main CI and its nightly caller use a completed listener plus scheduled rec
     concurrency: Record<string, unknown>;
   };
   expect(config.on.workflow_run).toEqual({
-    workflows: ["CI", "Nightly Node 26 verification"],
+    workflows: ["CI", "Nightly full verification"],
     types: ["completed"],
     branches: ["main"],
   });

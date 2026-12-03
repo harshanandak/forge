@@ -480,7 +480,7 @@ test("Windows admission uses the guarded paths and Node 26 verify runs after PRs
   const admission = jobs["comment-guard"]!;
   expect(admission.needs).toBe("changes");
   expect(admission.if).toBe(
-    "github.event_name != 'schedule' && (github.event_name != 'pull_request' || needs.changes.outputs.comment_guard == 'true') && needs.changes.outputs.tier != 'quick'",
+    "(github.event_name != 'pull_request' || needs.changes.outputs.comment_guard == 'true') && needs.changes.outputs.tier != 'quick'",
   );
   expect(admission["runs-on"]).toBe("windows-latest");
   expect(admission["timeout-minutes"]).toBe(20);
@@ -575,7 +575,7 @@ test.each(
       scope: "full",
       event: "schedule",
       pack: "success",
-      verify: "skipped",
+      verify: "success",
       expected: 0,
     },
     ...["failure", "cancelled", "skipped"].flatMap((node26) =>
@@ -583,7 +583,7 @@ test.each(
         scope: "full",
         event,
         pack: "success",
-        verify: event === "schedule" ? "skipped" : "success",
+        verify: "success",
         node26,
         expected: 1,
       })),
@@ -713,12 +713,9 @@ test.each(
       entry.event === "pull_request" && entry.scope === "full";
     return {
       changes: "success",
-      speed:
-        entry.event !== "schedule" && entry.scope === "full"
-          ? "success"
-          : "skipped",
+      speed: entry.scope === "full" ? "success" : "skipped",
       commentGuard:
-        entry.event === "push" || guardChanged ? "success" : "skipped",
+        entry.event !== "pull_request" || guardChanged ? "success" : "skipped",
       guardChanged: String(guardChanged),
       node26: entry.event === "pull_request" ? "skipped" : "success",
       windowsAcl: "success",
@@ -749,7 +746,7 @@ test.each(
     expect(gate.needs).toContain("verify");
     expect(gate.needs).toContain("speed");
     expect(gate.needs).toContain("hub-windows-acl");
-    const mainOnly = event === "push" ? "success" : "skipped";
+    const mainOnly = event === "pull_request" ? "skipped" : "success";
     const result = spawnSync("bash", ["-c", gate.steps[0]!.run], {
       env: {
         ...process.env,
@@ -758,14 +755,12 @@ test.each(
         TIER: event === "pull_request" ? "merge" : "full",
         SCOPE: scope,
         STARTED: "",
-        STRUCTURE: event === "schedule" ? "skipped" : "success",
-        STATIC: event === "schedule" ? "skipped" : "success",
+        STRUCTURE: "success",
+        STATIC: "success",
         PR_TITLE: event === "pull_request" ? "success" : "skipped",
         VERIFY: verify,
         VERIFY_MAIN:
-          event === "push" || (event === "pull_request" && scope === "full")
-            ? "success"
-            : "skipped",
+          event === "pull_request" && scope === "full" ? "success" : mainOnly,
         VERIFY_NODE26: node26,
         HUB_WINDOWS_ACL: windowsAcl,
         GUARD_CHANGED: guardChanged,
