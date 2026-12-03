@@ -1,0 +1,327 @@
+import { expect, test } from "bun:test";
+import {
+  execFileSync,
+  spawnSync,
+  type SpawnSyncReturns,
+} from "node:child_process";
+import { createHash } from "node:crypto";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { inventoryDependencies } from "../../tools/ci/affected-dependencies.ts";
+import {
+  CHANGE_MANIFEST_MAX_BYTES,
+  classifyChangeManifest,
+  type ChangeManifest,
+} from "../../tools/ci/change-scope.ts";
+
+const runner = resolve(import.meta.dir, "../../tools/ci/test-shards.ts");
+const scripts = (
+  JSON.parse(
+    readFileSync(resolve(import.meta.dir, "../../package.json"), "utf8"),
+  ) as {
+    scripts: Record<string, string>;
+  }
+).scripts;
+const unit = "test/cloud/v3-capacity-admission.test.ts";
+const unusual = `test/argv ;$[marker]${process.platform === "win32" ? "" : "\nnext"}.integration.test.ts`;
+const serial = "test/adapters/process/windows-spawn-speed.integration.test.ts";
+const acl = "hub/test/core/windows-security.test.ts";
+const omitted = "test/omitted.test.ts";
+const provider = "src/blocks/provider/value.ts";
+const bridge = "src/blocks/consumer/value.ts";
+
+function seal({ digest: _digest, ...payload }: ChangeManifest): string {
+  const digest = createHash("sha256")
+    .update(JSON.stringify(payload))
+    .digest("hex");
+  return JSON.stringify({ ...payload, digest });
+}
+
+async function withCheckout(
+  check: (fixture: {
+    work: string;
+    manifest: ChangeManifest;
+    run: (
+      suite?: string,
+      shard?: string,
+      ...args: string[]
+    ) => SpawnSyncReturns<string>;
+    write: (path: string, content: string | Buffer) => void;
+  }) => void | Promise<void>,
+) {
+  const work = mkdtempSync(join(tmpdir(), "forge-affected-runner-"));
+  const write = (path: string, content: string | Buffer) => {
+    mkdirSync(dirname(join(work, path)), { recursive: true });
+    writeFileSync(join(work, path), content);
+  };
+  const git = (...args: string[]) =>
+    execFileSync("git", args, {
+      cwd: work,
+      encoding: "utf8",
+      timeout: 5000,
+      windowsHide: true,
+    }).trim();
+  function run(suite = "test:unit", shard = "1/1", ...args: string[]) {
+    return spawnSync(process.execPath, [runner, suite, shard, ...args], {
+      cwd: work,
+      encoding: "utf8",
+      env: { ...process.env, CI_TIMINGS: "" },
+      timeout: 10_000,
+      windowsHide: true,
+    });
+  }
+  try {
+    write(
+      "package.json",
+      JSON.stringify({
+        scripts: {
+          "test:unit": scripts["test:unit"],
+          "test:integration": scripts["test:integration"],
+          build: "bun -e 'console.log(\"BUILD_ONCE\")'",
+        },
+      }),
+    );
+    write(
+      "test/timings.json",
+      JSON.stringify({ files: { [unit]: 8, [unusual]: 2, [serial]: 4 } }),
+    );
+    write(provider, "export const value = 42;\n");
+    write(bridge, 'export { value } from "../provider/value.ts";\n');
+    for (const file of [unit, unusual, serial, acl, omitted]) {
+      const imports =
+        file === unit
+          ? 'import { value } from "../../src/blocks/consumer/value.ts";\n'
+          : "const value = 42;\n";
+      write(
+        file,
+        `import { expect, test } from "bun:test";
+${imports}test("fixture", () => {
+  expect(value).toBe(42);
+  console.log("RAN:" + JSON.stringify(${JSON.stringify(file)}));
+}, 1000);
+`,
+      );
+    }
+    git("init");
+    git("add", ".");
+    git(
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.com",
+      "commit",
+      "-m",
+      "fixture",
+    );
+    const manifest = classifyChangeManifest(
+      { event: "push", testedSha: git("rev-parse", "HEAD") },
+      work,
+    );
+    await check({ work, manifest, run, write });
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+}
+
+function paths(output: string, prefix: string): string[] {
+  return output
+    .split(/\r?\n/)
+    .filter((line) => line.startsWith(prefix))
+    .map(
+      (line) =>
+        JSON.parse(line.slice(prefix === "[" ? 0 : prefix.length)) as
+          string | string[],
+    )
+    .flat();
+}
+
+test("runs the cross-block consumer and the parallel and serial selections exactly once", async () => {
+  await withCheckout(async ({ work, manifest, run, write }) => {
+    const tree = {
+      paths: [provider, bridge, unit],
+      readFile: (path: string) => readFileSync(join(work, path), "utf8"),
+    };
+    const inventory = await inventoryDependencies(tree, tree);
+    expect(inventory.uncertainties).toEqual([]);
+    const { consumers, unknownPaths } = inventory.consumersOf([provider]);
+    expect(unknownPaths).toEqual([]);
+    expect(consumers).toEqual([bridge, unit]);
+    write(
+      "selection.json",
+      seal({
+        ...manifest,
+        linuxMode: "affected",
+        tests: [
+          ...consumers.filter((path) => path.endsWith(".test.ts")),
+          unusual,
+          serial,
+        ],
+      }),
+    );
+    const args = ["--manifest", "selection.json"];
+    const markers: string[] = [];
+    for (const shard of ["1/2", "2/2"]) {
+      for (const suite of ["test:unit", "test:integration"]) {
+        const result = run(suite, shard, ...args);
+        expect(result.status, result.stderr).toBe(0);
+        markers.push(...paths(result.stdout, "RAN:"));
+      }
+    }
+    expect(markers.sort()).toEqual([unit, unusual, serial].sort());
+    const parallelPaths: string[] = [];
+    const serialPaths: string[] = [];
+    for (const shard of ["1/2", "2/2"]) {
+      const listed = run("test:integration", shard, ...args, "--list");
+      expect(listed.status, listed.stderr).toBe(0);
+      const phases = listed.stdout.trim().split(/\r?\n/).slice(-2);
+      parallelPaths.push(...(JSON.parse(phases[0]!) as string[]));
+      serialPaths.push(...(JSON.parse(phases[1]!) as string[]));
+    }
+    expect(parallelPaths).toEqual([unusual]);
+    expect(serialPaths).toEqual([serial]);
+  });
+}, 30_000);
+
+test("keeps Node and Windows exclusions while admitting a shard with work elsewhere", async () => {
+  await withCheckout(({ manifest, run, write }) => {
+    write(
+      "selection.json",
+      seal({
+        ...manifest,
+        linuxMode: "affected",
+        tests: [omitted, serial, acl],
+      }),
+    );
+    const listed = run(
+      "test:unit",
+      "1/1",
+      "--node26",
+      "--manifest",
+      "selection.json",
+      "--list",
+    );
+    expect(listed.status, listed.stderr).toBe(0);
+    expect(paths(listed.stdout, "[")).toEqual([]);
+
+    write(
+      "selection.json",
+      seal({ ...manifest, linuxMode: "affected", tests: [acl, unit] }),
+    );
+    const platform = run(
+      "test:unit",
+      "1/1",
+      "--manifest",
+      "selection.json",
+      "--list",
+    );
+    expect(platform.status, platform.stderr).toBe(0);
+    expect(paths(platform.stdout, "[").sort()).toEqual(
+      process.platform === "win32" ? [unit] : [acl, unit].sort(),
+    );
+
+    write(
+      "selection.json",
+      seal({ ...manifest, linuxMode: "affected", tests: [unit] }),
+    );
+    const occupied = process.platform === "win32" ? "1/3" : "2/3";
+    for (const shard of ["1/3", "2/3", "3/3"]) {
+      const result = run(
+        "test:unit",
+        shard,
+        "--manifest",
+        "selection.json",
+        "--list",
+      );
+      expect(result.status, result.stderr).toBe(0);
+      expect(paths(result.stdout, "[")).toEqual(
+        shard === occupied ? [unit] : [],
+      );
+    }
+    const missing = run("test:unit", "20/20", "--list");
+    expect(missing.status).toBe(1);
+    expect(missing.stderr).toContain("No source tests selected");
+  });
+}, 30_000);
+
+test("a dependency uncertainty falls back to full test execution", async () => {
+  await withCheckout(async ({ manifest, run, write }) => {
+    const tree = {
+      paths: [bridge],
+      readFile: () => "export const load = (path: string) => import(path);",
+    };
+    const inventory = await inventoryDependencies(tree, tree);
+    expect(inventory.uncertainties.map(({ reason }) => reason)).toContain(
+      "nonliteral-module",
+    );
+    write(
+      "selection.json",
+      seal({ ...manifest, tests: [], reasons: ["nonliteral-module"] }),
+    );
+    const result = run("test:unit", "1/1", "--manifest", "selection.json");
+    expect(result.status, result.stderr).toBe(0);
+    expect(paths(result.stdout, "RAN:").sort()).toEqual(
+      (process.platform === "win32"
+        ? [omitted, unit]
+        : [acl, omitted, unit]
+      ).sort(),
+    );
+  });
+}, 30_000);
+
+test("rejects invalid manifests before listing or executing tests", async () => {
+  await withCheckout(({ manifest, run, write }) => {
+    const selection = {
+      ...manifest,
+      linuxMode: "affected",
+      tests: [unit],
+    } satisfies ChangeManifest;
+    const invalid = [
+      ["invalid JSON", "{"],
+      ["invalid UTF-8", Buffer.from([0xff])],
+      ["excess bytes", seal(selection) + " ".repeat(CHANGE_MANIFEST_MAX_BYTES)],
+      [
+        "version",
+        seal({ ...selection, version: 2 } as unknown as ChangeManifest),
+      ],
+      ["digest", seal(selection).replace(selection.tests[0]!, omitted)],
+      [
+        "stale checkout",
+        seal({
+          ...selection,
+          testedSha: "a".repeat(40),
+          headSha: "a".repeat(40),
+        }),
+      ],
+      ["malformed identity", seal({ ...selection, baseSha: "bad" })],
+      [
+        "malformed tests",
+        seal({ ...selection, tests: [42] } as unknown as ChangeManifest),
+      ],
+      ["duplicates", seal({ ...selection, tests: [unit, unit] })],
+      [
+        "unknown paths",
+        seal({ ...selection, tests: ["test/missing.test.ts"] }),
+      ],
+      ["empty affected", seal({ ...selection, tests: [] })],
+    ] as const;
+    for (const [label, bytes] of invalid) {
+      write("selection.json", bytes);
+      const result = run(
+        "test:integration",
+        "1/1",
+        "--manifest",
+        "selection.json",
+      );
+      expect(result.status, label).toBe(1);
+      expect(result.stderr, label).toContain("manifest");
+      expect(result.stdout, label).toBe("");
+    }
+  });
+}, 30_000);
