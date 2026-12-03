@@ -268,6 +268,7 @@ function scanGit(env, { gitDir, common }, findings) {
         ? "[git common dir]"
         : "[git common dir]/worktrees/" + basename(store);
     scanConfig(
+      env,
       join(store, "config.worktree"),
       label + "/config.worktree",
       false,
