@@ -8,10 +8,11 @@ import {
   mkdtempSync,
   openSync,
   readSync,
+  realpathSync,
   rmSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 
 const MARK = "# forge accounts owned include";
 const OWNED = "forge/accounts.gitconfig";
@@ -28,6 +29,17 @@ const tokenNames = [
 ];
 const defaultManifest = "/etc/forge-sandbox/manifest.json";
 const gitConfigDiagnostic = "[git common dir]/config";
+const systemPath = "/usr/local/bin:/usr/bin:/bin";
+const guardCodes = new Set([
+  "ACCOUNT_UNBOUND",
+  "ACCOUNT_INTEGRITY",
+  "ACCOUNT_HOST_UNSUPPORTED",
+  "ACCOUNT_UNAVAILABLE",
+  "UNAVAILABLE",
+  "UNKNOWN_COMMAND",
+  "INPUT_INVALID",
+  "CONTEXT_MISSING",
+]);
 const limit = 1024 * 1024;
 const namePattern = /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/;
 const versionPattern =
@@ -57,6 +69,7 @@ function readText(path, checkMode = false) {
     const stat = fstatSync(fd);
     if (
       !stat.isFile() ||
+      stat.nlink !== 1 ||
       stat.size > limit ||
       (checkMode && (stat.mode & 0o022) !== 0)
     ) {
@@ -117,15 +130,14 @@ function command(executable, args, options) {
   });
 }
 
-function accountGuard(manifest, env) {
-  const { repo, launcher } = manifest;
+function accountGuard(launcher, repo, env) {
   const temp = mkdtempSync(join(tmpdir(), "forge-sandbox-seal-"));
   try {
     const result = command(
       join(launcher.bin, launcher.names[0]),
       ["accounts", "check", "--json"],
       {
-        cwd: repo.dir,
+        cwd: repo,
         env: {
           ...env,
           HOME: temp,
@@ -145,11 +157,7 @@ function accountGuard(manifest, env) {
       return "INVALID_RESPONSE";
     }
     const code = message?.error?.code;
-    if (
-      result.status > 0 &&
-      message?.ok === false &&
-      textMatches(code, /^[A-Z][A-Z0-9_]{0,63}$/)
-    )
+    if (result.status > 0 && message?.ok === false && guardCodes.has(code))
       return code;
     return "UNEXPECTED_RESULT";
   } finally {
@@ -157,41 +165,45 @@ function accountGuard(manifest, env) {
   }
 }
 
-function inspectClone(manifest, homes, env, findings) {
-  const repo = resolve(manifest.repo.dir);
-  if (!readPath(repo)) return;
-  const git = {
-    cwd: repo,
-    env: { ...env, GIT_CEILING_DIRECTORIES: dirname(repo) },
-  };
-  const layout = command(
-    "git",
-    ["rev-parse", "--path-format=absolute", "--git-common-dir"],
-    git,
-  );
-  const common = layout.stdout?.replace(/\n$/, "");
-  if (layout.status !== 0 || !absolutePath(common)) {
-    findings.push({ kind: "git:UNINSPECTABLE", path: "[checkout]" });
-    return;
-  }
+function metadataPath(base, value) {
+  const path = value.replace(/\r?\n$/, "");
+  const absolute = isAbsolute(path) ? path : base + "/" + path;
+  if (!path || !absolutePath(absolute)) throw new Error("Invalid Git path");
+  return realpathSync.native(absolute);
+}
 
-  for (const file of accountPaths) {
-    const path = join(common, file);
-    if (readPath(path))
-      findings.push({
-        kind: "forge:account-file",
-        path: "[git common dir]/" + file,
-      });
-  }
+function cloneLayout(repo) {
+  const dotGit = join(repo, ".git");
+  const marker = readPath(dotGit);
+  if (marker?.isDirectory() && !readPath(join(dotGit, "commondir")))
+    return { gitDir: dotGit, common: dotGit };
+  if (!marker?.isFile()) throw new Error("Invalid Git pointer");
+  const pointer = readText(dotGit);
+  if (!pointer.startsWith("gitdir: ")) throw new Error("Invalid Git pointer");
+  const gitDir = metadataPath(repo, pointer.slice("gitdir: ".length));
+  const worktrees = dirname(gitDir);
+  const common = dirname(worktrees);
+  if (
+    basename(worktrees) !== "worktrees" ||
+    basename(common) !== ".git" ||
+    readPath(join(common, "commondir")) ||
+    metadataPath(gitDir, readText(join(gitDir, "commondir"))) !== common ||
+    metadataPath(gitDir, readText(join(gitDir, "gitdir"))) !== dotGit
+  )
+    throw new Error("Inconsistent Git worktree metadata");
+  return { gitDir, common };
+}
 
-  const configPath = join(common, "config");
-  const stat = readPath(configPath);
-  if (!stat?.isFile()) {
-    findings.push({ kind: "git:UNINSPECTABLE", path: gitConfigDiagnostic });
-    return;
-  }
-  const config = readText(configPath);
-  const include = command(
+function credentialUrl(value) {
+  if (!URL.canParse(value)) return /^https?:/i.test(value);
+  const url = new URL(value);
+  const web = url.protocol === "https:" || url.protocol === "http:";
+  return Boolean(url.password || (web && (url.username || url.search)));
+}
+
+function inspectConfig(common, homes, env, findings) {
+  const config = readText(join(common, "config"));
+  const settings = command(
     "git",
     [
       "config",
@@ -200,29 +212,103 @@ function inspectClone(manifest, homes, env, findings) {
       "--file",
       "-",
       "--get-regexp",
-      "^include(if\\..*)?\\.path$",
+      "^(include(if\\..*)?\\.path|remote\\..*\\.(url|pushurl)|url\\..*\\.(insteadof|pushinsteadof)|http(\\..*)?\\.extraheader|core\\.worktree)$",
     ],
-    { ...git, input: config },
+    { cwd: "/", env, input: config },
   );
-  if ((include.status !== 0 && include.status !== 1) || include.error) {
+  if ((settings.status !== 0 && settings.status !== 1) || settings.error) {
     findings.push({ kind: "git:UNINSPECTABLE", path: gitConfigDiagnostic });
-    return;
-  }
-  const ownedPath = join(common, OWNED);
-  const paths = include.stdout
-    .split("\0")
-    .filter(Boolean)
-    .map((entry) => entry.slice(entry.indexOf("\n") + 1));
-  const ownsInclude = paths.some((path) =>
-    path.startsWith("~/")
-      ? homes.some((home) => resolve(home, path.slice(2)) === ownedPath)
-      : resolve(common, path) === ownedPath,
-  );
-  if (config.includes(MARK) || ownsInclude) {
-    findings.push({ kind: "forge:account-include", path: gitConfigDiagnostic });
+    return false;
   }
 
-  const code = accountGuard(manifest, env);
+  const ownedPath = join(common, OWNED);
+  const configFindings = new Set();
+  if (config.includes(MARK)) configFindings.add("forge:account-include");
+  for (const entry of settings.stdout.split("\0").filter(Boolean)) {
+    const at = entry.indexOf("\n");
+    const key = at < 0 ? entry : entry.slice(0, at);
+    const value = at < 0 ? "" : entry.slice(at + 1);
+    if (/^include(if\..*)?\.path$/.test(key)) {
+      const path = value
+        .split("/")
+        .filter((part) => part !== ".")
+        .join("/");
+      const owned =
+        path === OWNED ||
+        path === ownedPath ||
+        (path.startsWith("~/") &&
+          homes.some((home) => home + path.slice(1) === ownedPath));
+      configFindings.add(owned ? "forge:account-include" : "git:UNINSPECTABLE");
+    } else if (
+      (key.startsWith("remote.") && credentialUrl(value)) ||
+      (key.startsWith("url.") &&
+        credentialUrl(key.slice(4, key.lastIndexOf("."))))
+    ) {
+      configFindings.add("credential:git-url");
+    } else if (
+      key.startsWith("http.") &&
+      /^\s*(?:proxy-)?authorization\s*:/i.test(value)
+    ) {
+      configFindings.add("credential:git-header");
+    } else if (key === "core.worktree") {
+      configFindings.add("git:UNINSPECTABLE");
+    }
+  }
+  for (const kind of configFindings)
+    findings.push({ kind, path: gitConfigDiagnostic });
+  return !configFindings.has("git:UNINSPECTABLE");
+}
+
+function inspectClone(manifest, homes, env, findings) {
+  if (!readPath(manifest.repo.dir)) return;
+  const repo = realpathSync.native(manifest.repo.dir);
+  const { gitDir, common } = cloneLayout(repo);
+
+  const forgeDir = readPath(join(common, "forge"));
+  let unsafe = forgeDir !== undefined && !forgeDir.isDirectory();
+  for (const file of accountPaths) {
+    const stat = readPath(join(common, file));
+    if (!stat) continue;
+    findings.push({
+      kind: "forge:account-file",
+      path: "[git common dir]/" + file,
+    });
+    if (
+      file !== "forge/accounts.apply.lock" &&
+      (!stat.isFile() || stat.nlink !== 1)
+    )
+      unsafe = true;
+  }
+  const worktreeConfig = readPath(join(gitDir, "config.worktree"));
+  if (worktreeConfig)
+    findings.push({
+      kind: "git:UNINSPECTABLE",
+      path: "[git dir]/config.worktree",
+    });
+  if (unsafe)
+    findings.push({
+      kind: "git:UNINSPECTABLE",
+      path: "[git common dir]/forge",
+    });
+  if (!inspectConfig(common, homes, env, findings) || unsafe || worktreeConfig)
+    return;
+
+  const layout = command(
+    "git",
+    [
+      "rev-parse",
+      "--path-format=absolute",
+      "--absolute-git-dir",
+      "--git-common-dir",
+    ],
+    { cwd: repo, env: { ...env, GIT_CEILING_DIRECTORIES: dirname(repo) } },
+  );
+  if (layout.status !== 0 || layout.stdout !== gitDir + "\n" + common + "\n") {
+    findings.push({ kind: "git:UNINSPECTABLE", path: "[checkout]" });
+    return;
+  }
+
+  const code = accountGuard(manifest.launcher, repo, env);
   if (code !== "ACCOUNT_UNBOUND")
     findings.push({ kind: "guard:" + code, path: "[checkout]" });
 }
@@ -232,7 +318,7 @@ function seal(manifest) {
     return [30, { ok: false, code: "SANDBOX_PREREQUISITE_MISSING" }];
   }
   const env = {
-    PATH: process.env.PATH,
+    PATH: systemPath,
     GIT_CONFIG_NOSYSTEM: "1",
     GIT_CONFIG_GLOBAL: "/dev/null",
     GIT_OPTIONAL_LOCKS: "0",
@@ -248,9 +334,7 @@ function seal(manifest) {
   ) {
     return [30, { ok: false, code: "SANDBOX_USER_HOME_UNAVAILABLE" }];
   }
-  const homes = [
-    ...new Set([process.env.HOME, fields[5]].map((home) => resolve(home))),
-  ];
+  const homes = [...new Set([process.env.HOME, fields[5]])];
   const findings = [];
   const inspected = new Set();
   function checkPath(kind, actual, path) {
@@ -261,37 +345,62 @@ function seal(manifest) {
   function checkConfig(root, label) {
     checkPath(
       "credential:file",
-      join(root, "gh", "hosts.yml"),
+      root + "/gh/hosts.yml",
       label + "/gh/hosts.yml",
     );
     checkPath(
       "credential:file",
-      join(root, "git", "credentials"),
+      root + "/git/credentials",
       label + "/git/credentials",
     );
   }
+  function checkRuntime(root, label) {
+    checkPath(
+      "forge:runtime-state",
+      root + "/.forge-sandbox",
+      label + "/.forge-sandbox",
+    );
+    for (const file of [".env", ".env.local"])
+      checkPath("forge:device-env", root + "/" + file, label + "/" + file);
+  }
   for (const [index, home] of homes.entries()) {
     const label = index === 0 ? "[home]" : "[manifest home]";
-    checkPath("forge:device-root", join(home, ".forge"), label + "/.forge");
+    checkPath("forge:device-root", home + "/.forge", label + "/.forge");
     checkPath(
       "credential:file",
-      join(home, ".git-credentials"),
+      home + "/.git-credentials",
       label + "/.git-credentials",
     );
-    checkConfig(join(home, ".config"), label + "/.config");
+    checkConfig(home + "/.config", label + "/.config");
+    checkRuntime(home, label);
   }
+  checkRuntime(manifest.repo.dir, "[checkout]");
+  checkPath(
+    "forge:runtime-state",
+    "/etc/forge-sandbox/runtime",
+    "[system sandbox]/runtime",
+  );
+  checkPath("forge:approval", manifest.account.approvalFile, "[approval file]");
+  if (process.env.FORGE_SANDBOX_APPROVAL_FILE)
+    checkPath(
+      "forge:approval",
+      process.env.FORGE_SANDBOX_APPROVAL_FILE,
+      "[approval override]",
+    );
+  if (Object.hasOwn(process.env, "FORGE_DEVICE_ID"))
+    findings.push({ kind: "forge:device-id", path: "FORGE_DEVICE_ID" });
   if (Object.hasOwn(process.env, "FORGE_DEVICE_ROOT"))
     checkPath(
       "forge:device-root",
-      resolve(process.env.FORGE_DEVICE_ROOT),
+      process.env.FORGE_DEVICE_ROOT || ".",
       "[device root]",
     );
   if (process.env.XDG_CONFIG_HOME)
-    checkConfig(resolve(process.env.XDG_CONFIG_HOME), "[xdg config]");
+    checkConfig(process.env.XDG_CONFIG_HOME, "[xdg config]");
   if (process.env.GH_CONFIG_DIR)
     checkPath(
       "credential:file",
-      resolve(process.env.GH_CONFIG_DIR, "hosts.yml"),
+      process.env.GH_CONFIG_DIR + "/hosts.yml",
       "[gh config]/hosts.yml",
     );
   for (const name of tokenNames) {
