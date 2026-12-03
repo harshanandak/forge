@@ -1,4 +1,6 @@
-export async function discardTerminalInput(): Promise<boolean> {
+export async function discardTerminalInput(
+  canDiscard: () => boolean,
+): Promise<boolean> {
   const { platform } = process;
   try {
     const { default: native } = await import("koffi");
@@ -10,11 +12,11 @@ export async function discardTerminalInput(): Promise<boolean> {
       const flush = consoleApi.func(
         "int __stdcall FlushConsoleInputBuffer(void *handle)",
       );
-      return flush(handle(-10)) !== 0;
+      return canDiscard() && flush(handle(-10)) !== 0;
     }
     const flush = native.load(null).func("int tcflush(int fd, int selector)");
     const inputQueue = platform === "linux" ? 0 : 1;
-    return flush(0, inputQueue) === 0;
+    return canDiscard() && flush(0, inputQueue) === 0;
   } catch {
     return false;
   }

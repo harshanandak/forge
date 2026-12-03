@@ -18,7 +18,10 @@ import {
   readAttendedCode,
   typedConfirmation,
 } from "../../src/assembly/index.ts";
-import { codeConfirmation } from "../../src/assembly/approval.ts";
+import {
+  ATTENDED_CODE_LIFETIME_MS,
+  codeConfirmation,
+} from "../../src/assembly/approval.ts";
 import { AGENT_MARKERS } from "../../src/assembly/identity.ts";
 import { dispatch } from "../../src/surface/dispatch.ts";
 
@@ -51,7 +54,7 @@ test("attended code discards the correct answer typed before the prompt", async 
     afterPrompt = () => input.end("wrong\n");
     return readAttendedCode(ask, code);
   });
-  expect(confirmed).toBe(false);
+  expect(confirmed).toBe("refused");
   expect(Buffer.concat(written).toString().includes("Enable sharing?")).toBe(
     true,
   );
@@ -67,7 +70,7 @@ test.each(["eof", "close", "partial"])(
       };
       return readAttendedCode(ask, code);
     });
-    expect(confirmed).toBe(false);
+    expect(confirmed).toBe("refused");
   },
 );
 test("an accepted attended code cannot be replayed into the next prompt", async () => {
@@ -77,16 +80,17 @@ test("an accepted attended code cannot be replayed into the next prompt", async 
     afterPrompt = () => input.write(`${code}\n`);
     return readAttendedCode(ask, code);
   });
-  expect(first).toBe(true);
+  expect(first).toBe("confirmed");
   afterPrompt = () => input.end(`${previous}\n`);
   expect(await codeConfirmation("Enable sharing?", readAttendedCode)).toBe(
-    false,
+    "refused",
   );
 }, 30_000);
 
 test.each(["success", "wrong", "eof", "close", "abort", "throw"])(
   "attended prompt disposes its unrefed timer on %s",
   async (exit) => {
+    const clock = spyOn(performance, "now").mockReturnValue(0);
     const schedule = spyOn(globalThis, "setTimeout");
     const cancel = spyOn(globalThis, "clearTimeout");
     const controller = new AbortController();
@@ -115,6 +119,7 @@ test.each(["success", "wrong", "eof", "close", "abort", "throw"])(
       const result = readAttendedCode(
         "Enable sharing?",
         "fixture",
+        undefined,
         controller.signal,
       );
       const index = schedule.mock.calls.findIndex(([, ms]) => ms === 60_000);
@@ -132,22 +137,29 @@ test.each(["success", "wrong", "eof", "close", "abort", "throw"])(
     } finally {
       schedule.mockRestore();
       cancel.mockRestore();
+      clock.mockRestore();
     }
   },
 );
 
 test("challenge expiry closes the prompt and removes terminal listeners", async () => {
   const timeout = spyOn(globalThis, "setTimeout");
-  afterPrompt = () => queueMicrotask(() => timeout.mock.calls[0]?.[0]());
+  const clock = spyOn(performance, "now").mockReturnValue(0);
+  afterPrompt = () =>
+    queueMicrotask(() => {
+      clock.mockReturnValue(ATTENDED_CODE_LIFETIME_MS);
+      timeout.mock.calls[0]?.[0]();
+    });
   try {
     expect(await codeConfirmation("Enable sharing?", readAttendedCode)).toBe(
-      false,
+      "expired",
     );
     expect(timeout.mock.calls[0]?.[1]).toBe(60_000);
     for (const event of ["data", "end", "close", "error"])
       expect(input.listenerCount(event)).toBe(0);
   } finally {
     timeout.mockRestore();
+    clock.mockRestore();
   }
 });
 
@@ -156,16 +168,22 @@ test.each(["caller cancellation", "expiry"])(
   async (reason) => {
     const first = readAttendedCode("First prompt", "first");
     const controller = new AbortController();
+    const clock = spyOn(performance, "now").mockReturnValue(0);
     const schedule = spyOn(globalThis, "setTimeout");
     const second = readAttendedCode(
       "Second prompt",
       "second",
+      undefined,
       controller.signal,
     );
     const [expire, delay] = schedule.mock.calls[0] ?? [];
     schedule.mockRestore();
     const enqueue = spyOn(Array.prototype, "push");
-    const third = readAttendedCode("Third prompt", "third");
+    const third = readAttendedCode(
+      "Third prompt",
+      "third",
+      2 * ATTENDED_CODE_LIFETIME_MS,
+    );
     const queue = enqueue.mock.contexts.find(
       (context): context is Array<() => void> =>
         Array.isArray(context) &&
@@ -177,6 +195,7 @@ test.each(["caller cancellation", "expiry"])(
       expect(queue).toHaveLength(2);
       if (reason === "expiry") {
         expect(delay).toBe(60_000);
+        clock.mockReturnValue(ATTENDED_CODE_LIFETIME_MS);
         expire?.();
       } else {
         controller.abort();
@@ -201,6 +220,7 @@ test.each(["caller cancellation", "expiry"])(
       expect(await third).toBe("third");
       expect(remainingQueued).toBe(1);
     } finally {
+      clock.mockRestore();
       input.destroy();
       await Promise.race([
         Promise.allSettled([first, second, third]),

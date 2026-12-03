@@ -574,10 +574,16 @@ test.each(["timer", "handoff"])(
         const timeout = globalThis.setTimeout;
         const lifetime = 60_000;
         const schedule = spyOn(globalThis, "setTimeout").mockImplementation(
-          (callback, delay, ...args) => {
-            if (delay === lifetime) scheduled.resolve();
-            return timeout(callback, delay, ...args);
-          },
+          new Proxy(timeout, {
+            apply(
+              target,
+              _receiver: unknown,
+              [callback, delay, ...args]: [() => void, number?, ...unknown[]],
+            ) {
+              if (delay === lifetime) scheduled.resolve();
+              return target(callback, delay, ...args);
+            },
+          }),
         );
         const request = cli(["report", "share", "on"]).then(
           (result) => result.envelope,
