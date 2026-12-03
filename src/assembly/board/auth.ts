@@ -40,6 +40,8 @@ export function boardTokens(
       actor: Actor,
       write: (bytes: Uint8Array) => PrivateCreation,
     ): TokenInfo {
+      if (/^(?:fbt_)?[A-Za-z0-9_-]{43}$/i.test(name))
+        refuse("INPUT_INVALID", "Choose a name that is not a bearer token.");
       if (!owner)
         refuse("PROVIDER_MISSING", "Board device state is unavailable");
       const id = randomUUID();
@@ -80,16 +82,15 @@ export function boardTokens(
       return true;
     },
     authenticate(authorization: string | undefined): TokenInfo | undefined {
-      const token = /^Bearer (fbt_[A-Za-z0-9_-]{43})$/i.exec(
-        authorization ?? "",
-      )?.[1];
-      if (!token || !authorization?.endsWith(token)) return undefined;
+      const token = authorization?.match(/^Bearer (fbt_[\w-]{43})$/i)?.[1];
+      if (!token) return undefined;
       const candidate = digest(token);
       const time = now();
       const match = rows().find(
         ({ hash, revoked, expiresAt }) =>
           !revoked &&
           Date.parse(expiresAt) > time &&
+          typeof hash === "string" &&
           /^[a-f0-9]{64}$/.test(hash) &&
           timingSafeEqual(candidate, Buffer.from(hash, "hex")),
       );

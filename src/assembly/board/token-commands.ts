@@ -5,22 +5,18 @@ import { privateFileGuard } from "../../adapters/store-sqlite/private-files.ts";
 import { prepareWindowsDevicePath } from "../../adapters/store-sqlite/windows-device-path.ts";
 import type { McpCandidate } from "../../contract/mcp.ts";
 import { refuse } from "../../core/trust/index.ts";
-import type { Actor } from "../../generated/types.ts";
+import type { Actor, SuccessEnvelope, Warning } from "../../generated/types.ts";
 import { cloudBinding } from "../cloud-binding.ts";
 import {
   PROJECT_ID_PATTERN,
   readProjectManifest,
 } from "../project-manifest.ts";
-import type { LocalState } from "../state.ts";
+import { LocalState } from "../state.ts";
 
 const name = { type: "string", pattern: "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$" };
 const kind = { type: "string", enum: ["person", "agent"] };
 const id = { type: "string", pattern: PROJECT_ID_PATTERN.source };
-const out = {
-  type: "string",
-  minLength: 1,
-  description: "New file in an owner-only directory.",
-};
+const out = { type: "string", minLength: 1 };
 const metadata = {
   id,
   name,
@@ -41,15 +37,13 @@ export const boardTokenCommands: readonly McpCandidate[] = [
     verb: "create",
     input: schema({ name, kind, out }),
     output: schema(metadata),
-    summary: "Create a Board token and write it to a new private file.",
-    example: { name: "builder", kind: "agent", out: "board.token" },
+    summary: "Write a new Board token to an owner-only file at --out.",
   },
   {
     verb: "revoke",
     input: schema({ id }),
     output: schema({ revoked: { type: "boolean" } }),
     summary: "Revoke a Board token by ID in this project.",
-    example: { id: "f0123e89-fd3f-414c-bffa-2f5f1b2b11c4" },
   },
   {
     verb: "list",
@@ -57,7 +51,7 @@ export const boardTokenCommands: readonly McpCandidate[] = [
     output: schema({ tokens: { type: "array", items: schema(metadata) } }),
     summary: "List Board token metadata for this project.",
   },
-].map(({ verb, input, output, summary, example }) => ({
+].map(({ verb, input, output, summary }) => ({
   op: `board.token-${verb}`,
   admitted: true,
   declaration: {
@@ -69,11 +63,7 @@ export const boardTokenCommands: readonly McpCandidate[] = [
     stability: "experimental",
     idempotent: verb !== "create",
   },
-  docs: {
-    title: `${verb} Board tokens`,
-    summary,
-    ...(example ? { examples: [{ input: example }] } : {}),
-  },
+  docs: { title: `${verb} Board tokens`, summary },
   inputSchema: input,
   outputSchema: output,
 }));
@@ -94,8 +84,7 @@ function writeToken(root: string, out: string, bytes: Uint8Array) {
     holdPrivateParent(parent) {
       const held = prepareWindowsDevicePath(parent, security, true);
       try {
-        if (held.missing)
-          refuse("INPUT_INVALID", "Output directory is missing.");
+        if (held.missing) refuse("INPUT_INVALID", "Output dir missing.");
         security.directory(held.root);
         return { path: held.root, close: () => held.close() };
       } catch (error) {
@@ -113,9 +102,9 @@ export async function runBoardTokenCommand(
   input: Record<string, unknown>,
   actor: Actor,
   paths: { root: string; stateRoot: string; manifestRoot: string },
-  device: LocalState,
+  deviceRoot: string,
   signal?: AbortSignal,
-): Promise<object> {
+): Promise<SuccessEnvelope> {
   const { root, stateRoot, manifestRoot } = paths;
   const requireLocal = () => {
     if (cloudBinding(root, undefined, undefined, stateRoot).kind === "bound")
@@ -123,33 +112,36 @@ export async function runBoardTokenCommand(
   };
   requireLocal();
   const project = readProjectManifest(manifestRoot);
-  if (!project)
-    refuse(
-      "CONTEXT_MISSING",
-      "Initialize this Forge project before managing Board tokens.",
-    );
+  if (!project) refuse("CONTEXT_MISSING", "Initialize the Board project.");
   const { boardTokens } = await import("./auth.ts");
   const write = op !== "board.token-list";
+  const device = LocalState.deviceRecords(deviceRoot, true);
   const state = await device.acquire(write, signal);
+  const warnings: Warning[] = [];
   try {
     signal?.throwIfAborted();
     requireLocal();
     if (readProjectManifest(manifestRoot)?.id !== project.id)
-      refuse(
-        "INPUT_CONFLICT",
-        "The Board project changed while opening device state.",
-      );
+      refuse("INPUT_CONFLICT", "The Board project changed during state open.");
     const tokens = boardTokens(state.value, project.id);
-    if (op === "board.token-create")
-      return tokens.create(
-        input.name as string,
-        input.kind as "person" | "agent",
-        actor,
-        (bytes) => writeToken(root, input.out as string, bytes),
-      );
-    if (write) return { revoked: tokens.revoke(input.id as string, actor) };
-    return { tokens: tokens.list() };
+    const result =
+      op === "board.token-create"
+        ? tokens.create(
+            input.name as string,
+            input.kind as "person" | "agent",
+            actor,
+            (bytes) => writeToken(root, input.out as string, bytes),
+          )
+        : write
+          ? { revoked: tokens.revoke(input.id as string, actor) }
+          : { tokens: tokens.list() };
+    return { ok: true, op, status: "OK", result, warnings };
   } finally {
-    await state.close();
+    await state.close().catch(() =>
+      warnings.push({
+        code: "BOARD_STATE_CLOSE_FAILED",
+        message: "Could not close Board device state.",
+      }),
+    );
   }
 }

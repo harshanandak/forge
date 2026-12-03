@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { isBoardTokenOperation } from "../contract/naming.ts";
 import { ForgeFailure, foregroundRequired } from "../contract/failure.ts";
 import { closestNames, SchemaRegistry } from "../contract/schema.ts";
 import { inputError } from "../contract/input-error.ts";
@@ -99,6 +100,12 @@ async function dispatchRaw(
   );
   if (builtin !== undefined) {
     const args = record(input);
+    if (
+      op === "catalog.call" &&
+      typeof args?.op === "string" &&
+      isBoardTokenOperation(args.op)
+    )
+      return failure("UNKNOWN_COMMAND", "Use the Board token CLI.");
     const value =
       op === "catalog.call" && args !== undefined
         ? {

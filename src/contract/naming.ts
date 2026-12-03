@@ -112,6 +112,9 @@ export function operationFromMcpToolName(
   return base.replace("_", ".");
 }
 
+export const isBoardTokenOperation = (op: string): boolean =>
+  /^board\.token-(create|revoke|list)$/.test(op);
+
 /** CLI words for an operation: `forge <noun> <verb>`. */
 export function cliWords(op: string): readonly string[] | undefined {
   const parsed = parseOperationName(op);
