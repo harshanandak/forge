@@ -11,8 +11,8 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { tmpdir, userInfo } from "node:os";
+import { basename, join, resolve } from "node:path";
 
 const root = resolve(import.meta.dirname, "../..");
 const cli = join(root, "sandbox", "forge-sandbox.mjs");
@@ -59,9 +59,6 @@ function fixture(clone = true) {
   const env = {
     PATH: process.env.PATH,
     HOME: home,
-    GIT_CONFIG_NOSYSTEM: "1",
-    GIT_CONFIG_GLOBAL: "/dev/null",
-    GIT_TERMINAL_PROMPT: "0",
   };
   const manifest = {
     schemaVersion: "forge.sandbox/1",
@@ -89,7 +86,16 @@ function fixture(clone = true) {
   writeFileSync(manifestPath, JSON.stringify(manifest), { mode: 0o644 });
 
   function git(cwd: string, ...args: string[]) {
-    const result = spawnSync("git", args, { cwd, env, encoding: "utf8" });
+    const result = spawnSync("git", args, {
+      cwd,
+      env: {
+        ...env,
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_TERMINAL_PROMPT: "0",
+      },
+      encoding: "utf8",
+    });
     if (result.status !== 0) throw new Error(result.stderr);
   }
 
@@ -241,7 +247,7 @@ linux("seal refuses Forge device state with a clean clone", () => {
   expect(paths).toContain("[device root]");
 });
 
-linux("seal inspects the manifest user's home apart from HOME", () => {
+linux("seal ignores a fake getent on the caller PATH", () => {
   const { bin, dir, seal } = fixture(false);
   const laneHome = join(dir, "lane-home");
   const forge = join(laneHome, ".forge");
@@ -251,10 +257,7 @@ linux("seal inspects the manifest user's home apart from HOME", () => {
     `#!/bin/sh\nprintf '%s\\n' 'nobody:x:65534:65534::${laneHome}:/bin/false'\n`,
     { mode: 0o755 },
   );
-  const paths = refused(seal({ PATH: bin + ":" + process.env.PATH })).map(
-    ({ path }) => path,
-  );
-  expect(paths).toContain("[manifest home]/.forge");
+  expect(seal({ PATH: bin + ":" + process.env.PATH }).status).toBe(0);
 });
 
 linux(
@@ -288,10 +291,10 @@ linux(
     );
     const paths = findings.map(({ path }) => path);
     for (const path of [
-      "[home]/.config/gh/hosts.yml",
+      "[home]/.config",
       "[gh config]/hosts.yml",
       "[home]/.git-credentials",
-      "[xdg config]/git/credentials",
+      "[xdg config]/git",
       ...tokenNames,
     ])
       expect(paths).toContain(path);
@@ -341,4 +344,71 @@ linux("seal exits 40 for writable manifests and invalid values", () => {
     writeFileSync(manifestPath, JSON.stringify(invalid));
     expect(seal().status).toBe(40);
   }
+});
+linux("seal checks home allowlists and the actual passwd home", () => {
+  const { home, manifest, manifestPath, seal } = fixture(false);
+  writeFileSync(join(home, ".profile"), "");
+  for (const entry of [".netrc", ".gitconfig", ".config"])
+    mkdirSync(join(home, entry));
+  const user = userInfo();
+  const entry = mkdtempSync(join(user.homedir, "forge-seal-passwd-"));
+  fixtures.push(entry);
+  manifest.user = user.username;
+  writeFileSync(manifestPath, JSON.stringify(manifest));
+  const paths = refused(seal()).map((finding) => finding.path);
+  for (const name of [".netrc", ".gitconfig", ".config"])
+    expect(paths).toContain("[home]/" + name);
+  expect(paths).toContain("[manifest home]/" + basename(entry));
+  expect(paths).not.toContain("[home]/.profile");
+});
+
+linux("seal resolves relocated config and device roots lexically", () => {
+  const { dir, seal } = fixture(false);
+  mkdirSync(join(dir, "xdg", "gh"), { recursive: true });
+  mkdirSync(join(dir, "device"));
+  writeFileSync(join(dir, "xdg", "gh", "hosts.yml"), marker);
+  const paths = refused(
+    seal({
+      XDG_CONFIG_HOME: dir + "/missing/../xdg",
+      FORGE_DEVICE_ROOT: dir + "/missing/../device",
+    }),
+  ).map((finding) => finding.path);
+  expect(paths).toContain("[xdg config]/gh");
+  expect(paths).toContain("[device root]");
+});
+
+linux(
+  "seal refuses persisted approval and device identity while ignoring empty values",
+  () => {
+    const { dir, manifest, seal } = fixture(false);
+    expect(seal({ FORGE_DEVICE_ID: "", GH_TOKEN: "" }).status).toBe(0);
+    const override = join(dir, "handoff.json");
+    writeFileSync(override, marker);
+    writeFileSync(manifest.account.approvalFile, marker);
+    const paths = refused(
+      seal({
+        FORGE_SANDBOX_APPROVAL_FILE: override,
+        FORGE_DEVICE_ID: marker,
+        GIT_AUTHOR_EMAIL: marker,
+      }),
+    ).map((finding) => finding.path);
+    for (const path of [
+      "[approval file]",
+      "[approval override]",
+      "FORGE_DEVICE_ID",
+      "GIT_AUTHOR_EMAIL",
+    ])
+      expect(paths).toContain(path);
+  },
+);
+
+linux("seal refuses an invalid UTF-8 manifest", () => {
+  const { manifest, manifestPath, seal } = fixture(false);
+  writeFileSync(
+    manifestPath,
+    Buffer.from(JSON.stringify(manifest).replace("seal-test", "seal-~")).map(
+      (byte) => (byte === 126 ? 255 : byte),
+    ),
+  );
+  expect(seal().status).toBe(40);
 });

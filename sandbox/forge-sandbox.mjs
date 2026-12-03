@@ -8,6 +8,7 @@ import {
   mkdtempSync,
   openSync,
   readSync,
+  readdirSync,
   rmSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -29,6 +30,8 @@ const tokenNames = [
 const defaultManifest = "/etc/forge-sandbox/manifest.json";
 const gitConfigDiagnostic = "[git common dir]/config";
 const limit = 1024 * 1024;
+const systemPath = "/usr/local/bin:/usr/bin:/bin";
+const shellFiles = new Set([".bashrc", ".bash_logout", ".profile", ".zshrc"]);
 const namePattern = /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/;
 const versionPattern =
   /^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
@@ -71,7 +74,9 @@ function readText(path, checkMode = false) {
     }
     if (length !== stat.size)
       throw new Error("File size changed during inspection");
-    return bytes.toString("utf8", 0, length);
+    return new TextDecoder("utf-8", { fatal: true }).decode(
+      bytes.subarray(0, length),
+    );
   } finally {
     closeSync(fd);
   }
@@ -227,12 +232,60 @@ function inspectClone(manifest, homes, env, findings) {
     findings.push({ kind: "guard:" + code, path: "[checkout]" });
 }
 
-function seal(manifest) {
-  if (process.platform !== "linux" || !absolutePath(process.env.HOME)) {
-    return [30, { ok: false, code: "SANDBOX_PREREQUISITE_MISSING" }];
+function scanImage(manifest, homes, findings) {
+  function state(actual, path) {
+    if (readPath(actual)) findings.push({ kind: "sandbox:state", path });
   }
+  function entries(root, label, allowed) {
+    if (!readPath(root)) return;
+    for (const entry of readdirSync(root, { withFileTypes: true })) {
+      if (!entry.isFile() || !allowed.has(entry.name))
+        findings.push({
+          kind: "sandbox:state",
+          path: label + "/" + entry.name,
+        });
+    }
+  }
+
+  for (const [index, home] of homes.entries())
+    entries(home, index === 0 ? "[home]" : "[manifest home]", shellFiles);
+
+  for (const file of [".env", ".env.local", ".forge-sandbox"])
+    state(manifest.repo.dir + "/" + file, "[checkout]/" + file);
+  state("/etc/forge-sandbox/runtime", "[system sandbox]/runtime");
+  state(manifest.account.approvalFile, "[approval file]");
+  for (const [name, label] of [
+    ["FORGE_DEVICE_ROOT", "[device root]"],
+    ["FORGE_SANDBOX_APPROVAL_FILE", "[approval override]"],
+  ]) {
+    if (process.env[name]) state(resolve(process.env[name]), label);
+  }
+  for (const [name, label] of [
+    ["GH_CONFIG_DIR", "[gh config]"],
+    ["XDG_CONFIG_HOME", "[xdg config]"],
+    ["XDG_DATA_HOME", "[xdg data]"],
+  ]) {
+    if (process.env[name])
+      entries(resolve(process.env[name]), label, new Set());
+  }
+  for (const [name, value] of Object.entries(process.env)) {
+    if (
+      value &&
+      (tokenNames.includes(name) ||
+        name === "FORGE_DEVICE_ID" ||
+        /^GIT_(CONFIG(_(COUNT|PARAMETERS|SYSTEM|GLOBAL|KEY_\d+|VALUE_\d+))?|AUTHOR_.*|COMMITTER_.*|ASKPASS|SSH(_COMMAND)?|PROXY_COMMAND)$/.test(
+          name,
+        ))
+    )
+      findings.push({ kind: "sandbox:environment", path: name });
+  }
+}
+
+function seal(manifest) {
+  if (process.platform !== "linux" || !absolutePath(process.env.HOME))
+    return [30, { ok: false, code: "SANDBOX_PREREQUISITE_MISSING" }];
   const env = {
-    PATH: process.env.PATH,
+    PATH: systemPath,
     GIT_CONFIG_NOSYSTEM: "1",
     GIT_CONFIG_GLOBAL: "/dev/null",
     GIT_OPTIONAL_LOCKS: "0",
@@ -245,63 +298,18 @@ function seal(manifest) {
     fields.length !== 7 ||
     fields[0] !== manifest.user ||
     !absolutePath(fields[5])
-  ) {
+  )
     return [30, { ok: false, code: "SANDBOX_USER_HOME_UNAVAILABLE" }];
-  }
-  const homes = [
-    ...new Set([process.env.HOME, fields[5]].map((home) => resolve(home))),
-  ];
+
+  const homes = [...new Set([process.env.HOME, fields[5]])];
   const findings = [];
-  const inspected = new Set();
-  function checkPath(kind, actual, path) {
-    if (inspected.has(actual)) return;
-    inspected.add(actual);
-    if (readPath(actual)) findings.push({ kind, path });
-  }
-  function checkConfig(root, label) {
-    checkPath(
-      "credential:file",
-      join(root, "gh", "hosts.yml"),
-      label + "/gh/hosts.yml",
-    );
-    checkPath(
-      "credential:file",
-      join(root, "git", "credentials"),
-      label + "/git/credentials",
-    );
-  }
-  for (const [index, home] of homes.entries()) {
-    const label = index === 0 ? "[home]" : "[manifest home]";
-    checkPath("forge:device-root", join(home, ".forge"), label + "/.forge");
-    checkPath(
-      "credential:file",
-      join(home, ".git-credentials"),
-      label + "/.git-credentials",
-    );
-    checkConfig(join(home, ".config"), label + "/.config");
-  }
-  if (Object.hasOwn(process.env, "FORGE_DEVICE_ROOT"))
-    checkPath(
-      "forge:device-root",
-      resolve(process.env.FORGE_DEVICE_ROOT),
-      "[device root]",
-    );
-  if (process.env.XDG_CONFIG_HOME)
-    checkConfig(resolve(process.env.XDG_CONFIG_HOME), "[xdg config]");
-  if (process.env.GH_CONFIG_DIR)
-    checkPath(
-      "credential:file",
-      resolve(process.env.GH_CONFIG_DIR, "hosts.yml"),
-      "[gh config]/hosts.yml",
-    );
-  for (const name of tokenNames) {
-    if (Object.hasOwn(process.env, name))
-      findings.push({ kind: "credential:env", path: name });
-  }
-  try {
-    inspectClone(manifest, homes, env, findings);
-  } catch {
-    findings.push({ kind: "git:UNINSPECTABLE", path: "[checkout]" });
+  scanImage(manifest, homes, findings);
+  if (findings.length === 0) {
+    try {
+      inspectClone(manifest, homes, env, findings);
+    } catch {
+      findings.push({ kind: "git:UNINSPECTABLE", path: "[checkout]" });
+    }
   }
   return findings.length === 0
     ? [0, { ok: true, sealed: true }]
