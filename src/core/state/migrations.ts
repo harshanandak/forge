@@ -2,6 +2,21 @@ import type { SqlDatabase } from "../../ports/store.ts";
 import { checkpointTables } from "./checkpoint.ts";
 import { ForgeFailure } from "../../contract/failure.ts";
 
+export function assertStoreSchema(
+  db: SqlDatabase,
+  migrations: readonly Migration[] = stateMigrations,
+  onMissing?: () => void,
+): void {
+  compatibilityCheck(db, migrations)();
+  const tables = db.get(
+    "SELECT count(*) AS found FROM sqlite_schema WHERE type='table' AND name IN ('state_migrations','state_records')",
+  );
+  if (Number(tables?.found) !== 2) {
+    onMissing?.();
+    throw new Error("Existing file is missing the Forge store schema");
+  }
+}
+
 export interface Migration {
   readonly id: string;
   readonly statements: readonly string[];
@@ -258,11 +273,10 @@ export class NewerStoreError extends Error {
   }
 }
 
-export function migrate(
+function compatibilityCheck(
   db: SqlDatabase,
-  migrations: readonly Migration[] = stateMigrations,
-  after?: () => void,
-): void {
+  migrations: readonly Migration[],
+): () => void {
   const ids = new Set<string>();
   for (const migration of migrations) {
     identifier(migration.id.replace(/^[0-9]+_/, "m_"));
@@ -270,7 +284,7 @@ export function migrate(
       throw new Error("Invalid migration sequence");
     ids.add(migration.id);
   }
-  db.transaction(() => {
+  return () => {
     const newestKnown = [...ids].sort().at(-1) ?? "none";
     const schemaVersion = Number(
       db.get("PRAGMA user_version")?.user_version ?? 0,
@@ -290,6 +304,19 @@ export function migrate(
       if (unknown !== undefined)
         throw new NewerStoreError(newestKnown, unknown);
     }
+  };
+}
+
+export function migrate(
+  db: SqlDatabase,
+  migrations: readonly Migration[] = stateMigrations,
+  after?: () => void,
+  existingOnly = false,
+): void {
+  const verify = compatibilityCheck(db, migrations);
+  db.transaction(() => {
+    if (existingOnly) assertStoreSchema(db, migrations);
+    else verify();
     db.exec(
       "CREATE TABLE IF NOT EXISTS state_migrations (id TEXT PRIMARY KEY NOT NULL)",
     );

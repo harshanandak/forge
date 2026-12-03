@@ -160,6 +160,15 @@ function projectIdConflict(recorded: string, manifest: string): ForgeFailure {
       "Restore the manifest, or ask the owner to adopt or migrate the store; Forge never switches a project id silently.",
   });
 }
+export function verifyProjectOwner(owner: StateOwner, root: string): void {
+  const identity = owner.get(IDENTITY_NAMESPACE, IDENTITY_KEY)?.value;
+  const manifest = readProjectManifest(root);
+  const recorded = recordedProjectId(identity);
+  if (manifest && recorded && manifest.id !== recorded)
+    throw projectIdConflict(recorded, manifest.id);
+  if (identity !== undefined && !storeIdOf(identity))
+    refuse("UNAVAILABLE", "Forge store identity is invalid");
+}
 function registered(
   value: unknown,
 ): { name: string; root: string } | undefined {
