@@ -8,10 +8,9 @@ const namespace = "~builtin/board";
 const lifetime = 30 * 86_400_000;
 const digest = (token: string) =>
   crypto.createHash("sha256").update(token).digest();
-type Kind = "person" | "agent";
 type TokenInfo = {
   id: string;
-  kind: Kind;
+  kind: "person" | "agent";
   name: string;
   principal: string;
   expiresAt: string;
@@ -38,12 +37,11 @@ export function boardTokens(
   return {
     create(
       name: string,
-      kind: Kind,
+      kind: TokenInfo["kind"],
       actor: Actor,
       write: (bytes: Uint8Array) => PrivateCreation,
     ): TokenInfo & Pick<PrivateCreation, "durability"> {
-      if (!owner)
-        refuse("PROVIDER_MISSING", "Board device state is unavailable");
+      if (!owner) refuse("PROVIDER_MISSING", "Board state is unavailable.");
       const id = crypto.randomUUID();
       const info = {
         id,
@@ -53,8 +51,7 @@ export function boardTokens(
         expiresAt: new Date(now() + lifetime).toISOString(),
         revoked: false,
       };
-      if (!safeMetadata(info))
-        refuse("INPUT_INVALID", "Choose a name without a bearer token.");
+      if (!safeMetadata(info)) refuse("INPUT_INVALID", "Unsafe token name.");
       const token = `fbt_${crypto.randomBytes(32).toString("base64url")}`;
       const file = write(Buffer.from(token));
       try {
@@ -64,7 +61,11 @@ export function boardTokens(
         file.rollback();
         refuse("INTERNAL", "Could not store the Board token.");
       }
-      file.release();
+      try {
+        file.release();
+      } catch {
+        console.warn("Could not close Board token file handles.");
+      }
       return { ...info, durability: file.durability };
     },
     list: (): TokenInfo[] => rows().map(metadata),
