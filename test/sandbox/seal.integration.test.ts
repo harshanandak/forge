@@ -273,6 +273,10 @@ linux(
       writeFileSync(box.manifestPath, JSON.stringify(box.manifest));
       refusal(box, "sandbox:checkout", "[checkout]");
     }
+    box.manifest.repo.cloneAt = "boot";
+    box.manifest.repo.dir += "/";
+    writeFileSync(box.manifestPath, JSON.stringify(box.manifest));
+    refusal(box, "sandbox:checkout", "[checkout]");
   },
 );
 
@@ -320,6 +324,18 @@ linux(
     }
   },
 );
+
+linux("seal refuses a writable sibling Git directory without config", () => {
+  const box = cloneFixture();
+  const invoked = recordProbe(box);
+  box.git(box.repo, "worktree", "add", "--detach", join(box.dir, "sibling"));
+  const store = join(box.common, "worktrees", "sibling");
+  expect(existsSync(join(store, "config"))).toBe(false);
+  expect(existsSync(join(store, "config.worktree"))).toBe(false);
+  chmodSync(store, 0o775);
+  refusal(box, "git:UNINSPECTABLE", "[checkout]");
+  expect(existsSync(invoked)).toBe(false);
+});
 
 linux("seal refuses unmanaged configuration in a sibling worktree", () => {
   const box = cloneFixture();
