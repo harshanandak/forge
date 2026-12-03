@@ -1,0 +1,248 @@
+import { expect, spyOn, test } from "bun:test";
+import {
+  existsSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  laneCommands,
+  laneGit,
+  laneRepository,
+  pullFiles,
+} from "./lane-repository-fixture.ts";
+
+const processModule = (await import(
+  new URL("../../../dist/src/adapters/process/run.js", import.meta.url).href
+)) as typeof import("../../../src/adapters/process/run.ts");
+const runProcess = processModule.runProcess;
+const brief = ".worktrees/briefs/delivery.md";
+const planned = ["future/**"];
+const firstFiles = ["added", "deleted", "renamed", "tracked"];
+const files = (item: Record<string, unknown>) => ({
+  status: item.status,
+  expectedFiles: item.expectedFiles,
+  actualFiles: item.actualFiles,
+  filesAt: item.filesAt,
+});
+
+type Project = Awaited<ReturnType<typeof laneCommands>>;
+function fixture(commands: Project, repo: string, root: string) {
+  const { call, good } = commands;
+  const git = (args: string[], cwd = repo) => laneGit(args, cwd);
+  const start = async (id: string, pr: number) => {
+    const branch = `feat/delivery-${pr}`;
+    const lane = await good("lane.start", { id, branch, brief });
+    return { branch, worktree: String(lane.worktree) };
+  };
+  const pull = (
+    pr: number,
+    branch: string,
+    head: string,
+    merge: string | null,
+  ) =>
+    writeFileSync(
+      join(root, "bin/pull.json"),
+      JSON.stringify({
+        state: merge === null ? "CLOSED" : "MERGED",
+        headRefName: branch,
+        baseRefName: "main",
+        headRefOid: head,
+        mergeCommit: merge === null ? null : { oid: merge },
+        url: `https://github.com/example/project/pull/${pr}`,
+      }),
+    );
+  const receipt = async () =>
+    String((await good("check.run", { checks: ["acceptance"] })).id);
+  const commit = (worktree: string, name: string) => {
+    writeFileSync(join(worktree, name), name);
+    git(["add", "--", name], worktree);
+    git(["commit", "-m", name], worktree);
+    return git(["rev-parse", "HEAD"], worktree);
+  };
+  const deliver = async (
+    id: string,
+    pr: number,
+    method: "squash" | "merge" | "rebase",
+  ) => {
+    const { branch, worktree } = await start(id, pr);
+    if (method === "squash") {
+      git(["rm", "deleted"], worktree);
+      git(["mv", "tracked", "renamed"], worktree);
+      git(["commit", "-m", "Remove and rename files"], worktree);
+    }
+    const first = commit(worktree, pr === 1 ? "added" : "second");
+    const head = method === "rebase" ? commit(worktree, "last") : first;
+    if (method === "rebase") {
+      commit(repo, "default-only");
+      git(["cherry-pick", first, head]);
+    } else if (method === "squash") {
+      git(["merge", "--squash", branch]);
+      git(["commit", "-m", "Deliver files"]);
+    } else git(["merge", "--no-ff", "-m", "Deliver files", branch]);
+    const merge = git(["rev-parse", "HEAD"]);
+    git(["push", "origin", "main"]);
+    pull(pr, branch, head, merge);
+    return { merge, head, worktree, branch, receipt: await receipt() };
+  };
+  return { call, good, git, start, pull, deliver, commit };
+}
+
+async function project(
+  use: (f: ReturnType<typeof fixture>, id: string) => Promise<void>,
+) {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "forge-delivery-")));
+  let commands: Project | undefined;
+  try {
+    const { repo } = laneRepository(dir, brief, {
+      ignore: ".forge/\n.worktrees/\n",
+      base: "main",
+      checkExit: 0,
+    });
+    pullFiles(dir);
+    commands = await laneCommands(dir, repo);
+    const f = fixture(commands, repo, dir);
+    f.commit(repo, "deleted");
+    f.git(["push", "origin", "main"]);
+    const id = String(
+      (
+        await f.good("issue.create", {
+          title: "Learn delivered files",
+          expectedFiles: planned,
+        })
+      ).id,
+    );
+    await f.good("issue.claim", { id });
+    await use(f, id);
+  } finally {
+    try {
+      await commands?.dispose();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+}
+
+test("local close learns a squash add/delete/rename and accumulates a two-parent delivery", async () => {
+  await project(async ({ deliver, good }, id) => {
+    const first = await deliver(id, 1, "squash");
+    await good("lane.close", {
+      id,
+      pr: 1,
+      receipt: first.receipt,
+      keepOpen: true,
+    });
+    const open = files(await good("issue.show", { id }));
+    const second = await deliver(id, 2, "merge");
+    await good("lane.close", { id, pr: 2, receipt: second.receipt });
+    const closed = await good("issue.show", { id });
+    expect([open, files(closed)]).toEqual([
+      {
+        status: "open",
+        expectedFiles: [...planned, ...firstFiles],
+        actualFiles: firstFiles,
+        filesAt: first.merge,
+      },
+      {
+        status: "closed",
+        expectedFiles: ["added", "deleted", "renamed", "second", "tracked"],
+        actualFiles: ["added", "deleted", "renamed", "second", "tracked"],
+        filesAt: second.merge,
+      },
+    ]);
+    expect(closed.receipt).toBe(second.receipt);
+    expect(existsSync(second.worktree)).toBe(false);
+  });
+}, 30_000);
+
+for (const fault of ["missing", "truncated", "rebase"] as const)
+  test(`local close keeps the issue and checkout when delivery evidence is ${fault}`, async () => {
+    await project(async ({ call, deliver, good }, id) => {
+      const delivery = await deliver(
+        id,
+        2,
+        fault === "rebase" ? "rebase" : "merge",
+      );
+      const input = { id, pr: 2, receipt: delivery.receipt };
+      const before = await good("issue.show", { id });
+      const spy = spyOn(processModule, "runProcess").mockImplementation(
+        async (...args) => {
+          const result = await runProcess(...args);
+          if (!args[1].includes("--name-only") || fault === "rebase")
+            return result;
+          return fault === "missing"
+            ? { ...result, exitCode: 128 }
+            : { ...result, truncated: true };
+        },
+      );
+      try {
+        const reply = await call("lane.close", input);
+        expect(reply.error?.code).toBe("MERGE_FILES_UNVERIFIABLE");
+        expect(await good("issue.show", { id })).toEqual(before);
+        expect(existsSync(delivery.worktree)).toBe(true);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+  }, 30_000);
+
+test("local close rejects a bad receipt and resumes keep-open cleanup without relearning", async () => {
+  await project(async ({ call, deliver, good }, id) => {
+    const delivery = await deliver(id, 2, "merge");
+    const input = { id, pr: 2, receipt: delivery.receipt, keepOpen: true };
+    const before = await good("issue.show", { id });
+    expect(
+      (await call("lane.close", { ...input, receipt: "missing" })).error?.code,
+    ).toBe("RECEIPT_INVALID");
+    expect(await good("issue.show", { id })).toEqual(before);
+    let removals = 0;
+    const spy = spyOn(processModule, "runProcess").mockImplementation(
+      async (...args) => {
+        if (
+          args[1][0] === "worktree" &&
+          args[1][1] === "remove" &&
+          ++removals === 1
+        )
+          return {
+            exitCode: 1,
+            stdout: "",
+            stderr: "fixture interruption",
+            signal: null,
+            timedOut: false,
+            truncated: false,
+            durationMs: 0,
+          };
+        return runProcess(...args);
+      },
+    );
+    try {
+      expect((await call("lane.close", input)).error?.code).toBe(
+        "INPUT_CONFLICT",
+      );
+      const learned = await good("issue.show", { id });
+      await good("lane.close", input);
+      expect(await good("issue.show", { id })).toEqual(learned);
+      expect(await call("lane.close", input)).toMatchObject({
+        error: { code: "NOT_FOUND" },
+      });
+      expect(removals).toBe(2);
+      expect(existsSync(delivery.worktree)).toBe(false);
+      expect(learned.actualFiles).toEqual(["second"]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+}, 30_000);
+
+test("local drop without a PR leaves file declarations alone", async () => {
+  await project(async ({ start, good }, id) => {
+    const lane = await start(id, 1);
+    const before = files(await good("issue.show", { id }));
+    await good("lane.close", { id, noPr: true, dropped: "fixture" });
+    expect(files(await good("issue.show", { id }))).toEqual(before);
+    expect(existsSync(lane.worktree)).toBe(false);
+  });
+}, 30_000);
