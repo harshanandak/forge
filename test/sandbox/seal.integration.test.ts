@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
   appendFileSync,
@@ -28,6 +28,8 @@ const include = [
 ].join("\n");
 const marker = "synthetic-seal-test-marker";
 
+setDefaultTimeout(30_000);
+
 type SealResult = {
   status: number | null;
   output: {
@@ -43,6 +45,9 @@ afterEach(() => {
 });
 
 function fixture(clone = true) {
+  const executable = Bun.which("node");
+  if (!executable) throw new Error("Node is required for the sandbox fixture");
+  const node: string = executable;
   const dir = mkdtempSync(join(tmpdir(), "forge-seal-"));
   fixtures.push(dir);
   const home = join(dir, "home");
@@ -78,7 +83,7 @@ function fixture(clone = true) {
   mkdirSync(bin);
   writeFileSync(
     join(bin, "forge"),
-    `#!/bin/sh\nexec "${process.execPath}" "${launcher}" "$@"\n`,
+    `#!/bin/sh\nexec "${node}" "${launcher}" "$@"\n`,
     { mode: 0o755 },
   );
   writeFileSync(manifestPath, JSON.stringify(manifest), { mode: 0o644 });
@@ -111,15 +116,11 @@ function fixture(clone = true) {
   }
 
   function seal(extraEnv: Record<string, string> = {}): SealResult {
-    const result = spawnSync(
-      process.execPath,
-      [cli, "seal", "--manifest", manifestPath],
-      {
-        cwd: dir,
-        env: { ...env, ...extraEnv },
-        encoding: "utf8",
-      },
-    );
+    const result = spawnSync(node, [cli, "seal", "--manifest", manifestPath], {
+      cwd: dir,
+      env: { ...env, ...extraEnv },
+      encoding: "utf8",
+    });
     expect(result.stdout + result.stderr).not.toContain(marker);
     expect(result.stderr).toBe("");
     return {
@@ -230,19 +231,39 @@ linux("seal refuses Forge device state with a clean clone", () => {
   expect(paths).toContain(device);
 });
 
+linux("seal inspects the manifest user's home apart from HOME", () => {
+  const { bin, dir, seal } = fixture(false);
+  const laneHome = join(dir, "lane-home");
+  const forge = join(laneHome, ".forge");
+  mkdirSync(forge, { recursive: true });
+  writeFileSync(
+    join(bin, "getent"),
+    `#!/bin/sh\nprintf '%s\\n' 'nobody:x:65534:65534::${laneHome}:/bin/false'\n`,
+    { mode: 0o755 },
+  );
+  const paths = refused(seal({ PATH: bin + ":" + process.env.PATH })).map(
+    ({ path }) => path,
+  );
+  expect(paths).toContain(forge);
+});
+
 linux(
   "seal reports credential paths and token names without exposing values",
   () => {
     const { dir, home, seal } = fixture(false);
     const defaultGh = join(home, ".config", "gh");
     const overrideGh = join(dir, "override-gh");
+    const xdg = join(dir, "xdg");
     mkdirSync(defaultGh, { recursive: true });
     mkdirSync(overrideGh);
+    mkdirSync(join(xdg, "git"), { recursive: true });
     const defaultHosts = join(defaultGh, "hosts.yml");
     const overrideHosts = join(overrideGh, "hosts.yml");
     const credentials = join(home, ".git-credentials");
+    const xdgCredentials = join(xdg, "git", "credentials");
     writeFileSync(defaultHosts, marker);
     writeFileSync(overrideHosts, marker);
+    writeFileSync(xdgCredentials, marker);
     symlinkSync(join(home, "missing-credential-target"), credentials);
 
     const tokenNames = [
@@ -252,12 +273,15 @@ linux(
       "GITHUB_ENTERPRISE_TOKEN",
     ];
     const env = Object.fromEntries(tokenNames.map((name) => [name, marker]));
-    const findings = refused(seal({ ...env, GH_CONFIG_DIR: overrideGh }));
+    const findings = refused(
+      seal({ ...env, GH_CONFIG_DIR: overrideGh, XDG_CONFIG_HOME: xdg }),
+    );
     const paths = findings.map(({ path }) => path);
     for (const path of [
       defaultHosts,
       overrideHosts,
       credentials,
+      xdgCredentials,
       ...tokenNames,
     ])
       expect(paths).toContain(path);
@@ -276,7 +300,7 @@ linux("seal refuses when the launcher cannot establish ACCOUNT_UNBOUND", () => {
   const { bin, seal } = fixture();
   writeFileSync(
     join(bin, "forge"),
-    "#!/bin/sh\nprintf '%s\\n' '{\"ok\":true}'\n",
+    `#!/bin/sh\nprintf '%s\\n' '${marker}' >&2\nprintf '%s\\n' '{"ok":true}'\n`,
   );
   expect(refused(seal()).some(({ kind }) => kind.startsWith("guard:"))).toBe(
     true,

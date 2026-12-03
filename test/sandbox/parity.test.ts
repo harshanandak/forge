@@ -19,4 +19,4 @@ test("seal and accounts use the same owned Git paths and marker", () => {
     expect(accounts).toContain(`"${path}"`);
     expect(sandbox).toContain(`"${path}"`);
   }
-});
+}, 5_000);
