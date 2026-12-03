@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { userInfo } from "node:os";
 import { join } from "node:path";
 
 const roots: string[] = [];
@@ -11,11 +11,13 @@ export function cleanFixtures() {
   for (const dir of roots.splice(0)) rmSync(dir, { recursive: true });
 }
 
-export function fixture() {
+export function fixture(
+  parent = process.getuid?.() === 0 ? "/home" : userInfo().homedir,
+) {
   const executable = Bun.which("node");
   if (!executable) throw new Error("The sandbox fixture requires Node");
   const node: string = executable;
-  const dir = mkdtempSync(join(tmpdir(), "forge-seal-"));
+  const dir = mkdtempSync(join(parent, "forge-seal-"));
   roots.push(dir);
   const home = join(dir, "home");
   const repo = join(dir, "repo");

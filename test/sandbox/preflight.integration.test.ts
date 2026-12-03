@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { join } from "node:path";
 import { cleanFixtures, fixture, marker, sandboxUrl } from "./fixture.ts";
 
 const linux = test.skipIf(process.platform !== "linux");
@@ -39,6 +39,11 @@ function scan(
 const state = (path: string) => ({ kind: "sandbox:state", path, count: 1 });
 const uninspectable = (path: string) => ({
   kind: "sandbox:state-uninspectable",
+  path,
+  count: 1,
+});
+const invalidOverride = (path: string) => ({
+  kind: "sandbox:override-invalid",
   path,
   count: 1,
 });
@@ -89,23 +94,29 @@ linux(
   "preflight refuses uninspectable checkout and override metadata",
   () =>
     withUnreadableDirectory((box, blocked) => {
+      expect(
+        scan(box, { FORGE_DEVICE_ROOT: join(blocked, "device") }, dropRoot),
+      ).toEqual([uninspectable("[device root]")]);
+      expect(
+        scan(box, { GH_CONFIG_DIR: join(blocked, "gh") }, dropRoot),
+      ).toEqual([uninspectable("[gh config]")]);
       box.manifest.repo.dir = join(blocked, "checkout");
       writeFileSync(box.manifestPath, JSON.stringify(box.manifest));
-      expect(
-        scan(
-          box,
-          {
-            FORGE_DEVICE_ROOT: join(blocked, "device"),
-            GH_CONFIG_DIR: join(blocked, "gh"),
-          },
-          dropRoot,
-        ),
-      ).toEqual([
-        uninspectable("[checkout]"),
-        uninspectable("[device root]"),
-        uninspectable("[gh config]"),
-      ]);
+      expect(scan(box, {}, dropRoot)).toEqual([uninspectable("[checkout]")]);
     }),
+  30_000,
+);
+
+linux(
+  "preflight refuses a checkout below a regular file",
+  () => {
+    const box = fixture();
+    const parent = join(box.dir, marker);
+    writeFileSync(parent, "");
+    box.manifest.repo.dir = join(parent, "checkout");
+    writeFileSync(box.manifestPath, JSON.stringify(box.manifest));
+    expect(scan(box)).toEqual([uninspectable("[checkout]")]);
+  },
   30_000,
 );
 
@@ -163,9 +174,17 @@ linux(
     ]);
     const device = join(box.dir, "device");
     mkdirSync(device);
-    expect(
-      scan(box, { FORGE_DEVICE_ROOT: box.dir + "/missing/../device" }),
-    ).toEqual([state("[approval file]"), state("[device root]")]);
+    expect(scan(box, { FORGE_DEVICE_ROOT: device })).toEqual([
+      state("[approval file]"),
+      state("[device root]"),
+    ]);
+    expect(scan(box, { FORGE_DEVICE_ROOT: "device" })).toEqual([
+      state("[approval file]"),
+      invalidOverride("[device root]"),
+    ]);
+    expect(scan(box, { FORGE_SANDBOX_APPROVAL_FILE: "override.json" })).toEqual(
+      [state("[approval file]"), invalidOverride("[approval override]")],
+    );
   },
   30_000,
 );
@@ -181,17 +200,44 @@ for (const [name, path] of [
     "preflight counts saved entries under " + name,
     () => {
       const box = fixture();
-      expect(scan(box, { [name]: "missing" })).toEqual([]);
+      expect(scan(box, { [name]: join(box.dir, "missing") })).toEqual([]);
+      expect(scan(box, { [name]: "missing" })).toEqual([invalidOverride(path)]);
       const outside = fixture();
-      const external = "../" + basename(outside.dir) + "/saved";
       const folder = join(outside.dir, "saved");
       mkdirSync(folder);
       writeFileSync(join(folder, marker), marker);
       writeFileSync(join(folder, "café"), marker);
       const expected = [{ kind: "sandbox:state", path, count: 2 }];
-      expect(scan(box, { [name]: external + "/missing/.." })).toEqual(expected);
+      expect(scan(box, { [name]: folder })).toEqual(expected);
       symlinkSync(folder, join(box.dir, "alias"));
-      expect(scan(box, { [name]: "alias" })).toEqual(expected);
+      expect(scan(box, { [name]: join(box.dir, "alias") })).toEqual(expected);
+    },
+    30_000,
+  );
+}
+
+for (const [name, label] of [
+  ["XDG_STATE_HOME", "[xdg state]"],
+  ["XDG_CACHE_HOME", "[xdg cache]"],
+  ["FORGE_DEVICE_ROOT", "[device root]"],
+] as const) {
+  linux(
+    "preflight refuses a symlink followed by a parent segment in " + name,
+    () => {
+      const box = fixture();
+      const outside = fixture();
+      const inner = join(outside.dir, "inner");
+      const deep = join(inner, "deep");
+      const saved = join(inner, "saved");
+      mkdirSync(deep, { recursive: true });
+      mkdirSync(saved);
+      writeFileSync(join(saved, marker), marker);
+      const alias = join(outside.dir, marker);
+      symlinkSync(deep, alias);
+      expect(scan(box, { [name]: saved })).toEqual([state(label)]);
+      expect(scan(box, { [name]: alias + "/../saved" })).toEqual([
+        invalidOverride(label),
+      ]);
     },
     30_000,
   );

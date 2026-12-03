@@ -10,7 +10,14 @@ import {
 import { basename, dirname, join, resolve } from "node:path";
 
 const limit = 1024 * 1024;
-export const readPath = (path) => lstatSync(path, { throwIfNoEntry: false });
+export function readPath(path, inspect = lstatSync) {
+  try {
+    return inspect(path);
+  } catch (error) {
+    if (error?.code !== "ENOENT") throw error;
+    return undefined;
+  }
+}
 
 export function readBytes(path, allows) {
   const fd = openSync(

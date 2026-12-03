@@ -1,5 +1,5 @@
 import { realpathSync } from "node:fs";
-import { join, resolve, sep } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import { command } from "./command.mjs";
 import { recordFinding } from "./findings.mjs";
 import { readBytes, readPath, withPinnedDirectory } from "./io.mjs";
@@ -7,9 +7,8 @@ import { absolutePath } from "./manifest.mjs";
 import { scanEntries } from "./preflight.mjs";
 
 const shellFiles = new Set([".bashrc", ".bash_logout", ".profile", ".zshrc"]);
-const trusted = (stat) =>
-  (stat.uid === 0 || stat.uid === process.getuid()) &&
-  (stat.mode & 0o022) === 0;
+const trusted = (stat, owner = process.getuid()) =>
+  (stat.uid === 0 || stat.uid === owner) && (stat.mode & 0o022) === 0;
 
 export function sandboxUser(user) {
   const passwd = command("getent", ["passwd", user]);
@@ -27,7 +26,19 @@ export function sandboxUser(user) {
 }
 
 function canonicalHome(path) {
-  return readPath(path) ? realpathSync.native(path) : resolve(path);
+  if (!absolutePath(path)) throw new Error("Home path is invalid");
+  let entry = readPath(path);
+  const expected = resolve(path);
+  if (entry && realpathSync.native(path) !== expected)
+    throw new Error("Home path uses an alias");
+  const owner = entry?.uid ?? process.getuid();
+  for (let current = path; ; current = dirname(current)) {
+    if (entry && (!entry.isDirectory() || !trusted(entry, owner)))
+      throw new Error("Home path is untrusted");
+    const parent = dirname(current);
+    if (parent === current) return expected;
+    entry = readPath(parent);
+  }
 }
 
 function outsideHomes(directory, homes) {
@@ -50,29 +61,42 @@ function matchesSkeleton(home, name, skeleton) {
 }
 
 export function scanHomes(invokingHome, manifestHome, findings, skeletonDir) {
-  const homes = [...new Set([invokingHome, manifestHome].map(canonicalHome))];
-  if (!outsideHomes(skeletonDir, homes)) {
-    recordFinding(findings, "sandbox:skeleton", "[skeleton]");
-    return;
-  }
+  let inspecting = "[home]";
   try {
+    const home = canonicalHome(invokingHome);
+    inspecting = "[manifest home]";
+    const otherHome = canonicalHome(manifestHome);
+    const homes = [...new Set([home, otherHome])];
+    inspecting = "[skeleton]";
+    if (!outsideHomes(skeletonDir, homes)) {
+      recordFinding(findings, "sandbox:skeleton", inspecting);
+      return;
+    }
     withPinnedDirectory(
       skeletonDir,
       (skeleton) => {
-        for (const [index, home] of homes.entries())
+        for (const [index, root] of homes.entries()) {
+          inspecting = index === 0 ? "[home]" : "[manifest home]";
+          if (!readPath(root)) continue;
           scanEntries(
-            home,
-            index === 0 ? "[home]" : "[manifest home]",
+            root,
+            inspecting,
             findings,
             (entry) =>
               entry.isFile() &&
               shellFiles.has(entry.name) &&
-              matchesSkeleton(home, entry.name, skeleton),
+              matchesSkeleton(root, entry.name, skeleton),
           );
+        }
+        inspecting = "[skeleton]";
       },
       trusted,
     );
   } catch {
-    recordFinding(findings, "sandbox:skeleton", "[skeleton]");
+    const kind =
+      inspecting === "[skeleton]"
+        ? "sandbox:skeleton"
+        : "sandbox:state-uninspectable";
+    recordFinding(findings, kind, inspecting);
   }
 }

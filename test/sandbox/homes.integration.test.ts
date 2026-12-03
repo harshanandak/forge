@@ -7,8 +7,8 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { userInfo } from "node:os";
-import { join } from "node:path";
+import { tmpdir, userInfo } from "node:os";
+import { basename, join } from "node:path";
 import { cleanFixtures, fixture, marker, sandboxUrl } from "./fixture.ts";
 
 const linux = test.skipIf(process.platform !== "linux");
@@ -32,19 +32,50 @@ function scan(
     ["--input-type=module", "-e", setup + script, user, skeleton],
     env,
   );
-  expect(result.status).toBe(0);
+  expect(result.stdout + result.stderr).not.toContain(box.dir);
+  expect(result.stdout + result.stderr).not.toContain(marker);
   expect(result.stderr).toBe("");
-  expect(result.stdout.includes(box.dir)).toBe(false);
-  expect(result.stdout.includes(marker)).toBe(false);
+  expect(result.status).toBe(0);
   return JSON.parse(result.stdout) as Finding[];
 }
 
 const unexpected = (count: number) => [
   { kind: "sandbox:state", path: "[home]", count },
 ];
+const uninspectableHome = {
+  kind: "sandbox:state-uninspectable",
+  path: "[home]",
+  count: 1,
+};
 const patchFs =
   'const {createRequire,syncBuiltinESMExports}=await import("node:module");' +
   'const fs=createRequire(import.meta.url)("node:fs"); const open=fs.openSync; const stat=fs.fstatSync;';
+
+linux(
+  "home scan refuses a dangling home symlink without disclosing it",
+  () => {
+    const box = fixture();
+    const link = join(box.dir, marker);
+    symlinkSync(join(box.dir, "missing"), link);
+    expect(scan(box, "nobody", { HOME: link })).toEqual([uninspectableHome]);
+  },
+  30_000,
+);
+
+linux(
+  "home scan refuses ancestors writable by another user",
+  () => {
+    const box = fixture();
+    expect(scan(box)).toEqual([]);
+    chmodSync(box.dir, 0o777);
+    try {
+      expect(scan(box)).toEqual([uninspectableHome]);
+    } finally {
+      chmodSync(box.dir, 0o700);
+    }
+  },
+  30_000,
+);
 
 linux(
   "startup files must be byte-identical to their trusted skeleton",
@@ -130,11 +161,13 @@ linux(
 linux(
   "home scan uses the real passwd home and emits only its constant label and count",
   () => {
-    const box = fixture();
+    const box = fixture(tmpdir());
     const user = userInfo();
+    const HOME = join(user.homedir, basename(box.dir));
     const count = () =>
-      scan(box, user.username).find(({ path }) => path === "[manifest home]")
-        ?.count ?? 0;
+      scan(box, user.username, { HOME }).find(
+        ({ path }) => path === "[manifest home]",
+      )?.count ?? 0;
     const before = count();
     const entry = mkdtempSync(join(user.homedir, marker + "-"));
     try {
