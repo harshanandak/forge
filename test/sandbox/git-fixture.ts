@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fixture } from "./fixture.ts";
 
-export function cloneFixture() {
+export function cloneFixture(keepDefault = false) {
   const box = fixture();
   const { dir, repo, env, manifest } = box;
   const source = join(dir, "source");
@@ -40,7 +40,7 @@ export function cloneFixture() {
   );
   git(dir, "clone", "--quiet", "--no-local", source, repo);
   git(repo, "remote", "set-url", "origin", manifest.repo.url);
-  git(repo, "config", "--unset-all", "core.filemode");
+  if (!keepDefault) git(repo, "config", "--unset-all", "core.filemode");
   manifest.repo.commit = git(repo, "rev-parse", "HEAD");
   writeFileSync(box.manifestPath, JSON.stringify(manifest));
   return { ...box, git, common: join(repo, ".git") };
