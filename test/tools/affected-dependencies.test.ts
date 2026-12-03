@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import {
   inventoryDependencies,
   type DependencyTree,
+  type DependencyUncertainty,
 } from "../../tools/ci/affected-dependencies.ts";
 
 function tree(
@@ -185,7 +186,11 @@ test("flags descriptor reads for a fixture removed from the tested tree", async 
   const graph = await inventoryDependencies(base, tested);
 
   expect(graph.consumersOf(["fixtures/config.json"]).unknownPaths).toEqual([]);
-  const fallback = { tree: "base", file, reason: "unsupported-loader" };
+  const fallback: DependencyUncertainty = {
+    tree: "base",
+    file,
+    reason: "unsupported-loader",
+  };
   expect(graph.uncertainties).toEqual([fallback, fallback]);
 }, 10_000);
 
@@ -205,8 +210,15 @@ test("flags synchronous and asynchronous directory enumeration across child chan
   expect(
     graph.consumersOf(["fixtures/old.json", "fixtures/new.json"]).unknownPaths,
   ).toEqual([]);
-  const baseFallback = { tree: "base", file, reason: "unsupported-loader" };
-  const testedFallback = { ...baseFallback, tree: "tested" };
+  const baseFallback: DependencyUncertainty = {
+    tree: "base",
+    file,
+    reason: "unsupported-loader",
+  };
+  const testedFallback: DependencyUncertainty = {
+    ...baseFallback,
+    tree: "tested",
+  };
   expect(graph.uncertainties).toEqual([
     baseFallback,
     baseFallback,

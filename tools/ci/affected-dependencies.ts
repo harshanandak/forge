@@ -37,6 +37,11 @@ const runtimeLoaders = new Set([
   "dlopen",
   "eval",
   "registerHooks",
+  "openSync",
+  "readSync",
+  "readdir",
+  "readdirSync",
+  "chdir",
 ]);
 const fileReaders = new Set([
   "readFile",
@@ -281,23 +286,26 @@ function scanDependencies(
 ): void {
   const readers = new Set(fileReaders);
   const loaders = new Set(runtimeLoaders);
-  const namespaces = new Set(["Bun", "require"]);
+  const namespaces = new Set(["Bun", "require", "process"]);
   for (const part of source.statements) {
     if (!ts.isImportDeclaration(part)) continue;
     const specifier = literal(part.moduleSpecifier)?.replace(/^node:/, "");
-    const imported = specifier === "module" ? runtimeLoaders : fileReaders;
-    const names = specifier === "module" ? loaders : readers;
-    if (!specifier || !["fs", "fs/promises", "module"].includes(specifier))
+    const fileSystem = specifier === "fs" || specifier === "fs/promises";
+    if (!fileSystem && specifier !== "module" && specifier !== "process")
       continue;
     const clause = part.importClause;
     const bindings = clause?.namedBindings;
     if (clause?.name) namespaces.add(clause.name.text);
     if (bindings && ts.isNamespaceImport(bindings))
       namespaces.add(bindings.name.text);
-    if (bindings && ts.isNamedImports(bindings))
-      for (const item of bindings.elements)
-        if (imported.has((item.propertyName ?? item.name).text))
-          names.add(item.name.text);
+    if (bindings && ts.isNamedImports(bindings)) {
+      for (const item of bindings.elements) {
+        const imported = (item.propertyName ?? item.name).text;
+        if (runtimeLoaders.has(imported)) loaders.add(item.name.text);
+        else if (fileSystem && fileReaders.has(imported))
+          readers.add(item.name.text);
+      }
+    }
   }
   function loaderReference(node: ts.Node | undefined): boolean {
     const name = expressionName(node);
