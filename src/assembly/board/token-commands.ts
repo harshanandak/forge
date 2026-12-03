@@ -30,12 +30,12 @@ const schema = (properties: Record<string, object>) => ({
   required: Object.keys(properties),
   additionalProperties: false,
 });
-
 const contracts = {
   create: {
     input: { name, kind, out: { type: "string", minLength: 1 } },
     output: { ...metadata, durability: { enum: ["confirmed", "unconfirmed"] } },
-    summary: "Write a new Board token to an owner-only file at --out.",
+    summary:
+      "Write a new Board token to an owner-only file at --out. Board serve accepts issued tokens starting in Board 3b. Keep issued tokens out of the bootstrap bearer setting, where revocation does not apply.",
   },
   revoke: {
     input: { id },

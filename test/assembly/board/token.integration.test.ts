@@ -86,6 +86,12 @@ test(
       expect(help.status).toBe(0);
       expect(help.stdout).toContain("forge board token create");
       expect(help.stdout).toContain("--out <string> (required)");
+      expect(help.stdout).toContain(
+        "Board serve accepts issued tokens starting in Board 3b.",
+      );
+      expect(help.stdout).toContain(
+        "bootstrap bearer setting, where revocation does not apply",
+      );
       expect(
         cli("create", "--name", "worker", "--kind", "agent").status,
       ).not.toBe(0);
