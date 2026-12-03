@@ -24,7 +24,11 @@ function inspect(box: ReturnType<typeof fixture>, repo = box.repo) {
   expect(result.stderr).toBe("");
   expect(result.stdout).not.toContain(marker);
   expect(result.stdout).not.toContain(box.dir);
-  return JSON.parse(result.stdout) as { kind: string; path: string }[];
+  return JSON.parse(result.stdout) as {
+    kind: string;
+    path: string;
+    count: number;
+  }[];
 }
 
 linux(
