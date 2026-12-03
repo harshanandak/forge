@@ -345,3 +345,41 @@ test("editing the registry makes compare stale and the regenerated page differen
     expect(main(["--compare"], root, silent)).toBe(0);
   });
 });
+
+test("rejects_text_that_would_open_a_code_fence", () => {
+  const starters = [
+    "```",
+    "~~~ text",
+    "    code",
+    " \tcode",
+    "<h2>heading</h2>",
+    "===",
+    "---",
+    "| a | b |",
+  ];
+  const accepted: string[] = [];
+  for (const text of starters) {
+    const changed = structuredClone(registry);
+    const cases = [
+      { ...changed, definition: { ...changed.definition, text } },
+      { ...changed, positioning: { ...changed.positioning, text } },
+      { ...changed, release: { ...changed.release, support: text } },
+      {
+        ...changed,
+        features: changed.features.map((feature) => ({
+          ...feature,
+          summary: text,
+        })),
+      },
+    ];
+    for (const [index, value] of cases.entries()) {
+      try {
+        parseProductRegistry(value);
+      } catch {
+        continue;
+      }
+      accepted.push(`${index}: ${JSON.stringify(text)}`);
+    }
+  }
+  expect(accepted).toEqual([]);
+});
