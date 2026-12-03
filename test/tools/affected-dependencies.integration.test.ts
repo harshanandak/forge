@@ -571,7 +571,7 @@ test("keeps absolute alias targets uncertain despite repository decoys", async (
 
 test("selects the full source suite when a known fixture has an uncertain consumer", async () => {
   const { selectAffectedSourceFiles } =
-    await import("../../tools/ci/source-selection.ts");
+    await import("../../tools/ci/affected-selection.ts");
   const fixture = "fixtures/input.json";
   const file = "test/reader.test.ts";
   const files = [file, "test/unrelated.test.ts"];
@@ -603,7 +603,7 @@ test("selects the full source suite when a known fixture has an uncertain consum
 
 test("selects the full suite for shared configuration even when aliases have consumers", async () => {
   const { selectAffectedSourceFiles } =
-    await import("../../tools/ci/source-selection.ts");
+    await import("../../tools/ci/affected-selection.ts");
   const alias = "test/alias.test.ts";
   const relative = "test/relative.test.ts";
   const files = [alias, relative];
