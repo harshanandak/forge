@@ -292,3 +292,46 @@ for (const fault of [
       rmSync(work, { recursive: true, force: true });
     }
   });
+
+test("the complete ancestor chain remains held until SQLite connects", async () => {
+  const work = mkdtempSync(join(tmpdir(), "forge-chain-connect-"));
+  const opened: string[] = [];
+  const events: string[] = [];
+  const security: PrivateFileGuard = {
+    directory() {},
+    file() {},
+    inspectDeviceDirectory(path) {
+      opened.push(path);
+      return {
+        realPath: path,
+        safe: () => true,
+        close() {
+          events.push(path);
+        },
+      };
+    },
+  };
+  try {
+    const result = await openDeviceRecordStore(
+      join(work, "records.sqlite"),
+      false,
+      () => security,
+      false,
+      prepareWindowsDevicePath,
+      {
+        step(name) {
+          if (name === "connected") {
+            expect(events).toEqual([]);
+            events.push("connected");
+          }
+        },
+      },
+    );
+    expect(result?.ok).toBe(true);
+    if (result?.ok) await result.handle.close();
+    expect(opened.length).toBeGreaterThan(1);
+    expect(events).toEqual(["connected", ...opened.toReversed()]);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
