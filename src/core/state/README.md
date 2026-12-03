@@ -119,6 +119,21 @@ Database images produced by `export()` and `backup()` contain current slots,
 so keep those images private. Restore clears slots in the staged image before
 publishing it. Journal replay carries no slot history.
 
+## Namespace retirement
+
+`retireNamespace(namespace, actor)` permanently closes a journaled namespace.
+One transaction deletes its live records with normal deletion events, replaces
+each earlier update with a `record.retired@1` event carrying `{"retired":true}`,
+and records the final sequence in `state_retired`. SQLite secure deletion is
+enabled for the rewrite. Existing exports and backups retain their original
+history. The operation refuses namespaces with lease history, request receipts,
+or checkpoint coverage. With no history, or after successful retirement, it is
+a no-op.
+
+Restore checks each tombstone against the ledger and rejects ledger rows without
+matching history or with live records. Later checkpoints can fold the retired
+history, and their commitments bind the ledger once they cover it.
+
 ## Integration and evidence
 
 The compiled modules are present in the tarball. Assembly must add public package subpath exports for the owner and storage adapter; this lane does not own `package.json` or the root entry point. The fixture deliberately imports the installed tarball's compiled modules, never a source checkout.

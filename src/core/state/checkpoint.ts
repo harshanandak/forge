@@ -266,6 +266,27 @@ export function checkpointCommitment(db: SqlDatabase, pageSize = 256): string {
       after = keys.map((column) => rows.at(-1)![column]!);
     }
   }
+  if (
+    db.get(
+      "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='state_retired'",
+    )
+  ) {
+    let after = "";
+    for (;;) {
+      const retired = db.all(
+        "SELECT namespace,through_sequence,at FROM state_retired WHERE namespace>? ORDER BY namespace LIMIT ?",
+        [after, pageSize],
+      );
+      for (const row of retired) {
+        hash.update("state_retired");
+        hash.update(
+          canonical([row.namespace, Number(row.through_sequence), row.at]),
+        );
+      }
+      if (retired.length < pageSize) break;
+      after = String(retired.at(-1)!.namespace);
+    }
+  }
   return `sha256:${hash.digest("hex")}`;
 }
 

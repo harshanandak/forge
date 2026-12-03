@@ -328,6 +328,7 @@ async function open(beforeCheckpoint = false, migrations = stateMigrations) {
             "009_checkpoint_compaction",
             "010_internal_namespaces",
             "011_state_private",
+            "012_state_retired",
           ].includes(entry.id),
       ),
     );
@@ -388,6 +389,7 @@ const downgrade = [
   ["009_checkpoint_compaction", "008_record_checkpoint_reader"],
   ["010_internal_namespaces", "009_checkpoint_compaction"],
   ["011_state_private", "010_internal_namespaces"],
+  ["012_state_retired", "011_state_private"],
 ];
 test.each(downgrade)("reader refuses %s", async (marker, previous) => {
   const index = stateMigrations.findIndex(({ id }) => id === marker);

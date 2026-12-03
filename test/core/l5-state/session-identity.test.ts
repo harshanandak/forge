@@ -343,6 +343,7 @@ test("a migration list without 003_device_session_identity refuses a qualified s
       "009_checkpoint_compaction",
       "010_internal_namespaces",
       "011_state_private",
+      "012_state_retired",
     ]);
     const before = source.db.get("SELECT total_changes() AS total")?.total;
     expect(() => migrate(source.db, [baseline, eventKeyIndex])).toThrow(
