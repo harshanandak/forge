@@ -1576,7 +1576,7 @@ async function initialReservationRace(
     s.close();
   }
 }
-for (const [name, variants] of [
+const progressCases = [
   ["Same pending next", ["repeat", "restart", "revision race", "missing head"]],
   [
     "Old verdict/result",
@@ -1630,18 +1630,26 @@ for (const [name, variants] of [
     "Malformed progress",
     ["counter", "permit", "pending", "verdict", "ask", "missing head"],
   ],
-] as const)
-  test(`bound progress table: ${name}`, async () => {
+] as const;
+const timedProgressCases = progressCases.flatMap(([name, variants]) =>
+  (name === "Budget reached" ? [false, true] : [true]).map((prepared) => ({
+    name,
+    variants,
+    prepared,
+  })),
+);
+for (const { name, variants, prepared } of timedProgressCases)
+  test(`bound progress table: ${name}${name === "Budget reached" ? (prepared ? " after" : " before") : ""}`, async () => {
     for (const variant of variants) {
       const measure = (step: string, started: number) => {
         if (name === "Budget reached")
           console.info(
-            `forge-2342 ${variant} ${step} ${Math.round(performance.now() - started)} ms`,
+            `forge-2342 ${prepared ? "after" : "before"} ${variant} ${step} ${Math.round(performance.now() - started)} ms`,
           );
       };
       const started = performance.now();
       const isBudgetRegrant =
-        name === "Budget reached" && variant.startsWith("regrant ");
+        prepared && name === "Budget reached" && variant.startsWith("regrant ");
       let time = NOW;
       let lease: LeaseRecord = OWN_GRANT;
       let recordingGeneration = lease.generation;
