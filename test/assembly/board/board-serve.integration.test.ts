@@ -395,6 +395,51 @@ test(
   timeout,
 );
 
+test(
+  "the pinned Board 0.57.0 runner reaches the live Forge Board",
+  () =>
+    withBoard(
+      (origin, { root, token, env }) => {
+        const sdk = import.meta.resolve("@vercel/board");
+        const runner = import.meta.resolve("@vercel/board/conformance");
+        const result = spawnSync(
+          "node",
+          [
+            "--input-type=module",
+            "--eval",
+            `
+      import { board } from ${JSON.stringify(sdk)};
+      import { conformance } from ${JSON.stringify(runner)};
+      const withHeaders = (headers) => board({ fetch: (url, init) => {
+        const request = new Request(url, init);
+        for (const [name, value] of Object.entries(headers))
+          request.headers.set(name, value);
+        return fetch(request);
+      } });
+      const report = await conformance(board(), { withHeaders });
+      console.log(JSON.stringify(report));
+    `,
+          ],
+          {
+            cwd: root,
+            env: { ...env, BOARD_URL: origin, BOARD_TOKEN: token },
+            encoding: "utf8",
+            timeout: 10000,
+            windowsHide: true,
+          },
+        );
+        expect(result.error).toBeUndefined();
+        if (result.status !== 0) throw new Error(result.stderr);
+        console.log(result.stdout);
+        return Promise.resolve();
+      },
+      [],
+      "SIGTERM",
+      () => {},
+    ),
+  timeout,
+);
+
 const channelRequest = (origin: string, token: string, path?: string) =>
   wire(
     origin,
