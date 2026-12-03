@@ -229,6 +229,13 @@ export async function runCli(
       tokens.push(token);
     }
     const first = tokens.shift();
+    const verb = tokens[1];
+    if (
+      first === "board" &&
+      tokens[0] === "token" &&
+      /^(create|revoke|list)$/.test(verb ?? "")
+    )
+      tokens.splice(0, 2, `token-${verb}`);
     const op =
       first === undefined
         ? undefined
