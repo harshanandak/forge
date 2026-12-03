@@ -114,8 +114,10 @@ for (const appears of [false, true])
         (...args) => {
           const prepared = prepareWindowsDevicePath(...args);
           if (appears) {
-            mkdirSync(root, { recursive: true });
-            writeFileSync(join(root, "records.sqlite"), "unvalidated");
+            mkdirSync(root, { recursive: true, mode: 0o700 });
+            writeFileSync(join(root, "records.sqlite"), "unvalidated", {
+              mode: 0o600,
+            });
           }
           return prepared;
         },
