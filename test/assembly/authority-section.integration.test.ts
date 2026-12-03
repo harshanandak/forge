@@ -15,6 +15,8 @@ import { open } from "../blocks/report/fixtures.ts";
 import { gitExecutable } from "../../tools/git-executable.ts";
 import { projectAuthorityRoots } from "../../src/assembly/providers.ts";
 import { refuseUnsupportedProjectWrite } from "../../src/assembly/cloud-authority.ts";
+import { windowsPrivateFiles } from "../../src/adapters/process/windows-acl.ts";
+import { privateFileGuard } from "../../src/adapters/store-sqlite/private-files.ts";
 import { createSqliteStore } from "../../src/adapters/store-sqlite/index.ts";
 import type { StorePort } from "../../src/ports/store.ts";
 import * as fx from "./cloud-fixture.ts";
@@ -179,6 +181,9 @@ for (const linked of [false, true]) {
     let raced: unknown;
     let localEffects: boolean | undefined;
     const adapter = createSqliteStore(store, {
+      ...(process.platform === "win32" && {
+        security: privateFileGuard(windowsPrivateFiles()),
+      }),
       step(name) {
         if (!armed || name !== "write-locked" || raced !== undefined) return;
         raced = login(s);
