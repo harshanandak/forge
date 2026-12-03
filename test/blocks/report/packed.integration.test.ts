@@ -11,6 +11,7 @@ import {
 } from "../../fixtures/owner-approval.mjs";
 import { replaceOnce } from "./counterfactuals.ts";
 import { latest } from "./debug-fixtures.ts";
+import { withDeviceReportState } from "./fixtures.ts";
 import { packedReportFixture } from "./packed-fixtures.ts";
 import {
   filed,
@@ -64,16 +65,41 @@ test("the installed preview envelope exposes byte-exact UTF-8 through result.bod
   const clock = join(f.root, "preview-clock.mjs");
   f.env.NODE_OPTIONS = "--import=" + pathToFileURL(clock).href;
   fs.writeFileSync(clock, `Date.now = () => ${now - 86_400_000};`);
-  const first = f.cli(["report", "share", "--mode", "on"]);
-  const approval = approvalReply(envelope(first.stdout));
-  expect(
-    f.cli([
-      "report",
-      "share",
-      "--input",
-      JSON.stringify({ mode: "on", approval }),
-    ]).status,
-  ).toBe(0);
+  const first = f.cli(["report", "share", "on"]);
+  expect(envelope(first.stdout)).toMatchObject({
+    ok: false,
+    error: { code: "APPROVAL_REQUIRED" },
+  });
+  expect(record(envelope(first.stdout).result)?.request).toBeUndefined();
+  await withDeviceReportState(f.device, async (state) => {
+    const actor = { kind: "human", id: "packed-preview-fixture" } as const;
+    (await state.open(true))!.putMany(
+      "~builtin/forge-report-sharing-v1",
+      [
+        {
+          key: "policy",
+          expectRevision: 0,
+          value: {
+            enabled: true,
+            policyVersion: 2,
+            origin: "https://field-reports.invalid",
+            consentAt: now - 86_400_000,
+            consentDigest: `sha256:${"a".repeat(64)}`,
+            confirmation: "attended-code",
+          },
+        },
+        {
+          key: "identity",
+          expectRevision: 0,
+          value: {
+            id: "7d7775a5-3784-4869-9eaf-369406fa2a45",
+            day: now / 86_400_000 - 1,
+          },
+        },
+      ],
+      actor,
+    );
+  });
   expect(f.cli(["report", "create", summary]).status).toBe(0);
   fs.writeFileSync(clock, `Date.now = () => ${now};`);
   const preview = f.cli(["report", "preview"]);

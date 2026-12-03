@@ -7,12 +7,12 @@
     },
     "report.share": {
       "title": "Set device field report sharing",
-      "summary": "Enable or disable device sharing with exact owner approval.",
+      "summary": "Enable sharing by typing a fresh code in your terminal, or revoke it with owner approval.",
       "examples": [{ "input": { "mode": "on" } }]
     },
     "report.sharing": {
       "title": "Review device sharing settings",
-      "summary": "Show consent and any active sharing suppression."
+      "summary": "Show how and when sharing was confirmed and any active suppression."
     },
     "report.preview": {
       "title": "Preview a field report payload",

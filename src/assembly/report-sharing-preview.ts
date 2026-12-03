@@ -28,12 +28,15 @@ export async function readSharing(
     if (!preview) throw error;
     refuse("UNAVAILABLE", PREVIEW_UNAVAILABLE);
   }
-  const { enabled, revision, reason, days, day } = snapshot;
+  const { enabled, revision, reason, confirmation, consentAt, days, day } =
+    snapshot;
   if (!preview)
     return {
       enabled,
       revision,
       reason,
+      confirmation,
+      consentAt,
       policyVersion: SHARING_POLICY_VERSION,
       lastSuccessfulBatchDay: null,
       nextEligibleAttempt: null,

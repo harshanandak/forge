@@ -1,24 +1,57 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { PassThrough } from "node:stream";
-import { typedConfirmation } from "../../src/assembly/index.ts";
+import {
+  readAttendedCode,
+  typedConfirmation,
+} from "../../src/assembly/index.ts";
+import { codeConfirmation } from "../../src/assembly/approval.ts";
 
 const original = Object.getOwnPropertyDescriptor(process, "stdin")!;
 let input: PassThrough;
 let restoreOutput: () => void;
 let written: Buffer[];
+let afterPrompt: (() => void) | undefined;
 beforeEach(() => {
   input = new PassThrough();
   written = [];
+  afterPrompt = undefined;
   Object.defineProperty(process, "stdin", {
     configurable: true,
     value: input,
   });
   const spy = spyOn(process.stderr, "write").mockImplementation((chunk) => {
     written.push(Buffer.from(chunk));
+    afterPrompt?.();
     return true;
   });
   restoreOutput = () => spy.mockRestore();
 });
+
+test("attended code discards the correct answer typed before the prompt", async () => {
+  const confirmed = await codeConfirmation("Enable sharing?", (ask, code) => {
+    input.write(`${code}\n`);
+    afterPrompt = () => input.end("wrong\n");
+    return readAttendedCode(ask, code);
+  });
+  expect(confirmed).toBe(false);
+  expect(Buffer.concat(written).toString().includes("Enable sharing?")).toBe(
+    true,
+  );
+});
+
+test.each(["eof", "close", "partial"])(
+  "attended code refuses %s",
+  async (mode) => {
+    const confirmed = await codeConfirmation("Enable sharing?", (ask, code) => {
+      afterPrompt = () => {
+        if (mode === "close") input.destroy();
+        else input.end(mode === "partial" ? code : undefined);
+      };
+      return readAttendedCode(ask, code);
+    });
+    expect(confirmed).toBe(false);
+  },
+);
 afterEach(() => {
   restoreOutput();
   input.destroy();

@@ -9,7 +9,10 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { decodeFieldReportBatch } from "../../../field-reports/src/contract.ts";
-import { dispatch } from "../../../src/surface/dispatch.ts";
+import { AGENT_MARKERS } from "../../../src/assembly/identity.ts";
+import { LocalState } from "../../../src/assembly/state.ts";
+import { digest } from "../../../src/core/trust/index.ts";
+import { record } from "../../../src/surface/dispatch.ts";
 import { createMcpHandlers } from "../../../src/surface/mcp.ts";
 import { version } from "../../../src/version.ts";
 import { approvalReply } from "../../fixtures/owner-approval.mjs";
@@ -17,15 +20,95 @@ import { setLevel } from "./debug-fixtures.ts";
 import {
   type open,
   readDeviceReport,
-  reportFixture,
+  reportFixture as baseReportFixture,
   withDeviceReportState,
 } from "./fixtures.ts";
 import { keyFor, namespace, ok } from "./probes.ts";
 
 setDefaultTimeout(30_000);
 
+test.each(["CLI", "MCP"])(
+  "%s refuses fabricated sharing consent",
+  async (surface) => {
+    using f = baseReportFixture(undefined, {
+      tty: () => ({ stdin: false, stderr: false }),
+      confirm: () => Promise.resolve(false),
+    });
+    const mcpConfig = { readOnly: false, expose: ["report.share"] };
+    writeFileSync(
+      f.config,
+      JSON.stringify({
+        schemaVersion: "forge.config/1",
+        blocks: {},
+        mcp: mcpConfig,
+      }),
+    );
+    await f.withAssembly(async ({ assembly, cli, options }) => {
+      const mcp = createMcpHandlers(assembly.mcpCatalog, mcpConfig, options);
+      const invoke = async (input: object) =>
+        surface === "MCP"
+          ? mcp.callTool("report_share", input)
+          : (await cli(["report", "share", "--input", JSON.stringify(input)]))
+              .envelope;
+      const first = await invoke({ mode: "on" });
+      const request = record(record(first?.result)?.request);
+      const retry = await invoke({
+        mode: "on",
+        approval: {
+          request: request?.id ?? "invented",
+          quote: "yes",
+          source: { harness: "cli", thread: "invented" },
+        },
+      });
+      expect(retry?.ok).toBe(false);
+      expect(first).toMatchObject({
+        ok: false,
+        error: {
+          code: "APPROVAL_REQUIRED",
+          retry: "never",
+          repair:
+            "Only the owner can enable sharing. Ask them to run `forge report share on` in their own terminal.",
+        },
+      });
+      expect(request).toBeUndefined();
+      expect(record(retry?.result)?.request).toBeUndefined();
+      expect(retry).toMatchObject({
+        error: {
+          code: surface === "MCP" ? "APPROVAL_REQUIRED" : "INPUT_INVALID",
+        },
+      });
+      expect(existsSync(join(f.device, "trust.sqlite"))).toBe(false);
+      expect(await rows(f)).toEqual([]);
+    });
+  },
+);
+
 type Fixture = ReturnType<typeof reportFixture>;
 type Cli = Awaited<ReturnType<typeof open>>["cli"];
+type CodePrompt = (ask: string, code: string) => Promise<string | undefined>;
+function reportFixture(
+  checkout?: string,
+  code: CodePrompt = (_ask, code) => Promise.resolve(code),
+) {
+  return baseReportFixture(checkout, {
+    tty: () => ({ stdin: true, stderr: true }),
+    confirm: () => Promise.resolve(false),
+    code,
+  });
+}
+async function person<T>(run: () => Promise<T>): Promise<T> {
+  const previous = [...AGENT_MARKERS, "FORGE_HARNESS"].map(
+    (key) => [key, process.env[key]] as const,
+  );
+  for (const [key] of previous) delete process.env[key];
+  try {
+    return await run();
+  } finally {
+    for (const [key, value] of previous)
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+  }
+}
 const sharing = "~builtin/forge-report-sharing-v1";
 const dayMs = 86_400_000;
 const start = Date.UTC(2026, 11, 1);
@@ -49,6 +132,11 @@ const share = (cli: Cli, mode: "on" | "off", approval?: unknown) =>
   );
 
 async function consent(cli: Cli, mode: "on" | "off") {
+  if (mode === "on") {
+    const reply = await person(() => cli(["report", "share", "on"]));
+    expect(ok(reply.envelope).enabled).toBe(true);
+    return;
+  }
   const first = await share(cli, mode);
   expect(first.envelope).toMatchObject({
     ok: false,
@@ -56,8 +144,7 @@ async function consent(cli: Cli, mode: "on" | "off") {
   });
   const approval = approvalReply(first.envelope);
   const result = (await share(cli, mode, approval)).envelope;
-  expect(ok(result).enabled).toBe(mode === "on");
-  return approval;
+  expect(ok(result).enabled).toBe(false);
 }
 
 async function payload(preview: Record<string, unknown>, now: number) {
@@ -263,7 +350,7 @@ test("approval-store I/O failures keep the error code and redact path-bearing di
       }),
     );
     try {
-      const reply = await share(cli, "on");
+      const reply = await share(cli, "off");
       expect(reply.envelope).toMatchObject({
         ok: false,
         error: {
@@ -329,7 +416,9 @@ test("fresh sharing reads are off, write-free, and show only an example", async 
       expect(ok(await call("report.sharing", {}))).toEqual({
         enabled: false,
         reason: "off",
-        policyVersion: 1,
+        policyVersion: 2,
+        confirmation: null,
+        consentAt: null,
         revision: 0,
         lastSuccessfulBatchDay: null,
         nextEligibleAttempt: null,
@@ -357,37 +446,89 @@ test("fresh sharing reads are off, write-free, and show only an example", async 
   );
 });
 
-test("share requires exact approval and keeps the debugging setting independent", async () => {
-  using f = reportFixture();
-  using other = reportFixture();
-  await f.withAssembly(async ({ assembly, call, cli, options }) => {
-    const refusal = await dispatch(
-      assembly.catalog,
-      "report.share",
-      { mode: "on" },
-      { ...options, caller: "human" },
+test("attended consent records its audit binding and allows relayed revocation", async () => {
+  let challenge = "";
+  using f = reportFixture(undefined, (ask, code) => {
+    expect(ask).toContain("daily counts");
+    expect(ask).toContain("https://field-reports.invalid");
+    expect(ask).toContain("30 UTC days");
+    expect(/^[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}$/u.test(code)).toBe(
+      true,
     );
-    expect(refusal).toMatchObject({
+    challenge = code;
+    return Promise.resolve(code.toLowerCase());
+  });
+  const mcpConfig = { readOnly: false, expose: ["report.share"] };
+  writeFileSync(
+    f.config,
+    JSON.stringify({
+      schemaVersion: "forge.config/1",
+      blocks: {},
+      mcp: mcpConfig,
+    }),
+  );
+  await f.withAssembly(async ({ assembly, call, cli, options }) => {
+    await setLevel(cli, "debug");
+    const result = await person(() => cli(["report", "share", "on"]));
+    expect(ok(result.envelope)).toEqual({ enabled: true, revision: 1 });
+    const status = ok(await call("report.sharing", {}));
+    const saved = await readDeviceReport(f.device, sharing, "policy");
+    const trust = new LocalState(join(f.device, "trust.sqlite"));
+    try {
+      const owner = (await trust.open(false))!;
+      const namespace = "forge/core-approvals";
+      const audit = owner.list(namespace);
+      const attended = audit.find(
+        ({ value }) => record(value)?.op === "report.share",
+      )!;
+      const evidence = record(attended.value);
+      expect(evidence).toMatchObject({
+        method: "attended-code",
+        status: "used",
+      });
+      expect(saved.row?.value).toMatchObject({
+        enabled: true,
+        policyVersion: 2,
+        confirmation: "attended-code",
+        consentDigest: digest(
+          JSON.stringify({
+            binding: evidence?.binding,
+            id: attended.key,
+          }),
+        ),
+      });
+      const consentAt = record(saved.row?.value)?.consentAt;
+      expect(typeof consentAt).toBe("number");
+      expect(status).toMatchObject({
+        confirmation: "attended-code",
+        consentAt,
+      });
+      expect(
+        JSON.stringify([
+          audit,
+          owner.events(namespace),
+          result,
+          status,
+          saved,
+        ]).includes(challenge),
+      ).toBe(false);
+    } finally {
+      await trust.close();
+    }
+    const mcp = createMcpHandlers(assembly.mcpCatalog, mcpConfig, options);
+    const off = await mcp.callTool("report_share", { mode: "off" });
+    if (off === undefined)
+      throw new Error("MCP did not return a revocation envelope.");
+    expect(off).toMatchObject({
       ok: false,
       error: { code: "APPROVAL_REQUIRED" },
     });
-    const approval = approvalReply(refusal);
-    await other.withAssembly(async ({ cli }) => {
-      expect((await share(cli, "on", approval)).envelope.ok).toBe(false);
-    });
-    for (const [mode, evidence] of [
-      ["off", approval],
-      ["on", { ...approval, quote: "yes to all" }],
-    ] as const)
-      expect((await share(cli, mode, evidence)).envelope.ok).toBe(false);
-    expect(await rows(f)).toEqual([]);
-    await setLevel(cli, "debug");
-    const used = await consent(cli, "on");
-    const saved = await rows(f);
-    expect(saved.map(({ key }) => key).sort()).toEqual(["identity", "policy"]);
-    expect((await share(cli, "on", used)).envelope.ok).toBe(false);
-    expect(await rows(f)).toEqual(saved);
-    await consent(cli, "off");
+    expect(
+      await mcp.callTool("report_share", {
+        mode: "off",
+        approval: approvalReply(off),
+      }),
+    ).toMatchObject({ ok: true, result: { enabled: false, revision: 2 } });
     expect(ok(await call("report.sharing", {}))).toMatchObject({
       enabled: false,
       revision: 2,
@@ -404,6 +545,42 @@ test("share requires exact approval and keeps the debugging setting independent"
     );
     expect(debug.row?.value).toMatchObject({ level: "debug" });
   });
+});
+
+test("agent-marked terminals and invalid answers never enable sharing", async () => {
+  const different = (code: string) =>
+    (code[0] === "0" ? "1" : "0") + code.slice(1);
+  for (const answer of [
+    different,
+    () => "confirm report.share",
+    () => undefined,
+  ]) {
+    const code = spyOn(
+      {
+        read: (_ask: string, challenge: string) =>
+          Promise.resolve(answer(challenge)),
+      },
+      "read",
+    );
+    using f = reportFixture(undefined, code);
+    await f.withAssembly(async ({ cli }) => {
+      await person(async () => {
+        process.env.FORGE_AGENT = "fixture-agent";
+        expect((await share(cli, "on")).envelope).toMatchObject({
+          ok: false,
+          error: { code: "APPROVAL_REQUIRED" },
+        });
+        expect(code).not.toHaveBeenCalled();
+        delete process.env.FORGE_AGENT;
+        expect((await share(cli, "on")).envelope).toMatchObject({
+          ok: false,
+          error: { code: "APPROVAL_REQUIRED" },
+        });
+        expect(code).toHaveBeenCalledTimes(1);
+      });
+      expect(await rows(f)).toEqual([]);
+    });
+  }
 });
 
 test("DO_NOT_TRACK suppresses capture and preview without rewriting saved consent", async () => {
@@ -568,19 +745,36 @@ test("identity rotates on the UTC boundary and revocation discards pending data"
 });
 
 test("malformed or unsupported policy remains off", async () => {
+  const oldConsent = {
+    enabled: true,
+    policyVersion: 1,
+    origin: "https://field-reports.invalid",
+    consentAt: start,
+    consentDigest: `sha256:${"a".repeat(64)}`,
+  };
   for (const value of [
     { enabled: true },
     { enabled: true, policyVersion: 999 },
+    oldConsent,
+    { ...oldConsent, policyVersion: 2 },
   ]) {
     using f = reportFixture();
     f.configure({ report: { source: { builtin: "forge/report" } } });
     await withDeviceReportState(f.device, async (state) => {
-      (await state.open(true))!.put(
+      (await state.open(true))!.putMany(
         sharing,
-        "policy",
-        value,
-        { kind: "human", id: "fixture" },
-        { expectRevision: 0 },
+        [
+          { key: "policy", value, expectRevision: 0 },
+          {
+            key: "identity",
+            value: {
+              id: "7d7775a5-3784-4869-9eaf-369406fa2a45",
+              day: start / dayMs,
+            },
+            expectRevision: 0,
+          },
+        ],
+        actor,
       );
     });
     const original = await rows(f);
@@ -588,6 +782,8 @@ test("malformed or unsupported policy remains off", async () => {
       expect(ok(await call("report.sharing", {}))).toMatchObject({
         enabled: false,
         reason: "off",
+        confirmation: null,
+        consentAt: null,
       });
       expect(ok(await call("report.create", { message })).count).toBe(1);
       expect(ok(await call("report.preview", {})).body).toBeNull();

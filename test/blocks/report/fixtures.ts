@@ -21,6 +21,7 @@ export async function open(
   deviceRoot: string,
   home: string,
   overrides: Assembly.AssemblyOptions["providers"],
+  terminal?: Assembly.AssemblyOptions["terminal"],
 ) {
   const url = pathToFileURL(
     resolve(import.meta.dirname, "../../../dist/src/assembly/index.js"),
@@ -32,6 +33,7 @@ export async function open(
     root,
     deviceRoot,
     providers: { env: { HOME: home, USERPROFILE: home }, ...overrides },
+    ...(terminal && { terminal }),
   });
   const options = localCall(assembly);
   return {
@@ -44,7 +46,10 @@ export async function open(
   };
 }
 
-export function reportFixture(checkout = "report-checkout") {
+export function reportFixture(
+  checkout = "report-checkout",
+  terminal?: Assembly.AssemblyOptions["terminal"],
+) {
   const work = realpathSync(mkdtempSync(join(tmpdir(), "forge-report-")));
   const root = join(work, checkout);
   const device = join(work, "device");
@@ -72,7 +77,7 @@ export function reportFixture(checkout = "report-checkout") {
       providers?: Assembly.AssemblyOptions["providers"],
       cwd = root,
     ) {
-      const opened = await open(cwd, device, home, providers);
+      const opened = await open(cwd, device, home, providers, terminal);
       try {
         await run(opened);
       } finally {
