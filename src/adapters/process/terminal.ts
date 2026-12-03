@@ -1,16 +1,13 @@
-import { createRequire } from "node:module";
-
-export function discardTerminalInput(): boolean {
+export async function discardTerminalInput(): Promise<boolean> {
   const { platform } = process;
   try {
-    const require = createRequire(import.meta.url);
-    const native = require("koffi") as typeof import("koffi");
+    const { default: native } = await import("koffi");
     if (platform === "win32") {
-      const kernel = native.load("kernel32.dll");
-      const handle = kernel.func(
+      const consoleApi = native.load("kernel32.dll");
+      const handle = consoleApi.func(
         "void * __stdcall GetStdHandle(int32_t device)",
       );
-      const flush = kernel.func(
+      const flush = consoleApi.func(
         "int __stdcall FlushConsoleInputBuffer(void *handle)",
       );
       return flush(handle(-10)) !== 0;

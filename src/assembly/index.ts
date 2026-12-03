@@ -3527,8 +3527,8 @@ export function readAttendedCode(
     if (promptSignal.aborted) return;
     const stdin = process.stdin;
     stdin.pause();
+    if (stdin.isTTY && !(await discardTerminalInput())) return;
     if (stdin.readableLength > 0) stdin.read(stdin.readableLength);
-    if (stdin.isTTY && !discardTerminalInput()) return;
     return await terminalReply(
       `${ask}\nOwner confirmation: type "${code}" and press Enter: `,
       promptSignal,
