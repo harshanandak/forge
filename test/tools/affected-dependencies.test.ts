@@ -169,3 +169,76 @@ test("flags fixture readers that escape direct calls", async () => {
     })),
   );
 }, 10_000);
+
+test("flags descriptor reads for a fixture removed from the tested tree", async () => {
+  const file = "test/descriptor.test.ts";
+  const base = tree({
+    "fixtures/config.json": "{}",
+    [file]: [
+      'import { openSync as open, readSync, closeSync } from "node:fs";',
+      'const fd = open("fixtures/config.json", "r");',
+      "readSync(fd, Buffer.alloc(1));",
+      "closeSync(fd);",
+    ].join("\n"),
+  });
+  const tested = tree({ [file]: "export {};" });
+  const graph = await inventoryDependencies(base, tested);
+
+  expect(graph.consumersOf(["fixtures/config.json"]).unknownPaths).toEqual([]);
+  const fallback = { tree: "base", file, reason: "unsupported-loader" };
+  expect(graph.uncertainties).toEqual([fallback, fallback]);
+}, 10_000);
+
+test("flags synchronous and asynchronous directory enumeration across child changes", async () => {
+  const file = "test/directory.test.ts";
+  const source = [
+    'import { readdirSync as listSync } from "node:fs";',
+    'import { readdir as list } from "node:fs/promises";',
+    'import { join } from "node:path";',
+    'listSync(join(import.meta.dirname, "../fixtures"));',
+    'await list("fixtures");',
+  ].join("\n");
+  const base = tree({ [file]: source, "fixtures/old.json": "{}" });
+  const tested = tree({ [file]: source, "fixtures/new.json": "{}" });
+  const graph = await inventoryDependencies(base, tested);
+
+  expect(
+    graph.consumersOf(["fixtures/old.json", "fixtures/new.json"]).unknownPaths,
+  ).toEqual([]);
+  const baseFallback = { tree: "base", file, reason: "unsupported-loader" };
+  const testedFallback = { ...baseFallback, tree: "tested" };
+  expect(graph.uncertainties).toEqual([
+    baseFallback,
+    baseFallback,
+    testedFallback,
+    testedFallback,
+  ]);
+}, 10_000);
+
+test("flags cwd changes before literal and process.cwd fixture reads", async () => {
+  const literal = "test/cwd-literal.test.ts";
+  const joined = "test/cwd-joined.test.ts";
+  const base = tree({ [literal]: "export {};", [joined]: "export {};" });
+  const tested = tree({
+    "fixtures/settings.json": '{"tree":"root"}',
+    "hub/fixtures/settings.json": '{"tree":"hub"}',
+    [literal]: [
+      'import { readFileSync } from "node:fs";',
+      'process.chdir("hub");',
+      'readFileSync("fixtures/settings.json");',
+    ].join("\n"),
+    [joined]: [
+      'import { readFileSync } from "node:fs";',
+      'import { chdir as enter } from "node:process";',
+      'import { join } from "node:path";',
+      'enter("hub");',
+      'readFileSync(join(process.cwd(), "fixtures/settings.json"));',
+    ].join("\n"),
+  });
+  const graph = await inventoryDependencies(base, tested);
+
+  expect(graph.uncertainties).toEqual([
+    { tree: "tested", file: joined, reason: "unsupported-loader" },
+    { tree: "tested", file: literal, reason: "unsupported-loader" },
+  ]);
+}, 10_000);
