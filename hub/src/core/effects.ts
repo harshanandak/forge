@@ -185,6 +185,8 @@ export function createEffectWorker(
   let closeDeadline: number | undefined;
   let closing: Promise<void> | undefined;
   let cancelSweep: (() => void) | undefined;
+  let sweepToken: symbol | undefined;
+  let releasePending = false;
   let ownership: WorkerClaim | undefined;
   const writeDeadline: ChatWriteDeadline = {
     expiresAt: () => closeDeadline,
@@ -193,13 +195,16 @@ export function createEffectWorker(
 
   function prepare(): void {
     if (stopped) return;
+    if (releasePending) releaseOwnership();
     ownership ??= db.claimWorker();
   }
 
   function releaseOwnership(): void {
-    const claim = ownership;
+    if (!ownership) return;
+    releasePending = true;
+    ownership.release();
     ownership = undefined;
-    claim?.release();
+    releasePending = false;
   }
 
   function writeAbandoned(): boolean {
@@ -210,11 +215,19 @@ export function createEffectWorker(
     for (const waiter of summaryWaiters) waiter.refuse();
   }
 
+  function warn(event: string): void {
+    try {
+      log.warn(event);
+    } catch {
+      return;
+    }
+  }
+
   function cancelScheduled(cancel: () => void): void {
     try {
       cancel();
     } catch {
-      log.warn("effect_schedule_cancel_failed");
+      warn("effect_schedule_cancel_failed");
     }
   }
 
@@ -422,20 +435,34 @@ export function createEffectWorker(
   }
 
   function kick(): void {
-    void drain().catch(() => log.warn("effect_drain_failed"));
+    void drain().catch(() => warn("effect_drain_failed"));
   }
 
-  function scheduleSweep(): void {
-    cancelSweep = schedule(() => {
-      if (stopped) return;
-      try {
-        sweep();
-        kick();
-      } catch {
-        log.warn("effect_sweep_failed");
+  function stopSweep(): void {
+    const cancel = cancelSweep;
+    sweepToken = undefined;
+    cancelSweep = undefined;
+    if (cancel) cancelScheduled(cancel);
+  }
+
+  function scheduleSweep(token: symbol): void {
+    let ran = false;
+    const cancel = schedule(() => {
+      if (token !== sweepToken || ran) return;
+      ran = true;
+      cancelSweep = undefined;
+      if (started) {
+        try {
+          sweep();
+          kick();
+        } catch {
+          warn("effect_sweep_failed");
+        }
       }
-      scheduleSweep();
+      if (token === sweepToken) scheduleSweep(token);
     }, sweepMs);
+    if (token !== sweepToken) cancelScheduled(cancel);
+    else if (!ran) cancelSweep = cancel;
   }
 
   function start(): Promise<void> {
@@ -445,16 +472,24 @@ export function createEffectWorker(
         if (stopped) return;
         prepare();
         reconcile();
-        scheduleSweep();
-        started = true;
+        if (stopped) return;
+        const token = Symbol();
+        sweepToken = token;
+        scheduleSweep(token);
+        started = !stopped;
       })
       .catch((error: unknown) => {
         refuseSummaryWaiters();
-        if (!stopped) {
+        stopSweep();
+        if (!stopped && !releasePending) {
           try {
             releaseOwnership();
-          } catch {
-            log.warn("effect_worker_lock_release_failed");
+          } catch (cleanupError) {
+            throw new AggregateError(
+              [error, cleanupError],
+              "Hub effect worker startup cleanup failed",
+              { cause: cleanupError },
+            );
           }
         }
         throw error;
@@ -471,8 +506,7 @@ export function createEffectWorker(
     closing = promise;
     stopped = true;
     refuseSummaryWaiters();
-    if (cancelSweep) cancelScheduled(cancelSweep);
-    cancelSweep = undefined;
+    stopSweep();
     const active = draining;
     if (!active) {
       void Promise.resolve().then(releaseOwnership).then(resolve, reject);
@@ -488,7 +522,7 @@ export function createEffectWorker(
         releaseOwnership();
         resolve();
       } catch (error) {
-        if (alreadySettled) log.warn("effect_worker_lock_release_failed");
+        if (alreadySettled) warn("effect_worker_lock_release_failed");
         else
           reject(
             error instanceof Error

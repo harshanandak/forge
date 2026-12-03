@@ -257,7 +257,70 @@ async function flushMicrotasks(turns = 20): Promise<void> {
   for (let index = 0; index < turns; index += 1) await Promise.resolve();
 }
 
-function countReleases(db: HubDb, afterRelease?: () => void) {
+test(
+  "W5 cancels the sweep registered by an inline callback when startup throws",
+  async () => {
+    const failure = new Error("injected startup failure");
+    let schedules = 0;
+    let deferred: (() => void) | undefined;
+    let canceled = false;
+    const f = await lifeFixture((run) => {
+      schedules += 1;
+      if (schedules === 1) {
+        run();
+        throw failure;
+      }
+      if (schedules === 2) {
+        deferred = run;
+        return () => {
+          canceled = true;
+        };
+      }
+      return () => {};
+    });
+    const peer = await f.anotherWorker(f.openPeer());
+    const { owner, sessionId } = f.bind();
+    const askId = await f.workRequest(owner, sessionId, "demo-2079");
+    await expect(f.worker.start()).rejects.toBe(failure);
+    await peer.worker.start();
+    await peer.worker.drain();
+    f.advance(60_001);
+    expect(deferred).toBeDefined();
+    deferred?.();
+    expect(f.rows("SELECT status FROM asks WHERE ask_id = ?", askId)).toEqual([
+      { status: "open" },
+    ]);
+    expect(canceled).toBe(true);
+  },
+  timeout,
+);
+
+test(
+  "W5 reports a failed release and closes the retained claim after restoration",
+  async () => {
+    const failure = new Error("injected startup failure");
+    const f = await lifeFixture(() => {
+      throw failure;
+    });
+    const peer = await f.anotherWorker(f.openPeer());
+    const lock = f.path + ".worker.lock";
+    f.worker.prepare();
+    await rename(lock, lock + ".held");
+    const error = await f.worker.start().catch((reason: unknown) => reason);
+    await rename(lock + ".held", lock);
+    if (!(error instanceof AggregateError))
+      throw new Error("Expected startup and cleanup errors", { cause: error });
+    expect(error.message).toContain("startup cleanup failed");
+    expect(error.errors).toEqual([failure, error.cause]);
+    expect(String(error.cause)).toMatch(lockRefusal);
+    await expect(peer.worker.drain()).rejects.toThrow(lockRefusal);
+    await f.worker.close();
+    await expect(peer.worker.drain()).resolves.toBeUndefined();
+  },
+  timeout,
+);
+
+function countReleases(db: HubDb) {
   const claimWorker = db.claimWorker.bind(db);
   let releases = 0;
   db.claimWorker = () => {
@@ -266,7 +329,6 @@ function countReleases(db: HubDb, afterRelease?: () => void) {
       release() {
         releases += 1;
         claim.release();
-        afterRelease?.();
       },
     };
   };
@@ -335,14 +397,12 @@ test.each(["start", "prepare", "drain"] as const)(
 );
 
 test(
-  "W5 preserves the prior drain failure when startup cleanup also throws",
+  "W5 releases the lock after the prior drain rejects",
   async () => {
     const owner = await lifeFixture(idleSchedule);
     const replacement = await owner.anotherWorker(owner.openPeer());
     const drainError = new Error("injected drain failure");
-    const releases = countReleases(owner.db, () => {
-      throw new Error("injected release failure");
-    });
+    const releases = countReleases(owner.db);
     owner.queueSummary();
     const edit = holdFirstSummaryEdit(owner.chat);
     const draining = owner.worker.drain();
@@ -362,7 +422,7 @@ test(
     } finally {
       edit.release();
       await draining.catch(() => {});
-      await owner.worker.close().catch(() => {});
+      await owner.worker.close();
       await replacement.worker.close();
     }
     expect(releases()).toBe(1);
@@ -451,17 +511,29 @@ test.each([
   "synchronous",
   "throws",
   "callback then throws",
+  "drain rejects",
+  "warn throws",
+  "reentrant",
 ] as const)(
   "W8 releases after the write when close scheduling is %s",
   async (mode) => {
     const scheduleError = new Error("injected close schedule failure");
-    const throws = mode === "throws" || mode === "callback then throws";
+    const drainError = new Error("injected completion failure");
+    const throws =
+      mode === "throws" ||
+      mode === "callback then throws" ||
+      mode === "drain rejects";
     let expire: (() => void) | undefined;
+    let nestedClose: Promise<void> | undefined;
+    let schedules = 0;
     let cancelCalls = 0;
     const schedule: EffectSchedule = (run, delay) => {
       if (delay !== closeMs) return () => {};
+      schedules += 1;
       expire = run;
       if (mode === "synchronous" || mode === "callback then throws") run();
+      if (mode === "reentrant" && schedules === 1)
+        nestedClose = f.worker.close();
       if (throws) throw scheduleError;
       return () => {
         cancelCalls += 1;
@@ -469,32 +541,52 @@ test.each([
       };
     };
     const f = await lifeFixture(schedule);
+    if (mode === "warn throws")
+      f.log.warn = () => {
+        throw new Error("injected logger failure");
+      };
     const releases = countReleases(f.db);
     const replacement = await f.anotherWorker(f.openPeer());
     f.queueSummary();
     const edit = holdFirstSummaryEdit(f.chat);
     const draining = f.worker.drain();
+    const drainOutcome = draining.catch((error: unknown) => error);
     try {
       await edit.started;
       const closing = f.worker.close();
       if (mode === "deferred") expire?.();
       const closeOutcome = closing.catch((error: unknown) => error);
-      expect(await closeOutcome).toBe(throws ? scheduleError : undefined);
+      if (throws) expect(await closeOutcome).toBe(scheduleError);
+      if (mode === "reentrant") expect(nestedClose).toBe(closing);
       await expect(replacement.worker.start()).rejects.toThrow(lockRefusal);
       expect(releases()).toBe(0);
 
+      let closed = false;
+      void closeOutcome.then(() => {
+        closed = true;
+      });
+      if (mode === "drain rejects") failNextTransaction(f.db, drainError);
       edit.release();
-      await draining;
-      expect(
-        await replacement.worker.start().catch((error: unknown) => error),
-      ).toBeUndefined();
+      expect(await drainOutcome).toBe(
+        mode === "drain rejects" ? drainError : undefined,
+      );
+      await flushMicrotasks();
+      expect(closed).toBe(true);
+      expect(await closeOutcome).toBe(throws ? scheduleError : undefined);
+      if (mode === "synchronous") {
+        expect(f.rows(effects)).toEqual([{ status: "pending", attempts: 0 }]);
+        expect(f.rows("SELECT published_revision FROM summaries")).toEqual([
+          { published_revision: 0 },
+        ]);
+      }
+      await expect(replacement.worker.start()).resolves.toBeUndefined();
       expect(releases()).toBe(1);
+      expect(schedules).toBe(1);
       expect(cancelCalls).toBe(throws ? 0 : 1);
       expect(f.worker.close()).toBe(closing);
     } finally {
       edit.release();
-      await draining;
-      await f.worker.close().catch(() => {});
+      await drainOutcome;
       await replacement.worker.close();
     }
   },

@@ -78,18 +78,18 @@ export function claimWorkerLock(database: string): WorkerClaim {
     return {
       release() {
         if (!held) return;
-        held = false;
         try {
           verifyDirectory(parent, directory);
           verifyLock(path, identity);
           unlinkSync(path);
+          held = false;
           syncDirectory(parent, directory);
         } catch {
           throw new Error(
             "Hub effect worker lock could not be safely released",
           );
         } finally {
-          closeSync(fd);
+          if (!held) closeSync(fd);
         }
       },
     };
