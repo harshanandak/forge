@@ -1,4 +1,4 @@
-import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -152,3 +152,60 @@ active("refuses rollback after a name is replaced with identical bytes", () => {
     created.release();
   }
 });
+
+test.skipIf(process.platform !== "linux")(
+  "reports incomplete cleanup when a partial write and rollback both fail",
+  () => {
+    const { path, create } = fixture();
+    const write = spyOn(fs, "writeFileSync").mockImplementation(
+      (descriptor) => {
+        if (typeof descriptor !== "number")
+          throw new Error("Expected a descriptor");
+        fs.writeSync(descriptor, first.subarray(0, 1));
+        throw new Error("Injected write failure");
+      },
+    );
+    const mkdir = spyOn(fs, "mkdirSync").mockImplementation(() => {
+      throw new Error("Injected quarantine creation failure");
+    });
+    try {
+      expect(() => create()).toThrow(
+        expect.objectContaining({
+          reasonId: "private-create-cleanup-incomplete",
+        }),
+      );
+      expect(fs.readFileSync(path).equals(first.subarray(0, 1))).toBe(true);
+    } finally {
+      mkdir.mockRestore();
+      write.mockRestore();
+    }
+  },
+);
+
+test.skipIf(process.platform !== "win32")(
+  "rolls back the published name and reports a staging entry that could not be removed",
+  () => {
+    const { root, path, create } = fixture();
+    const unlink = fs.unlinkSync;
+    const removal = spyOn(fs, "unlinkSync").mockImplementation((entry) => {
+      if (typeof entry === "string" && entry.endsWith("\\entry"))
+        throw new Error("Injected stage cleanup failure");
+      unlink(entry);
+    });
+    try {
+      expect(() => create()).toThrow(
+        expect.objectContaining({
+          reasonId: "private-create-cleanup-incomplete",
+        }),
+      );
+      expect(fs.existsSync(path)).toBe(false);
+      const [stage] = fs.readdirSync(root);
+      expect(stage).toStartWith(".private-");
+      expect(fs.readFileSync(join(root, stage!, "entry")).equals(first)).toBe(
+        true,
+      );
+    } finally {
+      removal.mockRestore();
+    }
+  },
+);

@@ -159,9 +159,7 @@ const linuxFilesystem = {
   tmpfs: 0x01021994,
 };
 const localPosixAclFilesystems = new Set(Object.values(linuxFilesystem));
-
-type Entry = BigIntStats;
-const inspect = (path: string): Entry | undefined =>
+const inspect = (path: string): BigIntStats | undefined =>
   lstatSync(path, { bigint: true, throwIfNoEntry: false });
 interface NamespaceIo {
   rename: typeof renameSync;
@@ -177,21 +175,20 @@ const native: NamespaceIo = {
 
 interface PrivateParent {
   readonly path: string;
-  readonly info: Entry;
+  readonly info: BigIntStats;
 }
 
-function conflict(): ForgeFailure {
+function conflict(
+  message = "Private file namespace operation refused",
+  reason = "private-create-conflict",
+): ForgeFailure {
   return new ForgeFailure(
-    {
-      code: "ACCOUNT_INTEGRITY",
-      message: "Private file namespace operation refused",
-      retry: "never",
-    },
-    "private-create-conflict",
+    { code: "ACCOUNT_INTEGRITY", message, retry: "never" },
+    reason,
   );
 }
 
-function sameEntry(found: Entry | undefined, held: Entry): boolean {
+function sameEntry(found: BigIntStats | undefined, held: BigIntStats) {
   return (
     found !== undefined &&
     found.ino !== 0n &&
@@ -219,13 +216,12 @@ export function admitPrivateParent(parent: string): PrivateParent {
     chain.push(child);
   }
   const owner = BigInt(uid);
-  const trustedAncestorOwners = new Set([owner, 0n]);
   try {
     for (const directory of chain.reverse()) {
       const info = inspect(directory);
       if (
         !info?.isDirectory() ||
-        !trustedAncestorOwners.has(info.uid) ||
+        (info.uid !== owner && info.uid !== 0n) ||
         ((info.mode & 0o022n) !== 0n && (info.mode & 0o1000n) === 0n) ||
         !localPosixAclFilesystems.has(statfsSync(directory).type >>> 0)
       )
@@ -287,23 +283,15 @@ function verifyRemoved(target: string, failed: boolean): void {
     replaced = Boolean(inspect(target));
   } catch {
     if (!failed)
-      throw new ForgeFailure(
-        {
-          code: "ACCOUNT_INTEGRITY",
-          message: "Private file removed; live name could not be verified",
-          retry: "never",
-        },
+      throw conflict(
+        "Private file removed; live name could not be verified",
         "private-create-rollback-live-name-unconfirmed",
       );
   }
   if (failed) {
     const message = "Private file removed with unconfirmed durability";
-    throw new ForgeFailure(
-      {
-        code: "ACCOUNT_INTEGRITY",
-        message: replaced ? `${message}; replacement preserved` : message,
-        retry: "never",
-      },
+    throw conflict(
+      replaced ? `${message}; replacement preserved` : message,
       "private-create-rollback-durability-unconfirmed",
     );
   }
@@ -341,7 +329,6 @@ export function quarantinePrivateEntry(
   try {
     if (!inspect(target)) throw conflict();
     mkdirSync(folder, 0o700);
-    let verified = false;
     let removed = false;
     let failure: { error: unknown } | undefined;
     try {
@@ -353,7 +340,6 @@ export function quarantinePrivateEntry(
         (info.mode & 0o7777n) !== 0o700n
       )
         throw conflict();
-      verified = true;
       removeCaptured(target, captured, expected, io);
       removed = true;
       io.syncParent(captured);
@@ -361,11 +347,15 @@ export function quarantinePrivateEntry(
       failure = { error };
     }
     try {
-      if (!verified || !inspect(captured)) {
-        rmdirSync(folder);
-        io.syncParent(target);
-      }
+      if (inspect(captured))
+        throw conflict(
+          `Private file rollback retained an entry at ${basename(folder)}/entry`,
+          "private-create-restoration-incomplete",
+        );
+      rmdirSync(folder);
+      io.syncParent(target);
     } catch (error) {
+      if (error instanceof ForgeFailure) throw error;
       failure ??= { error };
     }
     if (removed) verifyRemoved(target, Boolean(failure));
@@ -387,9 +377,21 @@ interface WindowsStaging {
   verifyFile(path: string): void;
 }
 
-const identity = (fd: number) => fstatSync(fd, { bigint: true });
 const safeFailure = (error: unknown) =>
   error instanceof ForgeFailure ? error : conflict();
+const incomplete = (detail: string) =>
+  conflict(
+    `Private file cleanup incomplete: ${detail}`,
+    "private-create-cleanup-incomplete",
+  );
+function clearStage(stage: string, source: string, created: boolean): void {
+  try {
+    if (created) removeDurable(source);
+    rmdirSync(stage);
+  } catch {
+    throw incomplete(`staging directory ${basename(stage)}`);
+  }
+}
 
 export function createPrivateExclusive(
   pathname: string,
@@ -408,12 +410,12 @@ export function createPrivateExclusive(
   let published = false;
   let finished = false;
   const current = (pinned: number) =>
-    sameEntry(inspect(target), identity(pinned));
+    sameEntry(inspect(target), fstatSync(pinned, { bigint: true }));
   function finish(rollback: boolean) {
     if (finished) return;
     finished = true;
     try {
-      if (rollback && published && fd !== undefined) {
+      if (rollback && (parent || published) && fd !== undefined) {
         if (parent) quarantinePrivateEntry(parent, name, fd);
         else {
           if (!current(fd)) throw conflict();
@@ -440,10 +442,9 @@ export function createPrivateExclusive(
     try {
       if (stage) staging!.secureDirectory(stage);
       fd = openSync(source, "wx", 0o600);
-      published = !stage;
       if (stage) staging!.verifyFile(source);
       else fchmodSync(fd, 0o600);
-      const file = identity(fd);
+      const file = fstatSync(fd, { bigint: true });
       const privateMode = (file.mode & 0o7777n) === 0o600n;
       if (!file.ino || file.nlink !== 1n || (parent && !privateMode))
         throw conflict();
@@ -453,12 +454,15 @@ export function createPrivateExclusive(
       published = true;
       if (!stage) syncParentDirectory(target);
     } finally {
-      if (stage && fd !== undefined) removeDurable(source);
-      if (stage) rmdirSync(stage);
+      if (stage) clearStage(stage, source, fd !== undefined);
     }
     if (!current(fd)) throw conflict();
   } catch (error) {
-    finish(true);
+    try {
+      finish(true);
+    } catch {
+      throw incomplete("file or staging entry may remain");
+    }
     throw safeFailure(error);
   }
   return { release: () => finish(false), rollback: () => finish(true) };

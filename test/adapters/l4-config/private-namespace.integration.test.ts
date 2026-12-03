@@ -106,6 +106,28 @@ linux.each(guards)("refuses %s without changing mode or names", (kind) => {
   expect(fs.readdirSync(parent)).toEqual([]);
 });
 
+linux("refuses a root-owned 0700 parent for a non-root caller", () => {
+  const { parent } = fixture();
+  const caller = spyOn(process, "geteuid").mockReturnValue(
+    process.geteuid!() || 1,
+  );
+  const lstat = fs.lstatSync;
+  const stats = spyOn(fs, "lstatSync").mockImplementation(((path, options) => {
+    const entry = lstat(path, options);
+    if (entry && path === parent) entry.uid = 0n;
+    return entry;
+  }) as typeof fs.lstatSync);
+  try {
+    expect(() => primitives().admitPrivateParent(parent)).toThrow(
+      expect.objectContaining(conflict),
+    );
+    expect(fs.readdirSync(parent)).toEqual([]);
+  } finally {
+    stats.mockRestore();
+    caller.mockRestore();
+  }
+});
+
 const deniedMounts = [
   ["OverlayFS", 0x794c7630],
   ["ramfs", 0x858458f6],
@@ -240,7 +262,11 @@ linux("keeps the captured replacement if restoration rename fails", () => {
   fs.renameSync(path, join(parent, "moved"));
   fs.writeFileSync(path, "replacement");
   const id = identity(path);
-  expect(rollback).toThrow("injected restoration failure");
+  expect(rollback).toThrow(
+    expect.objectContaining({
+      reasonId: "private-create-restoration-incomplete",
+    }),
+  );
   expect(fs.existsSync(path)).toBe(false);
   expect(identity(captured)).toEqual(id);
   expect(bytes(captured)).toBe("replacement");
@@ -317,7 +343,11 @@ linux("preserves both unrelated entries when restoration conflicts", () => {
   fs.renameSync(path, join(parent, "moved"));
   fs.writeFileSync(path, "captured replacement");
   const before = identity(path);
-  expect(rollback).toThrow(expect.objectContaining(conflict));
+  expect(rollback).toThrow(
+    expect.objectContaining({
+      reasonId: "private-create-restoration-incomplete",
+    }),
+  );
   expect(identity(captured)).toEqual(before);
   expect(bytes(captured)).toBe("captured replacement");
   expect(identity(path)).toEqual(replacement);
