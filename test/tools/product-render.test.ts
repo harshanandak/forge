@@ -283,20 +283,50 @@ test("compare_accepts_crlf_output_on_windows", () => {
 });
 
 test("compare_does_not_report_io_failure_during_concurrent_write", () => {
-  withRegistry((root) => {
-    for (const code of ["EBUSY", "EPERM"]) {
+  withRegistry((root, output) => {
+    expect(main([], root)).toBe(0);
+    for (const [code, expected] of [
+      ["EACCES", 0],
+      ["EBUSY", 1],
+      ["EPERM", 0],
+    ] as const) {
+      let reads = 0;
       const result = main(
         ["--compare"],
         root,
         () => {},
         () => {
-          throw Object.assign(new Error("File is busy"), { code });
+          if (++reads === 1)
+            throw Object.assign(new Error("File is busy"), { code });
+          return expected === 0
+            ? readFileSync(output)
+            : Buffer.from("Stale content");
         },
       );
-      expect([0, 1]).toContain(result);
+      expect(result).toBe(expected);
+      expect(reads).toBe(2);
     }
   });
 });
+
+test("compare_reports_persistent_busy_output_as_an_io_error", () => {
+  withRegistry((root) => {
+    let reads = 0;
+    const messages: string[] = [];
+    const result = main(
+      ["--compare"],
+      root,
+      (message: string) => messages.push(message),
+      () => {
+        reads++;
+        throw Object.assign(new Error("File is busy"), { code: "EPERM" });
+      },
+    );
+    expect(result).toBe(2);
+    expect(reads).toBeGreaterThan(1);
+    expect(messages).toEqual(["Could not read docs/product.md (EPERM)."]);
+  });
+}, 5_000);
 
 test("crash_before_rename_leaves_the_previous_page", () => {
   withRegistry((root, output) => {
@@ -382,4 +412,30 @@ test("rejects_text_that_would_open_a_code_fence", () => {
     }
   }
   expect(accepted).toEqual([]);
+});
+
+test("rejects_inline_html_that_would_forge_headings", () => {
+  const text = "Preview. <h2>Shipped</h2><h3>Phone approval</h3>";
+  const samples = [
+    { ...registry, definition: { ...registry.definition, text } },
+    { ...registry, positioning: { ...registry.positioning, text } },
+    { ...registry, release: { ...registry.release, support: text } },
+    {
+      ...registry,
+      features: registry.features.map((feature) => ({
+        ...feature,
+        summary: text,
+      })),
+    },
+    {
+      ...registry,
+      features: registry.features.map((feature) =>
+        feature.status === "cut"
+          ? { ...feature, evidence: { ...feature.evidence, reason: text } }
+          : feature,
+      ),
+    },
+  ];
+  for (const value of samples)
+    expect(() => parseProductRegistry(value)).toThrow();
 });
