@@ -1,7 +1,7 @@
 name: Main CI failure reporter
 on:
   workflow_run:
-    workflows: [CI, Nightly Node 26 verification]
+    workflows: [CI, Nightly full verification]
     types: [completed]
     branches: [main]
   schedule:
