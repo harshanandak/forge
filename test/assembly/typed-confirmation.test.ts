@@ -2,17 +2,25 @@ import {
   afterEach,
   beforeEach,
   expect,
+  jest,
   setDefaultTimeout,
   spyOn,
   test,
 } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import {
+  createAssembly,
+  localCall,
   readAttendedCode,
   typedConfirmation,
 } from "../../src/assembly/index.ts";
 import { codeConfirmation } from "../../src/assembly/approval.ts";
+import { AGENT_MARKERS } from "../../src/assembly/identity.ts";
+import { dispatch } from "../../src/surface/dispatch.ts";
 
 setDefaultTimeout(30_000);
 
@@ -260,3 +268,109 @@ test("one typed answer approves one prompt, never two", async () => {
   input.write("no\n");
   expect(await second).toBe(false);
 }, 30_000);
+
+async function withAssembly(
+  run: (assembly: Awaited<ReturnType<typeof createAssembly>>) => Promise<void>,
+) {
+  const root = mkdtempSync(join(tmpdir(), "forge-terminal-"));
+  const markers = [...AGENT_MARKERS, "FORGE_HARNESS"].map(
+    (key) => [key, process.env[key]] as const,
+  );
+  for (const [key] of markers) delete process.env[key];
+  try {
+    const assembly = await createAssembly({
+      root,
+      deviceRoot: join(root, "device"),
+    });
+    try {
+      await run(assembly);
+    } finally {
+      await assembly.close();
+    }
+  } finally {
+    for (const [key, value] of markers)
+      if (value !== undefined) process.env[key] = value;
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+const listenerCounts = () =>
+  ["data", "end", "close", "error"].map((event) => input.listenerCount(event));
+
+test.each(["queued", "active"])(
+  "owner.policy cancels once while %s using the default terminal",
+  async (position) => {
+    await withAssembly(async (assembly) => {
+      const baseline = listenerCounts();
+      const blocker =
+        position === "queued" ? typedConfirmation("block.admit") : undefined;
+      const options = localCall(assembly);
+      const reachedTerminal = Promise.withResolvers<void>();
+      Object.defineProperty(input, "isTTY", {
+        get() {
+          if (position === "queued") reachedTerminal.resolve();
+          return true;
+        },
+      });
+      const stderr = Object.getOwnPropertyDescriptor(process.stderr, "isTTY");
+      Object.defineProperty(process.stderr, "isTTY", {
+        configurable: true,
+        value: true,
+      });
+      if (position === "active") afterPrompt = reachedTerminal.resolve;
+      const controller = new AbortController();
+      const settled = jest.fn();
+      const request = dispatch(
+        assembly.catalog,
+        "owner.policy",
+        { unattended: [] },
+        { ...options, signal: controller.signal },
+      );
+      void request.then(settled);
+      try {
+        expect(
+          await Promise.race([reachedTerminal.promise, request]),
+        ).toBeUndefined();
+        controller.abort();
+        expect(
+          await Promise.race([request, nextTurn("pending")]),
+        ).toMatchObject({
+          error: { code: "INVOCATION_CANCELLED" },
+        });
+        if (blocker) {
+          input.emit("data", "confirm block.admit\n");
+          await blocker;
+        }
+        input.emit("data", "confirm owner.policy\n");
+        await nextTurn();
+        expect(settled).toHaveBeenCalledTimes(1);
+        expect(listenerCounts()).toEqual(baseline);
+        expect(written.map(String).join("")).toContain(
+          position === "queued"
+            ? "confirm block.admit"
+            : "confirm owner.policy",
+        );
+        expect(written).toHaveLength(1);
+      } finally {
+        input.destroy();
+        await Promise.allSettled([request, blocker]);
+        if (stderr) Object.defineProperty(process.stderr, "isTTY", stderr);
+        else Reflect.deleteProperty(process.stderr, "isTTY");
+      }
+    });
+  },
+);
+
+test("a typed prompt write failure detaches its listeners exactly once", async () => {
+  const baseline = listenerCounts();
+  const pause = spyOn(input, "pause");
+  const fault = new Error("terminal write failed");
+  afterPrompt = () => {
+    throw fault;
+  };
+  await expect(typedConfirmation("owner.policy")).rejects.toThrow(fault);
+  expect(listenerCounts()).toEqual(baseline);
+  input.emit("data", "confirm owner.policy\n");
+  input.emit("end");
+  expect(pause).toHaveBeenCalledTimes(1);
+});
