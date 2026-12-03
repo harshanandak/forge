@@ -20,7 +20,11 @@ permission from the file. The launcher used for the check is the first name in
   lock and owned include. Either the marker or the include path is sufficient
   to refuse publication.
 - GitHub CLI's `hosts.yml`, Git's stored credentials, and the GitHub CLI token
-  environment variables. Findings print only paths and variable names.
+  environment variables.
+
+Findings use root labels and known relative paths, such as
+`[home]/.git-credentials`, or name the environment variable. They omit
+absolute roots and credential values.
 
 For a present clone, the launcher must report `ACCOUNT_UNBOUND` from
 `accounts check --json`. That check runs with an empty temporary home and device

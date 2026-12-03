@@ -27,6 +27,7 @@ const tokenNames = [
   "GITHUB_ENTERPRISE_TOKEN",
 ];
 const defaultManifest = "/etc/forge-sandbox/manifest.json";
+const gitConfigDiagnostic = "[git common dir]/config";
 const limit = 1024 * 1024;
 const namePattern = /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/;
 const versionPattern =
@@ -170,19 +171,23 @@ function inspectClone(manifest, homes, env, findings) {
   );
   const common = layout.stdout?.replace(/\n$/, "");
   if (layout.status !== 0 || !absolutePath(common)) {
-    findings.push({ kind: "git:UNINSPECTABLE", path: repo });
+    findings.push({ kind: "git:UNINSPECTABLE", path: "[checkout]" });
     return;
   }
 
   for (const file of accountPaths) {
     const path = join(common, file);
-    if (readPath(path)) findings.push({ kind: "forge:account-file", path });
+    if (readPath(path))
+      findings.push({
+        kind: "forge:account-file",
+        path: "[git common dir]/" + file,
+      });
   }
 
   const configPath = join(common, "config");
   const stat = readPath(configPath);
   if (!stat?.isFile()) {
-    findings.push({ kind: "git:UNINSPECTABLE", path: configPath });
+    findings.push({ kind: "git:UNINSPECTABLE", path: gitConfigDiagnostic });
     return;
   }
   const config = readText(configPath);
@@ -200,7 +205,7 @@ function inspectClone(manifest, homes, env, findings) {
     { ...git, input: config },
   );
   if ((include.status !== 0 && include.status !== 1) || include.error) {
-    findings.push({ kind: "git:UNINSPECTABLE", path: configPath });
+    findings.push({ kind: "git:UNINSPECTABLE", path: gitConfigDiagnostic });
     return;
   }
   const ownedPath = join(common, OWNED);
@@ -214,12 +219,12 @@ function inspectClone(manifest, homes, env, findings) {
       : resolve(common, path) === ownedPath,
   );
   if (config.includes(MARK) || ownsInclude) {
-    findings.push({ kind: "forge:account-include", path: configPath });
+    findings.push({ kind: "forge:account-include", path: gitConfigDiagnostic });
   }
 
   const code = accountGuard(manifest, env);
   if (code !== "ACCOUNT_UNBOUND")
-    findings.push({ kind: "guard:" + code, path: repo });
+    findings.push({ kind: "guard:" + code, path: "[checkout]" });
 }
 
 function seal(manifest) {
@@ -246,31 +251,49 @@ function seal(manifest) {
   const homes = [
     ...new Set([process.env.HOME, fields[5]].map((home) => resolve(home))),
   ];
-  const deviceRoots = homes.map((home) => join(home, ".forge"));
-  const configHomes = homes.map((home) => join(home, ".config"));
-  if (Object.hasOwn(process.env, "FORGE_DEVICE_ROOT"))
-    deviceRoots.push(resolve(process.env.FORGE_DEVICE_ROOT));
-  if (process.env.XDG_CONFIG_HOME)
-    configHomes.push(resolve(process.env.XDG_CONFIG_HOME));
-  const credentials = homes.map((home) => join(home, ".git-credentials"));
-  for (const config of configHomes) {
-    credentials.push(
-      join(config, "gh", "hosts.yml"),
-      join(config, "git", "credentials"),
+  const findings = [];
+  const inspected = new Set();
+  function checkPath(kind, actual, path) {
+    if (inspected.has(actual)) return;
+    inspected.add(actual);
+    if (readPath(actual)) findings.push({ kind, path });
+  }
+  function checkConfig(root, label) {
+    checkPath(
+      "credential:file",
+      join(root, "gh", "hosts.yml"),
+      label + "/gh/hosts.yml",
+    );
+    checkPath(
+      "credential:file",
+      join(root, "git", "credentials"),
+      label + "/git/credentials",
     );
   }
-  if (process.env.GH_CONFIG_DIR)
-    credentials.push(resolve(process.env.GH_CONFIG_DIR, "hosts.yml"));
-
-  const findings = [];
-  for (const [kind, paths] of [
-    ["forge:device-root", deviceRoots],
-    ["credential:file", credentials],
-  ]) {
-    for (const path of new Set(paths)) {
-      if (readPath(path)) findings.push({ kind, path });
-    }
+  for (const [index, home] of homes.entries()) {
+    const label = index === 0 ? "[home]" : "[manifest home]";
+    checkPath("forge:device-root", join(home, ".forge"), label + "/.forge");
+    checkPath(
+      "credential:file",
+      join(home, ".git-credentials"),
+      label + "/.git-credentials",
+    );
+    checkConfig(join(home, ".config"), label + "/.config");
   }
+  if (Object.hasOwn(process.env, "FORGE_DEVICE_ROOT"))
+    checkPath(
+      "forge:device-root",
+      resolve(process.env.FORGE_DEVICE_ROOT),
+      "[device root]",
+    );
+  if (process.env.XDG_CONFIG_HOME)
+    checkConfig(resolve(process.env.XDG_CONFIG_HOME), "[xdg config]");
+  if (process.env.GH_CONFIG_DIR)
+    checkPath(
+      "credential:file",
+      resolve(process.env.GH_CONFIG_DIR, "hosts.yml"),
+      "[gh config]/hosts.yml",
+    );
   for (const name of tokenNames) {
     if (Object.hasOwn(process.env, name))
       findings.push({ kind: "credential:env", path: name });
@@ -278,7 +301,7 @@ function seal(manifest) {
   try {
     inspectClone(manifest, homes, env, findings);
   } catch {
-    findings.push({ kind: "git:UNINSPECTABLE", path: manifest.repo.dir });
+    findings.push({ kind: "git:UNINSPECTABLE", path: "[checkout]" });
   }
   return findings.length === 0
     ? [0, { ok: true, sealed: true }]
@@ -307,7 +330,7 @@ function main(args) {
       {
         ok: false,
         code: "SANDBOX_STATE_PRESENT",
-        findings: [{ kind: "inspection:FAILED", path: manifest.repo.dir }],
+        findings: [{ kind: "inspection:FAILED", path: "[sandbox]" }],
       },
     ];
   }

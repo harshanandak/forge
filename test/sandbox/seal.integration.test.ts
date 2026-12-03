@@ -122,6 +122,7 @@ function fixture(clone = true) {
       encoding: "utf8",
     });
     expect(result.stdout + result.stderr).not.toContain(marker);
+    expect(result.stdout + result.stderr).not.toContain(dir);
     expect(result.stderr).toBe("");
     return {
       status: result.status,
@@ -171,7 +172,9 @@ linux(
     const before = snapshot(common);
 
     const findings = refused(seal());
-    expect(findings.map(({ path }) => path)).toContain(config);
+    expect(findings.map(({ path }) => path)).toContain(
+      "[git common dir]/config",
+    );
     expect(findings.map(({ kind }) => kind)).toContain(
       "guard:ACCOUNT_INTEGRITY",
     );
@@ -199,7 +202,12 @@ linux(
     writeFileSync(lock, "");
 
     const paths = refused(seal()).map(({ path }) => path);
-    for (const path of [config, owned, applied, lock])
+    for (const path of [
+      "[git common dir]/config",
+      "[git common dir]/forge/accounts.gitconfig",
+      "[git common dir]/forge/accounts.applied.json",
+      "[git common dir]/forge/accounts.apply.lock",
+    ])
       expect(paths).toContain(path);
   },
 );
@@ -213,7 +221,9 @@ linux(
       config,
       '[includeIf "onbranch:unused"]\n\tpath = "./forge/accounts.gitconfig"\n',
     );
-    expect(refused(seal()).map(({ path }) => path)).toContain(config);
+    expect(refused(seal()).map(({ path }) => path)).toContain(
+      "[git common dir]/config",
+    );
   },
 );
 
@@ -227,8 +237,8 @@ linux("seal refuses Forge device state with a clean clone", () => {
   const paths = refused(seal({ FORGE_DEVICE_ROOT: device })).map(
     ({ path }) => path,
   );
-  expect(paths).toContain(forge);
-  expect(paths).toContain(device);
+  expect(paths).toContain("[home]/.forge");
+  expect(paths).toContain("[device root]");
 });
 
 linux("seal inspects the manifest user's home apart from HOME", () => {
@@ -244,7 +254,7 @@ linux("seal inspects the manifest user's home apart from HOME", () => {
   const paths = refused(seal({ PATH: bin + ":" + process.env.PATH })).map(
     ({ path }) => path,
   );
-  expect(paths).toContain(forge);
+  expect(paths).toContain("[manifest home]/.forge");
 });
 
 linux(
@@ -278,10 +288,10 @@ linux(
     );
     const paths = findings.map(({ path }) => path);
     for (const path of [
-      defaultHosts,
-      overrideHosts,
-      credentials,
-      xdgCredentials,
+      "[home]/.config/gh/hosts.yml",
+      "[gh config]/hosts.yml",
+      "[home]/.git-credentials",
+      "[xdg config]/git/credentials",
       ...tokenNames,
     ])
       expect(paths).toContain(path);
