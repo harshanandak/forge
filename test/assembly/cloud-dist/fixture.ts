@@ -210,7 +210,10 @@ export interface CloudRig {
     input: object,
   ): Promise<{ envelope: ResultEnvelope; stdout: string; stderr: string }>;
   /** The project holds only what the test put there, and no token is anywhere outside the credential store. */
-  expectUntouched(out: { stdout: string; stderr: string }): void;
+  expectUntouched(
+    out: { stdout: string; stderr: string },
+    afterLogin?: true,
+  ): void;
   profile(): (string | null)[];
   close(): Promise<void>;
 }
@@ -345,6 +348,8 @@ export async function cloudRig(
         .sort()
         .map((path) => [path, readFileSync(path).toString("hex")]);
     const beforeDevice = attachment ? deviceBytes() : [];
+    const authorityPath = join(s.root, ".forge", "authority.lock");
+    let authorityIdentity: { dev: number; ino: number } | undefined;
     const env = {
       ...base,
       HOME: s.home,
@@ -401,11 +406,18 @@ export async function cloudRig(
       },
       mcp: (name, input) =>
         mcpCall([...preload, bin, "--mcp"], s.root, env, name, input),
-      expectUntouched(out) {
+      expectUntouched(out, afterLogin) {
+        if (afterLogin || authorityIdentity) {
+          const { dev, ino, size } = statSync(authorityPath);
+          expect(size).toBe(0);
+          authorityIdentity ??= { dev, ino };
+          expect({ dev, ino }).toEqual(authorityIdentity);
+        }
         expect(existsSync(marker)).toBe(false);
         if (attachment) expect(deviceBytes()).toEqual(beforeDevice);
         // The local store is .forge/state.sqlite, its journal files and its re-init folders: none may exist.
         expect(readdirSync(join(s.root, ".forge")).sort()).toEqual([
+          ...(authorityIdentity ? ["authority.lock"] : []),
           "cloud.json",
           "config.yaml",
           "project.json",
