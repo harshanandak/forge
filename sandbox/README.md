@@ -10,3 +10,11 @@ writable only by its owner.
 The manifest declares `skeletonDir`, an absolute path to the image's trusted
 shell skeleton. Its `forge.integrity` field encodes a 64-byte SHA-512 digest
 as canonical base64 with the `sha512-` prefix.
+
+In both homes, each permitted regular shell file must match the trusted
+skeleton byte for byte. Keep the skeleton outside both homes in a directory
+owned by root or the seal operator. An absent or unsafe skeleton refuses.
+
+The state scan requires the checkout in image mode and detects saved approvals,
+identity variables, and relocated GitHub CLI or XDG state. Diagnostics use
+fixed location labels and counts. Place image-time checkouts outside the homes.

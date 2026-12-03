@@ -84,7 +84,7 @@ function matches(value: unknown, rule: Rule): boolean {
 }
 
 linux(
-  "the schema and loader enforce closed manifest fields and valid digests",
+  "the schema and loader enforce closed manifest fields",
   () => {
     const box = fixture();
     const m = box.manifest;
@@ -104,22 +104,6 @@ linux(
       { ...m, forge: null },
       { ...m, forge: { ...m.forge, extra: marker } },
       { ...m, forge: { ...m.forge, version: "latest" } },
-      { ...m, forge: { ...m.forge, integrity: "sha256-test" } },
-      { ...m, forge: { ...m.forge, integrity: "sha512-!" } },
-      {
-        ...m,
-        forge: {
-          ...m.forge,
-          integrity: "sha512-" + Buffer.alloc(63).toString("base64"),
-        },
-      },
-      {
-        ...m,
-        forge: {
-          ...m.forge,
-          integrity: m.forge.integrity.slice(0, -3) + "B==",
-        },
-      },
       { ...m, launcher: [] },
       { ...m, launcher: { ...m.launcher, extra: marker } },
       { ...m, launcher: { ...m.launcher, prefix: "relative" } },
@@ -150,6 +134,25 @@ linux(
 );
 
 linux(
+  "manifest integrity is a canonical SHA-512 digest in the schema and loader",
+  () => {
+    const box = fixture();
+    const m = box.manifest;
+    for (const integrity of [
+      "sha256-test",
+      "sha512-!",
+      "sha512-" + Buffer.alloc(63).toString("base64"),
+      m.forge.integrity.slice(0, -3) + "B==",
+    ]) {
+      const invalid = { ...m, forge: { ...m.forge, integrity } };
+      writeFileSync(box.manifestPath, JSON.stringify(invalid));
+      expect([check(box), matches(invalid, schema)]).toEqual([false, false]);
+    }
+  },
+  30_000,
+);
+
+linux(
   "manifest JSON and UTF-8 failures keep paths and values out of diagnostics",
   () => {
     const box = fixture();
@@ -167,6 +170,9 @@ linux(
     encoded[encoded.indexOf(126)] = 255;
     writeFileSync(box.manifestPath, encoded);
     expect(check(box)).toBe(false);
+    const replacement =
+      "globalThis.TextDecoder = class extends TextDecoder { constructor(label) { super(label, { fatal: false }); } };";
+    expect(check(box, box.manifestPath, replacement)).toBe(true);
   },
   30_000,
 );

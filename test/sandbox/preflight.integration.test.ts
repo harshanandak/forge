@@ -1,0 +1,166 @@
+import { afterEach, expect, test } from "bun:test";
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
+import { cleanFixtures, fixture, marker, sandboxUrl } from "./fixture.ts";
+
+const linux = test.skipIf(process.platform !== "linux");
+afterEach(cleanFixtures);
+
+const script =
+  'import {loadManifest} from "' +
+  sandboxUrl +
+  'manifest.mjs"; import {scanState} from "' +
+  sandboxUrl +
+  'preflight.mjs"; const findings=[]; scanState(loadManifest(process.argv[1]), process.env, findings, process.argv[2]);' +
+  "console.log(JSON.stringify(findings));";
+
+function scan(
+  box: ReturnType<typeof fixture>,
+  env: Record<string, string> = {},
+) {
+  const result = box.runNode(
+    [
+      "--input-type=module",
+      "-e",
+      script,
+      box.manifestPath,
+      join(box.dir, "runtime"),
+    ],
+    env,
+  );
+  expect(result.status).toBe(0);
+  expect(result.stderr).toBe("");
+  expect(result.stdout).not.toContain(box.dir);
+  expect(result.stdout).not.toContain(marker);
+  return JSON.parse(result.stdout) as unknown;
+}
+
+const state = (path: string) => ({ kind: "sandbox:state", path, count: 1 });
+
+linux(
+  "image mode requires the checkout while boot mode allows it to be absent",
+  () => {
+    const box = fixture();
+    expect(scan(box)).toEqual([]);
+    box.manifest.repo.cloneAt = "image";
+    writeFileSync(box.manifestPath, JSON.stringify(box.manifest));
+    expect(scan(box)).toEqual([
+      { kind: "sandbox:checkout", path: "[checkout]", count: 1 },
+    ]);
+    mkdirSync(box.repo);
+    expect(scan(box)).toEqual([]);
+  },
+  30_000,
+);
+
+for (const file of [".env", ".env.local", ".forge-sandbox"]) {
+  linux(
+    "preflight detects checkout state " + file,
+    () => {
+      const box = fixture();
+      mkdirSync(box.repo);
+      symlinkSync("missing-target", join(box.repo, file));
+      expect(scan(box)).toEqual([state("[checkout]/" + file)]);
+    },
+    30_000,
+  );
+}
+
+linux(
+  "preflight detects only the supplied system runtime path in the fixture",
+  () => {
+    const box = fixture();
+    expect(scan(box)).toEqual([]);
+    mkdirSync(join(box.dir, "runtime"));
+    expect(scan(box)).toEqual([state("[system sandbox]/runtime")]);
+  },
+  30_000,
+);
+
+linux(
+  "preflight detects both approval paths and the relocated device root",
+  () => {
+    const box = fixture();
+    writeFileSync(box.manifest.account.approvalFile, marker);
+    expect(scan(box)).toEqual([state("[approval file]")]);
+    const file = join(box.dir, "override.json");
+    writeFileSync(file, marker);
+    expect(scan(box, { FORGE_SANDBOX_APPROVAL_FILE: file })).toEqual([
+      state("[approval file]"),
+      state("[approval override]"),
+    ]);
+    const device = join(box.dir, "device");
+    mkdirSync(device);
+    expect(
+      scan(box, { FORGE_DEVICE_ROOT: box.dir + "/missing/../device" }),
+    ).toEqual([state("[approval file]"), state("[device root]")]);
+  },
+  30_000,
+);
+
+for (const [name, path] of [
+  ["GH_CONFIG_DIR", "[gh config]"],
+  ["XDG_CONFIG_HOME", "[xdg config]"],
+  ["XDG_DATA_HOME", "[xdg data]"],
+  ["XDG_STATE_HOME", "[xdg state]"],
+  ["XDG_CACHE_HOME", "[xdg cache]"],
+] as const) {
+  linux(
+    "preflight counts saved entries under " + name,
+    () => {
+      const box = fixture();
+      expect(scan(box, { [name]: "missing" })).toEqual([]);
+      const outside = fixture();
+      const external = "../" + basename(outside.dir) + "/saved";
+      const folder = join(outside.dir, "saved");
+      mkdirSync(folder);
+      writeFileSync(join(folder, marker), marker);
+      writeFileSync(join(folder, "café"), marker);
+      const expected = [{ kind: "sandbox:state", path, count: 2 }];
+      expect(scan(box, { [name]: external + "/missing/.." })).toEqual(expected);
+      symlinkSync(folder, join(box.dir, "alias"));
+      expect(scan(box, { [name]: "alias" })).toEqual(expected);
+    },
+    30_000,
+  );
+}
+
+linux(
+  "preflight detects each credential and identity variable without exposing names or values",
+  () => {
+    const box = fixture();
+    for (const name of [
+      "GH_TOKEN",
+      "GITHUB_TOKEN",
+      "GH_ENTERPRISE_TOKEN",
+      "GITHUB_ENTERPRISE_TOKEN",
+      "FORGE_DEVICE_ID",
+      "GIT_AUTHOR_NAME",
+      "GIT_AUTHOR_EMAIL",
+      "GIT_AUTHOR_DATE",
+      "GIT_COMMITTER_NAME",
+      "GIT_COMMITTER_EMAIL",
+      "GIT_COMMITTER_DATE",
+      "GIT_CONFIG",
+      "GIT_CONFIG_COUNT",
+      "GIT_CONFIG_PARAMETERS",
+      "GIT_CONFIG_SYSTEM",
+      "GIT_CONFIG_GLOBAL",
+      "GIT_CONFIG_KEY_0",
+      "GIT_CONFIG_VALUE_0",
+      "GIT_ASKPASS",
+      "GIT_SSH",
+      "GIT_SSH_COMMAND",
+      "GIT_PROXY_COMMAND",
+      "GIT_AUTHOR_" + marker,
+    ])
+      expect(scan(box, { [name]: marker })).toEqual([
+        { kind: "sandbox:environment", path: "[environment]", count: 1 },
+      ]);
+    expect(scan(box, { GH_TOKEN: "", FORGE_DEVICE_ID: "" })).toEqual([]);
+    expect(scan(box, { GH_TOKEN: marker, GITHUB_TOKEN: marker })).toEqual([
+      { kind: "sandbox:environment", path: "[environment]", count: 2 },
+    ]);
+  },
+  30_000,
+);
