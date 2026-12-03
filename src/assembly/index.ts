@@ -3517,22 +3517,23 @@ function terminalPrompt<T>(read: () => Promise<T>): Promise<T> {
 export function readAttendedCode(
   ask: string,
   code: string,
-  signal?: AbortSignal,
+  signal: AbortSignal = new AbortController().signal,
 ): Promise<string | undefined> {
-  const expiry = AbortSignal.timeout(ATTENDED_CODE_LIFETIME_MS);
-  const promptSignal = signal ? AbortSignal.any([signal, expiry]) : expiry;
-  return terminalPrompt(() => {
-    if (promptSignal.aborted) return Promise.resolve(undefined);
+  const expiry = new AbortController();
+  const promptSignal = AbortSignal.any([signal, expiry.signal]);
+  const timer = setTimeout(() => expiry.abort(), ATTENDED_CODE_LIFETIME_MS);
+  timer.unref();
+  return terminalPrompt(async () => {
+    if (promptSignal.aborted) return;
     const stdin = process.stdin;
     stdin.pause();
     if (stdin.readableLength > 0) stdin.read(stdin.readableLength);
-    if (stdin.isTTY && !discardTerminalInput())
-      return Promise.resolve(undefined);
-    return terminalReply(
+    if (stdin.isTTY && !discardTerminalInput()) return;
+    return await terminalReply(
       `${ask}\nOwner confirmation: type "${code}" and press Enter: `,
       promptSignal,
-    );
-  });
+    ).finally(() => expiry.abort());
+  }).finally(() => clearTimeout(timer));
 }
 function terminalReply(
   prompt: string,

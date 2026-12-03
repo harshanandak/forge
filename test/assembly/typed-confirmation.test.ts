@@ -75,15 +75,66 @@ test("an accepted attended code cannot be replayed into the next prompt", async 
   );
 }, 30_000);
 
+test.each(["success", "wrong", "eof", "close", "abort", "throw"])(
+  "attended prompt disposes its unrefed timer on %s",
+  async (exit) => {
+    const schedule = spyOn(globalThis, "setTimeout");
+    const cancel = spyOn(globalThis, "clearTimeout");
+    const controller = new AbortController();
+    afterPrompt = () => {
+      switch (exit) {
+        case "success":
+          input.end("fixture\n");
+          break;
+        case "wrong":
+          input.end("wrong\n");
+          break;
+        case "eof":
+          input.end();
+          break;
+        case "close":
+          input.destroy();
+          break;
+        case "abort":
+          queueMicrotask(() => controller.abort());
+          break;
+        case "throw":
+          throw new Error("terminal write failed");
+      }
+    };
+    try {
+      const result = readAttendedCode(
+        "Enable sharing?",
+        "fixture",
+        controller.signal,
+      );
+      const index = schedule.mock.calls.findIndex(([, ms]) => ms === 60_000);
+      const timer = schedule.mock.results[index]?.value as
+        ReturnType<typeof setTimeout> | undefined;
+      const referenced = timer?.hasRef();
+      if (exit === "throw")
+        await expect(result).rejects.toThrow("terminal write failed");
+      else await result;
+      expect(index).toBeGreaterThanOrEqual(0);
+      expect(referenced).toBe(false);
+      expect(cancel).toHaveBeenCalledWith(timer);
+      for (const event of ["data", "end", "close", "error"])
+        expect(input.listenerCount(event)).toBe(0);
+    } finally {
+      schedule.mockRestore();
+      cancel.mockRestore();
+    }
+  },
+);
+
 test("challenge expiry closes the prompt and removes terminal listeners", async () => {
-  const expiry = new AbortController();
-  const timeout = spyOn(AbortSignal, "timeout").mockReturnValue(expiry.signal);
-  afterPrompt = () => queueMicrotask(() => expiry.abort());
+  const timeout = spyOn(globalThis, "setTimeout");
+  afterPrompt = () => queueMicrotask(() => timeout.mock.calls[0]?.[0]());
   try {
     expect(await codeConfirmation("Enable sharing?", readAttendedCode)).toBe(
       false,
     );
-    expect(timeout).toHaveBeenCalledWith(60_000);
+    expect(timeout.mock.calls[0]?.[1]).toBe(60_000);
     for (const event of ["data", "end", "close", "error"])
       expect(input.listenerCount(event)).toBe(0);
   } finally {
