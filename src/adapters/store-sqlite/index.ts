@@ -707,7 +707,7 @@ export function createSqliteStore(
               "Store changed after inspection; reopen required",
             );
           if (expectedIdentity.size === 0n || current.size === 0n)
-            throw new Error(
+            throw new StoreRestoringError(
               "Existing store is empty; explicit initialization required",
             );
           return pinned;
