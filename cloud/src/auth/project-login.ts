@@ -63,7 +63,7 @@ export function loginConfigGap(env: LoginEnv): string | undefined {
 }
 
 /** The secret's bytes, or undefined when it is not base64url of at least 32 bytes. */
-function secretBytes(secret: string): Uint8Array | undefined {
+function secretBytes(secret: string): Uint8Array<ArrayBuffer> | undefined {
   try {
     const raw = Uint8Array.from(
       atob(secret.replaceAll("-", "+").replaceAll("_", "/")),
