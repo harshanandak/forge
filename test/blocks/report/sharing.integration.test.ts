@@ -547,6 +547,27 @@ test("attended consent records its audit binding and allows relayed revocation",
   });
 });
 
+test("a correct code after expiry leaves sharing off and records no approval", async () => {
+  const clock = spyOn(performance, "now").mockReturnValue(0);
+  using f = reportFixture(undefined, (_ask, code) => {
+    clock.mockReturnValue(60_001);
+    return Promise.resolve(code);
+  });
+  try {
+    await f.withAssembly(async ({ cli }) => {
+      const reply = await person(() => cli(["report", "share", "on"]));
+      expect(reply.envelope).toMatchObject({
+        ok: false,
+        error: { code: "APPROVAL_REQUIRED" },
+      });
+      expect(existsSync(join(f.device, "trust.sqlite"))).toBe(false);
+      expect(await rows(f)).toEqual([]);
+    });
+  } finally {
+    clock.mockRestore();
+  }
+});
+
 test("agent-marked terminals and invalid answers never enable sharing", async () => {
   const different = (code: string) =>
     (code[0] === "0" ? "1" : "0") + code.slice(1);

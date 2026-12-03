@@ -149,6 +149,7 @@ import {
 import { LocalState } from "./state.ts";
 import {
   ApprovalRequired,
+  ATTENDED_CODE_LIFETIME_MS,
   agentSession,
   attendedTerminal,
   codeConfirmation,
@@ -3518,7 +3519,10 @@ export function readAttendedCode(
   code: string,
   signal?: AbortSignal,
 ): Promise<string | undefined> {
+  const expiry = AbortSignal.timeout(ATTENDED_CODE_LIFETIME_MS);
+  const promptSignal = signal ? AbortSignal.any([signal, expiry]) : expiry;
   return terminalPrompt(() => {
+    if (promptSignal.aborted) return Promise.resolve(undefined);
     const stdin = process.stdin;
     stdin.pause();
     if (stdin.readableLength > 0) stdin.read(stdin.readableLength);
@@ -3526,7 +3530,7 @@ export function readAttendedCode(
       return Promise.resolve(undefined);
     return terminalReply(
       `${ask}\nOwner confirmation: type "${code}" and press Enter: `,
-      signal,
+      promptSignal,
     );
   });
 }

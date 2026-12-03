@@ -1,10 +1,19 @@
-import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import {
+  afterEach,
+  beforeEach,
+  expect,
+  setDefaultTimeout,
+  spyOn,
+  test,
+} from "bun:test";
 import { PassThrough } from "node:stream";
 import {
   readAttendedCode,
   typedConfirmation,
 } from "../../src/assembly/index.ts";
 import { codeConfirmation } from "../../src/assembly/approval.ts";
+
+setDefaultTimeout(30_000);
 
 const original = Object.getOwnPropertyDescriptor(process, "stdin")!;
 let input: PassThrough;
@@ -52,6 +61,36 @@ test.each(["eof", "close", "partial"])(
     expect(confirmed).toBe(false);
   },
 );
+test("an accepted attended code cannot be replayed into the next prompt", async () => {
+  let previous = "";
+  const first = await codeConfirmation("Enable sharing?", (ask, code) => {
+    previous = code;
+    afterPrompt = () => input.write(`${code}\n`);
+    return readAttendedCode(ask, code);
+  });
+  expect(first).toBe(true);
+  afterPrompt = () => input.end(`${previous}\n`);
+  expect(await codeConfirmation("Enable sharing?", readAttendedCode)).toBe(
+    false,
+  );
+}, 30_000);
+
+test("challenge expiry closes the prompt and removes terminal listeners", async () => {
+  const expiry = new AbortController();
+  const timeout = spyOn(AbortSignal, "timeout").mockReturnValue(expiry.signal);
+  afterPrompt = () => queueMicrotask(() => expiry.abort());
+  try {
+    expect(await codeConfirmation("Enable sharing?", readAttendedCode)).toBe(
+      false,
+    );
+    expect(timeout).toHaveBeenCalledWith(60_000);
+    for (const event of ["data", "end", "close", "error"])
+      expect(input.listenerCount(event)).toBe(0);
+  } finally {
+    timeout.mockRestore();
+  }
+});
+
 afterEach(() => {
   restoreOutput();
   input.destroy();

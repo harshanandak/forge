@@ -247,6 +247,7 @@ export function attendedTerminal(
   return stdinTTY && stderrTTY && !agentSession(env);
 }
 const CODE_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+export const ATTENDED_CODE_LIFETIME_MS = 60_000;
 export async function codeConfirmation(
   ask: string,
   read: (ask: string, code: string) => Promise<string | undefined>,
@@ -255,8 +256,10 @@ export async function codeConfirmation(
     CODE_ALPHABET.charAt(randomInt(CODE_ALPHABET.length)),
   ).join("");
   const code = `${chars.slice(0, 4)}-${chars.slice(4)}`;
+  const deadline = performance.now() + ATTENDED_CODE_LIFETIME_MS;
   const answer = await read(escapeDisplayText(ask), code);
   return (
+    performance.now() < deadline &&
     answer !== undefined &&
     answer.length === code.length &&
     /^[0-9A-Za-z]{4}-[0-9A-Za-z]{4}$/u.test(answer) &&
