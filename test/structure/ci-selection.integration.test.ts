@@ -242,3 +242,62 @@ test("an unchanged inherited compiler config prevents narrowing an owned source 
     expect(result.reasons).toContain("dependency-inventory-uncertain");
   });
 }, 10_000);
+
+const script = "templates/delivery/task.mjs";
+const childCaller = "test/blocks/accounts/child.test.ts";
+
+test("a changed Node script selects callers of spawnSync, execFile, and fork", async () => {
+  await withRepo(async ({ write, commit, manifest }) => {
+    const callers = {
+      "test/blocks/accounts/spawn.test.ts": [
+        'import { spawnSync as run } from "node:child_process";',
+        'run("node", ["./templates/delivery/task.mjs", "argument"]);',
+      ],
+      "test/blocks/agent/exec.test.ts": [
+        'import * as child from "child_process";',
+        'child.execFile(process.execPath, ["templates/delivery/task.mjs"], () => {});',
+      ],
+      "test/blocks/report/fork.test.ts": [
+        'import { fork } from "node:child_process";',
+        'fork("./task.mjs", { cwd: "templates/delivery" });',
+      ],
+    };
+    for (const [path, lines] of Object.entries(callers))
+      write(path, lines.join("\n"));
+    write(script, "export const value = 1;");
+    const base = commit("seed subprocess callers");
+    write(script, "export const value = 2;");
+    const result = await manifest(base, commit("change the launched script"));
+    expect(
+      result.tests,
+      "include the tests that launch the changed script",
+    ).toEqual([...assembly, ...Object.keys(callers)].sort());
+    expect(result.linuxMode).toBe("affected");
+  });
+}, 10_000);
+
+test.each([
+  'const executable = "node"; run(executable, ["templates/delivery/task.mjs"]);',
+  'const entry = "templates/delivery/task.mjs"; run("node", [entry]);',
+  'const args = ["templates/delivery/task.mjs"]; run("node", args);',
+  'const launch = run; launch("node", ["templates/delivery/task.mjs"]);',
+  'const options = {}; run("node", ["templates/delivery/task.mjs"], options);',
+])(
+  "an uncertain subprocess keeps full discovery: %s",
+  async (invocation) => {
+    await withRepo(async ({ write, commit, manifest }) => {
+      write(
+        childCaller,
+        'import { spawnSync as run } from "node:child_process";\n' + invocation,
+      );
+      write(script, "export const value = 1;");
+      const base = commit("seed an uncertain subprocess call");
+      write(script, "export const value = 2;");
+      const result = await manifest(base, commit("change the launched script"));
+      expect(result.linuxMode).toBe("all");
+      expect(result.reasons).toContain("dependency-inventory-uncertain");
+      expect(result.tests).toContain(childCaller);
+    });
+  },
+  10_000,
+);
