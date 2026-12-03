@@ -1,0 +1,145 @@
+import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
+import * as fs from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { windowsPrivateFiles } from "../../../src/adapters/process/windows-acl.ts";
+import { privateFileGuard } from "../../../src/adapters/store-sqlite/private-files.ts";
+import { prepareWindowsDevicePath } from "../../../src/adapters/store-sqlite/windows-device-path.ts";
+
+setDefaultTimeout(30_000);
+
+const modulePath = fileURLToPath(
+  new URL("../../../src/adapters/fs/private-create.ts", import.meta.url),
+);
+const active = test.skipIf(!["linux", "win32"].includes(process.platform));
+const roots: string[] = [];
+const first = Buffer.from([1, 2, 3]);
+const other = Buffer.from([4, 5, 6]);
+type Create =
+  typeof import("../../../src/adapters/fs/private-create.ts").createPrivateExclusive;
+
+afterEach(() => {
+  for (const root of roots.splice(0))
+    fs.rmSync(root, { force: true, recursive: true });
+});
+
+function fixture() {
+  const { createPrivateExclusive } = require(modulePath) as {
+    createPrivateExclusive: Create;
+  };
+  const root = fs.mkdtempSync(
+    join(fs.realpathSync(tmpdir()), "private-create-"),
+  );
+  roots.push(root);
+  const path = join(root, "leaf");
+  const security =
+    process.platform === "win32"
+      ? privateFileGuard(windowsPrivateFiles(), { requireOwner: true })
+      : undefined;
+  security?.directory(root, true);
+  const create = (data = first) =>
+    createPrivateExclusive(
+      path,
+      data,
+      security && {
+        admit: (parent) => {
+          const held = prepareWindowsDevicePath(parent, security, true);
+          return { path: held.root, close: held.close };
+        },
+        directory: (staging) => security.directory(staging, true),
+        file: security.file,
+      },
+    );
+  return { root, path, create, security };
+}
+
+active(
+  "creates owner-only under umask 022 and releases the rollback pin",
+  () => {
+    const { root, path, create, security } = fixture();
+    const windows = process.platform === "win32";
+    const previous = windows ? undefined : process.umask(0o022);
+    const created = (() => {
+      try {
+        return create();
+      } finally {
+        if (previous !== undefined) process.umask(previous);
+      }
+    })();
+    created.release();
+    created.rollback();
+    if (windows) security!.file(path);
+    else expect(fs.statSync(path).mode & 0o7777).toBe(0o600);
+    expect(fs.readFileSync(path).equals(first)).toBe(true);
+    expect(fs.readdirSync(root)).toEqual(["leaf"]);
+  },
+);
+
+test.skipIf(process.platform !== "linux")(
+  "verifies and restores owner permissions under umask 777",
+  () => {
+    const { path, create } = fixture();
+    const previous = process.umask(0o777);
+    try {
+      create().release();
+    } finally {
+      process.umask(previous);
+    }
+    expect(fs.statSync(path).mode & 0o7777).toBe(0o600);
+  },
+);
+
+active("refuses an existing target and preserves its bytes", () => {
+  const { root, path, create } = fixture();
+  create().release();
+  expect(() => create(other)).toThrow("Private file");
+  expect(fs.readFileSync(path).equals(first)).toBe(true);
+  expect(fs.readdirSync(root)).toEqual(["leaf"]);
+});
+
+test.skipIf(process.platform !== "linux")(
+  "refuses a dangling symlink and leaves its referent absent",
+  () => {
+    const { root, path, create } = fixture();
+    const missing = join(root, "missing");
+    fs.symlinkSync(missing, path);
+    expect(() => create()).toThrow("Private file");
+    expect(fs.lstatSync(path).isSymbolicLink()).toBe(true);
+    expect(fs.existsSync(missing)).toBe(false);
+  },
+);
+
+active("rolls back after the caller's hash commit fails", async () => {
+  const { root, path, create } = fixture();
+  const commitHash = async () => {
+    expect(fs.readFileSync(path).equals(first)).toBe(true);
+    throw new Error("hash commit failed");
+  };
+  const created = create();
+  try {
+    await commitHash();
+  } catch (error) {
+    created.rollback();
+    expect(error).toEqual(new Error("hash commit failed"));
+  } finally {
+    created.release();
+  }
+  expect(fs.readdirSync(root)).toEqual([]);
+});
+
+active("refuses rollback after a name is replaced with identical bytes", () => {
+  const { root, path, create } = fixture();
+  const created = create();
+  try {
+    fs.unlinkSync(path);
+    fs.writeFileSync(path, first, { mode: 0o600 });
+    const { dev, ino } = fs.lstatSync(path, { bigint: true });
+    expect(() => created.rollback()).toThrow("Private file");
+    expect(fs.lstatSync(path, { bigint: true })).toMatchObject({ dev, ino });
+    expect(fs.readFileSync(path).equals(first)).toBe(true);
+    expect(fs.readdirSync(root)).toEqual(["leaf"]);
+  } finally {
+    created.release();
+  }
+});
