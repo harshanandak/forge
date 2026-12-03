@@ -10,7 +10,7 @@ import { runBunProcessTree } from "./bun-process-tree.ts";
 const useBun =
   process.platform !== "win32" && process.versions.bun !== undefined;
 
-type Kill = (pid: number, signal: NodeJS.Signals | 0) => void;
+type Kill = (pid: number, signal: NodeJS.Signals | 0) => boolean | void;
 type KillState = "present" | "gone" | "refused" | "failed";
 
 /** The time source the stop sequence paces itself by; tests pass one they advance themselves. */
@@ -60,7 +60,12 @@ export async function endProcessGroup(
     state = signalGroup(kill, pid, 0);
   }
   if (state === "gone") return true;
-  state = immediateKill?.() ?? signalGroup(kill, pid, "SIGKILL");
+  const immediate = immediateKill?.();
+  if (immediate === "refused") {
+    await within(reaped, deadline - clock.now());
+    return signalGroup(kill, pid, 0) === "gone";
+  }
+  state = immediate ?? signalGroup(kill, pid, "SIGKILL");
   const groupGone = () =>
     immediateKill?.() === "present" && signalGroup(kill, pid, 0) === "gone";
   // A member forking while the first SIGKILL lands can publish a child that misses it, so the
@@ -96,10 +101,9 @@ function signalGroup(
   signal: NodeJS.Signals | 0,
 ): KillState {
   try {
-    kill(-pid, signal);
-    return "present";
+    return kill(-pid, signal) === false ? "failed" : "present";
   } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
+    const code = (error as NodeJS.ErrnoException | null | undefined)?.code;
     return code === "ESRCH" ? "gone" : code === "EPERM" ? "refused" : "failed";
   }
 }
@@ -120,7 +124,7 @@ export function watchGroupAbort(
       pid,
       "SIGKILL",
     );
-    if (result === "present" || result === "gone") state = result;
+    state = result;
   };
   signal?.addEventListener("abort", stop, { once: true });
   if (signal?.aborted) stop();
@@ -246,19 +250,19 @@ export function runProcessTree(
             cleanupRemaining(supervision, supervision.drainTimeoutMs),
           );
       }
+      child.stdin?.destroy();
       child.stdout?.destroy();
       child.stderr?.destroy();
-      if (
-        !confirmed ||
-        (pid !== undefined &&
-          child.exitCode === null &&
-          child.signalCode === null)
-      )
+      const leaderExited = child.exitCode !== null || child.signalCode !== null;
+      if (!confirmed || (pid !== undefined && !leaderExited)) {
+        child.unref();
         failure = new ProcessSpawnError(
           "TREE_KILL_FAILED",
           "The process tree could not be confirmed stopped",
           failure,
+          { pid, groupConfirmed: confirmed, leaderExited },
         );
+      }
       if (failure !== undefined) return rejectRun(failure);
       resolveRun({
         exitCode: interrupted ? null : child.exitCode,

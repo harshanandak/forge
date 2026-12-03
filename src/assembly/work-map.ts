@@ -15,9 +15,22 @@ const maxMessage = 2000;
 const maxIssueId = 200;
 const incompleteCode = "WORK_FILE_MAP_INCOMPLETE";
 
+const incompletePrefix = "File overlap map incomplete (";
+const incompleteSuffix = "). Some overlap may be missing.";
 const incomplete = (reason: string): Warning => ({
   code: incompleteCode,
-  message: `File overlap map incomplete (${reason}). Some overlap may be missing.`,
+  message:
+    incompletePrefix +
+    clipped(
+      reason,
+      maxMessage - incompletePrefix.length - incompleteSuffix.length,
+    ) +
+    incompleteSuffix,
+});
+
+export const unavailableMap = (reason: string): Scan => ({
+  warnings: [incomplete(reason)],
+  omitted: 0,
 });
 
 function clipped(text: string, limit: number): string {
@@ -82,10 +95,15 @@ function warningTail(
   return ` overlaps ${who} (${evidence}). Finish ${first} first, then start ${second}.`;
 }
 
-function scanWarnings(snapshot: Snapshot, branchFor?: Branch): Scan {
+function scanWarnings(
+  snapshot: Snapshot,
+  branchFor?: Branch,
+  extraReason?: string,
+): Scan {
   const warnings: Warning[] = [];
   let omitted = 0;
   const reasons = new Set<string>(snapshot.reasons.map(({ kind }) => kind));
+  if (extraReason) reasons.add(extraReason);
   const candidate = snapshot.candidate;
   const left = candidate && normalizeFileDeclarations(candidate);
   if (!candidate || !left?.ok) {
@@ -161,12 +179,36 @@ export function appendWorkMapWarnings(
   scan: Scan,
 ): Warning[] {
   const all = [...existing, ...scan.warnings];
-  if (!scan.omitted && all.length <= maxWarnings) return all;
-  const prioritized = all.filter(({ code }) => code === incompleteCode);
-  const rest = all.filter(({ code }) => code !== incompleteCode);
-  const omitted = scan.omitted + all.length - (maxWarnings - 1);
+  const reasons = new Set<string>();
+  const first = all.findIndex(({ code }) => code === incompleteCode);
+  const rest = all.filter(({ code, message }) => {
+    if (code !== incompleteCode) return true;
+    const canonical =
+      message.startsWith(incompletePrefix) &&
+      message.endsWith(incompleteSuffix);
+    const text = canonical
+      ? message.slice(incompletePrefix.length, -incompleteSuffix.length)
+      : message;
+    for (const reason of text.split(", ")) reasons.add(reason);
+    return false;
+  });
+  const prioritized = reasons.size ? [incomplete([...reasons].join(", "))] : [];
+  const total = rest.length + prioritized.length;
+  if (!scan.omitted && total <= maxWarnings) {
+    if (first >= 0) rest.splice(first, 0, ...prioritized);
+    return rest;
+  }
+  const supervision = scan.warnings.filter(
+    ({ code }) => code === "PROCESS_SUPERVISION",
+  );
+  const ordered = [
+    ...prioritized,
+    ...supervision,
+    ...rest.filter((warning) => !supervision.includes(warning)),
+  ];
+  const omitted = scan.omitted + Math.max(0, total - (maxWarnings - 1));
   return [
-    ...[...prioritized, ...rest].slice(0, maxWarnings - 1),
+    ...ordered.slice(0, maxWarnings - 1),
     {
       code: "WORK_FILE_MAP_TRUNCATED",
       message: `${omitted} warning rows omitted at the envelope limit.`,
@@ -178,12 +220,15 @@ export async function readWorkWarnings(
   ports: Parameters<typeof readWorkMap>[0],
   options: Parameters<typeof readWorkMap>[1] & { candidateId: string },
   branchFor?: Branch,
+  extraReason?: string,
 ): Promise<Scan> {
   try {
     const snapshot = await readWorkMap(ports, options);
     options.signal?.throwIfAborted();
-    return scanWarnings(snapshot, branchFor);
+    return scanWarnings(snapshot, branchFor, extraReason);
   } catch {
-    return { warnings: [incomplete("read unavailable")], omitted: 0 };
+    return unavailableMap(
+      extraReason ? `read unavailable, ${extraReason}` : "read unavailable",
+    );
   }
 }

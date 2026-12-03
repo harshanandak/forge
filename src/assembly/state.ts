@@ -323,8 +323,10 @@ export class LocalState {
   acquire(
     write: boolean,
     signal?: AbortSignal,
+    checkDeadline?: () => void,
   ): Promise<OwnedHandle<StateOwner | undefined>> {
     return this.#serial(signal, async () => {
+      checkDeadline?.();
       const entry = await this.#entry(write, signal);
       if (entry) entry.refs++;
       let closed = false;

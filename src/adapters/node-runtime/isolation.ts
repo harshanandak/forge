@@ -65,10 +65,13 @@ const evaluator: RunIsolation = {
       );
       const tick = (script: Script): void => {
         try {
-          const remaining = options.deadline - Date.now();
+          const remaining =
+            options.remainingMs?.() ?? options.deadline - Date.now();
           if (remaining <= 0)
             options.fail("INVOCATION_TIMEOUT", "Invocation deadline exceeded");
-          script.runInContext(context, { timeout: Math.max(1, remaining) });
+          script.runInContext(context, {
+            timeout: Math.max(1, Math.floor(remaining)),
+          });
         } catch (error) {
           if (
             error !== null &&

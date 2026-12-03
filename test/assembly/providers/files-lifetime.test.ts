@@ -102,7 +102,7 @@ for (const processFails of [false, true]) {
       { effects: ["files:read", "files:write"], timeoutMs: 5000 },
     );
     grant(f.trust, f.block.digest, ["files:read", "files:write"]);
-    let closeError: unknown;
+    let closeError: unknown, reported: unknown;
     try {
       const response = await f
         .runtime({
@@ -120,7 +120,9 @@ for (const processFails of [false, true]) {
                 },
               },
               port,
-            ).openFiles(scope);
+            ).openFiles(scope, undefined, (error) => {
+              reported = error;
+            });
             const lock = lease.value.lock(["pending.lock"], {
               recoverDeadOwner: true,
             });
@@ -142,6 +144,7 @@ for (const processFails of [false, true]) {
         })
         .invoke(f.request);
       expect(closeError).toBeInstanceOf(AggregateError);
+      expect(reported).toBe(closeError);
       expect(response).toMatchObject(
         processFails
           ? {

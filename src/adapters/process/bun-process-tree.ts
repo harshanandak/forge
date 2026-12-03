@@ -40,7 +40,8 @@ export async function runBunProcessTree(
     );
   }
   timeline.spawn = now();
-  const groupAbort = watchGroupAbort(child.pid, options.signal);
+  const pid = child.pid;
+  const groupAbort = watchGroupAbort(pid, options.signal);
   const bytes = { stdout: 0, stderr: 0 };
   const ended = { stdout: false, stderr: false };
   let failure: Error | undefined;
@@ -95,9 +96,7 @@ export async function runBunProcessTree(
           captures[name].push(Buffer.from(value));
         }
       } catch (cause) {
-        fail(cause);
-      } finally {
-        readers[name].releaseLock();
+        if (reading) fail(cause);
       }
     }),
   );
@@ -117,7 +116,7 @@ export async function runBunProcessTree(
   clearTimeout(timer);
   options.signal?.removeEventListener("abort", cancel);
   const confirmed = await endProcessGroup(
-    child.pid,
+    pid,
     supervision,
     undefined,
     reaped,
@@ -136,14 +135,20 @@ export async function runBunProcessTree(
   );
   const pipesClosed = ended.stdout && ended.stderr;
   reading = false;
-  for (const name of ["stdout", "stderr"] as const)
+  for (const name of ["stdout", "stderr"] as const) {
     if (!ended[name]) void readers[name].cancel().catch(() => undefined);
-  if (!confirmed || (child.exitCode === null && child.signalCode === null))
+    readers[name].releaseLock();
+  }
+  const leaderExited = child.exitCode !== null || child.signalCode !== null;
+  if (!confirmed || !leaderExited) {
+    child.unref();
     throw new ProcessSpawnError(
       "TREE_KILL_FAILED",
       "The process tree could not be confirmed stopped",
       failure,
+      { pid, groupConfirmed: confirmed, leaderExited },
     );
+  }
   if (failure !== undefined) throw failure;
   const { stdout, stderr } = captures;
   const signal =

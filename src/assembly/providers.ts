@@ -164,25 +164,25 @@ export interface ProviderOptions {
   readonly gitEnv?: Readonly<Record<string, string>>;
   readonly processPort?: ProcessPort;
 }
-type DeadlineScope = ServiceScope & { readonly deadlineNow?: () => number };
 export interface AssemblyProviders {
   deviceFiles?(scope: ServiceScope): DeviceFiles;
   cloudLogin?(scope: ServiceScope): CloudLogin;
-  process(scope: DeadlineScope): ProcessService;
-  environment(scope: DeadlineScope): EnvironmentService;
+  process(scope: ServiceScope): ProcessService;
+  environment(scope: ServiceScope): EnvironmentService;
   crypto(scope: ServiceScope): CryptoService;
   runnerOutput(scope: ServiceScope): RunnerOutputPort;
   openFiles(
-    scope: DeadlineScope,
+    scope: ServiceScope,
     discoveryOnly?: {
       executable: ResolvedExecutable;
       unchanged(): boolean;
     },
+    onCleanupFailure?: (error: AggregateError) => void,
   ): Promise<OwnedHandle<FilesService>>;
 }
 interface InternalProviders extends AssemblyProviders {
   files(
-    scope: DeadlineScope,
+    scope: ServiceScope,
     executor: ProcessPort,
   ): Promise<OwnedHandle<FilesService>>;
 }
@@ -248,10 +248,10 @@ export function assemblyProvides(required: string): boolean {
 function refuse(code: string, message: string): never {
   throw new ForgeFailure({ code, message, retry: "never" });
 }
-function timeLeft(scope: DeadlineScope): number {
+function timeLeft(scope: ServiceScope): number {
   return scope.deadline - (scope.deadlineNow ?? Date.now)();
 }
-function active(scope: DeadlineScope): void {
+function active(scope: ServiceScope): void {
   if (scope.signal.aborted)
     refuse("SERVICE_EXPIRED", "Invocation was cancelled");
   if (timeLeft(scope) <= 0)
@@ -261,7 +261,7 @@ function active(scope: DeadlineScope): void {
 /** The runtime also wraps this capability, drains pending calls and revokes cached methods. */
 export function createProcessService(
   port: ProcessPort,
-  scope: DeadlineScope,
+  scope: ServiceScope,
   cwd: string,
   supervision?: SupervisionOptions,
 ): ProcessService {
@@ -850,10 +850,10 @@ export function createAssemblyProviders(
         },
       };
     },
-    process(scope: DeadlineScope): ProcessService {
+    process(scope: ServiceScope): ProcessService {
       return createProcessService(port, scope, root, options.supervision);
     },
-    environment(scope: DeadlineScope): EnvironmentService {
+    environment(scope: ServiceScope): EnvironmentService {
       return {
         inherit() {
           active(scope);
@@ -977,8 +977,9 @@ export function createAssemblyProviders(
       };
     },
     async openFiles(
-      scope: DeadlineScope,
+      scope: ServiceScope,
       discoveryOnly?: Parameters<AssemblyProviders["openFiles"]>[1],
+      onCleanupFailure?: (error: AggregateError) => void,
     ): Promise<OwnedHandle<FilesService>> {
       // A block can declare the slot for other operations. Do not discover Git when this
       // operation declared no file access; every attempted use still fails closed.
@@ -1067,11 +1068,14 @@ export function createAssemblyProviders(
         } catch (error) {
           cleanupErrors.push(error);
         }
-        if (cleanupErrors.length)
-          throw new AggregateError(
+        if (cleanupErrors.length) {
+          const error = new AggregateError(
             cleanupErrors,
             "Clone-file process cleanup failed",
           );
+          onCleanupFailure?.(error);
+          throw error;
+        }
       };
       try {
         fileLease = await providers.files(
@@ -1091,7 +1095,7 @@ export function createAssemblyProviders(
       }
     },
     async files(
-      scope: DeadlineScope,
+      scope: ServiceScope,
       executor: ProcessPort,
     ): Promise<OwnedHandle<FilesService>> {
       active(scope);

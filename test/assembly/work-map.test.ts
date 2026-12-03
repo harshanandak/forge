@@ -357,3 +357,49 @@ test("incomplete evidence remains visible even if the envelope was already full"
     "3 warning rows omitted at the envelope limit.",
   );
 });
+
+test("distinct incomplete reasons share one row before counting omitted overlaps", async () => {
+  const paths = Array.from({ length: 34 }, (_, i) => `src/${i}.rs`);
+  const scan = await fixture([
+    issue(incumbentId, { lease: { expiresAt }, expectedFiles: paths }),
+    issue(candidateId, { expectedFiles: paths }),
+  ]).read();
+  const overlap = scan.warnings.filter(
+    ({ code }) => code === "WORK_FILE_OVERLAP",
+  );
+  const reason = (text: string) => ({
+    code: "WORK_FILE_MAP_INCOMPLETE",
+    message: `File overlap map incomplete (${text}). Some overlap may be missing.`,
+  });
+  const registry = reason("lane registry unavailable");
+  const missing = reason("undeclared " + "x".repeat(2000));
+  const warnings = appendWorkMapWarnings([registry, missing], {
+    ...scan,
+    warnings: [registry, ...overlap],
+  });
+  expect(warnings).toHaveLength(32);
+  expect(warnings.filter(({ code }) => code === registry.code)).toHaveLength(1);
+  expect(warnings[0]?.message).toContain("lane registry unavailable");
+  expect(warnings[0]?.message).toContain("undeclared");
+  expect(warnings.every(({ message }) => message.length <= 2000)).toBe(true);
+  expect(warnings.slice(1, -1)).toEqual(overlap.slice(0, 30));
+  expect(warnings.at(-1)?.message).toBe(
+    "4 warning rows omitted at the envelope limit.",
+  );
+  const pid = {
+    code: "PROCESS_SUPERVISION",
+    message: "stop unconfirmed (PID 1234)",
+  };
+  const compat = Array<typeof pid>(31).fill({
+    code: "CONFIG_KEY_IGNORED",
+    message: "ignored",
+  });
+  const capped = appendWorkMapWarnings(compat, {
+    warnings: [pid, registry],
+    omitted: 0,
+  });
+  expect(capped).toContainEqual(pid);
+  expect(capped.at(-1)?.message).toBe(
+    "2 warning rows omitted at the envelope limit.",
+  );
+});
