@@ -42,6 +42,37 @@ test("the classifier self-test runs without CI diff environment variables", () =
   expect(result.stdout.trim()).toBe("change-scope self-test passed");
 }, 10_000);
 
+test("the classifier self-test fails when a named policy case is wrong", () => {
+  const work = mkdtempSync(join(tmpdir(), "forge-change-self-test-"));
+  const tools = join(work, "tools");
+  const ci = join(tools, "ci");
+  try {
+    mkdirSync(ci, { recursive: true });
+    for (const name of ["change-scope.ts", "windows-risk.ts"])
+      writeFileSync(join(ci, name), readFileSync(resolve("tools/ci", name)));
+    writeFileSync(
+      join(tools, "git-executable.ts"),
+      'export function gitExecutable() { throw new Error("Unexpected Git call"); }\n',
+    );
+    writeFileSync(
+      join(ci, "change-scope-cases.ts"),
+      'export const changeScopeCases = [{ name: "wrong docs expectation", paths: ["docs/guide.md"], scope: "full", requiredRisks: [] }];\n',
+    );
+    const result = spawnSync(
+      process.execPath,
+      [join(ci, "change-scope.ts"), "--self-test"],
+      { env: {}, encoding: "utf8", timeout: 5_000, windowsHide: true },
+    );
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(
+      "Change-scope self-test failed: wrong docs expectation",
+    );
+    expect(result.stdout).toBe("");
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+}, 10_000);
+
 test("the manifest binds the PR diff and synthetic merge diff to the tested commit", () => {
   const work = mkdtempSync(join(tmpdir(), "forge-change-manifest-"));
   const git = (...args: string[]) =>
@@ -99,12 +130,16 @@ test("the manifest binds the PR diff and synthetic merge diff to the tested comm
 
     git("checkout", "-b", "feature");
     write("docs/review.md");
-    const headSha = commit("documentation");
+    const docsHead = commit("documentation");
+    const guardPath = "tools/checks/parallel-change.ts";
+    write(guardPath);
+    const headSha = commit("PR-side comment guard change");
 
     git("checkout", "event-base");
     git("rm", "hub/test/base-only.test.ts");
     write("hub/test/added-on-base.test.ts");
     write(acl, "updated on the base\n");
+    write(guardPath);
     const baseSha = commit("base-only changes");
     const input = {
       event: "pull_request",
@@ -113,14 +148,15 @@ test("the manifest binds the PR diff and synthetic merge diff to the tested comm
       testedSha: headSha,
       commentGuardPaths: ["tools/checks"],
     };
-    git("checkout", "--detach", headSha);
-    const docs = classifyChangeManifest(input, work);
+    const docsInput = { ...input, headSha: docsHead, testedSha: docsHead };
+    git("checkout", "--detach", docsHead);
+    const docs = classifyChangeManifest(docsInput, work);
     expect(docs).toMatchObject({
       version: 1,
       scope: "docs",
       baseSha,
-      headSha,
-      testedSha: headSha,
+      headSha: docsHead,
+      testedSha: docsHead,
       mergeBaseSha: ancestor,
       linuxMode: "all",
       linuxPacked: "none",
@@ -131,7 +167,7 @@ test("the manifest binds the PR diff and synthetic merge diff to the tested comm
       reasons: ["documentation-only"],
     });
     expect(
-      classifyChangeManifest({ ...input, event: "merge_group" }, work),
+      classifyChangeManifest({ ...docsInput, event: "merge_group" }, work),
     ).toMatchObject({
       scope: "full",
       linuxMode: "all",
@@ -144,7 +180,7 @@ test("the manifest binds the PR diff and synthetic merge diff to the tested comm
     git("checkout", "event-base");
     git("merge", "--no-ff", "--no-commit", headSha);
     git("rm", acl);
-    write("tools/checks/merge-only.ts");
+    write("docs/merge-only.md");
     git("add", ".");
     git(
       "update-index",
@@ -161,6 +197,9 @@ test("the manifest binds the PR diff and synthetic merge diff to the tested comm
     );
     git("commit", "-m", "synthetic merge");
     const testedSha = git("rev-parse", "HEAD");
+    expect(git("diff", "--name-only", baseSha, testedSha)).not.toContain(
+      guardPath,
+    );
     const synthetic = { ...input, testedSha };
     const manifest = classifyChangeManifest(synthetic, work);
     expect(manifest).toMatchObject({
@@ -219,7 +258,7 @@ test("the manifest binds the PR diff and synthetic merge diff to the tested comm
       windows_acl: false,
       comment_guard: false,
     });
-    expect(emptyDiff.reasons).toContain("empty-diff");
+    expect(emptyDiff.reasons).toEqual(["empty-diff"]);
     const small = classifyChangeManifest({ event: "push", testedSha }, work);
     const scheduled = classifyChangeManifest(
       { event: "schedule", testedSha },
@@ -238,7 +277,12 @@ test("the manifest binds the PR diff and synthetic merge diff to the tested comm
         windows_acl: true,
         comment_guard: true,
       });
-      expect(full.reasons).toContain("full-event");
+      expect(full.reasons).toEqual([
+        "comment-guard-risk",
+        "full-event",
+        "windows-acl-risk",
+        "windows-risk",
+      ]);
     }
 
     const sizeOfEntry = (path: string) =>
