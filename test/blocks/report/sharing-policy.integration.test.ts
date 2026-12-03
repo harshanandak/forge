@@ -44,7 +44,7 @@ async function evidence(
       input: prepared.binding,
       deviceRoot: device,
       projectRoot: device,
-      method: "attended",
+      method: "attended-code",
       ask: prepared.ask,
       relay: { harness: "fixture", id: "fixture", pid: 1 },
     });

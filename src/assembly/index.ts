@@ -38,6 +38,7 @@ import { nodeRunIsolation } from "../adapters/node-runtime/isolation.ts";
 import { saveReportBundle } from "./report-debug.ts";
 import { postReport, type TrackerGuard } from "./report-tracker.ts";
 import { localForgeCommand } from "../adapters/node-runtime/catalog.ts";
+import { discardTerminalInput } from "../adapters/process/terminal.ts";
 import { TrustStore, refuse, type TrustRecord } from "../core/trust/index.ts";
 import {
   escapeDisplayText,
@@ -148,8 +149,10 @@ import {
 import { LocalState } from "./state.ts";
 import {
   ApprovalRequired,
+  ATTENDED_CODE_LIFETIME_MS,
   agentSession,
   attendedTerminal,
+  codeConfirmation,
   consumeOwnerApproval,
   directApproval,
   laneOwnerChannelAsk,
@@ -322,6 +325,7 @@ export interface AssemblyOptions {
   readonly terminal?: {
     readonly tty: () => { readonly stdin: boolean; readonly stderr: boolean };
     readonly confirm: (op: string, ask: string) => Promise<boolean>;
+    readonly code?: (ask: string, code: string) => Promise<string | undefined>;
   };
 }
 export interface UnavailableBlock {
@@ -379,6 +383,14 @@ function failure(op: string, error: unknown): ResultEnvelope {
 }
 function success(op: string, result: unknown): ResultEnvelope {
   return { ok: true, op, status: "OK", result, warnings: [] };
+}
+
+function requireSharingTerminal(): never {
+  const repair =
+    "Only the owner can enable sharing. Ask them to run `forge report share on` in their own terminal.";
+  refuse("APPROVAL_REQUIRED", "Sharing requires an attended terminal.", {
+    repair,
+  });
 }
 
 function checkCancellation(signal?: AbortSignal): void {
@@ -2473,6 +2485,22 @@ async function assemble(
         const sharingWrite = sharing === "report.share";
         if (mcp && !exposesReport(target, current.document.mcp))
           refuse("UNKNOWN_COMMAND", "Operation is not exposed");
+        const sharingInput =
+          sharingWrite && request.dryRun !== true
+            ? record(request.input)
+            : undefined;
+        const enablingSharing = sharingInput?.mode === "on";
+        if (enablingSharing) {
+          if (mcp) requireSharingTerminal();
+          if (Object.hasOwn(sharingInput, "approval"))
+            refuse(
+              "INPUT_INVALID",
+              "Sharing cannot be enabled with relayed approval.",
+            );
+          const { stdin, stderr } = tty();
+          if (!attendedTerminal(process.env, stdin, stderr))
+            requireSharingTerminal();
+        }
         if (mcp && current.document.mcp?.readOnly)
           requireMcpEffects(
             current.document.mcp,
@@ -3147,17 +3175,36 @@ async function assemble(
           const { binding } = setting;
           const affirmative = "yes";
           const ask = `${setting.ask} Reply exactly "${affirmative}" to approve.`;
-          const proof = await approve(
-            {
-              ...request,
-              input: { ...binding, approval: input.approval },
-            },
-            ask,
-            ask,
-            true,
-            affirmative,
-            sharingWrite,
-          );
+          const approvalRequest = {
+            ...request,
+            input: { ...binding, approval: input.approval },
+          };
+          let proof;
+          if (enablingSharing) {
+            const confirmed = await codeConfirmation(
+              setting.ask,
+              options.terminal?.code ??
+                ((text, code) => readAttendedCode(text, code, configureSignal)),
+            );
+            checkCancellation(configureSignal);
+            if (!confirmed) requireSharingTerminal();
+            const { direct } = await openApproval(approvalRequest, true);
+            checkCancellation(configureSignal);
+            proof = directApproval({
+              ...direct,
+              ask: setting.ask,
+              method: "attended-code",
+            });
+          } else {
+            proof = await approve(
+              approvalRequest,
+              ask,
+              ask,
+              true,
+              affirmative,
+              sharingWrite,
+            );
+          }
           reportConfiguration = {
             host: {
               [sharingWrite ? "sharing" : "configure"]: () =>
@@ -3453,46 +3500,71 @@ function releasePrompt(): void {
  * text refuses.
  */
 export function typedConfirmation(op: string, ask?: string): Promise<boolean> {
-  if (promptBusy)
-    return new Promise<boolean>((resolve) =>
-      promptQueue.push(() => resolve(readConfirmation(op, ask))),
-    );
-  promptBusy = true;
-  return readConfirmation(op, ask);
-}
-function readConfirmation(op: string, ask?: string): Promise<boolean> {
-  const stdin = process.stdin;
-  if (stdin.destroyed || stdin.readableEnded || stdin.closed) {
-    releasePrompt();
-    return Promise.resolve(false);
-  }
-  process.stderr.write(
-    escapeDisplayText(
-      `${ask === undefined ? "" : `${ask}\n`}Owner confirmation: type "confirm ${escapeDisplayText(op, "fragment")}" to proceed: `,
-    ),
+  const prompt = escapeDisplayText(
+    `${ask === undefined ? "" : `${ask}\n`}Owner confirmation: type "confirm ${escapeDisplayText(op, "fragment")}" to proceed: `,
   );
-  return new Promise<boolean>((resolve) => {
+  return terminalPrompt(
+    async () => (await terminalReply(prompt))?.trim() === `confirm ${op}`,
+  );
+}
+function terminalPrompt<T>(read: () => Promise<T>): Promise<T> {
+  const run = () => read().finally(releasePrompt);
+  if (promptBusy)
+    return new Promise((resolve) => promptQueue.push(() => resolve(run())));
+  promptBusy = true;
+  return run();
+}
+export function readAttendedCode(
+  ask: string,
+  code: string,
+  signal: AbortSignal = new AbortController().signal,
+): Promise<string | undefined> {
+  const expiry = new AbortController();
+  const promptSignal = AbortSignal.any([signal, expiry.signal]);
+  const timer = setTimeout(() => expiry.abort(), ATTENDED_CODE_LIFETIME_MS);
+  timer.unref();
+  return terminalPrompt(async () => {
+    if (promptSignal.aborted) return;
+    const stdin = process.stdin;
+    stdin.pause();
+    if (stdin.isTTY && !(await discardTerminalInput())) return;
+    if (stdin.readableLength > 0) stdin.read(stdin.readableLength);
+    return await terminalReply(
+      `${ask}\nOwner confirmation: type "${code}" and press Enter: `,
+      promptSignal,
+    ).finally(() => expiry.abort());
+  }).finally(() => clearTimeout(timer));
+}
+function terminalReply(
+  prompt: string,
+  signal?: AbortSignal,
+): Promise<string | undefined> {
+  const stdin = process.stdin;
+  if (stdin.destroyed || stdin.readableEnded || stdin.closed || signal?.aborted)
+    return Promise.resolve(undefined);
+  return new Promise((resolve) => {
     let line = "";
-    const finish = (confirmed: boolean) => {
+    const finish = (reply?: string) => {
       stdin.off("data", answer);
       stdin.off("end", refused);
       stdin.off("close", refused);
       stdin.off("error", refused);
+      signal?.removeEventListener("abort", refused);
       stdin.pause();
-      releasePrompt();
-      resolve(confirmed);
+      resolve(reply);
     };
-    // A terminal may deliver the line in pieces: compare only once the line ending has arrived.
     const answer = (chunk: Buffer | string) => {
       line += chunk.toString();
       const end = line.search(/[\r\n]/);
-      if (end >= 0) finish(line.slice(0, end).trim() === `confirm ${op}`);
+      if (end >= 0) finish(line.slice(0, end));
     };
-    const refused = () => finish(false);
+    const refused = () => finish();
     stdin.on("data", answer);
     stdin.once("end", refused);
     stdin.once("close", refused);
     stdin.once("error", refused);
+    signal?.addEventListener("abort", refused, { once: true });
+    process.stderr.write(prompt);
     stdin.resume();
   });
 }

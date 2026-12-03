@@ -6,6 +6,8 @@
     "enabled",
     "revision",
     "policyVersion",
+    "confirmation",
+    "consentAt",
     "reason",
     "lastSuccessfulBatchDay",
     "nextEligibleAttempt"
@@ -13,7 +15,9 @@
   "properties": {
     "enabled": { "type": "boolean" },
     "revision": { "type": "integer", "minimum": 0 },
-    "policyVersion": { "const": 1 },
+    "policyVersion": { "const": 2 },
+    "confirmation": { "enum": ["attended-code", null] },
+    "consentAt": { "type": ["number", "null"], "minimum": 0 },
     "reason": {
       "enum": ["off", "do-not-track", "clock", "invalid-pending", "ready"]
     },

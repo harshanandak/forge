@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomInt, randomUUID, timingSafeEqual } from "node:crypto";
 import {
   escapeDisplayText,
   quoteDisplayText,
@@ -10,7 +10,13 @@ import { agentSession } from "./identity.ts";
 
 export { agentSession };
 
-const proofs = new WeakMap<OwnerApproval, string>();
+type DirectMethod = "attended" | "attended-code" | "scripts-policy";
+type Evidence = {
+  id: string;
+  binding: string;
+  method: DirectMethod | "relayed";
+};
+const proofs = new WeakMap<OwnerApproval, Evidence & { operation: string }>();
 function object(value: unknown): Record<string, unknown> | undefined {
   return typeof value === "object" && value !== null && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -35,15 +41,34 @@ export function consumeOwnerApproval(
   op: string,
   input: unknown,
 ): boolean {
-  const binding = proofs.get(approval);
+  const binding = proofs.get(approval)?.operation;
   if (binding === undefined || binding !== operationBinding(op, input))
     return false;
   proofs.delete(approval);
   return true;
 }
-function issueProof(op: string, input: unknown): OwnerApproval {
+export function consumeSharingApproval(
+  approval: OwnerApproval,
+  op: string,
+  input: unknown,
+  enabling: boolean,
+): string | undefined {
+  const evidence = proofs.get(approval);
+  if (
+    evidence === undefined ||
+    (enabling && evidence.method !== "attended-code") ||
+    !consumeOwnerApproval(approval, op, input)
+  )
+    return undefined;
+  return digest(canonical({ binding: evidence.binding, id: evidence.id }));
+}
+function issueProof(
+  op: string,
+  input: unknown,
+  evidence: Evidence,
+): OwnerApproval {
   const proof = Object.freeze({}) as OwnerApproval;
-  proofs.set(proof, operationBinding(op, input));
+  proofs.set(proof, { operation: operationBinding(op, input), ...evidence });
   return proof;
 }
 export class ApprovalRequired extends ForgeFailure {
@@ -206,7 +231,11 @@ export function ownerApproval(options: {
     },
     { expectRevision: stored.revision },
   );
-  return issueProof(options.op, input);
+  return issueProof(options.op, input, {
+    id: approval.request,
+    binding,
+    method: "relayed",
+  });
 }
 
 /** A person is typing: both ends are terminals and no agent session is running. */
@@ -216,6 +245,26 @@ export function attendedTerminal(
   stderrTTY: boolean,
 ): boolean {
   return stdinTTY && stderrTTY && !agentSession(env);
+}
+const CODE_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+export const ATTENDED_CODE_LIFETIME_MS = 60_000;
+export async function codeConfirmation(
+  ask: string,
+  read: (ask: string, code: string) => Promise<string | undefined>,
+): Promise<boolean> {
+  const chars = Array.from({ length: 8 }, () =>
+    CODE_ALPHABET.charAt(randomInt(CODE_ALPHABET.length)),
+  ).join("");
+  const code = `${chars.slice(0, 4)}-${chars.slice(4)}`;
+  const deadline = performance.now() + ATTENDED_CODE_LIFETIME_MS;
+  const answer = await read(escapeDisplayText(ask), code);
+  return (
+    performance.now() < deadline &&
+    answer !== undefined &&
+    answer.length === code.length &&
+    /^[0-9A-Za-z]{4}-[0-9A-Za-z]{4}$/u.test(answer) &&
+    timingSafeEqual(Buffer.from(answer.toUpperCase()), Buffer.from(code))
+  );
 }
 /** Only these may run unattended from owner.json; recovery, memory and doors never can. */
 export const POLICY_OPS: ReadonlySet<string> = new Set([
@@ -265,7 +314,7 @@ export function directApproval(options: {
   input: Record<string, unknown>;
   deviceRoot: string;
   projectRoot: string;
-  method: "attended" | "scripts-policy";
+  method: DirectMethod;
   /** The plain sentence the owner agreed to; it names the digest, effects or target. */
   ask: string;
   relay: RelayingSession;
@@ -273,27 +322,29 @@ export function directApproval(options: {
 }): OwnerApproval {
   const input = { ...options.input };
   delete input.approval;
+  const id = randomUUID();
+  const binding = digest(
+    canonical({
+      op: options.op,
+      input,
+      deviceRoot: options.deviceRoot,
+      projectRoot: options.projectRoot,
+    }),
+  );
   options.state.put(
-    randomUUID(),
+    id,
     {
       status: "used",
       method: options.method,
       op: options.op,
       ask: options.ask,
-      binding: digest(
-        canonical({
-          op: options.op,
-          input,
-          deviceRoot: options.deviceRoot,
-          projectRoot: options.projectRoot,
-        }),
-      ),
+      binding,
       at: new Date((options.now ?? Date.now)()).toISOString(),
       relay: options.relay,
     },
     { expectRevision: 0 },
   );
-  return issueProof(options.op, input);
+  return issueProof(options.op, input, { id, binding, method: options.method });
 }
 
 const MEMORY_OWNER_OPS = new Set([

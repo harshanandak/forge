@@ -65,10 +65,15 @@ Local-only occurrences return `bundle: null`. The same redaction limits apply. E
 
 ## Field report sharing
 
-Sharing starts off. `forge report share --mode on` asks for exact owner
-approval for this device, policy revision and recipient. Use `--mode off`
-with owner approval to revoke consent and discard pending observations and the
-live install ID. `forge report sharing` shows consent and suppression.
+Sharing starts off. In your own terminal, run `forge report share on` and
+type the fresh code after reading what Forge records and where it goes. Older
+consent reads as off until you confirm again. MCP and relayed replies cannot
+enable sharing. Code running as your OS user can still control a terminal or
+alter local state.
+
+Use `forge report share off` with owner approval to revoke consent and discard
+pending observations and the live install ID. You can relay that approval.
+`forge report sharing` shows when and how you confirmed, along with suppression.
 `forge report preview` shows the exact JSON bytes for the oldest eligible
 UTC day and their byte count. Without an eligible payload it shows a labeled
 example. A nonempty `DO_NOT_TRACK` other than `0` suppresses capture and

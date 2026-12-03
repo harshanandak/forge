@@ -51,6 +51,7 @@
       "context": "device",
       "timeoutMs": 15000,
       "effects": ["report:write"],
+      "args": ["mode"],
       "idempotent": false,
       "destructive": true,
       "callers": ["agent", "human"],

@@ -3,13 +3,13 @@ import type { StateOwner } from "../core/state/index.ts";
 import { digest, refuse, type OwnerApproval } from "../core/trust/index.ts";
 import type { BatchEntry } from "../ports/state.ts";
 import { record } from "../surface/dispatch.ts";
-import { consumeOwnerApproval } from "./approval.ts";
+import { consumeSharingApproval } from "./approval.ts";
 import { REPORT_ACTOR } from "./reports.ts";
 import type { LocalState } from "./state.ts";
 
 export const SHARING_NAMESPACE = "~builtin/forge-report-sharing-v1";
 const ORIGIN = "https://field-reports.invalid";
-export const SHARING_POLICY_VERSION = 1;
+export const SHARING_POLICY_VERSION = 2;
 const DAY_MS = 86_400_000;
 const UUID =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
@@ -19,6 +19,8 @@ type Install = { id: string; day: number };
 
 interface SharingState {
   enabled: boolean;
+  confirmation: "attended-code" | null;
+  consentAt: number | null;
   revision: number;
   identity: ReturnType<StateOwner["get"]>;
   install: Install | undefined;
@@ -62,21 +64,25 @@ export function currentSharing(
   const identity = records?.find(({ key }) => key === "identity");
   const fields = record(policy?.value);
   const id = record(identity?.value);
+  const consentAt = fields?.consentAt;
   const enabled =
     fields?.enabled === true &&
     fields.policyVersion === SHARING_POLICY_VERSION &&
+    fields.confirmation === "attended-code" &&
     fields.origin === ORIGIN &&
-    typeof fields.consentAt === "number" &&
-    Number.isInteger(sharingDay(fields.consentAt)) &&
+    typeof consentAt === "number" &&
+    Number.isInteger(sharingDay(consentAt)) &&
     typeof fields.consentDigest === "string" &&
     /^sha256:[a-f0-9]{64}$/u.test(fields.consentDigest) &&
-    Object.keys(fields).length === 5;
+    Object.keys(fields).length === 6;
   const install =
     validSharingId(id?.id) && validSharingDay(id?.day)
       ? { id: id.id, day: id.day }
       : undefined;
   return {
     enabled: enabled && install !== undefined,
+    confirmation: enabled && install !== undefined ? "attended-code" : null,
+    consentAt: enabled && install !== undefined ? consentAt : null,
     revision: policy?.revision ?? 0,
     identity,
     install,
@@ -114,13 +120,14 @@ export async function prepareReportSharing(
     origin: ORIGIN,
   };
   const ask = enabled
-    ? `Enable device field report sharing for ${ORIGIN} at revision ${revision}? Forge records daily counts and fixed public report fields under a random ID that rotates every 30 UTC days.`
+    ? `Enable device field report sharing at revision ${revision}? Forge records daily counts grouped by report fingerprint and keeps fixed fields about the report type, operation, error code, Forge version, harness and OS. Sharing sends these counts and fields, fixed public report lines and a random install ID to ${ORIGIN}. The ID rotates every 30 UTC days.`
     : `Disable device field report sharing for ${ORIGIN} at revision ${revision} and discard its pending observations?`;
   return {
     binding,
     ask,
     async apply(proof: OwnerApproval) {
-      if (!consumeOwnerApproval(proof, op, binding))
+      const consentDigest = consumeSharingApproval(proof, op, binding, enabled);
+      if (consentDigest === undefined)
         refuse(
           "APPROVAL_REQUIRED",
           "The owner approval does not match this sharing policy.",
@@ -138,9 +145,8 @@ export async function prepareReportSharing(
             policyVersion: SHARING_POLICY_VERSION,
             origin: ORIGIN,
             consentAt: now,
-            consentDigest: digest(
-              JSON.stringify(record(input.approval)?.source ?? null),
-            ),
+            consentDigest,
+            ...(enabled ? { confirmation: "attended-code" } : {}),
           },
         };
         owner.putMany(SHARING_NAMESPACE, [policy], REPORT_ACTOR, {
