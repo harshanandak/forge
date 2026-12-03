@@ -97,17 +97,18 @@ export function admitPrivateParent(parent: string): PrivateParent {
 function recoverCaptured(target: string, captured: string, io: NamespaceIo) {
   const entry = inspect(captured);
   if (!entry) return;
-  if (entry.isDirectory()) {
-    fs.mkdirSync(target, 0);
-    try {
-      io.rename(captured, target);
-    } catch (error) {
-      fs.rmdirSync(target);
-      throw error;
-    }
-  } else {
-    fs.linkSync(captured, target);
-    fs.unlinkSync(captured);
+  const directory = entry.isDirectory();
+  const reservation = directory ? undefined : fs.openSync(target, "wx", 0);
+  if (directory) fs.mkdirSync(target, 0);
+  try {
+    if (reservation !== undefined) fs.closeSync(reservation);
+    io.rename(captured, target);
+  } catch (error) {
+    const marker = join(dirname(captured), "reservation");
+    fs.renameSync(target, marker);
+    if (directory) fs.rmdirSync(marker);
+    else fs.unlinkSync(marker);
+    throw error;
   }
   io.syncParent(captured);
   io.syncParent(target);
@@ -129,18 +130,52 @@ function removeCaptured(
     recoverCaptured(target, captured, io);
     throw error;
   }
-  io.syncParent(captured);
+}
+
+function verifyRemoved(target: string, failed: boolean): void {
+  let replaced: boolean | undefined;
+  try {
+    replaced = Boolean(inspect(target));
+  } catch {
+    if (!failed)
+      throw new ForgeFailure(
+        {
+          code: "ACCOUNT_INTEGRITY",
+          message: "Private file removed; live name could not be verified",
+          retry: "never",
+        },
+        "private-create-rollback-live-name-unconfirmed",
+      );
+  }
+  if (failed) {
+    const message = "Private file removed with unconfirmed durability";
+    throw new ForgeFailure(
+      {
+        code: "ACCOUNT_INTEGRITY",
+        message: replaced ? `${message}; replacement preserved` : message,
+        retry: "never",
+      },
+      "private-create-rollback-durability-unconfirmed",
+    );
+  }
+  if (replaced) throw conflict();
 }
 
 export function quarantinePrivateEntry(
   parent: PrivateParent,
   name: string,
-  expected: fs.BigIntStats,
+  originalFd: number,
   hooks: Partial<NamespaceIo> = {},
 ): void {
   if (!name || basename(name) !== name || name === "." || name === "..")
     throw conflict();
   const checked = admitPrivateParent(parent.path);
+  let expected: fs.BigIntStats;
+  try {
+    expected = fs.fstatSync(originalFd, { bigint: true });
+  } catch {
+    throw conflict();
+  }
   if (
     !sameEntry(checked.info, parent.info) ||
     !expected.isFile() ||
@@ -158,6 +193,7 @@ export function quarantinePrivateEntry(
     if (!inspect(target)) throw conflict();
     fs.mkdirSync(folder, 0o700);
     let verified = false;
+    let removed = false;
     let failure: { error: unknown } | undefined;
     try {
       fs.chmodSync(folder, 0o700);
@@ -170,6 +206,8 @@ export function quarantinePrivateEntry(
         throw conflict();
       verified = true;
       removeCaptured(target, captured, expected, io);
+      removed = true;
+      io.syncParent(captured);
     } catch (error) {
       failure = { error };
     }
@@ -179,10 +217,10 @@ export function quarantinePrivateEntry(
         io.syncParent(target);
       }
     } catch (error) {
-      if (!failure) throw error;
+      failure ??= { error };
     }
+    if (removed) verifyRemoved(target, Boolean(failure));
     if (failure) throw failure.error;
-    if (inspect(target)) throw conflict();
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (code === "ENOENT" || code === "EEXIST") throw conflict();
