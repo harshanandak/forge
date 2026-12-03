@@ -65,6 +65,7 @@ function fixture() {
 async function withBoard(
   run: (origin: string, setup: ReturnType<typeof fixture>) => Promise<void>,
   args: string[] = [],
+  shutdown: NodeJS.Signals = "SIGTERM",
 ) {
   const setup = fixture();
   const { root, token, env, argv } = setup;
@@ -89,9 +90,10 @@ async function withBoard(
     expect(ready?.result?.origin).toMatch(/^http:\/\//);
     await run(ready!.result!.origin, setup);
     expectOnlyConfig(root);
+    return ready!.result!.origin;
   } finally {
     lines.close();
-    server.kill();
+    server.kill(shutdown);
     await closed;
     removeQuietly(root);
     expect(output.includes(token)).toBe(false);
@@ -123,7 +125,7 @@ const discovery = (url: string) => ({
 });
 
 test(
-  "the built Board command serves SDK discovery and leaves deferred routes unavailable",
+  "the built Board command serves SDK discovery and bootstrap identity",
   () =>
     withBoard(async (origin, { token, env, root }) => {
       expect(origin).toMatch(/^http:\/\/127\.0\.0\.1:/);
@@ -168,27 +170,150 @@ test(
           can: {},
         },
       ]);
+    }),
+  timeout,
+);
 
+test(
+  "all deferred Board 0.57.0 routes return their reference error codes",
+  () =>
+    withBoard(async (origin, { token }) => {
       const headers = { authorization: `Bearer ${token}` };
-      for (const path of [
-        "/schedules",
-        "/grants/explain",
-        "/schemas/example",
-        "/attachments/example",
-        "/threads",
-        "/tasks",
-        "/messages?channel=probe",
-        "/sync/find",
-        "/sources/probe/read",
-        "/watchers/matches",
-        "/links",
-      ])
-        expect(await wire(origin, path, headers), path).toMatchObject({
+      for (const [method, code, paths] of [
+        ["GET", "no_files", ["/attachments/example"]],
+        ["GET", "no_grants", ["/grants", "/grants/explain"]],
+        ["GET", "no_scheduler", ["/schedules"]],
+        ["GET", "no_schemas", ["/schemas", "/schemas/example"]],
+        ["GET", "no_tasks", ["/tasks", "/tasks/batch/example"]],
+        [
+          "GET",
+          "not_implemented",
+          [
+            "/channels",
+            "/actors",
+            "/messages",
+            "/messages/example",
+            "/threads",
+            "/messages/example/sync",
+            "/links",
+            "/posts/example",
+            "/inbox/example",
+            "/inbox/example/next",
+            "/sync/threads/example",
+            "/sync/find",
+            "/sync/copies",
+            "/sources/example/read",
+            "/events",
+            "/watchers",
+            "/watchers/matches",
+          ],
+        ],
+        [
+          "POST",
+          "no_files",
+          [
+            "/attachments",
+            "/attachments/uploads",
+            "/attachments/uploads/example",
+          ],
+        ],
+        [
+          "POST",
+          "no_grants",
+          [
+            "/grants",
+            "/grants/batch",
+            "/grants/example/update",
+            "/grants/example/revoke",
+          ],
+        ],
+        ["POST", "no_scheduler", ["/schedules", "/schedules/example/cancel"]],
+        ["POST", "no_schemas", ["/schemas"]],
+        [
+          "POST",
+          "no_tasks",
+          [
+            "/tasks",
+            "/tasks/batch",
+            "/tasks/claim",
+            "/tasks/example/claim",
+            "/tasks/example/renew",
+            "/tasks/example/release",
+            "/tasks/example/fail",
+            "/tasks/example/block",
+            "/tasks/example/unblock",
+            "/tasks/example/reopen",
+            "/tasks/example/assign",
+            "/tasks/example/needs",
+            "/tasks/example/cancel",
+          ],
+        ],
+        [
+          "POST",
+          "not_implemented",
+          [
+            "/channels",
+            "/messages",
+            "/messages/example/edit",
+            "/messages/example/delete",
+            "/messages/example/reactions",
+            "/messages/example/labels",
+            "/messages/example/sync",
+            "/messages/example/typing",
+            "/inbox/example",
+            "/inbox/example/example/ack",
+            "/sync/imports",
+            "/sync/receipts",
+            "/sources/example/join",
+            "/webhooks/example",
+            "/watchers",
+            "/watchers/matches/example/ack",
+          ],
+        ],
+      ] as const)
+        for (const path of paths)
+          expect(
+            await wire(origin, path, headers, method),
+            `${method} ${path}`,
+          ).toMatchObject({
+            status: 501,
+            body: { error: { code, message: expect.any(String) as unknown } },
+          });
+
+      for (const [method, path] of [
+        ["GET", "/tasks/example/claim"],
+        ["POST", "/events"],
+        ["GET", "/attachments/example/other"],
+        ["DELETE", "/messages/example"],
+      ] as const)
+        expect(
+          await wire(origin, path, headers, method),
+          `${method} ${path}`,
+        ).toMatchObject({
           status: 404,
           body: { error: { code: "not_found" } },
         });
-      for (const path of ["/webhooks/probe", "/messages/probe/typing"])
-        expect((await wire(origin, path, headers, "POST")).status).toBe(404);
+    }),
+  timeout,
+);
+
+test(
+  "thread searches return the unsupported-search code",
+  () =>
+    withBoard(async (origin, { token }) => {
+      const headers = { authorization: `Bearer ${token}` };
+      for (const query of ["text=probe", "q=probe", "channel=probe%2F"])
+        expect(await wire(origin, `/threads?${query}`, headers), query).toEqual(
+          {
+            status: 501,
+            body: {
+              error: {
+                code: "not_supported",
+                message: "Search is unavailable.",
+              },
+            },
+          },
+        );
     }),
   timeout,
 );
@@ -615,6 +740,17 @@ test(
     } finally {
       removeQuietly(root);
     }
+  },
+  timeout,
+);
+
+test(
+  "SIGINT exits the Board CLI and closes its listener",
+  async () => {
+    const origin = await withBoard(async () => {}, [], "SIGINT");
+    await expect(wire(origin, "/")).rejects.toMatchObject({
+      code: "ECONNREFUSED",
+    });
   },
   timeout,
 );
