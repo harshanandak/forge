@@ -198,8 +198,8 @@ export function createEffectWorker(
 
   function releaseOwnership(): void {
     const claim = ownership;
-    claim?.release();
     ownership = undefined;
+    claim?.release();
   }
 
   function writeAbandoned(): boolean {
@@ -440,20 +440,23 @@ export function createEffectWorker(
 
   function start(): Promise<void> {
     if (stopped || started) return Promise.resolve();
-    let claimedByStart = false;
     starting ??= Promise.resolve(draining)
       .then(() => {
         if (stopped) return;
-        const hadOwnership = ownership !== undefined;
         prepare();
-        claimedByStart = !hadOwnership;
         reconcile();
         scheduleSweep();
         started = true;
       })
       .catch((error: unknown) => {
         refuseSummaryWaiters();
-        if (claimedByStart) releaseOwnership();
+        if (!stopped) {
+          try {
+            releaseOwnership();
+          } catch {
+            log.warn("effect_worker_lock_release_failed");
+          }
+        }
         throw error;
       })
       .finally(() => {
@@ -464,38 +467,53 @@ export function createEffectWorker(
 
   function close(): Promise<void> {
     if (closing) return closing;
+    const { promise, resolve, reject } = Promise.withResolvers<void>();
+    closing = promise;
     stopped = true;
+    refuseSummaryWaiters();
     if (cancelSweep) cancelScheduled(cancelSweep);
     cancelSweep = undefined;
     const active = draining;
-    const release = () => releaseOwnership();
     if (!active) {
-      closing = Promise.resolve().then(release);
+      void Promise.resolve().then(releaseOwnership).then(resolve, reject);
       return closing;
     }
-    closing = new Promise<void>((resolve, reject) => {
-      closeDeadline = now() + closeMs;
-      const cancelLimit = schedule(() => {
-        abandoned = true;
+    let cancelLimit: (() => void) | undefined;
+    let settled = false;
+    const finish = () => {
+      const alreadySettled = settled;
+      settled = true;
+      if (cancelLimit) cancelScheduled(cancelLimit);
+      try {
+        releaseOwnership();
         resolve();
-      }, closeMs);
-      const finish = () => {
-        cancelScheduled(cancelLimit);
-        try {
-          release();
-          resolve();
-        } catch (error) {
-          if (abandoned) log.warn("effect_worker_lock_release_failed");
-          else
-            reject(
-              error instanceof Error
-                ? error
-                : new Error("Hub effect worker lock release failed"),
-            );
-        }
-      };
-      void active.then(finish, finish);
-    });
+      } catch (error) {
+        if (alreadySettled) log.warn("effect_worker_lock_release_failed");
+        else
+          reject(
+            error instanceof Error
+              ? error
+              : new Error("Hub effect worker lock release failed"),
+          );
+      }
+    };
+    void active.then(finish, finish);
+    const expire = () => {
+      if (settled) return;
+      abandoned = true;
+      if (cancelLimit) {
+        settled = true;
+        resolve();
+      }
+    };
+    try {
+      closeDeadline = now() + closeMs;
+      cancelLimit = schedule(expire, closeMs);
+      if (abandoned) expire();
+    } catch (error) {
+      settled = true;
+      reject(error);
+    }
     return closing;
   }
 
