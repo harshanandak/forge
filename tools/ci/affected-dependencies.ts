@@ -26,6 +26,12 @@ export type DependencyInventory = {
 };
 
 const sourceFile = /\.(?:[cm][jt]s|[jt]sx?)$/;
+const moduleLoads = new Set([
+  "require",
+  "require.resolve",
+  "module.require",
+  "import.meta.resolve",
+]);
 const runtimeLoaders = new Set([
   "createRequire",
   "dlopen",
@@ -293,6 +299,17 @@ function scanDependencies(
         if (imported.has((item.propertyName ?? item.name).text))
           names.add(item.name.text);
   }
+  function loaderReference(node: ts.Node | undefined): boolean {
+    const name = expressionName(node);
+    const member = name.split(".").at(-1) ?? "";
+    return (
+      readers.has(member) ||
+      loaders.has(member) ||
+      moduleLoads.has(name) ||
+      name === "Bun.file"
+    );
+  }
+
   function visit(node: ts.Node): ts.Node {
     if (ts.isImportDeclaration(node)) moduleDependency(node.moduleSpecifier);
     if (ts.isExternalModuleReference(node)) moduleDependency(node.expression);
@@ -306,12 +323,7 @@ function scanDependencies(
       const input = node.arguments?.[0];
       if (
         node.expression.kind === ts.SyntaxKind.ImportKeyword ||
-        [
-          "require",
-          "require.resolve",
-          "module.require",
-          "import.meta.resolve",
-        ].includes(name)
+        moduleLoads.has(name)
       )
         moduleDependency(input);
       if (readers.has(member) || name === "Bun.file" || member === "Worker")
@@ -332,10 +344,20 @@ function scanDependencies(
     }
     if (
       ts.isVariableDeclaration(node) &&
-      ["require", "require.resolve", "module.require", "Bun.file"].includes(
-        expressionName(node.initializer),
-      )
+      (loaderReference(node.initializer) ||
+        (ts.isObjectBindingPattern(node.name) &&
+          node.name.elements.some((element) =>
+            loaderReference(element.propertyName ?? element.name),
+          )))
     )
+      unsupported();
+    if (
+      ts.isBinaryExpression(node) &&
+      node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+      loaderReference(node.right)
+    )
+      unsupported();
+    if (ts.isCallExpression(node) && node.arguments.some(loaderReference))
       unsupported();
     ts.visitEachChild(node, visit);
     return node;

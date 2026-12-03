@@ -142,3 +142,30 @@ test("reports unsupported loaders, missing inputs and unavailable source separat
     unknownPaths: ["absent.ts"],
   });
 }, 10_000);
+
+test("flags fixture readers that escape direct calls", async () => {
+  const base = tree({ "test/reader.test.ts": "export {};" });
+  const tested = tree({
+    "fixtures/input.json": "{}",
+    "test/reader.test.ts": [
+      'import * as fs from "node:fs";',
+      "const read = fs.readFileSync;",
+      'read("fixtures/input.json");',
+      "let assigned: typeof fs.readFileSync;",
+      "assigned = fs.readFileSync;",
+      "const { readFileSync: destructured } = fs;",
+      'const forward = (reader: typeof fs.readFileSync) => reader("fixtures/input.json");',
+      "forward(fs.readFileSync);",
+    ].join("\n"),
+  });
+
+  const graph = await inventoryDependencies(base, tested);
+
+  expect(graph.uncertainties).toEqual(
+    Array.from({ length: 4 }, () => ({
+      tree: "tested",
+      file: "test/reader.test.ts",
+      reason: "unsupported-loader",
+    })),
+  );
+}, 10_000);
