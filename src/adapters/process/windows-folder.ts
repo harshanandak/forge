@@ -42,7 +42,9 @@ export function inspectWindowsDirectory(
   } catch (error) {
     try {
       api.close(handle);
-    } catch {}
+    } catch {
+      throw error;
+    }
     throw error;
   }
 }
