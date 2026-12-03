@@ -370,12 +370,11 @@ test("verification preserves the explicit initialization instruction for an empt
       },
     });
     if (result.ok) await result.handle.close();
-    expect(result).toMatchObject({
-      ok: false,
-      unavailable: {
-        reason: expect.stringContaining("explicit initialization required"),
-      },
-    });
+    expect(result.ok).toBe(false);
+    if (!result.ok)
+      expect(result.unavailable.reason).toContain(
+        "explicit initialization required",
+      );
     expect(verified).toBe(false);
     expect(readFileSync(path)).toHaveLength(0);
   } finally {
