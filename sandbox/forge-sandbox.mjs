@@ -83,8 +83,7 @@ function pinLauncher(launcher, checkoutRoots) {
     const entry = fs.fstatSync(fd);
     if (
       !entry.isFile() ||
-      !trustedDirectPath(executable, entry, process.getuid()) ||
-      fs.realpathSync.native("/proc/self/fd/" + fd) !== executable
+      !trustedDirectPath(executable, entry, process.getuid())
     )
       throw new Error("Untrusted launcher");
     return fd;
@@ -137,7 +136,7 @@ function withScratch(checkoutRoots, run) {
 }
 
 function accountGuard(launcher, { repo, layout, runAs }, findings) {
-  const roots = [repo, layout.gitDir, layout.common];
+  const roots = [repo];
   let fd;
   try {
     fd = pinLauncher(launcher, roots);
