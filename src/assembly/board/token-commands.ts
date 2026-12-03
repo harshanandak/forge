@@ -16,7 +16,6 @@ import { LocalState } from "../state.ts";
 const name = { type: "string", pattern: "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$" };
 const kind = { type: "string", enum: ["person", "agent"] };
 const id = { type: "string", pattern: PROJECT_ID_PATTERN.source };
-const out = { type: "string", minLength: 1 };
 const metadata = {
   id,
   name,
@@ -35,7 +34,7 @@ const schema = (properties: Record<string, object>) => ({
 export const boardTokenCommands: readonly McpCandidate[] = [
   {
     verb: "create",
-    input: schema({ name, kind, out }),
+    input: schema({ name, kind, out: { type: "string", minLength: 1 } }),
     output: schema(metadata),
     summary: "Write a new Board token to an owner-only file at --out.",
   },
@@ -73,7 +72,6 @@ function writeToken(root: string, out: string, bytes: Uint8Array) {
   if (out.split(process.platform === "win32" ? /[\\/]/ : "/").includes(".."))
     refuse("INPUT_INVALID", "Board token paths cannot contain '..'.");
   if (process.platform !== "win32") return createPrivateExclusive(path, bytes);
-
   if (!/^[a-z]:[\\/][^:]*$/i.test(path))
     refuse("INPUT_INVALID", "The Board token path must be on a local drive.");
   const security = privateFileGuard(windowsPrivateFiles(), {
