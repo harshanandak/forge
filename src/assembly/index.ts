@@ -1,3 +1,4 @@
+import { openAuthorityLock } from "../adapters/store-sqlite/authority-lock.ts";
 import { join, relative, resolve } from "node:path";
 import { consumeDirectRequest } from "../../bin/forge.ts";
 import { existsSync, readFileSync } from "node:fs";
@@ -442,6 +443,7 @@ async function assemble(
       tracker?.(owner);
       verifyProjectOwner(owner, manifestRoot);
     },
+    () => openAuthorityLock(projectAuthorityRoots(root, stateRoot).shared),
   );
   let trustActor: Actor | undefined;
   const trust = new TrustStore(

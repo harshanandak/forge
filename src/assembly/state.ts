@@ -6,6 +6,7 @@ import {
   createSqliteStore,
   openDeviceRecordStore,
 } from "../adapters/store-sqlite/index.ts";
+import type { AuthorityLock } from "../adapters/store-sqlite/authority-lock.ts";
 import { resolveIn } from "../adapters/fs/index.ts";
 import { windowsPrivateFiles } from "../adapters/process/windows-acl.ts";
 import {
@@ -72,6 +73,7 @@ export class StateUnavailable extends ForgeFailure {
 }
 
 interface Entry {
+  readonly authority: AuthorityLock | undefined;
   readonly handle: OwnedHandle<SqlDatabase>;
   readonly owner: StateOwner;
   readonly write: boolean;
@@ -96,6 +98,7 @@ export class LocalState {
   #deviceRecords = false;
   #strictDeviceRead = false;
   #initializing = false;
+  readonly #authority: (() => Promise<AuthorityLock>) | undefined;
   constructor(
     path: string,
     store: StorePort = sqliteStore,
@@ -104,6 +107,7 @@ export class LocalState {
     projectRoot?: string,
     beforeWrite?: () => void,
     verifyOwner?: (owner: StateOwner) => void,
+    authority?: () => Promise<AuthorityLock>,
   ) {
     this.#path = path;
     this.#projectRoot = projectRoot;
@@ -112,6 +116,7 @@ export class LocalState {
     this.#missing = missing;
     this.#beforeWrite = beforeWrite;
     this.#verifyOwner = verifyOwner;
+    this.#authority = authority;
   }
   static deviceRecords(root: string, strictRead = false): LocalState {
     const state = new LocalState(join(root, "records.sqlite"));
@@ -237,6 +242,27 @@ export class LocalState {
       this.#entries.get(true) ??
       (!write ? this.#entries.get(false) : undefined);
     if (current) return current;
+    const existingOnly = !this.#deviceRecords && existsSync(this.#path);
+    if (!this.#deviceRecords && !existingOnly) {
+      await this.#missing?.(write, signal);
+      signal?.throwIfAborted();
+      if (!write) return undefined;
+      this.#beforeWrite?.();
+    }
+    const authority = write ? await this.#authority?.() : undefined;
+    try {
+      signal?.throwIfAborted();
+      return await this.#openEntry(write, existingOnly, authority, signal);
+    } finally {
+      if (!this.#entries.has(write)) authority?.close();
+    }
+  }
+  async #openEntry(
+    write: boolean,
+    existingOnly: boolean,
+    authority: AuthorityLock | undefined,
+    signal?: AbortSignal,
+  ): Promise<Entry | undefined> {
     let verifiedExisting = false;
     const clock = { now: () => Date.now() };
     let result: Awaited<ReturnType<StorePort["open"]>> | undefined;
@@ -250,19 +276,15 @@ export class LocalState {
       );
       if (!result) return undefined;
     } else {
-      const existingOnly = existsSync(this.#path);
-      if (!existingOnly) {
-        await this.#missing?.(write, signal);
-        signal?.throwIfAborted();
-        if (!write) return undefined;
-        this.#beforeWrite?.();
-      }
       if (write) ensurePrivateDirectory(dirname(this.#path), this.#directories);
       result = await this.#store.open({
         path: this.#path,
         readOnly: !write,
         initializing: this.#initializing,
         existingOnly,
+        ...(authority && {
+          guard: () => authority.enter(() => this.#beforeWrite?.()),
+        }),
         verifyExisting: (db) => {
           assertStoreSchema(db, undefined, () =>
             this.#verifyOwner?.(new StateOwner(db, clock)),
@@ -294,6 +316,7 @@ export class LocalState {
         finish = resolve;
       });
       const entry: Entry = {
+        authority,
         handle: result.handle,
         owner,
         write,
@@ -346,6 +369,7 @@ export class LocalState {
     try {
       await entry.handle.close();
     } finally {
+      entry.authority?.close();
       entry.finish();
     }
   }

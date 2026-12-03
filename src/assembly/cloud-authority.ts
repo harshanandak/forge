@@ -15,6 +15,7 @@ import type { InvocationRequest, ResultEnvelope } from "../generated/types.ts";
 import { cloudBinding } from "./cloud-binding.ts";
 import type { CloudLoginDeps } from "./cloud-login.ts";
 import { credentialStore, openCloudFiles } from "./cloud-profile.ts";
+import { checkingAuthority } from "../adapters/store-sqlite/authority-lock.ts";
 import { lazy } from "./lazy.ts";
 import { wireDeviceId } from "./wire-device.ts";
 
@@ -57,7 +58,7 @@ export function refuseUnsupportedProjectWrite(
       code: "UNAVAILABLE",
       message:
         "This project is connected to Forge cloud. Local project-state writes are unavailable because this block has no cloud version.",
-      retry: "never",
+      retry: checkingAuthority() ? "reconcile_first" : "never",
       repair:
         "Use cloud-served forge issue commands for issue work. For device-only notes, use memory.add with level=device; block authors must declare context=device and use device state. Other project-state writes must wait until their blocks have cloud versions (forge-1345). Do not run forge store reinit or remove the cloud binding to bypass this refusal.",
     });

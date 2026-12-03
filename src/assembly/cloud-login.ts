@@ -5,6 +5,7 @@
 // locked only to merge one verified entry, and the project binding is written last, after the
 // credential has read back. Nothing here sends a bearer token, and nothing routes any other command
 // to the cloud. The forge/cloud block declares the operation; this is the service it calls.
+import { openAuthorityLock } from "../adapters/store-sqlite/authority-lock.ts";
 import { nodeDeviceIdentity } from "../adapters/fs/device-identity.ts";
 import {
   createCloudHttp,
@@ -332,10 +333,26 @@ async function login(
     identity: manifest.id,
     ...target,
   } as const;
-  const binding = await store.save(
-    { ...target, identity: manifest.id, localDevice: local, ...credential },
-    () => writeLoginBinding(deps.root, targetBinding),
-  );
+  const authority = await openAuthorityLock(deps.root);
+  let binding: CloudLoginResult["binding"];
+  try {
+    binding = await store.save(
+      { ...target, identity: manifest.id, localDevice: local, ...credential },
+      () => writeLoginBinding(deps.root, targetBinding),
+      () =>
+        authority.enter(() => {
+          if (signal.aborted) throw cancelled();
+          if (readProjectManifest(deps.root)?.id !== manifest.id)
+            throw failed(
+              "The project identity changed during login.",
+              "INPUT_CONFLICT",
+            );
+          resolveTarget(target, manifest.id, readBinding(deps.root), []);
+        }),
+    );
+  } finally {
+    authority.close();
+  }
   if (session !== undefined)
     progress(
       `Bound to session ${session}. This replaces any saved credential for the project. Cloud commands from another session get AUTH_DEVICE_MISMATCH.`,
