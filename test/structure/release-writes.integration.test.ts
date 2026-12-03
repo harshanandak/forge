@@ -3,8 +3,16 @@ import { readFileSync } from "node:fs";
 import { parse } from "yaml";
 
 const { jobs } = parse(
-  readFileSync(new URL("../../.github/workflows/release.yml", import.meta.url), "utf8"),
-) as { jobs: Record<string, { steps: { env?: Record<string, string>; run?: string }[] }> };
+  readFileSync(
+    new URL("../../.github/workflows/release.yml", import.meta.url),
+    "utf8",
+  ),
+) as {
+  jobs: Record<
+    string,
+    { steps: { env?: Record<string, string>; run?: string }[] }
+  >;
+};
 
 const stubCommands = String.raw`
 bun() {
@@ -13,6 +21,7 @@ bun() {
     return "$proof_status"
   fi
   [[ "$1 $2" == 'run -' ]] || return 90
+  [[ -z "$GH_TOKEN" ]] || return 91
   cat >/dev/null
   printf 'registry %s\n' "$READ_MODE"
   if [[ "$READ_MODE" == before ]]; then proof_status="$after_registry"; fi
@@ -23,11 +32,21 @@ npm() {
 }
 `;
 
-function executeWrite(job: string, mutation: string, before: number, after: number) {
+function executeWrite(
+  job: string,
+  mutation: string,
+  before: number,
+  after: number,
+) {
   const step = jobs[job]!.steps.find((s) => s.run?.includes(mutation))!;
   const result = Bun.spawnSync(
     [
-      "bash", "--noprofile", "--norc", "-eo", "pipefail", "-c",
+      "bash",
+      "--noprofile",
+      "--norc",
+      "-eo",
+      "pipefail",
+      "-c",
       `proof_status=${before}\nafter_registry=${after}\n${stubCommands}\n${step.run}`,
     ],
     {
@@ -40,7 +59,10 @@ function executeWrite(job: string, mutation: string, before: number, after: numb
       timeout: 5_000,
     },
   );
-  return { exit: result.exitCode, log: result.stdout.toString() + result.stderr.toString() };
+  return {
+    exit: result.exitCode,
+    log: result.stdout.toString() + result.stderr.toString(),
+  };
 }
 
 test("publish refuses an expired main proof before npm writes", () => {
@@ -56,5 +78,7 @@ test("promotion refuses main advancing during the registry preflight", () => {
   expect(rejected.log).toMatch(/registry before\n[^]*main proof\n$/);
   const accepted = executeWrite("promote", "npm dist-tag add", 0, 0);
   expect(accepted.exit).toBe(0);
-  expect(accepted.log).toMatch(/registry before\n[^]*main proof\nregistry write\nregistry after\n$/);
+  expect(accepted.log).toMatch(
+    /registry before\n[^]*main proof\nregistry write\nregistry after\n$/,
+  );
 }, 10_000);

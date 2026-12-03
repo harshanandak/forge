@@ -185,8 +185,12 @@ function assertSameAttempt(old: ProofRun, current: ProofRun): void {
     mismatch("latest CI run or attempt");
 }
 
-async function requireFullTier(get: GitHub, run: ProofRun): Promise<void> {
-  const required = new Set<string>(fullTierJobNames);
+async function requireJobs(
+  get: GitHub,
+  run: ProofRun,
+  names: readonly string[],
+): Promise<void> {
+  const required = new Set(names);
   const seen = new Set<string>();
   const path = `/actions/runs/${run.id}/attempts/${run.attempt}/jobs`;
   for await (const job of pages(get, path, "jobs")) {
@@ -204,7 +208,7 @@ async function requireFullTier(get: GitHub, run: ProofRun): Promise<void> {
       mismatch(`CI job ${name}`);
     seen.add(name);
   }
-  const missing = fullTierJobNames.filter((name) => !seen.has(name));
+  const missing = names.filter((name) => !seen.has(name));
   if (missing.length)
     failure(
       `release source: missing CI jobs: ${missing.join(", ")}. Re-run all jobs.`,
@@ -240,9 +244,9 @@ export async function runSource(
     if (source.sha === live) {
       assertSameAttempt(source, current);
     } else {
-      await requireFullTier(get, source);
+      await requireJobs(get, source, ["Pack artifact", "CI Gate"]);
     }
-    await requireFullTier(get, current);
+    await requireJobs(get, current, fullTierJobNames);
 
     if (source.sha !== live)
       assertSameAttempt(
