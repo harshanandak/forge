@@ -1,22 +1,5 @@
 import { expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
 import { classifyChange, scopeOf } from "../../tools/ci/change-scope.ts";
-
-test("the classifier self-test runs without CI diff environment variables", () => {
-  const script = fileURLToPath(
-    new URL("../../tools/ci/change-scope.ts", import.meta.url),
-  );
-  const result = spawnSync(process.execPath, [script, "--self-test"], {
-    env: {},
-    encoding: "utf8",
-    timeout: 5_000,
-    windowsHide: true,
-  });
-
-  expect(result.status, result.stderr).toBe(0);
-  expect(result.stdout.trim()).toBe("change-scope self-test passed");
-}, 10_000);
 
 test.each([
   "docs/architecture.md",
@@ -57,6 +40,8 @@ test.each([
   "CREDITS",
   "unknown.md",
   "unknown/path",
+  "docs-old/guide.md",
+  "migrations/README.md.bak",
   "src/index.ts",
   "src/README.md",
   "src/blocks/example/README.md",

@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { nodeSensitive } from "../../tools/ci/node-sensitive.ts";
 import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -12,13 +13,197 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, posix, resolve } from "node:path";
 import { parse } from "yaml";
-import { changedPaths, scopeOf } from "../../tools/ci/change-scope.ts";
+import {
+  changedPaths,
+  classifyChangeManifest,
+  scopeOf,
+} from "../../tools/ci/change-scope.ts";
 import { assignShards } from "../../tools/ci/test-shards.ts";
 
 const windowsAclProofFiles = [
   "hub/test/core/windows-security.test.ts",
   "hub/test/core/windows-security-malformed.test.ts",
 ];
+
+test("the classifier self-test runs without CI diff environment variables", () => {
+  const result = spawnSync(
+    process.execPath,
+    [resolve("tools/ci/change-scope.ts"), "--self-test"],
+    {
+      env: {},
+      encoding: "utf8",
+      timeout: 5_000,
+      windowsHide: true,
+    },
+  );
+
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stdout.trim()).toBe("change-scope self-test passed");
+}, 10_000);
+
+test("the manifest binds the PR diff and synthetic merge diff to the tested commit", () => {
+  const work = mkdtempSync(join(tmpdir(), "forge-change-manifest-"));
+  const git = (...args: string[]) =>
+    execFileSync("git", args, {
+      cwd: work,
+      encoding: "utf8",
+      timeout: 10_000,
+      windowsHide: true,
+    }).trim();
+  const write = (path: string, content = "fixture\n") => {
+    const file = join(work, path);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, content);
+  };
+  const commit = (message: string) => {
+    git("add", ".");
+    git("commit", "-m", message);
+    return git("rev-parse", "HEAD");
+  };
+  try {
+    git("init", "-b", "event-base");
+    git("config", "user.name", "Test");
+    git("config", "user.email", "test@example.com");
+    const acl = "hub/src/adapters/windows-security.ts";
+    const sourceTests = [
+      "field-reports/test/field.test.ts",
+      "src/a.test.ts",
+      "test/z test.test.ts",
+    ];
+    if (process.platform !== "win32")
+      sourceTests.push("test/line\nbreak.test.ts");
+    for (const path of [
+      ...sourceTests,
+      acl,
+      "hub/test/base-only.test.ts",
+      "test/example/packed.integration.test.ts",
+    ])
+      write(path);
+    const ancestor = commit("ancestor");
+
+    git("checkout", "-b", "feature");
+    write("docs/review.md");
+    const headSha = commit("documentation");
+
+    git("checkout", "event-base");
+    git("rm", "hub/test/base-only.test.ts");
+    write("hub/test/added-on-base.test.ts");
+    write(acl, "updated on the base\n");
+    const baseSha = commit("base-only changes");
+    const input = {
+      event: "pull_request",
+      baseSha,
+      headSha,
+      testedSha: headSha,
+      commentGuardPaths: ["tools/checks"],
+    };
+    git("checkout", "--detach", headSha);
+    const docs = classifyChangeManifest(input, work);
+    expect(docs).toMatchObject({
+      version: 1,
+      scope: "docs",
+      baseSha,
+      headSha,
+      testedSha: headSha,
+      mergeBaseSha: ancestor,
+      linuxMode: "all",
+      linuxPacked: "none",
+      windows: false,
+      windows_acl: false,
+      comment_guard: false,
+      tests: [],
+      reasons: ["documentation-only"],
+    });
+    expect(
+      classifyChangeManifest({ ...input, event: "merge_group" }, work),
+    ).toMatchObject({
+      scope: "full",
+      linuxMode: "all",
+      linuxPacked: "all",
+      windows: false,
+      windows_acl: false,
+      comment_guard: false,
+    });
+
+    git("checkout", "event-base");
+    git("merge", "--no-ff", "--no-commit", headSha);
+    git("rm", acl);
+    write("tools/checks/merge-only.ts");
+    const testedSha = commit("synthetic merge");
+    const synthetic = { ...input, testedSha };
+    const manifest = classifyChangeManifest(synthetic, work);
+    expect(manifest).toMatchObject({
+      version: 1,
+      scope: "full",
+      baseSha,
+      headSha,
+      testedSha,
+      mergeBaseSha: ancestor,
+      linuxMode: "all",
+      linuxPacked: "all",
+      windows: true,
+      windows_acl: true,
+      comment_guard: true,
+      tests: [...sourceTests, "hub/test/added-on-base.test.ts"].sort(),
+      reasons: [
+        "affected-selection-inactive",
+        "comment-guard-risk",
+        "windows-acl-risk",
+        "windows-risk",
+      ],
+    });
+    const { digest, ...payload } = manifest;
+    expect(digest).toBe(
+      createHash("sha256").update(JSON.stringify(payload)).digest("hex"),
+    );
+    expect(digest).not.toBe(docs.digest);
+
+    for (const invalid of [
+      { testedSha: `${testedSha}\n` },
+      { testedSha: headSha },
+      { headSha: "--help" },
+      { headSha: ancestor },
+      { baseSha: "" },
+      { commentGuardPaths: [] },
+      { commentGuardPaths: ["../tools/checks"] },
+    ]) {
+      expect(() =>
+        classifyChangeManifest({ ...synthetic, ...invalid }, work),
+      ).toThrow();
+    }
+    expect(
+      classifyChangeManifest(
+        { ...synthetic, baseSha: testedSha, headSha: testedSha },
+        work,
+      ),
+    ).toMatchObject({
+      scope: "full",
+      linuxMode: "all",
+      linuxPacked: "all",
+      windows: false,
+      windows_acl: false,
+      comment_guard: false,
+      reasons: expect.arrayContaining(["empty-diff"]),
+    });
+    expect(
+      classifyChangeManifest({ event: "push", testedSha }, work),
+    ).toMatchObject({
+      baseSha: null,
+      headSha: testedSha,
+      testedSha,
+      mergeBaseSha: null,
+      scope: "full",
+      linuxMode: "all",
+      linuxPacked: "all",
+      windows: true,
+      windows_acl: true,
+      comment_guard: true,
+      reasons: expect.arrayContaining(["full-event"]),
+    });
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+}, 30_000);
 
 const quotes = "\"'`";
 const readmeReference = new RegExp(
@@ -125,6 +310,23 @@ test("H2: a code-to-doc rename requires full CI through the real selector", () =
       "rename",
     );
     const head = git("rev-parse", "HEAD");
+    expect(
+      classifyChangeManifest(
+        {
+          event: "pull_request",
+          baseSha: base,
+          headSha: head,
+          testedSha: head,
+          commentGuardPaths: ["src/a.ts"],
+        },
+        work,
+      ),
+    ).toMatchObject({
+      scope: "full",
+      linuxMode: "all",
+      linuxPacked: "all",
+      comment_guard: true,
+    });
     for (const [guardPaths, selected, event] of [
       ["other src", true, "pull_request"],
       ["src/a.ts", true, "merge_group"],
