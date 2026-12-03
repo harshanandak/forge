@@ -12,7 +12,7 @@ const tombstoneType = `${ns}:record.retired@1`;
 function retire(owner: StateOwner, namespace = ns) {
   return (
     owner as StateOwner & {
-      retireNamespace?: (namespace: string, actor: typeof actor) => void;
+      retireNamespace?: (namespace: string, retiredBy: typeof actor) => void;
     }
   ).retireNamespace!(namespace, actor);
 }
@@ -48,9 +48,11 @@ test("retirement erases historical values, keeps unrelated events, and restores"
     const before = unrelatedEvents();
     expect(owner.get(ns, "deleted")).toBeUndefined();
     expect(
-      db.get("SELECT count(*) AS n FROM state_events WHERE instr(body,?)", [
-        marker,
-      ])?.n,
+      Number(
+        db.get("SELECT count(*) AS n FROM state_events WHERE instr(body,?)", [
+          marker,
+        ])?.n,
+      ),
     ).toBe(10);
 
     retire(owner);
@@ -91,7 +93,9 @@ test.each([
   ],
   [
     "live record under the ledger",
-    "INSERT INTO state_records SELECT '~builtin/forge-report-sharing-v1',key,revision,json_set(body,'$.namespace','~builtin/forge-report-sharing-v1') FROM state_records WHERE namespace='forge/test'",
+    `UPDATE state_records SET namespace='${ns}',body=json_set(body,'$.namespace','${ns}') WHERE namespace='${unrelated}';
+     UPDATE state_events SET namespace='${ns}',body=json_set(body,'$.namespace','${ns}','$.type','${ns}:record.updated@1') WHERE namespace='${unrelated}';
+     UPDATE state_allocation_keys SET namespace='${ns}' WHERE namespace='${unrelated}'`,
     "state_records",
   ],
 ])("restore rejects a %s", async (_name, sql, table) => {
@@ -103,7 +107,7 @@ test.each([
       expectRevision: 0,
     });
     retire(source.owner);
-    source.db.run(sql);
+    source.db.exec(sql);
     const before = target.owner.export();
     expect(() => target.owner.restore(source.owner.export())).toThrow(
       RestoreConsistencyFailure,
@@ -113,6 +117,30 @@ test.each([
     );
     expect(target.owner.export()).toEqual(before);
   } finally {
+    await target.close();
+    await source.close();
+  }
+});
+
+test("compaction preserves the retirement ledger and its restore evidence", async () => {
+  const source = await store();
+  const target = await store();
+  const rejected = await store();
+  try {
+    source.owner.put(ns, "key", true, actor, { expectRevision: 0 });
+    retire(source.owner);
+    expect(source.owner.compact(8, 0, 0)).toBe(2);
+    expect(source.db.get("SELECT 1 FROM state_events")).toBeUndefined();
+    target.owner.restore(source.owner.export());
+    expect(() =>
+      target.owner.put(ns, "key", true, actor, { expectRevision: 0 }),
+    ).toThrow(/retired/i);
+    source.db.run("DELETE FROM state_retired");
+    expect(() => rejected.owner.restore(source.owner.export())).toThrow(
+      /checkpoint commitment/i,
+    );
+  } finally {
+    await rejected.close();
     await target.close();
     await source.close();
   }
