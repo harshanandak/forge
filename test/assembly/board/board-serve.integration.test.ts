@@ -290,6 +290,22 @@ test(
 );
 
 test(
+  "IPv4 loopback binds do not require a public URL",
+  () =>
+    withBoard(
+      async (origin) => {
+        expect(origin).toMatch(/^http:\/\/127\.0\.0\.2:/);
+        expect(await wire(origin, "/")).toEqual({
+          status: 200,
+          body: discovery(origin),
+        });
+      },
+      ["--bind", "127.0.0.2"],
+    ),
+  timeout,
+);
+
+test(
   "an explicit HTTPS URL and allowed host permit non-loopback and fix discovery",
   () =>
     withBoard(
