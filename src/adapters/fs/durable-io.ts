@@ -10,6 +10,7 @@ import {
   mkdtempSync,
   linkSync,
   openSync,
+  readSync,
   renameSync,
   rmdirSync,
   statfsSync,
@@ -18,7 +19,7 @@ import {
   writeSync,
 } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { ForgeFailure } from "../../contract/failure.ts";
 import type { PrivateCreation } from "../../ports/private-creation.ts";
 
@@ -165,6 +166,7 @@ interface NamespaceIo {
   rename: typeof renameSync;
   unlink: typeof unlinkSync;
   syncParent: typeof syncParentDirectory;
+  verifyContents?: () => boolean;
 }
 
 const native: NamespaceIo = {
@@ -269,7 +271,11 @@ function removeCaptured(
   try {
     io.syncParent(captured);
     io.syncParent(target);
-    if (!sameEntry(inspect(captured), expected)) throw conflict();
+    if (
+      io.verifyContents?.() === false ||
+      !sameEntry(inspect(captured), expected)
+    )
+      throw conflict();
     io.unlink(captured);
   } catch (error) {
     recoverCaptured(target, captured, io);
@@ -298,6 +304,10 @@ function verifyRemoved(target: string, failed: boolean): void {
   if (replaced) throw conflict();
 }
 
+const quarantineFolder = (parent: string) =>
+  join(parent, `.private-${randomUUID()}`);
+const LINUX_PATH_MAX_BYTES = 4096;
+
 export function quarantinePrivateEntry(
   parent: PrivateParent,
   name: string,
@@ -322,7 +332,7 @@ export function quarantinePrivateEntry(
     throw conflict();
 
   const target = join(checked.path, name);
-  const folder = join(checked.path, `.private-${randomUUID()}`);
+  const folder = quarantineFolder(checked.path);
   const captured = join(folder, "entry");
   const io = { ...native, ...hooks };
 
@@ -384,14 +394,27 @@ const incomplete = (detail: string) =>
     `Private file cleanup incomplete: ${detail}`,
     "private-create-cleanup-incomplete",
   );
-function clearStage(stage: string, source: string, created: boolean): void {
-  try {
-    if (created) removeDurable(source);
-    rmdirSync(stage);
-  } catch {
-    throw incomplete(`staging directory ${basename(stage)}`);
+function matchesContents(fd: number, size: number, digest: string): boolean {
+  if (fstatSync(fd, { bigint: true }).size !== BigInt(size)) return false;
+  const hash = createHash("sha256");
+  const chunk = Buffer.alloc(Math.min(size, 64 * 1024));
+  for (let offset = 0; offset < size;) {
+    const count = readSync(
+      fd,
+      chunk,
+      0,
+      Math.min(chunk.length, size - offset),
+      offset,
+    );
+    if (count === 0) return false;
+    hash.update(chunk.subarray(0, count));
+    offset += count;
   }
+  return hash.digest("hex") === digest;
 }
+
+const holdsFile = (path: string, fd: number) =>
+  sameEntry(inspect(path), fstatSync(fd, { bigint: true }));
 
 export function createPrivateExclusive(
   pathname: string,
@@ -404,66 +427,117 @@ export function createPrivateExclusive(
   if (["", ".", ".."].includes(name) || !pathname.endsWith(name))
     throw conflict();
   if (staging && /:|[ .]$/.test(name)) throw conflict();
+  if (
+    parent &&
+    Buffer.byteLength(join(quarantineFolder(parent.path), "reservation")) >=
+      LINUX_PATH_MAX_BYTES
+  )
+    throw conflict("Private file parent is too deep for rollback");
+
   let closeParent: (() => void) | undefined;
   let fd: number | undefined;
-  let target: string;
-  let published = false;
-  let finished = false;
-  const current = (pinned: number) =>
-    sameEntry(inspect(target), fstatSync(pinned, { bigint: true }));
-  function finish(rollback: boolean) {
-    if (finished) return;
-    finished = true;
+  let target: string | undefined;
+  let stage: string | undefined;
+  let staged = false;
+  let linked = false;
+  function clearStage(): void {
+    if (stage === undefined) return;
+    if (staged) {
+      removeDurable(join(stage, "entry"));
+      staged = false;
+    }
+    rmdirSync(stage);
+    stage = undefined;
+  }
+  function closeFile(): void {
+    const pinned = fd;
+    fd = undefined;
+    if (pinned !== undefined) closeSync(pinned);
+  }
+  function release(): void {
+    const close = closeParent;
+    closeParent = undefined;
     try {
-      if (rollback && (parent || published) && fd !== undefined) {
-        if (parent) quarantinePrivateEntry(parent, name, fd);
-        else {
-          if (!current(fd)) throw conflict();
-          removeDurable(target);
-        }
-      }
-    } catch (error) {
-      throw safeFailure(error);
+      closeFile();
     } finally {
-      try {
-        if (fd !== undefined) closeSync(fd);
-      } finally {
-        closeParent?.();
-      }
+      close?.();
     }
   }
+
+  const size = bytes.byteLength;
+  const digest = createHash("sha256").update(bytes).digest("hex");
   try {
     const held = staging?.holdPrivateParent(dirname(pathname));
     closeParent = held?.close;
-    target = join(parent?.path ?? held!.path, name);
-    if (held && inspect(target)) throw conflict();
-    const stage = held && mkdtempSync(join(held.path, ".private-"));
-    const source = stage ? join(stage, "entry") : target;
-    try {
-      if (stage) staging!.secureDirectory(stage);
-      fd = openSync(source, "wx", 0o600);
-      if (stage) staging!.verifyFile(source);
-      else fchmodSync(fd, 0o600);
-      const file = fstatSync(fd, { bigint: true });
-      const privateMode = (file.mode & 0o7777n) === 0o600n;
-      if (!file.ino || file.nlink !== 1n || (parent && !privateMode))
-        throw conflict();
-      writeFileSync(fd, bytes);
-      fsyncSync(fd);
-      if (stage) publishExclusive(source, target);
-      published = true;
-      if (!stage) syncParentDirectory(target);
-    } finally {
-      if (stage) clearStage(stage, source, fd !== undefined);
-    }
-    if (!current(fd)) throw conflict();
+    const path = join(parent?.path ?? held!.path, name);
+    target = path;
+    if (held && inspect(path)) throw conflict();
+    stage = held && mkdtempSync(join(held.path, ".private-"));
+    const source = stage ? join(stage, "entry") : path;
+    if (stage) staging!.secureDirectory(stage);
+    fd = openSync(source, "wx+", 0o600);
+    staged = stage !== undefined;
+    if (stage) staging!.verifyFile(source);
+    else fchmodSync(fd, 0o600);
+    const file = fstatSync(fd, { bigint: true });
+    if (
+      !file.ino ||
+      file.nlink !== 1n ||
+      (parent && (file.mode & 0o7777n) !== 0o600n)
+    )
+      throw conflict();
+    writeFileSync(fd, bytes);
+    fsyncSync(fd);
+    if (stage) {
+      publishExclusive(source, path);
+      linked = true;
+      clearStage();
+    } else syncParentDirectory(path);
+    if (!holdsFile(path, fd)) throw conflict();
+
+    return {
+      durability: parent ? "confirmed" : "unconfirmed",
+      release,
+      rollback() {
+        const pinned = fd;
+        if (pinned === undefined) return;
+        const verifyContents = () => matchesContents(pinned, size, digest);
+        try {
+          if (parent)
+            quarantinePrivateEntry(parent, name, pinned, { verifyContents });
+          else {
+            if (!verifyContents() || !holdsFile(path, pinned)) throw conflict();
+            removeDurable(path);
+          }
+        } catch (error) {
+          throw safeFailure(error);
+        }
+        release();
+      },
+    };
   } catch (error) {
     try {
-      finish(true);
+      try {
+        if (fd !== undefined && target !== undefined && (parent || linked)) {
+          if (!holdsFile(target, fd)) throw conflict();
+          removeDurable(target);
+        }
+      } finally {
+        try {
+          closeFile();
+        } finally {
+          clearStage();
+        }
+      }
     } catch {
-      throw incomplete("file or staging entry may remain");
+      throw incomplete(
+        stage
+          ? `staging directory ${basename(stage)}`
+          : "output entry may remain",
+      );
+    } finally {
+      release();
     }
     throw safeFailure(error);
   }
-  return { release: () => finish(false), rollback: () => finish(true) };
 }
