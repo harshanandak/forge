@@ -1,5 +1,28 @@
 # CI tiers
 
+CI Gate is the required GitHub check. It requires success for each selected job
+and a skip for each unselected job. Missing results, invalid selection flags,
+and failed or cancelled required jobs fail the gate.
+
+| Event                            | Checks selected                                                                                                                           |
+| -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| Draft pull request               | Quick runs structure, lint, formatting and typecheck. CI Gate asks the author to mark the PR ready.                                       |
+| Ready documentation pull request | Changes, PR title, Structure guards, lint, formatting and typecheck.                                                                      |
+| Ready code pull request          | The documentation checks plus both full Linux Node 24 shards, Pack artifact and Linux Speed.                                              |
+| Merge group                      | The ready code checks except PR title. Changes reads the merge group's base and head.                                                     |
+| Push to main or nightly          | All 17 verification jobs, Pack artifact, Structure guards, lint, formatting, typecheck, both Speed jobs, both Windows proofs and CI Gate. |
+
+Changes selects four Windows Node 24 source shards for ready code pull requests
+and merge groups when the diff touches Windows-sensitive paths. These include
+process, filesystem and private state adapters, their fixtures, shell examples,
+and generator writes. The Hub ACL proof and Comment guard have separate flags
+and run for their own inputs. Workflow and action files, CI tools, manifests,
+lockfiles, TypeScript configuration and shared build inputs select all three.
+
+The nightly caller runs at 03:17 UTC and compares Speed with the tested commit's
+first parent. The release workflow requires full proof from the latest main push
+attempt for the approved commit.
+
 ## Main failure reporter
 
 The owner or lead first confirms the reporter can create and read back one issue on the approved test authority and that a repeat creates no second issue. For production, issue a dedicated sessionless CI device credential on the existing tracker project via the admin `devices` route in [Cloud routes](cloud.md#routes). Set the Actions variables `FORGE_CI_CLOUD_URL` to the HTTPS authority origin and `FORGE_CI_CLOUD_PROJECT` to the project name. Add the issued bearer value as the Actions secret `FORGE_CI_DEVICE_TOKEN` last. Remove that secret and revoke the device by ID to deactivate.

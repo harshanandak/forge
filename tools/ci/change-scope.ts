@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { gitExecutable } from "../git-executable.ts";
+import { windowsRisk } from "./windows-risk.ts";
 
 export type Scope = "docs" | "full";
 
@@ -43,21 +44,44 @@ export function changedPaths(
     .filter((path) => path !== "");
 }
 
-if (import.meta.main) {
-  const { EVENT, BASE_SHA, HEAD_SHA, COMMENT_GUARD_PATHS } = process.env;
-  const pullRequest = EVENT === "pull_request";
+export function classifyChange(
+  { EVENT, BASE_SHA, HEAD_SHA, COMMENT_GUARD_PATHS }: NodeJS.ProcessEnv,
+  readPaths: (base: string, head: string) => readonly string[],
+) {
+  if (EVENT === "push" || EVENT === "schedule")
+    return {
+      scope: "full",
+      windows: true,
+      windows_acl: true,
+      comment_guard: true,
+    };
+  if (EVENT !== "pull_request" && EVENT !== "merge_group")
+    throw new Error("Changes requires a supported CI event");
+
+  const sha = /^[a-f0-9]{40}$/;
   const guardPaths =
     COMMENT_GUARD_PATHS?.trim().split(/\s+/).filter(Boolean) ?? [];
-  if (pullRequest && (!BASE_SHA || !HEAD_SHA || guardPaths.length === 0))
+  if (
+    !BASE_SHA ||
+    !sha.test(BASE_SHA) ||
+    !HEAD_SHA ||
+    !sha.test(HEAD_SHA) ||
+    guardPaths.length === 0
+  )
     throw new Error(
-      "pull_request requires BASE_SHA, HEAD_SHA and COMMENT_GUARD_PATHS",
+      "PR and merge-group changes require valid BASE_SHA, HEAD_SHA and COMMENT_GUARD_PATHS",
     );
-  const paths = pullRequest
-    ? changedPaths(BASE_SHA!, HEAD_SHA!, process.cwd())
-    : [];
-  const commentGuard = paths.some((path) =>
-    guardPaths.some((guard) => path === guard || path.startsWith(`${guard}/`)),
+  const paths = readPaths(BASE_SHA, HEAD_SHA);
+  return {
+    scope: EVENT === "pull_request" ? scopeOf(paths) : "full",
+    ...windowsRisk(paths, guardPaths),
+  };
+}
+
+if (import.meta.main) {
+  const result = classifyChange(process.env, (base, head) =>
+    changedPaths(base, head, process.cwd()),
   );
-  console.log(`scope=${pullRequest ? scopeOf(paths) : "full"}`);
-  console.log(`comment_guard=${commentGuard}`);
+  for (const [key, value] of Object.entries(result))
+    console.log(`${key}=${value}`);
 }

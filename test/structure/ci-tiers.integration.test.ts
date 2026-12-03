@@ -156,7 +156,11 @@ test("Hub Windows ACL proof runs both PowerShell reference files in required ste
   const proof = jobs["hub-windows-acl"]!;
   assert.equal(proof["runs-on"], "windows-latest");
   assert.equal(proof["timeout-minutes"], 8);
-  assert.equal(proof.if, undefined);
+  assert.equal(proof.needs, "changes");
+  assert.equal(
+    proof.if,
+    `needs.changes.outputs.windows_acl == 'true' && ${outsideQuick}`,
+  );
   assert.equal(proof["continue-on-error"], undefined);
   assert.equal(
     proof.defaults?.run?.shell ?? workflow.defaults?.run?.shell,
@@ -210,6 +214,7 @@ test("CI requests checks on merge group commits and keeps the PR triggers", () =
     "opened",
     "synchronize",
     "reopened",
+    "edited",
     "ready_for_review",
     "converted_to_draft",
   ]);
@@ -229,6 +234,8 @@ test("Changes preserves the diff, outputs and setup steps", () => {
   const changes = jobs.changes!;
   assert.deepEqual(changes.outputs, {
     scope: "${{ steps.diff.outputs.scope }}",
+    windows: "${{ steps.diff.outputs.windows }}",
+    windows_acl: "${{ steps.diff.outputs.windows_acl }}",
     comment_guard: "${{ steps.diff.outputs.comment_guard }}",
     started: "${{ steps.start.outputs.at }}",
     tier: "${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && (github.event.pull_request.draft && 'quick' || 'merge') || 'full' }}",
@@ -385,7 +392,7 @@ test("packed CI builds and tests share the event commit", () => {
     "${{ github.event.pull_request.head.sha || github.sha }}",
   );
   const checkout = (id: string) =>
-    jobs[id]!.steps.find((step) => step.uses?.startsWith("actions/checkout@"));
+    jobs[id]?.steps.find((step) => step.uses?.startsWith("actions/checkout@"));
   assert.equal(checkout("pack")?.with?.ref, "${{ env.CI_BUILD_SHA }}");
   for (const id of [
     "verify",
@@ -419,15 +426,6 @@ test("CI restores Bun's package cache before each job's first install", () => {
 }, 1_000);
 
 test("Changes selects Windows coverage for PRs and merge groups", () => {
-  assert.deepEqual(workflow.on.pull_request?.types, [
-    "opened",
-    "synchronize",
-    "reopened",
-    "edited",
-    "ready_for_review",
-    "converted_to_draft",
-  ]);
-  assert.deepEqual(workflow.on.merge_group, { types: ["checks_requested"] });
   const diff = jobs.changes?.steps.find((step) => step.id === "diff");
   assert.equal(
     diff?.env?.BASE_SHA,

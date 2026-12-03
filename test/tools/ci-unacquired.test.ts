@@ -354,6 +354,7 @@ const ciJobs = (
   Bun.YAML.parse(ciWorkflow) as {
     jobs: {
       "ci-gate": { needs: string[] };
+      "verify-windows": { name: string };
       "verify-main": {
         strategy: {
           matrix: {
@@ -432,7 +433,8 @@ test("reads the needed jobs from the CI Gate in ci.yml", () => {
     "Comment guard (",
     "Speed (",
     "Speed main (",
-    "Verify (",
+    "Verify (ubuntu-latest",
+    "Verify (windows-latest",
     "Verify main (",
     "Verify Node 26 (",
   ]) {
@@ -447,7 +449,7 @@ test("reads the needed jobs from the CI Gate in ci.yml", () => {
   }
 }, 1000);
 
-test("a failed ready PR with main-only jobs skipped has no missing legs", () => {
+test("a failed ready PR with optional and main-only jobs skipped has no missing legs", () => {
   const detected = neededJobNames(ciWorkflow, true);
   expect(
     detected.filter((name) => name.startsWith("Speed main (")),
@@ -455,8 +457,27 @@ test("a failed ready PR with main-only jobs skipped has no missing legs", () => 
   expect(
     detected.filter((name) => name.startsWith("Verify main (")),
   ).toHaveLength(verifyMainNames.length);
+  const skippedJobs = [
+    ciJobs["verify-windows"].name,
+    mainOnlyNames[1]!,
+    "Hub Windows ACL proof",
+    "Comment guard (windows-latest, Node 24)",
+  ];
+  const active = complete.filter(
+    (job) =>
+      !skippedJobs.some((name) =>
+        job.name.startsWith(name.split("${{", 1)[0]!),
+      ),
+  );
   const decision = decideRerun(
-    { ...run, jobs: [...complete, gate] },
+    {
+      ...run,
+      jobs: [
+        ...active,
+        ...skippedJobs.map((name) => ({ ...skipped, name })),
+        gate,
+      ],
+    },
     current,
     detected,
   );
@@ -498,7 +519,7 @@ const output = (jobs: CiJob[], run_attempt = 1) =>
   ).split("\n");
 
 test.each(verifyMainNames)(
-  "reruns everything when the ready PR is missing %s",
+  "reruns everything when the full tier is missing %s",
   (name) => {
     const jobs = complete.filter((job) => job.name !== name);
     const lines = output([...jobs, gate]);
@@ -512,7 +533,6 @@ test("does not rerun a red draft with GitHub's rewritten Verify name", () => {
   const jobs = [
     named("Changes"),
     named("Quick"),
-    named("Hub Windows ACL proof"),
     ...[
       "Speed (${{ matrix.os }}, Node 24)",
       "Lint and format",
@@ -520,7 +540,9 @@ test("does not rerun a red draft with GitHub's rewritten Verify name", () => {
       "Pack artifact",
       "Verify Node 26 (${{ matrix.os }}, ${{ matrix.suite }}) ${{ matrix.shard }}",
       "Comment guard (windows-latest, Node 24)",
-      "Verify (${{ matrix.os }}, Node ${{ matrix.node }}${{ (((matrix.suite != 'all') && format(', {0}', matrix.suite)) || '') }}${{ ((matrix.shard && format(', shard {0}', matrix.shard)) || '') }})",
+      "Hub Windows ACL proof",
+      "Verify (ubuntu-latest, Node 24${{ (((matrix.suite != 'all') && format(', {0}', matrix.suite)) || '') }}${{ ((matrix.shard && format(', shard {0}', matrix.shard)) || '') }})",
+      ciJobs["verify-windows"].name,
       ...mainOnlyNames,
     ].map((name) => ({ ...skipped, name })),
     gate,

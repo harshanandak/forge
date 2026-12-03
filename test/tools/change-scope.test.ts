@@ -92,7 +92,7 @@ test("PR and merge group classify their own diff while merge groups keep full sc
   for (const [event, scope] of [
     ["pull_request", "docs"],
     ["merge_group", "full"],
-  ]) {
+  ] as const) {
     const read = (base: string, head: string) => {
       expect([base, head]).toEqual([diff.BASE_SHA, diff.HEAD_SHA]);
       return ["docs/reference/readme.md"];
