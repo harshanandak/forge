@@ -1,4 +1,6 @@
 import {
+  lstatSync,
+  type BigIntStats,
   chmodSync,
   constants,
   closeSync,
@@ -17,6 +19,18 @@ import {
 import { randomUUID } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
 import type { PrivateFileGuard } from "./private-files.ts";
+
+export const deviceDirectoryFs: {
+  stat(
+    path: string,
+  ):
+    | Pick<BigIntStats, "dev" | "ino" | "isDirectory" | "isSymbolicLink">
+    | undefined;
+  mkdir(path: string, options: { mode: number }): unknown;
+} = {
+  stat: (path) => lstatSync(path, { bigint: true, throwIfNoEntry: false }),
+  mkdir: mkdirSync,
+};
 
 export interface DirectorySyncPort {
   readonly security?: PrivateFileGuard;

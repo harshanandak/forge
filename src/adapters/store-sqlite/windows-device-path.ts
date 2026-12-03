@@ -1,4 +1,4 @@
-import { lstatSync, mkdirSync, type BigIntStats } from "node:fs";
+import { deviceDirectoryFs } from "./file-ops.ts";
 import { basename, dirname, join, relative, isAbsolute } from "node:path";
 import type { DeviceDirectory, PrivateFileGuard } from "./private-files.ts";
 
@@ -13,18 +13,7 @@ export function prepareWindowsDevicePath(
   root: string,
   security: PrivateFileGuard | undefined,
   readOnly: boolean,
-  fs: {
-    stat(
-      path: string,
-    ):
-      | Pick<BigIntStats, "dev" | "ino" | "isDirectory" | "isSymbolicLink">
-      | undefined;
-    mkdir(path: string, options: { mode: number }): unknown;
-  } = {
-    stat: (path: string) =>
-      lstatSync(path, { bigint: true, throwIfNoEntry: false }),
-    mkdir: mkdirSync,
-  },
+  fs: typeof deviceDirectoryFs = deviceDirectoryFs,
 ): { root: string; missing?: string; close(): void } {
   const held = new Map<string, DeviceDirectory>();
   const close = () => {
