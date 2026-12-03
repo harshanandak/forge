@@ -9,7 +9,8 @@
     "forge",
     "launcher",
     "repo",
-    "account"
+    "account",
+    "skeletonDir"
   ],
   "properties": {
     "schemaVersion": {
@@ -32,9 +33,10 @@
         },
         "integrity": {
           "type": "string",
-          "pattern": "^sha512-.+$"
+          "pattern": "^sha512-[A-Za-z0-9+/]{85}[AQgw]==$"
         }
-      }
+      },
+      "additionalProperties": false
     },
     "launcher": {
       "type": "object",
@@ -54,7 +56,8 @@
             "$ref": "#/$defs/name"
           }
         }
-      }
+      },
+      "additionalProperties": false
     },
     "repo": {
       "type": "object",
@@ -70,7 +73,8 @@
         "cloneAt": {
           "enum": ["image", "boot"]
         }
-      }
+      },
+      "additionalProperties": false
     },
     "account": {
       "type": "object",
@@ -83,7 +87,11 @@
         "approvalFile": {
           "$ref": "#/$defs/absolutePath"
         }
-      }
+      },
+      "additionalProperties": false
+    },
+    "skeletonDir": {
+      "$ref": "#/$defs/absolutePath"
     }
   },
   "$defs": {
@@ -95,5 +103,6 @@
       "type": "string",
       "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]*$"
     }
-  }
+  },
+  "additionalProperties": false
 }

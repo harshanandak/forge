@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import {
   closeSync,
   constants,
@@ -6,19 +5,14 @@ import {
   lstatSync,
   openSync,
   readSync,
+  realpathSync,
 } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 
 const limit = 1024 * 1024;
-export const systemEnvironment = Object.freeze({
-  PATH: "/usr/local/bin:/usr/bin:/bin",
-  GIT_CONFIG_NOSYSTEM: "1",
-  GIT_CONFIG_GLOBAL: "/dev/null",
-  GIT_OPTIONAL_LOCKS: "0",
-  GIT_TERMINAL_PROMPT: "0",
-});
 export const readPath = (path) => lstatSync(path, { throwIfNoEntry: false });
 
-export function readText(path, checkMode = false) {
+export function readBytes(path, checkMode = false) {
   const fd = openSync(
     path,
     constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
@@ -42,21 +36,28 @@ export function readText(path, checkMode = false) {
     }
     if (length !== stat.size)
       throw new Error("File size changed during inspection");
-    return new TextDecoder("utf-8", { fatal: true }).decode(
-      bytes.subarray(0, length),
-    );
+    return bytes.subarray(0, length);
   } finally {
     closeSync(fd);
   }
 }
 
-export function command(executable, args, options = {}) {
-  return spawnSync(executable, args, {
-    encoding: "utf8",
-    env: systemEnvironment,
-    ...options,
-    maxBuffer: limit,
-    timeout: 30_000,
-    stdio: [options.input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
-  });
+export const decodeText = (bytes) =>
+  new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+export const readText = (path) => decodeText(readBytes(path));
+
+export function readPinnedBytes(path) {
+  const directory = dirname(path);
+  const fd = openSync(
+    directory,
+    constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW,
+  );
+  try {
+    const pinned = "/proc/self/fd/" + fd;
+    if (realpathSync.native(pinned) !== resolve(directory))
+      throw new Error("Unverified file directory");
+    return readBytes(join(pinned, basename(path)), true);
+  } finally {
+    closeSync(fd);
+  }
 }

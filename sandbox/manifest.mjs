@@ -1,5 +1,5 @@
 import { isAbsolute } from "node:path";
-import { readText } from "./io.mjs";
+import { decodeText, readPinnedBytes } from "./io.mjs";
 
 const namePattern = /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/;
 const versionPattern =
@@ -7,8 +7,13 @@ const versionPattern =
 export const repoPattern =
   /^https:\/\/github\.com\/[A-Za-z0-9-]+\/(?!\.{1,2}\/?$)[A-Za-z0-9_.-]+\/?$/;
 
-const object = (value) =>
-  value !== null && typeof value === "object" && !Array.isArray(value);
+const integrityPattern = /^sha512-[A-Za-z0-9+/]{85}[AQgw]==$/;
+const closedObject = (value, keys) =>
+  value !== null &&
+  typeof value === "object" &&
+  !Array.isArray(value) &&
+  Object.keys(value).length === keys.length &&
+  keys.every((key) => Object.hasOwn(value, key));
 const textMatches = (value, pattern) =>
   typeof value === "string" && pattern.test(value);
 export const absolutePath = (value) =>
@@ -20,29 +25,53 @@ export const absolutePath = (value) =>
   });
 
 export function loadManifest(path) {
-  const manifest = JSON.parse(readText(path, true));
-  if (!object(manifest)) throw new Error("Manifest must be an object");
-  const { schemaVersion, id, user, forge, launcher, repo, account } = manifest;
+  const manifest = JSON.parse(decodeText(readPinnedBytes(path)));
+  if (
+    !closedObject(manifest, [
+      "schemaVersion",
+      "id",
+      "user",
+      "forge",
+      "launcher",
+      "repo",
+      "account",
+      "skeletonDir",
+    ])
+  )
+    throw new Error("Manifest must be a closed object");
+  const {
+    schemaVersion,
+    id,
+    user,
+    forge,
+    launcher,
+    repo,
+    account,
+    skeletonDir,
+  } = manifest;
   const names = launcher?.names;
   const valid =
     schemaVersion === "forge.sandbox/1" &&
     textMatches(id, namePattern) &&
     textMatches(user, /^[A-Za-z_][A-Za-z0-9_.-]*[$]?$/) &&
-    object(forge) &&
+    absolutePath(skeletonDir) &&
+    closedObject(forge, ["version", "integrity"]) &&
     textMatches(forge.version, versionPattern) &&
-    textMatches(forge.integrity, /^sha512-.+$/) &&
-    object(launcher) &&
+    textMatches(forge.integrity, integrityPattern) &&
+    Buffer.from(forge.integrity.slice("sha512-".length), "base64").length ===
+      64 &&
+    closedObject(launcher, ["prefix", "bin", "names"]) &&
     absolutePath(launcher.prefix) &&
     absolutePath(launcher.bin) &&
     Array.isArray(names) &&
     names.length > 0 &&
     names.every((name) => textMatches(name, namePattern)) &&
     new Set(names).size === names.length &&
-    object(repo) &&
+    closedObject(repo, ["url", "dir", "cloneAt"]) &&
     textMatches(repo.url, repoPattern) &&
     absolutePath(repo.dir) &&
     (repo.cloneAt === "image" || repo.cloneAt === "boot") &&
-    object(account) &&
+    closedObject(account, ["login", "approvalFile"]) &&
     textMatches(account.login, /^[A-Za-z0-9-]+$/) &&
     absolutePath(account.approvalFile);
   if (!valid) throw new Error("Manifest fields are invalid");

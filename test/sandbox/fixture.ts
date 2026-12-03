@@ -20,13 +20,18 @@ export function fixture() {
   const home = join(dir, "home");
   const repo = join(dir, "repo");
   const bin = join(dir, "bin");
+  const skeleton = join(dir, "skeleton");
   const manifestPath = join(dir, "manifest.json");
   const env = { PATH: process.env.PATH, HOME: home };
   const manifest = {
     schemaVersion: "forge.sandbox/1",
     id: "seal-test",
     user: "nobody",
-    forge: { version: "0.0.12", integrity: "sha512-dGVzdA==" },
+    skeletonDir: skeleton,
+    forge: {
+      version: "0.0.12",
+      integrity: "sha512-" + Buffer.alloc(64, 255).toString("base64"),
+    },
     launcher: {
       prefix: join(dir, "forge"),
       bin,
@@ -44,6 +49,7 @@ export function fixture() {
   };
   mkdirSync(home);
   mkdirSync(bin);
+  mkdirSync(skeleton);
   writeFileSync(manifestPath, JSON.stringify(manifest), { mode: 0o644 });
 
   function runNode(args: string[], moreEnv: Record<string, string> = {}) {
@@ -51,7 +57,18 @@ export function fixture() {
       cwd: dir,
       env: { ...env, ...moreEnv },
       encoding: "utf8",
+      timeout: 5_000,
     });
   }
-  return { dir, home, repo, bin, manifestPath, manifest, env, runNode };
+  return {
+    dir,
+    home,
+    repo,
+    bin,
+    skeleton,
+    manifestPath,
+    manifest,
+    env,
+    runNode,
+  };
 }
