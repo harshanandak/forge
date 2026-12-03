@@ -600,3 +600,36 @@ test("selects the full source suite when a known fixture has an uncertain consum
   expect(selectAffectedSourceFiles(files, mixed, clean)).toEqual(files);
   expect(selectAffectedSourceFiles(files, [fixture], uncertain)).toEqual(files);
 }, 10_000);
+
+test("selects the full suite for shared configuration even when aliases have consumers", async () => {
+  const { selectAffectedSourceFiles } =
+    await import("../../tools/ci/source-selection.ts");
+  const alias = "test/alias.test.ts";
+  const relative = "test/relative.test.ts";
+  const files = [alias, relative];
+  const snapshot = (type: string) =>
+    tree({
+      "package.json": JSON.stringify({
+        type,
+        imports: { "#value": "./src/value.js" },
+      }),
+      "tsconfig.json": JSON.stringify({
+        compilerOptions: { paths: { "@value": ["./src/value.js"] } },
+      }),
+      "src/value.js": "export const value = 1;",
+      [alias]: 'import "#value"; import "@value";',
+      [relative]: 'import "../src/value.js";',
+    });
+  const graph = await inventoryDependencies(
+    snapshot("commonjs"),
+    snapshot("module"),
+  );
+  expect(graph.uncertainties).toEqual([]);
+  for (const config of ["package.json", "tsconfig.json"]) {
+    expect(graph.consumersOf([config])).toEqual({
+      consumers: [alias],
+      unknownPaths: [],
+    });
+    expect(selectAffectedSourceFiles(files, [config], graph)).toEqual(files);
+  }
+}, 10_000);

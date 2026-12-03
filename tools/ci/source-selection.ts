@@ -1,13 +1,18 @@
 import { posix } from "node:path";
 import type { DependencyInventory } from "./affected-dependencies.ts";
 import { nodeSensitive } from "./node-sensitive.ts";
+import { isSharedCiInput } from "./windows-risk.ts";
 
 export function selectAffectedSourceFiles(
   files: readonly string[],
   changedPaths: readonly string[],
   inventory: DependencyInventory,
 ): readonly string[] {
-  if (inventory.uncertainties.length > 0 || changedPaths.length === 0)
+  if (
+    inventory.uncertainties.length > 0 ||
+    changedPaths.length === 0 ||
+    changedPaths.some(isSharedCiInput)
+  )
     return files;
   const { consumers, unknownPaths } = inventory.consumersOf(changedPaths);
   if (

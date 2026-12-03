@@ -74,13 +74,15 @@ const aclStems =
 const includesPath = (paths: readonly string[], candidate: string): boolean =>
   paths.some((path) => candidate === path || candidate.startsWith(path + "/"));
 
+export function isSharedCiInput(path: string): boolean {
+  return includesPath(sharedInputs, path) || packageInputs.test(path);
+}
+
 export function windowsRisk(
   paths: readonly string[],
   commentGuardPaths: readonly string[],
 ) {
-  const shared = paths.some(
-    (path) => includesPath(sharedInputs, path) || packageInputs.test(path),
-  );
+  const shared = paths.some(isSharedCiInput);
   const acl =
     shared ||
     paths.some((path) => includesPath(aclPaths, path) || aclStems.test(path));
