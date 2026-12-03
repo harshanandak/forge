@@ -1,0 +1,310 @@
+import { afterEach, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import {
+  appendFileSync,
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+
+const root = resolve(import.meta.dirname, "../..");
+const cli = join(root, "sandbox", "forge-sandbox.mjs");
+const launcher = join(root, "dist", "bin", "forge.js");
+const linux = test.skipIf(process.platform !== "linux");
+const fixtures: string[] = [];
+const include = [
+  "# forge accounts owned include",
+  "[include]",
+  '\tpath = "forge/accounts.gitconfig"',
+  "# end forge accounts owned include",
+  "",
+].join("\n");
+const marker = "synthetic-seal-test-marker";
+
+type SealResult = {
+  status: number | null;
+  output: {
+    ok: boolean;
+    code?: string;
+    sealed?: boolean;
+    findings?: { kind: string; path?: string }[];
+  };
+};
+
+afterEach(() => {
+  for (const dir of fixtures.splice(0)) rmSync(dir, { recursive: true });
+});
+
+function fixture(clone = true) {
+  const dir = mkdtempSync(join(tmpdir(), "forge-seal-"));
+  fixtures.push(dir);
+  const home = join(dir, "home");
+  const repo = join(dir, "repo");
+  const source = join(dir, "source");
+  const bin = join(dir, "bin");
+  const manifestPath = join(dir, "manifest.json");
+  const url = "https://github.com/harshanandak/forge.git";
+  const env = {
+    PATH: process.env.PATH,
+    HOME: home,
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_TERMINAL_PROMPT: "0",
+  };
+  const manifest = {
+    schemaVersion: "forge.sandbox/1",
+    id: "seal-test",
+    user: "nobody",
+    forge: { version: "0.0.12", integrity: "sha512-dGVzdA==" },
+    launcher: {
+      prefix: join(dir, "forge"),
+      bin,
+      names: ["forge", "forge-next"],
+    },
+    repo: { url, dir: repo, cloneAt: "boot" },
+    account: {
+      login: "harshanandak",
+      approvalFile: join(home, "approval.json"),
+    },
+  };
+  mkdirSync(home);
+  mkdirSync(bin);
+  writeFileSync(
+    join(bin, "forge"),
+    `#!/bin/sh\nexec "${process.execPath}" "${launcher}" "$@"\n`,
+    { mode: 0o755 },
+  );
+  writeFileSync(manifestPath, JSON.stringify(manifest), { mode: 0o644 });
+
+  function git(cwd: string, ...args: string[]) {
+    const result = spawnSync("git", args, { cwd, env, encoding: "utf8" });
+    if (result.status !== 0) throw new Error(result.stderr);
+  }
+
+  if (clone) {
+    git(dir, "init", source);
+    mkdirSync(join(source, ".forge"));
+    writeFileSync(
+      join(source, ".forge", "config.yaml"),
+      "schemaVersion: forge.config/1\nblocks:\n  accounts:\n    source:\n      builtin: forge/accounts\n",
+    );
+    git(source, "add", ".forge/config.yaml");
+    git(
+      source,
+      "-c",
+      "user.name=Sandbox Test",
+      "-c",
+      "user.email=sandbox@example.test",
+      "commit",
+      "-m",
+      "Enable the Forge accounts block",
+    );
+    git(dir, "clone", "--quiet", "--no-local", source, repo);
+    git(repo, "remote", "set-url", "origin", url);
+  }
+
+  function seal(extraEnv: Record<string, string> = {}): SealResult {
+    const result = spawnSync(
+      process.execPath,
+      [cli, "seal", "--manifest", manifestPath],
+      {
+        cwd: dir,
+        env: { ...env, ...extraEnv },
+        encoding: "utf8",
+      },
+    );
+    expect(result.stdout + result.stderr).not.toContain(marker);
+    expect(result.stderr).toBe("");
+    return {
+      status: result.status,
+      output: JSON.parse(result.stdout) as SealResult["output"],
+    };
+  }
+
+  const common = join(repo, ".git");
+  return {
+    bin,
+    common,
+    dir,
+    env,
+    git,
+    home,
+    manifest,
+    manifestPath,
+    repo,
+    seal,
+  };
+}
+
+function snapshot(dir: string) {
+  return readdirSync(dir, { recursive: true, withFileTypes: true })
+    .map((entry) => {
+      const path = join(entry.parentPath, entry.name);
+      return [path, entry.isFile() ? readFileSync(path, "base64") : null];
+    })
+    .sort(([left], [right]) => String(left).localeCompare(String(right)));
+}
+
+function refused(result: SealResult) {
+  expect(result.status).toBe(20);
+  expect(result.output).toMatchObject({
+    ok: false,
+    code: "SANDBOX_STATE_PRESENT",
+  });
+  return result.output.findings ?? [];
+}
+
+linux(
+  "seal refuses an orphaned Forge include and preserves the Git dir byte for byte",
+  () => {
+    const { common, home, seal } = fixture();
+    const config = join(common, "config");
+    appendFileSync(config, include);
+    const before = snapshot(common);
+
+    const findings = refused(seal());
+    expect(findings.map(({ path }) => path)).toContain(config);
+    expect(findings.map(({ kind }) => kind)).toContain(
+      "guard:ACCOUNT_INTEGRITY",
+    );
+    expect(snapshot(common)).toEqual(before);
+    expect(readdirSync(home)).toEqual([]);
+  },
+);
+
+linux(
+  "seal finds a split capture inside a linked worktree's common Git dir",
+  () => {
+    const { common, dir, git, manifest, manifestPath, repo, seal } = fixture();
+    const worktree = join(dir, "linked");
+    git(repo, "worktree", "add", "--detach", worktree);
+    manifest.repo.dir = worktree;
+    writeFileSync(manifestPath, JSON.stringify(manifest));
+    const config = join(common, "config");
+    const owned = join(common, "forge", "accounts.gitconfig");
+    const applied = join(common, "forge", "accounts.applied.json");
+    const lock = join(common, "forge", "accounts.apply.lock");
+    mkdirSync(join(common, "forge"));
+    appendFileSync(config, include);
+    writeFileSync(owned, "[user]\n\tuseConfigOnly = true\n");
+    writeFileSync(applied, "{}");
+    writeFileSync(lock, "");
+
+    const paths = refused(seal()).map(({ path }) => path);
+    for (const path of [config, owned, applied, lock])
+      expect(paths).toContain(path);
+  },
+);
+
+linux(
+  "seal refuses an unmarked conditional include of the Forge account path",
+  () => {
+    const { common, seal } = fixture();
+    const config = join(common, "config");
+    appendFileSync(
+      config,
+      '[includeIf "onbranch:unused"]\n\tpath = "./forge/accounts.gitconfig"\n',
+    );
+    expect(refused(seal()).map(({ path }) => path)).toContain(config);
+  },
+);
+
+linux("seal refuses Forge device state with a clean clone", () => {
+  const { dir, home, seal } = fixture();
+  const forge = join(home, ".forge");
+  const device = join(dir, "custom-device");
+  mkdirSync(join(forge, "accounts"), { recursive: true });
+  mkdirSync(device);
+
+  const paths = refused(seal({ FORGE_DEVICE_ROOT: device })).map(
+    ({ path }) => path,
+  );
+  expect(paths).toContain(forge);
+  expect(paths).toContain(device);
+});
+
+linux(
+  "seal reports credential paths and token names without exposing values",
+  () => {
+    const { dir, home, seal } = fixture(false);
+    const defaultGh = join(home, ".config", "gh");
+    const overrideGh = join(dir, "override-gh");
+    mkdirSync(defaultGh, { recursive: true });
+    mkdirSync(overrideGh);
+    const defaultHosts = join(defaultGh, "hosts.yml");
+    const overrideHosts = join(overrideGh, "hosts.yml");
+    const credentials = join(home, ".git-credentials");
+    writeFileSync(defaultHosts, marker);
+    writeFileSync(overrideHosts, marker);
+    symlinkSync(join(home, "missing-credential-target"), credentials);
+
+    const tokenNames = [
+      "GH_TOKEN",
+      "GITHUB_TOKEN",
+      "GH_ENTERPRISE_TOKEN",
+      "GITHUB_ENTERPRISE_TOKEN",
+    ];
+    const env = Object.fromEntries(tokenNames.map((name) => [name, marker]));
+    const findings = refused(seal({ ...env, GH_CONFIG_DIR: overrideGh }));
+    const paths = findings.map(({ path }) => path);
+    for (const path of [
+      defaultHosts,
+      overrideHosts,
+      credentials,
+      ...tokenNames,
+    ])
+      expect(paths).toContain(path);
+  },
+);
+
+linux("seal accepts a fresh clone without creating Forge files", () => {
+  const { common, home, seal } = fixture();
+  const before = snapshot(common);
+  expect(seal()).toEqual({ status: 0, output: { ok: true, sealed: true } });
+  expect(snapshot(common)).toEqual(before);
+  expect(readdirSync(home)).toEqual([]);
+});
+
+linux("seal refuses when the launcher cannot establish ACCOUNT_UNBOUND", () => {
+  const { bin, seal } = fixture();
+  writeFileSync(
+    join(bin, "forge"),
+    "#!/bin/sh\nprintf '%s\\n' '{\"ok\":true}'\n",
+  );
+  expect(refused(seal()).some(({ kind }) => kind.startsWith("guard:"))).toBe(
+    true,
+  );
+});
+
+linux("seal accepts a clean boot-only image without a clone", () => {
+  const { seal } = fixture(false);
+  expect(seal()).toEqual({ status: 0, output: { ok: true, sealed: true } });
+});
+
+linux("seal exits 40 for writable manifests and invalid values", () => {
+  const { manifest, manifestPath, seal } = fixture(false);
+  chmodSync(manifestPath, 0o664);
+  expect(seal().status).toBe(40);
+  chmodSync(manifestPath, 0o646);
+  expect(seal().status).toBe(40);
+  chmodSync(manifestPath, 0o644);
+  for (const invalid of [
+    {
+      ...manifest,
+      repo: { ...manifest.repo, url: "https://github.com.evil.test/forge" },
+    },
+    { ...manifest, repo: { ...manifest.repo, dir: "relative" } },
+    { ...manifest, repo: { ...manifest.repo, cloneAt: "later" } },
+    { ...manifest, forge: { ...manifest.forge, integrity: "sha256-dGVzdA==" } },
+  ]) {
+    writeFileSync(manifestPath, JSON.stringify(invalid));
+    expect(seal().status).toBe(40);
+  }
+});
