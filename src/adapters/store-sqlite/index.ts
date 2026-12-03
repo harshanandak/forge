@@ -217,48 +217,50 @@ export async function openDeviceRecordStore(
     },
   } as const;
   let location: ReturnType<typeof prepareWindowsDevicePath> | undefined;
-  let result: Awaited<ReturnType<StorePort["open"]>> | undefined;
-  try {
-    let security: PrivateFileGuard | undefined;
-    let root: string | undefined;
-    if (process.platform === "win32") {
-      security = getSecurity();
-      location = prepareWindowsDevicePath(
-        resolve(dirname(path)),
-        security,
-        readOnly,
-      );
-      root = location.root;
-    }
-    const records = deviceRecordPath(
-      path,
-      readOnly,
-      readOnly && strictRead,
-      root,
-    );
-    if (records === undefined) return;
-    security ??= getSecurity();
-    result = await createSqliteStore(
-      dirname(records),
-      security ? { security } : {},
-      true,
-    ).open({ path: records, readOnly });
-    return result.ok ? result : failure;
-  } catch (error) {
-    return error instanceof UnsafeDeviceAncestor
-      ? {
-          ...failure,
-          unavailable: { ...failure.unavailable, reason: error.message },
-        }
-      : failure;
-  } finally {
+  const open = async () => {
     try {
-      location?.close();
-    } catch {
-      if (result?.ok) await result.handle.close();
-      return failure;
+      let security: PrivateFileGuard | undefined;
+      let root: string | undefined;
+      if (process.platform === "win32") {
+        security = getSecurity();
+        location = prepareWindowsDevicePath(
+          resolve(dirname(path)),
+          security,
+          readOnly,
+        );
+        root = location.root;
+      }
+      const records = deviceRecordPath(
+        path,
+        readOnly,
+        readOnly && strictRead,
+        root,
+      );
+      if (records === undefined) return;
+      security ??= getSecurity();
+      const result = await createSqliteStore(
+        dirname(records),
+        security ? { security } : {},
+        true,
+      ).open({ path: records, readOnly });
+      return result.ok ? result : failure;
+    } catch (error) {
+      return error instanceof UnsafeDeviceAncestor
+        ? {
+            ...failure,
+            unavailable: { ...failure.unavailable, reason: error.message },
+          }
+        : failure;
     }
+  };
+  const result = await open();
+  try {
+    location?.close();
+  } catch {
+    if (result?.ok) await result.handle.close();
+    return failure;
   }
+  return result;
 }
 
 export class StoreRestoringError extends Error {
