@@ -167,7 +167,11 @@ if (import.meta.main) {
         throw new Error(
           "Source manifest selects a file in multiple test phases",
         );
-      return matching === 1;
+      if (matching === 0)
+        throw new Error(
+          `Source manifest test has no matching phase: ${JSON.stringify(file)}`,
+        );
+      return true;
     });
     if (selectedFiles.length === 0)
       throw new Error("Source manifest selects no runnable tests");
