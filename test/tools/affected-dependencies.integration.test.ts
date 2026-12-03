@@ -1,0 +1,456 @@
+import { expect, test } from "bun:test";
+import {
+  inventoryDependencies,
+  type DependencyTree,
+  type DependencyUncertainty,
+} from "../../tools/ci/affected-dependencies.ts";
+
+function tree(
+  files: Record<string, string>,
+  runtimeLoads: DependencyTree["runtimeLoads"] = [],
+): DependencyTree {
+  const paths = Object.keys(files);
+  return { paths, readFile: (path) => files[path], runtimeLoads };
+}
+
+test("walks source, built aliases, literal dynamic imports and fixture reads", async () => {
+  const snapshot = tree({
+    "package.json": JSON.stringify({
+      name: "fixture",
+      imports: {
+        "#built-value": {
+          types: "./src/value.ts",
+          default: "./dist/src/value.js",
+        },
+      },
+      exports: { "./barrel": "./dist/src/barrel.js" },
+    }),
+    "tsconfig.json": JSON.stringify({
+      compilerOptions: { paths: { "@data/*": ["./src/*"] } },
+    }),
+    "src/value.ts": "export const value = 1;",
+    "src/barrel.ts": 'export { value } from "#built-value";',
+    "src/lazy.mts": 'export { value } from "@data/value";',
+    "test/input.json": "{}",
+    "test/bun.test.ts": 'await Bun.file("test/input.json").text();',
+    "test/direct.test.ts": [
+      'import { readFileSync as read } from "node:fs";',
+      'import { value } from "fixture/barrel";',
+      'import("../dist/src/lazy.mjs");',
+      'read(new URL("./input.json", import.meta.url));',
+      'void "import(unknown)";',
+    ].join("\n"),
+    "hub/test/indirect.test.ts": 'import "../../test/direct.test.js";',
+  });
+
+  const graph = await inventoryDependencies(snapshot, snapshot);
+
+  expect(graph.uncertainties).toEqual([]);
+  expect(graph.reverseConsumers.get("src/value.ts")).toEqual([
+    "src/barrel.ts",
+    "src/lazy.mts",
+  ]);
+  expect(graph.consumersOf(["src/value.ts", "test/input.json"])).toEqual({
+    consumers: [
+      "hub/test/indirect.test.ts",
+      "src/barrel.ts",
+      "src/lazy.mts",
+      "test/bun.test.ts",
+      "test/direct.test.ts",
+    ],
+    unknownPaths: [],
+  });
+}, 10_000);
+
+test("keeps transitive consumers and declarations that exist only in the base tree", async () => {
+  const base = tree(
+    {
+      "src/removed.ts": 'import "./cycle.js";',
+      "src/cycle.ts": 'import "./removed.js";',
+      "test/base-only.test.ts": 'import "../src/removed.ts";',
+      "test/current.test.ts": 'import "./base-only.test.js";',
+      "fixtures/runtime.json": "{}",
+    },
+    [
+      {
+        consumer: "test/base-only.test.ts",
+        dependency: "fixtures/runtime.json",
+      },
+    ],
+  );
+  const tested = tree({ "test/current.test.ts": "export {};" });
+
+  const graph = await inventoryDependencies(base, tested);
+
+  expect(graph.uncertainties).toEqual([]);
+  expect(
+    graph.consumersOf(["fixtures/runtime.json", "src/removed.ts"]),
+  ).toEqual({
+    consumers: [
+      "src/cycle.ts",
+      "test/base-only.test.ts",
+      "test/current.test.ts",
+    ],
+    unknownPaths: [],
+  });
+}, 10_000);
+
+test("reports unsupported loaders, missing inputs and unavailable source separately", async () => {
+  const base = tree({ "test/consumer.test.ts": "export {};" });
+  const tested = tree(
+    {
+      "test/consumer.test.ts": [
+        'import { readFileSync as read } from "node:fs";',
+        'import { createRequire as makeLoader } from "node:module";',
+        "makeLoader(import.meta.url);",
+        'import missing from "../src/missing.js";',
+        "const name = process.argv[2];",
+        "import(name);",
+        "read(name);",
+        "require.resolve(name);",
+        'require.resolve("./fixture.cjs", { paths: [__dirname + "/cases"] });',
+        'const join = () => import.meta.dirname + "/other.json"; read(join(import.meta.dirname, "input.json"));',
+        'read("test/missing.json");',
+      ].join("\n"),
+      "src/unreadable.ts": "",
+      "test/input.json": "{}",
+      "test/other.json": "{}",
+      "test/fixture.cjs": "module.exports = 1;",
+      "test/cases/fixture.cjs": "module.exports = 2;",
+    },
+    [
+      {
+        consumer: "test/consumer.test.ts",
+        dependency: "fixtures/missing.json",
+      },
+    ],
+  );
+  const graph = await inventoryDependencies(base, {
+    ...tested,
+    readFile: (path) =>
+      path === "src/unreadable.ts" ? undefined : tested.readFile(path),
+  });
+
+  expect(
+    graph.uncertainties.map(({ tree, file, reason }) => [tree, file, reason]),
+  ).toEqual([
+    ["tested", "src/unreadable.ts", "missing-source"],
+    ["tested", "test/consumer.test.ts", "missing-runtime-input"],
+    ["tested", "test/consumer.test.ts", "nonliteral-asset"],
+    ["tested", "test/consumer.test.ts", "nonliteral-asset"],
+    ["tested", "test/consumer.test.ts", "nonliteral-module"],
+    ["tested", "test/consumer.test.ts", "nonliteral-module"],
+    ["tested", "test/consumer.test.ts", "unresolved-asset"],
+    ["tested", "test/consumer.test.ts", "unresolved-module"],
+    ["tested", "test/consumer.test.ts", "unsupported-loader"],
+    ["tested", "test/consumer.test.ts", "unsupported-loader"],
+  ]);
+  expect(graph.consumersOf(["absent.ts"])).toEqual({
+    consumers: [],
+    unknownPaths: ["absent.ts"],
+  });
+}, 10_000);
+
+test("flags fixture readers that escape direct calls", async () => {
+  const base = tree({ "test/reader.test.ts": "export {};" });
+  const tested = tree({
+    "fixtures/input.json": "{}",
+    "test/reader.test.ts": [
+      'import * as fs from "node:fs";',
+      "const read = fs.readFileSync;",
+      'read("fixtures/input.json");',
+      "let assigned: typeof fs.readFileSync;",
+      "assigned = fs.readFileSync;",
+      "const { readFileSync: destructured } = fs;",
+      'const forward = (reader: typeof fs.readFileSync) => reader("fixtures/input.json");',
+      "forward(fs.readFileSync);",
+      "function getReader() { return fs.readFileSync; }",
+      "const getSyncReader = () => fs.readFileSync;",
+    ].join("\n"),
+  });
+
+  const graph = await inventoryDependencies(base, tested);
+
+  expect(graph.uncertainties).toEqual(
+    Array.from({ length: 6 }, () => ({
+      tree: "tested",
+      file: "test/reader.test.ts",
+      reason: "unsupported-loader",
+    })),
+  );
+}, 10_000);
+
+test("flags descriptor reads for a fixture removed from the tested tree", async () => {
+  const file = "test/descriptor.test.ts";
+  const base = tree({
+    "fixtures/config.json": "{}",
+    [file]: [
+      'import { openSync as open, readSync, closeSync } from "node:fs";',
+      'const fd = open("fixtures/config.json", "r");',
+      "readSync(fd, Buffer.alloc(1));",
+      "closeSync(fd);",
+    ].join("\n"),
+  });
+  const tested = tree({ [file]: "export {};" });
+  const graph = await inventoryDependencies(base, tested);
+
+  expect(graph.consumersOf(["fixtures/config.json"]).unknownPaths).toEqual([]);
+  const fallback: DependencyUncertainty = {
+    tree: "base",
+    file,
+    reason: "unsupported-loader",
+  };
+  expect(graph.uncertainties).toEqual([fallback, fallback]);
+}, 10_000);
+
+test("flags synchronous and asynchronous directory enumeration across child changes", async () => {
+  const file = "test/directory.test.ts";
+  const source = [
+    'import { readdirSync as listSync } from "node:fs";',
+    'import { readdir as list } from "node:fs/promises";',
+    'import { join } from "node:path";',
+    'listSync(join(import.meta.dirname, "../fixtures"));',
+    'await list("fixtures");',
+  ].join("\n");
+  const base = tree({ [file]: source, "fixtures/old.json": "{}" });
+  const tested = tree({ [file]: source, "fixtures/new.json": "{}" });
+  const graph = await inventoryDependencies(base, tested);
+
+  expect(
+    graph.consumersOf(["fixtures/old.json", "fixtures/new.json"]).unknownPaths,
+  ).toEqual([]);
+  const baseFallback: DependencyUncertainty = {
+    tree: "base",
+    file,
+    reason: "unsupported-loader",
+  };
+  const testedFallback: DependencyUncertainty = {
+    ...baseFallback,
+    tree: "tested",
+  };
+  expect(graph.uncertainties).toEqual([
+    baseFallback,
+    baseFallback,
+    testedFallback,
+    testedFallback,
+  ]);
+}, 10_000);
+
+test("flags cwd changes before literal and process.cwd fixture reads", async () => {
+  const literal = "test/cwd-literal.test.ts";
+  const joined = "test/cwd-joined.test.ts";
+  const base = tree({ [literal]: "export {};", [joined]: "export {};" });
+  const tested = tree({
+    "fixtures/settings.json": '{"tree":"root"}',
+    "hub/fixtures/settings.json": '{"tree":"hub"}',
+    [literal]: [
+      'import { readFileSync } from "node:fs";',
+      'process.chdir("hub");',
+      'readFileSync("fixtures/settings.json");',
+    ].join("\n"),
+    [joined]: [
+      'import { readFileSync } from "node:fs";',
+      'import { chdir as enter } from "node:process";',
+      'import { join } from "node:path";',
+      'enter("hub");',
+      'readFileSync(join(process.cwd(), "fixtures/settings.json"));',
+    ].join("\n"),
+  });
+  const graph = await inventoryDependencies(base, tested);
+
+  expect(graph.uncertainties).toEqual([
+    { tree: "tested", file: joined, reason: "nonliteral-asset" },
+    { tree: "tested", file: joined, reason: "unsupported-loader" },
+    { tree: "tested", file: literal, reason: "unsupported-loader" },
+  ]);
+}, 10_000);
+
+const noConsumers = tree({ "src/unchanged.ts": "export {};" });
+
+test("tracks the configuration inputs of supported aliases", async () => {
+  const snapshot = (name: string) =>
+    tree({
+      "package.json": JSON.stringify({
+        name: "fixture",
+        imports: { "#entry": "./src/" + name + ".ts" },
+        exports: { "./entry": "./src/" + name + ".ts" },
+      }),
+      "tsconfig.json": JSON.stringify({
+        compilerOptions: { paths: { "@entry": ["./src/" + name + ".ts"] } },
+      }),
+      "src/a.ts": "export {};",
+      "src/b.ts": "export {};",
+      "test/package-export.ts": 'import "fixture/entry";',
+      "test/package-import.ts": 'import "#entry";',
+      "test/path.ts": 'import "@entry";',
+    });
+  const graph = await inventoryDependencies(snapshot("a"), snapshot("b"));
+
+  expect(graph.uncertainties).toEqual([]);
+  expect(graph.consumersOf(["tsconfig.json"]).consumers).toContain(
+    "test/path.ts",
+  );
+  expect(graph.consumersOf(["package.json"]).consumers).toEqual([
+    "test/package-export.ts",
+    "test/package-import.ts",
+  ]);
+}, 10_000);
+
+for (const [api, module, operation] of [
+  ["existsSync", "fs", 'probe("fixtures/input.json");'],
+  ["statSync", "fs", 'probe("fixtures/input.json");'],
+  ["access", "fs/promises", 'await probe("fixtures/input.json");'],
+  [
+    "open",
+    "fs/promises",
+    'await (await probe("fixtures/input.json", "r")).read(Buffer.alloc(1));',
+  ],
+  [
+    "opendir",
+    "fs/promises",
+    'for await (const entry of await probe("fixtures")) void entry;',
+  ],
+  ["opendirSync", "fs", 'await probe("fixtures").read();'],
+] as const)
+  test(`reports unsupported filesystem access through ${api}`, async () => {
+    const file = "test/probe.ts";
+    const base = tree({ [file]: "export {};", "fixtures/input.json": "{}" });
+    const tested = tree({
+      [file]: `import { ${api} as probe } from "node:${module}"; ${operation}`,
+      "fixtures/next.json": "{}",
+    });
+    const graph = await inventoryDependencies(base, tested);
+    expect(graph.uncertainties).toContainEqual({
+      tree: "tested",
+      file,
+      reason: "unsupported-loader",
+    });
+  }, 10_000);
+
+test("keeps JSON and ESM candidates for extensionless imports", async () => {
+  const graph = await inventoryDependencies(
+    noConsumers,
+    tree({
+      "src/data.json": "{}",
+      "src/explicit.ts": 'import "./data.js";',
+      "src/task.mts": "export {};",
+      "src/task/index.ts": "export {};",
+      "src/other/index.mts": "export {};",
+      "src/reader.ts": 'import "./data"; import "./task"; import "./other";',
+    }),
+  );
+  const paths = ["data.json", "other/index.mts", "task.mts", "task/index.ts"];
+  for (const path of paths)
+    expect(graph.reverseConsumers.get(`src/${path}`)).toEqual([
+      "src/reader.ts",
+    ]);
+  expect(graph.uncertainties).toEqual([
+    { tree: "tested", file: "src/explicit.ts", reason: "unresolved-module" },
+  ]);
+}, 10_000);
+
+test("retains runtime targets when a conditional declaration is missing", async () => {
+  const graph = await inventoryDependencies(
+    noConsumers,
+    tree({
+      "package.json": JSON.stringify({
+        name: "fixture",
+        exports: {
+          ".": {
+            types: "./dist/src/runtime.d.ts",
+            default: "./dist/src/runtime.js",
+          },
+          "./partial": {
+            types: "./dist/src/absent.d.ts",
+            default: "./dist/src/runtime.js",
+          },
+        },
+      }),
+      "src/runtime.ts": "export {};",
+      "test/full.ts": 'import "fixture";',
+      "test/partial.ts": 'import "fixture/partial";',
+    }),
+  );
+  expect(graph.reverseConsumers.get("src/runtime.ts")).toEqual([
+    "test/full.ts",
+    "test/partial.ts",
+  ]);
+  expect(graph.uncertainties).toEqual([
+    { tree: "tested", file: "test/partial.ts", reason: "unresolved-module" },
+  ]);
+}, 10_000);
+
+test("flags reader value re-exports and ignores erased types", async () => {
+  const graph = await inventoryDependencies(
+    noConsumers,
+    tree({
+      "src/default.ts":
+        'import { readFileSync as read } from "node:fs"; export default read;',
+      "src/local.ts":
+        'import { readFileSync as read } from "node:fs"; export { read as loadFixture };',
+      "src/named.ts": 'export { readFileSync as readFixture } from "node:fs";',
+      "src/namespace.ts": 'export * as files from "node:fs/promises";',
+      "src/star.ts": 'export * from "node:fs";',
+      "src/types.ts":
+        'import { readFileSync as read } from "node:fs"; export type { read }; export { type read }; export type * from "node:fs"; export { type readFileSync, constants } from "node:fs";',
+      "test/local.ts":
+        'import { loadFixture } from "../src/local.js"; loadFixture("fixtures/input.json");',
+      "test/default.ts":
+        'import load from "../src/default.js"; load("fixtures/input.json");',
+    }),
+  );
+  expect(graph.uncertainties.map(({ file, reason }) => [file, reason])).toEqual(
+    [
+      ["src/default.ts", "unsupported-loader"],
+      ["src/local.ts", "unsupported-loader"],
+      ["src/named.ts", "unsupported-loader"],
+      ["src/namespace.ts", "unsupported-loader"],
+      ["src/star.ts", "unsupported-loader"],
+    ],
+  );
+}, 10_000);
+
+for (const [api, source] of [
+  [
+    "Bun.Glob",
+    'export const inputs = [...new Bun.Glob("fixtures/*.json").scanSync(".")];',
+  ],
+  [
+    "fs.readlinkSync",
+    'import { readlinkSync as readLink } from "node:fs"; readLink("fixtures/input.json");',
+  ],
+  [
+    "fs.promises.readlink",
+    'import { promises as fs } from "node:fs"; await fs.readlink("fixtures/input.json");',
+  ],
+  [
+    "CommonJS filesystem acquisition",
+    'const fs = require("node:fs"); fs.statfsSync("fixtures");',
+  ],
+] as const) {
+  test(`reports uncertainty for unmodelled ${api} discovery`, async () => {
+    const file = "test/discovery.ts";
+    const graph = await inventoryDependencies(
+      tree({ [file]: source, "fixtures/input.json": "{}" }),
+      tree({ [file]: source }),
+    );
+    expect(graph.consumersOf(["fixtures/input.json"]).unknownPaths).toEqual([]);
+    expect(graph.uncertainties).toEqual([
+      { tree: "base", file, reason: "unsupported-loader" },
+      { tree: "tested", file, reason: "unsupported-loader" },
+    ]);
+  }, 10_000);
+}
+
+test("scans repository names inherited by ordinary JavaScript objects", async () => {
+  const target = "src/constructor/__proto__/toString.ts";
+  const graph = await inventoryDependencies(
+    noConsumers,
+    tree({
+      [target]: "export {};",
+      "test/reader.ts": 'import "../src/constructor/__proto__/toString.ts";',
+    }),
+  );
+  expect(graph.uncertainties).toEqual([]);
+  expect(graph.reverseConsumers.get(target)).toEqual(["test/reader.ts"]);
+}, 10_000);
