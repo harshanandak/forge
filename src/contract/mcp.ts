@@ -59,7 +59,7 @@ export function mcpAnnotations(
 
 /** Agents never mint trust: an operation without the agent caller is never an MCP tool. */
 export function isAgentCallable(declaration: OperationDeclaration): boolean {
-  return declaration.callers.includes("agent");
+  return !declaration.foregroundOnly && declaration.callers.includes("agent");
 }
 
 /** A block-declared operation name as it appears on the surfaces, after the instance's renames. */

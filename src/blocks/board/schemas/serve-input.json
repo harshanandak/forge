@@ -1,0 +1,15 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "port": { "type": "integer", "minimum": 0, "maximum": 65535, "default": 0 },
+    "bind": { "type": "string", "default": "127.0.0.1", "minLength": 1 },
+    "tokenEnv": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
+    "publicUrl": { "type": "string", "description": "HTTPS off loopback." },
+    "allowHost": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "type": "string", "pattern": "^[A-Za-z0-9.:[\\]-]+$" }
+    }
+  }
+}

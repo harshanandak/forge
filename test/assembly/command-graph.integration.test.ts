@@ -25,10 +25,12 @@ const config = [
   "",
 ].join("\n");
 
-function project() {
+const boardConfig = `${config}  board:\n    source:\n      builtin: forge/board\n`;
+
+function project(document = config) {
   const root = mkdtempSync(join(tmpdir(), "forge-command-graph-"));
   mkdirSync(join(root, ".forge"));
-  writeFileSync(join(root, ".forge/config.yaml"), config);
+  writeFileSync(join(root, ".forge/config.yaml"), document);
   writeFileSync(join(root, "gitconfig"), "");
   const env = {
     ...process.env,
@@ -38,7 +40,7 @@ function project() {
     GIT_CONFIG_NOSYSTEM: "1",
     GIT_CONFIG_GLOBAL: join(root, "gitconfig"),
   };
-  const cli = (args: string[], preload: string[] = []) => {
+  const run = (args: string[], preload: string[] = []) => {
     const result = spawnSync(node, [...preload, bin, ...args], {
       cwd: root,
       env,
@@ -47,10 +49,14 @@ function project() {
       windowsHide: true,
     });
     expect(result.error).toBeUndefined();
+    return result;
+  };
+  const cli = (args: string[], preload?: string[]) => {
+    const result = run(args, preload);
     expect(result.status, result.stderr + result.stdout).toBe(0);
     return result.stdout;
   };
-  return { root, env, cli };
+  return { root, env, cli, run };
 }
 
 const sha = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -108,9 +114,9 @@ test("issue show loads none of the modules it never calls", () => {
 // The public catalog after removing receipt.admit/show: help, its full contract and the MCP
 // tool listing must stay byte for byte the same until an intentional catalog change.
 const catalog = {
-  help: "198cf94578edbd2d2385173400aae822683e2833b52ba933a96dae1cc40c0f31",
-  helpJson: "f2ef972ec8323d7d0eaad75e465b008ed9bdfff08a876c40384f220b4b8c27d1",
-  mcpTools: "ca022a6712fd0403dc385f30fb808709594bb9cda2d435e95d90fe184ef671b4",
+  help: "ca14050fff79085a534c937dadf3384e1a97c9b194e2f97b4ed1a095249f49e6",
+  helpJson: "16d441834dfb9eb73ddba972bd3d60e104fcb5bdad3f1ad12834210b9a9fc2c2",
+  mcpTools: "ae56ade11f0fbbad688ab689e445e7dd06b6489cab8c41c2e9934961328c53da",
 };
 
 async function mcpTools(root: string, env: NodeJS.ProcessEnv): Promise<string> {
@@ -208,7 +214,7 @@ test("lane evidence help explains and illustrates both transitions", () => {
 }, 30_000);
 
 test("help, the help contract and the MCP tool listing are unchanged", async () => {
-  const { root, env, cli } = project();
+  const { root, env, cli } = project(boardConfig);
   try {
     const defaultListing = await mcpTools(root, env);
     expect(
@@ -236,7 +242,7 @@ test("help, the help contract and the MCP tool listing are unchanged", async () 
     ];
     writeFileSync(
       join(root, ".forge/config.yaml"),
-      `${config}mcp:\n  expose: ${JSON.stringify(expose)}\n`,
+      `${boardConfig}mcp:\n  expose: ${JSON.stringify([...expose, "board.serve"])}\n`,
     );
     const explicit = listed(await mcpTools(root, env));
     expect({
@@ -336,3 +342,50 @@ test.each([{}, { id: "work-7" }])(
   },
   30_000,
 );
+
+test("Board is opt-in and its enabled operation is foreground-only", () => {
+  const { root, cli, run } = project();
+  try {
+    const missing = run(["board", "serve"]);
+    expect(missing.status).not.toBe(0);
+    expect(JSON.parse(missing.stdout)).toMatchObject({
+      error: {
+        code: "UNAVAILABLE",
+        message:
+          "Enable the forge/board block in .forge/config.yaml to use board serve.",
+      },
+    });
+    expect(cli(["--help"])).not.toMatch(/^ {2}board\s+serve$/gm);
+
+    writeFileSync(join(root, ".forge/config.yaml"), boardConfig);
+    expect(cli(["--help"])).toMatch(/^ {2}board\s+serve$/gm);
+    expect(cli(["board", "--help"])).toMatch(/^ {2}board serve$/gm);
+    expect(cli(["board", "serve", "--help"])).toContain("--token-env");
+    const help = JSON.parse(cli(["board", "serve", "--help", "--json"])) as {
+      result: { operations: unknown[] };
+    };
+    expect(help.result.operations).toMatchObject([
+      {
+        op: "board.serve",
+        declaration: { foregroundOnly: true, timeoutMs: 15_000 },
+        inputSchema: { properties: { tokenEnv: { type: "string" } } },
+      },
+    ]);
+    const nested = run([
+      "catalog",
+      "call",
+      "--input",
+      '{"op":"board.serve","input":{}}',
+    ]);
+    expect(nested.status).not.toBe(0);
+    expect(JSON.parse(nested.stdout)).toMatchObject({
+      error: {
+        code: "UNAVAILABLE",
+        message:
+          "This operation requires a direct foreground Forge CLI invocation.",
+      },
+    });
+  } finally {
+    removeQuietly(root);
+  }
+}, 30_000);

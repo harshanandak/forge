@@ -12,3 +12,9 @@ export class ForgeFailure extends Error {
     if (reasonId !== undefined) this.reasonId = reasonId;
   }
 }
+
+export const foregroundRequired: ForgeError = {
+  code: "UNAVAILABLE",
+  message: "This operation requires a direct foreground Forge CLI invocation.",
+  retry: "never",
+};

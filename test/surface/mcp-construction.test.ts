@@ -37,3 +37,14 @@ test("read-only hidden writes are unknown tools", async () => {
   expect(await handlers.callTool("fresh_write", {})).toBeUndefined();
   expect(await handlers.callTool("never_existed", {})).toBeUndefined();
 }, 30_000);
+
+test("foreground operations stay out of MCP even when agent-callable and explicitly exposed", async () => {
+  const item = candidate("sample.foreground");
+  const declaration = { ...item.declaration, foregroundOnly: true };
+  const catalog = fakeCatalog([{ ...item, declaration }]);
+  const handlers = createMcpHandlers(catalog, { expose: [item.op] });
+  expect(handlers.listTools().map(({ name }) => name)).not.toContain(
+    "sample_foreground",
+  );
+  expect(await handlers.callTool("sample_foreground", {})).toBeUndefined();
+}, 30_000);

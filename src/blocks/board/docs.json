@@ -1,0 +1,9 @@
+{
+  "operations": {
+    "board.serve": {
+      "title": "Serve Board",
+      "summary": "Start Board in the foreground. Port 0 selects an available port. Pass --allow-host as a JSON array.",
+      "examples": [{ "input": { "tokenEnv": "FORGE_BOARD_TOKEN" } }]
+    }
+  }
+}

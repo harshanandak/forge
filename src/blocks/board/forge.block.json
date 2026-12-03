@@ -1,0 +1,23 @@
+{
+  "schemaVersion": "forge.block/1",
+  "id": "forge/board",
+  "version": "0.1.0",
+  "authorAbi": "forge.author/v2",
+  "profile": "trusted-action/v2",
+  "entry": "entry.cjs",
+  "requires": [],
+  "operations": {
+    "board.serve": {
+      "input": "schemas/serve-input.json",
+      "output": "schemas/serve-output.json",
+      "context": "stateless",
+      "foregroundOnly": true,
+      "timeoutMs": 15000,
+      "effects": ["external:network"],
+      "idempotent": false,
+      "callers": ["human"],
+      "stability": "experimental"
+    }
+  },
+  "docs": "docs.json"
+}
