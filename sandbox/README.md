@@ -22,20 +22,20 @@ permission from the file. The launcher used for the check is the first name in
 - The approval path, saved runtime files, identity environment variables,
   and relocated Forge and GitHub CLI configuration. An empty identity
   environment variable is treated as absent.
-- The clone's common Git directory for Forge's account target, applied record,
-  lock and owned include. Either the marker or the include path is sufficient
-  to refuse publication.
-- GitHub CLI's `hosts.yml`, Git's stored credentials, and the GitHub CLI token
-  environment variables.
+- The clone's common Git directory and each worktree's config, including
+  siblings. Only basic clone settings and credential-free GitHub origins are
+  allowed. Git config includes and saved Forge account state refuse
+  publication before the launcher runs.
 
 Findings use root labels and known relative paths, such as
 `[home]/.git-credentials`, or name the environment variable. They omit
 absolute roots and credential values.
 
-For a present clone, the launcher must report `ACCOUNT_UNBOUND` from
-`accounts check --json`. That check runs with an empty temporary home and device
-root. The seal removes the temporary directory after the check. An orphaned
-include with no target or account records still refuses publication.
+For a present clone, Git must confirm the checkout and its metadata directory.
+After preflight, the launcher must report `ACCOUNT_UNBOUND` from
+`accounts check --json` with an empty temporary home and device root. The seal
+compares checkout and Git directory metadata before and after the launcher
+and refuses changes.
 
 Keep account binding and credentials out of the image. Bind each provisioned
 box through Forge's account flow on first boot.

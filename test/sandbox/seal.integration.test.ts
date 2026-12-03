@@ -3,10 +3,13 @@ import { spawnSync } from "node:child_process";
 import {
   appendFileSync,
   chmodSync,
+  chownSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -169,6 +172,15 @@ function refused(result: SealResult) {
   return result.output.findings ?? [];
 }
 
+function recordProbe(bin: string, extra = "") {
+  const invocation = join(bin, "invoked");
+  writeFileSync(
+    join(bin, "forge"),
+    `#!/bin/sh\n: > "${invocation}"\n${extra}\nprintf '%s\\n' '{"ok":false,"error":{"code":"ACCOUNT_UNBOUND"}}'\nexit 1\n`,
+  );
+  return invocation;
+}
+
 linux(
   "seal refuses an orphaned Forge include and preserves the Git dir byte for byte",
   () => {
@@ -181,9 +193,7 @@ linux(
     expect(findings.map(({ path }) => path)).toContain(
       "[git common dir]/config",
     );
-    expect(findings.map(({ kind }) => kind)).toContain(
-      "guard:ACCOUNT_INTEGRITY",
-    );
+    expect(findings.map(({ kind }) => kind)).toContain("forge:account-include");
     expect(snapshot(common)).toEqual(before);
     expect(readdirSync(home)).toEqual([]);
   },
@@ -302,10 +312,10 @@ linux(
 );
 
 linux("seal accepts a fresh clone without creating Forge files", () => {
-  const { common, home, seal } = fixture();
-  const before = snapshot(common);
+  const { repo, home, seal } = fixture();
+  const before = snapshot(repo);
   expect(seal()).toEqual({ status: 0, output: { ok: true, sealed: true } });
-  expect(snapshot(common)).toEqual(before);
+  expect(snapshot(repo)).toEqual(before);
   expect(readdirSync(home)).toEqual([]);
 });
 
@@ -412,3 +422,130 @@ linux("seal refuses an invalid UTF-8 manifest", () => {
   );
   expect(seal().status).toBe(40);
 });
+
+linux("seal refuses unsafe Git settings before invoking the launcher", () => {
+  for (const [key, value] of [
+    ["http.proxy", "https://" + marker + "@github.com"],
+    ["credential.helper", "store --file custom-location"],
+    ["author.email", "fixture@example.test"],
+    ["include.path", "other-config"],
+    [
+      "remote.origin.url",
+      "https://" + marker + "@github.com/harshanandak/forge.git",
+    ],
+  ] as const) {
+    const { bin, git, repo, seal } = fixture();
+    const invoked = recordProbe(bin);
+    git(repo, "config", key, value);
+    expect(refused(seal()).map(({ path }) => path)).toContain(
+      "[git common dir]/config",
+    );
+    expect(existsSync(invoked)).toBe(false);
+  }
+});
+
+linux(
+  "seal checks sibling worktree config before invoking the launcher",
+  () => {
+    const { bin, common, dir, git, repo, seal } = fixture();
+    const invoked = recordProbe(bin);
+    git(repo, "worktree", "add", "--detach", join(dir, "sibling"));
+    expect(seal().status).toBe(0);
+    rmSync(invoked);
+    git(repo, "config", "extensions.worktreeConfig", "true");
+    writeFileSync(
+      join(common, "worktrees", "sibling", "config.worktree"),
+      "[http]\n extraheader = Authorization: fixture\n",
+    );
+    expect(refused(seal()).map(({ path }) => path)).toContain(
+      "[git common dir]/worktrees/sibling/config.worktree",
+    );
+    expect(existsSync(invoked)).toBe(false);
+  },
+);
+
+linux("seal refuses an unbound probe that changes the checkout", () => {
+  const { bin, seal } = fixture();
+  const invoked = recordProbe(bin, ": > unexpected-file");
+  expect(refused(seal()).map(({ kind }) => kind)).toContain(
+    "guard:CHECKOUT_CHANGED",
+  );
+  expect(existsSync(invoked)).toBe(true);
+});
+
+linux("seal rejects an invalid UTF-8 Git pointer", () => {
+  const { repo, seal } = fixture(false);
+  mkdirSync(repo);
+  writeFileSync(
+    join(repo, ".git"),
+    Buffer.concat([Buffer.from("gitdir: /"), Buffer.from([255])]),
+  );
+  expect(seal().status).toBe(40);
+});
+
+linux("seal accepts a clean separate Git directory confirmed by Git", () => {
+  const { common, dir, seal } = fixture();
+  const separate = join(dir, "metadata");
+  renameSync(common, separate);
+  writeFileSync(common, "gitdir: " + separate + "\n");
+  expect(seal()).toEqual({ status: 0, output: { ok: true, sealed: true } });
+});
+
+linux(
+  "seal refuses a checkout pointing to another checkout's Git directory",
+  () => {
+    const { common } = fixture();
+    const { bin, repo, seal } = fixture(false);
+    const invoked = recordProbe(bin);
+    mkdirSync(repo);
+    writeFileSync(join(repo, ".git"), "gitdir: " + common + "\n");
+    expect(refused(seal())).toEqual([
+      { kind: "git:UNINSPECTABLE", path: "[checkout]" },
+    ]);
+    expect(existsSync(invoked)).toBe(false);
+  },
+);
+
+linux("seal resolves a symlink before the checkout's parent component", () => {
+  const { dir, repo, manifest, manifestPath, seal } = fixture();
+  const actual = join(dir, "actual");
+  mkdirSync(join(actual, "child"), { recursive: true });
+  renameSync(repo, join(actual, "repo"));
+  symlinkSync(join(actual, "child"), join(dir, "alias"));
+  mkdirSync(join(actual, "repo", ".git", "forge"));
+  writeFileSync(
+    join(actual, "repo", ".git", "forge", "accounts.apply.lock"),
+    "",
+  );
+  manifest.repo.dir = dir + "/alias/../repo";
+  writeFileSync(manifestPath, JSON.stringify(manifest));
+  expect(refused(seal()).map(({ path }) => path)).toContain(
+    "[git common dir]/forge/accounts.apply.lock",
+  );
+});
+
+linux("seal maps unknown launcher error codes to a fixed diagnostic", () => {
+  const { bin, seal } = fixture();
+  writeFileSync(
+    join(bin, "forge"),
+    '#!/bin/sh\nprintf \'%s\\n\' \'{"ok":false,"error":{"code":"PRIVATE_FIXTURE_CODE"}}\'\nexit 1\n',
+  );
+  expect(refused(seal())).toEqual([
+    { kind: "guard:UNEXPECTED_RESULT", path: "[checkout]" },
+  ]);
+});
+
+test.skipIf(process.platform !== "linux" || process.getuid?.() !== 0)(
+  "a root builder can seal a clean checkout owned by the manifest user",
+  () => {
+    const { dir, repo, seal } = fixture();
+    chmodSync(dir, 0o755);
+    for (const entry of readdirSync(repo, {
+      recursive: true,
+      withFileTypes: true,
+    }))
+      chownSync(join(entry.parentPath, entry.name), 65534, 65534);
+    chownSync(repo, 65534, 65534);
+    expect(seal().status).toBe(0);
+  },
+);
