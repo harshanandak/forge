@@ -498,7 +498,9 @@ function inspectExisting(
   const before = inspectionStamp(path);
   const assertStable = () => {
     if (inspectionStamp(path) !== before)
-      throw new Error("Store changed during inspection; reopen required");
+      throw new StoreRestoringError(
+        "Store changed during inspection; reopen required",
+      );
   };
   const sidecars = ["-journal", "-wal", "-shm"];
   const inspect = (name: string, readOnly: boolean): void => {
@@ -577,6 +579,7 @@ export function createSqliteStore(
     async open(options) {
       let binding: Binding | undefined;
       let pinned: number | undefined;
+      let inspecting = false;
       let releaseDirectory: (() => void) | undefined;
       const release = (): boolean => {
         const close = releaseDirectory;
@@ -680,6 +683,7 @@ export function createSqliteStore(
           expectedIdentity &&
           !options.initializing &&
           verify;
+        inspecting = Boolean(needsInspection);
         let inspected: string | undefined;
         const assertInspectionTarget = (): number => {
           if (pinned === undefined || !expectedIdentity)
@@ -699,7 +703,9 @@ export function createSqliteStore(
               "Store identity changed before opening; reopen required",
             );
           if (inspected !== undefined && inspectionStamp(path) !== inspected)
-            throw new Error("Store changed after inspection; reopen required");
+            throw new StoreRestoringError(
+              "Store changed after inspection; reopen required",
+            );
           if (expectedIdentity.size === 0n || current.size === 0n)
             throw new Error(
               "Existing store is empty; explicit initialization required",
@@ -756,6 +762,7 @@ export function createSqliteStore(
           closeSync(pinned);
           pinned = undefined;
         }
+        inspecting = false;
         binding.exec("PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;");
         if (!options.readOnly) applyDurability(binding, path);
         let db = binding;
@@ -1199,7 +1206,10 @@ export function createSqliteStore(
           ok: false,
           unavailable: {
             kind: "unavailable",
-            reason: String(error),
+            reason:
+              inspecting && !(error instanceof StoreRestoringError)
+                ? "Store could not be inspected; reopen required"
+                : String(error),
             remedy: "Use a supported runtime and a readable local store path",
           },
         };
