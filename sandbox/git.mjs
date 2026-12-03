@@ -108,10 +108,8 @@ export function scanSystemGit(findings) {
 }
 
 export function scanGit({ gitDir, common, owner }, findings) {
-  const requireTrustedStore = (path, entry = io.readPath(path)) => {
-    if (!entry?.isDirectory() || !io.trustedDirectPath(path, entry, owner))
-      throw new Error("Untrusted Git metadata directory");
-  };
+  const requireTrustedStore = (path, entry) =>
+    io.requireTrustedStore(path, owner, entry);
   const stores = new Set([common, gitDir]);
   for (const store of stores) requireTrustedStore(store);
   const worktrees = join(common, "worktrees");

@@ -38,6 +38,12 @@ export const trustedDirectPath = (path, entry, owner = entry.uid) =>
   realpathSync.native(path) === path &&
   trustedPath(path, entry);
 
+export function requireTrustedStore(path, owner, entry = readPath(path)) {
+  if (!entry?.isDirectory() || !trustedDirectPath(path, entry, owner))
+    throw new Error("Untrusted directory");
+  return entry;
+}
+
 export function readBytes(path, allows) {
   const fd = openSync(
     path,

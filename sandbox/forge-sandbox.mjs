@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import fs from "node:fs";
-import { relative } from "node:path";
+import { basename, join, relative } from "node:path";
 import {
   checkoutStamp,
   inspectGit,
@@ -11,7 +11,13 @@ import {
 import { sandboxUser, scanHomes } from "./homes.mjs";
 import { command, systemEnvironment } from "./command.mjs";
 import { recordFinding } from "./findings.mjs";
-import { readPath, readText, trustedDirectPath } from "./io.mjs";
+import {
+  readPath,
+  readText,
+  requireTrustedStore,
+  trustedDirectPath,
+  withPinnedDirectory,
+} from "./io.mjs";
 import { absolutePath, loadManifest } from "./manifest.mjs";
 import { scanState } from "./preflight.mjs";
 
@@ -64,45 +70,103 @@ function scanBootEnvironment(findings) {
   }
 }
 
-function accountGuard(launcher, repo, identity, findings) {
+const linuxOpenPath = 0o10000000;
+const outside = (directory, path) =>
+  /^\.\.(?:\/|$)/.test(relative(directory, path));
+
+function pinLauncher(launcher, checkoutRoots) {
   const executable = launcher.bin + "/" + launcher.names[0];
-  const entry = readPath(executable);
-  if (
-    !entry?.isFile() ||
-    !trustedDirectPath(executable, entry, identity?.uid ?? process.getuid())
-  )
-    return recordFinding(findings, "guard:UNTRUSTED_LAUNCHER", "[launcher]");
-  const root = process.getuid() === 0 ? "/run" : process.env.HOME;
-  const dir = readPath(root);
-  if (
-    !dir?.isDirectory() ||
-    !trustedDirectPath(root, dir, process.getuid()) ||
-    !/^\.\.(?:\/|$)/.test(relative(repo, root))
-  )
-    return recordFinding(findings, "guard:UNTRUSTED_SCRATCH", "[launcher]");
-  const temp = fs.mkdtempSync(root + "/forge-sandbox-seal-");
+  if (!checkoutRoots.every((root) => outside(root, executable)))
+    throw new Error("Launcher is inside the checkout");
+  const fd = fs.openSync(executable, linuxOpenPath | fs.constants.O_NOFOLLOW);
   try {
-    if (identity) fs.lchownSync(temp, identity.uid, identity.gid);
-    const result = command(executable, ["accounts", "check", "--json"], {
-      ...identity,
-      cwd: repo,
-      env: {
-        ...systemEnvironment,
-        ...Object.fromEntries(isolated.split(" ").map((name) => [name, temp])),
-      },
+    const entry = fs.fstatSync(fd);
+    if (
+      !entry.isFile() ||
+      !trustedDirectPath(executable, entry, process.getuid()) ||
+      fs.realpathSync.native("/proc/self/fd/" + fd) !== executable
+    )
+      throw new Error("Untrusted launcher");
+    return fd;
+  } catch (error) {
+    fs.closeSync(fd);
+    throw error;
+  }
+}
+
+function withScratch(checkoutRoots, run) {
+  const owner = process.getuid();
+  const root = owner === 0 ? "/run" : process.env.HOME;
+  if (!checkoutRoots.every((directory) => outside(directory, root)))
+    throw new Error("Scratch is inside the checkout");
+  const expected = requireTrustedStore(root, owner);
+  if (expected.uid !== owner) throw new Error("Scratch is not operator-owned");
+  return withPinnedDirectory(
+    root,
+    (pinned) => {
+      const directory = fs.mkdtempSync(join(pinned, "forge-sandbox-seal-"));
+      try {
+        const path = join(root, basename(directory));
+        if (fs.realpathSync.native(directory) !== path)
+          throw new Error("Scratch path changed");
+        return run(directory, path);
+      } finally {
+        fs.rmSync(directory, { recursive: true, force: true });
+      }
+    },
+    (entry) => {
+      requireTrustedStore(root, owner, entry);
+      return (
+        entry.uid === owner &&
+        entry.dev === expected.dev &&
+        entry.ino === expected.ino
+      );
+    },
+  );
+}
+
+function accountGuard(launcher, { repo, layout, runAs }, findings) {
+  const roots = [repo, layout.gitDir, layout.common];
+  let fd;
+  try {
+    fd = pinLauncher(launcher, roots);
+  } catch {
+    return recordFinding(findings, "guard:UNTRUSTED_LAUNCHER", "[launcher]");
+  }
+  let result;
+  try {
+    result = withScratch(roots, (directory, path) => {
+      if (runAs) fs.lchownSync(directory, runAs.uid, runAs.gid);
+      return command(
+        "/proc/self/fd/3",
+        ["accounts", "check", "--json"],
+        {
+          ...runAs,
+          cwd: repo,
+          env: {
+            ...systemEnvironment,
+            ...Object.fromEntries(
+              isolated.split(" ").map((name) => [name, path]),
+            ),
+          },
+        },
+        [fd],
+      );
     });
-    if (result.error || result.signal) return "UNAVAILABLE";
-    try {
-      const message = JSON.parse(result.stdout);
-      const code = message?.error?.code;
-      return result.status > 0 && message?.ok === false && guardCodes.has(code)
-        ? code
-        : "UNEXPECTED_RESULT";
-    } catch {
-      return "INVALID_RESPONSE";
-    }
+  } catch {
+    return recordFinding(findings, "guard:UNTRUSTED_SCRATCH", "[launcher]");
   } finally {
-    fs.rmSync(temp, { recursive: true, force: true });
+    fs.closeSync(fd);
+  }
+  if (result.error || result.signal) return "UNAVAILABLE";
+  try {
+    const message = JSON.parse(result.stdout);
+    const code = message?.error?.code;
+    return result.status > 0 && message?.ok === false && guardCodes.has(code)
+      ? code
+      : "UNEXPECTED_RESULT";
+  } catch {
+    return "INVALID_RESPONSE";
   }
 }
 
@@ -133,11 +197,11 @@ function seal(manifest) {
   try {
     const checkout = inspectGit(manifest.repo.dir, user, findings);
     if (checkout) {
-      const { repo, layout, runAs } = checkout;
+      const { repo, layout } = checkout;
       const before = checkoutStamp(repo, layout.common);
       verifyCheckout(checkout, manifest.repo.commit, findings);
       if (findings.length) return blocked(findings);
-      const code = accountGuard(manifest.launcher, repo, runAs, findings);
+      const code = accountGuard(manifest.launcher, checkout, findings);
       if (checkoutStamp(repo, layout.common) !== before)
         recordFinding(findings, "guard:CHECKOUT_CHANGED", "[checkout]");
       if (code && code !== "ACCOUNT_UNBOUND")
