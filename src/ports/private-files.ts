@@ -18,3 +18,13 @@ export interface PrivateFiles {
   read(path: string): string;
   protect(path: string, descriptor: string): void;
 }
+
+export class PrivateFilesUnavailable extends Error {
+  readonly code = "PRIVATE_FILES_UNAVAILABLE";
+  readonly cleanupFailure: unknown;
+  constructor(cause: unknown, cleanupFailure?: unknown) {
+    super("Private file security unavailable", { cause });
+    this.name = "PrivateFilesUnavailable";
+    this.cleanupFailure = cleanupFailure;
+  }
+}

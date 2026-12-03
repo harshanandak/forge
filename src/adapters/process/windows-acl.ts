@@ -1,6 +1,9 @@
 import { inspectWindowsDirectory } from "./windows-folder.ts";
 import { createRequire } from "node:module";
-import type { PrivateFiles } from "../../ports/private-files.ts";
+import {
+  PrivateFilesUnavailable,
+  type PrivateFiles,
+} from "../../ports/private-files.ts";
 
 interface Library {
   func(declaration: string): (...args: unknown[]) => unknown;
@@ -31,9 +34,17 @@ const FILE_FLAG_BACKUP_SEMANTICS = 0x02000000;
 const FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000;
 
 /** Reuse the process adapter's native Windows dependency; never launch a shell. */
-export function windowsPrivateFiles(
-  native: Native = createRequire(import.meta.url)("koffi") as Native,
-): PrivateFiles {
+export function windowsPrivateFiles(native?: Native): PrivateFiles {
+  try {
+    return initializePrivateFiles(
+      native ?? (createRequire(import.meta.url)("koffi") as Native),
+    );
+  } catch (cause) {
+    throw new PrivateFilesUnavailable(cause);
+  }
+}
+
+function initializePrivateFiles(native: Native): PrivateFiles {
   const advapi = native.load("advapi32.dll");
   const kernel32 = native.load("kernel32.dll");
   const tokenOpen = advapi.func(
@@ -219,7 +230,7 @@ export function windowsPrivateFiles(
       );
       check(handle !== -1 && handle !== -1n);
       return () => {
-        check(closeDirectory(handle));
+        closeDirectory(handle);
       };
     },
     owner(path) {

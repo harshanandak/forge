@@ -1,5 +1,8 @@
 import { toNamespacedPath } from "node:path";
-import type { PrivateFiles } from "../../ports/private-files.ts";
+import {
+  PrivateFilesUnavailable,
+  type PrivateFiles,
+} from "../../ports/private-files.ts";
 
 export interface WindowsDirectoryApi {
   open(path: string): unknown;
@@ -13,10 +16,11 @@ export function inspectWindowsDirectory(
   path: string,
   api: WindowsDirectoryApi,
 ): ReturnType<NonNullable<PrivateFiles["inspectDirectory"]>> {
-  const handle = api.open(toNamespacedPath(path));
-  if (handle === -1 || handle === -1n)
-    throw new Error("Directory open unavailable");
+  let handle: unknown = -1;
   try {
+    handle = api.open(toNamespacedPath(path));
+    if (handle === -1 || handle === -1n)
+      throw new Error("Directory open unavailable");
     const attributes = Buffer.alloc(52);
     if (
       !api.information(handle, attributes) ||
@@ -36,15 +40,22 @@ export function inspectWindowsDirectory(
       ...security,
       realPath: name.toString("utf16le", 0, length * 2),
       close: () => {
-        api.close(handle);
+        try {
+          api.close(handle);
+        } catch (cause) {
+          throw new PrivateFilesUnavailable(cause);
+        }
       },
     };
-  } catch (error) {
-    try {
-      api.close(handle);
-    } catch {
-      throw error;
+  } catch (cause) {
+    let cleanupFailure: unknown;
+    if (handle !== -1 && handle !== -1n) {
+      try {
+        api.close(handle);
+      } catch (error) {
+        cleanupFailure = error;
+      }
     }
-    throw error;
+    throw new PrivateFilesUnavailable(cause, cleanupFailure);
   }
 }
