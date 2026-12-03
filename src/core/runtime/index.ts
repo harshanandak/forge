@@ -103,6 +103,7 @@ export interface RuntimeOptions {
   readonly limits?: Partial<RuntimeLimits>;
   readonly drainServicePreparation?: boolean;
   readonly redactInput?: boolean;
+  readonly observeFailure?: (error: unknown) => void;
   /** Constructs clients exposing only scope.effects, never block-wide grants.
    * The embedding owns capability enforcement and partial-open rollback.
    */
@@ -624,6 +625,11 @@ export class Runtime {
         warnings: [],
       };
     } catch (error) {
+      try {
+        this.#options.observeFailure?.(error);
+      } catch (observerFailure) {
+        void observerFailure;
+      }
       result = failureEnvelope(request, error, started, () =>
         timeoutMessage &&
         invocation !== undefined &&

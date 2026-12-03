@@ -37,7 +37,7 @@ import {
   type RuntimeOptions,
 } from "../core/runtime/index.ts";
 import { nodeRunIsolation } from "../adapters/node-runtime/isolation.ts";
-import { saveReportBundle } from "./report-debug.ts";
+import { reportObservations, saveReportBundle } from "./report-debug.ts";
 import { postReport, type TrackerGuard } from "./report-tracker.ts";
 import { localForgeCommand } from "../adapters/node-runtime/catalog.ts";
 import { discardTerminalInput } from "../adapters/process/terminal.ts";
@@ -421,6 +421,7 @@ async function assemble(
   const scopeRoot = await checkoutScopeRoot(root, options.providers);
   const manifestRoot = projectManifestRoot(root);
   const deviceState = LocalState.deviceRecords(deviceRoot);
+  const observations = reportObservations(deviceState, root);
   const env = options.providers?.env ?? process.env;
   const home = env.HOME ?? env.USERPROFILE;
   if (tracker && stateRoot !== root)
@@ -2713,6 +2714,12 @@ async function assemble(
           processCleanupBudgetMs(options.providers?.supervision),
         );
         let debug: ReturnType<typeof saveReportBundle>;
+        const observed =
+          !tracker &&
+          target?.builtin &&
+          target.blockId !== REPORT_SOURCE.builtin
+            ? await observations.start(target.declaredOp ?? "", signal)
+            : undefined;
         let advisoryIssues:
           { op: string; leaseUnavailable: boolean } | undefined;
         let laneSnapshot: DefaultLaneSnapshot | undefined;
@@ -2721,6 +2728,7 @@ async function assemble(
         const runtime = runtimeFor(runtimeCatalog, {
           isolation: nodeRunIsolation,
           drainServicePreparation: true,
+          ...(observed && { observeFailure: observed.capture }),
           redactInput: configuring || showing,
           async services(instance, context, scope) {
             const clients: Record<string, unknown> = {};
@@ -3016,7 +3024,14 @@ async function assemble(
                     typeof showReport
                   >[2];
                   const keys = Object.keys(hostRuntimeVersions());
-                  const show = () => showReport(owner, namespace!, input, keys);
+                  const show = () =>
+                    showReport(
+                      owner,
+                      namespace!,
+                      input,
+                      keys,
+                      observations.validate,
+                    );
                   clients[binding.slot] = { host: { show } };
                   continue;
                 }
@@ -3057,6 +3072,7 @@ async function assemble(
                                 record(request.input) ?? {},
                                 "kind",
                               ),
+                              observations,
                             );
                             return debug !== undefined;
                           },
@@ -3293,6 +3309,7 @@ async function assemble(
           request,
           signal === undefined ? undefined : { signal },
         );
+        observed?.finish(result);
         const configured = options.providers;
         const open = (root: string, guard: TrackerGuard) =>
           assemble(
