@@ -410,9 +410,8 @@ test(
   "a first channel POST interrupted during store initialization leaves the store usable",
   async () => {
     const setup = fixture();
-    const preload = fileURLToPath(
-      new URL("./interrupt-store.fixture.mjs", import.meta.url),
-    );
+    const preload = new URL("./interrupt-store.fixture.mjs", import.meta.url)
+      .href;
     try {
       await withBoard(
         async (origin, { token }) => {
