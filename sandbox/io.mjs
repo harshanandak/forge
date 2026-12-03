@@ -12,7 +12,7 @@ import { basename, dirname, join, resolve } from "node:path";
 const limit = 1024 * 1024;
 export const readPath = (path) => lstatSync(path, { throwIfNoEntry: false });
 
-export function readBytes(path, checkMode = false) {
+export function readBytes(path, allows) {
   const fd = openSync(
     path,
     constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
@@ -23,7 +23,7 @@ export function readBytes(path, checkMode = false) {
       !stat.isFile() ||
       stat.nlink !== 1 ||
       stat.size > limit ||
-      (checkMode && (stat.mode & 0o022) !== 0)
+      (allows && !allows(stat))
     ) {
       throw new Error("Unsafe file");
     }
@@ -46,18 +46,29 @@ export const decodeText = (bytes) =>
   new TextDecoder("utf-8", { fatal: true }).decode(bytes);
 export const readText = (path) => decodeText(readBytes(path));
 
-export function readPinnedBytes(path) {
-  const directory = dirname(path);
+export function withPinnedDirectory(directory, inspect, allows) {
   const fd = openSync(
     directory,
     constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW,
   );
   try {
     const pinned = "/proc/self/fd/" + fd;
-    if (realpathSync.native(pinned) !== resolve(directory))
+    if (
+      realpathSync.native(pinned) !== resolve(directory) ||
+      (allows && !allows(fstatSync(fd)))
+    )
       throw new Error("Unverified file directory");
-    return readBytes(join(pinned, basename(path)), true);
+    return inspect(pinned);
   } finally {
     closeSync(fd);
   }
+}
+
+export function readPinnedBytes(path) {
+  return withPinnedDirectory(dirname(path), (pinned) =>
+    readBytes(
+      join(pinned, basename(path)),
+      (stat) => (stat.mode & 0o022) === 0,
+    ),
+  );
 }

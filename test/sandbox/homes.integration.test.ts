@@ -26,9 +26,10 @@ function scan(
   user = "nobody",
   env: Record<string, string> = {},
   skeleton = box.skeleton,
+  setup = "",
 ) {
   const result = box.runNode(
-    ["--input-type=module", "-e", script, user, skeleton],
+    ["--input-type=module", "-e", setup + script, user, skeleton],
     env,
   );
   expect(result.status).toBe(0);
@@ -41,6 +42,9 @@ function scan(
 const unexpected = (count: number) => [
   { kind: "sandbox:state", path: "[home]", count },
 ];
+const patchFs =
+  'const {createRequire,syncBuiltinESMExports}=await import("node:module");' +
+  'const fs=createRequire(import.meta.url)("node:fs"); const open=fs.openSync; const stat=fs.fstatSync;';
 
 linux(
   "startup files must be byte-identical to their trusted skeleton",
@@ -56,6 +60,49 @@ linux(
     writeFileSync(profile, "export LANG=C\n");
     chmodSync(reference, 0o666);
     expect(scan(box)).toEqual(unexpected(1));
+  },
+  30_000,
+);
+
+linux(
+  "home scan validates the opened skeleton directory after a replacement",
+  () => {
+    const box = fixture();
+    const profile = "export GH_TOKEN=" + marker + "\n";
+    writeFileSync(join(box.home, ".profile"), profile);
+    writeFileSync(join(box.skeleton, ".profile"), "");
+    const replacement = box.skeleton + "-replacement";
+    mkdirSync(replacement);
+    chmodSync(replacement, 0o777);
+    writeFileSync(join(replacement, ".profile"), profile);
+    const swap =
+      patchFs +
+      'fs.openSync=(path,...args)=>{if(path===process.argv[2]){fs.renameSync(path,path+"-old");' +
+      'fs.renameSync(path+"-replacement",path);}return open(path,...args);};syncBuiltinESMExports();';
+    expect(scan(box, "nobody", {}, box.skeleton, swap)).toEqual([
+      { kind: "sandbox:skeleton", path: "[skeleton]", count: 1 },
+    ]);
+  },
+  30_000,
+);
+
+linux(
+  "home scan validates the owner of the opened reference file",
+  () => {
+    const box = fixture();
+    writeFileSync(
+      join(box.home, ".profile"),
+      "export GH_TOKEN=" + marker + "\n",
+    );
+    writeFileSync(join(box.skeleton, ".profile"), "");
+    const swap =
+      patchFs +
+      'let reference; fs.openSync=(path,...args)=>{if(path.startsWith("/proc/self/fd/")&&path.endsWith("/.profile")){' +
+      'fs.renameSync(process.argv[2]+"/.profile",process.argv[2]+"/.profile-old");' +
+      'fs.copyFileSync(process.env.HOME+"/.profile",path);reference=open(path,...args);return reference;}' +
+      "return open(path,...args);};fs.fstatSync=(fd,...args)=>{const result=stat(fd,...args);" +
+      "if(fd===reference)result.uid=process.getuid()===10001?10002:10001;return result;};syncBuiltinESMExports();";
+    expect(scan(box, "nobody", {}, box.skeleton, swap)).toEqual(unexpected(1));
   },
   30_000,
 );
