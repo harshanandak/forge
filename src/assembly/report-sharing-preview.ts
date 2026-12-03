@@ -4,6 +4,7 @@ import {
 } from "../../field-reports/src/contract.ts";
 import { buildFieldReportBatch } from "../blocks/report/export.ts";
 import type { StateOwner } from "../core/state/index.ts";
+import { refuse } from "../core/trust/index.ts";
 import { sharingSnapshot } from "./report-sharing-observations.ts";
 import {
   SHARING_NAMESPACE,
@@ -12,6 +13,7 @@ import {
 } from "./report-sharing.ts";
 
 const EMPTY_PREVIEW = { body: null, byteCount: 0, example: publicLine("bug") };
+const PREVIEW_UNAVAILABLE = "Report preview is unavailable.";
 
 export async function readSharing(
   owner: StateOwner | undefined,
@@ -19,11 +21,14 @@ export async function readSharing(
   preview: boolean,
 ): Promise<unknown> {
   const now = Date.now();
-  const { enabled, revision, reason, days, day } = sharingSnapshot(
-    owner,
-    dnt,
-    now,
-  );
+  let snapshot: ReturnType<typeof sharingSnapshot>;
+  try {
+    snapshot = sharingSnapshot(owner, dnt, now);
+  } catch (error) {
+    if (!preview) throw error;
+    refuse("UNAVAILABLE", PREVIEW_UNAVAILABLE);
+  }
+  const { enabled, revision, reason, days, day } = snapshot;
   if (!preview)
     return {
       enabled,
@@ -33,11 +38,15 @@ export async function readSharing(
       lastSuccessfulBatchDay: null,
       nextEligibleAttempt: null,
     };
+  if (reason === "invalid-pending")
+    refuse("UNAVAILABLE", "Report preview data is invalid.");
+  if (reason === "clock")
+    refuse("UNAVAILABLE", "The device clock is invalid for report preview.");
   if (reason !== "ready") return EMPTY_PREVIEW;
   const oldest = days.find((entry) => eligibleClosedDay(entry.day, day));
   if (!oldest) return EMPTY_PREVIEW;
   try {
-    const { body } = await buildFieldReportBatch(
+    const { body, rejectedRows } = await buildFieldReportBatch(
       {
         installId: oldest.installId,
         day: sharingTimestamp(oldest.day).slice(0, 10),
@@ -45,10 +54,11 @@ export async function readSharing(
       },
       now,
     );
+    if (rejectedRows.length > 0) refuse("UNAVAILABLE", PREVIEW_UNAVAILABLE);
     return owner?.get(SHARING_NAMESPACE, "policy")?.revision === revision
       ? { body, byteCount: Buffer.byteLength(body) }
       : EMPTY_PREVIEW;
   } catch {
-    return EMPTY_PREVIEW;
+    refuse("UNAVAILABLE", PREVIEW_UNAVAILABLE);
   }
 }

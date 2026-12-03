@@ -129,39 +129,42 @@ export async function prepareReportSharing(
       try {
         signal.throwIfAborted();
         const owner = writer.value!;
-        const current = currentSharing(owner);
         const now = Date.now();
-        const writes: BatchEntry[] = [
-          {
-            key: "policy",
-            expectRevision: revision,
-            value: {
-              enabled,
-              policyVersion: SHARING_POLICY_VERSION,
-              origin: ORIGIN,
-              consentAt: now,
-              consentDigest: digest(
-                JSON.stringify(record(input.approval)?.source ?? null),
-              ),
-            },
+        const policy: BatchEntry = {
+          key: "policy",
+          expectRevision: revision,
+          value: {
+            enabled,
+            policyVersion: SHARING_POLICY_VERSION,
+            origin: ORIGIN,
+            consentAt: now,
+            consentDigest: digest(
+              JSON.stringify(record(input.approval)?.source ?? null),
+            ),
           },
-        ];
-        if (!enabled || !current.enabled) {
-          if (enabled || current.identity)
-            writes.push({
-              key: "identity",
-              expectRevision: current.identity?.revision ?? 0,
-              value: enabled ? sharingIdentity(sharingDay(now)) : null,
-            });
-          const pending = owner.get(SHARING_NAMESPACE, "pending");
-          if (!enabled || pending)
-            writes.push({
-              key: "pending",
-              expectRevision: pending?.revision ?? 0,
-              value: null,
-            });
-        }
-        owner.putMany(SHARING_NAMESPACE, writes, REPORT_ACTOR);
+        };
+        owner.putMany(SHARING_NAMESPACE, [policy], REPORT_ACTOR, {
+          appendEntries: () => {
+            const current = currentSharing(owner);
+            const writes: BatchEntry[] = [];
+            if (!enabled || !current.enabled) {
+              if (enabled || current.identity)
+                writes.push({
+                  key: "identity",
+                  expectRevision: current.identity?.revision ?? 0,
+                  value: enabled ? sharingIdentity(sharingDay(now)) : null,
+                });
+              const pending = owner.get(SHARING_NAMESPACE, "pending");
+              if (!enabled || pending)
+                writes.push({
+                  key: "pending",
+                  expectRevision: pending?.revision ?? 0,
+                  value: null,
+                });
+            }
+            return writes;
+          },
+        });
 
         return { enabled, revision: revision + 1 };
       } finally {

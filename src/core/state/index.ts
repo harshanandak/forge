@@ -82,6 +82,7 @@ export interface WriteOptions extends PutOptions {
 }
 /** Guards a batch write applies to the whole batch (see putMany). */
 export interface BatchWriteOptions {
+  readonly appendEntries?: () => readonly BatchEntry[];
   readonly fence?: Fence;
   readonly readSet?: WriteOptions["readSet"];
   /** Admits the prepared batch inside its transaction, before any record or event write. */
@@ -1847,7 +1848,7 @@ export class StateOwner {
     if (!validateActor(actor).ok) invalid("Invalid actor");
     const readSet = copyReadSet(options.readSet) ?? [];
     const keys = new Set<string>();
-    const prepared = entries.map((entry, index) => {
+    const prepare = (entry: BatchEntry, index: number) => {
       keyValid(entry.key);
       this.#families.assertKey(namespace, entry.key);
       wellFormedText(entry.key, `Batch entry ${index} key`);
@@ -1865,17 +1866,21 @@ export class StateOwner {
         stored,
         expectRevision: entry.expectRevision,
       };
-    });
+    };
+    const prepared = entries.map(prepare);
     return this.#db.transaction(() => {
       const now = this.#now();
       if (options.fence) this.#held(namespace, options.fence, now);
-      for (const entry of prepared) {
+      const batch = options.appendEntries
+        ? [...prepared, ...options.appendEntries().map(prepare)]
+        : prepared;
+      for (const entry of batch) {
         const revision = this.get(namespace, entry.key)?.revision ?? 0;
         if (revision !== entry.expectRevision) this.#stale(entry, revision);
       }
       this.#readSetHolds(namespace, undefined, undefined, readSet);
       if (options.admit) {
-        const records = prepared.map((entry) =>
+        const records = batch.map((entry) =>
           this.#apply(
             namespace,
             entry.key,
@@ -1893,7 +1898,7 @@ export class StateOwner {
           records.map((record) => recordEvent(record)),
         );
       }
-      return prepared.map((entry) =>
+      return batch.map((entry) =>
         this.#apply(namespace, entry.key, entry.stored, actor, now, undefined),
       );
     });

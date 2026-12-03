@@ -168,7 +168,7 @@ test("drops hostile rows, executes no accessor or toJSON, and retains a real rep
   }
 });
 
-test("host labels can veto a generated line without changing the public template", async () => {
+test("host labels can veto a variable field while the fixed public template is exempt", async () => {
   const built = await buildFieldReportBatch(
     {
       ...input,
@@ -178,10 +178,12 @@ test("host labels can veto a generated line without changing the public template
       ],
     },
     now,
-    ["bug report"],
+    ["forge", "wrong"],
   );
   expect(built.rejectedRows).toEqual(["FIELD_REPORT_INVALID_ROW"]);
-  expect(built.batch.reports.map(({ kind }) => kind)).toEqual(["wrong"]);
+  expect(built.batch.reports.map(({ line }) => line)).toEqual([
+    "Forge bug report; operation unknown; code unknown.",
+  ]);
 });
 
 test.each([

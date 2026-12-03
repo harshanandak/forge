@@ -39,7 +39,8 @@ function projectRow(
 ): wire.FieldReportRow {
   const fields = readFields(value, wire.LOCAL_ROW_FIELDS);
   const { fingerprint, kind, count, firstSeen, lastSeen } = fields;
-  if (typeof fingerprint !== "string") wire.invalidReport();
+  if (typeof fingerprint !== "string" || typeof kind !== "string")
+    wire.invalidReport();
   if (typeof count !== "number" || !Number.isSafeInteger(count) || count < 1)
     wire.invalidReport();
   if (
@@ -63,7 +64,7 @@ function projectRow(
     code: "unknown",
     line,
   };
-  if (redactReport(line, labels) !== line || !wire.isWireRow(row))
+  if (redactReport(kind, labels) !== kind || !wire.isWireRow(row))
     wire.invalidReport();
   return row;
 }

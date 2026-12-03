@@ -2,6 +2,7 @@ import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import {
   chmodSync,
   existsSync,
+  mkdirSync,
   readFileSync,
   statSync,
   writeFileSync,
@@ -153,6 +154,99 @@ test("preview discards its serialized payload if consent is revoked while the di
     clock.mockRestore();
   }
 });
+
+test("preview returns a typed CLI error when a malformed oldest day hides a valid next day", async () => {
+  using f = reportFixture();
+  const clock = spyOn(Date, "now").mockReturnValue(start);
+  try {
+    await f.withAssembly(async ({ cli, call }) => {
+      await consent(cli, "on");
+      for (const day of [start, start + dayMs]) {
+        clock.mockReturnValue(day);
+        expect(
+          ok(await call("report.create", { message })).count,
+        ).toBeGreaterThan(0);
+      }
+      clock.mockReturnValue(start + 2 * dayMs);
+      await withDeviceReportState(f.device, async (state) => {
+        const owner = (await state.open(true))!;
+        const pending = owner.get(sharing, "pending")!;
+        const [oldest, next] = pending.value as Record<string, unknown>[];
+        expect(next?.rows).toHaveLength(1);
+        owner.put(
+          sharing,
+          "pending",
+          [{ ...oldest, rows: null }, next],
+          actor,
+          {
+            expectRevision: pending.revision,
+          },
+        );
+      });
+      const reply = await cli(["report", "preview"]);
+      expect(reply.envelope).toMatchObject({
+        ok: false,
+        error: {
+          code: "UNAVAILABLE",
+          message: "Report preview data is invalid.",
+        },
+      });
+      expect(reply.exitCode).toBe(1);
+      expect(reply.envelope).not.toHaveProperty("result");
+    });
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+test.each(["encoding", "final consent read"] as const)(
+  "preview returns a path-free typed CLI error when %s fails",
+  async (failure) => {
+    using f = reportFixture();
+    const { StateOwner } = (await import(
+      built + "core/state/index.js"
+    )) as typeof import("../../../src/core/state/index.ts");
+    const clock = spyOn(Date, "now").mockReturnValue(start);
+    try {
+      await f.withAssembly(async ({ cli, call }) => {
+        await consent(cli, "on");
+        expect(ok(await call("report.create", { message })).count).toBe(1);
+        clock.mockReturnValue(start + dayMs);
+        const original = crypto.subtle.digest.bind(crypto.subtle);
+        const storageError = Error(join(f.device, "records.sqlite"));
+        const get = spyOn(StateOwner.prototype, "get");
+        const digest = spyOn(crypto.subtle, "digest").mockImplementationOnce(
+          async (...args) => {
+            if (failure === "encoding") throw storageError;
+            get.mockImplementationOnce(() => {
+              throw storageError;
+            });
+            return original(...args);
+          },
+        );
+        try {
+          const reply = await cli(["report", "preview"]);
+          expect(digest).toHaveBeenCalledTimes(1);
+          expect(reply.envelope).toMatchObject({
+            ok: false,
+            error: {
+              code: "UNAVAILABLE",
+              message: "Report preview is unavailable.",
+            },
+          });
+          expect(reply.exitCode).toBe(1);
+          expect(reply.envelope).not.toHaveProperty("result");
+          expect(JSON.stringify(reply)).not.toContain("records.sqlite");
+        } finally {
+          digest.mockRestore();
+          get.mockRestore();
+        }
+      });
+    } finally {
+      clock.mockRestore();
+    }
+  },
+);
 
 test("approval-store I/O failures keep the error code and redact path-bearing diagnostics", async () => {
   using f = reportFixture();
@@ -358,8 +452,9 @@ test("DO_NOT_TRACK suppresses capture and preview without rewriting saved consen
   }
 });
 
-test("preview encodes only post-consent daily observations and fixed public fields", async () => {
-  using f = reportFixture();
+test("a checkout named forge previews only post-consent observations and fixed public fields", async () => {
+  using f = reportFixture("forge");
+  mkdirSync(join(f.root, ".git"));
   writeFileSync(
     join(f.root, ".forge", "project.json"),
     JSON.stringify({
