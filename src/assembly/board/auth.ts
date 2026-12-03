@@ -18,9 +18,11 @@ type TokenInfo = {
   revoked: boolean;
 };
 type StoredToken = TokenInfo & { hash: string };
-const safeMetadata = ({ name, principal }: TokenInfo) =>
-  ![name, principal].some(
-    (value) => typeof value !== "string" || /[\w-]{43}/.test(value),
+const safeMetadata = (info: TokenInfo) =>
+  info != null &&
+  Object.getPrototypeOf(info) === Object.prototype &&
+  [info.name, info.principal].every(
+    (value) => typeof value === "string" && !/[\w-]{43}/.test(value),
   );
 const metadata = ({ hash: _, ...info }: StoredToken) => info;
 export function boardTokens(
@@ -30,10 +32,9 @@ export function boardTokens(
 ) {
   const prefix = `token/${project}/`;
   const rows = () =>
-    owner
-      ?.list(namespace, prefix)
-      .map((row) => row.value as StoredToken)
-      .filter(safeMetadata) ?? [];
+    (owner?.list(namespace, prefix) ?? [])
+      .map(({ value }) => value as StoredToken)
+      .filter(safeMetadata);
   return {
     create(
       name: string,
@@ -74,9 +75,8 @@ export function boardTokens(
     list: (): TokenInfo[] => rows().map(metadata),
     revoke(id: string, actor: Actor): boolean {
       const row = owner?.get(namespace, prefix + id);
-      if (!owner || !row) return false;
-      const info = row.value as StoredToken;
-      if (info.revoked || !safeMetadata(info)) return false;
+      const info = row?.value as StoredToken;
+      if (!owner || !row || !safeMetadata(info) || info.revoked) return false;
       owner.put(namespace, row.key, { ...info, revoked: true }, actor, {
         expectRevision: row.revision,
       });
