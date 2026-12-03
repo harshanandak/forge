@@ -263,6 +263,83 @@ linux("seal refuses submodule markers in the tree and Git metadata", () => {
   }
 });
 
+linux("seal disables system attributes in every Git probe", () => {
+  const box = cloneFixture();
+  const invoked = recordProbe(box);
+  const setup = `import child from "node:child_process"; import {syncBuiltinESMExports} from "node:module";
+    const spawn=child.spawnSync;
+    child.spawnSync=(file,args,options)=>{
+      if(file==="git"&&options.env?.GIT_ATTR_NOSYSTEM!=="1") throw new Error("System attributes enabled");
+      return spawn(file,args,options);
+    }; syncBuiltinESMExports();`;
+  expect(seal(box, {}, setup)).toEqual({
+    status: 0,
+    output: { ok: true, sealed: true },
+  });
+  expect(existsSync(invoked)).toBe(true);
+});
+
+linux("seal refuses local Git attributes that normalize tracked bytes", () => {
+  const box = cloneFixture();
+  const invoked = recordProbe(box);
+  const file = join(box.repo, "sample.txt");
+  writeFileSync(file, "key=$Id$\n");
+  box.git(box.repo, "add", "sample.txt");
+  box.git(
+    box.repo,
+    "-c",
+    "user.name=Test",
+    "-c",
+    "user.email=test@example.test",
+    "commit",
+    "-m",
+    "Reviewed sample",
+  );
+  box.manifest.repo.commit = box.git(box.repo, "rev-parse", "HEAD");
+  writeFileSync(box.manifestPath, JSON.stringify(box.manifest));
+  writeFileSync(join(box.common, "info", "attributes"), "sample.txt ident\n");
+  writeFileSync(file, `key=$Id: ${marker} $\n`);
+  box.git(box.repo, "add", "sample.txt");
+  expect(box.git(box.repo, "status", "--porcelain")).toBe("");
+  refusal(box, "git:attributes", "[git common dir]/info/attributes");
+  expect(existsSync(invoked)).toBe(false);
+});
+
+linux("seal refuses writable Git info directories and attributes files", () => {
+  const box = cloneFixture();
+  const invoked = recordProbe(box);
+  const info = join(box.common, "info");
+  chmodSync(info, 0o775);
+  refusal(box, "git:attributes-untrusted", "[git common dir]/info");
+  chmodSync(info, 0o755);
+  const attributes = join(info, "attributes");
+  writeFileSync(attributes, "");
+  chmodSync(attributes, 0o664);
+  refusal(box, "git:attributes-untrusted", "[git common dir]/info/attributes");
+  expect(existsSync(invoked)).toBe(false);
+});
+
+linux("seal refuses conversion rules in reviewed .gitattributes", () => {
+  const box = cloneFixture();
+  const invoked = recordProbe(box);
+  writeFileSync(join(box.repo, ".gitattributes"), "*.yaml ident\n");
+  box.git(box.repo, "add", ".gitattributes");
+  box.git(
+    box.repo,
+    "-c",
+    "user.name=Test",
+    "-c",
+    "user.email=test@example.test",
+    "commit",
+    "-m",
+    "Reviewed attributes",
+  );
+  box.manifest.repo.commit = box.git(box.repo, "rev-parse", "HEAD");
+  writeFileSync(box.manifestPath, JSON.stringify(box.manifest));
+  refusal(box, "git:attributes", "[checkout]");
+  expect(existsSync(invoked)).toBe(false);
+});
+
 linux("seal refuses a committed gitlink without submodule metadata", () => {
   const box = cloneFixture();
   const invoked = recordProbe(box);

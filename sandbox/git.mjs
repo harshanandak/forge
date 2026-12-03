@@ -107,6 +107,21 @@ export function scanSystemGit(findings) {
     scanConfig(dirname(file), basename(file), "[system git]", findings, 0);
 }
 
+function scanInfoAttributes(store, label, owner, findings) {
+  const info = join(store, "info");
+  const dir = io.readPath(info);
+  if (!dir) return;
+  if (!dir.isDirectory() || !io.trustedDirectPath(info, dir, owner))
+    return recordFinding(findings, "git:attributes-untrusted", label + "/info");
+  const file = join(info, "attributes");
+  const entry = io.readPath(file);
+  if (!entry) return;
+  const path = label + "/info/attributes";
+  if (!entry.isFile() || !io.trustedDirectPath(file, entry, owner))
+    return recordFinding(findings, "git:attributes-untrusted", path);
+  if (entry.size !== 0) recordFinding(findings, "git:attributes", path);
+}
+
 export function scanGit({ gitDir, common, owner }, findings) {
   const requireTrustedStore = (path, entry = io.readPath(path)) => {
     if (!entry?.isDirectory() || !io.trustedDirectPath(path, entry, owner))
@@ -130,6 +145,7 @@ export function scanGit({ gitDir, common, owner }, findings) {
   scanConfig(common, "config", "[git common dir]", findings, owner, false);
   for (const store of stores) {
     const label = store === common ? "[git common dir]" : "[git worktrees]";
+    scanInfoAttributes(store, label, owner, findings);
     const sidecars = readdirSync(store).filter((name) =>
       /^config(?!$|\.worktree$)/.test(name),
     );
@@ -203,6 +219,21 @@ export function inspectGit(repo, identity, findings) {
   return { repo, layout, runAs, commit };
 }
 
+const conversionAttributes = new Set(
+  "ident filter text eol working-tree-encoding crlf".split(" "),
+);
+
+function hasConversionAttributes(result) {
+  if (gitFailed(result)) throw new Error("Unverified Git attributes");
+  if (!result.stdout) return false;
+  const fields = result.stdout.split("\0");
+  if (fields.pop() !== "" || fields.length % 3 !== 0)
+    throw new Error("Invalid Git attribute output");
+  return fields.some(
+    (value, i) => i % 3 === 1 && conversionAttributes.has(value),
+  );
+}
+
 export function verifyCheckout(
   { repo, layout, runAs, commit },
   expected,
@@ -210,10 +241,12 @@ export function verifyCheckout(
 ) {
   if (commit !== expected)
     return recordFinding(findings, "git:COMMIT_MISMATCH", "[checkout]");
-  const git = (args) =>
+  const git = (args, input, encoding = "utf8") =>
     command("git", args, {
       ...runAs,
       cwd: repo,
+      input,
+      encoding,
       env: {
         ...systemEnvironment,
         GIT_DIR: layout.gitDir,
@@ -240,6 +273,12 @@ export function verifyCheckout(
     tree.stdout.split("\0").some((entry) => entry.startsWith("160000 "))
   )
     return recordFinding(findings, "git:submodules", "[checkout]");
+  const paths = git(["ls-files", "-z"], undefined, "buffer");
+  if (gitFailed(paths)) throw new Error("Unverified Git paths");
+  const attrQuery = ["check-attr", "--all", "--stdin", "-z"];
+  for (const source of [[`--source=${commit}`], []])
+    if (hasConversionAttributes(git([...attrQuery, ...source], paths.stdout)))
+      return recordFinding(findings, "git:attributes", "[checkout]");
   const status = git([
     "status",
     "--porcelain",
