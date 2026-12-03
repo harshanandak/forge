@@ -299,6 +299,17 @@ test("reconciliation covers a failed first attempt under a green rerun and the n
     return run;
   });
   await report(scheduled, { repository: repo }, transport.fetch, now);
+  const sources = transport.paths
+    .filter((path) => path.includes("/workflows/"))
+    .map((path) => new URL(path, "https://api.github.com").searchParams);
+  expect(sources.map((query) => query.get("event"))).toEqual([
+    "push",
+    "schedule",
+  ]);
+  for (const query of sources) {
+    expect(query.get("branch")).toBe("main");
+    expect(query.get("created")).toBe(">=2026-10-31T11:00:00.000Z");
+  }
   expect(transport.store.map(({ labels }) => labels?.at(-1))).toEqual([
     marker,
     "ci-main-run:202:1",

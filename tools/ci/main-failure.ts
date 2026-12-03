@@ -8,6 +8,7 @@ const repository = "harshanandak/forge";
 const ref = "refs/heads/main";
 const workflows = { "ci.yml": "push", "ci-macos-nightly.yml": "schedule" };
 const day = 86_400_000;
+const rerunSearchDays = 32;
 type Env = Record<string, string | undefined>;
 type Fetch = (url: string, init: RequestInit) => Promise<Response>;
 type Job = Pick<Run, "id" | "conclusion"> & { name: string };
@@ -25,11 +26,7 @@ interface Event {
   action?: string;
   workflow_run?: Run;
 }
-interface Issue {
-  id: string;
-  kind: string;
-  labels: string[];
-}
+type Issue = { id: string; kind: string; labels: string[] };
 
 class ReportError extends Error {}
 const positive = (id: number) => Number.isSafeInteger(id) && id > 0;
@@ -52,9 +49,7 @@ const red = ({ conclusion }: Job | Run) =>
   conclusion === "failure" || conclusion === "cancelled";
 
 export function preflight(env: Env, value: unknown) {
-  const outside = new ReportError(
-    "Main CI event is outside the admitted scope",
-  );
+  const outside = new ReportError("Event is outside the admitted scope");
   if (env.GITHUB_REPOSITORY !== repository || env.GITHUB_REF !== ref)
     throw outside;
   if (env.GITHUB_EVENT_NAME === "schedule") return;
@@ -90,7 +85,6 @@ export async function report(
 ) {
   const triggered = preflight(env, event);
   const token = env.FORGE_CI_DEVICE_TOKEN;
-  const ghToken = env.GH_TOKEN ?? "";
   if (!token?.trim()) throw new ReportError("FORGE_CI_DEVICE_TOKEN is missing");
   const origin = validateOrigin(env.FORGE_CI_CLOUD_URL ?? "");
   const project = validateProject(env.FORGE_CI_CLOUD_PROJECT ?? "");
@@ -114,7 +108,7 @@ export async function report(
     return (await response.json()) as T;
   }
   const github = <T>(path: string) =>
-    json<T>(`${api}/${path}`, ghToken, "GitHub Actions read");
+    json<T>(`${api}/${path}`, env.GH_TOKEN ?? "", "GitHub Actions read");
   async function command<T>(op: string, requestId: string, input: object) {
     const body = JSON.stringify({ op, requestId, input, context: {} });
     const reply = await json<{ ok: boolean; op: string; result: T }>(
@@ -127,18 +121,23 @@ export async function report(
       throw new ReportError(`${op} returned an invalid result`);
     return reply.result;
   }
-  async function pages<T extends { id: number }>(path: string, key: string) {
+  async function pages<T extends { id: number }>(
+    path: string,
+    key: string,
+    filters = "",
+  ) {
     const rows: T[] = [];
     let total = 0;
     const incomplete = new ReportError(`Incomplete pagination for ${key}`);
     for (let page = 1; ; page++) {
       const result = await github<Record<string, unknown>>(
-        `${path}?per_page=100&page=${page}`,
+        `${path}?per_page=100&page=${page}${filters}`,
       );
       const batch = result?.[key] as T[];
       if (page === 1) total = Number(result?.total_count);
       if (
         result?.total_count !== total ||
+        (filters !== "" && total >= 1_000) ||
         !Array.isArray(batch) ||
         batch.length !== Math.min(100, total - rows.length)
       )
@@ -173,7 +172,7 @@ export async function report(
         `Run attempt: https://github.com/${repository}/actions/${path}`,
         `Triage deadline (UTC): ${deadline}`,
         "Failed or cancelled jobs:",
-        ...failed.map((job) => `- ${job.name} (${job.conclusion})`),
+        ...failed.map(({ name, conclusion }) => `- ${name} (${conclusion})`),
       ].join("\n");
       issue = await command<Issue>("issue.create", requestId, {
         title: `Main CI ${run.conclusion}: run ${run.id}, attempt ${run.run_attempt}`,
@@ -213,8 +212,11 @@ export async function report(
   }
   if (triggered) return reconcile(triggered);
   const failures: string[] = [];
-  for (const file of Object.keys(workflows)) {
-    const runs = await pages<Run>(`workflows/${file}/runs`, "workflow_runs");
+  const created = `>=${new Date(now - rerunSearchDays * day).toISOString()}`;
+  for (const [file, event] of Object.entries(workflows)) {
+    const filters = new URLSearchParams({ branch: "main", event, created });
+    const path = `workflows/${file}/runs`;
+    const runs = await pages<Run>(path, "workflow_runs", `&${filters}`);
     for (const run of runs.filter(admitted))
       if (completion(run) >= cutoff)
         await reconcile(run).catch((error) => failures.push(diagnostic(error)));
@@ -222,8 +224,7 @@ export async function report(
   if (failures.length) throw new ReportError(failures.join("\n"));
 }
 
-function matches(issue: Issue, marker: string) {
-  const { id, kind, labels } = issue;
+function matches({ id, kind, labels }: Issue, marker: string) {
   return (
     kind === "bug" &&
     /^[a-z0-9-]+-\d+$/.test(id) &&
