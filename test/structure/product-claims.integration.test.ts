@@ -10,10 +10,9 @@ const root = fileURLToPath(new URL("../../", import.meta.url));
 const registry = parseProductRegistry(
   JSON.parse(readFileSync(join(root, "docs/product.json"), "utf8")) as unknown,
 );
-const approvedDefinition =
-  "Forge is a vendor-agnostic authority layer for coding agents and their owners. It checks claims and leases, approvals, gates and merge receipts across harnesses.";
 const approvedPositioning =
   "Forge is a vendor-agnostic authority layer for coding agents and their owners. It checks claims and leases, approvals, gates and merge receipts across harnesses. Its product record states the supported status of self-hosting, MCP and HTTP access, phone approvals and field reports. Chat transport is thin glue behind ChatPort.";
+const approvedDefinition = `${approvedPositioning.split(". ", 2).join(". ")}.`;
 
 function verifyClaims(value: unknown, checkout = root): void {
   const product = parseProductRegistry(value);
@@ -48,13 +47,7 @@ function verifyClaims(value: unknown, checkout = root): void {
 }
 
 test("the current registry preserves approved wording and status evidence", () => {
-  const changed = structuredClone(registry);
-  const oldDefinitionLiteral = "Deliberately changed product definition.";
-  changed.definition.text = oldDefinitionLiteral;
-  expect(changed.definition.text).toBe(oldDefinitionLiteral);
-  expect(changed.definition.text).toBe(
-    `${approvedPositioning.split(". ", 2).join(". ")}.`,
-  );
+  expect(registry.definition.text).toBe(approvedDefinition);
   expect(registry.positioning.text).toBe(approvedPositioning);
   expect(() => verifyClaims(registry)).not.toThrow();
 }, 5_000);
