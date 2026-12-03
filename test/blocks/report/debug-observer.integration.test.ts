@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import type * as Isolation from "../../../src/adapters/node-runtime/isolation.ts";
 import type * as State from "../../../src/core/state/index.ts";
 import type { ResultEnvelope } from "../../../src/generated/types.ts";
@@ -14,11 +14,12 @@ import {
   setLevel,
   tracker,
 } from "./debug-fixtures.ts";
-import { reportFixture } from "./fixtures.ts";
+import { reportFixture, withDeviceReportState } from "./fixtures.ts";
 import { keyFor, ok } from "./probes.ts";
 
 setDefaultTimeout(30_000);
 
+const posix = process.geteuid !== undefined;
 const op = "issue.show";
 const related = "[issue.show BLOCK_EXECUTION_FAILED] Inspect the confirmation";
 const unrelated = "The confirmation needs more detail";
@@ -62,8 +63,52 @@ function state(path: string) {
   return {
     rows: db.query("SELECT * FROM state_records ORDER BY namespace, key").all(),
     events: db.query("SELECT * FROM state_events ORDER BY sequence").all(),
+    ...(posix && {
+      modes: [dirname(path), path].map(
+        (entry) => statSync(entry).mode & 0o7777,
+      ),
+    }),
   };
 }
+
+for (const [entry, mode] of [
+  ["records.sqlite", 0o644],
+  [".", 0o755],
+] as const)
+  test.skipIf(!posix)(
+    `R5 observation startup preserves the loose POSIX mode on ${entry === "." ? "the device directory" : entry}`,
+    async () => {
+      using f = reportFixture();
+      const t = await tracker(f);
+      await f.withAssembly(
+        async ({ cli }) => {
+          expect(
+            ok((await cli(["report", "create", unrelated])).envelope).count,
+          ).toBe(1);
+        },
+        undefined,
+        t.root,
+      );
+      const path = join(f.device, entry);
+      const records = join(f.device, "records.sqlite");
+      chmodSync(path, mode);
+      expect(statSync(path).mode & 0o7777).toBe(mode);
+      const before = state(records);
+      await f.withAssembly(
+        async ({ cli }) => {
+          const shown = await cli(["issue", "show", t.issue]);
+          expect(shown.exitCode).toBe(0);
+          expect(ok(shown.envelope).title).toBe("Existing issue");
+        },
+        undefined,
+        t.root,
+      );
+      expect(
+        state(records),
+        "R5 observation startup preserves records, events, and POSIX modes",
+      ).toEqual(before);
+    },
+  );
 
 test("R5 a related report recovers a sanitized provider stack across assembly reopen", async () => {
   using f = reportFixture();
@@ -231,7 +276,8 @@ test("R4 populated bounds and private markers survive the bundle and posting jou
       const filed = await cli(["report", "create", raw]);
       expect(ok(filed.envelope)).toMatchObject({ fingerprint, count: 2 });
       const saved = await savedReport(f, fingerprint);
-      const bundle = latest(saved, fingerprint)?.value as {
+      const bundleRow = latest(saved, fingerprint)!;
+      const bundle = bundleRow.value as {
         fingerprint: string;
         revision: number;
         recent: { op: string; status: string }[];
@@ -302,6 +348,30 @@ test("R4 populated bounds and private markers survive the bundle and posting jou
           observed,
           "R4 private marker is absent from every channel",
         ).not.toContain(marker);
+      await withDeviceReportState(f.device, async (state) => {
+        const owner = (await state.open(true))!;
+        owner.put(
+          bundleRow.namespace,
+          bundleRow.key,
+          {
+            ...bundle,
+            stack: { ...record(record(bundle)?.stack), extra: true },
+          },
+          { kind: "human", id: "fixture" },
+          { expectRevision: bundleRow.revision },
+        );
+      });
+      const refused = await cli(["report", "show", fingerprint, "--bundle"]);
+      expect(
+        refused.envelope,
+        "R8 a populated stack with an extra field is refused",
+      ).toMatchObject({
+        ok: false,
+        error: {
+          code: "UNAVAILABLE",
+          message: "Stored report bundle is invalid.",
+        },
+      });
     },
     undefined,
     t.root,
