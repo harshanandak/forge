@@ -377,11 +377,7 @@ export function createSqliteStore(
             platform: process.platform,
             ...(path === ":memory:"
               ? {}
-              : probeFilesystem(
-                  dirname(path),
-                  hooks.filesystem,
-                  deviceRecords,
-                )),
+              : probeFilesystem(dirname(path), hooks.filesystem)),
             cloudRoots: [
               process.env.OneDrive,
               process.env.OneDriveConsumer,
