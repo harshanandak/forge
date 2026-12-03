@@ -859,7 +859,7 @@ linux("seal runs the built Node shebang launcher directly", () => {
   const dist = dirname(dirname(launcher));
   const install = join(box.dir, "installed");
   cpSync(dist, join(install, "dist"), { recursive: true });
-  writeFileSync(join(install, "package.json"), '{"type":"module"}');
+  cpSync(join(dirname(dist), "package.json"), join(install, "package.json"));
   symlinkSync(
     join(dirname(dist), "node_modules"),
     join(install, "node_modules"),
