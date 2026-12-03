@@ -90,3 +90,11 @@ for (const fault of [
     );
     expect(f.seen.every((value) => value === f.handle)).toBe(true);
   });
+
+test("directory inspection preserves its original error when close also throws", () => {
+  const f = fixture("owner");
+  f.api.close = () => {
+    throw new Error("cleanup");
+  };
+  expect(() => inspectWindowsDirectory("C:\\folder", f.api)).toThrow("owner");
+});

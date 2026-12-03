@@ -31,9 +31,9 @@ const FILE_FLAG_BACKUP_SEMANTICS = 0x02000000;
 const FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000;
 
 /** Reuse the process adapter's native Windows dependency; never launch a shell. */
-export function windowsPrivateFiles(): PrivateFiles {
-  const require = createRequire(import.meta.url);
-  const native = require("koffi") as Native;
+export function windowsPrivateFiles(
+  native: Native = createRequire(import.meta.url)("koffi") as Native,
+): PrivateFiles {
   const advapi = native.load("advapi32.dll");
   const kernel32 = native.load("kernel32.dll");
   const tokenOpen = advapi.func(
@@ -171,7 +171,7 @@ export function windowsPrivateFiles(): PrivateFiles {
         open: (name) =>
           openDirectory(
             name,
-            0x20080,
+            0x20080 | FILE_LIST_DIRECTORY,
             FILE_SHARE_READ_WRITE,
             null,
             OPEN_EXISTING,
@@ -204,7 +204,7 @@ export function windowsPrivateFiles(): PrivateFiles {
           }
         },
         close: (handle) => {
-          closeDirectory(handle);
+          check(closeDirectory(handle));
         },
       }),
     holdDirectory(path) {
@@ -219,7 +219,7 @@ export function windowsPrivateFiles(): PrivateFiles {
       );
       check(handle !== -1 && handle !== -1n);
       return () => {
-        closeDirectory(handle);
+        check(closeDirectory(handle));
       };
     },
     owner(path) {

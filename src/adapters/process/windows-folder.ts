@@ -16,7 +16,6 @@ export function inspectWindowsDirectory(
   const handle = api.open(toNamespacedPath(path));
   if (handle === -1 || handle === -1n)
     throw new Error("Directory open unavailable");
-  let retained = false;
   try {
     const attributes = Buffer.alloc(52);
     if (
@@ -29,7 +28,6 @@ export function inspectWindowsDirectory(
     if (typeof length !== "number" || length <= 0 || length >= name.length / 2)
       throw new Error("Directory location unavailable");
     const security = api.security(handle);
-    retained = true;
     return {
       dev: BigInt(attributes.readUInt32LE(28)),
       ino:
@@ -41,7 +39,10 @@ export function inspectWindowsDirectory(
         api.close(handle);
       },
     };
-  } finally {
-    if (!retained) api.close(handle);
+  } catch (error) {
+    try {
+      api.close(handle);
+    } catch {}
+    throw error;
   }
 }
