@@ -2,7 +2,15 @@ name: CI
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
+    types:
+      [
+        opened,
+        synchronize,
+        reopened,
+        edited,
+        ready_for_review,
+        converted_to_draft,
+      ]
   merge_group:
     types: [checks_requested]
   push:
@@ -38,6 +46,8 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       scope: ${{ steps.diff.outputs.scope }}
+      windows: ${{ steps.diff.outputs.windows }}
+      windows_acl: ${{ steps.diff.outputs.windows_acl }}
       comment_guard: ${{ steps.diff.outputs.comment_guard }}
       started: ${{ steps.start.outputs.at }}
       tier: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && (github.event.pull_request.draft && 'quick' || 'merge') || 'full' }}
@@ -53,8 +63,8 @@ jobs:
       - id: diff
         env:
           EVENT: ${{ github.event_name }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
         run: |
           bun tools/ci/change-scope.ts | tee -a "$GITHUB_OUTPUT"
 
@@ -189,6 +199,7 @@ jobs:
         working-directory: hub
       - run: bun run lint
       - run: bun run fmt --check
+      - run: bun run check
 
   pack:
     name: Pack artifact
@@ -328,7 +339,7 @@ jobs:
   comment-guard:
     name: Comment guard (windows-latest, Node 24)
     needs: changes
-    if: (github.event_name != 'pull_request' || needs.changes.outputs.comment_guard == 'true') && needs.changes.outputs.tier != 'quick'
+    if: needs.changes.outputs.comment_guard == 'true' && needs.changes.outputs.tier != 'quick'
     runs-on: windows-latest
     timeout-minutes: 20
     env:
@@ -369,7 +380,7 @@ jobs:
       - *upload-record
 
   verify:
-    name: Verify (${{ matrix.os }}, Node ${{ matrix.node }}${{ matrix.suite != 'all' && format(', {0}', matrix.suite) || '' }}${{ matrix.shard && format(', shard {0}', matrix.shard) || '' }})
+    name: Verify (ubuntu-latest, Node 24${{ matrix.suite != 'all' && format(', {0}', matrix.suite) || '' }}${{ matrix.shard && format(', shard {0}', matrix.shard) || '' }})
     needs: [changes, pack]
     if: needs.changes.outputs.scope == 'full' && needs.changes.outputs.tier != 'quick'
     runs-on: ${{ matrix.os }}
@@ -390,10 +401,6 @@ jobs:
         include:
           - { os: ubuntu-latest, node: "24", suite: all, shard: "1/2" }
           - { os: ubuntu-latest, node: "24", suite: tests, shard: "2/2" }
-          - { os: windows-latest, node: "24", suite: tests, shard: "1/4" }
-          - { os: windows-latest, node: "24", suite: tests, shard: "2/4" }
-          - { os: windows-latest, node: "24", suite: tests, shard: "3/4" }
-          - { os: windows-latest, node: "24", suite: tests, shard: "4/4" }
     steps: &verify-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -524,10 +531,26 @@ jobs:
           retention-days: 7
           if-no-files-found: warn
 
+  verify-windows:
+    name: Verify (windows-latest, Node 24, tests, shard ${{ matrix.shard }})
+    needs: changes
+    if: needs.changes.outputs.scope == 'full' && needs.changes.outputs.windows == 'true' && needs.changes.outputs.tier != 'quick'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, node: "24", suite: tests, shard: "1/4" }
+          - { os: windows-latest, node: "24", suite: tests, shard: "2/4" }
+          - { os: windows-latest, node: "24", suite: tests, shard: "3/4" }
+          - { os: windows-latest, node: "24", suite: tests, shard: "4/4" }
+    steps: *verify-steps
+
   verify-main:
     name: Verify main (${{ matrix.os }}, Node ${{ matrix.node }}${{ matrix.suite != 'all' && format(', {0}', matrix.suite) || '' }}${{ matrix.shard && format(', shard {0}', matrix.shard) || '' }})
     needs: [changes, pack]
-    if: github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && needs.changes.outputs.scope == 'full' && needs.changes.outputs.tier != 'quick')
+    if: github.event_name == 'push' || github.event_name == 'schedule'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
@@ -561,6 +584,8 @@ jobs:
 
   hub-windows-acl:
     name: Hub Windows ACL proof
+    needs: changes
+    if: needs.changes.outputs.windows_acl == 'true' && needs.changes.outputs.tier != 'quick'
     runs-on: windows-latest
     timeout-minutes: 8
     steps:
@@ -698,6 +723,7 @@ jobs:
         speed,
         speed-windows,
         verify,
+        verify-windows,
         verify-main,
         verify-node26,
         comment-guard,
@@ -718,10 +744,13 @@ jobs:
           SPEED: ${{ needs.speed.result }}
           SPEED_WINDOWS: ${{ needs.speed-windows.result }}
           VERIFY: ${{ needs.verify.result }}
+          VERIFY_WINDOWS: ${{ needs.verify-windows.result }}
           VERIFY_MAIN: ${{ needs.verify-main.result }}
           VERIFY_NODE26: ${{ needs.verify-node26.result }}
           COMMENT_GUARD: ${{ needs.comment-guard.result }}
           HUB_WINDOWS_ACL: ${{ needs.hub-windows-acl.result }}
+          WINDOWS_CHANGED: ${{ needs.changes.outputs.windows }}
+          ACL_CHANGED: ${{ needs.changes.outputs.windows_acl }}
           GUARD_CHANGED: ${{ needs.changes.outputs.comment_guard }}
           STARTED: ${{ needs.changes.outputs.started }}
         run: |
@@ -741,19 +770,21 @@ jobs:
             fi
           }
           require "changes" "$CHANGES"
+          for flag in WINDOWS_CHANGED ACL_CHANGED GUARD_CHANGED; do
+            case "${!flag}" in
+              true|false) ;;
+              *) echo "::error::unexpected selection for $flag"; ok=0 ;;
+            esac
+          done
 
           title=skipped
           static=success
           heavy=success
-          packed=success
           main_only=skipped
-          admission=success
           case "$EVENT:$DRAFT:$TIER" in
             pull_request:true:quick)
               static=skipped
               heavy=skipped
-              packed=skipped
-              admission=skipped
               draft_message="Draft PR: the quick tier ran. Mark the PR ready for review to run the merge tier."
               echo "::error::$draft_message"
               echo "$draft_message" >> "$GITHUB_STEP_SUMMARY"
@@ -761,15 +792,11 @@ jobs:
               ;;
             pull_request:false:merge)
               title=success
-              case "$GUARD_CHANGED" in
-                true) ;;
-                false) admission=skipped ;;
-                *) echo "::error::unexpected comment guard selection '$GUARD_CHANGED'"; ok=0 ;;
-              esac
               ;;
             merge_group::merge) ;;
             push::full|schedule::full)
               main_only=success
+              require "full tier selections" "$WINDOWS_CHANGED:$ACL_CHANGED:$GUARD_CHANGED" "true:true:true"
               ;;
             *)
               echo "::error::unexpected CI tier '$TIER' for event '$EVENT' and draft '$DRAFT'"
@@ -777,22 +804,28 @@ jobs:
               ;;
           esac
           case "$EVENT:$SCOPE" in
-            pull_request:docs) heavy=skipped; packed=skipped ;;
+            pull_request:docs) heavy=skipped ;;
             *:full) ;;
             *) echo "::error::unexpected scope '$SCOPE' for '$EVENT'"; ok=0 ;;
           esac
 
+          windows=skipped
+          acl=skipped
+          admission=skipped
+          if [ "$heavy" = success ] && [ "$WINDOWS_CHANGED" = true ]; then windows=success; fi
+          if [ "$static" = success ] && [ "$ACL_CHANGED" = true ]; then acl=success; fi
+          if [ "$static" = success ] && [ "$GUARD_CHANGED" = true ]; then admission=success; fi
+
           require "pr-title" "$PR_TITLE" "$title"
           require "structure" "$STRUCTURE"
           require "static" "$STATIC" "$static"
-          require "pack" "$PACK" "$packed"
+          require "pack" "$PACK" "$heavy"
           require "speed" "$SPEED" "$heavy"
           require "speed-windows" "$SPEED_WINDOWS" "$main_only"
           require "verify" "$VERIFY" "$heavy"
-          verify_main="$main_only"
-          if [ "$EVENT" = "pull_request" ]; then verify_main="$heavy"; fi
-          require "verify-main" "$VERIFY_MAIN" "$verify_main"
+          require "verify-windows" "$VERIFY_WINDOWS" "$windows"
+          require "verify-main" "$VERIFY_MAIN" "$main_only"
           require "verify-node26" "$VERIFY_NODE26" "$main_only"
           require "comment-guard" "$COMMENT_GUARD" "$admission"
-          require "hub-windows-acl" "$HUB_WINDOWS_ACL"
+          require "hub-windows-acl" "$HUB_WINDOWS_ACL" "$acl"
           [ "$ok" = "1" ]

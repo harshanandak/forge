@@ -125,11 +125,11 @@ test("H2: a code-to-doc rename requires full CI through the real selector", () =
       "rename",
     );
     const head = git("rev-parse", "HEAD");
-    for (const [guardPaths, selected] of [
-      ["other src", true],
-      ["src/a.ts", true],
-      ["src/a", false],
-      ["tools/checks", false],
+    for (const [guardPaths, selected, event] of [
+      ["other src", true, "pull_request"],
+      ["src/a.ts", true, "merge_group"],
+      ["src/a", false, "pull_request"],
+      ["tools/checks", false, "pull_request"],
     ] as const) {
       const result = spawnSync(
         process.execPath,
@@ -138,7 +138,7 @@ test("H2: a code-to-doc rename requires full CI through the real selector", () =
           cwd: work,
           env: {
             ...process.env,
-            EVENT: "pull_request",
+            EVENT: event,
             BASE_SHA: base,
             HEAD_SHA: head,
             COMMENT_GUARD_PATHS: guardPaths,
@@ -149,7 +149,7 @@ test("H2: a code-to-doc rename requires full CI through the real selector", () =
       );
       expect(result.status, result.stderr).toBe(0);
       expect(result.stdout.trim()).toBe(
-        `scope=full\ncomment_guard=${selected}`,
+        `scope=full\nwindows=true\nwindows_acl=false\ncomment_guard=${selected}`,
       );
     }
     expect(changedPaths(base, head, work).sort()).toEqual([
@@ -157,7 +157,7 @@ test("H2: a code-to-doc rename requires full CI through the real selector", () =
       "src/a.ts",
     ]);
     expect(scopeOf(changedPaths(base, base, work))).toBe("full");
-    for (const event of ["push", "workflow_dispatch", ""]) {
+    for (const event of ["push", "schedule"]) {
       const main = spawnSync(
         process.execPath,
         [resolve("tools/ci/change-scope.ts")],
@@ -169,7 +169,9 @@ test("H2: a code-to-doc rename requires full CI through the real selector", () =
         },
       );
       expect(main.status, main.stderr).toBe(0);
-      expect(main.stdout.trim()).toBe("scope=full\ncomment_guard=false");
+      expect(main.stdout.trim()).toBe(
+        "scope=full\nwindows=true\nwindows_acl=true\ncomment_guard=true",
+      );
     }
     const invalid = spawnSync(
       process.execPath,
@@ -480,7 +482,7 @@ test("Windows admission uses the guarded paths and Node 26 verify runs after PRs
   const admission = jobs["comment-guard"]!;
   expect(admission.needs).toBe("changes");
   expect(admission.if).toBe(
-    "(github.event_name != 'pull_request' || needs.changes.outputs.comment_guard == 'true') && needs.changes.outputs.tier != 'quick'",
+    "needs.changes.outputs.comment_guard == 'true' && needs.changes.outputs.tier != 'quick'",
   );
   expect(admission["runs-on"]).toBe("windows-latest");
   expect(admission["timeout-minutes"]).toBe(20);
@@ -533,6 +535,7 @@ test("Windows admission uses the guarded paths and Node 26 verify runs after PRs
   expect(mainOnly.steps).toEqual(jobs["verify"]!.steps);
   const fullMatrix = [
     ...jobs["verify"]!.strategy!.matrix.include,
+    ...jobs["verify-windows"]!.strategy!.matrix.include,
     ...mainOnly.strategy!.matrix.include,
   ];
   const windows24 = fullMatrix.filter((leg) => leg.os === "windows-latest");
@@ -709,16 +712,16 @@ test.each(
       expected: commentGuard === "skipped" ? 0 : 1,
     })),
   ].map((entry) => {
-    const guardChanged =
-      entry.event === "pull_request" && entry.scope === "full";
+    const windowsChanged =
+      entry.event !== "pull_request" || entry.scope === "full";
     return {
       changes: "success",
       speed: entry.scope === "full" ? "success" : "skipped",
-      commentGuard:
-        entry.event !== "pull_request" || guardChanged ? "success" : "skipped",
-      guardChanged: String(guardChanged),
+      commentGuard: windowsChanged ? "success" : "skipped",
+      guardChanged: String(windowsChanged),
       node26: entry.event === "pull_request" ? "skipped" : "success",
-      windowsAcl: "success",
+      windowsAcl: windowsChanged ? "success" : "skipped",
+      windowsChanged,
       ...entry,
     };
   }),
@@ -736,6 +739,7 @@ test.each(
     guardChanged,
     node26,
     windowsAcl,
+    windowsChanged,
   }) => {
     const { jobs } = parse(
       readFileSync(resolve(".github/workflows/ci.yml"), "utf8"),
@@ -759,10 +763,12 @@ test.each(
         STATIC: "success",
         PR_TITLE: event === "pull_request" ? "success" : "skipped",
         VERIFY: verify,
-        VERIFY_MAIN:
-          event === "pull_request" && scope === "full" ? "success" : mainOnly,
+        VERIFY_WINDOWS: windowsChanged ? "success" : "skipped",
+        VERIFY_MAIN: mainOnly,
         VERIFY_NODE26: node26,
         HUB_WINDOWS_ACL: windowsAcl,
+        WINDOWS_CHANGED: String(windowsChanged),
+        ACL_CHANGED: String(windowsChanged),
         GUARD_CHANGED: guardChanged,
         PACK: pack,
         SPEED: speed,

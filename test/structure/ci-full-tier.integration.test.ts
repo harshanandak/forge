@@ -34,6 +34,10 @@ test("nightly calls the reusable CI workflow at 03:17 UTC", () => {
 }, 1_000);
 
 test("full CI check names match the release proof contract", () => {
+  assert.match(
+    ci.jobs["verify-windows"]?.name ?? "",
+    /^Verify \(windows-latest, Node 24, /,
+  );
   const names = Object.entries(ci.jobs).flatMap(([id, job]) => {
     if (id === "changes" || id === "pr-title") return [];
     const matrix = job.strategy?.matrix;

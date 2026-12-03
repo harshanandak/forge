@@ -156,7 +156,11 @@ test("Hub Windows ACL proof runs both PowerShell reference files in required ste
   const proof = jobs["hub-windows-acl"]!;
   assert.equal(proof["runs-on"], "windows-latest");
   assert.equal(proof["timeout-minutes"], 8);
-  assert.equal(proof.if, undefined);
+  assert.equal(proof.needs, "changes");
+  assert.equal(
+    proof.if,
+    `needs.changes.outputs.windows_acl == 'true' && ${outsideQuick}`,
+  );
   assert.equal(proof["continue-on-error"], undefined);
   assert.equal(
     proof.defaults?.run?.shell ?? workflow.defaults?.run?.shell,
@@ -210,6 +214,7 @@ test("CI requests checks on merge group commits and keeps the PR triggers", () =
     "opened",
     "synchronize",
     "reopened",
+    "edited",
     "ready_for_review",
     "converted_to_draft",
   ]);
@@ -229,6 +234,8 @@ test("Changes preserves the diff, outputs and setup steps", () => {
   const changes = jobs.changes!;
   assert.deepEqual(changes.outputs, {
     scope: "${{ steps.diff.outputs.scope }}",
+    windows: "${{ steps.diff.outputs.windows }}",
+    windows_acl: "${{ steps.diff.outputs.windows_acl }}",
     comment_guard: "${{ steps.diff.outputs.comment_guard }}",
     started: "${{ steps.start.outputs.at }}",
     tier: "${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && (github.event.pull_request.draft && 'quick' || 'merge') || 'full' }}",
@@ -385,9 +392,14 @@ test("packed CI builds and tests share the event commit", () => {
     "${{ github.event.pull_request.head.sha || github.sha }}",
   );
   const checkout = (id: string) =>
-    jobs[id]!.steps.find((step) => step.uses?.startsWith("actions/checkout@"));
+    jobs[id]?.steps.find((step) => step.uses?.startsWith("actions/checkout@"));
   assert.equal(checkout("pack")?.with?.ref, "${{ env.CI_BUILD_SHA }}");
-  for (const id of ["verify", "verify-main", "verify-node26"]) {
+  for (const id of [
+    "verify",
+    "verify-windows",
+    "verify-main",
+    "verify-node26",
+  ]) {
     const step = checkout(id);
     assert.ok(step, `${id} checkout must exist`);
     assert.equal(step.with?.ref ?? "${{ github.sha }}", "${{ github.sha }}");
@@ -413,6 +425,32 @@ test("CI restores Bun's package cache before each job's first install", () => {
   }
 }, 1_000);
 
+test("Changes selects Windows coverage for PRs and merge groups", () => {
+  const diff = jobs.changes?.steps.find((step) => step.id === "diff");
+  assert.equal(
+    diff?.env?.BASE_SHA,
+    "${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}",
+  );
+  assert.equal(
+    diff?.env?.HEAD_SHA,
+    "${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}",
+  );
+  for (const [output, input] of Object.entries({
+    windows: "WINDOWS_CHANGED",
+    windows_acl: "ACL_CHANGED",
+    comment_guard: "GUARD_CHANGED",
+  })) {
+    assert.equal(
+      jobs.changes?.outputs?.[output],
+      `\${{ steps.diff.outputs.${output} }}`,
+    );
+    assert.equal(
+      gateStep.env?.[input],
+      `\${{ needs.changes.outputs.${output} }}`,
+    );
+  }
+}, 1_000);
+
 test("Quick runs structure, lint, format and typecheck", () => {
   const structure = jobs.structure!;
   assert.equal(structure.needs, "changes");
@@ -430,18 +468,24 @@ test("Quick runs structure, lint, format and typecheck", () => {
     "bun run fmt --check",
     "bun run check",
   ]);
+  const staticSteps = jobs.static?.steps.map((step) => step.run);
+  assert.deepEqual(staticSteps?.slice(-3), [
+    "bun run lint",
+    "bun run fmt --check",
+    "bun run check",
+  ]);
 }, 1_000);
 
 test("Heavy jobs wait for Changes and skip Quick", () => {
-  const guard =
-    "(github.event_name != 'pull_request' || needs.changes.outputs.comment_guard == 'true')";
   for (const [id, predicate] of Object.entries({
     "pr-title": "github.event_name == 'pull_request'",
     static: undefined,
     pack: fullScope,
     speed: fullScope,
-    "comment-guard": guard,
+    "comment-guard": "needs.changes.outputs.comment_guard == 'true'",
+    "hub-windows-acl": "needs.changes.outputs.windows_acl == 'true'",
     verify: fullScope,
+    "verify-windows": `${fullScope} && needs.changes.outputs.windows == 'true'`,
   })) {
     assert.deepEqual(
       jobs[id]?.needs,
@@ -474,20 +518,21 @@ test("Heavy jobs wait for Changes and skip Quick", () => {
 
 test("CI pins the exact verification matrices and their event policy", () => {
   assert.deepEqual(workflow.on.push, { branches: ["main"] });
-  assert.deepEqual(
-    jobs.verify?.strategy?.matrix,
-    {
-      include: [
-        { os: "ubuntu-latest", node: "24", suite: "all", shard: "1/2" },
-        { os: "ubuntu-latest", node: "24", suite: "tests", shard: "2/2" },
-        { os: "windows-latest", node: "24", suite: "tests", shard: "1/4" },
-        { os: "windows-latest", node: "24", suite: "tests", shard: "2/4" },
-        { os: "windows-latest", node: "24", suite: "tests", shard: "3/4" },
-        { os: "windows-latest", node: "24", suite: "tests", shard: "4/4" },
-      ],
-    },
-    "Verify on a ready PR must contain only Ubuntu and Windows Node 24 shards",
-  );
+  assert.deepEqual(jobs.verify?.strategy?.matrix, {
+    include: [
+      { os: "ubuntu-latest", node: "24", suite: "all", shard: "1/2" },
+      { os: "ubuntu-latest", node: "24", suite: "tests", shard: "2/2" },
+    ],
+  });
+  assert.deepEqual(jobs["verify-windows"]?.strategy?.matrix, {
+    include: ["1/4", "2/4", "3/4", "4/4"].map((shard) => ({
+      os: "windows-latest",
+      node: "24",
+      suite: "tests",
+      shard,
+    })),
+  });
+  assert.deepEqual(jobs["verify-windows"]?.steps, jobs.verify?.steps);
   assert.deepEqual(jobs["verify-main"]?.strategy?.matrix, {
     include: [
       { os: "ubuntu-latest", node: "26", suite: "all", shard: "1/2" },
@@ -514,11 +559,7 @@ test("CI pins the exact verification matrices and their event policy", () => {
   assert.equal(jobs["verify-node26"]?.if, fullEvent);
   assert.equal(jobs["verify-node26"]?.needs, "pack");
   for (const [id, needs, predicate] of [
-    [
-      "verify-main",
-      ["changes", "pack"],
-      `${fullEvent} || (github.event_name == 'pull_request' && ${fullScope} && ${outsideQuick})`,
-    ],
+    ["verify-main", ["changes", "pack"], fullEvent],
     ["speed-windows", "changes", fullEvent],
   ] as const) {
     assert.equal(jobs[id]?.if, predicate, id);
@@ -530,24 +571,30 @@ test("CI pins the exact verification matrices and their event policy", () => {
 
 const draftMessage =
   "Draft PR: the quick tier ran. Mark the PR ready for review to run the merge tier.";
-const windowsProof = "HUB_WINDOWS_ACL";
-const resultKeys = `CHANGES PR_TITLE STRUCTURE STATIC PACK SPEED SPEED_WINDOWS VERIFY VERIFY_MAIN VERIFY_NODE26 COMMENT_GUARD ${windowsProof}`;
+const resultKeys =
+  "CHANGES PR_TITLE STRUCTURE STATIC PACK SPEED SPEED_WINDOWS VERIFY VERIFY_WINDOWS VERIFY_MAIN VERIFY_NODE26 COMMENT_GUARD HUB_WINDOWS_ACL";
 const fixture = {
   EVENT: "pull_request",
   DRAFT: "false",
   TIER: "merge",
   SCOPE: "full",
-  GUARD_CHANGED: "true",
+  WINDOWS_CHANGED: "false",
+  ACL_CHANGED: "false",
+  GUARD_CHANGED: "false",
   STARTED: "",
 };
-const readyFull = `CHANGES PR_TITLE STRUCTURE STATIC PACK SPEED VERIFY VERIFY_MAIN ${windowsProof}`;
-const readyDocs = `CHANGES PR_TITLE STRUCTURE STATIC ${windowsProof}`;
-const ready = `${readyFull} COMMENT_GUARD`;
+const docs = "CHANGES PR_TITLE STRUCTURE STATIC";
+const ready = `${docs} PACK SPEED VERIFY`;
 const draft = { DRAFT: "true", TIER: "quick" };
-const full = { DRAFT: "", TIER: "full" };
-const push = `CHANGES STRUCTURE STATIC PACK SPEED SPEED_WINDOWS VERIFY VERIFY_MAIN VERIFY_NODE26 COMMENT_GUARD ${windowsProof}`;
-const mergeGroup = { EVENT: "merge_group", DRAFT: "", GUARD_CHANGED: "false" };
-const mergeGroupFull = `CHANGES STRUCTURE STATIC PACK SPEED VERIFY COMMENT_GUARD ${windowsProof}`;
+const windows = { WINDOWS_CHANGED: "true" };
+const acl = { ...windows, ACL_CHANGED: "true" };
+const comment = { ...windows, GUARD_CHANGED: "true" };
+const allRisks = { ...acl, GUARD_CHANGED: "true" };
+const full = { ...allRisks, DRAFT: "", TIER: "full" };
+const fullJobs =
+  "CHANGES STRUCTURE STATIC PACK SPEED SPEED_WINDOWS VERIFY VERIFY_WINDOWS VERIFY_MAIN VERIFY_NODE26 COMMENT_GUARD HUB_WINDOWS_ACL";
+const mergeGroup = { EVENT: "merge_group", DRAFT: "" };
+const mergeJobs = "CHANGES STRUCTURE STATIC PACK SPEED VERIFY";
 
 function evaluateGate(passedJobs: string, overrides: Record<string, string>) {
   const passed = passedJobs.split(" ");
@@ -582,137 +629,100 @@ function evaluateGate(passedJobs: string, overrides: Record<string, string>) {
   }
 }
 
-test("merge group CI Gate passes when all required jobs succeed", () => {
-  const result = evaluateGate(mergeGroupFull, mergeGroup);
-  assert.equal(result.exit, 0, result.log);
-}, 10_000);
-
-for (const scope of ["docs", "full"]) {
-  test(`draft ${scope} CI Gate gives the ready message`, () => {
-    const env = { ...draft, SCOPE: scope };
-    const result = evaluateGate(`CHANGES STRUCTURE ${windowsProof}`, env);
-    assert.equal(result.log.trim(), `::error::${draftMessage}`);
-    assert.equal(result.summary, draftMessage);
-    assert.equal(result.exit, 1, result.log);
-  }, 10_000);
-
-  for (const guard of ["true", "false"]) {
-    test(`ready ${scope} CI Gate passes with guard=${guard}`, () => {
-      const required = scope === "docs" ? readyDocs : readyFull;
-      const passed = guard === "true" ? `${required} COMMENT_GUARD` : required;
-      const env = { SCOPE: scope, GUARD_CHANGED: guard };
-      const result = evaluateGate(passed, env);
-      assert.equal(result.exit, 0, result.log);
-    }, 10_000);
-  }
-}
-
-for (const [event, passed] of Object.entries({
-  push,
-  schedule: push,
-})) {
-  test(`${event} CI Gate passes with the full tier`, () => {
-    const result = evaluateGate(passed, { ...full, EVENT: event });
-    assert.equal(result.exit, 0, result.log);
-  }, 10_000);
-}
-
 const expectedJobs: [string, string, Record<string, string>][] = [
-  ["draft PR", `CHANGES STRUCTURE ${windowsProof}`, draft],
+  ["draft docs PR", "CHANGES STRUCTURE", { ...draft, SCOPE: "docs" }],
+  ["draft Windows-risk PR", "CHANGES STRUCTURE", { ...draft, ...allRisks }],
+  ["ready docs PR", docs, { SCOPE: "docs" }],
   ["ready code PR", ready, {}],
-  ["ready code PR without admission", readyFull, { GUARD_CHANGED: "false" }],
+  ["Windows-risk PR", `${ready} VERIFY_WINDOWS`, windows],
+  ["ACL-risk PR", `${ready} VERIFY_WINDOWS HUB_WINDOWS_ACL`, acl],
+  ["comment-risk PR", `${ready} VERIFY_WINDOWS COMMENT_GUARD`, comment],
   [
-    "docs-only PR with admission",
-    `${readyDocs} COMMENT_GUARD`,
-    { SCOPE: "docs" },
+    "PR with both Windows proofs",
+    `${ready} VERIFY_WINDOWS HUB_WINDOWS_ACL COMMENT_GUARD`,
+    allRisks,
   ],
-  ["docs-only PR", readyDocs, { SCOPE: "docs", GUARD_CHANGED: "false" }],
-  ["push to main", push, { ...full, EVENT: "push" }],
-  ["schedule", push, { ...full, EVENT: "schedule" }],
-  ["merge group code", mergeGroupFull, mergeGroup],
+  ["merge group", mergeJobs, mergeGroup],
+  [
+    "Windows-risk merge group",
+    `${mergeJobs} VERIFY_WINDOWS`,
+    { ...mergeGroup, ...windows },
+  ],
+  [
+    "merge group with both Windows proofs",
+    `${mergeJobs} VERIFY_WINDOWS HUB_WINDOWS_ACL COMMENT_GUARD`,
+    { ...mergeGroup, ...allRisks },
+  ],
+  ["main push", fullJobs, { ...full, EVENT: "push" }],
+  ["nightly", fullJobs, { ...full, EVENT: "schedule" }],
 ];
 for (const [event, passed, env] of expectedJobs) {
+  test(`${event} CI Gate follows the expected policy`, () => {
+    const result = evaluateGate(passed, env);
+    if (env.DRAFT === "true") {
+      assert.equal(result.log.trim(), `::error::${draftMessage}`);
+      assert.equal(result.summary, draftMessage);
+      assert.equal(result.exit, 1, result.log);
+    } else {
+      assert.equal(result.exit, 0, result.log);
+    }
+  }, 10_000);
+
   const required = passed.split(" ");
-  for (const key of required) {
+  for (const key of resultKeys.split(" ")) {
     const name = key.toLowerCase().replaceAll("_", "-");
-    test(`${event} CI Gate requires success from ${name}`, () => {
-      for (const outcome of ["skipped", "", "failure", "cancelled"]) {
+    const expected = required.includes(key) ? "success" : "skipped";
+    const outcomes =
+      expected === "success"
+        ? ["skipped", "", "failure", "cancelled"]
+        : ["success"];
+    test(`${event} CI Gate requires ${name} to return ${expected}`, () => {
+      for (const outcome of outcomes) {
         const result = evaluateGate(passed, { ...env, [key]: outcome });
-        const diagnostic = `${name} finished as '${outcome}', expected 'success'`;
-        assert.ok(result.log.includes(diagnostic), diagnostic);
+        const diagnostic = `${name} finished as '${outcome}', expected '${expected}'`;
+        assert.ok(result.log.includes(diagnostic), result.log || diagnostic);
         assert.equal(result.exit, 1, result.log);
       }
     }, 10_000);
   }
-  for (const key of resultKeys
-    .split(" ")
-    .filter((job) => !required.includes(job))) {
-    const name = key.toLowerCase().replaceAll("_", "-");
-    test(`${event} CI Gate refuses unexpected success from ${name}`, () => {
-      const result = evaluateGate(passed, { ...env, [key]: "success" });
-      const diagnostic = `${name} finished as 'success', expected 'skipped'`;
-      assert.ok(result.log.includes(diagnostic), diagnostic);
-      assert.equal(result.exit, 1, result.log);
-    }, 10_000);
-  }
 }
 
-const tierError = "unexpected CI tier";
-const failures: [string, Record<string, string>, string][] = [
-  ["draft with merge jobs", draft, draftMessage],
-  ["blank tier", { TIER: "" }, tierError],
-  ["unknown tier", { TIER: "other" }, tierError],
-  ["ready payload selecting Quick", { TIER: "quick" }, tierError],
-  ["unknown event", { ...full, EVENT: "workflow_dispatch" }, tierError],
-  ["merge group with full tier", { ...mergeGroup, TIER: "full" }, tierError],
+const failures: [Record<string, string>, string][] = [
+  [{ TIER: "" }, "unexpected CI tier"],
+  [{ TIER: "other" }, "unexpected CI tier"],
+  [{ TIER: "quick" }, "unexpected CI tier"],
+  [{ DRAFT: "" }, "unexpected CI tier"],
+  [{ ...full, EVENT: "workflow_dispatch" }, "unexpected CI tier"],
+  [{ ...mergeGroup, TIER: "full" }, "unexpected CI tier"],
+  [{ ...mergeGroup, DRAFT: "false" }, "unexpected CI tier"],
+  [{ ...mergeGroup, SCOPE: "docs" }, "unexpected scope"],
+  [{ SCOPE: "other" }, "unexpected scope"],
+  [{ ...full, EVENT: "schedule", SCOPE: "docs" }, "unexpected scope"],
+  [{ ...full, EVENT: "push", SCOPE: "docs" }, "unexpected scope"],
   [
-    "merge group with false draft flag",
-    { ...mergeGroup, DRAFT: "false" },
-    tierError,
-  ],
-  [
-    "merge group with docs scope",
-    { ...mergeGroup, SCOPE: "docs" },
-    "unexpected scope",
-  ],
-  ["unknown scope", { SCOPE: "other" }, "unexpected scope"],
-  [
-    "schedule docs",
-    { ...full, EVENT: "schedule", SCOPE: "docs" },
-    "unexpected scope",
-  ],
-  ["push docs", { ...full, EVENT: "push", SCOPE: "docs" }, "unexpected scope"],
-  [
-    "malformed guard selection",
-    { GUARD_CHANGED: "False" },
-    "unexpected comment guard selection",
-  ],
-  [
-    "skipped Changes",
-    { CHANGES: "skipped" },
-    "changes finished as 'skipped', expected 'success'",
+    { ...full, EVENT: "schedule", WINDOWS_CHANGED: "false" },
+    "full tier selections",
   ],
 ];
-test("CI Gate fails if Quick skips", () => {
-  const result = evaluateGate("CHANGES", draft);
-  assert.match(result.log, /structure finished as 'skipped'/);
-  assert.equal(result.exit, 1, result.log);
-}, 10_000);
-for (const job of ["PACK", "SPEED", "VERIFY", "STRUCTURE", "STATIC"]) {
-  for (const outcome of ["skipped", "failure", "cancelled"]) {
-    const name = job.toLowerCase();
-    failures.push([
-      `${name} returned ${outcome}`,
-      { [job]: outcome },
-      `${name} finished as '${outcome}', expected 'success'`,
-    ]);
-  }
-}
-for (const [name, overrides, diagnostic] of failures) {
-  test(`CI Gate fails for ${name}`, () => {
-    const passed = overrides.EVENT === "merge_group" ? mergeGroupFull : ready;
-    const result = evaluateGate(passed, overrides);
+for (const [overrides, diagnostic] of failures) {
+  test(`CI Gate rejects ${JSON.stringify(overrides)}`, () => {
+    const result = evaluateGate(ready, overrides);
     assert.ok(result.log.includes(diagnostic), result.log || diagnostic);
     assert.equal(result.exit, 1, result.log);
+  }, 10_000);
+}
+
+for (const flag of ["WINDOWS_CHANGED", "ACL_CHANGED", "GUARD_CHANGED"]) {
+  test(`CI Gate rejects a malformed ${flag}`, () => {
+    for (const [, passed, env] of expectedJobs) {
+      for (const value of ["", "False", "0"]) {
+        const result = evaluateGate(passed, { ...env, [flag]: value });
+        assert.match(
+          result.log,
+          new RegExp(`unexpected selection for ${flag}`),
+        );
+        assert.equal(result.exit, 1, result.log);
+      }
+    }
   }, 10_000);
 }
