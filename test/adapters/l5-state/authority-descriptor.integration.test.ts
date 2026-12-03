@@ -201,3 +201,30 @@ test.skipIf(process.platform === "win32")(
     });
   },
 );
+
+test.skipIf(process.platform === "win32")(
+  "identity drift after BEGIN releases and retries once before checking authority",
+  async () => {
+    await fixture(async (root, path) => {
+      let attempts = 0;
+      let checks = 0;
+      const lock = await open(root, (step) => {
+        if (step !== "begin") return;
+        if (++attempts === 1) {
+          renameSync(path, path + ".old");
+          writeFileSync(path, "");
+        } else if (attempts === 2) {
+          renameSync(path + ".old", path);
+        }
+      });
+      try {
+        lock.enter(() => {
+          checks++;
+        })();
+        expect([attempts, checks]).toEqual([2, 1]);
+      } finally {
+        lock.close();
+      }
+    });
+  },
+);
