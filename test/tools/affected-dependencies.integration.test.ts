@@ -487,6 +487,7 @@ test("reports reader references used as values inside runtime expressions", asyn
     "src/default.ts": "export default { read: (read as typeof read) };",
     "src/parameter.ts": "function open(load = fs.readFileSync) {}",
     "src/constructor.ts": "new Reader({ read });",
+    "src/extends.ts": "class Reader extends make(read) {}",
   };
   const tested = tree({
     ...Object.fromEntries(
@@ -497,7 +498,7 @@ test("reports reader references used as values inside runtime expressions", asyn
       ]),
     ),
     "src/types.ts":
-      'import { readFileSync as read } from "node:fs"; type Signature = typeof read; const obj = { read: 1 };',
+      'import { readFileSync as read } from "node:fs"; type Signature = typeof read; const obj = { read: 1 }; interface Constraint extends Target<typeof read> {} class Reader implements Target<typeof read> {}',
   });
   const graph = await inventoryDependencies(noConsumers, tested);
 
@@ -518,6 +519,7 @@ test("requires a proven URL constructor for module-relative asset paths", async 
       [fixture]: "{}",
       [other]: "{}",
       "test/global.ts": `import type { Alternate as URL } from "./url.ts"; void ${expression};`,
+      "test/heritage.ts": `class Reader extends (() => { class URL {} return ${expression}; })() {}`,
       "test/imported.ts": `import { Alternate as URL } from "./url.ts"; void ${expression};`,
       "test/parameter.ts": `function load({ URL }) { return ${expression}; }`,
       "test/local.ts": `const URL = class { path = "./actual.json"; }; void ${expression};`,
@@ -526,6 +528,7 @@ test("requires a proven URL constructor for module-relative asset paths", async 
     }),
   );
   expect([...new Set(graph.uncertainties.map(({ file }) => file))]).toEqual([
+    "test/heritage.ts",
     "test/imported.ts",
     "test/local.ts",
     "test/parameter.ts",
@@ -574,6 +577,7 @@ test("selects the full source suite when a known fixture has an uncertain consum
   const files = [file, "test/unrelated.test.ts"];
   const snapshot = (source: string) =>
     tree({
+      "bun.lock": "{}",
       [fixture]: "{}",
       [file]: 'import { readFileSync as read } from "node:fs"; ' + source,
       "test/unrelated.test.ts": "export {};",
@@ -588,5 +592,11 @@ test("selects the full source suite when a known fixture has an uncertain consum
     clean.consumersOf([fixture]),
   );
   expect(selectAffectedSourceFiles(files, [fixture], clean)).toEqual([file]);
+  const mixed = [fixture, "bun.lock"];
+  expect(clean.consumersOf(mixed)).toEqual({
+    consumers: [file],
+    unknownPaths: [],
+  });
+  expect(selectAffectedSourceFiles(files, mixed, clean)).toEqual(files);
   expect(selectAffectedSourceFiles(files, [fixture], uncertain)).toEqual(files);
 }, 10_000);

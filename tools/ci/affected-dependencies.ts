@@ -247,14 +247,22 @@ function expressionName(node: ts.Node | undefined): string {
   return "";
 }
 
+function isTypeOnly(node: ts.Node): boolean {
+  return (
+    (ts.isTypeNode(node) && !ts.isExpressionWithTypeArguments(node)) ||
+    ts.isInterfaceDeclaration(node) ||
+    ts.isTypeAliasDeclaration(node) ||
+    (ts.isHeritageClause(node) &&
+      node.token === ts.SyntaxKind.ImplementsKeyword)
+  );
+}
+
 function mightShadowUrl(node: ts.Node): boolean {
   if (
     (ts.isImportClause(node) &&
       node.phaseModifier === ts.SyntaxKind.TypeKeyword) ||
     (ts.isImportSpecifier(node) && node.isTypeOnly) ||
-    ts.isTypeNode(node) ||
-    ts.isInterfaceDeclaration(node) ||
-    ts.isTypeAliasDeclaration(node)
+    isTypeOnly(node)
   )
     return false;
   if (
@@ -474,11 +482,7 @@ function scanDependencies(
       loaderReference(node)
     )
       unsupported();
-    const inType =
-      typeOnly ||
-      ts.isTypeNode(node) ||
-      ts.isTypeAliasDeclaration(node) ||
-      ts.isInterfaceDeclaration(node);
+    const inType = typeOnly || isTypeOnly(node);
     ts.visitEachChild(node, (child) => {
       if (ts.isOuterExpression(node) && node.expression === child)
         visit(child, parent, typeOnly, reference);
