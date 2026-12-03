@@ -332,6 +332,18 @@ test(
           "HTTPS --public-url",
         ],
         [["--allow-host", '[""]'], env[tokenEnv], "Invalid Board arguments"],
+        [
+          [
+            "--bind",
+            "0.0.0.0",
+            "--public-url",
+            publicUrl,
+            "--allow-host",
+            '["board.example.test"]',
+          ],
+          "short-board-token",
+          "at least 32 characters",
+        ],
         [[], "", tokenEnv],
       ] as const) {
         const result = spawnSync("node", [...argv, ...args], {
@@ -347,6 +359,51 @@ test(
         expect((result.stdout + result.stderr).includes(env[tokenEnv])).toBe(
           false,
         );
+      }
+      expectOnlyConfig(root);
+    } finally {
+      removeQuietly(root);
+    }
+  },
+  timeout,
+);
+
+test(
+  "listener startup reports known socket codes and keeps arbitrary diagnostics private",
+  () => {
+    const { root, env, argv, token } = fixture();
+    try {
+      for (const [code, message] of [
+        ["EADDRINUSE", "Unable to start the Board listener (EADDRINUSE)."],
+        [token, "Unable to start the Board listener."],
+      ]) {
+        const preload = `import { Server } from 'node:net';
+          Server.prototype.listen = function () {
+            throw Object.assign(new Error(process.env[${JSON.stringify(tokenEnv)}]), {
+              code: process.env.TEST_LISTENER_ERROR,
+            });
+          };`;
+        const result = spawnSync(
+          "node",
+          [
+            "--import",
+            `data:text/javascript,${encodeURIComponent(preload)}`,
+            ...argv,
+          ],
+          {
+            cwd: root,
+            env: { ...env, TEST_LISTENER_ERROR: code },
+            encoding: "utf8",
+            timeout: 5000,
+            windowsHide: true,
+          },
+        );
+        expect(result.error).toBeUndefined();
+        expect(result.status).toBe(1);
+        expect(JSON.parse(result.stdout)).toMatchObject({
+          error: { code: "UNAVAILABLE", message },
+        });
+        expect((result.stdout + result.stderr).includes(token)).toBe(false);
       }
       expectOnlyConfig(root);
     } finally {

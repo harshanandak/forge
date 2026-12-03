@@ -5,13 +5,20 @@ import type {
   ResultEnvelope,
 } from "../../generated/types.ts";
 import { failure } from "../../surface/result.ts";
-import { success } from "../../surface/dispatch.ts";
+import { record, success } from "../../surface/dispatch.ts";
 import { cloudBinding } from "../cloud-binding.ts";
 import { boardRoutes, forgePrincipal, type BoardCaller } from "./routes.ts";
 
 const bearer = /^[A-Za-z0-9._~+/-]+=*$/;
 const tokenEnvDefault = "FORGE_BOARD_TOKEN";
 const bindDefault = "127.0.0.1";
+const nonLoopbackTokenMinLength = 32;
+const listenerErrorCodes = new Set([
+  "EACCES",
+  "EADDRINUSE",
+  "EADDRNOTAVAIL",
+  "ENOTFOUND",
+]);
 interface ServeInput {
   readonly bind?: string;
   readonly port?: number;
@@ -73,7 +80,8 @@ export async function serveBoard(
       /[?#]/.test(publicUrl))
   )
     return invalid("Invalid --public-url. Supply a plain HTTP or HTTPS URL.");
-  if (bind !== bindDefault && bind !== "::1") {
+  const loopback = bind === bindDefault || bind === "::1";
+  if (!loopback) {
     if (url?.protocol !== "https:")
       return invalid("Non-loopback Board requires an HTTPS --public-url.");
     if (
@@ -95,6 +103,10 @@ export async function serveBoard(
   const token = process.env[tokenEnv];
   if (!token || !bearer.test(token))
     return invalid(`Set ${tokenEnv} to a valid Board bearer token.`);
+  if (!loopback && token.length < nonLoopbackTokenMinLength)
+    return invalid(
+      `Set ${tokenEnv} to a Board bearer token of at least ${nonLoopbackTokenMinLength} characters for a non-loopback bind.`,
+    );
   try {
     const { listenBoardHttp } =
       await import("../../adapters/board-http/index.ts");
@@ -103,7 +115,12 @@ export async function serveBoard(
     const hosts = allowHost === undefined ? {} : { hosts: allowHost };
     const origin = await listenBoardHttp(port, handler, { bind, ...hosts });
     return success(request.op, { origin });
-  } catch {
-    return unavailable("Unable to start the Board listener.");
+  } catch (error) {
+    const code = record(error)?.code;
+    return unavailable(
+      typeof code === "string" && listenerErrorCodes.has(code)
+        ? `Unable to start the Board listener (${code}).`
+        : "Unable to start the Board listener.",
+    );
   }
 }
