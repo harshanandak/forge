@@ -198,6 +198,10 @@ import {
 } from "./levels.ts";
 import { createLocalAsyncStateClient } from "./async-state-client.ts";
 import {
+  boardTokenCommands,
+  runBoardTokenCommand,
+} from "./board/token-commands.ts";
+import {
   PROJECT_MANIFEST,
   initProjectManifest,
   manifestExists,
@@ -256,6 +260,7 @@ function deviceMemoryRequest(op: string, input: unknown): boolean {
 }
 function privateInput(entry: McpCandidate, input: unknown): boolean {
   return (
+    boardTokenCommands.includes(entry) ||
     (entry.builtin === true &&
       entry.blockId === "forge/report" &&
       entry.declaredOp === "report.configure") ||
@@ -1707,6 +1712,7 @@ async function assemble(
       return [
         ...configCandidates(),
         grantCandidate,
+        ...boardTokenCommands,
         ...candidates.filter(
           (entry) => !isReportConfigure(entry) || entry.op === requestedOp,
         ),
@@ -1926,6 +1932,7 @@ async function assemble(
         if (!checked.ok) refuse("INPUT_INVALID", "Invalid invocation");
         const entry = [
           ...(configOperationNames.has(request.op) ? configCandidates() : []),
+          ...(mcp ? [] : boardTokenCommands),
           grantCandidate,
           ...discoveryOperations,
         ].find((candidate) => candidate.op === request.op);
@@ -1969,6 +1976,21 @@ async function assemble(
           if (request.dryRun && entry.declaration.effects.length)
             refuse("UNAVAILABLE", "This operation has no dry-run contract");
           const input = request.input as Record<string, unknown>;
+          if (
+            boardTokenCommands.includes(entry) &&
+            bound.context.variant === "project"
+          )
+            return success(
+              request.op,
+              await runBoardTokenCommand(
+                request.op,
+                input,
+                bound.context.actor,
+                { root, stateRoot, manifestRoot },
+                deviceState,
+                signal,
+              ),
+            );
           if (request.op === "store.reinit") {
             if (bound.context.variant !== "project")
               refuse("CONTEXT_MISSING", "Store recovery requires a project");

@@ -113,9 +113,15 @@ export function operationFromMcpToolName(
 }
 
 /** CLI words for an operation: `forge <noun> <verb>`. */
-export function cliWords(op: string): readonly [string, string] | undefined {
+export function cliWords(op: string): readonly string[] | undefined {
   const parsed = parseOperationName(op);
-  return parsed === undefined ? undefined : [parsed.noun, parsed.verb];
+  if (!parsed) return undefined;
+  if (
+    parsed.noun === "board" &&
+    /^token-(create|revoke|list)$/.test(parsed.verb)
+  )
+    return [parsed.noun, "token", parsed.verb.slice(6)];
+  return [parsed.noun, parsed.verb];
 }
 
 /** The CLI flag for an input property: `preRelease` maps to `pre-release`. */
