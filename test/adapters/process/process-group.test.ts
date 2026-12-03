@@ -1,4 +1,5 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
+import { runBunProcessTree } from "../../../src/adapters/process/bun-process-tree.ts";
 import { endProcessGroup } from "../../../src/adapters/process/process-tree.ts";
 
 const timing = { cleanupTimeoutMs: 400, pollIntervalMs: 10 };
@@ -102,3 +103,80 @@ test("a group left with only unreaped zombies on macOS counts as stopped once th
   expect(stopped).toBe(true);
   expect(sent.at(-1)).toBe("SIGKILL");
 }, 5_000);
+
+test("failed termination cancels a Bun pipe after its capture observer throws", async () => {
+  let closed = false;
+  const stdout = new ReadableStream({
+    start: (stream) => stream.enqueue(Uint8Array.of(42)),
+    cancel: () => {
+      closed = true;
+    },
+  });
+  const child = {
+    stdout,
+    stderr: new ReadableStream({ start: (s) => s.close() }),
+    pid: 4242,
+    exitCode: null,
+    signalCode: null,
+    exited: new Promise(() => {}),
+    unref: () => undefined,
+  };
+  const spawn = spyOn(Bun, "spawn").mockReturnValue(
+    child as unknown as ReturnType<typeof Bun.spawn>,
+  );
+  const kill = spyOn(process, "kill").mockImplementation(() => {
+    throw errno("EIO");
+  });
+  try {
+    await expect(
+      runBunProcessTree(
+        { file: "git", args: [], windowsVerbatimArguments: false },
+        {
+          cwd: ".",
+          env: {},
+          timeoutMs: 100,
+          maxOutputBytes: 10,
+          observer: {
+            push: () => {
+              throw Error("observer fault");
+            },
+          },
+        },
+        {
+          cleanupTimeoutMs: 1,
+          drainTimeoutMs: 0,
+          pollIntervalMs: 1,
+          maxConcurrent: 1,
+        },
+        performance.now(),
+      ),
+    ).rejects.toMatchObject({
+      code: "TREE_KILL_FAILED",
+      cause: { message: "observer fault" },
+    });
+    expect(closed).toBe(true);
+  } finally {
+    kill.mockRestore();
+    spawn.mockRestore();
+  }
+}, 5000);
+
+test("an immediate kill refusal is confirmed only after the reaped group disappears", async () => {
+  const probes: (NodeJS.Signals | 0)[] = [];
+  let reaped = false;
+  const stopped = await endProcessGroup(
+    4242,
+    timing,
+    (_pid, signal) => {
+      probes.push(signal);
+      throw errno(reaped ? "ESRCH" : "EPERM");
+    },
+    Promise.resolve().then(() => {
+      reaped = true;
+    }),
+    { now: () => 0, sleep: () => Promise.reject(Error("unexpected retry")) },
+    () => "refused",
+  );
+  expect(stopped).toBe(true);
+  expect(probes).toEqual([0]);
+}, 5000);

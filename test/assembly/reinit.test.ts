@@ -124,3 +124,29 @@ test("exclusive publication preserves a store created while recovery was initial
     rmSync(root, { recursive: true, force: true });
   }
 }, 30_000);
+
+test("state acquire refuses expiry during queue admission before opening storage", async () => {
+  let opens = 0;
+  const state = new LocalState(import.meta.filename, {
+    open() {
+      opens++;
+      throw Error("unexpected store open");
+    },
+  });
+  let now = 0;
+  const acquire = state.acquire.bind(state) as (
+    write: boolean,
+    signal: AbortSignal | undefined,
+    check: () => void,
+  ) => ReturnType<LocalState["acquire"]>;
+  const pending = acquire(false, undefined, () => {
+    if (now >= 10) throw Error("deadline expired");
+  });
+  now = 10;
+  try {
+    await expect(pending).rejects.toThrow("deadline expired");
+  } finally {
+    expect(opens).toBe(0);
+    await state.close();
+  }
+}, 5000);

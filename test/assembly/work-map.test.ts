@@ -386,4 +386,20 @@ test("distinct incomplete reasons share one row before counting omitted overlaps
   expect(warnings.at(-1)?.message).toBe(
     "4 warning rows omitted at the envelope limit.",
   );
+  const pid = {
+    code: "PROCESS_SUPERVISION",
+    message: "stop unconfirmed (PID 1234)",
+  };
+  const compat = Array<typeof pid>(31).fill({
+    code: "CONFIG_KEY_IGNORED",
+    message: "ignored",
+  });
+  const capped = appendWorkMapWarnings(compat, {
+    warnings: [pid, registry],
+    omitted: 0,
+  });
+  expect(capped).toContainEqual(pid);
+  expect(capped.at(-1)?.message).toBe(
+    "2 warning rows omitted at the envelope limit.",
+  );
 });

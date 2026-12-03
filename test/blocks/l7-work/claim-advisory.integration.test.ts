@@ -31,17 +31,17 @@ function claimPreload(mode: string, report: string) {
       if (!${stalls} || !globalThis.claimed || !args.includes("--absolute-git-dir"))
         return realSpawn(file, args, options);
       const reference = ${failed} ? setInterval(() => {}, 1000) : undefined;
-      const watchdog = reference && setTimeout(() => {
+      if (reference) globalThis.releaseUnexpectedReference = () => {
         clearInterval(reference);
         globalThis.missedCutoff = true;
-      }, 1000).unref();
+      };
       const child = Object.assign(new EventEmitter(), {
         pid: 2147483647, exitCode: null, signalCode: null,
         stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
         unref() {
           globalThis.released = true;
           clearInterval(reference);
-          clearTimeout(watchdog);
+          globalThis.releaseUnexpectedReference = undefined;
         },
       });
       globalThis.advisoryChild = child;
@@ -135,7 +135,7 @@ function claimPreload(mode: string, report: string) {
       if (!child || child.signalCode) return;
       child.signalCode = "SIGKILL";
       child.emit("exit", null, "SIGKILL");
-      child.emit("close");
+      setImmediate(() => child.emit("close"));
       writeFileSync(${JSON.stringify(report + ".reaped")}, child.signalCode);
     }
     process.kill = (pid, signal) => {
@@ -151,6 +151,8 @@ function claimPreload(mode: string, report: string) {
     };
     const write = process.stdout.write;
     process.stdout.write = function(...args) {
+      if (globalThis.releaseUnexpectedReference)
+        setImmediate(globalThis.releaseUnexpectedReference).unref();
       writeFileSync(${JSON.stringify(report)}, JSON.stringify({
         remaining, elapsed, started: Boolean(globalThis.advisoryChild), stopped,
         stepped, chunks,
@@ -183,12 +185,19 @@ function claimPreload(mode: string, report: string) {
     } });
     const { nodeRunIsolation } = await import(${JSON.stringify(built("adapters/node-runtime/isolation"))});
     const open = nodeRunIsolation.open;
-    nodeRunIsolation.open = (...args) => {
-      if (mode === "finishes across a wall-clock step" && globalThis.claimed && !stepped) {
-        wallOffset = 30_000;
-        stepped = true;
-      }
-      return open(...args);
+    nodeRunIsolation.open = async (...args) => {
+      const opened = await open(...args);
+      if (!opened.ok) return opened;
+      const { run } = opened.handle.value;
+      return { ...opened, handle: { ...opened.handle, value: {
+        run(options) {
+          if (mode === "finishes across a wall-clock step" && globalThis.claimed && !stepped) {
+            wallOffset = 30_000;
+            stepped = true;
+          }
+          return run(options);
+        },
+      } } };
     };
     const { Runtime } = await import(${JSON.stringify(built("core/runtime/index"))});
     const invoke = Runtime.prototype.invoke;

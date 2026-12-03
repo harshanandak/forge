@@ -482,24 +482,34 @@ test("failed process termination yields typed incomplete cleanup and still close
 for (const offset of [-30_000, 30_000])
   test(`a shared invocation deadline survives a wall-clock step of ${offset} ms`, async () => {
     const wallNow = Date.now;
+    const initialWall = wallNow();
+    let wall = initialWall;
     let elapsed = 20;
     let steps = 0;
+    const reads: string[] = [];
     const deadlines: number[] = [];
     const f = fixture(
       "({ input, deadline, services }) => { services.record(deadline); if (input === 'exhaust') services.advance(); return services.read(input); }",
     );
     const runtime = f.runtime({
       services: () => {
-        Date.now = () => wallNow() + offset;
+        Date.now = () => wall;
+        wall = initialWall + offset;
         steps++;
         return Promise.resolve({
           ownership: "borrowed",
           value: {
-            record: (deadline: number) => deadlines.push(deadline - elapsed),
+            record: (deadline: number) => {
+              deadlines.push(deadline - wall);
+              wall += offset;
+            },
             advance: () => {
               elapsed = 100;
             },
-            read: (input: string) => input,
+            read: (input: string) => {
+              reads.push(input);
+              return input;
+            },
           },
         });
       },
@@ -517,11 +527,13 @@ for (const offset of [-30_000, 30_000])
       );
       expect({
         steps,
+        reads,
         deadlines,
         healthy: healthy.ok,
         exhausted: exhausted.ok,
       }).toEqual({
         steps: 2,
+        reads: ["hello"],
         deadlines: [80, 20],
         healthy: true,
         exhausted: false,
@@ -533,3 +545,20 @@ for (const offset of [-30_000, 30_000])
       Date.now = wallNow;
     }
   }, 5000);
+
+test("a non-finite inherited deadline is refused before provider preparation", async () => {
+  const f = fixture("({input}) => input");
+  let prepared = false;
+  const runtime = f.runtime({
+    services: () => {
+      prepared = true;
+      return Promise.resolve({ ownership: "borrowed", value: {} });
+    },
+  });
+  expect(
+    await runtime.invoke(f.request, {
+      deadline: { expiresAt: NaN, now: () => 0 },
+    }),
+  ).toMatchObject({ error: { code: "INPUT_INVALID" } });
+  expect(prepared).toBe(false);
+}, 5000);
