@@ -15,6 +15,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { windowsPrivateFiles } from "../../src/adapters/process/windows-acl.ts";
 import type { ResultEnvelope } from "../../src/generated/types.ts";
 import { withCliOwnerApproval } from "../fixtures/owner-approval.mjs";
@@ -22,6 +23,10 @@ import { withCliOwnerApproval } from "../fixtures/owner-approval.mjs";
 setDefaultTimeout(30_000);
 
 const bin = resolve("dist/bin/forge.js");
+const administrators = "S-1-5-32-544";
+const administratorOwner = pathToFileURL(
+  resolve("test/fixtures/windows-administrator-owner.mjs"),
+).href;
 const add = [
   "memory",
   "add",
@@ -47,8 +52,9 @@ function fixture() {
     "blocks:\n  memory: {}\n  work: {}\n",
   );
 
-  function invoke(args: string[], deviceRoot = device) {
-    const reply = spawnSync("node", [bin, ...args], {
+  function invoke(args: string[], deviceRoot = device, preload?: string) {
+    const nodeArgs = preload ? ["--import", preload] : [];
+    const reply = spawnSync("node", [...nodeArgs, bin, ...args], {
       cwd: root,
       env: {
         ...process.env,
@@ -142,6 +148,31 @@ test.skipIf(!canChangeOwner)(
       expect(statSync(f.records).uid).toBe(Number(owner));
       expectRefused(f.invoke(search), f.device);
       expect(statSync(f.records).mode & 0o777).toBe(0o644);
+    } finally {
+      f.close();
+    }
+  },
+);
+
+test.skipIf(posix)(
+  "Windows creates and reads device records owned by the token's default owner group",
+  () => {
+    const f = fixture();
+    const native = windowsPrivateFiles();
+    try {
+      expect(f.invoke(add, f.device, administratorOwner).result).toMatchObject({
+        ok: true,
+      });
+      expect(native.owner(f.device)).toBe(administrators);
+      expect(native.owner(f.records)).toBe(administrators);
+      const acls = [native.read(f.device), native.read(f.records)];
+      expect(
+        f.invoke(search, f.device, administratorOwner).result,
+      ).toMatchObject({
+        ok: true,
+        result: { matched: 1 },
+      });
+      expect([native.read(f.device), native.read(f.records)]).toEqual(acls);
     } finally {
       f.close();
     }
