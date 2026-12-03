@@ -74,6 +74,7 @@ export interface ServiceScope {
   readonly checking?: boolean;
   readonly signal: AbortSignal;
   readonly deadline: number;
+  readonly deadlineNow?: () => number;
   readonly processContainment: "supervised" | "strict";
 }
 
@@ -89,6 +90,7 @@ export interface RunIsolation {
     readonly timeoutMs: number;
     readonly signal: AbortSignal;
     readonly deadline: number;
+    readonly remainingMs?: () => number;
     readonly settled: () => void;
   }): unknown;
 }
@@ -404,7 +406,11 @@ export class Runtime {
   /** Parsed values from embeddings are trusted objects; outside text uses invokeText. */
   async invoke(
     value: unknown,
-    options: { readonly signal?: AbortSignal; readonly check?: boolean } = {},
+    options: {
+      readonly signal?: AbortSignal;
+      readonly check?: boolean;
+      readonly deadline?: ClockPort & { readonly expiresAt: number };
+    } = {},
   ): Promise<ResultEnvelope> {
     const checking = options.check === true;
     let invocation: InvocationServices | undefined;
@@ -416,7 +422,9 @@ export class Runtime {
     let handlerDeadlineStarted = false;
     let timeoutMessage: (() => string) | undefined;
     let result: ResultEnvelope;
-    const clock = this.#options.clock ?? { now: () => Date.now() };
+    const inherited = options.deadline;
+    const clock = inherited ?? this.#options.clock ?? { now: () => Date.now() };
+    const expiry = inherited?.expiresAt ?? Infinity;
     try {
       const flight = this.preflight(value, (valid) => (request = valid));
       request = flight.request;
@@ -437,6 +445,7 @@ export class Runtime {
           embedding: this.#limits.timeoutMs,
         },
         clock,
+        expiry,
       );
       const preparationTimeoutMs = Math.min(
         this.#catalog.config.runtime?.timeoutMs ?? TIMEOUT_BOUNDS.maximum,
@@ -468,7 +477,7 @@ export class Runtime {
         );
       };
       invocation = new InvocationServices(
-        clock.now() + preparationTimeoutMs,
+        Math.min(clock.now() + preparationTimeoutMs, expiry),
         () => {
           this.#checkTrust(block, declaration.effects);
         },
@@ -501,7 +510,11 @@ export class Runtime {
           timeoutMs,
         );
       };
-      armDeadline(preparationTimeoutMs);
+      armDeadline(
+        inherited
+          ? Math.max(1, Math.ceil(scope.remainingMs()))
+          : preparationTimeoutMs,
+      );
       scope.check();
       handle = await scope.wait(
         Promise.resolve(
@@ -518,6 +531,7 @@ export class Runtime {
               get deadline() {
                 return scope.deadline;
               },
+              ...(inherited && { deadlineNow: () => inherited.now() }),
               processContainment:
                 declaration.processContainment ?? "supervised",
             }),
@@ -545,10 +559,12 @@ export class Runtime {
       try {
         // Host preparation has its own ceiling; the handler receives its whole declared budget.
         const handlerStartedAt = clock.now();
-        scope.startHandler(handlerStartedAt + budget.remaining());
+        scope.startHandler(
+          Math.min(handlerStartedAt + budget.remaining(), expiry),
+        );
         handlerDeadlineStarted = true;
         armDeadline(
-          Math.max(TIMEOUT_BOUNDS.minimum, scope.deadline - clock.now()),
+          Math.max(TIMEOUT_BOUNDS.minimum, Math.ceil(scope.remainingMs())),
         );
         // Opening the evaluator may yield too; admission must still be current.
         this.#checkTrust(block, declaration.effects);
@@ -571,8 +587,9 @@ export class Runtime {
               }),
               encode: (output: unknown) => encodeOutput(output, this.#limits),
               fail: refuse,
-              timeoutMs: Math.max(1, scope.deadline - clock.now()),
+              timeoutMs: Math.max(1, Math.floor(scope.remainingMs())),
               deadline: scope.deadline,
+              ...(inherited && { remainingMs: () => scope.remainingMs() }),
               signal: scope.controller.signal,
               settled: () => scope.expire(),
             }),
@@ -604,7 +621,8 @@ export class Runtime {
       result = failureEnvelope(request, error, started, () =>
         timeoutMessage &&
         invocation !== undefined &&
-        clock.now() >= invocation.deadline
+        !inherited &&
+        invocation.remainingMs() <= 0
           ? timeoutMessage()
           : undefined,
       );

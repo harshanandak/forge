@@ -112,11 +112,16 @@ import { missingOperationHint } from "./stale-build.ts";
 import { withCheckRunBudget } from "./check-budget.ts";
 import { checkResult } from "./check-result.ts";
 import { createMergeOutcome } from "./merge-outcome.ts";
-import { appendWorkMapWarnings, readWorkWarnings } from "./work-map.ts";
+import {
+  appendWorkMapWarnings,
+  readWorkWarnings,
+  unavailableMap,
+} from "./work-map.ts";
 import { advisoryLeaseReader, WORK_MAP_LIMITS } from "./work-map-read.ts";
 import {
   createProcessPort,
   immediateProcessAbort,
+  ProcessSpawnError,
   proveAdvisoryGit,
   hostRuntimeVersions,
 } from "../adapters/process/index.ts";
@@ -218,15 +223,6 @@ const loadLaneCoordinator = lazy(() => import("./cloud-lane-coordinator.ts"));
 const loadSkills = lazy(() => import("./skills.ts"));
 const loadSkillManifests = lazy(() => import("./skill-manifests.ts"));
 const advisoryMs = 5000;
-const unavailableMap = (reason: string) => ({
-  warnings: [
-    {
-      code: "WORK_FILE_MAP_INCOMPLETE",
-      message: `File overlap map incomplete (${reason}). Some overlap may be missing.`,
-    },
-  ],
-  omitted: 0,
-});
 function leaseAdvisorySkip(expiry: unknown, now?: number): string | undefined {
   const expiresAt = Date.parse(typeof expiry === "string" ? expiry : "");
   if (!Number.isFinite(expiresAt)) return "claim expiry unavailable";
@@ -861,16 +857,18 @@ async function assemble(
     ) => Promise<{ result: unknown; leaseUnavailable?: true }>,
     {
       signal,
-      scanDeadline,
+      deadline,
       remainingMs,
       openAdvisoryProviders,
+      onCleanupFailure,
       checkGrant,
       defaultRef,
     }: {
       signal: AbortSignal;
-      scanDeadline: number;
+      deadline: { expiresAt: number; now(): number };
       remainingMs: () => number;
       openAdvisoryProviders: () => ReturnType<typeof createAssemblyProviders>;
+      onCleanupFailure: (error: AggregateError) => void;
       checkGrant?: (signal: AbortSignal) => Promise<string | undefined>;
       defaultRef: string;
     },
@@ -886,8 +884,8 @@ async function assemble(
       op: "work-file-map",
       effects: ["environment:read", "external:process", "files:read"],
       signal,
-      deadline: scanDeadline,
-      deadlineNow: () => performance.now(),
+      deadline: deadline.expiresAt,
+      deadlineNow: () => deadline.now(),
       processContainment: "supervised" as const,
     };
     const process = advisoryProviders.process(scope);
@@ -929,7 +927,7 @@ async function assemble(
       return answer;
     };
     const lanes = await advisoryProviders
-      .openFiles(scope, gitPin)
+      .openFiles(scope, gitPin, onCleanupFailure)
       .then(async (files) => {
         try {
           const { boundLaneRegistry } =
@@ -941,7 +939,7 @@ async function assemble(
       })
       .catch(() => undefined);
     signal.throwIfAborted();
-    const map = await readWorkWarnings(
+    return readWorkWarnings(
       {
         now: Date.now,
         process: {
@@ -999,16 +997,8 @@ async function assemble(
             (lane.issueId ?? lane.issue.replace(/^.*-/, "work-")) ===
             id.replace(/^.*-/, "work-"),
         )?.branch,
+      lanes ? undefined : "lane registry unavailable",
     );
-    return lanes
-      ? map
-      : {
-          ...map,
-          warnings: [
-            ...map.warnings,
-            ...unavailableMap("lane registry unavailable").warnings,
-          ],
-        };
   }
 
   function withCallWarnings(
@@ -3256,8 +3246,12 @@ async function assemble(
           );
           const scanDeadline =
             (advisoryDeadline ?? 0) - processCleanupBudgetMs(supervision);
+          const deadline = {
+            expiresAt: scanDeadline,
+            now: () => performance.now(),
+          };
           const remainingMs = () =>
-            Math.floor(scanDeadline - performance.now());
+            Math.floor(deadline.expiresAt - deadline.now());
           if (skip) call.workMap = unavailableMap(skip);
           else if (typeof id !== "string")
             call.workMap = unavailableMap("candidate unavailable");
@@ -3268,9 +3262,35 @@ async function assemble(
           else {
             const controller = new AbortController();
             const cancel = () => controller.abort(immediateProcessAbort);
-            let running:
-              | ReturnType<ReturnType<typeof createProcessPort>["run"]>
-              | undefined;
+            let cleanup: Promise<void> | undefined;
+            let unconfirmed = false;
+            const pids = new Set<number>();
+            const consume = (error: unknown, cleanupFailure = false) => {
+              const pending = [error];
+              const seen = new Set<AggregateError>();
+              while (pending.length) {
+                const leaf = pending.pop();
+                if (leaf instanceof AggregateError) {
+                  if (seen.has(leaf)) continue;
+                  seen.add(leaf);
+                  for (const nested of leaf.errors as unknown[])
+                    pending.push(nested);
+                } else if (
+                  leaf instanceof ProcessSpawnError &&
+                  leaf.code === "TREE_KILL_FAILED"
+                ) {
+                  unconfirmed = true;
+                  const pid = leaf.termination?.pid;
+                  if (
+                    pid !== undefined &&
+                    Number.isSafeInteger(pid) &&
+                    pid > 0 &&
+                    pids.size < 16
+                  )
+                    pids.add(pid);
+                } else if (cleanupFailure) unconfirmed = true;
+              }
+            };
             signal?.addEventListener("abort", cancel, { once: true });
             try {
               const openAdvisoryProviders = () => {
@@ -3284,10 +3304,14 @@ async function assemble(
                       const left = remainingMs();
                       if (left <= 0)
                         throw new Error("Work map deadline exceeded");
-                      running = port.run(executable, args, {
+                      const running = port.run(executable, args, {
                         ...spawn,
                         timeoutMs: Math.min(spawn.timeoutMs, left),
                       });
+                      cleanup = running.then(
+                        () => undefined,
+                        (error: unknown) => consume(error),
+                      );
                       return running;
                     },
                   },
@@ -3317,7 +3341,7 @@ async function assemble(
                 try {
                   const answer = await runtime.invoke(
                     { ...request, op: nested, input },
-                    { signal },
+                    { signal, deadline },
                   );
                   if (!answer.ok) throw new ForgeFailure(answer.error);
                   return {
@@ -3339,9 +3363,10 @@ async function assemble(
                 }),
                 workAdvisory(id, instance, read, {
                   signal: controller.signal,
-                  scanDeadline,
+                  deadline,
                   remainingMs,
                   openAdvisoryProviders,
+                  onCleanupFailure: (error) => consume(error, true),
                   ...(laneStart
                     ? {
                         checkGrant: (signal: AbortSignal) =>
@@ -3359,7 +3384,16 @@ async function assemble(
             } finally {
               cancel();
               signal?.removeEventListener("abort", cancel);
-              if (running) await Promise.allSettled([running]);
+              await cleanup;
+              if (unconfirmed && call.workMap) {
+                const evidence = pids.size
+                  ? ` (PID ${[...pids].join(", ")})`
+                  : "";
+                call.workMap.warnings.unshift({
+                  code: "PROCESS_SUPERVISION",
+                  message: `Claim advisory process stop unconfirmed${evidence}.`,
+                });
+              }
             }
           }
         }

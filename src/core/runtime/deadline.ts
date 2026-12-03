@@ -30,6 +30,7 @@ export function invocationDeadline(
     readonly embedding: number | undefined;
   },
   clock: ClockPort,
+  expiry: number = Infinity,
 ): { readonly timeoutMs: number; remaining(): number } {
   const selected =
     budgets.configured ?? budgets.declared ?? budgets.host ?? budgets.embedding;
@@ -49,7 +50,7 @@ export function invocationDeadline(
     timeoutMs,
     remaining() {
       const now = clock.now();
-      deadline ??= now + timeoutMs;
+      deadline ??= Math.min(now + timeoutMs, expiry);
       const remaining = deadline - now;
       if (remaining <= 0)
         refuse("INVOCATION_TIMEOUT", "Invocation deadline exceeded");

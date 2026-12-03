@@ -118,6 +118,9 @@ export class InvocationServices {
   get deadline(): number {
     return this.#deadline;
   }
+  remainingMs(): number {
+    return this.deadline - this.#clock.now();
+  }
   startHandler(deadline: number): void {
     this.check();
     this.#deadline = deadline;
@@ -135,7 +138,7 @@ export class InvocationServices {
       refuse("SERVICE_EXPIRED", "Invocation services have expired");
     if (this.controller.signal.aborted) throw this.controller.signal.reason;
     this.#authorize();
-    if (this.#clock.now() >= this.deadline) {
+    if (this.remainingMs() <= 0) {
       this.controller.abort(
         new ForgeFailure({
           code: "INVOCATION_TIMEOUT",
@@ -494,7 +497,7 @@ export class InvocationServices {
                 containment: this.#strict ? "strict" : "supervised",
                 timeoutMs: Math.min(
                   options.timeoutMs,
-                  Math.max(1, this.deadline - this.#clock.now()),
+                  Math.max(1, Math.floor(this.remainingMs())),
                 ),
               })
               .catch((error: unknown) => {
