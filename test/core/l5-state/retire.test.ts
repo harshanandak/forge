@@ -9,12 +9,8 @@ import { actor, fixture, ns as unrelated } from "./retention.fixture.ts";
 const ns = "~builtin/forge-report-sharing-v1";
 const tombstoneType = `${ns}:record.retired@1`;
 
-function retire(owner: StateOwner, namespace = ns) {
-  return (
-    owner as StateOwner & {
-      retireNamespace?: (namespace: string, retiredBy: typeof actor) => void;
-    }
-  ).retireNamespace!(namespace, actor);
+function retire(owner: StateOwner) {
+  owner.retireNamespace(ns, actor);
 }
 
 async function store() {

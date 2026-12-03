@@ -62,6 +62,7 @@ const journaledStateColumns = {
 };
 export const PRIVATE_SLOT_BODY_LIMIT: number = 256 * 1024;
 export const PRIVATE_SLOT_MIGRATION_ID = "011_state_private";
+export const RETIRED_NAMESPACE_MIGRATION_ID = "012_state_retired";
 const privateStateColumns = {
   state_private: ["namespace", "key", "epoch", "body"],
 };
@@ -245,6 +246,13 @@ export const stateMigrations: readonly Migration[] = [
     statements: [
       `CREATE TABLE state_private (namespace TEXT NOT NULL, key TEXT NOT NULL, epoch INTEGER NOT NULL CHECK(typeof(epoch)='integer' AND epoch BETWEEN 1 AND 9007199254740991), body TEXT NOT NULL CHECK(LENGTH(CAST(body AS BLOB))<=${PRIVATE_SLOT_BODY_LIMIT}), PRIMARY KEY(namespace,key))`,
       ...usageStatements(privateStateColumns),
+    ],
+  },
+  {
+    id: RETIRED_NAMESPACE_MIGRATION_ID,
+    statements: [
+      "CREATE TABLE state_retired (namespace TEXT PRIMARY KEY NOT NULL, through_sequence INTEGER NOT NULL CHECK(typeof(through_sequence)='integer' AND through_sequence BETWEEN 1 AND 9007199254740991), at TEXT NOT NULL)",
+      "CREATE TRIGGER state_retired_namespace BEFORE INSERT ON state_events WHEN EXISTS(SELECT 1 FROM state_retired WHERE namespace=NEW.namespace) BEGIN SELECT RAISE(ABORT,'State namespace is retired'); END",
     ],
   },
 ];

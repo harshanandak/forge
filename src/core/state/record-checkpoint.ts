@@ -67,7 +67,10 @@ export function writeRecordCheckpoint(
             recordDigest(parseRestoreJson(String(receipt.result))),
           ]);
         }
-        if (event.type === `${namespace}:record.updated@1`) {
+        if (
+          event.type === `${namespace}:record.updated@1` ||
+          event.type === `${namespace}:record.retired@1`
+        ) {
           const record = {
             namespace,
             key,

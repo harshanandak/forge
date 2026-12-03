@@ -39,6 +39,7 @@ import {
   stateColumns,
   PRIVATE_SLOT_BODY_LIMIT,
   PRIVATE_SLOT_MIGRATION_ID,
+  RETIRED_NAMESPACE_MIGRATION_ID,
 } from "./migrations.ts";
 import { registerTables, exportTables, type DomainData } from "./domains.ts";
 import { parseRestoreJson } from "./restore-json.ts";
@@ -279,6 +280,19 @@ function recordEvent(record: StateRecord, requestId?: string): StateEvent {
     actor: record.updatedBy,
     ...(requestId === undefined ? {} : { requestId }),
     data: record.value,
+  };
+}
+const retiredEventType = (namespace: string) => `${namespace}:record.retired@1`;
+const retirementTombstone = Object.freeze({ retired: true });
+function tombstoneEvent(event: StateEvent): StateEvent {
+  return {
+    type: retiredEventType(event.namespace),
+    namespace: event.namespace,
+    key: event.key,
+    revision: event.revision,
+    at: event.at,
+    actor: event.actor,
+    data: retirementTombstone,
   };
 }
 function deletionEvent(
@@ -629,6 +643,61 @@ function* restoredRows(
   }
 }
 
+function verifyRetirementLedger(
+  db: SqlDatabase,
+  high: number,
+  pageSize: number,
+): void {
+  for (const row of restoredRows(
+    db,
+    "state_retired",
+    "namespace,through_sequence,at",
+    ["namespace"],
+    pageSize,
+  )) {
+    const namespace = String(row.namespace);
+    if (
+      db.get("SELECT 1 FROM state_records WHERE namespace=? LIMIT 1", [
+        namespace,
+      ])
+    )
+      throw new RestoreConsistencyFailure("state_records", namespace);
+    const through = Number(row.through_sequence);
+    const at = typeof row.at === "string" ? Date.parse(row.at) : NaN;
+    const boundary = db.get(
+      "SELECT sequence,body FROM state_events WHERE namespace=? ORDER BY sequence DESC LIMIT 1",
+      [namespace],
+    );
+    const deletion =
+      boundary === undefined
+        ? db.get(
+            "SELECT 1 FROM state_checkpoint_deleted JOIN state_checkpoint_header ON id=1 WHERE namespace=? AND sequence=? AND archive_through>=?",
+            [namespace, through, through],
+          ) !== undefined
+        : Number(boundary.sequence) === through &&
+          body<StateEvent>(boundary)?.type === `${namespace}:record.deleted@1`;
+    if (
+      typeof row.namespace !== "string" ||
+      !validateStateNamespace(namespace).ok ||
+      !Number.isSafeInteger(through) ||
+      through < 1 ||
+      through > high ||
+      !Number.isFinite(at) ||
+      new Date(at).toISOString() !== row.at ||
+      !deletion ||
+      db.get(
+        "SELECT 1 FROM state_events WHERE namespace=? AND (json_extract(body,'$.type') NOT IN (?,?) OR json_type(body,'$.requestId') IS NOT NULL) LIMIT 1",
+        [
+          namespace,
+          retiredEventType(namespace),
+          `${namespace}:record.deleted@1`,
+        ],
+      )
+    )
+      throw new RestoreConsistencyFailure("state_retired", namespace);
+  }
+}
+
 /** Reproduce all event-derived tables before accepting an image. Domain tables and
  * registration/migration ledgers have no event provenance; schema and FK checks cover them. */
 export function verifyEventDerivedState(
@@ -815,12 +884,13 @@ export function verifyEventDerivedState(
     }
   };
   const covered = checkpoint?.coveredSequence ?? 0;
+  const retirementBoundaries = new Map<string, number>();
   let sequence = covered;
   for (const row of rows(
     "state_events",
     "sequence,namespace,key,body",
     ["sequence"],
-    checkpoint === undefined ? undefined : [compacted ? covered : 0],
+    checkpoint === undefined ? undefined : [0],
   )) {
     const eventSequence = Number(row.sequence);
     if (eventSequence < 1) reject("state_events", "sequence");
@@ -839,6 +909,25 @@ export function verifyEventDerivedState(
         reject("state_events", id);
 
       const coveredEvent = eventSequence <= covered;
+      const tombstone = event.type === retiredEventType(event.namespace);
+      if (tombstone) {
+        const through =
+          retirementBoundaries.get(event.namespace) ??
+          Number(
+            candidate.get(
+              "SELECT through_sequence FROM state_retired WHERE namespace=?",
+              [event.namespace],
+            )?.through_sequence ?? 0,
+          );
+        if (
+          !Number.isSafeInteger(through) ||
+          eventSequence > through ||
+          json(event) !== json(tombstoneEvent(event))
+        )
+          reject("state_events", id);
+        retirementBoundaries.set(event.namespace, through);
+      }
+      if (compacted && coveredEvent) return;
       if (event.requestId !== undefined) {
         const request = key(event.namespace, event.requestId);
         if (
@@ -907,14 +996,15 @@ export function verifyEventDerivedState(
       }
       if (
         coveredEvent &&
-        (event.type === `${event.namespace}:record.updated@1` ||
+        (tombstone ||
+          event.type === `${event.namespace}:record.updated@1` ||
           event.type === `${event.namespace}:record.deleted@1`)
       ) {
         if (event.type.endsWith("deleted@1")) historical.delete(id);
         else historical.set(id, { revision: event.revision });
         return;
       }
-      if (event.type === `${event.namespace}:record.updated@1`) {
+      if (tombstone || event.type === `${event.namespace}:record.updated@1`) {
         if (event.revision !== (recordRevisions.get(id) ?? 0) + 1)
           reject("state_records", id);
         const record: StateRecord = {
@@ -925,7 +1015,10 @@ export function verifyEventDerivedState(
           updatedAt: event.at,
           updatedBy: event.actor,
         };
-        if (json(event) !== json(recordEvent(record, event.requestId)))
+        if (
+          !tombstone &&
+          json(event) !== json(recordEvent(record, event.requestId))
+        )
           reject("state_events", id);
         records.set(id, { revision: record.revision, digest: digest(record) });
         recordRevisions.set(id, record.revision);
@@ -1208,6 +1301,7 @@ const stateDataTables = new Set([
   "state_events",
   "state_leases",
   "state_requests",
+  "state_retired",
 ]);
 function dataTables(db: SqlDatabase): readonly string[] {
   return db
@@ -1836,30 +1930,103 @@ export class StateOwner {
       const now = this.#now();
       if (options.fence) this.#held(namespace, options.fence, now);
       this.#readSetHolds(namespace, key, options.expectRevision, readSet);
-      const current = this.get(namespace, key)!;
-      const event = deletionEvent(current, actor, new Date(now).toISOString());
-      if (
-        !validateStateEvent(event).ok ||
-        !Number.isSafeInteger(event.revision)
-      )
-        invalid("Invalid deletion event");
-      if (options.guard?.() === false)
-        throw new ForgeFailure({
-          code: "SERVICE_EXPIRED",
-          message: "Deletion bound expired",
-          retry: "never",
-        });
-      const removed = this.#db.run(
-        "DELETE FROM state_records WHERE namespace=? AND key=? AND revision=?",
-        [namespace, key, current.revision],
+      return this.#removeRecord(
+        { namespace, key, revision: options.expectRevision },
+        actor,
+        new Date(now).toISOString(),
+        options.guard,
       );
-      if (removed.changes !== 1)
-        this.#stale(
-          { key, expectRevision: options.expectRevision },
-          this.get(namespace, key)?.revision ?? 0,
+    });
+  }
+
+  #removeRecord(
+    current: Pick<StateRecord, "namespace" | "key" | "revision">,
+    actor: Actor,
+    at: string,
+    guard?: DeleteWriteOptions["guard"],
+  ): StateEvent {
+    const { namespace, key, revision } = current;
+    const event = deletionEvent(current, actor, at);
+    if (!validateStateEvent(event).ok || !Number.isSafeInteger(event.revision))
+      invalid("Invalid deletion event");
+    if (guard?.() === false)
+      throw new ForgeFailure({
+        code: "SERVICE_EXPIRED",
+        message: "Deletion bound expired",
+        retry: "never",
+      });
+    const removed = this.#db.run(
+      "DELETE FROM state_records WHERE namespace=? AND key=? AND revision=?",
+      [namespace, key, revision],
+    );
+    if (removed.changes !== 1)
+      this.#stale(
+        { key, expectRevision: revision },
+        this.get(namespace, key)?.revision ?? 0,
+      );
+    this.#event(event);
+    return event;
+  }
+
+  retireNamespace(namespace: string, actor: Actor): void {
+    namespaceValid(namespace);
+    if (!validateActor(actor).ok) invalid("Invalid actor");
+    this.#db.transaction(() => {
+      if (
+        this.#db.get("SELECT 1 FROM state_retired WHERE namespace=?", [
+          namespace,
+        ])
+      )
+        return;
+      const watermark = () =>
+        this.#db.get(NAMESPACE_WATERMARK, [namespace])?.revision;
+      if (watermark() === undefined) return;
+      if (
+        this.#db.get(
+          "SELECT 1 FROM state_checkpoint_header WHERE covered_sequence>=(SELECT MIN(sequence) FROM state_events WHERE namespace=?) OR (archive_through>0 AND EXISTS(SELECT 1 FROM (SELECT namespace FROM state_checkpoint_live UNION ALL SELECT namespace FROM state_checkpoint_deleted UNION ALL SELECT namespace FROM state_checkpoint_leases) WHERE namespace=?))",
+          [namespace, namespace],
+        )
+      )
+        invalid("Cannot retire namespace with checkpoint coverage");
+      if (
+        this.#db.get(
+          "SELECT 1 FROM state_leases WHERE namespace=? UNION ALL SELECT 1 FROM state_events WHERE namespace=? AND json_extract(body,'$.type') LIKE namespace||':lease.%' LIMIT 1",
+          [namespace, namespace],
+        )
+      )
+        invalid("Cannot retire namespace with lease history");
+      if (
+        this.#db.get(
+          "SELECT 1 FROM state_requests WHERE namespace=? UNION ALL SELECT 1 FROM state_events WHERE namespace=? AND json_type(body,'$.requestId') IS NOT NULL LIMIT 1",
+          [namespace, namespace],
+        )
+      )
+        invalid("Cannot retire namespace with a request receipt");
+      const at = new Date(this.#now()).toISOString();
+      this.#db.run("PRAGMA secure_delete=ON");
+      for (const row of this.#db.all(
+        "SELECT key,revision FROM state_records WHERE namespace=? ORDER BY key",
+        [namespace],
+      ))
+        this.#removeRecord(
+          { namespace, key: String(row.key), revision: Number(row.revision) },
+          actor,
+          at,
         );
-      this.#event(event);
-      return event;
+      this.#db.run(
+        "UPDATE state_events SET body=json_set(body,'$.type',?,'$.data',json(?)) WHERE namespace=? AND json_extract(body,'$.type')=?",
+        [
+          retiredEventType(namespace),
+          json(retirementTombstone),
+          namespace,
+          `${namespace}:record.updated@1`,
+        ],
+      );
+      this.#db.run("INSERT INTO state_retired VALUES (?,?,?)", [
+        namespace,
+        watermark()!,
+        at,
+      ]);
     });
   }
 
@@ -2617,6 +2784,8 @@ export class StateOwner {
         undefined,
         applied.some((row) => row.id === "004_state_checkpoint"),
       );
+      if (applied.some((row) => row.id === RETIRED_NAMESPACE_MIGRATION_ID))
+        verifyRetirementLedger(candidate, eventHighWaterMark, pageSize);
       for (const row of restoredRows(
         candidate,
         "state_records",
