@@ -10,6 +10,7 @@ import {
   SHARING_NAMESPACE,
   SHARING_POLICY_VERSION,
   sharingTimestamp,
+  wireInstallId,
 } from "./report-sharing.ts";
 
 const EMPTY_PREVIEW = { body: null, byteCount: 0, example: publicLine("bug") };
@@ -28,8 +29,16 @@ export async function readSharing(
     if (!preview) throw error;
     refuse("UNAVAILABLE", PREVIEW_UNAVAILABLE);
   }
-  const { enabled, revision, reason, confirmation, consentAt, days, day } =
-    snapshot;
+  const {
+    enabled,
+    revision,
+    reason,
+    confirmation,
+    consentAt,
+    days,
+    day,
+    install,
+  } = snapshot;
   if (!preview)
     return {
       enabled,
@@ -45,13 +54,13 @@ export async function readSharing(
     refuse("UNAVAILABLE", "Report preview data is invalid.");
   if (reason === "clock")
     refuse("UNAVAILABLE", "The device clock is invalid for report preview.");
-  if (reason !== "ready") return EMPTY_PREVIEW;
+  if (reason !== "ready" || !install) return EMPTY_PREVIEW;
   const oldest = days.find((entry) => eligibleClosedDay(entry.day, day));
   if (!oldest) return EMPTY_PREVIEW;
   try {
     const { body, rejectedRows } = await buildFieldReportBatch(
       {
-        installId: oldest.installId,
+        installId: wireInstallId(install, oldest.day),
         day: sharingTimestamp(oldest.day).slice(0, 10),
         reports: oldest.rows,
       },

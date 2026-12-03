@@ -74,7 +74,7 @@ test("the installed preview envelope exposes byte-exact UTF-8 through result.bod
   await withDeviceReportState(f.device, async (state) => {
     const actor = { kind: "human", id: "packed-preview-fixture" } as const;
     (await state.open(true))!.putMany(
-      "~builtin/forge-report-sharing-v1",
+      "~builtin/forge-report-sharing-v2",
       [
         {
           key: "policy",
@@ -88,16 +88,17 @@ test("the installed preview envelope exposes byte-exact UTF-8 through result.bod
             confirmation: "attended-code",
           },
         },
-        {
-          key: "identity",
-          expectRevision: 0,
-          value: {
-            id: "7d7775a5-3784-4869-9eaf-369406fa2a45",
-            day: now / 86_400_000 - 1,
-          },
-        },
       ],
       actor,
+      {
+        private: [
+          {
+            key: "identity",
+            epoch: 1,
+            value: { secret: "A".repeat(43), startDay: now / 86_400_000 - 1 },
+          },
+        ],
+      },
     );
   });
   expect(f.cli(["report", "create", summary]).status).toBe(0);

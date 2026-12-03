@@ -72,13 +72,16 @@ enable sharing. Code running as your OS user can still control a terminal or
 alter local state.
 
 Use `forge report share off` with owner approval to revoke consent and discard
-pending observations and the live install ID. You can relay that approval.
+pending observations and the private consent secret in one write. You can relay
+that approval.
 `forge report sharing` shows when and how you confirmed, along with suppression.
 `forge report preview` shows the exact JSON bytes for the oldest eligible
 UTC day and their byte count. Without an eligible payload it shows a labeled
 example. A nonempty `DO_NOT_TRACK` other than `0` suppresses capture and
 preview until cleared. Sharing captures only future filings and uses fixed
-public lines. Its random install ID rotates every 30 UTC days.
+public lines. The v1 batch's `installId` is derived from a private per-consent
+secret and the batch day's 30-day window, counted from the UTC day of consent.
+Storage retains the secret and daily counts. Preview contains the derived ID.
 
 CLI stdout is a result envelope. When `result.body` is a string, extract it
 and write it as UTF-8 without a trailing newline. The resulting byte length

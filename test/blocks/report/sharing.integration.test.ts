@@ -113,7 +113,8 @@ async function person<T>(run: () => Promise<T>): Promise<T> {
       else process.env[key] = value;
   }
 }
-const sharing = "~builtin/forge-report-sharing-v1";
+const sharing = "~builtin/forge-report-sharing-v2";
+const fixtureSecret = "A".repeat(43);
 const dayMs = 86_400_000;
 const start = Date.UTC(2026, 11, 1);
 const built = "../../../dist/src/";
@@ -181,14 +182,27 @@ test("a filing committed before re-enabling stays out of the new consent revisio
             committed = true;
             writer.putMany(
               sharing,
-              enabled
-                .filter(({ key }) => key !== "pending")
-                .map(({ key, value }) => ({
-                  key,
-                  value,
-                  expectRevision: writer.get(sharing, key)!.revision,
-                })),
+              enabled.map(({ key, value }) => ({
+                key,
+                value,
+                expectRevision: writer.get(sharing, key)!.revision,
+              })),
               actor,
+              {
+                private: [
+                  {
+                    key: "identity",
+                    epoch: 3,
+                    value: {
+                      secret: fixtureSecret,
+                      startDay: Math.floor(
+                        (record(enabled[0]?.value)?.consentAt as number) /
+                          dayMs,
+                      ),
+                    },
+                  },
+                ],
+              },
             );
           }
           return written;
@@ -197,15 +211,17 @@ test("a filing committed before re-enabling stays out of the new consent revisio
       try {
         expect(ok(await call("report.create", { message })).count).toBe(1);
         expect(committed).toBe(true);
-        expect(writer.get(sharing, "pending")?.value ?? null).toBeNull();
+        expect(writer.getPrivate(sharing, "pending")).toBeUndefined();
       } finally {
         primary.mockRestore();
       }
     });
     expect(ok(await call("report.create", { message })).count).toBe(2);
-    expect(
-      (await rows(f)).find(({ key }) => key === "pending")?.value,
-    ).toBeArray();
+    await withDeviceReportState(f.device, async (state) => {
+      expect(
+        (await state.open(false))?.getPrivate(sharing, "pending")?.value,
+      ).toBeArray();
+    });
   });
 });
 
@@ -261,18 +277,18 @@ test("preview returns a typed CLI error when a malformed oldest day hides a vali
       clock.mockReturnValue(start + 2 * dayMs);
       await withDeviceReportState(f.device, async (state) => {
         const owner = (await state.open(true))!;
-        const pending = owner.get(sharing, "pending")!;
+        const pending = owner.getPrivate(sharing, "pending")!;
         const [oldest, next] = pending.value as Record<string, unknown>[];
         expect(next?.rows).toHaveLength(1);
-        owner.put(
-          sharing,
-          "pending",
-          [{ ...oldest, rows: null }, next],
-          actor,
-          {
-            expectRevision: pending.revision,
-          },
-        );
+        owner.putMany(sharing, [], actor, {
+          private: [
+            {
+              key: "pending",
+              epoch: pending.epoch,
+              value: [{ ...oldest, rows: null }, next],
+            },
+          ],
+        });
       });
       const reply = await cli(["report", "preview"]);
       expect(reply.envelope).toMatchObject({
@@ -892,18 +908,17 @@ test("malformed or unsupported policy remains off", async () => {
     await withDeviceReportState(f.device, async (state) => {
       (await state.open(true))!.putMany(
         sharing,
-        [
-          { key: "policy", value, expectRevision: 0 },
-          {
-            key: "identity",
-            value: {
-              id: "7d7775a5-3784-4869-9eaf-369406fa2a45",
-              day: start / dayMs,
-            },
-            expectRevision: 0,
-          },
-        ],
+        [{ key: "policy", value, expectRevision: 0 }],
         actor,
+        {
+          private: [
+            {
+              key: "identity",
+              epoch: 1,
+              value: { secret: fixtureSecret, startDay: start / dayMs },
+            },
+          ],
+        },
       );
     });
     const original = await rows(f);
