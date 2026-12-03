@@ -534,7 +534,7 @@ function inspectExisting(
     }
   };
   if (inspectReadOnly()) {
-    assertStable();
+    if (!allowCopy) assertStable();
     return before;
   }
 
