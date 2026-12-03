@@ -35,7 +35,10 @@ function fixture() {
   const path = join(root, "leaf");
   const security =
     process.platform === "win32"
-      ? privateFileGuard(windowsPrivateFiles(), { requireOwner: true })
+      ? privateFileGuard(windowsPrivateFiles(), {
+          requireOwner: true,
+          protectDirectories: false,
+        })
       : undefined;
   security?.directory(root, true);
   const create = (data = first) =>
@@ -43,12 +46,18 @@ function fixture() {
       path,
       data,
       security && {
-        admit: (parent) => {
+        holdPrivateParent: (parent) => {
           const held = prepareWindowsDevicePath(parent, security, true);
-          return { path: held.root, close: held.close };
+          try {
+            security.directory(held.root);
+            return { path: held.root, close: () => held.close() };
+          } catch (error) {
+            held.close();
+            throw error;
+          }
         },
-        directory: (staging) => security.directory(staging, true),
-        file: security.file,
+        secureDirectory: (staging) => security.directory(staging, true),
+        verifyFile: (file) => security.file(file),
       },
     );
   return { root, path, create, security };
@@ -112,9 +121,9 @@ test.skipIf(process.platform !== "linux")(
 
 active("rolls back after the caller's hash commit fails", async () => {
   const { root, path, create } = fixture();
-  const commitHash = async () => {
+  const commitHash = () => {
     expect(fs.readFileSync(path).equals(first)).toBe(true);
-    throw new Error("hash commit failed");
+    return Promise.reject(new Error("hash commit failed"));
   };
   const created = create();
   try {

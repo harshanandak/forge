@@ -12,7 +12,8 @@ const linuxFilesystem = {
 };
 const localPosixAclFilesystems = new Set(Object.values(linuxFilesystem));
 
-const inspect = (path: string) =>
+type Entry = fs.BigIntStats;
+const inspect = (path: string): Entry | undefined =>
   fs.lstatSync(path, { bigint: true, throwIfNoEntry: false });
 interface NamespaceIo {
   rename: typeof fs.renameSync;
@@ -28,7 +29,7 @@ const native: NamespaceIo = {
 
 interface PrivateParent {
   readonly path: string;
-  readonly info: fs.BigIntStats;
+  readonly info: Entry;
 }
 
 function conflict(): ForgeFailure {
@@ -42,9 +43,9 @@ function conflict(): ForgeFailure {
   );
 }
 
-function sameEntry(found: fs.BigIntStats | undefined, held: fs.BigIntStats) {
+function sameEntry(found: Entry | undefined, held: Entry): boolean {
   return (
-    found &&
+    found !== undefined &&
     found.ino !== 0n &&
     found.ino === held.ino &&
     found.dev === held.dev
@@ -231,3 +232,5 @@ export function quarantinePrivateEntry(
     throw error;
   }
 }
+
+export { conflict, inspect, sameEntry };
