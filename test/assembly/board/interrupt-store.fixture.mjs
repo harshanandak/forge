@@ -1,7 +1,6 @@
 import { once } from "node:events";
 import { Server } from "node:http";
-import { register } from "node:module";
-import { MessageChannel } from "node:worker_threads";
+import { registerHooks } from "node:module";
 
 let socket;
 const emit = Server.prototype.emit;
@@ -11,30 +10,21 @@ Server.prototype.emit = function (name, ...args) {
   return Reflect.apply(emit, this, [name, ...args]);
 };
 
-const { port1, port2 } = new MessageChannel();
-port1.once("message", async () => {
-  const closed = once(socket, "close");
-  socket.destroy();
-  await closed;
-  port1.postMessage("closed");
-  port1.close();
-});
-port1.unref();
-
-const hooks = `
-let port;
-export function initialize(data) { port = data; }
-export async function load(url, context, next) {
-  if (url.endsWith("/state-families.js")) {
-    const closed = new Promise(resolve => port.once("message", resolve));
-    port.postMessage("loading");
+Object.defineProperty(globalThis, "interruptBoardStoreOpen", {
+  async value() {
+    const closed = once(socket, "close");
+    socket.destroy();
     await closed;
-    port.close();
-  }
-  return next(url, context);
-}
-`;
-register(`data:text/javascript,${encodeURIComponent(hooks)}`, {
-  data: port2,
-  transferList: [port2],
+  },
+});
+
+registerHooks({
+  load(url, context, next) {
+    const loaded = next(url, context);
+    if (!url.endsWith("/state-families.js")) return loaded;
+    return {
+      ...loaded,
+      source: `await globalThis.interruptBoardStoreOpen();\n${loaded.source}`,
+    };
+  },
 });
