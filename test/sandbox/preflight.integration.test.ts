@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { cleanFixtures, fixture, marker, sandboxUrl } from "./fixture.ts";
 
@@ -17,25 +17,97 @@ const script =
 function scan(
   box: ReturnType<typeof fixture>,
   env: Record<string, string> = {},
+  setup = "",
 ) {
   const result = box.runNode(
     [
       "--input-type=module",
       "-e",
-      script,
+      setup + script,
       box.manifestPath,
       join(box.dir, "runtime"),
     ],
     env,
   );
-  expect(result.status).toBe(0);
+  expect(result.stdout + result.stderr).not.toContain(box.dir);
+  expect(result.stdout + result.stderr).not.toContain(marker);
   expect(result.stderr).toBe("");
-  expect(result.stdout).not.toContain(box.dir);
-  expect(result.stdout).not.toContain(marker);
+  expect(result.status).toBe(0);
   return JSON.parse(result.stdout) as unknown;
 }
 
 const state = (path: string) => ({ kind: "sandbox:state", path, count: 1 });
+const uninspectable = (path: string) => ({
+  kind: "sandbox:state-uninspectable",
+  path,
+  count: 1,
+});
+const dropRoot =
+  "if(process.getuid()===0){process.setgroups([]);process.setgid(65534);process.setuid(65534);}";
+
+function withUnreadableDirectory(
+  inspect: (box: ReturnType<typeof fixture>, blocked: string) => void,
+) {
+  const box = fixture();
+  const blocked = join(box.dir, marker);
+  mkdirSync(blocked, { mode: 0 });
+  chmodSync(box.dir, 0o755);
+  chmodSync(box.home, 0o755);
+  chmodSync(box.manifestPath, 0o644);
+  try {
+    inspect(box, blocked);
+  } finally {
+    chmodSync(blocked, 0o700);
+  }
+}
+
+linux(
+  "preflight refuses a GitHub config override that is a regular file",
+  () => {
+    const box = fixture();
+    const file = join(box.dir, marker);
+    writeFileSync(file, "");
+    expect(scan(box, { GH_CONFIG_DIR: file })).toEqual([
+      uninspectable("[gh config]"),
+    ]);
+  },
+  30_000,
+);
+
+linux(
+  "preflight refuses an unreadable XDG override directory",
+  () =>
+    withUnreadableDirectory((box, blocked) => {
+      expect(scan(box, { XDG_CONFIG_HOME: blocked }, dropRoot)).toEqual([
+        uninspectable("[xdg config]"),
+      ]);
+    }),
+  30_000,
+);
+
+linux(
+  "preflight refuses uninspectable checkout and override metadata",
+  () =>
+    withUnreadableDirectory((box, blocked) => {
+      box.manifest.repo.dir = join(blocked, "checkout");
+      writeFileSync(box.manifestPath, JSON.stringify(box.manifest));
+      expect(
+        scan(
+          box,
+          {
+            FORGE_DEVICE_ROOT: join(blocked, "device"),
+            GH_CONFIG_DIR: join(blocked, "gh"),
+          },
+          dropRoot,
+        ),
+      ).toEqual([
+        uninspectable("[checkout]"),
+        uninspectable("[device root]"),
+        uninspectable("[gh config]"),
+      ]);
+    }),
+  30_000,
+);
 
 linux(
   "image mode requires the checkout while boot mode allows it to be absent",

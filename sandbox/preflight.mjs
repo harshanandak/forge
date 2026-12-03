@@ -13,25 +13,39 @@ const tokenNames = new Set([
 const gitIdentity =
   /^GIT_(CONFIG(_(COUNT|PARAMETERS|SYSTEM|GLOBAL|KEY_\d+|VALUE_\d+))?|AUTHOR_.*|COMMITTER_.*|ASKPASS|SSH(_COMMAND)?|PROXY_COMMAND)$/;
 
+function inspectState(findings, label, inspect) {
+  try {
+    inspect();
+  } catch {
+    recordFinding(findings, "sandbox:state-uninspectable", label);
+  }
+}
+
 export function scanEntries(root, label, findings, accept = () => false) {
-  if (!readPath(root)) return;
-  const rejected = readdirSync(root, { withFileTypes: true }).filter(
-    (entry) => !accept(entry),
-  );
-  recordFinding(findings, "sandbox:state", label, rejected.length);
+  inspectState(findings, label, () => {
+    if (!readPath(root)) return;
+    const rejected = readdirSync(root, { withFileTypes: true }).filter(
+      (entry) => !accept(entry),
+    );
+    recordFinding(findings, "sandbox:state", label, rejected.length);
+  });
 }
 
 export function scanState(manifest, env, findings, systemRuntime) {
-  function state(actual, path) {
-    if (readPath(actual)) recordFinding(findings, "sandbox:state", path);
+  function state(actual, label) {
+    inspectState(findings, label, () => {
+      if (readPath(actual)) recordFinding(findings, "sandbox:state", label);
+    });
   }
-  const checkout = statSync(manifest.repo.dir, { throwIfNoEntry: false });
-  if (checkout?.isDirectory()) {
-    for (const file of [".env", ".env.local", ".forge-sandbox"])
-      state(manifest.repo.dir + "/" + file, "[checkout]/" + file);
-  } else if (checkout || manifest.repo.cloneAt === "image") {
-    recordFinding(findings, "sandbox:checkout", "[checkout]");
-  }
+  inspectState(findings, "[checkout]", () => {
+    const checkout = statSync(manifest.repo.dir, { throwIfNoEntry: false });
+    if (checkout?.isDirectory()) {
+      for (const file of [".env", ".env.local", ".forge-sandbox"])
+        state(manifest.repo.dir + "/" + file, "[checkout]/" + file);
+    } else if (checkout || manifest.repo.cloneAt === "image") {
+      recordFinding(findings, "sandbox:checkout", "[checkout]");
+    }
+  });
   state(systemRuntime, "[system sandbox]/runtime");
   state(manifest.account.approvalFile, "[approval file]");
   for (const [name, label] of [
