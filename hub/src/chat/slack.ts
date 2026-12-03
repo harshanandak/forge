@@ -88,6 +88,15 @@ export const createSlackChatPort: CreateChatPort = (deps) => {
     return next;
   }
 
+  async function shutdown(): Promise<void> {
+    try {
+      await chat.shutdown();
+    } finally {
+      while (pending.size > 0) await Promise.allSettled(pending);
+      handlers = undefined;
+    }
+  }
+
   function prepareAsk(view: AskCardView): AskCardView {
     if (view.state.kind === "open" && !buttons)
       return { ...view, state: { kind: "open", digitFallback: true } };
@@ -138,7 +147,7 @@ export const createSlackChatPort: CreateChatPort = (deps) => {
           active = true;
         } catch (error) {
           handlers = undefined;
-          await chat.shutdown();
+          await shutdown();
           throw error;
         }
       });
@@ -147,12 +156,7 @@ export const createSlackChatPort: CreateChatPort = (deps) => {
       return schedule(async () => {
         if (!active) return;
         active = false;
-        try {
-          await chat.shutdown();
-          while (pending.size > 0) await Promise.all(pending);
-        } finally {
-          handlers = undefined;
-        }
+        await shutdown();
       });
     },
     handleWebhook(request) {
