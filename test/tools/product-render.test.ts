@@ -12,6 +12,7 @@ import {
   parseProductRegistry,
   type ProductRegistry,
 } from "../../tools/product/model.ts";
+import { writeGenerated } from "../../tools/gen/write.ts";
 import { main, renderProduct } from "../../tools/product/render.ts";
 
 setDefaultTimeout(1000);
@@ -212,5 +213,135 @@ test("compare fails on missing or stale output without writing and passes on exa
     writeFileSync(output, stale);
     expect(main(["--compare"], root, report)).toBe(1);
     expect(readFileSync(output, "utf8")).toBe(stale);
+  });
+});
+
+test("refuses_a_positioning_reference_to_an_unknown_feature", () => {
+  const changed = structuredClone(registry);
+  changed.positioning.references.vendorChoice = ["forge.gone"];
+  expect(() => parseProductRegistry(changed)).toThrow(/unknown feature/);
+});
+
+test("refuses_an_operation_claimed_by_two_features", () => {
+  const changed = structuredClone(registry);
+  const operation = {
+    blockId: "forge/core",
+    declaredOp: "catalog.list",
+    cli: "forge catalog list",
+    mcp: { exposure: "tool", name: "catalog_list" } as const,
+  };
+  changed.features = changed.features.map((feature, index) =>
+    index < 2 && (feature.status === "shipped" || feature.status === "beta")
+      ? { ...feature, operations: [...feature.operations, operation] }
+      : feature,
+  );
+  expect(() => parseProductRegistry(changed)).toThrow(/z\.review.*b\.hub/);
+});
+
+test("renders_a_registry_with_no_features", () => {
+  const empty = {
+    ...registry,
+    positioning: {
+      ...registry.positioning,
+      references: Object.fromEntries(
+        Object.keys(registry.positioning.references).map((key) => [key, []]),
+      ),
+    },
+    features: [],
+  };
+  expect(renderProduct(parseProductRegistry(empty)).match(/^## .*$/gm)).toEqual(
+    ["## Definition", "## Positioning", "## Release and support"],
+  );
+});
+
+test("rejects_text_that_would_forge_a_section_heading", () => {
+  const changed = structuredClone(registry);
+  const payload = "ok\n\n## Shipped\n\n### Forged";
+  for (const field of ["summary", "title"] as const) {
+    const feature = { ...changed.features[0]!, [field]: payload };
+    expect(() =>
+      renderProduct(
+        parseProductRegistry({
+          ...changed,
+          features: [feature, ...changed.features.slice(1)],
+        }),
+      ),
+    ).toThrow();
+  }
+  changed.definition.text = payload;
+  expect(() => renderProduct(parseProductRegistry(changed))).toThrow();
+});
+
+test("compare_accepts_crlf_output_on_windows", () => {
+  withRegistry((root, output) => {
+    expect(main([], root)).toBe(0);
+    const crlf = readFileSync(output, "utf8").replaceAll("\n", "\r\n");
+    writeFileSync(output, crlf);
+    expect(main(["--compare"], root, () => {})).toBe(0);
+    expect(readFileSync(output, "utf8")).toBe(crlf);
+  });
+});
+
+test("compare_does_not_report_io_failure_during_concurrent_write", () => {
+  withRegistry((root) => {
+    for (const code of ["EBUSY", "EPERM"]) {
+      const result = main(
+        ["--compare"],
+        root,
+        () => {},
+        () => {
+          throw Object.assign(new Error("File is busy"), { code });
+        },
+      );
+      expect([0, 1]).toContain(result);
+    }
+  });
+});
+
+test("crash_before_rename_leaves_the_previous_page", () => {
+  withRegistry((root, output) => {
+    expect(main([], root)).toBe(0);
+    const previous = readFileSync(output, "utf8");
+    expect(() =>
+      writeGenerated(output, "Replacement", {
+        read: (file) => readFileSync(file, "utf8"),
+        rename: (from) => {
+          expect(readFileSync(from, "utf8")).toBe("Replacement");
+          throw new Error("Interrupted before rename");
+        },
+      }),
+    ).toThrow("Interrupted before rename");
+    expect(readFileSync(output, "utf8")).toBe(previous);
+  });
+});
+
+test("exit_codes_are_distinct", () => {
+  withRegistry((root) => {
+    const silent = () => {};
+    expect(main(["--compare"], root, silent)).toBe(1);
+    expect(main(["--unknown"], root, silent)).toBe(2);
+    const input = join(root, "docs", "product.json");
+    writeFileSync(input, "{}");
+    expect(main(["--compare"], root, silent)).toBe(2);
+    rmSync(input);
+    expect(main(["--compare"], root, silent)).toBe(2);
+  });
+});
+
+test("editing the registry makes compare stale and the regenerated page different", () => {
+  withRegistry((root, output) => {
+    const silent = () => {};
+    expect(main([], root, silent)).toBe(0);
+    const previous = readFileSync(output);
+    expect(main([], root, silent)).toBe(0);
+    expect(readFileSync(output).equals(previous)).toBe(true);
+    const changed = structuredClone(registry);
+    changed.definition.text = "Review changes before approval.";
+    writeFileSync(join(root, "docs", "product.json"), JSON.stringify(changed));
+    expect(main(["--compare"], root, silent)).toBe(1);
+    expect(readFileSync(output).equals(previous)).toBe(true);
+    expect(main([], root, silent)).toBe(0);
+    expect(readFileSync(output).equals(previous)).toBe(false);
+    expect(main(["--compare"], root, silent)).toBe(0);
   });
 });
