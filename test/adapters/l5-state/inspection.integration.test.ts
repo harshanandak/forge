@@ -382,8 +382,8 @@ test("verification preserves the explicit initialization instruction for an empt
   }
 }, 30_000);
 
-for (const drift of ["own", "foreign", "replaced"] as const)
-  test(`authority revalidation ${drift === "own" ? "admits" : "refuses"} ${drift} store drift without a copy`, async () => {
+for (const drift of ["own", "own-inspection", "foreign", "replaced"] as const)
+  test(`authority revalidation ${drift.startsWith("own") ? "admits" : "refuses"} ${drift} changes without a copy`, async () => {
     const root = mkdtempSync(join(tmpdir(), "forge-inspection-revalidate-"));
     const path = join(root, "state.sqlite");
     const replacement = join(root, "replacement.sqlite");
@@ -403,6 +403,18 @@ for (const drift of ["own", "foreign", "replaced"] as const)
           seed.close();
         }
       }
+      const commit = () => {
+        const writer = api.connect(path, false);
+        try {
+          writer.exec(
+            drift !== "foreign"
+              ? "UPDATE identity SET payload='after'"
+              : "UPDATE identity SET project='foreign'",
+          );
+        } finally {
+          writer.close();
+        }
+      };
       const result = await createSqliteStore(root, {
         fs: {
           platform: "linux",
@@ -425,17 +437,8 @@ for (const drift of ["own", "foreign", "replaced"] as const)
           if (drift === "replaced") {
             renameSync(path, path + ".previous");
             renameSync(replacement, path);
-          } else {
-            const writer = api.connect(path, false);
-            try {
-              writer.exec(
-                drift === "own"
-                  ? "UPDATE identity SET payload='after'"
-                  : "UPDATE identity SET project='foreign'",
-              );
-            } finally {
-              writer.close();
-            }
+          } else if (drift !== "own-inspection") {
+            commit();
           }
           afterWrite = readFileSync(path);
           return () => {
@@ -451,13 +454,14 @@ for (const drift of ["own", "foreign", "replaced"] as const)
               message: "foreign identity",
               retry: "never",
             });
+          if (drift === "own-inspection" && verified === 1) commit();
         },
       });
       if (result.ok) await result.handle.close();
-      expect(result.ok).toBe(drift === "own");
+      expect(result.ok).toBe(drift.startsWith("own"));
       if (!result.ok)
         expect(result.unavailable.reason).toContain("StoreRestoringError");
-      if (drift === "own") expect(verified).toBe(2);
+      if (drift.startsWith("own")) expect(verified).toBe(2);
       expect(copiedUnderAuthority).toBe(false);
       expect(inAuthority).toBe(false);
       if (afterWrite === undefined) throw new Error("Authority did not run");
