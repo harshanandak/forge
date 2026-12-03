@@ -715,7 +715,7 @@
         {
           "blockId": "forge/project",
           "declaredOp": "project.detect",
-          "cli": "forge project detect",
+          "cli": "source-only",
           "mcp": { "exposure": "not-applicable" }
         }
       ],

@@ -113,22 +113,23 @@ function blockOperation(
   blockId: string,
   entry: Pick<McpCandidate, "op" | "declaredOp" | "declaration">,
 ): ProductOperation {
+  const available =
+    blockId === "forge/core" || Object.hasOwn(firstPartyBlocks, blockId);
   return {
     blockId,
     declaredOp: entry.declaredOp ?? entry.op,
-    cli: `forge ${cliWords(cliOperation(entry))!.join(" ")}`,
-    mcp:
-      blockId !== "forge/core" && !Object.hasOwn(firstPartyBlocks, blockId)
-        ? { exposure: "not-applicable" }
-        : isAgentCallable(entry.declaration)
-          ? {
-              exposure:
-                entry.declaration.stability === "stable"
-                  ? "tool"
-                  : "conditional",
-              name: mcpToolName(entry.op)!,
-            }
-          : { exposure: "human-only" },
+    cli: available
+      ? `forge ${cliWords(cliOperation(entry))!.join(" ")}`
+      : "source-only",
+    mcp: !available
+      ? { exposure: "not-applicable" }
+      : isAgentCallable(entry.declaration)
+        ? {
+            exposure:
+              entry.declaration.stability === "stable" ? "tool" : "conditional",
+            name: mcpToolName(entry.op)!,
+          }
+        : { exposure: "human-only" },
   };
 }
 
