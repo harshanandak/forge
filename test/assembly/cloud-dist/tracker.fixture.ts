@@ -175,7 +175,7 @@ export async function trackerRig(
     for (const [index, login] of logins.entries()) {
       const client = clients[index]!;
       if (!login.envelope.ok) throw new Error(login.envelope.error.code);
-      client.expectUntouched(login);
+      client.expectUntouched(login, true);
       const result = login.envelope.result as {
         session: string;
         tokenId: string;

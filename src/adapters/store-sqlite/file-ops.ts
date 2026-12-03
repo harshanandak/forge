@@ -5,11 +5,14 @@ import {
   constants,
   closeSync,
   fsyncSync,
+  fstatSync,
   linkSync,
+  lstatSync as inspectAuthorityPath,
   mkdirSync,
   openSync,
   readdirSync,
   readSync,
+  realpathSync,
   renameSync,
   rmSync,
   statSync,
@@ -17,7 +20,7 @@ import {
   writeSync,
 } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { PrivateFileGuard } from "./private-files.ts";
 
 export const deviceDirectoryFs: {
@@ -283,4 +286,86 @@ export function makePrivateTempDirectory(
   fs?.security?.directory(path, true);
   syncParentDirectory(path, fs);
   return path;
+}
+
+export interface AuthorityPin {
+  matches(identity: string): boolean;
+  close(): void;
+}
+
+interface AuthorityFile {
+  path: string;
+  key: string;
+  probePath: string;
+  identity(): string | undefined;
+  create(): void;
+  pin(): AuthorityPin;
+}
+
+function fileIdentity(file: { dev: bigint; ino: bigint }): string {
+  return `${file.dev}:${file.ino}`;
+}
+
+export function authorityFile(root: string): AuthorityFile {
+  const sharedRoot = realpathSync.native(root);
+  const name = ".forge/authority.lock";
+  const directory = join(sharedRoot, ".forge");
+  const locate = () => {
+    let parent: string;
+    try {
+      parent = realpathSync.native(directory);
+    } catch (error) {
+      if (
+        (error as NodeJS.ErrnoException).code !== "ENOENT" ||
+        inspectAuthorityPath(directory, { throwIfNoEntry: false })
+      )
+        throw error;
+      parent = directory;
+    }
+    const offset = relative(sharedRoot, parent);
+    if (isAbsolute(offset) || offset === ".." || offset.startsWith(".." + sep))
+      throw new Error("Authority directory leaves the shared checkout");
+    return join(parent, "authority.lock");
+  };
+  const path = locate();
+  const identity = () => {
+    const file = inspectAuthorityPath(path, {
+      bigint: true,
+      throwIfNoEntry: false,
+    });
+    if (!file) return;
+    if (!file.isFile() || file.nlink !== 1n || file.size !== 0n)
+      throw new Error("Invalid authority lock file");
+    return fileIdentity(file);
+  };
+  return {
+    path,
+    key: join(sharedRoot, name),
+    probePath: inspectAuthorityPath(dirname(path), { throwIfNoEntry: false })
+      ? dirname(path)
+      : sharedRoot,
+    identity,
+    create() {
+      if (locate() !== path)
+        throw new Error("Authority directory changed before lock creation");
+      closeSync(createPrivateFile(path, "wx"));
+    },
+    pin() {
+      const fd = openStoreFile(path, true, undefined, true, false);
+      return {
+        matches(expected) {
+          try {
+            return (
+              locate() === path &&
+              identity() === expected &&
+              fileIdentity(fstatSync(fd, { bigint: true })) === expected
+            );
+          } catch {
+            return false;
+          }
+        },
+        close: () => closeSync(fd),
+      };
+    },
+  };
 }

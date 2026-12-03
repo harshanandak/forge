@@ -22,6 +22,7 @@ import {
 import { tmpdir } from "node:os";
 import { pathToFileURL } from "node:url";
 import { randomUUID } from "node:crypto";
+import { withoutAuthorityBusyWait } from "./authority-lock.ts";
 import { inspectRecoveryFile } from "./recovery.ts";
 import { probeFilesystem, type FilesystemProbe } from "./filesystem.ts";
 import {
@@ -41,6 +42,7 @@ import type { StateImageStore } from "../../core/state/index.ts";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import type {
   StorePort,
+  StoreGuardExit,
   SqlDatabase,
   SqlValue,
   SqlRow,
@@ -367,6 +369,41 @@ export interface RestoreHooks {
   };
 }
 
+export async function loadBinding(): Promise<
+  (path: string, readOnly: boolean) => Binding
+> {
+  let connect: (path: string, readOnly: boolean) => Binding;
+  if ("Bun" in globalThis) {
+    const specifier = "bun:sqlite";
+    const runtime = (await import(specifier)) as {
+      Database: new (
+        path: string,
+        options: {
+          readonly: boolean;
+          create: boolean;
+          safeIntegers: boolean;
+        },
+      ) => Binding;
+    };
+    connect = (name, readOnly) =>
+      new runtime.Database(name, {
+        readonly: readOnly,
+        create: !readOnly && name === ":memory:",
+        safeIntegers: true,
+      });
+  } else {
+    const { DatabaseSync } = await import("node:sqlite");
+    connect = (name, readOnly) =>
+      new DatabaseSync(
+        name === ":memory:" || readOnly
+          ? name
+          : `${pathToFileURL(name).href}?mode=rw`,
+        { readOnly },
+      );
+  }
+  return connect;
+}
+
 export function createSqliteStore(
   basePath: string,
   hooks: RestoreHooks = {},
@@ -449,12 +486,18 @@ export function createSqliteStore(
         if (options.existingOnly && expectedIdentity === undefined)
           throw new Error("Existing store is missing; reopen required");
         hooks.step?.("identity-checked");
+        const createStoreFile = () => {
+          const exit = options.guard?.();
+          using _section = { [Symbol.dispose]: () => exit?.() };
+          exit?.verify?.();
+          return createPrivateFile(path, "wx", hooks.fs);
+        };
         // Keep the opened inode pinned across SQLite's open; reject either side
         // of a pathname replacement rather than adopting its newer identity.
         if (path !== ":memory:")
           pinned =
             !options.readOnly && expectedIdentity === undefined
-              ? createPrivateFile(path, "wx", hooks.fs)
+              ? createStoreFile()
               : openStoreFile(
                   path,
                   options.readOnly,
@@ -463,36 +506,7 @@ export function createSqliteStore(
                   false,
                 );
         hooks.step?.("opening");
-        let connect: (path: string, readOnly: boolean) => Binding;
-        if ("Bun" in globalThis) {
-          // A variable specifier keeps the Node-only declaration build independent of Bun types.
-          const specifier = "bun:sqlite";
-          const runtime = (await import(specifier)) as {
-            Database: new (
-              path: string,
-              options: {
-                readonly: boolean;
-                create: boolean;
-                safeIntegers: boolean;
-              },
-            ) => Binding;
-          };
-          connect = (name, readOnly) =>
-            new runtime.Database(name, {
-              readonly: readOnly,
-              create: !readOnly && name === ":memory:",
-              safeIntegers: true,
-            });
-        } else {
-          const { DatabaseSync } = await import("node:sqlite");
-          connect = (name, readOnly) =>
-            new DatabaseSync(
-              name === ":memory:" || readOnly
-                ? name
-                : `${pathToFileURL(name).href}?mode=rw`,
-              { readOnly },
-            );
-        }
+        const connect = await loadBinding();
         if (deviceRecords)
           assertDeviceRecordIdentity(
             path,
@@ -656,6 +670,14 @@ export function createSqliteStore(
           assertOpen();
           if (active) throw new Error("Nested transactions are refused");
           hooks.step?.("write-pre-lock");
+          const exit = options.guard?.();
+          try {
+            return write(body, exit);
+          } finally {
+            exit?.();
+          }
+        };
+        const write = <T>(body: () => T, exit?: StoreGuardExit): T => {
           hooks.step?.("write-lock-attempt");
           db.exec("BEGIN IMMEDIATE");
           active = true;
@@ -670,6 +692,7 @@ export function createSqliteStore(
             )
               throw new Error("Transaction body must be synchronous");
             assertOpen();
+            exit?.verify?.();
             db.exec("COMMIT");
             return result;
           } catch (error) {
@@ -734,6 +757,8 @@ export function createSqliteStore(
             assertOpen();
             if (options.readOnly || active)
               throw new Error("Restore requires an idle writable store");
+            const exit = options.guard?.();
+            using _section = { [Symbol.dispose]: () => exit?.() };
             const memory = path === ":memory:";
             const directory = memory
               ? makePrivateTempDirectory(
@@ -797,6 +822,7 @@ export function createSqliteStore(
                   approvedMarker = changeMarker(path);
                 }
                 step("fenced");
+                exit?.verify?.();
               } catch (error) {
                 db.exec("ROLLBACK");
                 throw error;
@@ -845,6 +871,7 @@ export function createSqliteStore(
                   throw new Error(
                     "Store changed after final approval; restore refused",
                   );
+                exit?.verify?.();
                 renameDurable(candidatePath, path, hooks.fs);
                 swapped = true;
                 step("renamed");
@@ -980,7 +1007,7 @@ export function createSqliteStore(
             const connection = db;
             connection.exec("PRAGMA busy_timeout=0");
             try {
-              return body();
+              return withoutAuthorityBusyWait(body);
             } finally {
               connection.exec(`PRAGMA busy_timeout=${timeout}`);
             }

@@ -44,6 +44,7 @@ export interface CloudBinding {
   readonly origin: string;
   readonly project: string;
 }
+type Guard = () => import("../ports/store.ts").StoreGuardExit;
 type BindingWrite = () => "created" | "unchanged";
 export interface CredentialStore {
   lookup(key: CredentialKey, nowMs: number): DeviceCredential | undefined;
@@ -52,6 +53,7 @@ export interface CredentialStore {
   save(
     entry: CredentialEntry,
     bind: BindingWrite,
+    guard?: Guard,
   ): Promise<ReturnType<BindingWrite>>;
   remove(
     key: CredentialKey,
@@ -388,10 +390,12 @@ export function credentialStore(
   function save(
     entry: CredentialEntry,
     bind: BindingWrite,
+    guard?: Guard,
   ): Promise<ReturnType<BindingWrite>>;
   function save(
     entry: CredentialEntry,
     bind?: BindingWrite,
+    guard?: Guard,
   ): Promise<ReturnType<BindingWrite> | void> {
     return underLock("saved", () => {
       const previous = files.read(CREDENTIAL_FILE);
@@ -406,11 +410,17 @@ export function credentialStore(
         throw conflict(
           "Another login already saved this project's credential for a different Forge cloud origin or project",
         );
-      persist(previous, {
-        ...saved,
-        [keyOf(entry)]: parseEntry(keyOf(entry), entry),
-      });
-      return bind?.();
+      const exit = guard?.();
+      try {
+        exit?.verify?.();
+        persist(previous, {
+          ...saved,
+          [keyOf(entry)]: parseEntry(keyOf(entry), entry),
+        });
+        return bind?.();
+      } finally {
+        exit?.();
+      }
     });
   }
 
