@@ -105,14 +105,25 @@ function withScratch(checkoutRoots, run) {
     root,
     (pinned) => {
       const directory = fs.mkdtempSync(join(pinned, "forge-sandbox-seal-"));
+      const created = fs.lstatSync(directory);
+      if (!created.isDirectory()) throw new Error("Scratch directory changed");
+      let result;
+      let replaced;
       try {
         const path = join(root, basename(directory));
         if (fs.realpathSync.native(directory) !== path)
           throw new Error("Scratch path changed");
-        return run(directory, path);
+        result = run(directory, path);
       } finally {
-        fs.rmSync(directory, { recursive: true, force: true });
+        const entry = readPath(directory);
+        replaced =
+          !entry?.isDirectory() ||
+          entry.dev !== created.dev ||
+          entry.ino !== created.ino;
+        if (!replaced) fs.rmSync(directory, { recursive: true, force: true });
       }
+      if (replaced) throw new Error("Scratch directory changed");
+      return result;
     },
     (entry) => {
       requireTrustedStore(root, owner, entry);
