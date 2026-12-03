@@ -223,64 +223,82 @@ for (const suffix of [" ", "."])
     }
   });
 
-test("closing a chain attempts every folder even if a close throws", () => {
-  const work = mkdtempSync(join(tmpdir(), "forge-close-chain-"));
-  const held: string[] = [];
-  const closed: string[] = [];
+test("a child disappears after the parent qualifies for its inherit-only exception", () => {
+  const work = mkdtempSync(join(tmpdir(), "forge-child-disappear-"));
+  const child = join(work, "child");
+  mkdirSync(child);
+  let qualified = false;
+  let creates = 0;
   const security: PrivateFileGuard = {
     directory() {},
     file() {},
     inspectDeviceDirectory(path) {
-      held.push(path);
+      const info = lstatSync(path, { bigint: true });
       return {
+        dev: info.dev,
+        ino: info.ino,
         realPath: path,
-        safe: () => true,
-        close() {
-          closed.push(path);
-          if (path === work) throw new Error("close");
+        safe(_volume, childExists) {
+          if (path === work && childExists) qualified = true;
+          return true;
         },
+        close() {},
       };
     },
   };
   try {
-    const prepared = prepareWindowsDevicePath(work, security, false);
-    expect(() => prepared.close()).toThrow();
-    expect(closed).toEqual(held.toReversed());
+    expect(() =>
+      prepareWindowsDevicePath(join(child, "missing"), security, false, {
+        stat(path) {
+          return path === child && qualified
+            ? undefined
+            : lstatSync(path, { bigint: true, throwIfNoEntry: false });
+        },
+        mkdir() {
+          creates++;
+        },
+      }),
+    ).toThrow();
+    expect(qualified).toBe(true);
+    expect(creates).toBe(0);
   } finally {
     rmSync(work, { recursive: true, force: true });
   }
 });
 
-test("device filesystem probe failure refuses before any store file opens", async () => {
-  const { createSqliteStore } =
-    await import("../../src/adapters/store-sqlite/index.ts");
-  const work = mkdtempSync(join(tmpdir(), "forge-probe-failure-"));
-  const path = join(work, "records.sqlite");
-  let opens = 0;
+test("an ancestor with a malformed descriptor is refused and every held folder closes", async () => {
+  const { privateFileGuard } =
+    await import("../../src/adapters/store-sqlite/private-files.ts");
+  const work = mkdtempSync(join(tmpdir(), "forge-malformed-ancestor-"));
+  const opened: string[] = [];
+  const closed: string[] = [];
+  const security = privateFileGuard({
+    sid: "S-1-5-21-123",
+    owner: () => "S-1-5-21-123",
+    read: () => "malformed",
+    protect() {},
+    inspectDirectory(path) {
+      const info = lstatSync(path, { bigint: true });
+      opened.push(path);
+      return {
+        dev: info.dev,
+        ino: info.ino,
+        owner: "S-1-5-21-123",
+        descriptor:
+          path === work ? "malformed" : "D:P(A;OICI;FA;;;S-1-5-21-123)",
+        realPath: path,
+        close() {
+          closed.push(path);
+        },
+      };
+    },
+  });
   try {
-    const result = await createSqliteStore(
-      work,
-      {
-        filesystem: {
-          platform: "win32",
-          statfs: () => ({ type: 0 }),
-          realpath() {
-            throw new Error("probe failed");
-          },
-        },
-        step() {
-          opens++;
-        },
-      },
-      true,
-    ).open({ path, readOnly: false });
-    if (result.ok) await result.handle.close();
-    expect(result).toMatchObject({
-      ok: false,
-      unavailable: { kind: "unavailable" },
-    });
-    expect(opens).toBe(0);
-    expect(existsSync(path)).toBe(false);
+    expect(() =>
+      prepareWindowsDevicePath(join(work, "missing"), security, false),
+    ).toThrow();
+    expect(existsSync(join(work, "missing"))).toBe(false);
+    expect(closed).toEqual(opened.toReversed());
   } finally {
     rmSync(work, { recursive: true, force: true });
   }

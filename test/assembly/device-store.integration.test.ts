@@ -515,3 +515,78 @@ for (const fault of [
       }
     },
   );
+
+test.skipIf(posix)("Windows opens a safe subst mapping", () => {
+  const f = fixture();
+  const native = windowsPrivateFiles();
+  const target = join(f.work, "target");
+  const drive = ["Z:", "Y:", "X:", "W:"].find(
+    (letter) => !existsSync(`${letter}\\`),
+  );
+  expect(drive).toBeDefined();
+  let mapped = false;
+  try {
+    mkdirSync(target);
+    native.protect(target, `D:P(A;OICI;FA;;;${native.sid})`);
+    execFileSync("subst.exe", [drive!, target], {
+      windowsHide: true,
+      timeout: 10_000,
+    });
+    mapped = true;
+    expect(f.invoke(add, join(`${drive}\\`, "device")).result).toMatchObject({
+      ok: true,
+    });
+    expect(f.invoke(search, join(`${drive}\\`, "device")).result).toMatchObject(
+      { ok: true, result: { matched: 1 } },
+    );
+  } finally {
+    if (mapped)
+      execFileSync("subst.exe", [drive!, "/D"], {
+        windowsHide: true,
+        timeout: 10_000,
+      });
+    f.close();
+  }
+});
+
+for (const suffix of [" ", "."])
+  test.skipIf(posix)(
+    `Windows refuses unsafe literal device${suffix} beside a trusted sibling in Bun and Node`,
+    async () => {
+      const f = fixture();
+      const native = windowsPrivateFiles();
+      const literal = toNamespacedPath(`${f.device}${suffix}`);
+      try {
+        mkdirSync(f.device);
+        native.protect(f.device, `D:P(A;OICI;FA;;;${native.sid})`);
+        execFileSync(
+          "node",
+          ["-e", "require('node:fs').mkdirSync(process.argv[1])", literal],
+          { windowsHide: true, timeout: 10_000 },
+        );
+        native.protect(literal, `D:P(A;OICI;FA;;;${native.sid})(A;;FW;;;AU)`);
+        expectRefused(f.invoke(add, literal), f.work);
+        const result = await openDeviceRecordStore(
+          join(literal, "records.sqlite"),
+          false,
+          () => privateFileGuard(native, { requireOwner: "device" }),
+        );
+        expect(result).toMatchObject({
+          ok: false,
+          unavailable: { reason: "Device record store could not be opened" },
+        });
+        expect(existsSync(f.records)).toBe(false);
+      } finally {
+        execFileSync(
+          "node",
+          [
+            "-e",
+            "require('node:fs').rmSync(process.argv[1],{recursive:true,force:true})",
+            literal,
+          ],
+          { windowsHide: true, timeout: 10_000 },
+        );
+        f.close();
+      }
+    },
+  );

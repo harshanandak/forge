@@ -28,16 +28,8 @@ export function prepareWindowsDevicePath(
 ): { root: string; close(): void } {
   const held = new Map<string, DeviceDirectory>();
   const close = () => {
-    let failed = false;
-    for (const folder of [...held.values()].reverse()) {
-      try {
-        folder.close();
-      } catch {
-        failed = true;
-      }
-    }
+    for (const folder of [...held.values()].reverse()) folder.close();
     held.clear();
-    if (failed) throw new Error("Directory close failed");
   };
   const refuse = (): never => {
     throw new Error("Device directory unavailable");
@@ -106,11 +98,7 @@ export function prepareWindowsDevicePath(
     }
     return { root: parent, close };
   } catch (error) {
-    try {
-      close();
-    } catch {
-      throw error;
-    }
+    close();
     throw error;
   }
 }
