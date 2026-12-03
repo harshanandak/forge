@@ -10,6 +10,7 @@ import {
   laneCommands,
   laneGit,
   laneRepository,
+  landFixtureMerge,
   processStartTime,
   pullFiles,
 } from "./lane-repository-fixture.ts";
@@ -144,7 +145,7 @@ test("hosted lane close records CI Gate evidence and frees the cap without chang
       headRefName: `feat/${id}`,
       baseRefName: "main",
       headRefOid: head,
-      mergeCommit: { oid: head },
+      mergeCommit: { oid: landFixtureMerge(repo, head) },
       url,
       baseRefOid: head,
       mergeStateStatus: "UNKNOWN",
@@ -600,12 +601,14 @@ function closeFixture() {
   const closeRecord = start(id).result;
   expect(call("issue.claim", { id }).ok).toBe(true);
   const head = git(["rev-parse", "HEAD"], String(closeRecord.worktree));
+  const merge = landFixtureMerge(repo, head);
+  git(["merge", "--ff-only", merge]);
   const pull = {
     state: "MERGED",
     headRefName: closeRecord.branch,
     baseRefName: "main",
     headRefOid: head,
-    mergeCommit: { oid: head },
+    mergeCommit: { oid: merge },
     url: "https://github.com/example/project/pull/42",
   };
   writeFileSync(join(root, "pull.json"), JSON.stringify(pull));
@@ -1116,7 +1119,7 @@ test("lane close CLI resumes the helper journal after registry removal without d
   const { id, lane, head, pull } = closeFixture(),
     proof = receipt();
   // Match the old helper's note by body, even when its comment id was not journaled.
-  const body = `PR #42 landed: ${pull.url}\nMerge commit: ${head}\nReceipt: ${proof}\nChecks: acceptance: PASS`;
+  const body = `PR #42 landed: ${pull.url}\nMerge commit: ${pull.mergeCommit.oid}\nReceipt: ${proof}\nChecks: acceptance: PASS`;
   expect(call("issue.comment", { id, body }).ok).toBe(true);
   const journal = join(repo, `.git/forge-lane-close-${id}.json`);
   writeFileSync(
@@ -1129,7 +1132,7 @@ test("lane close CLI resumes the helper journal after registry removal without d
       branch: lane.branch,
       worktree: lane.worktree,
       head,
-      mergeCommit: head,
+      mergeCommit: pull.mergeCommit.oid,
       claimed: true,
     }),
   );

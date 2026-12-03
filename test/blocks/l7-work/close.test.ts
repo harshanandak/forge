@@ -146,6 +146,8 @@ test("lane close retries an injected landing-comment write failure exactly once"
             baseRefName: "main",
             url: pr,
           });
+        else if (args[1] === "cat-file")
+          stdout = `tree ${"c".repeat(40)}\nparent ${"d".repeat(40)}\nparent ${head}\n\nFixture merge\n`;
         else if (args[0] === "worktree" && args[1] === "list")
           stdout = "worktree /project\0branch refs/heads/main\0\0";
         else if (args[0] === "for-each-ref")
@@ -169,6 +171,10 @@ test("lane close retries an injected landing-comment write failure exactly once"
           stderr: "",
           timedOut: false,
           truncated: false,
+          outputEvidence: {
+            stdout: { complete: true },
+            stderr: { complete: true },
+          },
         });
       },
     },
