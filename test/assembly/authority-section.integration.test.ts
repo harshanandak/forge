@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
@@ -5,6 +6,7 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -13,24 +15,21 @@ import { join } from "node:path";
 import { using, STORE, LocalState } from "./existing-store.fixture.ts";
 import { open } from "../blocks/report/fixtures.ts";
 import { gitExecutable } from "../../tools/git-executable.ts";
-import { projectAuthorityRoots } from "../../src/assembly/providers.ts";
-import { refuseUnsupportedProjectWrite } from "../../src/assembly/cloud-authority.ts";
-import { windowsPrivateFiles } from "../../src/adapters/process/windows-acl.ts";
-import { privateFileGuard } from "../../src/adapters/store-sqlite/private-files.ts";
-import { createSqliteStore } from "../../src/adapters/store-sqlite/index.ts";
+import {
+  credentialStore,
+  openCloudFiles,
+  writeBinding,
+} from "../../src/assembly/cloud-profile.ts";
+import { openAuthorityLock } from "../../src/adapters/store-sqlite/authority-lock.ts";
 import type { StorePort } from "../../src/ports/store.ts";
 import * as fx from "./cloud-fixture.ts";
 
 setDefaultTimeout(30_000);
 
-type Authority = () => Promise<{
-  enter(check: () => void): () => void;
-  close(): void;
-}>;
-type OpenState = new (
-  ...args: [...ConstructorParameters<typeof LocalState>, Authority?]
-) => LocalState;
-const Open = LocalState as unknown as OpenState;
+const acquire = Object.getOwnPropertyDescriptor(
+  LocalState.prototype,
+  "acquire",
+)!.value as LocalState["acquire"];
 
 const config = JSON.stringify({
   schemaVersion: "forge.config/1",
@@ -57,10 +56,6 @@ test("R1 local issue.comment refuses a binding published after writable acquisit
     if (!seed.ok) throw new Error(seed.error.code);
     const { id } = seed.result as { id: string };
     const before = await history(STORE(s));
-    const acquire = Object.getOwnPropertyDescriptor(
-      LocalState.prototype,
-      "acquire",
-    )!.value as LocalState["acquire"];
     const inject = spyOn(LocalState.prototype, "acquire").mockImplementation(
       async function (this: LocalState, write, signal) {
         const lease = await acquire.call(this, write, signal);
@@ -162,76 +157,90 @@ for (const linked of [false, true]) {
   test(`checkout login excludes a nested ${linked ? "linked" : "primary"} project writer`, async () => {
     const s = fx.sandbox();
     const { root, store } = nested(s, linked);
-    const layout = projectAuthorityRoots(root, store);
-    const authorityModule = new URL(
-      "../../src/adapters/store-sqlite/authority-lock.ts",
-      import.meta.url,
-    );
-    const { openAuthorityLock } = (await import(authorityModule.href).catch(
-      (error: NodeJS.ErrnoException) => {
-        if (
-          error.code !== "ERR_MODULE_NOT_FOUND" &&
-          error.code !== "MODULE_NOT_FOUND"
-        )
-          throw error;
-        return {};
-      },
-    )) as { openAuthorityLock?: (shared: string) => ReturnType<Authority> };
-    let armed = false;
-    let raced: unknown;
-    let localEffects: boolean | undefined;
-    const adapter = createSqliteStore(store, {
-      ...(process.platform === "win32" && {
-        security: privateFileGuard(windowsPrivateFiles()),
-      }),
-      step(name) {
-        if (!armed || name !== "write-locked" || raced !== undefined) return;
-        raced = login(s);
-        localEffects = existsSync(s.binding) || existsSync(s.credentials);
+    const { assembly, call } = await open(root, s.deviceRoot, s.home, {
+      env: {
+        HOME: s.home,
+        PATH: process.env.PATH ?? process.env.Path ?? "",
+        PATHEXT: process.env.PATHEXT ?? "",
+        SystemRoot: process.env.SystemRoot ?? "",
+        WINDIR: process.env.WINDIR ?? "",
+        TEMP: process.env.TEMP ?? "",
+        TMP: process.env.TMP ?? "",
       },
     });
-    const path = join(store, ".forge", "state.sqlite");
-    const state = new Open(
-      path,
-      adapter,
-      undefined,
-      undefined,
-      store,
-      () => refuseUnsupportedProjectWrite(root, s.home, store),
-      undefined,
-      openAuthorityLock && (() => openAuthorityLock(layout.shared)),
-    );
     try {
-      const owner = (await state.open(true))!;
+      const seed = await call("issue.create", { title: "Nested authority" });
+      if (!seed.ok) throw new Error(JSON.stringify(seed.error));
+      const { id } = seed.result as { id: string };
+      const path = realpathSync.native(join(store, ".forge", "state.sqlite"));
       const before = await history(path);
-      const beforeStatus = git(
-        s.root,
-        "status",
-        "--porcelain",
-        "--untracked-files=all",
+      const status = () =>
+        git(s.root, "status", "--porcelain", "--untracked-files=all");
+      const beforeStatus = status();
+      let raced: unknown;
+      let retained: Awaited<ReturnType<LocalState["open"]>>;
+      const pin = spyOn(LocalState.prototype, "acquire").mockImplementation(
+        async function (this: LocalState, write, signal) {
+          const lease = await acquire.call(this, write, signal);
+          if (write && lease.value) {
+            try {
+              retained = await this.open(true);
+            } catch (error) {
+              await lease.close();
+              throw error;
+            }
+          }
+          return lease;
+        },
       );
-      const put = (key: string) =>
-        owner.put(
-          "forge/work",
-          key,
-          true,
-          { kind: "human", id: "h1" },
-          { expectRevision: 0 },
-        );
-      armed = true;
-      put("test-before-login");
+      const exec = Object.getOwnPropertyDescriptor(Database.prototype, "exec")!
+        .value as Database["exec"];
+      const boundary = spyOn(Database.prototype, "exec").mockImplementation(
+        function (this: Database, sql, ...params) {
+          if (
+            sql === "COMMIT" &&
+            this.filename === path &&
+            raced === undefined &&
+            this.query(
+              "SELECT 1 FROM state_records WHERE key LIKE 'comment:%'",
+            ).get()
+          ) {
+            raced = login(s);
+          }
+          return exec.call(this, sql, ...params);
+        },
+      );
+      let commented: Awaited<ReturnType<typeof call>>;
+      try {
+        commented = await call("issue.comment", { id, body: "Before bind" });
+      } finally {
+        boundary.mockRestore();
+        pin.mockRestore();
+      }
       expect(raced).toEqual({ code: "UNAVAILABLE", retry: "safe" });
-      expect(localEffects).toBe(false);
-      expect(
-        git(s.root, "status", "--porcelain", "--untracked-files=all"),
-      ).toBe(beforeStatus);
+      expect(commented).toMatchObject({ ok: true });
+      expect([existsSync(s.binding), existsSync(s.credentials)]).toEqual([
+        false,
+        false,
+      ]);
+      expect(status()).toBe(beforeStatus);
       expect(git(s.root, "check-ignore", ".forge/authority.lock")).toBe(
         ".forge/authority.lock",
       );
       expect(login(s)).toEqual({ binding: "created" });
       const committed = await history(path);
-      expect(committed.rows.length).toBe(before.rows.length + 1);
-      expect(() => put("test-after-login")).toThrow(
+      const comments = ({ rows }: typeof before) =>
+        rows.filter(({ key }) => key.startsWith("comment:"));
+      expect(comments(committed)).toHaveLength(comments(before).length + 1);
+      expect(() =>
+        retained!.put(
+          "forge/work",
+          "test-after-login",
+          true,
+          { kind: "human", id: "h1" },
+          { expectRevision: 0 },
+        ),
+      ).toThrow(
         expect.objectContaining({
           error: expect.objectContaining({
             code: "UNAVAILABLE",
@@ -241,11 +250,37 @@ for (const linked of [false, true]) {
       );
       expect(await history(path)).toEqual(committed);
     } finally {
-      await state.close();
+      await assembly.close();
       s.close();
     }
   });
 }
+
+test("credential readback still excludes a peer at binding publication", async () => {
+  const s = fx.sandbox();
+  const lock = await openAuthorityLock(s.root);
+  try {
+    const store = credentialStore(openCloudFiles(s.home));
+    const home = join(s.dir, "peer-home");
+    mkdirSync(home);
+    let raced: unknown;
+    const result = await store.save(
+      fx.entry(Date.now()),
+      () => {
+        expect(existsSync(s.credentials)).toBe(true);
+        expect(existsSync(s.binding)).toBe(false);
+        raced = login({ ...s, home });
+        return writeBinding(s.root, fx.bindingFor());
+      },
+      () => lock.enter(() => {}),
+    );
+    expect(raced).toEqual({ code: "UNAVAILABLE", retry: "safe" });
+    expect(result).toBe("created");
+  } finally {
+    lock.close();
+    s.close();
+  }
+});
 
 for (const obstruction of ["file", "redirected"] as const) {
   test(`unsafe shared lock parent (${obstruction}) leaves nested state and destination untouched`, async () => {
@@ -316,7 +351,7 @@ for (const failure of ["abort", "throw", "unavailable"] as const) {
       },
     };
     const s = fx.sandbox();
-    const writer = new Open(
+    const writer = new LocalState(
       STORE(s),
       store,
       undefined,

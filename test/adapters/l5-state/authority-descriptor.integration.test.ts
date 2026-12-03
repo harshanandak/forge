@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
@@ -5,6 +6,8 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
+  readlinkSync,
   renameSync,
   rmSync,
   writeFileSync,
@@ -12,6 +15,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
+import { openAuthorityLock } from "../../../src/adapters/store-sqlite/authority-lock.ts";
 import { createSqliteStore } from "../../../src/adapters/store-sqlite/index.ts";
 
 setDefaultTimeout(30_000);
@@ -20,18 +24,8 @@ const url = new URL(
   "../../../src/adapters/store-sqlite/authority-lock.ts",
   import.meta.url,
 );
-type Exit = (() => void) & { verify?: () => void };
-type Open = (
-  root: string,
-  hooks: { busyTimeout: number; step(name: string): void },
-) => Promise<{
-  enter(check: () => void): Exit;
-  close(): void;
-}>;
-const open = async (root: string, step: (name: string) => void = () => {}) => {
-  const api = (await import(url.href)) as { openAuthorityLock: Open };
-  return api.openAuthorityLock(root, { busyTimeout: 0, step });
-};
+const open = (root: string, step?: (name: string) => void) =>
+  openAuthorityLock(root, { busyTimeout: 0, ...(step && { step }) });
 
 async function fixture(run: (root: string, path: string) => Promise<void>) {
   const root = mkdtempSync(join(tmpdir(), "forge-authority-fd-"));
@@ -102,7 +96,12 @@ test("authority contention leaves the provisional descriptor pinned until owner 
     const done = once(child, "exit");
     try {
       expect(
-        (await once(createInterface({ input: child.stdout }), "line"))[0],
+        (
+          await Promise.race([
+            once(createInterface({ input: child.stdout }), "line"),
+            done.then(() => undefined),
+          ])
+        )?.[0],
       ).toBe("held");
       expect(refusal(() => lock.enter(() => {}))).toMatchObject({
         error: { code: "UNAVAILABLE", retry: "safe" },
@@ -127,6 +126,47 @@ test("authority contention leaves the provisional descriptor pinned until owner 
     ]);
   });
 });
+
+test.skipIf(process.platform !== "linux")(
+  "EEXIST and busy preserve another SQLite holder in this process",
+  async () => {
+    await fixture(async (root, path) => {
+      let holder: Database | undefined;
+      const lock = await open(root, (step) => {
+        if (step === "create") {
+          holder = new Database(path);
+          holder.exec("PRAGMA journal_mode=MEMORY; BEGIN IMMEDIATE");
+        }
+        if (step === "pin") {
+          const pins = readdirSync("/proc/self/fd").filter((fd) => {
+            try {
+              return readlinkSync(join("/proc/self/fd", fd)) === path;
+            } catch {
+              return false;
+            }
+          });
+          expect(pins).toHaveLength(2);
+        }
+      });
+      const probe = () =>
+        spawnSync(process.execPath, args(root), {
+          encoding: "utf8",
+          windowsHide: true,
+          timeout: 5000,
+        }).stdout.trim();
+      try {
+        expect(probe()).toBe("busy");
+        expect(refusal(() => lock.enter(() => {}))).toMatchObject({
+          error: { code: "UNAVAILABLE", retry: "safe" },
+        });
+        expect(probe()).toBe("busy");
+      } finally {
+        holder?.close();
+        lock.close();
+      }
+    });
+  },
+);
 
 test("authority wrappers share the holder's descriptor until the last section exits", async () => {
   await fixture(async (root) => {
@@ -202,29 +242,33 @@ test.skipIf(process.platform === "win32")(
   },
 );
 
-test.skipIf(process.platform === "win32")(
-  "identity drift after BEGIN releases and retries once before checking authority",
-  async () => {
-    await fixture(async (root, path) => {
-      let attempts = 0;
-      let checks = 0;
-      const lock = await open(root, (step) => {
-        if (step !== "begin") return;
-        if (++attempts === 1) {
-          renameSync(path, path + ".old");
-          writeFileSync(path, "");
-        } else if (attempts === 2) {
-          renameSync(path + ".old", path);
+for (const recovered of [true, false])
+  test.skipIf(process.platform === "win32")(
+    `identity drift after BEGIN retries once (${recovered ? "recovered" : "persistent"})`,
+    async () => {
+      await fixture(async (root, path) => {
+        let attempts = 0;
+        let checks = 0;
+        const lock = await open(root, (step) => {
+          if (step !== "begin") return;
+          if (++attempts === 1) {
+            renameSync(path, path + ".old");
+            writeFileSync(path, "");
+          } else if (attempts === 2 && recovered) {
+            renameSync(path + ".old", path);
+          }
+        });
+        try {
+          const enter = () =>
+            lock.enter(() => {
+              checks++;
+            })();
+          if (recovered) enter();
+          else expect(enter).toThrow("write-authority lock is unsafe");
+          expect([attempts, checks]).toEqual([2, Number(recovered)]);
+        } finally {
+          lock.close();
         }
       });
-      try {
-        lock.enter(() => {
-          checks++;
-        })();
-        expect([attempts, checks]).toEqual([2, 1]);
-      } finally {
-        lock.close();
-      }
-    });
-  },
-);
+    },
+  );

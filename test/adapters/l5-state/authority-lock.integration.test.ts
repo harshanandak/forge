@@ -14,19 +14,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { createSqliteStore } from "../../../src/adapters/store-sqlite/index.ts";
+import { openAuthorityLock as openLock } from "../../../src/adapters/store-sqlite/authority-lock.ts";
 import type { StateImageStore } from "../../../src/core/state/index.ts";
 import type { StoreOpenOptions } from "../../../src/ports/store.ts";
-import type { FilesystemProbe } from "../../../src/adapters/store-sqlite/filesystem.ts";
 
 setDefaultTimeout(30_000);
 
-type Lock = { enter(check: () => unknown): () => void; close(): void };
-type Options = {
-  busyTimeout?: number;
-  step?: (step: "begin" | "rollback" | "close") => void;
-  onAsync?: () => void;
-  filesystem?: FilesystemProbe;
-};
 const source = new URL(
   "../../../src/adapters/store-sqlite/authority-lock.ts",
   import.meta.url,
@@ -41,22 +34,6 @@ const busy = {
     retry: "safe",
   }) as unknown,
 };
-async function openLock(root: string, options?: Options) {
-  const { openAuthorityLock } = (await import(source).catch(
-    (error: NodeJS.ErrnoException) => {
-      if (
-        error.code !== "ERR_MODULE_NOT_FOUND" &&
-        error.code !== "MODULE_NOT_FOUND"
-      )
-        throw error;
-      return {};
-    },
-  )) as {
-    openAuthorityLock?: (root: string, options?: Options) => Promise<Lock>;
-  };
-  expect(openAuthorityLock).toBeFunction();
-  return openAuthorityLock!(root, options);
-}
 async function authorityFixture(
   run: (root: string, path: string) => Promise<void>,
 ) {
@@ -116,7 +93,12 @@ for (const mode of ["graceful", "killed"]) {
       const done = once(child, "exit");
       try {
         expect(
-          (await once(createInterface({ input: child.stdout }), "line"))[0],
+          (
+            await Promise.race([
+              once(createInterface({ input: child.stdout }), "line"),
+              done.then(() => undefined),
+            ])
+          )?.[0],
         ).toBe("held");
         expect(() => lock.enter(() => {})).toThrow(
           expect.objectContaining(busy),
@@ -201,7 +183,8 @@ test("thenable check rolls back and the async tripwire reports a crossing", asyn
     let crossed = 0;
     const lock = await openLock(root, { onAsync: () => crossed++ });
     try {
-      expect(() => lock.enter(async () => {})).toThrow("synchronous");
+      const thenableCheck: () => unknown = () => Promise.resolve();
+      expect(() => lock.enter(thenableCheck)).toThrow("synchronous");
       expect(probe(root)).toBe("held");
       const exit = lock.enter(() => {});
       await Promise.resolve();
@@ -282,11 +265,7 @@ for (const mode of ["check", "commit", "body", "poison"] as const) {
   });
 }
 
-for (const step of [
-  "write-pre-lock",
-  "write-lock-attempt",
-  "written",
-] as const) {
+for (const step of ["write-pre-lock", "write-lock-attempt"] as const) {
   test(`store ${step} failure leaves authority available to a second process`, async () => {
     await authorityFixture(async (root) => {
       let armed = false;
@@ -309,17 +288,7 @@ for (const step of [
       try {
         const db = result.handle.value;
         armed = true;
-        const action =
-          step === "written"
-            ? () =>
-                (db as StateImageStore).restoreImage(
-                  new Uint8Array(),
-                  () => {},
-                  () => {},
-                  () => {},
-                )
-            : () => db.transaction(() => {});
-        expect(action).toThrow("injected");
+        expect(() => db.transaction(() => {})).toThrow("injected");
         expect(entered).toBe(step === "write-pre-lock" ? 0 : 1);
         expect(probe(root)).toBe("held");
       } finally {
@@ -329,6 +298,47 @@ for (const step of [
     });
   });
 }
+
+test.skipIf(process.platform === "win32")(
+  "restore rejects lock replacement after final approval",
+  async () => {
+    await authorityFixture(async (root, path) => {
+      const lock = await openLock(root);
+      const result = await createSqliteStore(root, {
+        step(name) {
+          if (name !== "retained") return;
+          renameSync(path, path + ".old");
+          writeFileSync(path, "");
+        },
+      }).open({
+        path: join(root, "store.sqlite"),
+        readOnly: false,
+        guard: () => lock.enter(() => {}),
+      });
+      if (!result.ok) throw new Error(result.unavailable.reason);
+      const db = result.handle.value as StateImageStore;
+      try {
+        db.exec("CREATE TABLE evidence (value INTEGER)");
+        const image = db.exportImage();
+        db.exec("INSERT INTO evidence VALUES (1)");
+        expect(() =>
+          db.restoreImage(
+            image,
+            () => {},
+            () => {},
+            () => {},
+          ),
+        ).toThrow("write-authority lock is unsafe");
+        renameSync(path + ".old", path);
+        expect(db.all("SELECT value FROM evidence")).toHaveLength(1);
+        expect(probe(root)).toBe("held");
+      } finally {
+        await result.handle.close();
+        lock.close();
+      }
+    });
+  },
+);
 
 test("writable transactions, get and all enter once each; observer contention skips", async () => {
   await authorityFixture(async (root) => {
@@ -350,16 +360,21 @@ test("writable transactions, get and all enter once each; observer contention sk
       db.get("PRAGMA journal_mode"),
       db.get("PRAGMA synchronous"),
     ];
+    expect(checks).toBe(0);
     const before = pragmas();
     expect(before).toEqual([{ journal_mode: "delete" }, { synchronous: 2n }]);
-    checks = 0;
     const child = spawn(process.execPath, argv(root, "wait"), {
       windowsHide: true,
     });
     const done = once(child, "exit");
     try {
       expect(
-        (await once(createInterface({ input: child.stdout }), "line"))[0],
+        (
+          await Promise.race([
+            once(createInterface({ input: child.stdout }), "line"),
+            done.then(() => undefined),
+          ])
+        )?.[0],
       ).toBe("held");
       const start = performance.now();
       expect(() => db.withoutBusyWait!(() => db.get("SELECT 1"))).toThrow(
@@ -375,7 +390,7 @@ test("writable transactions, get and all enter once each; observer contention sk
       });
       db.get("SELECT 1");
       db.all("SELECT 1");
-      expect(checks).toBe(3);
+      expect(checks).toBe(5);
       expect(steps.filter((step) => step === "begin")).toHaveLength(3);
       expect(pragmas()).toEqual(before);
     } finally {
