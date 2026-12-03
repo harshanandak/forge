@@ -7,9 +7,9 @@ import {
 const repository = "harshanandak/forge";
 const ref = "refs/heads/main";
 const workflows = { "ci.yml": "push", "ci-macos-nightly.yml": "schedule" };
+const context = { actor: { kind: "agent", id: "ci-main-failure" } };
 const day = 86_400_000;
 const rerunSearchDays = 32;
-type Env = Record<string, string | undefined>;
 type Fetch = (url: string, init: RequestInit) => Promise<Response>;
 type Job = Pick<Run, "id" | "conclusion"> & { name: string };
 type IssueList = { items: Issue[]; truncated: boolean };
@@ -48,7 +48,7 @@ function admitted(run: Run) {
 const red = ({ conclusion }: Job | Run) =>
   conclusion === "failure" || conclusion === "cancelled";
 
-export function preflight(env: Env, value: unknown) {
+export function preflight(env: NodeJS.ProcessEnv, value: unknown) {
   const outside = new ReportError("Event is outside the admitted scope");
   if (env.GITHUB_REPOSITORY !== repository || env.GITHUB_REF !== ref)
     throw outside;
@@ -78,7 +78,7 @@ function completion(run: Run) {
 }
 
 export async function report(
-  env: Env,
+  env: NodeJS.ProcessEnv,
   event: unknown,
   fetcher: Fetch,
   now: number,
@@ -110,7 +110,7 @@ export async function report(
   const github = <T>(path: string) =>
     json<T>(`${api}/${path}`, env.GH_TOKEN ?? "", "GitHub Actions read");
   async function command<T>(op: string, requestId: string, input: object) {
-    const body = JSON.stringify({ op, requestId, input, context: {} });
+    const body = JSON.stringify({ op, requestId, input, context });
     const reply = await json<{ ok: boolean; op: string; result: T }>(
       authority,
       token!,

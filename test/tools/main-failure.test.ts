@@ -1,4 +1,5 @@
 import { setDefaultTimeout, test, expect } from "bun:test";
+import { parseCommand } from "../../cloud/src/issue-commands.ts";
 import { preflight, report } from "../../tools/ci/main-failure.ts";
 
 setDefaultTimeout(1_000);
@@ -72,10 +73,14 @@ function fake(
         return Response.json(github(url));
       }
       expect(href).toBe("https://forge.invalid/p/forge/command");
-      const command = JSON.parse(
-        await new Request(href, init).text(),
-      ) as Command;
+      const body = await new Request(href, init).text();
+      const command = JSON.parse(body) as Command;
       calls.push(command);
+      try {
+        parseCommand(body, { device: "ci-main-failure", project: "forge" });
+      } catch {
+        return Response.json({ ok: false }, { status: 400 });
+      }
       let result: unknown;
       switch (command.op) {
         case "issue.list": {
