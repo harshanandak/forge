@@ -60,6 +60,15 @@ const peer = `
 `;
 const args = (root: string) => ["--input-type=module", "-e", peer, root];
 
+function refusal(run: () => void): unknown {
+  try {
+    run();
+  } catch (error) {
+    return error;
+  }
+  throw new Error("Expected authority refusal");
+}
+
 test("authority EEXIST keeps the winner's inode and owns one pinned descriptor", async () => {
   await fixture(async (root, path) => {
     let winner: { dev: number; ino: number } | undefined;
@@ -95,14 +104,9 @@ test("authority contention leaves the provisional descriptor pinned until owner 
       expect(
         (await once(createInterface({ input: child.stdout }), "line"))[0],
       ).toBe("held");
-      expect(() => lock.enter(() => {})).toThrow(
-        expect.objectContaining({
-          error: expect.objectContaining({
-            code: "UNAVAILABLE",
-            retry: "safe",
-          }),
-        }),
-      );
+      expect(refusal(() => lock.enter(() => {}))).toMatchObject({
+        error: { code: "UNAVAILABLE", retry: "safe" },
+      });
       expect(trace).toEqual(["create", "pin", "begin"]);
       child.stdin.end("release\n");
       await done;
@@ -179,20 +183,15 @@ test.skipIf(process.platform === "win32")(
       const db = opened.handle.value;
       try {
         db.exec("CREATE TABLE test_rows (n INTEGER)");
-        expect(() =>
-          db.transaction(() => {
-            db.run("INSERT INTO test_rows VALUES (1)");
-            renameSync(path, path + ".old");
-            writeFileSync(path, "");
-          }),
-        ).toThrow(
-          expect.objectContaining({
-            error: expect.objectContaining({
-              code: "UNAVAILABLE",
-              retry: "never",
+        expect(
+          refusal(() =>
+            db.transaction(() => {
+              db.run("INSERT INTO test_rows VALUES (1)");
+              renameSync(path, path + ".old");
+              writeFileSync(path, "");
             }),
-          }),
-        );
+          ),
+        ).toMatchObject({ error: { code: "UNAVAILABLE", retry: "never" } });
         renameSync(path + ".old", path);
         expect(db.all("SELECT n FROM test_rows")).toEqual([]);
       } finally {
