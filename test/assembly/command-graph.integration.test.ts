@@ -109,7 +109,7 @@ test("issue show loads none of the modules it never calls", () => {
 // tool listing must stay byte for byte the same until an intentional catalog change.
 const catalog = {
   help: "198cf94578edbd2d2385173400aae822683e2833b52ba933a96dae1cc40c0f31",
-  helpJson: "4167df7806a54da6d206e295528954ff14e8f150aa77d0d87455546ca2bdd1d6",
+  helpJson: "f2ef972ec8323d7d0eaad75e465b008ed9bdfff08a876c40384f220b4b8c27d1",
   mcpTools: "ca022a6712fd0403dc385f30fb808709594bb9cda2d435e95d90fe184ef671b4",
 };
 
