@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -14,6 +15,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 
 const bin = resolve("dist/bin/forge.js");
 const timeout = 15_000;
@@ -39,31 +41,28 @@ function projectFixture(root: string) {
     );
   const project = randomUUID();
   selectProject(project);
-  function cli(...args: string[]) {
-    const result = spawnSync(
-      process.execPath,
-      [bin, "board", "token", ...args],
-      {
-        cwd: root,
-        env: {
-          PATH: process.env.PATH,
-          SystemRoot: process.env.SystemRoot,
-          WINDIR: process.env.WINDIR,
-          FORGE_DEVICE_ROOT: device,
-          HOME: root,
-          USERPROFILE: root,
-        },
-        encoding: "utf8",
-        timeout,
-        windowsHide: true,
+  function forge(args: string[], preload: string[] = []) {
+    const result = spawnSync("node", [...preload, bin, ...args], {
+      cwd: root,
+      env: {
+        PATH: process.env.PATH,
+        SystemRoot: process.env.SystemRoot,
+        WINDIR: process.env.WINDIR,
+        FORGE_DEVICE_ROOT: device,
+        HOME: root,
+        USERPROFILE: root,
       },
-    );
+      encoding: "utf8",
+      timeout,
+      windowsHide: true,
+    });
     expect(result.error).toBeUndefined();
     expect(/fbt_[A-Za-z0-9_-]{43}/.test(result.stdout + result.stderr)).toBe(
       false,
     );
     return result;
   }
+  const cli = (...args: string[]) => forge(["board", "token", ...args]);
   function create(out: string, ...flags: string[]) {
     return cli(
       "create",
@@ -76,7 +75,7 @@ function projectFixture(root: string) {
       ...flags,
     );
   }
-  return { cli, create, root, selectProject, project };
+  return { cli, create, root, selectProject, project, forge, device };
 }
 
 test(
@@ -148,6 +147,139 @@ test.skipIf(process.platform !== "linux")(
       const second = create("second", "--text");
       expect(second.status).toBe(0);
       expect(second.stdout).toContain("worker");
+    }),
+  timeout,
+);
+
+test(
+  "Board token group help lists each lifecycle command",
+  () =>
+    fixture(({ cli }) => {
+      const help = cli("--help");
+      for (const verb of ["create", "list", "revoke"])
+        expect(help.stdout).toContain(`board token ${verb}`);
+    }),
+  timeout,
+);
+
+test.skipIf(process.platform !== "linux")(
+  "Board rejects pasted bearer names before creating a token or echoing them",
+  () =>
+    fixture(({ cli, root }) => {
+      const bare = "a".repeat(43);
+      for (const name of [bare, `fbt_${bare}`]) {
+        const response = cli(
+          "create",
+          "--name",
+          name,
+          "--kind",
+          "agent",
+          "--out",
+          "token",
+        );
+        expect((response.stdout + response.stderr).includes(name)).toBe(false);
+        expect(JSON.parse(response.stdout)).toMatchObject({
+          ok: false,
+          error: { code: "INPUT_INVALID" },
+        });
+        expect(existsSync(join(root, "token"))).toBe(false);
+      }
+      expect(JSON.parse(cli("list").stdout)).toMatchObject({
+        result: { tokens: [] },
+      });
+    }),
+  timeout,
+);
+
+test.skipIf(process.platform !== "linux")(
+  "Catalog call cannot substitute project context or echo malformed Board context",
+  () =>
+    fixture(({ create, cli, forge }) => {
+      const response = create("token");
+      expect(response.status).toBe(0);
+      const {
+        result: { id },
+      } = JSON.parse(response.stdout) as { result: { id: string } };
+      const call = (op: string, context: object, input: object) =>
+        forge([
+          "catalog",
+          "call",
+          "--input",
+          JSON.stringify({ op, context, input }),
+        ]);
+      const actor = { kind: "human", id: "local-cli" };
+      const project = { id: randomUUID() };
+      const revoked = call("board.token-revoke", { actor, project }, { id });
+      expect(JSON.parse(revoked.stdout)).toMatchObject({ ok: false });
+      expect(JSON.parse(cli("list").stdout)).toMatchObject({
+        result: { tokens: [{ id, revoked: false }] },
+      });
+      const malformed = call(
+        "board.token-create",
+        { actor: { ...actor, id: { leaked: `fbt_${"a".repeat(43)}` } } },
+        {},
+      );
+      expect(JSON.parse(malformed.stdout)).toMatchObject({ ok: false });
+    }),
+  timeout,
+);
+
+test.skipIf(process.platform !== "linux")(
+  "Board reports a committed token with a warning if closing device state fails",
+  () =>
+    fixture(({ forge, cli, root }) => {
+      const hook = join(root, "close.mjs");
+      const stateModule = pathToFileURL(resolve("dist/src/assembly/state.js"));
+      writeFileSync(
+        hook,
+        `import { LocalState } from ${JSON.stringify(stateModule.href)};
+const acquire = LocalState.prototype.acquire;
+LocalState.prototype.acquire = async function (write, ...args) {
+  const lease = await acquire.call(this, write, ...args);
+  return write ? {
+    ...lease,
+    async close() {
+      await lease.close();
+      throw new Error("Injected device close failure");
+    },
+  } : lease;
+};`,
+      );
+      const response = forge(
+        [
+          "board",
+          "token",
+          "create",
+          "--name",
+          "worker",
+          "--kind",
+          "agent",
+          "--out",
+          "token",
+        ],
+        ["--import", hook],
+      );
+      expect(JSON.parse(response.stdout)).toMatchObject({
+        ok: true,
+        warnings: [{ code: "BOARD_STATE_CLOSE_FAILED" }],
+      });
+      expect(existsSync(join(root, "token"))).toBe(true);
+      expect(JSON.parse(cli("list").stdout)).toMatchObject({
+        result: { tokens: [{ name: "worker" }] },
+      });
+    }),
+  timeout,
+);
+
+test.skipIf(process.platform !== "linux")(
+  "Board token list never repairs device database permissions",
+  () =>
+    fixture(({ create, cli, device }) => {
+      expect(create("token").status).toBe(0);
+      const database = join(device, "records.sqlite");
+      chmodSync(database, 0o640);
+      cli("list");
+      expect(statSync(database).mode & 0o7777).toBe(0o640);
     }),
   timeout,
 );

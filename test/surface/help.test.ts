@@ -290,3 +290,16 @@ for (const noun of ["first", "second"]) {
     expect(catalog.calls.map((call) => call.op)).toEqual([`${noun}.login`]);
   }, 30_000);
 }
+
+test("A positional label on board.token keeps its literal meaning", async () => {
+  const catalog = fakeCatalog([
+    candidate("board.token"),
+    candidate("board.token-list", { args: [] }),
+  ]);
+  const reply = await runCli(catalog, ["board", "token", "list"]);
+  expect(reply.envelope).toMatchObject({
+    ok: true,
+    op: "board.token",
+    result: { value: "list" },
+  });
+}, 5_000);

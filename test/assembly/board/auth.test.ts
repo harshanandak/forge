@@ -103,3 +103,29 @@ test.skipIf(process.platform !== "linux")(
     }),
   5_000,
 );
+
+test.skipIf(process.platform !== "linux")(
+  "Board authentication skips non-string stored hashes without breaking other tokens",
+  () =>
+    fixture((state) => {
+      const project = randomUUID();
+      const tokens = boardTokens(state, project, () => epoch);
+      let token = "";
+      const created = tokens.create("builder", "agent", writer, (bytes) => {
+        token = Buffer.from(bytes).toString("ascii");
+        return { release() {}, rollback() {} };
+      });
+      state.put(
+        namespace,
+        `token/${project}/${created.id}`,
+        {
+          ...created,
+          hash: [createHash("sha256").update(token).digest("hex")],
+        },
+        writer,
+        { expectRevision: 1 },
+      );
+      expect(tokens.authenticate(`Bearer ${token}`)).toBeUndefined();
+    }),
+  5_000,
+);
