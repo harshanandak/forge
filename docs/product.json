@@ -265,6 +265,303 @@
       "operations": [],
       "issue": "forge-1901",
       "evidence": { "targetRelease": "R2" }
+    },
+    {
+      "id": "forge.work",
+      "title": "Work, claims and lanes",
+      "summary": "Track issues, acquire and renew leases, and record delivery lane progress and attempt evidence.",
+      "status": "beta",
+      "docs": ["src/blocks/work/README.md"],
+      "operations": [
+        {
+          "blockId": "forge/work",
+          "declaredOp": "issue.create",
+          "cli": "forge issue create",
+          "mcp": { "exposure": "conditional", "name": "issue_create" }
+        },
+        {
+          "blockId": "forge/work",
+          "declaredOp": "issue.show",
+          "cli": "forge issue show",
+          "mcp": { "exposure": "conditional", "name": "issue_show" }
+        },
+        {
+          "blockId": "forge/work",
+          "declaredOp": "issue.list",
+          "cli": "forge issue list",
+          "mcp": { "exposure": "conditional", "name": "issue_list" }
+        },
+        {
+          "blockId": "forge/work",
+          "declaredOp": "issue.update",
+          "cli": "forge issue update",
+          "mcp": { "exposure": "conditional", "name": "issue_update" }
+        },
+        {
+          "blockId": "forge/work",
+          "declaredOp": "issue.comment",
+          "cli": "forge issue comment",
+          "mcp": { "exposure": "conditional", "name": "issue_comment" }
+        },
+        {
+          "blockId": "forge/work",
+          "declaredOp": "issue.claim",
+          "cli": "forge issue claim",
+          "mcp": { "exposure": "conditional", "name": "issue_claim" }
+        },
+        {
+          "blockId": "forge/work",
+          "declaredOp": "issue.renew",
+          "cli": "forge issue renew",
+          "mcp": { "exposure": "conditional", "name": "issue_renew" }
+        },
+        {
+          "blockId": "forge/work",
+          "declaredOp": "issue.release",
+          "cli": "forge issue release",
+          "mcp": { "exposure": "conditional", "name": "issue_release" }
+        },
+        {
+          "blockId": "forge/work",
+          "declaredOp": "issue.close",
+          "cli": "forge issue close",
+          "mcp": { "exposure": "conditional", "name": "issue_close" }
+        },
+        {
+          "blockId": "forge/work",
+          "declaredOp": "issue.board",
+          "cli": "forge issue board",
+          "mcp": { "exposure": "conditional", "name": "issue_board" }
+        },
+        {
+          "blockId": "forge/work",
+          "declaredOp": "issue.ready",
+          "cli": "forge issue ready",
+          "mcp": { "exposure": "conditional", "name": "issue_ready" }
+        },
+        {
+          "blockId": "forge/work",
+          "declaredOp": "issue.blocked",
+          "cli": "forge issue blocked",
+          "mcp": { "exposure": "conditional", "name": "issue_blocked" }
+        },
+        {
+          "blockId": "forge/work",
+          "declaredOp": "issue.stale",
+          "cli": "forge issue stale",
+          "mcp": { "exposure": "conditional", "name": "issue_stale" }
+        },
+        {
+          "blockId": "forge/work",
+          "declaredOp": "issue.call",
+          "cli": "forge issue call",
+          "mcp": { "exposure": "conditional", "name": "issue_call" }
+        },
+        {
+          "blockId": "forge/work",
+          "declaredOp": "issue.checkpoint",
+          "cli": "forge issue checkpoint",
+          "mcp": { "exposure": "conditional", "name": "issue_checkpoint" }
+        },
+        {
+          "blockId": "forge/work",
+          "declaredOp": "issue.resume",
+          "cli": "forge issue resume",
+          "mcp": { "exposure": "conditional", "name": "issue_resume" }
+        },
+        {
+          "blockId": "forge/work",
+          "declaredOp": "issue.comments",
+          "cli": "forge issue comments",
+          "mcp": { "exposure": "conditional", "name": "issue_comments" }
+        },
+        {
+          "blockId": "forge/work",
+          "declaredOp": "issue.events",
+          "cli": "forge issue events",
+          "mcp": { "exposure": "conditional", "name": "issue_events" }
+        },
+        {
+          "blockId": "forge/work",
+          "declaredOp": "issue.dep",
+          "cli": "forge issue dep",
+          "mcp": { "exposure": "conditional", "name": "issue_dep" }
+        },
+        {
+          "blockId": "forge/work",
+          "declaredOp": "issue.link",
+          "cli": "forge issue link",
+          "mcp": { "exposure": "conditional", "name": "issue_link" }
+        },
+        {
+          "blockId": "forge/work",
+          "declaredOp": "issue.links",
+          "cli": "forge issue links",
+          "mcp": { "exposure": "conditional", "name": "issue_links" }
+        },
+        {
+          "blockId": "forge/work",
+          "declaredOp": "issue.lint",
+          "cli": "forge issue lint",
+          "mcp": { "exposure": "conditional", "name": "issue_lint" }
+        },
+        {
+          "blockId": "forge/work",
+          "declaredOp": "issue.tree",
+          "cli": "forge issue tree",
+          "mcp": { "exposure": "conditional", "name": "issue_tree" }
+        },
+        {
+          "blockId": "forge/work",
+          "declaredOp": "lane.attempt",
+          "cli": "forge lane attempt",
+          "mcp": { "exposure": "conditional", "name": "lane_attempt" }
+        },
+        {
+          "blockId": "forge/work",
+          "declaredOp": "lane.start",
+          "cli": "forge lane start",
+          "mcp": { "exposure": "conditional", "name": "lane_start" }
+        },
+        {
+          "blockId": "forge/work",
+          "declaredOp": "lane.release",
+          "cli": "forge lane release",
+          "mcp": { "exposure": "conditional", "name": "lane_release" }
+        },
+        {
+          "blockId": "forge/work",
+          "declaredOp": "lane.close",
+          "cli": "forge lane close",
+          "mcp": { "exposure": "conditional", "name": "lane_close" }
+        },
+        {
+          "blockId": "forge/work",
+          "declaredOp": "lane.next",
+          "cli": "forge lane next",
+          "mcp": { "exposure": "conditional", "name": "lane_next" }
+        },
+        {
+          "blockId": "forge/work",
+          "declaredOp": "lane.evidence",
+          "cli": "forge lane evidence",
+          "mcp": { "exposure": "conditional", "name": "lane_evidence" }
+        },
+        {
+          "blockId": "forge/work",
+          "declaredOp": "lane.record",
+          "cli": "forge lane record",
+          "mcp": { "exposure": "conditional", "name": "lane_record" }
+        },
+        {
+          "blockId": "forge/work",
+          "declaredOp": "lane.control",
+          "cli": "forge lane control",
+          "mcp": { "exposure": "conditional", "name": "lane_control" }
+        },
+        {
+          "blockId": "forge/work",
+          "declaredOp": "lane.dispatch",
+          "cli": "forge lane dispatch",
+          "mcp": { "exposure": "conditional", "name": "lane_dispatch" }
+        },
+        {
+          "blockId": "forge/work",
+          "declaredOp": "lane.stop",
+          "cli": "forge lane stop",
+          "mcp": { "exposure": "conditional", "name": "lane_stop" }
+        },
+        {
+          "blockId": "forge/work",
+          "declaredOp": "lane.resume",
+          "cli": "forge lane resume",
+          "mcp": { "exposure": "conditional", "name": "lane_resume" }
+        },
+        {
+          "blockId": "forge/work",
+          "declaredOp": "lane.freeze",
+          "cli": "forge lane freeze",
+          "mcp": { "exposure": "conditional", "name": "lane_freeze" }
+        },
+        {
+          "blockId": "forge/work",
+          "declaredOp": "lane.unfreeze",
+          "cli": "forge lane unfreeze",
+          "mcp": { "exposure": "conditional", "name": "lane_unfreeze" }
+        },
+        {
+          "blockId": "forge/work",
+          "declaredOp": "lane.status",
+          "cli": "forge lane status",
+          "mcp": { "exposure": "conditional", "name": "lane_status" }
+        },
+        {
+          "blockId": "forge/work",
+          "declaredOp": "lane.show",
+          "cli": "forge lane show",
+          "mcp": { "exposure": "conditional", "name": "lane_show" }
+        },
+        {
+          "blockId": "forge/work",
+          "declaredOp": "issue.invite",
+          "cli": "forge issue invite",
+          "mcp": { "exposure": "conditional", "name": "issue_invite" }
+        },
+        {
+          "blockId": "forge/work",
+          "declaredOp": "issue.join",
+          "cli": "forge issue join",
+          "mcp": { "exposure": "conditional", "name": "issue_join" }
+        },
+        {
+          "blockId": "forge/work",
+          "declaredOp": "issue.leave",
+          "cli": "forge issue leave",
+          "mcp": { "exposure": "conditional", "name": "issue_leave" }
+        },
+        {
+          "blockId": "forge/work",
+          "declaredOp": "attempt.slots",
+          "cli": "forge attempt slots",
+          "mcp": { "exposure": "conditional", "name": "attempt_slots" }
+        },
+        {
+          "blockId": "forge/work",
+          "declaredOp": "attempt.reserve",
+          "cli": "forge attempt reserve",
+          "mcp": { "exposure": "conditional", "name": "attempt_reserve" }
+        },
+        {
+          "blockId": "forge/work",
+          "declaredOp": "attempt.release",
+          "cli": "forge attempt release",
+          "mcp": { "exposure": "conditional", "name": "attempt_release" }
+        },
+        {
+          "blockId": "forge/work",
+          "declaredOp": "attempt.evidence",
+          "cli": "forge attempt evidence",
+          "mcp": { "exposure": "conditional", "name": "attempt_evidence" }
+        },
+        {
+          "blockId": "forge/work",
+          "declaredOp": "attempt.select",
+          "cli": "forge attempt select",
+          "mcp": { "exposure": "conditional", "name": "attempt_select" }
+        },
+        {
+          "blockId": "forge/work",
+          "declaredOp": "attempt.note",
+          "cli": "forge attempt note",
+          "mcp": { "exposure": "conditional", "name": "attempt_note" }
+        }
+      ],
+      "evidence": {
+        "commit": "3d9270cb5c8a3e617d985832daa3b4cf4939bd9d",
+        "sourcePaths": ["src/blocks/work/entry.cts"],
+        "testPaths": ["test/blocks/work/lane-evidence.test.ts"],
+        "supportLimitation": "Local project storage is the release support boundary. Cloud-backed work remains outside it."
+      }
     }
   ],
   "release": {
