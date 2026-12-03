@@ -27,12 +27,18 @@ export class LocalD1 {
     };
   }
 
-  batch<T>(statements: Statement[]): Promise<{ results: T[] }[]> {
+  batch<T>(
+    statements: Statement[],
+  ): Promise<{ results: T[]; meta: { changes: number } }[]> {
     this.calls++;
     const results = this.sqlite.transaction(() =>
-      statements.map((statement) => ({
-        results: (statement as Statement & { execute(): T[] }).execute(),
-      })),
+      statements.map((statement) => {
+        const results = (statement as Statement & { execute(): T[] }).execute();
+        const meta = this.sqlite
+          .query<{ changes: number }, []>("SELECT changes() AS changes")
+          .get()!;
+        return { results, meta };
+      }),
     )();
     return Promise.resolve(results);
   }

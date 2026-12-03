@@ -11,7 +11,9 @@ export interface Statement {
 
 export interface Database {
   prepare(sql: string): Statement;
-  batch<T>(statements: Statement[]): Promise<{ results: T[] }[]>;
+  batch<T>(
+    statements: Statement[],
+  ): Promise<{ results: T[]; meta: { changes: number } }[]>;
 }
 
 export interface IngestEnv {
