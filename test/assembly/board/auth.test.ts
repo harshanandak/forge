@@ -36,7 +36,7 @@ test.skipIf(process.platform !== "linux")(
       let token = "";
       const created = tokens.create("builder", "agent", writer, (bytes) => {
         token = Buffer.from(bytes).toString("ascii");
-        return { release() {}, rollback() {} };
+        return { durability: "confirmed", release() {}, rollback() {} };
       });
       expect(/^fbt_[A-Za-z0-9_-]{43}$/.test(token)).toBe(true);
       expect(created.principal).toBe("forge:agent:builder");
@@ -113,7 +113,7 @@ test.skipIf(process.platform !== "linux")(
       let token = "";
       const created = tokens.create("builder", "agent", writer, (bytes) => {
         token = Buffer.from(bytes).toString("ascii");
-        return { release() {}, rollback() {} };
+        return { durability: "confirmed", release() {}, rollback() {} };
       });
       state.put(
         namespace,
@@ -175,7 +175,7 @@ test.skipIf(process.platform !== "linux")(
       let token = "";
       const created = tokens.create("builder", "agent", writer, (bytes) => {
         token = Buffer.from(bytes).toString("ascii");
-        return { release() {}, rollback() {} };
+        return { durability: "confirmed", release() {}, rollback() {} };
       });
       const id = "ffffffff-ffff-4fff-bfff-ffffffffffff";
       const key = `token/${project}/${id}`;
