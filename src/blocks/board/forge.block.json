@@ -12,6 +12,7 @@
       "output": "schemas/serve-output.json",
       "context": "stateless",
       "foregroundOnly": true,
+      "timeoutMs": 15000,
       "effects": ["external:network"],
       "idempotent": false,
       "callers": ["human"],
