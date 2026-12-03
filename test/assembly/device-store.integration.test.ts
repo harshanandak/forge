@@ -179,16 +179,21 @@ test.skipIf(posix)(
     try {
       mkdirSync(child);
       native.protect(child, `D:P(A;OICI;FA;;;${native.sid})`);
-      native.protect(f.work, `D:P(A;OICI;FA;;;${native.sid})(A;;FW;;;AU)`);
-      expect(f.invoke(add, device).result).toMatchObject({
-        ok: false,
-        error: {
-          code: "UNAVAILABLE",
-          retry: "never",
-          message: `Device record store refused an unsafe Windows ancestor: ${f.work}; Use a private local device directory outside Git work trees`,
-        },
-      });
-      expect(existsSync(missing)).toBe(false);
+      for (const rights of ["FW", "0x40", "0x100"]) {
+        native.protect(
+          f.work,
+          `D:P(A;OICI;FA;;;${native.sid})(A;;${rights};;;AU)`,
+        );
+        expect(f.invoke(add, device).result).toMatchObject({
+          ok: false,
+          error: {
+            code: "UNAVAILABLE",
+            retry: "never",
+            message: `Device record store refused an unsafe Windows ancestor: ${f.work}; Use a private local device directory outside Git work trees`,
+          },
+        });
+        expect(existsSync(missing)).toBe(false);
+      }
     } finally {
       f.close();
     }
