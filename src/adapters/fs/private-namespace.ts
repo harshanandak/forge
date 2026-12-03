@@ -9,8 +9,6 @@ const linuxFilesystem = {
   xfs: 0x58465342,
   btrfs: 0x9123683e,
   tmpfs: 0x01021994,
-  ramfs: 0x858458f6,
-  overlay: 0x794c7630,
 };
 const localPosixAclFilesystems = new Set(Object.values(linuxFilesystem));
 
@@ -72,12 +70,13 @@ export function admitPrivateParent(parent: string): PrivateParent {
     chain.push(child);
   }
   const owner = BigInt(uid);
+  const trustedAncestorOwners = new Set([owner, 0n]);
   try {
     for (const directory of chain.reverse()) {
       const info = inspect(directory);
       if (
         !info?.isDirectory() ||
-        (info.uid !== owner && info.uid !== 0n) ||
+        !trustedAncestorOwners.has(info.uid) ||
         ((info.mode & 0o022n) !== 0n && (info.mode & 0o1000n) === 0n) ||
         !localPosixAclFilesystems.has(fs.statfsSync(directory).type >>> 0)
       )
