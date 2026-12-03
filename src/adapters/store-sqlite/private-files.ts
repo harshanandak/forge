@@ -23,11 +23,6 @@ export interface PrivateFileGuard {
   directory(path: string, created?: boolean): void;
   file(path: string): void;
   holdDirectory?(path: string): () => void;
-  safeDeviceAncestor?(
-    path: string,
-    volumeRoot: boolean,
-    childExists: boolean,
-  ): boolean;
 }
 
 function accessEntries(descriptor: string): string[][] | undefined {
@@ -249,25 +244,6 @@ export function privateFileGuard(
     }),
     directory: (path, created) => verify(path, true, created),
     file: (path) => verify(path, false),
-    safeDeviceAncestor(path, volumeRoot, childExists) {
-      const folder = native.inspectDirectory?.(path);
-      try {
-        return safeDeviceAncestor(
-          folder
-            ? {
-                ...native,
-                owner: () => folder.owner,
-                read: () => folder.descriptor,
-              }
-            : native,
-          path,
-          volumeRoot,
-          childExists,
-        );
-      } finally {
-        folder?.close();
-      }
-    },
     ...(native.holdDirectory && {
       holdDirectory: native.holdDirectory.bind(native),
     }),

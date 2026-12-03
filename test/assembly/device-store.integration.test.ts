@@ -477,7 +477,12 @@ test.skipIf(posix)(
         folder.close();
       }
       const security = privateFileGuard(native);
-      expect(security.safeDeviceAncestor!(spaced, false, false)).toBe(true);
+      const checked = security.inspectDeviceDirectory!(spaced);
+      try {
+        expect(checked.safe(false, false)).toBe(true);
+      } finally {
+        checked.close();
+      }
     } finally {
       f.close();
     }
