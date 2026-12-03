@@ -505,7 +505,9 @@ function inspectExisting(
         return false;
       inspect(path, true);
       return true;
-    } catch {
+    } catch (error) {
+      if (error instanceof ForgeFailure || error instanceof NewerStoreError)
+        throw error;
       return false;
     }
   };

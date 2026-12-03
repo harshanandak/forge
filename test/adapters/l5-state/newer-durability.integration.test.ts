@@ -14,6 +14,46 @@ import {
   withRecoveryFence,
 } from "../../../src/adapters/store-sqlite/recovery.ts";
 import { StateOwner } from "../../../src/core/state/index.ts";
+import { NewerStoreError } from "../../../src/core/state/migrations.ts";
+import { ForgeFailure } from "../../../src/contract/failure.ts";
+
+test("read-only verification returns definitive refusals without retrying on a copy", async () => {
+  const root = mkdtempSync(join(tmpdir(), "forge-inspection-refusal-"));
+  try {
+    const store = createSqliteStore(root);
+    const options = { path: "state.sqlite", readOnly: false };
+    const seed = await store.open(options);
+    if (!seed.ok) throw new Error(seed.unavailable.reason);
+    try {
+      seed.handle.value.exec("CREATE TABLE records (id TEXT)");
+    } finally {
+      await seed.handle.close();
+    }
+    for (const refusal of [
+      new ForgeFailure({
+        code: "PROJECT_ID_CONFLICT",
+        message: "Fixture project identity conflict",
+        retry: "never",
+      }),
+      new NewerStoreError("012_state_retired", "013_fixture"),
+    ]) {
+      let calls = 0;
+      await expect(
+        store.open({
+          ...options,
+          verifyExisting(db) {
+            db.all("SELECT id FROM records");
+            calls++;
+            throw refusal;
+          },
+        }),
+      ).rejects.toBe(refusal);
+      expect(calls).toBe(1);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 30_000);
 
 test("newer ledgers and schema versions refuse initialization without writes", async () => {
   for (const future of ["999_future", "000_unknown", "schema"]) {
