@@ -7,6 +7,7 @@ import {
   test,
 } from "bun:test";
 import { PassThrough } from "node:stream";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import {
   readAttendedCode,
   typedConfirmation,
@@ -155,24 +156,28 @@ test.each(["caller cancellation", "expiry"])(
     );
     const [expire, delay] = schedule.mock.calls[0] ?? [];
     schedule.mockRestore();
-    let third: Promise<string | undefined> | undefined;
+    const enqueue = spyOn(Array.prototype, "push");
+    const third = readAttendedCode("Third prompt", "third");
+    const queue = enqueue.mock.contexts.find(
+      (context): context is Array<() => void> =>
+        Array.isArray(context) &&
+        context.length === 2 &&
+        context.every((entry) => typeof entry === "function"),
+    );
+    enqueue.mockRestore();
     try {
+      expect(queue).toHaveLength(2);
       if (reason === "expiry") {
         expect(delay).toBe(60_000);
         expire?.();
       } else {
         controller.abort();
       }
+      const remainingQueued = queue?.length;
 
       const pending = Symbol("still queued");
-      expect(
-        await Promise.race([
-          second,
-          new Promise((resolve) => setImmediate(() => resolve(pending))),
-        ]),
-      ).toBeUndefined();
+      expect(await Promise.race([second, nextTurn(pending)])).toBeUndefined();
 
-      third = readAttendedCode("Third prompt", "third");
       expect(input.listenerCount("data")).toBe(1);
       expect(written.map(String)).toEqual([
         'First prompt\nOwner confirmation: type "first" and press Enter: ',
@@ -186,9 +191,13 @@ test.each(["caller cancellation", "expiry"])(
       ]);
       input.write("third\n");
       expect(await third).toBe("third");
+      expect(remainingQueued).toBe(1);
     } finally {
       input.destroy();
-      await Promise.allSettled([first, second, third]);
+      await Promise.race([
+        Promise.allSettled([first, second, third]),
+        nextTurn(),
+      ]);
     }
   },
 );
