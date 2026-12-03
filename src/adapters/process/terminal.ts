@@ -16,8 +16,8 @@ export function discardTerminalInput(): boolean {
       return flush(handle(-10)) !== 0;
     }
     const flush = native.load(null).func("int tcflush(int fd, int selector)");
-    // TCIFLUSH differs between Linux and the BSDs, including macOS.
-    return flush(0, platform === "linux" ? 0 : 1) === 0;
+    const inputQueue = platform === "linux" ? 0 : 1;
+    return flush(0, inputQueue) === 0;
   } catch {
     return false;
   }
