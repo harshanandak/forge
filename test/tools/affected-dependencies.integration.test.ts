@@ -32,6 +32,7 @@ test("walks source, built aliases, literal dynamic imports and fixture reads", a
     "src/barrel.ts": 'export { value } from "#built-value";',
     "src/lazy.mts": 'export { value } from "@data/value";',
     "test/input.json": "{}",
+    "test/bun.test.ts": 'await Bun.file("test/input.json").text();',
     "test/direct.test.ts": [
       'import { readFileSync as read } from "node:fs";',
       'import { value } from "fixture/barrel";',
@@ -54,6 +55,7 @@ test("walks source, built aliases, literal dynamic imports and fixture reads", a
       "hub/test/indirect.test.ts",
       "src/barrel.ts",
       "src/lazy.mts",
+      "test/bun.test.ts",
       "test/direct.test.ts",
     ],
     unknownPaths: [],
@@ -382,6 +384,8 @@ test("flags reader value re-exports and ignores erased types", async () => {
   const graph = await inventoryDependencies(
     noConsumers,
     tree({
+      "src/default.ts":
+        'import { readFileSync as read } from "node:fs"; export default read;',
       "src/local.ts":
         'import { readFileSync as read } from "node:fs"; export { read as loadFixture };',
       "src/named.ts": 'export { readFileSync as readFixture } from "node:fs";',
@@ -391,10 +395,13 @@ test("flags reader value re-exports and ignores erased types", async () => {
         'import { readFileSync as read } from "node:fs"; export type { read }; export { type read }; export type * from "node:fs"; export { type readFileSync, constants } from "node:fs";',
       "test/local.ts":
         'import { loadFixture } from "../src/local.js"; loadFixture("fixtures/input.json");',
+      "test/default.ts":
+        'import load from "../src/default.js"; load("fixtures/input.json");',
     }),
   );
   expect(graph.uncertainties.map(({ file, reason }) => [file, reason])).toEqual(
     [
+      ["src/default.ts", "unsupported-loader"],
       ["src/local.ts", "unsupported-loader"],
       ["src/named.ts", "unsupported-loader"],
       ["src/namespace.ts", "unsupported-loader"],
@@ -402,6 +409,38 @@ test("flags reader value re-exports and ignores erased types", async () => {
     ],
   );
 }, 10_000);
+
+for (const [api, source] of [
+  [
+    "Bun.Glob",
+    'export const inputs = [...new Bun.Glob("fixtures/*.json").scanSync(".")];',
+  ],
+  [
+    "fs.readlinkSync",
+    'import { readlinkSync as readLink } from "node:fs"; readLink("fixtures/input.json");',
+  ],
+  [
+    "fs.promises.readlink",
+    'import { promises as fs } from "node:fs"; await fs.readlink("fixtures/input.json");',
+  ],
+  [
+    "CommonJS filesystem acquisition",
+    'const fs = require("node:fs"); fs.statfsSync("fixtures");',
+  ],
+] as const) {
+  test(`reports uncertainty for unmodelled ${api} discovery`, async () => {
+    const file = "test/discovery.ts";
+    const graph = await inventoryDependencies(
+      tree({ [file]: source, "fixtures/input.json": "{}" }),
+      tree({ [file]: source }),
+    );
+    expect(graph.consumersOf(["fixtures/input.json"]).unknownPaths).toEqual([]);
+    expect(graph.uncertainties).toEqual([
+      { tree: "base", file, reason: "unsupported-loader" },
+      { tree: "tested", file, reason: "unsupported-loader" },
+    ]);
+  }, 10_000);
+}
 
 test("scans repository names inherited by ordinary JavaScript objects", async () => {
   const target = "src/constructor/__proto__/toString.ts";
