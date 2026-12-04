@@ -1,4 +1,4 @@
-import { expect, spyOn, test } from "bun:test";
+import { expect, onTestFinished, spyOn, test } from "bun:test";
 import {
   existsSync,
   mkdtempSync,
@@ -98,7 +98,13 @@ async function project(
   use: (f: ReturnType<typeof fixture>, id: string) => Promise<void>,
 ) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "forge-delivery-")));
-  let commands: Project | undefined;
+  let opening: Promise<Project> | undefined;
+  let cleanup: Promise<void> | undefined;
+  const dispose = () =>
+    (cleanup ??= Promise.resolve(opening)
+      .then((commands) => commands?.dispose())
+      .finally(() => rmSync(dir, { recursive: true, force: true })));
+  onTestFinished(dispose);
   try {
     const { repo } = laneRepository(dir, brief, {
       ignore: ".forge/\n.worktrees/\n",
@@ -106,7 +112,7 @@ async function project(
       checkExit: 0,
     });
     pullFiles(dir);
-    commands = await laneCommands(dir, repo);
+    const commands = await (opening = laneCommands(dir, repo));
     const f = fixture(commands, repo, dir);
     f.commit(repo, "deleted");
     f.git(["push", "origin", "main"]);
@@ -121,11 +127,7 @@ async function project(
     await f.good("issue.claim", { id });
     await use(f, id);
   } finally {
-    try {
-      await commands?.dispose();
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
+    await dispose();
   }
 }
 
