@@ -619,7 +619,7 @@ function observedCli(
     grantChange,
   }: {
     failList?: boolean;
-    snapshot?: { sha: string; config: string };
+    snapshot?: { sha: string; config: string; ref?: string };
     now?: number;
     grantChange?: { id: string; regrant: boolean };
   } = {},
@@ -641,7 +641,7 @@ function observedCli(
       const snapshot = ${JSON.stringify(snapshot)};
       if (snapshot && args[0] === "--no-replace-objects") {
         const op = args[2];
-        const stdout = op === "rev-parse" && args.at(-1) === snapshot.sha + "^{commit}"
+        const stdout = op === "rev-parse" && args.at(-1) === (snapshot.ref ?? snapshot.sha) + "^{commit}"
           ? snapshot.sha + "\\n"
           : op === "ls-tree" && args.at(-1) === snapshot.sha
             ? "tracked\\0"
@@ -947,28 +947,60 @@ test("a failed holder read marks the successful claim incomplete", async () => {
 }, 30_000);
 
 test("advisory authority reads do not repeat prefix discovery per issue", async () => {
-  const started = performance.now();
-  const mark = (phase: string) =>
-    console.info(
-      `forge-2357 ${phase}: ${Math.round(performance.now() - started)}ms elapsed`,
-    );
   await project(async ({ good }, repo, root) => {
-    mark("fixture ready");
-    for (let i = 0; i < 64; i++) {
-      await good("issue.create", planned);
-      if ((i + 1) % 16 === 0) mark(`seeded ${i + 1} issues`);
+    await good("issue.create", planned);
+    const { LocalState } = (await import(
+      new URL("../../../dist/src/assembly/state.js", import.meta.url).href
+    )) as typeof import("../../../src/assembly/state.ts");
+    const state = new LocalState(join(repo, ".forge", "state.sqlite"));
+    try {
+      const owner = await state.open(true);
+      if (owner === undefined)
+        throw new Error("Issue fixture store unavailable");
+      const createdAt = new Date().toISOString();
+      owner.putMany(
+        "forge/work",
+        Array.from({ length: 63 }, (_, i) => {
+          const id = `work-${i + 2}`;
+          return {
+            key: `issue:${id}`,
+            expectRevision: 0,
+            value: {
+              ...planned,
+              id,
+              prefix: "sample",
+              status: "open",
+              labels: [],
+              dependsOn: [],
+              createdAt,
+            },
+          };
+        }),
+        { kind: "human", id: "local-cli" },
+      );
+    } finally {
+      await state.close();
     }
-    const { reply, calls } = observedCli(root, repo, [
-      "issue",
-      "claim",
-      "sample-64",
-    ]);
-    mark(`claim completed (${calls.length} process calls)`);
+    const ref = "refs/remotes/origin/HEAD";
+    const snapshot =
+      process.platform === "win32"
+        ? {
+            ref,
+            sha: laneGit(["rev-parse", ref], repo),
+            config: readFileSync(join(repo, ".forge/config.yaml"), "utf8"),
+          }
+        : undefined;
+    const { reply, calls } = observedCli(
+      root,
+      repo,
+      ["issue", "claim", "sample-64"],
+      snapshot === undefined ? {} : { snapshot },
+    );
     expect(reply.ok).toBe(true);
     expect(
       calls.filter((args) => args.includes("remote.origin.url")),
     ).toHaveLength(1);
     expect(calls.length).toBeLessThanOrEqual(65);
+    if (snapshot) expect(mapWarnings(reply)).toEqual([]);
   });
-  mark("fixture closed");
 }, 30_000);
