@@ -6,8 +6,10 @@ import {
 } from "../../contract/untrusted.ts";
 import type { ExtendedStateClient } from "../../ports/state.ts";
 import { record } from "../../surface/dispatch.ts";
+import { activeIds, activityEntries, activityOrder } from "./activity.ts";
 import { storeFailure } from "./channels.ts";
 import { boardError } from "./errors.ts";
+import { prepareMentions, type Mention } from "./mentions.ts";
 import type { BoardCaller, BoardRoute } from "./routes.ts";
 import {
   channelKey,
@@ -38,9 +40,9 @@ const noPost = boardError(404, "post_not_found", "Post not found.");
 const duplicate = boardError(409, "duplicate_id", "ID used in another thread.");
 const newer = boardError(409, "newer_message", "Newer message exists.");
 const unavailable = boardError(503, "unavailable", "Board store unavailable.");
-const answer = (message: Message, status = 200) => ({
+const answer = (message: Message, status = 200, mentions?: Mention[]) => ({
   status,
-  body: { message },
+  body: { message, ...(mentions?.length ? { mentions } : {}) },
 });
 
 function isRef(value: unknown): value is string {
@@ -130,6 +132,8 @@ const messageKey = (id: string) => `msg:${id.padStart(maxRef, "0")}`;
 const channelMessages = (key: string) => `by-channel:${key}:`;
 const channelMessageKey = (prefix: string, id: string) =>
   prefix + id.padStart(maxRef, "0");
+const threadReplies = (thread: string) => `reply:${thread}:`;
+const threadCount = (thread: string) => `reply-count:${thread}`;
 const eventKey = (id: string) => `ev:${id.padStart(maxRef, "0")}`;
 const postKey = (principal: string, id: string) =>
   `post:${createHash("sha256")
@@ -157,7 +161,10 @@ function getPost(
     throw new Error("Invalid Board client ID record.");
   const event = record(owner?.get(eventKey(entry.id))?.value);
   if (!event?.message) throw new Error("Missing Board post event.");
-  return event.message as Message;
+  return {
+    message: event.message as Message,
+    mentions: entry.mentions as Mention[] | undefined,
+  };
 }
 
 const entry = (key: string, value: unknown, expectRevision = 0) => ({
@@ -181,8 +188,9 @@ function write(
   const thread = parent?.re ?? parent?.id;
   const previous = input.id && getPost(owner, principal, input.id);
   if (previous)
-    return previous.channel === channel && previous.re === (thread ?? null)
-      ? answer(previous, 201)
+    return previous.message.channel === channel &&
+      previous.message.re === (thread ?? null)
+      ? answer(previous.message, 201, previous.mentions)
       : duplicate;
 
   const headKey = `head:${thread ?? ""}`;
@@ -197,8 +205,10 @@ function write(
   if (row && readChannel(key, row.value).path !== channel)
     throw new Error("Board channel key collision.");
   const replyTo = parent && parent.id !== thread ? parent.id : null;
+  const mention = prepareMentions(owner, caller, channel, input.text);
+  if (mention.text.length > limits.maxStringLength) return invalid;
   const message = newMessage(
-    input,
+    { ...input, text: mention.text },
     { id, channel, re: thread ?? null, replyTo },
     caller,
   );
@@ -210,13 +220,23 @@ function write(
     entry(key, row?.value ?? { path: channel }, row?.revision),
     entry(thread ? headKey : `head:${id}`, id, head?.revision),
     entry(eventKey(id), posted),
+    ...mention.entries,
+    ...activityEntries(owner, "*", id, head?.value as string | undefined),
+    ...activityEntries(owner, key, id, head?.value as string | undefined),
   ];
+  if (thread) {
+    const count = owner.get(threadCount(thread));
+    const replies = Number(count?.value ?? 0) + 1;
+    entries.push(entry(threadCount(thread), replies, count?.revision));
+    entries.push(entry(channelMessageKey(threadReplies(thread), id), id));
+  }
   if (input.id) {
     entries.push(
       entry(postKey(principal, input.id), {
         id,
         principal,
         clientId: input.id,
+        ...(mention.mentions.length ? { mentions: mention.mentions } : {}),
       }),
     );
   }
@@ -225,7 +245,7 @@ function write(
       row ? [{ key: row.key, expectRevision: row.revision }] : [],
     ),
   });
-  return answer(message, 201);
+  return answer(message, 201, mention.mentions);
 }
 
 async function post(
@@ -346,6 +366,126 @@ function readIndexedMessage(
   return message;
 }
 
+function readThread(
+  owner: ExtendedStateClient | undefined,
+  id: string,
+  after: string | null,
+  limit: number,
+  caller: BoardCaller,
+) {
+  const message = getMessage(owner, id);
+  const root = message && getMessage(owner, message.thread);
+  if (
+    !owner ||
+    !root ||
+    root.channel !== message?.channel ||
+    !caller.allows("read", root.channel)
+  )
+    return missing;
+  if (after !== null && getMessage(owner, after)?.thread !== root.id)
+    return invalid;
+  const { messages: replies } = listIndexedMessages(
+    owner,
+    threadReplies(root.id),
+    root.channel,
+    after,
+    limit,
+  );
+  return {
+    status: 200,
+    body: {
+      message: root,
+      replies,
+      cursor: replies.at(-1)?.id ?? after ?? root.id,
+      schedules: [],
+    },
+  };
+}
+
+function threadOptions(query: URLSearchParams, detail: boolean) {
+  const before = query.get("before");
+  if (
+    query.getAll("before").length > 1 ||
+    (before !== null && query.has("after"))
+  )
+    return invalid;
+  if (before !== null && !cursorPattern.test(before)) return invalidCursor;
+  const label = query.getAll("label").map((item) => item.split(/=(.*)/s, 2));
+  const page = new URLSearchParams(query);
+  page.delete("before");
+  page.delete("label");
+  const channel = page.get("channel");
+  if (
+    detail
+      ? before !== null || label.length || channel !== null
+      : label.length && channel === null
+  )
+    return invalid;
+  if (channel === null) page.set("channel", "board");
+  const options = messageListQuery(page);
+  if ("status" in options) return options;
+  return { ...options, channel, before, label };
+}
+
+function listThreads(
+  owner: ExtendedStateClient | undefined,
+  options: Exclude<ReturnType<typeof threadOptions>, { status: number }>,
+  caller: BoardCaller,
+) {
+  const { channel, after, before, limit, label } = options;
+  const threads: { message: Message; last: Message | null; replies: number }[] =
+    [];
+  const bound = after ?? before;
+  if (owner && (channel === null || caller.allows("read", channel))) {
+    for (const id of activeIds(
+      owner,
+      channel === null ? "*" : channelKey(channel),
+      bound === null ? null : activityOrder(BigInt(bound).toString()),
+      after === null,
+    )) {
+      const recent = getMessage(owner, id);
+      if (!recent) continue;
+      const root = getMessage(owner, recent.thread);
+      if (
+        !root ||
+        (channel ?? recent.channel) !== root.channel ||
+        !caller.allows("read", root.channel)
+      )
+        continue;
+      if (
+        !label.every(([key = "", allowed]) =>
+          [root, recent].some(
+            ({ labels }) =>
+              Object.hasOwn(labels, key) &&
+              (!allowed || allowed.split("|").includes(String(labels[key]))),
+          ),
+        )
+      )
+        continue;
+      threads.push({
+        message: root,
+        replies: Number(owner.get(threadCount(root.id))?.value ?? 0),
+        last: recent.re === null ? null : recent,
+      });
+      if (threads.length > limit) break;
+    }
+  }
+  const page = threads.slice(0, limit);
+  if (after === null) page.reverse();
+  const activity = (item?: (typeof page)[number]) =>
+    item?.last?.id ?? item?.message.id;
+  return {
+    threads: page,
+    cursor: activity(page.at(-1)) ?? after ?? "0",
+    older:
+      after === null
+        ? threads.length > limit
+          ? activity(page[0])
+          : null
+        : undefined,
+  };
+}
+
 export function messageRoutes(store: BoardStore): readonly BoardRoute[] {
   return [
     {
@@ -356,6 +496,19 @@ export function messageRoutes(store: BoardStore): readonly BoardRoute[] {
         return input
           ? post(store, input, caller, signal).catch(storeFailure)
           : invalid;
+      },
+    },
+    {
+      method: "GET",
+      path: /^\/threads$/,
+      handle({ query, signal }, caller) {
+        const options = threadOptions(query, false);
+        return "status" in options
+          ? options
+          : store(false, caller.actor, signal, (owner) => ({
+              status: 200,
+              body: listThreads(owner, options, caller),
+            })).catch(storeFailure);
       },
     },
     {
@@ -376,9 +529,8 @@ export function messageRoutes(store: BoardStore): readonly BoardRoute[] {
     {
       method: "GET",
       path: /^\/(?:messages|posts)\/[^/]+$/,
-      handle({ path, signal }, caller) {
+      handle({ path, query, signal }, caller) {
         const byClient = path.startsWith("/posts/");
-        const absent = byClient ? noPost : missing;
         let id: string;
         try {
           id = decodeURIComponent(path.slice(path.lastIndexOf("/") + 1));
@@ -386,14 +538,15 @@ export function messageRoutes(store: BoardStore): readonly BoardRoute[] {
           return invalid;
         }
         if (!isRef(id)) return invalid;
+        const page = byClient ? null : threadOptions(query, true);
+        if (page && "status" in page) return page;
         return store(false, caller.actor, signal, (owner) => {
-          const principal = caller.me.principal;
-          const message = byClient
-            ? getPost(owner, principal, id)
-            : getMessage(owner, id);
-          return message && caller.allows("read", message.channel)
-            ? answer(message)
-            : absent;
+          if (page)
+            return readThread(owner, id, page.after, page.limit, caller);
+          const post = getPost(owner, caller.me.principal, id);
+          return post && caller.allows("read", post.message.channel)
+            ? answer(post.message, 200, post.mentions)
+            : noPost;
         }).catch(storeFailure);
       },
     },
