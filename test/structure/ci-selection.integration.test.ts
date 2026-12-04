@@ -249,6 +249,10 @@ test("an owned source change narrows with the repository compiler config chain",
       "hub/tsconfig.json",
       '{"extends":"../tsconfig.json","compilerOptions":{"paths":{}}}',
     );
+    write(
+      "test/blocks/agent/tsconfig.json",
+      '{"extends":"../../../tsconfig.build.json"}',
+    );
     write(formerReader, 'import "@work-value";');
     const base = commit("seed repository compiler config chain");
     write(workValue, "export const value = 2;");
@@ -263,20 +267,27 @@ test("an owned source change narrows with the repository compiler config chain",
   });
 }, 10_000);
 
-test("an unchanged unresolvable compiler config prevents narrowing an owned source change", async () => {
-  await withRepo(async ({ write, commit, manifest }) => {
-    write("tsconfig.json", '{"extends":"./tsconfig.missing.json"}');
-    const base = commit("seed an unresolvable compiler config");
-    write(workValue, "export const value = 2;");
-    const result = await manifest(base, commit("change an owned work source"));
-    expect(result).toMatchObject({
-      linuxMode: "all",
-      linuxPacked: "all",
-      tests: fallbackTests,
+test.each(["./tsconfig.missing.json", "./tsconfig.json"])(
+  "an unchanged compiler config extending %s prevents narrowing",
+  async (parent) => {
+    await withRepo(async ({ write, commit, manifest }) => {
+      write("tsconfig.json", JSON.stringify({ extends: parent }));
+      const base = commit("seed an unresolvable compiler config");
+      write(workValue, "export const value = 2;");
+      const result = await manifest(
+        base,
+        commit("change an owned work source"),
+      );
+      expect(result).toMatchObject({
+        linuxMode: "all",
+        linuxPacked: "all",
+        tests: fallbackTests,
+      });
+      expect(result.reasons).toContain("dependency-inventory-uncertain");
     });
-    expect(result.reasons).toContain("dependency-inventory-uncertain");
-  });
-}, 10_000);
+  },
+  10_000,
+);
 
 const script = "templates/delivery/task.mjs";
 const childCaller = "test/blocks/accounts/child.test.ts";
