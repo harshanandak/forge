@@ -105,7 +105,7 @@ test("retirement_status_is_read_only_and_checks_ledger_coverage", async () => {
     forged.db.run("INSERT INTO state_retired VALUES (?,?,?)", [ns, 2, at]);
     const forgedWithCheckpointValue = read(forged.db);
 
-    unsupported.owner.put(`${ns}/other`, "key", true, actor, {
+    unsupported.owner.put("forge/other", "key", true, actor, {
       expectRevision: 0,
     });
     expect(unsupported.owner.compact(1, 0, 0)).toBe(1);
