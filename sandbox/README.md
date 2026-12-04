@@ -28,3 +28,19 @@ outside the homes.
 Set `repo.commit` to the full reviewed commit ID for an existing checkout.
 The seal refuses a different HEAD, local changes, untracked or ignored files,
 and index flags that can conceal edits.
+
+The account check uses the first launcher name in the manifest's absolute
+`launcher.bin` directory. The launcher must have a direct path outside the
+checkout and its Git metadata and be writable only by root or the seal operator.
+The seal checks the absolute path against the opened launcher and starts it
+through a Linux file descriptor. That pins the inode for native executables and
+for shell interpreters that read the descriptor. The Node shebang has
+path-level identity. Node resolves the path again to load the entry point and
+its relative imports, so root and the seal operator must keep the installation
+stable during the check.
+
+The account check uses a fresh private scratch directory under `/run` when
+the seal runs as root, and under the operator's `HOME` otherwise. The scratch
+parent must belong to the operator, be outside the checkout and its Git
+metadata, and have a direct path that other users cannot write to. The seal
+ignores inherited `TMPDIR` and removes its scratch directory after use.

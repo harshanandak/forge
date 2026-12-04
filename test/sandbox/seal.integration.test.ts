@@ -2,6 +2,7 @@ import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import {
   chmodSync,
   chownSync,
+  cpSync,
   existsSync,
   mkdirSync,
   readFileSync,
@@ -11,7 +12,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { cleanFixtures, fixture, marker, sandboxUrl } from "./fixture.ts";
 import { cloneFixture } from "./git-fixture.ts";
 
@@ -731,3 +732,240 @@ linux(
     expect(existsSync(invoked)).toBe(true);
   },
 );
+
+linux(
+  "seal runs the pinned launcher when its absolute path is replaced",
+  () => {
+    const box = cloneFixture();
+    const invoked = recordProbe(box);
+    const executable = join(box.bin, "forge");
+    const replacement = join(box.bin, "replacement");
+    const substituted = join(box.bin, "substituted");
+    writeFileSync(replacement, `#!/bin/sh\n: > '${substituted}'\nexit 1\n`, {
+      mode: 0o755,
+    });
+    const setup =
+      shim +
+      `import child from "node:child_process";
+    const spawn = child.spawnSync;
+    child.spawnSync = (name, args, options) => {
+      if (args[0] === "accounts" && args[1] === "check")
+        fs.renameSync(${JSON.stringify(replacement)}, ${JSON.stringify(executable)});
+      return spawn(name, args, options);
+    };
+    syncBuiltinESMExports();`;
+    expect(seal(box, {}, setup)).toEqual({
+      status: 0,
+      output: { ok: true, sealed: true },
+    });
+    expect(existsSync(invoked)).toBe(true);
+    expect(existsSync(substituted)).toBe(false);
+  },
+);
+
+linux(
+  "seal refuses a launcher selected from inside the reviewed checkout",
+  () => {
+    const box = cloneFixture();
+    const bin = join(box.repo, "bin");
+    mkdirSync(bin);
+    const invoked = join(box.dir, "checkout-launcher-invoked");
+    writeFileSync(
+      join(bin, "forge"),
+      `#!/bin/sh\n: > '${invoked}'\nprintf '%s\\n' '{"ok":false,"error":{"code":"ACCOUNT_UNBOUND"}}'\nexit 1\n`,
+      { mode: 0o755 },
+    );
+    box.git(box.repo, "add", "bin/forge");
+    box.git(
+      box.repo,
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.test",
+      "commit",
+      "-m",
+      "Add checkout-local launcher",
+    );
+    box.manifest.repo.commit = box.git(box.repo, "rev-parse", "HEAD");
+    writeFileSync(box.manifestPath, JSON.stringify(box.manifest));
+    recordProbe(box);
+    const env = { PATH: bin + ":" + box.env.PATH };
+    expect(seal(box, env).status).toBe(0);
+    expect(existsSync(invoked)).toBe(false);
+    box.manifest.launcher.bin = bin;
+    writeFileSync(box.manifestPath, JSON.stringify(box.manifest));
+    refusal(box, "guard:UNTRUSTED_LAUNCHER", "[launcher]", env);
+    expect(existsSync(invoked)).toBe(false);
+  },
+);
+
+test.skipIf(process.platform !== "linux" || process.getuid?.() === 0)(
+  "seal requires a non-root scratch parent owned by the seal operator",
+  () => {
+    const box = cloneFixture();
+    const invoked = recordProbe(box);
+    const setup =
+      shim +
+      `import {dirname} from "node:path";
+      const roots = new Set();
+      for (let p = ${JSON.stringify(box.home)}; !roots.has(p); p = dirname(p))
+        roots.add(p);
+      const lstat = fs.lstatSync;
+      fs.lstatSync = (p,...args) => {
+        const stat = lstat(p,...args);
+        if (roots.has(p)) stat.uid = 0;
+        return stat;
+      };
+      syncBuiltinESMExports();`;
+    refusal(box, "guard:UNTRUSTED_SCRATCH", "[launcher]", {}, setup);
+    expect(existsSync(invoked)).toBe(false);
+    expect(seal(box).status).toBe(0);
+    expect(existsSync(invoked)).toBe(true);
+  },
+);
+
+test.skipIf(process.platform !== "linux" || process.getuid?.() === 0)(
+  "seal refuses a scratch parent replaced after its initial inspection",
+  () => {
+    const box = cloneFixture();
+    const invoked = recordProbe(box);
+    const moved = join(box.dir, "original-home");
+    const created = join(box.dir, "scratch-created");
+    const setup =
+      shim +
+      `import child from "node:child_process";
+      let inspectedCheckout = false;
+      const spawn = child.spawnSync;
+      child.spawnSync = (name, args, options) => {
+        const result = spawn(name, args, options);
+        if (name === "git" && args.includes("status")) inspectedCheckout = true;
+        return result;
+      };
+      const lstat = fs.lstatSync;
+      fs.lstatSync = (path, ...args) => {
+        const entry = lstat(path, ...args);
+        if (inspectedCheckout && path === ${JSON.stringify(box.home)}) {
+          inspectedCheckout = false;
+          fs.renameSync(path, ${JSON.stringify(moved)});
+          fs.mkdirSync(path, { mode: 0o700 });
+        }
+        return entry;
+      };
+      const mkdtemp = fs.mkdtempSync;
+      fs.mkdtempSync = (...args) => {
+        const directory = mkdtemp(...args);
+        fs.writeFileSync(${JSON.stringify(created)}, directory);
+        return directory;
+      };
+      syncBuiltinESMExports();`;
+    refusal(box, "guard:UNTRUSTED_SCRATCH", "[launcher]", {}, setup);
+    expect(existsSync(moved)).toBe(true);
+    expect(existsSync(created)).toBe(false);
+    expect(existsSync(invoked)).toBe(false);
+    expect(readdirSync(box.home)).toEqual([]);
+  },
+);
+
+test.skipIf(process.platform !== "linux" || process.getuid?.() === 0)(
+  "seal refuses and preserves a scratch directory replaced during the probe",
+  () => {
+    const box = cloneFixture();
+    const scratchPath = join(box.dir, "scratch-path");
+    const invoked = recordProbe(
+      box,
+      `printf '%s' "$TMPDIR" > '${scratchPath}'
+mv "$TMPDIR" "$TMPDIR.original"
+mkdir "$TMPDIR"
+printf '%s' '${marker}' > "$TMPDIR/replacement"`,
+    );
+    refusal(box, "guard:UNTRUSTED_SCRATCH", "[launcher]");
+    expect(existsSync(invoked)).toBe(true);
+    const scratch = readFileSync(scratchPath, "utf8");
+    expect(readFileSync(join(scratch, "replacement"), "utf8")).toBe(marker);
+  },
+);
+
+for (const layout of ["separate", "linked"] as const)
+  linux(
+    `seal refuses a launcher in ${layout} Git metadata outside the checkout`,
+    () => {
+      const box = cloneFixture();
+      let metadata = box.common;
+      if (layout === "separate") {
+        metadata = join(box.dir, "metadata");
+        renameSync(box.common, metadata);
+        writeFileSync(box.common, "gitdir: " + metadata + "\n");
+      } else {
+        const linked = join(box.dir, "linked");
+        box.git(box.repo, "worktree", "add", "--detach", linked);
+        box.manifest.repo.dir = linked;
+      }
+      const invoked = recordProbe(box);
+      const bin = join(metadata, "bin");
+      mkdirSync(bin);
+      renameSync(join(box.bin, "forge"), join(bin, "forge"));
+      box.manifest.launcher.bin = bin;
+      writeFileSync(box.manifestPath, JSON.stringify(box.manifest));
+      refusal(box, "guard:UNTRUSTED_LAUNCHER", "[launcher]");
+      expect(existsSync(invoked)).toBe(false);
+    },
+  );
+
+linux(
+  "seal refuses a launcher descriptor pointing at another absolute path",
+  () => {
+    const box = cloneFixture();
+    const invoked = recordProbe(box);
+    recordProbe(box, "", "other-forge");
+    const setup =
+      shim +
+      `const open = fs.openSync;
+    fs.openSync = (path, ...args) => open(
+      path === ${JSON.stringify(join(box.bin, "forge"))}
+        ? ${JSON.stringify(join(box.bin, "other-forge"))} : path,
+      ...args,
+    );
+    syncBuiltinESMExports();`;
+    refusal(box, "guard:UNTRUSTED_LAUNCHER", "[launcher]", {}, setup);
+    expect(existsSync(invoked)).toBe(false);
+  },
+);
+
+linux("seal runs the built Node shebang launcher directly", () => {
+  const box = cloneFixture();
+  const dist = dirname(dirname(launcher));
+  const install = join(box.dir, "installed");
+  cpSync(dist, join(install, "dist"), { recursive: true });
+  cpSync(join(dirname(dist), "package.json"), join(install, "package.json"));
+  symlinkSync(
+    join(dirname(dist), "node_modules"),
+    join(install, "node_modules"),
+  );
+  box.manifest.launcher.bin = join(install, "dist", "bin");
+  box.manifest.launcher.names = ["forge.js"];
+  chmodSync(join(box.manifest.launcher.bin, "forge.js"), 0o755);
+  writeFileSync(box.manifestPath, JSON.stringify(box.manifest));
+  const diagnostic = join(box.dir, "launcher-diagnostic");
+  const setup =
+    shim +
+    `import child from "node:child_process";
+    const spawn = child.spawnSync;
+    child.spawnSync = (path, args, options) => {
+      const accountCheck = args[0] === "accounts" && args[1] === "check";
+      if (accountCheck)
+        options.env.PATH = ${JSON.stringify(dirname(box.node) + ":")} + options.env.PATH;
+      const result = spawn(path, args, options);
+      if (accountCheck)
+        fs.writeFileSync(${JSON.stringify(diagnostic)}, result.stderr ?? "");
+      return result;
+    };
+    syncBuiltinESMExports();`;
+  const result = seal(box, {}, setup);
+  expect(
+    result,
+    existsSync(diagnostic) ? readFileSync(diagnostic, "utf8") : "",
+  ).toEqual({
+    status: 0,
+    output: { ok: true, sealed: true },
+  });
+});

@@ -10,13 +10,18 @@ export const systemEnvironment = Object.freeze({
   GIT_NO_REPLACE_OBJECTS: "1",
   GIT_TERMINAL_PROMPT: "0",
 });
-export function command(executable, args, options = {}) {
+export function command(executable, args, options = {}, inherited = []) {
   return spawnSync(executable, args, {
     encoding: "utf8",
     env: systemEnvironment,
     ...options,
     maxBuffer: limit,
     timeout: 30_000,
-    stdio: [options.input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
+    stdio: [
+      options.input === undefined ? "ignore" : "pipe",
+      "pipe",
+      "pipe",
+      ...inherited,
+    ],
   });
 }
