@@ -34,7 +34,7 @@ const scripts = (
 const unit = "test/cloud/v3-capacity-admission.test.ts";
 const unusual = `test/argv ;$[marker]${process.platform === "win32" ? "" : "\nnext"}.integration.test.ts`;
 const serial = "test/adapters/process/windows-spawn-speed.integration.test.ts";
-const orphan = "test/moved/windows-spawn-speed.integration.test.ts";
+const movedSerial = "test/moved/windows-spawn-speed.integration.test.ts";
 const acl = "hub/test/core/windows-security.test.ts";
 const omitted = "test/omitted.test.ts";
 const provider = "src/blocks/provider/value.ts";
@@ -57,6 +57,7 @@ function checkoutWriter(work: string) {
 function createSeed(serialPath: string) {
   const work = mkdtempSync(join(tmpdir(), "forge-affected-runner-seed-"));
   const write = checkoutWriter(work);
+
   const git = (...args: string[]) =>
     execFileSync("git", args, {
       cwd: work,
@@ -118,14 +119,20 @@ ${imports}test("fixture", () => {
   }
 }
 
-const seeds = new Map<string, ReturnType<typeof createSeed>>();
+let normalSeed: ReturnType<typeof createSeed>;
+let movedSerialSeed: ReturnType<typeof createSeed>;
+
 beforeAll(() => {
-  seeds.set(serial, createSeed(serial));
-  seeds.set(orphan, createSeed(orphan));
+  normalSeed = createSeed(serial);
 }, 30_000);
+
+beforeAll(() => {
+  movedSerialSeed = createSeed(movedSerial);
+}, 30_000);
+
 afterAll(() => {
-  for (const { work } of seeds.values()) {
-    rmSync(work, { recursive: true, force: true });
+  for (const seed of [normalSeed, movedSerialSeed]) {
+    if (seed) rmSync(seed.work, { recursive: true, force: true });
   }
 });
 
@@ -140,10 +147,10 @@ async function withCheckout(
     ) => SpawnSyncReturns<string>;
     write: (path: string, content: string | Buffer) => void;
   }) => void | Promise<void>,
-  serialPath = serial,
+  serialPath: typeof serial | typeof movedSerial = serial,
 ) {
+  const seed = serialPath === serial ? normalSeed : movedSerialSeed;
   const work = mkdtempSync(join(tmpdir(), "forge-affected-runner-"));
-  const write = checkoutWriter(work);
   function run(suite = "test:unit", shard = "1/1", ...args: string[]) {
     return spawnSync(process.execPath, [runner, suite, shard, ...args], {
       cwd: work,
@@ -154,9 +161,13 @@ async function withCheckout(
     });
   }
   try {
-    const seed = seeds.get(serialPath)!;
     cpSync(seed.work, work, { recursive: true });
-    await check({ work, manifest: structuredClone(seed.manifest), run, write });
+    await check({
+      work,
+      manifest: structuredClone(seed.manifest),
+      run,
+      write: checkoutWriter(work),
+    });
   } finally {
     rmSync(work, { recursive: true, force: true });
   }
@@ -412,6 +423,7 @@ test.skipIf(process.platform !== "linux")(
 test.each(["affected", "all"] as const)(
   "%s manifest rejects a moved serial test with no matching phase",
   async (linuxMode) => {
+    const orphan = movedSerial;
     await withCheckout(({ manifest, run, write }) => {
       write(
         "selection.json",
