@@ -207,6 +207,7 @@ test(
           "not_implemented",
           [
             "/actors",
+            "/threads",
             "/messages/example/sync",
             "/links",
             "/inbox/example",
@@ -890,56 +891,6 @@ test(
         ).toMatchObject({
           status: 200,
           body: { message: { text } },
-        });
-      },
-      [],
-      "SIGTERM",
-      keepBoardState,
-    ),
-  timeout,
-);
-
-test(
-  "Board lists thread summaries by latest activity and pages back",
-  () =>
-    withBoard(
-      async (origin, { token }) => {
-        for (const target of [
-          { channel: "ops", labels: { state: "open" } },
-          { channel: "ops" },
-          { re: "1" },
-          { channel: "ops" },
-        ])
-          expect(
-            (await postMessage(origin, token, { ...target, text: "posted" }))
-              .status,
-          ).toBe(201);
-        const list = (query: string) =>
-          wire(origin, "/threads?channel=ops&" + query, boardHeaders(token));
-        expect(await list("label=state%3Dopen")).toMatchObject({
-          status: 200,
-          body: {
-            threads: [{ message: { id: "1" }, replies: 1, last: { id: "3" } }],
-            older: null,
-          },
-        });
-        expect(await list("limit=2")).toMatchObject({
-          status: 200,
-          body: {
-            threads: [{ message: { id: "1" } }, { message: { id: "4" } }],
-            older: "3",
-          },
-        });
-        expect(await list("before=3&limit=2")).toMatchObject({
-          status: 200,
-          body: {
-            threads: [{ message: { id: "2" }, replies: 0, last: null }],
-            older: null,
-          },
-        });
-        expect(await list("before=3&after=0")).toMatchObject({
-          status: 400,
-          body: { error: { code: "invalid_request" } },
         });
       },
       [],
