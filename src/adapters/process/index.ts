@@ -19,6 +19,12 @@ import { runProcess } from "./run.ts";
 import { createProcessHandoff } from "./handoff.ts";
 
 export { type ProcessErrorCode, ProcessSpawnError } from "./errors.ts";
+export { envValue } from "./env.ts";
+export { createProcessHandoff } from "./handoff.ts";
+export {
+  prepareReportSenderCommand,
+  type ReportSenderCommand,
+} from "./report-sender-launch.ts";
 export type { FileProbe } from "./resolve.ts";
 export {
   outsideRepository,

@@ -4,7 +4,9 @@ import { StateOwner } from "../core/state/index.ts";
 import { assertStoreSchema } from "../core/state/migrations.ts";
 import {
   createSqliteStore,
+  holdPrivateDeviceRoot,
   openDeviceRecordStore,
+  type PrivateDeviceRoot,
 } from "../adapters/store-sqlite/index.ts";
 import type { AuthorityLock } from "../adapters/store-sqlite/authority-lock.ts";
 import { resolveIn } from "../adapters/fs/index.ts";
@@ -48,6 +50,10 @@ function deviceStoreSecurity(
   return (deviceSecurity ??= privateFileGuard(windowsPrivateFiles(), {
     requireOwner: "device",
   }));
+}
+
+export function openPrivateDeviceRoot(path: string): PrivateDeviceRoot {
+  return holdPrivateDeviceRoot(path, deviceStoreSecurity(true));
 }
 const sqliteStore: StorePort = {
   open(options) {
