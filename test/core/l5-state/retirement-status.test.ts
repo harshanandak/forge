@@ -18,6 +18,10 @@ test("retirement_status_is_read_only_and_checks_ledger_coverage", async () => {
     const read = (source: SqlDatabase) => {
       const queries: string[] = [];
       const writes: string[] = [];
+      const rejectWrite = (operation: string): never => {
+        writes.push(operation);
+        throw new Error("Retirement status attempted a write");
+      };
       const observed = new StateOwner(
         {
           get(sql: string, params?: readonly SqlValue[]) {
@@ -28,18 +32,9 @@ test("retirement_status_is_read_only_and_checks_ledger_coverage", async () => {
             queries.push(sql);
             return source.all(sql, params);
           },
-          exec(sql: string) {
-            writes.push(sql);
-            source.exec(sql);
-          },
-          run(sql: string, params?: readonly SqlValue[]) {
-            writes.push(sql);
-            return source.run(sql, params);
-          },
-          transaction<T>(body: () => T) {
-            writes.push("transaction");
-            return source.transaction(body);
-          },
+          exec: rejectWrite,
+          run: rejectWrite,
+          transaction: () => rejectWrite("transaction"),
         },
         { now: () => 9000 },
       );
@@ -49,7 +44,7 @@ test("retirement_status_is_read_only_and_checks_ledger_coverage", async () => {
       expect(writes).toEqual([]);
       for (const query of queries) {
         expect(query).toMatch(/^\s*SELECT\b/i);
-        expect(query).not.toMatch(/\bSELECT\s+(?:\w+\.)?\*/i);
+        expect(query).not.toContain("*");
         const payloadColumns =
           query.match(/\b(?:\w+\.)?(?:body|fingerprint|result)\b/gi) ?? [];
         for (const column of payloadColumns) {
