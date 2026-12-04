@@ -9,11 +9,13 @@ setDefaultTimeout(5_000);
 test("retirement_status_is_read_only_and_checks_ledger_coverage", async () => {
   const { db, owner, close } = await fixture();
   const forged = await fixture();
+  const lookalike = await fixture();
   const unsupported = await fixture();
   const uninitialized = await fixture();
   try {
     owner.initialize();
     forged.owner.initialize();
+    lookalike.owner.initialize();
     unsupported.owner.initialize();
     const read = (source: SqlDatabase) => {
       const queries: string[] = [];
@@ -91,14 +93,23 @@ test("retirement_status_is_read_only_and_checks_ledger_coverage", async () => {
     );
     const badTime = read(db);
 
-    forged.owner.put(ns, "key", "checkpoint payload", actor, {
-      expectRevision: 0,
-    });
-    expect(forged.owner.compact(1, 0, 0)).toBe(1);
-    const compactedLive = read(forged.db);
-    forged.owner.delete(ns, "key", actor, { expectRevision: 1 });
-    forged.db.run("INSERT INTO state_retired VALUES (?,?,?)", [ns, 2, at]);
-    const forgedWithCheckpointValue = read(forged.db);
+    const forgeCheckpointLedger = (
+      source: Awaited<ReturnType<typeof fixture>>,
+      value: string,
+    ) => {
+      source.owner.put(ns, "key", value, actor, { expectRevision: 0 });
+      expect(source.owner.compact(1, 0, 0)).toBe(1);
+      const compactedLive = read(source.db);
+      source.owner.delete(ns, "key", actor, { expectRevision: 1 });
+      source.db.run("INSERT INTO state_retired VALUES (?,?,?)", [ns, 2, at]);
+      return { compactedLive, status: read(source.db) };
+    };
+    const { compactedLive, status: forgedWithCheckpointValue } =
+      forgeCheckpointLedger(forged, "checkpoint payload");
+    const { status: forgedWithCheckpointString } = forgeCheckpointLedger(
+      lookalike,
+      '{"retired":true}',
+    );
 
     unsupported.owner.put("forge/other", "key", true, actor, {
       expectRevision: 0,
@@ -177,6 +188,12 @@ test("retirement_status_is_read_only_and_checks_ledger_coverage", async () => {
       throughSequence: 2,
       at,
     });
+    expect(forgedWithCheckpointString).toMatchObject({
+      status: "invalid",
+      watermark: 2,
+      throughSequence: 2,
+      at,
+    });
     expect(uncovered).toMatchObject({
       status: "invalid",
       watermark: 2,
@@ -204,6 +221,7 @@ test("retirement_status_is_read_only_and_checks_ledger_coverage", async () => {
   } finally {
     await uninitialized.close();
     await unsupported.close();
+    await lookalike.close();
     await forged.close();
     await close();
   }
