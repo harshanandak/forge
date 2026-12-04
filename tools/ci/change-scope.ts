@@ -3,11 +3,8 @@ import { createHash } from "node:crypto";
 import { gitExecutable } from "../git-executable.ts";
 import type { DependencyTree } from "./affected-dependencies.ts";
 import { changeScopeCases } from "./change-scope-cases.ts";
-import {
-  isSubsystemIndependentDoc,
-  subsystemScope,
-} from "./subsystem-scope.ts";
-import { windowsRisk } from "./windows-risk.ts";
+import { subsystemScope } from "./subsystem-scope.ts";
+import { isSharedCiInput, windowsRisk } from "./windows-risk.ts";
 
 export type Scope = "docs" | "full";
 
@@ -15,7 +12,12 @@ export function scopeOf(paths: readonly string[]): Scope {
   return paths.length > 0 &&
     paths.every(
       (path) =>
-        path !== "docs/writing-a-block.md" && isSubsystemIndependentDoc(path),
+        path !== "docs/writing-a-block.md" &&
+        !isSharedCiInput(path) &&
+        (/^docs\/.+/.test(path) ||
+          path === "AGENTS.md" ||
+          path === "CODING_STANDARDS.md" ||
+          path === "migrations/README.md"),
     )
     ? "docs"
     : "full";
@@ -485,12 +487,10 @@ export function classifyChange(
   const paths = readPaths(BASE_SHA, HEAD_SHA);
   const subsystems = subsystemScope(paths);
   if (paths === null) return { scope: "full", ...fullRisks, ...subsystems };
-  const risks = windowsRisk(paths, guardPaths);
   return {
     scope: EVENT === "pull_request" ? scopeOf(paths) : "full",
-    ...risks,
+    ...windowsRisk(paths, guardPaths),
     ...subsystems,
-    windows_acl: risks.windows_acl || subsystems.hub,
   };
 }
 

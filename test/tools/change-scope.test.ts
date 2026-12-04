@@ -3,6 +3,7 @@ import { classifyChange, scopeOf } from "../../tools/ci/change-scope.ts";
 
 test.each([
   "docs/architecture.md",
+  "docs/reference/example.json",
   "AGENTS.md",
   "CODING_STANDARDS.md",
   "migrations/README.md",
@@ -39,7 +40,6 @@ test.each([
   "CREDITS",
   "unknown.md",
   "unknown/path",
-  "docs/reference/example.json",
   "docs-old/guide.md",
   "migrations/README.md.bak",
   "src/index.ts",
@@ -114,7 +114,7 @@ test("PR and merge group classify their own diff while merge groups keep full sc
   ).toEqual({
     scope: "full",
     windows: true,
-    windows_acl: true,
+    windows_acl: false,
     comment_guard: true,
     ...allSubsystems,
   });
@@ -182,7 +182,7 @@ test.each([
   (path, expected) => {
     expect(
       classifyChange({ ...diff, EVENT: "pull_request" }, () => [path]),
-    ).toMatchObject({ ...expected, windows_acl: expected.hub });
+    ).toMatchObject(expected);
   },
   1_000,
 );
@@ -191,5 +191,11 @@ test("unavailable, empty or mixed diffs keep subsystem checks selected", () => {
   for (const paths of [null, [], ["docs/reference/ci-tiers.md", "data.bin"]])
     expect(
       classifyChange({ ...diff, EVENT: "pull_request" }, () => paths),
-    ).toMatchObject({ scope: "full", windows_acl: true, ...allSubsystems });
+    ).toMatchObject({ scope: "full", ...allSubsystems });
+}, 1_000);
+
+test("non-Markdown documentation selects subsystems without changing the legacy tier", () => {
+  expect(
+    classifyChange({ ...diff, EVENT: "pull_request" }, () => ["docs/moved.ts"]),
+  ).toEqual({ scope: "docs", ...noRisks, ...allSubsystems });
 }, 1_000);

@@ -20,7 +20,7 @@ const documentation = new Set([
 ]);
 const subsystemName = /(?:^|[./ _-])(?:cloud|hub|team)(?:$|[./ _-])/i;
 
-export function isSubsystemIndependentDoc(path: string): boolean {
+function isSubsystemIndependentDoc(path: string): boolean {
   return (
     (documentation.has(path) || /^docs\/.+\.md$/.test(path)) &&
     !subsystemName.test(path)
