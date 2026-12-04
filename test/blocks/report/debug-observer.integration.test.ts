@@ -219,7 +219,10 @@ test("R5 retries a transient snapshot read failure at the same revision", async 
   );
   const url = new URL("core/state/index.js", sourceRoot);
   const { StateOwner } = (await import(url.href)) as typeof State;
-  const getBounded = StateOwner.prototype.getBounded;
+  const getBounded: typeof StateOwner.prototype.getBounded = Reflect.get(
+    StateOwner.prototype,
+    "getBounded",
+  );
   await f.withAssembly(
     async ({ cli }) => {
       let failed = false;
