@@ -20,7 +20,14 @@ type Step = {
   env?: Record<string, string>;
   id?: string;
   uses?: string;
-  with?: { ref?: string; name?: string; path?: string; repository?: string };
+  with?: {
+    ref?: string;
+    name?: string;
+    path?: string;
+    repository?: string;
+    "artifact-ids"?: string;
+    "if-no-files-found"?: string;
+  };
 };
 type RunDefaults = { run?: { shell?: string } };
 type Job = {
@@ -237,12 +244,21 @@ test("Changes preserves the diff, outputs and setup steps", () => {
     windows: "${{ steps.diff.outputs.windows }}",
     windows_acl: "${{ steps.diff.outputs.windows_acl }}",
     comment_guard: "${{ steps.diff.outputs.comment_guard }}",
+    source_manifest: "${{ steps.upload-source-manifest.outputs.artifact-id }}",
     started: "${{ steps.start.outputs.at }}",
     tier: "${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && (github.event.pull_request.draft && 'quick' || 'merge') || 'full' }}",
   });
   assert.deepEqual(
     changes.steps.map((step) => step.id ?? step.uses?.split("@")[0]),
-    ["start", "actions/checkout", "oven-sh/setup-bun", "diff"],
+    [
+      "start",
+      "actions/checkout",
+      "oven-sh/setup-bun",
+      "diff",
+      "manifest-cache",
+      "source-manifest",
+      "upload-source-manifest",
+    ],
   );
   assert.deepEqual(changes.steps[1]?.with, { "fetch-depth": 0 });
   assert.equal(
@@ -421,7 +437,12 @@ test("CI restores Bun's package cache before each job's first install", () => {
           step.uses === "./.workflow-actions/.github/actions/bun-cache",
       );
     assert.ok(cache, `${id} must restore the Bun cache before installing`);
-    assert.equal(cache.if, undefined, `${id} must cache on every runner`);
+    if (cache.if !== undefined)
+      assert.equal(
+        cache.if,
+        job.steps[install]?.if,
+        `${id} cache and install conditions`,
+      );
   }
 }, 1_000);
 
@@ -485,6 +506,7 @@ test("Heavy jobs wait for Changes and skip Quick", () => {
     "comment-guard": "needs.changes.outputs.comment_guard == 'true'",
     "hub-windows-acl": "needs.changes.outputs.windows_acl == 'true'",
     verify: fullScope,
+    "verify-pr": `github.event_name == 'pull_request' && ${fullScope}`,
     "verify-windows": `${fullScope} && needs.changes.outputs.windows == 'true'`,
   })) {
     assert.deepEqual(
@@ -514,6 +536,53 @@ test("Heavy jobs wait for Changes and skip Quick", () => {
       ]),
     ),
   );
+}, 1_000);
+
+test("additive PR verification transfers one manifest to both Linux shards without Pack", () => {
+  const steps = jobs.changes!.steps;
+  const producer = steps.find((step) => step.id === "source-manifest");
+  const upload = steps.find((step) => step.id === "upload-source-manifest");
+  const condition =
+    "github.event_name == 'pull_request' && !github.event.pull_request.draft && steps.diff.outputs.scope == 'full'";
+  assert.equal(producer?.if, condition);
+  assert.equal(upload?.if, condition);
+  assert.equal(
+    producer?.env?.BASE_SHA,
+    "${{ github.event.pull_request.base.sha }}",
+  );
+  assert.equal(
+    producer?.env?.HEAD_SHA,
+    "${{ github.event.pull_request.head.sha }}",
+  );
+  assert.match(producer?.run ?? "", /testedSha: CI_BUILD_SHA/);
+  assert.match(producer?.run ?? "", /selectAffected: true/);
+  assert.equal(
+    upload?.with?.path,
+    "${{ runner.temp }}/pr-source-manifest.json",
+  );
+  assert.equal(upload?.with?.["if-no-files-found"], "error");
+
+  const preview = jobs["verify-pr"]!;
+  assert.equal(preview.needs, "changes");
+  assert.deepEqual(
+    preview.strategy?.matrix.include,
+    ["1/2", "2/2"].map((shard) => ({
+      os: "ubuntu-latest",
+      node: "24",
+      suite: "tests",
+      shard,
+    })),
+  );
+  assert.deepEqual(preview.steps, jobs.verify!.steps);
+  const download = preview.steps.find(
+    (step) => step.name === "Download PR source manifest",
+  );
+  assert.equal(download?.if, "github.job == 'verify-pr'");
+  assert.equal(
+    download?.with?.["artifact-ids"],
+    "${{ needs.changes.outputs.source_manifest }}",
+  );
+  assert.equal(download?.with?.path, "${{ runner.temp }}/pr-source-selection");
 }, 1_000);
 
 test("CI pins the exact verification matrices and their event policy", () => {
@@ -572,7 +641,7 @@ test("CI pins the exact verification matrices and their event policy", () => {
 const draftMessage =
   "Draft PR: the quick tier ran. Mark the PR ready for review to run the merge tier.";
 const resultKeys =
-  "CHANGES PR_TITLE STRUCTURE STATIC PACK SPEED SPEED_WINDOWS VERIFY VERIFY_WINDOWS VERIFY_MAIN VERIFY_NODE26 COMMENT_GUARD HUB_WINDOWS_ACL";
+  "CHANGES PR_TITLE STRUCTURE STATIC PACK SPEED SPEED_WINDOWS VERIFY VERIFY_PR VERIFY_WINDOWS VERIFY_MAIN VERIFY_NODE26 COMMENT_GUARD HUB_WINDOWS_ACL";
 const fixture = {
   EVENT: "pull_request",
   DRAFT: "false",
@@ -584,7 +653,7 @@ const fixture = {
   STARTED: "",
 };
 const docs = "CHANGES PR_TITLE STRUCTURE STATIC";
-const ready = `${docs} PACK SPEED VERIFY`;
+const ready = `${docs} PACK SPEED VERIFY VERIFY_PR`;
 const draft = { DRAFT: "true", TIER: "quick" };
 const windows = { WINDOWS_CHANGED: "true" };
 const acl = { ...windows, ACL_CHANGED: "true" };

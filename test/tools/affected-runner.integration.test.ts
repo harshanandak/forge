@@ -14,6 +14,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { parse } from "yaml";
 import { inventoryDependencies } from "../../tools/ci/affected-dependencies.ts";
 import {
   CHANGE_MANIFEST_MAX_BYTES,
@@ -275,6 +276,108 @@ test("a dependency uncertainty falls back to full test execution", async () => {
     );
   });
 }, 30_000);
+
+test.skipIf(process.platform !== "linux")(
+  "affected Linux workflow uses the transferred manifest for capacity and both test phases",
+  async () => {
+    await withCheckout(({ work, manifest, write }) => {
+      const root = resolve(import.meta.dir, "../..");
+      const workflow = parse(
+        readFileSync(join(root, ".github/workflows/ci.yml"), "utf8"),
+        { maxAliasCount: 200 },
+      ) as {
+        jobs: Record<
+          string,
+          { steps: { id?: string; name?: string; run?: string }[] }
+        >;
+      };
+      const preview = workflow.jobs["verify-pr"];
+      expect(preview).toBeDefined();
+      const steps = preview!.steps;
+      const file = "artifact space/pr-source-selection/pr-source-manifest.json";
+      const temp = join(work, "artifact space");
+      const output = join(temp, "output");
+      write(
+        file,
+        seal({ ...manifest, linuxMode: "affected", tests: [unit, unusual] }),
+      );
+      const runStep = (
+        step: (typeof steps)[number] | undefined,
+        env: Record<string, string>,
+      ) => {
+        expect(step?.run).toBeDefined();
+        return spawnSync(
+          "bash",
+          ["--noprofile", "--norc", "-eo", "pipefail", "-c", step!.run!],
+          {
+            cwd: work,
+            encoding: "utf8",
+            env: {
+              PATH: process.env.PATH,
+              GITHUB_WORKSPACE: root,
+              GITHUB_OUTPUT: output,
+              GITHUB_JOB: "verify-pr",
+              GITHUB_RUN_ATTEMPT: "1",
+              RUNNER_TEMP: temp,
+              SHARD: "1/1",
+              NODE_VERSION: "24",
+              JOB_INDEX: "0",
+              ...env,
+            },
+            timeout: 10_000,
+            windowsHide: true,
+          },
+        );
+      };
+      const prepared = runStep(
+        steps.find((step) => step.id === "source-manifest-path"),
+        {
+          ARTIFACT_ID: "17",
+        },
+      );
+      expect(prepared.status, prepared.stderr).toBe(0);
+      const manifestPath = join(work, file);
+      expect(readFileSync(output, "utf8")).toBe(`path=${manifestPath}\n`);
+      const env = { SOURCE_TEST_MANIFEST: manifestPath };
+      const capacity = runStep(
+        steps.find((step) => step.id === "capacity-report"),
+        env,
+      );
+      expect(capacity.status, capacity.stderr).toBe(0);
+      expect(readFileSync(output, "utf8")).toContain(
+        `tested-sha=${manifest.testedSha}\n`,
+      );
+      for (const [step, suite, expected] of [
+        [steps.find((step) => step.id === "unit-tests"), "test:unit", unit],
+        [
+          steps.find((step) => step.name === "Integration tests"),
+          "test:integration",
+          unusual,
+        ],
+      ] as const) {
+        const executed = runStep(step, { ...env, SUITE: suite });
+        expect(executed.status, executed.stderr).toBe(0);
+        expect(paths(`${executed.stdout}\n${executed.stderr}`, "RAN:")).toEqual(
+          [expected],
+        );
+      }
+      rmSync(manifestPath);
+      const missing = runStep(
+        steps.find((step) => step.id === "unit-tests"),
+        {
+          ...env,
+          SUITE: "test:unit",
+        },
+      );
+      expect(missing.status).toBe(1);
+      expect(missing.stdout).toContain(
+        "Cannot read a valid bounded source manifest",
+      );
+      expect(paths(missing.stdout, "RAN:")).toEqual([]);
+    });
+  },
+  30_000,
+);
 
 test.each(["affected", "all"] as const)(
   "%s manifest rejects a moved serial test with no matching phase",

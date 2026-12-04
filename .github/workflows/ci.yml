@@ -49,6 +49,7 @@ jobs:
       windows: ${{ steps.diff.outputs.windows }}
       windows_acl: ${{ steps.diff.outputs.windows_acl }}
       comment_guard: ${{ steps.diff.outputs.comment_guard }}
+      source_manifest: ${{ steps.upload-source-manifest.outputs.artifact-id }}
       started: ${{ steps.start.outputs.at }}
       tier: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && (github.event.pull_request.draft && 'quick' || 'merge') || 'full' }}
     steps:
@@ -67,6 +68,38 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
         run: |
           bun tools/ci/change-scope.ts | tee -a "$GITHUB_OUTPUT"
+      - id: manifest-cache
+        if: &ready-code-pr-diff github.event_name == 'pull_request' && !github.event.pull_request.draft && steps.diff.outputs.scope == 'full'
+        uses: ./.github/actions/bun-cache
+      - id: source-manifest
+        if: *ready-code-pr-diff
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          bun install --frozen-lockfile --ignore-scripts
+          bun -e '
+            import { join } from "node:path";
+            import { classifyChangeManifest } from "./tools/ci/change-scope.ts";
+            const { CI_BUILD_SHA, BASE_SHA, HEAD_SHA, COMMENT_GUARD_PATHS, RUNNER_TEMP } = process.env;
+            const manifest = await classifyChangeManifest({
+              event: "pull_request",
+              testedSha: CI_BUILD_SHA,
+              baseSha: BASE_SHA,
+              headSha: HEAD_SHA,
+              commentGuardPaths: COMMENT_GUARD_PATHS.trim().split(/\s+/),
+              selectAffected: true,
+            }, process.cwd());
+            await Bun.write(join(RUNNER_TEMP, "pr-source-manifest.json"), JSON.stringify(manifest));
+            console.log(`PR source manifest: ${manifest.linuxMode}, ${manifest.tests.length} listed files`);
+          '
+      - id: upload-source-manifest
+        if: *ready-code-pr-diff
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pr-source-manifest-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/pr-source-manifest.json
+          if-no-files-found: error
 
   pr-title:
     name: PR title
@@ -431,6 +464,20 @@ jobs:
       - if: matrix.suite != 'pack'
         run: bun install --frozen-lockfile --ignore-scripts --linker hoisted
         working-directory: hub
+      - name: Bind PR source manifest
+        id: source-manifest-path
+        if: github.job == 'verify-pr'
+        env:
+          ARTIFACT_ID: ${{ needs.changes.outputs.source_manifest }}
+        run: |
+          [[ "$ARTIFACT_ID" =~ ^[0-9]+$ ]]
+          printf 'path=%s\n' "$RUNNER_TEMP/pr-source-selection/pr-source-manifest.json" >> "$GITHUB_OUTPUT"
+      - name: Download PR source manifest
+        if: github.job == 'verify-pr'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.changes.outputs.source_manifest }}
+          path: ${{ runner.temp }}/pr-source-selection
       - name: Identify v3 capacity report shard
         id: capacity-report
         if: matrix.suite != 'pack'
@@ -438,11 +485,13 @@ jobs:
           SHARD: ${{ matrix.shard }}
           NODE_VERSION: ${{ matrix.node }}
           JOB_INDEX: ${{ strategy.job-index }}
+          SOURCE_TEST_MANIFEST: &selected-manifest ${{ steps.source-manifest-path.outputs.path }}
         run: |
           if [ -n "$SHARD" ]; then
             options=()
             if [ "$NODE_VERSION" = 26 ]; then options+=(--node26); fi
-            files=$(bun tools/ci/test-shards.ts test:unit "$SHARD" "${options[@]}" --list)
+            if [ -n "$SOURCE_TEST_MANIFEST" ]; then options+=(--manifest "$SOURCE_TEST_MANIFEST"); fi
+            files=$(bun "$GITHUB_WORKSPACE/tools/ci/test-shards.ts" test:unit "$SHARD" "${options[@]}" --list)
             if ! grep -Fq '"test/cloud/v3-capacity-admission.test.ts"' <<< "$files"; then exit 0; fi
           fi
           tested_sha=$(git rev-parse HEAD)
@@ -461,15 +510,32 @@ jobs:
         id: unit-tests
         if: matrix.suite != 'pack'
         env:
+          SUITE: test:unit
+          SHARD: ${{ matrix.shard }}
+          NODE_VERSION: ${{ matrix.node }}
+          SOURCE_TEST_MANIFEST: *selected-manifest
           FORGE_CAPACITY_REPORT: ${{ steps.capacity-report.outputs.name }}
           FORGE_CAPACITY_SHARD: ${{ matrix.shard || matrix.suite }}
           FORGE_CAPACITY_BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || github.sha }}
           FORGE_CAPACITY_HEAD: ${{ env.CI_HEAD }}
           FORGE_CAPACITY_TESTED_SHA: ${{ steps.capacity-report.outputs.tested-sha }}
-        run: ${{ matrix.shard && format('bun tools/ci/test-shards.ts test:unit {0} {1}', matrix.shard, matrix.node == '26' && '--node26' || '') || 'bun run test:unit' }} 2>&1 | tee -a "$RUNNER_TEMP/ci-tests.log"
+        run: &run-source-suite |
+          if [ -n "$SHARD" ]; then
+            options=()
+            if [ "$NODE_VERSION" = 26 ]; then options+=(--node26); fi
+            if [ -n "$SOURCE_TEST_MANIFEST" ]; then options+=(--manifest "$SOURCE_TEST_MANIFEST"); fi
+            bun "$GITHUB_WORKSPACE/tools/ci/test-shards.ts" "$SUITE" "$SHARD" "${options[@]}"
+          else
+            bun run "$SUITE"
+          fi 2>&1 | tee -a "$RUNNER_TEMP/ci-tests.log"
       - name: Integration tests
         if: matrix.suite != 'pack'
-        run: ${{ matrix.shard && format('bun tools/ci/test-shards.ts test:integration {0} {1}', matrix.shard, matrix.node == '26' && '--node26' || '') || 'bun run test:integration' }} 2>&1 | tee -a "$RUNNER_TEMP/ci-tests.log"
+        env:
+          SUITE: test:integration
+          SHARD: ${{ matrix.shard }}
+          NODE_VERSION: ${{ matrix.node }}
+          SOURCE_TEST_MANIFEST: *selected-manifest
+        run: *run-source-suite
       - if: matrix.suite != 'tests'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -530,6 +596,20 @@ jobs:
             ${{ runner.temp }}/windows-trace.jsonl.blg
           retention-days: 7
           if-no-files-found: warn
+
+  verify-pr:
+    name: Verify affected (ubuntu-latest, Node 24, shard ${{ matrix.shard }})
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.scope == 'full' && needs.changes.outputs.tier != 'quick'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, node: "24", suite: tests, shard: "1/2" }
+          - { os: ubuntu-latest, node: "24", suite: tests, shard: "2/2" }
+    steps: *verify-steps
 
   verify-windows:
     name: Verify (windows-latest, Node 24, tests, shard ${{ matrix.shard }})
@@ -723,6 +803,7 @@ jobs:
         speed,
         speed-windows,
         verify,
+        verify-pr,
         verify-windows,
         verify-main,
         verify-node26,
@@ -744,6 +825,7 @@ jobs:
           SPEED: ${{ needs.speed.result }}
           SPEED_WINDOWS: ${{ needs.speed-windows.result }}
           VERIFY: ${{ needs.verify.result }}
+          VERIFY_PR: ${{ needs.verify-pr.result }}
           VERIFY_WINDOWS: ${{ needs.verify-windows.result }}
           VERIFY_MAIN: ${{ needs.verify-main.result }}
           VERIFY_NODE26: ${{ needs.verify-node26.result }}
@@ -810,8 +892,10 @@ jobs:
           esac
 
           windows=skipped
+          verify_pr=skipped
           acl=skipped
           admission=skipped
+          if [ "$EVENT:$DRAFT:$SCOPE" = pull_request:false:full ]; then verify_pr=success; fi
           if [ "$heavy" = success ] && [ "$WINDOWS_CHANGED" = true ]; then windows=success; fi
           if [ "$static" = success ] && [ "$ACL_CHANGED" = true ]; then acl=success; fi
           if [ "$static" = success ] && [ "$GUARD_CHANGED" = true ]; then admission=success; fi
@@ -823,6 +907,7 @@ jobs:
           require "speed" "$SPEED" "$heavy"
           require "speed-windows" "$SPEED_WINDOWS" "$main_only"
           require "verify" "$VERIFY" "$heavy"
+          require "verify-pr" "$VERIFY_PR" "$verify_pr"
           require "verify-windows" "$VERIFY_WINDOWS" "$windows"
           require "verify-main" "$VERIFY_MAIN" "$main_only"
           require "verify-node26" "$VERIFY_NODE26" "$main_only"

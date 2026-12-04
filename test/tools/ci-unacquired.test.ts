@@ -355,6 +355,7 @@ const ciJobs = (
     jobs: {
       "ci-gate": { needs: string[] };
       "verify-windows": { name: string };
+      "verify-pr": { name: string };
       "verify-main": {
         strategy: {
           matrix: {
@@ -374,6 +375,9 @@ const verifyMainNames = ciJobs["verify-main"].strategy.matrix.include.map(
   ({ os, node, suite, shard }) =>
     `Verify main (${os}, Node ${node}${suite === "all" ? "" : `, ${suite}`}${shard ? `, shard ${shard}` : ""})`,
 );
+const verifyPrNames = ["1/2", "2/2"].map(
+  (shard) => `Verify affected (ubuntu-latest, Node 24, shard ${shard})`,
+);
 const complete = [
   ...created,
   named("Pack artifact"),
@@ -388,6 +392,7 @@ const complete = [
     "windows-latest, Node 24, tests, shard 3/4",
     "windows-latest, Node 24, tests, shard 4/4",
   ].map((leg) => named(`Verify (${leg})`)),
+  ...verifyPrNames.map(named),
   ...verifyMainNames.map(named),
   ...[node26Name, speedMainName].map((name) => ({ ...skipped, name })),
 ];
@@ -435,6 +440,7 @@ test("reads the needed jobs from the CI Gate in ci.yml", () => {
     "Speed main (",
     "Verify (ubuntu-latest",
     "Verify (windows-latest",
+    "Verify affected (",
     "Verify main (",
     "Verify Node 26 (",
   ]) {
@@ -518,8 +524,8 @@ const output = (jobs: CiJob[], run_attempt = 1) =>
     ciWorkflow,
   ).split("\n");
 
-test.each(verifyMainNames)(
-  "reruns everything when the full tier is missing %s",
+test.each([...verifyMainNames, ...verifyPrNames])(
+  "reruns everything when verification is missing %s",
   (name) => {
     const jobs = complete.filter((job) => job.name !== name);
     const lines = output([...jobs, gate]);
@@ -543,6 +549,7 @@ test("does not rerun a red draft with GitHub's rewritten Verify name", () => {
       "Hub Windows ACL proof",
       "Verify (ubuntu-latest, Node 24${{ (((matrix.suite != 'all') && format(', {0}', matrix.suite)) || '') }}${{ ((matrix.shard && format(', shard {0}', matrix.shard)) || '') }})",
       ciJobs["verify-windows"].name,
+      ciJobs["verify-pr"].name,
       ...mainOnlyNames,
     ].map((name) => ({ ...skipped, name })),
     gate,
@@ -715,11 +722,15 @@ test("judges the matrix read through the API at the run head SHA", async () => {
 }, 1000);
 
 test("judges runner allocation at the merge group head with its skipped jobs", async () => {
-  const jobs = complete.map((job) => {
-    if (job.name === "PR title") return skipped;
-    if (job.name === "Pack artifact") return { ...unacquired, name: job.name };
-    return job;
-  });
+  const jobs = complete
+    .filter((job) => !verifyPrNames.includes(job.name))
+    .map((job) => {
+      if (job.name === "PR title") return skipped;
+      if (job.name === "Pack artifact")
+        return { ...unacquired, name: job.name };
+      return job;
+    });
+  jobs.push({ ...skipped, name: ciJobs["verify-pr"].name });
   const decision = await ciUnacquired.decisionAtHead(
     [{ jobs: [...jobs, gate] }],
     { ...headRun, event: "merge_group" },
