@@ -2714,12 +2714,7 @@ async function assemble(
           processCleanupBudgetMs(options.providers?.supervision),
         );
         let debug: ReturnType<typeof saveReportBundle>;
-        const observed =
-          !tracker &&
-          target?.builtin &&
-          target.blockId !== REPORT_SOURCE.builtin
-            ? await observations.start(target.declaredOp ?? "", signal)
-            : undefined;
+        let observed: Awaited<ReturnType<typeof observations.start>>;
         let advisoryIssues:
           { op: string; leaseUnavailable: boolean } | undefined;
         let laneSnapshot: DefaultLaneSnapshot | undefined;
@@ -2728,7 +2723,7 @@ async function assemble(
         const runtime = runtimeFor(runtimeCatalog, {
           isolation: nodeRunIsolation,
           drainServicePreparation: true,
-          ...(observed && { observeFailure: observed.capture }),
+          observeFailure: (error) => observed?.capture(error),
           redactInput: configuring || showing,
           async services(instance, context, scope) {
             const clients: Record<string, unknown> = {};
@@ -3305,11 +3300,18 @@ async function assemble(
           const cloud = await fromCloud(runtime);
           if (cloud) return cloud;
         }
+        observed =
+          !tracker &&
+          target?.builtin &&
+          target.blockId !== REPORT_SOURCE.builtin
+            ? await observations.start(target.declaredOp ?? "", signal)
+            : undefined;
         const result = await runtime.invoke(
           request,
           signal === undefined ? undefined : { signal },
         );
         observed?.finish(result);
+        observed = undefined;
         const configured = options.providers;
         const open = (root: string, guard: TrackerGuard) =>
           assemble(
