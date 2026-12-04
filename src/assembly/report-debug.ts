@@ -27,7 +27,7 @@ import { REPORT_ACTOR } from "./reports.ts";
 import { LocalState } from "./state.ts";
 
 const NAMESPACE = "~builtin/forge-report-observations-v1";
-const KEY = "snapshot";
+const LEGACY_SNAPSHOT_KEY = "snapshot";
 const FRAME_LIMIT = 20;
 const RECENT_LIMIT = 50;
 const REPORT_OBSERVATION_BYTES = 6 * 1024;
@@ -147,6 +147,7 @@ export function reportObservations(
   root: string,
 ): ReportObservations {
   const scope = digest(root);
+  const snapshotKey = `${LEGACY_SNAPSHOT_KEY}/${scope}`;
   let ops: Set<string> | undefined;
   const loadOperations = () => {
     const manifests = Object.keys(firstPartyBlocks).map((builtin) =>
@@ -174,11 +175,14 @@ export function reportObservations(
   let ring = emptyObservations();
   function seed(owner: StateOwner | undefined, next: number | undefined) {
     if (revision === next) return true;
-    const snapshot =
-      next === undefined
-        ? undefined
-        : owner?.getBounded([NAMESPACE, KEY, SNAPSHOT_BYTES])[0];
-    const saved = record(snapshot?.value);
+    const [snapshot, legacy] =
+      owner && next !== undefined
+        ? owner.getBounded(
+            [NAMESPACE, snapshotKey, SNAPSHOT_BYTES],
+            [NAMESPACE, LEGACY_SNAPSHOT_KEY, SNAPSHOT_BYTES],
+          )
+        : [];
+    const saved = record((snapshot === undefined ? legacy : snapshot)?.value);
     const restored =
       saved?.scope === scope && saved.revision === next
         ? validate(saved.observed)
@@ -245,7 +249,7 @@ export function reportObservations(
           return;
         owner.withoutBusyWait(() => {
           const snapshot = {
-            key: KEY,
+            key: snapshotKey,
             value: { scope, revision: setting, observed: ring },
             expectRevision,
           };
