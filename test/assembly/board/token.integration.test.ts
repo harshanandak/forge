@@ -434,3 +434,18 @@ test(
     }),
   timeout,
 );
+
+test(
+  "Board exposes only the token spelling declared for the CLI",
+  () =>
+    fixture(({ cli, forge }) => {
+      expect(cli("list").status).toBe(0);
+      for (const args of [["board", "token-list"], ["board.token-list"]]) {
+        expect(JSON.parse(forge(args).stdout)).toMatchObject({
+          ok: false,
+          error: { code: "UNKNOWN_COMMAND" },
+        });
+      }
+    }),
+  timeout,
+);
