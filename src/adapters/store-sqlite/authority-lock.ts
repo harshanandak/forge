@@ -8,7 +8,7 @@ import {
 } from "./file-ops.ts";
 import { probeFilesystem, type FilesystemProbe } from "./filesystem.ts";
 import type { StoreGuardExit } from "../../ports/store.ts";
-import { loadBinding } from "./index.ts";
+import { loadBinding, sqliteIdentityError } from "./index.ts";
 
 export interface AuthorityLock {
   enter(check: () => void): StoreGuardExit;
@@ -99,8 +99,9 @@ export async function openAuthorityLock(
     locks.set(path, shared);
     paths.set(key, path);
 
+    const matches = () => shared.pin?.matches(current) === true;
     const verify = () => {
-      if (!shared.pin?.matches(current)) throw unsafe();
+      if (!matches()) throw unsafe();
     };
     const connection = () => {
       if (shared.db) return shared.db;
@@ -157,12 +158,17 @@ export async function openAuthorityLock(
         };
         if (!shared.depth) {
           for (let attempt = 0; ; attempt++) {
-            begin(db, hooks);
-            if (shared.pin?.matches(current)) break;
-            rollback();
+            hooks.step?.("begin");
+            if (attempt) {
+              if (!shared.db) db = openConnection();
+              verify();
+            }
+            if (begin(db, hooks, matches)) {
+              if (matches()) break;
+              rollback();
+            }
             if (shared.poisoned) throw poisoned();
             if (attempt) throw unsafe();
-            if (!shared.db) db = openConnection();
           }
           shared.rollback = rollback;
         }
@@ -207,11 +213,11 @@ export async function openAuthorityLock(
   }
 }
 
-function begin(db: Connection, hooks: Hooks): void {
-  db.exec(`PRAGMA busy_timeout=${noWait ? 0 : (hooks.busyTimeout ?? 5000)}`);
-  hooks.step?.("begin");
+function begin(db: Connection, hooks: Hooks, matches: () => boolean): boolean {
   try {
+    db.exec(`PRAGMA busy_timeout=${noWait ? 0 : (hooks.busyTimeout ?? 5000)}`);
     db.exec("BEGIN IMMEDIATE");
+    return true;
   } catch (cause) {
     const error = cause as {
       code?: string;
@@ -224,6 +230,7 @@ function begin(db: Connection, hooks: Hooks): void {
       error?.errno === 5
     )
       throw refusal(contention, "safe");
+    if (!matches() && sqliteIdentityError(cause, true) !== cause) return false;
     throw unsafe();
   }
 }
