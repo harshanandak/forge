@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type {
@@ -10,7 +10,9 @@ export function withDirectory(
   body: (work: string) => void | Promise<void>,
 ): () => Promise<void> {
   return async () => {
-    const work = mkdtempSync(join(tmpdir(), "forge-device-directory-"));
+    const work = mkdtempSync(
+      join(realpathSync(tmpdir()), "forge-device-directory-"),
+    );
     try {
       await body(work);
     } finally {
