@@ -59,8 +59,7 @@ const gateStep = gate.steps[0]!;
 const quickTier = "needs.changes.outputs.tier == 'quick'";
 const outsideQuick = "needs.changes.outputs.tier != 'quick'";
 const fullScope = "needs.changes.outputs.scope == 'full'";
-const fullEvent =
-  "github.event_name == 'push' || github.event_name == 'schedule'";
+const mainJobsSelected = "needs.changes.outputs.main_jobs == 'true'";
 
 const packageJson = JSON.parse(
   readFileSync(new URL("../../package.json", import.meta.url), "utf8"),
@@ -224,6 +223,8 @@ test("CI requests checks on merge group commits and keeps the PR triggers", () =
     "edited",
     "ready_for_review",
     "converted_to_draft",
+    "labeled",
+    "unlabeled",
   ]);
 }, 1_000);
 
@@ -244,6 +245,8 @@ test("Changes preserves the diff, outputs and setup steps", () => {
     windows: "${{ steps.diff.outputs.windows }}",
     windows_acl: "${{ steps.diff.outputs.windows_acl }}",
     comment_guard: "${{ steps.diff.outputs.comment_guard }}",
+    main_jobs:
+      "${{ (github.event_name == 'push' || github.event_name == 'schedule' || steps.main-jobs.outputs.selected == 'true') && 'true' || 'false' }}",
     source_manifest: "${{ steps.upload-source-manifest.outputs.artifact-id }}",
     started: "${{ steps.start.outputs.at }}",
     tier: "${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && (github.event.pull_request.draft && 'quick' || 'merge') || 'full' }}",
@@ -255,6 +258,7 @@ test("Changes preserves the diff, outputs and setup steps", () => {
       "actions/checkout",
       "oven-sh/setup-bun",
       "diff",
+      "main-jobs",
       "manifest-cache",
       "source-manifest",
       "upload-source-manifest",
@@ -264,6 +268,40 @@ test("Changes preserves the diff, outputs and setup steps", () => {
   assert.equal(
     changes.steps[3]?.run?.trim(),
     'bun tools/ci/change-scope.ts | tee -a "$GITHUB_OUTPUT"',
+  );
+}, 1_000);
+
+test("main jobs can be selected on a ready PR by label or tested paths", () => {
+  const select = jobs.changes?.steps.find((step) => step.id === "main-jobs");
+  assert.equal(
+    select?.if,
+    "github.event_name == 'pull_request' && !github.event.pull_request.draft",
+  );
+  assert.equal(
+    select?.env?.LABELED,
+    "${{ contains(github.event.pull_request.labels.*.name, 'ci:main-jobs') }}",
+  );
+  const pathspecs = select?.run?.match(
+    /paths=\$\(git diff --name-only HEAD\^1 HEAD -- ([\s\S]*?)\)\n/,
+  );
+  assert.ok(pathspecs);
+  assert.deepEqual(pathspecs[1]!.replaceAll("\\\n", "").trim().split(/\s+/), [
+    ".github/workflows/ci.yml",
+    ".github/actions",
+    "tools/ci",
+    "tools/bench",
+    "tools/pack-smoke",
+    "test/node-fixtures",
+    "test/tools/pack-smoke",
+    "':(glob)**/packed.integration.test.ts'",
+    "package.json",
+    "bun.lock",
+    "bunfig.toml",
+    "':(glob)tsconfig*.json'",
+  ]);
+  assert.equal(
+    gateStep.env?.MAIN_JOBS,
+    "${{ needs.changes.outputs.main_jobs }}",
   );
 }, 1_000);
 
@@ -501,7 +539,7 @@ test("Heavy jobs wait for Changes and skip Quick", () => {
   for (const [id, predicate] of Object.entries({
     "pr-title": "github.event_name == 'pull_request'",
     static: undefined,
-    pack: fullScope,
+    pack: `(${fullScope} || ${mainJobsSelected})`,
     speed: fullScope,
     "comment-guard": "needs.changes.outputs.comment_guard == 'true'",
     "hub-windows-acl": "needs.changes.outputs.windows_acl == 'true'",
@@ -625,13 +663,12 @@ test("CI pins the exact verification matrices and their event policy", () => {
   assert.deepEqual(jobs["speed-windows"]?.strategy?.matrix, {
     os: ["windows-latest"],
   });
-  assert.equal(jobs["verify-node26"]?.if, fullEvent);
-  assert.equal(jobs["verify-node26"]?.needs, "pack");
-  for (const [id, needs, predicate] of [
-    ["verify-main", ["changes", "pack"], fullEvent],
-    ["speed-windows", "changes", fullEvent],
+  for (const [id, needs] of [
+    ["verify-main", ["changes", "pack"]],
+    ["verify-node26", ["changes", "pack"]],
+    ["speed-windows", "changes"],
   ] as const) {
-    assert.equal(jobs[id]?.if, predicate, id);
+    assert.equal(jobs[id]?.if, mainJobsSelected, id);
     assert.deepEqual(jobs[id]?.needs, needs, id);
     const key = id.toUpperCase().replace("-", "_");
     assert.equal(gateStep.env?.[key], `\${{ needs.${id}.result }}`);
@@ -647,6 +684,7 @@ const fixture = {
   DRAFT: "false",
   TIER: "merge",
   SCOPE: "full",
+  MAIN_JOBS: "false",
   WINDOWS_CHANGED: "false",
   ACL_CHANGED: "false",
   GUARD_CHANGED: "false",
@@ -659,7 +697,8 @@ const windows = { WINDOWS_CHANGED: "true" };
 const acl = { ...windows, ACL_CHANGED: "true" };
 const comment = { ...windows, GUARD_CHANGED: "true" };
 const allRisks = { ...acl, GUARD_CHANGED: "true" };
-const full = { ...allRisks, DRAFT: "", TIER: "full" };
+const full = { ...allRisks, DRAFT: "", TIER: "full", MAIN_JOBS: "true" };
+const mainJobs = "SPEED_WINDOWS VERIFY_MAIN VERIFY_NODE26";
 const fullJobs =
   "CHANGES STRUCTURE STATIC PACK SPEED SPEED_WINDOWS VERIFY VERIFY_WINDOWS VERIFY_MAIN VERIFY_NODE26 COMMENT_GUARD HUB_WINDOWS_ACL";
 const mergeGroup = { EVENT: "merge_group", DRAFT: "" };
@@ -703,6 +742,16 @@ const expectedJobs: [string, string, Record<string, string>][] = [
   ["draft Windows-risk PR", "CHANGES STRUCTURE", { ...draft, ...allRisks }],
   ["ready docs PR", docs, { SCOPE: "docs" }],
   ["ready code PR", ready, {}],
+  [
+    "ready docs PR with main jobs",
+    `${docs} PACK ${mainJobs}`,
+    { SCOPE: "docs", MAIN_JOBS: "true" },
+  ],
+  [
+    "ready code PR with main jobs",
+    `${ready} ${mainJobs}`,
+    { MAIN_JOBS: "true" },
+  ],
   ["Windows-risk PR", `${ready} VERIFY_WINDOWS`, windows],
   ["ACL-risk PR", `${ready} VERIFY_WINDOWS HUB_WINDOWS_ACL`, acl],
   ["comment-risk PR", `${ready} VERIFY_WINDOWS COMMENT_GUARD`, comment],
@@ -761,6 +810,13 @@ const failures: [Record<string, string>, string][] = [
   [{ TIER: "other" }, "unexpected CI tier"],
   [{ TIER: "quick" }, "unexpected CI tier"],
   [{ DRAFT: "" }, "unexpected CI tier"],
+  [{ MAIN_JOBS: "" }, "unexpected main job selection"],
+  [{ ...draft, MAIN_JOBS: "true" }, "unexpected main job selection"],
+  [{ ...mergeGroup, MAIN_JOBS: "true" }, "unexpected main job selection"],
+  [
+    { ...full, EVENT: "push", MAIN_JOBS: "false" },
+    "unexpected main job selection",
+  ],
   [{ ...full, EVENT: "workflow_dispatch" }, "unexpected CI tier"],
   [{ ...mergeGroup, TIER: "full" }, "unexpected CI tier"],
   [{ ...mergeGroup, DRAFT: "false" }, "unexpected CI tier"],
