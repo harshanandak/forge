@@ -1020,7 +1020,7 @@ test(
               candidates: expect.arrayContaining([
                 expect.objectContaining({ id: "forge:agent:peer" }),
                 expect.objectContaining({ id: "forge:agent:second" }),
-              ]),
+              ]) as unknown,
             },
             { written: "@secret", actor: null },
           ],
