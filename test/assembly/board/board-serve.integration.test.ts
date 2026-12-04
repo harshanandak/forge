@@ -16,6 +16,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
+import { messageRoutes } from "../../../src/assembly/board/messages.ts";
+import type { BoardCaller } from "../../../src/assembly/board/routes.ts";
 import { LocalState } from "../../../src/assembly/state.ts";
 import { bindingFor, PROJECT_ID } from "../cloud-fixture.ts";
 import { removeQuietly } from "../../spawn-budget.ts";
@@ -595,6 +597,99 @@ test(
     ),
   timeout,
 );
+
+for (const removal of ["tombstoned before lookup", "removed before commit"]) {
+  test(
+    `Board refuses a reply when its parent is ${removal}`,
+    async () => {
+      const state = new LocalState(":memory:");
+      try {
+        const actor = { kind: "agent", id: "test" } as const;
+        const principal = "forge:agent:test";
+        const caller: BoardCaller = {
+          actor,
+          me: {
+            actor: principal,
+            principal,
+            kind: "agent",
+            handle: actor.id,
+            name: "Test",
+            avatar: null,
+            profile: null,
+            expiresAt: null,
+            can: { "*": ["read", "post"] },
+          },
+          allows: () => true,
+        };
+        const owner = (await state.open(true))!.client("~builtin/board", actor);
+        let beforeCommit: (() => void) | undefined;
+        const client: typeof owner = {
+          ...owner,
+          putMany(entries, options) {
+            const inject = beforeCommit;
+            beforeCommit = undefined;
+            inject?.();
+            return owner.putMany(entries, options);
+          },
+        };
+        const route = messageRoutes(async (_write, _actor, _signal, run) =>
+          run(client),
+        ).find(({ method }) => method === "POST")!;
+        const post = (input: object) =>
+          route.handle(
+            {
+              path: "/messages",
+              query: new URLSearchParams(),
+              body: new TextEncoder().encode(JSON.stringify(input)),
+              signal: new AbortController().signal,
+            },
+            caller,
+          );
+        expect(
+          await post({ channel: "ops", text: "root", id: "root" }),
+        ).toMatchObject({ status: 201, body: { message: { id: "1" } } });
+        const parent = owner.list("msg:")[0]!;
+        const expectRevision = parent.revision;
+        const parentRemoval = removal === "removed before commit";
+        if (parentRemoval) {
+          beforeCommit = () => owner.delete(parent.key, { expectRevision });
+        } else {
+          owner.put(
+            parent.key,
+            { ...(parent.value as object), deleted: true },
+            { expectRevision },
+          );
+        }
+        const rows = () =>
+          owner
+            .list()
+            .filter(({ key }) => !parentRemoval || key !== parent.key);
+        const before = rows();
+        const response = await post({ re: "1", text: "reply", id: "reply" });
+        expect({
+          response,
+          rows: rows(),
+          parentRemoved: owner.get(parent.key) === undefined,
+        }).toEqual({
+          response: {
+            status: 404,
+            body: {
+              error: {
+                code: "message_not_found",
+                message: "Message not found.",
+              },
+            },
+          },
+          rows: before,
+          parentRemoved: parentRemoval,
+        });
+      } finally {
+        await state.close();
+      }
+    },
+    timeout,
+  );
+}
 
 test(
   "bearer verification precedes deferred, forbidden and unknown routes",
