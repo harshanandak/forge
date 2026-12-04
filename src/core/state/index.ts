@@ -1364,6 +1364,45 @@ export const WATERMARK_READ_SQL: readonly string[] = [
   NAMESPACE_WATERMARK,
 ];
 
+const RETIREMENT_SCHEMA = stateMigrations.find(
+  (migration) => migration.id === RETIRED_NAMESPACE_MIGRATION_ID,
+)!.statements;
+
+const NAMESPACE_RETIREMENT_SQL = `SELECT
+  EXISTS(SELECT 1 FROM state_migrations WHERE id=?)
+    AND EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='state_retired' AND sql=?)
+    AND EXISTS(SELECT 1 FROM sqlite_schema WHERE type='trigger' AND name='state_retired_namespace' AND sql=?) AS supported,
+  watermark.sequence AS watermark,
+  retention.sequence AS high,
+  ledger.namespace IS NOT NULL AS has_ledger,
+  ledger.through_sequence,
+  ledger.at,
+  (SELECT sequence FROM state_events INDEXED BY state_events_by_namespace
+    WHERE namespace=target.namespace ORDER BY sequence DESC LIMIT 1) AS latest_event,
+  EXISTS(SELECT 1 FROM state_records WHERE namespace=target.namespace) AS has_live_records,
+  EXISTS(SELECT 1 FROM state_leases WHERE namespace=target.namespace
+    UNION ALL SELECT 1 FROM state_requests WHERE namespace=target.namespace
+    UNION ALL SELECT 1 FROM state_checkpoint_leases WHERE namespace=target.namespace
+    UNION ALL SELECT 1 FROM state_checkpoint_receipts WHERE namespace=target.namespace
+    UNION ALL SELECT 1 FROM state_checkpoint_denied WHERE namespace=target.namespace) AS has_leases_or_receipts,
+  EXISTS(SELECT 1 FROM state_checkpoint_live WHERE namespace=target.namespace) AS has_checkpoint_live,
+  EXISTS(SELECT 1 FROM state_allocation_keys WHERE namespace=target.namespace
+    UNION ALL SELECT 1 FROM state_checkpoint_deleted WHERE namespace=target.namespace) AS has_record_history,
+  CASE WHEN checkpoint.format_version=2 THEN checkpoint.archive_through END AS archive_through,
+  EXISTS(SELECT 1 FROM state_checkpoint_deleted
+    WHERE namespace=target.namespace AND sequence=watermark.sequence) AS has_checkpoint_boundary
+FROM (SELECT ? AS namespace) AS target
+LEFT JOIN state_namespace_watermarks AS watermark ON watermark.namespace=target.namespace
+LEFT JOIN state_retired AS ledger ON ledger.namespace=target.namespace
+LEFT JOIN state_retention AS retention ON retention.id=1
+LEFT JOIN state_checkpoint_header AS checkpoint ON checkpoint.id=1`;
+
+function retirementSequence(value: SqlValue | undefined): number | undefined {
+  if (typeof value !== "number" && typeof value !== "bigint") return undefined;
+  const sequence = Number(value);
+  return Number.isSafeInteger(sequence) && sequence >= 0 ? sequence : undefined;
+}
+
 export type NamespaceRetirement =
   | { status: "absent" }
   | { status: "live"; watermark: number }
@@ -1636,7 +1675,65 @@ export class StateOwner {
 
   namespaceRetirement(namespace: string): NamespaceRetirement {
     namespaceValid(namespace);
-    return { status: "invalid" };
+    let row: SqlRow | undefined;
+    try {
+      row = this.#db.get(NAMESPACE_RETIREMENT_SQL, [
+        RETIRED_NAMESPACE_MIGRATION_ID,
+        ...RETIREMENT_SCHEMA,
+        namespace,
+      ]);
+    } catch {
+      return { status: "invalid" };
+    }
+    if (!row?.supported) return { status: "invalid" };
+
+    const watermark = retirementSequence(row.watermark);
+    const throughSequence = retirementSequence(row.through_sequence);
+    const time = typeof row.at === "string" ? Date.parse(row.at) : NaN;
+    const at =
+      Number.isFinite(time) && new Date(time).toISOString() === row.at
+        ? row.at
+        : undefined;
+    const invalidStatus: NamespaceRetirement = {
+      status: "invalid",
+      ...(watermark === undefined ? {} : { watermark }),
+      ...(throughSequence === undefined ? {} : { throughSequence }),
+      ...(at === undefined ? {} : { at }),
+    };
+
+    const high = retirementSequence(row.high);
+    if (high === undefined) return invalidStatus;
+    if (row.watermark === null)
+      return row.has_ledger ||
+        row.latest_event !== null ||
+        row.has_live_records ||
+        row.has_leases_or_receipts ||
+        row.has_checkpoint_live ||
+        row.has_record_history
+        ? invalidStatus
+        : { status: "absent" };
+    if (watermark === undefined || watermark === 0 || watermark > high)
+      return invalidStatus;
+
+    const journaled = row.latest_event !== null;
+    const archiveThrough = retirementSequence(row.archive_through);
+    if (
+      journaled
+        ? retirementSequence(row.latest_event) !== watermark
+        : archiveThrough === undefined || archiveThrough < watermark
+    )
+      return invalidStatus;
+
+    if (!row.has_ledger) return { status: "live", watermark };
+    if (
+      throughSequence !== watermark ||
+      at === undefined ||
+      row.has_live_records ||
+      row.has_leases_or_receipts ||
+      (!journaled && (!row.has_checkpoint_boundary || row.has_checkpoint_live))
+    )
+      return invalidStatus;
+    return { status: "retired", watermark, throughSequence, at };
   }
 
   get(namespace: string, key: string): StateRecord | undefined {
