@@ -100,7 +100,7 @@ test("retirement_status_is_read_only_and_checks_ledger_coverage", async () => {
     const unsupportedTable = read(unsupported.db);
 
     const retiredStatus = {
-      status: "retired",
+      status: "retired" as const,
       watermark: 2,
       throughSequence: 2,
       at,
