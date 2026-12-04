@@ -122,60 +122,64 @@ function fixture({
     },
     device,
     now: () => Date.parse(timestamp),
-    repository: async () => "example/project",
-    async show(call: Command<ItemRef>) {
+    repository: () => Promise.resolve("example/project"),
+    show(call: Command<ItemRef>) {
       calls.push("show");
       reads.push(call);
-      return row;
+      return Promise.resolve(row);
     },
-    async links(call: Command<ItemRef>) {
+    links(call: Command<ItemRef>) {
       calls.push("links");
       reads.push(call);
-      return {
+      return Promise.resolve({
         records: [
           { value: { relation: "delivers", url } },
           { value: { relation: "delivers", url: link } },
           { value: { relation: "references", url: "https://example.invalid" } },
         ],
         truncated,
-      };
+      });
     },
-    async verify(given: string) {
+    verify(given: string) {
       calls.push("verify");
       expect(given).toBe(url);
-      return pull;
+      return Promise.resolve(pull);
     },
-    async readFiles(pinned: string, source: string) {
+    readFiles(pinned: string, source: string) {
       calls.push("diff");
       expect([pinned, source]).toEqual([merge, head]);
-      return paths;
+      return Promise.resolve(paths);
     },
-    async update(call: Command<FileUpdate>) {
+    update(call: Command<FileUpdate>) {
       calls.push("update");
       updates.push(call);
-      if (updateFailure) return failure(updateFailure);
+      if (updateFailure) return Promise.resolve(failure(updateFailure));
       expect(call.input.expectRevision).toBe(row.revision);
       const { id, expectRevision, ...patch } = call.input;
       expect(id).toBe(input.id);
       row = { ...row, ...patch, revision: expectRevision + 1 };
-      if (lostUpdate) throw new Error("Connection lost after update");
-      return success(row);
+      if (lostUpdate)
+        return Promise.reject(new Error("Connection lost after update"));
+      return Promise.resolve(success(row));
     },
-    async close(call: Close) {
+    close(call: Close) {
       calls.push("close");
       closes.push(call);
-      if (leaseLost) return failure("LEASE_STALE");
+      if (leaseLost) return Promise.resolve(failure("LEASE_STALE"));
       if (accepted) {
-        return call.requestId === accepted.call.requestId
-          ? accepted.result
-          : failure("INPUT_CONFLICT");
+        return Promise.resolve(
+          call.requestId === accepted.call.requestId
+            ? accepted.result
+            : failure("INPUT_CONFLICT"),
+        );
       }
-      if (closeFailure) return failure(closeFailure);
+      if (closeFailure) return Promise.resolve(failure(closeFailure));
       row = { ...row, status: "closed", receipt: "evidence-1" };
       accepted = { call, result: success(row) };
       events++;
-      if (lostClose) throw new Error("Connection lost after close");
-      return accepted.result;
+      if (lostClose)
+        return Promise.reject(new Error("Connection lost after close"));
+      return Promise.resolve(accepted.result);
     },
   };
   return {
@@ -243,12 +247,15 @@ test("cloud_close_saves_learning_before_close", async () => {
   expect(f.updates).toEqual([
     {
       op: "issue.update",
-      requestId: expect.stringMatching(/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/),
+      requestId: f.updates[0]!.requestId,
       context,
       input: { id: input.id, expectRevision: 5, ...learned() },
     },
   ]);
-  expect(f.updates[0]?.requestId).not.toBe(request.requestId);
+  expect(f.updates[0]!.requestId).toMatch(
+    /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/,
+  );
+  expect(f.updates[0]!.requestId).not.toBe(request.requestId);
   expect(f.closes).toEqual([request]);
   expect(reply).toBe(f.result());
 }, 5_000);
@@ -330,13 +337,13 @@ test("close_failure_keeps_learning_and_reports_repair", async () => {
   const f = fixture({ closeFailure: "RECEIPT_INVALID" });
   const failed = await f.run();
   expect(failed).toMatchObject({
-    error: {
-      code: "RECEIPT_INVALID",
-      repair: expect.stringMatching(
-        /learning was saved.*issue.show.*issue.update/i,
-      ),
-    },
+    ok: false,
+    error: { code: "RECEIPT_INVALID" },
   });
+  if (!failed.ok)
+    expect(failed.error.repair).toMatch(
+      /learning was saved.*issue.show.*issue.update/i,
+    );
   expect(respond(failed).exitCode).toBe(1);
   expect(f.row()).toMatchObject({ ...learned(), status: "open" });
   expect(f.calls).toEqual([
@@ -352,10 +359,8 @@ test("close_failure_keeps_learning_and_reports_repair", async () => {
 test("unknown_update_acceptance_requires_readback", async () => {
   const f = fixture({ lostUpdate: true });
   const first = await f.run();
-  expect(first).toMatchObject({
-    ok: false,
-    error: { repair: expect.stringContaining("issue.show") },
-  });
+  expect(first.ok).toBe(false);
+  if (!first.ok) expect(first.error.repair).toContain("issue.show");
   expect(f.closes).toHaveLength(0);
   expect(fileFields(f.row())).toEqual(learned());
   expect(await f.run()).toBe(f.result());
@@ -372,10 +377,8 @@ test("unknown_update_acceptance_requires_readback", async () => {
 test("unknown_close_acceptance_uses_worker_replay", async () => {
   const f = fixture({ lostClose: true });
   const first = await f.run();
-  expect(first).toMatchObject({
-    ok: false,
-    error: { repair: expect.stringContaining(request.requestId) },
-  });
+  expect(first.ok).toBe(false);
+  if (!first.ok) expect(first.error.repair).toContain(request.requestId);
   expect(f.row().status).toBe("closed");
   expect(await f.run()).toBe(f.result());
   expect(f.calls.slice(-2)).toEqual(["show", "close"]);
@@ -436,14 +439,15 @@ test("client_invalid_evidence_learns_nothing", async () => {
 
 test("learning_refusal_exits_1", async () => {
   const f = fixture();
-  f.deps.readFiles = async () => {
-    throw new ForgeFailure({
-      code: "MERGE_FILES_UNVERIFIABLE",
-      message: "Missing merge object",
-      retry: "never",
-      repair: `Fetch ${merge} and its parents from example/project`,
-    });
-  };
+  f.deps.readFiles = () =>
+    Promise.reject(
+      new ForgeFailure({
+        code: "MERGE_FILES_UNVERIFIABLE",
+        message: "Missing merge object",
+        retry: "never",
+        repair: `Fetch ${merge} and its parents from example/project`,
+      }),
+    );
   const invoke = () => f.run();
   expectLearningRefusal(await invoke(), new RegExp(merge));
   const handlers = createMcpHandlers(
