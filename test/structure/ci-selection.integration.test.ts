@@ -227,21 +227,102 @@ test("truthy values from untyped callers cannot opt in to affected selection", a
   });
 }, 10_000);
 
-test("an unchanged inherited compiler config prevents narrowing an owned source change", async () => {
+test("an owned source change narrows with the repository compiler config chain", async () => {
   await withRepo(async ({ write, commit, manifest }) => {
-    write("config/base.json", "{}");
-    write("tsconfig.json", '{"extends":"./config/base.json"}');
-    const base = commit("inherit compiler options");
+    write(
+      "tsconfig.json",
+      JSON.stringify({
+        compilerOptions: {
+          paths: { "fixture/work": ["./src/blocks/work/value.ts"] },
+        },
+      }),
+    );
+    write(
+      "tsconfig.build.json",
+      '{"extends":"./tsconfig.json","compilerOptions":{"outDir":"dist","rootDir":"."}}',
+    );
+    write(
+      "tsconfig.team.json",
+      '{"extends":"./tsconfig.build.json","compilerOptions":{"paths":{}}}',
+    );
+    write(
+      "hub/tsconfig.json",
+      '{"extends":"../tsconfig.json","compilerOptions":{"paths":{}}}',
+    );
+    write(
+      "test/blocks/agent/tsconfig.json",
+      '{"extends":"../../../tsconfig.build.json"}',
+    );
+    write(
+      "package.json",
+      JSON.stringify({
+        name: "fixture",
+        exports: { "./work": "./" + checkValue },
+      }),
+    );
+    write(formerReader, 'import "fixture/work";');
+    const base = commit("seed repository compiler config chain");
     write(workValue, "export const value = 2;");
-    const result = await manifest(base, commit("change an owned work source"));
-    expect(result).toMatchObject({
-      linuxMode: "all",
-      linuxPacked: "all",
-      tests: fallbackTests,
-    });
-    expect(result.reasons).toContain("dependency-inventory-uncertain");
+    const result = await manifest(
+      base,
+      commit("change only the owned work source"),
+    );
+    expect(result.linuxMode).toBe("affected");
+    expect(result.tests).toEqual(
+      [...assembly, ...workTests, crossBlock, formerReader].sort(),
+    );
   });
 }, 10_000);
+
+test("a source change selects consumers when an alternate compiler config clears its alias", async () => {
+  await withRepo(async ({ write, commit, manifest }) => {
+    const specifier = "src/blocks/work/value.js";
+    write(
+      "tsconfig.json",
+      JSON.stringify({
+        compilerOptions: {
+          baseUrl: ".",
+          paths: { [specifier]: ["./" + checkValue] },
+        },
+      }),
+    );
+    write(
+      "tsconfig.build.json",
+      '{"extends":"./tsconfig.json","compilerOptions":{"paths":{}}}',
+    );
+    write(formerReader, `import "${specifier}";`);
+    const base = commit("seed alternate compiler alias resolution");
+    write(workValue, "export const value = 2;");
+    const result = await manifest(base, commit("change the alternate target"));
+    expect(
+      result.tests,
+      "include the alternate compiler config consumer",
+    ).toContain(formerReader);
+    expect(result.linuxMode).toBe("affected");
+  });
+}, 10_000);
+
+test.each(["./tsconfig.missing.json", "./tsconfig.json"])(
+  "an unchanged compiler config extending %s prevents narrowing",
+  async (parent) => {
+    await withRepo(async ({ write, commit, manifest }) => {
+      write("tsconfig.json", JSON.stringify({ extends: parent }));
+      const base = commit("seed an unresolvable compiler config");
+      write(workValue, "export const value = 2;");
+      const result = await manifest(
+        base,
+        commit("change an owned work source"),
+      );
+      expect(result).toMatchObject({
+        linuxMode: "all",
+        linuxPacked: "all",
+        tests: fallbackTests,
+      });
+      expect(result.reasons).toContain("dependency-inventory-uncertain");
+    });
+  },
+  10_000,
+);
 
 const script = "templates/delivery/task.mjs";
 const childCaller = "test/blocks/accounts/child.test.ts";
