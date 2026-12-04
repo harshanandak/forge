@@ -35,6 +35,7 @@ const ns = "io.example/demo";
 const payloads = Array.from({ length: 64 }, (_, i) =>
   String(i).padStart(2000, "0"),
 );
+const rollbackJournalMagic = Buffer.from("d9d505f920a163d7", "hex");
 
 export type Recovery = "journal" | "wal";
 
@@ -93,12 +94,28 @@ export async function withRecoveryStore(
       } else {
         const before = digest(source);
         writer.exec(
-          "PRAGMA cache_size=1; BEGIN; UPDATE state_records SET body=json_set(body, '$.value', printf('%03000d', rowid)) WHERE namespace='io.example/demo';",
+          "PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; PRAGMA cache_size=1; PRAGMA cache_spill=1; BEGIN;",
         );
+        const update = writer.prepare(
+          "UPDATE state_records SET body=json_set(body, '$.value', printf('%08000d', rowid)) WHERE namespace=? AND key=?",
+        );
+        try {
+          for (const i of payloads.keys()) update.run(ns, String(i));
+        } finally {
+          update.finalize?.();
+        }
         assert.notEqual(
           digest(source),
           before,
-          "UPDATE must spill into the database",
+          "Uncommitted updates must spill into the database",
+        );
+        assert.deepEqual(
+          readFileSync(`${source}-journal`).subarray(
+            0,
+            rollbackJournalMagic.length,
+          ),
+          rollbackJournalMagic,
+          "The rollback journal must have a hot header before copying",
         );
       }
       assert.ok(readFileSync(`${source}-${recovery}`).length > 0);
