@@ -25,11 +25,11 @@ Bun and TypeScript configuration, and shared build inputs select all three.
 
 Add `ci:main-jobs` to a ready pull request to run Speed main (Windows Node 24),
 Verify main, and Verify Node 26, including their pack smoke jobs. CI also selects
-these jobs when the tested PR merge changes `ci.yml`, local Actions, CI and
-benchmark tooling, root build tools, Node fixtures, pack smoke tooling or tests,
-or the root package, lockfile, Bun, or TypeScript configuration. The jobs share
-Pack artifact and CI Gate requires them to pass when selected. Adding or removing
-the label reevaluates the selection.
+these jobs when the tested PR merge changes `ci.yml`, local Actions, `tools/`,
+Node fixtures, pack smoke or integration tests, or package, lockfile, Bun, and
+TypeScript build configuration. The jobs share Pack artifact and CI Gate requires
+them to pass when selected. Adding or removing the label reevaluates the
+selection.
 
 The nightly caller runs at 03:17 UTC and compares Speed with the tested commit's
 first parent. The release workflow requires full proof from the latest main push

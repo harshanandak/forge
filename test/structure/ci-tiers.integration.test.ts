@@ -275,7 +275,6 @@ test("Changes preserves the diff, outputs and setup steps", () => {
 }, 1_000);
 
 const select = jobs.changes?.steps.find((step) => step.id === "main-jobs");
-
 function mainJobPathspecs(): string[] {
   const pathspecs = select?.run?.match(
     /paths=\$\(git diff --name-only HEAD\^1 HEAD -- ([\s\S]*?)\)\n/,
@@ -296,20 +295,17 @@ test("main jobs can be selected on a ready PR by label or tested paths", () => {
   assert.deepEqual(mainJobPathspecs(), [
     ".github/workflows/ci.yml",
     ".github/actions",
-    "tools/ci",
-    "tools/bench",
-    "tools/pack-smoke",
-    "tools/gen",
-    "tools/build-assets.ts",
-    "tools/bundle-work-primitives.ts",
-    "tools/bundle-yaml.ts",
+    "tools",
     "test/node-fixtures",
     "test/tools/pack-smoke",
     ":(glob)**/packed.integration.test.ts",
+    ":(glob)test/**/*.integration.test.ts",
+    ":(glob)hub/test/**/*.integration.test.ts",
     "package.json",
     "bun.lock",
     "bunfig.toml",
     ":(glob)tsconfig*.json",
+    "hub/tsconfig.json",
   ]);
   assert.equal(
     gateStep.env?.MAIN_JOBS,
@@ -326,49 +322,55 @@ function git(cwd: string, ...args: string[]): string {
   });
 }
 
-test("main job paths cover tracked files referenced by the root build scripts", () => {
-  const { scripts } = packageJson;
+function assertScriptPathsSelected(
+  scripts: Record<string, string>,
+  tracked: ReadonlySet<string>,
+  selected: ReadonlySet<string>,
+): void {
+  const pathPattern =
+    /(?<![\w./@*?{}\\-])(?:\.\/)?(?:[\w.-]+\/)*[\w.][\w.-]*\.(?:m?ts|[cm]?js|json|toml)(?![\w./@*?{}\\-])/g;
+  const uncovered: string[] = [];
+  for (const [name, command] of Object.entries(scripts)) {
+    for (const [reference] of command.matchAll(pathPattern)) {
+      const path = posix.normalize(reference);
+      if (!tracked.has(path))
+        uncovered.push(`scripts.${name}: ${path} is untracked`);
+      else if (!selected.has(path))
+        uncovered.push(`scripts.${name}: ${path} is outside the selector`);
+    }
+  }
+  assert.equal(uncovered.length, 0, uncovered.join("\n"));
+}
+
+test("main job paths cover tracked files referenced by all root scripts", () => {
   const tracked = new Set(git(repoRoot, "ls-files", "-z").split("\0"));
   const selected = new Set(
     git(repoRoot, "ls-files", "-z", "--", ...mainJobPathspecs()).split("\0"),
   );
-  const toVisit = new Set(["gen", "prebuild", "build", "postbuild"]);
-  const runners = new Set(["bun", "npm", "pnpm", "yarn"]);
-  const uncovered: string[] = [];
-  for (const name of toVisit) {
-    const command = scripts[name];
-    assert.ok(command, `package.json has no ${name} script`);
-    const tokens = command.match(/"[^"]*"|'[^']*'|[^\s"';&|()=<>]+/g) ?? [];
-    const words = tokens.map((word) => word.replace(/^(['"])(.*)\1$/, "$2"));
-    for (const [index, word] of words.entries()) {
-      const runner = words[index - (words[index - 1] === "run" ? 2 : 1)];
-      if (runner && runners.has(runner) && Object.hasOwn(scripts, word)) {
-        toVisit.add(word);
-        for (const hook of [`pre${word}`, `post${word}`])
-          if (Object.hasOwn(scripts, hook)) toVisit.add(hook);
-      }
-      const path = posix.normalize(word);
-      if (tracked.has(path) && !selected.has(path))
-        uncovered.push(`scripts.${name} references ${path}`);
-    }
-  }
-  assert.deepEqual(uncovered, [], "Uncovered build inputs");
+  assertScriptPathsSelected(packageJson.scripts, tracked, selected);
 }, 10_000);
 
+test("script path coverage rejects an uncovered path and an untracked quoted import", () => {
+  const scripts = {
+    build: "npm --silent run x",
+    x: "bun scripts/new-build.ts",
+    inline: `bun -e 'await import("./tools/missing.mjs")'`,
+  };
+  const tracked = new Set(["scripts/new-build.ts"]);
+  assert.throws(
+    () => assertScriptPathsSelected(scripts, tracked, new Set()),
+    /scripts\.x: scripts\/new-build\.ts is outside the selector\nscripts\.inline: tools\/missing\.mjs is untracked/,
+  );
+});
+
 test("an unlabeled PR selects main jobs for a build tool change but skips them for docs", () => {
-  assert.ok(select?.run);
+  const run = select?.run;
+  assert.ok(run);
   const cwd = mkdtempSync(join(tmpdir(), "forge-main-jobs-"));
   const output = join(cwd, "output");
   const commit = (...args: string[]) =>
     git(cwd, "commit", "-qm", "fixture", ...args);
-  const shellArgs = [
-    "--noprofile",
-    "--norc",
-    "-eo",
-    "pipefail",
-    "-c",
-    select.run,
-  ];
+  const shellArgs = ["--noprofile", "--norc", "-eo", "pipefail", "-c", run];
   try {
     git(cwd, "init", "-q");
     git(cwd, "config", "user.name", "Fixture");
@@ -379,6 +381,7 @@ test("an unlabeled PR selects main jobs for a build tool change but skips them f
     for (const [path, expected] of [
       ["docs/guide.md", ""],
       ["tools/bundle-yaml.ts", "selected=true\n"],
+      ["tools/git-executable.ts", "selected=true\n"],
     ] as const) {
       writeFileSync(join(cwd, path), "fixture\n");
       git(cwd, "add", "--", path);
