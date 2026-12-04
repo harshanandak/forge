@@ -71,7 +71,6 @@ function project(files) {
     git(["init", "-q"]);
     cpSync(gitDirectory, gitSeed, { recursive: true });
   }
-  // Check runs against a clean clone of the committed tree.
   if (Object.keys(files).length > 0) git(["add", "--all"]);
   git([
     "-c",
