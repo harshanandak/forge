@@ -26,6 +26,7 @@ export async function admissionFixture() {
     calls: [] as string[],
     credentials: 0,
     policyReads: 0,
+    writeOpens: 0,
     onRead: () => Promise.resolve(),
     onPolicy: () => Promise.resolve(),
     failCommit: false,
@@ -208,7 +209,15 @@ export async function admissionFixture() {
   const legacyEvidence = () =>
     db.all("SELECT * FROM domain_cloud_evidence_receipts ORDER BY id");
   const values = new Map<string, unknown>();
-  const command = (input: unknown = write.input, op = "issue.close") => {
+  const command = (
+    input: unknown = write.input,
+    op = "issue.close",
+    options: {
+      requestId?: string;
+      closeRevision?: unknown;
+      includeDeliveryPolicy?: unknown;
+    } = {},
+  ) => {
     if (
       write.context.variant !== "leased" ||
       write.context.leaseMode !== "held"
@@ -238,7 +247,10 @@ export async function admissionFixture() {
       now: ports.now(),
       recheck: write.recheck,
       expiresAt: write.expiresAt,
-      open: () => ({ db, owner }),
+      open: () => {
+        state.writeOpens++;
+        return { db, owner };
+      },
       github: ports,
     };
     return Promise.resolve().then(() =>
@@ -248,6 +260,7 @@ export async function admissionFixture() {
           op,
           input,
           context: { actor, session, project, leaseGeneration },
+          ...options,
         }),
         host,
       ),
