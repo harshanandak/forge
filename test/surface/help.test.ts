@@ -305,6 +305,12 @@ test("a declared command path works in help and dispatch under the composed noun
   const catalog = fakeCatalog([entry]);
   const rootHelp = await runCli(catalog, ["--help"]);
   const nounHelp = await runCli(catalog, ["local", "--help"]);
+  const groupHelp = await runCli(catalog, ["local", "message", "--help"]);
+  const discovery = await runCli(catalog, [
+    "catalog",
+    "describe",
+    "local.send",
+  ]);
   const commandHelp = await runCli(catalog, [
     "local",
     "message",
@@ -315,6 +321,11 @@ test("a declared command path works in help and dispatch under the composed noun
   const alias = await runCli(catalog, ["local", "send", "hello"]);
   expect(rootHelp.stdout).toContain("message send");
   expect(nounHelp.stdout).toContain("local message send <value>");
+  expect(groupHelp.stdout).toContain("local message send <value>");
+  expect(discovery.envelope).toMatchObject({
+    ok: true,
+    result: { op: "local.send", declaration: { cli: "sample.message.send" } },
+  });
   expect(commandHelp.stdout).toContain(
     "Example: forge local message send hello",
   );

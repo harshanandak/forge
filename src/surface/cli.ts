@@ -229,7 +229,7 @@ export async function runCli(
       tokens.push(token);
     }
     const first = tokens.shift();
-    const op =
+    let op =
       first === undefined
         ? undefined
         : first.includes(".")
@@ -256,6 +256,36 @@ export async function runCli(
       ...entry,
       op: cliOperation(entry),
     }));
+    if (
+      op !== undefined &&
+      !builtins.includes(op) &&
+      !commands.some((command) => command.op === op)
+    ) {
+      const prefix = op.endsWith(".") ? op : `${op}.`;
+      let consumed = 0;
+      let matched = op;
+      for (const { op: name } of commands) {
+        if (!name.startsWith(prefix)) continue;
+        const suffix = name.slice(prefix.length).split(".");
+        if (
+          suffix.length > consumed &&
+          suffix.every((word, index) => word === tokens[index])
+        ) {
+          matched = name;
+          consumed = suffix.length;
+        }
+      }
+      if (consumed > 0) {
+        op = matched;
+        tokens.splice(0, consumed);
+      } else if (
+        helpRequested &&
+        tokens.length === 0 &&
+        commands.some((command) => command.op.startsWith(prefix))
+      ) {
+        op = prefix;
+      }
+    }
     for (const entry of entries) {
       const name =
         entry.declaration.cli === undefined ? undefined : cliOperation(entry);
