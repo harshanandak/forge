@@ -1,0 +1,292 @@
+import { createHash } from "node:crypto";
+import { ForgeFailure } from "../../contract/failure.ts";
+import {
+  DEFAULT_PARSE_LIMITS,
+  parseUntrustedJson,
+} from "../../contract/untrusted.ts";
+import type { ExtendedStateClient } from "../../ports/state.ts";
+import { record } from "../../surface/dispatch.ts";
+import { storeFailure } from "./channels.ts";
+import { boardError } from "./errors.ts";
+import type { BoardCaller, BoardRoute } from "./routes.ts";
+import {
+  channelKey,
+  counter,
+  isChannelPath,
+  readChannel,
+  sequenceKey,
+  type BoardStore,
+} from "./store.ts";
+
+const maxRef = 128;
+const decimal = /^[1-9]\d{0,127}$/;
+const limits = {
+  ...DEFAULT_PARSE_LIMITS,
+  maxDepth: 32,
+  maxStringLength: 10_000,
+};
+const fields = new Set("channel re text labels noSync id after".split(" "));
+const invalid = boardError(400, "invalid_request", "Invalid message request.");
+const forbidden = boardError(403, "forbidden", "Channel access is required.");
+const missing = boardError(404, "message_not_found", "Message not found.");
+const noPost = boardError(404, "post_not_found", "Post not found.");
+const duplicate = boardError(409, "duplicate_id", "ID used in another thread.");
+const newer = boardError(409, "newer_message", "Newer message exists.");
+const unavailable = boardError(503, "unavailable", "Board store unavailable.");
+const answer = (message: Message, status = 200) => ({
+  status,
+  body: { message },
+});
+
+function isRef(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length > 0 &&
+    value.length <= maxRef &&
+    value !== "." &&
+    value !== ".." &&
+    !value.includes("\0") &&
+    value.isWellFormed()
+  );
+}
+
+function parsePost(body: Uint8Array) {
+  const parsed = parseUntrustedJson(body, limits);
+  const input = parsed.ok && record(parsed.value);
+  if (!input || Object.keys(input).some((key) => !fields.has(key))) return;
+  const { channel, re, text, labels, noSync, id, after } = input;
+  if (re !== undefined && !isRef(re)) return;
+  const entries = record(labels ?? {});
+  if (
+    (channel === undefined) === (re === undefined) ||
+    (channel !== undefined && !isChannelPath(channel)) ||
+    typeof text !== "string" ||
+    !text.trim() ||
+    !text.isWellFormed() ||
+    text.includes("\0") ||
+    (id !== undefined && !isRef(id)) ||
+    (after !== undefined && (!isRef(after) || re === undefined)) ||
+    (noSync !== undefined && typeof noSync !== "boolean") ||
+    labels === null ||
+    !entries ||
+    Object.entries(entries).some(
+      ([key, value]) =>
+        !/^[a-z0-9][a-z0-9_.-]{0,63}$/.test(key) ||
+        Object.hasOwn(Object.prototype, key) ||
+        typeof value !== "string" ||
+        value.length > 256 ||
+        !value.isWellFormed() ||
+        /\p{Cc}/u.test(value),
+    )
+  )
+    return;
+  return { channel, re, text, labels: entries, noSync, id, after };
+}
+
+type PostInput = NonNullable<ReturnType<typeof parsePost>>;
+
+function newMessage(
+  input: PostInput,
+  target: {
+    id: string;
+    channel: string;
+    re: string | null;
+    replyTo: string | null;
+  },
+  caller: BoardCaller,
+) {
+  const { actor, principal, profile, kind, handle, name, avatar, via } =
+    caller.me;
+  return {
+    ...target,
+    thread: target.re ?? target.id,
+    text: input.text,
+    labels: input.labels,
+    noSync: input.noSync ?? false,
+    by: { actor, principal, profile },
+    author: { kind, handle, name, avatar, ...(via ? { via } : {}) },
+    createdAt: new Date().toISOString(),
+    editedAt: null,
+    deleted: false,
+    version: 1,
+    revision: 1,
+    reactions: {},
+    undelivered: {},
+    from: null,
+    origin: null,
+    blocks: [],
+    attachments: [],
+    links: [],
+  };
+}
+type Message = ReturnType<typeof newMessage>;
+
+const messageKey = (id: string) => `msg:${id.padStart(maxRef, "0")}`;
+const eventKey = (id: string) => `ev:${id.padStart(maxRef, "0")}`;
+const postKey = (principal: string, id: string) =>
+  `post:${createHash("sha256")
+    .update(JSON.stringify([principal, id]))
+    .digest("hex")}`;
+
+function getMessage(owner: ExtendedStateClient | undefined, id: string) {
+  if (decimal.test(id))
+    return owner?.get(messageKey(id))?.value as Message | undefined;
+}
+
+function getPost(
+  owner: ExtendedStateClient | undefined,
+  principal: string,
+  clientId: string,
+) {
+  const entry = record(owner?.get(postKey(principal, clientId))?.value);
+  if (!entry) return;
+  if (
+    entry.principal !== principal ||
+    entry.clientId !== clientId ||
+    typeof entry.id !== "string" ||
+    !decimal.test(entry.id)
+  )
+    throw new Error("Invalid Board client ID record.");
+  const event = record(owner?.get(eventKey(entry.id))?.value);
+  if (!event?.message) throw new Error("Missing Board post event.");
+  return event.message as Message;
+}
+
+const entry = (key: string, value: unknown, expectRevision = 0) => ({
+  key,
+  value,
+  expectRevision,
+});
+
+function write(
+  owner: ExtendedStateClient,
+  input: PostInput,
+  channel: string,
+  caller: BoardCaller,
+) {
+  const parentRow =
+    input.re === undefined ? undefined : owner.get(messageKey(input.re));
+  const parent = parentRow?.value as Message | undefined;
+  if (input.re !== undefined && (parent?.channel !== channel || parent.deleted))
+    return missing;
+  const principal = caller.me.principal;
+  const thread = parent?.re ?? parent?.id;
+  const previous = input.id && getPost(owner, principal, input.id);
+  if (previous)
+    return previous.channel === channel && previous.re === (thread ?? null)
+      ? answer(previous, 201)
+      : duplicate;
+
+  const headKey = `head:${thread ?? ""}`;
+  const head = thread ? owner.get(headKey) : undefined;
+  if (thread && !head) throw new Error("Missing Board thread head.");
+  if (input.after !== undefined && head?.value !== input.after) return newer;
+
+  const seq = owner.get(sequenceKey);
+  const id = counter((BigInt(seq ? counter(seq.value) : "0") + 1n).toString());
+  const key = channelKey(channel);
+  const row = owner.get(key);
+  if (row && readChannel(key, row.value).path !== channel)
+    throw new Error("Board channel key collision.");
+  const replyTo = parent && parent.id !== thread ? parent.id : null;
+  const message = newMessage(
+    input,
+    { id, channel, re: thread ?? null, replyTo },
+    caller,
+  );
+  const posted = { cursor: id, type: "message.posted", message };
+  const entries = [
+    entry(sequenceKey, id, seq?.revision),
+    entry(messageKey(id), message),
+    entry(key, row?.value ?? { path: channel }, row?.revision),
+    entry(thread ? headKey : `head:${id}`, id, head?.revision),
+    entry(eventKey(id), posted),
+  ];
+  if (input.id) {
+    entries.push(
+      entry(postKey(principal, input.id), {
+        id,
+        principal,
+        clientId: input.id,
+      }),
+    );
+  }
+  owner.putMany(entries, {
+    readSet: [head, parentRow].flatMap((row) =>
+      row ? [{ key: row.key, expectRevision: row.revision }] : [],
+    ),
+  });
+  return answer(message, 201);
+}
+
+async function post(
+  store: BoardStore,
+  input: PostInput,
+  caller: BoardCaller,
+  signal: AbortSignal,
+) {
+  const parent =
+    input.re === undefined
+      ? undefined
+      : await store(false, caller.actor, signal, (owner) =>
+          getMessage(owner, input.re!),
+        );
+  const channel = input.channel ?? parent?.channel;
+  if (parent?.deleted || typeof channel !== "string") return missing;
+  if (!caller.allows("read", channel))
+    return input.re === undefined ? forbidden : missing;
+  if (!caller.allows("post", channel)) return forbidden;
+  for (let retried = false; ; retried = true) {
+    try {
+      return await store(true, caller.actor, signal, (owner) =>
+        owner ? write(owner, input, channel, caller) : unavailable,
+      );
+    } catch (error) {
+      if (
+        retried ||
+        !(error instanceof ForgeFailure) ||
+        error.error.code !== "REVISION_CONFLICT"
+      )
+        throw error;
+    }
+  }
+}
+
+export function messageRoutes(store: BoardStore): readonly BoardRoute[] {
+  return [
+    {
+      method: "POST",
+      path: /^\/messages$/,
+      handle({ body, signal }, caller) {
+        const input = parsePost(body);
+        return input
+          ? post(store, input, caller, signal).catch(storeFailure)
+          : invalid;
+      },
+    },
+    {
+      method: "GET",
+      path: /^\/(?:messages|posts)\/[^/]+$/,
+      handle({ path, signal }, caller) {
+        const byClient = path.startsWith("/posts/");
+        const absent = byClient ? noPost : missing;
+        let id: string;
+        try {
+          id = decodeURIComponent(path.slice(path.lastIndexOf("/") + 1));
+        } catch {
+          return invalid;
+        }
+        if (!isRef(id)) return invalid;
+        return store(false, caller.actor, signal, (owner) => {
+          const principal = caller.me.principal;
+          const message = byClient
+            ? getPost(owner, principal, id)
+            : getMessage(owner, id);
+          return message && caller.allows("read", message.channel)
+            ? answer(message)
+            : absent;
+        }).catch(storeFailure);
+      },
+    },
+  ];
+}
