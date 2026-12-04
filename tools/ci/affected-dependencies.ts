@@ -53,8 +53,6 @@ const subprocessMethods = new Set([
   "execFileSync",
   "fork",
 ]);
-const commandLaunchers =
-  /^(?:env|sh|bash|cmd|powershell|pwsh|npm|npx)(?:\.exe)?$/i;
 const subprocessOptions = new Set([
   "encoding",
   "stdio",
@@ -342,29 +340,26 @@ function assetPath(
   }
 }
 
-function subprocessDirectory(options: ts.Node | undefined): string | undefined {
-  if (!options) return ".";
+function subprocessUsesRepositoryRoot(options: ts.Node | undefined): boolean {
+  if (!options) return true;
   options = ts.skipOuterExpressions(options);
-  if (!ts.isObjectLiteralExpression(options)) return undefined;
-  let cwd = ".";
+  if (!ts.isObjectLiteralExpression(options)) return false;
   for (const property of options.properties) {
-    if (!ts.isPropertyAssignment(property)) return undefined;
+    if (!ts.isPropertyAssignment(property)) return false;
     const key = expressionName(property.name) || literal(property.name);
     if (key === "cwd") {
       const value = literal(property.initializer);
-      if (!value || nonRelativePath.test(value)) return undefined;
-      cwd = posix.normalize(value);
-      if (cwd !== "." && !repositoryPath(cwd)) return undefined;
+      if (value !== "." && value !== "./") return false;
     } else if (
       (key === "shell" || key === "windowsVerbatimArguments") &&
       property.initializer.kind === ts.SyntaxKind.FalseKeyword
     ) {
       continue;
     } else if (!key || !subprocessOptions.has(key)) {
-      return undefined;
+      return false;
     }
   }
-  return cwd;
+  return true;
 }
 
 function subprocessTarget(
@@ -373,15 +368,17 @@ function subprocessTarget(
   importer: string,
   globalUrl: boolean,
   globalProcess: boolean,
-): string | null | undefined {
+): string | undefined {
   if (method === "unsupported") return undefined;
   const [command, input, options] = args;
   const executable = literal(command);
-  const runtime =
-    method !== "fork" &&
-    ((executable !== undefined &&
-      /(?:^|[\\/])(?:node|nodejs|bun)(?:\.exe)?$/i.test(executable)) ||
-      (globalProcess && expressionName(command) === "process.execPath"));
+  const fork = method === "fork";
+  const node =
+    (executable !== undefined &&
+      /^(?:node|nodejs)(?:\.exe)?$/i.test(executable)) ||
+    (globalProcess && expressionName(command) === "process.execPath");
+  if (!fork && !node) return undefined;
+
   const argv = input && ts.skipOuterExpressions(input);
   const array =
     argv && ts.isArrayLiteralExpression(argv) ? argv.elements : undefined;
@@ -390,25 +387,16 @@ function subprocessTarget(
     method === "execFile" &&
     settings &&
     (ts.isArrowFunction(settings) || ts.isFunctionExpression(settings));
-  const cwd = subprocessDirectory(callback ? undefined : settings);
-  if (cwd === undefined) return undefined;
+  if (!subprocessUsesRepositoryRoot(callback ? undefined : settings))
+    return undefined;
 
-  if (!runtime && method !== "fork") {
-    if (!executable) return undefined;
-    if (/^[\w-]+(?:\.exe)?$/i.test(executable))
-      return commandLaunchers.test(executable) ? undefined : null;
-    if (!executable.includes("/")) return undefined;
-  }
-
-  const target = runtime ? array?.[0] : command;
+  const target = fork ? command : array?.[0];
   const path = literal(target);
   if (path === undefined)
-    return method === "fork"
-      ? assetPath(importer, target, globalUrl)
-      : undefined;
+    return fork ? assetPath(importer, target, globalUrl) : undefined;
   if (!path || path.startsWith("-") || nonRelativePath.test(path))
     return undefined;
-  return posix.join(cwd, path);
+  return posix.normalize(path);
 }
 
 function isReferenceUse(node: ts.Node, parent: ts.Node | undefined): boolean {
@@ -592,7 +580,7 @@ function scanDependencies(
           globalProcess,
         );
         if (path === undefined) unsupported();
-        else if (path !== null) assetDependency(path);
+        else assetDependency(path);
       }
       if (readsFile(name, member) || member === "Worker")
         assetDependency(assetPath(importer, input, globalUrl));
