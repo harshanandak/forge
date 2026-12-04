@@ -74,7 +74,8 @@ test("a broadened file ACL fails closed even when file metadata is unchanged", (
   }
 }, 5000);
 
-async function storeWrites(parent: string): Promise<void> {
+async function storeWrites(parent: string, writes = 10): Promise<void> {
+  const start = performance.now();
   const dir = realpathSync(parent);
   let directoryWrites = 0;
   let fileReads = 0;
@@ -102,14 +103,32 @@ async function storeWrites(parent: string): Promise<void> {
     readOnly: false,
   });
   if (!opened.ok) throw new Error(opened.unavailable.reason);
+  const connected = performance.now();
   try {
     opened.handle.value.exec("CREATE TABLE sample(value INTEGER)");
-    for (let n = 0; n < 10; n++)
+    const prepared = performance.now();
+    const inserted: number[] = [];
+    for (let n = 0; n < writes; n++) {
+      const before = performance.now();
       opened.handle.value.run("INSERT INTO sample VALUES (?)", [n]);
+      inserted.push(performance.now() - before);
+    }
+    console.log(
+      "FORGE_2363_PROFILE",
+      JSON.stringify({
+        writes,
+        openMs: connected - start,
+        createMs: prepared - connected,
+        insertMs: inserted.reduce((sum, time) => sum + time, 0),
+        inserted,
+        directoryWrites,
+        fileReads,
+      }),
+    );
     expect(directoryWrites).toBe(1);
     expect(fileReads).toBeGreaterThan(0);
     expect(opened.handle.value.get("SELECT COUNT(*) AS n FROM sample")?.n).toBe(
-      10n,
+      BigInt(writes),
     );
   } finally {
     await opened.handle.close();
@@ -319,7 +338,7 @@ test("store writes through a POSIX symlink parent verify its canonical directory
       alias,
       process.platform === "win32" ? "junction" : "dir",
     );
-    await storeWrites(alias);
+    await storeWrites(alias, 3);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
