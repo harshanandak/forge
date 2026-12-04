@@ -25,3 +25,17 @@ export function assertReviewedBuild(
     "installed build identity must match the reviewed clean build",
   );
 }
+
+export function probeInstalledBuildIdentity(
+  node: (args: string[]) => string,
+  installedDir: string,
+  binTarget: string,
+  expected: { version: string; commit: string; runId: string | null },
+): unknown {
+  const build: unknown = JSON.parse(
+    node([join(installedDir, binTarget), "--version", "--json"]),
+  );
+  assertReviewedBuild(build, expected.version, expected.commit);
+  assertInstalledBuildIdentity(installedDir, build, expected.runId);
+  return build;
+}
