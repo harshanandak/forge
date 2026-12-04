@@ -14,7 +14,7 @@ import {
 import { failure, respond, type SurfaceResponse } from "./result.ts";
 import { discoveryOperations } from "./discovery.ts";
 import { renderText } from "./result.ts";
-import { renderHelp } from "./help.ts";
+import { renderHelp, rootHelpEntries } from "./help.ts";
 
 const builtins = discoveryOperations.map((entry) => entry.op);
 
@@ -52,7 +52,12 @@ function inputPropertyNames(schema: unknown): Set<string> {
   return names;
 }
 
-function help(catalog: SurfaceCatalog, options: CallOptions, op?: string) {
+function help(
+  catalog: SurfaceCatalog,
+  options: CallOptions,
+  op: string | undefined,
+  coreHelpNouns: readonly string[] | undefined,
+) {
   const entries = visible(catalog, options.caller);
   return {
     usage: "forge <noun> <verb> [arguments] [--input JSON] [--text]",
@@ -67,7 +72,7 @@ function help(catalog: SurfaceCatalog, options: CallOptions, op?: string) {
     ],
     operations:
       op === undefined
-        ? entries
+        ? rootHelpEntries(entries, coreHelpNouns)
         : entries.filter(
             (c) => c.op === op || (op.endsWith(".") && c.op.startsWith(op)),
           ),
@@ -176,6 +181,7 @@ export async function runCli(
   catalog: SurfaceCatalog,
   argv: readonly string[],
   options: CallOptions = { caller: "agent" },
+  coreHelpNouns?: readonly string[],
 ): Promise<SurfaceResponse> {
   if (argv[0] === "help") argv = [...argv.slice(1), "--help"];
   let text = false;
@@ -325,11 +331,19 @@ export async function runCli(
       };
     }
     if (helpRequested || op === undefined) {
-      const result = help({ ...catalog, list: () => commands }, options, op);
+      const result = help(
+        { ...catalog, list: () => commands },
+        options,
+        op,
+        coreHelpNouns,
+      );
       const response = respond(success("catalog.list", result), text);
       return jsonHelp
         ? response
-        : { ...response, stdout: renderHelp(result.operations, op) };
+        : {
+            ...response,
+            stdout: renderHelp(result.operations, op, coreHelpNouns),
+          };
     }
     if (
       first === op.slice(0, -1) &&

@@ -121,11 +121,11 @@ test("root text help lists the four core nouns before Experimental", () => {
       .split("\nFlags:")[0]!
       .split("\nExperimental:\n");
     const nouns = (section: string) =>
-      [...section.matchAll(/^  (\w[\w-]*) +\S/gm)].map((match) => match[1]);
+      [...section.matchAll(/^ {2}(\w[\w-]*) +\S/gm)].map((match) => match[1]);
     expect(nouns(commands)).toEqual(coreNouns);
-    expect(nouns(experimental ?? "")).toEqual(
-      expect.arrayContaining(["board", "catalog", "lane"]),
-    );
+    const experimentalNouns = nouns(experimental ?? "");
+    for (const noun of ["board", "catalog", "lane"])
+      expect(experimentalNouns).toContain(noun);
   } finally {
     removeQuietly(root);
   }

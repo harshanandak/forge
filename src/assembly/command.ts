@@ -35,6 +35,7 @@ export function dispatchLocalCommand(
     catalog,
     version,
     call: localCall(assembly),
+    coreHelpNouns: ["issue", "check", "pr", "memory"],
     mcp: assemblyMcp(assembly),
     ...(onMcpOutputFailure === undefined ? {} : { onMcpOutputFailure }),
   });

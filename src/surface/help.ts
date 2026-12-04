@@ -3,6 +3,56 @@ import { cliWords, flagName } from "../contract/naming.ts";
 import { renderExample } from "../contract/example.ts";
 import { record } from "./dispatch.ts";
 
+interface HelpEntry extends McpCandidate {
+  readonly experimental?: true;
+}
+
+function groupByNoun(entries: readonly HelpEntry[]): Map<string, HelpEntry[]> {
+  const groups = new Map<string, HelpEntry[]>();
+  for (const entry of entries) {
+    const noun = entry.op.split(".")[0]!;
+    const group = groups.get(noun);
+    if (group === undefined) groups.set(noun, [entry]);
+    else group.push(entry);
+  }
+  return groups;
+}
+
+export function rootHelpEntries(
+  entries: readonly McpCandidate[],
+  coreNouns: readonly string[] | undefined,
+): readonly HelpEntry[] {
+  if (coreNouns === undefined) return entries;
+  const groups = groupByNoun(entries);
+  const experimentalNouns = [...groups.keys()]
+    .filter((noun) => !coreNouns.includes(noun))
+    .sort();
+  return [
+    ...coreNouns.flatMap((noun) => groups.get(noun) ?? []),
+    ...experimentalNouns.flatMap((noun) =>
+      groups
+        .get(noun)!
+        .map((entry) => ({ ...entry, experimental: true as const })),
+    ),
+  ];
+}
+
+function nounLines(
+  entries: readonly HelpEntry[],
+  alphabetical: boolean,
+): string[] {
+  const groups = groupByNoun(entries);
+  const nouns = [...groups.keys()];
+  if (alphabetical) nouns.sort();
+  return nouns.map(
+    (noun) =>
+      `  ${noun.padEnd(14)} ${groups
+        .get(noun)!
+        .map((entry) => entry.op.split(".").slice(1).join(" "))
+        .join(", ")}`,
+  );
+}
+
 function synopsis(entry: McpCandidate): string {
   const schema = entry.argumentSchema ?? entry.inputSchema;
   const required = Array.isArray(schema.required) ? schema.required : [];
@@ -35,27 +85,22 @@ function schemaType(value: unknown): string {
 
 /** Render only catalog metadata; asking for help never invokes an operation. */
 export function renderHelp(
-  entries: readonly McpCandidate[],
+  entries: readonly HelpEntry[],
   op?: string,
+  coreNouns?: readonly string[],
 ): string {
   const lines = [
     `Usage: forge${op === undefined ? " <noun> <verb>" : ` ${op.replaceAll(".", " ").trimEnd()}${op.endsWith(".") ? " <verb>" : ""}`} [arguments] [flags]`,
     "",
   ];
   if (op === undefined) {
-    lines.push("Commands:");
-    const nouns = [
-      ...new Set(entries.map((entry) => entry.op.split(".")[0]!)),
-    ].sort();
-    for (const noun of nouns)
-      lines.push(
-        `  ${noun.padEnd(14)} ${entries
-          .filter((entry) => entry.op.startsWith(`${noun}.`))
-          .map((entry) => entry.op.split(".").slice(1).join(" "))
-          .join(", ")}`,
-      );
+    const core = entries.filter((entry) => !entry.experimental);
+    const experimental = entries.filter((entry) => entry.experimental);
+    if (core.length > 0 || coreNouns === undefined)
+      lines.push("Commands:", ...nounLines(core, coreNouns === undefined), "");
+    if (experimental.length > 0)
+      lines.push("Experimental:", ...nounLines(experimental, false), "");
     lines.push(
-      "",
       "Run forge <noun> --help for verbs; forge <noun> <verb> --help for flags and examples.",
     );
   } else {

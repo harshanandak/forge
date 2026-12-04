@@ -13,6 +13,7 @@ export interface CommandOptions {
   readonly catalog: SurfaceCatalog;
   readonly version: string;
   readonly call?: CallOptions;
+  readonly coreHelpNouns?: readonly string[];
   readonly mcp?: McpTransportPort;
   readonly exposure?: McpExposure;
   readonly input?: Readable;
@@ -84,7 +85,12 @@ export async function runCommand(
       ? argv.length === 2 && argv[1] !== undefined
         ? await runHook(options.catalog, argv[1], input, options.call)
         : respond(failure("INPUT_INVALID", "Expected --hook <noun.verb>."))
-      : await runCli(options.catalog, argv, options.call);
+      : await runCli(
+          options.catalog,
+          argv,
+          options.call,
+          options.coreHelpNouns,
+        );
   output.write(escapeDisplayText(response.stdout));
   return response.exitCode;
 }
