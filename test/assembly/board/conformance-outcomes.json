@@ -32,38 +32,36 @@
       ],
       "Cannot read properties of undefined (reading 'find')": [90]
     },
-    "3b3 forge-2347": { "Deferred route.": [3, 19, 20, 24, 33] },
-    "Board PR 4 (edits and labels)": {
-      "Cannot read properties of undefined (reading 'length')": [4],
-      "Deferred route.": [6, 8, 22, 23],
-      "the claims that landed of three racing where no one had one: expected 1, got 0": [
-        7
-      ]
-    },
-    "Board PR 5 (event feed)": { "Deferred route.": [21] },
-    "Unassigned (identity and access)": {
+    "3b3 forge-2347": {
+      "Deferred route.": [3, 19, 20, 24, 33],
       "what a caller narrowed to read says it may do: expected {\"conformance\":[\"read\"]}, got {\"*\":[\"read\",\"post\"]}": [
         28
       ],
       "the profile its header names: expected \"conformance-<run>\", got undefined": [
         29
       ],
-      "Deferred route.": [30],
       "the profile its header names: expected \"conformance-bare-<run>\", got undefined": [
         31
       ]
     },
-    "Unassigned (grants)": {
+    "Board PR 4 (edits and labels)": {
+      "Cannot read properties of undefined (reading 'length')": [4],
+      "Deferred route.": [6, 8, 22, 23, 30],
+      "the claims that landed of three racing where no one had one: expected 1, got 0": [
+        7
+      ]
+    },
+    "Board PR 5 (event feed)": {
+      "Deferred route.": [21]
+    },
+    "forge-2401 (suite scope)": {
       "a grant on conformance/grants/ from a caller narrowed out of conformance/grants/secret/: expected 403, got 501 no_grants": [
         68
-      ]
-    },
-    "Unassigned (schemas)": {
+      ],
       "a version of the built-in git-commit: expected 409 reserved_schema, got 501 no_schemas": [
         76
-      ]
-    },
-    "Unassigned (watchers)": { "Deferred route.": [82, 83, 84] },
-    "Unassigned (sync)": { "Deferred route.": [85, 86, 87, 88, 89, 91] }
+      ],
+      "Deferred route.": [82, 83, 84, 85, 86, 87, 88, 89, 91]
+    }
   }
 }

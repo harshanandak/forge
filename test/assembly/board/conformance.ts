@@ -15,11 +15,7 @@ const milestoneRank: Readonly<Record<string, number | "unassigned">> = {
   "3b3 forge-2347": 33,
   "Board PR 4 (edits and labels)": 40,
   "Board PR 5 (event feed)": 50,
-  "Unassigned (identity and access)": "unassigned",
-  "Unassigned (grants)": "unassigned",
-  "Unassigned (schemas)": "unassigned",
-  "Unassigned (watchers)": "unassigned",
-  "Unassigned (sync)": "unassigned",
+  "forge-2401 (suite scope)": "unassigned",
 };
 type DetailGroups = Readonly<Record<string, readonly number[]>>;
 type PinnedOutcomes = {
