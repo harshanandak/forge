@@ -297,7 +297,22 @@ function listMessages(
   if (!owner || !found) return { messages: [], cursor: after ?? "0" };
   if (readChannel(key, found.value).path !== channel)
     throw new Error("Board channel key collision.");
-  const prefix = channelMessages(key);
+  return listIndexedMessages(
+    owner,
+    channelMessages(key),
+    channel,
+    after,
+    limit,
+  );
+}
+
+function listIndexedMessages(
+  owner: ExtendedStateClient,
+  prefix: string,
+  channel: string,
+  after: string | null,
+  limit: number,
+) {
   const descending = after === null;
   const rows = owner.listRange({
     from: `${channelMessageKey(prefix, after ?? "0")}\0`,
