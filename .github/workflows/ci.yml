@@ -49,6 +49,9 @@ jobs:
       windows: ${{ steps.diff.outputs.windows }}
       windows_acl: ${{ steps.diff.outputs.windows_acl }}
       comment_guard: ${{ steps.diff.outputs.comment_guard }}
+      cloud: ${{ steps.diff.outputs.cloud }}
+      hub: ${{ steps.diff.outputs.hub }}
+      team: ${{ steps.diff.outputs.team }}
       source_manifest: ${{ steps.upload-source-manifest.outputs.artifact-id }}
       started: ${{ steps.start.outputs.at }}
       tier: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && (github.event.pull_request.draft && 'quick' || 'merge') || 'full' }}
@@ -121,6 +124,10 @@ jobs:
     name: ${{ needs.changes.outputs.tier == 'quick' && 'Quick' || 'Structure guards' }}
     needs: changes
     runs-on: ubuntu-latest
+    env: &subsystem-scope
+      CI_CLOUD: ${{ needs.changes.outputs.cloud }}
+      CI_HUB: ${{ needs.changes.outputs.hub }}
+      CI_TEAM: ${{ needs.changes.outputs.team }}
     steps:
       - &start-record
         name: Start timing record
@@ -168,9 +175,13 @@ jobs:
           extra-lock-hash: ${{ hashFiles('cloud/bun.lock', 'hub/bun.lock') }}
       - run: bun install --frozen-lockfile
       - run: node tools/checks/no-comments.ts
-      - run: bun install --frozen-lockfile --ignore-scripts --production
+      - name: Install Cloud dependencies
+        if: needs.changes.outputs.cloud == 'true'
+        run: bun install --frozen-lockfile --ignore-scripts --production
         working-directory: cloud
-      - run: bun install --frozen-lockfile --ignore-scripts --linker hoisted
+      - name: Install Hub dependencies
+        if: needs.changes.outputs.hub == 'true'
+        run: bun install --frozen-lockfile --ignore-scripts --linker hoisted
         working-directory: hub
       - run: bun run test:structure --timings="$CI_TIMINGS" --update-timings 2>&1 | tee -a "$RUNNER_TEMP/ci-tests.log"
       - name: Select the pinned lint Bun for Quick
@@ -179,9 +190,9 @@ jobs:
       - name: Quick lint, format and typecheck
         if: needs.changes.outputs.tier == 'quick'
         run: |
-          bun run lint
+          bun tools/ci/subsystem-scope.ts lint
           bun run fmt --check
-          bun run check
+          bun tools/ci/subsystem-scope.ts
       - name: Check merges from main
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         env:
@@ -213,6 +224,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.tier != 'quick'
     runs-on: ubuntu-latest
+    env: *subsystem-scope
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -226,13 +238,17 @@ jobs:
       - *checkout-workflow-actions
       - *cache-all-bun-packages
       - run: bun install --frozen-lockfile
-      - run: bun install --frozen-lockfile --ignore-scripts --production
+      - name: Install Cloud dependencies
+        if: needs.changes.outputs.cloud == 'true'
+        run: bun install --frozen-lockfile --ignore-scripts --production
         working-directory: cloud
-      - run: bun install --frozen-lockfile --ignore-scripts --linker hoisted
+      - name: Install Hub dependencies
+        if: needs.changes.outputs.hub == 'true'
+        run: bun install --frozen-lockfile --ignore-scripts --linker hoisted
         working-directory: hub
-      - run: bun run lint
+      - run: bun tools/ci/subsystem-scope.ts lint
       - run: bun run fmt --check
-      - run: bun run check
+      - run: bun tools/ci/subsystem-scope.ts
 
   pack:
     name: Pack artifact
@@ -336,7 +352,9 @@ jobs:
           extra-lock-hash: ${{ hashFiles('base/bun.lock') }}
       - run: bun install --frozen-lockfile
       - run: bun run build
-      - run: bun run build:team
+      - name: Build Team
+        if: needs.changes.outputs.team == 'true'
+        run: bun run build:team
       - name: Build the base branch
         id: speed-base-build
         working-directory: base
@@ -417,6 +435,7 @@ jobs:
     needs: [changes, pack]
     if: needs.changes.outputs.scope == 'full' && needs.changes.outputs.tier != 'quick'
     runs-on: ${{ matrix.os }}
+    env: *subsystem-scope
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -458,10 +477,12 @@ jobs:
         with:
           extra-lock-hash: ${{ matrix.suite == 'pack' && 'root' || hashFiles('cloud/bun.lock', 'hub/bun.lock') }}
       - run: bun install --frozen-lockfile
-      - if: matrix.suite != 'pack'
+      - name: Install Cloud dependencies
+        if: matrix.suite != 'pack' && env.CI_CLOUD == 'true'
         run: bun install --frozen-lockfile --ignore-scripts --production
         working-directory: cloud
-      - if: matrix.suite != 'pack'
+      - name: Install Hub dependencies
+        if: matrix.suite != 'pack' && env.CI_HUB == 'true'
         run: bun install --frozen-lockfile --ignore-scripts --linker hoisted
         working-directory: hub
       - name: Bind PR source manifest
@@ -480,7 +501,7 @@ jobs:
           path: ${{ runner.temp }}/pr-source-selection
       - name: Identify v3 capacity report shard
         id: capacity-report
-        if: matrix.suite != 'pack'
+        if: matrix.suite != 'pack' && env.CI_CLOUD == 'true'
         env:
           SHARD: ${{ matrix.shard }}
           NODE_VERSION: ${{ matrix.node }}
@@ -488,7 +509,7 @@ jobs:
           SOURCE_TEST_MANIFEST: &selected-manifest ${{ steps.source-manifest-path.outputs.path }}
         run: |
           if [ -n "$SHARD" ]; then
-            options=()
+            options=(--subsystem-scope)
             if [ "$NODE_VERSION" = 26 ]; then options+=(--node26); fi
             if [ -n "$SOURCE_TEST_MANIFEST" ]; then options+=(--manifest "$SOURCE_TEST_MANIFEST"); fi
             files=$(bun "$GITHUB_WORKSPACE/tools/ci/test-shards.ts" test:unit "$SHARD" "${options[@]}" --list)
@@ -502,9 +523,9 @@ jobs:
         continue-on-error: true
         run: bun tools/ci/windows-trace.ts start
       - if: matrix.suite != 'pack'
-        run: bun run check
+        run: bun tools/ci/subsystem-scope.ts
       - name: Build hub
-        if: matrix.suite != 'pack'
+        if: matrix.suite != 'pack' && env.CI_HUB == 'true'
         run: bun run build:hub
       - name: Unit tests
         id: unit-tests
@@ -521,7 +542,7 @@ jobs:
           FORGE_CAPACITY_TESTED_SHA: ${{ steps.capacity-report.outputs.tested-sha }}
         run: &run-source-suite |
           if [ -n "$SHARD" ]; then
-            options=()
+            options=(--subsystem-scope)
             if [ "$NODE_VERSION" = 26 ]; then options+=(--node26); fi
             if [ -n "$SOURCE_TEST_MANIFEST" ]; then options+=(--manifest "$SOURCE_TEST_MANIFEST"); fi
             bun "$GITHUB_WORKSPACE/tools/ci/test-shards.ts" "$SUITE" "$SHARD" "${options[@]}"
@@ -602,6 +623,7 @@ jobs:
     needs: changes
     if: github.event_name == 'pull_request' && needs.changes.outputs.scope == 'full' && needs.changes.outputs.tier != 'quick'
     runs-on: ${{ matrix.os }}
+    env: *subsystem-scope
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -616,6 +638,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.scope == 'full' && needs.changes.outputs.windows == 'true' && needs.changes.outputs.tier != 'quick'
     runs-on: ${{ matrix.os }}
+    env: *subsystem-scope
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -632,6 +655,7 @@ jobs:
     needs: [changes, pack]
     if: github.event_name == 'push' || github.event_name == 'schedule'
     runs-on: ${{ matrix.os }}
+    env: *subsystem-scope
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -647,9 +671,10 @@ jobs:
 
   verify-node26:
     name: Verify Node 26 (${{ matrix.os }}, ${{ matrix.suite }}) ${{ matrix.shard }}
-    needs: pack
+    needs: [changes, pack]
     if: github.event_name == 'push' || github.event_name == 'schedule'
     runs-on: ${{ matrix.os }}
+    env: *subsystem-scope
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -834,6 +859,9 @@ jobs:
           WINDOWS_CHANGED: ${{ needs.changes.outputs.windows }}
           ACL_CHANGED: ${{ needs.changes.outputs.windows_acl }}
           GUARD_CHANGED: ${{ needs.changes.outputs.comment_guard }}
+          CLOUD_CHANGED: ${{ needs.changes.outputs.cloud }}
+          HUB_CHANGED: ${{ needs.changes.outputs.hub }}
+          TEAM_CHANGED: ${{ needs.changes.outputs.team }}
           STARTED: ${{ needs.changes.outputs.started }}
         run: |
           if [ -n "$STARTED" ]; then
@@ -852,7 +880,7 @@ jobs:
             fi
           }
           require "changes" "$CHANGES"
-          for flag in WINDOWS_CHANGED ACL_CHANGED GUARD_CHANGED; do
+          for flag in WINDOWS_CHANGED ACL_CHANGED GUARD_CHANGED CLOUD_CHANGED HUB_CHANGED TEAM_CHANGED; do
             case "${!flag}" in
               true|false) ;;
               *) echo "::error::unexpected selection for $flag"; ok=0 ;;
@@ -879,6 +907,7 @@ jobs:
             push::full|schedule::full)
               main_only=success
               require "full tier selections" "$WINDOWS_CHANGED:$ACL_CHANGED:$GUARD_CHANGED" "true:true:true"
+              require "full tier subsystem selections" "$CLOUD_CHANGED:$HUB_CHANGED:$TEAM_CHANGED" "true:true:true"
               ;;
             *)
               echo "::error::unexpected CI tier '$TIER' for event '$EVENT' and draft '$DRAFT'"

@@ -535,7 +535,7 @@ test("H2: a code-to-doc rename requires full CI through the real selector", () =
       );
       expect(result.status, result.stderr).toBe(0);
       expect(result.stdout.trim()).toBe(
-        `scope=full\nwindows=true\nwindows_acl=false\ncomment_guard=${selected}`,
+        `scope=full\nwindows=true\nwindows_acl=false\ncomment_guard=${selected}\ncloud=false\nhub=false\nteam=false`,
       );
     }
     expect(changedPaths(base, head, work).sort()).toEqual([
@@ -556,7 +556,7 @@ test("H2: a code-to-doc rename requires full CI through the real selector", () =
       );
       expect(main.status, main.stderr).toBe(0);
       expect(main.stdout.trim()).toBe(
-        "scope=full\nwindows=true\nwindows_acl=true\ncomment_guard=true",
+        "scope=full\nwindows=true\nwindows_acl=true\ncomment_guard=true\ncloud=true\nhub=true\nteam=true",
       );
     }
     const invalid = spawnSync(

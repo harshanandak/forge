@@ -460,6 +460,9 @@ test("Changes selects Windows coverage for PRs and merge groups", () => {
     windows: "WINDOWS_CHANGED",
     windows_acl: "ACL_CHANGED",
     comment_guard: "GUARD_CHANGED",
+    cloud: "CLOUD_CHANGED",
+    hub: "HUB_CHANGED",
+    team: "TEAM_CHANGED",
   })) {
     assert.equal(
       jobs.changes?.outputs?.[output],
@@ -470,6 +473,30 @@ test("Changes selects Windows coverage for PRs and merge groups", () => {
       `\${{ needs.changes.outputs.${output} }}`,
     );
   }
+}, 1_000);
+
+test("CI scopes subsystem installs and builds without skipping core jobs", () => {
+  for (const id of ["structure", "static", "verify"]) {
+    const job = jobs[id]!;
+    for (const subsystem of ["Cloud", "Hub"]) {
+      const install = job.steps.find(
+        (step) => step.name === `Install ${subsystem} dependencies`,
+      );
+      const predicate =
+        id === "verify"
+          ? `matrix.suite != 'pack' && env.CI_${subsystem.toUpperCase()} == 'true'`
+          : `needs.changes.outputs.${subsystem.toLowerCase()} == 'true'`;
+      assert.equal(install?.if, predicate);
+    }
+  }
+  assert.equal(
+    jobs.verify?.steps.find((step) => step.name === "Build hub")?.if,
+    "matrix.suite != 'pack' && env.CI_HUB == 'true'",
+  );
+  assert.equal(
+    jobs.speed?.steps.find((step) => step.name === "Build Team")?.if,
+    "needs.changes.outputs.team == 'true'",
+  );
 }, 1_000);
 
 test("Quick runs structure, lint, format and typecheck", () => {
@@ -485,15 +512,15 @@ test("Quick runs structure, lint, format and typecheck", () => {
   );
   assert.equal(quick?.if, quickTier);
   assert.deepEqual(quick?.run?.trim().split("\n"), [
-    "bun run lint",
+    "bun tools/ci/subsystem-scope.ts lint",
     "bun run fmt --check",
-    "bun run check",
+    "bun tools/ci/subsystem-scope.ts",
   ]);
   const staticSteps = jobs.static?.steps.map((step) => step.run);
   assert.deepEqual(staticSteps?.slice(-3), [
-    "bun run lint",
+    "bun tools/ci/subsystem-scope.ts lint",
     "bun run fmt --check",
-    "bun run check",
+    "bun tools/ci/subsystem-scope.ts",
   ]);
 }, 1_000);
 
@@ -626,7 +653,7 @@ test("CI pins the exact verification matrices and their event policy", () => {
     os: ["windows-latest"],
   });
   assert.equal(jobs["verify-node26"]?.if, fullEvent);
-  assert.equal(jobs["verify-node26"]?.needs, "pack");
+  assert.deepEqual(jobs["verify-node26"]?.needs, ["changes", "pack"]);
   for (const [id, needs, predicate] of [
     ["verify-main", ["changes", "pack"], fullEvent],
     ["speed-windows", "changes", fullEvent],
@@ -650,6 +677,9 @@ const fixture = {
   WINDOWS_CHANGED: "false",
   ACL_CHANGED: "false",
   GUARD_CHANGED: "false",
+  CLOUD_CHANGED: "false",
+  HUB_CHANGED: "false",
+  TEAM_CHANGED: "false",
   STARTED: "",
 };
 const docs = "CHANGES PR_TITLE STRUCTURE STATIC";
@@ -659,7 +689,14 @@ const windows = { WINDOWS_CHANGED: "true" };
 const acl = { ...windows, ACL_CHANGED: "true" };
 const comment = { ...windows, GUARD_CHANGED: "true" };
 const allRisks = { ...acl, GUARD_CHANGED: "true" };
-const full = { ...allRisks, DRAFT: "", TIER: "full" };
+const full = {
+  ...allRisks,
+  DRAFT: "",
+  TIER: "full",
+  CLOUD_CHANGED: "true",
+  HUB_CHANGED: "true",
+  TEAM_CHANGED: "true",
+};
 const fullJobs =
   "CHANGES STRUCTURE STATIC PACK SPEED SPEED_WINDOWS VERIFY VERIFY_WINDOWS VERIFY_MAIN VERIFY_NODE26 COMMENT_GUARD HUB_WINDOWS_ACL";
 const mergeGroup = { EVENT: "merge_group", DRAFT: "" };
