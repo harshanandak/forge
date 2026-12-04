@@ -16,6 +16,8 @@ import {
   cliFixture,
   expectedContext,
   prepareLaneStepRepository,
+  readFixtureLane,
+  seededCliFixture,
 } from "./lane-step-fixture.ts";
 
 export const pr = "https://github.com/example/project/pull/7";
@@ -61,6 +63,22 @@ export function evidenceConsumerFixture() {
     gate = false,
   ) {
     roots.push(root);
+    const cli = cliFixture(
+      root,
+      configureConsumer(budgets, gate),
+      copyPreparedRepository(JSON.stringify({ gate, budgets })),
+    );
+    return consumer(root, cli, gate);
+  }
+
+  async function setupSeeded(budgets: object) {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "forge-ci-observe-")));
+    roots.push(root);
+    const cli = await seededCliFixture(root, configureConsumer(budgets, false));
+    return consumer(root, cli, false);
+  }
+
+  function configureConsumer(budgets: object | undefined, gate: boolean) {
     const config = gate
       ? {
           commands: {
@@ -75,15 +93,18 @@ export function evidenceConsumerFixture() {
         }
       : { commands: {}, environment: ["GH_REPO", "GH_CONFIG_DIR"] };
     const check = `  check:\n    source: { builtin: forge/check }\n    bind: { state: core }\n    config: ${JSON.stringify(config)}\n`;
-    const cli = cliFixture(
-      root,
-      (config) =>
-        config.replace(
-          "lanes: {",
-          `lanes: {"autopilot": ${JSON.stringify({ budgets })}, `,
-        ) + check,
-      copyPreparedRepository(JSON.stringify({ gate, budgets })),
-    );
+    return (config: string) =>
+      config.replace(
+        "lanes: {",
+        `lanes: {"autopilot": ${JSON.stringify({ budgets })}, `,
+      ) + check;
+  }
+
+  function consumer(
+    root: string,
+    cli: ReturnType<typeof cliFixture>,
+    gate: boolean,
+  ) {
     const { issue, workspace } = cli.request;
     laneGit(
       ["remote", "set-url", "origin", "https://github.com/example/project.git"],
@@ -193,10 +214,11 @@ export function evidenceConsumerFixture() {
       expect(reply.ok).toBe(true);
       return reply.result.id;
     }
-    return { cli, context, show, generation, seed, run, receipt };
+    const read = () => readFixtureLane(root, cli.repo, issue);
+    return { cli, context, show, read, generation, seed, run, receipt };
   }
 
-  return { setup, cleanTests, cleanTemplates };
+  return { setup, setupSeeded, cleanTests, cleanTemplates };
 }
 
 type Setup = ReturnType<typeof evidenceConsumerFixture>["setup"];

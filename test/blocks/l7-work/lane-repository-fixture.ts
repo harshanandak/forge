@@ -187,7 +187,11 @@ export function pullFiles(root: string) {
   );
 }
 
-export async function laneCommands(root: string, repo: string) {
+export async function laneCommands(
+  root: string,
+  repo: string,
+  device?: string,
+) {
   const { createAssembly, localContext } = (await import(
     built("assembly/index")
   )) as typeof import("../../../src/assembly/index.ts");
@@ -195,7 +199,11 @@ export async function laneCommands(root: string, repo: string) {
     built("surface/cli")
   )) as typeof import("../../../src/surface/cli.ts");
   const deviceRoot = join(root, "device");
-  const env = { PATH: "", ...process.env };
+  const env = {
+    PATH: "",
+    ...process.env,
+    ...(device && { FORGE_DEVICE_ID: device }),
+  };
   env.PATH = [join(root, "bin"), process.env.PATH ?? process.env.Path].join(
     delimiter,
   );
@@ -215,7 +223,11 @@ export async function laneCommands(root: string, repo: string) {
       caller: "human",
       context: {
         ...context,
-        session: { ...context.session, id: session, device: "lane-fixture" },
+        session: {
+          ...context.session,
+          id: session,
+          device: device ?? "lane-fixture",
+        },
       },
     });
     return { ...response.envelope, exit: response.exitCode } as LaneReply;

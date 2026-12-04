@@ -7,6 +7,7 @@ import type { InspectRequest } from "../../tools/lane-step-contract.ts";
 import type { InspectReads, LaneRecord } from "../../tools/lane-step.ts";
 import {
   laneCli,
+  laneCommands,
   laneGit,
   laneRepository,
 } from "../blocks/l7-work/lane-repository-fixture.ts";
@@ -77,29 +78,76 @@ export function prepareLaneStepRepository(
   return laneRepository(root, relativeBrief, configure ? { configure } : {});
 }
 
-export function cliFixture(
-  root: string,
-  configure?: (config: string) => string,
-  prepare = prepareLaneStepRepository,
-) {
-  const relativeBrief = ".worktrees/briefs/lane.md";
-  const { repo } = prepare(root, relativeBrief, configure);
-  const session = "lane-step-builder";
-  const device = "lane-step-fixture";
-  const forge = (args: string[]) => {
+const relativeBrief = ".worktrees/briefs/lane.md";
+const session = "lane-step-builder";
+const device = "lane-step-fixture";
+const branch = "feat/inspect";
+
+function fixtureGeneration(value: unknown): number {
+  if (typeof value !== "number") throw new Error("Expected a lease generation");
+  return value;
+}
+
+function fixtureCommand(root: string, repo: string) {
+  return (args: string[]) => {
     const reply = laneCli(root, repo, args, session, {
       FORGE_DEVICE_ID: device,
     });
     if (!reply.ok) throw new Error(JSON.stringify(reply));
     return reply.result;
   };
+}
+
+export async function seededCliFixture(
+  root: string,
+  configure: (config: string) => string,
+) {
+  const { repo } = prepareLaneStepRepository(root, relativeBrief, configure);
+  const commands = await laneCommands(root, repo, device);
+  try {
+    const issue = String(
+      (await commands.good("issue.create", { title: "Inspect lane" }, session))
+        .id,
+    );
+    const claim = await commands.good("issue.claim", { id: issue }, session);
+    const generation = fixtureGeneration(claim.generation);
+    const lane = await commands.good(
+      "lane.start",
+      { id: issue, branch, brief: relativeBrief },
+      session,
+    );
+    return laneFixture(root, repo, issue, generation, lane);
+  } finally {
+    await commands.dispose();
+  }
+}
+
+export async function readFixtureLane(
+  root: string,
+  repo: string,
+  issue: string,
+) {
+  const commands = await laneCommands(root, repo, device);
+  try {
+    return await commands.good("lane.show", { id: issue }, session);
+  } finally {
+    await commands.dispose();
+  }
+}
+
+export function cliFixture(
+  root: string,
+  configure?: (config: string) => string,
+  prepare = prepareLaneStepRepository,
+) {
+  const { repo } = prepare(root, relativeBrief, configure);
+  const forge = fixtureCommand(root, repo);
   const issue = String(
     forge(["issue", "create", "--title", "Inspect lane"]).id,
   );
-  const { generation } = forge(["issue", "claim", issue]);
-  if (typeof generation !== "number")
-    throw new Error("Expected a lease generation");
-  const branch = "feat/inspect";
+  const generation = fixtureGeneration(
+    forge(["issue", "claim", issue]).generation,
+  );
   const lane = forge([
     "lane",
     "start",
@@ -109,6 +157,17 @@ export function cliFixture(
     "--brief",
     relativeBrief,
   ]);
+  return laneFixture(root, repo, issue, generation, lane);
+}
+
+function laneFixture(
+  root: string,
+  repo: string,
+  issue: string,
+  generation: number,
+  lane: Record<string, unknown>,
+) {
+  const forge = fixtureCommand(root, repo);
   const path = String(lane.brief);
   const workspace = String(lane.worktree);
   const request: InspectRequest = {
