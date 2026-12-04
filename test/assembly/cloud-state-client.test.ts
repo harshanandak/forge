@@ -212,6 +212,43 @@ test("opted-in delivery policy is checked separately from the declared links out
   }
 }, 10_000);
 
+test("delivery policy validation keeps the flag sent on the wire", async () => {
+  const call: typeof cmd & { includeDeliveryPolicy?: true } = {
+    ...cmd,
+    op: "issue.links",
+    includeDeliveryPolicy: true,
+  };
+  const { client, calls } = rig({
+    answer: { kind: "ok", result: { records: [] } },
+  });
+  const pending = client.command(call, () => true);
+  expect(calls[0]?.[1]).toHaveProperty("includeDeliveryPolicy", true);
+  delete call.includeDeliveryPolicy;
+  await expect(pending).rejects.toHaveProperty("error.code", "UNAVAILABLE");
+}, 10_000);
+
+test("delivery policy validation rejects an invalid base ref on the wire", async () => {
+  const { client } = rig({
+    answer: {
+      kind: "ok",
+      result: {
+        records: [],
+        deliveryPolicy: {
+          repository: "acme/forge",
+          repositoryId: 42,
+          baseBranch: "release..next",
+        },
+      },
+    },
+  });
+  await expect(
+    client.command(
+      { ...cmd, op: "issue.links", includeDeliveryPolicy: true },
+      () => true,
+    ),
+  ).rejects.toHaveProperty("error.code", "UNAVAILABLE");
+}, 10_000);
+
 test("holder keeps a null, a released and a lapsed record exactly as the adapter gave them", async () => {
   const released = { ...LEASE, releasedAt: "2026-11-11T11:00:00.000Z" };
   const lapsed = { ...LEASE, expiresAt: "2020-01-01T00:00:00.000Z" };

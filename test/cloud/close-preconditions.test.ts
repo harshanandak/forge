@@ -39,6 +39,27 @@ async function updateFiles(
   return result;
 }
 
+test("stale close revision wins over a replaced delivery link", async () => {
+  const f = await admissionFixture();
+  try {
+    const learned = await updateFiles(f, ["new.ts"], "learning");
+    const edited = await updateFiles(f, ["later.ts"], "concurrent");
+    f.link(2, "https://github.com/acme/forge/pull/491");
+    const before = f.snapshot();
+    await expect(
+      f.command(close, "issue.close", { closeRevision: learned.revision }),
+    ).rejects.toHaveProperty("error.code", "REVISION_CONFLICT");
+    await expect(
+      f.command(close, "issue.close", { closeRevision: edited.revision }),
+    ).rejects.toHaveProperty("error.code", "INPUT_INVALID");
+    expect(f.state.calls).toEqual([]);
+    expect(f.state.credentials).toBe(0);
+    expect(f.snapshot()).toEqual(before);
+  } finally {
+    f.dbSource.close();
+  }
+}, 30_000);
+
 test("revision_fenced_close_conflicts_after_github_await", async () => {
   const f = await admissionFixture();
   try {
@@ -147,6 +168,47 @@ test("issue_links_returns_scoped_delivery_policy_without_writes", async () => {
         includeDeliveryPolicy: true,
       }),
     ).rejects.toHaveProperty("error.code", "UNAVAILABLE");
+    expect(f.state.writeOpens).toBe(0);
+    expect(f.state.calls).toEqual([]);
+    expect(f.state.credentials).toBe(0);
+    expect(f.snapshot()).toEqual(before);
+  } finally {
+    f.dbSource.close();
+  }
+}, 30_000);
+
+test("merge policy admission and issue links reject invalid base refs", async () => {
+  const f = await admissionFixture();
+  try {
+    const { digest: _digest, ...policy } = f.f.policy;
+    const before = f.snapshot();
+    for (const baseBranch of [
+      "release..next",
+      "release/.next",
+      "release/next.lock",
+      "release@{next",
+      "release next",
+      "release/\uD800",
+    ]) {
+      f.env.GITHUB_MERGE_POLICY = JSON.stringify({ ...policy, baseBranch });
+      expect(await f.ports.mergePolicy()).toMatchObject({
+        ok: false,
+        code: "UNAVAILABLE",
+      });
+      await expect(
+        f.command({ id }, "issue.links", { includeDeliveryPolicy: true }),
+      ).rejects.toHaveProperty("error.code", "UNAVAILABLE");
+    }
+    f.env.GITHUB_MERGE_POLICY = JSON.stringify({
+      ...policy,
+      baseBranch: "release/next",
+    });
+    const response = await f.command({ id }, "issue.links", {
+      includeDeliveryPolicy: true,
+    });
+    expect(await response.json()).toMatchObject({
+      result: { deliveryPolicy: { baseBranch: "release/next" } },
+    });
     expect(f.state.writeOpens).toBe(0);
     expect(f.state.calls).toEqual([]);
     expect(f.state.credentials).toBe(0);
