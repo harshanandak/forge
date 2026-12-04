@@ -110,8 +110,9 @@ test("device trust inspection admits the committed store and guards the next app
           expect(result).toMatchObject({
             ok: false,
             error: { code: "APPROVAL_REQUIRED" },
-            result: { request: { id: expect.any(String) } },
           });
+          const approval = result.result as { request?: { id?: unknown } };
+          expect(approval?.request?.id).toBeString();
           expect(sections).toBeGreaterThanOrEqual(2);
           expect(existsSync(path + "-journal")).toBe(false);
         } finally {
