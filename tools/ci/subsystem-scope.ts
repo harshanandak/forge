@@ -1,6 +1,5 @@
 import { spawnSync } from "node:child_process";
 import { rmSync } from "node:fs";
-import { isSharedCiInput } from "./windows-risk.ts";
 
 const teamBuildTest = "test/integration/team-build.integration.test.ts";
 const roots = {
@@ -14,55 +13,23 @@ const roots = {
   team: ["team", "test/team", teamBuildTest],
 } as const;
 
-const inputs = {
-  cloud: [
-    "schemas",
-    "src/adapters/config-yaml",
-    "src/adapters/fs",
-    "src/adapters/http",
-    "src/adapters/oidc",
-    "src/adapters/process",
-    "src/adapters/runner-output",
-    "src/adapters/store-sqlite",
-    "src/adapters/vcs-git",
-    "src/assembly",
-    "src/blocks/check",
-    "src/blocks/cloud",
-    "src/blocks/memory/schemas",
-    "src/blocks/work",
-    "src/contract",
-    "src/core",
-    "src/generated",
-    "src/ports",
-    "src/surface",
-    "test/structure/team-boundary.integration.test.ts",
-    "tools/import-current.ts",
-    "tools/import-current-state.ts",
-    "tools/practice-compare.ts",
-  ],
-  hub: [
-    "src/adapters/board-http",
-    "src/blocks/board",
-    "src/contract/naming.ts",
-  ],
-  team: ["src/ports/identity.ts", "src/ports/identity-mint.ts"],
-} as const;
+const documentation = new Set([
+  "AGENTS.md",
+  "CODING_STANDARDS.md",
+  "migrations/README.md",
+]);
+const subsystemName = /(?:^|[./ _-])(?:cloud|hub|team)(?:$|[./ _-])/i;
 
-const under = (path: string, root: string) =>
-  path === root || path.startsWith(root + "/");
+export function isSubsystemIndependentDoc(path: string): boolean {
+  return (
+    (documentation.has(path) || /^docs\/.+\.md$/.test(path)) &&
+    !subsystemName.test(path)
+  );
+}
 
 export function subsystemScope(paths: readonly string[] | null) {
-  const shared =
-    paths === null ||
-    paths.some((path) => isSharedCiInput(path) || under(path, "tools/gen"));
-  const selected = (name: keyof typeof roots) =>
-    shared ||
-    paths.some((path) =>
-      [...roots[name], ...inputs[name]].some((root) => under(path, root)),
-    );
-  const cloud = selected("cloud");
-  const hub = selected("hub");
-  return { cloud, hub, team: selected("team") };
+  const selected = !paths?.length || !paths.every(isSubsystemIndependentDoc);
+  return { cloud: selected, hub: selected, team: selected };
 }
 
 export function inactiveSubsystemRoots(env: NodeJS.ProcessEnv) {

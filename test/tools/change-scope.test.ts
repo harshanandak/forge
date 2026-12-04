@@ -3,7 +3,6 @@ import { classifyChange, scopeOf } from "../../tools/ci/change-scope.ts";
 
 test.each([
   "docs/architecture.md",
-  "docs/reference/example.json",
   "AGENTS.md",
   "CODING_STANDARDS.md",
   "migrations/README.md",
@@ -40,6 +39,7 @@ test.each([
   "CREDITS",
   "unknown.md",
   "unknown/path",
+  "docs/reference/example.json",
   "docs-old/guide.md",
   "migrations/README.md.bak",
   "src/index.ts",
@@ -114,9 +114,9 @@ test("PR and merge group classify their own diff while merge groups keep full sc
   ).toEqual({
     scope: "full",
     windows: true,
-    windows_acl: false,
+    windows_acl: true,
     comment_guard: true,
-    ...noSubsystems,
+    ...allSubsystems,
   });
 }, 1_000);
 
@@ -153,26 +153,23 @@ test("Changes refuses unknown events, invalid diff inputs and failed Git reads",
 }, 1_000);
 
 test.each([
+  ["docs/reference/ci-tiers.md", noSubsystems],
   ["docs/writing-a-block.md", noSubsystems],
-  ["src/blocks/memory/index.cts", noSubsystems],
-  ["cloud/src/store.ts", { ...noSubsystems, cloud: true }],
-  ["hub/src/main.ts", { ...noSubsystems, hub: true, windows_acl: true }],
-  ["team/directory.ts", { ...noSubsystems, team: true }],
-  ["src/core/state/index.ts", { ...noSubsystems, cloud: true }],
-  [
-    "src/adapters/board-http/index.ts",
-    { ...noSubsystems, hub: true, windows_acl: true },
-  ],
-  [
-    "src/blocks/board/forge.block.json",
-    { ...noSubsystems, hub: true, windows_acl: true },
-  ],
-  ["src/ports/identity.ts", { ...noSubsystems, cloud: true, team: true }],
-  ["src/ports/identity-mint.ts", { ...noSubsystems, cloud: true, team: true }],
-  [
-    "src/contract/naming.ts",
-    { ...noSubsystems, cloud: true, hub: true, windows_acl: true },
-  ],
+  ["docs/reference/cloud.md", allSubsystems],
+  ["docs/reference/example.json", allSubsystems],
+  ["src/blocks/memory/index.cts", allSubsystems],
+  ["cloud/src/store.ts", allSubsystems],
+  ["hub/src/main.ts", allSubsystems],
+  ["team/directory.ts", allSubsystems],
+  ["src/core/state/index.ts", allSubsystems],
+  ["src/adapters/board-http/index.ts", allSubsystems],
+  ["src/blocks/board/forge.block.json", allSubsystems],
+  ["src/ports/identity.ts", allSubsystems],
+  ["src/ports/identity-mint.ts", allSubsystems],
+  ["src/contract/naming.ts", allSubsystems],
+  ["schemas/state.json", allSubsystems],
+  ["tools/cloud-to-local-delta.ts", allSubsystems],
+  ["resources/fixture.dat", allSubsystems],
   [".github/workflows/ci.yml", allSubsystems],
   ["bun.lock", allSubsystems],
   ["cloud/bun.lock", allSubsystems],
@@ -185,7 +182,14 @@ test.each([
   (path, expected) => {
     expect(
       classifyChange({ ...diff, EVENT: "pull_request" }, () => [path]),
-    ).toMatchObject(expected);
+    ).toMatchObject({ ...expected, windows_acl: expected.hub });
   },
   1_000,
 );
+
+test("unavailable, empty or mixed diffs keep subsystem checks selected", () => {
+  for (const paths of [null, [], ["docs/reference/ci-tiers.md", "data.bin"]])
+    expect(
+      classifyChange({ ...diff, EVENT: "pull_request" }, () => paths),
+    ).toMatchObject({ scope: "full", windows_acl: true, ...allSubsystems });
+}, 1_000);

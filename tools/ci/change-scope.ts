@@ -3,8 +3,11 @@ import { createHash } from "node:crypto";
 import { gitExecutable } from "../git-executable.ts";
 import type { DependencyTree } from "./affected-dependencies.ts";
 import { changeScopeCases } from "./change-scope-cases.ts";
-import { subsystemScope } from "./subsystem-scope.ts";
-import { isSharedCiInput, windowsRisk } from "./windows-risk.ts";
+import {
+  isSubsystemIndependentDoc,
+  subsystemScope,
+} from "./subsystem-scope.ts";
+import { windowsRisk } from "./windows-risk.ts";
 
 export type Scope = "docs" | "full";
 
@@ -12,12 +15,7 @@ export function scopeOf(paths: readonly string[]): Scope {
   return paths.length > 0 &&
     paths.every(
       (path) =>
-        path !== "docs/writing-a-block.md" &&
-        !isSharedCiInput(path) &&
-        (/^docs\/.+/.test(path) ||
-          path === "AGENTS.md" ||
-          path === "CODING_STANDARDS.md" ||
-          path === "migrations/README.md"),
+        path !== "docs/writing-a-block.md" && isSubsystemIndependentDoc(path),
     )
     ? "docs"
     : "full";
