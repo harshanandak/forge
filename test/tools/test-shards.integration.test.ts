@@ -526,6 +526,7 @@ test("H2: a code-to-doc rename requires full CI through the real selector", () =
             EVENT: event,
             BASE_SHA: base,
             HEAD_SHA: head,
+            CI_BUILD_SHA: head,
             COMMENT_GUARD_PATHS: guardPaths,
           },
           encoding: "utf8",
