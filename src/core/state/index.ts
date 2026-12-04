@@ -284,6 +284,10 @@ function recordEvent(record: StateRecord, requestId?: string): StateEvent {
 }
 const retiredEventType = (namespace: string) => `${namespace}:record.retired@1`;
 const retirementTombstone = Object.freeze({ retired: true });
+const CHECKPOINT_TOMBSTONE_MISMATCH = `CASE WHEN json_valid(checkpoint_record.body)
+  THEN json_type(checkpoint_record.body,'$.value') IS NOT 'object'
+    OR json_extract(checkpoint_record.body,'$.value') IS NOT ?
+  ELSE 1 END`;
 function tombstoneEvent(event: StateEvent): StateEvent {
   return {
     type: retiredEventType(event.namespace),
@@ -686,7 +690,9 @@ function verifyRetirementLedger(
       new Date(at).toISOString() !== row.at ||
       !deletion ||
       db.get(
-        "SELECT 1 FROM state_checkpoint_live WHERE namespace=? AND (sequence>? OR json_extract(body,'$.value') IS NOT ?) LIMIT 1",
+        `SELECT 1 FROM state_checkpoint_live AS checkpoint_record
+         WHERE namespace=? AND (sequence>? OR ${CHECKPOINT_TOMBSTONE_MISMATCH})
+         LIMIT 1`,
         [namespace, through, json(retirementTombstone)],
       ) ||
       db.get(
@@ -1404,9 +1410,7 @@ const NAMESPACE_RETIREMENT_SQL = `SELECT
     WHERE namespace=target.namespace AND (
       checkpoint.id IS NULL OR checkpoint.format_version<>2 OR
       checkpoint.covered_sequence>=watermark.sequence OR checkpoint_record.sequence>=watermark.sequence OR
-      CASE WHEN json_valid(checkpoint_record.body)
-        THEN json_extract(checkpoint_record.body,'$.value') IS NOT ?
-        ELSE 1 END
+      ${CHECKPOINT_TOMBSTONE_MISMATCH}
     )
   ) ELSE 0 END AS has_checkpoint_conflict
 FROM (SELECT ? AS namespace) AS target
