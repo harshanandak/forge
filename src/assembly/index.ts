@@ -72,7 +72,6 @@ import {
 } from "../generated/validators.ts";
 import {
   cliOperation,
-  isBoardTokenCandidate,
   renamedOperation,
   type McpCandidate,
 } from "../contract/mcp.ts";
@@ -2538,16 +2537,6 @@ async function assemble(
             !target.declaration.callers.includes(request.caller)
           )
             throw new ForgeFailure(foregroundRequired);
-          if (target.admitted && isBoardTokenCandidate(target)) {
-            const { runBoardTokenCommand } =
-              await import("./board/token-commands.ts");
-            return await runBoardTokenCommand(
-              request,
-              target,
-              { root, stateRoot, manifestRoot, deviceRoot },
-              signal,
-            );
-          }
           if (
             target.admitted &&
             target.builtin &&
