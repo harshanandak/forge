@@ -157,19 +157,15 @@ beforeEach(async () => {
   cpSync(template, root, { recursive: true });
   repo = join(root, "project");
   commands = await laneCommands(root, repo);
-  const { good } = commands;
-  id = String((await good("issue.create", { title: "Attempts" })).id);
-  await good("issue.claim", { id });
-  await good("attempt.slots", { id, count: 2 });
+  id = String((await commands.good("issue.create", { title: "Attempts" })).id);
+  await commands.good("issue.claim", { id });
+  await commands.good("attempt.slots", { id, count: 2 });
   for (const session of ["B", "C"])
-    await good("attempt.reserve", { id }, session);
+    await commands.good("attempt.reserve", { id }, session);
 }, 30000);
-afterEach(async () => {
-  try {
-    await commands?.dispose();
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
+afterEach(() => {
+  const clean = () => rmSync(root, { recursive: true, force: true });
+  return Promise.resolve(commands?.dispose()).finally(clean);
 }, 30000);
 
 test("a prefix alias cannot adopt an attempt checkout as a legacy lane", () => {
@@ -303,7 +299,7 @@ test("adoption refuses a checkout owned by a different branch", () => {
 }, 30000);
 
 test("legacy show, start, close and release preserve both attempt lanes and status rows", async () => {
-  good("lane.attempt", args(id, 1), "B");
+  await commands.good("lane.attempt", args(id, 1), "B");
   const missing = await commands.call("lane.show", { id });
   expect(missing.error?.code).toBe("NOT_FOUND");
   const input = { id, branch: `feat/${id}-legacy`, brief };
@@ -312,14 +308,14 @@ test("legacy show, start, close and release preserve both attempt lanes and stat
     realpathSync(join(repo, ".worktrees", id)),
   );
   expect(await commands.good("lane.show", { id })).toMatchObject(legacy);
-  expect(good("lane.start", input)).toEqual(legacy);
+  expect(await commands.good("lane.start", input)).toEqual(legacy);
   type StatusRow = { id: string; attempt?: string };
   const status = async () =>
     (await commands.good("lane.status")).lanes as StatusRow[];
   const previous = (await status()).find(
     (row) => row.id === id && row.attempt === undefined,
   );
-  good("lane.attempt", args(id, 2), "C");
+  await commands.good("lane.attempt", args(id, 2), "C");
   const rows = (await status()).filter((row) => row.id === id);
   expect(
     rows
