@@ -25,7 +25,12 @@ async function updateFiles(
   requestId: string,
 ) {
   const response = await f.command(
-    { id, expectRevision: revision(f), ...files(names) },
+    {
+      id,
+      body: "Delivered file fixture",
+      expectRevision: revision(f),
+      ...files(names),
+    },
     "issue.update",
     { requestId },
   );
