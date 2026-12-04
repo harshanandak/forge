@@ -385,3 +385,31 @@ test("a foreground-only command refuses catalog calls before validating supplied
   expect(reply.stdout).not.toContain("private-context-marker");
   expect(catalog.calls).toHaveLength(0);
 }, 30_000);
+
+test("an exact nested command keeps its positional argument", async () => {
+  const catalog = fakeCatalog([
+    candidate("sample.send", { cli: "sample.message.send" }),
+    candidate("sample.notify", { cli: "sample.message.send.now" }),
+  ]);
+  const reply = await runCli(catalog, ["sample", "message", "send", "now"]);
+  expect(reply.envelope).toMatchObject({
+    ok: true,
+    op: "sample.send",
+    result: { value: "now" },
+  });
+  expect(catalog.calls.map((call) => call.op)).toEqual(["sample.send"]);
+}, 30_000);
+
+test("help lists commands below an intermediate nested path", async () => {
+  const catalog = fakeCatalog([
+    candidate("sample.send", { cli: "sample.message.thread.send" }),
+  ]);
+  const reply = await runCli(catalog, [
+    "sample",
+    "message",
+    "thread",
+    "--help",
+  ]);
+  expect(reply.stdout).toContain("sample message thread send <value>");
+  expect(catalog.calls).toHaveLength(0);
+}, 30_000);
