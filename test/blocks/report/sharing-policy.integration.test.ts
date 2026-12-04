@@ -1,4 +1,8 @@
 import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
+import { Database } from "bun:sqlite";
+import { join } from "node:path";
+import { decodeFieldReportBatch } from "../../../field-reports/src/contract.ts";
+import { readSharing } from "../../../src/assembly/report-sharing-preview.ts";
 import type { LocalState } from "../../../src/assembly/state.ts";
 import { createSqliteStore } from "../../../src/adapters/store-sqlite/index.ts";
 import { StateOwner } from "../../../src/core/state/index.ts";
@@ -92,8 +96,8 @@ test("revocation clears the first observation admitted just before its write", a
     const original = owner.putMany.bind(owner);
     const intercept = spyOn(owner, "putMany").mockImplementationOnce(
       (...args) => {
-        owner.put(SHARING_NAMESPACE, "pending", [], actor, {
-          expectRevision: 0,
+        original(SHARING_NAMESPACE, [], actor, {
+          private: [{ key: "pending", epoch: 1, value: [] }],
         });
         return original(...args);
       },
@@ -106,12 +110,11 @@ test("revocation clears the first observation admitted just before its write", a
       expect(intercept).toHaveBeenCalledTimes(1);
       expect(currentSharing(owner)).toMatchObject({
         enabled: false,
-        identity: { value: null },
       });
-      expect(owner.get(SHARING_NAMESPACE, "pending")).toMatchObject({
-        value: null,
-        revision: 2,
-      });
+      expect(
+        owner.getPrivate(SHARING_NAMESPACE, "identity") === undefined,
+      ).toBe(true);
+      expect(owner.getPrivate(SHARING_NAMESPACE, "pending")).toBeUndefined();
     } finally {
       intercept.mockRestore();
     }
@@ -182,7 +185,7 @@ test("malformed pending days or rows fail closed without modifying pending state
         const row = valid.rows[0]!;
         for (const bad of [
           { ...valid, day: -1 },
-          { ...valid, installId: "invalid" },
+          { ...valid, installId: "12345678-1234-4321-8123-123456789abc" },
           { ...valid, rows: null },
           { ...valid, rows: Array.from({ length: 51 }, () => row) },
           { ...valid, rows: [row, row] },
@@ -193,21 +196,21 @@ test("malformed pending days or rows fail closed without modifying pending state
             rows: [{ ...row, firstSeen: "2025-01-01T00:00:00.000Z" }],
           },
         ]) {
-          const pending = owner.put(
-            SHARING_NAMESPACE,
-            "pending",
-            [bad],
-            actor,
-            {
-              expectRevision: owner.get(SHARING_NAMESPACE, "pending")!.revision,
-            },
-          );
+          const pending = {
+            key: "pending",
+            epoch: control.revision,
+            value: [bad],
+          };
+          owner.putMany(SHARING_NAMESPACE, [], actor, { private: [pending] });
           expect(sharingSnapshot(owner, undefined, start)).toMatchObject({
             reason: "invalid-pending",
             days: [],
           });
           file(owner, start, 2);
-          expect(owner.get(SHARING_NAMESPACE, "pending")).toEqual(pending);
+          expect(owner.getPrivate(SHARING_NAMESPACE, "pending")).toEqual({
+            epoch: pending.epoch,
+            value: pending.value,
+          });
         }
       }
     });
@@ -224,14 +227,20 @@ test("DNT, backward clocks and invalid clocks leave consent, identity and pendin
       expect(
         sharingSnapshot(owner, undefined, start + 2 * day).days[0]?.rows,
       ).toHaveLength(1);
-      const saved = owner.list(SHARING_NAMESPACE);
+      const saved = () =>
+        JSON.stringify([
+          owner.list(SHARING_NAMESPACE),
+          owner.getPrivate(SHARING_NAMESPACE, "identity"),
+          owner.getPrivate(SHARING_NAMESPACE, "pending"),
+        ]);
+      const before = saved();
       for (const [now, dnt] of [
         [start + 3 * day, "1"],
         [start + day, undefined],
         [NaN, undefined],
       ] as const) {
         file(owner, now, 2, dnt);
-        expect(owner.list(SHARING_NAMESPACE)).toEqual(saved);
+        expect(saved() === before).toBe(true);
       }
     });
   } finally {
@@ -245,7 +254,7 @@ test("policy and install identity advance together under exact revision and orig
     const enable = await prepare(state, fixture.device, "on");
     const stale = await prepare(state, fixture.device, "off");
     expect(
-      (await state.open(false))?.get(SHARING_NAMESPACE, "identity"),
+      (await state.open(false))?.getPrivate(SHARING_NAMESPACE, "identity"),
     ).toBeUndefined();
 
     const edit = {
@@ -258,18 +267,25 @@ test("policy and install identity advance together under exact revision and orig
     expect(currentSharing(await state.open(false))).toMatchObject({
       enabled: false,
       revision: 0,
-      identity: undefined,
+      install: undefined,
     });
     await expect(
       enable.apply(await evidence(state, fixture.device, enable)),
     ).resolves.toEqual({ enabled: true, revision: 1 });
     const before = currentSharing(await state.open(false));
     expect(before.enabled).toBe(true);
-    expect(before.install?.id).toMatch(/^[0-9a-f-]{36}$/u);
+    expect(before.install?.epoch).toBe(1);
+    expect(before.install?.startDay).toBe(Math.floor(before.consentAt! / day));
+    expect(Buffer.from(before.install!.secret, "base64url").byteLength).toBe(
+      32,
+    );
     await expect(
       stale.apply(await evidence(state, fixture.device, stale)),
     ).rejects.toMatchObject({ error: { code: "REVISION_CONFLICT" } });
-    expect(currentSharing(await state.open(false))).toEqual(before);
+    expect(
+      JSON.stringify(currentSharing(await state.open(false))) ===
+        JSON.stringify(before),
+    ).toBe(true);
 
     const disable = await prepare(state, fixture.device, "off");
     await disable.apply(await evidence(state, fixture.device, disable));
@@ -279,11 +295,13 @@ test("policy and install identity advance together under exact revision and orig
       revision: 2,
       install: undefined,
     });
-    expect(cleared.identity?.value).toBeNull();
+    expect(
+      (await state.open(false))?.getPrivate(SHARING_NAMESPACE, "identity"),
+    ).toBeUndefined();
   });
 });
 
-test("daily observations cap rows and retain each closed day's identity through rotation", async () => {
+test("daily observations cap rows and store only day and rows through rotation", async () => {
   using fixture = reportFixture();
   const clock = spyOn(Date, "now").mockReturnValue(start);
   try {
@@ -319,9 +337,12 @@ test("daily observations cap rows and retain each closed day's identity through 
         observe(fp(1));
         const rotated = sharingSnapshot(owner, undefined, Date.now());
         expect(rotated.days).toHaveLength(2);
-        expect(rotated.days[0]?.installId).toBe(first.install?.id);
-        expect(rotated.days[1]?.installId).toBe(rotated.install?.id);
-        expect(rotated.install?.id).not.toBe(first.install?.id);
+        expect(
+          rotated.days.every(
+            (entry) => Object.keys(entry).sort().join() === "day,rows",
+          ),
+        ).toBe(true);
+        expect(rotated.install?.secret === first.install?.secret).toBe(true);
         clock.mockReturnValue(start + 100 * day);
         observe(fp(1));
         expect(sharingSnapshot(owner, undefined, Date.now()).days).toHaveLength(
@@ -334,4 +355,214 @@ test("daily observations cap rows and retain each closed day's identity through 
   } finally {
     clock.mockRestore();
   }
+});
+
+const fixtureSecret = "A".repeat(43);
+const startDay = Math.floor(start / day);
+const legacySharing = "~builtin/forge-report-sharing-v1";
+
+async function atConsentStart(run: Parameters<typeof withConsent>[0]) {
+  const clock = spyOn(Date, "now").mockReturnValue(start);
+  try {
+    await withConsent(run);
+  } finally {
+    clock.mockRestore();
+  }
+}
+
+async function previewId(owner: StateOwner) {
+  const preview = (await readSharing(owner, undefined, true)) as {
+    body: string;
+  };
+  const decoded = await decodeFieldReportBatch(
+    new TextEncoder().encode(preview.body),
+    Date.now(),
+  );
+  expect(preview.body).toBe(decoded.body);
+  return decoded.batch.installId;
+}
+
+function seedIdentity(owner: StateOwner, epoch: number, consentDay = startDay) {
+  owner.putMany(SHARING_NAMESPACE, [], actor, {
+    private: [
+      {
+        key: "identity",
+        epoch,
+        value: { secret: fixtureSecret, startDay: consentDay },
+      },
+    ],
+  });
+}
+
+test("preview matches the v1 HMAC vector for its pending day and consent epoch", async () => {
+  await atConsentStart(async (state, owner, device) => {
+    seedIdentity(owner, 1);
+    file(owner, start + 28 * day);
+    file(owner, start + 29 * day);
+    file(owner, start + 30 * day);
+    const clock = spyOn(Date, "now");
+    clock.mockReturnValue(start + 30 * day);
+    const before = await previewId(owner);
+    expect(await previewId(owner)).toBe(before);
+    clock.mockReturnValue(start + 36 * day);
+    const sameWindow = await previewId(owner);
+    clock.mockReturnValue(start + 37 * day);
+    const nextWindow = await previewId(owner);
+    for (const mode of ["off", "on"] as const) {
+      const change = await prepare(state, device, mode);
+      await change.apply(await evidence(state, device, change));
+    }
+    seedIdentity(owner, 3, startDay + 37);
+    file(owner, Date.now());
+    clock.mockReturnValue(start + 38 * day);
+    const nextEpoch = await previewId(owner);
+    expect(
+      [before, sameWindow, nextWindow, nextEpoch].every(
+        (id) => !JSON.stringify(owner.list(SHARING_NAMESPACE)).includes(id),
+      ),
+      "wire IDs are absent from journaled records",
+    ).toBe(true);
+    expect([before, sameWindow, nextWindow, nextEpoch]).toEqual([
+      "bceeb52a-03ca-4daf-8763-2858730d2021",
+      "bceeb52a-03ca-4daf-8763-2858730d2021",
+      "ab27a97a-5a11-477e-b130-d5bd14f1a0c7",
+      "fcc3ac46-f26c-49de-87fe-ca174aef34a0",
+    ]);
+  });
+});
+
+test("twenty filings grow sharing event history by zero events", async () => {
+  await atConsentStart((_state, owner) => {
+    const before = owner.events(SHARING_NAMESPACE).length;
+    for (let index = 1; index <= 20; index++) file(owner, start, index);
+    expect(sharingSnapshot(owner, undefined, start).days[0]?.rows).toHaveLength(
+      20,
+    );
+    expect(owner.events(SHARING_NAMESPACE).length - before).toBe(0);
+  });
+});
+
+test("revoke removes the secret, wire ID and planted fingerprint from all state tables", async () => {
+  await atConsentStart(async (state, owner, device) => {
+    seedIdentity(owner, 1);
+    file(owner, start);
+    spyOn(Date, "now").mockReturnValue(start + day);
+    const wireId = await previewId(owner);
+    const change = await prepare(state, device, "off");
+    await change.apply(await evidence(state, device, change));
+    using db = new Database(join(device, "records.sqlite"), { readonly: true });
+    for (const table of ["state_events", "state_records", "state_private"]) {
+      const found = db
+        .query(
+          `SELECT count(*) AS n FROM ${table}
+         WHERE instr(body, ?) > 0 OR instr(body, ?) > 0 OR instr(body, ?) > 0`,
+        )
+        .get(fixtureSecret, wireId, fingerprintFor(1));
+      expect(found, table).toEqual({ n: 0 });
+    }
+  });
+});
+
+test("fresh consent is required before a legacy sharing record can contribute to preview", async () => {
+  using fixture = reportFixture();
+  const clock = spyOn(Date, "now").mockReturnValue(start);
+  try {
+    await withDeviceReportState(fixture.device, async (state) => {
+      const owner = (await state.open(true))!;
+      const id = "12345678-1234-4321-8123-123456789abc";
+      owner.putMany(
+        legacySharing,
+        [
+          {
+            key: "policy",
+            expectRevision: 0,
+            value: {
+              enabled: true,
+              policyVersion: 2,
+              confirmation: "attended-code",
+              origin: "https://field-reports.invalid",
+              consentAt: start,
+              consentDigest: `sha256:${"a".repeat(64)}`,
+            },
+          },
+          { key: "identity", expectRevision: 0, value: { id, day: startDay } },
+        ],
+        actor,
+      );
+      expect(await readSharing(owner, undefined, false)).toMatchObject({
+        enabled: false,
+        reason: "off",
+      });
+    });
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+test("stale private slots cannot preview and fresh capture replaces the old queue", async () => {
+  await atConsentStart(async (state, owner, device) => {
+    file(owner, start);
+    const stale = owner.getPrivate(SHARING_NAMESPACE, "pending")!;
+    const enable = await prepare(state, device, "on");
+    await enable.apply(await evidence(state, device, enable));
+    owner.putMany(SHARING_NAMESPACE, [], actor, {
+      private: [{ key: "pending", ...stale }],
+    });
+    spyOn(Date, "now").mockReturnValue(start + day);
+    expect(await readSharing(owner, undefined, true)).toMatchObject({
+      body: null,
+    });
+    file(owner, start + day, 2);
+    const pending = owner.getPrivate(SHARING_NAMESPACE, "pending");
+    expect(pending?.epoch).toBe(2);
+    expect(JSON.stringify(pending).includes(fingerprintFor(1))).toBe(false);
+    expect(JSON.stringify(pending).includes(fingerprintFor(2))).toBe(true);
+    spyOn(Date, "now").mockReturnValue(start + 2 * day);
+    expect(typeof (await previewId(owner))).toBe("string");
+    seedIdentity(owner, 1);
+    expect(await readSharing(owner, undefined, true)).toMatchObject({
+      body: null,
+    });
+    file(owner, start + 2 * day, 3);
+    expect(owner.getPrivate(SHARING_NAMESPACE, "pending")).toEqual(pending);
+  });
+});
+
+test("capture preserves a private queue update made before its transaction", async () => {
+  await atConsentStart((_state, owner) => {
+    file(owner, start);
+    const original = owner.putMany.bind(owner);
+    const intercept = spyOn(owner, "putMany").mockImplementationOnce(
+      (...args) => {
+        file(owner, start, 2);
+        return original(...args);
+      },
+    );
+    try {
+      file(owner, start, 3);
+      expect(
+        sharingSnapshot(owner, undefined, start).days[0]?.rows.map(
+          (row) => row.fingerprint,
+        ),
+      ).toEqual([fingerprintFor(1), fingerprintFor(2)]);
+    } finally {
+      intercept.mockRestore();
+    }
+  });
+});
+
+test("consent after policy deletion uses the revision committed by the state owner", async () => {
+  await atConsentStart(async (state, owner, device) => {
+    file(owner, start);
+    owner.delete(SHARING_NAMESPACE, "policy", actor, { expectRevision: 1 });
+    const enable = await prepare(state, device, "on");
+    await expect(
+      enable.apply(await evidence(state, device, enable)),
+    ).resolves.toEqual({
+      enabled: true,
+      revision: 3,
+    });
+    expect(currentSharing(owner).install?.epoch).toBe(3);
+    expect(owner.getPrivate(SHARING_NAMESPACE, "pending")).toBeUndefined();
+  });
 });

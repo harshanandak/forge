@@ -10,16 +10,14 @@ import {
 import { redactReport } from "../blocks/report/redact.ts";
 import type { ReportHost } from "../blocks/report/types.ts";
 import type { StateOwner } from "../core/state/index.ts";
-import type { BatchEntry } from "../ports/state.ts";
+import { refuse } from "../core/trust/index.ts";
 import { record } from "../surface/dispatch.ts";
 import {
   currentSharing,
   SHARING_NAMESPACE,
   sharingDay,
-  sharingIdentity,
   sharingTimestamp,
   validSharingDay,
-  validSharingId,
 } from "./report-sharing.ts";
 import { REPORT_ACTOR } from "./reports.ts";
 
@@ -27,28 +25,26 @@ type Observation = Omit<FieldReportRow, "line">;
 const MAX_PENDING_BYTES = 250 * 1024;
 interface Day {
   day: number;
-  installId: string;
   rows: Observation[];
 }
 
 interface SharingSnapshot extends ReturnType<typeof currentSharing> {
-  pending: ReturnType<StateOwner["get"]>;
+  pending: ReturnType<StateOwner["getPrivate"]>;
   days: Day[];
   day: number;
   reason: "off" | "do-not-track" | "clock" | "invalid-pending" | "ready";
 }
 
-function validPending(value: unknown): value is Day[] {
+function validPending(value: unknown, startDay: number): value is Day[] {
   if (!Array.isArray(value) || value.length > MAX_CLOSED_DAYS) return false;
-  let previous = -1;
+  let previous = startDay - 1;
   for (const item of value as unknown[]) {
     const block = record(item);
-    if (!block || Object.keys(block).length !== 3) return false;
-    const { day, installId, rows } = block;
+    if (!block || Object.keys(block).length !== 2) return false;
+    const { day, rows } = block;
     if (
       !validSharingDay(day) ||
       day <= previous ||
-      !validSharingId(installId) ||
       !Array.isArray(rows) ||
       rows.length < 1 ||
       rows.length > MAX_ROWS
@@ -80,19 +76,18 @@ export function sharingSnapshot(
   dnt: string | undefined,
   now: number,
 ): SharingSnapshot {
-  const records = owner?.list(SHARING_NAMESPACE) ?? [];
-  const current = currentSharing(owner, records);
+  const current = currentSharing(owner);
   const optedOut = Boolean(dnt && dnt !== "0");
   const pending =
     current.enabled && !optedOut
-      ? records.find(({ key }) => key === "pending")
+      ? owner?.getPrivate(SHARING_NAMESPACE, "pending")
       : undefined;
-  const stored = pending?.value ?? [];
-  const days = validPending(stored) ? stored : undefined;
+  const startDay = current.install?.startDay ?? 0;
+  const stored = pending?.epoch === current.revision ? pending.value : [];
+  const days = validPending(stored, startDay) ? stored : undefined;
   const day = sharingDay(now);
   const invalidDay =
-    !Number.isInteger(day) ||
-    day < Math.max(days?.at(-1)?.day ?? 0, current.install?.day ?? 0);
+    !Number.isInteger(day) || day < Math.max(days?.at(-1)?.day ?? 0, startDay);
   const reason = !current.enabled
     ? "off"
     : optedOut
@@ -133,11 +128,13 @@ export function observeSharing(
 ): void {
   try {
     owner.withoutBusyWait(() => {
-      const { reason, install, revision, identity, day, days, pending } =
-        sharingSnapshot(owner, dnt, host.now());
+      const { reason, revision, day, days, pending } = sharingSnapshot(
+        owner,
+        dnt,
+        host.now(),
+      );
       if (
         reason !== "ready" ||
-        !install ||
         (expectedRevision !== undefined && revision !== expectedRevision)
       )
         return;
@@ -145,11 +142,7 @@ export function observeSharing(
       const previous = days.at(-1);
       const closed = days.filter((entry) => eligibleClosedDay(entry.day, day));
       if (closed.length === MAX_CLOSED_DAYS) closed.shift();
-      const rotated = sharingIdentity(day, install);
-      const today =
-        previous?.day === day
-          ? previous
-          : { day, installId: rotated.id, rows: [] };
+      const today = previous?.day === day ? previous : { day, rows: [] };
       const existing = today.rows.find(
         (row) => row.fingerprint === fingerprint,
       );
@@ -179,17 +172,18 @@ export function observeSharing(
         },
       ];
       if (Buffer.byteLength(JSON.stringify(next)) > MAX_PENDING_BYTES) return;
-      const writes: BatchEntry[] = [
-        { key: "pending", value: next, expectRevision: pending?.revision ?? 0 },
-      ];
-      if (rotated !== install && identity)
-        writes.push({
-          key: "identity",
-          value: rotated,
-          expectRevision: identity.revision,
-        });
-      owner.putMany(SHARING_NAMESPACE, writes, REPORT_ACTOR, {
+      owner.putMany(SHARING_NAMESPACE, [], REPORT_ACTOR, {
         readSet: [{ key: "policy", expectRevision: revision }],
+        private: [{ key: "pending", epoch: revision, value: next }],
+        appendEntries: () => {
+          const latest = owner.getPrivate(SHARING_NAMESPACE, "pending");
+          if (JSON.stringify(latest) !== JSON.stringify(pending))
+            refuse(
+              "REVISION_CONFLICT",
+              "Pending sharing observations changed.",
+            );
+          return [];
+        },
       });
     });
   } catch {

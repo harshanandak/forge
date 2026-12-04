@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
 import type { StateOwner } from "../core/state/index.ts";
 import { digest, refuse, type OwnerApproval } from "../core/trust/index.ts";
 import type { BatchEntry } from "../ports/state.ts";
@@ -7,22 +7,20 @@ import { consumeSharingApproval } from "./approval.ts";
 import { REPORT_ACTOR } from "./reports.ts";
 import type { LocalState } from "./state.ts";
 
-export const SHARING_NAMESPACE = "~builtin/forge-report-sharing-v1";
+export const SHARING_NAMESPACE = "~builtin/forge-report-sharing-v2";
 const ORIGIN = "https://field-reports.invalid";
 export const SHARING_POLICY_VERSION = 2;
 const DAY_MS = 86_400_000;
-const UUID =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
+const INSTALL_ID_DOMAIN = "forge.field-reports.install/1";
 
 export type ShareInput = { mode: "on" | "off"; approval?: unknown };
-type Install = { id: string; day: number };
+type Install = { secret: string; epoch: number; startDay: number };
 
 interface SharingState {
   enabled: boolean;
   confirmation: "attended-code" | null;
   consentAt: number | null;
   revision: number;
-  identity: ReturnType<StateOwner["get"]>;
   install: Install | undefined;
 }
 
@@ -50,20 +48,10 @@ export function validSharingDay(day: unknown): day is number {
   );
 }
 
-export function validSharingId(id: unknown): id is string {
-  return typeof id === "string" && id.length === 36 && UUID.test(id);
-}
-
-export function currentSharing(
-  owner: StateOwner | undefined,
-  records: ReturnType<StateOwner["list"]> | undefined = owner?.list(
-    SHARING_NAMESPACE,
-  ),
-): SharingState {
-  const policy = records?.find(({ key }) => key === "policy");
-  const identity = records?.find(({ key }) => key === "identity");
+export function currentSharing(owner: StateOwner | undefined): SharingState {
+  const policy = owner?.get(SHARING_NAMESPACE, "policy");
+  const revision = policy?.revision ?? 0;
   const fields = record(policy?.value);
-  const id = record(identity?.value);
   const consentAt = fields?.consentAt;
   const enabled =
     fields?.enabled === true &&
@@ -75,26 +63,54 @@ export function currentSharing(
     typeof fields.consentDigest === "string" &&
     /^sha256:[a-f0-9]{64}$/u.test(fields.consentDigest) &&
     Object.keys(fields).length === 6;
-  const install =
-    validSharingId(id?.id) && validSharingDay(id?.day)
-      ? { id: id.id, day: id.day }
-      : undefined;
+  const slot = enabled
+    ? owner?.getPrivate(SHARING_NAMESPACE, "identity")
+    : undefined;
+  const identity = record(slot?.value);
+  const secret = identity?.secret;
+  const startDay = identity?.startDay;
+  if (
+    enabled &&
+    slot?.epoch === revision &&
+    typeof secret === "string" &&
+    secret.length === 43 &&
+    Buffer.from(secret, "base64url").toString("base64url") === secret &&
+    validSharingDay(startDay) &&
+    startDay === sharingDay(consentAt) &&
+    identity &&
+    Object.keys(identity).length === 2
+  )
+    return {
+      enabled: true,
+      confirmation: "attended-code",
+      consentAt,
+      revision,
+      install: { secret, epoch: revision, startDay },
+    };
   return {
-    enabled: enabled && install !== undefined,
-    confirmation: enabled && install !== undefined ? "attended-code" : null,
-    consentAt: enabled && install !== undefined ? consentAt : null,
-    revision: policy?.revision ?? 0,
-    identity,
-    install,
+    enabled: false,
+    confirmation: null,
+    consentAt: null,
+    revision,
+    install: undefined,
   };
 }
 
-export function sharingIdentity(day: number, install?: Install): Install {
-  if (!Number.isInteger(day))
-    refuse("UNAVAILABLE", "The device clock is invalid.");
-  return install && day - install.day < 30
-    ? install
-    : { id: randomUUID(), day };
+export function wireInstallId(install: Install, day: number): string {
+  const window = Math.floor((day - install.startDay) / 30);
+  const bytes = createHmac("sha256", Buffer.from(install.secret, "base64url"))
+    .update(`${INSTALL_ID_DOMAIN}|${install.epoch}|${window}`)
+    .digest();
+  bytes[6] = (bytes[6]! & 0x0f) | 0x40;
+  bytes[8] = (bytes[8]! & 0x3f) | 0x80;
+  const hex = bytes.toString("hex", 0, 16);
+  return [
+    hex.slice(0, 8),
+    hex.slice(8, 12),
+    hex.slice(12, 16),
+    hex.slice(16, 20),
+    hex.slice(20),
+  ].join("-");
 }
 
 export async function prepareReportSharing(
@@ -104,23 +120,31 @@ export async function prepareReportSharing(
   input: ShareInput,
   signal: AbortSignal,
 ): Promise<PreparedSharing> {
+  const enabled = input.mode === "on";
   const reader = await state.acquire(false, signal);
+  let expectRevision: number;
   let revision: number;
   try {
-    revision = currentSharing(reader.value).revision;
+    const owner = reader.value;
+    expectRevision = owner?.get(SHARING_NAMESPACE, "policy")?.revision ?? 0;
+    revision =
+      enabled && expectRevision === 0
+        ? (owner?.history(SHARING_NAMESPACE, { key: "policy", limit: 1 })[0]
+            ?.revision ?? 0)
+        : expectRevision;
   } finally {
     await reader.close();
   }
-  const enabled = input.mode === "on";
   const binding = {
     device: digest(device),
+    namespace: SHARING_NAMESPACE,
     mode: input.mode,
     policyVersion: SHARING_POLICY_VERSION,
     revision,
     origin: ORIGIN,
   };
   const ask = enabled
-    ? `Enable device field report sharing at revision ${revision}? Forge records daily counts grouped by report fingerprint and keeps fixed fields about the report type, operation, error code, Forge version, harness and OS. Sharing sends these counts and fields, fixed public report lines and a random install ID to ${ORIGIN}. The ID rotates every 30 UTC days.`
+    ? `Enable device field report sharing at revision ${revision}? Forge records daily counts grouped by report fingerprint and keeps fixed fields about the report type, operation, error code, Forge version, harness and OS. Sharing sends these counts and fields, fixed public report lines and an install ID to ${ORIGIN}. The ID is derived for this consent and rotates every 30 UTC days.`
     : `Disable device field report sharing for ${ORIGIN} at revision ${revision} and discard its pending observations?`;
   return {
     binding,
@@ -137,9 +161,13 @@ export async function prepareReportSharing(
         signal.throwIfAborted();
         const owner = writer.value!;
         const now = Date.now();
+        const startDay = sharingDay(now);
+        if (enabled && !Number.isInteger(startDay))
+          refuse("UNAVAILABLE", "The device clock is invalid.");
+        const epoch = revision + 1;
         const policy: BatchEntry = {
           key: "policy",
-          expectRevision: revision,
+          expectRevision,
           value: {
             enabled,
             policyVersion: SHARING_POLICY_VERSION,
@@ -149,30 +177,31 @@ export async function prepareReportSharing(
             ...(enabled ? { confirmation: "attended-code" } : {}),
           },
         };
-        owner.putMany(SHARING_NAMESPACE, [policy], REPORT_ACTOR, {
-          appendEntries: () => {
-            const current = currentSharing(owner);
-            const writes: BatchEntry[] = [];
-            if (!enabled || !current.enabled) {
-              if (enabled || current.identity)
-                writes.push({
-                  key: "identity",
-                  expectRevision: current.identity?.revision ?? 0,
-                  value: enabled ? sharingIdentity(sharingDay(now)) : null,
-                });
-              const pending = owner.get(SHARING_NAMESPACE, "pending");
-              if (!enabled || pending)
-                writes.push({
-                  key: "pending",
-                  expectRevision: pending?.revision ?? 0,
-                  value: null,
-                });
-            }
-            return writes;
+        const [saved] = owner.putMany(
+          SHARING_NAMESPACE,
+          [policy],
+          REPORT_ACTOR,
+          {
+            admit: ([next]) => {
+              if (enabled && next?.revision !== epoch)
+                refuse(
+                  "REVISION_CONFLICT",
+                  "The sharing policy history changed.",
+                );
+            },
+            private: [
+              {
+                key: "identity",
+                epoch,
+                value: enabled
+                  ? { secret: randomBytes(32).toString("base64url"), startDay }
+                  : null,
+              },
+              { key: "pending", epoch, value: null },
+            ],
           },
-        });
-
-        return { enabled, revision: revision + 1 };
+        );
+        return { enabled, revision: saved!.revision };
       } finally {
         await writer.close();
       }
