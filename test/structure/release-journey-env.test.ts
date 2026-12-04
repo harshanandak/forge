@@ -125,9 +125,11 @@ describe("Accidental packed journey environment drift between CI and Release. Co
       node: "${{ matrix.node }}",
       shard: "${{ matrix.shard || matrix.suite }}",
       artifact:
-        "${{ matrix.suite != 'tests' && format('{0}/packed/forge-workflow.tgz', runner.temp) || '' }}",
-      sha256: "${{ needs.pack.outputs.sha256 }}",
-      version: "${{ needs.pack.outputs.version }}",
+        "${{ (github.job == 'verify-pr' && matrix.shard == '1/2' && needs.changes.outputs.linux_packed == 'all' && format('{0}/forge-workflow.tgz', runner.temp)) || (matrix.suite != 'tests' && format('{0}/packed/forge-workflow.tgz', runner.temp)) || '' }}",
+      sha256:
+        "${{ steps.pr-pack.outputs.sha256 || needs.pack.outputs.sha256 }}",
+      version:
+        "${{ steps.pr-pack.outputs.version || needs.pack.outputs.version }}",
     });
     assert.deepEqual(ciJobs, [
       "verify",

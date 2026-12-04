@@ -933,15 +933,17 @@ test("Windows admission uses the guarded paths and Node 26 verify runs after PRs
   ).toBe(false);
 }, 1000);
 
+const readySourceResults = {
+  scope: "full",
+  event: "pull_request",
+  pack: "skipped",
+  verify: "skipped",
+  verifyPr: "success",
+};
+
 test.each(
   [
-    {
-      scope: "full",
-      event: "pull_request",
-      pack: "success",
-      verify: "success",
-      expected: 0,
-    },
+    { ...readySourceResults, expected: 0 },
     {
       scope: "full",
       event: "push",
@@ -966,22 +968,12 @@ test.each(
         expected: 1,
       })),
     ),
-    ...["failure", "cancelled", "skipped"].flatMap((result) => [
-      {
-        scope: "full",
-        event: "pull_request",
-        pack: "success",
-        verify: result,
-        expected: 1,
-      },
-      {
-        scope: "full",
-        event: "pull_request",
-        pack: result,
-        verify: "success",
-        expected: 1,
-      },
+    ...["failure", "cancelled", ""].flatMap((result) => [
+      { ...readySourceResults, verifyPr: result, expected: 1 },
+      { ...readySourceResults, pack: result, expected: 1 },
     ]),
+    { ...readySourceResults, verifyPr: "skipped", expected: 1 },
+    { ...readySourceResults, pack: "success", expected: 1 },
     {
       scope: "docs",
       event: "pull_request",
@@ -1021,11 +1013,8 @@ test.each(
     })),
     ...["failure", "cancelled", "skipped", ""].flatMap((changes) => [
       {
+        ...readySourceResults,
         changes,
-        scope: "full",
-        event: "pull_request",
-        pack: "success",
-        verify: "success",
         expected: 1,
       },
       {
@@ -1038,10 +1027,7 @@ test.each(
       },
     ]),
     ...["failure", "cancelled", "skipped"].map((commentGuard) => ({
-      scope: "full",
-      event: "pull_request",
-      pack: "success",
-      verify: "success",
+      ...readySourceResults,
       commentGuard,
       expected: 1,
     })),
@@ -1053,19 +1039,13 @@ test.each(
       commentGuard,
       expected: 1,
     })),
-    ...["failure", "cancelled", "skipped"].map((speed) => ({
-      scope: "full",
-      event: "pull_request",
-      pack: "success",
-      verify: "success",
+    ...["failure", "cancelled", "success"].map((speed) => ({
+      ...readySourceResults,
       speed,
       expected: 1,
     })),
     ...["failure", "cancelled", "skipped"].map((windowsAcl) => ({
-      scope: "full",
-      event: "pull_request",
-      pack: "success",
-      verify: "success",
+      ...readySourceResults,
       windowsAcl,
       expected: 1,
     })),
@@ -1078,10 +1058,7 @@ test.each(
       expected: 1,
     })),
     ...["skipped", "success", "failure", "cancelled"].map((commentGuard) => ({
-      scope: "full",
-      event: "pull_request",
-      pack: "success",
-      verify: "success",
+      ...readySourceResults,
       guardChanged: "false",
       commentGuard,
       expected: commentGuard === "skipped" ? 0 : 1,
@@ -1091,7 +1068,11 @@ test.each(
       entry.event !== "pull_request" || entry.scope === "full";
     return {
       changes: "success",
-      speed: entry.scope === "full" ? "success" : "skipped",
+      speed:
+        entry.event !== "pull_request" && entry.scope === "full"
+          ? "success"
+          : "skipped",
+      verifyPr: "skipped",
       commentGuard: windowsChanged ? "success" : "skipped",
       guardChanged: String(windowsChanged),
       node26: entry.event === "pull_request" ? "skipped" : "success",
@@ -1107,6 +1088,7 @@ test.each(
     event,
     pack,
     verify,
+    verifyPr,
     expected,
     changes,
     speed,
@@ -1138,8 +1120,7 @@ test.each(
         STATIC: "success",
         PR_TITLE: event === "pull_request" ? "success" : "skipped",
         VERIFY: verify,
-        VERIFY_PR:
-          event === "pull_request" && scope === "full" ? "success" : "skipped",
+        VERIFY_PR: verifyPr,
         VERIFY_WINDOWS: windowsChanged ? "success" : "skipped",
         VERIFY_MAIN: mainOnly,
         VERIFY_NODE26: node26,

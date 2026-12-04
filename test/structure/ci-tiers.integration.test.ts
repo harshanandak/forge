@@ -245,6 +245,8 @@ test("Changes preserves the diff, outputs and setup steps", () => {
     windows_acl: "${{ steps.diff.outputs.windows_acl }}",
     comment_guard: "${{ steps.diff.outputs.comment_guard }}",
     source_manifest: "${{ steps.upload-source-manifest.outputs.artifact-id }}",
+    linux_mode: "${{ steps.source-manifest.outputs.linux_mode }}",
+    linux_packed: "${{ steps.source-manifest.outputs.linux_packed }}",
     started: "${{ steps.start.outputs.at }}",
     tier: "${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && (github.event.pull_request.draft && 'quick' || 'merge') || 'full' }}",
   });
@@ -498,14 +500,15 @@ test("Quick runs structure, lint, format and typecheck", () => {
 }, 1_000);
 
 test("Heavy jobs wait for Changes and skip Quick", () => {
+  const fullLinux = `github.event_name != 'pull_request' && ${fullScope}`;
   for (const [id, predicate] of Object.entries({
     "pr-title": "github.event_name == 'pull_request'",
     static: undefined,
-    pack: fullScope,
-    speed: fullScope,
+    pack: fullLinux,
+    speed: fullLinux,
     "comment-guard": "needs.changes.outputs.comment_guard == 'true'",
     "hub-windows-acl": "needs.changes.outputs.windows_acl == 'true'",
-    verify: fullScope,
+    verify: fullLinux,
     "verify-pr": `github.event_name == 'pull_request' && ${fullScope}`,
     "verify-windows": `${fullScope} && needs.changes.outputs.windows == 'true'`,
   })) {
@@ -538,7 +541,7 @@ test("Heavy jobs wait for Changes and skip Quick", () => {
   );
 }, 1_000);
 
-test("additive PR verification transfers one manifest to both Linux shards without Pack", () => {
+test("PR verification transfers one manifest to both Linux shards without Pack", () => {
   const steps = jobs.changes!.steps;
   const producer = steps.find((step) => step.id === "source-manifest");
   const upload = steps.find((step) => step.id === "upload-source-manifest");
@@ -584,6 +587,76 @@ test("additive PR verification transfers one manifest to both Linux shards witho
   );
   assert.equal(download?.with?.path, "${{ runner.temp }}/pr-source-selection");
 }, 1_000);
+
+test("PR shard one binds the local tarball and runs fallback Speed", () => {
+  const steps = jobs["verify-pr"]!.steps;
+  const step = (id: string) => {
+    const found = steps.find((candidate) => candidate.id === id);
+    assert.ok(found, `PR verification must include ${id}`);
+    return found;
+  };
+  const shard = "github.job == 'verify-pr' && matrix.shard == '1/2'";
+  const pack = `${shard} && needs.changes.outputs.linux_packed == 'all'`;
+  const speed = `${shard} && needs.changes.outputs.linux_mode == 'all'`;
+  assert.equal(step("pr-pack").if, pack);
+  assert.equal(
+    step("pr-pack").run,
+    jobs.pack?.steps.find((candidate) => candidate.id === "pack")?.run,
+  );
+  assert.equal(step("pr-attw").if, pack);
+  assert.match(step("pr-attw").run ?? "", /check:attw.*forge-workflow\.tgz/);
+  assert.equal(step("pack-smoke").if, `matrix.suite != 'tests' || (${pack})`);
+  assert.equal(step("pr-speed").if, speed);
+  assert.match(
+    step("pr-speed").run ?? "",
+    /cli-speed\.ts --gate --base base\/dist/,
+  );
+  for (const source of ["unit-tests", "integration-tests"]) {
+    assert.equal(step(source).if, "matrix.suite != 'pack'");
+    assert.equal(
+      step(source).env?.SOURCE_TEST_MANIFEST,
+      "${{ steps.source-manifest-path.outputs.path }}",
+    );
+  }
+  assert.equal(jobs["verify-pr"]?.needs, "changes");
+  assert.equal(jobs["verify-windows"]?.needs, "changes");
+}, 1_000);
+
+test("PR shards reject missing source, packed, and fallback Speed results", () => {
+  const step = jobs["verify-pr"]!.steps.find(
+    (candidate) => candidate.name === "Require selected PR verification steps",
+  );
+  assert.ok(step?.run);
+  const full = {
+    SHARD: "1/2",
+    LINUX_MODE: "all",
+    LINUX_PACKED: "all",
+    SOURCE: "success:success",
+    PACKED: "success:success:success",
+    SPEED: "success",
+  };
+  const run = (overrides: Partial<typeof full>) =>
+    Bun.spawnSync(["bash", "-eo", "pipefail", "-c", step.run!], {
+      env: { PATH: process.env.PATH, ...full, ...overrides },
+      timeout: 5_000,
+    }).exitCode;
+  assert.equal(run({}), 0);
+  assert.equal(
+    run({
+      LINUX_MODE: "affected",
+      LINUX_PACKED: "none",
+      PACKED: "",
+      SPEED: "",
+    }),
+    0,
+  );
+  assert.equal(run({ SHARD: "2/2", PACKED: "", SPEED: "" }), 0);
+  for (const failure of ["skipped", "cancelled", "failure", ""]) {
+    assert.notEqual(run({ SOURCE: `success:${failure}` }), 0);
+    assert.notEqual(run({ PACKED: `success:success:${failure}` }), 0);
+    assert.notEqual(run({ SPEED: failure }), 0);
+  }
+}, 10_000);
 
 test("CI pins the exact verification matrices and their event policy", () => {
   assert.deepEqual(workflow.on.push, { branches: ["main"] });

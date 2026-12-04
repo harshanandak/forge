@@ -1,6 +1,6 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { jobRecord } from "../../tools/ci/ci-record.ts";
-import { report, percentile } from "../../tools/ci/ci-report.ts";
+import { report, percentile, type Run } from "../../tools/ci/ci-report.ts";
 import f from "./fixtures/ci-report.json" with { type: "json" };
 setDefaultTimeout(1000);
 test("record includes new files and attempt without double-counting failure summaries", () => {
@@ -17,4 +17,48 @@ test.each(f.cases)("$name", ({ attempts, includes }) => {
   expect(
     output.split("\n").filter((line) => line.startsWith("Flake ")),
   ).toEqual(includes.filter((line) => line.startsWith("Flake ")));
+});
+
+test("reports separate full, additive and affected PR cohorts", () => {
+  const gate = "CI Gate";
+  const full = [
+    "Verify (ubuntu-latest, Node 24, shard 1/2)",
+    "Verify (ubuntu-latest, Node 24, tests, shard 2/2)",
+  ];
+  const affected = [1, 2].map(
+    (shard) => `Verify affected (ubuntu-latest, Node 24, shard ${shard}/2)`,
+  );
+  const sample = (
+    id: number,
+    names: string[],
+    event = "pull_request",
+  ): Run => ({
+    id,
+    event,
+    head_sha: String(id),
+    run_attempt: 1,
+    conclusion: "success",
+    records: [],
+    jobs: [...names, gate].map((name) => ({
+      name,
+      conclusion: "success",
+      runner_name: "hosted",
+      started_at: "2026-12-04T12:00:00Z",
+      completed_at: "2026-12-04T12:01:00Z",
+    })),
+  });
+  const output = report([
+    sample(1, full),
+    sample(2, [...full, ...affected]),
+    sample(3, affected),
+    sample(4, full, "push"),
+    sample(5, affected.slice(0, 1)),
+  ]);
+  expect(output).toContain("Phase 1 full PRs: 1 measured, p50 wall 1.00 min");
+  expect(output).toContain(
+    "Additive comparison PRs: 1 measured, p50 wall 1.00 min",
+  );
+  expect(output).toContain(
+    "Phase 2 affected PRs: 1 measured, p50 wall 1.00 min",
+  );
 });
