@@ -1,5 +1,11 @@
 import { Database } from "bun:sqlite";
-import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
+import {
+  expect,
+  setDefaultTimeout,
+  setSystemTime,
+  spyOn,
+  test,
+} from "bun:test";
 import { chmodSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,6 +18,7 @@ import { createMcpHandlers } from "../../../src/surface/mcp.ts";
 import {
   briefFor,
   latest,
+  replacementId,
   savedReport,
   setLevel,
   tracker,
@@ -32,6 +39,9 @@ const privateSymbol = "FixtureObserverPrivateSymbol";
 const privateInput = "FixtureObserverPrivateInput";
 const sourceRoot = new URL("../../../dist/src/", import.meta.url);
 const module = "core/runtime/index.js";
+const snapshots = "~builtin/forge-report-observations-v1";
+const stackAt = (line: number) =>
+  `Error: fixture\n    at ${new URL(module, sourceRoot).href}:${line}:7`;
 const frame = (line: number) => ({
   module,
   symbol: "unavailable",
@@ -156,17 +166,35 @@ test("R5 a related report recovers a sanitized provider stack across assembly re
         paths.map(state),
         "R5 a failed read makes zero durable writes",
       ).toEqual(beforeFailure);
-      expect((await cli(["report", "create", unrelated])).exitCode).toBe(0);
-      const otherKey = keyFor(unrelated);
-      expect(
-        latest(await savedReport(f, otherKey), otherKey)?.value,
-      ).toMatchObject({
-        stack: "unavailable",
-      });
+      for (const summary of [
+        unrelated,
+        "[issue.show NOT_FOUND] Missing issue",
+      ]) {
+        expect((await cli(["report", "create", summary])).exitCode).toBe(0);
+        const otherKey = keyFor(summary);
+        expect(
+          latest(await savedReport(f, otherKey), otherKey)?.value,
+          `forge-2369 the summary does not select the failure stack: ${summary}`,
+        ).toMatchObject({ stack: "unavailable" });
+      }
     },
     undefined,
     t.root,
   );
+  await withDeviceReportState(f.device, async (device) => {
+    const owner = (await device.open(true))!;
+    const [snapshot] = owner.list(snapshots);
+    expect(snapshot).toBeDefined();
+    if (snapshot!.key !== "snapshot") {
+      const actor = { kind: "human", id: "fixture" } as const;
+      owner.put(snapshots, "snapshot", snapshot!.value, actor, {
+        expectRevision: 0,
+      });
+      owner.delete(snapshots, snapshot!.key, actor, {
+        expectRevision: snapshot!.revision,
+      });
+    }
+  });
   await f.withAssembly(
     async ({ cli }) => {
       expect((await cli(["report", "create", related])).exitCode).toBe(0);
@@ -204,6 +232,27 @@ test("R5 a related report recovers a sanitized provider stack across assembly re
     "R5 successful read and show make zero durable writes",
   ).toEqual(before);
   expect(JSON.stringify(before)).not.toContain(privateMessage);
+
+  for (const sameScope of [false, true]) {
+    const dimension = sameScope ? "revision" : "scope";
+    const summary = related + " after changing " + dimension;
+    await f.withAssembly(
+      async ({ cli }) => {
+        if (sameScope) {
+          await setLevel(cli, "local");
+          await setLevel(cli, "debug");
+        }
+        expect((await cli(["report", "create", summary])).exitCode).toBe(0);
+        const fingerprint = keyFor(summary);
+        expect(
+          latest(await savedReport(f, fingerprint), fingerprint)?.value,
+          `forge-2370 a snapshot from another ${dimension} must not seed observations`,
+        ).toMatchObject({ recent: [], stack: "unavailable" });
+      },
+      undefined,
+      sameScope ? t.root : f.root,
+    );
+  }
 });
 
 test("R5 retries a transient snapshot read failure at the same revision", async () => {
@@ -309,21 +358,34 @@ test("R4 populated bounds and private markers survive the bundle and posting jou
           .exitCode,
       ).toBe(0);
       const issue = ["issue", "show", t.issue];
-      for (let index = 0; index < 51; index += 1)
-        expect((await cli(issue)).exitCode).toBe(0);
+      const start = Date.now();
+      const times = Array.from({ length: 51 }, (_, index) => start + index);
+      try {
+        for (const at of times) {
+          setSystemTime(at);
+          expect((await cli(issue)).exitCode).toBe(0);
+        }
+      } finally {
+        setSystemTime();
+      }
       expect((await cli(["report", "create", unrelated])).exitCode).toBe(0);
       const control = keyFor(unrelated);
       const controlBundle = record(
         latest(await savedReport(f, control), control)?.value,
       );
+      const recent = controlBundle?.recent as {
+        op: string;
+        status: string;
+        at: string;
+      }[];
       expect(
-        controlBundle?.recent,
-        "R4 ring retains exactly the newest fifty entries",
-      ).toHaveLength(50);
-      const recent = controlBundle?.recent as { op: string; status: string }[];
-      expect(
-        recent.every((entry) => entry.op === op && entry.status === "OK"),
-      ).toBe(true);
+        recent.map(({ op, status, at }) => ({ op, status, at })),
+        "forge-2368 the ring evicts only the oldest observation",
+      ).toEqual(
+        times
+          .slice(1)
+          .map((at) => ({ op, status: "OK", at: new Date(at).toISOString() })),
+      );
       expect(controlBundle).toMatchObject({
         omitted: { recent: 1, stack: 0 },
         stack: "unavailable",
@@ -630,25 +692,21 @@ test("forge-2362 a stale snapshot cannot replace the current snapshot", async ()
   using f = reportFixture();
   const t = await tracker(f);
   const issue = ["issue", "show", t.issue];
-  const stack = (line: number) =>
-    `Error: fixture\n    at ${new URL(module, sourceRoot).href}:${line}:7`;
   const snapshot = () =>
-    withDeviceReportState(f.device, async (device) =>
-      (await device.open(false))?.get(
-        "~builtin/forge-report-observations-v1",
-        "snapshot",
-      ),
+    withDeviceReportState(
+      f.device,
+      async (device) => (await device.open(false))?.list(snapshots)[0],
     );
   await f.withAssembly(
     async ({ cli: older }) => {
       await setLevel(older, "debug");
-      expect((await fail(() => older(issue), stack(11))).exitCode).toBe(1);
+      expect((await fail(() => older(issue), stackAt(11))).exitCode).toBe(1);
       await f.withAssembly(
         async ({ cli: newer }) => {
           for (const line of [21, 31]) {
-            expect((await fail(() => newer(issue), stack(line))).exitCode).toBe(
-              1,
-            );
+            expect(
+              (await fail(() => newer(issue), stackAt(line))).exitCode,
+            ).toBe(1);
             expect(
               (await newer(["report", "create", unrelated])).exitCode,
             ).toBe(0);
@@ -683,4 +741,39 @@ test("forge-2362 a stale snapshot cannot replace the current snapshot", async ()
     undefined,
     t.root,
   );
+});
+
+test("forge-2366 reports on two projects preserve both snapshots across reopen", async () => {
+  using f = reportFixture();
+  const projects = [
+    [await tracker(f), 11],
+    [await tracker(f, replacementId), 21],
+  ] as const;
+  await f.withAssembly(async ({ cli }) => setLevel(cli, "debug"));
+  for (const [project, line] of projects) {
+    await f.withAssembly(
+      async ({ cli }) => {
+        const issue = ["issue", "show", project.issue];
+        expect((await fail(() => cli(issue), stackAt(line))).exitCode).toBe(1);
+        expect((await cli(["report", "create", unrelated])).exitCode).toBe(0);
+      },
+      undefined,
+      project.root,
+    );
+  }
+  for (const [project, line] of [...projects].reverse()) {
+    await f.withAssembly(
+      async ({ cli }) => {
+        const summary = related + " after reopening " + line;
+        const filed = await cli(["report", "create", summary]);
+        const fingerprint = String(ok(filed.envelope).fingerprint);
+        expect(
+          latest(await savedReport(f, fingerprint), fingerprint)?.value,
+          `forge-2366 reopening project ${line} recovers its own stack`,
+        ).toMatchObject({ stack: { op, frames: [frame(line)] } });
+      },
+      undefined,
+      project.root,
+    );
+  }
 });
