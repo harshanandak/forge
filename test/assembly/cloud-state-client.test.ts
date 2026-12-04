@@ -3,6 +3,7 @@ import { parseStateInput } from "../../cloud/src/state-input.ts";
 import {
   createCloudHttp,
   type CloudFetch,
+  type CommandResult,
   type LeaseRefusalCode,
   type LeaseResult,
   type LeaseWriteBody,
@@ -116,12 +117,12 @@ function rig(
     text?: string;
     key?: CredentialKey;
     bound?: Partial<CredentialKey>;
-    answer?: LeaseResult | Error;
+    answer?: LeaseResult | CommandResult | Error;
     signal?: AbortSignal;
   } = {},
 ) {
   const calls: unknown[][] = [];
-  const answer: LeaseResult | Error = options.answer ?? OK;
+  const answer: LeaseResult | CommandResult | Error = options.answer ?? OK;
   const reply = () =>
     answer instanceof Error ? Promise.reject(answer) : Promise.resolve(answer);
   const record = (...args: unknown[]) => {
@@ -168,6 +169,48 @@ for (const [name, run, sent] of ops)
     expect(await run(client)).toEqual(LEASE);
     expect(calls).toEqual([sent]);
   }, 10_000);
+
+test("opted-in delivery policy is checked separately from the declared links output", async () => {
+  const call = {
+    ...cmd,
+    op: "issue.links",
+    includeDeliveryPolicy: true,
+  } as const;
+  const deliveryPolicy = {
+    repository: "acme/forge",
+    repositoryId: 42,
+    baseBranch: "main",
+  };
+  const result = { records: [], deliveryPolicy };
+  const { client, calls } = rig({ answer: { kind: "ok", result } });
+  const checked: unknown[] = [];
+  const value = await client.command(call, (links) => {
+    checked.push(links);
+    return true;
+  });
+  expect(checked).toEqual([{ records: [] }]);
+  expect(value).toEqual(result);
+  expect(calls).toEqual([
+    [
+      TOKEN,
+      { ...wireCmd, op: "issue.links", includeDeliveryPolicy: true },
+      undefined,
+    ],
+  ]);
+  for (const reply of [
+    { records: [] },
+    { ...result, deliveryPolicy: { ...deliveryPolicy, repositoryId: 0 } },
+    {
+      ...result,
+      deliveryPolicy: { ...deliveryPolicy, repository: "acme/forge\n" },
+    },
+  ]) {
+    const { client } = rig({ answer: { kind: "ok", result: reply } });
+    expect(
+      (await failureOf(() => client.command(call, () => true))).error.code,
+    ).toBe("UNAVAILABLE");
+  }
+}, 10_000);
 
 test("holder keeps a null, a released and a lapsed record exactly as the adapter gave them", async () => {
   const released = { ...LEASE, releasedAt: "2026-11-11T11:00:00.000Z" };

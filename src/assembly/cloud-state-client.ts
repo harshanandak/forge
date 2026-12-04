@@ -10,6 +10,7 @@ import {
   type LeaseWriteBody,
   type RefusalDetails,
 } from "../adapters/http/index.ts";
+import { isCloudDeliveryPolicy } from "../blocks/work/cloud-delivery-policy.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import { storageRefusal } from "../adapters/http/storage-refusal.ts";
 import {
@@ -232,11 +233,21 @@ export function createCloudLeaseClient(
         input: call.input,
         context: contextFor(call.context, device),
         ...(call.dryRun === undefined ? {} : { dryRun: call.dryRun }),
+        ...(call.closeRevision === undefined
+          ? {}
+          : { closeRevision: call.closeRevision }),
+        ...(call.includeDeliveryPolicy === undefined
+          ? {}
+          : { includeDeliveryPolicy: call.includeDeliveryPolicy }),
       };
       const answer = await exchange(() => http.command(token, wire, signal));
       const { result } = answer;
       const valid = await Promise.resolve()
-        .then(() => validate(result))
+        .then(() => {
+          if (!call.includeDeliveryPolicy) return validate(result);
+          const { deliveryPolicy, ...links } = result;
+          return isCloudDeliveryPolicy(deliveryPolicy) && validate(links);
+        })
         .catch(() => false);
       if (!valid || carriesToken(result, token))
         throw failure("UNAVAILABLE", UNAVAILABLE);
