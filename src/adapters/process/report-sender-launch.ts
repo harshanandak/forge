@@ -1,4 +1,3 @@
-import { accessSync, constants, lstatSync, realpathSync } from "node:fs";
 import {
   basename,
   dirname,
@@ -9,6 +8,7 @@ import {
 } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ResolvedExecutable } from "../../ports/process.ts";
+import { realFileProbe } from "./resolve.ts";
 
 interface SenderRuntime {
   readonly execPath: string;
@@ -39,18 +39,18 @@ export function prepareReportSenderCommand(
     const dist = resolve(dirname(adapter), "../../..");
     if (extname(adapter) !== ".js" || basename(dist) !== "dist") return;
     const senderModule = join(
-      realpathSync.native(dist),
+      realFileProbe.realpath(dist),
       "bin",
       "forge-report-sender.js",
     );
     if (
-      !lstatSync(senderModule).isFile() ||
-      realpathSync.native(senderModule) !== senderModule
+      realFileProbe.realpath(senderModule) !== senderModule ||
+      !realFileProbe.isFile(senderModule)
     )
       return;
-    const path = realpathSync.native(runtime.execPath);
-    if (!lstatSync(path).isFile()) return;
-    accessSync(path, constants.X_OK);
+    const path = realFileProbe.realpath(runtime.execPath);
+    if (!realFileProbe.isFile(path) || !realFileProbe.isExecutable(path))
+      return;
     return { executable: { kind: "resolved", path }, senderModule };
   } catch {
     return;
