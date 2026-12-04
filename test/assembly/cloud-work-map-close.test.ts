@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import manifest from "../../src/blocks/work/forge.block.json" with { type: "json" };
 import closeSchema from "../../src/blocks/work/schemas/CloseInput.json" with { type: "json" };
+import type { CloudDeliveryPolicy } from "../../src/blocks/work/cloud-delivery-policy.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import type {
   CloseInput,
@@ -14,10 +15,32 @@ import type {
 } from "../../src/generated/types.ts";
 import { createMcpHandlers } from "../../src/surface/mcp.ts";
 import { respond } from "../../src/surface/result.ts";
+import {
+  head as workerHead,
+  merge as workerMerge,
+} from "../cloud/merge-evidence.fixture.ts";
+import {
+  admissionFixture,
+  namespace,
+  subject,
+} from "../cloud/receipt-admission.fixture.ts";
 
 const merge = "a".repeat(40);
 const head = "b".repeat(40);
 const url = "https://github.com/example/project/pull/7";
+const policy = {
+  repository: "example/project",
+  repositoryId: 42,
+  baseBranch: "main",
+};
+const evidence = {
+  state: "MERGED",
+  url,
+  merge,
+  head,
+  repositoryId: 42,
+  baseBranch: "main",
+};
 const input = { id: "example-1", pr: 7, reason: "Verified delivery" };
 const device = "device-one";
 const context: LeaseHeldContext = {
@@ -60,6 +83,13 @@ type FileUpdate = Pick<
   "id" | "expectRevision" | "actualFiles" | "expectedFiles" | "filesAt"
 >;
 type Close = Command<Pick<CloseInput, "id" | "reason"> & { pr: number }>;
+type Guarded = Close & { closeRevision?: number | "replay" };
+type Links = Command<ItemRef> & { includeDeliveryPolicy?: true };
+type LinkResult = {
+  records: readonly { value: unknown }[];
+  deliveryPolicy?: CloudDeliveryPolicy;
+  truncated?: boolean;
+};
 const learned = (paths: readonly string[] = ["new.ts", "old.ts"]) => ({
   actualFiles: paths,
   expectedFiles: paths,
@@ -90,7 +120,8 @@ function fixture({
   paths = ["new.ts"],
   link = url,
   truncated = false,
-  pull = { state: "MERGED", url, merge, head },
+  pull = evidence,
+  deliveryPolicy = policy,
   lostUpdate = false,
   lostClose = false,
   closeFailure = "",
@@ -100,7 +131,8 @@ function fixture({
   paths?: readonly string[];
   link?: string;
   truncated?: boolean;
-  pull?: { state: string; url: string; merge: string; head: string };
+  pull?: typeof evidence;
+  deliveryPolicy?: CloudDeliveryPolicy;
   lostUpdate?: boolean;
   lostClose?: boolean;
   closeFailure?: string;
@@ -113,7 +145,7 @@ function fixture({
   const calls: string[] = [];
   const reads: Command<ItemRef>[] = [];
   const updates: Command<FileUpdate>[] = [];
-  const closes: Close[] = [];
+  const closes: Guarded[] = [];
   const deps = {
     project: {
       origin: "https://cloud.invalid",
@@ -128,7 +160,7 @@ function fixture({
       reads.push(call);
       return Promise.resolve(row);
     },
-    links(call: Command<ItemRef>) {
+    links(call: Links): Promise<LinkResult> {
       calls.push("links");
       reads.push(call);
       return Promise.resolve({
@@ -138,6 +170,7 @@ function fixture({
           { value: { relation: "references", url: "https://example.invalid" } },
         ],
         truncated,
+        deliveryPolicy,
       });
     },
     verify(given: string) {
@@ -162,7 +195,7 @@ function fixture({
         return Promise.reject(new Error("Connection lost after update"));
       return Promise.resolve(success(row));
     },
-    close(call: Close) {
+    close(call: Guarded) {
       calls.push("close");
       closes.push(call);
       if (leaseLost) return Promise.resolve(failure("LEASE_STALE"));
@@ -256,7 +289,8 @@ test("cloud_close_saves_learning_before_close", async () => {
     /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/,
   );
   expect(f.updates[0]!.requestId).not.toBe(request.requestId);
-  expect(f.closes).toEqual([request]);
+  expect(f.reads[1]).toHaveProperty("includeDeliveryPolicy", true);
+  expect(f.closes).toEqual([{ ...request, closeRevision: 6 }]);
   expect(reply).toBe(f.result());
 }, 5_000);
 
@@ -383,7 +417,10 @@ test("unknown_close_acceptance_uses_worker_replay", async () => {
   expect(f.row().status).toBe("closed");
   expect(await f.run()).toBe(f.result());
   expect(f.calls.slice(-2)).toEqual(["show", "close"]);
-  expect(f.closes).toEqual([request, request]);
+  expect(f.closes).toEqual([
+    { ...request, closeRevision: 6 },
+    { ...request, closeRevision: "replay" },
+  ]);
   expect([f.updates.length, f.events()]).toEqual([1, 1]);
   expect(await f.run({ ...request, requestId: "new-close" })).toEqual(
     failure("INPUT_CONFLICT"),
@@ -425,11 +462,8 @@ test("client_invalid_evidence_learns_nothing", async () => {
     [{ link: url.replace(/7$/, "8") }, "INPUT_INVALID"],
     [{ link: url.replace("example", "other") }, "INPUT_INVALID"],
     [{ truncated: true }, "MERGE_FILES_UNVERIFIABLE"],
-    [{ pull: { state: "OPEN", url, merge, head } }, "MERGE_FILES_UNVERIFIABLE"],
-    [
-      { pull: { state: "MERGED", url, merge: "main", head } },
-      "MERGE_FILES_UNVERIFIABLE",
-    ],
+    [{ pull: { ...evidence, state: "OPEN" } }, "MERGE_FILES_UNVERIFIABLE"],
+    [{ pull: { ...evidence, merge: "main" } }, "MERGE_FILES_UNVERIFIABLE"],
     [{ paths: ["bad\\name.ts"] }, "MERGE_FILES_UNVERIFIABLE"],
   ] as const) {
     const f = fixture(options);
@@ -498,3 +532,149 @@ test("cloud_close_rechecks_saved_learning_before_skipping_update", async () => {
   expect(respond(reply).exitCode).toBe(4);
   expect([f.updates, f.closes]).toEqual([[], []]);
 }, 5_000);
+
+test("cloud_close_refuses_wrong_base_without_a_write", async () => {
+  const f = fixture({ pull: { ...evidence, baseBranch: "release" } });
+  expectLearningRefusal(await f.run());
+  expect(f.calls).toEqual(["show", "links", "verify"]);
+  expect([f.updates, f.closes, f.row()]).toEqual([[], [], initial]);
+}, 5_000);
+
+test("cloud_close_refuses_repository_id_outside_policy", async () => {
+  const f = fixture({ pull: { ...evidence, repositoryId: 43 } });
+  expectLearningRefusal(await f.run());
+  expect(f.calls).toEqual(["show", "links", "verify"]);
+  expect([f.updates, f.closes, f.row()]).toEqual([[], [], initial]);
+}, 5_000);
+
+for (const skip of [false, true])
+  test(`same-lease edit during Worker verification blocks the ${skip ? "skip-update" : "update"} close`, async () => {
+    const worker = await admissionFixture();
+    try {
+      const ctx = worker.write.context;
+      if (ctx.variant !== "leased" || ctx.leaseMode !== "held")
+        throw new Error("Expected a held fixture lease");
+      const id = "work-1";
+      const close = {
+        op: "issue.close",
+        requestId: "coordinator-close",
+        context: ctx,
+        input: { id, pr: 490 },
+      };
+      const run = (
+        call: Command<unknown> &
+          Pick<Guarded, "closeRevision"> &
+          Pick<Links, "includeDeliveryPolicy">,
+      ) =>
+        worker.command(call.input, call.op, {
+          requestId: call.requestId,
+          closeRevision: call.closeRevision,
+          includeDeliveryPolicy: call.includeDeliveryPolicy,
+        });
+      const normalized = {
+        actualFiles: ["new.ts", "old.ts"],
+        expectedFiles: ["new.ts", "old.ts"],
+        filesAt: workerMerge,
+      };
+      const seed = await worker.command(
+        {
+          id,
+          body: "Delivered files fixture",
+          expectRevision: worker.owner.get(namespace, subject)!.revision,
+          ...(skip
+            ? normalized
+            : {
+                actualFiles: ["old.ts"],
+                expectedFiles: ["future.ts"],
+                filesAt: workerHead,
+              }),
+        },
+        "issue.update",
+        { requestId: "seed" },
+      );
+      expect(seed.status).toBe(200);
+      const { result: initialRow } = (await seed.json()) as {
+        result: TrackerItem;
+      };
+      let updates = 0;
+      const show = { ...close, op: "issue.show", input: { id } };
+      let afterEdit: ReturnType<typeof worker.snapshot> | undefined;
+      worker.state.onRead = async () => {
+        const { result: row } = (await (await run(show)).json()) as {
+          result: TrackerItem;
+        };
+        expect(row).toMatchObject(normalized);
+        expect(row.revision).toBe(initialRow.revision + Number(!skip));
+        await worker.command(
+          {
+            id,
+            expectRevision: row.revision,
+            actualFiles: ["old.ts"],
+            expectedFiles: ["revised.ts"],
+          },
+          "issue.update",
+          { requestId: "concurrent-edit" },
+        );
+        afterEdit = worker.snapshot();
+      };
+      const expectedUrl = "https://github.com/acme/forge/pull/490";
+      const reply = await coordinateCloudClose(
+        {
+          project: { ...fixture().deps.project, project: ctx.project.id },
+          device: worker.write.device,
+          now: worker.ports.now,
+          async show(call) {
+            return ((await (await run(call)).json()) as { result: TrackerItem })
+              .result;
+          },
+          async links(call) {
+            return ((await (await run(call)).json()) as { result: LinkResult })
+              .result;
+          },
+          repository: () => Promise.resolve("acme/forge"),
+          verify: () =>
+            Promise.resolve({
+              ...evidence,
+              url: expectedUrl,
+              merge: workerMerge,
+              head: workerHead,
+            }),
+          readFiles: () => Promise.resolve(["new.ts"]),
+          async update(call) {
+            updates++;
+            return (await (await run(call)).json()) as ResultEnvelope;
+          },
+          async close(call) {
+            try {
+              return (await (await run(call)).json()) as ResultEnvelope;
+            } catch (error) {
+              if (error instanceof ForgeFailure)
+                return failure(error.error.code);
+              throw error;
+            }
+          },
+        },
+        close,
+      );
+      expect(reply).toMatchObject({
+        ok: false,
+        error: { code: "REVISION_CONFLICT" },
+      });
+      if (!reply.ok) {
+        expect(reply.error.repair).toContain("issue.show");
+        expect(reply.error.repair).not.toContain("learning was saved");
+      }
+      expect(respond(reply).exitCode).toBe(4);
+      expect(updates).toBe(Number(!skip));
+      expect(worker.state.prReads).toBe(2);
+      expect(worker.owner.get(namespace, subject)?.value).toMatchObject({
+        status: "open",
+        actualFiles: ["old.ts"],
+        expectedFiles: ["revised.ts"],
+      });
+      expect(worker.snapshot().evidence).toEqual([]);
+      expect(worker.snapshot()).toEqual(afterEdit!);
+    } finally {
+      worker.dbSource.close();
+    }
+  }, 30_000);
