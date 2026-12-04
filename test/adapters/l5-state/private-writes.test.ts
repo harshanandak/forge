@@ -76,25 +76,30 @@ test("a broadened file ACL fails closed even when file metadata is unchanged", (
 
 async function storeWrites(parent: string): Promise<void> {
   const dir = realpathSync(parent);
-  let directoryWrites = 0;
-  let fileReads = 0;
+  const aclCalls: string[] = [];
   let protectedDirectory = false;
   const sid = "S-1-5-21-1-2-3-1001";
   const security = privateFileGuard({
     sid,
-    owner: () => sid,
+    owner() {
+      aclCalls.push("read owner");
+      return sid;
+    },
     read(path) {
-      if (path === dir)
+      if (path === dir) {
+        aclCalls.push("read directory");
         return protectedDirectory
           ? `D:P(A;OICI;FA;;;${sid})`
           : "D:AI(A;OICI;FA;;;WD)";
-      fileReads++;
+      }
+      expect(path).toBe(join(dir, "store"));
+      aclCalls.push("read file");
       return `D:AI(A;ID;FA;;;${sid})`;
     },
     protect(path) {
       expect(path).toBe(dir);
       protectedDirectory = true;
-      directoryWrites++;
+      aclCalls.push("protect directory");
     },
   });
   const opened = await createSqliteStore(dir, { security }).open({
@@ -103,14 +108,20 @@ async function storeWrites(parent: string): Promise<void> {
   });
   if (!opened.ok) throw new Error(opened.unavailable.reason);
   try {
-    opened.handle.value.exec("CREATE TABLE sample(value INTEGER)");
-    for (let n = 0; n < 10; n++)
-      opened.handle.value.run("INSERT INTO sample VALUES (?)", [n]);
-    expect(directoryWrites).toBe(1);
-    expect(fileReads).toBeGreaterThan(0);
-    expect(opened.handle.value.get("SELECT COUNT(*) AS n FROM sample")?.n).toBe(
-      10n,
-    );
+    const creationCalls = [
+      "read directory",
+      "protect directory",
+      "read directory",
+      "read file",
+    ];
+    expect(aclCalls).toEqual(creationCalls);
+    const db = opened.handle.value;
+    db.exec("CREATE TABLE sample(value INTEGER)");
+    const writes = 3;
+    for (let n = 0; n < writes; n++)
+      db.run("INSERT INTO sample VALUES (?)", [n]);
+    expect(db.get("SELECT COUNT(*) AS n FROM sample")?.n).toBe(BigInt(writes));
+    expect(aclCalls).toEqual(creationCalls);
   } finally {
     await opened.handle.close();
   }
