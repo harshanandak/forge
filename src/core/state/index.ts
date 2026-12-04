@@ -1371,6 +1371,7 @@ export class StateOwner {
   #knownMigrations = new Set(stateMigrations.map((migration) => migration.id));
   #domains: readonly ReviewedDomain[] = [];
   #checkpointReady = false;
+  #mutation: { changed: boolean } | undefined;
   constructor(
     db: SqlDatabase,
     clock: ClockPort,
@@ -1382,6 +1383,29 @@ export class StateOwner {
       families instanceof RecordFamilyRegistry
         ? families
         : new RecordFamilyRegistry(families);
+  }
+
+  captureMutation<T>(mutate: () => T): { value: T; changed: boolean } {
+    const previous = this.#mutation;
+    const frame = { changed: false };
+    this.#mutation = frame;
+    try {
+      const value = mutate();
+      if (
+        value !== null &&
+        (typeof value === "object" || typeof value === "function") &&
+        "then" in value &&
+        typeof value.then === "function"
+      ) {
+        if (value instanceof Promise) {
+          void value.catch(() => undefined);
+        }
+        invalid("Mutation capture requires a synchronous result");
+      }
+      return { value, changed: frame.changed };
+    } finally {
+      this.#mutation = previous;
+    }
   }
 
   withoutBusyWait<T>(body: () => T): T {
@@ -1812,6 +1836,7 @@ export class StateOwner {
             ? "State event exceeds the compaction reserve"
             : "State retention sequence requires repair",
         );
+      if (this.#mutation) this.#mutation.changed = true;
     } catch (error) {
       if (
         error instanceof Error &&
