@@ -1,13 +1,15 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import {
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
+import * as nodeFs from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
@@ -260,6 +262,70 @@ for (const phase of ["copy", "authority"] as const)
       }
     } finally {
       if (!closed) writer.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+for (const stamp of ["stable", "unreadable"] as const)
+  test(`inspection preserves its failure when the snapshot stamp is ${stamp}`, async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "forge-inspection-")));
+    const path = join(root, "state.sqlite");
+    const bytes = Buffer.from("corrupt SQLite database");
+    writeFileSync(path, bytes);
+    const lstat = nodeFs.lstatSync;
+    const failure = new Error("inspection copy failed");
+    const cleanup = new Error("inspection cleanup failed");
+    let failed = false;
+    let rereads = 0;
+    const stat = spyOn(nodeFs, "lstatSync").mockImplementation(((
+      name: string,
+      options?: Parameters<typeof lstat>[1],
+    ) => {
+      if (failed && name === path) {
+        rereads++;
+        if (stamp === "unreadable") throw new Error("stamp reread failed");
+      }
+      return lstat(name, options);
+    }) as typeof lstat);
+    try {
+      const store = createSqliteStore(root, {
+        fs: {
+          platform: "linux",
+          openSync() {
+            if (failed) throw cleanup;
+            return 123;
+          },
+          fsyncSync() {},
+          closeSync() {},
+          renameSync() {},
+          security: {
+            directory() {},
+            file(name) {
+              if (name === path) return;
+              failed = true;
+              throw failure;
+            },
+          },
+        },
+      });
+      const result = await store.open({
+        path,
+        readOnly: false,
+        verifyExisting() {},
+      });
+      if (result.ok) await result.handle.close();
+      expect(failed).toBe(true);
+      expect(rereads).toBe(1);
+      expect(failure.cause).toBe(cleanup);
+      expect(result).toMatchObject({
+        ok: false,
+        unavailable: {
+          reason: "Store could not be inspected; reopen required",
+        },
+      });
+      expect(readFileSync(path)).toEqual(bytes);
+    } finally {
+      stat.mockRestore();
       rmSync(root, { recursive: true, force: true });
     }
   }, 30_000);
