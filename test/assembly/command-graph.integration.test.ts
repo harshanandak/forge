@@ -126,6 +126,14 @@ test("root text help lists the four core nouns before Experimental", () => {
     const experimentalNouns = nouns(experimental ?? "");
     for (const noun of ["board", "catalog", "lane"])
       expect(experimentalNouns).toContain(noun);
+    const originalLayout = help.replace(
+      /(?<=\nCommands:\n)[\s\S]*?(?=\n\nRun forge)/,
+      (rows) =>
+        rows.replace("\n\nExperimental:\n", "\n").split("\n").sort().join("\n"),
+    );
+    expect(sha(originalLayout), "Full text help contract").toBe(
+      "639e3a3940db94ae73334b376f95ec04185f6a2aa5a81d41e6c4047cc0188a60",
+    );
   } finally {
     removeQuietly(root);
   }
@@ -134,13 +142,13 @@ test("root text help lists the four core nouns before Experimental", () => {
 test("root JSON help groups the same catalog by noun and marks experimental operations", () => {
   const { root, cli } = project(boardConfig);
   try {
-    const { result } = JSON.parse(cli(["--help", "--json"])) as {
+    const help = JSON.parse(cli(["--help", "--json"])) as {
       result: { operations: { op: string; experimental?: true }[] };
     };
     const listed = JSON.parse(cli(["catalog", "list"])) as {
       result: { op: string; declaration: { cli?: string } }[];
     };
-    const operations = result.operations;
+    const operations = help.result.operations;
     const nouns = operations.map(({ op }) => op.split(".")[0]!);
     expect([...new Set(nouns)].slice(0, 4)).toEqual(coreNouns);
     expect(nouns.filter((noun, index) => noun !== nouns[index - 1])).toEqual([
@@ -151,9 +159,29 @@ test("root JSON help groups the same catalog by noun and marks experimental oper
         coreNouns.includes(op.split(".")[0]!) ? undefined : true,
       );
     }
-    expect(operations.map(({ op }) => op).sort()).toEqual(
-      listed.result.map(({ op, declaration }) => declaration.cli ?? op).sort(),
+    const originalOrder = listed.result.map(
+      ({ op, declaration }) => declaration.cli ?? op,
     );
+    expect(operations.map(({ op }) => op).sort()).toEqual(
+      [...originalOrder].sort(),
+    );
+    const withoutMarkers = new Map(
+      operations.map(({ experimental: _experimental, ...entry }) => [
+        entry.op,
+        entry,
+      ]),
+    );
+    const originalContract = {
+      ...help,
+      result: {
+        ...help.result,
+        operations: originalOrder.map((op) => withoutMarkers.get(op)),
+      },
+    };
+    expect(
+      sha(`${JSON.stringify(originalContract)}\n`),
+      "Full JSON help contract",
+    ).toBe("d765ab5b12587650ff754f6be93c75fbaa9c0d865d317fe51e16073009e5eeb2");
   } finally {
     removeQuietly(root);
   }
