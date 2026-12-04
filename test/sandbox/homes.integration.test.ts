@@ -1,12 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import {
-  chmodSync,
-  mkdirSync,
-  mkdtempSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { chmodSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { basename, join } from "node:path";
 import { cleanFixtures, fixture, marker, sandboxUrl } from "./fixture.ts";
@@ -164,17 +157,20 @@ linux(
     const box = fixture(tmpdir());
     const user = userInfo();
     const HOME = join(user.homedir, basename(box.dir));
-    const count = () =>
-      scan(box, user.username, { HOME }).find(
-        ({ path }) => path === "[manifest home]",
-      )?.count ?? 0;
-    const before = count();
-    const entry = mkdtempSync(join(user.homedir, marker + "-"));
-    try {
-      expect(count()).toBe(before + 1);
-    } finally {
-      rmSync(entry, { recursive: true });
-    }
+    mkdirSync(join(box.home, marker));
+    const fixtureEntries = `
+      import fs from "node:fs";
+      import { syncBuiltinESMExports } from "node:module";
+      const readdir = fs.readdirSync;
+      const passwdHome = ${JSON.stringify(user.homedir)};
+      const fixtureHome = ${JSON.stringify(box.home)};
+      fs.readdirSync = (path, options) =>
+        readdir(path === passwdHome ? fixtureHome : path, options);
+      syncBuiltinESMExports();
+    `;
+    expect(
+      scan(box, user.username, { HOME }, box.skeleton, fixtureEntries),
+    ).toEqual([{ kind: "sandbox:state", path: "[manifest home]", count: 1 }]);
   },
   30_000,
 );
