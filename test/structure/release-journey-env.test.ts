@@ -133,6 +133,7 @@ describe("Accidental packed journey environment drift between CI and Release. Co
       "verify",
       "verify-main",
       "verify-node26",
+      "verify-pr",
       "verify-windows",
     ]);
     assert.deepEqual(Object.keys(release.env ?? {}).sort(), [

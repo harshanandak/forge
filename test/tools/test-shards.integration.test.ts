@@ -1137,6 +1137,8 @@ test.each(
         STATIC: "success",
         PR_TITLE: event === "pull_request" ? "success" : "skipped",
         VERIFY: verify,
+        VERIFY_PR:
+          event === "pull_request" && scope === "full" ? "success" : "skipped",
         VERIFY_WINDOWS: windowsChanged ? "success" : "skipped",
         VERIFY_MAIN: mainOnly,
         VERIFY_NODE26: node26,
