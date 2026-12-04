@@ -227,11 +227,46 @@ test("truthy values from untyped callers cannot opt in to affected selection", a
   });
 }, 10_000);
 
-test("an unchanged inherited compiler config prevents narrowing an owned source change", async () => {
+test("an owned source change narrows with the repository compiler config chain", async () => {
   await withRepo(async ({ write, commit, manifest }) => {
-    write("config/base.json", "{}");
-    write("tsconfig.json", '{"extends":"./config/base.json"}');
-    const base = commit("inherit compiler options");
+    write(
+      "tsconfig.json",
+      JSON.stringify({
+        compilerOptions: {
+          paths: { "@work-value": ["./src/blocks/work/value.ts"] },
+        },
+      }),
+    );
+    write(
+      "tsconfig.build.json",
+      '{"extends":"./tsconfig.json","compilerOptions":{"outDir":"dist","rootDir":"."}}',
+    );
+    write(
+      "tsconfig.team.json",
+      '{"extends":"./tsconfig.build.json","compilerOptions":{"paths":{}}}',
+    );
+    write(
+      "hub/tsconfig.json",
+      '{"extends":"../tsconfig.json","compilerOptions":{"paths":{}}}',
+    );
+    write(formerReader, 'import "@work-value";');
+    const base = commit("seed repository compiler config chain");
+    write(workValue, "export const value = 2;");
+    const result = await manifest(
+      base,
+      commit("change only the owned work source"),
+    );
+    expect(result.linuxMode).toBe("affected");
+    expect(result.tests).toEqual(
+      [...assembly, ...workTests, crossBlock, formerReader].sort(),
+    );
+  });
+}, 10_000);
+
+test("an unchanged unresolvable compiler config prevents narrowing an owned source change", async () => {
+  await withRepo(async ({ write, commit, manifest }) => {
+    write("tsconfig.json", '{"extends":"./tsconfig.missing.json"}');
+    const base = commit("seed an unresolvable compiler config");
     write(workValue, "export const value = 2;");
     const result = await manifest(base, commit("change an owned work source"));
     expect(result).toMatchObject({
