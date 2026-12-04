@@ -149,7 +149,7 @@ export function replay(
   db: SqlDatabase,
   owner: StateOwner,
   requestId: string,
-  fingerprint: string,
+  fingerprint: string | ((result: unknown) => string | undefined),
 ): unknown {
   const row = db.get(
     `SELECT fingerprint, outcome, result, created_at, expires_at, ${DEADLINE} AS deadline FROM ${COMMAND_RECEIPTS} WHERE request_id=? AND imported=0`,
@@ -176,7 +176,13 @@ export function replay(
           result: JSON.parse(String(row.result)) as unknown,
         };
   if (prior === undefined) return undefined;
-  if (prior.fingerprint !== fingerprint)
+  const expected =
+    typeof fingerprint === "string"
+      ? fingerprint
+      : prior.outcome === "ok"
+        ? fingerprint(prior.result)
+        : undefined;
+  if (expected === undefined || prior.fingerprint !== expected)
     throw new ForgeFailure({
       code: "INPUT_CONFLICT",
       message: "Request ID belongs to a different input",

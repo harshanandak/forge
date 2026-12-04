@@ -103,6 +103,8 @@ export interface CommandWire {
   readonly input: unknown;
   readonly context: AmbientContext;
   readonly dryRun?: boolean;
+  readonly closeRevision?: number | "replay";
+  readonly includeDeliveryPolicy?: true;
 }
 export type CommandRefusalCode = keyof typeof COMMAND_STATUS;
 export type CommandResult =

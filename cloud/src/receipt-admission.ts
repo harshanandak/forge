@@ -1,6 +1,7 @@
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import type { StateOwner } from "../../src/core/state/index.ts";
 import type { StateRecord, TrackerItem } from "../../src/generated/types.ts";
+import { validateTrackerItem } from "../../src/generated/validators.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
 import { commandWrite, prepareReceipt } from "./command-write.ts";
 import { decodeEvidence } from "./evidence-receipts.ts";
@@ -49,21 +50,45 @@ export async function admitReceipt(
     throw fail("INTERNAL", `${OP} needs a leased context`);
   if (carriesToken(call.requestId))
     throw fail("INPUT_INVALID", "requestId must not carry a credential");
-  const identity = prepareReceipt("command", call.principal, call.requestId, {
-    op: OP,
-    input,
-    context,
-    device: call.device,
-  });
+  const { closeRevision } = call;
+  const identityAt = (revision?: number) =>
+    prepareReceipt("command", call.principal, call.requestId, {
+      op: OP,
+      input,
+      context,
+      device: call.device,
+      ...(revision === undefined ? {} : { closeRevision: revision }),
+    });
+  const identity = identityAt(
+    typeof closeRevision === "number" ? closeRevision : undefined,
+  );
   configured(call.prefix);
   const replayed = (issue: TrackerItem) =>
     heldReplay(owner, OP)(issue, context);
   call.recheck();
-  const prior = replay(db, owner, identity.requestId, identity.fingerprint);
+  const prior = replay(
+    db,
+    owner,
+    identity.requestId,
+    closeRevision === "replay"
+      ? (result) => {
+          const checked = validateTrackerItem(result);
+          if (
+            checked.ok &&
+            checked.value.status === "closed" &&
+            checked.value.revision > 1
+          )
+            return identityAt(checked.value.revision - 1).fingerprint;
+          return undefined;
+        }
+      : identity.fingerprint,
+  );
   if (prior !== undefined) {
     replayed(prior as TrackerItem);
     return prior as TrackerItem;
   }
+  if (closeRevision === "replay")
+    throw fail("INPUT_CONFLICT", "No accepted guarded close can be replayed");
   let id: string, pr: number;
   let issue: ReturnType<StateOwner["get"]>;
   try {
@@ -160,6 +185,14 @@ export async function admitReceipt(
     () => {
       // commandWrite rechecks the token inside this same synchronous transaction.
       heldLease(owner, context, id, OP);
+      if (
+        typeof closeRevision === "number" &&
+        owner.get(NAMESPACE, `issue:${id}`)?.revision !== closeRevision
+      )
+        throw fail(
+          "REVISION_CONFLICT",
+          "Issue changed after the learned revision",
+        );
       const current = delivery();
       if (current?.key !== link.key || current.revision !== link.revision)
         throw fail(

@@ -6,7 +6,7 @@ import type { IssueViews } from "./issue-read.ts";
 const links = manifest.operations["issue.links"];
 if (
   links.input !== "schemas/ItemRef.json" ||
-  links.output !== "schemas/records.json"
+  links.output !== "schemas/links.output.json"
 )
   throw new Error("issue.links no longer declares its input and output");
 

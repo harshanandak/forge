@@ -232,6 +232,12 @@ export function createCloudLeaseClient(
         input: call.input,
         context: contextFor(call.context, device),
         ...(call.dryRun === undefined ? {} : { dryRun: call.dryRun }),
+        ...(call.closeRevision === undefined
+          ? {}
+          : { closeRevision: call.closeRevision }),
+        ...(call.includeDeliveryPolicy === undefined
+          ? {}
+          : { includeDeliveryPolicy: call.includeDeliveryPolicy }),
       };
       const answer = await exchange(() => http.command(token, wire, signal));
       const { result } = answer;

@@ -33,6 +33,7 @@ export interface WriteCall {
   readonly principal: ReceiptPrincipal;
   readonly requestId: string;
   readonly input: unknown;
+  readonly closeRevision?: number | "replay";
   readonly context: BoundContext;
   /** The device the token names. */
   readonly device: string;

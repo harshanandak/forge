@@ -123,7 +123,14 @@ export function closeIssue(
           ...(reason === undefined ? {} : { closeReason: reason }),
         },
         actor,
-        { expectRevision: record.revision, fence: held, readSet: reads },
+        {
+          expectRevision:
+            typeof call.closeRevision === "number"
+              ? call.closeRevision
+              : record.revision,
+          fence: held,
+          readSet: reads,
+        },
       );
       return boundedResult(
         "issue.close",

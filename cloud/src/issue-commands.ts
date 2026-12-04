@@ -56,7 +56,15 @@ import type { SqlDatabase } from "../../src/ports/store.ts";
 
 export const MAX_COMMAND_BODY = 512 * 1024;
 const COMMAND_ROUTE = new RegExp(`^/p/(${PROJECT_NAME})/command$`);
-const FIELDS = ["requestId", "op", "input", "context", "dryRun"];
+const FIELDS = [
+  "requestId",
+  "op",
+  "input",
+  "context",
+  "dryRun",
+  "closeRevision",
+  "includeDeliveryPolicy",
+];
 export const LIMITS = {
   maxBytes: MAX_COMMAND_BODY,
   maxDepth: 32,
@@ -117,6 +125,8 @@ export interface PreparedCommand {
   readonly context: BoundContext;
   readonly dispatchSession?: string;
   readonly dryRun?: true;
+  readonly closeRevision?: WriteCall["closeRevision"];
+  readonly includeDeliveryPolicy?: true;
 }
 
 /**
@@ -154,6 +164,30 @@ export function parseCommand(text: string, host: CommandHost): PreparedCommand {
     !Object.hasOwn(operations, op)
   )
     throw fail("UNKNOWN_COMMAND", "No such command");
+  const { closeRevision, includeDeliveryPolicy, input } = call;
+  if (
+    closeRevision !== undefined &&
+    (op !== "issue.close" ||
+      typeof input !== "object" ||
+      input === null ||
+      !("pr" in input) ||
+      (closeRevision !== "replay" &&
+        (typeof closeRevision !== "number" ||
+          !Number.isSafeInteger(closeRevision) ||
+          closeRevision < 1)))
+  )
+    throw fail(
+      "INPUT_INVALID",
+      "closeRevision requires a PR close and a positive revision or replay",
+    );
+  if (
+    includeDeliveryPolicy !== undefined &&
+    (includeDeliveryPolicy !== true || op !== "issue.links")
+  )
+    throw fail(
+      "INPUT_INVALID",
+      "includeDeliveryPolicy is available on issue.links",
+    );
   const { session, device, project, ...rest } = checked.value;
   // The token proves the device; a named one must match it. Neither value is repeated.
   if (
@@ -205,6 +239,8 @@ export function parseCommand(text: string, host: CommandHost): PreparedCommand {
       ? { dispatchSession: session.id }
       : {}),
     ...(call.dryRun === true ? { dryRun: true as const } : {}),
+    ...(closeRevision === undefined ? {} : { closeRevision }),
+    ...(includeDeliveryPolicy === undefined ? {} : { includeDeliveryPolicy }),
   };
 }
 
@@ -287,17 +323,46 @@ function dispatchClose(
 ) {
   const { input } = call;
   if (typeof input === "object" && input !== null && "pr" in input)
-    return admitReceipt(
-      db,
-      owner,
-      call,
-      host.github ?? {
-        ...composeGithub(host.approvalConfig),
-        signal: new AbortController().signal,
-        verifierVersion: "1",
-      },
-    );
+    return admitReceipt(db, owner, call, githubFor(host));
   return closeIssue(db, owner, call);
+}
+
+function githubFor(host: CommandRun) {
+  return (
+    host.github ?? {
+      ...composeGithub(host.approvalConfig),
+      signal: new AbortController().signal,
+      verifierVersion: "1",
+    }
+  );
+}
+
+async function linksWithDeliveryPolicy(host: CommandRun, input: unknown) {
+  const links = listLinks(
+    lazyViews(host.storage),
+    input,
+    host.now,
+    host.idPrefix as string,
+  );
+  const github = githubFor(host);
+  const binding = github.mergePolicyBinding();
+  const result = await github.mergePolicy();
+  host.recheck();
+  if (!result.ok) throw fail(result.code, result.reason);
+  const { owner, repo } = github.repository;
+  const repository = `${owner}/${repo}`;
+  if (
+    !/^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9_.-]{1,100}$/.test(repository) ||
+    /\s/.test(repository) ||
+    result.policy.project !== host.project ||
+    github.mergePolicyBinding().some((value, index) => value !== binding[index])
+  )
+    throw fail("UNAVAILABLE", "The admitted delivery policy is not available");
+  const { repositoryId, baseBranch } = result.policy;
+  return commandResponse("issue.links", {
+    ...links,
+    deliveryPolicy: { repository, repositoryId, baseBranch },
+  });
 }
 
 export function runCommand(
@@ -325,6 +390,7 @@ export function runCommand(
   const write = Object.hasOwn(issueWriters, op)
     ? issueWriters[op as keyof typeof issueWriters]
     : undefined;
+  if (call.includeDeliveryPolicy) return linksWithDeliveryPolicy(host, input);
   let result: unknown;
   if (op === "lane.dispatch") result = dispatchLane(call, host);
   else if (op === "lane.control" || op === "lane.stop" || op === "lane.resume")
@@ -346,6 +412,9 @@ export function runCommand(
       prefix: host.idPrefix,
       recheck: host.recheck,
       expiresAt: host.expiresAt,
+      ...(call.closeRevision === undefined
+        ? {}
+        : { closeRevision: call.closeRevision }),
     };
     const written = write(db, owner, writeCall, host);
     if (written instanceof Promise)
