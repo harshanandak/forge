@@ -355,10 +355,11 @@ test("Board is opt-in and its enabled operation is foreground-only", () => {
           "Enable the forge/board block in .forge/config.yaml to use board serve.",
       },
     });
-    expect(cli(["--help"])).not.toMatch(/^ {2}board\s+serve$/gm);
+    const serveInHelp = /^ {2}board[ \t]+(?:[^,\n]+, )*serve(?:, [^,\n]+)*$/m;
+    expect(cli(["--help"])).not.toMatch(serveInHelp);
 
     writeFileSync(join(root, ".forge/config.yaml"), boardConfig);
-    expect(cli(["--help"])).toMatch(/^ {2}board\s+serve$/gm);
+    expect(cli(["--help"])).toMatch(serveInHelp);
     expect(cli(["board", "--help"])).toMatch(/^ {2}board serve$/gm);
     const usage = cli(["board", "serve", "--help"]);
     expect(usage).toContain("--token-env");
