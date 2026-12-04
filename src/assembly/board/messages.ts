@@ -27,6 +27,11 @@ const limits = {
 };
 const fields = new Set("channel re text labels noSync id after".split(" "));
 const invalid = boardError(400, "invalid_request", "Invalid message request.");
+const invalidCursor = boardError(
+  400,
+  "invalid_cursor",
+  "Invalid message cursor.",
+);
 const forbidden = boardError(403, "forbidden", "Channel access is required.");
 const missing = boardError(404, "message_not_found", "Message not found.");
 const noPost = boardError(404, "post_not_found", "Post not found.");
@@ -122,6 +127,9 @@ function newMessage(
 type Message = ReturnType<typeof newMessage>;
 
 const messageKey = (id: string) => `msg:${id.padStart(maxRef, "0")}`;
+const channelMessages = (key: string) => `by-channel:${key}:`;
+const channelMessageKey = (prefix: string, id: string) =>
+  prefix + id.padStart(maxRef, "0");
 const eventKey = (id: string) => `ev:${id.padStart(maxRef, "0")}`;
 const postKey = (principal: string, id: string) =>
   `post:${createHash("sha256")
@@ -198,6 +206,7 @@ function write(
   const entries = [
     entry(sequenceKey, id, seq?.revision),
     entry(messageKey(id), message),
+    entry(channelMessageKey(channelMessages(key), id), id),
     entry(key, row?.value ?? { path: channel }, row?.revision),
     entry(thread ? headKey : `head:${id}`, id, head?.revision),
     entry(eventKey(id), posted),
@@ -252,6 +261,91 @@ async function post(
   }
 }
 
+const cursorPattern = /^[0-9]{1,128}$/;
+
+function messageListQuery(query: URLSearchParams) {
+  const keys = [...query.keys()];
+  const channel = query.get("channel");
+  const after = query.get("after");
+  const limit = query.get("limit");
+  if (after !== null && !cursorPattern.test(after)) return invalidCursor;
+  if (
+    !isChannelPath(channel) ||
+    keys.length !== new Set(keys).size ||
+    keys.some((key) => !["channel", "after", "limit"].includes(key)) ||
+    (limit !== null &&
+      (!/^\d+$/.test(limit) || Number(limit) < 1 || Number(limit) > 500))
+  )
+    return invalid;
+  return {
+    channel,
+    after: after === null ? null : BigInt(after).toString(),
+    limit: Number(limit ?? 50),
+  };
+}
+
+function listMessages(
+  owner: ExtendedStateClient | undefined,
+  {
+    channel,
+    after,
+    limit,
+  }: Exclude<ReturnType<typeof messageListQuery>, { status: number }>,
+) {
+  const key = channelKey(channel);
+  const found = owner?.get(key);
+  if (!owner || !found) return { messages: [], cursor: after ?? "0" };
+  if (readChannel(key, found.value).path !== channel)
+    throw new Error("Board channel key collision.");
+  return listIndexedMessages(
+    owner,
+    channelMessages(key),
+    channel,
+    after,
+    limit,
+  );
+}
+
+function listIndexedMessages(
+  owner: ExtendedStateClient,
+  prefix: string,
+  channel: string,
+  after: string | null,
+  limit: number,
+) {
+  const descending = after === null;
+  const rows = owner.listRange({
+    from: `${channelMessageKey(prefix, after ?? "0")}\0`,
+    to: prefix.slice(0, -1) + ";",
+    limit: limit + (descending ? 0 : 1),
+    descending,
+  });
+  const messages = rows
+    .slice(0, limit)
+    .map((row) => readIndexedMessage(owner, prefix, channel, row));
+  if (descending) messages.reverse();
+  const cursor = messages.at(-1)?.id ?? after ?? "0";
+  return { messages, cursor, ...(rows.length > limit && { next: cursor }) };
+}
+
+function readIndexedMessage(
+  owner: ExtendedStateClient,
+  prefix: string,
+  channel: string,
+  row: { key: string; value: unknown },
+) {
+  const id = counter(row.value);
+  const message = getMessage(owner, id);
+  if (
+    row.key !== channelMessageKey(prefix, id) ||
+    !message ||
+    message.id !== id ||
+    message.channel !== channel
+  )
+    throw new Error("Invalid Board channel message index.");
+  return message;
+}
+
 export function messageRoutes(store: BoardStore): readonly BoardRoute[] {
   return [
     {
@@ -262,6 +356,21 @@ export function messageRoutes(store: BoardStore): readonly BoardRoute[] {
         return input
           ? post(store, input, caller, signal).catch(storeFailure)
           : invalid;
+      },
+    },
+    {
+      method: "GET",
+      path: /^\/messages$/,
+      handle({ query, signal }, caller) {
+        const options = messageListQuery(query);
+        if ("status" in options) return options;
+        return store(false, caller.actor, signal, (owner) => ({
+          status: 200,
+          body: listMessages(
+            caller.allows("read", options.channel) ? owner : undefined,
+            options,
+          ),
+        })).catch(storeFailure);
       },
     },
     {
