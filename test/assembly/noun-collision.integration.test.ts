@@ -449,6 +449,7 @@ test("nested command paths cannot claim reserved CLI nouns", async () => {
         { operations: { [`${name}.read`]: cliDeclaration(cli) } },
       ]),
     ),
+    false,
   );
   try {
     f.configure(names);
