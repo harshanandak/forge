@@ -139,3 +139,34 @@ test("another connection advancing the namespace during replay cannot mark this 
     rmSync(root, { recursive: true, force: true });
   }
 }, 30_000);
+
+test("catching a transaction rollback in the same capture does not report a commit", async () => {
+  const handle = await open(tmpdir());
+  try {
+    const { db, hooks } = instrument(handle.value);
+    const owner = new StateOwner(db, clock);
+    owner.initialize();
+    let inserts = 0;
+    hooks.fail = ({ sql }) =>
+      sql.startsWith("INSERT INTO state_events") && ++inserts === 2;
+    const result = capture(owner, () => {
+      expect(() =>
+        owner.putMany(
+          namespace,
+          [
+            { key: "first", value: 1, expectRevision: 0 },
+            { key: "second", value: 2, expectRevision: 0 },
+          ],
+          actor,
+        ),
+      ).toThrow("injected write failure");
+      return owner.putMany(namespace, [], actor);
+    });
+    expect(inserts).toBe(2);
+    expect(owner.events(namespace)).toEqual([]);
+    expect(owner.list(namespace)).toEqual([]);
+    expect(result).toEqual({ value: [], changed: false });
+  } finally {
+    await handle.close();
+  }
+}, 30_000);
