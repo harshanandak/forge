@@ -362,3 +362,26 @@ test("the operation declaration accepts command paths and rejects empty words", 
     validateOperationDeclaration({ ...declaration, cli: "sample..send" }).ok,
   ).toBe(false);
 }, 30_000);
+
+test("a foreground-only command refuses catalog calls before validating supplied context", async () => {
+  const catalog = fakeCatalog([
+    candidate("sample.echo", { foregroundOnly: true }),
+  ]);
+  const reply = await runCli(catalog, [
+    "catalog",
+    "call",
+    "--input",
+    JSON.stringify({
+      op: "sample.echo",
+      context: {
+        actor: { kind: "human", id: { value: "private-context-marker" } },
+      },
+    }),
+  ]);
+  expect(reply.envelope).toMatchObject({
+    ok: false,
+    error: { code: "UNAVAILABLE" },
+  });
+  expect(reply.stdout).not.toContain("private-context-marker");
+  expect(catalog.calls).toHaveLength(0);
+}, 30_000);
