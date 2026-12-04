@@ -1364,6 +1364,22 @@ export const WATERMARK_READ_SQL: readonly string[] = [
   NAMESPACE_WATERMARK,
 ];
 
+export type NamespaceRetirement =
+  | { status: "absent" }
+  | { status: "live"; watermark: number }
+  | {
+      status: "retired";
+      watermark: number;
+      throughSequence: number;
+      at: string;
+    }
+  | {
+      status: "invalid";
+      watermark?: number;
+      throughSequence?: number;
+      at?: string;
+    };
+
 export class StateOwner {
   readonly #db: SqlDatabase;
   readonly #clock: ClockPort;
@@ -1616,6 +1632,11 @@ export class StateOwner {
     if (!Number.isSafeInteger(revision) || revision < 0)
       invalid("Invalid namespace revision");
     return revision;
+  }
+
+  namespaceRetirement(namespace: string): NamespaceRetirement {
+    namespaceValid(namespace);
+    return { status: "invalid" };
   }
 
   get(namespace: string, key: string): StateRecord | undefined {
