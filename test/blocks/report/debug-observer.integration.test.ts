@@ -233,10 +233,7 @@ test("R5 a related report recovers a sanitized provider stack across assembly re
   ).toEqual(before);
   expect(JSON.stringify(before)).not.toContain(privateMessage);
 
-  for (const [root, sameScope] of [
-    [f.root, false],
-    [t.root, true],
-  ] as const) {
+  for (const sameScope of [false, true]) {
     const dimension = sameScope ? "revision" : "scope";
     const summary = related + " after changing " + dimension;
     await f.withAssembly(
@@ -253,7 +250,7 @@ test("R5 a related report recovers a sanitized provider stack across assembly re
         ).toMatchObject({ recent: [], stack: "unavailable" });
       },
       undefined,
-      root,
+      sameScope ? t.root : f.root,
     );
   }
 });
@@ -748,13 +745,11 @@ test("forge-2362 a stale snapshot cannot replace the current snapshot", async ()
 
 test("forge-2366 reports on two projects preserve both snapshots across reopen", async () => {
   using f = reportFixture();
-  const first = await tracker(f);
-  const second = await tracker(f, replacementId);
-  await f.withAssembly(async ({ cli }) => setLevel(cli, "debug"));
   const projects = [
-    [first, 11],
-    [second, 21],
+    [await tracker(f), 11],
+    [await tracker(f, replacementId), 21],
   ] as const;
+  await f.withAssembly(async ({ cli }) => setLevel(cli, "debug"));
   for (const [project, line] of projects) {
     await f.withAssembly(
       async ({ cli }) => {
