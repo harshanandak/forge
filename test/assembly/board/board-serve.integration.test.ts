@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { spawn, spawnSync } from "node:child_process";
+import type { ConformanceReport } from "@vercel/board/conformance";
+import { execFile, spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import {
@@ -16,11 +17,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { messageRoutes } from "../../../src/assembly/board/messages.ts";
 import type { BoardCaller } from "../../../src/assembly/board/routes.ts";
 import { LocalState } from "../../../src/assembly/state.ts";
 import { bindingFor, PROJECT_ID } from "../cloud-fixture.ts";
 import { removeQuietly } from "../../spawn-budget.ts";
+import { assertBoardConformance, type ExpectedCheck } from "./conformance.ts";
+import outcomes from "./conformance-outcomes.json" with { type: "json" };
 
 const bin = fileURLToPath(
   new URL("../../../dist/bin/forge.js", import.meta.url),
@@ -203,7 +207,6 @@ test(
           "not_implemented",
           [
             "/actors",
-            "/messages",
             "/threads",
             "/messages/example/sync",
             "/links",
@@ -690,6 +693,113 @@ for (const removal of ["tombstoned before lookup", "removed before commit"]) {
     timeout,
   );
 }
+
+const boardHeaders = (token: string) => ({ authorization: `Bearer ${token}` });
+const postMessage = (origin: string, token: string, input: object) =>
+  wire(origin, "/messages", boardHeaders(token), "POST", JSON.stringify(input));
+const keepBoardState = (root: string) =>
+  expect(readdirSync(join(root, ".forge"))).toContain("state.sqlite");
+
+test(
+  "Board channel message pages resume in order and remain read-only",
+  () =>
+    withBoard(
+      async (origin, { root, token }) => {
+        const list = (query: string) =>
+          wire(origin, "/messages?channel=ops&" + query, boardHeaders(token));
+        const empty = await list("limit=1");
+        expect(empty).toEqual({
+          status: 200,
+          body: { messages: [], cursor: "0" },
+        });
+        expectOnlyConfig(root);
+        for (const channel of ["ops", "ops/sub", "ops", "ops"])
+          expect(
+            (await postMessage(origin, token, { channel, text: channel }))
+              .status,
+          ).toBe(201);
+        expect(await list("after=0&limit=2")).toMatchObject({
+          status: 200,
+          body: {
+            messages: [{ id: "1" }, { id: "3" }],
+            cursor: "3",
+            next: "3",
+          },
+        });
+        expect(await list("after=3")).toMatchObject({
+          status: 200,
+          body: { messages: [{ id: "4" }], cursor: "4" },
+        });
+        const last = (await list("after=3&limit=1")).body;
+        expect(last).toMatchObject({ messages: [{ id: "4" }], cursor: "4" });
+        expect(last).not.toHaveProperty("next");
+        expect(await list("after=4&limit=1")).toEqual({
+          status: 200,
+          body: { messages: [], cursor: "4" },
+        });
+        expect(await list("limit=2")).toMatchObject({
+          status: 200,
+          body: { messages: [{ id: "3" }, { id: "4" }], cursor: "4" },
+        });
+        expect(await list("after=" + "9".repeat(128))).toMatchObject({
+          status: 200,
+          body: { messages: [] },
+        });
+        for (const after of [
+          "",
+          "-1",
+          "1e2",
+          "9".repeat(129),
+          "9".repeat(1025),
+        ])
+          expect(await list("after=" + after)).toMatchObject({
+            status: 400,
+            body: { error: { code: "invalid_cursor" } },
+          });
+      },
+      [],
+      "SIGTERM",
+      keepBoardState,
+    ),
+  timeout,
+);
+
+test(
+  "the pinned Board runner passes the rows covered by channel, post and thread routes",
+  () =>
+    withBoard(
+      async (origin, { token, env, root }) => {
+        const cli = fileURLToPath(
+          new URL("./cli.mjs", import.meta.resolve("@vercel/board")),
+        );
+        const { stdout } = await promisify(execFile)(
+          "node",
+          [cli, "conformance", "--json"],
+          {
+            cwd: root,
+            env: { ...env, BOARD_URL: origin, BOARD_TOKEN: token },
+            windowsHide: true,
+          },
+        ).catch((error: unknown) => {
+          if (
+            error instanceof Error &&
+            "stdout" in error &&
+            typeof error.stdout === "string" &&
+            error.stdout
+          )
+            return { stdout: error.stdout };
+          throw error;
+        });
+        const report = JSON.parse(stdout) as ConformanceReport;
+        console.log(JSON.stringify(report.checks));
+        assertBoardConformance(report, outcomes as ExpectedCheck[], 31);
+      },
+      [],
+      "SIGTERM",
+      keepBoardState,
+    ),
+  timeout,
+);
 
 test(
   "bearer verification precedes deferred, forbidden and unknown routes",
