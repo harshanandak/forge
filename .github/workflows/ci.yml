@@ -125,9 +125,9 @@ jobs:
     needs: changes
     runs-on: ubuntu-latest
     env: &subsystem-scope
-      CI_CLOUD: ${{ needs.changes.outputs.cloud }}
-      CI_HUB: ${{ needs.changes.outputs.hub }}
-      CI_TEAM: ${{ needs.changes.outputs.team }}
+      CI_CLOUD: &cloud-scope ${{ needs.changes.outputs.cloud }}
+      CI_HUB: &hub-scope ${{ needs.changes.outputs.hub }}
+      CI_TEAM: &team-scope ${{ needs.changes.outputs.team }}
     steps:
       - &start-record
         name: Start timing record
@@ -175,11 +175,13 @@ jobs:
           extra-lock-hash: ${{ hashFiles('cloud/bun.lock', 'hub/bun.lock') }}
       - run: bun install --frozen-lockfile
       - run: node tools/checks/no-comments.ts
-      - name: Install Cloud dependencies
+      - &install-cloud
+        name: Install Cloud dependencies
         if: needs.changes.outputs.cloud == 'true'
         run: bun install --frozen-lockfile --ignore-scripts --production
         working-directory: cloud
-      - name: Install Hub dependencies
+      - &install-hub
+        name: Install Hub dependencies
         if: needs.changes.outputs.hub == 'true'
         run: bun install --frozen-lockfile --ignore-scripts --linker hoisted
         working-directory: hub
@@ -238,14 +240,8 @@ jobs:
       - *checkout-workflow-actions
       - *cache-all-bun-packages
       - run: bun install --frozen-lockfile
-      - name: Install Cloud dependencies
-        if: needs.changes.outputs.cloud == 'true'
-        run: bun install --frozen-lockfile --ignore-scripts --production
-        working-directory: cloud
-      - name: Install Hub dependencies
-        if: needs.changes.outputs.hub == 'true'
-        run: bun install --frozen-lockfile --ignore-scripts --linker hoisted
-        working-directory: hub
+      - *install-cloud
+      - *install-hub
       - run: bun tools/ci/subsystem-scope.ts lint
       - run: bun run fmt --check
       - run: bun tools/ci/subsystem-scope.ts
@@ -435,7 +431,6 @@ jobs:
     needs: [changes, pack]
     if: needs.changes.outputs.scope == 'full' && needs.changes.outputs.tier != 'quick'
     runs-on: ${{ matrix.os }}
-    env: *subsystem-scope
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -478,11 +473,11 @@ jobs:
           extra-lock-hash: ${{ matrix.suite == 'pack' && 'root' || hashFiles('cloud/bun.lock', 'hub/bun.lock') }}
       - run: bun install --frozen-lockfile
       - name: Install Cloud dependencies
-        if: matrix.suite != 'pack' && env.CI_CLOUD == 'true'
+        if: matrix.suite != 'pack' && needs.changes.outputs.cloud == 'true'
         run: bun install --frozen-lockfile --ignore-scripts --production
         working-directory: cloud
       - name: Install Hub dependencies
-        if: matrix.suite != 'pack' && env.CI_HUB == 'true'
+        if: matrix.suite != 'pack' && needs.changes.outputs.hub == 'true'
         run: bun install --frozen-lockfile --ignore-scripts --linker hoisted
         working-directory: hub
       - name: Bind PR source manifest
@@ -501,8 +496,11 @@ jobs:
           path: ${{ runner.temp }}/pr-source-selection
       - name: Identify v3 capacity report shard
         id: capacity-report
-        if: matrix.suite != 'pack' && env.CI_CLOUD == 'true'
+        if: matrix.suite != 'pack' && needs.changes.outputs.cloud == 'true'
         env:
+          CI_CLOUD: *cloud-scope
+          CI_HUB: *hub-scope
+          CI_TEAM: *team-scope
           SHARD: ${{ matrix.shard }}
           NODE_VERSION: ${{ matrix.node }}
           JOB_INDEX: ${{ strategy.job-index }}
@@ -523,14 +521,18 @@ jobs:
         continue-on-error: true
         run: bun tools/ci/windows-trace.ts start
       - if: matrix.suite != 'pack'
+        env: *subsystem-scope
         run: bun tools/ci/subsystem-scope.ts
       - name: Build hub
-        if: matrix.suite != 'pack' && env.CI_HUB == 'true'
+        if: matrix.suite != 'pack' && needs.changes.outputs.hub == 'true'
         run: bun run build:hub
       - name: Unit tests
         id: unit-tests
         if: matrix.suite != 'pack'
         env:
+          CI_CLOUD: *cloud-scope
+          CI_HUB: *hub-scope
+          CI_TEAM: *team-scope
           SUITE: test:unit
           SHARD: ${{ matrix.shard }}
           NODE_VERSION: ${{ matrix.node }}
@@ -552,6 +554,9 @@ jobs:
       - name: Integration tests
         if: matrix.suite != 'pack'
         env:
+          CI_CLOUD: *cloud-scope
+          CI_HUB: *hub-scope
+          CI_TEAM: *team-scope
           SUITE: test:integration
           SHARD: ${{ matrix.shard }}
           NODE_VERSION: ${{ matrix.node }}
@@ -623,7 +628,6 @@ jobs:
     needs: changes
     if: github.event_name == 'pull_request' && needs.changes.outputs.scope == 'full' && needs.changes.outputs.tier != 'quick'
     runs-on: ${{ matrix.os }}
-    env: *subsystem-scope
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -638,7 +642,6 @@ jobs:
     needs: changes
     if: needs.changes.outputs.scope == 'full' && needs.changes.outputs.windows == 'true' && needs.changes.outputs.tier != 'quick'
     runs-on: ${{ matrix.os }}
-    env: *subsystem-scope
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -655,7 +658,6 @@ jobs:
     needs: [changes, pack]
     if: github.event_name == 'push' || github.event_name == 'schedule'
     runs-on: ${{ matrix.os }}
-    env: *subsystem-scope
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -674,7 +676,6 @@ jobs:
     needs: [changes, pack]
     if: github.event_name == 'push' || github.event_name == 'schedule'
     runs-on: ${{ matrix.os }}
-    env: *subsystem-scope
     timeout-minutes: 20
     strategy:
       fail-fast: false

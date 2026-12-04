@@ -244,6 +244,9 @@ test("Changes preserves the diff, outputs and setup steps", () => {
     windows: "${{ steps.diff.outputs.windows }}",
     windows_acl: "${{ steps.diff.outputs.windows_acl }}",
     comment_guard: "${{ steps.diff.outputs.comment_guard }}",
+    cloud: "${{ steps.diff.outputs.cloud }}",
+    hub: "${{ steps.diff.outputs.hub }}",
+    team: "${{ steps.diff.outputs.team }}",
     source_manifest: "${{ steps.upload-source-manifest.outputs.artifact-id }}",
     started: "${{ steps.start.outputs.at }}",
     tier: "${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && (github.event.pull_request.draft && 'quick' || 'merge') || 'full' }}",
@@ -484,14 +487,14 @@ test("CI scopes subsystem installs and builds without skipping core jobs", () =>
       );
       const predicate =
         id === "verify"
-          ? `matrix.suite != 'pack' && env.CI_${subsystem.toUpperCase()} == 'true'`
+          ? `matrix.suite != 'pack' && needs.changes.outputs.${subsystem.toLowerCase()} == 'true'`
           : `needs.changes.outputs.${subsystem.toLowerCase()} == 'true'`;
       assert.equal(install?.if, predicate);
     }
   }
   assert.equal(
     jobs.verify?.steps.find((step) => step.name === "Build hub")?.if,
-    "matrix.suite != 'pack' && env.CI_HUB == 'true'",
+    "matrix.suite != 'pack' && needs.changes.outputs.hub == 'true'",
   );
   assert.equal(
     jobs.speed?.steps.find((step) => step.name === "Build Team")?.if,

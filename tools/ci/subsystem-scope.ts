@@ -1,8 +1,8 @@
 import { spawnSync } from "node:child_process";
 import { rmSync } from "node:fs";
-import { join } from "node:path";
 import { isSharedCiInput } from "./windows-risk.ts";
 
+const teamBuildTest = "test/integration/team-build.integration.test.ts";
 const roots = {
   cloud: [
     "cloud",
@@ -11,11 +11,7 @@ const roots = {
     "test/adapters/workers-oauth",
   ],
   hub: ["hub"],
-  team: [
-    "team",
-    "test/team",
-    "test/integration/team-build.integration.test.ts",
-  ],
+  team: ["team", "test/team", teamBuildTest],
 } as const;
 
 const inputs = {
@@ -80,7 +76,7 @@ export function inactiveSubsystemRoots(env: NodeJS.ProcessEnv) {
 if (import.meta.main) {
   const exclude = inactiveSubsystemRoots(process.env);
   const command = process.argv[2] === "lint" ? "lint" : "check";
-  const project = join(process.cwd(), `.ci-typecheck-${process.pid}.json`);
+  const project = `.ci-typecheck-${process.pid}.json`;
   const scopedCheck = command === "check" && exclude.length > 0;
   const options =
     command === "lint"
@@ -92,12 +88,11 @@ if (import.meta.main) {
         ? ["--project", project]
         : [];
   try {
-    if (scopedCheck) {
+    if (scopedCheck)
       await Bun.write(
         project,
         JSON.stringify({ extends: "./tsconfig.json", exclude }),
       );
-    }
     const result = spawnSync(process.execPath, ["run", command, ...options], {
       stdio: "inherit",
       windowsHide: true,

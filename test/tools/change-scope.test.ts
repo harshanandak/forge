@@ -166,8 +166,12 @@ test.each([
   ],
   [".github/workflows/ci.yml", allSubsystems],
   ["bun.lock", allSubsystems],
-] as const)("selects guarded subsystems when %s changes", (path, expected) => {
-  expect(
-    classifyChange({ ...diff, EVENT: "pull_request" }, () => [path]),
-  ).toMatchObject(expected);
-});
+] as const)(
+  "selects guarded subsystems when %s changes",
+  (path, expected) => {
+    expect(
+      classifyChange({ ...diff, EVENT: "pull_request" }, () => [path]),
+    ).toMatchObject(expected);
+  },
+  1_000,
+);

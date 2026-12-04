@@ -48,7 +48,11 @@ test("the classifier self-test fails when a named policy case is wrong", () => {
   const ci = join(tools, "ci");
   try {
     mkdirSync(ci, { recursive: true });
-    for (const name of ["change-scope.ts", "windows-risk.ts"])
+    for (const name of [
+      "change-scope.ts",
+      "subsystem-scope.ts",
+      "windows-risk.ts",
+    ])
       writeFileSync(join(ci, name), readFileSync(resolve("tools/ci", name)));
     writeFileSync(
       join(tools, "git-executable.ts"),
