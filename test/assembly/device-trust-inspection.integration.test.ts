@@ -1,8 +1,17 @@
 import { expect, spyOn, test } from "bun:test";
-import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import {
+  cpSync,
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  statSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { createAssembly, localCall } from "#built-assembly";
+import { openAuthorityLock } from "../../src/adapters/store-sqlite/authority-lock.ts";
 import { LocalState } from "../../src/assembly/state.ts";
 import { dispatch } from "../../src/surface/dispatch.ts";
 
@@ -124,6 +133,120 @@ test("device trust inspection admits the committed store and guards the next app
       }
     } finally {
       await assembly.close();
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 30_000);
+
+test("block.check reads the committed trust verdict through the existing lock without writing", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "forge-trust-read-")));
+  const deviceRoot = join(root, "device");
+  const path = join(deviceRoot, "trust.sqlite");
+  const lockPath = `${path}.lock`;
+  try {
+    cpSync(
+      new URL("../../examples/hello-block", import.meta.url),
+      join(root, "hello"),
+      {
+        recursive: true,
+      },
+    );
+    const seed = new LocalState(path);
+    try {
+      await seed.open(true);
+    } finally {
+      await seed.close();
+    }
+    const connect = await sqlite.loadBinding();
+    let releaseWriter: (() => void) | undefined;
+    let attempted = false;
+    const load = spyOn(sqlite, "loadBinding").mockImplementation(() =>
+      Promise.resolve((file, readOnly) => {
+        if (file === lockPath && readOnly && releaseWriter && !attempted) {
+          const probe = connect(lockPath, true);
+          try {
+            probe.exec("PRAGMA busy_timeout=0");
+            expect(() => probe.exec("BEGIN; PRAGMA schema_version")).toThrow(
+              /locked|busy/i,
+            );
+          } finally {
+            probe.close();
+          }
+          attempted = true;
+          releaseWriter();
+        }
+        return connect(file, readOnly);
+      }),
+    );
+    try {
+      const assembly = await createAssembly({
+        root,
+        deviceRoot,
+        project: false,
+        providers: { env: {} },
+      });
+      try {
+        const check = () =>
+          dispatch(
+            assembly.catalog,
+            "block.check",
+            { path: "./hello" },
+            localCall(assembly),
+          );
+        const before = await check();
+        expect(before).toMatchObject({ ok: true, result: { admitted: false } });
+        expect(existsSync(lockPath)).toBe(false);
+        const { digest } = before.result as { digest: string };
+
+        const state = new LocalState(path);
+        try {
+          (await state.open(true))!.put(
+            "forge/core-trust",
+            digest,
+            { admitted: false, effects: [] },
+            { kind: "human", id: "fixture" },
+            { expectRevision: 0 },
+          );
+        } finally {
+          await state.close();
+        }
+        const authority = await openAuthorityLock(deviceRoot, {
+          scope: "device-trust",
+        });
+        const writer = connect(path, false);
+        const exit = authority.enter(() => {});
+        try {
+          writer.exec("BEGIN IMMEDIATE");
+          writer
+            .prepare(
+              "UPDATE state_records SET body=json_set(body, '$.value.admitted', json('true')) WHERE namespace=? AND key=?",
+            )
+            .run("forge/core-trust", digest);
+          releaseWriter = () => {
+            writer.exec("COMMIT");
+            exit();
+          };
+          expect(await check()).toMatchObject({
+            ok: true,
+            result: { admitted: true },
+          });
+          expect(attempted).toBe(true);
+          expect(readdirSync(deviceRoot).sort()).toEqual([
+            "trust.sqlite",
+            "trust.sqlite.lock",
+          ]);
+          expect(statSync(lockPath).size).toBe(0);
+        } finally {
+          writer.close();
+          exit();
+          authority.close();
+        }
+      } finally {
+        await assembly.close();
+      }
+    } finally {
+      load.mockRestore();
     }
   } finally {
     rmSync(root, { recursive: true, force: true });
