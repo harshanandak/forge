@@ -364,11 +364,12 @@ test("unknown_update_acceptance_requires_readback", async () => {
   expect(f.closes).toHaveLength(0);
   expect(fileFields(f.row())).toEqual(learned());
   expect(await f.run()).toBe(f.result());
-  expect(f.calls.slice(-5)).toEqual([
+  expect(f.calls.slice(-6)).toEqual([
     "show",
     "links",
     "verify",
     "diff",
+    "show",
     "close",
   ]);
   expect([f.updates.length, f.events()]).toEqual([1, 1]);

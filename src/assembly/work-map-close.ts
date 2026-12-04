@@ -2,10 +2,7 @@ import {
   jsonBytes,
   overFileDeclarationBudget,
 } from "../blocks/work/file-declarations.ts";
-import {
-  learnMergeFiles,
-  type LearnedFiles,
-} from "../blocks/work/merge-files.ts";
+import { learnMergeFiles } from "../blocks/work/merge-files.ts";
 import type { BoundProject } from "../blocks/work/record-primitives.ts";
 import workConfig from "../blocks/work/schemas/config.json" with { type: "json" };
 import { ForgeFailure } from "../contract/failure.ts";
@@ -34,7 +31,8 @@ export type CloudCloseRequest = Command<
   }
 >;
 
-type FileUpdate = LearnedFiles & Pick<UpdateItemInput, "id" | "expectRevision">;
+type FileUpdate = ReturnType<typeof learnMergeFiles> &
+  Pick<UpdateItemInput, "id" | "expectRevision">;
 
 type PullEvidence = { state: string; url: string; merge: string; head: string };
 
@@ -151,15 +149,14 @@ function finalFiles(
     );
   const cumulative = new Set([...(item.actualFiles ?? []), ...paths]);
   const count = cumulative.size;
-  if (count > 1_024)
+  const [field, limit] =
+    count > 1_024
+      ? ["Cumulative actualFiles", 1_024]
+      : ["Final expectedFiles", 256];
+  if (count > limit)
     learningRefusal(
-      `Cumulative actualFiles has ${count} paths, above the 1,024-entry limit`,
+      `${field} has ${count} paths, above the ${limit}-entry limit`,
     );
-  if (count > 256)
-    learningRefusal(
-      `Final expectedFiles has ${count} paths, above the 256-entry limit`,
-    );
-
   const oversized = [...cumulative]
     .map((path) => [...path].length)
     .find((length) => length > 1_024);
@@ -196,14 +193,12 @@ async function terminalClose(
   try {
     const response = await deps.close(request);
     if (response.ok || !learned) return response;
-    return {
-      ...response,
-      error: {
-        ...response.error,
-        repair:
-          `${response.error.repair ?? ""} File learning was saved and the issue may still be open. Use issue.show before proceeding. The saved expectedFiles excludes planned-only paths. If more work is needed, use issue.update to revise the open issue's plan. Use a fresh request ID after repairing a recorded refusal.`.trimStart(),
-      },
-    };
+    const recovery =
+      "File learning was saved and the issue may still be open. Use issue.show before proceeding. The saved expectedFiles excludes planned-only paths. If more work is needed, use issue.update to revise the open issue's plan. Use a fresh request ID after repairing a recorded refusal.";
+    return withRepair(
+      response,
+      [response.error.repair, recovery].filter(Boolean).join(" "),
+    );
   } catch (error) {
     return failed(
       request.op,
@@ -231,7 +226,8 @@ export async function coordinateCloudClose(
       refuse("AUTH_DEVICE_MISMATCH", "Close context names another device");
 
     const ref = { requestId: request.requestId, context, input: { id } };
-    const item = await deps.show({ ...ref, op: "issue.show" });
+    const show = { ...ref, op: "issue.show" };
+    const item = await deps.show(show);
     const stored = storedId(item.id);
     if (stored !== storedId(id))
       refuse("INPUT_CONFLICT", "Cloud show returned a different issue");
@@ -266,10 +262,14 @@ export async function coordinateCloudClose(
     const { paths, merge } = await deliveryPaths(deps, pull[0], repo);
     const files = finalFiles(item, paths, merge);
     if (
-      item.filesAt !== files.filesAt ||
-      !samePaths(item.actualFiles, files.actualFiles) ||
-      !samePaths(item.expectedFiles, files.expectedFiles)
+      item.filesAt === files.filesAt &&
+      samePaths(item.actualFiles, files.actualFiles) &&
+      samePaths(item.expectedFiles, files.expectedFiles)
     ) {
+      const current = await deps.show(show);
+      if (current.revision !== item.revision)
+        refuse("REVISION_CONFLICT", "Issue changed. Read it before retrying.");
+    } else {
       const input = { id, expectRevision: item.revision, ...files };
       const digest = digestValue({
         project: deps.project,
