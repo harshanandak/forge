@@ -224,7 +224,7 @@ export function reportObservations(
                 durationMs: Math.round(performance.now() - started),
                 at: new Date().toISOString(),
               });
-              if (ring.recent.length > RECENT_LIMIT && ring.recent.shift())
+              if (ring.recent.length > RECENT_LIMIT && ring.recent.splice(-2, 1).length)
                 ring.omitted.recent += 1;
               if (result.ok) return;
               ring.stack = capture.stack;
@@ -277,7 +277,7 @@ export function reportObservations(
         };
         if (
           !failure?.code ||
-          !summary.startsWith(`[${failure.op} ${failure.code}] `)
+          !summary.startsWith(`[${failure.op} `)
         )
           clearStack();
         while (
