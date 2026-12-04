@@ -682,16 +682,7 @@ function coverShards(count: number) {
     ),
   ];
   try {
-    mkdirSync(join(work, "tools/ci"), { recursive: true });
-    writeFileSync(
-      join(work, "tools/ci/test-shards.ts"),
-      readFileSync(join(root, "tools/ci/test-shards.ts")),
-    );
-    for (const name of ["source-selection.ts", "node-sensitive.ts"])
-      writeFileSync(
-        join(work, "tools/ci", name),
-        readFileSync(join(root, "tools/ci", name)),
-      );
+    const runner = join(root, "tools/ci/test-shards.ts");
     writeFileSync(
       join(work, "package.json"),
       JSON.stringify({
@@ -722,7 +713,7 @@ function coverShards(count: number) {
     for (const suite of ["test:unit", "test:integration"]) {
       const result = spawnSync(
         process.execPath,
-        ["tools/ci/test-shards.ts", suite, "1/1", "--node26", "--list"],
+        [runner, suite, "1/1", "--node26", "--list"],
         { cwd: work, encoding: "utf8", timeout: 10_000 },
       );
       expect(result.status, result.stderr).toBe(0);
@@ -746,9 +737,7 @@ function coverShards(count: number) {
       ...Array.from({ length: count }, (_, i) => `${i + 1}/${count}`),
     ]) {
       const run = (script: string) => {
-        const args = shard
-          ? ["tools/ci/test-shards.ts", script, shard]
-          : ["run", script];
+        const args = shard ? [runner, script, shard] : ["run", script];
         const result = spawnSync(process.execPath, args, {
           cwd: work,
           env: {
