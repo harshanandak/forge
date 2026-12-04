@@ -672,6 +672,16 @@ const draftMessage =
   "Draft PR: the quick tier ran. Mark the PR ready for review to run the merge tier.";
 const resultKeys =
   "CHANGES PR_TITLE STRUCTURE STATIC PACK SPEED SPEED_WINDOWS VERIFY VERIFY_PR VERIFY_WINDOWS VERIFY_MAIN VERIFY_NODE26 COMMENT_GUARD HUB_WINDOWS_ACL";
+const subsystemFlags = [
+  "CLOUD_CHANGED",
+  "HUB_CHANGED",
+  "TEAM_CHANGED",
+] as const;
+const skippedSubsystems = {
+  CLOUD_CHANGED: "false",
+  HUB_CHANGED: "false",
+  TEAM_CHANGED: "false",
+};
 const fixture = {
   EVENT: "pull_request",
   DRAFT: "false",
@@ -680,9 +690,9 @@ const fixture = {
   WINDOWS_CHANGED: "false",
   ACL_CHANGED: "false",
   GUARD_CHANGED: "false",
-  CLOUD_CHANGED: "false",
-  HUB_CHANGED: "false",
-  TEAM_CHANGED: "false",
+  CLOUD_CHANGED: "true",
+  HUB_CHANGED: "true",
+  TEAM_CHANGED: "true",
   STARTED: "",
 };
 const docs = "CHANGES PR_TITLE STRUCTURE STATIC";
@@ -696,16 +706,13 @@ const full = {
   ...allRisks,
   DRAFT: "",
   TIER: "full",
-  CLOUD_CHANGED: "true",
-  HUB_CHANGED: "true",
-  TEAM_CHANGED: "true",
 };
 const fullJobs =
   "CHANGES STRUCTURE STATIC PACK SPEED SPEED_WINDOWS VERIFY VERIFY_WINDOWS VERIFY_MAIN VERIFY_NODE26 COMMENT_GUARD HUB_WINDOWS_ACL";
 const mergeGroup = { EVENT: "merge_group", DRAFT: "" };
 const mergeJobs = "CHANGES STRUCTURE STATIC PACK SPEED VERIFY";
 
-function evaluateGate(passedJobs: string, overrides: Record<string, string>) {
+function evaluateGate(passedJobs: string, overrides: NodeJS.ProcessEnv) {
   const passed = passedJobs.split(" ");
   const results: Record<string, string> = {};
   for (const job of resultKeys.split(" "))
@@ -739,9 +746,13 @@ function evaluateGate(passedJobs: string, overrides: Record<string, string>) {
 }
 
 const expectedJobs: [string, string, Record<string, string>][] = [
-  ["draft docs PR", "CHANGES STRUCTURE", { ...draft, SCOPE: "docs" }],
+  [
+    "draft docs PR",
+    "CHANGES STRUCTURE",
+    { ...draft, ...skippedSubsystems, SCOPE: "docs" },
+  ],
   ["draft Windows-risk PR", "CHANGES STRUCTURE", { ...draft, ...allRisks }],
-  ["ready docs PR", docs, { SCOPE: "docs" }],
+  ["ready docs PR", docs, { ...skippedSubsystems, SCOPE: "docs" }],
   ["ready code PR", ready, {}],
   ["Windows-risk PR", `${ready} VERIFY_WINDOWS`, windows],
   ["ACL-risk PR", `${ready} VERIFY_WINDOWS HUB_WINDOWS_ACL`, acl],
@@ -820,6 +831,27 @@ for (const [overrides, diagnostic] of failures) {
     assert.equal(result.exit, 1, result.log);
   }, 10_000);
 }
+
+for (const event of ["push", "schedule"]) {
+  for (const flag of subsystemFlags) {
+    test(`${event} CI Gate rejects missing or false ${flag}`, () => {
+      for (const value of [undefined, "false"]) {
+        const result = evaluateGate(fullJobs, {
+          ...full,
+          EVENT: event,
+          [flag]: value,
+        });
+        assert.match(result.log, /full tier subsystem selections finished as/);
+        assert.equal(result.exit, 1, result.log);
+      }
+    }, 10_000);
+  }
+}
+
+test("CI Gate accepts skipped subsystems for a packaged documentation PR", () => {
+  const result = evaluateGate(ready, skippedSubsystems);
+  assert.equal(result.exit, 0, result.log);
+}, 10_000);
 
 for (const flag of ["WINDOWS_CHANGED", "ACL_CHANGED", "GUARD_CHANGED"]) {
   test(`CI Gate rejects a malformed ${flag}`, () => {

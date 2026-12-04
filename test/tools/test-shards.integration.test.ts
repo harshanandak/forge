@@ -1146,6 +1146,9 @@ test.each(
     expect(gate.needs).toContain("speed");
     expect(gate.needs).toContain("hub-windows-acl");
     const mainOnly = event === "pull_request" ? "skipped" : "success";
+    const subsystemChanged = String(
+      event !== "pull_request" || scope !== "docs",
+    );
     const result = spawnSync("bash", ["-c", gate.steps[0]!.run], {
       env: {
         ...process.env,
@@ -1167,6 +1170,9 @@ test.each(
         WINDOWS_CHANGED: String(windowsChanged),
         ACL_CHANGED: String(windowsChanged),
         GUARD_CHANGED: guardChanged,
+        CLOUD_CHANGED: subsystemChanged,
+        HUB_CHANGED: subsystemChanged,
+        TEAM_CHANGED: subsystemChanged,
         PACK: pack,
         SPEED: speed,
         SPEED_WINDOWS: mainOnly,
