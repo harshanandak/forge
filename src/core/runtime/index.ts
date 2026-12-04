@@ -625,11 +625,6 @@ export class Runtime {
         warnings: [],
       };
     } catch (error) {
-      try {
-        this.#options.observeFailure?.(error);
-      } catch (observerFailure) {
-        void observerFailure;
-      }
       result = failureEnvelope(request, error, started, () =>
         timeoutMessage &&
         invocation !== undefined &&
@@ -638,6 +633,11 @@ export class Runtime {
           ? timeoutMessage()
           : undefined,
       );
+      try {
+        this.#options.observeFailure?.(error);
+      } catch (observerFailure) {
+        void observerFailure;
+      }
     }
     if (timer !== undefined) clearTimeout(timer);
     if (cancel) options.signal?.removeEventListener("abort", cancel);

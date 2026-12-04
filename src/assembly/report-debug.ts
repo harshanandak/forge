@@ -58,11 +58,8 @@ function captureFrames(error: unknown, observed: Observations, op: string) {
   const stack = error instanceof Error ? error.stack : undefined;
   if (typeof stack !== "string") return;
   const frames = [];
-  const lines = stack
-    .slice(0, 32 * 1024)
-    .split("\n")
-    .slice(1);
-  for (const line of lines) {
+  const lines = stack.slice(0, 32 * 1024).split("\n");
+  for (const line of lines.slice(1)) {
     const match = /^\s*at (?:.*? \()?(.+):(\d+):(\d+)\)?\s*$/.exec(line);
     if (!match) continue;
     const module = FRAME_FILES.get(match[1]!);
@@ -162,14 +159,16 @@ export function reportObservations(
   let ring = emptyObservations();
   function seed(owner: StateOwner | undefined, next: number | undefined) {
     if (revision === next) return;
-    revision = next;
-    ring = emptyObservations();
-    if (next === undefined) return;
     const saved = record(
-      owner?.getBounded([NAMESPACE, KEY, SNAPSHOT_BYTES])[0]?.value,
+      next === undefined
+        ? undefined
+        : owner?.getBounded([NAMESPACE, KEY, SNAPSHOT_BYTES])[0]?.value,
     );
-    if (saved?.scope === scope && saved.revision === next)
-      ring = validate(saved.observed) ?? ring;
+    ring =
+      (saved?.scope === scope && saved.revision === next
+        ? validate(saved.observed)
+        : undefined) ?? emptyObservations();
+    revision = next;
   }
   return {
     validate,
@@ -237,23 +236,24 @@ export function reportObservations(
       try {
         seed(owner, setting);
         const observed = structuredClone(ring);
-        const stack = observed.stack;
-        if (stack !== UNAVAILABLE) {
-          const recent = observed.recent.findLast(
-            (entry) => entry.op === stack.op && entry.status !== "OK",
-          );
-          if (
-            !recent?.code ||
-            !summary.startsWith(`[${stack.op} ${recent.code}] `)
-          ) {
-            observed.stack = UNAVAILABLE;
-            observed.omitted.stack = 0;
-          }
-        }
+        const stackOp =
+          observed.stack === UNAVAILABLE ? undefined : observed.stack.op;
+        const failure = observed.recent.findLast(
+          (entry) => entry.op === stackOp && entry.status !== "OK",
+        );
+        const clearStack = () => {
+          observed.stack = UNAVAILABLE;
+          observed.omitted.stack = 0;
+        };
+        if (
+          !failure?.code ||
+          !summary.startsWith(`[${failure.op} ${failure.code}] `)
+        )
+          clearStack();
         while (
           Buffer.byteLength(JSON.stringify(observed)) > REPORT_OBSERVATION_BYTES
         ) {
-          observed.recent.shift();
+          if (observed.recent.shift() === failure) clearStack();
           observed.omitted.recent += 1;
         }
         return observed;
