@@ -162,9 +162,13 @@ function write(
   owner: ExtendedStateClient,
   input: PostInput,
   channel: string,
-  parent: Message | undefined,
   caller: BoardCaller,
 ) {
+  const parentRow =
+    input.re === undefined ? undefined : owner.get(messageKey(input.re));
+  const parent = parentRow?.value as Message | undefined;
+  if (input.re !== undefined && (parent?.channel !== channel || parent.deleted))
+    return missing;
   const principal = caller.me.principal;
   const thread = parent?.re ?? parent?.id;
   const previous = input.id && getPost(owner, principal, input.id);
@@ -208,7 +212,9 @@ function write(
     );
   }
   owner.putMany(entries, {
-    readSet: head ? [{ key: headKey, expectRevision: head.revision }] : [],
+    readSet: [head, parentRow].flatMap((row) =>
+      row ? [{ key: row.key, expectRevision: row.revision }] : [],
+    ),
   });
   return answer(message, 201);
 }
@@ -226,14 +232,14 @@ async function post(
           getMessage(owner, input.re!),
         );
   const channel = input.channel ?? parent?.channel;
-  if (typeof channel !== "string") return missing;
+  if (parent?.deleted || typeof channel !== "string") return missing;
   if (!caller.allows("read", channel))
     return input.re === undefined ? forbidden : missing;
   if (!caller.allows("post", channel)) return forbidden;
   for (let retried = false; ; retried = true) {
     try {
       return await store(true, caller.actor, signal, (owner) =>
-        owner ? write(owner, input, channel, parent, caller) : unavailable,
+        owner ? write(owner, input, channel, caller) : unavailable,
       );
     } catch (error) {
       if (
