@@ -15,6 +15,7 @@ import {
   laneCommands,
   laneGit,
   laneRepository,
+  landFixtureMerge,
   pullFiles,
 } from "./lane-repository-fixture.ts";
 
@@ -26,6 +27,7 @@ type Lane = {
 };
 const brief = ".worktrees/briefs/attempt.md";
 let root: string, repo: string, id: string, head: string;
+let merge: string | undefined;
 let commands: Awaited<ReturnType<typeof laneCommands>> | undefined;
 const git = (args: string[]) => laneGit(args, repo);
 function call(op: string, input: object = {}, session = "coordinator") {
@@ -87,7 +89,9 @@ function pull(n: number, merged: boolean) {
       headRefName: branch(n),
       baseRefName: "main",
       headRefOid: head,
-      mergeCommit: merged ? { oid: head } : null,
+      mergeCommit: merged
+        ? { oid: (merge ??= landFixtureMerge(repo, head)) }
+        : null,
       url: `https://github.com/example/project/pull/${n}`,
     }),
   );
@@ -139,6 +143,7 @@ beforeEach(async () => {
     checkExit: 0,
   }).repo;
   head = git(["rev-parse", "HEAD"]);
+  merge = undefined;
   pullFiles(root);
   commands = await laneCommands(root, repo);
   id = String(

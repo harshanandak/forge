@@ -198,7 +198,7 @@ async function fixture(seedLink = true, pullUrl = url) {
       run: (
         _executable: unknown,
         args: string[],
-        options?: { signal?: AbortSignal },
+        options?: { signal?: AbortSignal; capture?: unknown },
       ) => {
         let stdout = "",
           stderr = "",
@@ -229,7 +229,9 @@ async function fixture(seedLink = true, pullUrl = url) {
           });
         } else if (args[0] === "api") stdout = JSON.stringify(flags.checkPages);
         else if (args[0] === "log") stdout = flags.retained;
-        else if (args[0] === "worktree" && args[1] === "list")
+        else if (args[1] === "cat-file") {
+          stdout = `tree ${"c".repeat(40)}\nparent ${"d".repeat(40)}\nparent ${head}\n\nFixture merge\n`;
+        } else if (args[0] === "worktree" && args[1] === "list")
           stdout =
             "worktree /project\0branch refs/heads/main\0\0" +
             (flags.listed
@@ -287,6 +289,14 @@ async function fixture(seedLink = true, pullUrl = url) {
           else if (flags.failBranchDelete) exitCode = 1;
           else flags.branch = false;
         }
+        const evidence = (text: string) => ({
+          head: Buffer.from(text).toString("base64"),
+          tail: "",
+          totalBytes: Buffer.byteLength(text),
+          encoding: "base64",
+          digest: "",
+          complete: true,
+        });
         return Promise.resolve({
           stdout,
           exitCode,
@@ -294,6 +304,14 @@ async function fixture(seedLink = true, pullUrl = url) {
           signal: null,
           timedOut: false,
           truncated: false,
+          ...(options?.capture
+            ? {
+                outputEvidence: {
+                  stdout: evidence(stdout),
+                  stderr: evidence(stderr),
+                },
+              }
+            : {}),
         });
       },
     },
@@ -355,6 +373,28 @@ test("lane close refuses an oversized close before writing a delivery link or la
     expect(Buffer.byteLength(JSON.stringify(await show()))).toBe(786_425);
     await expect(f.close()).rejects.toThrow("LIMIT_EXCEEDED");
     expect([f.owner.export(), [...f.files]]).toEqual([before, files]);
+  } finally {
+    await f.dispose();
+  }
+});
+
+test("keep-open refuses a close accepted during merge verification", async () => {
+  const f = await fixture();
+  try {
+    const key = `issue:${id}`;
+    const row = f.state.get(key)!;
+    const closed = {
+      ...(row.value as object),
+      status: "closed",
+      receipt: "proof",
+    };
+    f.flags.afterFetch = () => {
+      f.state.put(key, closed, { expectRevision: row.revision });
+    };
+    await expect(f.close({ keepOpen: true })).rejects.toThrow("INPUT_CONFLICT");
+    expect(f.state.get(key)?.value).toEqual(closed);
+    expect(f.flags.present).toBe(true);
+    expect(f.comments()).toEqual([]);
   } finally {
     await f.dispose();
   }

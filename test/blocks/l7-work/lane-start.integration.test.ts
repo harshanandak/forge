@@ -10,6 +10,7 @@ import {
   laneCommands,
   laneGit,
   laneRepository,
+  landFixtureMerge,
   processStartTime,
   pullFiles,
 } from "./lane-repository-fixture.ts";
@@ -144,7 +145,7 @@ test("hosted lane close records CI Gate evidence and frees the cap without chang
       headRefName: `feat/${id}`,
       baseRefName: "main",
       headRefOid: head,
-      mergeCommit: { oid: head },
+      mergeCommit: { oid: landFixtureMerge(repo, head) },
       url,
       baseRefOid: head,
       mergeStateStatus: "UNKNOWN",
@@ -594,18 +595,28 @@ test("lane CLI reclaims a legacy registry marker with a dead PID", () => {
   }
 }, 30000);
 
-function closeFixture() {
+function closeFixture(deliveredFile?: string) {
   configure(30);
   const id = issue();
   const closeRecord = start(id).result;
   expect(call("issue.claim", { id }).ok).toBe(true);
-  const head = git(["rev-parse", "HEAD"], String(closeRecord.worktree));
+  const worktree = String(closeRecord.worktree);
+  let head = git(["rev-parse", "HEAD"], worktree);
+  const firstParent = deliveredFile === undefined ? undefined : head;
+  if (deliveredFile !== undefined) {
+    writeFileSync(join(worktree, deliveredFile), "fixture delivery\n");
+    git(["add", "--", deliveredFile], worktree);
+    git(["commit", "-m", "Deliver fixture file"], worktree);
+    head = git(["rev-parse", "HEAD"], worktree);
+  }
+  const merge = landFixtureMerge(repo, head, firstParent);
+  git(["merge", "--ff-only", merge]);
   const pull = {
     state: "MERGED",
     headRefName: closeRecord.branch,
     baseRefName: "main",
     headRefOid: head,
-    mergeCommit: { oid: head },
+    mergeCommit: { oid: merge },
     url: "https://github.com/example/project/pull/42",
   };
   writeFileSync(join(root, "pull.json"), JSON.stringify(pull));
@@ -658,7 +669,7 @@ test("lane close drops a clean no-PR lane at base and records the reason", () =>
 test.each(["no-pr", "merged keep-open"])(
   "a repeated %s close cannot bypass a different session's lease",
   (mode) => {
-    const { id } = closeFixture();
+    const { id, head } = closeFixture();
     const input =
       mode === "no-pr"
         ? { pr: undefined, noPr: true, dropped: "Paused work" }
@@ -667,11 +678,14 @@ test.each(["no-pr", "merged keep-open"])(
     expect(call("issue.release", { id }).ok).toBe(true);
     expect(cli(["issue", "claim", id], repo, "lane-second").ok).toBe(true);
     const { result: secondCheckout } = start(id);
+    if (mode === "merged keep-open")
+      git(["reset", "--keep", head], String(secondCheckout.worktree));
     const before = git(["rev-parse", String(secondCheckout.branch)]);
     expect(close(id, input).ok).toBe(false);
     expect(existsSync(String(secondCheckout.worktree))).toBe(true);
     expect(git(["rev-parse", String(secondCheckout.branch)])).toBe(before);
-    expect(close(id, input, repo, "lane-second").ok).toBe(true);
+    const closed = close(id, input, repo, "lane-second");
+    expect(closed.ok, JSON.stringify(closed)).toBe(true);
     if (mode === "no-pr") {
       const directory = join(repo, ".git/forge-lane-runs", id);
       const archives = readdirSync(directory).filter((name) =>
@@ -759,9 +773,14 @@ function registry(cwd = repo) {
   ) as Record<string, unknown>[];
 }
 
-test("lane close CLI removes a merged lane with a verified receipt", () => {
-  const { id, lane } = closeFixture(),
+test("lane close CLI learns delivered files on a legacy issue with a verified receipt", () => {
+  const path = "legacy-delivery.txt";
+  const { id, lane, pull } = closeFixture(path),
     proof = receipt();
+  const previous = call("issue.show", { id }).result;
+  expect(previous).not.toHaveProperty("expectedFiles");
+  expect(previous).not.toHaveProperty("actualFiles");
+  expect(previous).not.toHaveProperty("filesAt");
   expect(close(id, { receipt: "missing" }).error?.code).toBe("RECEIPT_INVALID");
   expect(existsSync(join(repo, `.git/forge-lane-close-${id}.json`))).toBe(
     false,
@@ -787,6 +806,9 @@ finally { fs.rmSync(staged, { recursive: true, force: true }); }
   expect(call("issue.show", { id }).result).toMatchObject({
     status: "closed",
     receipt: proof,
+    expectedFiles: [path],
+    actualFiles: [path],
+    filesAt: pull.mergeCommit.oid,
   });
   expect(result.result.leftover).toBeUndefined();
   expect(existsSync(String(lane.worktree))).toBe(false);
@@ -1116,7 +1138,7 @@ test("lane close CLI resumes the helper journal after registry removal without d
   const { id, lane, head, pull } = closeFixture(),
     proof = receipt();
   // Match the old helper's note by body, even when its comment id was not journaled.
-  const body = `PR #42 landed: ${pull.url}\nMerge commit: ${head}\nReceipt: ${proof}\nChecks: acceptance: PASS`;
+  const body = `PR #42 landed: ${pull.url}\nMerge commit: ${pull.mergeCommit.oid}\nReceipt: ${proof}\nChecks: acceptance: PASS`;
   expect(call("issue.comment", { id, body }).ok).toBe(true);
   const journal = join(repo, `.git/forge-lane-close-${id}.json`);
   writeFileSync(
@@ -1129,7 +1151,7 @@ test("lane close CLI resumes the helper journal after registry removal without d
       branch: lane.branch,
       worktree: lane.worktree,
       head,
-      mergeCommit: head,
+      mergeCommit: pull.mergeCommit.oid,
       claimed: true,
     }),
   );
