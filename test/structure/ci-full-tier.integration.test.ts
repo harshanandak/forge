@@ -16,6 +16,7 @@ const ci = parse(readFileSync(new URL("ci.yml", workflows), "utf8"), {
     string,
     {
       name: string;
+      if?: string;
       strategy?: {
         matrix: { include?: Record<string, string>[]; os?: string[] };
       };
@@ -39,7 +40,11 @@ test("full CI check names match the release proof contract", () => {
     /^Verify \(windows-latest, Node 24, /,
   );
   const names = Object.entries(ci.jobs).flatMap(([id, job]) => {
-    if (id === "changes" || id === "pr-title") return [];
+    if (id === "changes") return [];
+    if (id === "pr-title" || id === "verify-pr") {
+      assert.match(job.if ?? "", /^github\.event_name == 'pull_request' && /);
+      return [];
+    }
     const matrix = job.strategy?.matrix;
     const rows = matrix?.include ?? matrix?.os?.map((os) => ({ os })) ?? [{}];
     return rows.map((row: Record<string, string>) => {
