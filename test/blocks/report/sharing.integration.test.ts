@@ -806,21 +806,21 @@ test("a checkout named forge previews only post-consent observations and fixed p
         schemaVersion: "forge.field-reports/1",
         day: "2026-12-02",
       });
-      expect(batch.reports).toEqual([
-        {
-          fingerprint: String(old.fingerprint),
-          kind: "suggest",
-          count: 2,
-          firstSeen: "2026-12-02T00:00:00.000Z",
-          lastSeen: "2026-12-02T00:00:00.000Z",
-          forgeVersion: version,
-          os: process.platform,
-          harness: "cli",
-          op: "unknown",
-          code: "unknown",
-          line: "Forge suggest report; operation unknown; code unknown.",
-        },
-      ]);
+      expect(batch.reports).toHaveLength(1);
+      const { fingerprint, ...row } = batch.reports[0]!;
+      expect(fingerprint).not.toBe(old.fingerprint);
+      expect(row).toEqual({
+        kind: "suggest",
+        count: 2,
+        firstSeen: "2026-12-02T00:00:00.000Z",
+        lastSeen: "2026-12-02T00:00:00.000Z",
+        forgeVersion: version,
+        os: process.platform,
+        harness: "cli",
+        op: "unknown",
+        code: "unknown",
+        line: "Forge suggest report; operation unknown; code unknown.",
+      });
       const status = ok(await call("report.sharing", {}));
       expect(JSON.stringify(status).includes(batch.installId)).toBe(false);
       expect(ok(await call("report.preview", {}))).toEqual(preview);
@@ -876,12 +876,17 @@ test("identity rotates on the UTC boundary and revocation discards pending data"
       const file = () => call("report.create", { message: "Check the clock" });
       const preview = () => call("report.preview", {}).then(ok);
       await file();
+      clock.mockReturnValue(start + dayMs);
+      const first = await payload(await preview(), Date.now());
       clock.mockReturnValue(start + 29 * dayMs + dayMs - 1);
       expect((await preview()).body).toBeNull();
       await file();
       clock.mockReturnValue(start + 30 * dayMs);
       const before = await preview();
-      const original = (await payload(before, Date.now())).installId;
+      const original = await payload(before, Date.now());
+      expect(original.reports[0]?.fingerprint).toBe(
+        first.reports[0]?.fingerprint,
+      );
       await file();
       expect(await preview()).toEqual(before);
       const recent = await rows(f);
@@ -893,19 +898,22 @@ test("identity rotates on the UTC boundary and revocation discards pending data"
       expect(await rows(f)).toEqual(recent);
       clock.mockReturnValue(start + 37 * dayMs);
       const rotated = await payload(await preview(), Date.now());
-      expect(rotated.installId).not.toBe(original);
-      expect(rotated.reports[0]).toMatchObject({
-        fingerprint: keyFor("Check the clock"),
-        count: 1,
-      });
+      expect(rotated.installId).not.toBe(original.installId);
+      expect(rotated.reports[0]?.fingerprint).not.toBe(
+        original.reports[0]?.fingerprint,
+      );
+      expect(rotated.reports[0]?.count).toBe(1);
       await consent(cli, "off");
       expect((await preview()).body).toBeNull();
       await consent(cli, "on");
       await file();
       clock.mockReturnValue(start + 38 * dayMs);
       const enabledAgain = await payload(await preview(), Date.now());
-      expect([original, rotated.installId]).not.toContain(
+      expect([original.installId, rotated.installId]).not.toContain(
         enabledAgain.installId,
+      );
+      expect(enabledAgain.reports[0]?.fingerprint).not.toBe(
+        rotated.reports[0]?.fingerprint,
       );
       expect(enabledAgain.reports[0]?.count).toBe(1);
       const local = await readDeviceReport(
