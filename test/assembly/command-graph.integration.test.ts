@@ -116,7 +116,7 @@ test("issue show loads none of the modules it never calls", () => {
 const catalog = {
   help: "ca14050fff79085a534c937dadf3384e1a97c9b194e2f97b4ed1a095249f49e6",
   helpJson: "2b195e05ba6dfc7740f7eeeaf24a2e7c8ecebbff11b0c29a1d92f742e764a0f3",
-  mcpTools: "ae56ade11f0fbbad688ab689e445e7dd06b6489cab8c41c2e9934961328c53da",
+  mcpTools: "ab596ec0af23a6ae68a09ce15c7e42ce658b6c38bee4614aed0db0f3d4b8ecbb",
 };
 
 async function mcpTools(root: string, env: NodeJS.ProcessEnv): Promise<string> {
