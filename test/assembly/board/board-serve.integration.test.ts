@@ -850,14 +850,15 @@ test(
   () =>
     withBoard(
       async (origin, { token }) => {
+        const code =
+          "`@board-bootstrap` and ``@board-bootstrap``\n~~~ts\n@board-bootstrap\n~~~";
         const input = {
           channel: "ops",
           id: "mention",
-          text: "Hi @BOARD-BOOTSTRAP, @nobody and `@board-bootstrap`",
+          text: `Hi @BOARD-BOOTSTRAP, @nobody and ${code}`,
         };
         const sent = await postMessage(origin, token, input);
-        const text =
-          "Hi @[forge:agent:board-bootstrap], @nobody and `@board-bootstrap`";
+        const text = `Hi @[forge:agent:board-bootstrap], @nobody and ${code}`;
         expect(sent).toMatchObject({
           status: 201,
           body: {
