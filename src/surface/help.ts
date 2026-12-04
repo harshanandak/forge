@@ -51,7 +51,7 @@ export function renderHelp(
       lines.push(
         `  ${noun.padEnd(14)} ${entries
           .filter((entry) => entry.op.startsWith(`${noun}.`))
-          .map((entry) => entry.op.split(".")[1])
+          .map((entry) => entry.op.split(".").slice(1).join(" "))
           .join(", ")}`,
       );
     lines.push(

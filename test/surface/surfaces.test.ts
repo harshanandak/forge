@@ -430,3 +430,34 @@ async function* chunks(text: string): AsyncIterable<Uint8Array> {
   const bytes = new TextEncoder().encode(text);
   for (const byte of bytes) yield await Promise.resolve(Uint8Array.of(byte));
 }
+
+for (const transport of ["mcp", "unadmitted-cli"] as const) {
+  test(`catalog calls refuse foreground targets before context validation through ${transport}`, async () => {
+    const catalog = fakeCatalog([
+      {
+        ...candidate("sample.echo", { foregroundOnly: true }),
+        admitted: transport === "mcp",
+      },
+    ]);
+    const input = {
+      op: "sample.echo",
+      context: {
+        actor: { kind: "human", id: { value: "private-context-marker" } },
+      },
+    };
+    const answer =
+      transport === "mcp"
+        ? await createMcpHandlers(catalog).callTool("catalog_call", input)
+        : (
+            await runCli(catalog, [
+              "catalog",
+              "call",
+              "--input",
+              JSON.stringify(input),
+            ])
+          ).envelope;
+    expect(answer).toMatchObject({ ok: false, error: { code: "UNAVAILABLE" } });
+    expect(JSON.stringify(answer)).not.toContain("private-context-marker");
+    expect(catalog.calls).toHaveLength(0);
+  }, 30_000);
+}

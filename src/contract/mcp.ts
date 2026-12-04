@@ -78,9 +78,12 @@ export function renamedOperation(
 export function cliOperation(
   entry: Pick<McpCandidate, "op" | "declaredOp" | "declaration">,
 ): string {
-  return entry.op === (entry.declaredOp ?? entry.op)
-    ? (entry.declaration.cli ?? entry.op)
-    : entry.op;
+  const command = entry.declaration.cli;
+  if (!command || entry.op === (entry.declaredOp ?? entry.op))
+    return command ?? entry.op;
+  const words = command.split(".");
+  if (words.length === 2) return entry.op;
+  return [entry.op.split(".")[0], ...words.slice(1)].join(".");
 }
 
 export function mcpObjectInput(

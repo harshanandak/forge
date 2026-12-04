@@ -6,12 +6,14 @@ import { join } from "node:path";
 import { createAssembly, localContext } from "../../src/assembly/index.ts";
 import type { BlockManifest } from "../../src/generated/types.ts";
 import { record } from "../../src/surface/dispatch.ts";
+import { runCli } from "../../src/surface/cli.ts";
 
 setDefaultTimeout(30_000);
 
 async function fixture(
   names: string[],
   overrides: Record<string, Partial<BlockManifest>> = {},
+  admit = true,
 ) {
   const root = mkdtempSync(join(tmpdir(), "forge-noun-collision-"));
   const file = join(root, ".forge/config.yaml");
@@ -111,6 +113,7 @@ async function fixture(
       rmSync(root, { recursive: true, force: true });
     },
   };
+  if (!admit) return result;
   try {
     for (const name of [...names, "healthy"]) {
       configure(
@@ -416,3 +419,81 @@ for (const renamed of [false, true]) {
     }
   });
 }
+
+function cliDeclaration(cli: string): BlockManifest["operations"][string] {
+  return {
+    input: "value.json",
+    output: "value.json",
+    context: "stateless",
+    timeoutMs: 1000,
+    effects: [],
+    idempotent: true,
+    callers: ["human"],
+    stability: "experimental",
+    cli,
+  };
+}
+
+test("nested command paths cannot claim reserved CLI nouns", async () => {
+  const paths = {
+    alpha: "config.inspect.run",
+    bravo: "mcp.token.create",
+    charlie: "memory.test.read",
+  };
+  const names = Object.keys(paths);
+  const f = await fixture(
+    names,
+    Object.fromEntries(
+      Object.entries(paths).map(([name, cli]) => [
+        name,
+        { operations: { [`${name}.read`]: cliDeclaration(cli) } },
+      ]),
+    ),
+    false,
+  );
+  try {
+    f.configure(names);
+    expect(
+      f.assembly.catalog
+        .unavailable()
+        .map(({ name, error }) => [name, error.code])
+        .sort(),
+    ).toEqual(names.map((name) => [name, "NAME_RESERVED"]));
+    expect(
+      (await runCli(f.assembly.catalog, ["config", "show", "--help"])).stdout,
+    ).toContain("config show");
+  } finally {
+    await f.close();
+  }
+});
+
+test("every owner of a colliding nested path is rejected in either load order", async () => {
+  const names = ["alpha", "bravo"];
+  const path = cliDeclaration("shared.message.send");
+  const f = await fixture(
+    names,
+    {
+      alpha: { operations: { "alpha.send": path } },
+      bravo: { operations: { "bravo.send": path } },
+    },
+    false,
+  );
+  try {
+    for (const order of [names, [...names].reverse()]) {
+      f.configure(order);
+      const blocked = f.assembly.catalog.unavailable();
+      expect(blocked.map(({ name }) => name).sort()).toEqual(names);
+      for (const block of blocked)
+        expect(block.reason).toContain("shared.message.send");
+      const help = await runCli(f.assembly.catalog, [
+        "config",
+        "show",
+        "--help",
+      ]);
+      expect(help.exitCode).toBe(0);
+      expect(help.stdout).toContain("config show");
+    }
+  } finally {
+    await f.close();
+  }
+});

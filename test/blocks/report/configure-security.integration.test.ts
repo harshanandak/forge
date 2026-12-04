@@ -71,10 +71,22 @@ test("shipped configure is exact-request-only in configured, renamed and recover
         name,
       );
       if ("sample" in blocks) {
-        expect((await cli(["config", "show"])).envelope.ok).toBe(true);
+        const shown = (await cli(["config", "show"])).envelope;
+        expect(shown).toMatchObject({ ok: false, result: { valid: false } });
+        const result = record(shown.result);
+        const instances: readonly unknown[] = Array.isArray(result?.instances)
+          ? result.instances
+          : [];
+        for (const name of ["report", "sample"])
+          expect(
+            instances.find((instance) => record(instance)?.name === name),
+          ).toMatchObject({ enabled: false });
+        expect(JSON.stringify(result?.problems)).toContain(
+          "feedback.configure",
+        );
         expect((await cli(args(debug, noun))).envelope).toMatchObject({
           ok: false,
-          error: { code: "NOUN_COLLISION" },
+          error: { code: "INPUT_INVALID", reconcileWith: "config.show" },
         });
       } else {
         expect(

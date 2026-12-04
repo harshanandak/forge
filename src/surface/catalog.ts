@@ -11,6 +11,7 @@ import type {
 /** Metadata only: discovery must never load an operation's executable code. */
 export interface SurfaceCatalog {
   list(requestedOp?: string): readonly McpCandidate[];
+  isForegroundOnly?(op: string): boolean;
   diagnose?(op: string): ForgeError | undefined;
   /** Throws the refusal for an operation, a dry run of it, or an input this project's authority will not serve, before any lookup for it. */
   admit?(

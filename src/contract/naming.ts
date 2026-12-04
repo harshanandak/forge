@@ -112,10 +112,19 @@ export function operationFromMcpToolName(
   return base.replace("_", ".");
 }
 
-/** CLI words for an operation: `forge <noun> <verb>`. */
-export function cliWords(op: string): readonly [string, string] | undefined {
-  const parsed = parseOperationName(op);
-  return parsed === undefined ? undefined : [parsed.noun, parsed.verb];
+export function cliWords(
+  op: string,
+): readonly [string, string, ...string[]] | undefined {
+  const [noun, verb, ...rest] = op.split(".");
+  if (
+    noun === undefined ||
+    verb === undefined ||
+    !validateOperationName(`${noun}.${verb}`).ok ||
+    op.length > 43 ||
+    rest.some((word) => !validateOperationName(`a.${word}`).ok)
+  )
+    return undefined;
+  return [noun, verb, ...rest];
 }
 
 /** The CLI flag for an input property: `preRelease` maps to `pre-release`. */
