@@ -81,6 +81,6 @@ export function createDesktopLauncher(
     resolve: (name, env) =>
       resolveExecutable(name, env, process.platform, realFileProbe),
     launch: (executable, args, options) =>
-      handoff.start(executable, args, options),
+      createProcessHandoff(start).start(executable, args, options),
   };
 }
