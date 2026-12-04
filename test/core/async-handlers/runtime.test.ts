@@ -431,6 +431,31 @@ test("legacy presence checks find provided and absent services and revoke after 
   expect(() => "state" in retained!).toThrow(ForgeFailure);
 }, 5000);
 
+test("forge-2367 an owned cleanup failure supplies the final observed error", async () => {
+  const f = fixture("({ input }) => input");
+  const startup = Error("Fixture isolation startup failure");
+  const cleanup = Error("Fixture service close failure");
+  const observed: unknown[] = [];
+  const result = await f
+    .runtime({
+      isolation: { open: () => Promise.reject(startup) },
+      services: () =>
+        Promise.resolve({
+          ownership: "owned",
+          value: {},
+          close: () => Promise.reject(cleanup),
+        }),
+      observeFailure: (error) => observed.push(error),
+    })
+    .invoke(f.request);
+  expect(result).toMatchObject({
+    ok: false,
+    status: "INCOMPLETE",
+    error: { code: "INTERNAL", message: "owned service cleanup failed" },
+  });
+  expect(observed, "forge-2367 observe the cleanup error").toEqual([cleanup]);
+}, 5000);
+
 test("failed process termination yields typed incomplete cleanup and still closes state", async () => {
   const f = fixture(
     "({services,input}) => { services.process.run({kind:'resolved',path:'fake'}, [], {cwd:'/',env:{},timeoutMs:10000,maxOutputBytes:100}); return input; }",

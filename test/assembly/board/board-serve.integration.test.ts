@@ -16,6 +16,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
+import { messageRoutes } from "../../../src/assembly/board/messages.ts";
+import type { BoardCaller } from "../../../src/assembly/board/routes.ts";
+import { LocalState } from "../../../src/assembly/state.ts";
 import { bindingFor, PROJECT_ID } from "../cloud-fixture.ts";
 import { removeQuietly } from "../../spawn-budget.ts";
 
@@ -201,11 +204,9 @@ test(
           [
             "/actors",
             "/messages",
-            "/messages/example",
             "/threads",
             "/messages/example/sync",
             "/links",
-            "/posts/example",
             "/inbox/example",
             "/inbox/example/next",
             "/sync/threads/example",
@@ -261,7 +262,6 @@ test(
           "POST",
           "not_implemented",
           [
-            "/messages",
             "/messages/example/edit",
             "/messages/example/delete",
             "/messages/example/reactions",
@@ -477,6 +477,219 @@ test(
     ),
   timeout,
 );
+
+test(
+  "Board posts and replies commit the message, channel, head and event together",
+  () =>
+    withBoard(
+      async (origin, { root, token }) => {
+        const headers = { authorization: `Bearer ${token}` };
+        const post = (input: object) =>
+          wire(origin, "/messages", headers, "POST", JSON.stringify(input));
+        const read = (path: string) => wire(origin, path, headers);
+        const code = (status: number, value: string) => ({
+          status,
+          body: { error: { code: value } },
+        });
+        for (const input of [
+          { channel: "Bad Channel", text: "invalid" },
+          { channel: "ops", text: "x".repeat(10001) },
+          { channel: "ops", text: " " },
+          { channel: "ops", text: "invalid", id: "x".repeat(129) },
+          { channel: "ops", text: "invalid", labels: { nested: 2 } },
+          { channel: "ops", text: "invalid", after: "1" },
+          { channel: "ops", text: "invalid", attachments: ["file"] },
+        ])
+          expect(await post(input)).toMatchObject(code(400, "invalid_request"));
+        const deep =
+          '{"channel":"ops","text":"invalid","extra":' +
+          "[".repeat(33) +
+          "0" +
+          "]".repeat(33) +
+          "}";
+        expect(
+          await wire(origin, "/messages", headers, "POST", deep),
+        ).toMatchObject(code(400, "invalid_request"));
+        expect(await read("/messages/missing")).toMatchObject(
+          code(404, "message_not_found"),
+        );
+        expectOnlyConfig(root);
+
+        const rootPost = { channel: "ops/board", text: "root", id: "root/a" };
+        const first = await post(rootPost);
+        expect(first).toMatchObject({
+          status: 201,
+          body: { message: { id: "1", text: "root", re: null, version: 1 } },
+        });
+        expect(await post({ ...rootPost, text: "different" })).toEqual(first);
+        expect(await read("/posts/root%2Fa")).toEqual({
+          ...first,
+          status: 200,
+        });
+        expect(await read("/messages/1")).toMatchObject({
+          status: 200,
+          body: { message: { id: "1", text: "root" } },
+        });
+        expect(await post({ ...rootPost, channel: "ops/other" })).toMatchObject(
+          code(409, "duplicate_id"),
+        );
+        expect(
+          await post({ re: "1", text: "conflict", id: "root/a" }),
+        ).toMatchObject(code(409, "duplicate_id"));
+        const racing = await Promise.all(
+          ["one", "two"].map((id) =>
+            post({
+              re: "1",
+              after: "1",
+              text: "reply",
+              id,
+              labels: { state: "open" },
+            }),
+          ),
+        );
+        expect(racing.map(({ status }) => status).sort()).toEqual([201, 409]);
+        expect(racing.find(({ status }) => status === 409)).toMatchObject(
+          code(409, "newer_message"),
+        );
+        expect(racing.find(({ status }) => status === 201)).toMatchObject({
+          body: { message: { id: "2", re: "1", labels: { state: "open" } } },
+        });
+        const retry = await post({
+          re: "1",
+          after: "1",
+          text: "reply",
+          id: racing[0]?.status === 201 ? "one" : "two",
+        });
+        expect(retry).toEqual(racing.find(({ status }) => status === 201)!);
+        expect(await read("/channels")).toMatchObject({
+          body: { channels: [{ path: "ops/board" }] },
+        });
+        const state = new LocalState(join(root, ".forge", "state.sqlite"));
+        try {
+          const lease = await state.acquire(false);
+          try {
+            expect(
+              lease.value
+                ?.listRange("~builtin/board", {
+                  from: "ev:",
+                  to: "ev;",
+                  limit: 3,
+                })
+                .map(({ value }) => value),
+            ).toMatchObject([
+              { type: "message.posted", message: { id: "1" } },
+              {
+                type: "message.posted",
+                message: { id: "2", labels: { state: "open" } },
+              },
+            ]);
+          } finally {
+            await lease.close();
+          }
+        } finally {
+          await state.close();
+        }
+      },
+      [],
+      "SIGTERM",
+      (root) =>
+        expect(readdirSync(join(root, ".forge"))).toContain("state.sqlite"),
+    ),
+  timeout,
+);
+
+for (const removal of ["tombstoned before lookup", "removed before commit"]) {
+  test(
+    `Board refuses a reply when its parent is ${removal}`,
+    async () => {
+      const state = new LocalState(":memory:");
+      try {
+        const actor = { kind: "agent", id: "test" } as const;
+        const principal = "forge:agent:test";
+        const caller: BoardCaller = {
+          actor,
+          me: {
+            actor: principal,
+            principal,
+            kind: "agent",
+            handle: actor.id,
+            name: "Test",
+            avatar: null,
+            profile: null,
+            expiresAt: null,
+            can: { "*": ["read", "post"] },
+          },
+          allows: () => true,
+        };
+        const owner = (await state.open(true))!.client("~builtin/board", actor);
+        let beforeCommit: (() => void) | undefined;
+        const client: typeof owner = {
+          ...owner,
+          putMany(entries, options) {
+            const inject = beforeCommit;
+            beforeCommit = undefined;
+            inject?.();
+            return owner.putMany(entries, options);
+          },
+        };
+        const route = messageRoutes(async (_write, _actor, _signal, run) =>
+          run(client),
+        ).find(({ method }) => method === "POST")!;
+        const post = (input: object) =>
+          route.handle(
+            {
+              path: "/messages",
+              query: new URLSearchParams(),
+              body: new TextEncoder().encode(JSON.stringify(input)),
+              signal: new AbortController().signal,
+            },
+            caller,
+          );
+        expect(
+          await post({ channel: "ops", text: "root", id: "root" }),
+        ).toMatchObject({ status: 201, body: { message: { id: "1" } } });
+        const parent = owner.list("msg:")[0]!;
+        const expectRevision = parent.revision;
+        const parentRemoval = removal === "removed before commit";
+        if (parentRemoval) {
+          beforeCommit = () => owner.delete(parent.key, { expectRevision });
+        } else {
+          owner.put(
+            parent.key,
+            { ...(parent.value as object), deleted: true },
+            { expectRevision },
+          );
+        }
+        const rows = () =>
+          owner
+            .list()
+            .filter(({ key }) => !parentRemoval || key !== parent.key);
+        const before = rows();
+        const response = await post({ re: "1", text: "reply", id: "reply" });
+        expect({
+          response,
+          rows: rows(),
+          parentRemoved: owner.get(parent.key) === undefined,
+        }).toEqual({
+          response: {
+            status: 404,
+            body: {
+              error: {
+                code: "message_not_found",
+                message: "Message not found.",
+              },
+            },
+          },
+          rows: before,
+          parentRemoved: parentRemoval,
+        });
+      } finally {
+        await state.close();
+      }
+    },
+    timeout,
+  );
+}
 
 test(
   "bearer verification precedes deferred, forbidden and unknown routes",

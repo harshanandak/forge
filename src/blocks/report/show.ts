@@ -8,6 +8,7 @@ import {
   type Observations,
   renderReportBundle,
   UNAVAILABLE,
+  type ObservationValidation,
 } from "./bundle.ts";
 
 const positive = (n: unknown): n is number =>
@@ -42,12 +43,11 @@ function validBundle(
   report: NonNullable<ReturnType<typeof reportFields>>,
   revision: number,
   runtimeKeys: readonly string[],
-  observations: (value: unknown) => Observations | undefined,
+  observed: Observations,
 ): value is Parameters<typeof renderReportBundle>[0] {
   const bundle = record(value);
   const build = record(bundle?.build);
-  const observed = observations(bundle);
-  if (!bundle || !build || !observed) return false;
+  if (!bundle || !build) return false;
   const field = (key: string) => {
     const value = build[key];
     return typeof value === "string" ? value : UNAVAILABLE;
@@ -72,7 +72,7 @@ export function showReport(
   ns: string,
   { fingerprint, bundle: requested }: { fingerprint: string; bundle?: boolean },
   runtimeKeys: readonly string[],
-  observations: (value: unknown) => Observations | undefined,
+  observations: (value: unknown) => ObservationValidation | undefined,
 ): object {
   const keys: Parameters<StateOwner["getBounded"]> = [[ns, fingerprint, 4096]];
   const journal = "~builtin/forge-report-posting-v1";
@@ -93,8 +93,14 @@ export function showReport(
   const stale = positive(revision) && revision !== saved.revision;
   if (diagnostic === undefined || stale)
     return { report, bundle: null, unavailable: "no-bundle" };
-  if (!validBundle(bundle, report, saved.revision, runtimeKeys, observations))
+  const verified = observations(bundle);
+  if (
+    !verified ||
+    !validBundle(bundle, report, saved.revision, runtimeKeys, verified.observed)
+  )
     refuse("UNAVAILABLE", "Stored report bundle is invalid.");
+  if (verified.manifestUnavailable)
+    return { report, bundle: null, unavailable: "manifest-unavailable" };
   const status = receipts
     .map((r) => record(r?.value))
     .find((r) => r?.revision === revision)?.status;

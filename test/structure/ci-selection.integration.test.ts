@@ -233,7 +233,7 @@ test("an owned source change narrows with the repository compiler config chain",
       "tsconfig.json",
       JSON.stringify({
         compilerOptions: {
-          paths: { "@work-value": ["./src/blocks/work/value.ts"] },
+          paths: { "fixture/work": ["./src/blocks/work/value.ts"] },
         },
       }),
     );
@@ -253,7 +253,14 @@ test("an owned source change narrows with the repository compiler config chain",
       "test/blocks/agent/tsconfig.json",
       '{"extends":"../../../tsconfig.build.json"}',
     );
-    write(formerReader, 'import "@work-value";');
+    write(
+      "package.json",
+      JSON.stringify({
+        name: "fixture",
+        exports: { "./work": "./" + checkValue },
+      }),
+    );
+    write(formerReader, 'import "fixture/work";');
     const base = commit("seed repository compiler config chain");
     write(workValue, "export const value = 2;");
     const result = await manifest(
@@ -264,6 +271,34 @@ test("an owned source change narrows with the repository compiler config chain",
     expect(result.tests).toEqual(
       [...assembly, ...workTests, crossBlock, formerReader].sort(),
     );
+  });
+}, 10_000);
+
+test("a source change selects consumers when an alternate compiler config clears its alias", async () => {
+  await withRepo(async ({ write, commit, manifest }) => {
+    const specifier = "src/blocks/work/value.js";
+    write(
+      "tsconfig.json",
+      JSON.stringify({
+        compilerOptions: {
+          baseUrl: ".",
+          paths: { [specifier]: ["./" + checkValue] },
+        },
+      }),
+    );
+    write(
+      "tsconfig.build.json",
+      '{"extends":"./tsconfig.json","compilerOptions":{"paths":{}}}',
+    );
+    write(formerReader, `import "${specifier}";`);
+    const base = commit("seed alternate compiler alias resolution");
+    write(workValue, "export const value = 2;");
+    const result = await manifest(base, commit("change the alternate target"));
+    expect(
+      result.tests,
+      "include the alternate compiler config consumer",
+    ).toContain(formerReader);
+    expect(result.linuxMode).toBe("affected");
   });
 }, 10_000);
 

@@ -424,6 +424,7 @@ export class Runtime {
     let handlerDeadlineStarted = false;
     let timeoutMessage: (() => string) | undefined;
     let result: ResultEnvelope;
+    let failure: unknown;
     const inherited = options.deadline;
     const clock = inherited ?? this.#options.clock ?? { now: () => Date.now() };
     const expiry = inherited?.expiresAt ?? Infinity;
@@ -633,11 +634,7 @@ export class Runtime {
           ? timeoutMessage()
           : undefined,
       );
-      try {
-        this.#options.observeFailure?.(error);
-      } catch (observerFailure) {
-        void observerFailure;
-      }
+      failure = error;
     }
     if (timer !== undefined) clearTimeout(timer);
     if (cancel) options.signal?.removeEventListener("abort", cancel);
@@ -645,7 +642,8 @@ export class Runtime {
     let processCleanupFailed = false;
     try {
       await invocation?.drain();
-    } catch {
+    } catch (error) {
+      failure = error;
       processCleanupFailed = true;
     }
     let serviceCleanupFailed = false;
@@ -655,6 +653,7 @@ export class Runtime {
     } catch (error) {
       if (onlyPendingLockCleanup(error)) lockCleanupPending = true;
       else {
+        failure = error;
         serviceCleanupFailed = true;
         result = {
           ok: false,
@@ -714,9 +713,16 @@ export class Runtime {
         // Include the whole envelope, escaping and pre-existing diagnostics in the budget.
         const encoded = encodeOutput(candidate, this.#limits);
         const parsed = parseUntrustedJson(encoded, this.#limits.parse);
-        if (parsed.ok) return freezeData(parsed.value) as ResultEnvelope;
+        if (parsed.ok) result = freezeData(parsed.value) as ResultEnvelope;
       } catch {
         // No room for optional evidence: preserve the original failure unchanged.
+      }
+    }
+    if (!result.ok) {
+      try {
+        this.#options.observeFailure?.(failure);
+      } catch (observerFailure) {
+        void observerFailure;
       }
     }
     return result;

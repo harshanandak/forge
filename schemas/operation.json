@@ -23,8 +23,10 @@
     "input": { "$ref": "common.json#/$defs/RelativePath" },
     "output": { "$ref": "common.json#/$defs/RelativePath" },
     "cli": {
-      "description": "CLI command name when it differs from the stable operation ID; replaces its default CLI spelling.",
-      "$ref": "common.json#/$defs/OperationName"
+      "description": "Dot-separated CLI command words that replace the default spelling of the stable operation ID.",
+      "type": "string",
+      "maxLength": 43,
+      "pattern": "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*(?:\\.[a-z][a-z0-9]*(?:-[a-z0-9]+)*)+$"
     },
     "foregroundOnly": {
       "description": "Only a direct invocation in the foreground CLI can run this operation.",

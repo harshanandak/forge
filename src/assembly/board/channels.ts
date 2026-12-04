@@ -25,7 +25,7 @@ const unavailable = boardError(503, "unavailable", "Board store unavailable.");
 const conflict = boardError(409, "conflict", "Board state changed.");
 const queryKeys = new Set(["prefix", "after", "limit"]);
 
-function storeFailure(error: unknown) {
+export function storeFailure(error: unknown): ReturnType<typeof boardError> {
   if (error instanceof ForgeFailure) {
     if (error.error.code === "REVISION_CONFLICT") return conflict;
     if (error.error.code === "UNAVAILABLE") return unavailable;

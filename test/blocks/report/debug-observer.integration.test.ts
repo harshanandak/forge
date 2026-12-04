@@ -1,7 +1,15 @@
 import { Database } from "bun:sqlite";
-import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
+import {
+  expect,
+  setDefaultTimeout,
+  setSystemTime,
+  spyOn,
+  test,
+} from "bun:test";
 import { chmodSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import type * as Capture from "../../../src/assembly/capture.ts";
 import type * as Isolation from "../../../src/adapters/node-runtime/isolation.ts";
 import type * as State from "../../../src/core/state/index.ts";
 import type { ResultEnvelope } from "../../../src/generated/types.ts";
@@ -10,6 +18,7 @@ import { createMcpHandlers } from "../../../src/surface/mcp.ts";
 import {
   briefFor,
   latest,
+  replacementId,
   savedReport,
   setLevel,
   tracker,
@@ -30,6 +39,9 @@ const privateSymbol = "FixtureObserverPrivateSymbol";
 const privateInput = "FixtureObserverPrivateInput";
 const sourceRoot = new URL("../../../dist/src/", import.meta.url);
 const module = "core/runtime/index.js";
+const snapshots = "~builtin/forge-report-observations-v1";
+const stackAt = (line: number) =>
+  `Error: fixture\n    at ${new URL(module, sourceRoot).href}:${line}:7`;
 const frame = (line: number) => ({
   module,
   symbol: "unavailable",
@@ -154,17 +166,35 @@ test("R5 a related report recovers a sanitized provider stack across assembly re
         paths.map(state),
         "R5 a failed read makes zero durable writes",
       ).toEqual(beforeFailure);
-      expect((await cli(["report", "create", unrelated])).exitCode).toBe(0);
-      const otherKey = keyFor(unrelated);
-      expect(
-        latest(await savedReport(f, otherKey), otherKey)?.value,
-      ).toMatchObject({
-        stack: "unavailable",
-      });
+      for (const summary of [
+        unrelated,
+        "[issue.show NOT_FOUND] Missing issue",
+      ]) {
+        expect((await cli(["report", "create", summary])).exitCode).toBe(0);
+        const otherKey = keyFor(summary);
+        expect(
+          latest(await savedReport(f, otherKey), otherKey)?.value,
+          `forge-2369 the summary does not select the failure stack: ${summary}`,
+        ).toMatchObject({ stack: "unavailable" });
+      }
     },
     undefined,
     t.root,
   );
+  await withDeviceReportState(f.device, async (device) => {
+    const owner = (await device.open(true))!;
+    const [snapshot] = owner.list(snapshots);
+    expect(snapshot).toBeDefined();
+    if (snapshot!.key !== "snapshot") {
+      const actor = { kind: "human", id: "fixture" } as const;
+      owner.put(snapshots, "snapshot", snapshot!.value, actor, {
+        expectRevision: 0,
+      });
+      owner.delete(snapshots, snapshot!.key, actor, {
+        expectRevision: snapshot!.revision,
+      });
+    }
+  });
   await f.withAssembly(
     async ({ cli }) => {
       expect((await cli(["report", "create", related])).exitCode).toBe(0);
@@ -202,6 +232,27 @@ test("R5 a related report recovers a sanitized provider stack across assembly re
     "R5 successful read and show make zero durable writes",
   ).toEqual(before);
   expect(JSON.stringify(before)).not.toContain(privateMessage);
+
+  for (const sameScope of [false, true]) {
+    const dimension = sameScope ? "revision" : "scope";
+    const summary = related + " after changing " + dimension;
+    await f.withAssembly(
+      async ({ cli }) => {
+        if (sameScope) {
+          await setLevel(cli, "local");
+          await setLevel(cli, "debug");
+        }
+        expect((await cli(["report", "create", summary])).exitCode).toBe(0);
+        const fingerprint = keyFor(summary);
+        expect(
+          latest(await savedReport(f, fingerprint), fingerprint)?.value,
+          `forge-2370 a snapshot from another ${dimension} must not seed observations`,
+        ).toMatchObject({ recent: [], stack: "unavailable" });
+      },
+      undefined,
+      sameScope ? t.root : f.root,
+    );
+  }
 });
 
 test("R5 retries a transient snapshot read failure at the same revision", async () => {
@@ -307,21 +358,34 @@ test("R4 populated bounds and private markers survive the bundle and posting jou
           .exitCode,
       ).toBe(0);
       const issue = ["issue", "show", t.issue];
-      for (let index = 0; index < 51; index += 1)
-        expect((await cli(issue)).exitCode).toBe(0);
+      const start = Date.now();
+      const times = Array.from({ length: 51 }, (_, index) => start + index);
+      try {
+        for (const at of times) {
+          setSystemTime(at);
+          expect((await cli(issue)).exitCode).toBe(0);
+        }
+      } finally {
+        setSystemTime();
+      }
       expect((await cli(["report", "create", unrelated])).exitCode).toBe(0);
       const control = keyFor(unrelated);
       const controlBundle = record(
         latest(await savedReport(f, control), control)?.value,
       );
+      const recent = controlBundle?.recent as {
+        op: string;
+        status: string;
+        at: string;
+      }[];
       expect(
-        controlBundle?.recent,
-        "R4 ring retains exactly the newest fifty entries",
-      ).toHaveLength(50);
-      const recent = controlBundle?.recent as { op: string; status: string }[];
-      expect(
-        recent.every((entry) => entry.op === op && entry.status === "OK"),
-      ).toBe(true);
+        recent.map(({ op, status, at }) => ({ op, status, at })),
+        "forge-2368 the ring evicts only the oldest observation",
+      ).toEqual(
+        times
+          .slice(1)
+          .map((at) => ({ op, status: "OK", at: new Date(at).toISOString() })),
+      );
       expect(controlBundle).toMatchObject({
         omitted: { recent: 1, stack: 0 },
         stack: "unavailable",
@@ -560,4 +624,156 @@ test("R5 an uninspectable provider error contributes only the operation status",
     undefined,
     t.root,
   );
+});
+
+test("forge-2362 show accepts both v1 shapes and reports unavailable manifest evidence", async () => {
+  using f = reportFixture();
+  const t = await tracker(f);
+  const emptyKey = keyFor(unrelated);
+  await f.withAssembly(
+    async ({ cli }) => {
+      await setLevel(cli, "debug");
+      expect((await cli(["report", "create", unrelated])).exitCode).toBe(0);
+      expect((await fail(() => cli(["issue", "show", t.issue]))).exitCode).toBe(
+        1,
+      );
+      expect((await cli(["report", "create", related])).exitCode).toBe(0);
+    },
+    undefined,
+    t.root,
+  );
+  const empty = latest(await savedReport(f, emptyKey), emptyKey)?.value;
+  expect(empty).toMatchObject({ v: 1, recent: [], stack: "unavailable" });
+  const populated = latest(await savedReport(f, key), key)?.value;
+  expect(populated).toMatchObject({ v: 1, stack: { op } });
+  const records = join(f.device, "records.sqlite");
+  const before = state(records);
+  const captureUrl = new URL("assembly/capture.js", sourceRoot);
+  const { blockCapture } = (await import(captureUrl.href)) as typeof Capture;
+  const work = resolve(fileURLToPath(new URL("blocks/work/", sourceRoot)));
+  const open = blockCapture.open.bind(blockCapture);
+  let blocked = true;
+  let attempts = 0;
+  const manifest = spyOn(blockCapture, "open").mockImplementation((path) => {
+    if (blocked && resolve(path) === work) {
+      attempts += 1;
+      throw new Error("Fixture work manifest unavailable");
+    }
+    return open(path);
+  });
+  try {
+    await f.withAssembly(async ({ cli }) => {
+      const show = (fingerprint: string) =>
+        cli(["report", "show", fingerprint, "--bundle"]);
+      expect(ok((await show(emptyKey)).envelope).bundle).toEqual(empty);
+      const unavailable = await show(key);
+      expect(attempts).toBeGreaterThan(0);
+      expect(
+        unavailable.envelope,
+        "forge-2362 an unavailable manifest keeps the saved report readable",
+      ).toMatchObject({
+        ok: true,
+        result: {
+          report: { fingerprint: key },
+          bundle: null,
+          unavailable: "manifest-unavailable",
+        },
+      });
+      blocked = false;
+      expect(ok((await show(key)).envelope).bundle).toEqual(populated);
+    });
+  } finally {
+    manifest.mockRestore();
+  }
+  expect(state(records)).toEqual(before);
+});
+
+test("forge-2362 a stale snapshot cannot replace the current snapshot", async () => {
+  using f = reportFixture();
+  const t = await tracker(f);
+  const issue = ["issue", "show", t.issue];
+  const snapshot = () =>
+    withDeviceReportState(
+      f.device,
+      async (device) => (await device.open(false))?.list(snapshots)[0],
+    );
+  await f.withAssembly(
+    async ({ cli: older }) => {
+      await setLevel(older, "debug");
+      expect((await fail(() => older(issue), stackAt(11))).exitCode).toBe(1);
+      await f.withAssembly(
+        async ({ cli: newer }) => {
+          for (const line of [21, 31]) {
+            expect(
+              (await fail(() => newer(issue), stackAt(line))).exitCode,
+            ).toBe(1);
+            expect(
+              (await newer(["report", "create", unrelated])).exitCode,
+            ).toBe(0);
+          }
+        },
+        undefined,
+        t.root,
+      );
+      const current = await snapshot();
+      expect(current).toMatchObject({
+        revision: 2,
+        value: { observed: { stack: { op, frames: [frame(31)] } } },
+      });
+      expect((await older(["report", "create", related])).exitCode).toBe(0);
+      expect(
+        await snapshot(),
+        "forge-2362 filing from the older ring preserves the current snapshot",
+      ).toEqual(current);
+    },
+    undefined,
+    t.root,
+  );
+  await f.withAssembly(
+    async ({ cli }) => {
+      const summary = related + " after reopening";
+      const reopenedKey = keyFor(summary);
+      expect((await cli(["report", "create", summary])).exitCode).toBe(0);
+      expect(
+        latest(await savedReport(f, reopenedKey), reopenedKey)?.value,
+      ).toMatchObject({ stack: { op, frames: [frame(31)] } });
+    },
+    undefined,
+    t.root,
+  );
+});
+
+test("forge-2366 reports on two projects preserve both snapshots across reopen", async () => {
+  using f = reportFixture();
+  const projects = [
+    [await tracker(f), 11],
+    [await tracker(f, replacementId), 21],
+  ] as const;
+  await f.withAssembly(async ({ cli }) => setLevel(cli, "debug"));
+  for (const [project, line] of projects) {
+    await f.withAssembly(
+      async ({ cli }) => {
+        const issue = ["issue", "show", project.issue];
+        expect((await fail(() => cli(issue), stackAt(line))).exitCode).toBe(1);
+        expect((await cli(["report", "create", unrelated])).exitCode).toBe(0);
+      },
+      undefined,
+      project.root,
+    );
+  }
+  for (const [project, line] of [...projects].reverse()) {
+    await f.withAssembly(
+      async ({ cli }) => {
+        const summary = related + " after reopening " + line;
+        const filed = await cli(["report", "create", summary]);
+        const fingerprint = String(ok(filed.envelope).fingerprint);
+        expect(
+          latest(await savedReport(f, fingerprint), fingerprint)?.value,
+          `forge-2366 reopening project ${line} recovers its own stack`,
+        ).toMatchObject({ stack: { op, frames: [frame(line)] } });
+      },
+      undefined,
+      project.root,
+    );
+  }
 });

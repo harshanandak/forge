@@ -6,7 +6,7 @@
     "bundle": { "type": ["object", "null"] },
     "brief": { "type": "string", "maxLength": 32768 },
     "posting": { "type": "string", "maxLength": 11 },
-    "unavailable": { "const": "no-bundle" }
+    "unavailable": { "enum": ["no-bundle", "manifest-unavailable"] }
   },
   "required": ["report"],
   "additionalProperties": false

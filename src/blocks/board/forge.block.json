@@ -17,6 +17,42 @@
       "idempotent": false,
       "callers": ["human"],
       "stability": "experimental"
+    },
+    "board.token-create": {
+      "cli": "board.token.create",
+      "input": "schemas/token-create-input.json",
+      "output": "schemas/token-create-output.json",
+      "context": "project",
+      "foregroundOnly": true,
+      "timeoutMs": 15000,
+      "effects": ["state:write"],
+      "idempotent": false,
+      "callers": ["human"],
+      "stability": "experimental"
+    },
+    "board.token-list": {
+      "cli": "board.token.list",
+      "input": "schemas/token-list-input.json",
+      "output": "schemas/token-list-output.json",
+      "context": "project",
+      "foregroundOnly": true,
+      "timeoutMs": 5000,
+      "effects": [],
+      "idempotent": true,
+      "callers": ["human"],
+      "stability": "experimental"
+    },
+    "board.token-revoke": {
+      "cli": "board.token.revoke",
+      "input": "schemas/token-revoke-input.json",
+      "output": "schemas/token-revoke-output.json",
+      "context": "project",
+      "foregroundOnly": true,
+      "timeoutMs": 15000,
+      "effects": ["state:write"],
+      "idempotent": true,
+      "callers": ["human"],
+      "stability": "experimental"
     }
   },
   "docs": "docs.json"

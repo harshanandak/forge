@@ -115,7 +115,7 @@ test("the installed preview envelope exposes byte-exact UTF-8 through result.bod
   const decoded = await decodeFieldReportBatch(bytes, now);
   expect(bytes).toEqual(Buffer.from(decoded.body, "utf8"));
   expect(decoded.batch.reports.map(({ fingerprint }) => fingerprint)).toEqual([
-    fingerprint,
+    "fp1:533f7e9df51ff0df0916c1a2114e1d7d9ad1249a420d9e00375776ce1f3f79b6",
   ]);
 });
 

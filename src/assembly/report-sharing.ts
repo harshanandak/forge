@@ -12,6 +12,7 @@ const ORIGIN = "https://field-reports.invalid";
 export const SHARING_POLICY_VERSION = 2;
 const DAY_MS = 86_400_000;
 const INSTALL_ID_DOMAIN = "forge.field-reports.install/1";
+const FINGERPRINT_KEY_DOMAIN = "forge.field-reports.fingerprint/1";
 
 export type ShareInput = { mode: "on" | "off"; approval?: unknown };
 type Install = { secret: string; epoch: number; startDay: number };
@@ -96,11 +97,25 @@ export function currentSharing(owner: StateOwner | undefined): SharingState {
   };
 }
 
-export function wireInstallId(install: Install, day: number): string {
+function sharingWindowMac(
+  install: Install,
+  day: number,
+  domain: string,
+): Buffer {
   const window = Math.floor((day - install.startDay) / 30);
-  const bytes = createHmac("sha256", Buffer.from(install.secret, "base64url"))
-    .update(`${INSTALL_ID_DOMAIN}|${install.epoch}|${window}`)
+  return createHmac("sha256", Buffer.from(install.secret, "base64url"))
+    .update(`${domain}|${install.epoch}|${window}`)
     .digest();
+}
+
+export function wireFingerprinter(install: Install, day: number) {
+  const key = sharingWindowMac(install, day, FINGERPRINT_KEY_DOMAIN);
+  return (fingerprint: string): string =>
+    `fp1:${createHmac("sha256", key).update(fingerprint).digest("hex")}`;
+}
+
+export function wireInstallId(install: Install, day: number): string {
+  const bytes = sharingWindowMac(install, day, INSTALL_ID_DOMAIN);
   bytes[6] = (bytes[6]! & 0x0f) | 0x40;
   bytes[8] = (bytes[8]! & 0x3f) | 0x80;
   const hex = bytes.toString("hex", 0, 16);

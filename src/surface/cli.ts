@@ -229,7 +229,7 @@ export async function runCli(
       tokens.push(token);
     }
     const first = tokens.shift();
-    const op =
+    let op =
       first === undefined
         ? undefined
         : first.includes(".")
@@ -256,6 +256,31 @@ export async function runCli(
       ...entry,
       op: cliOperation(entry),
     }));
+    const names = new Set([
+      ...builtins,
+      ...commands.map((command) => command.op),
+    ]);
+    while (op !== undefined && !names.has(op)) {
+      const prefix = op.endsWith(".") ? op : `${op}.`;
+      const word = tokens[0];
+      if (word === undefined) {
+        if (
+          helpRequested &&
+          commands.some((command) => command.op.startsWith(prefix))
+        )
+          op = prefix;
+        break;
+      }
+      if (word.includes(".")) break;
+      const next: string = prefix + word;
+      if (
+        !names.has(next) &&
+        !commands.some((command) => command.op.startsWith(`${next}.`))
+      )
+        break;
+      op = next;
+      tokens.shift();
+    }
     for (const entry of entries) {
       const name =
         entry.declaration.cli === undefined ? undefined : cliOperation(entry);
@@ -334,7 +359,7 @@ export async function runCli(
           : response;
       }
     }
-    if (![...builtins, ...commands.map((c) => c.op)].includes(op))
+    if (!names.has(op))
       return respond(
         entries.some((c) => c.op === op && c.declaration.cli !== undefined)
           ? failure("UNKNOWN_COMMAND", `Unknown operation: ${op}`)

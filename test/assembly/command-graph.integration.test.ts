@@ -114,9 +114,9 @@ test("issue show loads none of the modules it never calls", () => {
 // The public catalog after removing receipt.admit/show: help, its full contract and the MCP
 // tool listing must stay byte for byte the same until an intentional catalog change.
 const catalog = {
-  help: "ca14050fff79085a534c937dadf3384e1a97c9b194e2f97b4ed1a095249f49e6",
-  helpJson: "320ef990e220e94f01649e3bb1cb3ab9a5568409ddd08d4d38dbcd5eb62c13d9",
-  mcpTools: "ae56ade11f0fbbad688ab689e445e7dd06b6489cab8c41c2e9934961328c53da",
+  help: "639e3a3940db94ae73334b376f95ec04185f6a2aa5a81d41e6c4047cc0188a60",
+  helpJson: "d765ab5b12587650ff754f6be93c75fbaa9c0d865d317fe51e16073009e5eeb2",
+  mcpTools: "ab596ec0af23a6ae68a09ce15c7e42ce658b6c38bee4614aed0db0f3d4b8ecbb",
 };
 
 async function mcpTools(root: string, env: NodeJS.ProcessEnv): Promise<string> {
@@ -355,10 +355,11 @@ test("Board is opt-in and its enabled operation is foreground-only", () => {
           "Enable the forge/board block in .forge/config.yaml to use board serve.",
       },
     });
-    expect(cli(["--help"])).not.toMatch(/^ {2}board\s+serve$/gm);
+    const serveInHelp = /^ {2}board[ \t]+(?:[^,\n]+, )*serve(?:, [^,\n]+)*$/m;
+    expect(cli(["--help"])).not.toMatch(serveInHelp);
 
     writeFileSync(join(root, ".forge/config.yaml"), boardConfig);
-    expect(cli(["--help"])).toMatch(/^ {2}board\s+serve$/gm);
+    expect(cli(["--help"])).toMatch(serveInHelp);
     expect(cli(["board", "--help"])).toMatch(/^ {2}board serve$/gm);
     const usage = cli(["board", "serve", "--help"]);
     expect(usage).toContain("--token-env");

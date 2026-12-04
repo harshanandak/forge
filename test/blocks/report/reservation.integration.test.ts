@@ -300,3 +300,25 @@ for (const [name, blocks, available] of [
     });
   }, 30_000);
 }
+
+test("a nested CLI path reserves the report noun before the default is installed", async () => {
+  using fixture = reportFixture();
+  const folder = stageFeedback(fixture.root, true);
+  const manifest = join(folder, "forge.block.json");
+  writeFileSync(
+    manifest,
+    readFileSync(manifest, "utf8").replace(
+      '"report.create"',
+      '"report.create.feedback"',
+    ),
+  );
+  await fixture.withAssembly(async ({ assembly, cli, call }) => {
+    await admitFeedback(call);
+    expect(assembly.catalog.list().map(({ op }) => op)).not.toContain(
+      "report.create",
+    );
+    expect(
+      (await cli(["report", "create", "feedback", "--name", "World"])).envelope,
+    ).toMatchObject({ ok: true, op: "feedback.create" });
+  });
+}, 30_000);

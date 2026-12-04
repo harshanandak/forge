@@ -255,7 +255,7 @@ function moduleTargets(
   importer: string,
   specifier: string,
   configs: ReadonlyMap<string, Record<string, unknown>>,
-  compilerConfigs: ReadonlyMap<string, CompilerConfig>,
+  configuration: CompilerConfig | undefined,
   paths: ReadonlySet<string>,
 ): (string | undefined)[] {
   const resolvePath = (path: string): (string | undefined)[] =>
@@ -274,11 +274,6 @@ function moduleTargets(
   )
     return [];
 
-  const [, configuration] = closestConfig(
-    importer,
-    "tsconfig.json",
-    compilerConfigs,
-  );
   const baseUrl = configuration?.baseUrl;
   const aliasRoot = baseUrl ?? configuration?.pathsDirectory ?? ".";
   const aliases = object(configuration?.options["paths"]);
@@ -843,6 +838,14 @@ async function scanTree(
         if (paths.has(path)) edge(path, importer);
         else report(importer, "unresolved-module");
       }
+      const [, nearest] = closestConfig(
+        importer,
+        "tsconfig.json",
+        compilerConfigs,
+      );
+      const configurations = [
+        ...new Set([nearest, ...compilerConfigs.values()]),
+      ];
       scanDependencies(
         source,
         importer,
@@ -850,12 +853,10 @@ async function scanTree(
           const specifier = literal(node);
           if (specifier === undefined)
             return report(importer, "nonliteral-module");
-          const targets = moduleTargets(
-            importer,
-            specifier,
-            configs,
-            compilerConfigs,
-            paths,
+          const targets = new Set(
+            configurations.flatMap((configuration) =>
+              moduleTargets(importer, specifier, configs, configuration, paths),
+            ),
           );
           for (const target of targets) {
             if (target === undefined) report(importer, "unresolved-module");

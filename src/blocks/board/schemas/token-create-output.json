@@ -1,0 +1,20 @@
+{
+  "$ref": "#/$defs/token",
+  "required": ["durability"],
+  "$defs": {
+    "token": {
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "kind": { "enum": ["agent", "person"] },
+        "principal": { "type": "string" },
+        "expiresAt": { "type": "string" },
+        "revoked": { "type": "boolean" },
+        "durability": { "enum": ["confirmed", "unconfirmed"] }
+      },
+      "required": ["id", "name", "kind", "principal", "expiresAt", "revoked"],
+      "additionalProperties": false
+    }
+  }
+}

@@ -1,5 +1,5 @@
 import { cliOperation, renamedOperation } from "../contract/mcp.ts";
-import { nounCollisions, parseOperationName } from "../contract/naming.ts";
+import { cliWords, nounCollisions } from "../contract/naming.ts";
 import { DEFAULT_CAPTURE_LIMITS } from "../core/catalog/index.ts";
 import type {
   BlockInstance,
@@ -69,7 +69,7 @@ export function declaredCommands(
       const op = renamedOperation(declaredOp, rename);
       if (!cli) return [op];
       const alias = cliOperation({ op, declaredOp, declaration });
-      const noun = parseOperationName(alias)?.noun;
+      const noun = cliWords(alias)?.[0];
       return alias !== op && noun !== undefined && isReportNoun(noun)
         ? [op, alias]
         : [op];
@@ -84,7 +84,7 @@ export function reserveDeclaredReports(
   rename: BlockInstance["rename"],
 ): void {
   for (const op of declaredCommands(manifest, rename, true)) {
-    const noun = parseOperationName(op)?.noun;
+    const noun = cliWords(op)?.[0];
     if (noun !== undefined) reserve(owners, noun, name);
   }
 }
