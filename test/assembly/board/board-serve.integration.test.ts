@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { ConformanceReport } from "@vercel/board/conformance";
 import { execFile, spawn, spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import {
   appendFileSync,
@@ -822,12 +822,21 @@ test(
         });
         expect(await read("1?after=1&limit=1")).toMatchObject({
           status: 200,
-          body: { message: { id: "1" }, replies: [{ id: "3" }] },
+          body: { message: { id: "1" }, replies: [{ id: "3" }], next: "3" },
         });
-        expect(await read("1?after=3")).toMatchObject({
+        const last = await read("1?after=3&limit=1");
+        expect(last).toMatchObject({
           status: 200,
-          body: { message: { id: "1" }, replies: [{ id: "4" }] },
+          body: { message: { id: "1" }, replies: [{ id: "4" }], cursor: "4" },
         });
+        expect(last.body).not.toHaveProperty("next");
+        expect(await read("1?after=4&limit=1")).toMatchObject({
+          status: 200,
+          body: { message: { id: "1" }, replies: [], cursor: "4" },
+        });
+        expect((await read("1?after=4&limit=1")).body).not.toHaveProperty(
+          "next",
+        );
         expect(await read("1?after=2")).toMatchObject({
           status: 400,
           body: { error: { code: "invalid_request" } },
@@ -852,13 +861,15 @@ test(
       async (origin, { token }) => {
         const code =
           "`@board-bootstrap` and ``@board-bootstrap``\n~~~ts\n@board-bootstrap\n~~~";
+        const containers =
+          "> ~~~\n> @board-bootstrap\n> ~~~\n\n- ~~~\n  @board-bootstrap\n  ~~~";
         const input = {
           channel: "ops",
           id: "mention",
-          text: `Hi @BOARD-BOOTSTRAP, @nobody and ${code}`,
+          text: `Hi @BOARD-BOOTSTRAP, @nobody and ${code}\n\n${containers}\n\nAgain @board-bootstrap.`,
         };
         const sent = await postMessage(origin, token, input);
-        const text = `Hi @[forge:agent:board-bootstrap], @nobody and ${code}`;
+        const text = `Hi @[forge:agent:board-bootstrap], @nobody and ${code}\n\n${containers}\n\nAgain @[forge:agent:board-bootstrap].`;
         expect(sent).toMatchObject({
           status: 201,
           body: {
@@ -1027,6 +1038,24 @@ test(
           ],
         },
       });
+      expect(
+        (await post("peer", "renamed", { channel: "ops", text: "renamed" }))
+          .status,
+      ).toBe(201);
+      const digest = (value: string) =>
+        createHash("sha256").update(value).digest("hex");
+      const peer = `board-actor:${digest("forge:agent:peer")}`;
+      const index = owner!.client("~builtin/board", {
+        kind: "agent",
+        id: "author",
+      });
+      expect(index.get(`by-handle:${digest("renamed")}`)?.value).toEqual([
+        peer,
+      ]);
+      expect(index.get(`by-handle:${digest("on-call")}`)?.value).toEqual([
+        `board-actor:${digest("forge:agent:second")}`,
+      ]);
+      expect(await post("author", "author", input)).toEqual(first);
     } finally {
       await state.close();
     }
