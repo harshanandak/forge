@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import {
@@ -271,3 +271,49 @@ for (const recovered of [true, false])
       });
     },
   );
+
+for (const statement of ["PRAGMA busy_timeout=0", "BEGIN IMMEDIATE"])
+  test(`authority replaces a stale connection after VNODE from ${statement} on the original inode`, async () => {
+    await fixture(async (root, path) => {
+      const lock = await open(root);
+      const identity = lstatSync(path);
+      const exec = Object.getOwnPropertyDescriptor(Database.prototype, "exec")!
+        .value as Database["exec"];
+      const failed: Database[] = [];
+      const sqlite = spyOn(Database.prototype, "exec").mockImplementation(
+        function (this: Database, sql, ...params) {
+          if (sql === statement && failed.length === 0) {
+            if (process.platform !== "win32") {
+              renameSync(path, path + ".old");
+              writeFileSync(path, "");
+              renameSync(path + ".old", path);
+            }
+            failed.push(this);
+            throw Object.assign(new Error("disk I/O error"), {
+              code: "SQLITE_IOERR_VNODE",
+            });
+          }
+          return exec.call(this, sql, ...params);
+        },
+      );
+      try {
+        let admitted = 0;
+        expect(() =>
+          lock.enter(() => {
+            admitted++;
+          })(),
+        ).not.toThrow();
+        expect(failed).toHaveLength(1);
+        expect(admitted).toBe(1);
+        expect(() => failed[0]?.query("SELECT 1").get()).toThrow();
+        expect(lstatSync(path)).toMatchObject({
+          dev: identity.dev,
+          ino: identity.ino,
+          size: 0,
+        });
+      } finally {
+        sqlite.mockRestore();
+        lock.close();
+      }
+    });
+  });
