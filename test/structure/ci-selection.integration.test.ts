@@ -495,5 +495,8 @@ test("Changes requires full CI when the tested merge moves a docs edit into sour
     expect(scope(tested)).toContain("comment_guard=true");
     expect(scope("")).toContain("scope=full\n");
     expect(scope(head)).toContain("scope=full\n");
+
+    git("checkout", "-q", "--detach", head);
+    expect(scope(head)).toContain("scope=docs\n");
   });
 }, 30_000);
