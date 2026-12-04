@@ -63,6 +63,61 @@ for (const [label, recovery, own] of [
 ] as const)
   test(label, () => inspectRecoveryStore(api, recovery, own), 30_000);
 
+test("writable inspection admits the committed store after a peer releases write authority", async () => {
+  const root = mkdtempSync(join(tmpdir(), "forge-inspection-commit-"));
+  const path = join(root, "state.sqlite");
+  try {
+    writeFileSync(path, "");
+    const writer = api.connect(path, false);
+    try {
+      writer.exec(
+        "PRAGMA journal_mode=DELETE; CREATE TABLE claims (id INTEGER); INSERT INTO claims VALUES (1); BEGIN IMMEDIATE; UPDATE claims SET id=2",
+      );
+      expect(existsSync(path + "-journal")).toBe(true);
+      let committed = false;
+      const commit = () => {
+        if (committed) return;
+        writer.exec("COMMIT");
+        committed = true;
+      };
+      const store = createSqliteStore(root, {
+        fs: {
+          platform: "linux",
+          openSync: () => 123,
+          fsyncSync() {},
+          closeSync() {},
+          renameSync() {},
+          security: {
+            directory(name, created) {
+              if (created && name.includes(".forge-inspect-")) commit();
+            },
+            file() {},
+          },
+        },
+      });
+      const result = await store.open({
+        path,
+        readOnly: false,
+        guard() {
+          commit();
+          return () => {};
+        },
+        verifyExisting(db) {
+          expect(Number(db.get("SELECT id FROM claims")?.id)).toBe(2);
+        },
+      });
+      if (!result.ok) throw new Error(result.unavailable.reason);
+      await result.handle.close();
+      expect(committed).toBe(true);
+      expect(existsSync(path + "-journal")).toBe(false);
+    } finally {
+      writer.close();
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 30_000);
+
 test("fresh nested assembly refuses a foreign WAL store using the checkout manifest", async () => {
   await withRecoveryStore(
     api,
