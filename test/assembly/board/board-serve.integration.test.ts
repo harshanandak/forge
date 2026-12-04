@@ -207,7 +207,6 @@ test(
           "not_implemented",
           [
             "/actors",
-            "/threads",
             "/messages/example/sync",
             "/links",
             "/inbox/example",
@@ -791,12 +790,246 @@ test(
           throw error;
         });
         const report = JSON.parse(stdout) as ConformanceReport;
-        comparePinnedBoardOutcomes(report, outcomes, 31);
+        comparePinnedBoardOutcomes(report, outcomes, 32);
       },
       [],
       "SIGTERM",
       keepBoardState,
     ),
+  timeout,
+);
+
+test(
+  "Board thread reads by reply ID return the root and page its replies",
+  () =>
+    withBoard(
+      async (origin, { token }) => {
+        for (const target of [
+          { channel: "ops" },
+          { channel: "elsewhere" },
+          { re: "1" },
+          { re: "3" },
+        ])
+          expect(
+            (await postMessage(origin, token, { ...target, text: "posted" }))
+              .status,
+          ).toBe(201);
+        const read = (path: string) =>
+          wire(origin, "/messages/" + path, boardHeaders(token));
+        expect(await read("3?limit=1")).toMatchObject({
+          status: 200,
+          body: { message: { id: "1" }, replies: [{ id: "4" }], schedules: [] },
+        });
+        expect(await read("1?after=1&limit=1")).toMatchObject({
+          status: 200,
+          body: { message: { id: "1" }, replies: [{ id: "3" }] },
+        });
+        expect(await read("1?after=3")).toMatchObject({
+          status: 200,
+          body: { message: { id: "1" }, replies: [{ id: "4" }] },
+        });
+        expect(await read("1?after=2")).toMatchObject({
+          status: 400,
+          body: { error: { code: "invalid_request" } },
+        });
+        expect(await read("1?after=" + "9".repeat(129))).toMatchObject({
+          status: 400,
+          body: { error: { code: "invalid_cursor" } },
+        });
+        expect((await read("999")).status).toBe(404);
+      },
+      [],
+      "SIGTERM",
+      keepBoardState,
+    ),
+  timeout,
+);
+
+test(
+  "Board stores a unique handle as a mention and preserves unknown handles and code",
+  () =>
+    withBoard(
+      async (origin, { token }) => {
+        const input = {
+          channel: "ops",
+          id: "mention",
+          text: "Hi @BOARD-BOOTSTRAP, @nobody and `@board-bootstrap`",
+        };
+        const sent = await postMessage(origin, token, input);
+        const text =
+          "Hi @[forge:agent:board-bootstrap], @nobody and `@board-bootstrap`";
+        expect(sent).toMatchObject({
+          status: 201,
+          body: {
+            message: { text },
+            mentions: [
+              {
+                written: "@BOARD-BOOTSTRAP",
+                actor: { id: "forge:agent:board-bootstrap" },
+                candidates: [],
+              },
+              { written: "@nobody", actor: null, candidates: [] },
+            ],
+          },
+        });
+        expect(await postMessage(origin, token, input)).toEqual(sent);
+        expect(
+          await wire(origin, "/messages/1", boardHeaders(token)),
+        ).toMatchObject({
+          status: 200,
+          body: { message: { text } },
+        });
+      },
+      [],
+      "SIGTERM",
+      keepBoardState,
+    ),
+  timeout,
+);
+
+test(
+  "Board lists thread summaries by latest activity and pages back",
+  () =>
+    withBoard(
+      async (origin, { token }) => {
+        for (const target of [
+          { channel: "ops", labels: { state: "open" } },
+          { channel: "ops" },
+          { re: "1" },
+          { channel: "ops" },
+        ])
+          expect(
+            (await postMessage(origin, token, { ...target, text: "posted" }))
+              .status,
+          ).toBe(201);
+        const list = (query: string) =>
+          wire(origin, "/threads?channel=ops&" + query, boardHeaders(token));
+        expect(await list("label=state%3Dopen")).toMatchObject({
+          status: 200,
+          body: {
+            threads: [{ message: { id: "1" }, replies: 1, last: { id: "3" } }],
+            older: null,
+          },
+        });
+        expect(await list("limit=2")).toMatchObject({
+          status: 200,
+          body: {
+            threads: [{ message: { id: "1" } }, { message: { id: "4" } }],
+            older: "3",
+          },
+        });
+        expect(await list("before=3&limit=2")).toMatchObject({
+          status: 200,
+          body: {
+            threads: [{ message: { id: "2" }, replies: 0, last: null }],
+            older: null,
+          },
+        });
+        expect(await list("before=3&after=0")).toMatchObject({
+          status: 400,
+          body: { error: { code: "invalid_request" } },
+        });
+      },
+      [],
+      "SIGTERM",
+      keepBoardState,
+    ),
+  timeout,
+);
+
+test(
+  "Board resolves another visible actor and replays a mention after its handle becomes ambiguous",
+  async () => {
+    const state = new LocalState(":memory:");
+    try {
+      const owner = await state.open(true);
+      const route = messageRoutes(async (_write, actor, _signal, run) =>
+        run(owner!.client("~builtin/board", actor)),
+      ).find(({ method }) => method === "POST")!;
+      const post = (id: string, handle: string, input: object) => {
+        const principal = `forge:agent:${id}` as const;
+        const caller: BoardCaller = {
+          actor: { kind: "agent", id },
+          me: {
+            actor: principal,
+            principal,
+            kind: "agent",
+            handle,
+            name: id,
+            avatar: null,
+            profile: null,
+            expiresAt: null,
+            can: { "*": ["read", "post"] },
+          },
+          allows: (_permission, channel) =>
+            id !== "author" || channel === "ops",
+        };
+        return route.handle(
+          {
+            path: "/messages",
+            query: new URLSearchParams(),
+            body: new TextEncoder().encode(JSON.stringify(input)),
+            signal: new AbortController().signal,
+          },
+          caller,
+        );
+      };
+      expect(
+        (await post("peer", "on-call", { channel: "ops", text: "available" }))
+          .status,
+      ).toBe(201);
+      expect(
+        (
+          await post("hidden", "secret", {
+            channel: "private",
+            text: "available",
+          })
+        ).status,
+      ).toBe(201);
+      const input = { channel: "ops", id: "stable", text: "@on-call @secret" };
+      const first = await post("author", "author", input);
+      expect(first).toMatchObject({
+        status: 201,
+        body: {
+          message: { text: "@[forge:agent:peer] @secret" },
+          mentions: [
+            {
+              written: "@on-call",
+              actor: { id: "forge:agent:peer" },
+              candidates: [],
+            },
+            { written: "@secret", actor: null, candidates: [] },
+          ],
+        },
+      });
+      expect(
+        (await post("second", "on-call", { channel: "ops", text: "available" }))
+          .status,
+      ).toBe(201);
+      expect(await post("author", "author", input)).toEqual(first);
+      expect(
+        await post("author", "author", { ...input, id: "fresh" }),
+      ).toMatchObject({
+        status: 201,
+        body: {
+          message: { text: "@on-call @secret" },
+          mentions: [
+            {
+              written: "@on-call",
+              actor: null,
+              candidates: expect.arrayContaining([
+                expect.objectContaining({ id: "forge:agent:peer" }),
+                expect.objectContaining({ id: "forge:agent:second" }),
+              ]),
+            },
+            { written: "@secret", actor: null },
+          ],
+        },
+      });
+    } finally {
+      await state.close();
+    }
+  },
   timeout,
 );
 
