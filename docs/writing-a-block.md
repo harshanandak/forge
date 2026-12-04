@@ -171,5 +171,3 @@ Changing captured files changes the digest: check, add and admit again after
 reviewing the new code. Bad manifests return `INPUT_INVALID`, exit 6, the manifest
 path and one sentence per failing field, including spelling suggestions. Fix
 every reported field and rerun `check` before proceeding.
-
-Review the updated digest before admitting a contract again.
