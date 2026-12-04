@@ -259,7 +259,7 @@ test("a changed Node script selects callers of spawnSync, execFile, and fork", a
       ],
       "test/blocks/report/fork.test.ts": [
         'import { fork } from "node:child_process";',
-        'fork("./task.mjs", { cwd: "templates/delivery" });',
+        'fork("./templates/delivery/task.mjs", { cwd: "." });',
       ],
     };
     for (const [path, lines] of Object.entries(callers))
@@ -281,6 +281,9 @@ test.each([
   'const entry = "templates/delivery/task.mjs"; run("node", [entry]);',
   'const args = ["templates/delivery/task.mjs"]; run("node", args);',
   'const launch = run; launch("node", ["templates/delivery/task.mjs"]);',
+  'run.call(undefined, "node", ["templates/delivery/task.mjs"]);',
+  'const launch = run.bind(undefined); launch("node", ["templates/delivery/task.mjs"]);',
+  'const dir = "."; run("node", ["templates/delivery/task.mjs"], { cwd: dir });',
   'const options = {}; run("node", ["templates/delivery/task.mjs"], options);',
 ])(
   "an uncertain subprocess keeps full discovery: %s",
@@ -301,3 +304,59 @@ test.each([
   },
   10_000,
 );
+
+const childAsset = "templates/delivery/value.json";
+
+test.each(["cat", "./templates/delivery/task.mjs"])(
+  "an unmodeled executable %s keeps discovery full when its argument changes",
+  async (command) => {
+    await withRepo(async ({ write, commit, manifest }) => {
+      write(
+        childCaller,
+        [
+          'import { spawnSync } from "node:child_process";',
+          `spawnSync(${JSON.stringify(command)}, [${JSON.stringify(childAsset)}]);`,
+        ].join("\n"),
+      );
+      write(script, "export {};");
+      write(childAsset, "1");
+      const base = commit("seed an unmodeled subprocess and its input");
+      write(childAsset, "2");
+      const result = await manifest(
+        base,
+        commit("change the subprocess input"),
+      );
+      expect(result.linuxMode).toBe("all");
+      expect(result.reasons).toContain("dependency-inventory-uncertain");
+      expect(result.tests).toContain(childCaller);
+    });
+  },
+  10_000,
+);
+
+test("a child working directory with a same-named root file keeps discovery full", async () => {
+  await withRepo(async ({ write, commit, manifest }) => {
+    write(
+      childCaller,
+      [
+        'import { fork } from "node:child_process";',
+        'fork("./task.mjs", { cwd: "templates/delivery" });',
+      ].join("\n"),
+    );
+    write(
+      script,
+      [
+        'import { readFileSync } from "node:fs";',
+        'readFileSync("value.json", "utf8");',
+      ].join("\n"),
+    );
+    write("value.json", "0");
+    write(childAsset, "1");
+    const base = commit("seed competing root and child inputs");
+    write(childAsset, "2");
+    const result = await manifest(base, commit("change only the child input"));
+    expect(result.linuxMode).toBe("all");
+    expect(result.reasons).toContain("dependency-inventory-uncertain");
+    expect(result.tests).toContain(childCaller);
+  });
+}, 10_000);
