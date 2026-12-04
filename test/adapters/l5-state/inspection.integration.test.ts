@@ -242,7 +242,7 @@ for (const phase of ["copy", "authority"] as const)
       });
       if (result.ok) await result.handle.close();
       expect(closed).toBe(true);
-      expect(copiedUnderAuthority).toBe(false);
+      expect(copiedUnderAuthority).toBe(phase === "copy");
       expect(readFileSync(path)).not.toEqual(before);
       expect(result.ok).toBe(false);
       if (!result.ok) expect(result.unavailable.reason).toContain("changed");
@@ -510,13 +510,16 @@ for (const drift of ["own", "own-inspection", "foreign", "replaced"] as const)
         },
         verifyExisting(db) {
           verified++;
-          const identity = db.get("SELECT project, store FROM identity");
+          const identity = db.get(
+            "SELECT project, store, payload FROM identity",
+          );
           if (identity?.project !== "own" || identity.store !== "same")
             throw new ForgeFailure({
               code: "PROJECT_ID_CONFLICT",
               message: "foreign identity",
               retry: "never",
             });
+          if (drift === "own") expect(identity.payload).toBe("after");
           if (drift === "own-inspection" && verified === 1) commit();
         },
       });
@@ -524,7 +527,8 @@ for (const drift of ["own", "own-inspection", "foreign", "replaced"] as const)
       expect(result.ok).toBe(drift.startsWith("own"));
       if (!result.ok)
         expect(result.unavailable.reason).toContain("StoreRestoringError");
-      if (drift.startsWith("own")) expect(verified).toBe(2);
+      if (drift === "own") expect(verified).toBe(1);
+      if (drift === "own-inspection") expect(verified).toBe(2);
       expect(copiedUnderAuthority).toBe(false);
       expect(inAuthority).toBe(false);
       if (afterWrite === undefined) throw new Error("Authority did not run");
