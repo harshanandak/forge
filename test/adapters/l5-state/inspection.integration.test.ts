@@ -477,6 +477,7 @@ for (const drift of ["own", "own-inspection", "foreign", "replaced"] as const)
         } finally {
           writer.close();
         }
+        afterWrite = readFileSync(path);
       };
       const result = await createSqliteStore(root, {
         fs: {
@@ -500,10 +501,10 @@ for (const drift of ["own", "own-inspection", "foreign", "replaced"] as const)
           if (drift === "replaced") {
             renameSync(path, path + ".previous");
             renameSync(replacement, path);
+            afterWrite = readFileSync(path);
           } else if (drift !== "own-inspection") {
             commit();
           }
-          afterWrite = readFileSync(path);
           return () => {
             inAuthority = false;
           };
