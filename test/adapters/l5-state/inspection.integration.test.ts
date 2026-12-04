@@ -272,6 +272,8 @@ for (const stamp of ["stable", "unreadable"] as const)
     const bytes = Buffer.from("corrupt SQLite database");
     writeFileSync(path, bytes);
     const lstat = nodeFs.lstatSync;
+    const failure = new Error("inspection copy failed");
+    const cleanup = new Error("inspection cleanup failed");
     let failed = false;
     let rereads = 0;
     const stat = spyOn(nodeFs, "lstatSync").mockImplementation(((
@@ -288,7 +290,10 @@ for (const stamp of ["stable", "unreadable"] as const)
       const store = createSqliteStore(root, {
         fs: {
           platform: "linux",
-          openSync: () => 123,
+          openSync() {
+            if (failed) throw cleanup;
+            return 123;
+          },
           fsyncSync() {},
           closeSync() {},
           renameSync() {},
@@ -297,7 +302,7 @@ for (const stamp of ["stable", "unreadable"] as const)
             file(name) {
               if (name === path) return;
               failed = true;
-              throw new Error("inspection copy failed");
+              throw failure;
             },
           },
         },
@@ -310,6 +315,7 @@ for (const stamp of ["stable", "unreadable"] as const)
       if (result.ok) await result.handle.close();
       expect(failed).toBe(true);
       expect(rereads).toBe(1);
+      expect(failure.cause).toBe(cleanup);
       expect(result).toMatchObject({
         ok: false,
         unavailable: {
