@@ -2,6 +2,7 @@
 // The envelope and context are closed shapes, the device comes from the token and the
 // project from the server, and no caller value becomes an SQL identifier, a namespace or a key.
 import manifest from "../../src/blocks/work/forge.block.json" with { type: "json" };
+import { isCloudDeliveryPolicy } from "../../src/blocks/work/cloud-delivery-policy.ts";
 import { isCloudRefusalReasonId } from "../../src/blocks/work/cloud-refusal.ts";
 import { bindContext } from "../../src/contract/context.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
@@ -350,19 +351,19 @@ async function linksWithDeliveryPolicy(host: CommandRun, input: unknown) {
   host.recheck();
   if (!result.ok) throw fail(result.code, result.reason);
   const { owner, repo } = github.repository;
-  const repository = `${owner}/${repo}`;
+  const { repositoryId, baseBranch } = result.policy;
+  const deliveryPolicy = {
+    repository: `${owner}/${repo}`,
+    repositoryId,
+    baseBranch,
+  };
   if (
-    !/^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9_.-]{1,100}$/.test(repository) ||
-    /\s/.test(repository) ||
+    !isCloudDeliveryPolicy(deliveryPolicy) ||
     result.policy.project !== host.project ||
     github.mergePolicyBinding().some((value, index) => value !== binding[index])
   )
     throw fail("UNAVAILABLE", "The admitted delivery policy is not available");
-  const { repositoryId, baseBranch } = result.policy;
-  return commandResponse("issue.links", {
-    ...links,
-    deliveryPolicy: { repository, repositoryId, baseBranch },
-  });
+  return commandResponse("issue.links", { ...links, deliveryPolicy });
 }
 
 export function runCommand(

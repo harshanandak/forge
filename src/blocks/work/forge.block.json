@@ -283,7 +283,7 @@
     },
     "issue.links": {
       "input": "schemas/ItemRef.json",
-      "output": "schemas/links.output.json",
+      "output": "schemas/records.json",
       "context": "project",
       "timeoutMs": 5000,
       "effects": [],
