@@ -452,10 +452,7 @@ test("forge-2367 an owned cleanup failure supplies the final observed error", as
     status: "INCOMPLETE",
     error: { code: "INTERNAL", message: "owned service cleanup failed" },
   });
-  expect(
-    observed,
-    "forge-2367 the observation belongs to the final result",
-  ).toEqual([cleanup]);
+  expect(observed, "forge-2367 observe the cleanup error").toEqual([cleanup]);
 }, 5000);
 
 test("failed process termination yields typed incomplete cleanup and still closes state", async () => {
