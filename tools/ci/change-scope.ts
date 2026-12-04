@@ -237,6 +237,49 @@ function requireCommit(commit: string, cwd: string): void {
     throw new Error("Changes requires commit SHAs");
 }
 
+function requireTestedCheckout(
+  testedSha: unknown,
+  cwd: string,
+): asserts testedSha is string {
+  if (!validSha(testedSha))
+    throw new Error("Changes requires a valid tested SHA");
+  if (
+    git(["rev-parse", "--verify", "HEAD"], cwd).toString().trim() !== testedSha
+  )
+    throw new Error("Tested SHA does not match the checkout");
+  requireCommit(testedSha, cwd);
+}
+
+function testedChanges(
+  base: string,
+  head: string,
+  tested: string,
+  cwd: string,
+) {
+  if (
+    git(["rev-parse", "--is-shallow-repository"], cwd).toString().trim() !==
+    "false"
+  )
+    throw new Error("Changes requires complete Git history");
+  requireCommit(base, cwd);
+  requireCommit(head, cwd);
+  const mergeBaseSha = git(["merge-base", "--all", base, head], cwd)
+    .toString()
+    .trim();
+  if (!validSha(mergeBaseSha))
+    throw new Error("Changes requires an unambiguous merge base");
+  const paths = new Set(gitPaths(diffOutput(mergeBaseSha, head, cwd)));
+  if (tested !== head) {
+    const parents = git(["show", "-s", "--format=%P", tested], cwd)
+      .toString()
+      .trim();
+    if (parents !== `${base} ${head}`)
+      throw new Error("Tested merge does not match the event base and head");
+    for (const path of gitPaths(diffOutput(base, tested, cwd))) paths.add(path);
+  }
+  return { mergeBaseSha, paths: [...paths] };
+}
+
 function sealManifest(data: Omit<ChangeManifest, "digest">): ChangeManifest {
   const digest = createHash("sha256")
     .update(JSON.stringify(data))
@@ -249,13 +292,7 @@ function prepareManifest(input: ChangeManifestInput, cwd: string) {
   const withDiff = diffEvents.has(event);
   if (!withDiff && !fullEvents.has(event))
     throw new Error("Changes requires a supported CI event");
-  if (!validSha(testedSha))
-    throw new Error("Changes requires a valid tested SHA");
-  if (
-    git(["rev-parse", "--verify", "HEAD"], cwd).toString().trim() !== testedSha
-  )
-    throw new Error("Tested SHA does not match the checkout");
-  requireCommit(testedSha, cwd);
+  requireTestedCheckout(testedSha, cwd);
 
   let identity: ChangeIdentity = {
     baseSha: null,
@@ -263,7 +300,7 @@ function prepareManifest(input: ChangeManifestInput, cwd: string) {
     testedSha,
     mergeBaseSha: null,
   };
-  const paths = new Set<string>();
+  let paths: string[] = [];
   if (withDiff) {
     if (
       !validSha(baseSha) ||
@@ -275,39 +312,17 @@ function prepareManifest(input: ChangeManifestInput, cwd: string) {
       throw new Error(
         "Changes requires valid base and head SHAs and guard paths",
       );
-    if (
-      git(["rev-parse", "--is-shallow-repository"], cwd).toString().trim() !==
-      "false"
-    )
-      throw new Error("Changes requires complete Git history");
-    requireCommit(baseSha, cwd);
-    requireCommit(headSha, cwd);
-    const mergeBaseSha = git(["merge-base", "--all", baseSha, headSha], cwd)
-      .toString()
-      .trim();
-    if (!validSha(mergeBaseSha))
-      throw new Error("Changes requires an unambiguous merge base");
-    identity = { baseSha, headSha, testedSha, mergeBaseSha };
-    for (const path of gitPaths(diffOutput(mergeBaseSha, headSha, cwd)))
-      paths.add(path);
-
-    if (testedSha !== headSha) {
-      const parents = git(["show", "-s", "--format=%P", testedSha], cwd)
-        .toString()
-        .trim();
-      if (parents !== `${baseSha} ${headSha}`)
-        throw new Error("Tested merge does not match the event base and head");
-      for (const path of gitPaths(diffOutput(baseSha, testedSha, cwd)))
-        paths.add(path);
-    }
+    const diff = testedChanges(baseSha, headSha, testedSha, cwd);
+    identity = { baseSha, headSha, testedSha, mergeBaseSha: diff.mergeBaseSha };
+    paths = diff.paths;
   } else if (headSha !== undefined && headSha !== testedSha) {
     throw new Error("Full CI requires the head and tested SHA to match");
   }
 
-  const selection = pathSelection(event, [...paths], commentGuardPaths ?? []);
+  const selection = pathSelection(event, paths, commentGuardPaths ?? []);
   const tests = selection.scope === "full" ? sourceTests(testedSha, cwd) : [];
   return {
-    paths: [...paths],
+    paths,
     data: { version: 1 as const, ...identity, ...selection, tests },
   };
 }
@@ -443,7 +458,7 @@ function selfTest(): void {
 
 export function classifyChange(
   { EVENT, BASE_SHA, HEAD_SHA, COMMENT_GUARD_PATHS }: NodeJS.ProcessEnv,
-  readPaths: (base: string, head: string) => readonly string[],
+  readPaths: (base: string, head: string) => readonly string[] | null,
 ) {
   if (EVENT === "push" || EVENT === "schedule")
     return {
@@ -468,6 +483,7 @@ export function classifyChange(
       "PR and merge-group changes require valid BASE_SHA, HEAD_SHA and COMMENT_GUARD_PATHS",
     );
   const paths = readPaths(BASE_SHA, HEAD_SHA);
+  if (paths === null) return { scope: "full", ...fullRisks };
   return {
     scope: EVENT === "pull_request" ? scopeOf(paths) : "full",
     ...windowsRisk(paths, guardPaths),
@@ -478,9 +494,16 @@ if (import.meta.main) {
   if (process.argv[2] === "--self-test") {
     selfTest();
   } else {
-    const result = classifyChange(process.env, (base, head) =>
-      changedPaths(base, head, process.cwd()),
-    );
+    const cwd = process.cwd();
+    const tested = process.env.CI_BUILD_SHA;
+    const result = classifyChange(process.env, (base, head) => {
+      try {
+        requireTestedCheckout(tested, cwd);
+        return testedChanges(base, head, tested, cwd).paths;
+      } catch {
+        return null;
+      }
+    });
     for (const [key, value] of Object.entries(result))
       console.log(`${key}=${value}`);
   }
