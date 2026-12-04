@@ -25,6 +25,7 @@ export type DependencyInventory = {
   };
 };
 
+const compilerConfig = /(?:^|\/)tsconfig[^/]*\.json$/;
 const sourceFile = /(?:\.d)?\.(?:[cm][jt]s|[jt]sx?)$/;
 const fsModule = /^(?:node:)?fs(?:\/promises)?$/;
 const fsProbe =
@@ -111,18 +112,134 @@ function conditionalTargets(value: unknown): (string | undefined)[] {
   return children.length ? children.flatMap(conditionalTargets) : [undefined];
 }
 
-function closestConfig(
+function closestConfig<T>(
   file: string,
   name: string,
-  configs: ReadonlyMap<string, Record<string, unknown>>,
-): [string, Record<string, unknown>] {
+  configs: ReadonlyMap<string, T>,
+): [string, T | undefined] {
   let directory = posix.dirname(file);
   while (true) {
     const config = configs.get(posix.join(directory, name));
     if (config) return [directory, config];
-    if (directory === ".") return [directory, {}];
+    if (directory === ".") return [directory, undefined];
     directory = posix.dirname(directory);
   }
+}
+
+type CompilerConfig = {
+  options: Record<string, unknown>;
+  inputs: readonly string[];
+  baseUrl: string | undefined;
+  pathsDirectory: string;
+};
+
+const buildOnlyCompilerOptions = new Set([
+  "declaration",
+  "declarationMap",
+  "isolatedDeclarations",
+  "noEmit",
+  "noEmitOnError",
+  "outDir",
+  "rootDir",
+  "sourceMap",
+  "types",
+]);
+
+function resolveCompilerConfigs(
+  raw: ReadonlyMap<string, Record<string, unknown>>,
+  report: (path: string, reason: string) => void,
+): ReadonlyMap<string, CompilerConfig> {
+  const resolved = new Map<string, CompilerConfig>();
+  const resolving = new Set<string>();
+
+  function effective(path: string): CompilerConfig | undefined {
+    const previous = resolved.get(path);
+    if (previous) return previous;
+    const config = raw.get(path);
+    if (!config || resolving.has(path)) return undefined;
+
+    const own = object(config["compilerOptions"]);
+    if (
+      (config["compilerOptions"] !== undefined &&
+        own !== config["compilerOptions"]) ||
+      config["references"] !== undefined ||
+      ["rootDirs", "moduleSuffixes", "typeRoots"].some((key) => key in own)
+    )
+      return undefined;
+
+    const directory = posix.dirname(path);
+    const base = config["extends"];
+    let inherited: CompilerConfig | undefined;
+    if (base !== undefined) {
+      if (
+        typeof base !== "string" ||
+        !/^\.{1,2}\//.test(base) ||
+        nonRelativePath.test(base)
+      )
+        return undefined;
+      const parent = posix.join(directory, base);
+      if (!repositoryPath(parent)) return undefined;
+      resolving.add(path);
+      inherited = effective(parent);
+      resolving.delete(path);
+      if (!inherited) return undefined;
+    }
+
+    const baseUrl = own["baseUrl"];
+    if (
+      baseUrl !== undefined &&
+      (typeof baseUrl !== "string" || nonRelativePath.test(baseUrl))
+    )
+      return undefined;
+    const configBaseUrl =
+      typeof baseUrl === "string"
+        ? posix.join(directory, baseUrl)
+        : inherited?.baseUrl;
+    if (
+      configBaseUrl !== undefined &&
+      configBaseUrl !== "." &&
+      !repositoryPath(configBaseUrl)
+    )
+      return undefined;
+
+    const result = {
+      options: { ...inherited?.options, ...own },
+      inputs: [path, ...(inherited?.inputs ?? [])],
+      baseUrl: configBaseUrl,
+      pathsDirectory:
+        own["paths"] === undefined
+          ? (inherited?.pathsDirectory ?? directory)
+          : directory,
+    };
+    resolved.set(path, result);
+    return result;
+  }
+
+  for (const path of raw.keys())
+    if (!effective(path)) report(path, "unsupported-config");
+
+  for (const [path, alternate] of resolved) {
+    const [directory, primary] = closestConfig(path, "tsconfig.json", resolved);
+    if (path === posix.join(directory, "tsconfig.json")) continue;
+    const aliases = alternate.options["paths"];
+    if (
+      alternate.baseUrl !== primary?.baseUrl ||
+      (Object.keys(object(aliases)).length > 0 &&
+        alternate.pathsDirectory !== primary?.pathsDirectory) ||
+      Object.entries(alternate.options).some(
+        ([key, value]) =>
+          !buildOnlyCompilerOptions.has(key) &&
+          !(
+            key === "paths" &&
+            object(value) === value &&
+            Object.keys(object(value)).length === 0
+          ) &&
+          JSON.stringify(value) !== JSON.stringify(primary?.options[key]),
+      )
+    )
+      report(path, "unsupported-config");
+  }
+  return resolved;
 }
 
 function matchesAlias(pattern: string, name: string): string | undefined {
@@ -138,6 +255,7 @@ function moduleTargets(
   importer: string,
   specifier: string,
   configs: ReadonlyMap<string, Record<string, unknown>>,
+  compilerConfigs: ReadonlyMap<string, CompilerConfig>,
   paths: ReadonlySet<string>,
 ): (string | undefined)[] {
   const resolvePath = (path: string): (string | undefined)[] =>
@@ -156,19 +274,15 @@ function moduleTargets(
   )
     return [];
 
-  const [configDir, configuration] = closestConfig(
+  const [, configuration] = closestConfig(
     importer,
     "tsconfig.json",
-    configs,
+    compilerConfigs,
   );
-  const options = object(configuration["compilerOptions"]);
-  const tsconfig = posix.join(configDir, "tsconfig.json");
-  const baseUrl = options["baseUrl"];
-  if (typeof baseUrl === "string" && nonRelativePath.test(baseUrl))
-    return [tsconfig, undefined];
-  const aliasRoot =
-    typeof baseUrl === "string" ? posix.join(configDir, baseUrl) : configDir;
-  const aliases = object(options["paths"]);
+  const baseUrl = configuration?.baseUrl;
+  const aliasRoot = baseUrl ?? configuration?.pathsDirectory ?? ".";
+  const aliases = object(configuration?.options["paths"]);
+  const configInputs = configuration?.inputs ?? [];
   for (const pattern of Object.keys(aliases).sort((a, b) => {
     if (a === specifier) return -1;
     if (b === specifier) return 1;
@@ -188,14 +302,19 @@ function moduleTargets(
         ? [undefined]
         : resolvePath(posix.join(aliasRoot, path));
     });
-    return [tsconfig, ...resolved(targets)];
+    return [...configInputs, ...resolved(targets)];
   }
-  if (typeof baseUrl === "string") {
+  if (baseUrl !== undefined) {
     const local = resolvePath(posix.join(aliasRoot, specifier));
-    if (local.length > 0) return [tsconfig, ...local];
+    if (local.length > 0) return [...configInputs, ...local];
   }
 
-  const [packageDir, pkg] = closestConfig(importer, "package.json", configs);
+  const [packageDir, packageConfig] = closestConfig(
+    importer,
+    "package.json",
+    configs,
+  );
+  const pkg = packageConfig ?? {};
   const packageName = specifier.match(/^(?:@[\w.-]+\/)?[\w.-]+(?=\/|$)/)?.[0];
   if (
     specifier.startsWith("#") ||
@@ -659,25 +778,19 @@ async function scanTree(
   }
 
   const configs = new Map<string, Record<string, unknown>>();
+  const compiler = new Map<string, Record<string, unknown>>();
   const mount = resolve("/.affected-dependencies", label).replaceAll("\\", "/");
   const projectPath = mount + "/tsconfig.json";
   const files = new Map<string, string>();
   const originalPaths = new Map<string, string>();
   for (const path of paths) {
-    if (/(^|\/)(package|tsconfig)\.json$/.test(path)) {
+    const typescript = compilerConfig.test(path);
+    if (typescript || /(?:^|\/)package\.json$/.test(path)) {
       try {
         const value: unknown = JSON.parse(tree.readFile(path) ?? "");
         const config = object(value);
-        const options = object(config["compilerOptions"]);
-        if (
-          config !== value ||
-          config["extends"] !== undefined ||
-          ["rootDirs", "moduleSuffixes", "typeRoots"].some(
-            (key) => options[key] !== undefined,
-          )
-        )
-          report(path, "unsupported-config");
-        configs.set(path, config);
+        if (config !== value) report(path, "unsupported-config");
+        else (typescript ? compiler : configs).set(path, config);
       } catch {
         report(path, "invalid-config");
       }
@@ -692,6 +805,7 @@ async function scanTree(
       originalPaths.set(virtual, path);
     }
   }
+  const compilerConfigs = resolveCompilerConfigs(compiler, report);
   if (files.size === 0) return;
   files.set(
     projectPath,
@@ -736,7 +850,13 @@ async function scanTree(
           const specifier = literal(node);
           if (specifier === undefined)
             return report(importer, "nonliteral-module");
-          const targets = moduleTargets(importer, specifier, configs, paths);
+          const targets = moduleTargets(
+            importer,
+            specifier,
+            configs,
+            compilerConfigs,
+            paths,
+          );
           for (const target of targets) {
             if (target === undefined) report(importer, "unresolved-module");
             else {
