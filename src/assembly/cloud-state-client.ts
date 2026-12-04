@@ -227,6 +227,7 @@ export function createCloudLeaseClient(
   return {
     async command(call, validate) {
       const { token, device } = stored();
+      const { includeDeliveryPolicy } = call;
       const wire = {
         requestId: call.requestId,
         op: call.op,
@@ -236,15 +237,15 @@ export function createCloudLeaseClient(
         ...(call.closeRevision === undefined
           ? {}
           : { closeRevision: call.closeRevision }),
-        ...(call.includeDeliveryPolicy === undefined
+        ...(includeDeliveryPolicy === undefined
           ? {}
-          : { includeDeliveryPolicy: call.includeDeliveryPolicy }),
+          : { includeDeliveryPolicy }),
       };
       const answer = await exchange(() => http.command(token, wire, signal));
       const { result } = answer;
       const valid = await Promise.resolve()
         .then(() => {
-          if (!call.includeDeliveryPolicy) return validate(result);
+          if (!includeDeliveryPolicy) return validate(result);
           const { deliveryPolicy, ...links } = result;
           return isCloudDeliveryPolicy(deliveryPolicy) && validate(links);
         })

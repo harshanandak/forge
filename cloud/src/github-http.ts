@@ -1,3 +1,4 @@
+import { isGithubBranchRefName } from "../../src/blocks/work/cloud-delivery-policy.ts";
 import { createGithubJsonBudget, parseGithubJson } from "./github-json.ts";
 import { isPlainJson } from "./plain-json.ts";
 import { GITHUB_HEADERS } from "./github-headers.ts";
@@ -64,13 +65,7 @@ export async function withGithubHttp<T>(
       /^\.{1,2}$/.test(l.repo) ||
       !positive(l.repositoryId) ||
       !positive(l.prNumber) ||
-      typeof l.branch !== "string" ||
-      !l.branch ||
-      l.branch.length > 256 ||
-      /[\s\p{Cc}~^:?*[\\]|\.\.|@\{|^\/|\/$|\/\/|\.$|\.lock(?:\/|$)|(?:^|\/)\./u.test(
-        l.branch,
-      ) ||
-      l.branch === "@"
+      !isGithubBranchRefName(l.branch)
     )
       fail("INPUT_INVALID");
     const root = `${ORIGIN}/repos/${encodeURIComponent(l.owner)}/${encodeURIComponent(l.repo)}/`;

@@ -6,6 +6,19 @@ export interface CloudDeliveryPolicy {
   readonly baseBranch: string;
 }
 
+export function isGithubBranchRefName(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length > 0 &&
+    value.length <= 256 &&
+    value.isWellFormed() &&
+    value !== "@" &&
+    !/[\s\p{Cc}~^:?*[\\]|\.\.|@\{|^\/|\/$|\/\/|\.$|\.lock(?:\/|$)|(?:^|\/)\./u.test(
+      value,
+    )
+  );
+}
+
 export function isCloudDeliveryPolicy(
   value: unknown,
 ): value is CloudDeliveryPolicy {
@@ -18,10 +31,6 @@ export function isCloudDeliveryPolicy(
     typeof repositoryId === "number" &&
     Number.isSafeInteger(repositoryId) &&
     repositoryId > 0 &&
-    typeof baseBranch === "string" &&
-    baseBranch.length > 0 &&
-    baseBranch.length <= 256 &&
-    baseBranch.trim() === baseBranch &&
-    !/[\p{Cc}]/u.test(baseBranch)
+    isGithubBranchRefName(baseBranch)
   );
 }

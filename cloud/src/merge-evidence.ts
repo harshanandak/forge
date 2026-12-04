@@ -1,4 +1,5 @@
 // Caller-created observations confer no provenance or admission/close authority.
+import { isGithubBranchRefName } from "../../src/blocks/work/cloud-delivery-policy.ts";
 import { isPlainJson } from "./plain-json.ts";
 type Guard<T> = (value: unknown) => value is T;
 type Value<G> = G extends Guard<infer T> ? T : never;
@@ -70,7 +71,7 @@ const pins = [
 export const policyGuard = shape({
   project,
   repositoryId: positive,
-  baseBranch: text,
+  baseBranch: isGithubBranchRefName,
   version: text,
   digest,
   producer: shape(producerFields),

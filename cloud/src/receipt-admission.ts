@@ -114,11 +114,22 @@ export async function admitReceipt(
       call.expiresAt,
     );
   }
+  const checkCloseRevision = () => {
+    if (
+      typeof closeRevision === "number" &&
+      owner.get(NAMESPACE, `issue:${id}`)?.revision !== closeRevision
+    )
+      throw fail(
+        "REVISION_CONFLICT",
+        "Issue changed after the learned revision",
+      );
+  };
   const binding = ports.mergePolicyBinding();
   const p0 = await ports.mergePolicy();
   // Prepare is synchronous; P0 is the server snapshot resolved before entering it.
   call.recheck();
   heldLease(owner, context, id, OP);
+  checkCloseRevision();
   if (checkedValue({ ...issue }, id).status === "closed")
     throw fail("INPUT_CONFLICT", "Issue is already closed");
   const delivery = () =>
@@ -185,14 +196,7 @@ export async function admitReceipt(
     () => {
       // commandWrite rechecks the token inside this same synchronous transaction.
       heldLease(owner, context, id, OP);
-      if (
-        typeof closeRevision === "number" &&
-        owner.get(NAMESPACE, `issue:${id}`)?.revision !== closeRevision
-      )
-        throw fail(
-          "REVISION_CONFLICT",
-          "Issue changed after the learned revision",
-        );
+      checkCloseRevision();
       const current = delivery();
       if (current?.key !== link.key || current.revision !== link.revision)
         throw fail(
