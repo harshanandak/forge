@@ -153,14 +153,19 @@ async function candidate() {
   return {
     native: true,
     launches: () => launches,
-    create(target: string, hook: Hook, operation: Operation = "create-dir") {
+    create(
+      target: string,
+      hook: Hook,
+      operation: Operation = "create-dir",
+      now = Date.now,
+    ) {
       const [started, skipped] = [processes(), excluded];
       raw = "threw";
       const result = outcome(
         () =>
           (raw = creators[operation](hook(creator), target, {
-            end: Date.now() + budget,
-            now: Date.now,
+            end: now() + budget,
+            now,
           })),
       );
       launches += processes() - started - (excluded - skipped);
@@ -249,13 +254,16 @@ function hooked(
   fixture: ReturnType<typeof creationFixtures>,
   side: CreationSide,
   { fault }: CreationRecipe,
+  recordFixtureTime?: (ms: number) => void,
 ): Hook {
   return (creator) => {
     let staging = "";
     const barrier = (name: string, path: string) => {
       if (fault?.barrier !== name) return;
       const before = processes();
+      const started = performance.now();
       fixture.fault(fault, path, side.log);
+      recordFixtureTime?.(performance.now() - started);
       excluded += processes() - before;
     };
     return {
@@ -464,13 +472,17 @@ test.skipIf(process.platform !== "win32")(
       const results = [];
       for (const { recipe, reference, candidate: side } of fixture.cases) {
         const expected = fixture.reference(reference, recipe.fault);
+        let fixtureMs = 0;
+        const hook = recipe.fault
+          ? hooked(fixture, side, recipe, (ms) => {
+              fixtureMs += ms;
+            })
+          : (creator: Creator) => creator;
+        const now = () => performance.now() - fixtureMs;
         const launched = run.launches();
-        const started = performance.now();
-        const actual = await run.create(
-          side.target,
-          hooked(fixture, side, recipe),
-        );
-        const elapsed = performance.now() - started;
+        const started = now();
+        const actual = await run.create(side.target, hook, "create-dir", now);
+        const elapsed = now() - started;
         const launches = run.launches() - launched;
         console.log(
           JSON.stringify({
@@ -479,6 +491,7 @@ test.skipIf(process.platform !== "win32")(
             raw,
             expected,
             elapsed,
+            fixtureMs,
             launches,
           }),
         );
