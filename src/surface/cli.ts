@@ -256,35 +256,30 @@ export async function runCli(
       ...entry,
       op: cliOperation(entry),
     }));
-    if (
-      op !== undefined &&
-      !builtins.includes(op) &&
-      !commands.some((command) => command.op === op)
-    ) {
+    const names = new Set([
+      ...builtins,
+      ...commands.map((command) => command.op),
+    ]);
+    while (op !== undefined && !names.has(op)) {
       const prefix = op.endsWith(".") ? op : `${op}.`;
-      let consumed = 0;
-      let matched = op;
-      for (const { op: name } of commands) {
-        if (!name.startsWith(prefix)) continue;
-        const suffix = name.slice(prefix.length).split(".");
+      const word = tokens[0];
+      if (word === undefined) {
         if (
-          suffix.length > consumed &&
-          suffix.every((word, index) => word === tokens[index])
-        ) {
-          matched = name;
-          consumed = suffix.length;
-        }
+          helpRequested &&
+          commands.some((command) => command.op.startsWith(prefix))
+        )
+          op = prefix;
+        break;
       }
-      if (consumed > 0) {
-        op = matched;
-        tokens.splice(0, consumed);
-      } else if (
-        helpRequested &&
-        tokens.length === 0 &&
-        commands.some((command) => command.op.startsWith(prefix))
-      ) {
-        op = prefix;
-      }
+      if (word.includes(".")) break;
+      const next: string = prefix + word;
+      if (
+        !names.has(next) &&
+        !commands.some((command) => command.op.startsWith(`${next}.`))
+      )
+        break;
+      op = next;
+      tokens.shift();
     }
     for (const entry of entries) {
       const name =
@@ -364,7 +359,7 @@ export async function runCli(
           : response;
       }
     }
-    if (![...builtins, ...commands.map((c) => c.op)].includes(op))
+    if (!names.has(op))
       return respond(
         entries.some((c) => c.op === op && c.declaration.cli !== undefined)
           ? failure("UNKNOWN_COMMAND", `Unknown operation: ${op}`)
