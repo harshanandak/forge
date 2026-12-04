@@ -1,15 +1,19 @@
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { StateOwner } from "../../../src/core/state/index.ts";
 import { RETIRED_NAMESPACE_MIGRATION_ID } from "../../../src/core/state/migrations.ts";
 import type { SqlDatabase, SqlValue } from "../../../src/ports/store.ts";
 import { actor, fixture, ns } from "./retention.fixture.ts";
 
+setDefaultTimeout(5_000);
+
 test("retirement_status_is_read_only_and_checks_ledger_coverage", async () => {
   const { db, owner, close } = await fixture();
+  const forged = await fixture();
   const unsupported = await fixture();
   const uninitialized = await fixture();
   try {
     owner.initialize();
+    forged.owner.initialize();
     unsupported.owner.initialize();
     const read = (source: SqlDatabase) => {
       const queries: string[] = [];
@@ -45,7 +49,15 @@ test("retirement_status_is_read_only_and_checks_ledger_coverage", async () => {
       expect(writes).toEqual([]);
       for (const query of queries) {
         expect(query).toMatch(/^\s*SELECT\b/i);
-        expect(query).not.toMatch(/\b(body|fingerprint|result)\b/i);
+        expect(query).not.toMatch(/\bSELECT\s+(?:\w+\.)?\*/i);
+        const payloadColumns =
+          query.match(/\b(?:\w+\.)?(?:body|fingerprint|result)\b/gi) ?? [];
+        for (const column of payloadColumns) {
+          expect(column).toBe("checkpoint_record.body");
+          expect(query).toMatch(
+            /\bFROM state_checkpoint_live AS checkpoint_record\b/i,
+          );
+        }
       }
       return status;
     };
@@ -84,6 +96,44 @@ test("retirement_status_is_read_only_and_checks_ledger_coverage", async () => {
     );
     const badTime = read(db);
 
+    forged.owner.put(ns, "key", "checkpoint payload", actor, {
+      expectRevision: 0,
+    });
+    expect(forged.owner.compact(1, 0, 0)).toBe(1);
+    const compactedLive = read(forged.db);
+    forged.owner.delete(ns, "key", actor, { expectRevision: 1 });
+    forged.db.run("INSERT INTO state_retired VALUES (?,?,?)", [ns, 2, at]);
+    const forgedWithCheckpointValue = read(forged.db);
+
+    unsupported.owner.put(`${ns}/other`, "key", true, actor, {
+      expectRevision: 0,
+    });
+    expect(unsupported.owner.compact(1, 0, 0)).toBe(1);
+    unsupported.db.run("INSERT INTO state_namespace_watermarks VALUES (?,1)", [
+      ns,
+    ]);
+    const forgedWatermark = read(unsupported.db);
+    unsupported.db.run(
+      "DELETE FROM state_namespace_watermarks WHERE namespace=?",
+      [ns],
+    );
+    unsupported.db.run(
+      "INSERT INTO state_checkpoint_reservations VALUES (?,?,?,?)",
+      [ns, "entry-", 1, 1],
+    );
+    const orphanedReservation = read(unsupported.db);
+    unsupported.db.run(
+      "DELETE FROM state_checkpoint_reservations WHERE namespace=?",
+      [ns],
+    );
+    unsupported.db.run("INSERT INTO state_checkpoint_floors VALUES (?,?,?,?)", [
+      ns,
+      "entry-",
+      1,
+      1,
+    ]);
+    const orphanedFloor = read(unsupported.db);
+
     const absentSchema = read(uninitialized.db);
     unsupported.db.run("DELETE FROM state_migrations WHERE id=?", [
       RETIRED_NAMESPACE_MIGRATION_ID,
@@ -108,12 +158,14 @@ test("retirement_status_is_read_only_and_checks_ledger_coverage", async () => {
     expect({
       empty,
       live,
+      compactedLive,
       retired,
       partiallyCompacted,
       compacted,
     }).toEqual({
       empty: [{ status: "absent" }, { status: "absent" }],
       live: { status: "live", watermark: 1 },
+      compactedLive: { status: "live", watermark: 1 },
       retired: [retiredStatus, retiredStatus],
       partiallyCompacted: retiredStatus,
       compacted: [retiredStatus, retiredStatus],
@@ -122,6 +174,12 @@ test("retirement_status_is_read_only_and_checks_ledger_coverage", async () => {
       status: "invalid",
       watermark: 1,
       throughSequence: 1,
+      at,
+    });
+    expect(forgedWithCheckpointValue).toMatchObject({
+      status: "invalid",
+      watermark: 2,
+      throughSequence: 2,
       at,
     });
     expect(uncovered).toMatchObject({
@@ -138,6 +196,9 @@ test("retirement_status_is_read_only_and_checks_ledger_coverage", async () => {
     });
     for (const status of [
       missingWatermark,
+      forgedWatermark,
+      orphanedReservation,
+      orphanedFloor,
       badTime,
       absentSchema,
       unrecordedMigration,
@@ -148,6 +209,7 @@ test("retirement_status_is_read_only_and_checks_ledger_coverage", async () => {
   } finally {
     await uninitialized.close();
     await unsupported.close();
+    await forged.close();
     await close();
   }
 });
