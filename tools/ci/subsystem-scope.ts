@@ -16,7 +16,7 @@ const roots = {
 
 const inputs = {
   cloud: [
-    "schemas/tracker.json",
+    "schemas",
     "src/adapters/config-yaml",
     "src/adapters/fs",
     "src/adapters/http",

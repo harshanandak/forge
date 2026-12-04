@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { classifyChange, scopeOf } from "../../tools/ci/change-scope.ts";
+import { listRepoFiles } from "../structure/lib/repo.ts";
 
 test.each([
   "docs/architecture.md",
@@ -159,13 +160,27 @@ test.each([
   ["hub/src/main.ts", { ...noSubsystems, hub: true, windows_acl: true }],
   ["team/directory.ts", { ...noSubsystems, team: true }],
   ["src/core/state/index.ts", { ...noSubsystems, cloud: true }],
+  [
+    "src/adapters/board-http/index.ts",
+    { ...noSubsystems, hub: true, windows_acl: true },
+  ],
+  [
+    "src/blocks/board/forge.block.json",
+    { ...noSubsystems, hub: true, windows_acl: true },
+  ],
   ["src/ports/identity.ts", { ...noSubsystems, cloud: true, team: true }],
+  ["src/ports/identity-mint.ts", { ...noSubsystems, cloud: true, team: true }],
   [
     "src/contract/naming.ts",
     { ...noSubsystems, cloud: true, hub: true, windows_acl: true },
   ],
   [".github/workflows/ci.yml", allSubsystems],
   ["bun.lock", allSubsystems],
+  ["cloud/bun.lock", allSubsystems],
+  ["hub/bun.lock", allSubsystems],
+  ["hub/tsconfig.json", allSubsystems],
+  ["tsconfig.build.json", allSubsystems],
+  ["tsconfig.team.json", allSubsystems],
 ] as const)(
   "selects guarded subsystems when %s changes",
   (path, expected) => {
@@ -175,3 +190,22 @@ test.each([
   },
   1_000,
 );
+
+test("subsystem source, schema and generator paths stay in CI scope", () => {
+  const files = listRepoFiles();
+  for (const [subsystem, paths] of [
+    ["cloud", /^(?:cloud|schemas|tools\/gen)\//],
+    ["hub", /^hub\//],
+    ["team", /^team\//],
+  ] as const) {
+    const inputs = files.filter((path) => paths.test(path));
+    expect(inputs.length, subsystem).toBeGreaterThan(0);
+    for (const input of inputs)
+      expect(
+        classifyChange({ ...diff, EVENT: "pull_request" }, () => [input])[
+          subsystem
+        ],
+        input,
+      ).toBe(true);
+  }
+}, 1_000);
