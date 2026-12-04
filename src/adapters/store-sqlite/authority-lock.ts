@@ -60,7 +60,7 @@ export async function openAuthorityLock(
 ): Promise<AuthorityLock> {
   const deviceTrust = hooks.scope === "device-trust";
   const scope = deviceTrust ? "device trust" : "project";
-  const name = deviceTrust ? "trust.authority.lock" : ".forge/authority.lock";
+  const name = deviceTrust ? "trust.sqlite.lock" : ".forge/authority.lock";
   const unsafe = () =>
     refusal(
       `The ${scope} write-authority lock is unsafe. Keep ${name} at its original path.`,

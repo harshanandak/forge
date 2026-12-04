@@ -20,7 +20,7 @@ test("device trust inspection admits the committed store and guards the next app
   );
   const deviceRoot = join(root, "device");
   const path = join(deviceRoot, "trust.sqlite");
-  const lockPath = join(deviceRoot, "trust.authority.lock");
+  const lockPath = `${path}.lock`;
   try {
     const seed = new LocalState(path);
     try {

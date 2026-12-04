@@ -330,7 +330,7 @@ function fileIdentity(file: { dev: bigint; ino: bigint }): string {
 
 export function authorityFile(
   root: string,
-  name: ".forge/authority.lock" | "trust.authority.lock",
+  name: ".forge/authority.lock" | "trust.sqlite.lock",
 ): AuthorityFile {
   const sharedRoot = realpathSync.native(root);
   const directory = dirname(join(sharedRoot, name));
