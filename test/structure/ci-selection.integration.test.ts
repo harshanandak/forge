@@ -8,9 +8,11 @@ import { classifyChangeManifest } from "../../tools/ci/change-scope.ts";
 const workValue = "src/blocks/work/value.ts";
 const oldValue = "src/blocks/work/old.ts";
 const checkValue = "src/blocks/check/value.ts";
+const eventOnlyTarget = "src/blocks/check/value.js";
 const memoryValue = "src/blocks/memory/index.ts";
 const crossBlock = "test/blocks/memory/cross.integration.test.ts";
 const formerReader = "test/blocks/agent/former.test.ts";
+const eventReader = "test/blocks/accounts/event-base.test.ts";
 const changedTest = "hub/test/direct.test.ts";
 const inSource = "src/blocks/memory/local.test.ts";
 const nonConsumer = "test/blocks/project/other.test.ts";
@@ -33,6 +35,7 @@ const fallbackTests = [
   checkTest,
   crossBlock,
   formerReader,
+  eventReader,
   changedTest,
   inSource,
   nonConsumer,
@@ -72,6 +75,7 @@ function fixture(cwd: string) {
   for (const name of [...fallbackTests, packed]) write(name);
   write(workValue, "export const value = 1;");
   write(checkValue, "export const value = 1;");
+  write(eventOnlyTarget);
   write(oldValue, "export {};");
   write(memoryValue, 'export { value } from "../work/value.ts";');
   write(formerReader, 'import "../../../src/blocks/work/old.ts";');
@@ -91,7 +95,7 @@ function fixture(cwd: string) {
       baseSha,
       headSha,
       testedSha,
-      commentGuardPaths: [checkValue],
+      commentGuardPaths: [eventOnlyTarget],
       selectAffected: true as const,
     };
     return classifyChangeManifest(input, cwd);
@@ -110,9 +114,10 @@ test("runs a selected cross-block test and keeps a base-only consumer in the syn
 
     git("checkout", "-q", "base");
     write(formerReader);
-    const base = commit("drop the former reader on base");
+    write(eventReader, 'import "../../../src/blocks/check/value.js";');
+    const base = commit("change readers on the event base");
     git("merge", "-q", "--no-ff", "--no-commit", head);
-    write(checkValue, "export const value = 2;");
+    git("rm", "-q", eventOnlyTarget);
     const tested = commit("synthetic merge with check change");
     const result = await manifest(base, head, tested);
     expect(result).toMatchObject({
@@ -136,6 +141,7 @@ test("runs a selected cross-block test and keeps a base-only consumer in the syn
         checkTest,
         crossBlock,
         formerReader,
+        eventReader,
         changedTest,
         inSource,
       ].sort(),
@@ -157,7 +163,6 @@ test("unknown paths, shared build inputs and uncertain resolution keep full sour
     for (const [file, contents] of [
       ["src/blocks/workbench/entry.ts", "export {};"],
       ["test/node-fixtures/shared.mjs", "export {};"],
-      ["tsconfig.json", '{"extends":"./other.json"}'],
       [workValue, "const path = './input.ts'; await import(path);"],
     ] as const) {
       git("checkout", "-q", "--detach", ancestor);
@@ -173,3 +178,185 @@ test("unknown paths, shared build inputs and uncertain resolution keep full sour
     }
   });
 }, 30_000);
+
+test.each([
+  "docs/sample/package.json",
+  "docs/sample/.npmrc",
+  "docs/sample/tsconfig.build.json",
+])(
+  "a change confined to %s still requires full CI",
+  async (path) => {
+    await withRepo(async ({ write, commit, ancestor, manifest }) => {
+      write(path, "{}");
+      expect(await manifest(ancestor, commit(path))).toMatchObject({
+        scope: "full",
+        linuxMode: "all",
+        linuxPacked: "all",
+        tests: fallbackTests,
+        windows: true,
+        windows_acl: true,
+        comment_guard: true,
+      });
+    });
+  },
+  10_000,
+);
+
+test("truthy values from untyped callers cannot opt in to affected selection", async () => {
+  await withRepo(async ({ cwd, write, commit, ancestor }) => {
+    write(workValue, "export const value = 2;");
+    const head = commit("change the work block");
+    for (const selectAffected of ["false", 1, {}]) {
+      const result: unknown = await Reflect.apply(
+        classifyChangeManifest,
+        undefined,
+        [
+          {
+            event: "pull_request",
+            baseSha: ancestor,
+            headSha: head,
+            testedSha: head,
+            commentGuardPaths: [eventOnlyTarget],
+            selectAffected,
+          },
+          cwd,
+        ],
+      );
+      expect(result).toMatchObject({ linuxMode: "all", tests: fallbackTests });
+    }
+  });
+}, 10_000);
+
+test("an unchanged inherited compiler config prevents narrowing an owned source change", async () => {
+  await withRepo(async ({ write, commit, manifest }) => {
+    write("config/base.json", "{}");
+    write("tsconfig.json", '{"extends":"./config/base.json"}');
+    const base = commit("inherit compiler options");
+    write(workValue, "export const value = 2;");
+    const result = await manifest(base, commit("change an owned work source"));
+    expect(result).toMatchObject({
+      linuxMode: "all",
+      linuxPacked: "all",
+      tests: fallbackTests,
+    });
+    expect(result.reasons).toContain("dependency-inventory-uncertain");
+  });
+}, 10_000);
+
+const script = "templates/delivery/task.mjs";
+const childCaller = "test/blocks/accounts/child.test.ts";
+
+test("a changed Node script selects callers of spawnSync, execFile, and fork", async () => {
+  await withRepo(async ({ write, commit, manifest }) => {
+    const callers = {
+      "test/blocks/accounts/spawn.test.ts": [
+        'import { spawnSync as run } from "node:child_process";',
+        'run("node", ["./templates/delivery/task.mjs", "argument"]);',
+      ],
+      "test/blocks/agent/exec.test.ts": [
+        'import * as child from "child_process";',
+        'child.execFile(process.execPath, ["templates/delivery/task.mjs"], () => {});',
+      ],
+      "test/blocks/report/fork.test.ts": [
+        'import { fork } from "node:child_process";',
+        'fork("./templates/delivery/task.mjs", { cwd: "." });',
+      ],
+    };
+    for (const [path, lines] of Object.entries(callers))
+      write(path, lines.join("\n"));
+    write(script, "export const value = 1;");
+    const base = commit("seed subprocess callers");
+    write(script, "export const value = 2;");
+    const result = await manifest(base, commit("change the launched script"));
+    expect(
+      result.tests,
+      "include the tests that launch the changed script",
+    ).toEqual([...assembly, ...Object.keys(callers)].sort());
+    expect(result.linuxMode).toBe("affected");
+  });
+}, 10_000);
+
+test.each([
+  'const executable = "node"; run(executable, ["templates/delivery/task.mjs"]);',
+  'const entry = "templates/delivery/task.mjs"; run("node", [entry]);',
+  'const args = ["templates/delivery/task.mjs"]; run("node", args);',
+  'const launch = run; launch("node", ["templates/delivery/task.mjs"]);',
+  'run.call(undefined, "node", ["templates/delivery/task.mjs"]);',
+  'const launch = run.bind(undefined); launch("node", ["templates/delivery/task.mjs"]);',
+  'const dir = "."; run("node", ["templates/delivery/task.mjs"], { cwd: dir });',
+  'const options = {}; run("node", ["templates/delivery/task.mjs"], options);',
+])(
+  "an uncertain subprocess keeps full discovery: %s",
+  async (invocation) => {
+    await withRepo(async ({ write, commit, manifest }) => {
+      write(
+        childCaller,
+        'import { spawnSync as run } from "node:child_process";\n' + invocation,
+      );
+      write(script, "export const value = 1;");
+      const base = commit("seed an uncertain subprocess call");
+      write(script, "export const value = 2;");
+      const result = await manifest(base, commit("change the launched script"));
+      expect(result.linuxMode).toBe("all");
+      expect(result.reasons).toContain("dependency-inventory-uncertain");
+      expect(result.tests).toContain(childCaller);
+    });
+  },
+  10_000,
+);
+
+const childAsset = "templates/delivery/value.json";
+
+test.each(["cat", "./templates/delivery/task.mjs"])(
+  "an unmodeled executable %s keeps discovery full when its argument changes",
+  async (command) => {
+    await withRepo(async ({ write, commit, manifest }) => {
+      write(
+        childCaller,
+        [
+          'import { spawnSync } from "node:child_process";',
+          `spawnSync(${JSON.stringify(command)}, [${JSON.stringify(childAsset)}]);`,
+        ].join("\n"),
+      );
+      write(script, "export {};");
+      write(childAsset, "1");
+      const base = commit("seed an unmodeled subprocess and its input");
+      write(childAsset, "2");
+      const result = await manifest(
+        base,
+        commit("change the subprocess input"),
+      );
+      expect(result.linuxMode).toBe("all");
+      expect(result.reasons).toContain("dependency-inventory-uncertain");
+      expect(result.tests).toContain(childCaller);
+    });
+  },
+  10_000,
+);
+
+test("a child working directory with a same-named root file keeps discovery full", async () => {
+  await withRepo(async ({ write, commit, manifest }) => {
+    write(
+      childCaller,
+      [
+        'import { fork } from "node:child_process";',
+        'fork("./task.mjs", { cwd: "templates/delivery" });',
+      ].join("\n"),
+    );
+    write(
+      script,
+      [
+        'import { readFileSync } from "node:fs";',
+        'readFileSync("value.json", "utf8");',
+      ].join("\n"),
+    );
+    write("value.json", "0");
+    write(childAsset, "1");
+    const base = commit("seed competing root and child inputs");
+    write(childAsset, "2");
+    const result = await manifest(base, commit("change only the child input"));
+    expect(result.linuxMode).toBe("all");
+    expect(result.reasons).toContain("dependency-inventory-uncertain");
+    expect(result.tests).toContain(childCaller);
+  });
+}, 10_000);

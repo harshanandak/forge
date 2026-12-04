@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { gitExecutable } from "../git-executable.ts";
 import type { DependencyTree } from "./affected-dependencies.ts";
 import { changeScopeCases } from "./change-scope-cases.ts";
-import { windowsRisk } from "./windows-risk.ts";
+import { isSharedCiInput, windowsRisk } from "./windows-risk.ts";
 
 export type Scope = "docs" | "full";
 
@@ -12,6 +12,7 @@ export function scopeOf(paths: readonly string[]): Scope {
     paths.every(
       (path) =>
         path !== "docs/writing-a-block.md" &&
+        !isSharedCiInput(path) &&
         (/^docs\/.+/.test(path) ||
           path === "AGENTS.md" ||
           path === "CODING_STANDARDS.md" ||
@@ -355,7 +356,7 @@ export function classifyChangeManifest(
 ): ChangeManifest | Promise<ChangeManifest>;
 export function classifyChangeManifest(input: SelectionInput, cwd: string) {
   const { paths, data } = prepareManifest(input, cwd);
-  if (!input.selectAffected) return finalizeManifest(data);
+  if (input.selectAffected !== true) return finalizeManifest(data);
   if (
     !data.mergeBaseSha ||
     !data.reasons.includes("affected-selection-inactive")
