@@ -3,24 +3,27 @@ import * as childProcess from "node:child_process";
 import { win32 } from "node:path";
 import { verifyWindowsDescriptor } from "../../src/core/windows-security.ts";
 import { fixtures, recipes } from "./protect-windows-fixture.ts";
-import { reference } from "./protect-windows-reference.ts";
+import { referenceAfterStartup } from "./protect-windows-reference.ts";
 
 test.skipIf(process.platform !== "win32")(
   "portable ACL predicates match Windows PowerShell across rows 01–29",
-  () => {
+  async () => {
     const fixture = fixtures();
-    const launch = spyOn(childProcess, "spawnSync");
-    const start = performance.now();
+    const launch = spyOn(childProcess, "execFile");
     let oracle;
     try {
-      oracle = reference(fixture.cases.map(({ request }) => request));
-      const oracleMs = performance.now() - start;
+      const { results, startupMs, workMs, deadlineMs } =
+        await referenceAfterStartup(
+          fixture.cases.map(({ request }) => request),
+          AbortSignal.timeout(60_000),
+        );
+      oracle = results;
       expect(launch).toHaveBeenCalledTimes(1);
-      const [file, , options] = launch.mock.calls[0]!;
+      const [file] = launch.mock.calls[0]!;
       expect(win32.basename(file).toLowerCase()).toBe("powershell.exe");
-      expect(options?.timeout).toBe(5_000);
+      expect(deadlineMs).toBe(5_000);
       console.log(
-        `PORTABLE ACL TIMING sid=${fixture.sidLookupMs}ms build=${fixture.descriptorBuildMs}ms oracle=${oracleMs}ms oracleLaunches=1`,
+        `PORTABLE ACL TIMING sid=${fixture.sidLookupMs}ms build=${fixture.descriptorBuildMs}ms oracleStartup=${startupMs}ms oracle=${workMs}ms oracleLaunches=1`,
       );
     } finally {
       launch.mockRestore();

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
 
 const predicates = `
 $ProgressPreference = 'SilentlyContinue'
@@ -189,15 +190,15 @@ export function powershell<T>(
 export const readInput =
   "[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadToEnd())) | ConvertFrom-Json";
 
-export function reference(
-  requests: (Request | DiskRequest)[],
-): { ok: boolean; diagnostic: string }[] {
+type ReferenceResult = { ok: boolean; diagnostic: string }[];
+const referenceTimeoutMs = 5_000;
+const readyMarker = "oracle ready";
+
+function referenceScript(beforeInput = "") {
   if (createHash("sha256").update(predicates).digest("hex") !== predicateHash)
     throw new Error(`Frozen helper differs from ${baseline}`);
-  return powershell(
-    predicates +
-      `
-$requests = ${readInput}
+  const cases = `
+${beforeInput}$requests = ${readInput}
 Set-Item Function:Read-NtfsDescriptor \${function:Read-Descriptor}
 function Read-Descriptor($path, $isDir) {
   if ($request.descriptors) {
@@ -226,10 +227,66 @@ $results = foreach ($request in $requests) {
   @{ ok = $passed; diagnostic = $diagnostic.ToString().Trim() }
 }
 ConvertTo-Json -InputObject @($results) -Compress
-`,
-    requests,
-    5_000,
+`;
+  return predicates + cases;
+}
+
+export function reference(
+  requests: (Request | DiskRequest)[],
+): ReferenceResult {
+  return powershell(referenceScript(), requests, referenceTimeoutMs);
+}
+
+export async function referenceAfterStartup(
+  requests: Request[],
+  signal: AbortSignal,
+) {
+  const script = referenceScript(`[Console]::WriteLine('${readyMarker}')\n`);
+  const [file, args] = powershellCommand(
+    "-EncodedCommand",
+    Buffer.from(script, "utf16le").toString("base64"),
   );
+  const input = Buffer.from(JSON.stringify(requests)).toString("base64");
+  const start = performance.now();
+  const output = Promise.withResolvers<string>();
+  let readyAt: number | undefined;
+  let deadline: ReturnType<typeof setTimeout> | undefined;
+  const child = execFile(
+    file,
+    args,
+    { windowsHide: true, signal },
+    (error, stdout, stderr) => {
+      if (error || stderr)
+        output.reject(
+          new Error("PowerShell fixture failed", { cause: error ?? stderr }),
+        );
+      else output.resolve(stdout);
+    },
+  );
+  const stdin = child.stdin!;
+  stdin.on("error", output.reject);
+  const lines = createInterface({ input: child.stdout! });
+  lines.once("line", (line: string) => {
+    if (line !== readyMarker)
+      return output.reject(new Error("Unexpected PowerShell readiness marker"));
+    readyAt = performance.now();
+    deadline = setTimeout(() => child.kill(), referenceTimeoutMs);
+    stdin.end(input);
+  });
+  try {
+    const stdout = await output.promise;
+    if (readyAt === undefined)
+      throw new Error("PowerShell oracle did not send its readiness marker");
+    const json = stdout.slice(stdout.indexOf("\n") + 1);
+    const results = JSON.parse(json) as ReferenceResult;
+    const startupMs = readyAt - start;
+    const workMs = performance.now() - readyAt;
+    return { results, startupMs, workMs, deadlineMs: referenceTimeoutMs };
+  } finally {
+    clearTimeout(deadline);
+    lines.close();
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+  }
 }
 
 const sha256 = (text: string) =>
