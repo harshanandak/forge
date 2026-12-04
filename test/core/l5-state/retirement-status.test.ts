@@ -1,0 +1,153 @@
+import { expect, test } from "bun:test";
+import { StateOwner } from "../../../src/core/state/index.ts";
+import { RETIRED_NAMESPACE_MIGRATION_ID } from "../../../src/core/state/migrations.ts";
+import type { SqlDatabase, SqlValue } from "../../../src/ports/store.ts";
+import { actor, fixture, ns } from "./retention.fixture.ts";
+
+test("retirement_status_is_read_only_and_checks_ledger_coverage", async () => {
+  const { db, owner, close } = await fixture();
+  const unsupported = await fixture();
+  const uninitialized = await fixture();
+  try {
+    owner.initialize();
+    unsupported.owner.initialize();
+    const read = (source: SqlDatabase) => {
+      const queries: string[] = [];
+      const writes: string[] = [];
+      const observed = new StateOwner(
+        {
+          get(sql: string, params?: readonly SqlValue[]) {
+            queries.push(sql);
+            return source.get(sql, params);
+          },
+          all(sql: string, params?: readonly SqlValue[]) {
+            queries.push(sql);
+            return source.all(sql, params);
+          },
+          exec(sql: string) {
+            writes.push(sql);
+            source.exec(sql);
+          },
+          run(sql: string, params?: readonly SqlValue[]) {
+            writes.push(sql);
+            return source.run(sql, params);
+          },
+          transaction<T>(body: () => T) {
+            writes.push("transaction");
+            return source.transaction(body);
+          },
+        },
+        { now: () => 9000 },
+      );
+      const before = source.get("SELECT total_changes() AS changes");
+      const status = observed.namespaceRetirement(ns);
+      expect(source.get("SELECT total_changes() AS changes")).toEqual(before);
+      expect(writes).toEqual([]);
+      for (const query of queries) {
+        expect(query).toMatch(/^\s*SELECT\b/i);
+        expect(query).not.toMatch(/\b(body|fingerprint|result)\b/i);
+      }
+      return status;
+    };
+
+    const empty = [read(db), read(db)];
+    owner.put(ns, "key", true, actor, { expectRevision: 0 });
+    const live = read(db);
+    const at = new Date(1000).toISOString();
+
+    db.run("INSERT INTO state_retired VALUES (?,?,?)", [ns, 1, at]);
+    const forgedWithLiveRecord = read(db);
+    db.run("DELETE FROM state_retired WHERE namespace=?", [ns]);
+    db.run("DELETE FROM state_namespace_watermarks WHERE namespace=?", [ns]);
+    const missingWatermark = read(db);
+    db.run("INSERT INTO state_namespace_watermarks VALUES (?,?)", [ns, 1]);
+
+    owner.retireNamespace(ns, actor);
+    const retired = [read(db), read(db)];
+    expect(owner.compact(1, 0, 0)).toBe(1);
+    const partiallyCompacted = read(db);
+    expect(owner.compact(8, 0, 0)).toBe(1);
+    expect(db.get("SELECT 1 FROM state_events")).toBeUndefined();
+    const compacted = [read(db), read(db)];
+
+    db.run("UPDATE state_retired SET through_sequence=1 WHERE namespace=?", [
+      ns,
+    ]);
+    const uncovered = read(db);
+    db.run("UPDATE state_retired SET through_sequence=3 WHERE namespace=?", [
+      ns,
+    ]);
+    const ahead = read(db);
+    db.run(
+      "UPDATE state_retired SET through_sequence=2,at=? WHERE namespace=?",
+      ["invalid time", ns],
+    );
+    const badTime = read(db);
+
+    const absentSchema = read(uninitialized.db);
+    unsupported.db.run("DELETE FROM state_migrations WHERE id=?", [
+      RETIRED_NAMESPACE_MIGRATION_ID,
+    ]);
+    const unrecordedMigration = read(unsupported.db);
+    unsupported.db.run("INSERT INTO state_migrations VALUES (?)", [
+      RETIRED_NAMESPACE_MIGRATION_ID,
+    ]);
+    unsupported.db.exec("DROP TABLE state_retired");
+    const missingTable = read(unsupported.db);
+    unsupported.db.exec(
+      "CREATE TABLE state_retired(namespace TEXT PRIMARY KEY, through_sequence INTEGER, at TEXT)",
+    );
+    const unsupportedTable = read(unsupported.db);
+
+    const retiredStatus = {
+      status: "retired",
+      watermark: 2,
+      throughSequence: 2,
+      at,
+    };
+    expect({
+      empty,
+      live,
+      retired,
+      partiallyCompacted,
+      compacted,
+    }).toEqual({
+      empty: [{ status: "absent" }, { status: "absent" }],
+      live: { status: "live", watermark: 1 },
+      retired: [retiredStatus, retiredStatus],
+      partiallyCompacted: retiredStatus,
+      compacted: [retiredStatus, retiredStatus],
+    });
+    expect(forgedWithLiveRecord).toMatchObject({
+      status: "invalid",
+      watermark: 1,
+      throughSequence: 1,
+      at,
+    });
+    expect(uncovered).toMatchObject({
+      status: "invalid",
+      watermark: 2,
+      throughSequence: 1,
+      at,
+    });
+    expect(ahead).toMatchObject({
+      status: "invalid",
+      watermark: 2,
+      throughSequence: 3,
+      at,
+    });
+    for (const status of [
+      missingWatermark,
+      badTime,
+      absentSchema,
+      unrecordedMigration,
+      missingTable,
+      unsupportedTable,
+    ])
+      expect(status.status).toBe("invalid");
+  } finally {
+    await uninitialized.close();
+    await unsupported.close();
+    await close();
+  }
+});
