@@ -977,6 +977,24 @@
           "declaredOp": "board.serve",
           "cli": "forge board serve",
           "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/board",
+          "declaredOp": "board.token-create",
+          "cli": "forge board token create",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/board",
+          "declaredOp": "board.token-list",
+          "cli": "forge board token list",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/board",
+          "declaredOp": "board.token-revoke",
+          "cli": "forge board token revoke",
+          "mcp": { "exposure": "human-only" }
         }
       ],
       "evidence": {

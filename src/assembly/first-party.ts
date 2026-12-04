@@ -46,4 +46,9 @@ export type ForegroundHandler = (
 export const foregroundBlocks: ReadonlyMap<
   string,
   () => Promise<ReadonlyMap<string, ForegroundHandler>>
-> = new Map();
+> = new Map([
+  [
+    "forge/board",
+    async () => (await import("./board/token-commands.ts")).foreground,
+  ],
+]);
