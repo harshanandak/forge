@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { BatchEntry, ExtendedStateClient } from "../../ports/state.ts";
+import { replaceOutsideFences } from "./markdown.ts";
 import type { BoardCaller } from "./routes.ts";
 
 type Identity = { id: string; handle: string; name: string };
@@ -10,7 +11,7 @@ export type Mention = {
   candidates: Identity[];
 };
 const pattern =
-  /^ {0,3}(?<fence>(?<mark>[`~])\k<mark>{2,})[^\r\n]*(?:\r?\n|$)[\s\S]*?(?:^ {0,3}\k<fence>\k<mark>*[ \t]*\r?$|(?![\s\S]))|(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\3(?!`)|@\[[^\]\s]+\]|(?<![\w@.-])@[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?(?:\/[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?)?(?!:\S|[a-z0-9_/-]|\.(?=[a-z0-9]))/gim;
+  /(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)|@\[[^\]\s]+\]|(?<![\w@.-])@[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?(?:\/[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?)?(?!:\S|[a-z0-9_/-]|\.(?=[a-z0-9]))/gim;
 const digest = (text: string) =>
   createHash("sha256").update(text).digest("hex");
 const handleKey = (handle: string) =>
@@ -36,30 +37,32 @@ export function prepareMentions(
     (owner.get(key)?.value as string[] | undefined) ?? [];
   const ownHandle = current.handle.toLowerCase();
   const mentions = new Map<string, Mention>();
-  const settled = text.replace(pattern, (written: string) => {
-    if (!written.startsWith("@") || written.startsWith("@[")) return written;
-    const wanted = written.slice(1).toLowerCase();
-    let match = mentions.get(wanted);
-    if (!match) {
-      const actors = members(handleKey(wanted)).flatMap((key) => {
-        const other = owner.get(key)?.value as VisibleActor | undefined;
-        return other &&
-          other.id !== id &&
-          other.handle.toLowerCase() === wanted &&
-          other.channels.some((path) => caller.allows("read", path))
-          ? [shown(other)]
-          : [];
-      });
-      if (wanted === ownHandle) actors.push(shown(current));
-      match = {
-        written,
-        actor: actors.length === 1 ? actors[0]! : null,
-        candidates: actors.length === 1 ? [] : actors,
-      };
-      mentions.set(wanted, match);
-    }
-    return match.actor ? `@[${match.actor.id}]` : written;
-  });
+  const settled = replaceOutsideFences(text, (prose) =>
+    prose.replace(pattern, (written: string) => {
+      if (!written.startsWith("@") || written.startsWith("@[")) return written;
+      const wanted = written.slice(1).toLowerCase();
+      let match = mentions.get(wanted);
+      if (!match) {
+        const actors = members(handleKey(wanted)).flatMap((key) => {
+          const other = owner.get(key)?.value as VisibleActor | undefined;
+          return other &&
+            other.id !== id &&
+            other.handle.toLowerCase() === wanted &&
+            other.channels.some((path) => caller.allows("read", path))
+            ? [shown(other)]
+            : [];
+        });
+        if (wanted === ownHandle) actors.push(shown(current));
+        match = {
+          written,
+          actor: actors.length === 1 ? actors[0]! : null,
+          candidates: actors.length === 1 ? [] : actors,
+        };
+        mentions.set(wanted, match);
+      }
+      return match.actor ? `@[${match.actor.id}]` : written;
+    }),
+  );
   const entries = [];
   if (
     previous?.handle !== current.handle ||
@@ -76,5 +79,15 @@ export function prepareMentions(
       value: [...indexed, key],
       expectRevision: owner.get(index)?.revision ?? 0,
     });
+  if (previous && handleKey(previous.handle) !== index) {
+    const oldKey = handleKey(previous.handle);
+    const old = owner.get(oldKey);
+    if (old)
+      entries.push({
+        key: oldKey,
+        value: (old.value as string[]).filter((member) => member !== key),
+        expectRevision: old.revision,
+      });
+  }
   return { text: settled, mentions: [...mentions.values()], entries };
 }

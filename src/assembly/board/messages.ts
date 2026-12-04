@@ -6,7 +6,6 @@ import {
 } from "../../contract/untrusted.ts";
 import type { ExtendedStateClient } from "../../ports/state.ts";
 import { record } from "../../surface/dispatch.ts";
-import { activeIds, activityEntries, activityOrder } from "./activity.ts";
 import { storeFailure } from "./channels.ts";
 import { boardError } from "./errors.ts";
 import { prepareMentions, type Mention } from "./mentions.ts";
@@ -133,7 +132,6 @@ const channelMessages = (key: string) => `by-channel:${key}:`;
 const channelMessageKey = (prefix: string, id: string) =>
   prefix + id.padStart(maxRef, "0");
 const threadReplies = (thread: string) => `reply:${thread}:`;
-const threadCount = (thread: string) => `reply-count:${thread}`;
 const eventKey = (id: string) => `ev:${id.padStart(maxRef, "0")}`;
 const postKey = (principal: string, id: string) =>
   `post:${createHash("sha256")
@@ -221,13 +219,8 @@ function write(
     entry(thread ? headKey : `head:${id}`, id, head?.revision),
     entry(eventKey(id), posted),
     ...mention.entries,
-    ...activityEntries(owner, "*", id, head?.value as string | undefined),
-    ...activityEntries(owner, key, id, head?.value as string | undefined),
   ];
   if (thread) {
-    const count = owner.get(threadCount(thread));
-    const replies = Number(count?.value ?? 0) + 1;
-    entries.push(entry(threadCount(thread), replies, count?.revision));
     entries.push(entry(channelMessageKey(threadReplies(thread), id), id));
   }
   if (input.id) {
@@ -283,25 +276,34 @@ async function post(
 
 const cursorPattern = /^[0-9]{1,128}$/;
 
-function messageListQuery(query: URLSearchParams) {
+function pageQuery(query: URLSearchParams, allowChannel = false) {
   const keys = [...query.keys()];
-  const channel = query.get("channel");
   const after = query.get("after");
   const limit = query.get("limit");
   if (after !== null && !cursorPattern.test(after)) return invalidCursor;
   if (
-    !isChannelPath(channel) ||
     keys.length !== new Set(keys).size ||
-    keys.some((key) => !["channel", "after", "limit"].includes(key)) ||
+    keys.some(
+      (key) =>
+        key !== "after" &&
+        key !== "limit" &&
+        !(allowChannel && key === "channel"),
+    ) ||
     (limit !== null &&
       (!/^\d+$/.test(limit) || Number(limit) < 1 || Number(limit) > 500))
   )
     return invalid;
   return {
-    channel,
     after: after === null ? null : BigInt(after).toString(),
     limit: Number(limit ?? 50),
   };
+}
+
+function messageListQuery(query: URLSearchParams) {
+  const page = pageQuery(query, true);
+  if ("status" in page) return page;
+  const channel = query.get("channel");
+  return isChannelPath(channel) ? { ...page, channel } : invalid;
 }
 
 function listMessages(
@@ -384,7 +386,7 @@ function readThread(
     return missing;
   if (after !== null && getMessage(owner, after)?.thread !== root.id)
     return invalid;
-  const { messages: replies } = listIndexedMessages(
+  const { messages: replies, next } = listIndexedMessages(
     owner,
     threadReplies(root.id),
     root.channel,
@@ -397,92 +399,9 @@ function readThread(
       message: root,
       replies,
       cursor: replies.at(-1)?.id ?? after ?? root.id,
+      ...(next === undefined ? {} : { next }),
       schedules: [],
     },
-  };
-}
-
-function threadOptions(query: URLSearchParams, detail: boolean) {
-  const before = query.get("before");
-  if (
-    query.getAll("before").length > 1 ||
-    (before !== null && query.has("after"))
-  )
-    return invalid;
-  if (before !== null && !cursorPattern.test(before)) return invalidCursor;
-  const label = query.getAll("label").map((item) => item.split(/=(.*)/s, 2));
-  const page = new URLSearchParams(query);
-  page.delete("before");
-  page.delete("label");
-  const channel = page.get("channel");
-  if (
-    detail
-      ? before !== null || label.length || channel !== null
-      : label.length && channel === null
-  )
-    return invalid;
-  if (channel === null) page.set("channel", "board");
-  const options = messageListQuery(page);
-  if ("status" in options) return options;
-  return { ...options, channel, before, label };
-}
-
-function listThreads(
-  owner: ExtendedStateClient | undefined,
-  options: Exclude<ReturnType<typeof threadOptions>, { status: number }>,
-  caller: BoardCaller,
-) {
-  const { channel, after, before, limit, label } = options;
-  const threads: { message: Message; last: Message | null; replies: number }[] =
-    [];
-  const bound = after ?? before;
-  if (owner && (channel === null || caller.allows("read", channel))) {
-    for (const id of activeIds(
-      owner,
-      channel === null ? "*" : channelKey(channel),
-      bound === null ? null : activityOrder(BigInt(bound).toString()),
-      after === null,
-    )) {
-      const recent = getMessage(owner, id);
-      if (!recent) continue;
-      const root = getMessage(owner, recent.thread);
-      if (
-        !root ||
-        (channel ?? recent.channel) !== root.channel ||
-        !caller.allows("read", root.channel)
-      )
-        continue;
-      if (
-        !label.every(([key = "", allowed]) =>
-          [root, recent].some(
-            ({ labels }) =>
-              Object.hasOwn(labels, key) &&
-              (!allowed || allowed.split("|").includes(String(labels[key]))),
-          ),
-        )
-      )
-        continue;
-      threads.push({
-        message: root,
-        replies: Number(owner.get(threadCount(root.id))?.value ?? 0),
-        last: recent.re === null ? null : recent,
-      });
-      if (threads.length > limit) break;
-    }
-  }
-  const page = threads.slice(0, limit);
-  if (after === null) page.reverse();
-  const activity = (item?: (typeof page)[number]) =>
-    item?.last?.id ?? item?.message.id;
-  return {
-    threads: page,
-    cursor: activity(page.at(-1)) ?? after ?? "0",
-    older:
-      after === null
-        ? threads.length > limit
-          ? activity(page[0])
-          : null
-        : undefined,
   };
 }
 
@@ -496,19 +415,6 @@ export function messageRoutes(store: BoardStore): readonly BoardRoute[] {
         return input
           ? post(store, input, caller, signal).catch(storeFailure)
           : invalid;
-      },
-    },
-    {
-      method: "GET",
-      path: /^\/threads$/,
-      handle({ query, signal }, caller) {
-        const options = threadOptions(query, false);
-        return "status" in options
-          ? options
-          : store(false, caller.actor, signal, (owner) => ({
-              status: 200,
-              body: listThreads(owner, options, caller),
-            })).catch(storeFailure);
       },
     },
     {
@@ -538,7 +444,7 @@ export function messageRoutes(store: BoardStore): readonly BoardRoute[] {
           return invalid;
         }
         if (!isRef(id)) return invalid;
-        const page = byClient ? null : threadOptions(query, true);
+        const page = byClient ? null : pageQuery(query);
         if (page && "status" in page) return page;
         return store(false, caller.actor, signal, (owner) => {
           if (page)
