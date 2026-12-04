@@ -59,6 +59,7 @@ import {
 import {
   cliWords,
   nounCollisions,
+  nounRefusal,
   parseOperationName,
 } from "../contract/naming.ts";
 import { checkBlockDocs } from "./block-docs.ts";
@@ -69,7 +70,11 @@ import {
   validateInvocationRequest,
   validateLeaseRecord,
 } from "../generated/validators.ts";
-import { cliOperation, type McpCandidate } from "../contract/mcp.ts";
+import {
+  cliOperation,
+  renamedOperation,
+  type McpCandidate,
+} from "../contract/mcp.ts";
 import type {
   Actor,
   BlockSource,
@@ -77,6 +82,7 @@ import type {
   DetectionObservation,
   ForgeError,
   BlockInstance,
+  BlockManifest,
   BuiltinSource,
   DocsRecords,
   AmbientContext,
@@ -1262,11 +1268,36 @@ async function assemble(
       version,
     );
     const nounOwners = new Map<string, string[]>();
+    const cliOwners = new Map<string, string[]>();
+    const shippedNouns = new Set(
+      Object.keys(firstPartyBlocks)
+        .filter((id) => id !== REPORT_SOURCE.builtin)
+        .map((id) => id.slice("forge/".length)),
+    );
+    const projectPaths = (
+      operations: BlockManifest["operations"],
+      rename: BlockInstance["rename"],
+    ) =>
+      Object.entries(operations).map(([declaredOp, declaration]) => {
+        const op = renamedOperation(declaredOp, rename);
+        return cliOperation({ op, declaredOp, declaration });
+      });
+    const registerPaths = (paths: readonly string[], owner: string) => {
+      for (const path of paths) {
+        const owners = cliOwners.get(path) ?? [];
+        owners.push(owner);
+        cliOwners.set(path, owners);
+      }
+    };
     let unreadableBlock: string | undefined;
     for (const [name, instance] of Object.entries(document.blocks)) {
       if (instance.enabled === false) continue;
       try {
-        const { manifest } = call.captured(instance.source);
+        const { manifest, shipped } = call.captured(instance.source);
+        const paths = projectPaths(manifest.operations, instance.rename);
+        registerPaths(paths, name);
+        if (shipped)
+          for (const path of paths) shippedNouns.add(path.split(".")[0]!);
         reserveDeclaredReports(
           reportReservations,
           name,
@@ -1283,14 +1314,18 @@ async function assemble(
         }
       } catch {
         const manifest = readDeclaredManifest(root, instance.source);
-        if (manifest)
+        if (manifest) {
+          registerPaths(
+            projectPaths(manifest.operations, instance.rename),
+            name,
+          );
           reserveDeclaredReports(
             reportReservations,
             name,
             manifest,
             instance.rename,
           );
-        else unreadableBlock ??= name;
+        } else unreadableBlock ??= name;
       }
     }
     const defaultReport =
@@ -1384,6 +1419,24 @@ async function assemble(
         }
         const block = call.captured(instance.source);
         if (collision) refuse("INPUT_INVALID", collision);
+        for (const [declaredOp, declaration] of Object.entries(
+          block.manifest.operations,
+        )) {
+          const op = renamedOperation(declaredOp, instance.rename);
+          const path = cliOperation({ op, declaredOp, declaration });
+          if (!block.shipped && declaration.cli !== undefined) {
+            const error = nounRefusal(path.split(".")[0]!, "external", {
+              firstPartyNouns: shippedNouns,
+            });
+            if (error) throw new ForgeFailure(error);
+          }
+          const owners = cliOwners.get(path) ?? [];
+          if (owners.length > 1)
+            refuse(
+              "INPUT_INVALID",
+              `CLI path "${path}" collides between blocks ${JSON.stringify([...new Set(owners)].sort())}`,
+            );
+        }
         if (
           deviceMemory &&
           !fallback &&
@@ -1676,6 +1729,21 @@ async function assemble(
           .code ?? "INPUT_INVALID",
       );
     },
+    ...(mcp
+      ? {
+          isForegroundOnly(op: string) {
+            const call = callScope([], true);
+            return snapshot(
+              call,
+              false,
+              false,
+              mcpConfig(call),
+            ).candidates.some(
+              (entry) => entry.op === op && entry.declaration.foregroundOnly,
+            );
+          },
+        }
+      : {}),
     list(requestedOp) {
       const call = callScope([], true);
       if (mcp) {

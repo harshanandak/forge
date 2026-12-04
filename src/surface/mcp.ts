@@ -236,6 +236,12 @@ export function createMcpHandlers(
       : undefined;
   const restricted: SurfaceCatalog = {
     list: () => exposed,
+    isForegroundOnly(op) {
+      const entry = catalogCandidates.find((candidate) => candidate.op === op);
+      return entry
+        ? entry.declaration.foregroundOnly === true
+        : catalog.isForegroundOnly?.(op) === true;
+    },
     diagnose,
     invoke: (request, signal) => catalog.invoke(request, signal),
     ...(catalog.admit === undefined

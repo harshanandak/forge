@@ -13,6 +13,7 @@ setDefaultTimeout(30_000);
 async function fixture(
   names: string[],
   overrides: Record<string, Partial<BlockManifest>> = {},
+  admit = true,
 ) {
   const root = mkdtempSync(join(tmpdir(), "forge-noun-collision-"));
   const file = join(root, ".forge/config.yaml");
@@ -112,6 +113,7 @@ async function fixture(
       rmSync(root, { recursive: true, force: true });
     },
   };
+  if (!admit) return result;
   try {
     for (const name of [...names, "healthy"]) {
       configure(
@@ -467,10 +469,14 @@ test("nested command paths cannot claim reserved CLI nouns", async () => {
 test("every owner of a colliding nested path is rejected in either load order", async () => {
   const names = ["alpha", "bravo"];
   const path = cliDeclaration("shared.message.send");
-  const f = await fixture(names, {
-    alpha: { operations: { "alpha.send": path } },
-    bravo: { operations: { "bravo.send": path } },
-  });
+  const f = await fixture(
+    names,
+    {
+      alpha: { operations: { "alpha.send": path } },
+      bravo: { operations: { "bravo.send": path } },
+    },
+    false,
+  );
   try {
     for (const order of [names, [...names].reverse()]) {
       f.configure(order);
