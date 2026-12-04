@@ -159,24 +159,20 @@ test("block.check reads the committed trust verdict through the existing lock wi
       await seed.close();
     }
     const connect = await sqlite.loadBinding();
-    let releaseWriter: (() => void) | undefined;
-    let attempted = false;
     const load = spyOn(sqlite, "loadBinding").mockImplementation(() =>
       Promise.resolve((file, readOnly) => {
-        if (file === lockPath && readOnly && releaseWriter && !attempted) {
-          const probe = connect(lockPath, true);
-          try {
-            probe.exec("PRAGMA busy_timeout=0");
-            expect(() => probe.exec("BEGIN; PRAGMA schema_version")).toThrow(
-              /locked|busy/i,
-            );
-          } finally {
-            probe.close();
-          }
-          attempted = true;
-          releaseWriter();
-        }
-        return connect(file, readOnly);
+        const db = connect(file, readOnly);
+        if (file !== lockPath || !readOnly) return db;
+        return {
+          exec: (sql) =>
+            db.exec(
+              sql.startsWith("PRAGMA busy_timeout=")
+                ? "PRAGMA busy_timeout=0"
+                : sql,
+            ),
+          prepare: db.prepare.bind(db),
+          close: db.close.bind(db),
+        };
       }),
     );
     try {
@@ -223,15 +219,19 @@ test("block.check reads the committed trust verdict through the existing lock wi
               "UPDATE state_records SET body=json_set(body, '$.value.admitted', json('true')) WHERE namespace=? AND key=?",
             )
             .run("forge/core-trust", digest);
-          releaseWriter = () => {
-            writer.exec("COMMIT");
-            exit();
-          };
+          const blocked = await check();
+          expect(blocked.ok ? blocked.result : blocked.error).toMatchObject({
+            code: "UNAVAILABLE",
+            retry: "safe",
+            message:
+              "Another Forge process is writing to the device trust store; try again.",
+          });
+          writer.exec("COMMIT");
+          exit();
           expect(await check()).toMatchObject({
             ok: true,
             result: { admitted: true },
           });
-          expect(attempted).toBe(true);
           expect(readdirSync(deviceRoot).sort()).toEqual([
             "trust.sqlite",
             "trust.sqlite.lock",
