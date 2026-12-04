@@ -16,6 +16,7 @@ export interface AuthorityLock {
 }
 
 interface Hooks {
+  readonly scope?: "device-trust";
   readonly busyTimeout?: number;
   readonly step?: (
     name: "create" | "pin" | "begin" | "rollback" | "close" | "unpin",
@@ -53,24 +54,27 @@ export function withoutAuthorityBusyWait<T>(body: () => T): T {
 function refusal(message: string, retry: "safe" | "never" = "never") {
   return new ForgeFailure({ code: "UNAVAILABLE", retry, message });
 }
-const unsafe = () =>
-  refusal(
-    "The project write-authority lock is unsafe. Keep .forge/authority.lock at its original path.",
-  );
-const poisoned = () =>
-  refusal(
-    "The project write-authority lock could not be released. Restart Forge.",
-  );
-const contention =
-  "Another Forge process is changing this project's write authority; try again.";
-
 export async function openAuthorityLock(
   root: string,
   hooks: Hooks = {},
 ): Promise<AuthorityLock> {
+  const deviceTrust = hooks.scope === "device-trust";
+  const scope = deviceTrust ? "device trust" : "project";
+  const name = deviceTrust ? "trust.authority.lock" : ".forge/authority.lock";
+  const unsafe = () =>
+    refusal(
+      `The ${scope} write-authority lock is unsafe. Keep ${name} at its original path.`,
+    );
+  const poisoned = () =>
+    refusal(
+      `The ${scope} write-authority lock could not be released. Restart Forge.`,
+    );
+  const contention = deviceTrust
+    ? "Another Forge process is writing to the device trust store; try again."
+    : "Another Forge process is changing this project's write authority; try again.";
   const connect = await loadBinding();
   try {
-    const file = authorityFile(root);
+    const file = authorityFile(root, name);
     const { path, key } = file;
     const parent = dirname(path);
     if (
@@ -168,7 +172,7 @@ export async function openAuthorityLock(
               if (shared.pin) verify();
               if (!shared.db) db = openConnection();
             }
-            if (begin(db, hooks, matches)) {
+            if (begin(db, hooks, matches, unsafe, contention)) {
               if (matches()) break;
               rollback();
             } else {
@@ -220,7 +224,13 @@ export async function openAuthorityLock(
   }
 }
 
-function begin(db: Connection, hooks: Hooks, matches: () => boolean): boolean {
+function begin(
+  db: Connection,
+  hooks: Hooks,
+  matches: () => boolean,
+  unsafe: () => ForgeFailure,
+  contention: string,
+): boolean {
   try {
     db.exec(`PRAGMA busy_timeout=${noWait ? 0 : (hooks.busyTimeout ?? 5000)}`);
     db.exec("BEGIN IMMEDIATE");

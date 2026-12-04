@@ -421,7 +421,7 @@ async function assemble(
     ...options.providers,
     deviceRoot,
   });
-  const trustState = new LocalState(join(deviceRoot, "trust.sqlite"));
+  const trustState = LocalState.deviceTrust(deviceRoot);
   // Every git worktree of one repository shares one store; config and files stay at `root`.
   const stateRoot = await projectStateRoot(root, options.providers);
   const scopeRoot = await checkoutScopeRoot(root, options.providers);

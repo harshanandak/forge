@@ -6,7 +6,10 @@ import {
   createSqliteStore,
   openDeviceRecordStore,
 } from "../adapters/store-sqlite/index.ts";
-import type { AuthorityLock } from "../adapters/store-sqlite/authority-lock.ts";
+import {
+  openAuthorityLock,
+  type AuthorityLock,
+} from "../adapters/store-sqlite/authority-lock.ts";
 import { resolveIn } from "../adapters/fs/index.ts";
 import { windowsPrivateFiles } from "../adapters/process/windows-acl.ts";
 import {
@@ -123,6 +126,21 @@ export class LocalState {
     state.#deviceRecords = true;
     state.#strictDeviceRead = strictRead;
     return state;
+  }
+  static deviceTrust(root: string): LocalState {
+    return new LocalState(
+      join(root, "trust.sqlite"),
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      () => {
+        if (!existsSync(root)) ensurePrivateDirectory(root);
+        return openAuthorityLock(root, { scope: "device-trust" });
+      },
+    );
   }
   #resolveProjectPath(): void {
     try {
