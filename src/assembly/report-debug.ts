@@ -6,8 +6,10 @@ import {
   emptyObservations,
   UNAVAILABLE,
   type Observations,
+  type ObservationValidation,
 } from "../blocks/report/bundle.ts";
 import type { PreparedOccurrence } from "../blocks/report/store.ts";
+import { parseOperationName } from "../contract/naming.ts";
 import type { StateOwner } from "../core/state/index.ts";
 import { digest } from "../core/trust/index.ts";
 import type { ResultEnvelope } from "../generated/types.ts";
@@ -73,10 +75,7 @@ function captureFrames(error: unknown, observed: Observations, op: string) {
   if (frames.length) observed.stack = { op, frames };
 }
 
-function validateObservations(
-  value: unknown,
-  ops: ReadonlySet<unknown>,
-): Observations | undefined {
+function validateObservations(value: unknown): Observations | undefined {
   const { recent, stack, omitted } = record(value) ?? {};
   const counts = record(omitted);
   if (
@@ -93,7 +92,8 @@ function validateObservations(
     if (
       !row ||
       Object.keys(row).length !== 5 ||
-      !ops.has(row.op) ||
+      typeof row.op !== "string" ||
+      !parseOperationName(row.op) ||
       !natural(row.durationMs) ||
       !validateTimestamp(row.at).ok ||
       !STATUSES.has(row.status) ||
@@ -106,7 +106,8 @@ function validateObservations(
     if (
       !group ||
       Object.keys(group).length !== 2 ||
-      !ops.has(group.op) ||
+      typeof group.op !== "string" ||
+      !parseOperationName(group.op) ||
       !Array.isArray(group.frames) ||
       !group.frames.length ||
       group.frames.length > FRAME_LIMIT
@@ -135,7 +136,7 @@ interface Attempt {
 }
 
 interface ReportObservations {
-  validate(this: void, value: unknown): Observations | undefined;
+  validate(this: void, value: unknown): ObservationValidation | undefined;
   start(op: string, signal?: AbortSignal): Promise<Attempt | undefined>;
   forReport(owner: StateOwner, summary: string, setting: number): Observations;
   persist(owner: StateOwner, setting: number): void;
@@ -146,29 +147,48 @@ export function reportObservations(
   root: string,
 ): ReportObservations {
   const scope = digest(root);
-  let ops: Set<unknown> | undefined;
-  const validate = (value: unknown) => {
-    ops ??= new Set(
-      Object.keys(firstPartyBlocks).flatMap((builtin) =>
-        Object.keys(readDeclaredManifest(root, { builtin })?.operations ?? {}),
-      ),
+  let ops: Set<string> | undefined;
+  const loadOperations = () => {
+    const manifests = Object.keys(firstPartyBlocks).map((builtin) =>
+      readDeclaredManifest(root, { builtin }),
     );
-    return validateObservations(value, ops);
+    const declared = new Set(
+      manifests.flatMap((manifest) => Object.keys(manifest?.operations ?? {})),
+    );
+    if (manifests.every((manifest) => manifest !== undefined)) ops = declared;
+    return declared;
+  };
+  const validate = (value: unknown): ObservationValidation | undefined => {
+    const observed = validateObservations(value);
+    if (!observed) return;
+    const used = observed.recent.map(({ op }) => op);
+    if (observed.stack !== UNAVAILABLE) used.push(observed.stack.op);
+    if (!used.length) return { observed, manifestUnavailable: false };
+    const declared = ops ?? loadOperations();
+    const unknownOp = used.some((op) => !declared.has(op));
+    if (unknownOp && ops) return;
+    return { observed, manifestUnavailable: unknownOp };
   };
   let revision: number | undefined;
+  let snapshotRevision: number | undefined;
   let ring = emptyObservations();
   function seed(owner: StateOwner | undefined, next: number | undefined) {
-    if (revision === next) return;
-    const saved = record(
+    if (revision === next) return true;
+    const snapshot =
       next === undefined
         ? undefined
-        : owner?.getBounded([NAMESPACE, KEY, SNAPSHOT_BYTES])[0]?.value,
-    );
-    ring =
-      (saved?.scope === scope && saved.revision === next
+        : owner?.getBounded([NAMESPACE, KEY, SNAPSHOT_BYTES])[0];
+    const saved = record(snapshot?.value);
+    const restored =
+      saved?.scope === scope && saved.revision === next
         ? validate(saved.observed)
-        : undefined) ?? emptyObservations();
+        : undefined;
+    if (restored?.manifestUnavailable) return false;
+    ring = restored?.observed ?? emptyObservations();
+    snapshotRevision =
+      snapshot === null ? undefined : (snapshot?.revision ?? 0);
     revision = next;
+    return true;
   }
   return {
     validate,
@@ -182,8 +202,7 @@ export function reportObservations(
           readReportSettings(row?.value).level === "debug"
             ? row?.revision
             : undefined;
-        seed(owner, setting);
-        if (!op || setting === undefined) return;
+        if (!seed(owner, setting) || !op || setting === undefined) return;
         const capture = emptyObservations();
         const started = performance.now();
         return {
@@ -217,16 +236,23 @@ export function reportObservations(
     },
     persist(owner, setting) {
       try {
-        if (revision !== setting || !ring.recent.length) return;
+        const expectRevision = snapshotRevision;
+        if (
+          revision !== setting ||
+          expectRevision === undefined ||
+          !ring.recent.length
+        )
+          return;
         owner.withoutBusyWait(() => {
           const snapshot = {
             key: KEY,
             value: { scope, revision: setting, observed: ring },
-            expectRevision: owner.get(NAMESPACE, KEY)?.revision ?? 0,
+            expectRevision,
           };
-          owner.putMany(NAMESPACE, [snapshot], REPORT_ACTOR, {
+          const [saved] = owner.putMany(NAMESPACE, [snapshot], REPORT_ACTOR, {
             admit: () => requireReportSettingsRevision(owner, setting),
           });
+          snapshotRevision = saved?.revision;
         });
       } catch {
         return;
@@ -234,7 +260,7 @@ export function reportObservations(
     },
     forReport(owner, summary, setting) {
       try {
-        seed(owner, setting);
+        if (!seed(owner, setting)) return emptyObservations();
         const observed = structuredClone(ring);
         const stackOp =
           observed.stack === UNAVAILABLE ? undefined : observed.stack.op;

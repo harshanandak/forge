@@ -25,6 +25,11 @@ export interface Observations {
   omitted: { stack: number; recent: number };
 }
 
+export interface ObservationValidation {
+  observed: Observations;
+  manifestUnavailable: boolean;
+}
+
 interface ReportBundle extends Observations {
   v: 1;
   fingerprint: string;
