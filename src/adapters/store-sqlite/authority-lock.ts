@@ -29,7 +29,7 @@ interface Shared {
   readonly identity: string;
   db?: Connection;
   pin?: AuthorityPin;
-  close?: () => void;
+  close?: (retainPin?: boolean) => void;
   rollback?: () => void;
   refs: number;
   depth: number;
@@ -105,31 +105,36 @@ export async function openAuthorityLock(
     };
     const connection = () => {
       if (shared.db) return shared.db;
-      const pin = file.pin();
+      const retainedPin = shared.pin;
+      const pin = retainedPin ?? file.pin();
       let db: Connection | undefined;
-      shared.close = () => {
+      shared.close = (retainPin = false) => {
+        const closing = db;
+        db = undefined;
         delete shared.db;
-        delete shared.pin;
-        delete shared.close;
+        if (!retainPin) {
+          delete shared.pin;
+          delete shared.close;
+        }
         try {
-          db?.close();
-          pin.close();
-          if (db) hooks.step?.("close");
-          hooks.step?.("unpin");
+          closing?.close();
+          if (!retainPin) pin.close();
+          if (closing) hooks.step?.("close");
+          if (!retainPin) hooks.step?.("unpin");
         } catch {
           shared.poisoned = true;
         }
       };
       try {
         shared.pin = pin;
-        hooks.step?.("pin");
+        if (!retainedPin) hooks.step?.("pin");
         verify();
         db = connect(path, false);
         db.exec("PRAGMA journal_mode=MEMORY");
         verify();
         return (shared.db = db);
       } catch (error) {
-        shared.close();
+        shared.close(Boolean(retainedPin));
         throw error;
       }
     };
@@ -160,12 +165,14 @@ export async function openAuthorityLock(
           for (let attempt = 0; ; attempt++) {
             hooks.step?.("begin");
             if (attempt) {
+              if (shared.pin) verify();
               if (!shared.db) db = openConnection();
-              verify();
             }
             if (begin(db, hooks, matches)) {
               if (matches()) break;
               rollback();
+            } else {
+              shared.close?.(true);
             }
             if (shared.poisoned) throw poisoned();
             if (attempt) throw unsafe();
@@ -230,7 +237,7 @@ function begin(db: Connection, hooks: Hooks, matches: () => boolean): boolean {
       error?.errno === 5
     )
       throw refusal(contention, "safe");
-    if (!matches() && sqliteIdentityError(cause, true) !== cause) return false;
+    if (sqliteIdentityError(cause, !matches()) !== cause) return false;
     throw unsafe();
   }
 }
