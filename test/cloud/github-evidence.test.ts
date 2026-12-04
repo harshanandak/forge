@@ -2,6 +2,33 @@ import { expect, setDefaultTimeout, test } from "bun:test";
 import type { MergeObservations } from "../../cloud/src/merge-evidence.ts";
 import { withGithubHttp } from "../../cloud/src/github-http.ts";
 setDefaultTimeout(1000);
+
+test("GitHub HTTP rejects a lone surrogate in the branch before credentials", async () => {
+  let credentialReads = 0;
+  const result = await withGithubHttp(
+    {
+      owner: "acme",
+      repo: "forge",
+      repositoryId: 7,
+      prNumber: 9,
+      branch: "release/\uD800",
+    },
+    {
+      signal: new AbortController().signal,
+      now: () => 0,
+      deadline: () => () => {},
+      credential: () => {
+        credentialReads++;
+        return Promise.resolve(null);
+      },
+      fetch: () => Promise.reject(new Error("unexpected GitHub request")),
+    },
+    () => Promise.reject(new Error("unexpected GitHub session")),
+  );
+  expect(result).toMatchObject({ ok: false, code: "INPUT_INVALID" });
+  expect(credentialReads).toBe(0);
+});
+
 type Facts = Pick<
   MergeObservations,
   "binding" | "initialPr" | "finalPr" | "targetTip" | "ancestry"

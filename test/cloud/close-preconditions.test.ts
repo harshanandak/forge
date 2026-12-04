@@ -88,6 +88,54 @@ test("revision_fenced_close_conflicts_after_github_await", async () => {
   }
 }, 30_000);
 
+test("guarded close replays a receipt committed during its first policy read", async () => {
+  const f = await admissionFixture();
+  const policyRead = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  try {
+    const learned = await updateFiles(f, ["new.ts"], "learning");
+    const call = { ...f.write, input: close, closeRevision: learned.revision };
+    const pending = admitReceipt(f.db, f.owner, call, {
+      ...f.ports,
+      mergePolicy: async () => {
+        const policy = await f.ports.mergePolicy();
+        policyRead.resolve();
+        await resume.promise;
+        return policy;
+      },
+    });
+    try {
+      await policyRead.promise;
+      expect(f.state.calls).toEqual([]);
+      const committed = await admitReceipt(f.db, f.owner, call, f.ports);
+      expect(committed).toMatchObject({
+        status: "closed",
+        revision: learned.revision + 1,
+      });
+      const before = f.snapshot();
+      expect(before.evidence).toHaveLength(1);
+      const githubCalls = f.state.calls.length;
+      resume.resolve();
+      await expect(pending).resolves.toEqual(committed);
+      await expect(
+        admitReceipt(
+          f.db,
+          f.owner,
+          { ...call, requestId: "different-close" },
+          f.ports,
+        ),
+      ).rejects.toHaveProperty("error.code", "REVISION_CONFLICT");
+      expect(f.state.calls).toHaveLength(githubCalls);
+      expect(f.snapshot()).toEqual(before);
+    } finally {
+      resume.resolve();
+      await pending.catch(() => undefined);
+    }
+  } finally {
+    f.dbSource.close();
+  }
+}, 30_000);
+
 test("guarded_close_replays_exact_receipt_after_a_later_edit", async () => {
   const f = await admissionFixture();
   try {
