@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test";
 import { classifyChange, scopeOf } from "../../tools/ci/change-scope.ts";
-import { listRepoFiles } from "../structure/lib/repo.ts";
 
 test.each([
   "docs/architecture.md",
@@ -190,22 +189,3 @@ test.each([
   },
   1_000,
 );
-
-test("subsystem source, schema and generator paths stay in CI scope", () => {
-  const files = listRepoFiles();
-  for (const [subsystem, paths] of [
-    ["cloud", /^(?:cloud|schemas|tools\/gen)\//],
-    ["hub", /^hub\//],
-    ["team", /^team\//],
-  ] as const) {
-    const inputs = files.filter((path) => paths.test(path));
-    expect(inputs.length, subsystem).toBeGreaterThan(0);
-    for (const input of inputs)
-      expect(
-        classifyChange({ ...diff, EVENT: "pull_request" }, () => [input])[
-          subsystem
-        ],
-        input,
-      ).toBe(true);
-  }
-}, 1_000);

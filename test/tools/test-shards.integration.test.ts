@@ -20,11 +20,27 @@ import {
   scopeOf,
 } from "../../tools/ci/change-scope.ts";
 import { assignShards } from "../../tools/ci/test-shards.ts";
+import { subsystemScope } from "../../tools/ci/subsystem-scope.ts";
+import { listRepoFiles } from "../structure/lib/repo.ts";
 
 const windowsAclProofFiles = [
   "hub/test/core/windows-security.test.ts",
   "hub/test/core/windows-security-malformed.test.ts",
 ];
+
+test("subsystem source, schema and generator paths stay in CI scope", () => {
+  const files = listRepoFiles();
+  for (const [subsystem, paths] of [
+    ["cloud", /^(?:cloud|schemas|tools\/gen)\//],
+    ["hub", /^hub\//],
+    ["team", /^team\//],
+  ] as const) {
+    const inputs = files.filter((path) => paths.test(path));
+    expect(inputs.length, subsystem).toBeGreaterThan(0);
+    for (const input of inputs)
+      expect(subsystemScope([input])[subsystem], input).toBe(true);
+  }
+}, 1_000);
 
 test("the classifier self-test runs without CI diff environment variables", () => {
   const result = spawnSync(
