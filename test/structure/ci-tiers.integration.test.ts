@@ -281,9 +281,24 @@ test("main jobs can be selected on a ready PR by label or tested paths", () => {
     select?.env?.LABELED,
     "${{ contains(github.event.pull_request.labels.*.name, 'ci:main-jobs') }}",
   );
-  assert.match(select?.run ?? "", /git diff --name-only HEAD\^1 HEAD --/);
-  assert.match(select?.run ?? "", /test\/node-fixtures/);
-  assert.match(select?.run ?? "", /tools\/pack-smoke/);
+  const pathspecs = select?.run?.match(
+    /paths=\$\(git diff --name-only HEAD\^1 HEAD -- ([\s\S]*?)\)\n/,
+  );
+  assert.ok(pathspecs);
+  assert.deepEqual(pathspecs[1]!.replaceAll("\\\n", "").trim().split(/\s+/), [
+    ".github/workflows/ci.yml",
+    ".github/actions",
+    "tools/ci",
+    "tools/bench",
+    "tools/pack-smoke",
+    "test/node-fixtures",
+    "test/tools/pack-smoke",
+    "':(glob)**/packed.integration.test.ts'",
+    "package.json",
+    "bun.lock",
+    "bunfig.toml",
+    "':(glob)tsconfig*.json'",
+  ]);
   assert.equal(
     gateStep.env?.MAIN_JOBS,
     "${{ needs.changes.outputs.main_jobs }}",
