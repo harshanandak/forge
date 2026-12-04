@@ -653,7 +653,7 @@ const fixture = {
   STARTED: "",
 };
 const docs = "CHANGES PR_TITLE STRUCTURE STATIC";
-const ready = `${docs} PACK SPEED VERIFY VERIFY_PR`;
+const ready = `${docs} VERIFY_PR`;
 const draft = { DRAFT: "true", TIER: "quick" };
 const windows = { WINDOWS_CHANGED: "true" };
 const acl = { ...windows, ACL_CHANGED: "true" };
