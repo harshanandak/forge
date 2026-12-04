@@ -39,6 +39,7 @@ const inputs = {
     "src/generated",
     "src/ports",
     "src/surface",
+    "test/structure/team-boundary.integration.test.ts",
     "tools/import-current.ts",
     "tools/import-current-state.ts",
     "tools/practice-compare.ts",
