@@ -10,6 +10,7 @@ import {
   SHARING_NAMESPACE,
   SHARING_POLICY_VERSION,
   sharingTimestamp,
+  wireFingerprinter,
   wireInstallId,
 } from "./report-sharing.ts";
 
@@ -58,11 +59,15 @@ export async function readSharing(
   const oldest = days.find((entry) => eligibleClosedDay(entry.day, day));
   if (!oldest) return EMPTY_PREVIEW;
   try {
+    const fingerprintFor = wireFingerprinter(install, oldest.day);
     const { body, rejectedRows } = await buildFieldReportBatch(
       {
         installId: wireInstallId(install, oldest.day),
         day: sharingTimestamp(oldest.day).slice(0, 10),
-        reports: oldest.rows,
+        reports: oldest.rows.map((row) => ({
+          ...row,
+          fingerprint: fingerprintFor(row.fingerprint),
+        })),
       },
       now,
     );

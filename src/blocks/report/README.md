@@ -82,6 +82,8 @@ preview until cleared. Sharing captures only future filings and uses fixed
 public lines. The v1 batch's `installId` is derived from a private per-consent
 secret and the batch day's 30-day window, counted from the UTC day of consent.
 Storage retains the secret and daily counts. Preview contains the derived ID.
+A separate HMAC key from the same consent secret and window protects each
+shared fingerprint. Local filing and `report show` use the local fingerprint.
 
 CLI stdout is a result envelope. When `result.body` is a string, extract it
 and write it as UTF-8 without a trailing newline. The resulting byte length
