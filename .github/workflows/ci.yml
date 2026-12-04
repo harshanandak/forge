@@ -83,6 +83,7 @@ jobs:
             # Compare the tested PR merge with its actual base parent.
             paths=$(git diff --name-only HEAD^1 HEAD -- \
               .github/workflows/ci.yml .github/actions tools/ci tools/bench tools/pack-smoke \
+              tools/gen tools/build-assets.ts tools/bundle-work-primitives.ts tools/bundle-yaml.ts \
               test/node-fixtures test/tools/pack-smoke ':(glob)**/packed.integration.test.ts' \
               package.json bun.lock bunfig.toml ':(glob)tsconfig*.json')
             if [ -n "$paths" ]; then

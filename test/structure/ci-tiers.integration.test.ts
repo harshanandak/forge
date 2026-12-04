@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { setDefaultTimeout, test } from "bun:test";
+import { execFileSync } from "node:child_process";
 import {
+  mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
@@ -10,6 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, posix } from "node:path";
 import { parse } from "yaml";
+import { repoRoot } from "./lib/repo.ts";
 
 setDefaultTimeout(1_000);
 
@@ -271,8 +274,17 @@ test("Changes preserves the diff, outputs and setup steps", () => {
   );
 }, 1_000);
 
+const select = jobs.changes?.steps.find((step) => step.id === "main-jobs");
+
+function mainJobPathspecs(): string[] {
+  const pathspecs = select?.run?.match(
+    /paths=\$\(git diff --name-only HEAD\^1 HEAD -- ([\s\S]*?)\)\n/,
+  );
+  assert.ok(pathspecs);
+  return pathspecs[1]!.replace(/['\\]/g, "").trim().split(/\s+/);
+}
+
 test("main jobs can be selected on a ready PR by label or tested paths", () => {
-  const select = jobs.changes?.steps.find((step) => step.id === "main-jobs");
   assert.equal(
     select?.if,
     "github.event_name == 'pull_request' && !github.event.pull_request.draft",
@@ -281,29 +293,109 @@ test("main jobs can be selected on a ready PR by label or tested paths", () => {
     select?.env?.LABELED,
     "${{ contains(github.event.pull_request.labels.*.name, 'ci:main-jobs') }}",
   );
-  const pathspecs = select?.run?.match(
-    /paths=\$\(git diff --name-only HEAD\^1 HEAD -- ([\s\S]*?)\)\n/,
-  );
-  assert.ok(pathspecs);
-  assert.deepEqual(pathspecs[1]!.replaceAll("\\\n", "").trim().split(/\s+/), [
+  assert.deepEqual(mainJobPathspecs(), [
     ".github/workflows/ci.yml",
     ".github/actions",
     "tools/ci",
     "tools/bench",
     "tools/pack-smoke",
+    "tools/gen",
+    "tools/build-assets.ts",
+    "tools/bundle-work-primitives.ts",
+    "tools/bundle-yaml.ts",
     "test/node-fixtures",
     "test/tools/pack-smoke",
-    "':(glob)**/packed.integration.test.ts'",
+    ":(glob)**/packed.integration.test.ts",
     "package.json",
     "bun.lock",
     "bunfig.toml",
-    "':(glob)tsconfig*.json'",
+    ":(glob)tsconfig*.json",
   ]);
   assert.equal(
     gateStep.env?.MAIN_JOBS,
     "${{ needs.changes.outputs.main_jobs }}",
   );
 }, 1_000);
+
+function git(cwd: string, ...args: string[]): string {
+  return execFileSync("git", args, {
+    cwd,
+    encoding: "utf8",
+    timeout: 5_000,
+    windowsHide: true,
+  });
+}
+
+test("main job paths cover tracked files referenced by the root build scripts", () => {
+  const { scripts } = packageJson;
+  const tracked = new Set(git(repoRoot, "ls-files", "-z").split("\0"));
+  const selected = new Set(
+    git(repoRoot, "ls-files", "-z", "--", ...mainJobPathspecs()).split("\0"),
+  );
+  const toVisit = new Set(["gen", "prebuild", "build", "postbuild"]);
+  const runners = new Set(["bun", "npm", "pnpm", "yarn"]);
+  const uncovered: string[] = [];
+  for (const name of toVisit) {
+    const command = scripts[name];
+    assert.ok(command, `package.json has no ${name} script`);
+    const tokens = command.match(/"[^"]*"|'[^']*'|[^\s"';&|()=<>]+/g) ?? [];
+    const words = tokens.map((word) => word.replace(/^(['"])(.*)\1$/, "$2"));
+    for (const [index, word] of words.entries()) {
+      const runner = words[index - (words[index - 1] === "run" ? 2 : 1)];
+      if (runner && runners.has(runner) && Object.hasOwn(scripts, word)) {
+        toVisit.add(word);
+        for (const hook of [`pre${word}`, `post${word}`])
+          if (Object.hasOwn(scripts, hook)) toVisit.add(hook);
+      }
+      const path = posix.normalize(word);
+      if (tracked.has(path) && !selected.has(path))
+        uncovered.push(`scripts.${name} references ${path}`);
+    }
+  }
+  assert.deepEqual(uncovered, [], "Uncovered build inputs");
+}, 10_000);
+
+test("an unlabeled PR selects main jobs for a build tool change but skips them for docs", () => {
+  assert.ok(select?.run);
+  const cwd = mkdtempSync(join(tmpdir(), "forge-main-jobs-"));
+  const output = join(cwd, "output");
+  const commit = (...args: string[]) =>
+    git(cwd, "commit", "-qm", "fixture", ...args);
+  const shellArgs = [
+    "--noprofile",
+    "--norc",
+    "-eo",
+    "pipefail",
+    "-c",
+    select.run,
+  ];
+  try {
+    git(cwd, "init", "-q");
+    git(cwd, "config", "user.name", "Fixture");
+    git(cwd, "config", "user.email", "fixture@example.com");
+    commit("--allow-empty");
+    mkdirSync(join(cwd, "docs"));
+    mkdirSync(join(cwd, "tools"));
+    for (const [path, expected] of [
+      ["docs/guide.md", ""],
+      ["tools/bundle-yaml.ts", "selected=true\n"],
+    ] as const) {
+      writeFileSync(join(cwd, path), "fixture\n");
+      git(cwd, "add", "--", path);
+      commit();
+      writeFileSync(output, "");
+      execFileSync("bash", shellArgs, {
+        cwd,
+        env: { ...process.env, LABELED: "false", GITHUB_OUTPUT: output },
+        timeout: 5_000,
+        windowsHide: true,
+      });
+      assert.equal(readFileSync(output, "utf8"), expected, path);
+    }
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+}, 10_000);
 
 test("CI loads local actions from the workflow commit", () => {
   const workflowSha = "${{ github.sha }}";
