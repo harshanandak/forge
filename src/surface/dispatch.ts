@@ -99,6 +99,19 @@ async function dispatchRaw(
   );
   if (builtin !== undefined) {
     const args = record(input);
+    if (
+      op === "catalog.call" &&
+      typeof args?.op === "string" &&
+      catalog
+        .list(args.op)
+        .some(
+          (entry) =>
+            entry.op === args.op &&
+            entry.admitted &&
+            entry.declaration.foregroundOnly,
+        )
+    )
+      return failure(foregroundRequired.code, foregroundRequired.message);
     const value =
       op === "catalog.call" && args !== undefined
         ? {

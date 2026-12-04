@@ -134,7 +134,7 @@ import {
   resolveConfiguredBlock,
   sourceFor,
 } from "./capture.ts";
-import { firstPartyBlocks } from "./first-party.ts";
+import { firstPartyBlocks, foregroundBlocks } from "./first-party.ts";
 import {
   declaredCommands,
   readDeclaredManifest,
@@ -2469,6 +2469,22 @@ async function assemble(
             !target.declaration.callers.includes(request.caller)
           )
             throw new ForgeFailure(foregroundRequired);
+          if (
+            target.admitted &&
+            target.builtin &&
+            target.blockId &&
+            target.declaredOp
+          ) {
+            const handlers = await foregroundBlocks.get(target.blockId)?.();
+            const handler = handlers?.get(target.declaredOp);
+            if (handler)
+              return await handler(
+                request,
+                target,
+                { root, stateRoot, manifestRoot, deviceRoot },
+                signal,
+              );
+          }
           if (
             target.builtin &&
             target.blockId === "forge/board" &&

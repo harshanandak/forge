@@ -1,3 +1,6 @@
+import type { McpCandidate } from "../contract/mcp.ts";
+import type { InvocationRequest, ResultEnvelope } from "../generated/types.ts";
+
 /**
  * Shipped blocks are opt-in sources; registration never enables one. Once enabled they run
  * without admission or grants: installing the package is the trust step. A path or package
@@ -27,3 +30,20 @@ const packageRoot = new URL(
 export const firstPartyTemplates: Readonly<Record<string, URL>> = {
   delivery: new URL("templates/delivery/", packageRoot),
 };
+
+export type ForegroundHandler = (
+  request: InvocationRequest,
+  target: McpCandidate,
+  paths: {
+    root: string;
+    stateRoot: string;
+    manifestRoot: string;
+    deviceRoot: string;
+  },
+  signal?: AbortSignal,
+) => Promise<ResultEnvelope>;
+
+export const foregroundBlocks: ReadonlyMap<
+  string,
+  () => Promise<ReadonlyMap<string, ForegroundHandler>>
+> = new Map();
