@@ -64,17 +64,19 @@ test("the product registry rejects a promotion without its release tag", () => {
   const { supportLimitation: _, ...evidence } = beta.evidence;
   const changed = {
     ...registry,
-    features: [
-      {
-        ...beta,
-        status: "shipped",
-        evidence: {
-          ...evidence,
-          sinceVersion: "0.0.12",
-          releaseTag: "v0.0.12",
-        },
-      },
-    ],
+    features: registry.features.map((feature) =>
+      feature.id === beta.id
+        ? {
+            ...beta,
+            status: "shipped",
+            evidence: {
+              ...evidence,
+              sinceVersion: "0.0.12",
+              releaseTag: "v0.0.12",
+            },
+          }
+        : feature,
+    ),
   };
   const checkout = mkdtempSync(join(tmpdir(), "forge-product-tags-"));
   try {
@@ -97,7 +99,12 @@ test("the product registry rejects a planned row without a Forge issue id", () =
     (feature) => feature.status === "planned",
   )!;
   expect(() =>
-    verifyClaims({ ...registry, features: [{ ...planned, issue: "later" }] }),
+    verifyClaims({
+      ...registry,
+      features: registry.features.map((feature) =>
+        feature.id === planned.id ? { ...planned, issue: "later" } : feature,
+      ),
+    }),
   ).toThrow("Expected a Forge issue ID");
 }, 5_000);
 
