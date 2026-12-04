@@ -73,6 +73,7 @@ test("packed Node check journeys and sharded remove-the-fix proofs", () => {
       ),
     );
     artifactEnv.CHECK_LIVENESS_PROBE = liveness;
+    artifactEnv.CHECK_GIT_SEED = join(work, "surface-git");
     expect(
       run("bun", ["--version"], consumer, 5000, artifactEnv).error,
     ).toBeDefined();

@@ -25,6 +25,7 @@ interface Note {
   revision: number;
   tags: string[];
   text: { text: string };
+  proposal?: { text: { text: string }; tags: string[] };
   versions: {
     revision: number;
     at: string;
@@ -53,17 +54,20 @@ for (const route of ["cli", "mcp"] as const)
         },
       }),
     );
-    const assembly = await createAssembly({ root, deviceRoot });
-    const handlers = createMcpHandlers(
-      assembly.catalog,
-      { budget: 100 },
-      localCall(assembly),
-    );
+    const assembly =
+      route === "mcp" ? await createAssembly({ root, deviceRoot }) : undefined;
+    const handlers = assembly
+      ? createMcpHandlers(
+          assembly.catalog,
+          { budget: 100 },
+          localCall(assembly),
+        )
+      : undefined;
     const send = async (
       op: string,
       input: Record<string, unknown>,
     ): Promise<ResultEnvelope> => {
-      if (route === "mcp") {
+      if (handlers) {
         const result = await handlers.callTool(op.replace(".", "_"), input);
         if (!result) throw new Error(`Missing MCP operation ${op}`);
         return result;
@@ -129,50 +133,40 @@ for (const route of ["cli", "mcp"] as const)
         by: "owner",
         quote: "Accept this rule.",
       };
-      const accept = async (id: string) => {
-        const shown = (await call("memory.show", { id })) as {
-          note: {
-            revision: number;
-            tags: string[];
-            text: { text: string };
-            proposal?: { text: { text: string }; tags: string[] };
-          };
-        };
-        const kept = shown.note.proposal?.tags;
+      const accept = async (id: string, note: Note) => {
+        const kept = note.proposal?.tags;
         const removedOwnerTags =
           kept === undefined
             ? []
-            : shown.note.tags.filter(
-                (tag) => tag === "rule" && !kept.includes(tag),
-              );
+            : note.tags.filter((tag) => tag === "rule" && !kept.includes(tag));
         return call("memory.accept", {
           items: [
             {
               id,
-              revision: shown.note.revision,
-              text: (shown.note.proposal ?? shown.note).text.text,
+              revision: note.revision,
+              text: (note.proposal ?? note).text.text,
               ...(removedOwnerTags.length === 0 ? {} : { removedOwnerTags }),
             },
           ],
           approval: acceptance,
         });
       };
-      await accept(first.id);
+      await accept(first.id, first.note);
       const created = first.note.createdAt;
       const date = created.slice(0, 10);
       expect(await packet()).toContain(
         `- [general] ${first.id} (created ${date}) dated first rule`,
       );
       for (let n = 0; n < 8; n++) {
-        await add({
+        const edit = await add({
           id: first.id,
           expectRevision: (await show(first.id)).revision,
           text: `dated edit ${n}`,
         });
-        await accept(first.id);
+        await accept(first.id, edit.note);
       }
       const note = await show(first.id);
-      expect((await show(first.id)).createdAt).toBe(created);
+      expect(note.createdAt).toBe(created);
       expect(await call("memory.search", { query: "dated" })).toMatchObject({
         hits: [{ createdAt: created, updatedAt: note.updatedAt }],
       });
@@ -184,7 +178,7 @@ for (const route of ["cli", "mcp"] as const)
         text: "unchanged rule",
         tags: ["rule"],
       });
-      await accept(second.id);
+      await accept(second.id, second.note);
       const secondLine = (await packet())
         .split("\n")
         .find((line) => line.includes(second.id));
@@ -206,7 +200,7 @@ for (const route of ["cli", "mcp"] as const)
       ).note;
       expect(staged.tags).toEqual(["rule"]);
       expect(staged.text.text).toBe("dated edit 7");
-      await accept(first.id);
+      await accept(first.id, await show(first.id));
       const approved = await show(first.id);
       const ordinary = (
         await add({
@@ -250,7 +244,7 @@ for (const route of ["cli", "mcp"] as const)
         ],
       });
     } finally {
-      await assembly.close();
+      await assembly?.close();
       rmSync(root, { recursive: true, force: true });
     }
   }, 240_000);

@@ -74,16 +74,7 @@ export function prepareLaneStepRepository(
   relativeBrief: string,
   configure?: (config: string) => string,
 ) {
-  const prepared = laneRepository(root, relativeBrief);
-  const { repo } = prepared;
-  if (configure) {
-    const path = join(repo, ".forge/config.yaml");
-    writeFileSync(path, configure(readFileSync(path, "utf8")));
-    laneGit(["add", ".forge/config.yaml"], repo);
-    laneGit(["commit", "-m", "Configure observation"], repo);
-    laneGit(["push", "origin", "main"], repo);
-  }
-  return prepared;
+  return laneRepository(root, relativeBrief, configure ? { configure } : {});
 }
 
 export function cliFixture(
