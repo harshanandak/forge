@@ -901,6 +901,43 @@ test(
 );
 
 test(
+  "Board preserves indented Markdown code and resolves mentions in paragraph continuations",
+  () =>
+    withBoard(
+      async (origin, { token }) => {
+        const code = [
+          "    @board-bootstrap\n\t@board-bootstrap",
+          ">     @board-bootstrap\n>         @board-bootstrap",
+          "- Example:\n\n      @board-bootstrap\n  \t\t@board-bootstrap",
+          "> - Example:\n>\n>       @board-bootstrap",
+        ].join("\n\n");
+        const sent = await postMessage(origin, token, {
+          channel: "ops",
+          text: `${code}\n\nAsk @board-bootstrap\n    and @board-bootstrap.`,
+        });
+        expect(sent).toMatchObject({
+          status: 201,
+          body: {
+            message: {
+              text: `${code}\n\nAsk @[forge:agent:board-bootstrap]\n    and @[forge:agent:board-bootstrap].`,
+            },
+            mentions: [
+              {
+                written: "@board-bootstrap",
+                actor: { id: "forge:agent:board-bootstrap" },
+              },
+            ],
+          },
+        });
+      },
+      [],
+      "SIGTERM",
+      keepBoardState,
+    ),
+  timeout,
+);
+
+test(
   "Board resolves another visible actor and replays a mention after its handle becomes ambiguous",
   async () => {
     const state = new LocalState(":memory:");
