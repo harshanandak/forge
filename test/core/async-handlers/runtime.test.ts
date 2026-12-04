@@ -439,11 +439,12 @@ test("forge-2367 an owned cleanup failure supplies the final observed error", as
   const result = await f
     .runtime({
       isolation: { open: () => Promise.reject(startup) },
-      services: async () => ({
-        ownership: "owned",
-        value: {},
-        close: () => Promise.reject(cleanup),
-      }),
+      services: () =>
+        Promise.resolve({
+          ownership: "owned",
+          value: {},
+          close: () => Promise.reject(cleanup),
+        }),
       observeFailure: (error) => observed.push(error),
     })
     .invoke(f.request);
