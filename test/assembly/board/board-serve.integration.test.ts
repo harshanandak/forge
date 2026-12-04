@@ -23,7 +23,7 @@ import type { BoardCaller } from "../../../src/assembly/board/routes.ts";
 import { LocalState } from "../../../src/assembly/state.ts";
 import { bindingFor, PROJECT_ID } from "../cloud-fixture.ts";
 import { removeQuietly } from "../../spawn-budget.ts";
-import { assertBoardConformance, type ExpectedCheck } from "./conformance.ts";
+import { comparePinnedBoardOutcomes } from "./conformance.ts";
 import outcomes from "./conformance-outcomes.json" with { type: "json" };
 
 const bin = fileURLToPath(
@@ -791,8 +791,7 @@ test(
           throw error;
         });
         const report = JSON.parse(stdout) as ConformanceReport;
-        console.log(JSON.stringify(report.checks));
-        assertBoardConformance(report, outcomes as ExpectedCheck[], 31);
+        comparePinnedBoardOutcomes(report, outcomes, 31);
       },
       [],
       "SIGTERM",

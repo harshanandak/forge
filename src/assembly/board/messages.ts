@@ -128,6 +128,8 @@ type Message = ReturnType<typeof newMessage>;
 
 const messageKey = (id: string) => `msg:${id.padStart(maxRef, "0")}`;
 const channelMessages = (key: string) => `by-channel:${key}:`;
+const channelMessageKey = (prefix: string, id: string) =>
+  prefix + id.padStart(maxRef, "0");
 const eventKey = (id: string) => `ev:${id.padStart(maxRef, "0")}`;
 const postKey = (principal: string, id: string) =>
   `post:${createHash("sha256")
@@ -204,7 +206,7 @@ function write(
   const entries = [
     entry(sequenceKey, id, seq?.revision),
     entry(messageKey(id), message),
-    entry(channelMessages(key) + id.padStart(maxRef, "0"), id),
+    entry(channelMessageKey(channelMessages(key), id), id),
     entry(key, row?.value ?? { path: channel }, row?.revision),
     entry(thread ? headKey : `head:${id}`, id, head?.revision),
     entry(eventKey(id), posted),
@@ -298,20 +300,35 @@ function listMessages(
   const prefix = channelMessages(key);
   const descending = after === null;
   const rows = owner.listRange({
-    from: `${prefix}${(after ?? "0").padStart(maxRef, "0")}\0`,
+    from: `${channelMessageKey(prefix, after ?? "0")}\0`,
     to: prefix.slice(0, -1) + ";",
     limit: limit + (descending ? 0 : 1),
     descending,
   });
-  const messages = rows.slice(0, limit).map((row) => {
-    const message = getMessage(owner, counter(row.value));
-    if (!message || message.channel !== channel)
-      throw new Error("Invalid Board channel message index.");
-    return message;
-  });
+  const messages = rows
+    .slice(0, limit)
+    .map((row) => readIndexedMessage(owner, prefix, channel, row));
   if (descending) messages.reverse();
   const cursor = messages.at(-1)?.id ?? after ?? "0";
   return { messages, cursor, ...(rows.length > limit && { next: cursor }) };
+}
+
+function readIndexedMessage(
+  owner: ExtendedStateClient,
+  prefix: string,
+  channel: string,
+  row: { key: string; value: unknown },
+) {
+  const id = counter(row.value);
+  const message = getMessage(owner, id);
+  if (
+    row.key !== channelMessageKey(prefix, id) ||
+    !message ||
+    message.id !== id ||
+    message.channel !== channel
+  )
+    throw new Error("Invalid Board channel message index.");
+  return message;
 }
 
 export function messageRoutes(store: BoardStore): readonly BoardRoute[] {

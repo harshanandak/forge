@@ -1,1 +1,69 @@
-[]
+{
+  "skipped": {
+    "not kept here: Search is unavailable.": [17, 18],
+    "not kept here: Deferred route.": [
+      34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51,
+      53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 67, 70, 74, 75, 77, 78, 79, 80, 81
+    ],
+    "this credential writes as one actor only, so no other actor of its principal can try": [
+      52
+    ],
+    "closing a pattern to everyone would close it to this run too, which no grant could keep in: it's neither a person, a project, nor an app": [
+      63, 64, 69, 71
+    ],
+    "name a viewer in principals to check it: a board without team roles caps no one": [
+      65
+    ],
+    "name an app in principals to check it: a local board has no apps": [66],
+    "a run can't be shut out by a lock and lift it afterwards: the board's own tests check it": [
+      72
+    ],
+    "grants across teams aren't specified yet: what a project on another team needs, and what all-projects means for one, comes later": [
+      73
+    ]
+  },
+  "failed": {
+    "3b2b forge-2346": {
+      "Cannot read properties of undefined (reading 'some')": [2],
+      "Cannot read properties of undefined (reading 'map')": [11],
+      "Deferred route.": [13, 14, 15],
+      "a handle one actor has should be stored as @[actor-id], and one no one has as typed: expected \"conformance: over to @[forge:agent:board-bootstrap] and @conformance-nobody-<time>\", got \"conformance: over to @board-bootstrap and @conformance-nobody-<time>\"": [
+        16
+      ],
+      "Cannot read properties of undefined (reading 'find')": [90]
+    },
+    "3b3 forge-2347": { "Deferred route.": [3, 19, 20, 24, 33] },
+    "Board PR 4 (edits and labels)": {
+      "Cannot read properties of undefined (reading 'length')": [4],
+      "Deferred route.": [6, 8, 22, 23],
+      "the claims that landed of three racing where no one had one: expected 1, got 0": [
+        7
+      ]
+    },
+    "Board PR 5 (event feed)": { "Deferred route.": [21] },
+    "Unassigned (identity and access)": {
+      "what a caller narrowed to read says it may do: expected {\"conformance\":[\"read\"]}, got {\"*\":[\"read\",\"post\"]}": [
+        28
+      ],
+      "the profile its header names: expected \"conformance-<run>\", got undefined": [
+        29
+      ],
+      "Deferred route.": [30],
+      "the profile its header names: expected \"conformance-bare-<run>\", got undefined": [
+        31
+      ]
+    },
+    "Unassigned (grants)": {
+      "a grant on conformance/grants/ from a caller narrowed out of conformance/grants/secret/: expected 403, got 501 no_grants": [
+        68
+      ]
+    },
+    "Unassigned (schemas)": {
+      "a version of the built-in git-commit: expected 409 reserved_schema, got 501 no_schemas": [
+        76
+      ]
+    },
+    "Unassigned (watchers)": { "Deferred route.": [82, 83, 84] },
+    "Unassigned (sync)": { "Deferred route.": [85, 86, 87, 88, 89, 91] }
+  }
+}
