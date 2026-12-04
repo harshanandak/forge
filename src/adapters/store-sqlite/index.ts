@@ -689,7 +689,7 @@ export function createSqliteStore(
         inspecting = Boolean(needsInspection);
         let inspected: string | undefined;
         let revalidated = false;
-        const assertInspectionTarget = (): number => {
+        const assertInspectionTarget = (baseline = inspected): number => {
           if (pinned === undefined || !expectedIdentity)
             throw new Error("Store identity could not be pinned");
           const pin = fstatSync(pinned, { bigint: true });
@@ -706,7 +706,7 @@ export function createSqliteStore(
             throw new StoreRestoringError(
               "Store identity changed before opening; reopen required",
             );
-          if (inspected !== undefined && inspectionStamp(path) !== inspected) {
+          if (baseline !== undefined && inspectionStamp(path) !== baseline) {
             const changed = new StoreRestoringError(
               "Store changed after inspection; reopen required",
             );
@@ -731,18 +731,26 @@ export function createSqliteStore(
             );
           return pinned;
         };
-        if (needsInspection)
-          inspected = inspectExisting(
-            path,
-            connect,
-            verify,
-            hooks.fs,
-            assertInspectionTarget(),
-          );
+        let beforeGuard: string | undefined;
+        if (needsInspection && options.guard) {
+          assertInspectionTarget();
+          beforeGuard = inspectionStamp(path);
+        }
         const exit = needsInspection ? options.guard?.() : undefined;
         using _section = { [Symbol.dispose]: () => exit?.() };
-        exit?.verify?.();
-        if (needsInspection) assertInspectionTarget();
+        if (needsInspection) {
+          const target = assertInspectionTarget(beforeGuard);
+          if (!revalidated)
+            inspected = inspectExisting(
+              path,
+              connect,
+              verify,
+              hooks.fs,
+              target,
+            );
+          exit?.verify?.();
+          assertInspectionTarget();
+        }
         binding = connect(path, options.readOnly);
         hooks.step?.("connected");
         let identity =

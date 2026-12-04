@@ -63,6 +63,61 @@ for (const [label, recovery, own] of [
 ] as const)
   test(label, () => inspectRecoveryStore(api, recovery, own), 30_000);
 
+test("writable inspection admits the committed store after a peer releases write authority", async () => {
+  const root = mkdtempSync(join(tmpdir(), "forge-inspection-commit-"));
+  const path = join(root, "state.sqlite");
+  try {
+    writeFileSync(path, "");
+    const writer = api.connect(path, false);
+    try {
+      writer.exec(
+        "PRAGMA journal_mode=DELETE; CREATE TABLE claims (id INTEGER); INSERT INTO claims VALUES (1); BEGIN IMMEDIATE; UPDATE claims SET id=2",
+      );
+      expect(existsSync(path + "-journal")).toBe(true);
+      let committed = false;
+      const commit = () => {
+        if (committed) return;
+        writer.exec("COMMIT");
+        committed = true;
+      };
+      const store = createSqliteStore(root, {
+        fs: {
+          platform: "linux",
+          openSync: () => 123,
+          fsyncSync() {},
+          closeSync() {},
+          renameSync() {},
+          security: {
+            directory(name, created) {
+              if (created && name.includes(".forge-inspect-")) commit();
+            },
+            file() {},
+          },
+        },
+      });
+      const result = await store.open({
+        path,
+        readOnly: false,
+        guard() {
+          commit();
+          return () => {};
+        },
+        verifyExisting(db) {
+          expect(Number(db.get("SELECT id FROM claims")?.id)).toBe(2);
+        },
+      });
+      if (!result.ok) throw new Error(result.unavailable.reason);
+      await result.handle.close();
+      expect(committed).toBe(true);
+      expect(existsSync(path + "-journal")).toBe(false);
+    } finally {
+      writer.close();
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 30_000);
+
 test("fresh nested assembly refuses a foreign WAL store using the checkout manifest", async () => {
   await withRecoveryStore(
     api,
@@ -187,7 +242,7 @@ for (const phase of ["copy", "authority"] as const)
       });
       if (result.ok) await result.handle.close();
       expect(closed).toBe(true);
-      expect(copiedUnderAuthority).toBe(false);
+      expect(copiedUnderAuthority).toBe(phase === "copy");
       expect(readFileSync(path)).not.toEqual(before);
       expect(result.ok).toBe(false);
       if (!result.ok) expect(result.unavailable.reason).toContain("changed");
@@ -422,6 +477,7 @@ for (const drift of ["own", "own-inspection", "foreign", "replaced"] as const)
         } finally {
           writer.close();
         }
+        afterWrite = readFileSync(path);
       };
       const result = await createSqliteStore(root, {
         fs: {
@@ -445,23 +501,26 @@ for (const drift of ["own", "own-inspection", "foreign", "replaced"] as const)
           if (drift === "replaced") {
             renameSync(path, path + ".previous");
             renameSync(replacement, path);
+            afterWrite = readFileSync(path);
           } else if (drift !== "own-inspection") {
             commit();
           }
-          afterWrite = readFileSync(path);
           return () => {
             inAuthority = false;
           };
         },
         verifyExisting(db) {
           verified++;
-          const identity = db.get("SELECT project, store FROM identity");
+          const identity = db.get(
+            "SELECT project, store, payload FROM identity",
+          );
           if (identity?.project !== "own" || identity.store !== "same")
             throw new ForgeFailure({
               code: "PROJECT_ID_CONFLICT",
               message: "foreign identity",
               retry: "never",
             });
+          if (drift === "own") expect(identity.payload).toBe("after");
           if (drift === "own-inspection" && verified === 1) commit();
         },
       });
@@ -469,7 +528,8 @@ for (const drift of ["own", "own-inspection", "foreign", "replaced"] as const)
       expect(result.ok).toBe(drift.startsWith("own"));
       if (!result.ok)
         expect(result.unavailable.reason).toContain("StoreRestoringError");
-      if (drift.startsWith("own")) expect(verified).toBe(2);
+      if (drift === "own") expect(verified).toBe(1);
+      if (drift === "own-inspection") expect(verified).toBe(2);
       expect(copiedUnderAuthority).toBe(false);
       expect(inAuthority).toBe(false);
       if (afterWrite === undefined) throw new Error("Authority did not run");
