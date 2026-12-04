@@ -8,8 +8,8 @@ and failed or cancelled required jobs fail the gate.
 | -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
 | Draft pull request               | Quick runs structure, lint, formatting and typecheck. CI Gate asks the author to mark the PR ready.                                       |
 | Ready documentation pull request | Changes, PR title, Structure guards, lint, formatting and typecheck.                                                                      |
-| Ready code pull request          | The documentation checks plus both full Linux Node 24 shards, Pack artifact and Linux Speed.                                              |
-| Merge group                      | The ready code checks except PR title. Changes reads the merge group's base and head.                                                     |
+| Ready code pull request          | The documentation checks plus two Linux Node 24 shards using the verified source manifest.                                                |
+| Merge group                      | Changes, Structure guards, static checks, full Linux Node 24 shards, Pack artifact, Linux Speed and CI Gate.                              |
 | Push to main or nightly          | All 17 verification jobs, Pack artifact, Structure guards, lint, formatting, typecheck, both Speed jobs, both Windows proofs and CI Gate. |
 
 Changes selects four Windows Node 24 source shards for ready code pull requests
@@ -22,6 +22,15 @@ and `test/version`. Unknown or new paths outside the allowlist select Windows.
 The Hub ACL proof and Comment guard have separate flags and run for their own
 inputs. Workflow and action files, CI tools, package manifests and lockfiles,
 Bun and TypeScript configuration, and shared build inputs select all three.
+
+Both PR shards validate the same manifest against the tested checkout. Uncertain
+selection runs the full Linux source suite. Shard 1 builds, hashes and checks one
+tarball when the manifest requires packed verification, then runs all packed
+journeys from it. Full discovery also runs Linux Speed on shard 1.
+
+Seven started jobs for a ready Linux-only code PR is the expected topology.
+Measure actual wall and runner time using the Phase 1, additive and Phase 2
+cohorts in `tools/ci/ci-report.ts`.
 
 The nightly caller runs at 03:17 UTC and compares Speed with the tested commit's
 first parent. The release workflow requires full proof from the latest main push

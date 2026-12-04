@@ -31,6 +31,37 @@ const wall = (a: Run) => {
     : undefined;
 };
 const cost = (a: Run) => a.jobs.reduce((sum, j) => sum + minutes(j), 0);
+function prCohort(run: Run): string | undefined {
+  if (run.event !== "pull_request" || run.conclusion !== "success") return;
+  const succeeded = (prefix: string) =>
+    run.jobs.filter(
+      (job) => job.conclusion === "success" && job.name?.startsWith(prefix),
+    ).length;
+  const full = succeeded("Verify (ubuntu-latest, Node 24");
+  const affected = succeeded("Verify affected (ubuntu-latest, Node 24");
+  if (full === 2 && affected === 0) return "Phase 1 full";
+  if (full === 2 && affected === 2) return "Additive comparison";
+  if (full === 0 && affected === 2) return "Phase 2 affected";
+}
+
+function prCohortRows(runs: Run[]): string {
+  const groups = Map.groupBy(runs, prCohort);
+  return ["Phase 1 full", "Additive comparison", "Phase 2 affected"]
+    .map((label) => {
+      const sample = (groups.get(label) ?? []).flatMap((run) => {
+        const elapsed = wall(run);
+        return elapsed === undefined ? [] : [{ elapsed, cost: cost(run) }];
+      });
+      const p50 = (field: "elapsed" | "cost") =>
+        percentile(
+          sample.map((row) => row[field]),
+          0.5,
+        )?.toFixed(2) ?? "unknown";
+      return `${label} PRs: ${sample.length} measured, p50 wall ${p50("elapsed")} min, p50 runner ${p50("cost")} min`;
+    })
+    .join("\n");
+}
+
 const fileRows = (a: Run) => a.records.flatMap((r) => Object.entries(r.files));
 const verdict = (value: number | undefined, target: number) =>
   value === undefined ? "UNKNOWN" : value <= target ? "PASS" : "MISS";
@@ -71,6 +102,7 @@ export function report(attempts: Run[]): string {
     JSON.stringify(rows.toSorted((a, b) => b[1] - a[1]).slice(0, 10));
   return `Sources: GitHub job metadata for wall/runner minutes; ci-record artifacts for file wall durations; runner cost, cancellations and slowest lists have no numeric target in forge-832. Wall: first runner start to completed CI Gate per attempt, grouped by event/head; cancelled/incomplete gates excluded.
 ${[false, true].flatMap((final) => [target(final ? "final" : "first", samples(final), 0.5, 8), target(final ? "final" : "first", samples(final), 0.9, 10)]).join("\n")}
+${prCohortRows(heads.map((group) => group.at(-1)!))}
 ${runs.map((g) => `Run ${g[0]!.id}: ${g.reduce((sum, a) => sum + cost(a), 0).toFixed(2)} runner min (${g.length} attempts, ${g.flatMap((a) => a.records).length} artifacts)`).join("\n")}
 Flaky runs per 100: ${rate?.toFixed(2) ?? "unknown"}, target <= 2: ${verdict(rate, 2)} (same run/head fail then pass; symptoms, not root cause)
 ${flakes.map((a) => `Flake ${a.id}: ${[...new Set(fileRows(a).flatMap(([name, f]) => (f.status === "fail" ? [name] : [])))].join(", ") || "unknown (no failing-file artifact)"}`).join("\n")}

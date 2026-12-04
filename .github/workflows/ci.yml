@@ -50,6 +50,8 @@ jobs:
       windows_acl: ${{ steps.diff.outputs.windows_acl }}
       comment_guard: ${{ steps.diff.outputs.comment_guard }}
       source_manifest: ${{ steps.upload-source-manifest.outputs.artifact-id }}
+      linux_mode: ${{ steps.source-manifest.outputs.linux_mode }}
+      linux_packed: ${{ steps.source-manifest.outputs.linux_packed }}
       started: ${{ steps.start.outputs.at }}
       tier: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && (github.event.pull_request.draft && 'quick' || 'merge') || 'full' }}
     steps:
@@ -79,9 +81,10 @@ jobs:
         run: |
           bun install --frozen-lockfile --ignore-scripts
           bun -e '
+            import { appendFileSync } from "node:fs";
             import { join } from "node:path";
             import { classifyChangeManifest } from "./tools/ci/change-scope.ts";
-            const { CI_BUILD_SHA, BASE_SHA, HEAD_SHA, COMMENT_GUARD_PATHS, RUNNER_TEMP } = process.env;
+            const { CI_BUILD_SHA, BASE_SHA, HEAD_SHA, COMMENT_GUARD_PATHS, RUNNER_TEMP, GITHUB_OUTPUT } = process.env;
             const manifest = await classifyChangeManifest({
               event: "pull_request",
               testedSha: CI_BUILD_SHA,
@@ -91,6 +94,7 @@ jobs:
               selectAffected: true,
             }, process.cwd());
             await Bun.write(join(RUNNER_TEMP, "pr-source-manifest.json"), JSON.stringify(manifest));
+            appendFileSync(GITHUB_OUTPUT, `linux_mode=${manifest.linuxMode}\nlinux_packed=${manifest.linuxPacked}\n`);
             console.log(`PR source manifest: ${manifest.linuxMode}, ${manifest.tests.length} listed files`);
           '
       - id: upload-source-manifest
@@ -237,7 +241,7 @@ jobs:
   pack:
     name: Pack artifact
     needs: changes
-    if: needs.changes.outputs.scope == 'full' && needs.changes.outputs.tier != 'quick'
+    if: &full-linux-tier github.event_name != 'pull_request' && needs.changes.outputs.scope == 'full' && needs.changes.outputs.tier != 'quick'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     outputs:
@@ -258,7 +262,7 @@ jobs:
       - run: bun install --frozen-lockfile
       - name: Pack and hash once
         id: pack
-        run: |
+        run: &pack-and-hash |
           bun run build
           node -p '"version=" + require("./package.json").version' >> "$GITHUB_OUTPUT"
           tarball=$(npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP")
@@ -280,7 +284,7 @@ jobs:
   speed:
     name: Speed (${{ matrix.os }}, Node 24)
     needs: changes
-    if: needs.changes.outputs.scope == 'full' && needs.changes.outputs.tier != 'quick'
+    if: *full-linux-tier
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
@@ -340,7 +344,7 @@ jobs:
       - name: Build the base branch
         id: speed-base-build
         working-directory: base
-        run: |
+        run: &build-speed-base |
           bun install --frozen-lockfile
           bun run build
       - name: Report an unavailable Speed base
@@ -415,7 +419,7 @@ jobs:
   verify:
     name: Verify (ubuntu-latest, Node 24${{ matrix.suite != 'all' && format(', {0}', matrix.suite) || '' }}${{ matrix.shard && format(', shard {0}', matrix.shard) || '' }})
     needs: [changes, pack]
-    if: needs.changes.outputs.scope == 'full' && needs.changes.outputs.tier != 'quick'
+    if: *full-linux-tier
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
@@ -443,27 +447,12 @@ jobs:
           node-version: ${{ matrix.node }}
           cache: ${{ runner.os == 'Windows' && 'npm' || '' }}
           cache-dependency-path: bun.lock
-      - uses: ./.github/actions/journey-setup
-        with:
-          mode: ci
-          node: ${{ matrix.node }}
-          shard: ${{ matrix.shard || matrix.suite }}
-          artifact: ${{ matrix.suite != 'tests' && format('{0}/packed/forge-workflow.tgz', runner.temp) || '' }}
-          sha256: ${{ needs.pack.outputs.sha256 }}
-          version: ${{ needs.pack.outputs.version }}
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: ${{ env.BUN_VERSION }}
       - uses: ./.github/actions/bun-cache
         with:
           extra-lock-hash: ${{ matrix.suite == 'pack' && 'root' || hashFiles('cloud/bun.lock', 'hub/bun.lock') }}
-      - run: bun install --frozen-lockfile
-      - if: matrix.suite != 'pack'
-        run: bun install --frozen-lockfile --ignore-scripts --production
-        working-directory: cloud
-      - if: matrix.suite != 'pack'
-        run: bun install --frozen-lockfile --ignore-scripts --linker hoisted
-        working-directory: hub
       - name: Bind PR source manifest
         id: source-manifest-path
         if: github.job == 'verify-pr'
@@ -478,6 +467,45 @@ jobs:
         with:
           artifact-ids: ${{ needs.changes.outputs.source_manifest }}
           path: ${{ runner.temp }}/pr-source-selection
+      - name: Require a valid PR coverage policy
+        if: github.job == 'verify-pr'
+        env:
+          SOURCE_TEST_MANIFEST: &selected-manifest ${{ steps.source-manifest-path.outputs.path }}
+          LINUX_MODE: ${{ needs.changes.outputs.linux_mode }}
+          LINUX_PACKED: ${{ needs.changes.outputs.linux_packed }}
+        run: |
+          case "$LINUX_MODE:$LINUX_PACKED" in
+            all:all|affected:all|affected:none) ;;
+            *) echo "::error::Invalid PR coverage policy"; exit 1 ;;
+          esac
+          bun -e '
+            const { SOURCE_TEST_MANIFEST, LINUX_MODE, LINUX_PACKED } = process.env;
+            const manifest = await Bun.file(SOURCE_TEST_MANIFEST).json();
+            if (manifest.scope !== "full" || manifest.linuxMode !== LINUX_MODE || manifest.linuxPacked !== LINUX_PACKED)
+              throw new Error("PR coverage policy does not match the source manifest");
+          '
+      - if: &pr-pack github.job == 'verify-pr' && matrix.shard == '1/2' && needs.changes.outputs.linux_packed == 'all'
+        run: bun install --frozen-lockfile
+      - name: Pack and hash the PR checkout
+        id: pr-pack
+        if: *pr-pack
+        run: *pack-and-hash
+      - uses: ./.github/actions/journey-setup
+        with:
+          mode: ci
+          node: ${{ matrix.node }}
+          shard: ${{ matrix.shard || matrix.suite }}
+          artifact: ${{ (github.job == 'verify-pr' && matrix.shard == '1/2' && needs.changes.outputs.linux_packed == 'all' && format('{0}/forge-workflow.tgz', runner.temp)) || (matrix.suite != 'tests' && format('{0}/packed/forge-workflow.tgz', runner.temp)) || '' }}
+          sha256: ${{ steps.pr-pack.outputs.sha256 || needs.pack.outputs.sha256 }}
+          version: ${{ steps.pr-pack.outputs.version || needs.pack.outputs.version }}
+      - if: github.job != 'verify-pr' || matrix.shard != '1/2' || needs.changes.outputs.linux_packed != 'all'
+        run: bun install --frozen-lockfile
+      - if: matrix.suite != 'pack'
+        run: bun install --frozen-lockfile --ignore-scripts --production
+        working-directory: cloud
+      - if: matrix.suite != 'pack'
+        run: bun install --frozen-lockfile --ignore-scripts --linker hoisted
+        working-directory: hub
       - name: Identify v3 capacity report shard
         id: capacity-report
         if: matrix.suite != 'pack'
@@ -485,7 +513,7 @@ jobs:
           SHARD: ${{ matrix.shard }}
           NODE_VERSION: ${{ matrix.node }}
           JOB_INDEX: ${{ strategy.job-index }}
-          SOURCE_TEST_MANIFEST: &selected-manifest ${{ steps.source-manifest-path.outputs.path }}
+          SOURCE_TEST_MANIFEST: *selected-manifest
         run: |
           if [ -n "$SHARD" ]; then
             options=()
@@ -529,6 +557,7 @@ jobs:
             bun run "$SUITE"
           fi 2>&1 | tee -a "$RUNNER_TEMP/ci-tests.log"
       - name: Integration tests
+        id: integration-tests
         if: matrix.suite != 'pack'
         env:
           SUITE: test:integration
@@ -542,8 +571,47 @@ jobs:
           name: packed-package
           path: ${{ runner.temp }}/packed
       - name: Pack smoke
-        if: matrix.suite != 'tests'
+        id: pack-smoke
+        if: matrix.suite != 'tests' || (github.job == 'verify-pr' && matrix.shard == '1/2' && needs.changes.outputs.linux_packed == 'all')
         run: bun run test:pack 2>&1 | tee -a "$RUNNER_TEMP/ci-tests.log"
+      - name: Check PR packed type resolutions
+        id: pr-attw
+        if: *pr-pack
+        run: bun run check:attw "$RUNNER_TEMP/forge-workflow.tgz"
+      - name: Check out the PR Speed base
+        if: &pr-speed github.job == 'verify-pr' && matrix.shard == '1/2' && needs.changes.outputs.linux_mode == 'all'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+          persist-credentials: false
+      - name: Build the PR Speed base
+        if: *pr-speed
+        working-directory: base
+        run: *build-speed-base
+      - name: CLI speed for full PR discovery
+        id: pr-speed
+        if: *pr-speed
+        run: |
+          bun run build:team
+          node tools/bench/cli-speed.ts --gate --base base/dist
+      - name: Require selected PR verification steps
+        if: github.job == 'verify-pr'
+        env:
+          SHARD: ${{ matrix.shard }}
+          LINUX_MODE: ${{ needs.changes.outputs.linux_mode }}
+          LINUX_PACKED: ${{ needs.changes.outputs.linux_packed }}
+          SOURCE: ${{ steps.unit-tests.outcome }}:${{ steps.integration-tests.outcome }}
+          PACKED: ${{ steps.pr-pack.outcome }}:${{ steps.pack-smoke.outcome }}:${{ steps.pr-attw.outcome }}
+          SPEED: ${{ steps.pr-speed.outcome }}
+        run: |
+          [[ "$SOURCE" == success:success ]]
+          if [[ "$SHARD:$LINUX_PACKED" == 1/2:all ]]; then
+            [[ "$PACKED" == success:success:success ]]
+          fi
+          if [[ "$SHARD:$LINUX_MODE" == 1/2:all ]]; then
+            [[ "$SPEED" == success ]]
+          fi
       - *write-record
       - *upload-record
       - name: Finalize v3 capacity report
@@ -893,9 +961,13 @@ jobs:
 
           windows=skipped
           verify_pr=skipped
+          full_linux=$heavy
           acl=skipped
           admission=skipped
-          if [ "$EVENT:$DRAFT:$SCOPE" = pull_request:false:full ]; then verify_pr=success; fi
+          if [ "$EVENT:$DRAFT:$SCOPE" = pull_request:false:full ]; then
+            verify_pr=success
+            full_linux=skipped
+          fi
           if [ "$heavy" = success ] && [ "$WINDOWS_CHANGED" = true ]; then windows=success; fi
           if [ "$static" = success ] && [ "$ACL_CHANGED" = true ]; then acl=success; fi
           if [ "$static" = success ] && [ "$GUARD_CHANGED" = true ]; then admission=success; fi
@@ -903,10 +975,10 @@ jobs:
           require "pr-title" "$PR_TITLE" "$title"
           require "structure" "$STRUCTURE"
           require "static" "$STATIC" "$static"
-          require "pack" "$PACK" "$heavy"
-          require "speed" "$SPEED" "$heavy"
+          require "pack" "$PACK" "$full_linux"
+          require "speed" "$SPEED" "$full_linux"
           require "speed-windows" "$SPEED_WINDOWS" "$main_only"
-          require "verify" "$VERIFY" "$heavy"
+          require "verify" "$VERIFY" "$full_linux"
           require "verify-pr" "$VERIFY_PR" "$verify_pr"
           require "verify-windows" "$VERIFY_WINDOWS" "$windows"
           require "verify-main" "$VERIFY_MAIN" "$main_only"
