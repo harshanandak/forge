@@ -938,6 +938,49 @@ test(
 );
 
 test(
+  "Board resolves prose mentions at Markdown block and escape boundaries",
+  () =>
+    withBoard(
+      async (origin, { token }) => {
+        const handle = "@board-bootstrap";
+        const mention = "@[forge:agent:board-bootstrap]";
+        const tabFence = `-\t~~~\n    ${handle}\n    ~~~\n\n`;
+        const crFence = `~~~\r${handle}\r~~~\r\r`;
+        const orderedFence = `Intro\n\n2. ~~~\n   ${handle}\n   ~~~\n\n`;
+        const examples = [
+          [`${tabFence}${handle}`, `${tabFence}${mention}`],
+          [`${crFence}${handle}`, `${crFence}${mention}`],
+          [`Intro\n2. ~~~\n   ${handle}`, `Intro\n2. ~~~\n   ${mention}`],
+          [`${orderedFence}${handle}`, `${orderedFence}${mention}`],
+          ["\\` " + handle + " \\`", "\\` " + mention + " \\`"],
+          ["\\\\` " + handle + " \\`", "\\\\` " + handle + " \\`"],
+          [
+            "Unmatched `\r\n\r\n" + handle + " `",
+            "Unmatched `\r\n\r\n" + mention + " `",
+          ],
+          ["Code `\r\n" + handle + " `", "Code `\r\n" + handle + " `"],
+        ];
+        const results = [];
+        for (const [text] of examples) {
+          results.push(
+            await postMessage(origin, token, { channel: "ops", text }),
+          );
+        }
+        expect(results).toMatchObject(
+          examples.map(([, text]) => ({
+            status: 201,
+            body: { message: { text } },
+          })),
+        );
+      },
+      [],
+      "SIGTERM",
+      keepBoardState,
+    ),
+  timeout,
+);
+
+test(
   "Board resolves another visible actor and replays a mention after its handle becomes ambiguous",
   async () => {
     const state = new LocalState(":memory:");
