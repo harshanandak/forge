@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-import nodeFs, {
+import {
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -9,6 +9,7 @@ import nodeFs, {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import * as nodeFs from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
