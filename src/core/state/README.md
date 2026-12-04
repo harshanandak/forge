@@ -140,9 +140,11 @@ for a namespace with no retirement ledger entry. `retired` supplies the
 watermark, the ledger's `throughSequence` and its `at` time. The ledger must
 cover the watermark, and the namespace must have no live records. Once the
 journal boundary is compacted, the checkpoint supplies its deletion evidence.
+A partial checkpoint may retain retirement tombstones. A checkpoint with a
+live value makes the status invalid.
 `invalid` means the retirement schema is unavailable or the metadata is
 inconsistent. It includes any valid watermark, coverage and ledger time the
-read could establish. The read uses indexed metadata and makes no state changes.
+read could establish. The read uses indexed lookups and returns metadata only.
 
 ## Integration and evidence
 

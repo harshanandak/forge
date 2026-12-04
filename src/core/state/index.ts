@@ -1385,12 +1385,30 @@ const NAMESPACE_RETIREMENT_SQL = `SELECT
     UNION ALL SELECT 1 FROM state_checkpoint_leases WHERE namespace=target.namespace
     UNION ALL SELECT 1 FROM state_checkpoint_receipts WHERE namespace=target.namespace
     UNION ALL SELECT 1 FROM state_checkpoint_denied WHERE namespace=target.namespace) AS has_leases_or_receipts,
-  EXISTS(SELECT 1 FROM state_checkpoint_live WHERE namespace=target.namespace) AS has_checkpoint_live,
   EXISTS(SELECT 1 FROM state_allocation_keys WHERE namespace=target.namespace
-    UNION ALL SELECT 1 FROM state_checkpoint_deleted WHERE namespace=target.namespace) AS has_record_history,
+    UNION ALL SELECT 1 FROM state_checkpoint_live WHERE namespace=target.namespace
+    UNION ALL SELECT 1 FROM state_checkpoint_deleted WHERE namespace=target.namespace
+    UNION ALL SELECT 1 FROM state_checkpoint_reservations WHERE namespace=target.namespace
+    UNION ALL SELECT 1 FROM state_checkpoint_floors WHERE namespace=target.namespace) AS has_record_history,
   CASE WHEN checkpoint.format_version=2 THEN checkpoint.archive_through END AS archive_through,
-  EXISTS(SELECT 1 FROM state_checkpoint_deleted
-    WHERE namespace=target.namespace AND sequence=watermark.sequence) AS has_checkpoint_boundary
+  CASE WHEN checkpoint.archive_through>=watermark.sequence THEN EXISTS(
+    SELECT 1 FROM state_checkpoint_deleted
+      WHERE namespace=target.namespace AND sequence=watermark.sequence
+    UNION ALL SELECT 1 FROM state_checkpoint_live
+      WHERE namespace=target.namespace AND sequence=watermark.sequence AND ledger.namespace IS NULL
+    UNION ALL SELECT 1 FROM state_checkpoint_leases
+      WHERE namespace=target.namespace AND sequence=watermark.sequence AND ledger.namespace IS NULL
+  ) ELSE 0 END AS has_checkpoint_boundary,
+  CASE WHEN ledger.namespace IS NOT NULL THEN EXISTS(
+    SELECT 1 FROM state_checkpoint_live AS checkpoint_record
+    WHERE namespace=target.namespace AND (
+      checkpoint.id IS NULL OR checkpoint.format_version<>2 OR
+      checkpoint.covered_sequence>=watermark.sequence OR checkpoint_record.sequence>=watermark.sequence OR
+      CASE WHEN json_valid(checkpoint_record.body)
+        THEN json_extract(checkpoint_record.body,'$.value') IS NOT ?
+        ELSE 1 END
+    )
+  ) ELSE 0 END AS has_checkpoint_conflict
 FROM (SELECT ? AS namespace) AS target
 LEFT JOIN state_namespace_watermarks AS watermark ON watermark.namespace=target.namespace
 LEFT JOIN state_retired AS ledger ON ledger.namespace=target.namespace
@@ -1680,6 +1698,7 @@ export class StateOwner {
       row = this.#db.get(NAMESPACE_RETIREMENT_SQL, [
         RETIRED_NAMESPACE_MIGRATION_ID,
         ...RETIREMENT_SCHEMA,
+        json(retirementTombstone),
         namespace,
       ]);
     } catch {
@@ -1708,7 +1727,6 @@ export class StateOwner {
         row.latest_event !== null ||
         row.has_live_records ||
         row.has_leases_or_receipts ||
-        row.has_checkpoint_live ||
         row.has_record_history
         ? invalidStatus
         : { status: "absent" };
@@ -1720,7 +1738,10 @@ export class StateOwner {
     if (
       journaled
         ? retirementSequence(row.latest_event) !== watermark
-        : archiveThrough === undefined || archiveThrough < watermark
+        : archiveThrough === undefined ||
+          archiveThrough < watermark ||
+          archiveThrough > high ||
+          !row.has_checkpoint_boundary
     )
       return invalidStatus;
 
@@ -1730,7 +1751,7 @@ export class StateOwner {
       at === undefined ||
       row.has_live_records ||
       row.has_leases_or_receipts ||
-      (!journaled && (!row.has_checkpoint_boundary || row.has_checkpoint_live))
+      row.has_checkpoint_conflict
     )
       return invalidStatus;
     return { status: "retired", watermark, throughSequence, at };
