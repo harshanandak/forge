@@ -148,7 +148,6 @@ export function reportObservations(
   deviceRoot: string,
   root: string,
 ): ReportObservations {
-  const state = LocalState.deviceRecords(deviceRoot, true);
   const scope = digest(root);
   let ops: Set<unknown> | undefined;
   const validate = (value: unknown) => {
@@ -176,9 +175,9 @@ export function reportObservations(
     validate,
     async start(op, signal) {
       try {
-        const lease = await state.acquire(false, signal);
-        await using _read = { [Symbol.asyncDispose]: () => lease.close() };
-        const owner = lease.value;
+        const reader = LocalState.deviceRecords(deviceRoot, true);
+        await using _read = { [Symbol.asyncDispose]: () => reader.close() };
+        const owner = await reader.open(false, signal);
         const row = reportSettingsRecord(owner);
         const setting =
           readReportSettings(row?.value).level === "debug"
