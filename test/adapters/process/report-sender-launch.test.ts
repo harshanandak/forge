@@ -42,7 +42,7 @@ test("sender preparation selects the running executable and fixed installed arti
     const executable = {
       kind: "resolved",
       path: realpathSync.native(process.execPath),
-    };
+    } as const;
     expect(prepare?.(runtime, host("dist"))).toEqual({
       executable,
       senderModule,
