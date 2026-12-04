@@ -441,3 +441,59 @@ test("a child working directory with a same-named root file keeps discovery full
     expect(result.tests).toContain(childCaller);
   });
 }, 10_000);
+
+test("Changes requires full CI when the tested merge moves a docs edit into source", async () => {
+  await withRepo(async ({ cwd, git, write, commit, manifest }) => {
+    const docs = "docs/moved.ts";
+    const source = "src/blocks/work/moved.ts";
+    write(docs, "export const value = 1;");
+    const ancestor = commit("seed documentation before the rename");
+    git("checkout", "-qb", "head");
+    write(docs, "export const value = 2;");
+    const head = commit("edit documentation on the PR branch");
+    expect(git("diff", "--name-only", ancestor, head)).toBe(docs);
+
+    git("checkout", "-q", "base");
+    git("mv", docs, source);
+    const base = commit("move the file into source on the event base");
+    git(
+      "merge",
+      "-q",
+      "--no-ff",
+      "-m",
+      "merge the PR into the event base",
+      head,
+    );
+    const tested = git("rev-parse", "HEAD");
+    expect(git("diff", "--name-only", base, tested)).toBe(source);
+    expect(git("show", tested + ":" + source)).toBe("export const value = 2;");
+
+    const scope = (testedSha: string) =>
+      execFileSync(
+        process.execPath,
+        [join(import.meta.dirname, "../../tools/ci/change-scope.ts")],
+        {
+          cwd,
+          env: {
+            PATH: process.env.PATH,
+            PATHEXT: process.env.PATHEXT,
+            SystemRoot: process.env.SystemRoot,
+            EVENT: "pull_request",
+            BASE_SHA: base,
+            HEAD_SHA: head,
+            CI_BUILD_SHA: testedSha,
+            COMMENT_GUARD_PATHS: source,
+          },
+          encoding: "utf8",
+          timeout: 10_000,
+          windowsHide: true,
+        },
+      );
+
+    expect((await manifest(base, head, tested)).scope).toBe("full");
+    expect(scope(tested)).toContain("scope=full\n");
+    expect(scope(tested)).toContain("comment_guard=true");
+    expect(scope("")).toContain("scope=full\n");
+    expect(scope(head)).toContain("scope=full\n");
+  });
+}, 30_000);
