@@ -61,10 +61,11 @@ test.skipIf(process.platform === "win32")(
       const recorded = waitForFile(root, "marker");
       writeFileSync(join(root, "release"), "");
       await recorded;
-      const before = JSON.parse(parent.stdout) as ReturnType<typeof session>;
+      type ProcessSession = Awaited<ReturnType<typeof session>>;
+      const before = JSON.parse(parent.stdout) as ProcessSession;
       const after = JSON.parse(
         readFileSync(join(root, "marker"), "utf8"),
-      ) as ReturnType<typeof session>;
+      ) as ProcessSession;
       expect(after).toMatchObject({
         argv,
         stdio: [true, true, true],

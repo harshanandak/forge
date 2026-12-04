@@ -29,11 +29,20 @@ export function waitForFile(root: string, name: string): Promise<void> {
   });
 }
 
-export function session() {
-  const field = process.platform === "darwin" ? "sess" : "sid";
+export async function session() {
+  if (process.platform === "darwin") {
+    const { default: native } = await import("koffi");
+    const libc = native.load("/usr/lib/libSystem.B.dylib");
+    const group = libc.func("int getpgid(int pid)")(0) as number;
+    const id = libc.func("int getsid(int pid)")(0) as number;
+    if (group <= 0 || id <= 0) {
+      throw new Error("Could not read the fixture's process group and session");
+    }
+    return { pid: process.pid, group, session: String(id) };
+  }
   const [group, session] = execFileSync(
     "/bin/ps",
-    ["-o", "pgid=", "-o", `${field}=`, "-p", String(process.pid)],
+    ["-o", "pgid=", "-o", "sid=", "-p", String(process.pid)],
     { encoding: "utf8", timeout: 2_000 },
   )
     .trim()
@@ -92,7 +101,7 @@ if (import.meta.main) {
       [script, "child", root, ...argv],
       { cwd: root, env: {} },
     );
-    process.stdout.write(JSON.stringify(session()));
+    process.stdout.write(JSON.stringify(await session()));
   } else if (mode === "child") {
     await waitForFile(root, "release");
     const devNull = statSync("/dev/null");
@@ -102,7 +111,7 @@ if (import.meta.main) {
     });
     writeFileSync(
       join(root, "writing"),
-      JSON.stringify({ argv, stdio, ...session() }),
+      JSON.stringify({ argv, stdio, ...(await session()) }),
     );
     renameSync(join(root, "writing"), join(root, "marker"));
   } else {
