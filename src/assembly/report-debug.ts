@@ -184,7 +184,7 @@ export function reportObservations(
         : [];
     const saved = record((snapshot === undefined ? legacy : snapshot)?.value);
     const restored =
-      saved?.scope === scope && saved.revision === next
+      saved?.scope === scope
         ? validate(saved.observed)
         : undefined;
     if (restored?.manifestUnavailable) return false;
