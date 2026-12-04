@@ -836,6 +836,37 @@ test("a checkout named forge previews only post-consent observations and fixed p
   }
 });
 
+test("shared fingerprints resist guessed summaries while local dedupe and show keep their key", async () => {
+  using f = reportFixture();
+  const clock = spyOn(Date, "now").mockReturnValue(start);
+  const summaries = ["Review the Cedar plan", "Review the Birch plan"];
+  const guesses = summaries.map(keyFor);
+  const fingerprint = guesses[0]!;
+  try {
+    await f.withAssembly(async ({ call, cli }) => {
+      await consent(cli, "on");
+      for (const count of [1, 2])
+        expect(
+          ok(await call("report.create", { message: summaries[0] })),
+        ).toMatchObject({ fingerprint, count });
+      clock.mockReturnValue(start + dayMs);
+      const preview = ok(await call("report.preview", {}));
+      const batch = await payload(preview, Date.now());
+      expect(batch.reports).toHaveLength(1);
+      expect(batch.reports[0]).toMatchObject({ count: 2 });
+      expect(ok(await call("report.show", { fingerprint }))).toMatchObject({
+        report: { count: 2, fingerprint, summary: summaries[0] },
+      });
+      expect(
+        batch.reports.some((row) => guesses.includes(row.fingerprint)),
+        "recipient-side public hashes of guessed summaries match no shared row",
+      ).toBe(false);
+    });
+  } finally {
+    clock.mockRestore();
+  }
+});
+
 test("identity rotates on the UTC boundary and revocation discards pending data", async () => {
   using f = reportFixture();
   const clock = spyOn(Date, "now").mockReturnValue(start + dayMs / 2);
