@@ -103,6 +103,115 @@ function fixture(cwd: string) {
   return { cwd, git, write, commit, ancestor, manifest };
 }
 
+function runChanges(
+  cwd: string,
+  base: string,
+  head: string,
+  tested: string,
+  event = "pull_request",
+  guard = eventOnlyTarget,
+) {
+  return spawnSync(
+    process.execPath,
+    [join(import.meta.dirname, "../../tools/ci/change-scope.ts")],
+    {
+      cwd,
+      env: {
+        PATH: process.env.PATH,
+        PATHEXT: process.env.PATHEXT,
+        SystemRoot: process.env.SystemRoot,
+        EVENT: event,
+        BASE_SHA: base,
+        HEAD_SHA: head,
+        CI_BUILD_SHA: tested,
+        COMMENT_GUARD_PATHS: guard,
+      },
+      encoding: "utf8",
+      timeout: 10_000,
+      windowsHide: true,
+    },
+  );
+}
+
+const fullDiscovery = {
+  scope: "full",
+  linuxMode: "all",
+  linuxPacked: "all",
+  windows: true,
+  windows_acl: true,
+  comment_guard: true,
+};
+const fullChangesOutput =
+  "scope=full\nwindows=true\nwindows_acl=true\ncomment_guard=true\n";
+
+test.each(["older", "newer"] as const)(
+  "a %s event base gives full discovery on the verified merge",
+  async (eventAge) => {
+    await withRepo(async ({ cwd, git, write, commit, manifest }) => {
+      git("checkout", "-qb", "actor");
+      write("docs/edited.md");
+      const head = commit("PR documentation edit");
+      git("checkout", "-q", "base");
+      const baseOnlyTest = "test/blocks/accounts/base-only.test.ts";
+      write(baseOnlyTest);
+      const older = commit("base with a new test");
+      write("docs/base.md");
+      const newer = commit("newer base");
+      const [eventBase, testedBase] =
+        eventAge === "older" ? [older, newer] : [newer, older];
+      git("checkout", "-q", "--detach", testedBase);
+      git("merge", "-q", "--no-ff", "-m", "merge the PR", head);
+      const tested = git("rev-parse", "HEAD");
+      expect(git("show", "-s", "--format=%P", tested)).toBe(
+        `${testedBase} ${head}`,
+      );
+
+      const cli = runChanges(cwd, eventBase, head, tested);
+      expect(cli.status).toBe(0);
+      expect(cli.stdout).toBe(fullChangesOutput);
+      const result = await manifest(eventBase, head, tested);
+      expect(result).toMatchObject({
+        ...fullDiscovery,
+        testedSha: tested,
+        tests: [...fallbackTests, baseOnlyTest].sort(),
+      });
+      expect(result.reasons).toContain("event-base-mismatch");
+      expect(cli.stderr).toContain("event-base-mismatch");
+      expect(() => manifest(eventBase, testedBase, tested)).toThrow();
+      expect(runChanges(cwd, eventBase, testedBase, tested).status).toBe(1);
+    });
+  },
+  10_000,
+);
+
+test("merge group warns when a missing base forces full discovery", async () => {
+  await withRepo(async ({ cwd, ancestor }) => {
+    const baseSha = "1".repeat(40);
+    const result = runChanges(cwd, baseSha, ancestor, ancestor, "merge_group");
+    expect(result.status).toBe(0);
+    expect(result.stdout).toBe(fullChangesOutput);
+    expect(result.stderr).toContain("::warning::");
+    expect(result.stderr).toContain("merge-group-base-missing");
+    expect(
+      await classifyChangeManifest(
+        {
+          event: "merge_group",
+          baseSha,
+          headSha: ancestor,
+          testedSha: ancestor,
+          commentGuardPaths: [eventOnlyTarget],
+          selectAffected: true,
+        },
+        cwd,
+      ),
+    ).toMatchObject({
+      ...fullDiscovery,
+      testedSha: ancestor,
+      tests: fallbackTests,
+    });
+  });
+}, 10_000);
+
 test("runs a selected cross-block test and keeps a base-only consumer in the synthetic merge union", async () => {
   await withRepo(async ({ cwd, git, write, commit, ancestor, manifest }) => {
     git("checkout", "-qb", "head");
@@ -469,34 +578,15 @@ test("Changes requires full CI when the tested merge moves a docs edit into sour
     expect(git("show", tested + ":" + source)).toBe("export const value = 2;");
 
     const scope = (testedSha: string) =>
-      execFileSync(
-        process.execPath,
-        [join(import.meta.dirname, "../../tools/ci/change-scope.ts")],
-        {
-          cwd,
-          env: {
-            PATH: process.env.PATH,
-            PATHEXT: process.env.PATHEXT,
-            SystemRoot: process.env.SystemRoot,
-            EVENT: "pull_request",
-            BASE_SHA: base,
-            HEAD_SHA: head,
-            CI_BUILD_SHA: testedSha,
-            COMMENT_GUARD_PATHS: source,
-          },
-          encoding: "utf8",
-          timeout: 10_000,
-          windowsHide: true,
-        },
-      );
+      runChanges(cwd, base, head, testedSha, "pull_request", source);
 
     expect((await manifest(base, head, tested)).scope).toBe("full");
-    expect(scope(tested)).toContain("scope=full\n");
-    expect(scope(tested)).toContain("comment_guard=true");
-    expect(scope("")).toContain("scope=full\n");
-    expect(scope(head)).toContain("scope=full\n");
+    expect(scope(tested).stdout).toContain("scope=full\n");
+    expect(scope(tested).stdout).toContain("comment_guard=true");
+    expect(scope("").status).toBe(1);
+    expect(scope(head).status).toBe(1);
 
     git("checkout", "-q", "--detach", head);
-    expect(scope(head)).toContain("scope=docs\n");
+    expect(scope(head).stdout).toContain("scope=docs\n");
   });
 }, 30_000);

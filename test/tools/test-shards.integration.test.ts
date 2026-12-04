@@ -369,17 +369,39 @@ test("the manifest binds the PR diff and synthetic merge diff to the tested comm
       "-m",
       "other merge",
     );
-    git("update-ref", "HEAD", crossHead);
+    expect(
+      git("merge-base", "--all", crossBase, crossHead).split("\n").sort(),
+    ).toEqual([baseSha, headSha].sort());
+    const crossTested = git(
+      "commit-tree",
+      tree,
+      "-p",
+      crossBase,
+      "-p",
+      crossHead,
+      "-m",
+      "tested merge",
+    );
+    git("update-ref", "HEAD", crossTested);
     const ambiguous = {
       ...input,
       baseSha: crossBase,
       headSha: crossHead,
-      testedSha: crossHead,
+      testedSha: crossTested,
     };
-    expect(() => classifyChangeManifest(ambiguous, work)).toThrow(
-      "Changes requires an unambiguous merge base",
-    );
-    write(".git/shallow", `${crossHead}\n`);
+    const fallback = classifyChangeManifest(ambiguous, work);
+    expect(fallback).toMatchObject({
+      testedSha: crossTested,
+      scope: "full",
+      linuxMode: "all",
+      linuxPacked: "all",
+      windows: true,
+      windows_acl: true,
+      comment_guard: true,
+      tests: [...sourceTests, "hub/test/added-on-base.test.ts"].sort(),
+    });
+    expect(fallback.reasons).toContain("ambiguous-merge-base");
+    write(".git/shallow", `${crossTested}\n`);
     expect(() => classifyChangeManifest(ambiguous, work)).toThrow(
       "Changes requires complete Git history",
     );
