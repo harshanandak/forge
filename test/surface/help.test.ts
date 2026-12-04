@@ -1,7 +1,10 @@
 import { expect, test } from "bun:test";
 import { runCli } from "../../src/surface/cli.ts";
 import { candidate, fakeCatalog } from "./fixtures/catalog.ts";
-import { validateDocsRecords } from "../../src/generated/validators.ts";
+import {
+  validateDocsRecords,
+  validateOperationDeclaration,
+} from "../../src/generated/validators.ts";
 import { renderExample } from "../../src/contract/example.ts";
 
 test("PowerShell JSON fallback keeps a phrase inside one native argument", () => {
@@ -290,3 +293,61 @@ for (const noun of ["first", "second"]) {
     expect(catalog.calls.map((call) => call.op)).toEqual([`${noun}.login`]);
   }, 30_000);
 }
+
+test("a declared command path works in help and dispatch under the composed noun", async () => {
+  const base = candidate("sample.send", { cli: "sample.message.send" });
+  const entry = {
+    ...base,
+    op: "local.send",
+    declaredOp: base.op,
+    docs: { ...base.docs, examples: [{ input: { value: "hello" } }] },
+  };
+  const catalog = fakeCatalog([entry]);
+  const rootHelp = await runCli(catalog, ["--help"]);
+  const nounHelp = await runCli(catalog, ["local", "--help"]);
+  const commandHelp = await runCli(catalog, [
+    "local",
+    "message",
+    "send",
+    "--help",
+  ]);
+  const invoked = await runCli(catalog, ["local", "message", "send", "hello"]);
+  const alias = await runCli(catalog, ["local", "send", "hello"]);
+  expect(rootHelp.stdout).toContain("message send");
+  expect(nounHelp.stdout).toContain("local message send <value>");
+  expect(commandHelp.stdout).toContain(
+    "Example: forge local message send hello",
+  );
+  expect(invoked.envelope).toMatchObject({ ok: true, op: "local.send" });
+  expect(alias.envelope).toMatchObject({
+    ok: false,
+    error: { code: "UNKNOWN_COMMAND" },
+  });
+  expect(catalog.calls.map(({ op, input }) => ({ op, input }))).toEqual([
+    { op: "local.send", input: { value: "hello" } },
+  ]);
+}, 30_000);
+
+test("an exact two-word command keeps its positional argument", async () => {
+  const catalog = fakeCatalog([
+    candidate("sample.send", { cli: "sample.message.send" }),
+    candidate("sample.message"),
+  ]);
+  const reply = await runCli(catalog, ["sample", "message", "send"]);
+  expect(reply.envelope).toMatchObject({
+    ok: true,
+    op: "sample.message",
+    result: { value: "send" },
+  });
+}, 30_000);
+
+test("the operation declaration accepts command paths and rejects empty words", () => {
+  const { declaration } = candidate();
+  expect(
+    validateOperationDeclaration({ ...declaration, cli: "sample.message.send" })
+      .ok,
+  ).toBe(true);
+  expect(
+    validateOperationDeclaration({ ...declaration, cli: "sample..send" }).ok,
+  ).toBe(false);
+}, 30_000);
