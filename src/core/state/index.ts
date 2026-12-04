@@ -1408,6 +1408,20 @@ export class StateOwner {
     }
   }
 
+  #transaction<T>(work: () => T): T {
+    const capture = this.#mutation;
+    if (!capture) return this.#db.transaction(work);
+    const pending = { changed: false };
+    this.#mutation = pending;
+    try {
+      const value = this.#db.transaction(work);
+      capture.changed ||= pending.changed;
+      return value;
+    } finally {
+      this.#mutation = capture;
+    }
+  }
+
   withoutBusyWait<T>(body: () => T): T {
     if (!this.#db.withoutBusyWait)
       throw new Error("Non-waiting state access unavailable");
@@ -1481,7 +1495,7 @@ export class StateOwner {
   }
 
   checkpoint(batch = 256, through?: number): number {
-    this.#db.transaction(() => {
+    this.#transaction(() => {
       assertRetentionAuthority(this.#db);
       verifyEventDerivedState(
         this.#db,
@@ -1533,7 +1547,7 @@ export class StateOwner {
       ),
     );
     this.checkpoint(batch, through);
-    return this.#db.transaction(() => {
+    return this.#transaction(() => {
       verifyEventDerivedState(
         this.#db,
         Number(
@@ -1914,7 +1928,7 @@ export class StateOwner {
     const readSet = copyReadSet(options.readSet) ?? [];
     const stored = JSON.parse(json(value)) as unknown;
     this.#families.assertValue(namespace, key, stored);
-    return this.#db.transaction(() => {
+    return this.#transaction(() => {
       const now = this.#now();
       if (options.fence) this.#held(namespace, options.fence, now);
       return this.#request(
@@ -1960,7 +1974,7 @@ export class StateOwner {
     )
       invalid("Deletion requires an actor and a positive expected revision");
     const readSet = copyReadSet(options.readSet) ?? [];
-    return this.#db.transaction(() => {
+    return this.#transaction(() => {
       const now = this.#now();
       if (options.fence) this.#held(namespace, options.fence, now);
       this.#readSetHolds(namespace, key, options.expectRevision, readSet);
@@ -2005,7 +2019,7 @@ export class StateOwner {
   retireNamespace(namespace: string, actor: Actor): void {
     namespaceValid(namespace);
     if (!validateActor(actor).ok) invalid("Invalid actor");
-    this.#db.transaction(() => {
+    this.#transaction(() => {
       if (
         this.#db.get("SELECT 1 FROM state_retired WHERE namespace=?", [
           namespace,
@@ -2134,7 +2148,7 @@ export class StateOwner {
         return { key, epoch, body: encoded };
       },
     );
-    return this.#db.transaction(() => {
+    return this.#transaction(() => {
       const now = this.#now();
       if (options.fence) this.#held(namespace, options.fence, now);
       const batch = options.appendEntries
@@ -2203,7 +2217,7 @@ export class StateOwner {
     this.#families.assertKey(namespace, floorKey);
     wellFormedText(prefix, "Prefix");
     if (!validateActor(actor).ok) invalid("Invalid actor");
-    return this.#db.transaction(() => {
+    return this.#transaction(() => {
       const now = this.#now();
       if (options.fence) this.#held(namespace, options.fence, now);
       const last =
@@ -2280,7 +2294,7 @@ export class StateOwner {
     keyValid(floorKey);
     this.#families.assertKey(namespace, floorKey);
     if (!validateActor(actor).ok) invalid("Invalid actor");
-    return this.#db.transaction(() => {
+    return this.#transaction(() => {
       const refuse = () =>
         new RestoreConsistencyFailure(
           "state_records",
@@ -2564,7 +2578,7 @@ export class StateOwner {
     for (const entry of accepted?.entries ?? [])
       this.#families.assertValue(namespace, entry.key, entry.value);
     const readSet = copyReadSet(accepted?.readSet) ?? [];
-    return this.#db.transaction(() => {
+    return this.#transaction(() => {
       const now = this.#now();
       const current = this.lease(namespace, subject);
       checkLeaseSubject(subject, "acquire", current);
@@ -2673,7 +2687,7 @@ export class StateOwner {
     options?: BatchOptions,
   ): LeaseRecord {
     const reads = copyReadSet(options?.readSet) ?? [];
-    return this.#db.transaction(() => {
+    return this.#transaction(() => {
       const now = this.#now();
       const current = this.#held(namespace, fence, now);
       this.#readSetHolds(namespace, undefined, undefined, reads);
@@ -2875,7 +2889,7 @@ export class StateOwner {
   /** Preserve lease counters and history, but never revive authority from a backup. */
   releaseRestoredLeases(pageSize: number = restorePageSize): number {
     const at = new Date(this.#now()).toISOString();
-    return this.#db.transaction(() => {
+    return this.#transaction(() => {
       const archived = this.#suspendCompactionTail();
       let releasedCount = 0;
       // Only body changes below, never the (namespace, subject) keyset, so paging stays exact.
