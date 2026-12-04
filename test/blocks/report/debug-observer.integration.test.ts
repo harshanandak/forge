@@ -764,9 +764,9 @@ test("forge-2366 reports on two projects preserve both snapshots across reopen",
   for (const [project, line] of [...projects].reverse()) {
     await f.withAssembly(
       async ({ cli }) => {
-        const summary = related + " from project " + line;
-        expect((await cli(["report", "create", summary])).exitCode).toBe(0);
-        const fingerprint = keyFor(summary);
+        const summary = related + " after reopening " + line;
+        const filed = await cli(["report", "create", summary]);
+        const fingerprint = String(ok(filed.envelope).fingerprint);
         expect(
           latest(await savedReport(f, fingerprint), fingerprint)?.value,
           `forge-2366 reopening project ${line} recovers its own stack`,
