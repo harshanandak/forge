@@ -129,6 +129,16 @@ export async function admitReceipt(
   // Prepare is synchronous; P0 is the server snapshot resolved before entering it.
   call.recheck();
   heldLease(owner, context, id, OP);
+  const accepted = replay(
+    db,
+    owner,
+    identity.requestId,
+    identity.fingerprint,
+  ) as TrackerItem | undefined;
+  if (accepted !== undefined) {
+    replayed(accepted);
+    return accepted;
+  }
   checkCloseRevision();
   if (checkedValue({ ...issue }, id).status === "closed")
     throw fail("INPUT_CONFLICT", "Issue is already closed");
