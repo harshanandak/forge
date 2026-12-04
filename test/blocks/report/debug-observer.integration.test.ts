@@ -204,6 +204,57 @@ test("R5 a related report recovers a sanitized provider stack across assembly re
   expect(JSON.stringify(before)).not.toContain(privateMessage);
 });
 
+test("R5 retries a transient snapshot read failure at the same revision", async () => {
+  using f = reportFixture();
+  const t = await tracker(f);
+  const issue = ["issue", "show", t.issue];
+  await f.withAssembly(
+    async ({ cli }) => {
+      await setLevel(cli, "debug");
+      expect((await fail(() => cli(issue))).exitCode).toBe(1);
+      expect((await cli(["report", "create", unrelated])).exitCode).toBe(0);
+    },
+    undefined,
+    t.root,
+  );
+  const url = new URL("core/state/index.js", sourceRoot);
+  const { StateOwner } = (await import(url.href)) as typeof State;
+  const getBounded = StateOwner.prototype.getBounded;
+  await f.withAssembly(
+    async ({ cli }) => {
+      let failed = false;
+      const read = spyOn(StateOwner.prototype, "getBounded").mockImplementation(
+        function (this: State.StateOwner, ...args) {
+          if (
+            !failed &&
+            args[0]?.[0] === "~builtin/forge-report-observations-v1"
+          ) {
+            failed = true;
+            throw new Error(privateMessage);
+          }
+          return getBounded.apply(this, args);
+        },
+      );
+      try {
+        expect(ok((await cli(issue)).envelope).title).toBe("Existing issue");
+        expect(
+          failed,
+          "R5 the snapshot read reached the injected failure",
+        ).toBe(true);
+        expect((await cli(["report", "create", related])).exitCode).toBe(0);
+      } finally {
+        read.mockRestore();
+      }
+    },
+    undefined,
+    t.root,
+  );
+  expect(
+    latest(await savedReport(f, key), key)?.value,
+    "R5 the next access restores the saved stack at the same revision",
+  ).toMatchObject({ stack: { op } });
+});
+
 test("R4 populated bounds and private markers survive the bundle and posting journey", async () => {
   using f = reportFixture();
   const t = await tracker(f);
@@ -372,6 +423,25 @@ test("R4 populated bounds and private markers survive the bundle and posting jou
           message: "Stored report bundle is invalid.",
         },
       });
+
+      const trimmedSummary = related + " after more reads";
+      const trimmedKey = keyFor(trimmedSummary);
+      expect((await fail(() => cli(issue), stack)).exitCode).toBe(1);
+      for (let index = 0; index < 49; index += 1)
+        expect((await cli(issue)).exitCode).toBe(0);
+      expect((await cli(["report", "create", trimmedSummary])).exitCode).toBe(
+        0,
+      );
+      const trimmed = record(
+        latest(await savedReport(f, trimmedKey), trimmedKey)?.value,
+      );
+      const retained = trimmed?.recent as { status: string }[];
+      expect(retained.length).toBeGreaterThan(0);
+      expect(retained.every((entry) => entry.status === "OK")).toBe(true);
+      expect(
+        trimmed,
+        "R4 a trimmed failure cannot leave its detached stack in the bundle",
+      ).toMatchObject({ stack: "unavailable", omitted: { stack: 0 } });
     },
     undefined,
     t.root,
@@ -455,6 +525,7 @@ test("R5 an uninspectable provider error contributes only the operation status",
           const error = new Error(privateMessage);
           Object.defineProperty(error, "stack", {
             get() {
+              Object.assign(error, { code: "E_STACK_INSPECTION" });
               throw new Error(inspectorFailure);
             },
           });
