@@ -474,3 +474,26 @@ test("learning_refusal_exits_1", async () => {
     error: { code: "MERGE_FILES_UNVERIFIABLE" },
   });
 }, 5_000);
+
+test("cloud_close_rechecks_saved_learning_before_skipping_update", async () => {
+  const saved = { ...initial, ...learned() };
+  const f = fixture({ issue: saved });
+  let current = saved;
+  const reply = await coordinateCloudClose(
+    {
+      ...f.deps,
+      show: () => Promise.resolve(current),
+      readFiles(pinned, source) {
+        current = { ...saved, expectedFiles: ["another.ts"], revision: 6 };
+        return f.deps.readFiles(pinned, source);
+      },
+    },
+    request,
+  );
+  expect(reply).toMatchObject({
+    ok: false,
+    error: { code: "REVISION_CONFLICT" },
+  });
+  expect(respond(reply).exitCode).toBe(4);
+  expect([f.updates, f.closes]).toEqual([[], []]);
+}, 5_000);
