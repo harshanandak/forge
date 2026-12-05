@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, readFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -67,10 +67,15 @@ export function copyRepoFiles(
   destination: string,
   root: string = repoRoot,
 ): void {
+  const directories = new Set<string>();
   for (const path of paths) {
     const target = join(destination, path);
-    mkdirSync(dirname(target), { recursive: true });
-    cpSync(join(root, path), target);
+    const directory = dirname(target);
+    if (!directories.has(directory)) {
+      mkdirSync(directory, { recursive: true });
+      directories.add(directory);
+    }
+    copyFileSync(join(root, path), target);
   }
 }
 
