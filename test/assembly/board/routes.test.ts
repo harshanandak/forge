@@ -111,3 +111,63 @@ test("a caller narrowed out of either channel permission cannot open the writer"
     });
   }
 }, 1000);
+
+test("Board 0.64.0 discovery, managed syncs, and removed message sync route match the reference contract", async () => {
+  const actor = { kind: "agent", id: "board" } as const;
+  const principal = forgePrincipal(actor);
+  const caller: BoardCaller = {
+    actor,
+    me: {
+      actor: principal,
+      principal,
+      kind: "agent",
+      handle: actor.id,
+      name: "Board",
+      avatar: null,
+      profile: null,
+      expiresAt: null,
+      can: {},
+    },
+    allows: () => true,
+  };
+  const route = boardRoutes(() => caller);
+  const call = (method: string, path: string) =>
+    route({
+      method,
+      target: path,
+      path,
+      origin: "http://127.0.0.1:1234",
+      headers: new Headers(),
+      body: new Uint8Array(),
+      signal: new AbortController().signal,
+    });
+  expect(await call("GET", "/")).toEqual({
+    status: 200,
+    body: {
+      version: "0.64.0",
+      team_id: null,
+      project_id: null,
+      sync: [],
+      url: "http://127.0.0.1:1234",
+      audience: "http://127.0.0.1:1234",
+    },
+  });
+  expect(await call("POST", "/messages/1/sync")).toMatchObject({
+    status: 404,
+    body: { error: { code: "not_found" } },
+  });
+  expect(await call("GET", "/messages/1/sync")).toMatchObject({
+    status: 501,
+    body: { error: { code: "not_implemented" } },
+  });
+  for (const [method, path] of [
+    ["GET", "/syncs"],
+    ["POST", "/syncs"],
+    ["POST", "/syncs/s1/remove"],
+  ] as const) {
+    expect(await call(method, path)).toMatchObject({
+      status: 501,
+      body: { error: { code: "no_managed_sync" } },
+    });
+  }
+}, 1000);

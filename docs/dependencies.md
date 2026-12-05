@@ -61,7 +61,7 @@ Each one gets an entry here and an adapter in the same pull request.
 ### @vercel/board
 
 - **Saves:** an independent Board protocol client for discovery conformance and SDK and CLI tests.
-- **Maintenance:** Vercel maintains the Board SDK. Forge pins 0.57.0 for the wire contract.
+- **Maintenance:** Vercel maintains the Board SDK. Forge pins 0.64.0 for the wire contract.
 - **Transitive packages:** direct dependencies are `@vercel/oidc`, `jose`, and `zod`; see `bun.lock` for their graph.
 - **Fit:** declares Node >=22.18. Installed by Bun for tests and absent from the runtime dependency graph.
 - **Licence:** Apache-2.0.
