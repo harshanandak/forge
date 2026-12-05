@@ -96,30 +96,31 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun install --frozen-lockfile --ignore-scripts
         working-directory: cloud
-      - if: env.TEST_FILES != ''
-        run: bun run build
-      - name: Run test attempts
+      - name: Focused macOS Git routing regression
+        run: bun test ./test/tools/test-shards.integration.test.ts -t 'the macOS integration build gets native Git ahead of the system shim'
+      - name: Verify real macOS Git selection and identity build
+        env:
+          SUITE: test:integration
+          SHARD: 2/3
+          NODE_VERSION: 24
         run: |
-          read -ra files <<< "$TEST_FILES"
-          node_flags=()
-          if [[ $TEST_NODE == 26 ]]; then node_flags+=(--node26); fi
-          failed=()
-          printf '| Attempt | Result | Duration |\n| --- | --- | --- |\n' >> "$GITHUB_STEP_SUMMARY"
-          for ((attempt=1; attempt<=TEST_REPEAT; attempt++)); do
-            printf '::group::Attempt %s of %s\n' "$attempt" "$TEST_REPEAT"
-            start=$SECONDS
-            result=Pass
-            if (( ${#files[@]} )); then
-              bun test --timeout 30000 "${files[@]/#/./}" || result=Fail
-            else
-              bun tools/ci/test-shards.ts test:unit 1/1 "${node_flags[@]}" || result=Fail
-              bun tools/ci/test-shards.ts test:integration 1/1 "${node_flags[@]}" || result=Fail
-            fi
-            printf '::endgroup::\n'
-            printf '| %s | %s | %ss |\n' "$attempt" "$result" "$((SECONDS - start))" >> "$GITHUB_STEP_SUMMARY"
-            if [[ $result == Fail ]]; then failed+=("$attempt"); fi
-          done
-          if (( ${#failed[@]} )); then
-            printf '::error::Failed test attempts: %s\n' "${failed[*]}"
-            exit 1
-          fi
+          bun -e '
+            import { parse } from "yaml";
+            const ci = parse(await Bun.file(".github/workflows/ci.yml").text());
+            console.log(ci.jobs["verify-main"].steps.find((step) => step.name === "Integration tests").run);
+          ' > "$RUNNER_TEMP/forge-source-step.sh"
+          bun() {
+            local actual expected
+            actual=$(command bun -e 'import { gitExecutable } from "./tools/git-executable.ts"; console.log(gitExecutable())')
+            expected=$(xcode-select --print-path)/usr/bin/git
+            printf 'Forge selected %s
+' "$actual"
+            [[ "$actual" == "$expected" ]] || return 1
+            command bun run build
+          }
+          source "$RUNNER_TEMP/forge-source-step.sh"
+          command bun -e '
+            const identity = await Bun.file("dist/build.json").json();
+            if (identity.commit !== process.env.GITHUB_SHA) throw Error(JSON.stringify(identity));
+            console.log(JSON.stringify(identity));
+          '
