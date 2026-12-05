@@ -928,8 +928,16 @@ export function createSqliteStore(
         const execute = <T>(body: () => T): T =>
           storeCall(() => {
             assertOpen();
-            if (active || options.readOnly) return body();
-            return transact(body);
+            if (active) return body();
+            if (!options.readOnly) return transact(body);
+            const exit = options.guard?.();
+            try {
+              const result = body();
+              exit?.verify?.();
+              return result;
+            } finally {
+              exit?.();
+            }
           });
         const value: StateImageStore = {
           exportImage(inspect) {

@@ -16,6 +16,7 @@ export interface AuthorityLock {
 }
 
 interface Hooks {
+  readonly scope?: "device-trust";
   readonly busyTimeout?: number;
   readonly step?: (
     name: "create" | "pin" | "begin" | "rollback" | "close" | "unpin",
@@ -37,6 +38,9 @@ interface Shared {
 }
 const paths = new Map<string, string>();
 const locks = new Map<string, Shared>();
+const deviceTrustLock = "trust.sqlite.lock";
+const deviceTrustBusy =
+  "Another Forge process is writing to the device trust store; try again.";
 let noWait = 0;
 let checking = 0;
 export const checkingAuthority = (): boolean => checking > 0;
@@ -53,35 +57,109 @@ export function withoutAuthorityBusyWait<T>(body: () => T): T {
 function refusal(message: string, retry: "safe" | "never" = "never") {
   return new ForgeFailure({ code: "UNAVAILABLE", retry, message });
 }
-const unsafe = () =>
-  refusal(
-    "The project write-authority lock is unsafe. Keep .forge/authority.lock at its original path.",
+
+function authorityPathIsSafe(
+  file: ReturnType<typeof authorityFile>,
+  filesystem?: FilesystemProbe,
+): boolean {
+  return (
+    (paths.get(file.key) ?? file.path) === file.path &&
+    classifyFilesystem({
+      path: dirname(file.path),
+      platform: process.platform,
+      ...probeFilesystem(file.probePath, filesystem),
+    }).risk !== "refuse"
   );
-const poisoned = () =>
-  refusal(
-    "The project write-authority lock could not be released. Restart Forge.",
+}
+
+function unsafeLock(scope: string, name: string) {
+  return refusal(
+    `The ${scope} write-authority lock is unsafe. Keep ${name} at its original path.`,
   );
-const contention =
-  "Another Forge process is changing this project's write authority; try again.";
+}
+
+export async function openDeviceTrustReadGuard(
+  root: string,
+): Promise<() => StoreGuardExit> {
+  const connect = await loadBinding();
+  const unsafe = () => unsafeLock("device trust", deviceTrustLock);
+  return () => {
+    try {
+      let file: ReturnType<typeof authorityFile>;
+      try {
+        file = authorityFile(root, deviceTrustLock);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return () => {};
+        throw error;
+      }
+      const identity = file.identity();
+      const shared = locks.get(file.path);
+      if (shared && (shared.poisoned || shared.identity !== identity))
+        throw unsafe();
+      if (!identity) return () => {};
+      if (!authorityPathIsSafe(file)) throw unsafe();
+      const pin = file.pin();
+      let db: Connection | undefined;
+      const matches = () => pin.matches(identity);
+      const verify = () => {
+        if (!matches()) throw unsafe();
+      };
+      const close = () => {
+        try {
+          db?.close();
+        } finally {
+          pin.close();
+        }
+      };
+      try {
+        verify();
+        db = connect(file.path, true);
+        if (
+          !begin(
+            db,
+            {},
+            matches,
+            unsafe,
+            deviceTrustBusy,
+            "BEGIN; PRAGMA schema_version",
+          )
+        )
+          throw unsafe();
+        verify();
+        if (!shared) locks.set(file.path, { identity, refs: 0, depth: 0 });
+        paths.set(file.key, file.path);
+        return Object.assign(close, { verify });
+      } catch (error) {
+        close();
+        throw error;
+      }
+    } catch (error) {
+      throw error instanceof ForgeFailure ? error : unsafe();
+    }
+  };
+}
 
 export async function openAuthorityLock(
   root: string,
   hooks: Hooks = {},
 ): Promise<AuthorityLock> {
+  const deviceTrust = hooks.scope === "device-trust";
+  const scope = deviceTrust ? "device trust" : "project";
+  const name = deviceTrust ? deviceTrustLock : ".forge/authority.lock";
+  const unsafe = () => unsafeLock(scope, name);
+  const poisoned = () =>
+    refusal(
+      `The ${scope} write-authority lock could not be released. Restart Forge.`,
+    );
+  const contention = deviceTrust
+    ? deviceTrustBusy
+    : "Another Forge process is changing this project's write authority; try again.";
   const connect = await loadBinding();
   try {
-    const file = authorityFile(root);
+    const file = authorityFile(root, name);
     const { path, key } = file;
     const parent = dirname(path);
-    if (
-      (paths.get(key) ?? path) !== path ||
-      classifyFilesystem({
-        path: parent,
-        platform: process.platform,
-        ...probeFilesystem(file.probePath, hooks.filesystem),
-      }).risk === "refuse"
-    )
-      throw unsafe();
+    if (!authorityPathIsSafe(file, hooks.filesystem)) throw unsafe();
     const previous = locks.get(path);
     if (previous?.poisoned) throw poisoned();
     if (!file.identity() && !previous) {
@@ -130,7 +208,7 @@ export async function openAuthorityLock(
         if (!retainedPin) hooks.step?.("pin");
         verify();
         db = connect(path, false);
-        db.exec("PRAGMA journal_mode=MEMORY");
+        if (!deviceTrust) db.exec("PRAGMA journal_mode=MEMORY");
         verify();
         return (shared.db = db);
       } catch (error) {
@@ -168,7 +246,16 @@ export async function openAuthorityLock(
               if (shared.pin) verify();
               if (!shared.db) db = openConnection();
             }
-            if (begin(db, hooks, matches)) {
+            if (
+              begin(
+                db,
+                hooks,
+                matches,
+                unsafe,
+                contention,
+                deviceTrust ? "BEGIN EXCLUSIVE" : "BEGIN IMMEDIATE",
+              )
+            ) {
               if (matches()) break;
               rollback();
             } else {
@@ -220,10 +307,17 @@ export async function openAuthorityLock(
   }
 }
 
-function begin(db: Connection, hooks: Hooks, matches: () => boolean): boolean {
+function begin(
+  db: Connection,
+  hooks: Hooks,
+  matches: () => boolean,
+  unsafe: () => ForgeFailure,
+  contention: string,
+  statement: string,
+): boolean {
   try {
     db.exec(`PRAGMA busy_timeout=${noWait ? 0 : (hooks.busyTimeout ?? 5000)}`);
-    db.exec("BEGIN IMMEDIATE");
+    db.exec(statement);
     return true;
   } catch (cause) {
     const error = cause as {

@@ -421,7 +421,7 @@ async function assemble(
     ...options.providers,
     deviceRoot,
   });
-  const trustState = new LocalState(join(deviceRoot, "trust.sqlite"));
+  const trustState = LocalState.deviceTrust(deviceRoot);
   // Every git worktree of one repository shares one store; config and files stay at `root`.
   const stateRoot = await projectStateRoot(root, options.providers);
   const scopeRoot = await checkoutScopeRoot(root, options.providers);
@@ -455,10 +455,11 @@ async function assemble(
     );
   const projectState = createProjectState(deviceState);
   let trustActor: Actor | undefined;
+  const readTrust = (digest: string) =>
+    trustRecord(trustState.currentReader?.get(TRUST_NAMESPACE, digest)?.value);
   const trust = new TrustStore(
     {
-      get: (digest) =>
-        trustRecord(trustState.current?.get(TRUST_NAMESPACE, digest)?.value),
+      get: readTrust,
       set(digest, record) {
         const owner = trustState.current;
         if (!owner || !trustActor)
@@ -2513,10 +2514,7 @@ async function assemble(
                 ? { digest, admitted: true }
                 : {
                     digest,
-                    effects:
-                      trustRecord(
-                        trustState.current?.get(TRUST_NAMESPACE, digest)?.value,
-                      )?.effects ?? [],
+                    effects: readTrust(digest)?.effects ?? [],
                   },
             );
           }
