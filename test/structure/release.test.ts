@@ -45,6 +45,20 @@ function workflow() {
   };
 }
 
+function journeySetupAction() {
+  return parse(
+    readFileSync(
+      new URL(
+        "../../.github/actions/journey-setup/action.yml",
+        import.meta.url,
+      ),
+      "utf8",
+    ),
+  ) as {
+    runs: { using: string; steps: Job["steps"] };
+  };
+}
+
 function noLoaders(value: unknown): void {
   if (!value || typeof value !== "object") return;
   for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
@@ -110,7 +124,6 @@ function requiredReadback(w: ReturnType<typeof workflow>) {
         mode: "release",
         version: version.VERSION,
         "release-run-id": "${{ inputs.run_id }}",
-        "device-root": "${{ runner.temp }}/release-forge",
         "ecosystem-tools": "${{ runner.temp }}/fixture-tools",
         "python-packages": "${{ runner.temp }}/fixture-python",
       },
@@ -121,7 +134,7 @@ function requiredReadback(w: ReturnType<typeof workflow>) {
   );
   assert.deepEqual(journey, {
     name: "Required registry journeys",
-    run: 'node tools/release/journeys.mjs "$GITHUB_WORKSPACE" "$RUNNER_TEMP/npm-smoke" "$TARBALL"',
+    run: 'node tools/release/journeys.mjs "$GITHUB_WORKSPACE" "$FORGE_RELEASE_READBACK_ROOT/npm-smoke" "$TARBALL"',
   });
   const runs = w.jobs.readback!.steps.map((s) => s.run ?? "").join("\n");
   assert.match(runs, /attempt < 12; attempt\+\+/);
@@ -176,17 +189,7 @@ test("release actions are immutable and no npm token is configured", () => {
       if (step.uses) expect(step.uses).toMatch(/@[a-f0-9]{40}$/);
     }
   }
-  const action = parse(
-    readFileSync(
-      new URL(
-        "../../.github/actions/journey-setup/action.yml",
-        import.meta.url,
-      ),
-      "utf8",
-    ),
-  ) as {
-    runs: { using: string; steps: Job["steps"] };
-  };
+  const action = journeySetupAction();
   noLoaders(action);
   expect(action.runs.using).toBe("composite");
   expect(JSON.stringify(action)).not.toMatch(/NODE_AUTH_TOKEN|secrets\.NPM/);
@@ -194,7 +197,7 @@ test("release actions are immutable and no npm token is configured", () => {
     if (step.uses) expect(step.uses).toMatch(/@[a-f0-9]{40}$/);
 }, 1000);
 
-test("cold installs use runner-scoped caches and the shared setup supplies the isolated store", () => {
+test("cold installs use runner-scoped caches and a private Windows consumer root", () => {
   const job = workflow().jobs.readback;
   expect(job?.env).toBeUndefined();
   const cold = job?.steps.find((step) => step.run?.includes("npx --yes"));
@@ -204,8 +207,21 @@ test("cold installs use runner-scoped caches and the shared setup supplies the i
     npm_config_cache: "${{ runner.temp }}/release-npm-cache",
     BUN_INSTALL_CACHE_DIR: "${{ runner.temp }}/release-bun-cache",
   });
-  const setup = job?.steps.find((step) => step.uses === journeySetup);
-  expect(setup?.with?.["device-root"]).toBe("${{ runner.temp }}/release-forge");
+  const setup = journeySetupAction().runs.steps.find((step) =>
+    step.run?.includes("FORGE_RELEASE_READBACK_ROOT="),
+  );
+  expect(setup?.run).toContain('readback_root="$RUNNER_TEMP"');
+  expect(setup?.run).toContain(
+    'if [[ "$RUNNER_OS" == Windows ]]; then\n  [[ -n "$USERPROFILE" ]]\n  readback_root="$(cygpath -am "$USERPROFILE")/forge-release"',
+  );
+  expect(setup?.run).toContain(
+    '"FORGE_DEVICE_ROOT=$readback_root/release-forge"',
+  );
+  for (const consumer of ["npm-smoke", "bun-smoke"])
+    expect(cold?.run).toContain(
+      `cd "$FORGE_RELEASE_READBACK_ROOT/${consumer}"`,
+    );
+  expect(cold?.run).not.toMatch(/\$RUNNER_TEMP\/(npm|bun)-smoke/);
 }, 1000);
 
 test("promotion derives the channel and verifies tags around the write", () => {
