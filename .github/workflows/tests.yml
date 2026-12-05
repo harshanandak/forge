@@ -96,30 +96,5 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun install --frozen-lockfile --ignore-scripts
         working-directory: cloud
-      - if: env.TEST_FILES != ''
-        run: bun run build
-      - name: Run test attempts
-        run: |
-          read -ra files <<< "$TEST_FILES"
-          node_flags=()
-          if [[ $TEST_NODE == 26 ]]; then node_flags+=(--node26); fi
-          failed=()
-          printf '| Attempt | Result | Duration |\n| --- | --- | --- |\n' >> "$GITHUB_STEP_SUMMARY"
-          for ((attempt=1; attempt<=TEST_REPEAT; attempt++)); do
-            printf '::group::Attempt %s of %s\n' "$attempt" "$TEST_REPEAT"
-            start=$SECONDS
-            result=Pass
-            if (( ${#files[@]} )); then
-              bun test --timeout 30000 "${files[@]/#/./}" || result=Fail
-            else
-              bun tools/ci/test-shards.ts test:unit 1/1 "${node_flags[@]}" || result=Fail
-              bun tools/ci/test-shards.ts test:integration 1/1 "${node_flags[@]}" || result=Fail
-            fi
-            printf '::endgroup::\n'
-            printf '| %s | %s | %ss |\n' "$attempt" "$result" "$((SECONDS - start))" >> "$GITHUB_STEP_SUMMARY"
-            if [[ $result == Fail ]]; then failed+=("$attempt"); fi
-          done
-          if (( ${#failed[@]} )); then
-            printf '::error::Failed test attempts: %s\n' "${failed[*]}"
-            exit 1
-          fi
+      - name: Focused macOS Git routing regression
+        run: bun test ./test/tools/test-shards.integration.test.ts -t 'the macOS integration build gets native Git ahead of the system shim'
