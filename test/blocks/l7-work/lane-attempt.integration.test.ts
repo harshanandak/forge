@@ -1,7 +1,15 @@
 import { acceptanceTable, noTableProblem } from "./lane-brief-fixture.ts";
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  expect,
+  test,
+} from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -12,6 +20,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { laneCommands } from "./lane-repository-fixture.ts";
 
 type Lane = {
   issue: string;
@@ -26,9 +35,8 @@ type Reply = {
 };
 const bin = resolve(import.meta.dirname, "../../../dist/bin/forge.js");
 const brief = ".worktrees/briefs/lane.md";
-let root: string,
-  repo: string,
-  sequence = 0;
+let root: string, repo: string, template: string, id: string;
+let commands: Awaited<ReturnType<typeof laneCommands>>;
 function git(args: string[], cwd = repo) {
   const r = spawnSync("git", args, {
     cwd,
@@ -42,7 +50,7 @@ function git(args: string[], cwd = repo) {
 function call(
   op: string,
   input: object = {},
-  session = "A",
+  session = "coordinator",
 ): Reply & { exit: number } {
   const r = spawnSync(
     "node",
@@ -56,6 +64,7 @@ function call(
         ...process.env,
         FORGE_DEVICE_ROOT: join(root, "device"),
         FORGE_SESSION: session,
+        FORGE_DEVICE_ID: "lane-fixture",
       },
     },
   );
@@ -64,7 +73,7 @@ function call(
     exit: number;
   };
 }
-function good(op: string, input: object = {}, session = "A") {
+function good(op: string, input: object = {}, session = "coordinator") {
   const r = call(op, input, session);
   expect(r.ok, JSON.stringify(r)).toBe(true);
   return r.result;
@@ -80,16 +89,6 @@ function cap(max: number) {
     expectRevision: good("config.show").revision,
     patch: [{ op: "set", path: "/blocks/work/config/lanes", value: { max } }],
   });
-}
-function team() {
-  cap(50);
-  const id = String(
-    good("issue.create", { title: `Attempts ${++sequence}` }).id,
-  );
-  good("issue.claim", { id });
-  good("attempt.slots", { id, count: 2 });
-  for (const session of ["B", "C"]) good("attempt.reserve", { id }, session);
-  return id;
 }
 const args = (id: string, n: number, extra = {}) => ({
   id,
@@ -118,6 +117,7 @@ function refused(code: string, input: object, session = "B") {
 }
 beforeAll(() => {
   root = realpathSync(mkdtempSync(join(tmpdir(), "forge-attempt-lanes-")));
+  template = root;
   repo = join(root, "project");
   const origin = join(root, "origin.git");
   git(["init", "--bare", "--initial-branch=main", origin], root);
@@ -129,10 +129,11 @@ beforeAll(() => {
   git(["commit", "-m", "base"]);
   git(["push", "origin", "main"]);
   git(["remote", "set-head", "origin", "main"]);
+  git(["remote", "set-url", "origin", "../origin.git"]);
   mkdirSync(join(repo, ".forge"));
   writeFileSync(
     join(repo, ".forge/config.yaml"),
-    "schemaVersion: forge.config/1\nblocks:\n  work:\n    source: { builtin: forge/work }\n    bind: { state: core }\n    config: { idPrefix: sample }\n",
+    "schemaVersion: forge.config/1\nblocks:\n  work:\n    source: { builtin: forge/work }\n    bind: { state: core }\n    config: { idPrefix: sample, lanes: { max: 50 } }\n",
   );
   mkdirSync(join(repo, ".worktrees/briefs"), { recursive: true });
   writeFileSync(
@@ -150,10 +151,24 @@ beforeAll(() => {
     readFileSync(join(repo, brief)),
   );
 }, 30000);
-afterAll(() => rmSync(root, { recursive: true, force: true }), 30000);
+afterAll(() => rmSync(template, { recursive: true, force: true }), 30000);
+beforeEach(async () => {
+  root = realpathSync(mkdtempSync(join(tmpdir(), "forge-attempt-lanes-")));
+  cpSync(template, root, { recursive: true });
+  repo = join(root, "project");
+  commands = await laneCommands(root, repo);
+  id = String((await commands.good("issue.create", { title: "Attempts" })).id);
+  await commands.good("issue.claim", { id });
+  await commands.good("attempt.slots", { id, count: 2 });
+  for (const session of ["B", "C"])
+    await commands.good("attempt.reserve", { id }, session);
+}, 30000);
+afterEach(() => {
+  const clean = () => rmSync(root, { recursive: true, force: true });
+  return Promise.resolve(commands?.dispose()).finally(clean);
+}, 30000);
 
 test("a prefix alias cannot adopt an attempt checkout as a legacy lane", () => {
-  const id = team();
   good("lane.attempt", args(id, 1), "B");
   const config = join(repo, ".forge/config.yaml"),
     previous = readFileSync(config, "utf8");
@@ -177,7 +192,6 @@ test("a prefix alias cannot adopt an attempt checkout as a legacy lane", () => {
 }, 30000);
 
 test("attempt holders create separate lanes and retry once", () => {
-  const id = team();
   const before = existsSync(join(repo, ".git/forge-lanes.json"))
     ? registry().length
     : 0;
@@ -201,7 +215,6 @@ test("attempt holders create separate lanes and retry once", () => {
 }, 30000);
 
 test("attempt lanes count against the shared cap and refuse conflicting reruns", () => {
-  const id = team();
   good("lane.attempt", args(id, 1), "B");
   good("lane.attempt", args(id, 2), "C");
   cap(registry().length);
@@ -218,31 +231,30 @@ test("attempt lanes count against the shared cap and refuse conflicting reruns",
 }, 30000);
 
 test("attempt authority refusals create no branch, worktree or registry row", async () => {
-  const id = team();
+  const { good: setup } = commands;
   refused("LEASE_NOT_HELD", args(id, 2));
   refused("NOT_FOUND", args(id, 99));
-  good("attempt.release", { id, attempt: "attempt-1" }, "B");
+  await setup("attempt.release", { id, attempt: "attempt-1" }, "B");
   refused("LEASE_NOT_HELD", args(id, 1));
-  const reserved = good("attempt.reserve", { id, ttlSeconds: 1 }, "B");
+  const reserved = await setup("attempt.reserve", { id, ttlSeconds: 1 }, "B");
   await Bun.sleep(1100);
   refused("LEASE_EXPIRED", { ...args(id, 3), attempt: reserved.id });
   for (const n of [1, 2, 3, 99]) expect(existsSync(path(id, n))).toBe(false);
-  good(
+  await setup(
     "attempt.evidence",
     { id, attempt: "attempt-2", sha: git(["rev-parse", "HEAD"]) },
     "C",
   );
-  good("attempt.select", {
+  await setup("attempt.select", {
     id,
     attempt: "attempt-2",
     reason: "Fixture selection",
   });
-  good("issue.close", { id, withoutReceipt: "Fixture closed" });
+  await setup("issue.close", { id, withoutReceipt: "Fixture closed" });
   refused("INPUT_CONFLICT", args(id, 2), "C");
 }, 30000);
 
 test("selection preserves competing branches, worktrees and lane rows", () => {
-  const id = team();
   good("lane.attempt", args(id, 2), "C");
   for (const [index, session] of ["B", "C"].entries()) {
     good(
@@ -258,7 +270,6 @@ test("selection preserves competing branches, worktrees and lane rows", () => {
 }, 30000);
 
 test("a failed registry write preserves work and retries adopt only their own checkout", () => {
-  const id = team();
   const other = good("lane.attempt", args(id, 2), "C");
   const before = registry();
   const lock = join(repo, ".git/forge-lanes.json.lock");
@@ -282,32 +293,30 @@ test("a failed registry write preserves work and retries adopt only their own ch
 }, 30000);
 
 test("adoption refuses a checkout owned by a different branch", () => {
-  const id = team();
   git(["worktree", "add", "-b", "feat/foreign", path(id, 1), "HEAD"]);
   refused("INPUT_CONFLICT", args(id, 1));
   expect(branchAt(path(id, 1))).toBe("feat/foreign");
 }, 30000);
 
-test("legacy show, start, close and release preserve both attempt lanes and status rows", () => {
-  const id = team();
-  good("lane.attempt", args(id, 1), "B");
-  expect(call("lane.show", { id }).error?.code).toBe("NOT_FOUND");
+test("legacy show, start, close and release preserve both attempt lanes and status rows", async () => {
+  await commands.good("lane.attempt", args(id, 1), "B");
+  const missing = await commands.call("lane.show", { id });
+  expect(missing.error?.code).toBe("NOT_FOUND");
   const input = { id, branch: `feat/${id}-legacy`, brief };
   const legacy = good("lane.start", input);
   expect(realpathSync(String(legacy.worktree))).toBe(
     realpathSync(join(repo, ".worktrees", id)),
   );
-  expect(good("lane.show", { id })).toMatchObject(legacy);
-  expect(good("lane.start", input)).toEqual(legacy);
-  const status = () =>
-    good("lane.status").lanes as { id: string; attempt?: string }[];
-  const previous = status().find(
+  expect(await commands.good("lane.show", { id })).toMatchObject(legacy);
+  expect(await commands.good("lane.start", input)).toEqual(legacy);
+  type StatusRow = { id: string; attempt?: string };
+  const status = async () =>
+    (await commands.good("lane.status")).lanes as StatusRow[];
+  const previous = (await status()).find(
     (row) => row.id === id && row.attempt === undefined,
   );
-  good("lane.attempt", args(id, 2), "C");
-  const rows = (
-    good("lane.status").lanes as { id: string; attempt?: string }[]
-  ).filter((row) => row.id === id);
+  await commands.good("lane.attempt", args(id, 2), "C");
+  const rows = (await status()).filter((row) => row.id === id);
   expect(
     rows
       .filter((row) => row.attempt)
@@ -328,7 +337,7 @@ test("legacy show, start, close and release preserve both attempt lanes and stat
 
 test("legacy release preserves both attempt lanes after a hand close", () => {
   // A hand-closed legacy lane can be released without touching attempt lanes.
-  const next = team();
+  const next = id;
   for (const [n, session] of ["B", "C"].entries())
     good("lane.attempt", args(next, n + 1), session);
   const release = good("lane.start", {
@@ -356,8 +365,7 @@ test("legacy release preserves both attempt lanes after a hand close", () => {
 }, 30000);
 
 test("attempt lane rejects a no-table brief without creating anything", () => {
-  const id = team(),
-    file = ".worktrees/briefs/no-table.md";
+  const file = ".worktrees/briefs/no-table.md";
   writeFileSync(
     join(repo, file),
     readFileSync(join(repo, brief), "utf8").replaceAll(
