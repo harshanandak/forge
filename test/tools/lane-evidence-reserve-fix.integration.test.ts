@@ -8,12 +8,16 @@ import {
 import type { Run } from "./lane-evidence-consumer-driver.ts";
 
 setDefaultTimeout(60_000);
-const { setup, cleanTests, cleanTemplates } = evidenceConsumerFixture();
+const { setup, setupSeeded, cleanTests, cleanTemplates } =
+  evidenceConsumerFixture();
 afterEach(cleanTests);
 afterAll(cleanTemplates);
 
 function setupFix(budgets?: object) {
-  const f = setup(budgets);
+  return fixFixture(setup(budgets));
+}
+
+function fixFixture(f: ReturnType<typeof setup>) {
   const run = (fault = "", step: object = {}) =>
     f.run(fault, "pass", {
       context: f.context,
@@ -43,8 +47,14 @@ const fixRecord = (revision: number, reservation = 1) => ({
 });
 
 test("reserve-fix settles two explicit rounds and charges each one once", async () => {
-  const f = setupFix({ calls: 2, ciFixRounds: 2, reviewRounds: 1 });
+  const started = performance.now();
+  const f = fixFixture(
+    await setupSeeded({ calls: 2, ciFixRounds: 2, reviewRounds: 1 }),
+  );
+  const setupMs = performance.now() - started;
+  const probeStarted = performance.now();
   const probe = await f.run("probe", { argv: ["invalid"] });
+  const probeMs = performance.now() - probeStarted;
   expect(probe.data("launch")).toEqual([undefined]);
   for (const event of ["git", "issue.show", "identity", "brief"])
     expect(probe.data(event)).toEqual([]);
@@ -53,9 +63,13 @@ test("reserve-fix settles two explicit rounds and charges each one once", async 
   const { issue: id, ...binding } = f.context;
   const { head } = binding;
   const status = "fix-reserved";
+  let consumerMs = 0;
+  let readbackMs = 0;
   for (const reservation of [1, 2]) {
     const revision = reservation * 2;
+    const consumerStarted = performance.now();
     const out = await f.run();
+    consumerMs += performance.now() - consumerStarted;
     expect(out.result).toEqual({ status, pr, head, reservation, revision });
     expect(out.exit).toBe(0);
     expect(out.data("identity")).toHaveLength(4);
@@ -78,8 +92,19 @@ test("reserve-fix settles two explicit rounds and charges each one once", async 
         reservation,
       },
     ]);
-    expect(f.show().evidence).toMatchObject(fixRecord(revision, reservation));
+    const readbackStarted = performance.now();
+    const lane = await f.read();
+    readbackMs += performance.now() - readbackStarted;
+    expect(lane.evidence).toMatchObject(fixRecord(revision, reservation));
   }
+  console.log(
+    "Reserve-fix timing (ms)",
+    Object.fromEntries(
+      Object.entries({ setupMs, probeMs, consumerMs, readbackMs }).map(
+        ([phase, ms]) => [phase, Math.round(ms)],
+      ),
+    ),
+  );
 });
 
 test.each([

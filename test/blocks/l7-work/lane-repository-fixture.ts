@@ -132,6 +132,7 @@ export function laneRepository(
     max?: number;
     base?: string;
     checkExit?: number;
+    configure?: (config: string) => string;
   } = {},
 ) {
   const origin = join(root, "origin.git"),
@@ -151,18 +152,21 @@ export function laneRepository(
   );
   writeFileSync(join(repo, "tracked"), "base\n");
   if (options.ignore) writeFileSync(join(repo, ".gitignore"), options.ignore);
-  laneGit(["add", "."], repo);
+  if (!options.configure) laneGit(["add", "."], repo);
+  mkdirSync(join(repo, ".forge"));
+  const config =
+    `schemaVersion: forge.config/1\nblocks:\n  work:\n    source: { builtin: forge/work }\n    bind: { state: core }\n    config: { idPrefix: sample, lanes: ${JSON.stringify({ max: options.max ?? 3, base: options.base })} }\n` +
+    (options.checkExit === undefined
+      ? ""
+      : `  check:\n    source: { builtin: forge/check }\n    bind: { state: core }\n    config: { commands: { acceptance: { argv: ["node", "-e", "process.exit(${options.checkExit})"] } } }\n`);
+  writeFileSync(
+    join(repo, ".forge/config.yaml"),
+    options.configure?.(config) ?? config,
+  );
+  if (options.configure) laneGit(["add", "."], repo);
   laneGit(["commit", "-m", "base"], repo);
   laneGit(["push", "origin", "main"], repo);
   laneGit(["remote", "set-head", "origin", "main"], repo);
-  mkdirSync(join(repo, ".forge"));
-  writeFileSync(
-    join(repo, ".forge/config.yaml"),
-    `schemaVersion: forge.config/1\nblocks:\n  work:\n    source: { builtin: forge/work }\n    bind: { state: core }\n    config: { idPrefix: sample, lanes: ${JSON.stringify({ max: options.max ?? 3, base: options.base })} }\n` +
-      (options.checkExit === undefined
-        ? ""
-        : `  check:\n    source: { builtin: forge/check }\n    bind: { state: core }\n    config: { commands: { acceptance: { argv: ["node", "-e", "process.exit(${options.checkExit})"] } } }\n`),
-  );
   mkdirSync(join(repo, ".worktrees/briefs"), { recursive: true });
   writeFileSync(join(repo, brief), laneBrief);
   mkdirSync(join(root, "bin"));
@@ -183,7 +187,11 @@ export function pullFiles(root: string) {
   );
 }
 
-export async function laneCommands(root: string, repo: string) {
+export async function laneCommands(
+  root: string,
+  repo: string,
+  device?: string,
+) {
   const { createAssembly, localContext } = (await import(
     built("assembly/index")
   )) as typeof import("../../../src/assembly/index.ts");
@@ -191,7 +199,11 @@ export async function laneCommands(root: string, repo: string) {
     built("surface/cli")
   )) as typeof import("../../../src/surface/cli.ts");
   const deviceRoot = join(root, "device");
-  const env = { PATH: "", ...process.env };
+  const env = {
+    PATH: "",
+    ...process.env,
+    ...(device && { FORGE_DEVICE_ID: device }),
+  };
   env.PATH = [join(root, "bin"), process.env.PATH ?? process.env.Path].join(
     delimiter,
   );
@@ -223,7 +235,11 @@ export async function laneCommands(root: string, repo: string) {
       caller: "human",
       context: {
         ...context,
-        session: { ...context.session, id: session, device: "lane-fixture" },
+        session: {
+          ...context.session,
+          id: session,
+          device: device ?? "lane-fixture",
+        },
       },
     });
     controller.signal.throwIfAborted();

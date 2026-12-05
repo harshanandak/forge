@@ -44,6 +44,7 @@ type Audit = {
 };
 
 let template: string | undefined;
+const baseRemote = "https://github.com/alice/app.git";
 // The shared starting clone: one commit by alice, origin set, accounts block configured.
 function baseClone() {
   if (template) return template;
@@ -75,7 +76,7 @@ function baseClone() {
     expect(out.status, out.stderr).toBe(0);
   };
   git("init", "-b", "main");
-  git("remote", "add", "origin", "https://github.com/alice/app.git");
+  git("remote", "add", "origin", baseRemote);
   git(
     "-c",
     "user.name=Alice",
@@ -270,9 +271,18 @@ stderr: ${out.stderr}`,
       .split("\n")
       .map((line) => JSON.parse(line) as Audit);
   // Every test gets its own fresh copy of one clone built once per file: five git starts each otherwise.
-  function clone(name: string) {
+  function clone(name: string, remote?: string) {
     const path = join(root, name);
     cpSync(baseClone(), path, { recursive: true });
+    if (remote) {
+      const file = join(path, ".git/config");
+      const config = readFileSync(file, "utf8");
+      expect(config).toContain(`url = ${baseRemote}`);
+      writeFileSync(
+        file,
+        config.replace(`url = ${baseRemote}`, `url = ${remote}`),
+      );
+    }
     return path;
   }
   function emptyClone(name: string, remote: string) {
@@ -479,14 +489,7 @@ test("installed accounts: one approval catches wrong authors and binds every clo
     });
     // Check fails closed whenever it cannot examine every commit or trust the include.
     function boundClone(name: string) {
-      const path = clone(name);
-      git(
-        path,
-        "remote",
-        "set-url",
-        "origin",
-        `https://github.com/alice/${name}.git`,
-      );
+      const path = clone(name, `https://github.com/alice/${name}.git`);
       expect(cli(path, "use", { login: "alice", approval }).ok).toBe(true);
       return path;
     }

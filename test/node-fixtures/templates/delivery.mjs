@@ -19,6 +19,7 @@ import { join } from "node:path";
 
 const installed = process.argv[2];
 const bin = join(installed, "dist/bin/forge.js");
+const gitSeed = join(process.cwd(), "git-seed");
 assert.equal(process.versions.bun, undefined);
 
 function hookPath(command) {
@@ -53,30 +54,34 @@ function project(files) {
       ].includes(name.toUpperCase())
     )
       delete env[name];
-  // check runs against a clean clone of the committed tree
-  for (const args of [
-    ["init", "-q"],
-    ["add", "--all"],
-    [
-      "-c",
-      "user.name=Fixture",
-      "-c",
-      "user.email=fixture@example.invalid",
-      "commit",
-      "-qm",
-      "fixture",
-      "--allow-empty",
-    ],
-  ]) {
-    const git = spawnSync("git", args, {
+  function git(args) {
+    const result = spawnSync("git", args, {
       cwd: root,
       env,
       encoding: "utf8",
       windowsHide: true,
       timeout: 10000,
     });
-    assert.equal(git.status, 0, git.stderr);
+    assert.equal(result.status, 0, result.stderr);
   }
+  const gitDirectory = join(root, ".git");
+  if (existsSync(gitSeed)) {
+    cpSync(gitSeed, gitDirectory, { recursive: true });
+  } else {
+    git(["init", "-q"]);
+    cpSync(gitDirectory, gitSeed, { recursive: true });
+  }
+  if (Object.keys(files).length > 0) git(["add", "--all"]);
+  git([
+    "-c",
+    "user.name=Fixture",
+    "-c",
+    "user.email=fixture@example.invalid",
+    "commit",
+    "-qm",
+    "fixture",
+    "--allow-empty",
+  ]);
   const cli = (...args) => cliRaw(...args);
   const cliRaw = (args, expected = 0, detect = {}) => {
     const result = spawnSync(process.execPath, [bin, ...args], {

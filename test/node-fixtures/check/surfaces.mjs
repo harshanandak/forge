@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import {
+  cpSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   realpathSync,
@@ -394,7 +396,11 @@ async function review() {
 }
 try {
   mkdirSync(root);
-  git(["init", "-q"]);
+  const gitDirectory = join(root, ".git");
+  const gitSeed = noHeadOnly ? undefined : process.env.CHECK_GIT_SEED;
+  const seeded = gitSeed !== undefined && existsSync(gitSeed);
+  if (seeded) cpSync(gitSeed, gitDirectory, { recursive: true });
+  else git(["init", "-q"]);
   writeFileSync(join(root, "input.txt"), "exact input\n");
   writeFileSync(
     join(root, "command.mjs"),
@@ -434,16 +440,19 @@ try {
     );
     console.log("PASS fresh git init gives a first-commit command");
   }
-  git(["add", "input.txt", "command.mjs"]);
-  git([
-    "-c",
-    "user.name=Fixture",
-    "-c",
-    "user.email=fixture@example.invalid",
-    "commit",
-    "-qm",
-    "fixture",
-  ]);
+  if (!seeded) {
+    git(["add", "input.txt", "command.mjs"]);
+    git([
+      "-c",
+      "user.name=Fixture",
+      "-c",
+      "user.email=fixture@example.invalid",
+      "commit",
+      "-qm",
+      "fixture",
+    ]);
+    if (gitSeed) cpSync(gitDirectory, gitSeed, { recursive: true });
+  }
   if (reviewScenario === undefined)
     assert.deepEqual(
       cli(["check", "list"]).result.commands,
