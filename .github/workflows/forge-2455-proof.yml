@@ -33,7 +33,6 @@ jobs:
           mode: release
           version: "0.0.13"
           release-run-id: "47508965379"
-          device-root: ${{ runner.temp }}/release-forge
           ecosystem-tools: ${{ runner.temp }}/fixture-tools
           python-packages: ${{ runner.temp }}/fixture-python
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
@@ -42,12 +41,12 @@ jobs:
       - name: Install published npm package
         shell: bash
         run: |
-          mkdir -p "$RUNNER_TEMP/npm-smoke"
-          cd "$RUNNER_TEMP/npm-smoke"
+          mkdir -p "$FORGE_RELEASE_READBACK_ROOT/npm-smoke"
+          cd "$FORGE_RELEASE_READBACK_ROOT/npm-smoke"
           npm init -y
           npm install --ignore-scripts "forge-workflow@$VERSION"
       - name: Installed stock provider journey
         shell: bash
         run: |
-          FORGE_PACKED_CONSUMER="$(cygpath -am "$RUNNER_TEMP/npm-smoke")" \
+          FORGE_PACKED_CONSUMER="$(cygpath -am "$FORGE_RELEASE_READBACK_ROOT/npm-smoke")" \
             bun test test/assembly/providers/packed.integration.test.ts

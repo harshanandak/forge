@@ -114,7 +114,6 @@ jobs:
           mode: release
           version: ${{ needs.verify.outputs.version }}
           release-run-id: ${{ inputs.run_id }}
-          device-root: ${{ runner.temp }}/release-forge
           ecosystem-tools: ${{ runner.temp }}/fixture-tools
           python-packages: ${{ runner.temp }}/fixture-python
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
@@ -175,22 +174,22 @@ jobs:
           npm_config_cache: ${{ runner.temp }}/release-npm-cache
           BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/release-bun-cache
         run: |
-          mkdir -p "$RUNNER_TEMP/npm-smoke" "$RUNNER_TEMP/bun-smoke"
-          cd "$RUNNER_TEMP/npm-smoke"
+          mkdir -p "$FORGE_RELEASE_READBACK_ROOT/npm-smoke" "$FORGE_RELEASE_READBACK_ROOT/bun-smoke"
+          cd "$FORGE_RELEASE_READBACK_ROOT/npm-smoke"
           npm init -y
           npm install --ignore-scripts "forge-workflow@$VERSION"
           npm audit signatures --json --include-attestations > audit.json
           node "$GITHUB_WORKSPACE/tools/release/readback.mjs" node_modules/forge-workflow/dist/bin/forge.js audit.json package-lock.json
           npx --yes "forge-workflow@$VERSION" --version
           npx --yes "forge-workflow@$VERSION" help
-          cd "$RUNNER_TEMP/bun-smoke"
+          cd "$FORGE_RELEASE_READBACK_ROOT/bun-smoke"
           bun init -y
           bun add --ignore-scripts "forge-workflow@$VERSION"
-          node "$GITHUB_WORKSPACE/tools/release/readback.mjs" node_modules/forge-workflow/dist/bin/forge.js "$RUNNER_TEMP/npm-smoke/audit.json" "$RUNNER_TEMP/npm-smoke/package-lock.json"
+          node "$GITHUB_WORKSPACE/tools/release/readback.mjs" node_modules/forge-workflow/dist/bin/forge.js "$FORGE_RELEASE_READBACK_ROOT/npm-smoke/audit.json" "$FORGE_RELEASE_READBACK_ROOT/npm-smoke/package-lock.json"
           bun run forge --version
           bun run forge help
       - name: Required registry journeys
-        run: node tools/release/journeys.mjs "$GITHUB_WORKSPACE" "$RUNNER_TEMP/npm-smoke" "$TARBALL"
+        run: node tools/release/journeys.mjs "$GITHUB_WORKSPACE" "$FORGE_RELEASE_READBACK_ROOT/npm-smoke" "$TARBALL"
   promote:
     needs: [verify, readback]
     environment: release
