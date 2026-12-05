@@ -113,8 +113,7 @@ jobs:
             local actual expected
             actual=$(command bun -e 'import { gitExecutable } from "./tools/git-executable.ts"; console.log(gitExecutable())')
             expected=$(xcode-select --print-path)/usr/bin/git
-            printf 'Forge selected %s
-' "$actual"
+            echo "Forge selected $actual"
             [[ "$actual" == "$expected" ]] || return 1
             command bun run build
           }
