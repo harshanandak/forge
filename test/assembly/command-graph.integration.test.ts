@@ -117,6 +117,9 @@ test("root text help lists the four core nouns before Experimental", () => {
   const { root, cli } = project(boardConfig);
   try {
     const help = cli(["--help"]);
+    const identity =
+      "Local-first work ledger and deep memory layer for coding agents (claims, check receipts, merge gates, and a self-hostable Vercel Board-compatible backend).\n\n";
+    expect(help).toStartWith(identity);
     const [commands = "", experimental] = help
       .split("\nFlags:")[0]!
       .split("\nExperimental:\n");
@@ -126,11 +129,11 @@ test("root text help lists the four core nouns before Experimental", () => {
     const experimentalNouns = nouns(experimental ?? "");
     for (const noun of ["board", "catalog", "lane"])
       expect(experimentalNouns).toContain(noun);
-    const originalLayout = help.replace(
-      /(?<=\nCommands:\n)[\s\S]*?(?=\n\nRun forge)/,
-      (rows) =>
+    const originalLayout = help
+      .slice(identity.length)
+      .replace(/(?<=\nCommands:\n)[\s\S]*?(?=\n\nRun forge)/, (rows) =>
         rows.replace("\n\nExperimental:\n", "\n").split("\n").sort().join("\n"),
-    );
+      );
     expect(sha(originalLayout), "Full text help contract").toBe(
       "639e3a3940db94ae73334b376f95ec04185f6a2aa5a81d41e6c4047cc0188a60",
     );
