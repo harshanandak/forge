@@ -58,13 +58,25 @@ function runReceipt(envelope, label = "check.run receipt") {
   return envelope.result;
 }
 function git(args) {
-  const result = spawnSync("git", args, {
-    cwd: root,
-    env,
-    encoding: "utf8",
-    windowsHide: true,
-    timeout: 5000,
-  });
+  const result = spawnSync(
+    "git",
+    [
+      "-c",
+      "gc.auto=0",
+      "-c",
+      "maintenance.auto=false",
+      "-c",
+      "core.fsmonitor=false",
+      ...args,
+    ],
+    {
+      cwd: root,
+      env,
+      encoding: "utf8",
+      windowsHide: true,
+      timeout: 5000,
+    },
+  );
   assert.equal(result.status, 0, result.stderr);
   return result.stdout.trim();
 }
