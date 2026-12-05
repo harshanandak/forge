@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -550,6 +551,101 @@ test.each([
     });
   },
   10_000,
+);
+
+test.each([
+  ["an advanced first parent", "advanced"],
+  ["an unrelated first parent", "unrelated"],
+  ["a wrong second parent", "wrongHead"],
+  ["a shallow ancestry boundary", "shallow"],
+  ["a missing event base object", "missing"],
+] as const)(
+  "the source manifest reader validates a tested merge with %s",
+  async (_description, kind) => {
+    await withRepo(async ({ cwd, git, write, commit, manifest }) => {
+      git("checkout", "-qb", "head");
+      write(workValue, "export const value = 2;");
+      const head = commit("PR source change");
+
+      git("checkout", "-q", "base");
+      write("docs/base.md");
+      const eventBase = commit("event base");
+      write("docs/advanced.md");
+      const testedBase = commit("advanced base");
+      git("merge", "-q", "--no-ff", "-m", "tested PR", head);
+      const tested = git("rev-parse", "HEAD");
+      const { digest: _digest, ...payload } = await manifest(
+        eventBase,
+        head,
+        tested,
+      );
+      expect(payload).toMatchObject({
+        baseSha: eventBase,
+        headSha: head,
+        testedSha: tested,
+        scope: "full",
+        linuxMode: "affected",
+      });
+      if (kind === "unrelated" || kind === "wrongHead") {
+        const tree = git("rev-parse", "HEAD^{tree}");
+        const first =
+          kind === "unrelated"
+            ? git("commit-tree", tree, "-m", "unrelated root")
+            : testedBase;
+        const second = kind === "wrongHead" ? eventBase : head;
+        payload.testedSha = git(
+          "commit-tree",
+          tree,
+          "-p",
+          first,
+          "-p",
+          second,
+          "-m",
+          "invalid merge",
+        );
+        git("checkout", "-q", "--detach", payload.testedSha);
+      }
+      if (kind === "shallow") write(".git/shallow", testedBase + "\n");
+      if (kind === "missing") payload.baseSha = "a".repeat(40);
+      const digest = createHash("sha256")
+        .update(JSON.stringify(payload))
+        .digest("hex");
+      write("source-manifest.json", JSON.stringify({ ...payload, digest }));
+      write("test/timings.json", '{"files":{}}');
+      write(
+        "package.json",
+        JSON.stringify({
+          scripts: {
+            "test:unit":
+              "bun test --path-ignore-patterns '**/*.integration.test.ts'",
+            "test:integration": "bun test .integration.test",
+          },
+        }),
+      );
+      const result = spawnSync(
+        process.execPath,
+        [
+          join(import.meta.dirname, "../../tools/ci/test-shards.ts"),
+          "test:integration",
+          "1/1",
+          "--manifest",
+          "source-manifest.json",
+          "--list",
+        ],
+        { cwd, encoding: "utf8", timeout: 10_000, windowsHide: true },
+      );
+      if (kind === "advanced") {
+        expect(result.status, result.stderr).toBe(0);
+        expect(result.stdout).toContain(JSON.stringify(crossBlock));
+      } else {
+        expect(result.status).toBe(1);
+        expect(result.stderr).toContain(
+          "Source manifest base and head do not match the tested merge",
+        );
+      }
+    });
+  },
+  15_000,
 );
 
 test.each([

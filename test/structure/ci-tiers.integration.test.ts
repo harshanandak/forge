@@ -737,6 +737,9 @@ test("additive PR verification transfers one manifest to both Linux shards witho
     })),
   );
   assert.deepEqual(preview.steps, jobs.verify!.steps);
+  assert.deepEqual(preview.steps[0]?.with, {
+    "fetch-depth": "${{ github.job == 'verify-pr' && '0' || '1' }}",
+  });
   const download = preview.steps.find(
     (step) => step.name === "Download PR source manifest",
   );

@@ -47,7 +47,8 @@ export async function readSourceManifest(
   path: string,
   discovered: readonly string[],
 ): Promise<SourceManifest> {
-  const { CHANGE_MANIFEST_MAX_BYTES } = await import("./change-scope.ts");
+  const { CHANGE_MANIFEST_MAX_BYTES, testedBaseParent } =
+    await import("./change-scope.ts");
   let decoded: unknown;
   try {
     decoded = JSON.parse(
@@ -110,14 +111,14 @@ export async function readSourceManifest(
   if (git(["rev-parse", "--verify", "HEAD"]).trim() !== testedSha)
     throw new Error("Source manifest tested SHA does not match the checkout");
   if (baseSha !== null && testedSha !== headSha) {
-    const parents = git(["cat-file", "commit", testedSha])
-      .split("\n\n", 1)[0]!
-      .split("\n")
-      .filter((line) => line.startsWith("parent "));
-    if (parents.join("\n") !== `parent ${baseSha}\nparent ${headSha}`)
+    try {
+      testedBaseParent(baseSha, headSha, testedSha, process.cwd(), true);
+    } catch (cause) {
       throw new Error(
         "Source manifest base and head do not match the tested merge",
+        { cause },
       );
+    }
   }
   const inventory = new Set(discovered);
   if (

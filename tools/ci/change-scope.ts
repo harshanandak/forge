@@ -251,12 +251,12 @@ function requireTestedCheckout(
   requireCommit(testedSha, cwd);
 }
 
-function testedBaseParent(
+export function testedBaseParent(
   base: string,
   head: string,
   tested: string,
   cwd: string,
-  event: string | undefined,
+  allowMovedBase: boolean,
 ): string {
   const parents = git(["show", "-s", "--format=%P", tested], cwd)
     .toString()
@@ -266,13 +266,13 @@ function testedBaseParent(
   const mismatch = "Tested merge does not match the event base and head";
   if (parents.length !== 2 || !validSha(first) || second !== head)
     throw new Error(mismatch);
-  if (first !== base) {
-    if (event !== "pull_request") throw new Error(mismatch);
-    try {
-      git(["merge-base", "--is-ancestor", base, first], cwd);
-    } catch (cause) {
-      throw new Error(mismatch, { cause });
-    }
+  if (first !== base && !allowMovedBase) throw new Error(mismatch);
+  try {
+    requireCommit(first, cwd);
+    requireCommit(second, cwd);
+    if (first !== base) git(["merge-base", "--is-ancestor", base, first], cwd);
+  } catch (cause) {
+    throw new Error(mismatch, { cause });
   }
   return first;
 }
@@ -298,7 +298,9 @@ function testedChanges(
     throw new Error("Changes requires an unambiguous merge base");
   const paths = new Set(gitPaths(diffOutput(mergeBaseSha, head, cwd)));
   const testedBase =
-    tested === head ? null : testedBaseParent(base, head, tested, cwd, event);
+    tested === head
+      ? null
+      : testedBaseParent(base, head, tested, cwd, event === "pull_request");
   if (testedBase) {
     for (const path of gitPaths(diffOutput(testedBase, tested, cwd)))
       paths.add(path);
