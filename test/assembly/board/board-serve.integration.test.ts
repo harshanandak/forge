@@ -77,12 +77,19 @@ async function withBoard(
   checkFiles = expectOnlyConfig,
   reuse?: ReturnType<typeof fixture>,
   preload?: string,
+  timing = false,
 ) {
   const setup = reuse ?? fixture();
   const { root, token, env, argv } = setup;
+  const timingPreload = new URL("./store-timing.fixture.mjs", import.meta.url);
   const server = spawn(
     "node",
-    [...(preload ? ["--import", preload] : []), ...argv, ...args],
+    [
+      ...(timing ? ["--import", timingPreload.href] : []),
+      ...(preload ? ["--import", preload] : []),
+      ...argv,
+      ...args,
+    ],
     {
       cwd: root,
       env,
@@ -108,7 +115,15 @@ async function withBoard(
         .replaceAll(token, "[board token]")
         .replaceAll(root, "[checkout path]"),
     ).toMatch(/^http:\/\//);
-    await run(ready!.result!.origin, setup);
+    try {
+      await run(ready!.result!.origin, setup);
+    } catch (cause) {
+      if (!timing) throw cause;
+      const trace = output.match(/^BOARD_TIMING \d+ [a-zA-Z0-9 -]+$/gm);
+      throw new Error(trace?.join("\n") ?? "No Board timing markers", {
+        cause,
+      });
+    }
     checkFiles(root);
     return ready!.result!.origin;
   } finally {
@@ -132,6 +147,12 @@ async function wire(
     ...(headers ? { headers } : {}),
     ...(requestBody === undefined ? {} : { body: requestBody }),
     signal: AbortSignal.timeout(3000),
+  }).catch((cause: unknown) => {
+    if (cause instanceof Error && cause.name === "TimeoutError")
+      throw new Error(`Board ${method} ${path.split("?")[0]} timed out`, {
+        cause,
+      });
+    throw cause;
   });
   const body: unknown = await response.json();
   return { status: response.status, body };
@@ -436,6 +457,7 @@ test(
         () => {},
         setup,
         preload,
+        true,
       );
       await withBoard(
         async (origin, { token }) => {
@@ -452,6 +474,8 @@ test(
         "SIGTERM",
         () => {},
         setup,
+        undefined,
+        true,
       );
     } finally {
       removeQuietly(setup.root);
@@ -482,6 +506,9 @@ test(
       [],
       "SIGTERM",
       () => {},
+      undefined,
+      undefined,
+      true,
     ),
   timeout,
 );
