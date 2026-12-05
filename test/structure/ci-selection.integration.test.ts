@@ -500,3 +500,77 @@ test("Changes requires full CI when the tested merge moves a docs edit into sour
     expect(scope(head)).toContain("scope=docs\n");
   });
 }, 30_000);
+
+test("Changes diffs against the tested merge parent when the event base has moved", async () => {
+  await withRepo(async ({ git, write, commit, ancestor, manifest }) => {
+    git("checkout", "-qb", "head");
+    write("docs/guide.md");
+    const head = commit("PR documentation");
+
+    git("checkout", "-q", "base");
+    write("package.json", "{}");
+    commit("base-only shared CI input");
+    git(
+      "merge",
+      "-q",
+      "--no-ff",
+      "-m",
+      "test the PR on the advanced base",
+      head,
+    );
+    const tested = git("rev-parse", "HEAD");
+
+    expect(await manifest(ancestor, head, tested)).toMatchObject({
+      baseSha: ancestor,
+      headSha: head,
+      testedSha: tested,
+      mergeBaseSha: ancestor,
+      scope: "docs",
+      windows: false,
+      comment_guard: false,
+    });
+  });
+}, 10_000);
+
+test.each([
+  ["a first parent outside the event base ancestry", "diverged"],
+  ["a different second parent", "wrongHead"],
+  ["a single parent", "single"],
+  ["a shallow ancestry boundary", "shallow"],
+] as const)(
+  "Changes rejects a tested commit with %s",
+  async (_description, kind) => {
+    await withRepo(async ({ cwd, git, write, commit, ancestor, manifest }) => {
+      git("checkout", "-qb", "head");
+      write("docs/guide.md");
+      const head = commit("PR documentation");
+
+      git("checkout", "-q", "base");
+      write("docs/base.md");
+      const eventBase = commit("event base");
+      if (kind === "diverged") git("reset", "--hard", ancestor);
+      write("docs/advanced.md");
+      const testedBase = commit("tested base");
+
+      const parents = ["-p", testedBase];
+      if (kind !== "single")
+        parents.push("-p", kind === "wrongHead" ? ancestor : head);
+      const tested = git(
+        "commit-tree",
+        "HEAD^{tree}",
+        ...parents,
+        "-m",
+        "tested commit",
+      );
+      git("checkout", "-q", "--detach", tested);
+      if (kind === "shallow") write(".git/shallow", testedBase + "\n");
+
+      expect(() => manifest(eventBase, head, tested)).toThrow(
+        kind === "shallow"
+          ? "Changes requires complete Git history"
+          : "Tested merge does not match the event base and head",
+      );
+    });
+  },
+  10_000,
+);
