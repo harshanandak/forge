@@ -309,11 +309,25 @@ const WORK = yaml();
 
 /** The shipped blocks are staged as the installed package carries them: compiled entries. */
 let staging: string;
+let progressFixture: fx.Sandbox;
 let capture: ReturnType<typeof spyOn<typeof blockCapture, "open">>;
 const PROBE_MUTATIONS =
   "put put-many put-next delete acquire renew release".split(" ");
 beforeAll(async () => {
   staging = mkdtempSync(join(tmpdir(), "forge-authority-blocks-"));
+  progressFixture = fx.sandbox();
+  expect(
+    spawnSync(
+      gitExecutable(),
+      ["init", "--quiet", "--initial-branch=feat/one", progressFixture.root],
+      {
+        windowsHide: true,
+      },
+    ).status,
+  ).toBe(0);
+  await credentialStore(openCloudFiles(progressFixture.home)).save(
+    fx.entry(NOW),
+  );
   const [memory, work, cloud] = [
     "forge/memory",
     "forge/work",
@@ -414,12 +428,14 @@ beforeAll(async () => {
   );
 });
 afterAll(() => {
-  capture.mockRestore();
+  capture?.mockRestore();
+  progressFixture?.close();
   rmSync(staging, { recursive: true, force: true });
 });
 
 interface Setup {
   head?: () => string;
+  credentialHome?: string;
   preparedBranch?: string;
   bind?: Partial<CloudBinding> | string | false;
   creds?: Partial<CredentialEntry> | false;
@@ -459,7 +475,7 @@ async function rig(o: Setup) {
         ? o.bind
         : `${JSON.stringify(fx.bindingFor(o.bind))}\n`,
     );
-  if (o.creds !== false)
+  if (o.credentialHome === undefined && o.creds !== false)
     await credentialStore(openCloudFiles(s.home)).save(fx.entry(NOW, o.creds));
   await o.prepare?.(s);
   const net = fx.network(...(o.steps ?? [() => answer()]));
@@ -477,7 +493,7 @@ async function rig(o: Setup) {
     TEMP: process.env.TEMP ?? "",
     TMP: process.env.TMP ?? "",
     FORGE_NO_BROWSER: "1",
-    HOME: s.home,
+    HOME: o.credentialHome ?? s.home,
     ...(o.device === false ? {} : { FORGE_DEVICE_ID: o.device ?? "dev-1" }),
   };
   /** A person at a terminal who is asked and declines, so an approval request is counted and nothing is approved. */
@@ -1653,6 +1669,7 @@ for (const [name, variants] of [
       await using(
         {
           head: () => checkoutHead,
+          credentialHome: progressFixture.home,
           ...(name === "Budget reached" && variant.startsWith("regrant ")
             ? { preparedBranch: attachment.branch }
             : {}),
@@ -1683,14 +1700,9 @@ for (const [name, variants] of [
                 )) ||
               variant.startsWith("regrant ")
             ) {
-              expect(
-                spawnSync("git", [
-                  "init",
-                  "--quiet",
-                  "--initial-branch=feat/one",
-                  s.root,
-                ]).status,
-              ).toBe(0);
+              cpSync(join(progressFixture.root, ".git"), join(s.root, ".git"), {
+                recursive: true,
+              });
               writeFileSync(join(s.root, "brief.md"), PREPARED_BRIEF);
               writeFileSync(
                 join(s.root, "old-result.log"),
@@ -1735,20 +1747,13 @@ for (const [name, variants] of [
           const next = (at = head) => invoke("lane.next", { head: at });
           const record = (result: object, action = 1) =>
             invoke("lane.record", { action, result: JSON.stringify(result) });
-          const saved = async () => {
-            const state = new LocalState(
-              join(r.s.deviceRoot, "records.sqlite"),
-            );
-            try {
-              return (await state.open(false))!.get(
-                "forge/work",
-                journalKey(),
-              )!;
-            } finally {
-              await state.close();
-            }
+          const state = new LocalState(join(r.s.deviceRoot, "records.sqlite"));
+          await using reader = {
+            owner: await state.open(false),
+            [Symbol.asyncDispose]: () => state.close(),
           };
-          const original = await saved();
+          const saved = () => reader.owner!.get("forge/work", journalKey())!;
+          const original = saved();
           if (variant === "hostile ask") {
             const ask = {
               reason: "Choose\nScope\u001b\u202e",
@@ -1757,7 +1762,7 @@ for (const [name, variants] of [
             };
             expect((await next()).ok).toBe(true);
             expect((await record({ head, ask })).ok).toBe(true);
-            const before = await saved();
+            const before = saved();
             const shown = await next();
             expect(shown).toMatchObject({
               ok: true,
@@ -1766,7 +1771,7 @@ for (const [name, variants] of [
             });
             expect(exitCode(shown)).toBe(0);
             expect(before.value).toHaveProperty("progress.ask", ask);
-            expect(await saved()).toEqual(before);
+            expect(saved()).toEqual(before);
             if (!shown.ok) throw new Error("The bound ask was not shown");
             const display = (shown.result as { ask: string }).ask;
             const savedAsk = readBoundLane(before.value, "work-1").progress
@@ -1825,18 +1830,18 @@ for (const [name, variants] of [
             expect(failed(await invoke("lane.next", {}), "INPUT_INVALID")).toBe(
               6,
             );
-            expect(await saved()).toEqual(original);
+            expect(saved()).toEqual(original);
             expect(r.net.calls).toHaveLength(0);
           } else if (name === "Malformed progress") {
             expect(failed(await next(), "INPUT_CONFLICT")).toBe(4);
-            expect(await saved()).toEqual(original);
+            expect(saved()).toEqual(original);
           } else if (name === "Expired or replaced grant") {
             if (variant === "renewal failure") {
               expect(await next()).toMatchObject({
                 ok: true,
                 result: { kind: "harness" },
               });
-              const reserved = await saved();
+              const reserved = saved();
               const boundary = boundDispatch(
                 () => Promise.reject(new Error("renewal timeout")),
                 "work-1",
@@ -1850,7 +1855,7 @@ for (const [name, variants] of [
               );
               time = Date.parse(lease.expiresAt);
               expect(failed(await next(), "LEASE_EXPIRED")).toBe(4);
-              expect(await saved()).toEqual(reserved);
+              expect(saved()).toEqual(reserved);
               await boundary.close();
               return;
             }
@@ -1867,7 +1872,7 @@ for (const [name, variants] of [
                     ? "LEASE_NOT_HELD"
                     : "INPUT_CONFLICT";
             expect(failed(await next(), code)).toBe(4);
-            expect(await saved()).toEqual(original);
+            expect(saved()).toEqual(original);
           } else {
             const first = await next();
             expect(first).toMatchObject({
@@ -1880,7 +1885,7 @@ for (const [name, variants] of [
             });
             expect(exitCode(first)).toBe(0);
             if (name === "Same pending next") {
-              const reserved = await saved();
+              const reserved = saved();
               if (variant === "restart") {
                 const clone = await r.open();
                 try {
@@ -1905,7 +1910,7 @@ for (const [name, variants] of [
                   await clone.close();
                 }
               } else expect(await next()).toEqual(first);
-              expect(await saved()).toEqual(reserved);
+              expect(saved()).toEqual(reserved);
             } else if (variant.startsWith("checkout ")) {
               const ask = {
                 reason: "Scope",
@@ -1914,7 +1919,7 @@ for (const [name, variants] of [
               };
               if (variant === "checkout answer")
                 expect((await record({ head, ask })).ok).toBe(true);
-              const before = await saved();
+              const before = saved();
               checkoutHead = moved;
               const late =
                 variant === "checkout verdict"
@@ -1930,7 +1935,7 @@ for (const [name, variants] of [
                           : { done: true }),
                     });
               expect(failed(late, "INPUT_CONFLICT")).toBe(4);
-              expect(await saved()).toEqual(before);
+              expect(saved()).toEqual(before);
             } else if (
               name === "Old verdict/result" &&
               !["verdict", "result", "generation", "head replay"].includes(
@@ -1976,12 +1981,12 @@ for (const [name, variants] of [
                 ok: true,
                 result: { n: 2 },
               });
-              const reserved = await saved();
+              const reserved = saved();
               files = projectFiles();
               expect(
                 failed(await r.assembly.catalog.invoke(late), "INPUT_CONFLICT"),
               ).toBe(4);
-              expect(await saved()).toEqual(reserved);
+              expect(saved()).toEqual(reserved);
               expect(
                 readFileSync(join(r.s.root, "old-result.log"), "utf8"),
               ).toBe(JSON.stringify({ head, done: true }));
@@ -2007,13 +2012,13 @@ for (const [name, variants] of [
                   })
                 ).ok,
               ).toBe(true);
-              expect((await saved()).value).toHaveProperty(
+              expect(saved().value).toHaveProperty(
                 "progress.verdict.head",
                 head,
               );
               checkoutHead = moved;
               expect((await next(moved)).ok).toBe(true);
-              let changed = await saved();
+              let changed = saved();
               expect(changed.value).not.toHaveProperty("progress.verdict");
               if (variant === "head replay") {
                 expect(
@@ -2027,9 +2032,9 @@ for (const [name, variants] of [
                     })
                   ).ok,
                 ).toBe(true);
-                const reviewed = await saved();
+                const reviewed = saved();
                 expect(failed(await next(head), "INPUT_CONFLICT")).toBe(4);
-                expect(await saved()).toEqual(reviewed);
+                expect(saved()).toEqual(reviewed);
                 expect(
                   failed(await record({ head, done: true }), "INPUT_CONFLICT"),
                 ).toBe(4);
@@ -2041,7 +2046,7 @@ for (const [name, variants] of [
                     "INPUT_CONFLICT",
                   ),
                 ).toBe(4);
-                expect(await saved()).toEqual(reviewed);
+                expect(saved()).toEqual(reviewed);
                 changed = reviewed;
               }
               if (variant === "generation")
@@ -2058,7 +2063,7 @@ for (const [name, variants] of [
                   variant === "generation" ? "LEASE_STALE" : "INPUT_CONFLICT",
                 ),
               ).toBe(4);
-              expect(await saved()).toEqual(changed);
+              expect(saved()).toEqual(changed);
             } else if (name === "Budget reached") {
               const ask = {
                 reason: "Scope",
@@ -2087,10 +2092,7 @@ for (const [name, variants] of [
                   expect((await record({ head, review: true, ask })).ok).toBe(
                     true,
                   );
-                  expect((await saved()).value).toHaveProperty(
-                    "progress.review",
-                    1,
-                  );
+                  expect(saved().value).toHaveProperty("progress.review", 1);
                 }
                 if (["activeHours", "regrant time"].includes(variant)) {
                   time += 3_600_000;
@@ -2112,13 +2114,10 @@ for (const [name, variants] of [
                     })
                   ).ok,
                 ).toBe(true);
-                expect((await saved()).value).toHaveProperty(
-                  "progress.actions",
-                  1,
-                );
+                expect(saved().value).toHaveProperty("progress.actions", 1);
                 files = projectFiles();
               }
-              const before = await saved();
+              const before = saved();
               const paused = await next();
               expect(paused).toMatchObject({
                 ok: true,
@@ -2126,7 +2125,7 @@ for (const [name, variants] of [
                 result: { kind: "pause" },
               });
               expect(exitCode(paused)).toBe(0);
-              expect(await saved()).toEqual(before);
+              expect(saved()).toEqual(before);
             } else {
               const ask = {
                 reason: "Choose scope",
@@ -2149,7 +2148,7 @@ for (const [name, variants] of [
                   ok: true,
                   result: { kind: "pause" },
                 });
-                expect((await saved()).value).toHaveProperty(
+                expect(saved().value).toHaveProperty(
                   "progress.ask.answer",
                   "hold",
                 );
