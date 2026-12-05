@@ -131,7 +131,7 @@ async function project(
   }
 }
 
-test("a timed-out fixture invocation releases its supervisor slot before the next launch", async () => {
+test("aborting a fixture invocation stops its child and releases its supervisor slot before the next launch", async () => {
   await advisoryProject(brief, async ({ call, dispose }, _repo, dir) => {
     const marker = join(dir, "child.pid");
     const emergency = new AbortController();
@@ -156,6 +156,7 @@ test("a timed-out fixture invocation releases its supervisor slot before the nex
           ],
           {
             ...options,
+            timeoutMs: 60_000,
             signal: AbortSignal.any(
               options.signal
                 ? [options.signal, emergency.signal]
@@ -177,9 +178,16 @@ test("a timed-out fixture invocation releases its supervisor slot before the nex
       const expired = Symbol("fixture deadline");
       expect(await Promise.race([invocation, delay(1, expired)])).toBe(expired);
 
-      await dispose();
-      expect(await next?.()).toMatchObject({ exitCode: 0 });
+      expect(
+        await Promise.race([
+          dispose(),
+          delay(5_000, Symbol("fixture disposal deadline"), {
+            signal: emergency.signal,
+          }),
+        ]),
+      ).toBeUndefined();
       expect(() => process.kill(pid, 0)).toThrow(/ESRCH/);
+      expect(await next?.()).toMatchObject({ exitCode: 0 });
     } finally {
       emergency.abort();
       await Promise.allSettled([invocation]);
