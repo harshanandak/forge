@@ -537,13 +537,11 @@ try {
       const path = join(dir, file);
       let source = readFileSync(path, "utf8");
       for (const [from, to] of edits) {
-        if (!source.includes(from)) {
-          // Keep the marks that still apply, but say which one drifted.
-          patchFailures.push(
-            `dist-phases: ${file} no longer contains: ${from.slice(0, 70)}`,
+        const first = source.indexOf(from);
+        if (first === -1 || first !== source.lastIndexOf(from))
+          throw new Error(
+            `${file}: expected one match for ${JSON.stringify(from)}`,
           );
-          continue;
-        }
         source = source.replace(from, () => to);
       }
       writeFileSync(path, source);
@@ -555,6 +553,8 @@ try {
       ],
       ["\n    })));\n}", `\n    }))); ${mark("command finished")}\n}`],
     ]);
+    const dispatch =
+      "const result = await runtime.invoke(request, signal === undefined ? undefined : { signal });";
     patch("src/assembly/index.js", [
       [
         'found = captureBlock(resolveConfiguredBlock(root, source), blockCapture, undefined, "builtin" in source);',
@@ -569,8 +569,8 @@ try {
         `derived.push(...(await pending)); ${mark("git answer received")}`,
       ],
       [
-        "const result = await direct.invoke(call, request, mcp, deviceMemory, advisoryDeadline, signal);",
-        `${mark("call dispatch starts")} const result = await direct.invoke(call, request, mcp, deviceMemory, advisoryDeadline, signal); ${mark("call dispatch ends")}`,
+        dispatch,
+        `${mark("call dispatch starts")} ${dispatch} ${mark("call dispatch ends")}`,
       ],
     ]);
     // Inside each block capture: reading the manifest, checking it, then reading the rest of the block's files.
@@ -604,7 +604,15 @@ try {
     .split(String.fromCharCode(10))
     .filter((line) => line.startsWith("MARK|"))
     .map((line) => line.split("|").slice(1));
-  if (phased.status === 0 && marks.length > 0)
+  const dispatchMarks = ["call dispatch starts", "call dispatch ends"];
+  const dispatchObserved = dispatchMarks.every((label) =>
+    marks.some(([observed]) => observed === label),
+  );
+  if (phaseDir && (phased.status !== 0 || !dispatchObserved))
+    patchFailures.push(
+      "dist-phases: issue show did not complete the instrumented dispatch",
+    );
+  if (phased.status === 0 && dispatchObserved)
     lines.push(
       "Memory by phase of one `issue show` (MB; a copy of the build writes a mark at each step):",
       "",

@@ -1006,7 +1006,7 @@
     }
   ],
   "release": {
-    "version": "0.0.12",
-    "support": "The 0.0.12 release candidate supports local project storage only. Cloud projects and the paused Hub are outside this support boundary."
+    "version": "0.0.13",
+    "support": "The 0.0.13 release candidate supports local project storage only. Cloud projects and the paused Hub are outside this support boundary."
   }
 }
