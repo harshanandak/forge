@@ -248,6 +248,9 @@ test("Changes preserves the diff, outputs and setup steps", () => {
     windows: "${{ steps.diff.outputs.windows }}",
     windows_acl: "${{ steps.diff.outputs.windows_acl }}",
     comment_guard: "${{ steps.diff.outputs.comment_guard }}",
+    cloud: "${{ steps.diff.outputs.cloud }}",
+    hub: "${{ steps.diff.outputs.hub }}",
+    team: "${{ steps.diff.outputs.team }}",
     main_jobs:
       "${{ (github.event_name == 'push' || github.event_name == 'schedule' || steps.main-jobs.outputs.selected == 'true') && 'true' || 'false' }}",
     source_manifest: "${{ steps.upload-source-manifest.outputs.artifact-id }}",
@@ -593,6 +596,9 @@ test("Changes selects Windows coverage for PRs and merge groups", () => {
     windows: "WINDOWS_CHANGED",
     windows_acl: "ACL_CHANGED",
     comment_guard: "GUARD_CHANGED",
+    cloud: "CLOUD_CHANGED",
+    hub: "HUB_CHANGED",
+    team: "TEAM_CHANGED",
   })) {
     assert.equal(
       jobs.changes?.outputs?.[output],
@@ -603,6 +609,30 @@ test("Changes selects Windows coverage for PRs and merge groups", () => {
       `\${{ needs.changes.outputs.${output} }}`,
     );
   }
+}, 1_000);
+
+test("CI scopes subsystem installs and builds without skipping core jobs", () => {
+  for (const id of ["structure", "static", "verify"]) {
+    const job = jobs[id]!;
+    for (const subsystem of ["Cloud", "Hub"]) {
+      const install = job.steps.find(
+        (step) => step.name === `Install ${subsystem} dependencies`,
+      );
+      const predicate =
+        id === "verify"
+          ? `matrix.suite != 'pack' && needs.changes.outputs.${subsystem.toLowerCase()} == 'true'`
+          : `needs.changes.outputs.${subsystem.toLowerCase()} == 'true'`;
+      assert.equal(install?.if, predicate);
+    }
+  }
+  assert.equal(
+    jobs.verify?.steps.find((step) => step.name === "Build hub")?.if,
+    "matrix.suite != 'pack' && needs.changes.outputs.hub == 'true'",
+  );
+  assert.equal(
+    jobs.speed?.steps.find((step) => step.name === "Build Team")?.if,
+    "needs.changes.outputs.team == 'true'",
+  );
 }, 1_000);
 
 test("Quick runs structure, lint, format and typecheck", () => {
@@ -618,15 +648,15 @@ test("Quick runs structure, lint, format and typecheck", () => {
   );
   assert.equal(quick?.if, quickTier);
   assert.deepEqual(quick?.run?.trim().split("\n"), [
-    "bun run lint",
+    "bun tools/ci/subsystem-scope.ts lint",
     "bun run fmt --check",
-    "bun run check",
+    "bun tools/ci/subsystem-scope.ts",
   ]);
   const staticSteps = jobs.static?.steps.map((step) => step.run);
   assert.deepEqual(staticSteps?.slice(-3), [
-    "bun run lint",
+    "bun tools/ci/subsystem-scope.ts lint",
     "bun run fmt --check",
-    "bun run check",
+    "bun tools/ci/subsystem-scope.ts",
   ]);
 }, 1_000);
 
@@ -774,6 +804,16 @@ const draftMessage =
   "Draft PR: the quick tier ran. Mark the PR ready for review to run the merge tier.";
 const resultKeys =
   "CHANGES PR_TITLE STRUCTURE STATIC PACK SPEED SPEED_WINDOWS VERIFY VERIFY_PR VERIFY_WINDOWS VERIFY_MAIN VERIFY_NODE26 COMMENT_GUARD HUB_WINDOWS_ACL";
+const subsystemFlags = [
+  "CLOUD_CHANGED",
+  "HUB_CHANGED",
+  "TEAM_CHANGED",
+] as const;
+const skippedSubsystems = {
+  CLOUD_CHANGED: "false",
+  HUB_CHANGED: "false",
+  TEAM_CHANGED: "false",
+};
 const fixture = {
   EVENT: "pull_request",
   DRAFT: "false",
@@ -783,6 +823,9 @@ const fixture = {
   WINDOWS_CHANGED: "false",
   ACL_CHANGED: "false",
   GUARD_CHANGED: "false",
+  CLOUD_CHANGED: "true",
+  HUB_CHANGED: "true",
+  TEAM_CHANGED: "true",
   STARTED: "",
 };
 const docs = "CHANGES PR_TITLE STRUCTURE STATIC";
@@ -799,7 +842,7 @@ const fullJobs =
 const mergeGroup = { EVENT: "merge_group", DRAFT: "" };
 const mergeJobs = "CHANGES STRUCTURE STATIC PACK SPEED VERIFY";
 
-function evaluateGate(passedJobs: string, overrides: Record<string, string>) {
+function evaluateGate(passedJobs: string, overrides: NodeJS.ProcessEnv) {
   const passed = passedJobs.split(" ");
   const results: Record<string, string> = {};
   for (const job of resultKeys.split(" "))
@@ -833,14 +876,18 @@ function evaluateGate(passedJobs: string, overrides: Record<string, string>) {
 }
 
 const expectedJobs: [string, string, Record<string, string>][] = [
-  ["draft docs PR", "CHANGES STRUCTURE", { ...draft, SCOPE: "docs" }],
+  [
+    "draft docs PR",
+    "CHANGES STRUCTURE",
+    { ...draft, ...skippedSubsystems, SCOPE: "docs" },
+  ],
   ["draft Windows-risk PR", "CHANGES STRUCTURE", { ...draft, ...allRisks }],
-  ["ready docs PR", docs, { SCOPE: "docs" }],
+  ["ready docs PR", docs, { ...skippedSubsystems, SCOPE: "docs" }],
   ["ready code PR", ready, {}],
   [
     "ready docs PR with main jobs",
     `${docs} PACK ${mainJobs}`,
-    { SCOPE: "docs", MAIN_JOBS: "true" },
+    { ...skippedSubsystems, SCOPE: "docs", MAIN_JOBS: "true" },
   ],
   [
     "ready code PR with main jobs",
@@ -931,6 +978,27 @@ for (const [overrides, diagnostic] of failures) {
     assert.equal(result.exit, 1, result.log);
   }, 10_000);
 }
+
+for (const event of ["push", "schedule"]) {
+  for (const flag of subsystemFlags) {
+    test(`${event} CI Gate rejects missing or false ${flag}`, () => {
+      for (const value of [undefined, "false"]) {
+        const result = evaluateGate(fullJobs, {
+          ...full,
+          EVENT: event,
+          [flag]: value,
+        });
+        assert.match(result.log, /full tier subsystem selections finished as/);
+        assert.equal(result.exit, 1, result.log);
+      }
+    }, 10_000);
+  }
+}
+
+test("CI Gate accepts skipped subsystems for a packaged documentation PR", () => {
+  const result = evaluateGate(ready, skippedSubsystems);
+  assert.equal(result.exit, 0, result.log);
+}, 10_000);
 
 for (const flag of ["WINDOWS_CHANGED", "ACL_CHANGED", "GUARD_CHANGED"]) {
   test(`CI Gate rejects a malformed ${flag}`, () => {

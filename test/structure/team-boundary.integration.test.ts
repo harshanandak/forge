@@ -461,6 +461,7 @@ test("public compiler configurations reject root and extended paths into team", 
 }, 30_000);
 test("public sources compile in a copy with team removed and emit no team files", () => {
   const scratch = mkdtempSync(join(tmpdir(), "forge-public-"));
+  const checkCloud = process.env.CI_CLOUD !== "false";
   try {
     // Generated compiler inputs are ignored by Git but required by this compile smoke.
     const generated = readdirSync(join(repoRoot, "src/generated"), {
@@ -480,11 +481,12 @@ test("public sources compile in a copy with team removed and emit no team files"
       join(scratch, "node_modules"),
       "junction",
     );
-    symlinkSync(
-      join(repoRoot, "cloud/node_modules"),
-      join(scratch, "cloud/node_modules"),
-      "junction",
-    );
+    if (checkCloud)
+      symlinkSync(
+        join(repoRoot, "cloud/node_modules"),
+        join(scratch, "cloud/node_modules"),
+        "junction",
+      );
     const node = Bun.which("node");
     if (node === null)
       throw new Error("Node is required to resolve compiler configs");
@@ -545,17 +547,19 @@ test("public sources compile in a copy with team removed and emit no team files"
     if (built.error || built.status !== 0)
       throw new Error(built.stdout + built.stderr, { cause: built.error });
     expect(built.status).toBe(0);
-    const cloudBuilt = compile("tsconfig.cloud.json");
-    if (cloudBuilt.error || cloudBuilt.status !== 0)
-      throw new Error(cloudBuilt.stdout + cloudBuilt.stderr, {
-        cause: cloudBuilt.error,
-      });
+    if (checkCloud) {
+      const cloudBuilt = compile("tsconfig.cloud.json");
+      if (cloudBuilt.error || cloudBuilt.status !== 0)
+        throw new Error(cloudBuilt.stdout + cloudBuilt.stderr, {
+          cause: cloudBuilt.error,
+        });
+    }
     const output = readdirSync(join(scratch, "dist"), {
       recursive: true,
       encoding: "utf8",
     }).map((path) => path.replaceAll("\\", "/"));
     expect(output).toContain("src/index.js");
-    expect(output).toContain("cloud/src/worker.js");
+    if (checkCloud) expect(output).toContain("cloud/src/worker.js");
     expect(output.filter((path) => /(?:^|\/)team(?:\/|$)/i.test(path))).toEqual(
       [],
     );

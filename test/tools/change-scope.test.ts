@@ -89,6 +89,8 @@ const diff = {
 };
 const noRisks = { windows: false, windows_acl: false, comment_guard: false };
 const allRisks = { windows: true, windows_acl: true, comment_guard: true };
+const noSubsystems = { cloud: false, hub: false, team: false };
+const allSubsystems = { cloud: true, hub: true, team: true };
 
 test("PR and merge group classify their own diff while merge groups keep full scope", () => {
   for (const [event, scope] of [
@@ -102,6 +104,7 @@ test("PR and merge group classify their own diff while merge groups keep full sc
     expect(classifyChange({ ...diff, EVENT: event }, read)).toEqual({
       scope,
       ...noRisks,
+      ...noSubsystems,
     });
   }
   expect(
@@ -113,6 +116,7 @@ test("PR and merge group classify their own diff while merge groups keep full sc
     windows: true,
     windows_acl: false,
     comment_guard: true,
+    ...allSubsystems,
   });
 }, 1_000);
 
@@ -122,7 +126,7 @@ test("push and schedule select all jobs without reading a diff", () => {
       classifyChange({ EVENT: event }, () => {
         throw new Error("unexpected diff");
       }),
-    ).toEqual({ scope: "full", ...allRisks });
+    ).toEqual({ scope: "full", ...allRisks, ...allSubsystems });
   }
 }, 1_000);
 
@@ -146,4 +150,52 @@ test("Changes refuses unknown events, invalid diff inputs and failed Git reads",
   expect(() =>
     classifyChange({ EVENT: "workflow_dispatch" }, () => []),
   ).toThrow();
+}, 1_000);
+
+test.each([
+  ["docs/reference/ci-tiers.md", noSubsystems],
+  ["docs/writing-a-block.md", noSubsystems],
+  ["docs/reference/cloud.md", allSubsystems],
+  ["docs/reference/example.json", allSubsystems],
+  ["src/blocks/memory/index.cts", allSubsystems],
+  ["cloud/src/store.ts", allSubsystems],
+  ["hub/src/main.ts", allSubsystems],
+  ["team/directory.ts", allSubsystems],
+  ["src/core/state/index.ts", allSubsystems],
+  ["src/adapters/board-http/index.ts", allSubsystems],
+  ["src/blocks/board/forge.block.json", allSubsystems],
+  ["src/ports/identity.ts", allSubsystems],
+  ["src/ports/identity-mint.ts", allSubsystems],
+  ["src/contract/naming.ts", allSubsystems],
+  ["schemas/state.json", allSubsystems],
+  ["tools/cloud-to-local-delta.ts", allSubsystems],
+  ["resources/fixture.dat", allSubsystems],
+  [".github/workflows/ci.yml", allSubsystems],
+  ["bun.lock", allSubsystems],
+  ["cloud/bun.lock", allSubsystems],
+  ["hub/bun.lock", allSubsystems],
+  ["hub/tsconfig.json", allSubsystems],
+  ["tsconfig.build.json", allSubsystems],
+  ["tsconfig.team.json", allSubsystems],
+] as const)(
+  "selects guarded subsystems when %s changes",
+  (path, expected) => {
+    expect(
+      classifyChange({ ...diff, EVENT: "pull_request" }, () => [path]),
+    ).toMatchObject(expected);
+  },
+  1_000,
+);
+
+test("unavailable, empty or mixed diffs keep subsystem checks selected", () => {
+  for (const paths of [null, [], ["docs/reference/ci-tiers.md", "data.bin"]])
+    expect(
+      classifyChange({ ...diff, EVENT: "pull_request" }, () => paths),
+    ).toMatchObject({ scope: "full", ...allSubsystems });
+}, 1_000);
+
+test("non-Markdown documentation selects subsystems without changing the legacy tier", () => {
+  expect(
+    classifyChange({ ...diff, EVENT: "pull_request" }, () => ["docs/moved.ts"]),
+  ).toEqual({ scope: "docs", ...noRisks, ...allSubsystems });
 }, 1_000);

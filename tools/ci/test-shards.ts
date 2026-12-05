@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { readSourceManifest, selectSourceFiles } from "./source-selection.ts";
+import { inactiveSubsystemRoots } from "./subsystem-scope.ts";
 
 // Parallel files overlap on the runner while serial files run alone, so a serial
 // file costs more shard wall time than its own duration. Across 72 Windows job
@@ -89,10 +90,12 @@ const buildCommand = "bun run build";
 function parseOptions(args: string[]) {
   let manifest: string | undefined;
   let list = false;
+  let scoped = false;
   let major = "24";
   for (let index = 0; index < args.length; index++) {
     const arg = args[index];
     if (arg === "--list") list = true;
+    else if (arg === "--subsystem-scope") scoped = true;
     else if (arg === "--node26") major = "26";
     else if (arg === "--manifest" && manifest === undefined) {
       manifest = args[++index];
@@ -100,7 +103,7 @@ function parseOptions(args: string[]) {
         throw new Error("Expected a path after --manifest");
     } else throw new Error("Unknown or repeated source runner option");
   }
-  return { manifest, list, major };
+  return { manifest, list, major, scoped };
 }
 
 function sourcePhases(scripts: Record<string, string>) {
@@ -122,7 +125,7 @@ function sourcePhases(scripts: Record<string, string>) {
 
 if (import.meta.main) {
   const [suite, shard, ...options] = process.argv.slice(2);
-  const { manifest, list, major } = parseOptions(options);
+  const { manifest, list, major, scoped } = parseOptions(options);
   const [index, count, extra] = (shard ?? "").split("/").map(Number);
   if (
     (suite !== "test:unit" && suite !== "test:integration") ||
@@ -157,10 +160,14 @@ if (import.meta.main) {
     ),
   );
   const affected = selection?.linuxMode === "affected";
-  let selectedFiles = eligible;
+  const inactive = scoped ? inactiveSubsystemRoots(process.env) : [];
+  let selectedFiles = eligible.filter(
+    (file) =>
+      !inactive.some((root) => file === root || file.startsWith(root + "/")),
+  );
   if (selection) {
     const requested = affected ? new Set(selection.tests) : undefined;
-    selectedFiles = eligible.filter((file) => {
+    selectedFiles = selectedFiles.filter((file) => {
       if (requested && !requested.has(file)) return false;
       const matching = phases.filter((phase) => phase.matches(file)).length;
       if (matching > 1)

@@ -20,11 +20,27 @@ import {
   scopeOf,
 } from "../../tools/ci/change-scope.ts";
 import { assignShards } from "../../tools/ci/test-shards.ts";
+import { subsystemScope } from "../../tools/ci/subsystem-scope.ts";
+import { listRepoFiles } from "../structure/lib/repo.ts";
 
 const windowsAclProofFiles = [
   "hub/test/core/windows-security.test.ts",
   "hub/test/core/windows-security-malformed.test.ts",
 ];
+
+test("subsystem source, schema and generator paths stay in CI scope", () => {
+  const files = listRepoFiles();
+  for (const [subsystem, paths] of [
+    ["cloud", /^(?:cloud|schemas|tools\/gen)\//],
+    ["hub", /^hub\//],
+    ["team", /^team\//],
+  ] as const) {
+    const inputs = files.filter((path) => paths.test(path));
+    expect(inputs.length, subsystem).toBeGreaterThan(0);
+    for (const input of inputs)
+      expect(subsystemScope([input])[subsystem], input).toBe(true);
+  }
+}, 1_000);
 
 test("the classifier self-test runs without CI diff environment variables", () => {
   const result = spawnSync(
@@ -48,7 +64,11 @@ test("the classifier self-test fails when a named policy case is wrong", () => {
   const ci = join(tools, "ci");
   try {
     mkdirSync(ci, { recursive: true });
-    for (const name of ["change-scope.ts", "windows-risk.ts"])
+    for (const name of [
+      "change-scope.ts",
+      "subsystem-scope.ts",
+      "windows-risk.ts",
+    ])
       writeFileSync(join(ci, name), readFileSync(resolve("tools/ci", name)));
     writeFileSync(
       join(tools, "git-executable.ts"),
@@ -535,7 +555,7 @@ test("H2: a code-to-doc rename requires full CI through the real selector", () =
       );
       expect(result.status, result.stderr).toBe(0);
       expect(result.stdout.trim()).toBe(
-        `scope=full\nwindows=true\nwindows_acl=false\ncomment_guard=${selected}`,
+        `scope=full\nwindows=true\nwindows_acl=false\ncomment_guard=${selected}\ncloud=true\nhub=true\nteam=true`,
       );
     }
     expect(changedPaths(base, head, work).sort()).toEqual([
@@ -556,7 +576,7 @@ test("H2: a code-to-doc rename requires full CI through the real selector", () =
       );
       expect(main.status, main.stderr).toBe(0);
       expect(main.stdout.trim()).toBe(
-        "scope=full\nwindows=true\nwindows_acl=true\ncomment_guard=true",
+        "scope=full\nwindows=true\nwindows_acl=true\ncomment_guard=true\ncloud=true\nhub=true\nteam=true",
       );
     }
     const invalid = spawnSync(
@@ -1158,6 +1178,9 @@ test.each(
     expect(gate.needs).toContain("verify");
     expect(gate.needs).toContain("speed");
     expect(gate.needs).toContain("hub-windows-acl");
+    const subsystemChanged = String(
+      event !== "pull_request" || scope !== "docs",
+    );
     const result = spawnSync("bash", ["-c", gate.steps[0]!.run], {
       env: {
         ...process.env,
@@ -1180,6 +1203,9 @@ test.each(
         WINDOWS_CHANGED: String(windowsChanged),
         ACL_CHANGED: String(windowsChanged),
         GUARD_CHANGED: guardChanged,
+        CLOUD_CHANGED: subsystemChanged,
+        HUB_CHANGED: subsystemChanged,
+        TEAM_CHANGED: subsystemChanged,
         PACK: pack,
         SPEED: speed,
         SPEED_WINDOWS: speedWindows,
