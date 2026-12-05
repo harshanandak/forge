@@ -257,6 +257,7 @@ export function openLevels(options: {
   readonly signal?: AbortSignal | undefined;
   readonly checking?: () => void;
   readonly verifyOwner?: (owner: StateOwner | undefined) => void;
+  readonly onCommitted?: () => void;
   readonly requestId: string;
   readonly warnings?: readonly Warning[];
   /** Only the explicit recovery invocation replaces registrations for this root. */
@@ -420,6 +421,9 @@ export function openLevels(options: {
         context: context(root),
         write: options.write,
         requestId,
+        ...(options.write && options.onCommitted
+          ? { onCommitted: options.onCommitted }
+          : {}),
       }),
     };
   }

@@ -95,8 +95,9 @@ export function createStateClient(options: {
   readonly write: boolean;
   readonly requestId: string;
   readonly allocated?: (key: string) => undefined;
+  readonly onCommitted?: () => void;
 }): LeaseStateClient {
-  const { owner, namespace, context, write, requestId } = options;
+  const { owner, namespace, context, write, requestId, onCommitted } = options;
   const acquired = new Map<string, LeaseRecord>();
   function writable(): StateOwner {
     if (!write)
@@ -111,6 +112,24 @@ export function createStateClient(options: {
       );
     if (!owner) refuse("PROVIDER_MISSING", "Writable state is not open");
     return owner;
+  }
+  function committed<Args extends unknown[], Value>(
+    state: StateOwner,
+    mutator: (...args: Args) => Value,
+    ...args: Args
+  ): Value {
+    if (!onCommitted) return mutator(...args);
+    const { value, changed } = state.captureMutation(() => mutator(...args));
+    if (changed) {
+      try {
+        const notified: unknown = onCommitted();
+        if (notified !== undefined)
+          void Promise.resolve(notified).catch(() => undefined);
+      } catch {
+        return value;
+      }
+    }
+    return value;
   }
   function fence(subject: string) {
     if (context.variant !== "leased" || context.leaseMode !== "held")
@@ -190,7 +209,9 @@ export function createStateClient(options: {
       });
       if (matching) return matching;
       // Only this accepted note may cross the expired lease boundary, never an issue write.
-      const written = state.putNext(
+      const written = committed(
+        state,
+        state.putNext.bind(state),
         namespace,
         prefix,
         () => ({
@@ -216,16 +237,23 @@ export function createStateClient(options: {
         refuse("CONTEXT_MISSING", "Missing actor");
       if (context.variant === "leased" && context.leaseMode !== "held")
         refuse("CONTEXT_MISSING", "Acquisition cannot mutate records");
-      return state.delete(namespace, key, context.actor, {
-        expectRevision: options.expectRevision,
-        ...(options.guard === undefined ? {} : { guard: options.guard }),
-        ...(options.readSet === undefined
-          ? {}
-          : { readSet: structuredClone(options.readSet) }),
-        ...(context.variant === "leased"
-          ? { fence: fence(options.subject ?? key) }
-          : {}),
-      });
+      return committed(
+        state,
+        state.delete.bind(state),
+        namespace,
+        key,
+        context.actor,
+        {
+          expectRevision: options.expectRevision,
+          ...(options.guard === undefined ? {} : { guard: options.guard }),
+          ...(options.readSet === undefined
+            ? {}
+            : { readSet: structuredClone(options.readSet) }),
+          ...(context.variant === "leased"
+            ? { fence: fence(options.subject ?? key) }
+            : {}),
+        },
+      );
     },
     put(key: string, value: unknown, put: ClientPutOptions) {
       const state = writable();
@@ -233,15 +261,23 @@ export function createStateClient(options: {
         refuse("CONTEXT_MISSING", "Missing actor");
       if (context.variant === "leased" && context.leaseMode !== "held")
         refuse("CONTEXT_MISSING", "Acquisition cannot mutate records");
-      return state.put(namespace, key, structuredClone(value), context.actor, {
-        expectRevision: put.expectRevision,
-        ...(put.readSet === undefined
-          ? {}
-          : { readSet: structuredClone(put.readSet) }),
-        ...(context.variant === "leased"
-          ? { fence: fence(put.subject ?? key) }
-          : {}),
-      });
+      return committed(
+        state,
+        state.put.bind(state),
+        namespace,
+        key,
+        structuredClone(value),
+        context.actor,
+        {
+          expectRevision: put.expectRevision,
+          ...(put.readSet === undefined
+            ? {}
+            : { readSet: structuredClone(put.readSet) }),
+          ...(context.variant === "leased"
+            ? { fence: fence(put.subject ?? key) }
+            : {}),
+        },
+      );
     },
     putNext(
       prefix: string,
@@ -261,12 +297,20 @@ export function createStateClient(options: {
       // The builder may run in an isolate; clone what it returns, as put does for its value.
       const cloned = (key: string, number: number) =>
         structuredClone(build(key, number));
-      return state.putNext(namespace, prefix, cloned, context.actor, {
-        ...(options.allocated && { allocated: options.allocated }),
-        ...(context.variant === "leased" && next?.subject !== undefined
-          ? { fence: fence(next.subject) }
-          : {}),
-      });
+      return committed(
+        state,
+        state.putNext.bind(state),
+        namespace,
+        prefix,
+        cloned,
+        context.actor,
+        {
+          ...(options.allocated && { allocated: options.allocated }),
+          ...(context.variant === "leased" && next?.subject !== undefined
+            ? { fence: fence(next.subject) }
+            : {}),
+        },
+      );
     },
     putMany(entries: readonly BatchEntry[], batch?: ClientBatchOptions) {
       const state = writable();
@@ -279,7 +323,9 @@ export function createStateClient(options: {
           "CONTEXT_MISSING",
           "A batch write under a lease names the subject it is fenced to",
         );
-      return state.putMany(
+      return committed(
+        state,
+        state.putMany.bind(state),
         namespace,
         entries.map((entry) => ({
           ...entry,
@@ -303,7 +349,9 @@ export function createStateClient(options: {
           "CONTEXT_MISSING",
           "Acquisition requires an acquire lease context",
         );
-      const lease = state.acquire(
+      const lease = committed(
+        state,
+        state.acquire.bind(state),
         namespace,
         subject,
         { actor: context.actor, session: context.session },
@@ -314,8 +362,17 @@ export function createStateClient(options: {
       acquired.set(subject, structuredClone(lease));
       return lease;
     },
-    renew: (subject: string, durationMs: number, options?: BatchOptions) =>
-      writable().renew(namespace, fence(subject), durationMs, options),
+    renew(subject: string, durationMs: number, options?: BatchOptions) {
+      const state = writable();
+      return committed(
+        state,
+        state.renew.bind(state),
+        namespace,
+        fence(subject),
+        durationMs,
+        options,
+      );
+    },
     withOwnLease(subject: string): LeaseStateClient {
       if (context.variant !== "leased")
         refuse("CONTEXT_MISSING", "Missing lease holder");
@@ -334,9 +391,12 @@ export function createStateClient(options: {
       });
     },
     releaseOwn(subject: string, options?: BatchOptions) {
-      const lease = writable().lease(namespace, subject);
+      const state = writable();
+      const lease = state.lease(namespace, subject);
       if (!lease) refuse("LEASE_NOT_HELD", "No lease on this subject");
-      return writable().release(
+      return committed(
+        state,
+        state.release.bind(state),
         namespace,
         { subject, holder: this.holder(), generation: lease.generation },
         options,
@@ -352,7 +412,13 @@ export function createStateClient(options: {
       const held = rollback
         ? { subject, holder: rollback.holder, generation: rollback.generation }
         : fence(subject);
-      return state.release(namespace, held, options);
+      return committed(
+        state,
+        state.release.bind(state),
+        namespace,
+        held,
+        options,
+      );
     },
   });
 }
