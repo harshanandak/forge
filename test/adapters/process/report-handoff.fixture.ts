@@ -7,6 +7,7 @@ import {
   statSync,
   watch,
   writeFileSync,
+  writeSync,
 } from "node:fs";
 import { join } from "node:path";
 import { createProcessHandoff } from "../../../src/adapters/process/handoff.ts";
@@ -33,16 +34,15 @@ export async function releaseAndRecord(
   recorded: Promise<void>,
   release: () => void,
 ): Promise<void> {
-  release();
-  await recorded;
+  await Promise.all([recorded, Promise.resolve().then(release)]);
 }
 
 export async function recordAndLaunch(
   record: () => Promise<void>,
   launch: () => Promise<void>,
 ): Promise<void> {
-  await launch();
   await record();
+  await launch();
 }
 
 export async function session() {
@@ -114,7 +114,7 @@ if (import.meta.main) {
   if (mode === "parent") {
     await recordAndLaunch(
       async () => {
-        process.stdout.write(JSON.stringify(await session()));
+        writeSync(1, JSON.stringify(await session()));
       },
       () =>
         createDesktopLauncher().launch(
