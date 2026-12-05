@@ -28,6 +28,7 @@ type Step = {
     name?: string;
     path?: string;
     repository?: string;
+    "sparse-checkout"?: string;
     "artifact-ids"?: string;
     "if-no-files-found"?: string;
   };
@@ -647,17 +648,36 @@ test("Quick runs structure, lint, format and typecheck", () => {
     (step) => step.name === "Quick lint, format and typecheck",
   );
   assert.equal(quick?.if, quickTier);
+  const scopeTool = "bun .workflow-actions/tools/ci/subsystem-scope.ts";
   assert.deepEqual(quick?.run?.trim().split("\n"), [
-    "bun tools/ci/subsystem-scope.ts lint",
+    `${scopeTool} lint`,
     "bun run fmt --check",
-    "bun tools/ci/subsystem-scope.ts",
+    scopeTool,
   ]);
   const staticSteps = jobs.static?.steps.map((step) => step.run);
   assert.deepEqual(staticSteps?.slice(-3), [
-    "bun tools/ci/subsystem-scope.ts lint",
+    `${scopeTool} lint`,
     "bun run fmt --check",
-    "bun tools/ci/subsystem-scope.ts",
+    scopeTool,
   ]);
+  for (const id of ["structure", "static"]) {
+    const steps = jobs[id]!.steps;
+    const scopeIndex = steps.findIndex((step) => step.run?.includes(scopeTool));
+    const checkouts = steps
+      .slice(0, scopeIndex)
+      .filter((step) => step.uses?.startsWith("actions/checkout@"));
+    const checkout = checkouts.find((step) => !step.with?.path);
+    assert.equal(checkout?.with?.ref, "${{ env.CI_HEAD }}", id);
+    const workflowCheckout = checkouts.find(
+      (step) => step.with?.path === ".workflow-actions",
+    );
+    assert.equal(workflowCheckout?.if, undefined, id);
+    assert.equal(workflowCheckout?.with?.ref, "${{ env.CI_BUILD_SHA }}", id);
+    assert.ok(
+      workflowCheckout?.with?.["sparse-checkout"]?.includes("/tools/ci/"),
+      id,
+    );
+  }
 }, 1_000);
 
 test("Heavy jobs wait for Changes and skip Quick", () => {

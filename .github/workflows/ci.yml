@@ -184,12 +184,14 @@ jobs:
           mkdir -p "$(dirname "$exclude")"
           printf '\n%s\n' '/.workflow-actions/' >> "$exclude"
       - &checkout-workflow-actions
-        name: Check out local actions from the workflow commit
+        name: Check out local actions and CI tools from the tested commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ env.CI_BUILD_SHA }}
           path: .workflow-actions
-          sparse-checkout: /.github/actions/
+          sparse-checkout: |
+            /.github/actions/
+            /tools/ci/
           sparse-checkout-cone-mode: false
           persist-credentials: false
       - &cache-all-bun-packages
@@ -215,9 +217,9 @@ jobs:
       - name: Quick lint, format and typecheck
         if: needs.changes.outputs.tier == 'quick'
         run: |
-          bun tools/ci/subsystem-scope.ts lint
+          bun .workflow-actions/tools/ci/subsystem-scope.ts lint
           bun run fmt --check
-          bun tools/ci/subsystem-scope.ts
+          bun .workflow-actions/tools/ci/subsystem-scope.ts
       - name: Check merges from main
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         env:
@@ -265,9 +267,9 @@ jobs:
       - run: bun install --frozen-lockfile
       - *install-cloud
       - *install-hub
-      - run: bun tools/ci/subsystem-scope.ts lint
+      - run: bun .workflow-actions/tools/ci/subsystem-scope.ts lint
       - run: bun run fmt --check
-      - run: bun tools/ci/subsystem-scope.ts
+      - run: bun .workflow-actions/tools/ci/subsystem-scope.ts
 
   pack:
     name: Pack artifact
