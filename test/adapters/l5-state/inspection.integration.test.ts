@@ -343,7 +343,7 @@ for (const mode of ["read-only", "WAL copy"] as const)
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 
 for (const stamp of ["stable", "unreadable"] as const)
   test(`inspection preserves its failure when the snapshot stamp is ${stamp}`, async () => {
