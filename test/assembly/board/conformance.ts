@@ -12,7 +12,8 @@ export type ExpectedCheck = Pick<CheckResult, "group" | "name"> &
 
 const milestoneRank: Readonly<Record<string, number | "unassigned">> = {
   "3b2b forge-2346": 32,
-  "3b3 forge-2347": 33,
+  "3b2c forge-2404": 33,
+  "3b3 forge-2347": 34,
   "Board PR 4 (edits and labels)": 40,
   "Board PR 5 (event feed)": 50,
   "forge-2401 (suite scope)": "unassigned",

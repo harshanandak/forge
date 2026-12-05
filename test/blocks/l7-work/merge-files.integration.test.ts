@@ -1,14 +1,17 @@
-import { expect, spyOn, test } from "bun:test";
+import { expect, onTestFinished, spyOn, test } from "bun:test";
 import {
   existsSync,
   mkdtempSync,
+  readFileSync,
   realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import {
+  advisoryProject,
   laneCommands,
   laneGit,
   laneRepository,
@@ -95,7 +98,13 @@ async function project(
   use: (f: ReturnType<typeof fixture>, id: string) => Promise<void>,
 ) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "forge-delivery-")));
-  let commands: Project | undefined;
+  let opening: Promise<Project> | undefined;
+  let cleanup: Promise<void> | undefined;
+  const dispose = () =>
+    (cleanup ??= Promise.resolve(opening)
+      .then((commands) => commands?.dispose())
+      .finally(() => rmSync(dir, { recursive: true, force: true })));
+  onTestFinished(dispose);
   try {
     const { repo } = laneRepository(dir, brief, {
       ignore: ".forge/\n.worktrees/\n",
@@ -103,7 +112,7 @@ async function project(
       checkExit: 0,
     });
     pullFiles(dir);
-    commands = await laneCommands(dir, repo);
+    const commands = await (opening = laneCommands(dir, repo));
     const f = fixture(commands, repo, dir);
     f.commit(repo, "deleted");
     f.git(["push", "origin", "main"]);
@@ -118,13 +127,66 @@ async function project(
     await f.good("issue.claim", { id });
     await use(f, id);
   } finally {
-    try {
-      await commands?.dispose();
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
+    await dispose();
   }
 }
+
+test("a timed-out fixture invocation releases its supervisor slot before the next launch", async () => {
+  await advisoryProject(brief, async ({ call, dispose }, _repo, dir) => {
+    const marker = join(dir, "child.pid");
+    const emergency = new AbortController();
+    let next: (() => ReturnType<typeof runProcess>) | undefined;
+    const spy = spyOn(processModule, "runProcess").mockImplementation(
+      (executable, args, options, platform, containment) => {
+        if (args.join(" ") !== "config --get remote.origin.url")
+          return runProcess(executable, args, options, platform, containment);
+        next = () =>
+          runProcess(
+            executable,
+            ["--version"],
+            { ...options, signal: emergency.signal },
+            platform,
+            containment,
+          );
+        return runProcess(
+          process.execPath,
+          [
+            "-e",
+            `const fs = require("node:fs"); const marker = ${JSON.stringify(marker)}; fs.writeFileSync(marker + ".tmp", String(process.pid)); fs.renameSync(marker + ".tmp", marker); setInterval(() => {}, 1000);`,
+          ],
+          {
+            ...options,
+            signal: AbortSignal.any(
+              options.signal
+                ? [options.signal, emergency.signal]
+                : [emergency.signal],
+            ),
+          },
+          platform,
+          containment,
+        );
+      },
+    );
+    const invocation = call("issue.list");
+    try {
+      const startup = AbortSignal.timeout(5000);
+      while (!existsSync(marker))
+        await delay(10, undefined, { signal: startup });
+      const pid = Number(readFileSync(marker, "utf8"));
+      expect(pid).toBeGreaterThan(0);
+      const expired = Symbol("fixture deadline");
+      expect(await Promise.race([invocation, delay(1, expired)])).toBe(expired);
+
+      await dispose();
+      expect(await next?.()).toMatchObject({ exitCode: 0 });
+      expect(() => process.kill(pid, 0)).toThrow(/ESRCH/);
+    } finally {
+      emergency.abort();
+      await Promise.allSettled([invocation]);
+      spy.mockRestore();
+    }
+  });
+}, 30_000);
 
 test("local close learns a squash add/delete/rename and accumulates a two-parent delivery", async () => {
   await project(async ({ deliver, good }, id) => {

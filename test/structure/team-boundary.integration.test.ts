@@ -503,6 +503,7 @@ function runCompilerStep(
 
 test("public sources compile in a copy with team removed and emit no team files", () => {
   const scratch = mkdtempSync(join(tmpdir(), "forge-public-"));
+  const checkCloud = process.env.CI_CLOUD !== "false";
   try {
     // Generated compiler inputs are ignored by Git but required by this compile smoke.
     const generated = readdirSync(join(repoRoot, "src/generated"), {
@@ -524,11 +525,12 @@ test("public sources compile in a copy with team removed and emit no team files"
       join(scratch, "node_modules"),
       "junction",
     );
-    symlinkSync(
-      join(repoRoot, "cloud/node_modules"),
-      join(scratch, "cloud/node_modules"),
-      "junction",
-    );
+    if (checkCloud)
+      symlinkSync(
+        join(repoRoot, "cloud/node_modules"),
+        join(scratch, "cloud/node_modules"),
+        "junction",
+      );
     const node = Bun.which("node");
     if (node === null)
       throw new Error(
@@ -540,27 +542,6 @@ test("public sources compile in a copy with team removed and emit no team files"
       ["--input-type=module", "--eval", fixture("compiler executable")],
       repoRoot,
     );
-    const { files } = JSON.parse(
-      runCompilerStep(
-        "Resolve cloud compiler inputs",
-        compiler,
-        ["-p", "tsconfig.json", "--showConfig"],
-        scratch,
-      ).stdout,
-    ) as { files: string[] };
-    writeFileSync(
-      join(scratch, "tsconfig.cloud.json"),
-      JSON.stringify({
-        extends: "./tsconfig.json",
-        compilerOptions: { noEmit: false, outDir: "./dist", rootDir: "." },
-        files: files.filter(
-          (path) =>
-            slash(path).replace(/^\.\//, "").startsWith("cloud/src/") &&
-            !isTestFile(slash(path)),
-        ),
-        include: [],
-      }),
-    );
     const publicProject = [
       "-p",
       "tsconfig.build.json",
@@ -570,18 +551,41 @@ test("public sources compile in a copy with team removed and emit no team files"
     ];
     expect(existsSync(join(scratch, "team"))).toBe(false);
     runCompilerStep("Compile public sources", compiler, publicProject, scratch);
-    runCompilerStep(
-      "Compile cloud sources",
-      compiler,
-      ["-p", "tsconfig.cloud.json"],
-      scratch,
-    );
+    if (checkCloud) {
+      const { files } = JSON.parse(
+        runCompilerStep(
+          "Resolve cloud compiler inputs",
+          compiler,
+          ["-p", "tsconfig.json", "--showConfig"],
+          scratch,
+        ).stdout,
+      ) as { files: string[] };
+      writeFileSync(
+        join(scratch, "tsconfig.cloud.json"),
+        JSON.stringify({
+          extends: "./tsconfig.json",
+          compilerOptions: { noEmit: false, outDir: "./dist", rootDir: "." },
+          files: files.filter(
+            (path) =>
+              slash(path).replace(/^\.\//, "").startsWith("cloud/src/") &&
+              !isTestFile(slash(path)),
+          ),
+          include: [],
+        }),
+      );
+      runCompilerStep(
+        "Compile cloud sources",
+        compiler,
+        ["-p", "tsconfig.cloud.json"],
+        scratch,
+      );
+    }
     const output = readdirSync(join(scratch, "dist"), {
       recursive: true,
       encoding: "utf8",
     }).map(slash);
     expect(output).toContain("src/index.js");
-    expect(output).toContain("cloud/src/worker.js");
+    if (checkCloud) expect(output).toContain("cloud/src/worker.js");
     expect(output.filter((path) => /(?:^|\/)team(?:\/|$)/i.test(path))).toEqual(
       [],
     );

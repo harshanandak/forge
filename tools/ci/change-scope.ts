@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { gitExecutable } from "../git-executable.ts";
 import type { DependencyTree } from "./affected-dependencies.ts";
 import { changeScopeCases } from "./change-scope-cases.ts";
+import { subsystemScope } from "./subsystem-scope.ts";
 import { isSharedCiInput, windowsRisk } from "./windows-risk.ts";
 
 export type Scope = "docs" | "full";
@@ -466,6 +467,7 @@ export function classifyChange(
       windows: true,
       windows_acl: true,
       comment_guard: true,
+      ...subsystemScope(null),
     };
   if (EVENT !== "pull_request" && EVENT !== "merge_group")
     throw new Error("Changes requires a supported CI event");
@@ -483,10 +485,12 @@ export function classifyChange(
       "PR and merge-group changes require valid BASE_SHA, HEAD_SHA and COMMENT_GUARD_PATHS",
     );
   const paths = readPaths(BASE_SHA, HEAD_SHA);
-  if (paths === null) return { scope: "full", ...fullRisks };
+  const subsystems = subsystemScope(paths);
+  if (paths === null) return { scope: "full", ...fullRisks, ...subsystems };
   return {
     scope: EVENT === "pull_request" ? scopeOf(paths) : "full",
     ...windowsRisk(paths, guardPaths),
+    ...subsystems,
   };
 }
 

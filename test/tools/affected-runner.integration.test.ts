@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import {
   execFileSync,
   spawnSync,
@@ -6,6 +6,7 @@ import {
 } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  cpSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -33,6 +34,7 @@ const scripts = (
 const unit = "test/cloud/v3-capacity-admission.test.ts";
 const unusual = `test/argv ;$[marker]${process.platform === "win32" ? "" : "\nnext"}.integration.test.ts`;
 const serial = "test/adapters/process/windows-spawn-speed.integration.test.ts";
+const movedSerial = "test/moved/windows-spawn-speed.integration.test.ts";
 const acl = "hub/test/core/windows-security.test.ts";
 const omitted = "test/omitted.test.ts";
 const provider = "src/blocks/provider/value.ts";
@@ -45,24 +47,17 @@ function seal({ digest: _digest, ...payload }: ChangeManifest): string {
   return JSON.stringify({ ...payload, digest });
 }
 
-async function withCheckout(
-  check: (fixture: {
-    work: string;
-    manifest: ChangeManifest;
-    run: (
-      suite?: string,
-      shard?: string,
-      ...args: string[]
-    ) => SpawnSyncReturns<string>;
-    write: (path: string, content: string | Buffer) => void;
-  }) => void | Promise<void>,
-  serialPath = serial,
-) {
-  const work = mkdtempSync(join(tmpdir(), "forge-affected-runner-"));
-  const write = (path: string, content: string | Buffer) => {
+function checkoutWriter(work: string) {
+  return (path: string, content: string | Buffer) => {
     mkdirSync(dirname(join(work, path)), { recursive: true });
     writeFileSync(join(work, path), content);
   };
+}
+
+function createSeed(serialPath: string) {
+  const work = mkdtempSync(join(tmpdir(), "forge-affected-runner-seed-"));
+  const write = checkoutWriter(work);
+
   const git = (...args: string[]) =>
     execFileSync("git", args, {
       cwd: work,
@@ -70,15 +65,6 @@ async function withCheckout(
       timeout: 5000,
       windowsHide: true,
     }).trim();
-  function run(suite = "test:unit", shard = "1/1", ...args: string[]) {
-    return spawnSync(process.execPath, [runner, suite, shard, ...args], {
-      cwd: work,
-      encoding: "utf8",
-      env: { ...process.env, CI_TIMINGS: "" },
-      timeout: 10_000,
-      windowsHide: true,
-    });
-  }
   try {
     write(
       "package.json",
@@ -126,7 +112,62 @@ ${imports}test("fixture", () => {
       { event: "push", testedSha: git("rev-parse", "HEAD") },
       work,
     );
-    await check({ work, manifest, run, write });
+    return { work, manifest };
+  } catch (error) {
+    rmSync(work, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+let normalSeed: ReturnType<typeof createSeed>;
+let movedSerialSeed: ReturnType<typeof createSeed>;
+
+beforeAll(() => {
+  normalSeed = createSeed(serial);
+}, 30_000);
+
+beforeAll(() => {
+  movedSerialSeed = createSeed(movedSerial);
+}, 30_000);
+
+afterAll(() => {
+  for (const seed of [normalSeed, movedSerialSeed]) {
+    if (seed) rmSync(seed.work, { recursive: true, force: true });
+  }
+});
+
+async function withCheckout(
+  check: (fixture: {
+    work: string;
+    manifest: ChangeManifest;
+    run: (
+      suite?: string,
+      shard?: string,
+      ...args: string[]
+    ) => SpawnSyncReturns<string>;
+    write: (path: string, content: string | Buffer) => void;
+  }) => void | Promise<void>,
+  serialPath: typeof serial | typeof movedSerial = serial,
+) {
+  const seed = serialPath === serial ? normalSeed : movedSerialSeed;
+  const work = mkdtempSync(join(tmpdir(), "forge-affected-runner-"));
+  function run(suite = "test:unit", shard = "1/1", ...args: string[]) {
+    return spawnSync(process.execPath, [runner, suite, shard, ...args], {
+      cwd: work,
+      encoding: "utf8",
+      env: { ...process.env, CI_TIMINGS: "" },
+      timeout: 10_000,
+      windowsHide: true,
+    });
+  }
+  try {
+    cpSync(seed.work, work, { recursive: true });
+    await check({
+      work,
+      manifest: structuredClone(seed.manifest),
+      run,
+      write: checkoutWriter(work),
+    });
   } finally {
     rmSync(work, { recursive: true, force: true });
   }
@@ -382,7 +423,7 @@ test.skipIf(process.platform !== "linux")(
 test.each(["affected", "all"] as const)(
   "%s manifest rejects a moved serial test with no matching phase",
   async (linuxMode) => {
-    const orphan = "test/moved/windows-spawn-speed.integration.test.ts";
+    const orphan = movedSerial;
     await withCheckout(({ manifest, run, write }) => {
       write(
         "selection.json",

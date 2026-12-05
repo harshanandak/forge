@@ -201,19 +201,32 @@ export async function laneCommands(root: string, repo: string) {
     oneShot: true,
     providers: { env },
   });
+  const controller = new AbortController();
+  const active = new Set<Promise<unknown>>();
+  const catalog: typeof assembly.catalog = {
+    ...assembly.catalog,
+    invoke(request) {
+      controller.signal.throwIfAborted();
+      const running = assembly.catalog.invoke(request, controller.signal);
+      active.add(running);
+      void running.finally(() => active.delete(running)).catch(() => undefined);
+      return running;
+    },
+  };
   const cli = async (args: string[], session = "coordinator") => {
     const context = localContext(
       assembly,
       { kind: "human", id: "local-cli" },
       session,
     );
-    const response = await runCli(assembly.catalog, args, {
+    const response = await runCli(catalog, args, {
       caller: "human",
       context: {
         ...context,
         session: { ...context.session, id: session, device: "lane-fixture" },
       },
     });
+    controller.signal.throwIfAborted();
     return { ...response.envelope, exit: response.exitCode } as LaneReply;
   };
   const call = (op: string, input: object = {}, session?: string) =>
@@ -224,7 +237,14 @@ export async function laneCommands(root: string, repo: string) {
     expect(reply.exit).toBe(0);
     return reply.result;
   };
-  return { call, cli, good, dispose: () => assembly.close() };
+  let closing: Promise<void> | undefined;
+  const dispose = () => {
+    controller.abort();
+    return (closing ??= Promise.allSettled(active).then(() =>
+      assembly.close(),
+    ));
+  };
+  return { call, cli, good, dispose };
 }
 
 type Commands = Awaited<ReturnType<typeof laneCommands>>;
