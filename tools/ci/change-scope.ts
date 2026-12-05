@@ -289,11 +289,25 @@ function testedChanges(
     "false"
   )
     throw new Error("Changes requires complete Git history");
-  requireCommit(base, cwd);
-  requireCommit(head, cwd);
-  const mergeBaseSha = git(["merge-base", "--all", base, head], cwd)
+  const baseType = git(
+    ["cat-file", "--batch-check=%(objecttype)"],
+    cwd,
+    base + "\n",
+  )
     .toString()
     .trim();
+  const mergeGroupBaseMissing =
+    event === "merge_group" && baseType === `${base} missing`;
+  if (!mergeGroupBaseMissing) requireCommit(base, cwd);
+  requireCommit(head, cwd);
+  if (mergeGroupBaseMissing) return "merge-group-base-missing";
+  const mergeBases = git(["merge-base", "--all", base, head], cwd)
+    .toString()
+    .trim()
+    .split("\n");
+  if (mergeBases.length > 1 && mergeBases.every(validSha))
+    return "ambiguous-merge-base";
+  const [mergeBaseSha] = mergeBases;
   if (!validSha(mergeBaseSha))
     throw new Error("Changes requires an unambiguous merge base");
   const paths = new Set(gitPaths(diffOutput(mergeBaseSha, head, cwd)));
@@ -333,6 +347,7 @@ function prepareManifest(input: ChangeManifestInput, cwd: string) {
   };
   let paths: string[] = [];
   let testedBase: string | null = null;
+  let fallback: string | undefined;
   if (withDiff) {
     if (
       !validSha(baseSha) ||
@@ -345,14 +360,30 @@ function prepareManifest(input: ChangeManifestInput, cwd: string) {
         "Changes requires valid base and head SHAs and guard paths",
       );
     const diff = testedChanges(baseSha, headSha, testedSha, cwd, event);
-    identity = { baseSha, headSha, testedSha, mergeBaseSha: diff.mergeBaseSha };
-    paths = diff.paths;
-    testedBase = diff.testedBase;
+    if (typeof diff === "string") fallback = diff;
+    else {
+      identity = {
+        baseSha,
+        headSha,
+        testedSha,
+        mergeBaseSha: diff.mergeBaseSha,
+      };
+      paths = diff.paths;
+      testedBase = diff.testedBase;
+    }
   } else if (headSha !== undefined && headSha !== testedSha) {
     throw new Error("Full CI requires the head and tested SHA to match");
   }
 
-  const selection = pathSelection(event, paths, commentGuardPaths ?? []);
+  const selection: PathSelection = fallback
+    ? {
+        scope: "full",
+        linuxMode: "all",
+        linuxPacked: "all",
+        ...fullRisks,
+        reasons: [fallback],
+      }
+    : pathSelection(event, paths, commentGuardPaths ?? []);
   const tests = selection.scope === "full" ? sourceTests(testedSha, cwd) : [];
   return {
     paths,
@@ -533,10 +564,13 @@ if (import.meta.main) {
     const result = classifyChange(process.env, (base, head) => {
       try {
         requireTestedCheckout(tested, cwd);
-        return testedChanges(base, head, tested, cwd, process.env.EVENT).paths;
+        const diff = testedChanges(base, head, tested, cwd, process.env.EVENT);
+        if (typeof diff !== "string") return diff.paths;
+        console.warn(`::warning::Changes using full verification (${diff})`);
       } catch {
         return null;
       }
+      return null;
     });
     for (const [key, value] of Object.entries(result))
       console.log(`${key}=${value}`);
