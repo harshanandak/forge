@@ -256,26 +256,50 @@ function testedChanges(
   head: string,
   tested: string,
   cwd: string,
+  allowMissingBase: boolean,
 ) {
   if (
     git(["rev-parse", "--is-shallow-repository"], cwd).toString().trim() !==
     "false"
   )
     throw new Error("Changes requires complete Git history");
-  requireCommit(base, cwd);
   requireCommit(head, cwd);
-  const mergeBaseSha = git(["merge-base", "--all", base, head], cwd)
+  let checkoutBase = base;
+  if (tested !== head) {
+    const [first, second, extra] = git(
+      ["show", "-s", "--format=%P", tested],
+      cwd,
+    )
+      .toString()
+      .trim()
+      .split(" ");
+    if (!validSha(first) || second !== head || extra !== undefined)
+      throw new Error("Tested merge does not match the event head");
+    checkoutBase = first;
+    if (checkoutBase !== base) requireCommit(checkoutBase, cwd);
+  }
+  const baseType = git(
+    ["cat-file", "--batch-check=%(objecttype)"],
+    cwd,
+    base + "\n",
+  )
     .toString()
     .trim();
+  if (allowMissingBase && baseType === `${base} missing`)
+    return "merge-group-base-missing";
+  if (baseType !== "commit") throw new Error("Changes requires commit SHAs");
+  const mergeBases = git(["merge-base", "--all", base, head], cwd)
+    .toString()
+    .trim()
+    .split("\n");
+  if (mergeBases.length > 1 && mergeBases.every(validSha))
+    return "ambiguous-merge-base";
+  const [mergeBaseSha] = mergeBases;
   if (!validSha(mergeBaseSha))
     throw new Error("Changes requires an unambiguous merge base");
+  if (checkoutBase !== base) return "event-base-mismatch";
   const paths = new Set(gitPaths(diffOutput(mergeBaseSha, head, cwd)));
   if (tested !== head) {
-    const parents = git(["show", "-s", "--format=%P", tested], cwd)
-      .toString()
-      .trim();
-    if (parents !== `${base} ${head}`)
-      throw new Error("Tested merge does not match the event base and head");
     for (const path of gitPaths(diffOutput(base, tested, cwd))) paths.add(path);
   }
   return { mergeBaseSha, paths: [...paths] };
@@ -302,6 +326,7 @@ function prepareManifest(input: ChangeManifestInput, cwd: string) {
     mergeBaseSha: null,
   };
   let paths: string[] = [];
+  let fallback: string | undefined;
   if (withDiff) {
     if (
       !validSha(baseSha) ||
@@ -313,14 +338,36 @@ function prepareManifest(input: ChangeManifestInput, cwd: string) {
       throw new Error(
         "Changes requires valid base and head SHAs and guard paths",
       );
-    const diff = testedChanges(baseSha, headSha, testedSha, cwd);
-    identity = { baseSha, headSha, testedSha, mergeBaseSha: diff.mergeBaseSha };
-    paths = diff.paths;
+    const diff = testedChanges(
+      baseSha,
+      headSha,
+      testedSha,
+      cwd,
+      event === "merge_group",
+    );
+    if (typeof diff === "string") fallback = diff;
+    else {
+      identity = {
+        baseSha,
+        headSha,
+        testedSha,
+        mergeBaseSha: diff.mergeBaseSha,
+      };
+      paths = diff.paths;
+    }
   } else if (headSha !== undefined && headSha !== testedSha) {
     throw new Error("Full CI requires the head and tested SHA to match");
   }
 
-  const selection = pathSelection(event, paths, commentGuardPaths ?? []);
+  const selection: PathSelection = fallback
+    ? {
+        scope: "full",
+        linuxMode: "all",
+        linuxPacked: "all",
+        ...fullRisks,
+        reasons: [fallback],
+      }
+    : pathSelection(event, paths, commentGuardPaths ?? []);
   const tests = selection.scope === "full" ? sourceTests(testedSha, cwd) : [];
   return {
     paths,
@@ -474,13 +521,7 @@ export function classifyChange(
 
   const guardPaths =
     COMMENT_GUARD_PATHS?.trim().split(/\s+/).filter(Boolean) ?? [];
-  if (
-    !BASE_SHA ||
-    !sha.test(BASE_SHA) ||
-    !HEAD_SHA ||
-    !sha.test(HEAD_SHA) ||
-    guardPaths.length === 0
-  )
+  if (!validSha(BASE_SHA) || !validSha(HEAD_SHA) || guardPaths.length === 0)
     throw new Error(
       "PR and merge-group changes require valid BASE_SHA, HEAD_SHA and COMMENT_GUARD_PATHS",
     );
@@ -501,12 +542,17 @@ if (import.meta.main) {
     const cwd = process.cwd();
     const tested = process.env.CI_BUILD_SHA;
     const result = classifyChange(process.env, (base, head) => {
-      try {
-        requireTestedCheckout(tested, cwd);
-        return testedChanges(base, head, tested, cwd).paths;
-      } catch {
-        return null;
-      }
+      requireTestedCheckout(tested, cwd);
+      const diff = testedChanges(
+        base,
+        head,
+        tested,
+        cwd,
+        process.env.EVENT === "merge_group",
+      );
+      if (typeof diff !== "string") return diff.paths;
+      console.warn(`::warning::Changes using full verification (${diff})`);
+      return null;
     });
     for (const [key, value] of Object.entries(result))
       console.log(`${key}=${value}`);
