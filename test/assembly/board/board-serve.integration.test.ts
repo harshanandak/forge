@@ -159,7 +159,7 @@ async function wire(
 }
 
 const discovery = (url: string) => ({
-  version: "0.57.0",
+  version: "0.64.0",
   url,
   audience: url,
   team_id: null,
@@ -218,13 +218,14 @@ test(
 );
 
 test(
-  "all deferred Board 0.57.0 routes return their reference error codes",
+  "all deferred Board 0.64.0 routes return their reference error codes",
   () =>
     withBoard(async (origin, { token }) => {
       const headers = { authorization: `Bearer ${token}` };
       for (const [method, code, paths] of [
         ["GET", "no_files", ["/attachments/example"]],
         ["GET", "no_grants", ["/grants", "/grants/explain"]],
+        ["GET", "no_managed_sync", ["/syncs"]],
         ["GET", "no_scheduler", ["/schedules"]],
         ["GET", "no_schemas", ["/schemas", "/schemas/example"]],
         ["GET", "no_tasks", ["/tasks", "/tasks/batch/example"]],
@@ -266,6 +267,7 @@ test(
             "/grants/example/revoke",
           ],
         ],
+        ["POST", "no_managed_sync", ["/syncs", "/syncs/example/remove"]],
         ["POST", "no_scheduler", ["/schedules", "/schedules/example/cancel"]],
         ["POST", "no_schemas", ["/schemas"]],
         [
@@ -295,7 +297,6 @@ test(
             "/messages/example/delete",
             "/messages/example/reactions",
             "/messages/example/labels",
-            "/messages/example/sync",
             "/messages/example/typing",
             "/inbox/example",
             "/inbox/example/example/ack",
@@ -319,6 +320,7 @@ test(
 
       for (const [method, path] of [
         ["GET", "/tasks/example/claim"],
+        ["POST", "/messages/example/sync"],
         ["POST", "/events"],
         ["GET", "/attachments/example/other"],
         ["DELETE", "/messages/example"],

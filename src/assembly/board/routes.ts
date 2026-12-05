@@ -59,6 +59,7 @@ const pendingRoutes = {
     no_schemas: /^\/schemas(?:\/[^/]+)?$/,
     no_files: /^\/attachments\/[^/]+$/,
     no_tasks: /^\/tasks(?:\/batch\/[^/]+)?$/,
+    no_managed_sync: /^\/syncs$/,
     not_implemented:
       /^\/(?:channels|actors|messages(?:\/[^/]+(?:\/sync)?)?|threads|links|events|posts\/[^/]+|inbox\/[^/]+(?:\/next)?|sync\/(?:threads\/[^/]+|find|copies)|sources\/[^/]+\/read|watchers(?:\/matches)?)$/,
   },
@@ -69,12 +70,13 @@ const pendingRoutes = {
     no_files: /^\/attachments(?:\/uploads(?:\/[^/]+)?)?$/,
     no_tasks:
       /^\/tasks(?:\/(?:batch|claim|[^/]+\/(?:claim|renew|release|fail|block|unblock|reopen|assign|needs|cancel)))?$/,
+    no_managed_sync: /^\/syncs(?:\/[^/]+\/remove)?$/,
     not_implemented:
-      /^\/(?:channels|messages(?:\/[^/]+\/(?:edit|delete|reactions|labels|sync|typing))?|inbox\/[^/]+(?:\/[^/]+\/ack)?|sync\/(?:imports|receipts)|sources\/[^/]+\/join|webhooks\/[^/]+|watchers(?:\/matches\/[^/]+\/ack)?)$/,
+      /^\/(?:channels|messages(?:\/[^/]+\/(?:edit|delete|reactions|labels|typing))?|inbox\/[^/]+(?:\/[^/]+\/ack)?|sync\/(?:imports|receipts)|sources\/[^/]+\/join|webhooks\/[^/]+|watchers(?:\/matches\/[^/]+\/ack)?)$/,
   },
 };
 const localDiscovery = {
-  version: "0.57.0",
+  version: "0.64.0",
   team_id: null,
   project_id: null,
   sync: [],
