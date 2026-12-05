@@ -406,12 +406,7 @@ function isTypeOnly(node: ts.Node): boolean {
   );
 }
 
-function mightShadow(
-  node: ts.Node,
-  binding: string,
-  ignored?: ts.Node,
-): boolean {
-  if (node === ignored) return false;
+function mightShadow(node: ts.Node, binding: string): boolean {
   if (
     (ts.isImportClause(node) &&
       node.phaseModifier === ts.SyntaxKind.TypeKeyword) ||
@@ -440,7 +435,7 @@ function mightShadow(
   if (ts.isWithStatement(node)) return true;
   let found = false;
   ts.visitEachChild(node, (child) => {
-    found ||= mightShadow(child, binding, ignored);
+    found ||= mightShadow(child, binding);
     return child;
   });
   return found;
@@ -761,77 +756,12 @@ function scanDependencies(
   visit(source);
 }
 
-function scanImports(
-  source: ts.SourceFile,
-  moduleDependency: (specifier: string | undefined) => void,
-  assetDependency: (path: ts.NewExpression) => void,
-): void {
-  const constants = new Map<
-    string,
-    { item: ts.VariableDeclaration; scope: ts.Node }
-  >();
-  function collect(node: ts.Node, scope: ts.Node): void {
-    if (ts.isBlock(node)) scope = node;
-    if (ts.isVariableDeclarationList(node) && node.flags & ts.NodeFlags.Const)
-      for (const item of node.declarations)
-        if (
-          ts.isIdentifier(item.name) &&
-          literal(item.initializer) !== undefined
-        )
-          constants.set(item.name.text, { item, scope });
-    ts.visitEachChild(node, (child) => {
-      collect(child, scope);
-      return child;
-    });
-  }
-  collect(source, source);
-  function visit(node: ts.Node): void {
-    if (ts.isImportDeclaration(node))
-      moduleDependency(literal(node.moduleSpecifier));
-    if (ts.isExportDeclaration(node) && node.moduleSpecifier)
-      moduleDependency(literal(node.moduleSpecifier));
-    if (ts.isExternalModuleReference(node))
-      moduleDependency(literal(node.expression));
-    if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument))
-      moduleDependency(literal(node.argument.literal));
-    if (ts.isNewExpression(node)) assetDependency(node);
-    if (ts.isCallExpression(node)) {
-      const callee = ts.skipOuterExpressions(node.expression);
-      if (
-        callee.kind === ts.SyntaxKind.ImportKeyword ||
-        moduleLoad.has(expressionName(callee))
-      ) {
-        const input = node.arguments?.[0];
-        const binding =
-          input && ts.isIdentifier(input)
-            ? constants.get(input.text)
-            : undefined;
-        const resolved =
-          input &&
-          ts.isIdentifier(input) &&
-          binding &&
-          input.pos >= binding.scope.pos &&
-          input.end <= binding.scope.end &&
-          !mightShadow(source, input.text, binding.item)
-            ? literal(binding.item.initializer)
-            : undefined;
-        moduleDependency(literal(input) ?? resolved);
-      }
-    }
-    ts.visitEachChild(node, (child) => {
-      visit(child);
-      return child;
-    });
-  }
-  visit(source);
-}
-
 async function scanTree(
   tree: DependencyTree,
   label: DependencyUncertainty["tree"],
   reverse: Map<string, Set<string>>,
   uncertainties: DependencyUncertainty[],
-  importsOnly: boolean,
+  useEmittedPaths: boolean,
 ): Promise<void> {
   const report = (file: string, reason: string) => {
     uncertainties.push({ tree: label, file, reason });
@@ -941,7 +871,7 @@ async function scanTree(
           configs,
           configuration,
           paths,
-          importsOnly ? nearest : undefined,
+          useEmittedPaths ? nearest : undefined,
         );
       const moduleDependency = (specifier: string | undefined) => {
         if (specifier === undefined)
@@ -957,23 +887,17 @@ async function scanTree(
           }
         }
       };
-      if (importsOnly)
-        scanImports(source, moduleDependency, (node) => {
-          const path = assetPath(importer, node, true);
-          if (path && paths.has(path)) edge(path, importer);
-        });
-      else
-        scanDependencies(
-          source,
-          importer,
-          (node) => moduleDependency(literal(node)),
-          (path) => {
-            if (path === undefined) report(importer, "nonliteral-asset");
-            else if (paths.has(path)) edge(path, importer);
-            else report(importer, "unresolved-asset");
-          },
-          () => report(importer, "unsupported-loader"),
-        );
+      scanDependencies(
+        source,
+        importer,
+        (node) => moduleDependency(literal(node)),
+        (path) => {
+          if (path === undefined) report(importer, "nonliteral-asset");
+          else if (paths.has(path)) edge(path, importer);
+          else report(importer, "unresolved-asset");
+        },
+        () => report(importer, "unsupported-loader"),
+      );
     }
   } finally {
     await api.close();

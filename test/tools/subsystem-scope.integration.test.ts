@@ -40,6 +40,7 @@ test("the Git selector skips core-only code and follows shared imports across de
     write("src/core/standalone.ts", "export const standalone = 1;");
     write("src/ports/value.ts", "export const value = 1;");
     write("src/fallback/value.ts", "export const value = 0;");
+    write("test/core/standalone.test.ts", "export {};");
     write("docs/guide.md", "old");
     const initial = commit("base");
     const all = ["true", "true", "true"];
@@ -56,6 +57,12 @@ test("the Git selector skips core-only code and follows shared imports across de
         "shared port",
         () => write("src/ports/value.ts", "export const value = 2;"),
         cloud,
+      ],
+      [
+        "core test-only",
+        () =>
+          write("test/core/standalone.test.ts", "export const changed = 1;"),
+        none,
       ],
       ["docs", () => write("docs/guide.md", "new"), none],
       ["cloud root", () => write("cloud/README.md", "new"), cloud],
@@ -122,6 +129,61 @@ test("the Git selector skips core-only code and follows shared imports across de
     rmSync(cwd, { recursive: true, force: true });
   }
 }, 30_000);
+
+test.each([
+  [
+    "createRequire alias",
+    "hub/main.ts",
+    'import { createRequire } from "node:module"; const load = createRequire(import.meta.url); export const value = load("../src/core/value.cjs").value;',
+  ],
+  [
+    "computed subsystem test",
+    "hub/test/dynamic.test.ts",
+    'await import("../../src/core/" + process.env.TARGET + ".cjs");',
+  ],
+])(
+  "unchanged %s keeps all subsystem checks selected",
+  async (_name, loader, source) => {
+    const cwd = mkdtempSync(join(tmpdir(), "forge-subsystem-loader-"));
+    const git = (...args: string[]) =>
+      execFileSync("git", args, {
+        cwd,
+        encoding: "utf8",
+        timeout: 5_000,
+      }).trim();
+    try {
+      git("init", "-b", "main");
+      git("config", "user.name", "Test");
+      git("config", "user.email", "test@example.com");
+      for (const [path, content] of [
+        [loader, source],
+        ["src/core/value.cjs", "exports.value = 1;"],
+      ] as const) {
+        mkdirSync(dirname(join(cwd, path)), { recursive: true });
+        writeFileSync(join(cwd, path), content);
+      }
+      git("add", ".");
+      git("commit", "-m", "base");
+      const base = git("rev-parse", "HEAD");
+      writeFileSync(join(cwd, "src/core/value.cjs"), "exports.value = 2;");
+      git("commit", "-am", "change core");
+      const head = git("rev-parse", "HEAD");
+      expect(
+        subsystemScope(
+          ["src/core/value.cjs"],
+          await subsystemGraphs([base, head], cwd),
+        ),
+      ).toEqual({
+        cloud: true,
+        hub: true,
+        team: true,
+      });
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  },
+  10_000,
+);
 
 test("the real Forge graph skips a core-only module and selects cloud for the shared store port", async () => {
   const cwd = process.cwd();

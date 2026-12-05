@@ -32,8 +32,7 @@ function isSubsystemIndependentDoc(path: string): boolean {
 const all = { cloud: true, hub: true, team: true };
 const none = { cloud: false, hub: false, team: false };
 const subsystems = Object.keys(roots) as (keyof typeof roots)[];
-const coreSource = /^src\/.+\.(?:[cm][jt]s|[jt]sx?)$/;
-const testFixture = /^(?:test|hub\/test)\//;
+const coreSource = /^(?:src|test\/core)\/.+\.(?:[cm][jt]s|[jt]sx?)$/;
 const globalInput =
   /^(?:schemas|tools\/gen|src\/generated)\/|(?:^|\/)tsconfig[^/]*$/;
 
@@ -67,12 +66,8 @@ export function subsystemScope(
         (reason.endsWith("-config") && !file.includes("/"))
       )
         return all;
-      const consumers = [file, ...graph.consumersOf([file]).consumers];
-      const relevant =
-        reason === "nonliteral-module" && testFixture.test(file)
-          ? consumers.filter((path) => !testFixture.test(path))
-          : consumers;
-      if (reach(relevant).length) return all;
+      if (reach([file, ...graph.consumersOf([file]).consumers]).length)
+        return all;
     }
   }
   for (const path of paths) {
