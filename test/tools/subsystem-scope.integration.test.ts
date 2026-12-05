@@ -3,6 +3,8 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { subsystemGraphs } from "../../tools/ci/change-scope.ts";
+import { subsystemScope } from "../../tools/ci/subsystem-scope.ts";
 
 test("the Git selector skips core-only code and follows shared imports across deletes and renames", () => {
   const cwd = mkdtempSync(join(tmpdir(), "forge-subsystem-scope-"));
@@ -19,13 +21,15 @@ test("the Git selector skips core-only code and follows shared imports across de
     return git("rev-parse", "HEAD");
   };
   try {
-    git("init");
+    git("init", "-b", "main");
     git("config", "user.name", "Test");
     git("config", "user.email", "test@example.com");
     write(
       "tsconfig.json",
       JSON.stringify({
-        compilerOptions: { paths: { "@shared/*": ["./src/ports/*"] } },
+        compilerOptions: {
+          paths: { "@shared/*": ["./src/ports/*", "./src/fallback/*"] },
+        },
       }),
     );
     write("cloud/worker.ts", 'export { value } from "./bridge.js";');
@@ -35,11 +39,13 @@ test("the Git selector skips core-only code and follows shared imports across de
     write("src/core/main.ts", 'export { value } from "../ports/value.ts";');
     write("src/core/standalone.ts", "export const standalone = 1;");
     write("src/ports/value.ts", "export const value = 1;");
+    write("src/fallback/value.ts", "export const value = 0;");
     write("docs/guide.md", "old");
     const initial = commit("base");
     const all = ["true", "true", "true"];
     const none = ["false", "false", "false"];
     const cloud = ["true", "false", "false"];
+    const cloudAndHub = ["true", "true", "false"];
     for (const [name, change, expected] of [
       [
         "core-only",
@@ -53,25 +59,25 @@ test("the Git selector skips core-only code and follows shared imports across de
       ],
       ["docs", () => write("docs/guide.md", "new"), none],
       ["cloud root", () => write("cloud/README.md", "new"), cloud],
-      [
-        "deleted import",
-        () => {
-          rmSync(join(cwd, "src/ports/value.ts"));
-          write("cloud/bridge.ts", "export const value = 3;");
-        },
-        cloud,
-      ],
+      ["deleted import", () => rmSync(join(cwd, "src/ports/value.ts")), cloud],
       [
         "rename out of cloud reach",
-        () => {
-          git("mv", "src/ports/value.ts", "src/core/moved.ts");
-          write("cloud/bridge.ts", "export const value = 4;");
-        },
+        () => git("mv", "src/ports/value.ts", "src/core/moved.ts"),
         cloud,
       ],
       [
         "rename into hub",
         () => git("mv", "src/ports/value.ts", "hub/value.ts"),
+        cloudAndHub,
+      ],
+      [
+        "unresolved import",
+        () => write("cloud/bridge.ts", 'import "./missing.ts";'),
+        all,
+      ],
+      [
+        "computed production import",
+        () => write("hub/main.ts", "import(process.argv[2]);"),
         all,
       ],
       ["unknown file", () => write("data.bin", "new"), all],
@@ -84,8 +90,10 @@ test("the Git selector skips core-only code and follows shared imports across de
       git("reset", "--hard", initial);
       change();
       const head = commit(name);
-      const outputs = Object.fromEntries(
-        execFileSync(process.execPath, [resolve("tools/ci/change-scope.ts")], {
+      const lines = execFileSync(
+        process.execPath,
+        [resolve("tools/ci/change-scope.ts")],
+        {
           cwd,
           env: {
             ...process.env,
@@ -97,16 +105,47 @@ test("the Git selector skips core-only code and follows shared imports across de
           },
           encoding: "utf8",
           timeout: 8_000,
-        })
-          .trim()
-          .split("\n")
-          .map((line) => line.split("=")),
-      );
-      expect([outputs["cloud"], outputs["hub"], outputs["team"]], name).toEqual(
-        expected,
-      );
+        },
+      )
+        .trim()
+        .split("\n");
+      expect(
+        ["cloud", "hub", "team"].map((key) =>
+          lines
+            .find((line) => line.startsWith(key + "="))
+            ?.slice(key.length + 1),
+        ),
+        name,
+      ).toEqual(expected);
     }
   } finally {
     rmSync(cwd, { recursive: true, force: true });
   }
 }, 30_000);
+
+test("the real Forge graph skips a core-only module and selects cloud for the shared store port", async () => {
+  const cwd = process.cwd();
+  const ref = execFileSync("git", ["rev-parse", "HEAD"], {
+    cwd,
+    encoding: "utf8",
+    timeout: 5_000,
+  }).trim();
+  const graphs = await subsystemGraphs([ref], cwd);
+  expect(
+    subsystemScope(["src/adapters/package-manager/index.ts"], graphs),
+  ).toEqual({
+    cloud: false,
+    hub: false,
+    team: false,
+  });
+  expect(subsystemScope(["src/ports/store.ts"], graphs)).toEqual({
+    cloud: true,
+    hub: false,
+    team: false,
+  });
+  expect(subsystemScope(["src/ports/identity.ts"], graphs)).toEqual({
+    cloud: true,
+    hub: false,
+    team: true,
+  });
+}, 15_000);

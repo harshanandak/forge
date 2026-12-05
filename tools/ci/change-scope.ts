@@ -1,9 +1,11 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { gitExecutable } from "../git-executable.ts";
 import type { DependencyTree } from "./affected-dependencies.ts";
 import { changeScopeCases } from "./change-scope-cases.ts";
-import { subsystemScope } from "./subsystem-scope.ts";
+import { needsSubsystemGraph, subsystemScope } from "./subsystem-scope.ts";
 import { isSharedCiInput, windowsRisk } from "./windows-risk.ts";
 
 export type Scope = "docs" | "full";
@@ -457,6 +459,37 @@ function selfTest(): void {
   console.log("change-scope self-test passed");
 }
 
+export async function subsystemGraphs(refs: readonly string[], cwd: string) {
+  const { inventoryDependencies } = await import("./affected-dependencies.ts");
+  const trees = [...new Set(refs)].map((ref) => dependencyTree(ref, cwd));
+  const generated = new Map<string, string>();
+  if (trees.some(({ paths }) => paths.includes("tools/gen/types.ts"))) {
+    execFileSync(process.execPath, ["run", "gen"], { cwd, timeout: 30_000 });
+    const dir = "src/generated";
+    for (const file of readdirSync(join(cwd, dir), { withFileTypes: true })) {
+      if (!file.isFile()) throw new Error("Unsupported generated input");
+      const path = dir + "/" + file.name;
+      generated.set(path, readFileSync(join(cwd, path), "utf8"));
+    }
+  }
+  const runtimeLoads = [...generated.keys()].map((consumer) => ({
+    consumer,
+    dependency: "tools/gen/types.ts",
+  }));
+  return Promise.all(
+    trees.map((tree) =>
+      inventoryDependencies(
+        {
+          paths: [...new Set([...tree.paths, ...generated.keys()])],
+          readFile: (path) => tree.readFile(path) ?? generated.get(path),
+          runtimeLoads,
+        },
+        null,
+      ),
+    ),
+  );
+}
+
 export function classifyChange(
   { EVENT, BASE_SHA, HEAD_SHA, COMMENT_GUARD_PATHS }: NodeJS.ProcessEnv,
   readPaths: (base: string, head: string) => readonly string[] | null,
@@ -500,14 +533,28 @@ if (import.meta.main) {
   } else {
     const cwd = process.cwd();
     const tested = process.env.CI_BUILD_SHA;
+    let compare:
+      { paths: readonly string[]; refs: readonly string[] } | undefined;
     const result = classifyChange(process.env, (base, head) => {
       try {
         requireTestedCheckout(tested, cwd);
-        return testedChanges(base, head, tested, cwd).paths;
+        const { paths, mergeBaseSha } = testedChanges(base, head, tested, cwd);
+        compare = { paths, refs: [mergeBaseSha, base, head, tested] };
+        return paths;
       } catch {
         return null;
       }
     });
+    if (compare && needsSubsystemGraph(compare.paths)) {
+      try {
+        const graphs = await subsystemGraphs(compare.refs, cwd);
+        Object.assign(result, subsystemScope(compare.paths, graphs));
+      } catch {
+        console.error(
+          "Subsystem import inventory unavailable. Running all subsystem checks.",
+        );
+      }
+    }
     for (const [key, value] of Object.entries(result))
       console.log(`${key}=${value}`);
   }

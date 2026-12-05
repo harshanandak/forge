@@ -263,16 +263,17 @@ test("Changes preserves the diff, outputs and setup steps", () => {
       "start",
       "actions/checkout",
       "oven-sh/setup-bun",
+      "manifest-cache",
+      "install-graph-deps",
       "diff",
       "main-jobs",
-      "manifest-cache",
       "source-manifest",
       "upload-source-manifest",
     ],
   );
   assert.deepEqual(changes.steps[1]?.with, { "fetch-depth": 0 });
   assert.equal(
-    changes.steps[3]?.run?.trim(),
+    changes.steps.find((step) => step.id === "diff")?.run?.trim(),
     'bun tools/ci/change-scope.ts | tee -a "$GITHUB_OUTPUT"',
   );
 }, 1_000);
@@ -884,6 +885,7 @@ const expectedJobs: [string, string, Record<string, string>][] = [
   ["draft Windows-risk PR", "CHANGES STRUCTURE", { ...draft, ...allRisks }],
   ["ready docs PR", docs, { ...skippedSubsystems, SCOPE: "docs" }],
   ["ready code PR", ready, {}],
+  ["ready core-only PR", ready, skippedSubsystems],
   [
     "ready docs PR with main jobs",
     `${docs} PACK ${mainJobs}`,

@@ -257,11 +257,25 @@ function moduleTargets(
   configs: ReadonlyMap<string, Record<string, unknown>>,
   configuration: CompilerConfig | undefined,
   paths: ReadonlySet<string>,
+  emitConfig?: CompilerConfig,
 ): (string | undefined)[] {
   const resolvePath = (path: string): (string | undefined)[] =>
     paths.has(posix.join(path, "package.json"))
       ? [undefined]
-      : candidates(path).filter((entry) => paths.has(entry));
+      : emittedCandidates(path).filter((entry) => paths.has(entry));
+  function emittedCandidates(path: string) {
+    const { outDir, rootDir } = emitConfig?.options ?? {};
+    const directory = emitConfig?.inputs[0];
+    if (typeof outDir !== "string" || typeof rootDir !== "string" || !directory)
+      return candidates(path);
+    const base = posix.dirname(directory);
+    const output = posix.join(base, outDir) + "/";
+    return path.startsWith(output)
+      ? candidates(path).concat(
+          candidates(posix.join(base, rootDir, path.slice(output.length))),
+        )
+      : candidates(path);
+  }
   const resolved = (targets: (string | undefined)[]) =>
     targets.length ? targets : [undefined];
   if (/^\.{1,2}(\/|$)/.test(specifier))
@@ -392,7 +406,12 @@ function isTypeOnly(node: ts.Node): boolean {
   );
 }
 
-function mightShadow(node: ts.Node, binding: string): boolean {
+function mightShadow(
+  node: ts.Node,
+  binding: string,
+  ignored?: ts.Node,
+): boolean {
+  if (node === ignored) return false;
   if (
     (ts.isImportClause(node) &&
       node.phaseModifier === ts.SyntaxKind.TypeKeyword) ||
@@ -421,7 +440,7 @@ function mightShadow(node: ts.Node, binding: string): boolean {
   if (ts.isWithStatement(node)) return true;
   let found = false;
   ts.visitEachChild(node, (child) => {
-    found ||= mightShadow(child, binding);
+    found ||= mightShadow(child, binding, ignored);
     return child;
   });
   return found;
@@ -742,11 +761,77 @@ function scanDependencies(
   visit(source);
 }
 
+function scanImports(
+  source: ts.SourceFile,
+  moduleDependency: (specifier: string | undefined) => void,
+  assetDependency: (path: ts.NewExpression) => void,
+): void {
+  const constants = new Map<
+    string,
+    { item: ts.VariableDeclaration; scope: ts.Node }
+  >();
+  function collect(node: ts.Node, scope: ts.Node): void {
+    if (ts.isBlock(node)) scope = node;
+    if (ts.isVariableDeclarationList(node) && node.flags & ts.NodeFlags.Const)
+      for (const item of node.declarations)
+        if (
+          ts.isIdentifier(item.name) &&
+          literal(item.initializer) !== undefined
+        )
+          constants.set(item.name.text, { item, scope });
+    ts.visitEachChild(node, (child) => {
+      collect(child, scope);
+      return child;
+    });
+  }
+  collect(source, source);
+  function visit(node: ts.Node): void {
+    if (ts.isImportDeclaration(node))
+      moduleDependency(literal(node.moduleSpecifier));
+    if (ts.isExportDeclaration(node) && node.moduleSpecifier)
+      moduleDependency(literal(node.moduleSpecifier));
+    if (ts.isExternalModuleReference(node))
+      moduleDependency(literal(node.expression));
+    if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument))
+      moduleDependency(literal(node.argument.literal));
+    if (ts.isNewExpression(node)) assetDependency(node);
+    if (ts.isCallExpression(node)) {
+      const callee = ts.skipOuterExpressions(node.expression);
+      if (
+        callee.kind === ts.SyntaxKind.ImportKeyword ||
+        moduleLoad.has(expressionName(callee))
+      ) {
+        const input = node.arguments?.[0];
+        const binding =
+          input && ts.isIdentifier(input)
+            ? constants.get(input.text)
+            : undefined;
+        const resolved =
+          input &&
+          ts.isIdentifier(input) &&
+          binding &&
+          input.pos >= binding.scope.pos &&
+          input.end <= binding.scope.end &&
+          !mightShadow(source, input.text, binding.item)
+            ? literal(binding.item.initializer)
+            : undefined;
+        moduleDependency(literal(input) ?? resolved);
+      }
+    }
+    ts.visitEachChild(node, (child) => {
+      visit(child);
+      return child;
+    });
+  }
+  visit(source);
+}
+
 async function scanTree(
   tree: DependencyTree,
   label: DependencyUncertainty["tree"],
   reverse: Map<string, Set<string>>,
   uncertainties: DependencyUncertainty[],
+  importsOnly: boolean,
 ): Promise<void> {
   const report = (file: string, reason: string) => {
     uncertainties.push({ tree: label, file, reason });
@@ -846,34 +931,49 @@ async function scanTree(
       const configurations = [
         ...new Set([nearest, ...compilerConfigs.values()]),
       ];
-      scanDependencies(
-        source,
-        importer,
-        (node) => {
-          const specifier = literal(node);
-          if (specifier === undefined)
-            return report(importer, "nonliteral-module");
-          const targets = new Set(
-            configurations.flatMap((configuration) =>
-              moduleTargets(importer, specifier, configs, configuration, paths),
-            ),
-          );
-          for (const target of targets) {
-            if (target === undefined) report(importer, "unresolved-module");
-            else {
-              edge(target, importer);
-              if (!sourceFile.test(target) && !target.endsWith(".json"))
-                report(importer, "unsupported-module-format");
-            }
+      const resolveModule = (
+        specifier: string,
+        configuration: CompilerConfig | undefined,
+      ) =>
+        moduleTargets(
+          importer,
+          specifier,
+          configs,
+          configuration,
+          paths,
+          importsOnly ? nearest : undefined,
+        );
+      const moduleDependency = (specifier: string | undefined) => {
+        if (specifier === undefined)
+          return report(importer, "nonliteral-module");
+        for (const target of new Set(
+          configurations.flatMap((config) => resolveModule(specifier, config)),
+        )) {
+          if (target === undefined) report(importer, "unresolved-module");
+          else {
+            edge(target, importer);
+            if (!sourceFile.test(target) && !target.endsWith(".json"))
+              report(importer, "unsupported-module-format");
           }
-        },
-        (path) => {
-          if (path === undefined) report(importer, "nonliteral-asset");
-          else if (paths.has(path)) edge(path, importer);
-          else report(importer, "unresolved-asset");
-        },
-        () => report(importer, "unsupported-loader"),
-      );
+        }
+      };
+      if (importsOnly)
+        scanImports(source, moduleDependency, (node) => {
+          const path = assetPath(importer, node, true);
+          if (path && paths.has(path)) edge(path, importer);
+        });
+      else
+        scanDependencies(
+          source,
+          importer,
+          (node) => moduleDependency(literal(node)),
+          (path) => {
+            if (path === undefined) report(importer, "nonliteral-asset");
+            else if (paths.has(path)) edge(path, importer);
+            else report(importer, "unresolved-asset");
+          },
+          () => report(importer, "unsupported-loader"),
+        );
     }
   } finally {
     await api.close();
@@ -882,7 +982,7 @@ async function scanTree(
 
 export async function inventoryDependencies(
   base: DependencyTree,
-  tested: DependencyTree,
+  tested: DependencyTree | null,
 ): Promise<DependencyInventory> {
   const reverse = new Map<string, Set<string>>();
   const uncertainties: DependencyUncertainty[] = [];
@@ -890,8 +990,9 @@ export async function inventoryDependencies(
     ["base", base],
     ["tested", tested],
   ] as const) {
+    if (!tree) continue;
     try {
-      await scanTree(tree, label, reverse, uncertainties);
+      await scanTree(tree, label, reverse, uncertainties, tested === null);
     } catch {
       uncertainties.push({
         tree: label,
@@ -907,7 +1008,7 @@ export async function inventoryDependencies(
       a.reason.localeCompare(b.reason),
   );
   const known = new Set(
-    [...base.paths, ...tested.paths].filter(repositoryPath),
+    [...base.paths, ...(tested?.paths ?? [])].filter(repositoryPath),
   );
   return {
     reverseConsumers: new Map(
