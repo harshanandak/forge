@@ -251,11 +251,38 @@ function requireTestedCheckout(
   requireCommit(testedSha, cwd);
 }
 
+export function testedBaseParent(
+  base: string,
+  head: string,
+  tested: string,
+  cwd: string,
+  allowMovedBase: boolean,
+): string {
+  const parents = git(["show", "-s", "--format=%P", tested], cwd)
+    .toString()
+    .trim()
+    .split(" ");
+  const [first, second] = parents;
+  const mismatch = "Tested merge does not match the event base and head";
+  if (parents.length !== 2 || !validSha(first) || second !== head)
+    throw new Error(mismatch);
+  if (first !== base && !allowMovedBase) throw new Error(mismatch);
+  try {
+    requireCommit(first, cwd);
+    requireCommit(second, cwd);
+    if (first !== base) git(["merge-base", "--is-ancestor", base, first], cwd);
+  } catch (cause) {
+    throw new Error(mismatch, { cause });
+  }
+  return first;
+}
+
 function testedChanges(
   base: string,
   head: string,
   tested: string,
   cwd: string,
+  event: string | undefined,
 ) {
   if (
     git(["rev-parse", "--is-shallow-repository"], cwd).toString().trim() !==
@@ -270,15 +297,18 @@ function testedChanges(
   if (!validSha(mergeBaseSha))
     throw new Error("Changes requires an unambiguous merge base");
   const paths = new Set(gitPaths(diffOutput(mergeBaseSha, head, cwd)));
-  if (tested !== head) {
-    const parents = git(["show", "-s", "--format=%P", tested], cwd)
-      .toString()
-      .trim();
-    if (parents !== `${base} ${head}`)
-      throw new Error("Tested merge does not match the event base and head");
-    for (const path of gitPaths(diffOutput(base, tested, cwd))) paths.add(path);
+  const testedBase =
+    tested === head
+      ? null
+      : testedBaseParent(base, head, tested, cwd, event === "pull_request");
+  if (testedBase) {
+    for (const path of gitPaths(diffOutput(testedBase, tested, cwd)))
+      paths.add(path);
+    if (testedBase !== base)
+      for (const path of gitPaths(diffOutput(base, testedBase, cwd)))
+        paths.add(path);
   }
-  return { mergeBaseSha, paths: [...paths] };
+  return { mergeBaseSha, testedBase, paths: [...paths] };
 }
 
 function sealManifest(data: Omit<ChangeManifest, "digest">): ChangeManifest {
@@ -302,6 +332,7 @@ function prepareManifest(input: ChangeManifestInput, cwd: string) {
     mergeBaseSha: null,
   };
   let paths: string[] = [];
+  let testedBase: string | null = null;
   if (withDiff) {
     if (
       !validSha(baseSha) ||
@@ -313,9 +344,10 @@ function prepareManifest(input: ChangeManifestInput, cwd: string) {
       throw new Error(
         "Changes requires valid base and head SHAs and guard paths",
       );
-    const diff = testedChanges(baseSha, headSha, testedSha, cwd);
+    const diff = testedChanges(baseSha, headSha, testedSha, cwd, event);
     identity = { baseSha, headSha, testedSha, mergeBaseSha: diff.mergeBaseSha };
     paths = diff.paths;
+    testedBase = diff.testedBase;
   } else if (headSha !== undefined && headSha !== testedSha) {
     throw new Error("Full CI requires the head and tested SHA to match");
   }
@@ -324,6 +356,7 @@ function prepareManifest(input: ChangeManifestInput, cwd: string) {
   const tests = selection.scope === "full" ? sourceTests(testedSha, cwd) : [];
   return {
     paths,
+    testedBase,
     data: { version: 1 as const, ...identity, ...selection, tests },
   };
 }
@@ -362,20 +395,21 @@ export function classifyChangeManifest(
   cwd: string,
 ): ChangeManifest | Promise<ChangeManifest>;
 export function classifyChangeManifest(input: SelectionInput, cwd: string) {
-  const { paths, data } = prepareManifest(input, cwd);
+  const { paths, testedBase, data } = prepareManifest(input, cwd);
   if (input.selectAffected !== true) return finalizeManifest(data);
   if (
     !data.mergeBaseSha ||
     !data.reasons.includes("affected-selection-inactive")
   )
     return Promise.resolve(finalizeManifest(data));
-  return affectedManifest(data, paths, data.mergeBaseSha, cwd);
+  return affectedManifest(data, paths, data.mergeBaseSha, testedBase, cwd);
 }
 
 async function affectedManifest(
   data: Omit<ChangeManifest, "digest">,
   paths: string[],
   mergeBaseSha: string,
+  testedBase: string | null,
   cwd: string,
 ): Promise<ChangeManifest> {
   const reasons = data.reasons.filter(
@@ -394,13 +428,9 @@ async function affectedManifest(
     const tested = dependencyTree(data.testedSha, cwd);
     const ancestor = dependencyTree(mergeBaseSha, cwd);
     const inventories = [await inventoryDependencies(ancestor, tested)];
-    if (
-      data.testedSha !== data.headSha &&
-      data.baseSha &&
-      data.baseSha !== mergeBaseSha
-    )
+    if (testedBase && testedBase !== mergeBaseSha)
       inventories.push(
-        await inventoryDependencies(dependencyTree(data.baseSha, cwd), tested),
+        await inventoryDependencies(dependencyTree(testedBase, cwd), tested),
       );
     if (inventories.some(({ uncertainties }) => uncertainties.length))
       return fallback("dependency-inventory-uncertain");
@@ -503,7 +533,7 @@ if (import.meta.main) {
     const result = classifyChange(process.env, (base, head) => {
       try {
         requireTestedCheckout(tested, cwd);
-        return testedChanges(base, head, tested, cwd).paths;
+        return testedChanges(base, head, tested, cwd, process.env.EVENT).paths;
       } catch {
         return null;
       }

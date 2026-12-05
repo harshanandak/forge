@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -42,7 +43,7 @@ const fallbackTests = [
 ].sort();
 
 async function withRepo(
-  run: (repo: ReturnType<typeof fixture>) => Promise<void>,
+  run: (repo: ReturnType<typeof fixture>) => Promise<void> | void,
 ) {
   const cwd = mkdtempSync(join(tmpdir(), "forge-ci-selection-"));
   try {
@@ -103,7 +104,7 @@ function fixture(cwd: string) {
   return { cwd, git, write, commit, ancestor, manifest };
 }
 
-test("runs a selected cross-block test and keeps a base-only consumer in the synthetic merge union", async () => {
+test("runs a selected cross-block test and keeps a consumer removed by the tested merge after the base moved", async () => {
   await withRepo(async ({ cwd, git, write, commit, ancestor, manifest }) => {
     git("checkout", "-qb", "head");
     write(workValue, "export const value = 2;");
@@ -115,13 +116,13 @@ test("runs a selected cross-block test and keeps a base-only consumer in the syn
     git("checkout", "-q", "base");
     write(formerReader);
     write(eventReader, 'import "../../../src/blocks/check/value.js";');
-    const base = commit("change readers on the event base");
+    commit("change readers on the tested base");
     git("merge", "-q", "--no-ff", "--no-commit", head);
     git("rm", "-q", eventOnlyTarget);
     const tested = commit("synthetic merge with check change");
-    const result = await manifest(base, head, tested);
+    const result = await manifest(ancestor, head, tested);
     expect(result).toMatchObject({
-      baseSha: base,
+      baseSha: ancestor,
       headSha: head,
       testedSha: tested,
       mergeBaseSha: ancestor,
@@ -500,3 +501,194 @@ test("Changes requires full CI when the tested merge moves a docs edit into sour
     expect(scope(head)).toContain("scope=docs\n");
   });
 }, 30_000);
+
+test.each([
+  ["a shared CI input", "package.json", "{}"],
+  ["an owned source edit", workValue, "export const value = 2;"],
+] as const)(
+  "Changes includes %s from the advanced base of a docs-only PR",
+  async (_description, path, contents) => {
+    await withRepo(async ({ git, write, commit, ancestor, manifest }) => {
+      git("checkout", "-qb", "head");
+      write("docs/guide.md");
+      const head = commit("PR documentation");
+
+      git("checkout", "-q", "base");
+      write(path, contents);
+      commit("change a path only on the tested base");
+      git(
+        "merge",
+        "-q",
+        "--no-ff",
+        "-m",
+        "test the PR on the advanced base",
+        head,
+      );
+      const tested = git("rev-parse", "HEAD");
+      const result = await manifest(ancestor, head, tested);
+
+      expect(result).toMatchObject({
+        baseSha: ancestor,
+        headSha: head,
+        testedSha: tested,
+        mergeBaseSha: ancestor,
+        scope: "full",
+        windows: true,
+      });
+      if (path === "package.json") {
+        expect(result).toMatchObject({
+          linuxMode: "all",
+          linuxPacked: "all",
+          windows_acl: true,
+          comment_guard: true,
+          tests: fallbackTests,
+        });
+        expect(result.reasons).toContain("unowned-or-shared-change");
+      } else {
+        for (const expectedTest of [...workTests, crossBlock])
+          expect(result.tests).toContain(expectedTest);
+      }
+    });
+  },
+  10_000,
+);
+
+test.each([
+  ["an advanced first parent", "advanced"],
+  ["an unrelated first parent", "unrelated"],
+  ["a wrong second parent", "wrongHead"],
+  ["a shallow ancestry boundary", "shallow"],
+  ["a missing event base object", "missing"],
+] as const)(
+  "the source manifest reader validates a tested merge with %s",
+  async (_description, kind) => {
+    await withRepo(async ({ cwd, git, write, commit, manifest }) => {
+      git("checkout", "-qb", "head");
+      write(workValue, "export const value = 2;");
+      const head = commit("PR source change");
+
+      git("checkout", "-q", "base");
+      write("docs/base.md");
+      const eventBase = commit("event base");
+      write("docs/advanced.md");
+      const testedBase = commit("advanced base");
+      git("merge", "-q", "--no-ff", "-m", "tested PR", head);
+      const tested = git("rev-parse", "HEAD");
+      const { digest: _digest, ...payload } = await manifest(
+        eventBase,
+        head,
+        tested,
+      );
+      expect(payload).toMatchObject({
+        baseSha: eventBase,
+        headSha: head,
+        testedSha: tested,
+        scope: "full",
+        linuxMode: "affected",
+      });
+      if (kind === "unrelated" || kind === "wrongHead") {
+        const tree = git("rev-parse", "HEAD^{tree}");
+        const first =
+          kind === "unrelated"
+            ? git("commit-tree", tree, "-m", "unrelated root")
+            : testedBase;
+        const second = kind === "wrongHead" ? eventBase : head;
+        payload.testedSha = git(
+          "commit-tree",
+          tree,
+          "-p",
+          first,
+          "-p",
+          second,
+          "-m",
+          "invalid merge",
+        );
+        git("checkout", "-q", "--detach", payload.testedSha);
+      }
+      if (kind === "shallow") write(".git/shallow", testedBase + "\n");
+      if (kind === "missing") payload.baseSha = "a".repeat(40);
+      const digest = createHash("sha256")
+        .update(JSON.stringify(payload))
+        .digest("hex");
+      write("source-manifest.json", JSON.stringify({ ...payload, digest }));
+      write("test/timings.json", '{"files":{}}');
+      write(
+        "package.json",
+        JSON.stringify({
+          scripts: {
+            "test:unit":
+              "bun test --path-ignore-patterns '**/*.integration.test.ts'",
+            "test:integration": "bun test .integration.test",
+          },
+        }),
+      );
+      const result = spawnSync(
+        process.execPath,
+        [
+          join(import.meta.dirname, "../../tools/ci/test-shards.ts"),
+          "test:integration",
+          "1/1",
+          "--manifest",
+          "source-manifest.json",
+          "--list",
+        ],
+        { cwd, encoding: "utf8", timeout: 10_000, windowsHide: true },
+      );
+      if (kind === "advanced") {
+        expect(result.status, result.stderr).toBe(0);
+        expect(result.stdout).toContain(JSON.stringify(crossBlock));
+      } else {
+        expect(result.status).toBe(1);
+        expect(result.stderr).toContain(
+          "Source manifest base and head do not match the tested merge",
+        );
+      }
+    });
+  },
+  15_000,
+);
+
+test.each([
+  ["a first parent outside the event base ancestry", "diverged"],
+  ["a different second parent", "wrongHead"],
+  ["a single parent", "single"],
+  ["three parents", "octopus"],
+  ["a shallow ancestry boundary", "shallow"],
+] as const)(
+  "Changes rejects a tested commit with %s",
+  async (_description, kind) => {
+    await withRepo(({ git, write, commit, ancestor, manifest }) => {
+      git("checkout", "-qb", "head");
+      write("docs/guide.md");
+      const head = commit("PR documentation");
+
+      git("checkout", "-q", "base");
+      write("docs/base.md");
+      const eventBase = commit("event base");
+      if (kind === "diverged") git("reset", "--hard", ancestor);
+      write("docs/advanced.md");
+      const testedBase = commit("tested base");
+
+      const parents = ["-p", testedBase];
+      if (kind !== "single")
+        parents.push("-p", kind === "wrongHead" ? ancestor : head);
+      if (kind === "octopus") parents.push("-p", ancestor);
+      const tested = git(
+        "commit-tree",
+        "HEAD^{tree}",
+        ...parents,
+        "-m",
+        "tested commit",
+      );
+      git("checkout", "-q", "--detach", tested);
+      if (kind === "shallow") write(".git/shallow", testedBase + "\n");
+
+      expect(() => manifest(eventBase, head, tested)).toThrow(
+        kind === "shallow"
+          ? "Changes requires complete Git history"
+          : "Tested merge does not match the event base and head",
+      );
+    });
+  },
+  10_000,
+);
