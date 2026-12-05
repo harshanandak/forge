@@ -181,7 +181,9 @@ test("aborting a fixture invocation stops its child and releases its supervisor 
       expect(
         await Promise.race([
           dispose(),
-          delay(5_000, Symbol("fixture disposal deadline"), {
+          // Supervision allows 5,000 ms to terminate plus 250 ms to drain (sequential on Windows);
+          // the stalled child's own 60 s timer stays far beyond this deadline.
+          delay(15_000, Symbol("fixture disposal deadline"), {
             signal: emergency.signal,
           }),
         ]),
