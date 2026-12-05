@@ -97,8 +97,75 @@ jobs:
         run: |
           bun tools/release/source.ts
           echo "recovery: publish skipped after byte check" >> "$GITHUB_STEP_SUMMARY"
-  readback:
+  registry-visibility:
     needs: [verify, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with: { node-version: "24" }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          {
+            name: packed-package,
+            path: packed,
+            run-id: "${{ inputs.run_id }}",
+            github-token: "${{ github.token }}",
+          }
+      - name: Wait for registry visibility and verify the release
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          REGISTRY_VISIBILITY_WAIT: "true"
+        run: &registry-readback |
+          node --input-type=module <<'JS'
+          import {hash} from 'node:crypto';
+          import {readFileSync} from 'node:fs';
+          const {VERSION: version, TARBALL: tarball, REGISTRY_VISIBILITY_WAIT: wait} = process.env;
+          const integrity = 'sha512-' + hash('sha512', readFileSync(tarball), 'base64');
+          const registry = 'https://registry.npmjs.org';
+          const requestMs = 10000, pollMs = 10000, visibilityMs = 480000;
+          const start = performance.now();
+          const deadline = start + (wait === 'true' ? visibilityMs : requestMs);
+          const unavailable = () => Error(`registry version ${version} unavailable after ${Math.round(performance.now()-start)}ms`);
+          async function read(path, signal) {
+            const r = await fetch(`${registry}${path}?nocache=${crypto.randomUUID()}`, {
+              cache: 'no-store', redirect: 'error', signal, headers: {'Cache-Control': 'no-cache'},
+            });
+            const cache = r.headers.get('cf-cache-status');
+            const age = r.headers.get('age');
+            console.log(`registry source: ${r.url} HTTP ${r.status}, CF-Cache-Status=${cache}, Age=${age}`);
+            if (r.status !== 200 && r.status !== 404) throw Error(`registry HTTP ${r.status}: ${r.url}`);
+            if (Number(age) > 0 || /^(HIT|STALE|UPDATING)$/i.test(cache ?? ''))
+              throw Error(`cached registry response: ${r.url}`);
+            if (r.status === 200 && (!/^(DYNAMIC|MISS|BYPASS)$/i.test(cache ?? '') || (age !== null && !/^0+$/.test(age))))
+              throw Error(`unproven registry response: ${r.url}`);
+            return r;
+          }
+          while (true) {
+            const remaining = Math.ceil(deadline - performance.now());
+            if (remaining <= 0) throw unavailable();
+            const signal = AbortSignal.timeout(Math.min(requestMs, remaining));
+            const response = await read(`/forge-workflow/${encodeURIComponent(version)}`, signal);
+            if (response.status === 404) {
+              const sleepMs = Math.min(pollMs, deadline - performance.now());
+              if (wait !== 'true' || sleepMs <= 0) throw unavailable();
+              await new Promise(resolve => setTimeout(resolve, sleepMs));
+              continue;
+            }
+            const manifest = await response.json();
+            if (manifest?.name !== 'forge-workflow' || manifest.version !== version)
+              throw Error('registry package/version mismatch');
+            if (manifest.dist?.integrity !== integrity) throw Error('registry integrity mismatch');
+            if (!manifest.dist?.attestations?.provenance?.predicateType) throw Error('registry provenance missing');
+            const tagResponse = await read('/-/package/forge-workflow/dist-tags', signal);
+            if (tagResponse.status !== 200) throw Error(`registry dist-tags HTTP ${tagResponse.status}`);
+            const tags = await tagResponse.json();
+            if (tags?.next !== version) throw Error('registry next tag mismatch');
+            break;
+          }
+          JS
+  readback:
+    needs: [verify, registry-visibility]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     strategy:
@@ -128,46 +195,8 @@ jobs:
             github-token: "${{ github.token }}",
           }
       - run: bun install --frozen-lockfile
-      - name: Bounded registry readback of integrity, next and provenance
-        run: |
-          node --input-type=module <<'JS'
-          import {hash} from 'node:crypto';
-          import {readFileSync} from 'node:fs';
-          const start = Date.now(), version = process.env.VERSION;
-          const integrity = 'sha512-' + hash('sha512', readFileSync(process.env.TARBALL), 'base64');
-          const registry = 'https://registry.npmjs.org';
-          const urls = [
-            `${registry}/forge-workflow/${encodeURIComponent(version)}`,
-            `${registry}/-/package/forge-workflow/dist-tags`,
-          ];
-          for (let attempt = 0; attempt < 12; attempt++) {
-            const signal = AbortSignal.timeout(10000);
-            const responses = await Promise.all(urls.map(url => fetch(`${url}?nocache=${crypto.randomUUID()}`, {
-              cache: 'no-store', redirect: 'error', signal, headers: {'Cache-Control': 'no-cache'},
-            })));
-            console.log(`registry readback: ${Date.now()-start}ms, attempt ${attempt+1}/12`);
-            for (const r of responses) {
-              const cache = r.headers.get('cf-cache-status');
-              const age = r.headers.get('age');
-              console.log(`registry source: ${r.url} HTTP ${r.status}, CF-Cache-Status=${cache}, Age=${age}`);
-              if (r.status !== 200 && r.status !== 404) throw Error(`registry HTTP ${r.status}: ${r.url}`);
-              if (Number(age) > 0 || /^(HIT|STALE|UPDATING)$/i.test(cache ?? ''))
-                throw Error(`cached registry response: ${r.url}`);
-              if (r.status === 200 && (!/^(DYNAMIC|MISS|BYPASS)$/i.test(cache ?? '') || (age !== null && !/^0+$/.test(age))))
-                throw Error(`unproven registry response: ${r.url}`);
-            }
-            const [manifest, tags] = await Promise.all(responses.map(r => r.ok ? r.json() : null));
-            if (manifest && (manifest.name !== 'forge-workflow' || manifest.version !== version))
-              throw Error('registry package/version mismatch');
-            if (manifest && tags?.next === version) {
-              if (manifest.dist?.integrity !== integrity) throw Error('registry integrity mismatch');
-              if (!manifest.dist?.attestations?.provenance?.predicateType) throw Error('registry provenance missing');
-              break;
-            }
-            if (attempt === 11) throw Error(`registry version/next unavailable after ${Date.now()-start}ms`);
-            await new Promise(resolve => setTimeout(resolve, 5000));
-          }
-          JS
+      - name: Verify registry integrity, next and provenance
+        run: *registry-readback
       - name: Cold npm and Bun registry installs and signature verification
         env:
           CI_RUN: ${{ inputs.run_id }}

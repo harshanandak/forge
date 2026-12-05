@@ -231,40 +231,117 @@ const registryStep = (job: string) =>
     step.run?.includes("registry source:"),
   );
 
-test("post-publish registry readback accepts a version first visible after six minutes", () => {
-  const step = registryStep("registry-visibility") ?? registryStep("readback")!;
-  const script = step.run!.split("<<'JS'\n")[1]!.split("\nJS")[0]!;
-  const transport = `
-    import assert from 'node:assert/strict';
-    import { hash as fixtureHash } from 'node:crypto';
-    let elapsed = 0;
-    Object.defineProperty(performance, 'now', { value: () => elapsed });
-    globalThis.setTimeout = (resolve, delay) => { elapsed += delay; resolve(); };
-    globalThis.fetch = async (url) => {
-      const path = new URL(url).pathname;
-      const tags = path === '/-/package/forge-workflow/dist-tags';
-      if (!tags && elapsed < 360000) return new Response(null, { status: 404 });
-      const headers = { 'CF-Cache-Status': 'DYNAMIC' };
-      return Response.json(tags ? { next: process.env.VERSION } : {
-        name: 'forge-workflow', version: process.env.VERSION,
-        dist: { integrity: 'sha512-' + fixtureHash('sha512', 'reviewed archive', 'base64'),
-                attestations: { provenance: { predicateType: 'fixture' } } },
-      }, { headers });
-    };
-    process.on('exit', code => { if (code === 0) assert.equal(elapsed, 360000); });
-  `;
-  const output = Bun.spawnSync([process.execPath, "run", "-"], {
-    stdin: Buffer.from(transport + script),
-    env: { ...process.env, ...step.env, VERSION: version, TARBALL: tarball },
-    timeout: 2_000,
-  });
-  expect(output.exitCode, output.stderr.toString()).toBe(0);
-}, 15_000);
+const registryTransport = `
+  import { hash as fixtureHash } from 'node:crypto';
+  let elapsed = 0, versions = 0, tags = 0;
+  Object.defineProperty(performance, 'now', { value: () => elapsed });
+  globalThis.setTimeout = (resolve, delay) => { elapsed += delay; resolve(); };
+  globalThis.fetch = async (url) => {
+    const path = new URL(url).pathname;
+    const headers = { 'CF-Cache-Status': 'DYNAMIC' };
+    if (path === '/-/package/forge-workflow/dist-tags') {
+      tags++;
+      if (fault === 'tag 404') return new Response(null, { status: 404 });
+      return Response.json({ next: fault === 'next' ? '0.0.0' : process.env.VERSION }, { headers });
+    }
+    versions++;
+    if (fault === 'cached 404') return new Response(null, { status: 404, headers: { 'CF-Cache-Status': 'HIT' } });
+    if (fault === 'version 503') return new Response(null, { status: 503 });
+    if (elapsed < visibleAt) return new Response(null, { status: 404 });
+    return Response.json({
+      name: 'forge-workflow', version: fault === 'version' ? '0.0.0' : process.env.VERSION,
+      dist: { integrity: fault === 'integrity' ? 'wrong' : 'sha512-' + fixtureHash('sha512', 'reviewed archive', 'base64'),
+              attestations: fault === 'provenance' ? {} : { provenance: { predicateType: 'fixture' } } },
+    }, { headers });
+  };
+  process.on('exit', () => console.log('fixture:', elapsed, versions, tags));
+`;
+
+for (const [job, fault, visibleAt, elapsed, versions, tags, error] of [
+  ["registry-visibility", "", 360_000, 360_000, 37, 1, ""],
+  [
+    "registry-visibility",
+    "",
+    480_000,
+    480_000,
+    48,
+    0,
+    "unavailable after 480000ms",
+  ],
+  ["registry-visibility", "cached 404", 0, 0, 1, 0, "cached registry response"],
+  ["registry-visibility", "version 503", 0, 0, 1, 0, "registry HTTP 503"],
+  [
+    "registry-visibility",
+    "version",
+    10_000,
+    10_000,
+    2,
+    0,
+    "registry package/version mismatch",
+  ],
+  [
+    "registry-visibility",
+    "integrity",
+    10_000,
+    10_000,
+    2,
+    0,
+    "registry integrity mismatch",
+  ],
+  [
+    "registry-visibility",
+    "provenance",
+    10_000,
+    10_000,
+    2,
+    0,
+    "registry provenance missing",
+  ],
+  [
+    "registry-visibility",
+    "next",
+    10_000,
+    10_000,
+    2,
+    1,
+    "registry next tag mismatch",
+  ],
+  [
+    "registry-visibility",
+    "tag 404",
+    10_000,
+    10_000,
+    2,
+    1,
+    "registry dist-tags HTTP 404",
+  ],
+  ["readback", "", 10_000, 0, 1, 0, "unavailable after 0ms"],
+] as const) {
+  const scenario =
+    fault || (error ? "version absent" : "version visible after six minutes");
+  test(`${job} registry readback: ${scenario}`, () => {
+    const step = registryStep(job)!;
+    const script = step.run!.split("<<'JS'\n")[1]!.split("\nJS")[0]!;
+    const input =
+      "const [fault, visibleAt] = " +
+      JSON.stringify([fault, visibleAt]) +
+      ";\n";
+    const output = Bun.spawnSync([process.execPath, "run", "-"], {
+      stdin: Buffer.from(input + registryTransport + script),
+      env: { ...process.env, ...step.env, VERSION: version, TARBALL: tarball },
+      timeout: 2_000,
+    });
+    const stderr = output.stderr.toString();
+    expect(output.exitCode, stderr).toBe(error ? 1 : 0);
+    if (error) expect(stderr).toContain(error);
+    expect(output.stdout.toString()).toContain(
+      `fixture: ${elapsed} ${versions} ${tags}`,
+    );
+  }, 15_000);
+}
 
 test("inline readback sends unique nonces and rejects unverifiable HTTP 200s", () => {
-  const step = release.jobs.readback!.steps.find((s) =>
-    s.run?.includes("registry source:"),
-  )!;
+  const step = registryStep("readback")!;
   const script = step.run!.split("<<'JS'\n")[1]!.split("\nJS")[0]!;
   const transport = `
     import assert from 'node:assert/strict';

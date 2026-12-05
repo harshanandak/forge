@@ -87,7 +87,12 @@ function requiredReadback(w: ReturnType<typeof workflow>) {
     }
   }
 
-  for (const name of ["publish", "readback", "promote"]) {
+  for (const name of [
+    "publish",
+    "registry-visibility",
+    "readback",
+    "promote",
+  ]) {
     const job = w.jobs[name]!;
     assert.equal(job.if, undefined, `${name} cannot be conditional`);
     assert.equal(job["continue-on-error"], undefined);
@@ -123,11 +128,33 @@ function requiredReadback(w: ReturnType<typeof workflow>) {
     name: "Required registry journeys",
     run: 'node tools/release/journeys.mjs "$GITHUB_WORKSPACE" "$RUNNER_TEMP/npm-smoke" "$TARBALL"',
   });
-  const runs = w.jobs.readback!.steps.map((s) => s.run ?? "").join("\n");
-  assert.match(runs, /attempt < 12; attempt\+\+/);
-  assert.match(runs, /attempt === 11/);
-  assert.match(runs, /AbortSignal\.timeout\(10000\)/);
-  assert.match(runs, /setTimeout\(resolve, 5000\)/);
+  const visibility = w.jobs["registry-visibility"]!;
+  assert.deepEqual(visibility.needs, ["verify", "publish"]);
+  assert.equal(visibility.permissions, undefined);
+  assert.deepEqual(w.jobs.readback?.needs, ["verify", "registry-visibility"]);
+  assert.deepEqual(w.jobs.promote?.needs, ["verify", "readback"]);
+  const poll = visibility.steps.find(
+    (step) =>
+      step.name === "Wait for registry visibility and verify the release",
+  );
+  const single = steps.find(
+    (step) => step.name === "Verify registry integrity, next and provenance",
+  );
+  assert.ok(poll?.run);
+  assert.deepEqual(poll.env, { ...version, REGISTRY_VISIBILITY_WAIT: "true" });
+  assert.deepEqual(single, {
+    name: "Verify registry integrity, next and provenance",
+    run: poll.run,
+  });
+  assert.match(
+    poll.run,
+    /requestMs = 10000, pollMs = 10000, visibilityMs = 480000;/,
+  );
+  assert.match(
+    poll.run,
+    /AbortSignal\.timeout\(Math\.min\(requestMs, remaining\)\)/,
+  );
+  const runs = steps.map((s) => s.run ?? "").join("\n");
   for (const command of [
     "npm install --ignore-scripts",
     "npm audit signatures",
@@ -149,7 +176,8 @@ test("release approvals, dependency chain and OIDC cannot be bypassed", () => {
     expect(w.jobs[name]?.permissions?.["id-token"]).toBe("write");
   }
   expect(w.jobs.publish?.needs).toEqual(["verify"]);
-  expect(w.jobs.readback?.needs).toEqual(["verify", "publish"]);
+  expect(w.jobs["registry-visibility"]?.needs).toEqual(["verify", "publish"]);
+  expect(w.jobs.readback?.needs).toEqual(["verify", "registry-visibility"]);
   expect(w.jobs.promote?.needs).toEqual(["verify", "readback"]);
   const steps = w.jobs.publish!.steps;
   const publish = steps.filter((step) => step.run?.includes("npm publish"));
@@ -251,6 +279,8 @@ for (const change of [
   "unconditional publish",
   "dispatch source",
   "changed request bound",
+  "wait in matrix",
+  "visibility bypass",
   "unverified setup version",
   "unverified setup run ID",
 ]) {
@@ -288,11 +318,24 @@ for (const change of [
     if (change === "dispatch source")
       w.jobs.verify!.outputs!.source_sha = "${{ github.sha }}";
     if (change === "changed request bound") {
+      for (const name of ["registry-visibility", "readback"]) {
+        const registry = w.jobs[name]!.steps.find((s) =>
+          s.run?.includes("AbortSignal.timeout"),
+        )!;
+        registry.run = registry.run!.replace(
+          "requestMs = 10000",
+          "requestMs = 10001",
+        );
+      }
+    }
+    if (change === "wait in matrix") {
       const registry = w.jobs.readback!.steps.find((s) =>
         s.run?.includes("AbortSignal.timeout"),
       )!;
-      registry.run = registry.run!.replace("10000", "10001");
+      registry.env = { REGISTRY_VISIBILITY_WAIT: "true" };
     }
+    if (change === "visibility bypass")
+      w.jobs.readback!.needs = ["verify", "publish"];
     const setup = w.jobs.readback!.steps.find((s) => s.uses === journeySetup)!;
     if (change === "unverified setup version")
       setup.with!.version = "unverified";
