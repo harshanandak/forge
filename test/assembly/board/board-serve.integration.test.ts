@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { ConformanceReport } from "@vercel/board/conformance";
 import { execFile, spawn, spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import {
   appendFileSync,
@@ -796,12 +796,297 @@ test(
           throw error;
         });
         const report = JSON.parse(stdout) as ConformanceReport;
-        comparePinnedBoardOutcomes(report, outcomes, 31);
+        comparePinnedBoardOutcomes(report, outcomes, 32);
       },
       [],
       "SIGTERM",
       keepBoardState,
     ),
+  timeout,
+);
+
+test(
+  "Board thread reads by reply ID return the root and page its replies",
+  () =>
+    withBoard(
+      async (origin, { token }) => {
+        for (const target of [
+          { channel: "ops" },
+          { channel: "elsewhere" },
+          { re: "1" },
+          { re: "3" },
+        ])
+          expect(
+            (await postMessage(origin, token, { ...target, text: "posted" }))
+              .status,
+          ).toBe(201);
+        const read = (path: string) =>
+          wire(origin, "/messages/" + path, boardHeaders(token));
+        expect(await read("3?limit=1")).toMatchObject({
+          status: 200,
+          body: { message: { id: "1" }, replies: [{ id: "4" }], schedules: [] },
+        });
+        expect(await read("1?after=1&limit=1")).toMatchObject({
+          status: 200,
+          body: { message: { id: "1" }, replies: [{ id: "3" }], next: "3" },
+        });
+        const last = await read("1?after=3&limit=1");
+        expect(last).toMatchObject({
+          status: 200,
+          body: { message: { id: "1" }, replies: [{ id: "4" }], cursor: "4" },
+        });
+        expect(last.body).not.toHaveProperty("next");
+        expect(await read("1?after=4&limit=1")).toMatchObject({
+          status: 200,
+          body: { message: { id: "1" }, replies: [], cursor: "4" },
+        });
+        expect((await read("1?after=4&limit=1")).body).not.toHaveProperty(
+          "next",
+        );
+        expect(await read("1?after=2")).toMatchObject({
+          status: 400,
+          body: { error: { code: "invalid_request" } },
+        });
+        expect(await read("1?after=" + "9".repeat(129))).toMatchObject({
+          status: 400,
+          body: { error: { code: "invalid_cursor" } },
+        });
+        expect((await read("999")).status).toBe(404);
+      },
+      [],
+      "SIGTERM",
+      keepBoardState,
+    ),
+  timeout,
+);
+
+test(
+  "Board stores a unique handle as a mention and preserves unknown handles and code",
+  () =>
+    withBoard(
+      async (origin, { token }) => {
+        const code =
+          "`@board-bootstrap` and ``@board-bootstrap``\n~~~ts\n@board-bootstrap\n~~~";
+        const containers =
+          "> ~~~\n> @board-bootstrap\n> ~~~\n\n- ~~~\n  @board-bootstrap\n  ~~~";
+        const input = {
+          channel: "ops",
+          id: "mention",
+          text: `Hi @BOARD-BOOTSTRAP, @nobody and ${code}\n\n${containers}\n\nAgain @board-bootstrap.`,
+        };
+        const sent = await postMessage(origin, token, input);
+        const text = `Hi @[forge:agent:board-bootstrap], @nobody and ${code}\n\n${containers}\n\nAgain @[forge:agent:board-bootstrap].`;
+        expect(sent).toMatchObject({
+          status: 201,
+          body: {
+            message: { text },
+            mentions: [
+              {
+                written: "@BOARD-BOOTSTRAP",
+                actor: { id: "forge:agent:board-bootstrap" },
+                candidates: [],
+              },
+              { written: "@nobody", actor: null, candidates: [] },
+            ],
+          },
+        });
+        expect(await postMessage(origin, token, input)).toEqual(sent);
+        expect(
+          await wire(origin, "/messages/1", boardHeaders(token)),
+        ).toMatchObject({
+          status: 200,
+          body: { message: { text } },
+        });
+      },
+      [],
+      "SIGTERM",
+      keepBoardState,
+    ),
+  timeout,
+);
+
+test(
+  "Board preserves indented Markdown code and resolves mentions in paragraph continuations",
+  () =>
+    withBoard(
+      async (origin, { token }) => {
+        const code = [
+          "    @board-bootstrap\n\t@board-bootstrap",
+          ">     @board-bootstrap\n>         @board-bootstrap",
+          "- Example:\n\n      @board-bootstrap\n  \t\t@board-bootstrap",
+          "> - Example:\n>\n>       @board-bootstrap",
+        ].join("\n\n");
+        const sent = await postMessage(origin, token, {
+          channel: "ops",
+          text: `${code}\n\nAsk @board-bootstrap\n    and @board-bootstrap.`,
+        });
+        expect(sent).toMatchObject({
+          status: 201,
+          body: {
+            message: {
+              text: `${code}\n\nAsk @[forge:agent:board-bootstrap]\n    and @[forge:agent:board-bootstrap].`,
+            },
+            mentions: [
+              {
+                written: "@board-bootstrap",
+                actor: { id: "forge:agent:board-bootstrap" },
+              },
+            ],
+          },
+        });
+      },
+      [],
+      "SIGTERM",
+      keepBoardState,
+    ),
+  timeout,
+);
+
+test(
+  "Board preserves CR-only fences and resolves mentions between escaped backticks",
+  () =>
+    withBoard(
+      async (origin, { token }) => {
+        const handle = "@board-bootstrap";
+        const mention = "@[forge:agent:board-bootstrap]";
+        const crFence = `~~~\r${handle}\r~~~\r\r`;
+        const examples = [
+          [`${crFence}${handle}`, `${crFence}${mention}`],
+          ["\\` " + handle + " \\`", "\\` " + mention + " \\`"],
+          ["\\\\` " + handle + " \\`", "\\\\` " + handle + " \\`"],
+          ["Code `\r\n" + handle + " `", "Code `\r\n" + handle + " `"],
+        ];
+        const results = [];
+        for (const [text] of examples) {
+          results.push(
+            await postMessage(origin, token, { channel: "ops", text }),
+          );
+        }
+        expect(results).toMatchObject(
+          examples.map(([, text]) => ({
+            status: 201,
+            body: { message: { text } },
+          })),
+        );
+      },
+      [],
+      "SIGTERM",
+      keepBoardState,
+    ),
+  timeout,
+);
+
+test(
+  "Board resolves another visible actor and replays a mention after its handle becomes ambiguous",
+  async () => {
+    const state = new LocalState(":memory:");
+    try {
+      const owner = await state.open(true);
+      const route = messageRoutes(async (_write, actor, _signal, run) =>
+        run(owner!.client("~builtin/board", actor)),
+      ).find(({ method }) => method === "POST")!;
+      const post = (id: string, handle: string, input: object) => {
+        const principal = `forge:agent:${id}` as const;
+        const caller: BoardCaller = {
+          actor: { kind: "agent", id },
+          me: {
+            actor: principal,
+            principal,
+            kind: "agent",
+            handle,
+            name: id,
+            avatar: null,
+            profile: null,
+            expiresAt: null,
+            can: { "*": ["read", "post"] },
+          },
+          allows: (_permission, channel) =>
+            id !== "author" || channel === "ops",
+        };
+        return route.handle(
+          {
+            path: "/messages",
+            query: new URLSearchParams(),
+            body: new TextEncoder().encode(JSON.stringify(input)),
+            signal: new AbortController().signal,
+          },
+          caller,
+        );
+      };
+      expect(
+        (await post("peer", "on-call", { channel: "ops", text: "available" }))
+          .status,
+      ).toBe(201);
+      expect(
+        (
+          await post("hidden", "secret", {
+            channel: "private",
+            text: "available",
+          })
+        ).status,
+      ).toBe(201);
+      const input = { channel: "ops", id: "stable", text: "@on-call @secret" };
+      const first = await post("author", "author", input);
+      expect(first).toMatchObject({
+        status: 201,
+        body: {
+          message: { text: "@[forge:agent:peer] @secret" },
+          mentions: [
+            {
+              written: "@on-call",
+              actor: { id: "forge:agent:peer" },
+              candidates: [],
+            },
+            { written: "@secret", actor: null, candidates: [] },
+          ],
+        },
+      });
+      expect(
+        (await post("second", "on-call", { channel: "ops", text: "available" }))
+          .status,
+      ).toBe(201);
+      expect(await post("author", "author", input)).toEqual(first);
+      expect(
+        await post("author", "author", { ...input, id: "fresh" }),
+      ).toMatchObject({
+        status: 201,
+        body: {
+          message: { text: "@on-call @secret" },
+          mentions: [
+            {
+              written: "@on-call",
+              actor: null,
+              candidates: expect.arrayContaining([
+                expect.objectContaining({ id: "forge:agent:peer" }),
+                expect.objectContaining({ id: "forge:agent:second" }),
+              ]) as unknown,
+            },
+            { written: "@secret", actor: null },
+          ],
+        },
+      });
+      expect(
+        (await post("peer", "renamed", { channel: "ops", text: "renamed" }))
+          .status,
+      ).toBe(201);
+      const digest = (value: string) =>
+        createHash("sha256").update(value).digest("hex");
+      const peer = `board-actor:${digest("forge:agent:peer")}`;
+      const index = owner!.client("~builtin/board", {
+        kind: "agent",
+        id: "author",
+      });
+      expect(index.get(`by-handle:${digest("renamed")}`)?.value).toEqual([
+        peer,
+      ]);
+      expect(index.get(`by-handle:${digest("on-call")}`)?.value).toEqual([
+        `board-actor:${digest("forge:agent:second")}`,
+      ]);
+      expect(await post("author", "author", input)).toEqual(first);
+    } finally {
+      await state.close();
+    }
+  },
   timeout,
 );
 
