@@ -302,6 +302,9 @@ function testedChanges(
   if (testedBase) {
     for (const path of gitPaths(diffOutput(testedBase, tested, cwd)))
       paths.add(path);
+    if (testedBase !== base)
+      for (const path of gitPaths(diffOutput(base, testedBase, cwd)))
+        paths.add(path);
   }
   return { mergeBaseSha, testedBase, paths: [...paths] };
 }

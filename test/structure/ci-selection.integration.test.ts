@@ -501,36 +501,56 @@ test("Changes requires full CI when the tested merge moves a docs edit into sour
   });
 }, 30_000);
 
-test("Changes diffs against the tested merge parent when the event base has moved", async () => {
-  await withRepo(async ({ git, write, commit, ancestor, manifest }) => {
-    git("checkout", "-qb", "head");
-    write("docs/guide.md");
-    const head = commit("PR documentation");
+test.each([
+  ["a shared CI input", "package.json", "{}"],
+  ["an owned source edit", workValue, "export const value = 2;"],
+] as const)(
+  "Changes includes %s from the advanced base of a docs-only PR",
+  async (_description, path, contents) => {
+    await withRepo(async ({ git, write, commit, ancestor, manifest }) => {
+      git("checkout", "-qb", "head");
+      write("docs/guide.md");
+      const head = commit("PR documentation");
 
-    git("checkout", "-q", "base");
-    write("package.json", "{}");
-    commit("base-only shared CI input");
-    git(
-      "merge",
-      "-q",
-      "--no-ff",
-      "-m",
-      "test the PR on the advanced base",
-      head,
-    );
-    const tested = git("rev-parse", "HEAD");
+      git("checkout", "-q", "base");
+      write(path, contents);
+      commit("change a path only on the tested base");
+      git(
+        "merge",
+        "-q",
+        "--no-ff",
+        "-m",
+        "test the PR on the advanced base",
+        head,
+      );
+      const tested = git("rev-parse", "HEAD");
+      const result = await manifest(ancestor, head, tested);
 
-    expect(await manifest(ancestor, head, tested)).toMatchObject({
-      baseSha: ancestor,
-      headSha: head,
-      testedSha: tested,
-      mergeBaseSha: ancestor,
-      scope: "docs",
-      windows: false,
-      comment_guard: false,
+      expect(result).toMatchObject({
+        baseSha: ancestor,
+        headSha: head,
+        testedSha: tested,
+        mergeBaseSha: ancestor,
+        scope: "full",
+        windows: true,
+      });
+      if (path === "package.json") {
+        expect(result).toMatchObject({
+          linuxMode: "all",
+          linuxPacked: "all",
+          windows_acl: true,
+          comment_guard: true,
+          tests: fallbackTests,
+        });
+        expect(result.reasons).toContain("unowned-or-shared-change");
+      } else {
+        for (const expectedTest of [...workTests, crossBlock])
+          expect(result.tests).toContain(expectedTest);
+      }
     });
-  });
-}, 10_000);
+  },
+  10_000,
+);
 
 test.each([
   ["a first parent outside the event base ancestry", "diverged"],
