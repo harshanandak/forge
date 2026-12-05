@@ -10,6 +10,8 @@ on:
         edited,
         ready_for_review,
         converted_to_draft,
+        labeled,
+        unlabeled,
       ]
   merge_group:
     types: [checks_requested]
@@ -40,7 +42,7 @@ defaults:
     shell: bash
 
 jobs:
-  # Heavy legs are skipped when a pull request changes only documentation.
+  # Add ci:main-jobs to a ready PR to run the main matrices and Windows Speed.
   changes:
     name: Changes
     runs-on: ubuntu-latest
@@ -49,6 +51,7 @@ jobs:
       windows: ${{ steps.diff.outputs.windows }}
       windows_acl: ${{ steps.diff.outputs.windows_acl }}
       comment_guard: ${{ steps.diff.outputs.comment_guard }}
+      main_jobs: ${{ (github.event_name == 'push' || github.event_name == 'schedule' || steps.main-jobs.outputs.selected == 'true') && 'true' || 'false' }}
       source_manifest: ${{ steps.upload-source-manifest.outputs.artifact-id }}
       started: ${{ steps.start.outputs.at }}
       tier: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && (github.event.pull_request.draft && 'quick' || 'merge') || 'full' }}
@@ -68,6 +71,26 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
         run: |
           bun tools/ci/change-scope.ts | tee -a "$GITHUB_OUTPUT"
+      - id: main-jobs
+        if: github.event_name == 'pull_request' && !github.event.pull_request.draft
+        env:
+          LABELED: ${{ contains(github.event.pull_request.labels.*.name, 'ci:main-jobs') }}
+        run: |
+          if [ "$LABELED" = true ]; then
+            echo 'Main jobs selected by ci:main-jobs'
+            echo 'selected=true' >> "$GITHUB_OUTPUT"
+          else
+            # Compare the tested PR merge with its actual base parent.
+            paths=$(git diff --name-only HEAD^1 HEAD -- \
+              .github/workflows/ci.yml .github/actions tools \
+              test/node-fixtures test/tools/pack-smoke ':(glob)**/packed.integration.test.ts' \
+              ':(glob)test/**/*.integration.test.ts' ':(glob)hub/test/**/*.integration.test.ts' \
+              package.json bun.lock bunfig.toml ':(glob)tsconfig*.json' hub/tsconfig.json)
+            if [ -n "$paths" ]; then
+              echo 'Main jobs selected by changed paths'
+              echo 'selected=true' >> "$GITHUB_OUTPUT"
+            fi
+          fi
       - id: manifest-cache
         if: &ready-code-pr-diff github.event_name == 'pull_request' && !github.event.pull_request.draft && steps.diff.outputs.scope == 'full'
         uses: ./.github/actions/bun-cache
@@ -237,7 +260,7 @@ jobs:
   pack:
     name: Pack artifact
     needs: changes
-    if: needs.changes.outputs.scope == 'full' && needs.changes.outputs.tier != 'quick'
+    if: (needs.changes.outputs.scope == 'full' || needs.changes.outputs.main_jobs == 'true') && needs.changes.outputs.tier != 'quick'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     outputs:
@@ -360,7 +383,7 @@ jobs:
   speed-windows:
     name: Speed main (${{ matrix.os }}, Node 24)
     needs: changes
-    if: github.event_name == 'push' || github.event_name == 'schedule'
+    if: &run-main-jobs needs.changes.outputs.main_jobs == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
@@ -630,7 +653,7 @@ jobs:
   verify-main:
     name: Verify main (${{ matrix.os }}, Node ${{ matrix.node }}${{ matrix.suite != 'all' && format(', {0}', matrix.suite) || '' }}${{ matrix.shard && format(', shard {0}', matrix.shard) || '' }})
     needs: [changes, pack]
-    if: github.event_name == 'push' || github.event_name == 'schedule'
+    if: *run-main-jobs
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
@@ -647,8 +670,8 @@ jobs:
 
   verify-node26:
     name: Verify Node 26 (${{ matrix.os }}, ${{ matrix.suite }}) ${{ matrix.shard }}
-    needs: pack
-    if: github.event_name == 'push' || github.event_name == 'schedule'
+    needs: [changes, pack]
+    if: *run-main-jobs
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
@@ -817,6 +840,7 @@ jobs:
           DRAFT: ${{ github.event.pull_request.draft }}
           TIER: ${{ needs.changes.outputs.tier }}
           SCOPE: ${{ needs.changes.outputs.scope }}
+          MAIN_JOBS: ${{ needs.changes.outputs.main_jobs }}
           CHANGES: ${{ needs.changes.result }}
           PR_TITLE: ${{ needs.pr-title.result }}
           STRUCTURE: ${{ needs.structure.result }}
@@ -862,7 +886,6 @@ jobs:
           title=skipped
           static=success
           heavy=success
-          main_only=skipped
           case "$EVENT:$DRAFT:$TIER" in
             pull_request:true:quick)
               static=skipped
@@ -877,7 +900,6 @@ jobs:
               ;;
             merge_group::merge) ;;
             push::full|schedule::full)
-              main_only=success
               require "full tier selections" "$WINDOWS_CHANGED:$ACL_CHANGED:$GUARD_CHANGED" "true:true:true"
               ;;
             *)
@@ -889,6 +911,17 @@ jobs:
             pull_request:docs) heavy=skipped ;;
             *:full) ;;
             *) echo "::error::unexpected scope '$SCOPE' for '$EVENT'"; ok=0 ;;
+          esac
+
+          pack=$heavy
+          main_jobs=skipped
+          case "$EVENT:$DRAFT:$MAIN_JOBS" in
+            pull_request:false:true|push::true|schedule::true)
+              pack=success
+              main_jobs=success
+              ;;
+            pull_request:*:false|merge_group::false) ;;
+            *) echo "::error::unexpected main job selection '$MAIN_JOBS' for '$EVENT'"; ok=0 ;;
           esac
 
           windows=skipped
@@ -903,14 +936,14 @@ jobs:
           require "pr-title" "$PR_TITLE" "$title"
           require "structure" "$STRUCTURE"
           require "static" "$STATIC" "$static"
-          require "pack" "$PACK" "$heavy"
+          require "pack" "$PACK" "$pack"
           require "speed" "$SPEED" "$heavy"
-          require "speed-windows" "$SPEED_WINDOWS" "$main_only"
+          require "speed-windows" "$SPEED_WINDOWS" "$main_jobs"
           require "verify" "$VERIFY" "$heavy"
           require "verify-pr" "$VERIFY_PR" "$verify_pr"
           require "verify-windows" "$VERIFY_WINDOWS" "$windows"
-          require "verify-main" "$VERIFY_MAIN" "$main_only"
-          require "verify-node26" "$VERIFY_NODE26" "$main_only"
+          require "verify-main" "$VERIFY_MAIN" "$main_jobs"
+          require "verify-node26" "$VERIFY_NODE26" "$main_jobs"
           require "comment-guard" "$COMMENT_GUARD" "$admission"
           require "hub-windows-acl" "$HUB_WINDOWS_ACL" "$acl"
           [ "$ok" = "1" ]
