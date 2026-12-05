@@ -195,6 +195,54 @@ test("an ambiguous merge base falls back to full discovery", async () => {
   });
 }, 10_000);
 
+test("an ambiguous merge base still rejects a tested commit with a different second parent", async () => {
+  await withRepo(async ({ git, write, commit, manifest }) => {
+    git("checkout", "-qb", "head");
+    write(workValue, "export const value = 2;");
+    const head = commit("PR source change");
+
+    git("checkout", "-q", "base");
+    write("docs/base.md");
+    const base = commit("base change");
+    const tree = git("rev-parse", `${base}^{tree}`);
+    const crossBase = git(
+      "commit-tree",
+      tree,
+      "-p",
+      base,
+      "-p",
+      head,
+      "-m",
+      "one merge",
+    );
+    const crossHead = git(
+      "commit-tree",
+      tree,
+      "-p",
+      head,
+      "-p",
+      base,
+      "-m",
+      "other merge",
+    );
+    const tested = git(
+      "commit-tree",
+      tree,
+      "-p",
+      crossBase,
+      "-p",
+      base,
+      "-m",
+      "unrelated tested merge",
+    );
+    git("checkout", "-q", "--detach", tested);
+
+    expect(() => manifest(crossBase, crossHead, tested)).toThrow(
+      "Tested merge does not match the event base and head",
+    );
+  });
+}, 10_000);
+
 test("a missing merge-group base falls back to full discovery", async () => {
   await withRepo(async ({ cwd, ancestor }) => {
     const baseSha = "1".repeat(40);

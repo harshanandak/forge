@@ -305,8 +305,11 @@ function testedChanges(
     .toString()
     .trim()
     .split("\n");
-  if (mergeBases.length > 1 && mergeBases.every(validSha))
+  if (mergeBases.length > 1 && mergeBases.every(validSha)) {
+    if (tested !== head)
+      testedBaseParent(base, head, tested, cwd, event === "pull_request");
     return "ambiguous-merge-base";
+  }
   const [mergeBaseSha] = mergeBases;
   if (!validSha(mergeBaseSha))
     throw new Error("Changes requires an unambiguous merge base");
