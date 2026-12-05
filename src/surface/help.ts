@@ -88,8 +88,12 @@ export function renderHelp(
   entries: readonly HelpEntry[],
   op?: string,
   coreNouns?: readonly string[],
+  rootDescription?: string,
 ): string {
   const lines = [
+    ...(op === undefined && rootDescription !== undefined
+      ? [rootDescription, ""]
+      : []),
     `Usage: forge${op === undefined ? " <noun> <verb>" : ` ${op.replaceAll(".", " ").trimEnd()}${op.endsWith(".") ? " <verb>" : ""}`} [arguments] [flags]`,
     "",
   ];

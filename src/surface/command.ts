@@ -14,6 +14,7 @@ export interface CommandOptions {
   readonly version: string;
   readonly call?: CallOptions;
   readonly coreHelpNouns?: readonly string[];
+  readonly rootHelpDescription?: string;
   readonly mcp?: McpTransportPort;
   readonly exposure?: McpExposure;
   readonly input?: Readable;
@@ -90,6 +91,7 @@ export async function runCommand(
           argv,
           options.call,
           options.coreHelpNouns,
+          options.rootHelpDescription,
         );
   output.write(escapeDisplayText(response.stdout));
   return response.exitCode;

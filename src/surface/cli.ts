@@ -182,6 +182,7 @@ export async function runCli(
   argv: readonly string[],
   options: CallOptions = { caller: "agent" },
   coreHelpNouns?: readonly string[],
+  rootHelpDescription?: string,
 ): Promise<SurfaceResponse> {
   if (argv[0] === "help") argv = [...argv.slice(1), "--help"];
   let text = false;
@@ -342,7 +343,12 @@ export async function runCli(
         ? response
         : {
             ...response,
-            stdout: renderHelp(result.operations, op, coreHelpNouns),
+            stdout: renderHelp(
+              result.operations,
+              op,
+              coreHelpNouns,
+              rootHelpDescription,
+            ),
           };
     }
     if (

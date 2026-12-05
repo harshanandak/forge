@@ -77,7 +77,9 @@ for (const entry of ["bin/forge.ts", "dist/bin/forge.js"]) {
       });
       expect(identity.assembly).toEqual([]);
       const help = run(["--help"]);
-      expect(help.stdout).toStartWith("Usage: forge");
+      expect(help.stdout.split("\n")[2]).toBe(
+        "Usage: forge <noun> <verb> [arguments] [flags]",
+      );
       expect(help.assembly).toContain(
         new URL("command" + (entry.endsWith(".ts") ? ".ts" : ".js"), assembly)
           .href,
