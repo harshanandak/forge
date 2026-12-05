@@ -844,7 +844,7 @@ test.each([2, 3, 4])(
   120_000,
 );
 
-test("Windows admission uses the guarded paths and Node 26 verify runs after PRs", () => {
+test("Windows admission and the main matrices use their Changes selections", () => {
   const { jobs, env } = parse(
     readFileSync(".github/workflows/ci.yml", "utf8"),
   ) as {
@@ -920,12 +920,14 @@ test("Windows admission uses the guarded paths and Node 26 verify runs after PRs
   expect(jobs["ci-gate"]!.needs).toContain("comment-guard");
   expect(jobs["ci-gate"]!.needs).toContain("verify-node26");
   const node26 = jobs["verify-node26"]!;
-  expect(node26.if).toBe(
-    "github.event_name == 'push' || github.event_name == 'schedule'",
-  );
+  const mainJobsCondition = "needs.changes.outputs.main_jobs == 'true'";
+  expect(node26.if).toBe(mainJobsCondition);
+  expect(node26.needs).toEqual(["changes", "pack"]);
   expect(node26["timeout-minutes"]).toBe(20);
   expect(node26.steps).toEqual(jobs["verify"]!.steps);
   const mainOnly = jobs["verify-main"]!;
+  expect(mainOnly.if).toBe(mainJobsCondition);
+  expect(jobs["speed-windows"]!.if).toBe(mainJobsCondition);
   expect(mainOnly["timeout-minutes"]).toBe(20);
   expect(mainOnly.steps).toEqual(jobs["verify"]!.steps);
   const fullMatrix = [
@@ -953,15 +955,36 @@ test("Windows admission uses the guarded paths and Node 26 verify runs after PRs
   ).toBe(false);
 }, 1000);
 
+const unselectedPr = {
+  scope: "full",
+  event: "pull_request",
+  pack: "success",
+  verify: "success",
+  mainJobs: false,
+  expected: 0,
+};
+const selectedPr = { ...unselectedPr, mainJobs: true };
+
 test.each(
   [
+    unselectedPr,
+    selectedPr,
+    { ...selectedPr, scope: "docs", verify: "skipped" },
     {
-      scope: "full",
-      event: "pull_request",
-      pack: "success",
-      verify: "success",
-      expected: 0,
+      ...selectedPr,
+      scope: "docs",
+      verify: "skipped",
+      pack: "skipped",
+      expected: 1,
     },
+    ...["node26", "verifyMain", "speedWindows"].flatMap((job) => [
+      ...["failure", "cancelled", "skipped"].map((result) => ({
+        ...selectedPr,
+        [job]: result,
+        expected: 1,
+      })),
+      { ...unselectedPr, [job]: "success", expected: 1 },
+    ]),
     {
       scope: "full",
       event: "push",
@@ -1109,12 +1132,19 @@ test.each(
   ].map((entry) => {
     const windowsChanged =
       entry.event !== "pull_request" || entry.scope === "full";
+    const mainJobs =
+      ("mainJobs" in entry ? entry.mainJobs : undefined) ??
+      entry.event !== "pull_request";
+    const mainResult = mainJobs ? "success" : "skipped";
     return {
       changes: "success",
       speed: entry.scope === "full" ? "success" : "skipped",
       commentGuard: windowsChanged ? "success" : "skipped",
       guardChanged: String(windowsChanged),
-      node26: entry.event === "pull_request" ? "skipped" : "success",
+      mainJobs,
+      node26: mainResult,
+      verifyMain: mainResult,
+      speedWindows: mainResult,
       windowsAcl: windowsChanged ? "success" : "skipped",
       windowsChanged,
       ...entry,
@@ -1132,7 +1162,10 @@ test.each(
     speed,
     commentGuard,
     guardChanged,
+    mainJobs,
     node26,
+    verifyMain,
+    speedWindows,
     windowsAcl,
     windowsChanged,
   }) => {
@@ -1145,7 +1178,6 @@ test.each(
     expect(gate.needs).toContain("verify");
     expect(gate.needs).toContain("speed");
     expect(gate.needs).toContain("hub-windows-acl");
-    const mainOnly = event === "pull_request" ? "skipped" : "success";
     const subsystemChanged = String(
       event !== "pull_request" || scope !== "docs",
     );
@@ -1156,6 +1188,7 @@ test.each(
         DRAFT: event === "pull_request" ? "false" : "",
         TIER: event === "pull_request" ? "merge" : "full",
         SCOPE: scope,
+        MAIN_JOBS: String(mainJobs),
         STARTED: "",
         STRUCTURE: "success",
         STATIC: "success",
@@ -1164,7 +1197,7 @@ test.each(
         VERIFY_PR:
           event === "pull_request" && scope === "full" ? "success" : "skipped",
         VERIFY_WINDOWS: windowsChanged ? "success" : "skipped",
-        VERIFY_MAIN: mainOnly,
+        VERIFY_MAIN: verifyMain,
         VERIFY_NODE26: node26,
         HUB_WINDOWS_ACL: windowsAcl,
         WINDOWS_CHANGED: String(windowsChanged),
@@ -1175,7 +1208,7 @@ test.each(
         TEAM_CHANGED: subsystemChanged,
         PACK: pack,
         SPEED: speed,
-        SPEED_WINDOWS: mainOnly,
+        SPEED_WINDOWS: speedWindows,
         COMMENT_GUARD: commentGuard,
         CHANGES: changes,
       },

@@ -102,7 +102,12 @@ async function withBoard(
       ),
       closed.then(() => undefined),
     ]);
-    expect(ready?.result?.origin).toMatch(/^http:\/\//);
+    expect(
+      ready?.result?.origin,
+      output
+        .replaceAll(token, "[board token]")
+        .replaceAll(root, "[checkout path]"),
+    ).toMatch(/^http:\/\//);
     await run(ready!.result!.origin, setup);
     checkFiles(root);
     return ready!.result!.origin;
@@ -903,14 +908,51 @@ test(
   () =>
     withBoard(
       async (origin) => {
-        expect(origin).toMatch(/^http:\/\/127\.0\.0\.2:/);
+        expect(origin).toMatch(/^http:\/\/127\.0\.0\.1:/);
         expect(await wire(origin, "/")).toEqual({
           status: 200,
           body: discovery(origin),
         });
       },
-      ["--bind", "127.0.0.2"],
+      ["--bind", "127.0.0.1"],
     ),
+  timeout,
+);
+
+test(
+  "Board passes 127.0.0.2 to the listener without a public URL",
+  () => {
+    const { root, env, argv } = fixture();
+    try {
+      const preload = `import { Server } from 'node:net';
+        Server.prototype.listen = function ({ host }) {
+          if (host !== '127.0.0.2') throw new Error('Unexpected bind address');
+          throw Object.assign(new Error(), { code: 'EADDRNOTAVAIL' });
+        };`;
+      const result = spawnSync(
+        "node",
+        [
+          "--import",
+          `data:text/javascript,${encodeURIComponent(preload)}`,
+          ...argv,
+          "--bind",
+          "127.0.0.2",
+        ],
+        { cwd: root, env, encoding: "utf8", timeout: 5000, windowsHide: true },
+      );
+      expect(result.error).toBeUndefined();
+      expect(result.status).toBe(1);
+      expect(JSON.parse(result.stdout)).toMatchObject({
+        error: {
+          code: "UNAVAILABLE",
+          message: "Unable to start the Board listener (EADDRNOTAVAIL).",
+        },
+      });
+      expectOnlyConfig(root);
+    } finally {
+      removeQuietly(root);
+    }
+  },
   timeout,
 );
 

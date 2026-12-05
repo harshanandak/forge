@@ -9,6 +9,7 @@ import {
   approvalReply,
   withCliOwnerApproval,
 } from "../../fixtures/owner-approval.mjs";
+import { packedConsumer } from "../../integration/packed-consumer.ts";
 import { replaceOnce } from "./counterfactuals.ts";
 import { latest } from "./debug-fixtures.ts";
 import { withDeviceReportState } from "./fixtures.ts";
@@ -311,10 +312,11 @@ registerHooks({load(url, context, next) {
 
 function missingEntry(f: Fixture) {
   const copy = fs.mkdtempSync(
-    join(dirname(f.installed), "private-report-install-"),
+    join(packedConsumer(), "private-report-install-"),
   );
   try {
     fs.cpSync(f.installed, copy, { recursive: true });
+    expect(fs.readdirSync(dirname(f.installed))).not.toContain(basename(copy));
     const bin = join(copy, "dist/bin/forge.js");
     fs.unlinkSync(join(copy, "dist/src/blocks/report/entry.cjs"));
     for (const blocks of [{}, { report: builtin }]) {

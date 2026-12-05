@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { setDefaultTimeout, test } from "bun:test";
+import { execFileSync } from "node:child_process";
 import {
+  mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
@@ -10,6 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, posix } from "node:path";
 import { parse } from "yaml";
+import { repoRoot } from "./lib/repo.ts";
 
 setDefaultTimeout(1_000);
 
@@ -59,8 +62,7 @@ const gateStep = gate.steps[0]!;
 const quickTier = "needs.changes.outputs.tier == 'quick'";
 const outsideQuick = "needs.changes.outputs.tier != 'quick'";
 const fullScope = "needs.changes.outputs.scope == 'full'";
-const fullEvent =
-  "github.event_name == 'push' || github.event_name == 'schedule'";
+const mainJobsSelected = "needs.changes.outputs.main_jobs == 'true'";
 
 const packageJson = JSON.parse(
   readFileSync(new URL("../../package.json", import.meta.url), "utf8"),
@@ -224,6 +226,8 @@ test("CI requests checks on merge group commits and keeps the PR triggers", () =
     "edited",
     "ready_for_review",
     "converted_to_draft",
+    "labeled",
+    "unlabeled",
   ]);
 }, 1_000);
 
@@ -247,6 +251,8 @@ test("Changes preserves the diff, outputs and setup steps", () => {
     cloud: "${{ steps.diff.outputs.cloud }}",
     hub: "${{ steps.diff.outputs.hub }}",
     team: "${{ steps.diff.outputs.team }}",
+    main_jobs:
+      "${{ (github.event_name == 'push' || github.event_name == 'schedule' || steps.main-jobs.outputs.selected == 'true') && 'true' || 'false' }}",
     source_manifest: "${{ steps.upload-source-manifest.outputs.artifact-id }}",
     started: "${{ steps.start.outputs.at }}",
     tier: "${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && (github.event.pull_request.draft && 'quick' || 'merge') || 'full' }}",
@@ -258,6 +264,7 @@ test("Changes preserves the diff, outputs and setup steps", () => {
       "actions/checkout",
       "oven-sh/setup-bun",
       "diff",
+      "main-jobs",
       "manifest-cache",
       "source-manifest",
       "upload-source-manifest",
@@ -269,6 +276,132 @@ test("Changes preserves the diff, outputs and setup steps", () => {
     'bun tools/ci/change-scope.ts | tee -a "$GITHUB_OUTPUT"',
   );
 }, 1_000);
+
+const select = jobs.changes?.steps.find((step) => step.id === "main-jobs");
+function mainJobPathspecs(): string[] {
+  const pathspecs = select?.run?.match(
+    /paths=\$\(git diff --name-only HEAD\^1 HEAD -- ([\s\S]*?)\)\n/,
+  );
+  assert.ok(pathspecs);
+  return pathspecs[1]!.replace(/['\\]/g, "").trim().split(/\s+/);
+}
+
+test("main jobs can be selected on a ready PR by label or tested paths", () => {
+  assert.equal(
+    select?.if,
+    "github.event_name == 'pull_request' && !github.event.pull_request.draft",
+  );
+  assert.equal(
+    select?.env?.LABELED,
+    "${{ contains(github.event.pull_request.labels.*.name, 'ci:main-jobs') }}",
+  );
+  assert.deepEqual(mainJobPathspecs(), [
+    ".github/workflows/ci.yml",
+    ".github/actions",
+    "tools",
+    "test/node-fixtures",
+    "test/tools/pack-smoke",
+    ":(glob)**/packed.integration.test.ts",
+    ":(glob)test/**/*.integration.test.ts",
+    ":(glob)hub/test/**/*.integration.test.ts",
+    "package.json",
+    "bun.lock",
+    "bunfig.toml",
+    ":(glob)tsconfig*.json",
+    "hub/tsconfig.json",
+  ]);
+  assert.equal(
+    gateStep.env?.MAIN_JOBS,
+    "${{ needs.changes.outputs.main_jobs }}",
+  );
+}, 1_000);
+
+function git(cwd: string, ...args: string[]): string {
+  return execFileSync("git", args, {
+    cwd,
+    encoding: "utf8",
+    timeout: 5_000,
+    windowsHide: true,
+  });
+}
+
+function assertScriptPathsSelected(
+  scripts: Record<string, string>,
+  tracked: ReadonlySet<string>,
+  selected: ReadonlySet<string>,
+): void {
+  const pathPattern =
+    /(?<![\w./@*?{}\\-])(?:\.\/)?(?:[\w.-]+\/)*[\w.][\w.-]*\.(?:m?ts|[cm]?js|json|toml)(?![\w./@*?{}\\-])/g;
+  const uncovered: string[] = [];
+  for (const [name, command] of Object.entries(scripts)) {
+    for (const [reference] of command.matchAll(pathPattern)) {
+      const path = posix.normalize(reference);
+      if (!tracked.has(path))
+        uncovered.push(`scripts.${name}: ${path} is untracked`);
+      else if (!selected.has(path))
+        uncovered.push(`scripts.${name}: ${path} is outside the selector`);
+    }
+  }
+  assert.equal(uncovered.length, 0, uncovered.join("\n"));
+}
+
+test("main job paths cover tracked files referenced by all root scripts", () => {
+  const tracked = new Set(git(repoRoot, "ls-files", "-z").split("\0"));
+  const selected = new Set(
+    git(repoRoot, "ls-files", "-z", "--", ...mainJobPathspecs()).split("\0"),
+  );
+  assertScriptPathsSelected(packageJson.scripts, tracked, selected);
+}, 10_000);
+
+test("script path coverage rejects an uncovered path and an untracked quoted import", () => {
+  const scripts = {
+    build: "npm --silent run x",
+    x: "bun scripts/new-build.ts",
+    inline: `bun -e 'await import("./tools/missing.mjs")'`,
+  };
+  const tracked = new Set(["scripts/new-build.ts"]);
+  assert.throws(
+    () => assertScriptPathsSelected(scripts, tracked, new Set()),
+    /scripts\.x: scripts\/new-build\.ts is outside the selector\nscripts\.inline: tools\/missing\.mjs is untracked/,
+  );
+});
+
+test("an unlabeled PR selects main jobs for a build tool change but skips them for docs", () => {
+  const run = select?.run;
+  assert.ok(run);
+  const cwd = mkdtempSync(join(tmpdir(), "forge-main-jobs-"));
+  const output = join(cwd, "output");
+  const commit = (...args: string[]) =>
+    git(cwd, "commit", "-qm", "fixture", ...args);
+  const shellArgs = ["--noprofile", "--norc", "-eo", "pipefail", "-c", run];
+  try {
+    git(cwd, "init", "-q");
+    git(cwd, "config", "user.name", "Fixture");
+    git(cwd, "config", "user.email", "fixture@example.com");
+    commit("--allow-empty");
+    mkdirSync(join(cwd, "docs"));
+    mkdirSync(join(cwd, "tools"));
+    for (const [path, expected] of [
+      ["docs/guide.md", ""],
+      ["tools/bundle-yaml.ts", "selected=true\n"],
+      ["tools/git-executable.ts", "selected=true\n"],
+    ] as const) {
+      writeFileSync(join(cwd, path), "fixture\n");
+      git(cwd, "add", "--", path);
+      commit();
+      writeFileSync(output, "");
+      execFileSync("bash", shellArgs, {
+        cwd,
+        env: { ...process.env, LABELED: "false", GITHUB_OUTPUT: output },
+        timeout: 5_000,
+        windowsHide: true,
+      });
+      assert.equal(readFileSync(output, "utf8"), expected, path);
+    }
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+}, 10_000);
 
 test("CI loads local actions from the workflow commit", () => {
   const workflowSha = "${{ github.sha }}";
@@ -531,7 +664,7 @@ test("Heavy jobs wait for Changes and skip Quick", () => {
   for (const [id, predicate] of Object.entries({
     "pr-title": "github.event_name == 'pull_request'",
     static: undefined,
-    pack: fullScope,
+    pack: `(${fullScope} || ${mainJobsSelected})`,
     speed: fullScope,
     "comment-guard": "needs.changes.outputs.comment_guard == 'true'",
     "hub-windows-acl": "needs.changes.outputs.windows_acl == 'true'",
@@ -655,13 +788,12 @@ test("CI pins the exact verification matrices and their event policy", () => {
   assert.deepEqual(jobs["speed-windows"]?.strategy?.matrix, {
     os: ["windows-latest"],
   });
-  assert.equal(jobs["verify-node26"]?.if, fullEvent);
-  assert.deepEqual(jobs["verify-node26"]?.needs, ["changes", "pack"]);
-  for (const [id, needs, predicate] of [
-    ["verify-main", ["changes", "pack"], fullEvent],
-    ["speed-windows", "changes", fullEvent],
+  for (const [id, needs] of [
+    ["verify-main", ["changes", "pack"]],
+    ["verify-node26", ["changes", "pack"]],
+    ["speed-windows", "changes"],
   ] as const) {
-    assert.equal(jobs[id]?.if, predicate, id);
+    assert.equal(jobs[id]?.if, mainJobsSelected, id);
     assert.deepEqual(jobs[id]?.needs, needs, id);
     const key = id.toUpperCase().replace("-", "_");
     assert.equal(gateStep.env?.[key], `\${{ needs.${id}.result }}`);
@@ -687,6 +819,7 @@ const fixture = {
   DRAFT: "false",
   TIER: "merge",
   SCOPE: "full",
+  MAIN_JOBS: "false",
   WINDOWS_CHANGED: "false",
   ACL_CHANGED: "false",
   GUARD_CHANGED: "false",
@@ -702,11 +835,8 @@ const windows = { WINDOWS_CHANGED: "true" };
 const acl = { ...windows, ACL_CHANGED: "true" };
 const comment = { ...windows, GUARD_CHANGED: "true" };
 const allRisks = { ...acl, GUARD_CHANGED: "true" };
-const full = {
-  ...allRisks,
-  DRAFT: "",
-  TIER: "full",
-};
+const full = { ...allRisks, DRAFT: "", TIER: "full", MAIN_JOBS: "true" };
+const mainJobs = "SPEED_WINDOWS VERIFY_MAIN VERIFY_NODE26";
 const fullJobs =
   "CHANGES STRUCTURE STATIC PACK SPEED SPEED_WINDOWS VERIFY VERIFY_WINDOWS VERIFY_MAIN VERIFY_NODE26 COMMENT_GUARD HUB_WINDOWS_ACL";
 const mergeGroup = { EVENT: "merge_group", DRAFT: "" };
@@ -754,6 +884,16 @@ const expectedJobs: [string, string, Record<string, string>][] = [
   ["draft Windows-risk PR", "CHANGES STRUCTURE", { ...draft, ...allRisks }],
   ["ready docs PR", docs, { ...skippedSubsystems, SCOPE: "docs" }],
   ["ready code PR", ready, {}],
+  [
+    "ready docs PR with main jobs",
+    `${docs} PACK ${mainJobs}`,
+    { ...skippedSubsystems, SCOPE: "docs", MAIN_JOBS: "true" },
+  ],
+  [
+    "ready code PR with main jobs",
+    `${ready} ${mainJobs}`,
+    { MAIN_JOBS: "true" },
+  ],
   ["Windows-risk PR", `${ready} VERIFY_WINDOWS`, windows],
   ["ACL-risk PR", `${ready} VERIFY_WINDOWS HUB_WINDOWS_ACL`, acl],
   ["comment-risk PR", `${ready} VERIFY_WINDOWS COMMENT_GUARD`, comment],
@@ -812,6 +952,13 @@ const failures: [Record<string, string>, string][] = [
   [{ TIER: "other" }, "unexpected CI tier"],
   [{ TIER: "quick" }, "unexpected CI tier"],
   [{ DRAFT: "" }, "unexpected CI tier"],
+  [{ MAIN_JOBS: "" }, "unexpected main job selection"],
+  [{ ...draft, MAIN_JOBS: "true" }, "unexpected main job selection"],
+  [{ ...mergeGroup, MAIN_JOBS: "true" }, "unexpected main job selection"],
+  [
+    { ...full, EVENT: "push", MAIN_JOBS: "false" },
+    "unexpected main job selection",
+  ],
   [{ ...full, EVENT: "workflow_dispatch" }, "unexpected CI tier"],
   [{ ...mergeGroup, TIER: "full" }, "unexpected CI tier"],
   [{ ...mergeGroup, DRAFT: "false" }, "unexpected CI tier"],

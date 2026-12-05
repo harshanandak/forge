@@ -1,10 +1,6 @@
-// [integration] Fault the real installed CLI's identity output; run the unmodified smoke runner.
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { hash } from "node:crypto";
 import {
-  copyFileSync,
-  cpSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -12,72 +8,50 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { packedConsumer } from "../../../integration/packed-consumer.ts";
 import {
   assertInstalledBuildIdentity,
   assertReviewedBuild,
+  probeInstalledBuildIdentity,
 } from "../../../../tools/pack-smoke/identity.ts";
 
 const work = mkdtempSync(join(tmpdir(), "forge-installed-identity-"));
-const author = join(work, "author"),
-  archive = join(work, "candidate.tgz");
-let digest: string,
+const binTarget = "dist/bin/forge.js";
+let consumer: string,
+  installed: string,
+  node: string,
+  runId: string | null,
   build: { version: string; commit: string; dirty: boolean },
-  cli: { version: string; commit: string; dirty: boolean },
-  nodeRoot: string;
+  cli: { version: string; commit: string; dirty: boolean };
+function runNode(args: string[]): string {
+  const out = spawnSync(node, args, {
+    cwd: consumer,
+    encoding: "utf8",
+    timeout: 45_000,
+    windowsHide: true,
+  });
+  expect(out.error).toBeUndefined();
+  expect(out.status, out.stderr).toBe(0);
+  return out.stdout;
+}
 beforeAll(() => {
-  const packed = process.env.FORGE_PACKED_TARBALL;
-  if (!packed) throw new Error("packed smoke must provide its archive");
-  copyFileSync(packed, archive);
-  digest =
-    process.env.FORGE_PACK_EXPECTED_SHA256 ??
-    hash("sha256", readFileSync(archive));
-  writeFileSync(`${archive}.sha256`, `${digest}  candidate.tgz\n`);
+  consumer = packedConsumer();
+  installed = join(consumer, "node_modules", "forge-workflow");
   build = JSON.parse(
-    readFileSync(
-      join(packedConsumer(), "node_modules/forge-workflow/dist/build.json"),
-      "utf8",
-    ),
+    readFileSync(join(installed, "dist/build.json"), "utf8"),
   ) as typeof build;
-  const root = resolve(import.meta.dirname, "../../../..");
-  // Keep the unmodified runner and its runtime import closure; share read-only inputs across rows.
-  for (const path of [
-    "tools/pack-smoke",
-    "tools/git-executable.ts",
-    "src/adapters/process/resolve.ts",
-    "src/adapters/process/windows-job.ts",
-    "src/adapters/process/errors.ts",
-    "src/adapters/process/env.ts",
-    "src/adapters/process/platform.ts",
-    "package.json",
-  ]) {
-    const target = join(author, path);
-    mkdirSync(dirname(target), { recursive: true });
-    cpSync(join(root, path), target, { recursive: true });
-  }
-  // A real, bounded fixture suite avoids recursively dispatching this acceptance file.
-  mkdirSync(join(author, "test/marker"), { recursive: true });
-  writeFileSync(
-    join(author, "test/marker/packed.integration.test.ts"),
-    "import { test } from 'bun:test'; test('isolated packed suite', () => {}, 1000);",
-  );
-  const runtime = process.env.FORGE_AUTHOR_NPM_ROOT;
-  if (!runtime)
-    throw new Error("packed smoke must provide the author Node installation");
-  nodeRoot = runtime;
-  const printed = spawnSync(
-    join(nodeRoot, process.platform === "win32" ? "node.exe" : "node"),
-    [
-      join(packedConsumer(), "node_modules/forge-workflow/dist/bin/forge.js"),
-      "--version",
-      "--json",
-    ],
-    { cwd: work, encoding: "utf8", windowsHide: true },
-  );
-  expect(printed.status, printed.stderr).toBe(0);
-  cli = JSON.parse(printed.stdout) as typeof cli;
+  const runtime = Bun.which("node");
+  if (!runtime) throw new Error("packed smoke must provide Bun-free Node");
+  node = runtime;
+  runId =
+    process.env.FORGE_PACK_EXPECTED_RUN_ID ?? process.env.GITHUB_RUN_ID ?? null;
+  cli = probeInstalledBuildIdentity(runNode, installed, binTarget, {
+    version: build.version,
+    commit: build.commit,
+    runId,
+  }) as typeof cli;
 }, 30_000);
 afterAll(() => rmSync(work, { recursive: true, force: true }), 30_000);
 
@@ -130,11 +104,6 @@ for (const [field, value] of [
       ) {
         const { version, commit, dirty } = build;
         const identity = { version, commit, dirty };
-        const runId =
-          process.env.FORGE_PACK_EXPECTED_RUN_ID ??
-          process.env.GITHUB_RUN_ID ??
-          null;
-        const installed = join(packedConsumer(), "node_modules/forge-workflow");
         expect(() =>
           assertInstalledBuildIdentity(installed, identity, runId),
         ).not.toThrow();
@@ -189,27 +158,14 @@ for (const [field, value] of [
         };
       `,
       );
-      const out = spawnSync(
-        join(nodeRoot, process.platform === "win32" ? "node.exe" : "node"),
-        [join(author, "tools/pack-smoke/run.ts")],
-        {
-          cwd: author,
-          env: {
-            ...process.env,
-            FORGE_PACK_INPUT: archive,
-            FORGE_PACK_EXPECTED_SHA256: digest,
-            FORGE_PACK_EXPECTED_VERSION: build.version,
-            CI_HEAD: build.commit,
-            NODE_OPTIONS:
-              `${process.env.NODE_OPTIONS ?? ""} --import=${pathToFileURL(preload).href}`.trim(),
-          },
-          encoding: "utf8",
-          timeout: 45_000,
-          windowsHide: true,
-        },
-      );
-      expect(out.status, out.stderr).not.toBe(0);
-      expect(out.stderr).toContain("installed build identity");
+      expect(() =>
+        probeInstalledBuildIdentity(
+          (args) => runNode(["--import", pathToFileURL(preload).href, ...args]),
+          installed,
+          binTarget,
+          { version: build.version, commit: build.commit, runId },
+        ),
+      ).toThrow("installed build identity must match the reviewed clean build");
     } finally {
       rmSync(row, { recursive: true, force: true });
     }

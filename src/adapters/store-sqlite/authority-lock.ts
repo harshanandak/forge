@@ -8,7 +8,7 @@ import {
 } from "./file-ops.ts";
 import { probeFilesystem, type FilesystemProbe } from "./filesystem.ts";
 import type { StoreGuardExit } from "../../ports/store.ts";
-import { loadBinding } from "./index.ts";
+import { loadBinding, sqliteIdentityError } from "./index.ts";
 
 export interface AuthorityLock {
   enter(check: () => void): StoreGuardExit;
@@ -16,6 +16,7 @@ export interface AuthorityLock {
 }
 
 interface Hooks {
+  readonly scope?: "device-trust";
   readonly busyTimeout?: number;
   readonly step?: (
     name: "create" | "pin" | "begin" | "rollback" | "close" | "unpin",
@@ -29,7 +30,7 @@ interface Shared {
   readonly identity: string;
   db?: Connection;
   pin?: AuthorityPin;
-  close?: () => void;
+  close?: (retainPin?: boolean) => void;
   rollback?: () => void;
   refs: number;
   depth: number;
@@ -37,6 +38,9 @@ interface Shared {
 }
 const paths = new Map<string, string>();
 const locks = new Map<string, Shared>();
+const deviceTrustLock = "trust.sqlite.lock";
+const deviceTrustBusy =
+  "Another Forge process is writing to the device trust store; try again.";
 let noWait = 0;
 let checking = 0;
 export const checkingAuthority = (): boolean => checking > 0;
@@ -53,35 +57,109 @@ export function withoutAuthorityBusyWait<T>(body: () => T): T {
 function refusal(message: string, retry: "safe" | "never" = "never") {
   return new ForgeFailure({ code: "UNAVAILABLE", retry, message });
 }
-const unsafe = () =>
-  refusal(
-    "The project write-authority lock is unsafe. Keep .forge/authority.lock at its original path.",
+
+function authorityPathIsSafe(
+  file: ReturnType<typeof authorityFile>,
+  filesystem?: FilesystemProbe,
+): boolean {
+  return (
+    (paths.get(file.key) ?? file.path) === file.path &&
+    classifyFilesystem({
+      path: dirname(file.path),
+      platform: process.platform,
+      ...probeFilesystem(file.probePath, filesystem),
+    }).risk !== "refuse"
   );
-const poisoned = () =>
-  refusal(
-    "The project write-authority lock could not be released. Restart Forge.",
+}
+
+function unsafeLock(scope: string, name: string) {
+  return refusal(
+    `The ${scope} write-authority lock is unsafe. Keep ${name} at its original path.`,
   );
-const contention =
-  "Another Forge process is changing this project's write authority; try again.";
+}
+
+export async function openDeviceTrustReadGuard(
+  root: string,
+): Promise<() => StoreGuardExit> {
+  const connect = await loadBinding();
+  const unsafe = () => unsafeLock("device trust", deviceTrustLock);
+  return () => {
+    try {
+      let file: ReturnType<typeof authorityFile>;
+      try {
+        file = authorityFile(root, deviceTrustLock);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return () => {};
+        throw error;
+      }
+      const identity = file.identity();
+      const shared = locks.get(file.path);
+      if (shared && (shared.poisoned || shared.identity !== identity))
+        throw unsafe();
+      if (!identity) return () => {};
+      if (!authorityPathIsSafe(file)) throw unsafe();
+      const pin = file.pin();
+      let db: Connection | undefined;
+      const matches = () => pin.matches(identity);
+      const verify = () => {
+        if (!matches()) throw unsafe();
+      };
+      const close = () => {
+        try {
+          db?.close();
+        } finally {
+          pin.close();
+        }
+      };
+      try {
+        verify();
+        db = connect(file.path, true);
+        if (
+          !begin(
+            db,
+            {},
+            matches,
+            unsafe,
+            deviceTrustBusy,
+            "BEGIN; PRAGMA schema_version",
+          )
+        )
+          throw unsafe();
+        verify();
+        if (!shared) locks.set(file.path, { identity, refs: 0, depth: 0 });
+        paths.set(file.key, file.path);
+        return Object.assign(close, { verify });
+      } catch (error) {
+        close();
+        throw error;
+      }
+    } catch (error) {
+      throw error instanceof ForgeFailure ? error : unsafe();
+    }
+  };
+}
 
 export async function openAuthorityLock(
   root: string,
   hooks: Hooks = {},
 ): Promise<AuthorityLock> {
+  const deviceTrust = hooks.scope === "device-trust";
+  const scope = deviceTrust ? "device trust" : "project";
+  const name = deviceTrust ? deviceTrustLock : ".forge/authority.lock";
+  const unsafe = () => unsafeLock(scope, name);
+  const poisoned = () =>
+    refusal(
+      `The ${scope} write-authority lock could not be released. Restart Forge.`,
+    );
+  const contention = deviceTrust
+    ? deviceTrustBusy
+    : "Another Forge process is changing this project's write authority; try again.";
   const connect = await loadBinding();
   try {
-    const file = authorityFile(root);
+    const file = authorityFile(root, name);
     const { path, key } = file;
     const parent = dirname(path);
-    if (
-      (paths.get(key) ?? path) !== path ||
-      classifyFilesystem({
-        path: parent,
-        platform: process.platform,
-        ...probeFilesystem(file.probePath, hooks.filesystem),
-      }).risk === "refuse"
-    )
-      throw unsafe();
+    if (!authorityPathIsSafe(file, hooks.filesystem)) throw unsafe();
     const previous = locks.get(path);
     if (previous?.poisoned) throw poisoned();
     if (!file.identity() && !previous) {
@@ -99,36 +177,42 @@ export async function openAuthorityLock(
     locks.set(path, shared);
     paths.set(key, path);
 
+    const matches = () => shared.pin?.matches(current) === true;
     const verify = () => {
-      if (!shared.pin?.matches(current)) throw unsafe();
+      if (!matches()) throw unsafe();
     };
     const connection = () => {
       if (shared.db) return shared.db;
-      const pin = file.pin();
+      const retainedPin = shared.pin;
+      const pin = retainedPin ?? file.pin();
       let db: Connection | undefined;
-      shared.close = () => {
+      shared.close = (retainPin = false) => {
+        const closing = db;
+        db = undefined;
         delete shared.db;
-        delete shared.pin;
-        delete shared.close;
+        if (!retainPin) {
+          delete shared.pin;
+          delete shared.close;
+        }
         try {
-          db?.close();
-          pin.close();
-          if (db) hooks.step?.("close");
-          hooks.step?.("unpin");
+          closing?.close();
+          if (!retainPin) pin.close();
+          if (closing) hooks.step?.("close");
+          if (!retainPin) hooks.step?.("unpin");
         } catch {
           shared.poisoned = true;
         }
       };
       try {
         shared.pin = pin;
-        hooks.step?.("pin");
+        if (!retainedPin) hooks.step?.("pin");
         verify();
         db = connect(path, false);
-        db.exec("PRAGMA journal_mode=MEMORY");
+        if (!deviceTrust) db.exec("PRAGMA journal_mode=MEMORY");
         verify();
         return (shared.db = db);
       } catch (error) {
-        shared.close();
+        shared.close(Boolean(retainedPin));
         throw error;
       }
     };
@@ -157,12 +241,28 @@ export async function openAuthorityLock(
         };
         if (!shared.depth) {
           for (let attempt = 0; ; attempt++) {
-            begin(db, hooks);
-            if (shared.pin?.matches(current)) break;
-            rollback();
+            hooks.step?.("begin");
+            if (attempt) {
+              if (shared.pin) verify();
+              if (!shared.db) db = openConnection();
+            }
+            if (
+              begin(
+                db,
+                hooks,
+                matches,
+                unsafe,
+                contention,
+                deviceTrust ? "BEGIN EXCLUSIVE" : "BEGIN IMMEDIATE",
+              )
+            ) {
+              if (matches()) break;
+              rollback();
+            } else {
+              shared.close?.(true);
+            }
             if (shared.poisoned) throw poisoned();
             if (attempt) throw unsafe();
-            if (!shared.db) db = openConnection();
           }
           shared.rollback = rollback;
         }
@@ -207,11 +307,18 @@ export async function openAuthorityLock(
   }
 }
 
-function begin(db: Connection, hooks: Hooks): void {
-  db.exec(`PRAGMA busy_timeout=${noWait ? 0 : (hooks.busyTimeout ?? 5000)}`);
-  hooks.step?.("begin");
+function begin(
+  db: Connection,
+  hooks: Hooks,
+  matches: () => boolean,
+  unsafe: () => ForgeFailure,
+  contention: string,
+  statement: string,
+): boolean {
   try {
-    db.exec("BEGIN IMMEDIATE");
+    db.exec(`PRAGMA busy_timeout=${noWait ? 0 : (hooks.busyTimeout ?? 5000)}`);
+    db.exec(statement);
+    return true;
   } catch (cause) {
     const error = cause as {
       code?: string;
@@ -224,6 +331,7 @@ function begin(db: Connection, hooks: Hooks): void {
       error?.errno === 5
     )
       throw refusal(contention, "safe");
+    if (sqliteIdentityError(cause, !matches()) !== cause) return false;
     throw unsafe();
   }
 }

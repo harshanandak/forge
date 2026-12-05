@@ -834,7 +834,9 @@ test("config show reports unavailable trust before invalid config and recovers i
       "blocks: [\n",
     ]) {
       writeFileSync(join(root, ".forge/config.yaml"), config);
-      expect(cli(["--help"], 0)).toStartWith("Usage: forge");
+      expect(cli(["--help"], 0).split("\n")[2]).toBe(
+        "Usage: forge <noun> <verb> [arguments] [flags]",
+      );
       for (const args of [
         ["config", "detect"],
         ["catalog", "list"],

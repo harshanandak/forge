@@ -35,6 +35,9 @@ export function dispatchLocalCommand(
     catalog,
     version,
     call: localCall(assembly),
+    coreHelpNouns: ["issue", "check", "pr", "memory"],
+    rootHelpDescription:
+      "Local-first work ledger and deep memory layer for coding agents (claims, check receipts, merge gates, and a self-hostable Vercel Board-compatible backend).",
     mcp: assemblyMcp(assembly),
     ...(onMcpOutputFailure === undefined ? {} : { onMcpOutputFailure }),
   });

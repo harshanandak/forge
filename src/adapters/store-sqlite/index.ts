@@ -488,6 +488,25 @@ function inspectionStamp(path: string): string {
     .join("|");
 }
 
+function inspectionFailure(path: string, before: string, error: unknown) {
+  if (
+    error instanceof ForgeFailure ||
+    error instanceof NewerStoreError ||
+    error instanceof StoreRestoringError
+  )
+    return error;
+  try {
+    if (inspectionStamp(path) !== before)
+      return new StoreRestoringError(
+        "Store changed during inspection; reopen required",
+        { cause: error },
+      );
+  } catch {
+    return error;
+  }
+  return error;
+}
+
 function inspectExisting(
   path: string,
   connect: Awaited<ReturnType<typeof loadBinding>>,
@@ -540,13 +559,11 @@ function inspectExisting(
 
   if (!allowCopy)
     throw new StoreRestoringError("Store changed; reopen required");
-  const directory = makePrivateTempDirectory(
-    join(tmpdir(), ".forge-inspect-"),
-    fs,
-  );
-  const copy = join(directory, "state.sqlite");
+  let directory: string | undefined;
   let failure: unknown;
   try {
+    directory = makePrivateTempDirectory(join(tmpdir(), ".forge-inspect-"), fs);
+    const copy = join(directory, "state.sqlite");
     copyFileSync(path, copy);
     adoptPrivateFile(copy, fs);
     for (const suffix of sidecars) {
@@ -563,10 +580,11 @@ function inspectExisting(
     assertStable();
     return before;
   } catch (error) {
-    failure = error;
-    throw error;
+    failure = inspectionFailure(path, before, error);
+    throw failure;
   } finally {
-    removeDurable(directory, { recursive: true, force: true }, fs, failure);
+    if (directory)
+      removeDurable(directory, { recursive: true, force: true }, fs, failure);
   }
 }
 
@@ -736,7 +754,16 @@ export function createSqliteStore(
           assertInspectionTarget();
           beforeGuard = inspectionStamp(path);
         }
-        const exit = needsInspection ? options.guard?.() : undefined;
+        const enterInspection = () => {
+          try {
+            return needsInspection ? options.guard?.() : undefined;
+          } catch (error) {
+            throw beforeGuard === undefined
+              ? error
+              : inspectionFailure(path, beforeGuard, error);
+          }
+        };
+        const exit = enterInspection();
         using _section = { [Symbol.dispose]: () => exit?.() };
         if (needsInspection) {
           const target = assertInspectionTarget(beforeGuard);
@@ -901,8 +928,16 @@ export function createSqliteStore(
         const execute = <T>(body: () => T): T =>
           storeCall(() => {
             assertOpen();
-            if (active || options.readOnly) return body();
-            return transact(body);
+            if (active) return body();
+            if (!options.readOnly) return transact(body);
+            const exit = options.guard?.();
+            try {
+              const result = body();
+              exit?.verify?.();
+              return result;
+            } finally {
+              exit?.();
+            }
           });
         const value: StateImageStore = {
           exportImage(inspect) {
