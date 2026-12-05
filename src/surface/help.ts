@@ -18,7 +18,7 @@ function groupByNoun(entries: readonly HelpEntry[]): Map<string, HelpEntry[]> {
   return groups;
 }
 
-export function rootHelpEntries(
+function rootHelpEntries(
   entries: readonly McpCandidate[],
   coreNouns: readonly string[] | undefined,
 ): readonly HelpEntry[] {
@@ -85,7 +85,7 @@ function schemaType(value: unknown): string {
 
 /** Render only catalog metadata; asking for help never invokes an operation. */
 export function renderHelp(
-  entries: readonly HelpEntry[],
+  entries: readonly McpCandidate[],
   op?: string,
   coreNouns?: readonly string[],
   rootDescription?: string,
@@ -98,8 +98,9 @@ export function renderHelp(
     "",
   ];
   if (op === undefined) {
-    const core = entries.filter((entry) => !entry.experimental);
-    const experimental = entries.filter((entry) => entry.experimental);
+    const grouped = rootHelpEntries(entries, coreNouns);
+    const core = grouped.filter((entry) => !entry.experimental);
+    const experimental = grouped.filter((entry) => entry.experimental);
     if (core.length > 0 || coreNouns === undefined)
       lines.push("Commands:", ...nounLines(core, coreNouns === undefined), "");
     if (experimental.length > 0)

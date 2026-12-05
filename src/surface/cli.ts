@@ -14,7 +14,7 @@ import {
 import { failure, respond, type SurfaceResponse } from "./result.ts";
 import { discoveryOperations } from "./discovery.ts";
 import { renderText } from "./result.ts";
-import { renderHelp, rootHelpEntries } from "./help.ts";
+import { renderHelp } from "./help.ts";
 
 const builtins = discoveryOperations.map((entry) => entry.op);
 
@@ -52,12 +52,7 @@ function inputPropertyNames(schema: unknown): Set<string> {
   return names;
 }
 
-function help(
-  catalog: SurfaceCatalog,
-  options: CallOptions,
-  op: string | undefined,
-  coreHelpNouns: readonly string[] | undefined,
-) {
+function help(catalog: SurfaceCatalog, options: CallOptions, op?: string) {
   const entries = visible(catalog, options.caller);
   return {
     usage: "forge <noun> <verb> [arguments] [--input JSON] [--text]",
@@ -72,7 +67,7 @@ function help(
     ],
     operations:
       op === undefined
-        ? rootHelpEntries(entries, coreHelpNouns)
+        ? entries
         : entries.filter(
             (c) => c.op === op || (op.endsWith(".") && c.op.startsWith(op)),
           ),
@@ -332,12 +327,7 @@ export async function runCli(
       };
     }
     if (helpRequested || op === undefined) {
-      const result = help(
-        { ...catalog, list: () => commands },
-        options,
-        op,
-        coreHelpNouns,
-      );
+      const result = help({ ...catalog, list: () => commands }, options, op);
       const response = respond(success("catalog.list", result), text);
       return jsonHelp
         ? response
