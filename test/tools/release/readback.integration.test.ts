@@ -58,7 +58,12 @@ const release = parse(
     new URL("../../../.github/workflows/release.yml", import.meta.url),
     "utf8",
   ),
-) as { jobs: Record<string, { steps: { run?: string; uses?: string }[] }> };
+) as {
+  jobs: Record<
+    string,
+    { steps: { run?: string; uses?: string; env?: Record<string, string> }[] }
+  >;
+};
 
 const repoName = "harshanandak/forge";
 const validRun = () => ({
@@ -219,6 +224,41 @@ test("release workflow validates the source run with Bun after setup", () => {
     run: "bun tools/release/source.ts",
     setupBeforeSource: true,
   });
+}, 15_000);
+
+const registryStep = (job: string) =>
+  release.jobs[job]?.steps.find((step) =>
+    step.run?.includes("registry source:"),
+  );
+
+test("post-publish registry readback accepts a version first visible after six minutes", () => {
+  const step = registryStep("registry-visibility") ?? registryStep("readback")!;
+  const script = step.run!.split("<<'JS'\n")[1]!.split("\nJS")[0]!;
+  const transport = `
+    import assert from 'node:assert/strict';
+    import { hash as fixtureHash } from 'node:crypto';
+    let elapsed = 0;
+    Object.defineProperty(performance, 'now', { value: () => elapsed });
+    globalThis.setTimeout = (resolve, delay) => { elapsed += delay; resolve(); };
+    globalThis.fetch = async (url) => {
+      const path = new URL(url).pathname;
+      const tags = path === '/-/package/forge-workflow/dist-tags';
+      if (!tags && elapsed < 360000) return new Response(null, { status: 404 });
+      const headers = { 'CF-Cache-Status': 'DYNAMIC' };
+      return Response.json(tags ? { next: process.env.VERSION } : {
+        name: 'forge-workflow', version: process.env.VERSION,
+        dist: { integrity: 'sha512-' + fixtureHash('sha512', 'reviewed archive', 'base64'),
+                attestations: { provenance: { predicateType: 'fixture' } } },
+      }, { headers });
+    };
+    process.on('exit', code => { if (code === 0) assert.equal(elapsed, 360000); });
+  `;
+  const output = Bun.spawnSync([process.execPath, "run", "-"], {
+    stdin: Buffer.from(transport + script),
+    env: { ...process.env, ...step.env, VERSION: version, TARBALL: tarball },
+    timeout: 2_000,
+  });
+  expect(output.exitCode, output.stderr.toString()).toBe(0);
 }, 15_000);
 
 test("inline readback sends unique nonces and rejects unverifiable HTTP 200s", () => {
