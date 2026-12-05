@@ -9,7 +9,12 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type session, waitForFile } from "./report-handoff.fixture.ts";
+import {
+  recordAndLaunch,
+  releaseAndRecord,
+  type session,
+  waitForFile,
+} from "./report-handoff.fixture.ts";
 
 const fixture = join(import.meta.dirname, "report-handoff.fixture.ts");
 
@@ -49,6 +54,39 @@ test("handoff_spawn_failures_preserve_primary_reply", () => {
   }
 }, 25_000);
 
+test("handoff_release_write_failure_handles_later_marker_rejection", () => {
+  const root = mkdtempSync(join(tmpdir(), "forge-handoff-"));
+  try {
+    expect(run(root, "release-failure")).toEqual({
+      exit: 0,
+      stderr: "",
+      stdout: "",
+    });
+  } finally {
+    rmSync(root, { force: true, recursive: true });
+  }
+}, 5_000);
+
+test("handoff_does_not_start_the_child_while_the_parent_record_is_pending", async () => {
+  const parentRecord = Promise.withResolvers<void>();
+  const events: string[] = [];
+  const parent = recordAndLaunch(
+    async () => {
+      await parentRecord.promise;
+      events.push("recorded");
+    },
+    () => {
+      events.push("launched");
+      return Promise.resolve();
+    },
+  );
+  const whileRecording = [...events];
+  parentRecord.resolve();
+  await parent;
+  expect(whileRecording).toEqual([]);
+  expect(events).toEqual(["recorded", "launched"]);
+}, 5_000);
+
 test.skipIf(process.platform === "win32")(
   "handoff_fixture_outlives_parent_with_exact_argv",
   async () => {
@@ -58,9 +96,9 @@ test.skipIf(process.platform === "win32")(
       const parent = run(root, "parent", argv);
       expect(parent).toMatchObject({ exit: 0, stderr: "" });
       expect(existsSync(join(root, "marker"))).toBe(false);
-      const recorded = waitForFile(root, "marker");
-      writeFileSync(join(root, "release"), "");
-      await recorded;
+      await releaseAndRecord(waitForFile(root, "marker"), () =>
+        writeFileSync(join(root, "release"), ""),
+      );
       type ProcessSession = Awaited<ReturnType<typeof session>>;
       const before = JSON.parse(parent.stdout) as ProcessSession;
       const after = JSON.parse(

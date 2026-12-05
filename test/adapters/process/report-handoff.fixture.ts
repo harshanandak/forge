@@ -7,6 +7,7 @@ import {
   statSync,
   watch,
   writeFileSync,
+  writeSync,
 } from "node:fs";
 import { join } from "node:path";
 import { createProcessHandoff } from "../../../src/adapters/process/handoff.ts";
@@ -27,6 +28,21 @@ export function waitForFile(root: string, name: string): Promise<void> {
       resolve();
     }
   });
+}
+
+export async function releaseAndRecord(
+  recorded: Promise<void>,
+  release: () => void,
+): Promise<void> {
+  await Promise.all([recorded, Promise.resolve().then(release)]);
+}
+
+export async function recordAndLaunch(
+  record: () => Promise<void>,
+  launch: () => Promise<void>,
+): Promise<void> {
+  await record();
+  await launch();
 }
 
 export async function session() {
@@ -96,12 +112,30 @@ if (import.meta.main) {
   if (script === undefined || root === undefined || mode === undefined)
     throw new Error("Missing fixture arguments");
   if (mode === "parent") {
-    await createDesktopLauncher().launch(
-      { kind: "resolved", path: process.execPath },
-      [script, "child", root, ...argv],
-      { cwd: root, env: {} },
+    await recordAndLaunch(
+      async () => {
+        writeSync(1, JSON.stringify(await session()));
+      },
+      () =>
+        createDesktopLauncher().launch(
+          { kind: "resolved", path: process.execPath },
+          [script, "child", root, ...argv],
+          { cwd: root, env: {} },
+        ),
     );
-    process.stdout.write(JSON.stringify(await session()));
+  } else if (mode === "release-failure") {
+    const { promise, reject } = Promise.withResolvers<void>();
+    const releaseError = new Error("Injected release write failure");
+    try {
+      await releaseAndRecord(promise, () => {
+        queueMicrotask(() => reject(new Error("Missing marker")));
+        throw releaseError;
+      });
+      throw new Error("Expected the release write to fail");
+    } catch (error) {
+      if (error !== releaseError) throw error;
+    }
+    await new Promise<void>((resolve) => setImmediate(resolve));
   } else if (mode === "child") {
     await waitForFile(root, "release");
     const devNull = statSync("/dev/null");
