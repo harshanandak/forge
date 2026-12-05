@@ -844,6 +844,130 @@ test.each([2, 3, 4])(
   120_000,
 );
 
+const shim = "/usr/bin:/bin";
+const native = `XCODE/usr/bin:${shim}`;
+const selected = "test/tools/test-shards.integration.test.ts";
+const build = "bun run build";
+const attempts = "Run test attempts";
+const xcodeGitAction = "./.github/actions/xcode-git";
+
+test.each([
+  ["CI integration", "ci", "Integration tests", "macOS", "", [native]],
+  ["CI unit", "ci", "Unit tests", "macOS", "", [shim]],
+  ["CI Linux integration", "ci", "Integration tests", "Linux", "", [shim]],
+  ["on-demand selected build", "tests", build, "macOS", selected, [native]],
+  ["on-demand selected tests", "tests", attempts, "macOS", selected, [shim]],
+  ["on-demand full suite", "tests", attempts, "macOS", "", [shim, native]],
+  ["on-demand Linux full suite", "tests", attempts, "Linux", "", [shim, shim]],
+] as const)(
+  "native Git routing keeps the shim off macOS build paths: %s",
+  (_name, workflow, stepName, runner, files, expected) => {
+    type Step = { name?: string; run?: string; uses?: string; if?: string };
+    const { jobs } = parse(
+      readFileSync(`.github/workflows/${workflow}.yml`, "utf8"),
+    ) as { jobs: Record<string, { steps: Step[] }> };
+    const steps = jobs[workflow === "ci" ? "verify-main" : "tests"]!.steps;
+    const stepIndex = steps.findIndex(
+      ({ name, run }) => name === stepName || run?.trim().endsWith(stepName),
+    );
+    const step = steps[stepIndex];
+    expect(step?.run).toBeDefined();
+    const setup = steps
+      .slice(0, stepIndex)
+      .find(({ uses }) => uses === xcodeGitAction);
+    let setupRun = "";
+    if (setup) {
+      expect(setup.if).toBe(
+        workflow === "ci" ? "matrix.suite != 'pack'" : undefined,
+      );
+      const action = parse(
+        readFileSync(join(xcodeGitAction, "action.yml"), "utf8"),
+      ) as {
+        runs: { steps: { shell: string; run: string }[] };
+      };
+      expect(action.runs.steps).toHaveLength(1);
+      expect(action.runs.steps[0]!.shell).toBe("bash");
+      setupRun = action.runs.steps[0]!.run;
+    }
+    const work = mkdtempSync(join(tmpdir(), "forge-macos-git-"));
+    const bin = join(
+      work,
+      "Xcode test.app",
+      "Contents",
+      "Developer",
+      "usr",
+      "bin",
+    );
+    try {
+      mkdirSync(bin, { recursive: true });
+      const run = () => {
+        writeFileSync(join(work, "workflow-env"), "");
+        return spawnSync(
+          "bash",
+          [
+            "-eo",
+            "pipefail",
+            "-c",
+            [
+              "export PATH=/usr/bin:/bin",
+              'export DEVELOPER="$PWD/Xcode test.app/Contents/Developer"',
+              'xcode-select() { printf "%s\n" "$DEVELOPER"; }',
+              'bun() { printf "BUN_PATH=%s\n" "${PATH/#"$DEVELOPER"/XCODE}"; }',
+              `(
+${setupRun || ":"}
+)`,
+              'while IFS= read -r entry; do export "$entry"; done < "$GITHUB_ENV"',
+              step!.run!,
+            ].join("\n"),
+          ],
+          {
+            cwd: work,
+            env: {
+              ...process.env,
+              FORGE_CI_XCODE_GIT_PREFIX: "",
+              GITHUB_ENV: "workflow-env",
+              GITHUB_STEP_SUMMARY: "workflow-summary",
+              GITHUB_WORKSPACE: ".",
+              RUNNER_OS: runner,
+              RUNNER_TEMP: ".",
+              SHARD: "2/3",
+              SUITE:
+                stepName === "Unit tests" ? "test:unit" : "test:integration",
+              TEST_FILES: files,
+              TEST_NODE: "24",
+              TEST_REPEAT: "1",
+            },
+            encoding: "utf8",
+            timeout: 5_000,
+            windowsHide: true,
+          },
+        );
+      };
+      writeFileSync(join(bin, "git"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+      const result = run();
+      expect(result.status, result.stderr).toBe(0);
+      expect(
+        [...result.stdout.matchAll(/^BUN_PATH=(.+)$/gm)].map(
+          (match) => match[1],
+        ),
+      ).toEqual([...expected]);
+
+      if (expected.some((path) => path === native)) {
+        rmSync(join(bin, "git"));
+        const missing = run();
+        expect(missing.status, missing.stderr).toBe(1);
+        expect(missing.stdout).toContain(
+          "::error::The active Xcode toolchain has no runnable Git.",
+        );
+        expect(missing.stdout).not.toContain("BUN_PATH=");
+      }
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
+  },
+  10_000,
+);
+
 test("Windows admission and the main matrices use their Changes selections", () => {
   const { jobs, env } = parse(
     readFileSync(".github/workflows/ci.yml", "utf8"),
