@@ -504,6 +504,7 @@ function runCompilerStep(
 test("public sources compile in a copy with team removed and emit no team files", () => {
   const scratch = mkdtempSync(join(tmpdir(), "forge-public-"));
   const checkCloud = process.env.CI_CLOUD !== "false";
+  let passed = false;
   try {
     // Generated compiler inputs are ignored by Git but required by this compile smoke.
     const generated = readdirSync(join(repoRoot, "src/generated"), {
@@ -604,7 +605,10 @@ test("public sources compile in a copy with team removed and emit no team files"
     console.info(
       "team-removal probe executed: compiler refused team/private.d.ts",
     );
+    passed = true;
   } finally {
-    removeQuietly(scratch);
+    // A failing body keeps its compiler diagnostic; a passing body must not leak the scratch tree.
+    if (passed) rmSync(scratch, { recursive: true, force: true });
+    else removeQuietly(scratch);
   }
 }, 30_000);
