@@ -113,7 +113,6 @@ describe("Accidental packed journey environment drift between CI and Release. Co
         mode: "release",
         version: "${{ needs.verify.outputs.version }}",
         "release-run-id": "${{ inputs.run_id }}",
-        "device-root": "${{ runner.temp }}/release-forge",
         "ecosystem-tools": "${{ runner.temp }}/fixture-tools",
         "python-packages": "${{ runner.temp }}/fixture-python",
       }),
