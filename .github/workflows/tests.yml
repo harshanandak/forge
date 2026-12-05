@@ -56,8 +56,10 @@ jobs:
             ubuntu-latest|windows-latest|macos-latest) ;;
             *) refuse "os must be ubuntu-latest, windows-latest, or macos-latest." ;;
           esac
-          [[ $TEST_NODE =~ ^(24|26)$ ]] || refuse "node must be 24 or 26."
-          [[ $TEST_REPEAT =~ ^([1-9]|1[0-9]|20)$ ]] || refuse "repeat must be an integer from 1 to 20."
+          node_version='^(24|26)$'
+          repeat_count='^([1-9]|1[0-9]|20)$'
+          [[ $TEST_NODE =~ $node_version ]] || refuse "node must be 24 or 26."
+          [[ $TEST_REPEAT =~ $repeat_count ]] || refuse "repeat must be an integer from 1 to 20."
           file_list='^[A-Za-z0-9._/ -]*$'
           test_path='^test/([A-Za-z0-9_-][A-Za-z0-9._-]*/)*[A-Za-z0-9_-][A-Za-z0-9._-]*\.test\.ts$'
           [[ $TEST_FILES =~ $file_list ]] || refuse "files must be space-separated test paths without special characters."
@@ -66,7 +68,8 @@ jobs:
           for file in "${files[@]}"; do
             [[ $file =~ $test_path ]] || refuse "Invalid test path: $file"
             entry=$(git ls-files --stage -- "$file")
-            [[ $entry == @(100644|100755)' '*$'\t'"$file" && -f $file && ! -L $file ]] || refuse "Not a tracked test file: $file"
+            [[ ( $entry == 100644' '* || $entry == 100755' '* ) &&
+              $entry == *$'\t'"$file" && -f $file && ! -L $file ]] || refuse "Not a tracked test file: $file"
             [[ $file != */packed.integration.test.ts ]] || refuse "Packed journey: $file. Use the pack-smoke runner (bun run test:pack)."
           done
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
