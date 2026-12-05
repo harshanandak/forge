@@ -196,7 +196,7 @@ test("an ambiguous merge base falls back to full discovery", async () => {
 }, 10_000);
 
 test("an ambiguous merge base still rejects a tested commit with a different second parent", async () => {
-  await withRepo(async ({ git, write, commit, manifest }) => {
+  await withRepo(({ git, write, commit, manifest }) => {
     git("checkout", "-qb", "head");
     write(workValue, "export const value = 2;");
     const head = commit("PR source change");
