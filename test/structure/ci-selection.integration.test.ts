@@ -42,7 +42,7 @@ const fallbackTests = [
 ].sort();
 
 async function withRepo(
-  run: (repo: ReturnType<typeof fixture>) => Promise<void>,
+  run: (repo: ReturnType<typeof fixture>) => Promise<void> | void,
 ) {
   const cwd = mkdtempSync(join(tmpdir(), "forge-ci-selection-"));
   try {
@@ -103,7 +103,7 @@ function fixture(cwd: string) {
   return { cwd, git, write, commit, ancestor, manifest };
 }
 
-test("runs a selected cross-block test and keeps a base-only consumer in the synthetic merge union", async () => {
+test("runs a selected cross-block test and keeps a consumer removed by the tested merge after the base moved", async () => {
   await withRepo(async ({ cwd, git, write, commit, ancestor, manifest }) => {
     git("checkout", "-qb", "head");
     write(workValue, "export const value = 2;");
@@ -115,13 +115,13 @@ test("runs a selected cross-block test and keeps a base-only consumer in the syn
     git("checkout", "-q", "base");
     write(formerReader);
     write(eventReader, 'import "../../../src/blocks/check/value.js";');
-    const base = commit("change readers on the event base");
+    commit("change readers on the tested base");
     git("merge", "-q", "--no-ff", "--no-commit", head);
     git("rm", "-q", eventOnlyTarget);
     const tested = commit("synthetic merge with check change");
-    const result = await manifest(base, head, tested);
+    const result = await manifest(ancestor, head, tested);
     expect(result).toMatchObject({
-      baseSha: base,
+      baseSha: ancestor,
       headSha: head,
       testedSha: tested,
       mergeBaseSha: ancestor,
@@ -536,11 +536,12 @@ test.each([
   ["a first parent outside the event base ancestry", "diverged"],
   ["a different second parent", "wrongHead"],
   ["a single parent", "single"],
+  ["three parents", "octopus"],
   ["a shallow ancestry boundary", "shallow"],
 ] as const)(
   "Changes rejects a tested commit with %s",
   async (_description, kind) => {
-    await withRepo(async ({ cwd, git, write, commit, ancestor, manifest }) => {
+    await withRepo(({ git, write, commit, ancestor, manifest }) => {
       git("checkout", "-qb", "head");
       write("docs/guide.md");
       const head = commit("PR documentation");
@@ -555,6 +556,7 @@ test.each([
       const parents = ["-p", testedBase];
       if (kind !== "single")
         parents.push("-p", kind === "wrongHead" ? ancestor : head);
+      if (kind === "octopus") parents.push("-p", ancestor);
       const tested = git(
         "commit-tree",
         "HEAD^{tree}",
