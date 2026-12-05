@@ -82,9 +82,10 @@ jobs:
           else
             # Compare the tested PR merge with its actual base parent.
             paths=$(git diff --name-only HEAD^1 HEAD -- \
-              .github/workflows/ci.yml .github/actions tools/ci tools/bench tools/pack-smoke \
+              .github/workflows/ci.yml .github/actions tools \
               test/node-fixtures test/tools/pack-smoke ':(glob)**/packed.integration.test.ts' \
-              package.json bun.lock bunfig.toml ':(glob)tsconfig*.json')
+              ':(glob)test/**/*.integration.test.ts' ':(glob)hub/test/**/*.integration.test.ts' \
+              package.json bun.lock bunfig.toml ':(glob)tsconfig*.json' hub/tsconfig.json)
             if [ -n "$paths" ]; then
               echo 'Main jobs selected by changed paths'
               echo 'selected=true' >> "$GITHUB_OUTPUT"
