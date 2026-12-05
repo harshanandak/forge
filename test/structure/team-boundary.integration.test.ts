@@ -12,6 +12,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, posix } from "node:path";
+import { removeQuietly } from "../spawn-budget.ts";
 import { scanAdapters } from "./lib/adapters.ts";
 import { findDependencyViolations, type PackageJson } from "./lib/imports.ts";
 import { maskSource } from "./lib/platform.ts";
@@ -459,6 +460,47 @@ test("public compiler configurations reject root and extended paths into team", 
     expect(boundary([{ path, text }])).toHaveLength(1);
   }
 }, 30_000);
+const COMPILER_TIMEOUT_MS = 10_000;
+const slash = (path: string): string => path.replaceAll("\\", "/");
+
+function runCompilerStep(
+  label: string,
+  executable: string,
+  args: string[],
+  cwd: string,
+  expected: "success" | "failure" = "success",
+): { stdout: string; output: string } {
+  const result = spawnSync(executable, args, {
+    cwd,
+    encoding: "utf8",
+    timeout: COMPILER_TIMEOUT_MS,
+    windowsHide: true,
+  });
+  const stdout = result.stdout ?? "";
+  const output = stdout + (result.stderr ?? "");
+  if (
+    result.error ||
+    result.status === null ||
+    result.signal ||
+    (expected === "success" ? result.status !== 0 : result.status === 0)
+  ) {
+    const code = result.error && "code" in result.error && result.error.code;
+    const reason =
+      code === "ETIMEDOUT"
+        ? `timed out after ${COMPILER_TIMEOUT_MS} ms`
+        : typeof code === "string"
+          ? code
+          : `exit status ${result.status}`;
+    const diagnostic = slash(output)
+      .replaceAll(slash(cwd), "[compiler directory]")
+      .replaceAll(slash(repoRoot), "[checkout]");
+    throw new Error(
+      `${label}: ${reason} (signal ${result.signal ?? "none"})${diagnostic ? `\n${diagnostic}` : ""}`,
+    );
+  }
+  return { stdout, output };
+}
+
 test("public sources compile in a copy with team removed and emit no team files", () => {
   const scratch = mkdtempSync(join(tmpdir(), "forge-public-"));
   try {
@@ -467,11 +509,13 @@ test("public sources compile in a copy with team removed and emit no team files"
       recursive: true,
       encoding: "utf8",
     })
-      .map((path) => `src/generated/${path.replaceAll("\\", "/")}`)
+      .map((path) => `src/generated/${slash(path)}`)
       .filter((path) => statSync(join(repoRoot, path)).isFile());
     copyRepoFiles(
       [...paths, ...generated].filter(
-        (path) => !/^(?:team|test)\//i.test(path),
+        (path) =>
+          !/^(?:team|test)\//i.test(path) &&
+          (CODE_FILE.test(path) || /\.jsonc?$/.test(path)),
       ),
       scratch,
     );
@@ -487,73 +531,55 @@ test("public sources compile in a copy with team removed and emit no team files"
     );
     const node = Bun.which("node");
     if (node === null)
-      throw new Error("Node is required to resolve compiler configs");
-    const resolved = spawnSync(
+      throw new Error(
+        "Node is required to locate the native TypeScript executable",
+      );
+    const { stdout: compiler } = runCompilerStep(
+      "Locate native TypeScript executable",
       node,
-      [
-        "--input-type=module",
-        "--eval",
-        fixture("config resolver"),
-        "tsconfig.build.json",
-        "tsconfig.json",
-      ],
-      { cwd: scratch, encoding: "utf8", timeout: 10_000, windowsHide: true },
+      ["--input-type=module", "--eval", fixture("compiler executable")],
+      repoRoot,
     );
-    if (resolved.error || resolved.status !== 0)
-      throw new Error(resolved.stdout + resolved.stderr, {
-        cause: resolved.error,
-      });
-    const configs = JSON.parse(resolved.stdout) as Record<
-      string,
-      {
-        options: Record<string, unknown>;
-        fileNames: string[];
-      }
-    >;
-    const production = configs["tsconfig.build.json"]!;
-    writeFileSync(
-      join(scratch, "tsconfig.public.json"),
-      JSON.stringify({
-        extends: "./tsconfig.build.json",
-        files: production.fileNames,
-      }),
-    );
-    const cloud = configs["tsconfig.json"]!;
+    const { files } = JSON.parse(
+      runCompilerStep(
+        "Resolve cloud compiler inputs",
+        compiler,
+        ["-p", "tsconfig.json", "--showConfig"],
+        scratch,
+      ).stdout,
+    ) as { files: string[] };
     writeFileSync(
       join(scratch, "tsconfig.cloud.json"),
       JSON.stringify({
         extends: "./tsconfig.json",
         compilerOptions: { noEmit: false, outDir: "./dist", rootDir: "." },
-        files: cloud.fileNames.filter(
+        files: files.filter(
           (path) =>
-            /\/cloud\/src\//.test(path.replaceAll("\\", "/")) &&
-            !isTestFile(path.replaceAll("\\", "/")),
+            slash(path).replace(/^\.\//, "").startsWith("cloud/src/") &&
+            !isTestFile(slash(path)),
         ),
         include: [],
       }),
     );
-    const compiler = join(scratch, "node_modules/typescript/bin/tsc");
-    const compile = (config = "tsconfig.public.json") =>
-      spawnSync(process.execPath, [compiler, "-p", config], {
-        cwd: scratch,
-        encoding: "utf8",
-        timeout: 10_000,
-        windowsHide: true,
-      });
+    const publicProject = [
+      "-p",
+      "tsconfig.build.json",
+      "--incremental",
+      "--tsBuildInfoFile",
+      "public.tsbuildinfo",
+    ];
     expect(existsSync(join(scratch, "team"))).toBe(false);
-    const built = compile();
-    if (built.error || built.status !== 0)
-      throw new Error(built.stdout + built.stderr, { cause: built.error });
-    expect(built.status).toBe(0);
-    const cloudBuilt = compile("tsconfig.cloud.json");
-    if (cloudBuilt.error || cloudBuilt.status !== 0)
-      throw new Error(cloudBuilt.stdout + cloudBuilt.stderr, {
-        cause: cloudBuilt.error,
-      });
+    runCompilerStep("Compile public sources", compiler, publicProject, scratch);
+    runCompilerStep(
+      "Compile cloud sources",
+      compiler,
+      ["-p", "tsconfig.cloud.json"],
+      scratch,
+    );
     const output = readdirSync(join(scratch, "dist"), {
       recursive: true,
       encoding: "utf8",
-    }).map((path) => path.replaceAll("\\", "/"));
+    }).map(slash);
     expect(output).toContain("src/index.js");
     expect(output).toContain("cloud/src/worker.js");
     expect(output.filter((path) => /(?:^|\/)team(?:\/|$)/i.test(path))).toEqual(
@@ -563,16 +589,18 @@ test("public sources compile in a copy with team removed and emit no team files"
       join(scratch, "src/team-removal-probe.ts"),
       "/// <reference path='../team/private.d.ts' />\n",
     );
-    const broken = compile();
-    expect(broken.error).toBeUndefined();
-    expect(broken.status).not.toBe(0);
-    expect((broken.stdout + broken.stderr).replaceAll("\\", "/")).toContain(
-      "team/private.d.ts",
+    const { output: broken } = runCompilerStep(
+      "Compile missing-team probe",
+      compiler,
+      [...publicProject, "--noEmit"],
+      scratch,
+      "failure",
     );
+    expect(slash(broken)).toContain("team/private.d.ts");
     console.info(
       "team-removal probe executed: compiler refused team/private.d.ts",
     );
   } finally {
-    rmSync(scratch, { recursive: true, force: true });
+    removeQuietly(scratch);
   }
 }, 30_000);
