@@ -221,6 +221,33 @@ test.each([
   },
 );
 
+test("restore rejects a forged retirement over a checkpoint string that looks like a tombstone", async () => {
+  const source = await store();
+  const target = await store();
+  try {
+    source.owner.put(ns, "key", '{"retired":true}', actor, {
+      expectRevision: 0,
+    });
+    expect(source.owner.compact(1, 0, 0)).toBe(1);
+    source.owner.delete(ns, "key", actor, { expectRevision: 1 });
+    source.db.run("INSERT INTO state_retired VALUES (?,?,?)", [
+      ns,
+      2,
+      new Date(1000).toISOString(),
+    ]);
+    source.db.run("UPDATE state_checkpoint_header SET commitment=?", [
+      checkpointCommitment(source.db),
+    ]);
+    const image = source.owner.export();
+    const before = target.owner.export();
+    expect(() => target.owner.restore(image)).toThrow(/state_retired/);
+    expect(target.owner.export()).toEqual(before);
+  } finally {
+    await target.close();
+    await source.close();
+  }
+});
+
 test("retirement refreshes an existing unrelated checkpoint commitment", async () => {
   const source = await store();
   const target = await store();
