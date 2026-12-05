@@ -844,6 +844,68 @@ test.each([2, 3, 4])(
   120_000,
 );
 
+test("the macOS integration build gets native Git ahead of the system shim", () => {
+  const { jobs } = parse(readFileSync(".github/workflows/ci.yml", "utf8")) as {
+    jobs: Record<string, { steps: { name?: string; run?: string }[] }>;
+  };
+  const sources = jobs["verify-main"]!.steps;
+  const work = mkdtempSync(join(tmpdir(), "forge-macos-git-"));
+  const bin = join(
+    work,
+    "Xcode test.app",
+    "Contents",
+    "Developer",
+    "usr",
+    "bin",
+  );
+  try {
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(bin, "git"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    for (const [runner, suite, expected] of [
+      ["macOS", "test:integration", "XCODE/usr/bin:/usr/bin:/bin"],
+      ["macOS", "test:unit", "/usr/bin:/bin"],
+      ["Linux", "test:integration", "/usr/bin:/bin"],
+    ] as const) {
+      const stepName =
+        suite === "test:unit" ? "Unit tests" : "Integration tests";
+      const step = sources.find(({ name }) => name === stepName)!;
+      const result = spawnSync(
+        "bash",
+        [
+          "-eo",
+          "pipefail",
+          "-c",
+          [
+            "export PATH=/usr/bin:/bin",
+            'export DEVELOPER="$PWD/Xcode test.app/Contents/Developer"',
+            'xcode-select() { printf "%s\n" "$DEVELOPER"; }',
+            'bun() { printf "%s\n" "${PATH/#"$DEVELOPER"/XCODE}"; }',
+            step.run!,
+          ].join("\n"),
+        ],
+        {
+          cwd: work,
+          env: {
+            ...process.env,
+            GITHUB_WORKSPACE: ".",
+            RUNNER_OS: runner,
+            RUNNER_TEMP: ".",
+            SHARD: "2/3",
+            SUITE: suite,
+          },
+          encoding: "utf8",
+          timeout: 5_000,
+          windowsHide: true,
+        },
+      );
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout.trim(), `${runner} ${suite}`).toBe(expected);
+    }
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+}, 10_000);
+
 test("Windows admission and the main matrices use their Changes selections", () => {
   const { jobs, env } = parse(
     readFileSync(".github/workflows/ci.yml", "utf8"),
