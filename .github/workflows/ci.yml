@@ -566,6 +566,9 @@ jobs:
           FORGE_CAPACITY_HEAD: ${{ env.CI_HEAD }}
           FORGE_CAPACITY_TESTED_SHA: ${{ steps.capacity-report.outputs.tested-sha }}
         run: &run-source-suite |
+          if [[ "$SUITE" == test:integration ]]; then
+            export PATH="${FORGE_CI_XCODE_GIT_PREFIX:-}$PATH"
+          fi
           if [ -n "$SHARD" ]; then
             options=(--subsystem-scope)
             if [ "$NODE_VERSION" = 26 ]; then options+=(--node26); fi
@@ -574,6 +577,8 @@ jobs:
           else
             bun run "$SUITE"
           fi 2>&1 | tee -a "$RUNNER_TEMP/ci-tests.log"
+      - if: matrix.suite != 'pack'
+        uses: ./.github/actions/xcode-git
       - name: Integration tests
         if: matrix.suite != 'pack'
         env:
