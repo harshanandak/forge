@@ -566,6 +566,15 @@ jobs:
           FORGE_CAPACITY_HEAD: ${{ env.CI_HEAD }}
           FORGE_CAPACITY_TESTED_SHA: ${{ steps.capacity-report.outputs.tested-sha }}
         run: &run-source-suite |
+          if [[ "$SUITE" == test:integration && "${RUNNER_OS:-}" == macOS ]]; then
+            developer_dir=$(xcode-select --print-path)
+            git_dir="$developer_dir/usr/bin"
+            if [[ "$developer_dir" != /* || "$developer_dir" == / || ! -x "$git_dir/git" ]]; then
+              echo '::error::The active Xcode toolchain has no runnable Git.'
+              exit 1
+            fi
+            export PATH="$git_dir:$PATH"
+          fi
           if [ -n "$SHARD" ]; then
             options=(--subsystem-scope)
             if [ "$NODE_VERSION" = 26 ]; then options+=(--node26); fi
