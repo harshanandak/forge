@@ -1,5 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 import {
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -7,6 +8,7 @@ import {
   realpathSync,
   renameSync,
   rmSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import * as nodeFs from "node:fs";
@@ -266,6 +268,83 @@ for (const phase of ["copy", "authority"] as const)
     }
   }, 30_000);
 
+for (const mode of ["read-only", "WAL copy"] as const)
+  test(`inspection discards a ${mode} refusal when the live store changes`, async () => {
+    const root = mkdtempSync(join(tmpdir(), "forge-inspection-refusal-"));
+    const path = join(root, "state.sqlite");
+    const source = join(root, "source.sqlite");
+    const replacement = join(root, "replacement.sqlite");
+    try {
+      for (const name of [source, replacement]) {
+        writeFileSync(name, "");
+        const seed = api.connect(name, false);
+        try {
+          seed.exec(
+            "PRAGMA journal_mode=DELETE; CREATE TABLE identity (project TEXT); INSERT INTO identity VALUES ('own')",
+          );
+          if (name === replacement) continue;
+          if (mode === "WAL copy")
+            seed.exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;");
+          seed.exec("UPDATE identity SET project='foreign'");
+          copyFileSync(source, path);
+          if (mode === "WAL copy") copyFileSync(source + "-wal", path + "-wal");
+        } finally {
+          seed.close();
+        }
+      }
+
+      utimesSync(path, 1, 1);
+      let rejectedProject: unknown;
+      const result = await createSqliteStore(root).open({
+        path,
+        readOnly: false,
+        verifyExisting(db) {
+          rejectedProject = db.get("SELECT project FROM identity")?.project;
+          if (mode === "WAL copy") {
+            renameSync(path, path + ".previous");
+            renameSync(path + "-wal", path + ".previous-wal");
+            renameSync(replacement, path);
+          } else {
+            const writer = api.connect(path, false);
+            try {
+              writer.exec("UPDATE identity SET project='own'");
+            } finally {
+              writer.close();
+            }
+          }
+          throw new ForgeFailure({
+            code: "PROJECT_ID_CONFLICT",
+            message:
+              "Store project foreign does not match expected project own",
+            retry: "never",
+          });
+        },
+      });
+      if (result.ok) await result.handle.close();
+      expect(rejectedProject).toBe("foreign");
+      expect(result).toMatchObject({
+        ok: false,
+        unavailable: {
+          reason:
+            "StoreRestoringError: Store changed during inspection; reopen required",
+        },
+      });
+      const live = api.connect(path, true);
+      try {
+        const statement = live.prepare("SELECT project FROM identity");
+        try {
+          expect(statement.get()).toMatchObject({ project: "own" });
+        } finally {
+          statement.finalize?.();
+        }
+      } finally {
+        live.close();
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 30_000);
+
 for (const stamp of ["stable", "unreadable"] as const)
   test(`inspection preserves its failure when the snapshot stamp is ${stamp}`, async () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), "forge-inspection-")));
@@ -511,7 +590,13 @@ test("verification preserves the explicit initialization instruction for an empt
   }
 }, 30_000);
 
-for (const drift of ["own", "own-inspection", "foreign", "replaced"] as const)
+for (const drift of [
+  "own",
+  "own-inspection",
+  "foreign",
+  "newer",
+  "replaced",
+] as const)
   test(`authority revalidation ${drift.startsWith("own") ? "admits" : "refuses"} ${drift} changes without a copy`, async () => {
     const root = mkdtempSync(join(tmpdir(), "forge-inspection-revalidate-"));
     const path = join(root, "state.sqlite");
@@ -520,6 +605,7 @@ for (const drift of ["own", "own-inspection", "foreign", "replaced"] as const)
     let copiedUnderAuthority = false;
     let verified = 0;
     let afterWrite: Buffer | undefined;
+    const newer = new NewerStoreError("012_state_retired", "013_fixture");
     try {
       for (const name of [path, replacement]) {
         writeFileSync(name, "");
@@ -536,16 +622,16 @@ for (const drift of ["own", "own-inspection", "foreign", "replaced"] as const)
         const writer = api.connect(path, false);
         try {
           writer.exec(
-            drift !== "foreign"
-              ? "UPDATE identity SET payload='after'"
-              : "UPDATE identity SET project='foreign'",
+            drift === "foreign"
+              ? "UPDATE identity SET project='foreign'"
+              : "UPDATE identity SET payload='after'",
           );
         } finally {
           writer.close();
         }
         afterWrite = readFileSync(path);
       };
-      const result = await createSqliteStore(root, {
+      const opening = createSqliteStore(root, {
         fs: {
           platform: "linux",
           openSync: () => 123,
@@ -583,17 +669,32 @@ for (const drift of ["own", "own-inspection", "foreign", "replaced"] as const)
           if (identity?.project !== "own" || identity.store !== "same")
             throw new ForgeFailure({
               code: "PROJECT_ID_CONFLICT",
-              message: "foreign identity",
+              message:
+                "Store project foreign does not match expected project own",
               retry: "never",
             });
+          if (drift === "newer" && identity.payload === "after") throw newer;
           if (drift === "own") expect(identity.payload).toBe("after");
           if (drift === "own-inspection" && verified === 1) commit();
         },
       });
-      if (result.ok) await result.handle.close();
-      expect(result.ok).toBe(drift.startsWith("own"));
-      if (!result.ok)
-        expect(result.unavailable.reason).toContain("StoreRestoringError");
+      if (drift === "foreign")
+        await expect(opening).rejects.toMatchObject({
+          error: {
+            code: "PROJECT_ID_CONFLICT",
+            message:
+              "Store project foreign does not match expected project own",
+            retry: "never",
+          },
+        });
+      else if (drift === "newer") await expect(opening).rejects.toBe(newer);
+      else {
+        const result = await opening;
+        if (result.ok) await result.handle.close();
+        expect(result.ok).toBe(drift.startsWith("own"));
+        if (!result.ok)
+          expect(result.unavailable.reason).toContain("StoreRestoringError");
+      }
       if (drift === "own") expect(verified).toBe(1);
       if (drift === "own-inspection") expect(verified).toBe(2);
       expect(copiedUnderAuthority).toBe(false);
