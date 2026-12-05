@@ -111,13 +111,47 @@ test("issue show loads none of the modules it never calls", () => {
   }
 }, 60_000);
 
-// The public catalog after removing receipt.admit/show: help, its full contract and the MCP
-// tool listing must stay byte for byte the same until an intentional catalog change.
-const catalog = {
-  help: "639e3a3940db94ae73334b376f95ec04185f6a2aa5a81d41e6c4047cc0188a60",
-  helpJson: "d765ab5b12587650ff754f6be93c75fbaa9c0d865d317fe51e16073009e5eeb2",
-  mcpTools: "ab596ec0af23a6ae68a09ce15c7e42ce658b6c38bee4614aed0db0f3d4b8ecbb",
-};
+const coreNouns = ["issue", "check", "pr", "memory"];
+
+test("root text help lists the four core nouns before Experimental", () => {
+  const { root, cli } = project(boardConfig);
+  try {
+    const help = cli(["--help"]);
+    const identity =
+      "Local-first work ledger and deep memory layer for coding agents (claims, check receipts, merge gates, and a self-hostable Vercel Board-compatible backend).\n\n";
+    expect(help).toStartWith(identity);
+    const [commands = "", experimental] = help
+      .split("\nFlags:")[0]!
+      .split("\nExperimental:\n");
+    const nouns = (section: string) =>
+      [...section.matchAll(/^ {2}(\w[\w-]*) +\S/gm)].map((match) => match[1]);
+    expect(nouns(commands)).toEqual(coreNouns);
+    const experimentalNouns = nouns(experimental ?? "");
+    for (const noun of ["board", "catalog", "lane"])
+      expect(experimentalNouns).toContain(noun);
+    const originalLayout = help
+      .slice(identity.length)
+      .replace(/(?<=\nCommands:\n)[\s\S]*?(?=\n\nRun forge)/, (rows) =>
+        rows.replace("\n\nExperimental:\n", "\n").split("\n").sort().join("\n"),
+      );
+    expect(sha(originalLayout), "Full text help contract").toBe(
+      "639e3a3940db94ae73334b376f95ec04185f6a2aa5a81d41e6c4047cc0188a60",
+    );
+  } finally {
+    removeQuietly(root);
+  }
+}, 30_000);
+
+test("root JSON help preserves the full catalog contract", () => {
+  const { root, cli } = project(boardConfig);
+  try {
+    expect(sha(cli(["--help", "--json"])), "Full JSON help contract").toBe(
+      "d765ab5b12587650ff754f6be93c75fbaa9c0d865d317fe51e16073009e5eeb2",
+    );
+  } finally {
+    removeQuietly(root);
+  }
+}, 30_000);
 
 async function mcpTools(root: string, env: NodeJS.ProcessEnv): Promise<string> {
   const child = spawn(node, [bin, "--mcp"], {
@@ -213,18 +247,13 @@ test("lane evidence help explains and illustrates both transitions", () => {
   }
 }, 30_000);
 
-test("help, the help contract and the MCP tool listing are unchanged", async () => {
-  const { root, env, cli } = project(boardConfig);
+test("the MCP tool listing keeps its default contract and respects explicit exposure", async () => {
+  const { root, env } = project(boardConfig);
   try {
     const defaultListing = await mcpTools(root, env);
-    expect(
-      {
-        help: sha(cli(["--help"])),
-        helpJson: sha(cli(["--help", "--json"])),
-        mcpTools: sha(defaultListing),
-      },
-      "Help or the MCP tool listing changed. If that is intended, replace the digests in `catalog` above with the Received values shown below.",
-    ).toEqual(catalog);
+    expect(sha(defaultListing), "The default MCP tool listing changed.").toBe(
+      "ab596ec0af23a6ae68a09ce15c7e42ce658b6c38bee4614aed0db0f3d4b8ecbb",
+    );
 
     const listed = (json: string) =>
       (JSON.parse(json) as { result: { tools: { name: string }[] } }).result

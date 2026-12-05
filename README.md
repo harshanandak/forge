@@ -1,7 +1,6 @@
 # Forge
 
-Forge is a local command-line tool for developers and coding agents to track work
-and run project checks.
+Local-first work ledger and deep memory layer for coding agents (claims, check receipts, merge gates, and a self-hostable Vercel Board-compatible backend).
 
 ## Install
 
@@ -72,7 +71,7 @@ supply CLI commands, generated agent skills and the tools an MCP client can call
 Checks run the commands declared or detected for your project. Gates can use
 those check results to decide whether a change can proceed.
 
-Forge 0.0.11 supports local projects only. The project store and device store
+Forge 0.0.12 supports local projects only. The project store and device store
 live on your machine. If Forge reports a missing registered store, restore it
 from backup. See the [local release runbook][release] and [security policy][security].
 
@@ -109,7 +108,7 @@ anywhere. GitHub account setup, pull request checks and merges, and issue closes
 that verify a linked PR use `gh`. Some lane operations fetch from the configured
 Git remote. The project check commands you run can make their own requests.
 
-Outside the 0.0.11 support boundary, [experimental cloud sign-in][cloud] and
+Outside the 0.0.12 support boundary, [experimental cloud sign-in][cloud] and
 cloud-bound issue and lane operations can send requests to the configured Forge
 cloud origin.
 
