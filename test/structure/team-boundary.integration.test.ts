@@ -607,7 +607,6 @@ test("public sources compile in a copy with team removed and emit no team files"
     );
     passed = true;
   } finally {
-    // A failing body keeps its compiler diagnostic; a passing body must not leak the scratch tree.
     if (passed) rmSync(scratch, { recursive: true, force: true });
     else removeQuietly(scratch);
   }
