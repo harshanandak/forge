@@ -814,6 +814,19 @@ test(
   timeout,
 );
 
+test.skipIf(process.platform !== "win32")(
+  "Windows commit cost diagnostic",
+  async () => {
+    const { stdout } = await promisify(execFile)(
+      "node",
+      [fileURLToPath(new URL("./commit-cost.diag.mjs", import.meta.url))],
+      { windowsHide: true, timeout: 280_000 },
+    );
+    console.log(stdout);
+  },
+  290_000,
+);
+
 test(
   "the pinned Board runner passes the rows covered by channel, post and thread routes",
   () =>
