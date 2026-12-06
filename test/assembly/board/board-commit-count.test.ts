@@ -48,10 +48,6 @@ function countingStore(base: StorePort, tally: { commits: number }): StorePort {
       };
       const value: typeof db = {
         ...db,
-        exec(sql) {
-          db.exec(sql);
-          mark(true);
-        },
         run(sql, params) {
           const outcome = db.run(sql, params);
           mark(outcome.changes > 0);
