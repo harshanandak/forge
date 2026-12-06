@@ -50,6 +50,11 @@ const labelConflict = boardError(
   "label_conflict",
   "The labels changed since they were read.",
 );
+const reservedLabel = boardError(
+  400,
+  "reserved_label",
+  "Labels under board. are kept by the board.",
+);
 const messageDeleted = boardError(
   400,
   "message_deleted",
@@ -509,13 +514,14 @@ function writeTarget(
   owner: ExtendedStateClient,
   id: string,
   caller: BoardCaller,
+  permission: "react" | "label",
 ) {
   if (!decimal.test(id)) return missing;
   const row = owner.get(messageKey(id));
   const message = row?.value as Message | undefined;
   if (!row || !message) return missing;
   if (!caller.allows("read", message.channel)) return missing;
-  if (!caller.allows("post", message.channel)) return forbidden;
+  if (!caller.allows(permission, message.channel)) return forbidden;
   return { row, message };
 }
 
@@ -525,7 +531,7 @@ function applyReaction(
   input: { emoji: string; remove: boolean },
   caller: BoardCaller,
 ) {
-  const target = writeTarget(owner, id, caller);
+  const target = writeTarget(owner, id, caller, "react");
   if ("status" in target) return target;
   const { row, message } = target;
   if (message.deleted) return messageDeleted;
@@ -561,7 +567,7 @@ function applyLabels(
   },
   caller: BoardCaller,
 ) {
-  const target = writeTarget(owner, id, caller);
+  const target = writeTarget(owner, id, caller, "label");
   if ("status" in target) return target;
   const { row, message } = target;
   if (message.deleted) return messageDeleted;
@@ -834,6 +840,12 @@ export function messageRoutes(store: BoardStore): readonly BoardRoute[] {
         const id = mutationId(path, "/labels");
         const input = id === undefined ? undefined : parseLabels(body);
         if (id === undefined || !input) return invalid;
+        if (
+          [...Object.keys(input.set), ...input.unset].some((key) =>
+            key.startsWith("board."),
+          )
+        )
+          return reservedLabel;
         return settle(store, caller, signal, labelConflict, (owner) =>
           applyLabels(owner, id, input, caller),
         ).catch(storeFailure);

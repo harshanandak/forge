@@ -22,11 +22,11 @@ function callerFor(id: string, allows?: BoardCaller["allows"]): BoardCaller {
       avatar: null,
       profile: null,
       expiresAt: null,
-      can: { "*": ["read", "post"] },
+      can: { "*": ["read", "post", "react", "label"] },
     },
     allows:
       allows ??
-      ((permission) => permission === "read" || permission === "post"),
+      ((permission) => permission !== "sync" && permission !== "manage"),
   };
 }
 
@@ -358,7 +358,7 @@ test(
         });
       const winner = racing.find((response) => response.status === 200);
       expect((await threadAs(routes, caller, posted.id)).labels).toEqual({
-        owner: ["one", "two", "three"][racing.indexOf(winner!)],
+        owner: ["one", "two", "three"][racing.indexOf(winner!)]!,
       });
     } finally {
       await close();
@@ -577,6 +577,85 @@ test(
           body: { error: { code: "invalid_request" } },
         });
       }
+    } finally {
+      await close();
+    }
+  },
+  timeout,
+);
+
+test(
+  "reactions need react and labels need label, not post",
+  async () => {
+    const { routes, close } = await openStore();
+    try {
+      const author = callerFor("author");
+      const posted = await postAs(routes, author, "ops", "grants");
+      const poster = callerFor(
+        "poster",
+        (permission) => permission === "read" || permission === "post",
+      );
+      for (const [path, body] of [
+        ["reactions", { emoji: "eyes" }],
+        ["labels", { set: { state: "open" } }],
+      ] as const)
+        expect(
+          await call(
+            routes,
+            poster,
+            "POST",
+            `/messages/${posted.id}/${path}`,
+            body,
+          ),
+          path,
+        ).toMatchObject({
+          status: 403,
+          body: { error: { code: "forbidden" } },
+        });
+      const tagger = callerFor("tagger", (permission) => permission !== "post");
+      expect(
+        await call(routes, tagger, "POST", `/messages/${posted.id}/reactions`, {
+          emoji: "eyes",
+        }),
+      ).toMatchObject({ status: 200 });
+      expect(
+        await call(routes, tagger, "POST", `/messages/${posted.id}/labels`, {
+          set: { state: "open" },
+        }),
+      ).toMatchObject({ status: 200 });
+    } finally {
+      await close();
+    }
+  },
+  timeout,
+);
+
+test(
+  "label writes refuse keys under board.",
+  async () => {
+    const { routes, close } = await openStore();
+    try {
+      const author = callerFor("author");
+      const posted = await postAs(routes, author, "ops", "reserved");
+      for (const body of [
+        { set: { "board.task": "completed" } },
+        { unset: ["board.task"] },
+        { set: { state: "open", "board.owner": "x" } },
+      ])
+        expect(
+          await call(
+            routes,
+            author,
+            "POST",
+            `/messages/${posted.id}/labels`,
+            body,
+          ),
+          JSON.stringify(body),
+        ).toMatchObject({
+          status: 400,
+          body: { error: { code: "reserved_label" } },
+        });
+      expect((await threadAs(routes, author, posted.id)).labels).toEqual({});
     } finally {
       await close();
     }
