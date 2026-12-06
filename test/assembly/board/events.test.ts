@@ -152,14 +152,15 @@ test(
         ).status,
       ).toBe(201);
       const matching = pageOf(
-        await read("channel=ops&label=conformance%3Drun"),
+        await read("channel=ops&after=0&label=conformance%3Drun"),
       );
       expect(matching.events.map((event) => messageOf(event).id)).toEqual([
         "2",
       ]);
       expect(matching.cursor).toBe("2");
       expect(
-        pageOf(await read("channel=ops&label=conformance%3Dother")).events,
+        pageOf(await read("channel=ops&after=0&label=conformance%3Dother"))
+          .events,
       ).toEqual([]);
     } finally {
       await state.close();
@@ -234,11 +235,12 @@ test(
 test(
   "caps the long-poll hold at 25 seconds",
   async () => {
-    const { state, read } = await setup();
+    const { state, post, read } = await setup();
     try {
       expect(cappedWaitSeconds(300)).toBe(25);
       expect(cappedWaitSeconds(10)).toBe(10);
-      expect(await read("wait=300")).toMatchObject({ status: 200 });
+      expect((await post({ channel: "ops", text: "root" })).status).toBe(201);
+      expect(await read("after=0&wait=300")).toMatchObject({ status: 200 });
     } finally {
       await state.close();
     }
@@ -324,6 +326,16 @@ test(
         expect(await read(query), query).toMatchObject({
           status: 400,
           body: { error: { code } },
+        });
+      for (const query of [
+        "by=reader",
+        "mentions=reader",
+        "from=board",
+        "text=root",
+      ] as const)
+        expect(await read(query), query).toMatchObject({
+          status: 501,
+          body: { error: { code: "not_supported" } },
         });
     } finally {
       await state.close();
