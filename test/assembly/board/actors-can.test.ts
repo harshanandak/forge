@@ -363,7 +363,7 @@ test(
       if (!opened) throw new Error("Board state fixture unavailable");
       const client = opened.client("~builtin/board", full.actor);
       client.putMany(
-        Array.from({ length: 1001 }, (_, n) => ({
+        Array.from({ length: 1000 }, (_, n) => ({
           key: `board-actor:${String(n).padStart(64, "0")}`,
           value: {
             id: `forge:agent:a${n}`,
@@ -396,7 +396,7 @@ test(
         status: 501,
         body: { error: { code: "not_supported" } },
       });
-      expect(reads).toEqual(["range 1001"]);
+      expect(reads).toEqual(["range 1000"]);
       reads.length = 0;
       expect(
         await call(route, "GET", "/actors?id=forge:agent:a1&id=forge:agent:zz"),

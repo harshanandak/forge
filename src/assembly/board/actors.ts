@@ -23,7 +23,7 @@ type ActorView = {
 };
 
 const invalid = boardError(400, "invalid_request", "Invalid actors request.");
-const maxListed = 1000;
+const maxListed = 999;
 const tooMany = boardError(501, "not_supported", "Ask for actors by id.");
 
 function actorsQuery(
