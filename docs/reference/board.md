@@ -49,8 +49,8 @@ bearer is read from the environment variable named by `--token-env` and
 compared in constant time. It must match the bearer shape and stay within
 1024 characters; on a non-loopback bind it needs at least 32 characters
 before trailing padding. A missing or wrong bearer is `401 unauthorized`,
-answered before the body is read and before deferred, forbidden and unknown
-routes are considered.
+answered after the Host, Origin and header-count refusals, before the body
+is read and before deferred, forbidden and unknown routes are considered.
 
 The bootstrap bearer acts as `forge:agent:board-bootstrap` with
 `read, post, react, label` on every channel. `forge board token create`,
@@ -65,7 +65,7 @@ Two headers narrow or extend the caller without changing the bearer:
   `x-board-scope` header is always `400 invalid_scope`.
 - `x-board-profile` runs the request as `principal+profile`: the name
   starts with a letter and holds up to 32 letters, digits and hyphens,
-  with an optional `avatar="url"` segment (HTTPS, or HTTP on localhost).
+  with an optional `avatar="url"` segment (HTTPS, or HTTP on `localhost` or `127.0.0.1`).
   A profile may edit or delete only the messages it wrote; the bare
   principal covers all of them.
 
@@ -95,20 +95,20 @@ returns the caller identity.
 Anything else the server will never implement answers `501` with the
 reference error code, so runners skip the matching suites:
 
-| Code              | GET routes                                                                                                                                                                     | POST routes                                                                                                                                            |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `no_scheduler`    | `/schedules`                                                                                                                                                                   | `/schedules`, `/schedules/:id/cancel`                                                                                                                  |
-| `no_grants`       | `/grants`, `/grants/explain`                                                                                                                                                   | `/grants`, `/grants/batch`, `/grants/:id/update`, `/grants/:id/revoke`                                                                                 |
-| `no_schemas`      | `/schemas`, `/schemas/:id`                                                                                                                                                     | `/schemas`                                                                                                                                             |
-| `no_files`        | `/attachments/:id`                                                                                                                                                             | `/attachments`, `/attachments/uploads`, `/attachments/uploads/:id`                                                                                     |
-| `no_tasks`        | `/tasks`, `/tasks/batch/:id`                                                                                                                                                   | `/tasks`, `/tasks/batch`, `/tasks/claim`, `/tasks/:id/claim                                                                                            | renew | release | fail | block | unblock | reopen | assign | needs | cancel` |
-| `no_managed_sync` | `/syncs`                                                                                                                                                                       | `/syncs`, `/syncs/:id/remove`                                                                                                                          |
-| `not_implemented` | `/messages/:id/sync`, `/links`, `/inbox/:id`, `/inbox/:id/next`, `/sync/threads/:id`, `/sync/find`, `/sync/copies`, `/sources/:id/read`, `/watchers`, `/watchers/matches`      | `/inbox/:id`, `/inbox/:id/:ack/ack`, `/sync/imports`, `/sync/receipts`, `/sources/:id/join`, `/webhooks/:id`, `/watchers`, `/watchers/matches/:id/ack` |
-| `not_supported`   | `/threads` with `text`, `q`, a subtree `channel/`, `by`, `mentions`, `from` or `re`, and `/threads` without `channel`; `/events` with `by`, `mentions`, `from`, `text` or `re` | —                                                                                                                                                      |
+| Code              | GET routes                                                                                                                                                                     | POST routes                                                                                                                                                              |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `no_scheduler`    | `/schedules`                                                                                                                                                                   | `/schedules`, `/schedules/:id/cancel`                                                                                                                                    |
+| `no_grants`       | `/grants`, `/grants/explain`                                                                                                                                                   | `/grants`, `/grants/batch`, `/grants/:id/update`, `/grants/:id/revoke`                                                                                                   |
+| `no_schemas`      | `/schemas`, `/schemas/:id`                                                                                                                                                     | `/schemas`                                                                                                                                                               |
+| `no_files`        | `/attachments/:id`                                                                                                                                                             | `/attachments`, `/attachments/uploads`, `/attachments/uploads/:id`                                                                                                       |
+| `no_tasks`        | `/tasks`, `/tasks/batch/:id`                                                                                                                                                   | `/tasks`, `/tasks/batch`, `/tasks/claim`, and `/tasks/:id/` followed by `claim`, `renew`, `release`, `fail`, `block`, `unblock`, `reopen`, `assign`, `needs` or `cancel` |
+| `no_managed_sync` | `/syncs`                                                                                                                                                                       | `/syncs`, `/syncs/:id/remove`                                                                                                                                            |
+| `not_implemented` | `/messages/:id/sync`, `/links`, `/inbox/:id`, `/inbox/:id/next`, `/sync/threads/:id`, `/sync/find`, `/sync/copies`, `/sources/:id/read`, `/watchers`, `/watchers/matches`      | `/inbox/:id`, `/inbox/:id/:ack/ack`, `/sync/imports`, `/sync/receipts`, `/sources/:id/join`, `/webhooks/:id`, `/watchers`, `/watchers/matches/:id/ack`                   |
+| `not_supported`   | `/threads` with `text`, `q`, a subtree `channel/`, `by`, `mentions`, `from` or `re`, and `/threads` without `channel`; `/events` with `by`, `mentions`, `from`, `text` or `re` | —                                                                                                                                                                        |
 
-Unknown paths and wrong methods are `404 not_found`; an unknown single
-`/tasks/:id/complete` exception is the `403 forge_authority_required`
-above, not a 501.
+Unknown paths and wrong methods are `404 not_found`. `POST
+/tasks/:id/complete` is the one `/tasks` route that answers
+`403 forge_authority_required` instead of a 501.
 
 ## Refusals and limits
 
