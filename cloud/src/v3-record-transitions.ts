@@ -19,7 +19,7 @@ export function noteTouch(touched: Map<string, Touch>, outcome: unknown) {
   const { scope, result } = outcome;
   if (!isObject(scope) || scope.family !== "command") return;
   if (!trackerValid(result)) return;
-  const { id, revision, updatedAt } = result as unknown as Touch & {
+  const { id, revision, updatedAt } = result as Touch & {
     id: string;
   };
   const key = `r${id.replace(/^.*-/, "")}`;

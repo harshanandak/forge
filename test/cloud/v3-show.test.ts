@@ -1,7 +1,15 @@
 import { timingSafeEqual } from "node:crypto";
 import { afterEach, beforeEach, expect, setSystemTime, test } from "bun:test";
 import { MAX_SHOW_RESPONSE_BYTES } from "../../cloud/src/issue-read.ts";
-import { guardFixture, newKey, noWrites, probe } from "./v3-project.fixture.ts";
+import { writableStore } from "../../cloud/src/store.ts";
+import { readV3Value } from "../../cloud/src/v3-store.ts";
+import {
+  guardFixture,
+  newKey,
+  noWrites,
+  probe,
+  recovered,
+} from "./v3-project.fixture.ts";
 
 if (!("timingSafeEqual" in crypto.subtle))
   Object.defineProperty(crypto.subtle, "timingSafeEqual", {
