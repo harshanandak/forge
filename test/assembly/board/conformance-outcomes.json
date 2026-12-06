@@ -40,9 +40,6 @@
         7
       ]
     },
-    "Board PR 5 forge-2274": {
-      "Deferred route.": [3, 19, 20, 21, 33]
-    },
     "forge-2401 (suite scope)": {
       "a grant on conformance/grants/ from a caller narrowed out of conformance/grants/secret/: expected 403, got 501 no_grants": [
         68
