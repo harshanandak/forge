@@ -390,3 +390,35 @@ test(
   },
   timeout,
 );
+
+test(
+  "a post replay by client ID answers the message as it is now",
+  async () => {
+    const { routes, close } = await openStore();
+    try {
+      const caller = callerFor("team");
+      const replay = async (text: string) =>
+        (
+          (await call(routes, caller, "POST", "/messages", {
+            channel: "ops",
+            text,
+            id: "c1",
+          })) as { body: { message: { id: string; text: string } } }
+        ).body.message;
+      const posted = await replay("secret");
+      await call(routes, caller, "POST", `/messages/${posted.id}/edit`, {
+        text: "edited",
+      });
+      expect((await replay("secret")).text).toBe("edited");
+      await call(routes, caller, "POST", `/messages/${posted.id}/delete`, {});
+      expect(await replay("secret")).toMatchObject({
+        id: posted.id,
+        text: "",
+        deleted: true,
+      });
+    } finally {
+      await close();
+    }
+  },
+  timeout,
+);
