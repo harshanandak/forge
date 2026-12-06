@@ -48,8 +48,9 @@ no local state in that case.
 
 The running command keeps the project and device stores open between
 requests. On Windows this locks `.forge/state.sqlite` while Board serves, so
-stop `forge board serve` before `forge store restore` or a store reinit;
-they fail with `EBUSY` otherwise and Board keeps serving the intact store.
+stop `forge board serve` before `forge store reinit` or anything else that
+replaces or moves that file; otherwise the replacement fails with `EBUSY`
+and Board keeps serving the intact store.
 On Linux and macOS a store replaced or removed under a running Board
 answers `503 unavailable`, and the next request after that reopens it.
 
