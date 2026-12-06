@@ -3,6 +3,7 @@ import type {
   BoardHttpListener,
   BoardHttpResponse,
 } from "../../ports/board-http.ts";
+import { ScopeInvalid, scopeCaller } from "./access.ts";
 import { authorityRequired, boardError } from "./errors.ts";
 
 export type BoardPrincipal = `forge:${"person" | "agent"}:${string}`;
@@ -61,7 +62,7 @@ const pendingRoutes = {
     no_tasks: /^\/tasks(?:\/batch\/[^/]+)?$/,
     no_managed_sync: /^\/syncs$/,
     not_implemented:
-      /^\/(?:channels|actors|messages(?:\/[^/]+(?:\/sync)?)?|threads|links|events|posts\/[^/]+|inbox\/[^/]+(?:\/next)?|sync\/(?:threads\/[^/]+|find|copies)|sources\/[^/]+\/read|watchers(?:\/matches)?)$/,
+      /^\/(?:channels|messages(?:\/[^/]+(?:\/sync)?)?|threads|links|posts\/[^/]+|inbox\/[^/]+(?:\/next)?|sync\/(?:threads\/[^/]+|find|copies)|sources\/[^/]+\/read|watchers(?:\/matches)?)$/,
   },
   POST: {
     no_scheduler: /^\/schedules(?:\/[^/]+\/cancel)?$/,
@@ -105,15 +106,27 @@ export function boardRoutes(
       const url = publicUrl ?? origin;
       return { status: 200, body: { ...localDiscovery, url, audience: url } };
     }
-    let caller: BoardCaller | undefined;
+    let authenticated: BoardCaller | undefined;
     try {
-      caller = await authenticate(headers);
+      authenticated = await authenticate(headers);
     } catch (error) {
       if (error instanceof BoardRefusal) return error.response;
       throw error;
     }
     signal.throwIfAborted();
-    if (!caller) return unauthorized;
+    if (!authenticated) return unauthorized;
+    if (headers.get("x-board-scope") !== null)
+      return boardError(400, "invalid_scope", "x-board-scope is retired.");
+    const scope = headers.get("x-board-can");
+    let caller = authenticated;
+    if (scope !== null)
+      try {
+        caller = scopeCaller(authenticated, scope);
+      } catch (error) {
+        if (error instanceof ScopeInvalid)
+          return boardError(400, "invalid_scope", error.message);
+        throw error;
+      }
     if (method === "GET" && path === "/me")
       return { status: 200, body: caller.me };
     if (method === "POST" && /^\/tasks\/[^/]+\/complete$/.test(path))

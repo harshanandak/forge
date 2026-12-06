@@ -9,6 +9,7 @@ import type { BoardHttpResponse } from "../../ports/board-http.ts";
 import { record } from "../../surface/dispatch.ts";
 import { storeFailure } from "./channels.ts";
 import { boardError } from "./errors.ts";
+import { eventKey, notifyBoardEvent } from "./events.ts";
 import { prepareMentions, type Mention } from "./mentions.ts";
 import type { BoardCaller, BoardRoute } from "./routes.ts";
 import {
@@ -146,7 +147,6 @@ const channelMessages = (key: string) => `by-channel:${key}:`;
 const channelMessageKey = (prefix: string, id: string) =>
   prefix + id.padStart(maxRef, "0");
 const threadReplies = (thread: string) => `reply:${thread}:`;
-const eventKey = (id: string) => `ev:${id.padStart(maxRef, "0")}`;
 const postKey = (principal: string, id: string) =>
   `post:${createHash("sha256")
     .update(JSON.stringify([principal, id]))
@@ -254,6 +254,7 @@ function write(
       row ? [{ key: row.key, expectRevision: row.revision }] : [],
     ),
   });
+  notifyBoardEvent();
   return answer(message, 201, mention.mentions);
 }
 

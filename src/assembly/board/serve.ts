@@ -8,7 +8,9 @@ import type {
 import { failure } from "../../surface/result.ts";
 import { record, success } from "../../surface/dispatch.ts";
 import { cloudBinding } from "../cloud-binding.ts";
+import { actorRoutes } from "./actors.ts";
 import { channelRoutes } from "./channels.ts";
+import { eventRoutes } from "./events.ts";
 import { messageRoutes } from "./messages.ts";
 import {
   BoardRefusal,
@@ -214,6 +216,8 @@ export async function serveBoard(
     const handler = boardRoutes(authenticate, url?.href.replace(/\/+$/, ""), [
       ...channelRoutes(store),
       ...messageRoutes(store),
+      ...actorRoutes(store),
+      ...eventRoutes(store),
     ]);
     const known = (headers: Headers) => {
       try {

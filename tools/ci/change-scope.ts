@@ -549,7 +549,11 @@ export function classifyChange(
       "PR and merge-group changes require valid BASE_SHA, HEAD_SHA and COMMENT_GUARD_PATHS",
     );
   const paths = readPaths(BASE_SHA, HEAD_SHA);
-  const subsystems = subsystemScope(paths);
+  const scoped = subsystemScope(paths);
+  const subsystems =
+    EVENT === "merge_group" && Object.values(scoped).some(Boolean)
+      ? subsystemScope(null)
+      : scoped;
   if (paths === null) return { scope: "full", ...fullRisks, ...subsystems };
   return {
     scope: EVENT === "pull_request" ? scopeOf(paths) : "full",
