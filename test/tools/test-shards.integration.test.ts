@@ -83,6 +83,20 @@ test("subsystem scope selects suites from subsystem imports (forge-2462)", () =>
     hub: true,
     team: true,
   });
+  for (const mixed of [
+    ["cloud/a.ts", "src/adapters/store-sqlite/y.ts"],
+    ["hub/a.ts", "tools/foo.ts"],
+    ["team/directory.ts", "test/structure/lib/repo.ts"],
+    ["src/assembly/board/auth.ts", "src/x.ts"],
+  ])
+    expect(subsystemScope(mixed)).toEqual({
+      cloud: true,
+      hub: true,
+      team: true,
+    });
+  expect(
+    subsystemScope(["hub/a.ts", "src/assembly/board/auth.ts", "docs/x.md"]),
+  ).toEqual({ cloud: false, hub: true, team: false });
   expect(subsystemScope(["src/a.ts"])).toEqual({
     cloud: true,
     hub: true,

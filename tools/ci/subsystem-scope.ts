@@ -83,10 +83,6 @@ export function subsystemScope(paths: readonly string[] | null) {
   if (!paths?.length) return { cloud: true, hub: true, team: true };
   const relevant = paths.filter((path) => !isSubsystemIndependentDoc(path));
   if (!relevant.length) return { cloud: false, hub: false, team: false };
-  const cloud = relevant.some((path) => matchesAny(path, cloudPrefixes));
-  const hub = relevant.some((path) => matchesAny(path, hubPrefixes));
-  const team = relevant.some((path) => matchesAny(path, teamPrefixes));
-  if (cloud || hub || team) return { cloud, hub, team };
   const recognized = relevant.every(
     (path) =>
       matchesAny(path, cloudPrefixes) ||
@@ -94,8 +90,12 @@ export function subsystemScope(paths: readonly string[] | null) {
       matchesAny(path, teamPrefixes) ||
       matchesAny(path, boardPrefixes),
   );
-  if (recognized) return { cloud: false, hub: false, team: false };
-  return { cloud: true, hub: true, team: true };
+  if (!recognized) return { cloud: true, hub: true, team: true };
+  return {
+    cloud: relevant.some((path) => matchesAny(path, cloudPrefixes)),
+    hub: relevant.some((path) => matchesAny(path, hubPrefixes)),
+    team: relevant.some((path) => matchesAny(path, teamPrefixes)),
+  };
 }
 
 export function inactiveSubsystemRoots(env: NodeJS.ProcessEnv) {
