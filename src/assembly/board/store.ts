@@ -56,6 +56,10 @@ type Channel = { path: string };
 const channelKey = (path: string) =>
   `chan:${createHash("sha256").update(path).digest("hex")}`;
 
+const threadActivityPrefix = (key: string) => `thread-activity:${key}:`;
+const threadActivityKey = (key: string, activity: string) =>
+  `${threadActivityPrefix(key)}${activity.padStart(128, "0")}`;
+
 function readChannel(key: string, value: unknown): Channel {
   const path = record(value)?.path;
   if (!isChannelPath(path) || channelKey(path) !== key)
@@ -137,4 +141,11 @@ export function listChannels(
   };
 }
 
-export { channelKey, counter, readChannel, sequenceKey };
+export {
+  channelKey,
+  counter,
+  readChannel,
+  sequenceKey,
+  threadActivityKey,
+  threadActivityPrefix,
+};

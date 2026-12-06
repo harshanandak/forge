@@ -27,13 +27,10 @@ function caller(allows: BoardCaller["allows"]): BoardCaller {
   };
 }
 
-const encode = (input: object) => new TextEncoder().encode(JSON.stringify(input));
+const encode = (input: object) =>
+  new TextEncoder().encode(JSON.stringify(input));
 
-async function post(
-  store: BoardStore,
-  poster: BoardCaller,
-  input: object,
-) {
+async function post(store: BoardStore, poster: BoardCaller, input: object) {
   const route = messageRoutes(store).find(({ method }) => method === "POST")!;
   return route.handle(
     {
@@ -72,16 +69,18 @@ test(
       const store: BoardStore = async (_write, _actor, _signal, run) =>
         run(client);
       const poster = caller(() => true);
-      expect(await post(store, poster, { channel: "ops", text: "root" }))
-        .toMatchObject({ status: 201, body: { message: { id: "1" } } });
-      expect(await post(store, poster, { re: "1", text: "reply" }))
-        .toMatchObject({ status: 201, body: { message: { id: "2" } } });
+      expect(
+        await post(store, poster, { channel: "ops", text: "root" }),
+      ).toMatchObject({ status: 201, body: { message: { id: "1" } } });
+      expect(
+        await post(store, poster, { re: "1", text: "reply" }),
+      ).toMatchObject({ status: 201, body: { message: { id: "2" } } });
       for (let n = 0; n < 1000; n++)
         expect(
           (await post(store, poster, { channel: "private", text: `bulk ${n}` }))
             .status,
         ).toBe(201);
-      const ranges: { from?: string; to?: string }[] = [];
+      const ranges: { from: string | undefined; to: string | undefined }[] = [];
       const gets: string[] = [];
       const counts: string[] = [];
       const counted = {
@@ -109,7 +108,11 @@ test(
         status: 200,
         body: {
           threads: [
-            { message: { id: "1", text: "root" }, replies: 1, last: { id: "2" } },
+            {
+              message: { id: "1", text: "root" },
+              replies: 1,
+              last: { id: "2" },
+            },
           ],
           cursor: "1002",
           older: null,
@@ -118,8 +121,7 @@ test(
       expect(
         ranges.filter(
           ({ from, to }) =>
-            (from ?? "").includes("private") ||
-            (to ?? "").includes("private"),
+            (from ?? "").includes("private") || (to ?? "").includes("private"),
         ),
       ).toEqual([]);
       expect(ranges.length).toBeLessThanOrEqual(4);

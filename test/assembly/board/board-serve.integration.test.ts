@@ -234,7 +234,6 @@ test(
           "not_implemented",
           [
             "/actors",
-            "/threads",
             "/messages/example/sync",
             "/links",
             "/inbox/example",

@@ -10,6 +10,7 @@ import { record, success } from "../../surface/dispatch.ts";
 import { cloudBinding } from "../cloud-binding.ts";
 import { channelRoutes } from "./channels.ts";
 import { messageRoutes } from "./messages.ts";
+import { threadRoutes } from "./threads.ts";
 import { boardRoutes, forgePrincipal, unauthorized } from "./routes.ts";
 import type { BoardStore } from "./store.ts";
 import { temporaryAllows, temporaryCan } from "./temporary-caller.ts";
@@ -123,6 +124,7 @@ export async function serveBoard(
     const handler = boardRoutes(authenticate, url?.href.replace(/\/+$/, ""), [
       ...channelRoutes(store),
       ...messageRoutes(store),
+      ...threadRoutes(store),
     ]);
     const origin = await listenBoardHttp(port, handler, {
       bind,

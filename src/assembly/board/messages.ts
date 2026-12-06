@@ -16,6 +16,7 @@ import {
   isChannelPath,
   readChannel,
   sequenceKey,
+  threadActivityKey,
   type BoardStore,
 } from "./store.ts";
 
@@ -125,20 +126,20 @@ function newMessage(
     links: [],
   };
 }
-type Message = ReturnType<typeof newMessage>;
+export type Message = ReturnType<typeof newMessage>;
 
 const messageKey = (id: string) => `msg:${id.padStart(maxRef, "0")}`;
 const channelMessages = (key: string) => `by-channel:${key}:`;
 const channelMessageKey = (prefix: string, id: string) =>
   prefix + id.padStart(maxRef, "0");
-const threadReplies = (thread: string) => `reply:${thread}:`;
+export const threadReplies = (thread: string) => `reply:${thread}:`;
 const eventKey = (id: string) => `ev:${id.padStart(maxRef, "0")}`;
 const postKey = (principal: string, id: string) =>
   `post:${createHash("sha256")
     .update(JSON.stringify([principal, id]))
     .digest("hex")}`;
 
-function getMessage(owner: ExtendedStateClient | undefined, id: string) {
+export function getMessage(owner: ExtendedStateClient | undefined, id: string) {
   if (decimal.test(id))
     return owner?.get(messageKey(id))?.value as Message | undefined;
 }
@@ -217,6 +218,7 @@ function write(
     entry(channelMessageKey(channelMessages(key), id), id),
     entry(key, row?.value ?? { path: channel }, row?.revision),
     entry(thread ? headKey : `head:${id}`, id, head?.revision),
+    entry(threadActivityKey(key, id), thread ?? id, 0),
     entry(eventKey(id), posted),
     ...mention.entries,
   ];
@@ -350,7 +352,7 @@ function listIndexedMessages(
   return { messages, cursor, ...(rows.length > limit && { next: cursor }) };
 }
 
-function readIndexedMessage(
+export function readIndexedMessage(
   owner: ExtendedStateClient,
   prefix: string,
   channel: string,
