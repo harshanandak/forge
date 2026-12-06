@@ -301,20 +301,23 @@ test(
           if: { owner: null },
         }),
       ).toEqual({ status: 200, body: { ok: true } });
-      expect(
-        await call(routes, caller, "POST", `/messages/${posted.id}/labels`, {
+      const conflict = await call(
+        routes,
+        caller,
+        "POST",
+        `/messages/${posted.id}/labels`,
+        {
           set: { owner: "second" },
           if: { owner: null },
-        }),
-      ).toMatchObject({
-        status: 409,
-        body: {
-          error: {
-            code: "label_conflict",
-            message: expect.stringContaining("owner"),
-          },
         },
+      );
+      expect(conflict).toMatchObject({
+        status: 409,
+        body: { error: { code: "label_conflict" } },
       });
+      expect(
+        (conflict.body as { error: { message: string } }).error.message,
+      ).toContain("owner");
       expect((await threadAs(routes, caller, posted.id)).labels).toEqual({
         owner: "first",
       });
