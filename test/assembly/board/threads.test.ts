@@ -122,10 +122,14 @@ test(
           older: null,
         },
       });
+      const hidden = channelKey("private");
+      expect(
+        ranges.some(({ from, to }) => `${from}${to}`.includes("chan:")),
+      ).toBe(true);
       expect(
         ranges.filter(
           ({ from, to }) =>
-            (from ?? "").includes("private") || (to ?? "").includes("private"),
+            (from ?? "").includes(hidden) || (to ?? "").includes(hidden),
         ),
       ).toEqual([]);
       expect(ranges.length).toBeLessThanOrEqual(4);
