@@ -41,10 +41,10 @@ if (["wal", "synchronous", "bigint"].includes(mode)) {
     prepare(sql) { return { get: () => values, finalize() {} }; },
     close() {},
   };
-  if (mode === "wal") {
+  if (mode === "bigint") {
     assert.doesNotThrow(() => adapter.applyDurability(raw, "live.db"));
     const sql = writes.join(";");
-    assert.match(sql, /PRAGMA journal_mode=WAL/);
+    assert.match(sql, /PRAGMA journal_mode=DELETE/);
     assert.match(sql, /PRAGMA synchronous=FULL/);
     if (process.platform === "darwin") assert.match(sql, /PRAGMA fullfsync=ON/);
   } else {
@@ -82,7 +82,7 @@ if (["wal", "synchronous", "bigint"].includes(mode)) {
       const raw = "Bun" in globalThis
         ? new (await import("bun:sqlite")).Database(path)
         : new (await import("node:sqlite")).DatabaseSync(path);
-      try { raw.exec("PRAGMA journal_mode=DELETE"); } finally { raw.close(); }
+      try { raw.exec("PRAGMA journal_mode=WAL"); } finally { raw.close(); }
     }
     const db = await open(mode === "memory" ? ":memory:" : "live.db");
     if (mode === "restore") {
@@ -95,13 +95,13 @@ if (["wal", "synchronous", "bigint"].includes(mode)) {
       db.restoreImage(
         source.exportImage(),
         () => {},
-        (candidate) => { check(candidate, "wal"); prepared = true; },
+        (candidate) => { check(candidate, "delete"); prepared = true; },
         () => {},
       );
-      check(db, "wal");
+      check(db, "delete");
       assert.equal(prepared, true);
       assert.equal(db.get("SELECT value FROM entries").value, "snapshot");
-    } else check(db, mode === "memory" ? "memory" : "wal");
+    } else check(db, mode === "memory" ? "memory" : "delete");
   } finally {
     for (const handle of handles.reverse()) await handle.close();
     rmSync(directory, { recursive: true, force: true });

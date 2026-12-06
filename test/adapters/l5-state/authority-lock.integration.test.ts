@@ -368,7 +368,7 @@ test("writable transactions, get and all enter once each; observer contention sk
     ];
     expect(checks).toBe(1);
     const before = pragmas();
-    expect(before).toEqual([{ journal_mode: "wal" }, { synchronous: 2n }]);
+    expect(before).toEqual([{ journal_mode: "delete" }, { synchronous: 2n }]);
     const child = spawn(process.execPath, argv(root, "wait"), {
       windowsHide: true,
     });
