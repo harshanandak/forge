@@ -1,0 +1,185 @@
+import { expect, test } from "bun:test";
+import { messageRoutes } from "../../../src/assembly/board/messages.ts";
+import type { BoardCaller } from "../../../src/assembly/board/routes.ts";
+import type { BoardStore } from "../../../src/assembly/board/store.ts";
+import { threadRoutes } from "../../../src/assembly/board/threads.ts";
+import { LocalState } from "../../../src/assembly/state.ts";
+import type { Actor } from "../../../src/generated/types.ts";
+
+const timeout = 30_000;
+const actor = { kind: "agent", id: "reader" } as const;
+
+function caller(allows: BoardCaller["allows"]): BoardCaller {
+  return {
+    actor,
+    me: {
+      actor: "forge:agent:reader",
+      principal: "forge:agent:reader",
+      kind: "agent",
+      handle: "reader",
+      name: "Reader",
+      avatar: null,
+      profile: null,
+      expiresAt: null,
+      can: {},
+    },
+    allows,
+  };
+}
+
+const encode = (input: object) => new TextEncoder().encode(JSON.stringify(input));
+
+async function post(
+  store: BoardStore,
+  poster: BoardCaller,
+  input: object,
+) {
+  const route = messageRoutes(store).find(({ method }) => method === "POST")!;
+  return route.handle(
+    {
+      path: "/messages",
+      query: new URLSearchParams(),
+      body: encode(input),
+      signal: new AbortController().signal,
+    },
+    poster,
+  );
+}
+
+function read(store: BoardStore, viewer: BoardCaller, target: string) {
+  const route = threadRoutes(store).find(
+    ({ method, path }) => method === "GET" && path.test("/threads"),
+  )!;
+  const query = target.slice("/threads".length + 1);
+  return route.handle(
+    {
+      path: "/threads",
+      query: new URLSearchParams(query),
+      body: new Uint8Array(),
+      signal: new AbortController().signal,
+    },
+    viewer,
+  );
+}
+
+test(
+  "thread pages read per readable channel with a one-row lookahead",
+  async () => {
+    const state = new LocalState(":memory:");
+    try {
+      const owner = await state.open(true);
+      const client = owner!.client("~builtin/board", actor as Actor);
+      const store: BoardStore = async (_write, _actor, _signal, run) =>
+        run(client);
+      const poster = caller(() => true);
+      expect(await post(store, poster, { channel: "ops", text: "root" }))
+        .toMatchObject({ status: 201, body: { message: { id: "1" } } });
+      expect(await post(store, poster, { re: "1", text: "reply" }))
+        .toMatchObject({ status: 201, body: { message: { id: "2" } } });
+      for (let n = 0; n < 1000; n++)
+        expect(
+          (await post(store, poster, { channel: "private", text: `bulk ${n}` }))
+            .status,
+        ).toBe(201);
+      const ranges: { from?: string; to?: string }[] = [];
+      const gets: string[] = [];
+      const counts: string[] = [];
+      const counted = {
+        ...client,
+        get: (...args: Parameters<typeof client.get>) => {
+          gets.push(args[0]);
+          return client.get(...args);
+        },
+        listRange: (...args: Parameters<typeof client.listRange>) => {
+          ranges.push({ from: args[0].from, to: args[0].to });
+          return client.listRange(...args);
+        },
+        count: (...args: Parameters<typeof client.count>) => {
+          counts.push(args[0]);
+          return client.count(...args);
+        },
+      };
+      const viewing: BoardStore = async (_write, _actor, _signal, run) =>
+        run(counted);
+      const viewer = caller(
+        (permission, channel) => permission === "read" && channel === "ops",
+      );
+      const page = await read(viewing, viewer, "/threads?limit=1");
+      expect(page).toMatchObject({
+        status: 200,
+        body: {
+          threads: [
+            { message: { id: "1", text: "root" }, replies: 1, last: { id: "2" } },
+          ],
+          cursor: "1002",
+          older: null,
+        },
+      });
+      expect(
+        ranges.filter(
+          ({ from, to }) =>
+            (from ?? "").includes("private") ||
+            (to ?? "").includes("private"),
+        ),
+      ).toEqual([]);
+      expect(ranges.length).toBeLessThanOrEqual(4);
+      expect(gets.length).toBeLessThanOrEqual(6);
+      expect(counts.length).toBeLessThanOrEqual(2);
+      expect(
+        await read(viewing, viewer, "/threads?channel=private"),
+      ).toMatchObject({
+        status: 200,
+        body: { threads: [], cursor: "1002", older: null },
+      });
+    } finally {
+      await state.close();
+    }
+  },
+  timeout,
+);
+
+test(
+  "thread pages refuse cursors and bounds that never paged them",
+  async () => {
+    const store: BoardStore = () => {
+      throw new Error("Unexpected Board store access.");
+    };
+    const viewer = caller(() => true);
+    for (const target of [
+      "/threads?before=1&after=1",
+      "/threads?before=x",
+      "/threads?after=x",
+      "/threads?limit=0",
+      "/threads?limit=501",
+      "/threads?limit=many",
+      "/threads?channel=",
+      "/threads?label=",
+      "/threads?unknown=1",
+      "/threads?limit=1&limit=2",
+    ])
+      expect(await read(store, viewer, target), target).toMatchObject({
+        status: 400,
+      });
+    expect(await read(store, viewer, "/threads?before=1")).toMatchObject({
+      status: 400,
+      body: { error: { code: "invalid_cursor" } },
+    });
+    expect(
+      await read(store, viewer, "/threads?before=9.8&after=1"),
+    ).toMatchObject({
+      status: 400,
+      body: { error: { code: "invalid_request" } },
+    });
+    for (const target of [
+      "/threads?by=reader",
+      "/threads?mentions=reader",
+      "/threads?from=board",
+      "/threads?re=1",
+    ])
+      expect(await read(store, viewer, target), target).toMatchObject({
+        status: 501,
+        body: { error: { code: "not_supported" } },
+      });
+  },
+  timeout,
+);
