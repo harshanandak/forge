@@ -210,7 +210,7 @@ test(
           actor: "forge:agent:board-bootstrap",
           principal: "forge:agent:board-bootstrap",
           profile: null,
-          can: { "*": ["read", "post"] },
+          can: { "*": ["read", "post", "react", "label"] },
         },
       ]);
     }),
@@ -290,9 +290,6 @@ test(
           "POST",
           "not_implemented",
           [
-            "/messages/example/reactions",
-            "/messages/example/labels",
-            "/messages/example/typing",
             "/inbox/example",
             "/inbox/example/example/ack",
             "/sync/imports",
@@ -649,7 +646,7 @@ for (const removal of ["tombstoned before lookup", "removed before commit"]) {
             avatar: null,
             profile: null,
             expiresAt: null,
-            can: { "*": ["read", "post"] },
+            can: { "*": ["read", "post", "react", "label"] },
           },
           allows: () => true,
         };
@@ -1022,7 +1019,7 @@ test(
             avatar: null,
             profile: null,
             expiresAt: null,
-            can: { "*": ["read", "post"] },
+            can: { "*": ["read", "post", "react", "label"] },
           },
           allows: (_permission, channel) =>
             id !== "author" || channel === "ops",
@@ -1174,7 +1171,7 @@ test(
         body: {
           principal: "forge:agent:board-bootstrap",
           profile: "other",
-          can: { "*": ["read", "post"] },
+          can: { "*": ["read", "post", "react", "label"] },
         },
       });
     }),

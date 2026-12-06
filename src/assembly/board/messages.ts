@@ -50,6 +50,17 @@ const revisionConflict = boardError(
   "revision_conflict",
   "The message changed since it was read.",
 );
+const labelConflict = (key: string) =>
+  boardError(
+    409,
+    "label_conflict",
+    `Label ${key} is not what the request expected.`,
+  );
+const reservedLabel = boardError(
+  400,
+  "reserved_label",
+  "Labels under board. are kept by the board.",
+);
 const messageDeleted = boardError(
   400,
   "message_deleted",
@@ -317,6 +328,97 @@ const cursorPattern = /^[0-9]{1,128}$/;
 
 const editFields = new Set(["text", "revision"]);
 const deleteFields = new Set(["revision"]);
+const reactionFields = new Set(["emoji", "remove"]);
+const labelFields = new Set(["set", "unset", "if"]);
+const typingFields = new Set(["status"]);
+const labelKeyPattern = /^[a-z0-9][a-z0-9_.-]{0,63}$/;
+const emojiPattern = /^[a-z0-9_+-]{1,64}$/;
+
+function isLabelKey(key: string) {
+  return labelKeyPattern.test(key) && !Object.hasOwn(Object.prototype, key);
+}
+
+function isLabelValue(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length <= 256 &&
+    value.isWellFormed() &&
+    !value.includes("\0") &&
+    !/\p{Cc}/u.test(value)
+  );
+}
+
+function normalizeEmoji(input: unknown) {
+  if (typeof input !== "string") return;
+  const trimmed = input.trim();
+  const bare =
+    trimmed.length > 2 && trimmed.startsWith(":") && trimmed.endsWith(":")
+      ? trimmed.slice(1, -1)
+      : trimmed;
+  const name = bare.toLowerCase();
+  if (!emojiPattern.test(name) || Object.hasOwn(Object.prototype, name)) return;
+  return name;
+}
+
+function parseReaction(body: Uint8Array) {
+  const input = parseBody(body, reactionFields);
+  if (!input) return;
+  const emoji = normalizeEmoji(input.emoji);
+  const { remove } = input;
+  if (
+    emoji === undefined ||
+    (remove !== undefined && typeof remove !== "boolean")
+  )
+    return;
+  return { emoji, remove: remove ?? false };
+}
+
+function parseLabels(body: Uint8Array) {
+  const input = parseBody(body, labelFields);
+  if (!input) return;
+  const { set, unset, if: expected } = input;
+  if (set === undefined && unset === undefined) return;
+  const sets = set === undefined ? {} : record(set);
+  const unsets = unset === undefined ? [] : unset;
+  const projections = expected === undefined ? {} : record(expected);
+  if (
+    !sets ||
+    !projections ||
+    !Array.isArray(unsets) ||
+    Object.entries(sets).some(
+      ([key, value]) => !isLabelKey(key) || !isLabelValue(value),
+    ) ||
+    unsets.some((key) => typeof key !== "string" || !isLabelKey(key)) ||
+    Object.keys(projections).length > 16 ||
+    Object.entries(projections).some(
+      ([key, value]) =>
+        !isLabelKey(key) || (value !== null && !isLabelValue(value)),
+    )
+  )
+    return;
+  return {
+    set: sets as Record<string, string>,
+    unset: unsets as string[],
+    if: projections as Record<string, string | null>,
+  };
+}
+
+function parseTyping(body: Uint8Array) {
+  if (body.length === 0) return {};
+  const input = parseBody(body, typingFields);
+  if (!input) return;
+  const { status } = input;
+  if (status === undefined) return {};
+  if (
+    typeof status !== "string" ||
+    status.trim().length < 1 ||
+    status.length > 50 ||
+    !status.isWellFormed() ||
+    status.includes("\0")
+  )
+    return;
+  return { status };
+}
 
 function isMessageText(value: unknown): value is string {
   return (
@@ -386,6 +488,16 @@ async function mutate(
   signal: AbortSignal,
   run: (owner: ExtendedStateClient) => BoardHttpResponse,
 ): Promise<BoardHttpResponse> {
+  return settle(store, caller, signal, revisionConflict, run);
+}
+
+async function settle(
+  store: BoardStore,
+  caller: BoardCaller,
+  signal: AbortSignal,
+  terminal: BoardHttpResponse,
+  run: (owner: ExtendedStateClient) => BoardHttpResponse,
+): Promise<BoardHttpResponse> {
   for (let retried = false; ; retried = true) {
     try {
       return await store(true, caller.actor, signal, (owner) =>
@@ -397,9 +509,115 @@ async function mutate(
         error.error.code !== "REVISION_CONFLICT"
       )
         throw error;
-      if (retried) return revisionConflict;
+      if (retried) return terminal;
     }
   }
+}
+
+async function settleReaction(
+  store: BoardStore,
+  caller: BoardCaller,
+  signal: AbortSignal,
+  run: (owner: ExtendedStateClient) => BoardHttpResponse,
+): Promise<BoardHttpResponse> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await store(true, caller.actor, signal, (owner) =>
+        owner ? run(owner) : unavailable,
+      );
+    } catch (error) {
+      if (
+        !(error instanceof ForgeFailure) ||
+        error.error.code !== "REVISION_CONFLICT" ||
+        attempt >= 3
+      )
+        throw error;
+    }
+  }
+}
+
+function writeTarget(
+  owner: ExtendedStateClient,
+  id: string,
+  caller: BoardCaller,
+  permission: "react" | "label",
+) {
+  if (!decimal.test(id)) return missing;
+  const row = owner.get(messageKey(id));
+  const message = row?.value as Message | undefined;
+  if (!row || !message) return missing;
+  if (!caller.allows("read", message.channel)) return missing;
+  if (!caller.allows(permission, message.channel)) return forbidden;
+  return { row, message };
+}
+
+function applyReaction(
+  owner: ExtendedStateClient,
+  id: string,
+  input: { emoji: string; remove: boolean },
+  caller: BoardCaller,
+) {
+  const target = writeTarget(owner, id, caller, "react");
+  if ("status" in target) return target;
+  const { row, message } = target;
+  if (message.deleted) return messageDeleted;
+  const actors = message.reactions[input.emoji] ?? [];
+  const held = actors.includes(caller.me.actor);
+  if (held !== input.remove) return done;
+  const next = input.remove
+    ? actors.filter((actor) => actor !== caller.me.actor)
+    : [...actors, caller.me.actor];
+  const reactions = { ...message.reactions };
+  if (next.length > 0) reactions[input.emoji] = next;
+  else delete reactions[input.emoji];
+  owner.putMany(
+    [
+      {
+        key: row.key,
+        value: { ...message, reactions, version: message.version + 1 },
+        expectRevision: row.revision,
+      },
+    ],
+    { readSet: [{ key: row.key, expectRevision: row.revision }] },
+  );
+  return done;
+}
+
+function applyLabels(
+  owner: ExtendedStateClient,
+  id: string,
+  input: {
+    set: Record<string, string>;
+    unset: string[];
+    if: Record<string, string | null>;
+  },
+  caller: BoardCaller,
+) {
+  const target = writeTarget(owner, id, caller, "label");
+  if ("status" in target) return target;
+  const { row, message } = target;
+  if (message.deleted) return messageDeleted;
+  for (const [key, want] of Object.entries(input.if)) {
+    const now = Object.hasOwn(message.labels, key)
+      ? message.labels[key]
+      : undefined;
+    if (want === null ? now !== undefined : now !== want)
+      return labelConflict(key);
+  }
+  const labels = { ...message.labels };
+  for (const [key, value] of Object.entries(input.set)) labels[key] = value;
+  for (const key of input.unset) delete labels[key];
+  owner.putMany(
+    [
+      {
+        key: row.key,
+        value: { ...message, labels, version: message.version + 1 },
+        expectRevision: row.revision,
+      },
+    ],
+    { readSet: [{ key: row.key, expectRevision: row.revision }] },
+  );
+  return done;
 }
 
 function applyOwn(
@@ -637,6 +855,56 @@ export function messageRoutes(store: BoardStore): readonly BoardRoute[] {
     },
     mutationRoute(store, "/edit", "edit"),
     mutationRoute(store, "/delete", "delete"),
+    {
+      method: "POST",
+      path: /^\/messages\/[^/]+\/reactions$/,
+      handle({ path, body, signal }, caller) {
+        const id = mutationId(path, "/reactions");
+        const input = id === undefined ? undefined : parseReaction(body);
+        if (id === undefined || !input) return invalid;
+        return settleReaction(store, caller, signal, (owner) =>
+          applyReaction(owner, id, input, caller),
+        ).catch(storeFailure);
+      },
+    },
+    {
+      method: "POST",
+      path: /^\/messages\/[^/]+\/labels$/,
+      handle({ path, body, signal }, caller) {
+        const id = mutationId(path, "/labels");
+        const input = id === undefined ? undefined : parseLabels(body);
+        if (id === undefined || !input) return invalid;
+        if (
+          [...Object.keys(input.set), ...input.unset].some((key) =>
+            key.startsWith("board."),
+          )
+        )
+          return reservedLabel;
+        return settleReaction(store, caller, signal, (owner) =>
+          applyLabels(owner, id, input, caller),
+        ).catch(storeFailure);
+      },
+    },
+    {
+      method: "POST",
+      path: /^\/messages\/[^/]+\/typing$/,
+      handle({ path, body, signal }, caller) {
+        const id = mutationId(path, "/typing");
+        const input = id === undefined ? undefined : parseTyping(body);
+        if (id === undefined || !input) return invalid;
+        return store(false, caller.actor, signal, (owner) => {
+          const message = owner ? getMessage(owner, id) : undefined;
+          if (
+            !message ||
+            !caller.allows("read", message.channel) ||
+            message.deleted
+          )
+            return missing;
+          if (!caller.allows("post", message.channel)) return forbidden;
+          return { status: 200, body: { targets: [] } };
+        }).catch(storeFailure);
+      },
+    },
     {
       method: "GET",
       path: /^\/messages$/,

@@ -21,12 +21,6 @@
     ]
   },
   "failed": {
-    "Board PR 4 forge-2273": {
-      "Deferred route.": [6, 8],
-      "the claims that landed of three racing where no one had one: expected 1, got 0": [
-        7
-      ]
-    },
     "forge-2401 (suite scope)": {
       "a grant on conformance/grants/ from a caller narrowed out of conformance/grants/secret/: expected 403, got 501 no_grants": [
         68
