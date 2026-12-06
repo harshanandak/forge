@@ -19,4 +19,4 @@ test("profile avatars keep escaped quotes and refuse a dangling escape", () => {
   expect(() => withProfile('Ana; avatar="https://example.com/a\\"')).toThrow(
     BoardRefusal,
   );
-});
+}, 1_000);
