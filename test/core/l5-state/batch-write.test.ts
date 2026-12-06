@@ -390,3 +390,68 @@ test("a batch with a valid removal and a stale put writes no row, event or ledge
     await close();
   }
 }, 30_000);
+
+test("a batch removing a missing key is a revision conflict and writes nothing", async () => {
+  const { owner, dump, close } = await open();
+  try {
+    owner.putMany(ns, [{ key: "r/a", value: "a", expectRevision: 0 }], actor);
+    const before = dump();
+    const events = owner.events(ns).length;
+    expect(() =>
+      owner.putMany(ns, [{ key: "n/1", value: 1, expectRevision: 0 }], actor, {
+        removals: [{ key: "r/missing", expectRevision: 1 }],
+      }),
+    ).toThrow(/Expected revision 1; current revision is 0/);
+    expect(dump()).toEqual(before);
+    expect(owner.get(ns, "n/1")).toBeUndefined();
+    expect(owner.events(ns)).toHaveLength(events);
+  } finally {
+    await close();
+  }
+}, 30_000);
+
+test("a batch that puts and removes the same key, or removes at revision zero or below, is refused before writing", async () => {
+  const { owner, dump, close } = await open();
+  try {
+    owner.putMany(ns, [{ key: "r/a", value: "a", expectRevision: 0 }], actor);
+    const before = dump();
+    const events = owner.events(ns).length;
+    const refusals = [
+      () =>
+        owner.putMany(
+          ns,
+          [{ key: "r/a", value: "a2", expectRevision: 1 }],
+          actor,
+          {
+            removals: [{ key: "r/a", expectRevision: 1 }],
+          },
+        ),
+      () =>
+        owner.putMany(
+          ns,
+          [{ key: "n/1", value: 1, expectRevision: 0 }],
+          actor,
+          {
+            removals: [{ key: "r/a", expectRevision: 0 }],
+          },
+        ),
+      () =>
+        owner.putMany(
+          ns,
+          [{ key: "n/1", value: 1, expectRevision: 0 }],
+          actor,
+          {
+            removals: [{ key: "r/a", expectRevision: -1 }],
+          },
+        ),
+    ];
+    for (const refusal of refusals)
+      expect(refusal).toThrow(/Invalid or repeated batch removal/);
+    expect(dump()).toEqual(before);
+    expect(owner.get(ns, "r/a")?.value).toBe("a");
+    expect(owner.get(ns, "n/1")).toBeUndefined();
+    expect(owner.events(ns)).toHaveLength(events);
+  } finally {
+    await close();
+  }
+}, 30_000);

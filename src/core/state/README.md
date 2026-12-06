@@ -109,6 +109,12 @@ when absent. The ordinary bound client has no slot methods. Slots use the
 owner's key admission rules and a positive, safe-integer epoch supplied by the
 caller. Each encoded JSON body is limited to 256 KiB.
 
+The `removals` option to `putMany` takes an array of `{ key, expectRevision }`
+deletions that commit in the same transaction as the entries. Each removal
+names a positive revision and a key the batch does not also put; a missing key
+or a different current revision is a revision conflict that rolls back the
+whole batch.
+
 The `private` option to `putMany` takes an array of `{ key, epoch, value }`
 changes. Slot changes commit with the journaled batch and its read-set and lease
 checks. A null value deletes the slot. Slot writes generate no events and count

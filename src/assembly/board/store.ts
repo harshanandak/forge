@@ -1,14 +1,13 @@
 import { createHash } from "node:crypto";
 import { ForgeFailure } from "../../contract/failure.ts";
 import type { ExtendedStateClient } from "../../ports/state.ts";
-import type { LeaseStateClient } from "../state-client.ts";
+import type { RemovingStateClient } from "../state-client.ts";
 import type { Actor } from "../../generated/types.ts";
 import { record } from "../../surface/dispatch.ts";
 import { openLevels } from "../levels.ts";
 import type { LocalState } from "../state.ts";
 
-export type BoardOwner = ExtendedStateClient &
-  Pick<LeaseStateClient, "putManyRemoving">;
+export type BoardOwner = ExtendedStateClient & RemovingStateClient;
 
 export type BoardStore = <T>(
   write: boolean,

@@ -87,6 +87,9 @@ export interface LeaseStateClient extends DeletableStateClient {
     entries: readonly BatchEntry[],
     options?: ClientBatchOptions,
   ): ReturnType<ExtendedStateClient["putMany"]>;
+}
+
+export interface RemovingStateClient {
   putManyRemoving(
     entries: readonly BatchEntry[],
     removals: readonly Removal[],
@@ -102,7 +105,7 @@ export function createStateClient(options: {
   readonly requestId: string;
   readonly allocated?: (key: string) => undefined;
   readonly onCommitted?: () => void;
-}): LeaseStateClient {
+}): LeaseStateClient & RemovingStateClient {
   const { owner, namespace, context, write, requestId, onCommitted } = options;
   const acquired = new Map<string, LeaseRecord>();
   function writable(): StateOwner {

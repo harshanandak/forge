@@ -62,7 +62,7 @@ function boardProjectTemp() {
   return (
     (process.platform === "win32"
       ? process.env[ciWindowsOsDiskFlushCostTemp]
-      : undefined) ?? tmpdir()
+      : undefined) || tmpdir()
   );
 }
 
