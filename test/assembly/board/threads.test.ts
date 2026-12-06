@@ -64,7 +64,7 @@ function read(store: BoardStore, viewer: BoardCaller, target: string) {
 }
 
 test(
-  "thread pages read per readable channel with a one-row lookahead",
+  "a thread page reads only the asked channel with a one-row lookahead",
   async () => {
     const state = new LocalState(":memory:");
     try {
@@ -107,7 +107,7 @@ test(
       const viewer = caller(
         (permission, channel) => permission === "read" && channel === "ops",
       );
-      const page = await read(viewing, viewer, "/threads?limit=1");
+      const page = await read(viewing, viewer, "/threads?channel=ops&limit=1");
       expect(page).toMatchObject({
         status: 200,
         body: {
@@ -177,6 +177,8 @@ test(
       body: { error: { code: "invalid_request" } },
     });
     for (const target of [
+      "/threads",
+      "/threads?limit=1",
       "/threads?by=reader",
       "/threads?mentions=reader",
       "/threads?from=board",

@@ -13,7 +13,6 @@ import {
   channelKey,
   counter,
   isChannelPath,
-  readChannel,
   sequenceKey,
   threadActivityKey,
   threadActivityPrefix,
@@ -21,7 +20,7 @@ import {
 } from "./store.ts";
 type ThreadLabel = { key: string; values: readonly string[] | null };
 type ThreadQuery = {
-  channel: string | undefined;
+  channel: string;
   labels: readonly ThreadLabel[];
   after: string | null;
   before: string | null;
@@ -81,8 +80,10 @@ function threadQuery(query: URLSearchParams) {
     limit !== null &&
     (!/^\d+$/.test(limit) || Number(limit) < 1 || Number(limit) > 500);
   if (badLimit) return invalid;
+  if (channel === null)
+    return boardError(501, "not_supported", "Read one channel's threads.");
   return {
-    channel: channel ?? undefined,
+    channel,
     labels,
     after: after === null ? null : BigInt(after).toString(),
     before: older ? BigInt(older[1]!).toString() : null,
@@ -166,24 +167,6 @@ function channelThreads(
     else low = `${edge}\0`;
   }
 }
-function readableChannels(owner: ExtendedStateClient, caller: BoardCaller) {
-  const paths: string[] = [];
-  for (let from = "chan:"; ;) {
-    const rows = owner.listRange({ from, to: "chan;", limit: 1000 });
-    if (rows.length === 0) return paths;
-    for (const row of rows) {
-      const channel = readChannel(row.key, row.value);
-      if (caller.allows("read", channel.path)) paths.push(channel.path);
-    }
-    from = `${rows.at(-1)!.key}\0`;
-  }
-}
-function byActivity(a: LiveThread, b: LiveThread) {
-  return (
-    a.activity.length - b.activity.length ||
-    (a.activity < b.activity ? -1 : a.activity > b.activity ? 1 : 0)
-  );
-}
 function listThreads(
   owner: ExtendedStateClient | undefined,
   query: ThreadQuery,
@@ -191,35 +174,24 @@ function listThreads(
 ) {
   const sequence = owner?.get(sequenceKey);
   const cursor = sequence ? counter(sequence.value) : "0";
-  const names =
-    owner === undefined
-      ? []
-      : query.channel === undefined
-        ? readableChannels(owner, caller)
-        : caller.allows("read", query.channel)
-          ? [query.channel]
-          : [];
-  const collected: LiveThread[] = [];
   const forward = query.after !== null;
-  for (const channel of names) {
-    const key = channelKey(channel);
-    const top = `${threadActivityPrefix(key).slice(0, -1)};`;
-    const bound = query.after ?? query.before ?? null;
-    const [start, end] = forward
-      ? [`${threadActivityKey(key, bound!)}\0`, top]
-      : ["", bound === null ? top : threadActivityKey(key, bound)];
-    for (const thread of channelThreads(
-      owner!,
-      channel,
-      start,
-      end,
-      !forward,
-      query.limit + (forward ? 0 : 1),
-    ))
-      collected.push(thread);
-  }
-  collected.sort(forward ? byActivity : (a, b) => byActivity(b, a));
-  const page = collected.slice(0, query.limit + (forward ? 0 : 1));
+  const key = channelKey(query.channel);
+  const top = `${threadActivityPrefix(key).slice(0, -1)};`;
+  const bound = query.after ?? query.before ?? null;
+  const [start, end] = forward
+    ? [`${threadActivityKey(key, bound!)}\0`, top]
+    : ["", bound === null ? top : threadActivityKey(key, bound)];
+  const page =
+    owner && caller.allows("read", query.channel)
+      ? channelThreads(
+          owner,
+          query.channel,
+          start,
+          end,
+          !forward,
+          query.limit + (forward ? 0 : 1),
+        )
+      : [];
   const shown = forward ? page : page.slice(0, query.limit);
   const oldest = forward ? undefined : shown.at(-1);
   const threads = (forward ? shown : shown.reverse())
