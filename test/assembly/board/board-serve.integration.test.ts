@@ -479,17 +479,33 @@ test(
 );
 
 test(
-  "Board refuses reads and writes when the registered project store is missing",
+  "Board refuses reads and writes when the registered project store is missing; on Windows the open store cannot be renamed away and Board keeps serving it",
   () =>
     withBoard(
       async (origin, { root, token }) => {
         expect(await channelRequest(origin, token, "retained")).toMatchObject({
           body: { created: true },
         });
-        renameSync(
-          join(root, ".forge/state.sqlite"),
-          join(root, "displaced.sqlite"),
-        );
+        const store = join(root, ".forge/state.sqlite");
+        const displaced = join(root, "displaced.sqlite");
+        if (process.platform === "win32") {
+          let refused: unknown;
+          try {
+            renameSync(store, displaced);
+          } catch (error) {
+            refused = (error as NodeJS.ErrnoException).code;
+          }
+          expect(refused).toBe("EBUSY");
+          expect(
+            await channelRequest(origin, token, "replacement"),
+          ).toMatchObject({ body: { created: true } });
+          expect(await channelRequest(origin, token)).toMatchObject({
+            status: 200,
+          });
+          expect(readdirSync(join(root, ".forge"))).toContain("state.sqlite");
+          return;
+        }
+        renameSync(store, displaced);
         for (const path of [undefined, "replacement"])
           expect(await channelRequest(origin, token, path)).toMatchObject({
             status: 503,
