@@ -281,7 +281,10 @@ export class StoreRestoringError extends Error {
 }
 
 export function applyDurability(raw: Binding, name: string): void {
-  raw.exec("PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;");
+  const memory = name === ":memory:";
+  raw.exec(
+    `PRAGMA journal_mode=${memory ? "MEMORY" : "WAL"}; PRAGMA synchronous=FULL;`,
+  );
   if (process.platform === "darwin") raw.exec("PRAGMA fullfsync=ON;");
   const values = ["journal_mode", "synchronous", "fullfsync"].map((pragma) => {
     const statement = raw.prepare(`PRAGMA ${pragma}`);
@@ -293,7 +296,7 @@ export function applyDurability(raw: Binding, name: string): void {
   });
   const journal = String(values[0]).toLowerCase();
   if (
-    journal !== (name === ":memory:" ? "memory" : "delete") ||
+    journal !== (memory ? "memory" : "wal") ||
     Number(values[1]) !== 2 ||
     (process.platform === "darwin" && Number(values[2]) !== 1)
   )
@@ -348,16 +351,27 @@ function assertSingleLink(
     );
 }
 
-function changeMarker(path: string): number {
-  const fd = openSync(path, "r");
+function changeMarker(path: string): string {
+  return inspectRecoveryFile(path).digest;
+}
+
+function checkpointForRestore(connection: Binding): void {
+  const statement = connection.prepare("PRAGMA wal_checkpoint(TRUNCATE)");
+  statement.setReadBigInts?.(true);
   try {
-    const counter = Buffer.alloc(4);
-    if (readSync(fd, counter, 0, 4, 24) !== 4)
-      throw new Error("Store change counter is unreadable");
-    return counter.readUInt32BE();
+    if (Number((statement.get() as SqlRow).busy) !== 0)
+      throw new StoreRestoringError(
+        "Store could not be checkpointed for restore; restore refused",
+      );
   } finally {
-    closeSync(fd);
+    statement.finalize?.();
   }
+}
+
+function assertWalDrained(path: string): void {
+  const wal = lstatSync(`${path}-wal`, { throwIfNoEntry: false });
+  if (wal && wal.size !== 0)
+    throw new Error("Store changed during final approval; restore refused");
 }
 
 /** Hosts may bind relative store paths to an explicit absolute base directory. */
@@ -530,16 +544,21 @@ function inspectExisting(
   const inspectReadOnly = (): boolean => {
     try {
       const header = Buffer.alloc(100);
-      if (
-        readSync(pinned, header, 0, header.length, 0) !== header.length ||
-        header[18] !== 1 ||
-        header[19] !== 1 ||
-        sidecars.some((suffix) =>
-          lstatSync(path + suffix, { throwIfNoEntry: false }),
-        )
-      )
+      if (readSync(pinned, header, 0, header.length, 0) !== header.length)
         return false;
-      inspect(path, true);
+      const wal = header[18] === 2 && header[19] === 2;
+      if (!wal && (header[18] !== 1 || header[19] !== 1)) return false;
+      const dirty = (suffix: string): boolean => {
+        const entry = lstatSync(path + suffix, { throwIfNoEntry: false });
+        if (!entry) return false;
+        return !(
+          wal &&
+          (suffix === "-shm" ||
+            (suffix === "-wal" && entry.isFile() && entry.size === 0))
+        );
+      };
+      if (sidecars.some(dirty)) return false;
+      inspect(wal ? `${pathToFileURL(path).href}?immutable=1` : path, true);
       return true;
     } catch (error) {
       if (error instanceof ForgeFailure || error instanceof NewerStoreError)
@@ -974,8 +993,6 @@ export function createSqliteStore(
           // under that lock; nested calls reuse it, so queued writers roll back.
           // Final approval holds the exclusive lock and permits reads only.
           // Closing SQLite releases its lock, but the file fence stays through swap.
-          // Capture the file change counter at approval and recheck just before
-          // rename: an out-of-band commit cancels restore, preserving that write.
           restoreImage(image, validate, prepareCandidate, verify) {
             assertOpen();
             if (options.readOnly || active)
@@ -1000,7 +1017,7 @@ export function createSqliteStore(
             let liveClosed = false;
             let previous = false;
             let releaseFence = true;
-            let approvedMarker: number | undefined;
+            let approvedMarker: string | undefined;
             const priorDb = db;
             const priorMemoryDirectory = memoryDirectory;
             const step = (name: string): void => {
@@ -1034,7 +1051,7 @@ export function createSqliteStore(
                 ownsFence = true;
                 fsyncSync(lock);
               }
-              // A writer lock prevents other SQLite writers changing the target during final approval.
+              if (!memory) checkpointForRestore(db);
               db.exec("BEGIN EXCLUSIVE");
               try {
                 active = true;
@@ -1042,6 +1059,7 @@ export function createSqliteStore(
                 verify();
                 if (!memory) {
                   assertSingleLink(path, statSync(path, { bigint: true }));
+                  assertWalDrained(path);
                   approvedMarker = changeMarker(path);
                 }
                 step("fenced");
