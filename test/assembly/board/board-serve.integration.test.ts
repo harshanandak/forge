@@ -293,8 +293,6 @@ test(
           "POST",
           "not_implemented",
           [
-            "/messages/example/edit",
-            "/messages/example/delete",
             "/messages/example/reactions",
             "/messages/example/labels",
             "/messages/example/typing",
@@ -1179,7 +1177,7 @@ test(
         status: 200,
         body: {
           principal: "forge:agent:board-bootstrap",
-          profile: null,
+          profile: "other",
           can: { "*": ["read", "post"] },
         },
       });

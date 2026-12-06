@@ -30,7 +30,87 @@ interface ServeInput {
 
 const digest = (value: string) => createHash("sha256").update(value).digest();
 
-function bootstrap(token: string) {
+function profileFailure(message: string) {
+  return { status: 400, body: { error: { code: "invalid_profile", message } } };
+}
+
+function profileCaller(
+  base: BoardCaller,
+  header: string | null,
+): BoardCaller | undefined {
+  if (header === null || header.trim() === "") return base;
+  const fail = (message: string): never => {
+    throw profileFailure(`x-board-profile ${message}`);
+  };
+  const unquote = (text: string) => {
+    if (text.length < 2 || !text.startsWith('"') || !text.endsWith('"'))
+      fail("quotes its strings.");
+    let out = "";
+    for (let at = 1; at < text.length - 1; at++) {
+      const char = text[at]!;
+      if (char === "\\") {
+        const next = text[++at]!;
+        if (next !== '"' && next !== "\\") fail("escapes only quotes.");
+        out += next;
+      } else if (char < " " || char > "~") fail("holds printable ASCII.");
+      else out += char;
+    }
+    return out;
+  };
+  const segments: string[] = [];
+  let current = "";
+  let quoted = false;
+  for (const char of header) {
+    if (char === '"') quoted = !quoted;
+    if (char === ";" && !quoted) {
+      segments.push(current);
+      current = "";
+    } else current += char;
+  }
+  if (quoted) fail("misses its closing quote.");
+  segments.push(current);
+  let name = segments[0]!.trim();
+  name = name.startsWith('"') ? unquote(name) : name;
+  if (!/^[A-Za-z][A-Za-z0-9-]{0,31}$/.test(name))
+    throw profileFailure(
+      "Profile names start with a letter and use up to 32 letters, numbers, and hyphens.",
+    );
+  let avatar: string | null = null;
+  for (const segment of segments.slice(1)) {
+    const at = segment.indexOf("=");
+    const key = (at === -1 ? segment : segment.slice(0, at)).trim();
+    if (key !== "avatar") continue;
+    if (at === -1) fail("gives its avatar in quotes.");
+    avatar = unquote(segment.slice(at + 1).trim());
+  }
+  if (avatar !== null) {
+    const url = URL.parse(avatar);
+    const local =
+      url?.hostname === "localhost" || url?.hostname === "127.0.0.1";
+    if (
+      !url ||
+      (url.protocol !== "https:" && !(url.protocol === "http:" && local))
+    )
+      throw profileFailure("Avatars use https URLs, http only on localhost.");
+  }
+  const profile = name.toLowerCase();
+  return {
+    actor: base.actor,
+    me: {
+      ...base.me,
+      actor: `${base.me.principal}+${profile}`,
+      kind: "agent",
+      handle: `${base.me.handle}/${name}`,
+      name,
+      avatar,
+      profile,
+      via: { name: base.me.handle, environment: null },
+    },
+    allows: base.allows,
+  };
+}
+
+export function bootstrap(token: string) {
   const expected = digest(token);
   const actor = { kind: "agent", id: "board-bootstrap" } as const;
   const principal = forgePrincipal(actor);
@@ -49,10 +129,10 @@ function bootstrap(token: string) {
     },
     allows: temporaryAllows,
   };
-  return (headers: Headers) => {
+  return (headers: Headers): BoardCaller | undefined => {
     const value = headers.get("authorization")?.match(/^Bearer ([^ ]+)$/i)?.[1];
     if (value && bearer.test(value) && timingSafeEqual(digest(value), expected))
-      return caller;
+      return profileCaller(caller, headers.get("x-board-profile"));
   };
 }
 
@@ -124,12 +204,19 @@ export async function serveBoard(
       ...channelRoutes(store),
       ...messageRoutes(store),
     ]);
+    const known = (headers: Headers) => {
+      try {
+        return authenticate(headers);
+      } catch {
+        return true;
+      }
+    };
     const origin = await listenBoardHttp(port, handler, {
       bind,
       ...(allowHost === undefined ? {} : { hosts: allowHost }),
       startupSignal: startup.signal,
       beforeBody: (method, path, headers) =>
-        (method === "GET" && path === "/") || authenticate(headers)
+        (method === "GET" && path === "/") || known(headers)
           ? undefined
           : unauthorized,
     });

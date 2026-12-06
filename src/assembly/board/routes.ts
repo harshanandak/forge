@@ -3,6 +3,7 @@ import type {
   BoardHttpListener,
   BoardHttpResponse,
 } from "../../ports/board-http.ts";
+import { record } from "../../surface/dispatch.ts";
 import { authorityRequired, boardError } from "./errors.ts";
 
 export type BoardPrincipal = `forge:${"person" | "agent"}:${string}`;
@@ -72,7 +73,7 @@ const pendingRoutes = {
       /^\/tasks(?:\/(?:batch|claim|[^/]+\/(?:claim|renew|release|fail|block|unblock|reopen|assign|needs|cancel)))?$/,
     no_managed_sync: /^\/syncs(?:\/[^/]+\/remove)?$/,
     not_implemented:
-      /^\/(?:channels|messages(?:\/[^/]+\/(?:edit|delete|reactions|labels|typing))?|inbox\/[^/]+(?:\/[^/]+\/ack)?|sync\/(?:imports|receipts)|sources\/[^/]+\/join|webhooks\/[^/]+|watchers(?:\/matches\/[^/]+\/ack)?)$/,
+      /^\/(?:channels|messages(?:\/[^/]+\/(?:reactions|labels|typing))?|inbox\/[^/]+(?:\/[^/]+\/ack)?|sync\/(?:imports|receipts)|sources\/[^/]+\/join|webhooks\/[^/]+|watchers(?:\/matches\/[^/]+\/ack)?)$/,
   },
 };
 const localDiscovery = {
@@ -97,7 +98,15 @@ export function boardRoutes(
       const url = publicUrl ?? origin;
       return { status: 200, body: { ...localDiscovery, url, audience: url } };
     }
-    const caller = await authenticate(headers);
+    let caller: BoardCaller | undefined;
+    try {
+      caller = await authenticate(headers);
+    } catch (error) {
+      const failed = record(error);
+      if (failed?.status === 400 && record(failed.body))
+        return failed as unknown as BoardHttpResponse;
+      throw error;
+    }
     signal.throwIfAborted();
     if (!caller) return unauthorized;
     if (method === "GET" && path === "/me")
