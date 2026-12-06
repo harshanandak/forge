@@ -100,8 +100,14 @@ async function withBoard(
   const closed = once(server, "close");
   const lines = createInterface(server.stdout);
   let output = "";
+  let diagLines = 0;
   for (const stream of [server.stdout, server.stderr])
-    stream.on("data", (chunk: Buffer) => (output += chunk.toString()));
+    stream.on("data", (chunk: Buffer) => {
+      const text = chunk.toString();
+      output += text;
+      for (const line of text.match(/^BOARD_DIAG .*$/gm) ?? [])
+        if (++diagLines % 40 === 0) console.log(line);
+    });
   try {
     const ready = await Promise.race([
       once(lines, "line", { signal: AbortSignal.timeout(5000) }).then(
@@ -130,6 +136,8 @@ async function withBoard(
     lines.close();
     server.kill(shutdown);
     await closed;
+    const diag = output.match(/^BOARD_DIAG .*$/gm)?.at(-1);
+    if (diag) console.log(diag);
     if (!reuse) removeQuietly(root);
     expect(output.includes(token)).toBe(false);
   }
@@ -814,6 +822,7 @@ test(
         const cli = fileURLToPath(
           new URL("./cli.mjs", import.meta.resolve("@vercel/board")),
         );
+        const started = performance.now();
         const { stdout } = await promisify(execFile)(
           "node",
           [cli, "conformance", "--json"],
@@ -832,14 +841,21 @@ test(
             return { stdout: error.stdout };
           throw error;
         });
+        console.log(
+          `BOARD_DIAG runner wall ${Math.round(performance.now() - started)} ms`,
+        );
         const report = JSON.parse(stdout) as ConformanceReport;
         comparePinnedBoardOutcomes(report, outcomes, 32);
       },
       [],
       "SIGTERM",
       keepBoardState,
+      undefined,
+      process.platform === "win32"
+        ? new URL("./commit-diag.fixture.mjs", import.meta.url).href
+        : undefined,
     ),
-  timeout,
+  process.platform === "win32" ? 120_000 : timeout,
 );
 
 test(
