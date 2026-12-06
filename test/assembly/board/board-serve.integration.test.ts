@@ -233,7 +233,6 @@ test(
           "GET",
           "not_implemented",
           [
-            "/actors",
             "/threads",
             "/messages/example/sync",
             "/links",
@@ -1172,7 +1171,6 @@ test(
         await wire(origin, "/me", {
           ...headers,
           "x-board-profile": "other",
-          "x-board-can": "all",
           "x-forwarded-user": "owner",
         }),
       ).toMatchObject({
