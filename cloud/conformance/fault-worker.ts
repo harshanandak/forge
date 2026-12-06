@@ -32,6 +32,8 @@ import { PROJECT_NAME, isProjectName } from "../src/project-name.ts";
 const worker = createWorker();
 const raw = new RegExp(`^/p/${PROJECT_NAME}/(claim|renew|release|holder)$`);
 const selector = "x-conformance-project";
+const v3Selector = "x-conformance-v3";
+const v3Selected = "1";
 
 export default {
   fetch(request: Request, env: Parameters<typeof worker.fetch>[1]) {
@@ -40,6 +42,10 @@ export default {
     if (!isProjectName(project)) return new Response(null, { status: 400 });
     const headers = new Headers(request.headers);
     headers.delete(selector);
+    if (headers.get(v3Selector) === v3Selected)
+      return env.PROJECTS.get(env.PROJECTS.idFromName(project)).fetch(
+        new Request(request, { headers }),
+      );
     const selected = raw.test(new URL(request.url).pathname)
       ? { ...env, FORGE_CLOUD_PROJECT: project }
       : env;
@@ -203,6 +209,11 @@ export class Project extends Shipped {
   readonly #boot: { sql: number; kv: number; reads: number; kvGets: number };
   readonly #seed: (records: number) => void;
   readonly #cold: () => Shipped;
+  readonly #wrapped: DurableState;
+  readonly #ctxId: DurableState["id"];
+  readonly #outerEnv: unknown;
+  readonly #browser: ConstructorParameters<typeof Shipped>[2];
+  #v3: Shipped | undefined;
   readonly #pairs = new Map<string, Pair>();
   readonly #converging = new Map<string, { seen: number; gate: Gate }>();
 
@@ -272,8 +283,13 @@ export class Project extends Shipped {
         },
       },
     };
-    super(state, env, { upstream: clerk(env), redemption });
+    const browser = { upstream: clerk(env), redemption };
+    super(state, env, browser);
     this.#cold = () => new Deployed(state, env);
+    this.#wrapped = state;
+    this.#ctxId = ctx.id;
+    this.#outerEnv = env;
+    this.#browser = browser;
     this.#boot = boot;
     this.#seed = (records) => {
       const owner = new StateOwner(durableStore(state.storage), {
@@ -329,6 +345,14 @@ export class Project extends Shipped {
       : barrierTimeout(`fewer than ${count} requests reached "${key}"`);
   }
 
+  #v3Project(): Shipped {
+    const sibling: DurableState =
+      this.#ctxId === undefined
+        ? { storage: this.#wrapped.storage, testV3: true }
+        : { storage: this.#wrapped.storage, testV3: true, id: this.#ctxId };
+    return (this.#v3 ??= new Shipped(sibling, this.#outerEnv, this.#browser));
+  }
+
   override fetch(request: Request): Promise<Response> {
     const kind = request.headers.get("x-cloud-fault");
     const fault: Fault = {
@@ -375,11 +399,20 @@ export class Project extends Shipped {
       }
       const unmet =
         (await this.#rendezvous(request)) ?? (await this.#converge(request));
+      const v3 = request.headers.get(v3Selector);
+      if (v3 !== null) {
+        const headers = new Headers(request.headers);
+        headers.delete(v3Selector);
+        request = new Request(request, { headers });
+      }
+      const target = v3 === v3Selected ? this.#v3Project() : undefined;
       const response =
         unmet ??
         (await (request.headers.has("x-cloud-cold")
           ? this.#cold().fetch(request)
-          : super.fetch(request)));
+          : target === undefined
+            ? super.fetch(request)
+            : target.fetch(request)));
       const headers = new Headers(response.headers);
       headers.set("x-cloud-sql-writes", String(fault.sql));
       headers.set("x-cloud-kv-writes", String(fault.kv));
