@@ -69,3 +69,67 @@ test("Board requests reuse one store connection until a request fails, then reop
     rmSync(root, { recursive: true, force: true });
   }
 }, 30_000);
+
+test("Board read requests pin read-only connections, never the pinned writer", async () => {
+  const root = mkdtempSync(join(tmpdir(), "forge-board-readers-"));
+  try {
+    const base = createSqliteStore(tmpdir());
+    const modes: string[] = [];
+    const counting = (kind: string): StorePort => ({
+      open: (options) => {
+        modes.push(`${kind}:${options.readOnly ? "read" : "write"}`);
+        return base.open(options);
+      },
+    });
+    const writerDevice = new LocalState(":memory:", counting("writer-device"));
+    const writerProject = new LocalState(
+      ":memory:",
+      counting("writer-project"),
+    );
+    const readerDevice = new LocalState(":memory:", counting("reader-device"));
+    const readerProject = new LocalState(
+      ":memory:",
+      counting("reader-project"),
+    );
+    try {
+      const store = boardStore(
+        {
+          root,
+          stateRoot: root,
+          deviceState: writerDevice,
+          projectState: writerProject,
+          requestId: "board-readers",
+        },
+        { deviceState: readerDevice, projectState: readerProject },
+      );
+      const actor = { kind: "agent", id: "readers" } as const;
+      const run = (write: boolean) =>
+        store(write, actor, new AbortController().signal, (state) =>
+          state?.get("missing"),
+        );
+      await run(true);
+      const afterWrite = [...modes];
+      expect(afterWrite).toContain("writer-project:write");
+      await run(false);
+      await run(false);
+      expect(modes.slice(0, afterWrite.length)).toEqual(afterWrite);
+      expect(
+        modes
+          .slice(afterWrite.length)
+          .every(
+            (mode) => mode.startsWith("reader-") && mode.endsWith(":read"),
+          ),
+      ).toBe(true);
+    } finally {
+      for (const state of [
+        readerProject,
+        readerDevice,
+        writerProject,
+        writerDevice,
+      ])
+        await state.close();
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 30_000);

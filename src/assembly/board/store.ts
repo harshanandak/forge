@@ -27,9 +27,15 @@ function isDeletable(
   return typeof (state as Partial<DeletableStateClient>).delete === "function";
 }
 
-export function boardStore(options: BoardLevels): BoardStore {
+type BoardReaders = Pick<BoardLevels, "projectState" | "deviceState">;
+
+export function boardStore(
+  writers: BoardLevels,
+  readers?: BoardReaders,
+): BoardStore {
   return async (write, actor, signal, run) => {
     signal.throwIfAborted();
+    const options = write || !readers ? writers : { ...writers, ...readers };
     const scope = openLevels({
       ...options,
       namespace,
