@@ -74,7 +74,7 @@ const unsupported = boardError(501, "not_supported", "Unsupported filter.");
 const overloaded = boardError(503, "unavailable", "Event waiters are full.");
 function parseEventsQuery(
   query: URLSearchParams,
-): EventsFilter | typeof invalid | typeof invalidCursor | typeof unsupported {
+): EventsFilter | typeof invalid {
   if ([...query.keys()].some((key) => !queryNames.has(key))) return invalid;
   for (const key of queryNames)
     if (key !== "label" && query.getAll(key).length > 1) return invalid;

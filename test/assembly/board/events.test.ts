@@ -194,7 +194,9 @@ test(
     const { state, read } = await setup();
     const gates = Array.from({ length: 64 }, () => new AbortController());
     try {
-      const pending = gates.map((gate) => read("wait=10", gate.signal));
+      const pending = gates.map((gate) =>
+        Promise.resolve(read("wait=10", gate.signal)),
+      );
       await new Promise((resolve) => setTimeout(resolve, 100));
       expect(await read("wait=10")).toMatchObject({
         status: 503,
@@ -255,7 +257,7 @@ test(
     try {
       let revoked = false;
       const routes = boardRoutes(
-        async () => (revoked ? undefined : caller),
+        () => Promise.resolve(revoked ? undefined : caller),
         undefined,
         eventRoutes(store),
       );
