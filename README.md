@@ -1,6 +1,6 @@
 # Forge
 
-Local-first work ledger and deep memory layer for coding agents (claims, check receipts, merge gates, and a self-hostable Vercel Board-compatible backend).
+Local-first work ledger and deep memory layer for coding agents (claims, check receipts, merge gates, and a self-hostable Vercel Board backend: @vercel/board 0.64.0 core 30/30, paging 2/2, 33/94 rows overall; see [docs/reference/board.md](https://github.com/harshanandak/forge/blob/main/docs/reference/board.md)).
 
 ## Install
 
