@@ -122,6 +122,16 @@ test("PR and merge group classify their own diff while merge groups keep full sc
     comment_guard: true,
     ...allSubsystems,
   });
+  expect(
+    classifyChange({ ...diff, EVENT: "merge_group" }, () => [
+      "hub/src/main.ts",
+    ]),
+  ).toMatchObject(allSubsystems);
+  expect(
+    classifyChange({ ...diff, EVENT: "pull_request" }, () => [
+      "hub/src/main.ts",
+    ]),
+  ).toMatchObject(hubOnly);
 }, 1_000);
 
 test("push and schedule select all jobs without reading a diff", () => {
