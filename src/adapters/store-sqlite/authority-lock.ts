@@ -18,6 +18,7 @@ export interface AuthorityLock {
 interface Hooks {
   readonly scope?: "device-trust";
   readonly busyTimeout?: number;
+  readonly retain?: boolean;
   readonly step?: (
     name: "create" | "pin" | "begin" | "rollback" | "close" | "unpin",
   ) => void;
@@ -276,7 +277,7 @@ export async function openAuthorityLock(
             const release = shared.rollback;
             delete shared.rollback;
             release?.();
-            if (!shared.refs) shared.close?.();
+            if (!shared.refs && !hooks.retain) shared.close?.();
           },
           { verify },
         );
@@ -299,7 +300,8 @@ export async function openAuthorityLock(
       close() {
         if (closed) return;
         closed = true;
-        if (--shared.refs === 0 && !shared.depth) shared.close?.();
+        if (--shared.refs === 0 && !shared.depth && !hooks.retain)
+          shared.close?.();
       },
     };
   } catch (error) {

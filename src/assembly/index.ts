@@ -436,9 +436,9 @@ async function assemble(
     tracker ?? (() => refuseUnsupportedProjectWrite(root, home, stateRoot));
   const missingStore = (path: string) =>
     boundMissingStoreRemedy(root, home, path, stateRoot);
-  const openProjectAuthority = () =>
-    openAuthorityLock(projectAuthorityRoots(root, stateRoot).shared);
-  const createProjectState = (device: LocalState) =>
+  const openProjectAuthority = (options?: { retain: true }) =>
+    openAuthorityLock(projectAuthorityRoots(root, stateRoot).shared, options);
+  const createProjectState = (device: LocalState, retain = false) =>
     new LocalState(
       join(stateRoot, ".forge", "state.sqlite"),
       undefined,
@@ -451,7 +451,7 @@ async function assemble(
         tracker?.(owner);
         verifyProjectOwner(owner, manifestRoot);
       },
-      openProjectAuthority,
+      () => openProjectAuthority(retain ? { retain: true } : undefined),
     );
   const projectState = createProjectState(deviceState);
   let trustActor: Actor | undefined;
@@ -2576,7 +2576,7 @@ async function assemble(
               stateRoot,
               manifestRoot,
               deviceState: device,
-              projectState: createProjectState(device),
+              projectState: createProjectState(device, true),
               checking: beforeProjectWrite,
               beforeRegistration: beforeProjectWrite,
               requestId: request.requestId,

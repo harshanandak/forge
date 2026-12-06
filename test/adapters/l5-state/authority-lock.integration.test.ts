@@ -184,6 +184,59 @@ test("pathname replacement is refused by every wrapper in the process", async ()
   });
 });
 
+test("retained idle authority reuses its pin and still admits a peer writer", async () => {
+  await authorityFixture(async (root) => {
+    const retained: string[] = [];
+    const first = await openLock(root, {
+      retain: true,
+      step: (step) => retained.push(step),
+    });
+    first.enter(() => {})();
+    first.close();
+    expect(retained).toContain("pin");
+    expect(retained).not.toContain("unpin");
+    const reused: string[] = [];
+    const second = await openLock(root, {
+      retain: true,
+      step: (step) => reused.push(step),
+    });
+    try {
+      second.enter(() => {})();
+      expect(reused).not.toContain("pin");
+      expect(probe(root)).toBe("held");
+      second.enter(() => {})();
+    } finally {
+      second.close();
+    }
+    const release = await openLock(root);
+    release.close();
+  });
+}, 15_000);
+
+test("retained idle authority refuses a replaced lock file", async () => {
+  await authorityFixture(async (root, path) => {
+    const first = await openLock(root, { retain: true });
+    first.enter(() => {})();
+    first.close();
+    if (process.platform === "win32") {
+      try {
+        expect(() => renameSync(path, path + ".old")).toThrow(
+          expect.objectContaining({ code: "EBUSY" }),
+        );
+      } finally {
+        const release = await openLock(root);
+        release.close();
+      }
+      return;
+    }
+    renameSync(path, path + ".old");
+    writeFileSync(path, "");
+    await expect(openLock(root, { retain: true })).rejects.toMatchObject({
+      error: { retry: "never" },
+    });
+  });
+}, 15_000);
+
 test("thenable check rolls back and the async tripwire reports a crossing", async () => {
   await authorityFixture(async (root) => {
     let crossed = 0;
