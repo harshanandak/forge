@@ -3,7 +3,6 @@ import type {
   BoardHttpListener,
   BoardHttpResponse,
 } from "../../ports/board-http.ts";
-import { record } from "../../surface/dispatch.ts";
 import { authorityRequired, boardError } from "./errors.ts";
 
 export type BoardPrincipal = `forge:${"person" | "agent"}:${string}`;
@@ -82,6 +81,14 @@ const localDiscovery = {
   project_id: null,
   sync: [],
 };
+export class BoardRefusal extends Error {
+  readonly response: BoardHttpResponse;
+  constructor(response: BoardHttpResponse) {
+    super("Board request refused.");
+    this.response = response;
+  }
+}
+
 export const unauthorized: BoardHttpResponse = {
   status: 401,
   body: { error: { code: "unauthorized", message: "Token required." } },
@@ -102,9 +109,7 @@ export function boardRoutes(
     try {
       caller = await authenticate(headers);
     } catch (error) {
-      const failed = record(error);
-      if (failed?.status === 400 && record(failed.body))
-        return failed as unknown as BoardHttpResponse;
+      if (error instanceof BoardRefusal) return error.response;
       throw error;
     }
     signal.throwIfAborted();

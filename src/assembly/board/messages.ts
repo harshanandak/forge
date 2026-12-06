@@ -418,7 +418,7 @@ function parseMutation(body: Uint8Array, allowed: ReadonlySet<string>) {
       revision <= 0)
   )
     return;
-  return { revision: revision as number | undefined, text };
+  return { revision, text };
 }
 
 function ownTarget(
