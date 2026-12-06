@@ -1567,10 +1567,12 @@ function apply(
   writes: readonly SlotWrite[],
 ) {
   for (const [collection, key, slot] of writes) {
+    const replaced = collection === "outcome" && image.entries.outcome.has(key);
     if (slot === undefined) image.entries[collection].delete(key);
     else image.entries[collection].set(key, slot);
     if (collection === "outcome" && image.touched) {
-      if (slot === undefined || !("value" in slot)) delete image.touched;
+      if (replaced || slot === undefined || !("value" in slot))
+        delete image.touched;
       else
         noteTouch(
           image.touched,
