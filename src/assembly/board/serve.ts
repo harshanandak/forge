@@ -156,6 +156,7 @@ export async function serveBoard(
   inputSchema: JsonSchema,
   timeoutMs: number,
   store: BoardStore,
+  cleanup?: () => Promise<void>,
 ): Promise<ResultEnvelope> {
   const invalid = (message: string) => failure("INPUT_INVALID", message);
   if (request.dryRun || validateWithSchema(inputSchema, request.input).length)
@@ -210,6 +211,26 @@ export async function serveBoard(
     );
   const startup = new AbortController();
   const timer = setTimeout(() => startup.abort(), timeoutMs);
+  function interrupt(): void {
+    shutdown("SIGINT");
+  }
+  function terminate(): void {
+    shutdown("SIGTERM");
+  }
+  function shutdown(received: NodeJS.Signals): void {
+    process.removeListener("SIGINT", interrupt);
+    process.removeListener("SIGTERM", terminate);
+    if (cleanup === undefined) return;
+    void cleanup()
+      .catch(() => undefined)
+      .finally(() => {
+        process.kill(process.pid, received);
+      });
+  }
+  if (cleanup !== undefined) {
+    process.once("SIGINT", interrupt);
+    process.once("SIGTERM", terminate);
+  }
   try {
     const { listenBoardHttp } =
       await import("../../adapters/board-http/index.ts");
@@ -239,6 +260,9 @@ export async function serveBoard(
     });
     return success(request.op, { origin });
   } catch (error) {
+    process.removeListener("SIGINT", interrupt);
+    process.removeListener("SIGTERM", terminate);
+    await cleanup?.().catch(() => undefined);
     if (startup.signal.aborted)
       return failure("INVOCATION_TIMEOUT", "Board listener startup timed out.");
     const code = record(error)?.code;

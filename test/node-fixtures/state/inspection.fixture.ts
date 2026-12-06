@@ -194,7 +194,7 @@ export async function inspectRecoveryStore(
     try {
       assert.deepEqual(
         { ...(statement.get() as object) },
-        { journal_mode: "delete" },
+        { journal_mode: "wal" },
       );
     } finally {
       statement.finalize?.();

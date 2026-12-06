@@ -7,6 +7,7 @@ import type {
 import type { Actor } from "../../generated/types.ts";
 import { record } from "../../surface/dispatch.ts";
 import { openLevels } from "../levels.ts";
+import type { LocalState } from "../state.ts";
 
 export type BoardStore = <T>(
   write: boolean,
@@ -43,7 +44,19 @@ export function boardStore(options: BoardLevels): BoardStore {
       const state = project?.state;
       if (state && !isDeletable(state))
         throw new Error("Board store cannot delete records.");
-      return await run(state);
+      const result = await run(state);
+      const candidates: readonly LocalState[] = [
+        options.projectState,
+        options.deviceState,
+      ];
+      for (const candidate of candidates) {
+        if (
+          candidate.current !== undefined ||
+          candidate.currentReader !== undefined
+        )
+          await candidate.open(false);
+      }
+      return result;
     } finally {
       await scope.close();
     }

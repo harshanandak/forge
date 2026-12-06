@@ -55,7 +55,7 @@ test("device trust inspection admits the committed store and guards the next app
       const writer = connect(path, false);
       try {
         writer.exec("BEGIN IMMEDIATE; PRAGMA application_id=2360");
-        expect(existsSync(path + "-journal")).toBe(true);
+        expect(existsSync(path + "-wal")).toBe(true);
         let committed = false;
         const commit = () => {
           if (committed) return;

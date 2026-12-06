@@ -281,7 +281,7 @@ export class StoreRestoringError extends Error {
 }
 
 export function applyDurability(raw: Binding, name: string): void {
-  raw.exec("PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;");
+  raw.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;");
   if (process.platform === "darwin") raw.exec("PRAGMA fullfsync=ON;");
   const values = ["journal_mode", "synchronous", "fullfsync"].map((pragma) => {
     const statement = raw.prepare(`PRAGMA ${pragma}`);
@@ -293,7 +293,7 @@ export function applyDurability(raw: Binding, name: string): void {
   });
   const journal = String(values[0]).toLowerCase();
   if (
-    journal !== (name === ":memory:" ? "memory" : "delete") ||
+    journal !== (name === ":memory:" ? "memory" : "wal") ||
     Number(values[1]) !== 2 ||
     (process.platform === "darwin" && Number(values[2]) !== 1)
   )
@@ -530,10 +530,12 @@ function inspectExisting(
   const inspectReadOnly = (): boolean => {
     try {
       const header = Buffer.alloc(100);
+      const read = readSync(pinned, header, 0, header.length, 0);
+      const rollbackJournal = header[18] === 1 && header[19] === 1;
+      const writeAheadLog = header[18] === 2 && header[19] === 2;
       if (
-        readSync(pinned, header, 0, header.length, 0) !== header.length ||
-        header[18] !== 1 ||
-        header[19] !== 1 ||
+        read !== header.length ||
+        (!rollbackJournal && !writeAheadLog) ||
         sidecars.some((suffix) =>
           lstatSync(path + suffix, { throwIfNoEntry: false }),
         )
@@ -1026,6 +1028,8 @@ export function createSqliteStore(
               check(wrap(candidate));
               candidate.close();
               candidate = undefined;
+              removeDurable(candidatePath + "-wal", { force: true }, hooks.fs);
+              removeDurable(candidatePath + "-shm", { force: true }, hooks.fs);
               syncFile(candidatePath);
               const approvedCandidate = inspectRecoveryFile(candidatePath);
               step("prepared");

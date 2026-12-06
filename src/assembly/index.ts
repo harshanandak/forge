@@ -160,7 +160,7 @@ import {
   refuseUnsupportedProjectWrite,
   selectCloud,
 } from "./cloud-authority.ts";
-import { LocalState } from "./state.ts";
+import { LocalState, StateUnavailable } from "./state.ts";
 import {
   ApprovalRequired,
   ATTENDED_CODE_LIFETIME_MS,
@@ -2571,18 +2571,39 @@ async function assemble(
               { now: Date.now },
             );
             const device = LocalState.deviceRecords(deviceRoot);
+            const projectState = createProjectState(device);
+            const projectPath = join(stateRoot, ".forge", "state.sqlite");
             const store = boardStore({
               root,
               stateRoot,
               manifestRoot,
               deviceState: device,
-              projectState: createProjectState(device),
+              projectState,
               checking: beforeProjectWrite,
               beforeRegistration: beforeProjectWrite,
+              verifyOwner: (owner) => {
+                if (owner !== undefined && !existsSync(projectPath))
+                  throw new StateUnavailable({
+                    kind: "unavailable",
+                    reason: `Project ${stateRoot}: ${missingStore(projectPath) ?? `Missing Forge store at ${projectPath}. Fix: restore it from a backup, or run forge store reinit to start a new empty store.`}`,
+                    remedy:
+                      "Restore the project store before serving Board requests",
+                  });
+              },
               requestId: request.requestId,
             });
             const schema = target.inputSchema;
-            return serveBoard(root, request, schema, timeoutMs, store);
+            return serveBoard(
+              root,
+              request,
+              schema,
+              timeoutMs,
+              store,
+              async () => {
+                await projectState.close();
+                await device.close();
+              },
+            );
           }
           refuse(
             "UNAVAILABLE",
