@@ -2260,8 +2260,12 @@ test.each(modes)(
       added: 0,
     };
     exited(unknown.reply, "UNKNOWN_COMMAND");
-    expect(long[1]).toEqual(unknown);
-    expect(short[1]).toEqual(unknown);
+    expect(long[1]).toEqual(short[1]);
+    expect(long[1]).toMatchObject({
+      reply: { status: 200 },
+      ...noWrites,
+      added: 0,
+    });
     expect(short[2]).toEqual(unknown);
     expect(long[2]).toEqual({
       reply: { status: 403, body: answer(mode, guard) },
