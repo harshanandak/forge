@@ -111,6 +111,50 @@ test(
 );
 
 test(
+  "a deleted message is gone from the feed, read after or as the newest",
+  async () => {
+    const { state, store, caller, post, read } = await setup();
+    try {
+      expect(
+        (await post({ channel: "ops", text: "secret", labels: { k: "v" } }))
+          .status,
+      ).toBe(201);
+      const deleted = await messageRoutes(store)
+        .find(
+          (entry) =>
+            entry.method === "POST" && entry.path.test("/messages/1/delete"),
+        )!
+        .handle(
+          {
+            path: "/messages/1/delete",
+            query: new URLSearchParams(),
+            body: new TextEncoder().encode("{}"),
+            signal: new AbortController().signal,
+          },
+          caller,
+        );
+      expect(deleted.status).toBe(200);
+      for (const query of ["channel=ops&after=0", "channel=ops&last=1"]) {
+        const [event] = pageOf(await read(query)).events;
+        expect(messageOf(event)).toMatchObject({
+          id: "1",
+          text: "",
+          labels: {},
+          deleted: true,
+        });
+        expect(event!.payload).toMatchObject({ text: "", labels: {} });
+      }
+      expect(pageOf(await read("channel=ops&after=0&label=k")).events).toEqual(
+        [],
+      );
+    } finally {
+      await state.close();
+    }
+  },
+  timeout,
+);
+
+test(
   "reads the newest events oldest first and continues after them",
   async () => {
     const { state, post, read } = await setup();
