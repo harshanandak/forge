@@ -24,16 +24,20 @@ blocks:
 ```
 
 ```sh
+export FORGE_BOARD_TOKEN=<bearer>
 forge board serve --port 0 --token-env FORGE_BOARD_TOKEN
 ```
 
-| Flag           | Default             | What it does                                                                                                                         |
-| -------------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| `--port`       | `0`                 | TCP port; `0` selects an available port. Range 0-65535.                                                                              |
-| `--bind`       | `127.0.0.1`         | Listener address. Must be an IP literal.                                                                                             |
-| `--token-env`  | `FORGE_BOARD_TOKEN` | Name of the environment variable holding the bootstrap bearer.                                                                       |
-| `--public-url` | —                   | Plain HTTP or HTTPS base URL without user, password, query or fragment. Fixes the discovery `url`/`audience` and the allowed `Host`. |
-| `--allow-host` | —                   | JSON array of accepted `Host` values. Requires `--public-url`.                                                                       |
+The command exits with `INPUT_INVALID` when the variable is unset or does
+not hold a valid bearer.
+
+| Flag           | Default             | What it does                                                                                                                                      |
+| -------------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--port`       | `0`                 | TCP port; `0` selects an available port. Range 0-65535.                                                                                           |
+| `--bind`       | `127.0.0.1`         | Listener address. Must be an IP literal.                                                                                                          |
+| `--token-env`  | `FORGE_BOARD_TOKEN` | Name of the environment variable holding the bootstrap bearer.                                                                                    |
+| `--public-url` | —                   | Plain HTTP or HTTPS base URL without user, password, query or fragment. Fixes the discovery `url`/`audience`; it does not add an accepted `Host`. |
+| `--allow-host` | —                   | JSON array of accepted `Host` values, replacing the default of the listener's own `Host`. Requires `--public-url`.                                |
 
 Loopback binds (an address starting with `127.`, or `::1`) need no public
 URL. A non-loopback bind requires an HTTPS `--public-url` whose host is
@@ -46,9 +50,10 @@ no local state in that case.
 
 Every request except `GET /` needs `Authorization: Bearer <token>`. The
 bearer is read from the environment variable named by `--token-env` and
-compared in constant time. It must match the bearer shape and stay within
-1024 characters; on a non-loopback bind it needs at least 32 characters
-before trailing padding. A missing or wrong bearer is `401 unauthorized`,
+compared in constant time. It may hold letters, digits, `.`, `_`, `~`,
+`+`, `/` and `-`, followed by optional `=` padding, and stay within 1024
+characters; on a non-loopback bind it needs at least 32 characters before
+the padding. A missing or wrong bearer is `401 unauthorized`,
 answered after the Host, Origin and header-count refusals, before the body
 is read and before deferred, forbidden and unknown routes are considered.
 
@@ -61,8 +66,9 @@ Two headers narrow or extend the caller without changing the bearer:
 
 - `x-board-can` intersects the caller's permissions per channel pattern,
   so a caller can only narrow itself. An empty, malformed or over-long
-  (past 4000 characters) value is `400 invalid_scope`. The retired
-  `x-board-scope` header is always `400 invalid_scope`.
+  (past 4000 characters) value is `400 invalid_scope`. An
+  authenticated request carrying the retired `x-board-scope` header is
+  `400 invalid_scope`.
 - `x-board-profile` runs the request as `principal+profile`: the name
   starts with a letter and holds up to 32 letters, digits and hyphens,
   with an optional `avatar="url"` segment (HTTPS, or HTTP on `localhost` or `127.0.0.1`).
@@ -93,7 +99,9 @@ returns the caller identity.
 | `GET`  | `/events`                 | Event feed; see below.                                                                                                                                                                    |
 
 Anything else the server will never implement answers `501` with the
-reference error code, so runners skip the matching suites:
+reference error code. The runner skips most rows that reach these
+refusals; some grants, schemas, watchers and sync rows count them as
+failures (see [Measured compatibility](#measured-compatibility)):
 
 | Code              | GET routes                                                                                                                                                                     | POST routes                                                                                                                                                              |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -129,7 +137,10 @@ Unknown paths and wrong methods are `404 not_found`. `POST
 - `GET /events` is JSON long-poll, not server-sent events. It takes
   `channel`, repeated `label`, `after`, `wait` (seconds, up to 300 but
   capped at 25 per wait) and `all`, or a lone `last` (1-100) for the
-  newest matching events. At most 64 waiters hold a poll open; the 65th
+  newest matching events. `last` looks only at the newest 1000 stored
+  events: an older match is not returned, and a request with none in that
+  window gets an empty list with the head cursor; read older events with
+  `after`. At most 64 waiters hold a poll open; the 65th
   gets `503 unavailable`.
 
 ## Measured compatibility
@@ -166,6 +177,6 @@ and re-pins `conformance-outcomes.json` against the new runner.
 ## Channel paths
 
 Channel segments use lowercase letters, digits, `_` and `-`, separated by
-slashes. Prior canonical paths up to 2048 characters are accepted as a
+slashes, and each segment starts with a lowercase letter or digit. Prior canonical paths up to 2048 characters are accepted as a
 compatibility extension (`maxChannelPath` in `src/assembly/board/store.ts`);
 the `after` cursor limits are unchanged.
