@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { setDefaultTimeout, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import {
-  mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
@@ -12,7 +11,6 @@ import {
 import { tmpdir } from "node:os";
 import { join, posix } from "node:path";
 import { parse } from "yaml";
-import { repoRoot } from "./lib/repo.ts";
 
 setDefaultTimeout(1_000);
 
@@ -279,15 +277,8 @@ test("Changes preserves the diff, outputs and setup steps", () => {
 }, 1_000);
 
 const select = jobs.changes?.steps.find((step) => step.id === "main-jobs");
-function mainJobPathspecs(): string[] {
-  const pathspecs = select?.run?.match(
-    /paths=\$\(git diff --name-only HEAD\^1 HEAD -- ([\s\S]*?)\)\n/,
-  );
-  assert.ok(pathspecs);
-  return pathspecs[1]!.replace(/['\\]/g, "").trim().split(/\s+/);
-}
 
-test("main jobs can be selected on a ready PR by label or tested paths", () => {
+test("main jobs are selected on a ready PR only by label", () => {
   assert.equal(
     select?.if,
     "github.event_name == 'pull_request' && !github.event.pull_request.draft",
@@ -296,35 +287,13 @@ test("main jobs can be selected on a ready PR by label or tested paths", () => {
     select?.env?.LABELED,
     "${{ contains(github.event.pull_request.labels.*.name, 'ci:main-jobs') }}",
   );
-  assert.deepEqual(mainJobPathspecs(), [
-    ".github/workflows/ci.yml",
-    ".github/actions",
-    "tools",
-    "test/node-fixtures",
-    "test/tools/pack-smoke",
-    ":(glob)**/packed.integration.test.ts",
-    ":(glob)test/**/*.integration.test.ts",
-    ":(glob)hub/test/**/*.integration.test.ts",
-    "package.json",
-    "bun.lock",
-    "bunfig.toml",
-    ":(glob)tsconfig*.json",
-    "hub/tsconfig.json",
-  ]);
+  assert.match(select?.run ?? "", /LABELED/);
+  assert.doesNotMatch(select?.run ?? "", /git diff/);
   assert.equal(
     gateStep.env?.MAIN_JOBS,
     "${{ needs.changes.outputs.main_jobs }}",
   );
 }, 1_000);
-
-function git(cwd: string, ...args: string[]): string {
-  return execFileSync("git", args, {
-    cwd,
-    encoding: "utf8",
-    timeout: 5_000,
-    windowsHide: true,
-  });
-}
 
 function assertScriptPathsSelected(
   scripts: Record<string, string>,
@@ -346,13 +315,16 @@ function assertScriptPathsSelected(
   assert.equal(uncovered.length, 0, uncovered.join("\n"));
 }
 
-test("main job paths cover tracked files referenced by all root scripts", () => {
-  const tracked = new Set(git(repoRoot, "ls-files", "-z").split("\0"));
-  const selected = new Set(
-    git(repoRoot, "ls-files", "-z", "--", ...mainJobPathspecs()).split("\0"),
+test("main jobs run on push and schedule without a label", () => {
+  assert.match(
+    jobs.changes?.outputs?.main_jobs ?? "",
+    /github\.event_name == 'push'/,
   );
-  assertScriptPathsSelected(packageJson.scripts, tracked, selected);
-}, 10_000);
+  assert.match(
+    jobs.changes?.outputs?.main_jobs ?? "",
+    /github\.event_name == 'schedule'/,
+  );
+}, 1_000);
 
 test("script path coverage rejects an uncovered path and an untracked quoted import", () => {
   const scripts = {
@@ -367,37 +339,26 @@ test("script path coverage rejects an uncovered path and an untracked quoted imp
   );
 });
 
-test("an unlabeled PR selects main jobs for a build tool change but skips them for docs", () => {
+test("an unlabeled PR never selects main jobs while a labelled PR always does", () => {
   const run = select?.run;
   assert.ok(run);
   const cwd = mkdtempSync(join(tmpdir(), "forge-main-jobs-"));
   const output = join(cwd, "output");
-  const commit = (...args: string[]) =>
-    git(cwd, "commit", "-qm", "fixture", ...args);
   const shellArgs = ["--noprofile", "--norc", "-eo", "pipefail", "-c", run];
   try {
-    git(cwd, "init", "-q");
-    git(cwd, "config", "user.name", "Fixture");
-    git(cwd, "config", "user.email", "fixture@example.com");
-    commit("--allow-empty");
-    mkdirSync(join(cwd, "docs"));
-    mkdirSync(join(cwd, "tools"));
-    for (const [path, expected] of [
-      ["docs/guide.md", ""],
-      ["tools/bundle-yaml.ts", "selected=true\n"],
-      ["tools/git-executable.ts", "selected=true\n"],
-    ] as const) {
-      writeFileSync(join(cwd, path), "fixture\n");
-      git(cwd, "add", "--", path);
-      commit();
+    for (const labeled of ["false", "true"]) {
       writeFileSync(output, "");
       execFileSync("bash", shellArgs, {
         cwd,
-        env: { ...process.env, LABELED: "false", GITHUB_OUTPUT: output },
+        env: { ...process.env, LABELED: labeled, GITHUB_OUTPUT: output },
         timeout: 5_000,
         windowsHide: true,
       });
-      assert.equal(readFileSync(output, "utf8"), expected, path);
+      assert.equal(
+        readFileSync(output, "utf8"),
+        labeled === "true" ? "selected=true\n" : "",
+        `LABELED=${labeled}`,
+      );
     }
   } finally {
     rmSync(cwd, { recursive: true, force: true });
@@ -688,7 +649,7 @@ test("Heavy jobs wait for Changes and skip Quick", () => {
     speed: fullScope,
     "comment-guard": "needs.changes.outputs.comment_guard == 'true'",
     "hub-windows-acl": "needs.changes.outputs.windows_acl == 'true'",
-    verify: fullScope,
+    verify: `github.event_name != 'pull_request' && ${fullScope}`,
     "verify-pr": `github.event_name == 'pull_request' && ${fullScope}`,
     "verify-windows": `${fullScope} && needs.changes.outputs.windows == 'true'`,
   })) {
@@ -852,7 +813,7 @@ const fixture = {
   STARTED: "",
 };
 const docs = "CHANGES PR_TITLE STRUCTURE STATIC";
-const ready = `${docs} PACK SPEED VERIFY VERIFY_PR`;
+const ready = `${docs} PACK SPEED VERIFY_PR`;
 const draft = { DRAFT: "true", TIER: "quick" };
 const windows = { WINDOWS_CHANGED: "true" };
 const acl = { ...windows, ACL_CHANGED: "true" };
