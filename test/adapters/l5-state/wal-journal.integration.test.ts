@@ -13,6 +13,7 @@ for (const runtime of [process.execPath, Bun.which("node")!]) {
     "reader-close",
     "out-of-band:closed",
     "out-of-band:retained",
+    "out-of-band-open:retained",
     "restore",
   ]) {
     test(`integration: WAL store ${mode} (${runtime})`, () => {

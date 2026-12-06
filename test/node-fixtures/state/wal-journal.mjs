@@ -115,6 +115,32 @@ try {
     assert.throws(() => reader.value.run("INSERT INTO entries VALUES ('x')"));
     await reader.close();
     assert.deepEqual(sidecars(), []);
+  } else if (mode === "out-of-band-open:retained") {
+    const image = await snapshot();
+    let held;
+    const target = await seed({
+      step(step) {
+        if (step === "retained") {
+          held = new Database(path);
+          held.exec("INSERT INTO entries VALUES ('out-of-band')");
+        }
+      },
+    });
+    try {
+      assert.throws(
+        () =>
+          target.value.restoreImage(
+            image,
+            () => {},
+            () => {},
+            () => {},
+          ),
+        /changed after final approval/,
+      );
+      assert.deepEqual(rows(target.value), ["live", "out-of-band"]);
+    } finally {
+      held?.close();
+    }
   } else if (mode.startsWith("out-of-band:")) {
     const boundary = mode.split(":")[1];
     const image = await snapshot();

@@ -805,8 +805,7 @@ export function createSqliteStore(
         }
         const walReader =
           options.readOnly && pinned !== undefined && walHeader(pinned);
-        binding = connect(path, options.readOnly && !walReader);
-        if (walReader) binding.exec("PRAGMA query_only=ON");
+        binding = connect(path, options.readOnly);
         hooks.step?.("connected");
         let identity =
           pinned === undefined
@@ -873,6 +872,27 @@ export function createSqliteStore(
         };
         let closed = false;
         let active = false;
+        const releaseWalReader = (): void => {
+          if (existsSync(fencePath)) return;
+          try {
+            const wal = lstatSync(`${path}-wal`, { throwIfNoEntry: false });
+            if (wal && wal.size !== 0) return;
+            const cleaner = connect(path, false);
+            try {
+              cleaner.exec("PRAGMA busy_timeout=0");
+              const statement = cleaner.prepare("PRAGMA schema_version");
+              try {
+                statement.get();
+              } finally {
+                statement.finalize?.();
+              }
+            } finally {
+              cleaner.close();
+            }
+          } catch {
+            return;
+          }
+        };
         const assertOpen = (): void => {
           if (closed) throw new Error("Store is closed");
           if (
@@ -1119,6 +1139,9 @@ export function createSqliteStore(
                 if (
                   current.dev !== identity?.dev ||
                   current.ino !== identity.ino ||
+                  ["-wal", "-shm", "-journal"].some((suffix) =>
+                    existsSync(`${path}${suffix}`),
+                  ) ||
                   changeMarker(path) !== approvedMarker
                 )
                   throw new Error(
@@ -1293,6 +1316,7 @@ export function createSqliteStore(
               if (!closed) {
                 db.close();
                 closed = true;
+                if (walReader) releaseWalReader();
                 if (memoryDirectory)
                   removeDurable(
                     memoryDirectory,
