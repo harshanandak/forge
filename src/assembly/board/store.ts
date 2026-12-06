@@ -1,6 +1,9 @@
 import { createHash } from "node:crypto";
 import { ForgeFailure } from "../../contract/failure.ts";
-import type { ExtendedStateClient } from "../../ports/state.ts";
+import type {
+  DeletableStateClient,
+  ExtendedStateClient,
+} from "../../ports/state.ts";
 import type { Actor } from "../../generated/types.ts";
 import { record } from "../../surface/dispatch.ts";
 import { openLevels } from "../levels.ts";
@@ -9,13 +12,19 @@ export type BoardStore = <T>(
   write: boolean,
   actor: Actor,
   signal: AbortSignal,
-  run: (owner: ExtendedStateClient | undefined) => T | Promise<T>,
+  run: (owner: DeletableStateClient | undefined) => T | Promise<T>,
 ) => Promise<T>;
 
 type BoardLevels = Omit<
   Parameters<typeof openLevels>[0],
   "namespace" | "servesProject" | "caller" | "actor" | "write" | "signal"
 >;
+
+function isDeletable(
+  state: ExtendedStateClient,
+): state is DeletableStateClient {
+  return typeof (state as Partial<DeletableStateClient>).delete === "function";
+}
 
 export function boardStore(options: BoardLevels): BoardStore {
   return async (write, actor, signal, run) => {
@@ -31,7 +40,10 @@ export function boardStore(options: BoardLevels): BoardStore {
     try {
       const project = await scope.levels.project();
       signal.throwIfAborted();
-      return await run(project?.state);
+      const state = project?.state;
+      if (state && !isDeletable(state))
+        throw new Error("Board store cannot delete records.");
+      return await run(state);
     } finally {
       await scope.close();
     }

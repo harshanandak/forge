@@ -3,6 +3,10 @@ import { messageRoutes } from "../../../src/assembly/board/messages.ts";
 import type { BoardCaller } from "../../../src/assembly/board/routes.ts";
 import type { BoardStore } from "../../../src/assembly/board/store.ts";
 import { threadRoutes } from "../../../src/assembly/board/threads.ts";
+import {
+  channelKey,
+  threadActivityPrefix,
+} from "../../../src/assembly/board/store.ts";
 import { LocalState } from "../../../src/assembly/state.ts";
 import type { Actor } from "../../../src/generated/types.ts";
 
@@ -182,6 +186,101 @@ test(
         status: 501,
         body: { error: { code: "not_supported" } },
       });
+  },
+  timeout,
+);
+
+test(
+  "a reply replaces its thread's activity row so hot threads keep listing bounded",
+  async () => {
+    const state = new LocalState(":memory:");
+    try {
+      const owner = await state.open(true);
+      const client = owner!.client("~builtin/board", actor as Actor);
+      const store: BoardStore = async (_write, _actor, _signal, run) =>
+        run(client);
+      const poster = caller(() => true);
+      await post(store, poster, { channel: "ops", text: "hot" });
+      await post(store, poster, { channel: "ops", text: "quiet" });
+      for (let n = 0; n < 300; n++)
+        expect(
+          (await post(store, poster, { re: "1", text: `reply ${n}` })).status,
+        ).toBe(201);
+      expect(client.count(threadActivityPrefix(channelKey("ops")))).toBe(2);
+      const ranges: unknown[] = [];
+      const counted = {
+        ...client,
+        listRange: (...args: Parameters<typeof client.listRange>) => {
+          ranges.push(args[0]);
+          return client.listRange(...args);
+        },
+      };
+      const viewing: BoardStore = async (_write, _actor, _signal, run) =>
+        run(counted);
+      expect(
+        await read(viewing, poster, "/threads?channel=ops&limit=2"),
+      ).toMatchObject({
+        status: 200,
+        body: {
+          threads: [
+            { message: { id: "2" }, replies: 0, last: null },
+            { message: { id: "1" }, replies: 300, last: { id: "302" } },
+          ],
+          older: null,
+        },
+      });
+      expect(ranges.length).toBeLessThanOrEqual(3);
+    } finally {
+      await state.close();
+    }
+  },
+  timeout,
+);
+
+test(
+  "a label read keeps the listed threads whose root or newest reply matches",
+  async () => {
+    const state = new LocalState(":memory:");
+    try {
+      const owner = await state.open(true);
+      const client = owner!.client("~builtin/board", actor as Actor);
+      const store: BoardStore = async (_write, _actor, _signal, run) =>
+        run(client);
+      const poster = caller(() => true);
+      const labels = { state: "open" };
+      await post(store, poster, { channel: "ops", text: "a", labels });
+      await post(store, poster, { channel: "ops", text: "b" });
+      await post(store, poster, { channel: "ops", text: "c" });
+      await post(store, poster, { re: "3", text: "c1", labels });
+      const ids = async (target: string) => {
+        const page = await read(store, poster, target);
+        expect(page.status).toBe(200);
+        const body = page.body as {
+          threads: { message: { id: string } }[];
+          scanned?: number;
+        };
+        return { ids: body.threads.map(({ message }) => message.id), body };
+      };
+      expect(await ids("/threads?channel=ops&label=state=open")).toMatchObject({
+        ids: ["1", "3"],
+        body: { scanned: 3 },
+      });
+      expect(
+        (await ids("/threads?channel=ops&label=state=closed|open")).ids,
+      ).toEqual(["1", "3"]);
+      expect(
+        (await ids("/threads?channel=ops&label=state=closed")).ids,
+      ).toEqual([]);
+      expect((await ids("/threads?channel=ops&label=state")).ids).toEqual([
+        "1",
+        "3",
+      ]);
+      expect(
+        (await ids("/threads?channel=ops&limit=1")).body,
+      ).not.toHaveProperty("scanned");
+    } finally {
+      await state.close();
+    }
   },
   timeout,
 );

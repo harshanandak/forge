@@ -3,10 +3,10 @@ import { record } from "../../surface/dispatch.ts";
 import { storeFailure } from "./channels.ts";
 import { boardError } from "./errors.ts";
 import {
-  getMessage,
   readIndexedMessage,
+  readThreadRoot,
   threadReplies,
-  type Message,
+  type ThreadMessage,
 } from "./messages.ts";
 import type { BoardCaller, BoardRoute } from "./routes.ts";
 import {
@@ -27,7 +27,11 @@ type ThreadQuery = {
   before: string | null;
   limit: number;
 };
-type ThreadPage = { message: Message; replies: number; last: Message | null };
+type ThreadPage = {
+  message: ThreadMessage;
+  replies: number;
+  last: ThreadMessage | null;
+};
 type LiveThread = { activity: string; page: ThreadPage };
 const invalid = boardError(400, "invalid_request", "Invalid threads request.");
 const invalidCursor = boardError(
@@ -85,7 +89,7 @@ function threadQuery(query: URLSearchParams) {
     limit: Number(limit ?? 50),
   };
 }
-function matchesLabels(message: Message, labels: readonly ThreadLabel[]) {
+function matchesLabels(message: ThreadMessage, labels: readonly ThreadLabel[]) {
   const current = record(message.labels ?? {});
   return labels.every(({ key, values }) => {
     const value = current?.[key];
@@ -95,7 +99,7 @@ function matchesLabels(message: Message, labels: readonly ThreadLabel[]) {
   });
 }
 function readRoot(owner: ExtendedStateClient, channel: string, root: string) {
-  const message = getMessage(owner, root);
+  const message = readThreadRoot(owner, root);
   const valid =
     message !== undefined && message.id === root && message.channel === channel;
   if (!valid) throw new Error("Invalid Board thread activity index.");
@@ -104,7 +108,6 @@ function readRoot(owner: ExtendedStateClient, channel: string, root: string) {
 function channelThreads(
   owner: ExtendedStateClient,
   channel: string,
-  labels: readonly ThreadLabel[],
   start: string,
   end: string,
   descending: boolean,
@@ -133,24 +136,7 @@ function channelThreads(
       const at = BigInt(activity).toString();
       if (owner.get(`head:${row.value}`)?.value !== at) continue;
       const message = readRoot(owner, channel, row.value);
-      let matched = labels.length === 0 || matchesLabels(message, labels);
       const replyPrefix = threadReplies(row.value);
-      if (!matched) {
-        const replyEnd = `${replyPrefix.slice(0, -1)};`;
-        for (let from = replyPrefix; !matched;) {
-          const replies = owner.listRange({ from, to: replyEnd, limit: 100 });
-          if (replies.length === 0) break;
-          for (const reply of replies) {
-            from = `${reply.key}\0`;
-            matched = matchesLabels(
-              readIndexedMessage(owner, replyPrefix, channel, reply),
-              labels,
-            );
-            if (matched) break;
-          }
-        }
-        if (!matched) continue;
-      }
       const replies = owner.count(replyPrefix);
       const last =
         replies === 0
@@ -225,7 +211,6 @@ function listThreads(
     for (const thread of channelThreads(
       owner!,
       channel,
-      query.labels,
       start,
       end,
       !forward,
@@ -237,15 +222,21 @@ function listThreads(
   const page = collected.slice(0, query.limit + (forward ? 0 : 1));
   const shown = forward ? page : page.slice(0, query.limit);
   const oldest = forward ? undefined : shown.at(-1);
-  const threads = (forward ? shown : shown.reverse()).map(
-    ({ page: thread }) => thread,
-  );
-  if (forward) return { status: 200, body: { threads, cursor } };
+  const threads = (forward ? shown : shown.reverse())
+    .map(({ page: thread }) => thread)
+    .filter(
+      ({ message, last }) =>
+        matchesLabels(message, query.labels) ||
+        (last !== null && matchesLabels(last, query.labels)),
+    );
+  const scanned = query.labels.length ? { scanned: shown.length } : {};
+  if (forward) return { status: 200, body: { threads, cursor, ...scanned } };
   return {
     status: 200,
     body: {
       threads,
       cursor,
+      ...scanned,
       older:
         page.length > query.limit && oldest
           ? `${oldest.activity}.${oldest.page.message.id}`

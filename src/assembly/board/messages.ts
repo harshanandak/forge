@@ -4,7 +4,10 @@ import {
   DEFAULT_PARSE_LIMITS,
   parseUntrustedJson,
 } from "../../contract/untrusted.ts";
-import type { ExtendedStateClient } from "../../ports/state.ts";
+import type {
+  DeletableStateClient,
+  ExtendedStateClient,
+} from "../../ports/state.ts";
 import { record } from "../../surface/dispatch.ts";
 import { storeFailure } from "./channels.ts";
 import { boardError } from "./errors.ts";
@@ -126,7 +129,12 @@ function newMessage(
     links: [],
   };
 }
-export type Message = ReturnType<typeof newMessage>;
+type Message = ReturnType<typeof newMessage>;
+export type ThreadMessage = Readonly<Record<string, unknown>> & {
+  readonly id: string;
+  readonly channel: string;
+  readonly labels: Readonly<Record<string, unknown>>;
+};
 
 const messageKey = (id: string) => `msg:${id.padStart(maxRef, "0")}`;
 const channelMessages = (key: string) => `by-channel:${key}:`;
@@ -139,7 +147,7 @@ const postKey = (principal: string, id: string) =>
     .update(JSON.stringify([principal, id]))
     .digest("hex")}`;
 
-export function getMessage(owner: ExtendedStateClient | undefined, id: string) {
+function getMessage(owner: ExtendedStateClient | undefined, id: string) {
   if (decimal.test(id))
     return owner?.get(messageKey(id))?.value as Message | undefined;
 }
@@ -173,7 +181,7 @@ const entry = (key: string, value: unknown, expectRevision = 0) => ({
 });
 
 function write(
-  owner: ExtendedStateClient,
+  owner: DeletableStateClient,
   input: PostInput,
   channel: string,
   caller: BoardCaller,
@@ -200,6 +208,8 @@ function write(
   const seq = owner.get(sequenceKey);
   const id = counter((BigInt(seq ? counter(seq.value) : "0") + 1n).toString());
   const key = channelKey(channel);
+  const superseded =
+    head && owner.get(threadActivityKey(key, String(head.value)));
   const row = owner.get(key);
   if (row && readChannel(key, row.value).path !== channel)
     throw new Error("Board channel key collision.");
@@ -240,6 +250,8 @@ function write(
       row ? [{ key: row.key, expectRevision: row.revision }] : [],
     ),
   });
+  if (superseded)
+    owner.delete(superseded.key, { expectRevision: superseded.revision });
   return answer(message, 201, mention.mentions);
 }
 
@@ -357,7 +369,7 @@ export function readIndexedMessage(
   prefix: string,
   channel: string,
   row: { key: string; value: unknown },
-) {
+): ThreadMessage {
   const id = counter(row.value);
   const message = getMessage(owner, id);
   if (
@@ -405,6 +417,13 @@ function readThread(
       schedules: [],
     },
   };
+}
+
+export function readThreadRoot(
+  owner: ExtendedStateClient,
+  id: string,
+): ThreadMessage | undefined {
+  return getMessage(owner, id);
 }
 
 export function messageRoutes(store: BoardStore): readonly BoardRoute[] {
