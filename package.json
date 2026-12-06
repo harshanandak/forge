@@ -1,6 +1,6 @@
 {
   "name": "forge-workflow",
-  "version": "0.0.14",
+  "version": "0.0.15",
   "description": "An open building-block platform for AI coding agents.",
   "license": "MIT",
   "type": "module",
