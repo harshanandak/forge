@@ -108,6 +108,7 @@ async function open(kind: "v2" | "v3") {
 }
 
 async function play(b: Backend) {
+  setSystemTime(time);
   expect((await b.run(create)).status).toBe(200);
   expect((await b.run(claim)).status).toBe(200);
   setSystemTime(time + 1000);
@@ -162,9 +163,44 @@ test(
     expect(expected.status).toBe(200);
     expect(actual).toEqual(expected);
     expect(resultOf(actual)).toMatchObject(shownAfterHistory);
+    const db = writableStore(v3.f.storage);
+    const granted = readV3Value(
+      db,
+      recovered(db, v3.f.seal()),
+      "lease",
+      "issue:work-1",
+    );
+    expect((resultOf(actual).lease as Json).expiresAt).toBe(granted?.expiresAt);
     expect(actual.body).toMatchObject({ ok: true, op: "issue.show" });
     for (const hidden of ["prefix", "closeReason", "digest"])
       expect(Object.hasOwn(resultOf(actual), hidden)).toBe(false);
+  },
+  timeout,
+);
+
+test(
+  "show follows a later update after an earlier show, with the new revision and time",
+  async () => {
+    const { v2, v3 } = await both();
+    using _a = v2.f.db;
+    using _b = v3.f.db;
+    expect(await v3.run(show())).toEqual(await v2.run(show()));
+    setSystemTime(time + 3000);
+    const again = {
+      ...update,
+      requestId: "update-again",
+      input: { id: "forge-1", expectRevision: 2, title: "Again" },
+    };
+    for (const b of [v2, v3]) expect((await b.run(again)).status).toBe(200);
+    const actual = await v3.run(show());
+    expect(actual).toEqual(await v2.run(show()));
+    expect(resultOf(actual)).toMatchObject({
+      title: "Again",
+      revision: 3,
+      updatedAt: iso(time + 3000),
+    });
+    v3.restart();
+    expect(await v3.run(show())).toEqual(actual);
   },
   timeout,
 );

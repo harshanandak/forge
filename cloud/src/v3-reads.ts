@@ -10,8 +10,30 @@ import {
   shownItem,
   storedId,
 } from "./issue-read.ts";
+import { noteTouch, type Touch } from "./v3-record-transitions.ts";
 import { minted } from "./v3-refusals.ts";
 import * as store from "./v3-store.ts";
+
+function touches(db: SqlDatabase, image: store.V3Image): Map<string, Touch> {
+  if (image.touched) return image.touched;
+  const touched = new Map<string, Touch>();
+  for (const key of image.entries.outcome.keys())
+    noteTouch(touched, store.readV3Value(db, image, "outcome", key)?.outcome);
+  return (image.touched = touched);
+}
+
+function updatedAtOf(
+  db: SqlDatabase,
+  image: store.V3Image,
+  key: string,
+  revision: number,
+  value: Record<string, unknown>,
+): unknown {
+  if (revision === 1) return value.createdAt;
+  const touch = touches(db, image).get(key);
+  if (touch?.revision !== revision) throw store.unavailable();
+  return touch.updatedAt;
+}
 
 export function showV3Issue(
   db: SqlDatabase,
@@ -38,7 +60,7 @@ export function showV3Issue(
     key: subject,
     value,
     revision,
-    updatedAt: revision === 1 ? value.createdAt : value.updatedAt,
+    updatedAt: updatedAtOf(db, image, key, revision, value),
   };
   return shownItem(
     record,
