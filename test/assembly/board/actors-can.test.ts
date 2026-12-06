@@ -225,7 +225,10 @@ test(
         body: { error: { code: "invalid_request" } },
       });
       const many = new URLSearchParams(
-        Array.from({ length: 101 }, (_, index) => ["id", `actor-${index}`]),
+        Array.from({ length: 101 }, (_, index): [string, string] => [
+          "id",
+          `actor-${index}`,
+        ]),
       );
       expect(await call(route, "GET", `/actors?${many}`)).toMatchObject({
         status: 400,
