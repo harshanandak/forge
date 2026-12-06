@@ -774,23 +774,16 @@ function coverShards(count: number) {
     scripts: Record<string, string>;
   };
   const expected = [
+    files.filter((path) => !path.endsWith(".integration.test.ts")),
     files.filter(
       (path) =>
-        !path.startsWith("test/structure/") &&
-        !path.endsWith(".integration.test.ts"),
-    ),
-    files.filter(
-      (path) =>
-        !path.startsWith("test/structure/") &&
         path.endsWith(".integration.test.ts") &&
         !["packed", "debug-packed", ...serial].some((name) =>
           path.endsWith(`/${name}.integration.test.ts`),
         ),
     ),
-    files.filter(
-      (path) =>
-        !path.startsWith("test/structure/") &&
-        serial.some((name) => path.endsWith(`/${name}.integration.test.ts`)),
+    files.filter((path) =>
+      serial.some((name) => path.endsWith(`/${name}.integration.test.ts`)),
     ),
   ];
   try {
