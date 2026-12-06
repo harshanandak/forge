@@ -28,6 +28,7 @@ import { formatComment } from "../blocks/work/comment.ts";
 type ClientPutOptions = PutOptions &
   Pick<WriteOptions, "readSet"> & { readonly subject?: string };
 type ClientBatchOptions = BatchOptions & { readonly subject?: string };
+type Removal = { readonly key: string; readonly expectRevision: number };
 type ClientDeleteOptions = DeleteOptions & {
   readonly subject?: string;
   readonly guard?: () => boolean;
@@ -86,6 +87,11 @@ export interface LeaseStateClient extends DeletableStateClient {
     entries: readonly BatchEntry[],
     options?: ClientBatchOptions,
   ): ReturnType<ExtendedStateClient["putMany"]>;
+  putManyRemoving(
+    entries: readonly BatchEntry[],
+    removals: readonly Removal[],
+    options?: ClientBatchOptions,
+  ): ReturnType<ExtendedStateClient["putMany"]>;
 }
 
 export function createStateClient(options: {
@@ -139,6 +145,43 @@ export function createStateClient(options: {
       holder: { actor: context.actor, session: context.session },
       generation: context.leaseGeneration,
     };
+  }
+  function batchWrite(
+    entries: readonly BatchEntry[],
+    removals: readonly Removal[],
+    batch?: ClientBatchOptions,
+  ) {
+    const state = writable();
+    if (context.variant === "stateless")
+      refuse("CONTEXT_MISSING", "Missing actor");
+    if (context.variant === "leased" && context.leaseMode !== "held")
+      refuse("CONTEXT_MISSING", "Acquisition cannot mutate records");
+    if (context.variant === "leased" && batch?.subject === undefined)
+      refuse(
+        "CONTEXT_MISSING",
+        "A batch write under a lease names the subject it is fenced to",
+      );
+    return committed(
+      state,
+      state.putMany.bind(state),
+      namespace,
+      entries.map((entry) => ({
+        ...entry,
+        value: structuredClone(entry.value),
+      })),
+      context.actor,
+      {
+        ...(batch?.readSet === undefined
+          ? {}
+          : { readSet: structuredClone(batch.readSet) }),
+        ...(removals.length === 0
+          ? {}
+          : { removals: removals.map((removal) => ({ ...removal })) }),
+        ...(context.variant === "leased" && batch?.subject !== undefined
+          ? { fence: fence(batch.subject) }
+          : {}),
+      },
+    );
   }
   return Object.freeze({
     heldGeneration: (subject: string) => fence(subject).generation,
@@ -313,34 +356,14 @@ export function createStateClient(options: {
       );
     },
     putMany(entries: readonly BatchEntry[], batch?: ClientBatchOptions) {
-      const state = writable();
-      if (context.variant === "stateless")
-        refuse("CONTEXT_MISSING", "Missing actor");
-      if (context.variant === "leased" && context.leaseMode !== "held")
-        refuse("CONTEXT_MISSING", "Acquisition cannot mutate records");
-      if (context.variant === "leased" && batch?.subject === undefined)
-        refuse(
-          "CONTEXT_MISSING",
-          "A batch write under a lease names the subject it is fenced to",
-        );
-      return committed(
-        state,
-        state.putMany.bind(state),
-        namespace,
-        entries.map((entry) => ({
-          ...entry,
-          value: structuredClone(entry.value),
-        })),
-        context.actor,
-        {
-          ...(batch?.readSet === undefined
-            ? {}
-            : { readSet: structuredClone(batch.readSet) }),
-          ...(context.variant === "leased" && batch?.subject !== undefined
-            ? { fence: fence(batch.subject) }
-            : {}),
-        },
-      );
+      return batchWrite(entries, [], batch);
+    },
+    putManyRemoving(
+      entries: readonly BatchEntry[],
+      removals: readonly Removal[],
+      batch?: ClientBatchOptions,
+    ) {
+      return batchWrite(entries, removals, batch);
     },
     acquire(subject: string, durationMs: number, options?: AcquireOptions) {
       const state = writable();

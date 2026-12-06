@@ -670,11 +670,11 @@ for (const removal of ["tombstoned before lookup", "removed before commit"]) {
         let beforeCommit: (() => void) | undefined;
         const client: typeof owner = {
           ...owner,
-          putMany(entries, options) {
+          putManyRemoving(entries, removals, options) {
             const inject = beforeCommit;
             beforeCommit = undefined;
             inject?.();
-            return owner.putMany(entries, options);
+            return owner.putManyRemoving(entries, removals, options);
           },
         };
         const route = messageRoutes(async (_write, _actor, _signal, run) =>

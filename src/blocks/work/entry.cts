@@ -4316,6 +4316,11 @@ function pinned(state: LeaseStateClient, read: PinnedRead): LeaseStateClient {
       state.put(key, value, pin(options)),
     putMany: (...[entries, options]: Parameters<LeaseStateClient["putMany"]>) =>
       state.putMany(entries, pin(options ?? {})),
+    putManyRemoving: (
+      ...[entries, removals, options]: Parameters<
+        LeaseStateClient["putManyRemoving"]
+      >
+    ) => state.putManyRemoving(entries, removals, pin(options ?? {})),
     putNext: (
       ...[prefix, build, options]: Parameters<LeaseStateClient["putNext"]>
     ) =>
