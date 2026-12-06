@@ -308,7 +308,12 @@ test(
         }),
       ).toMatchObject({
         status: 409,
-        body: { error: { code: "label_conflict" } },
+        body: {
+          error: {
+            code: "label_conflict",
+            message: expect.stringContaining("owner"),
+          },
+        },
       });
       expect((await threadAs(routes, caller, posted.id)).labels).toEqual({
         owner: "first",

@@ -46,11 +46,12 @@ const revisionConflict = boardError(
   "revision_conflict",
   "The message changed since it was read.",
 );
-const labelConflict = boardError(
-  409,
-  "label_conflict",
-  "The labels changed since they were read.",
-);
+const labelConflict = (key: string) =>
+  boardError(
+    409,
+    "label_conflict",
+    `Label ${key} is not what the request expected.`,
+  );
 const reservedLabel = boardError(
   400,
   "reserved_label",
@@ -578,7 +579,8 @@ function applyLabels(
     const now = Object.hasOwn(message.labels, key)
       ? message.labels[key]
       : undefined;
-    if (want === null ? now !== undefined : now !== want) return labelConflict;
+    if (want === null ? now !== undefined : now !== want)
+      return labelConflict(key);
   }
   const labels = { ...message.labels };
   for (const [key, value] of Object.entries(input.set)) labels[key] = value;
@@ -849,7 +851,7 @@ export function messageRoutes(store: BoardStore): readonly BoardRoute[] {
           )
         )
           return reservedLabel;
-        return settle(store, caller, signal, labelConflict, (owner) =>
+        return settleReaction(store, caller, signal, (owner) =>
           applyLabels(owner, id, input, caller),
         ).catch(storeFailure);
       },
