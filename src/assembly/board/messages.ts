@@ -171,13 +171,13 @@ function getPost(
     !decimal.test(entry.id)
   )
     throw new Error("Invalid Board client ID record.");
-  const message = owner?.get(eventKey(entry.id)) && getMessage(owner, entry.id);
-  if (!message) throw new Error("Missing Board post event.");
+  const event = record(owner?.get(eventKey(entry.id))?.value);
+  const current = getMessage(owner, entry.id);
+  if (!event?.message || !current) throw new Error("Missing Board post event.");
+  const gone = current.deleted;
   return {
-    message,
-    mentions: message.deleted
-      ? undefined
-      : (entry.mentions as Mention[] | undefined),
+    message: gone ? current : (event.message as Message),
+    mentions: gone ? undefined : (entry.mentions as Mention[] | undefined),
   };
 }
 
