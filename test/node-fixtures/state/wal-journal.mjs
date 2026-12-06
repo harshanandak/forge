@@ -47,7 +47,7 @@ const rawWrite = (sql) => {
 const open = async (hooks = {}, options = {}) => {
   const result = await adapter
     .createSqliteStore(directory, hooks)
-    .open({ path: "live.db", readOnly: false, ...options });
+    .open({ path: "live.db", readOnly: false, journal: "wal", ...options });
   assert.equal(result.ok, true, result.ok ? "" : result.unavailable.reason);
   handles.push(result.handle);
   return result.handle;
@@ -105,6 +105,37 @@ try {
     await second.close();
     assert.deepEqual(sidecars(), []);
     assert.equal(journalBytes(), "2/2");
+  } else if (mode === "default-delete") {
+    const handle = await open({}, { journal: undefined });
+    assert.equal(
+      handle.value.get("PRAGMA journal_mode").journal_mode,
+      "delete",
+    );
+    assert.equal(journalBytes(), "1/1");
+    await handle.close();
+    assert.deepEqual(sidecars(), []);
+  } else if (mode === "pragmas") {
+    const writes = [];
+    const report = (journal) => ({
+      exec(sql) {
+        writes.push(sql);
+      },
+      prepare: () => ({
+        get: () => ({ journal_mode: journal, synchronous: 2n, fullfsync: 1n }),
+        finalize() {},
+      }),
+    });
+    adapter.applyDurability(report("wal"), "live.db", true);
+    assert.match(writes.join(";"), /PRAGMA journal_mode=WAL/);
+    assert.throws(
+      () => adapter.applyDurability(report("delete"), "live.db", true),
+      {
+        name: "StoreRestoringError",
+      },
+    );
+    assert.throws(() => adapter.applyDurability(report("wal"), "live.db"), {
+      name: "StoreRestoringError",
+    });
   } else if (mode === "reader-close") {
     const first = await open();
     first.value.exec("CREATE TABLE entries(value TEXT)");

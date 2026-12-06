@@ -232,6 +232,8 @@ const loadLaneCoordinator = lazy(() => import("./cloud-lane-coordinator.ts"));
 const loadSkills = lazy(() => import("./skills.ts"));
 const loadSkillManifests = lazy(() => import("./skill-manifests.ts"));
 const advisoryMs = 5000;
+const PROJECT_STORE_JOURNAL_FOR_WINDOWS_BOARD_WRITE_LATENCY_FORGE_2478 =
+  "wal" as const;
 function leaseAdvisorySkip(expiry: unknown, now?: number): string | undefined {
   const expiresAt = Date.parse(typeof expiry === "string" ? expiry : "");
   if (!Number.isFinite(expiresAt)) return "claim expiry unavailable";
@@ -452,6 +454,7 @@ async function assemble(
         verifyProjectOwner(owner, manifestRoot);
       },
       openProjectAuthority,
+      PROJECT_STORE_JOURNAL_FOR_WINDOWS_BOARD_WRITE_LATENCY_FORGE_2478,
     );
   const projectState = createProjectState(deviceState);
   let trustActor: Actor | undefined;

@@ -11,10 +11,9 @@ for (const runtime of [process.execPath, Bun.which("node")!]) {
     "file",
     "restore",
     "memory",
-    "rollback-journal",
+    "wal",
     "synchronous",
     "bigint",
-    "memory-pragma",
   ]) {
     test(`integration: durability settings (${runtime}, ${mode})`, () => {
       const result = spawnSync(
@@ -30,9 +29,9 @@ import { join } from "node:path";
 import * as adapter from ${JSON.stringify(adapterUrl)};
 
 const mode = process.argv[1];
-if (["rollback-journal", "synchronous", "bigint", "memory-pragma"].includes(mode)) {
+if (["wal", "synchronous", "bigint"].includes(mode)) {
   const values = {
-    journal_mode: mode === "rollback-journal" ? "DELETE" : mode === "memory-pragma" ? "memory" : "WAL",
+    journal_mode: mode === "wal" ? "WAL" : "DELETE",
     synchronous: mode === "synchronous" ? 1n : 2n,
     fullfsync: process.platform === "darwin" ? 1n : 0n,
   };
@@ -42,17 +41,10 @@ if (["rollback-journal", "synchronous", "bigint", "memory-pragma"].includes(mode
     prepare(sql) { return { get: () => values, finalize() {} }; },
     close() {},
   };
-  if (mode === "memory-pragma") {
-    assert.doesNotThrow(() => adapter.applyDurability(raw, ":memory:"));
-    assert.match(writes.join(";"), /PRAGMA journal_mode=MEMORY/);
-    assert.throws(
-      () => adapter.applyDurability({ ...raw, prepare: () => ({ get: () => ({ ...values, journal_mode: "wal" }), finalize() {} }) }, ":memory:"),
-      { name: "StoreRestoringError" },
-    );
-  } else if (mode === "bigint") {
+  if (mode === "bigint") {
     assert.doesNotThrow(() => adapter.applyDurability(raw, "live.db"));
     const sql = writes.join(";");
-    assert.match(sql, /PRAGMA journal_mode=WAL/);
+    assert.match(sql, /PRAGMA journal_mode=DELETE/);
     assert.match(sql, /PRAGMA synchronous=FULL/);
     if (process.platform === "darwin") assert.match(sql, /PRAGMA fullfsync=ON/);
   } else {
@@ -85,11 +77,12 @@ if (["rollback-journal", "synchronous", "bigint", "memory-pragma"].includes(mode
         assert.equal(Number(db.get("PRAGMA fullfsync").fullfsync), 1);
     };
     if (mode === "file") {
+      // Persist a different mode so opening must actively restore the contract.
       const path = join(directory, "live.db");
       const raw = "Bun" in globalThis
         ? new (await import("bun:sqlite")).Database(path)
         : new (await import("node:sqlite")).DatabaseSync(path);
-      try { raw.exec("PRAGMA journal_mode=DELETE; CREATE TABLE seed(x)"); } finally { raw.close(); }
+      try { raw.exec("PRAGMA journal_mode=WAL"); } finally { raw.close(); }
     }
     const db = await open(mode === "memory" ? ":memory:" : "live.db");
     if (mode === "restore") {
@@ -102,13 +95,13 @@ if (["rollback-journal", "synchronous", "bigint", "memory-pragma"].includes(mode
       db.restoreImage(
         source.exportImage(),
         () => {},
-        (candidate) => { check(candidate, "wal"); prepared = true; },
+        (candidate) => { check(candidate, "delete"); prepared = true; },
         () => {},
       );
-      check(db, "wal");
+      check(db, "delete");
       assert.equal(prepared, true);
       assert.equal(db.get("SELECT value FROM entries").value, "snapshot");
-    } else check(db, mode === "memory" ? "memory" : "wal");
+    } else check(db, mode === "memory" ? "memory" : "delete");
   } finally {
     for (const handle of handles.reverse()) await handle.close();
     rmSync(directory, { recursive: true, force: true });

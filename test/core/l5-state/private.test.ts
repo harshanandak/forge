@@ -20,7 +20,11 @@ const slot = "pending";
 const clock = { now: () => 1000 };
 
 async function open(root = tmpdir(), path = ":memory:") {
-  const result = await createSqliteStore(root).open({ path, readOnly: false });
+  const result = await createSqliteStore(root).open({
+    path,
+    readOnly: false,
+    journal: "wal",
+  });
   if (!result.ok) throw new Error(result.unavailable.reason);
   const db = result.handle.value;
   const owner = new StateOwner(db, clock, [

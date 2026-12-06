@@ -280,10 +280,10 @@ export class StoreRestoringError extends Error {
   }
 }
 
-export function applyDurability(raw: Binding, name: string): void {
+export function applyDurability(raw: Binding, name: string, wal = false): void {
   const memory = name === ":memory:";
   raw.exec(
-    `PRAGMA journal_mode=${memory ? "MEMORY" : "WAL"}; PRAGMA synchronous=FULL;`,
+    `PRAGMA journal_mode=${memory ? "MEMORY" : wal ? "WAL" : "DELETE"}; PRAGMA synchronous=FULL;`,
   );
   if (process.platform === "darwin") raw.exec("PRAGMA fullfsync=ON;");
   const values = ["journal_mode", "synchronous", "fullfsync"].map((pragma) => {
@@ -296,7 +296,7 @@ export function applyDurability(raw: Binding, name: string): void {
   });
   const journal = String(values[0]).toLowerCase();
   if (
-    journal !== (memory ? "memory" : "wal") ||
+    journal !== (memory ? "memory" : wal ? "wal" : "delete") ||
     Number(values[1]) !== 2 ||
     (process.platform === "darwin" && Number(values[2]) !== 1)
   )
@@ -803,6 +803,7 @@ export function createSqliteStore(
           exit?.verify?.();
           assertInspectionTarget();
         }
+        const walStore = options.journal === "wal" && path !== ":memory:";
         const walReader =
           options.readOnly && pinned !== undefined && walHeader(pinned);
         binding = connect(path, options.readOnly);
@@ -845,7 +846,7 @@ export function createSqliteStore(
         }
         inspecting = false;
         binding.exec("PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;");
-        if (!options.readOnly) applyDurability(binding, path);
+        if (!options.readOnly) applyDurability(binding, path, walStore);
         let db = binding;
         let restoring = false;
         let ownsFence = false;
@@ -1067,7 +1068,7 @@ export function createSqliteStore(
               candidate.exec(
                 "PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON",
               );
-              applyDurability(candidate, candidatePath);
+              applyDurability(candidate, candidatePath, walStore);
               prepareCandidate(wrap(candidate));
               check(wrap(candidate));
               candidate.close();
@@ -1080,7 +1081,7 @@ export function createSqliteStore(
                 ownsFence = true;
                 fsyncSync(lock);
               }
-              if (!memory && !checkpointTruncate(db))
+              if (walStore && !memory && !checkpointTruncate(db))
                 throw new StoreRestoringError(
                   "Store could not be checkpointed for restore; restore refused",
                 );
@@ -1091,7 +1092,7 @@ export function createSqliteStore(
                 verify();
                 if (!memory) {
                   assertSingleLink(path, statSync(path, { bigint: true }));
-                  assertWalDrained(path);
+                  if (walStore) assertWalDrained(path);
                   approvedMarker = changeMarker(path);
                 }
                 step("fenced");
@@ -1154,7 +1155,7 @@ export function createSqliteStore(
                 db = connect(path, false);
               }
               db.exec("PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON");
-              applyDurability(db, memory ? candidatePath : path);
+              applyDurability(db, memory ? candidatePath : path, walStore);
               check(wrap(db));
               validate(wrap(db));
               step("verified");
@@ -1194,7 +1195,7 @@ export function createSqliteStore(
                   }
                   db = connect(path, false);
                   db.exec("PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON");
-                  applyDurability(db, path);
+                  applyDurability(db, path, walStore);
                   identity = statSync(path, { bigint: true });
                 }
               } catch (recoveryError) {
@@ -1234,7 +1235,7 @@ export function createSqliteStore(
               assertOpen();
               if (active)
                 throw new Error("Cannot checkpoint during a transaction");
-              if (options.readOnly || path === ":memory:") return true;
+              if (options.readOnly || !walStore) return true;
               const exit = options.guard?.();
               try {
                 const complete = checkpointTruncate(db);

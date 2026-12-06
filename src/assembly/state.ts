@@ -103,6 +103,7 @@ export class LocalState {
   #strictDeviceRead = false;
   #initializing = false;
   readonly #authority: (() => Promise<AuthorityLock>) | undefined;
+  readonly #journal: "wal" | undefined;
   #readAuthority: (() => Promise<() => StoreGuardExit>) | undefined;
   constructor(
     path: string,
@@ -113,7 +114,9 @@ export class LocalState {
     beforeWrite?: () => void,
     verifyOwner?: (owner: StateOwner) => void,
     authority?: () => Promise<AuthorityLock>,
+    journal?: "wal",
   ) {
+    this.#journal = journal;
     this.#path = path;
     this.#projectRoot = projectRoot;
     this.#store = store;
@@ -224,6 +227,9 @@ export class LocalState {
             undefined,
             undefined,
             this.#beforeWrite,
+            undefined,
+            undefined,
+            this.#journal,
           ),
         };
       } catch (error) {
@@ -326,6 +332,7 @@ export class LocalState {
         readOnly: !write,
         initializing: this.#initializing,
         existingOnly,
+        ...(this.#journal && { journal: this.#journal }),
         ...(guard && { guard }),
         verifyExisting: (db) => {
           assertStoreSchema(db, undefined, () =>
