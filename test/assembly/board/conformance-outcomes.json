@@ -3,10 +3,8 @@
     "not kept here: Search is unavailable.": [17, 18],
     "not kept here: Deferred route.": [
       34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51,
-      53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 67, 70, 74, 75, 77, 78, 79, 80, 81
-    ],
-    "this credential writes as one actor only, so no other actor of its principal can try": [
-      52
+      52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 67, 70, 74, 75, 77, 78, 79,
+      80, 81
     ],
     "closing a pattern to everyone would close it to this run too, which no grant could keep in: it's neither a person, a project, nor an app": [
       63, 64, 69, 71
@@ -23,16 +21,8 @@
     ]
   },
   "failed": {
-    "2b forge-2286": {
-      "the profile its header names: expected \"conformance-<run>\", got undefined": [
-        29
-      ],
-      "the profile its header names: expected \"conformance-bare-<run>\", got undefined": [
-        31
-      ]
-    },
     "Board PR 4 forge-2273": {
-      "Deferred route.": [4, 6, 8, 22, 23, 30],
+      "Deferred route.": [6, 8, 23],
       "the claims that landed of three racing where no one had one: expected 1, got 0": [
         7
       ]
