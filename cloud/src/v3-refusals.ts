@@ -128,7 +128,7 @@ function buildAliases(image: V3Image) {
   return aliases;
 }
 
-const minted = (image: V3Image) => (alias: string) =>
+export const minted = (image: V3Image) => (alias: string) =>
   ((image.aliases ?? buildAliases(image)).get(alias) ?? 0) > 0;
 
 export function updateDecision(
