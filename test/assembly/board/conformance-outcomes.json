@@ -27,10 +27,6 @@
       "Deferred route.": [13, 14, 15]
     },
     "2b forge-2286": {
-      "Deferred route.": [24],
-      "what a caller narrowed to read says it may do: expected {\"conformance\":[\"read\"]}, got {\"*\":[\"read\",\"post\"]}": [
-        28
-      ],
       "the profile its header names: expected \"conformance-<run>\", got undefined": [
         29
       ],
