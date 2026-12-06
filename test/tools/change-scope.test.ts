@@ -91,6 +91,10 @@ const noRisks = { windows: false, windows_acl: false, comment_guard: false };
 const allRisks = { windows: true, windows_acl: true, comment_guard: true };
 const noSubsystems = { cloud: false, hub: false, team: false };
 const allSubsystems = { cloud: true, hub: true, team: true };
+const cloudOnly = { cloud: true, hub: false, team: false };
+const hubOnly = { cloud: false, hub: true, team: false };
+const teamOnly = { cloud: false, hub: false, team: true };
+const cloudAndTeam = { cloud: true, hub: false, team: true };
 
 test("PR and merge group classify their own diff while merge groups keep full scope", () => {
   for (const [event, scope] of [
@@ -157,24 +161,24 @@ test.each([
   ["docs/writing-a-block.md", noSubsystems],
   ["docs/reference/cloud.md", allSubsystems],
   ["docs/reference/example.json", allSubsystems],
-  ["src/blocks/memory/index.cts", allSubsystems],
-  ["cloud/src/store.ts", allSubsystems],
-  ["hub/src/main.ts", allSubsystems],
-  ["team/directory.ts", allSubsystems],
-  ["src/core/state/index.ts", allSubsystems],
+  ["src/blocks/memory/index.cts", cloudOnly],
+  ["cloud/src/store.ts", cloudOnly],
+  ["hub/src/main.ts", hubOnly],
+  ["team/directory.ts", teamOnly],
+  ["src/core/state/index.ts", cloudOnly],
   ["src/adapters/board-http/index.ts", allSubsystems],
-  ["src/blocks/board/forge.block.json", allSubsystems],
-  ["src/ports/identity.ts", allSubsystems],
-  ["src/ports/identity-mint.ts", allSubsystems],
-  ["src/contract/naming.ts", allSubsystems],
-  ["schemas/state.json", allSubsystems],
+  ["src/blocks/board/forge.block.json", cloudOnly],
+  ["src/ports/identity.ts", cloudAndTeam],
+  ["src/ports/identity-mint.ts", cloudAndTeam],
+  ["src/contract/naming.ts", cloudOnly],
+  ["schemas/state.json", cloudOnly],
   ["tools/cloud-to-local-delta.ts", allSubsystems],
   ["resources/fixture.dat", allSubsystems],
   [".github/workflows/ci.yml", allSubsystems],
   ["bun.lock", allSubsystems],
-  ["cloud/bun.lock", allSubsystems],
-  ["hub/bun.lock", allSubsystems],
-  ["hub/tsconfig.json", allSubsystems],
+  ["cloud/bun.lock", cloudOnly],
+  ["hub/bun.lock", hubOnly],
+  ["hub/tsconfig.json", hubOnly],
   ["tsconfig.build.json", allSubsystems],
   ["tsconfig.team.json", allSubsystems],
 ] as const)(
