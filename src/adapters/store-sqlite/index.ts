@@ -355,14 +355,20 @@ function changeMarker(path: string): string {
   return inspectRecoveryFile(path).digest;
 }
 
-function checkpointForRestore(connection: Binding): void {
+function walHeader(fd: number): boolean {
+  const header = Buffer.alloc(20);
+  return (
+    readSync(fd, header, 0, header.length, 0) === header.length &&
+    header[18] === 2 &&
+    header[19] === 2
+  );
+}
+
+function checkpointTruncate(connection: Binding): boolean {
   const statement = connection.prepare("PRAGMA wal_checkpoint(TRUNCATE)");
   statement.setReadBigInts?.(true);
   try {
-    if (Number((statement.get() as SqlRow).busy) !== 0)
-      throw new StoreRestoringError(
-        "Store could not be checkpointed for restore; restore refused",
-      );
+    return Number((statement.get() as SqlRow).busy) === 0;
   } finally {
     statement.finalize?.();
   }
@@ -797,7 +803,10 @@ export function createSqliteStore(
           exit?.verify?.();
           assertInspectionTarget();
         }
-        binding = connect(path, options.readOnly);
+        const walReader =
+          options.readOnly && pinned !== undefined && walHeader(pinned);
+        binding = connect(path, options.readOnly && !walReader);
+        if (walReader) binding.exec("PRAGMA query_only=ON");
         hooks.step?.("connected");
         let identity =
           pinned === undefined
@@ -1051,7 +1060,10 @@ export function createSqliteStore(
                 ownsFence = true;
                 fsyncSync(lock);
               }
-              if (!memory) checkpointForRestore(db);
+              if (!memory && !checkpointTruncate(db))
+                throw new StoreRestoringError(
+                  "Store could not be checkpointed for restore; restore refused",
+                );
               db.exec("BEGIN EXCLUSIVE");
               try {
                 active = true;
@@ -1193,6 +1205,22 @@ export function createSqliteStore(
           },
           exec(sql) {
             execute(() => db.exec(sql));
+          },
+          checkpoint() {
+            return storeCall(() => {
+              assertOpen();
+              if (active)
+                throw new Error("Cannot checkpoint during a transaction");
+              if (options.readOnly || path === ":memory:") return true;
+              const exit = options.guard?.();
+              try {
+                const complete = checkpointTruncate(db);
+                exit?.verify?.();
+                return complete;
+              } finally {
+                exit?.();
+              }
+            });
           },
           run(sql, params = []) {
             return execute(() => {

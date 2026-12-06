@@ -1,8 +1,17 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createSqliteStore } from "../../../src/adapters/store-sqlite/index.ts";
+import {
+  createSqliteStore,
+  loadBinding,
+} from "../../../src/adapters/store-sqlite/index.ts";
 import { StateOwner } from "../../../src/core/state/index.ts";
 
 const namespace = "~builtin/forge-test-private";
@@ -153,7 +162,12 @@ test("purging a private slot erases its previous value from the SQLite file", as
     try {
       const marker = "forge-file-bytes-purge-marker";
       const value = "x".repeat(1024) + marker + "x".repeat(1024);
-      const present = () => readFileSync(path).includes(Buffer.from(marker));
+      const present = () =>
+        [path, `${path}-wal`].some(
+          (file) =>
+            existsSync(file) &&
+            readFileSync(file).includes(Buffer.from(marker)),
+        );
       owner.put(namespace, "policy", true, actor, { expectRevision: 0 });
       db.run("PRAGMA secure_delete=OFF");
       expect(Number(db.get("PRAGMA secure_delete")?.secure_delete)).toBe(0);
@@ -170,6 +184,48 @@ test("purging a private slot erases its previous value from the SQLite file", as
       expect(owner.getPrivate(namespace, slot)).toBeUndefined();
       expect(present()).toBe(false);
     } finally {
+      await close();
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 30_000);
+
+test("a purge refuses to report success while a reader blocks the journal checkpoint, then the erase completes", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "forge-purge-block-")));
+  const path = join(root, "state.db");
+  try {
+    const { db, owner, close } = await open(root, path);
+    const reader = (await loadBinding())(path, false);
+    try {
+      const marker = "forge-blocked-purge-marker";
+      const value = "x".repeat(1024) + marker + "x".repeat(1024);
+      const present = () =>
+        [path, `${path}-wal`].some(
+          (file) =>
+            existsSync(file) &&
+            readFileSync(file).includes(Buffer.from(marker)),
+        );
+      owner.put(namespace, "policy", true, actor, { expectRevision: 0 });
+      owner.putMany(namespace, [], actor, change(value));
+      expect(present()).toBe(true);
+      reader.exec("BEGIN");
+      const snapshot = reader.prepare("SELECT count(*) FROM state_records");
+      try {
+        snapshot.get();
+      } finally {
+        snapshot.finalize?.();
+      }
+      db.run("PRAGMA busy_timeout=0");
+      expect(() => owner.putMany(namespace, [], actor, change(null))).toThrow(
+        "ERASE_INCOMPLETE",
+      );
+      expect(present()).toBe(true);
+      reader.exec("COMMIT");
+      expect(db.checkpoint?.()).toBe(true);
+      expect(present()).toBe(false);
+    } finally {
+      reader.close();
       await close();
     }
   } finally {

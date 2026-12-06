@@ -105,6 +105,16 @@ try {
     await second.close();
     assert.deepEqual(sidecars(), []);
     assert.equal(journalBytes(), "2/2");
+  } else if (mode === "reader-close") {
+    const first = await open();
+    first.value.exec("CREATE TABLE entries(value TEXT)");
+    first.value.run("INSERT INTO entries VALUES ('kept')");
+    await first.close();
+    const reader = await open({}, { readOnly: true });
+    assert.deepEqual(rows(reader.value), ["kept"]);
+    assert.throws(() => reader.value.run("INSERT INTO entries VALUES ('x')"));
+    await reader.close();
+    assert.deepEqual(sidecars(), []);
   } else if (mode.startsWith("out-of-band:")) {
     const boundary = mode.split(":")[1];
     const image = await snapshot();

@@ -1499,6 +1499,15 @@ export class StateOwner {
     }
   }
 
+  #truncateJournal(): void {
+    if (this.#db.checkpoint && !this.#db.checkpoint())
+      throw new ForgeFailure({
+        code: "UNAVAILABLE",
+        message: "ERASE_INCOMPLETE",
+        retry: "safe",
+      });
+  }
+
   withoutBusyWait<T>(body: () => T): T {
     if (!this.#db.withoutBusyWait)
       throw new Error("Non-waiting state access unavailable");
@@ -2162,6 +2171,7 @@ export class StateOwner {
   retireNamespace(namespace: string, actor: Actor): void {
     namespaceValid(namespace);
     if (!validateActor(actor).ok) invalid("Invalid actor");
+    let erased = false;
     this.#transaction(() => {
       if (
         this.#db.get("SELECT 1 FROM state_retired WHERE namespace=?", [
@@ -2203,6 +2213,7 @@ export class StateOwner {
         invalid("Checkpoint commitment requires repair");
       const at = new Date(this.#now()).toISOString();
       this.#db.run("PRAGMA secure_delete=ON");
+      erased = true;
       for (const row of this.#db.all(
         "SELECT key,revision FROM state_records WHERE namespace=? ORDER BY key",
         [namespace],
@@ -2232,6 +2243,7 @@ export class StateOwner {
           [checkpointCommitment(this.#db)],
         );
     });
+    if (erased) this.#truncateJournal();
   }
 
   /**
@@ -2291,7 +2303,8 @@ export class StateOwner {
         return { key, epoch, body: encoded };
       },
     );
-    return this.#transaction(() => {
+    let erased = false;
+    const written = this.#transaction(() => {
       const now = this.#now();
       if (options.fence) this.#held(namespace, options.fence, now);
       const batch = options.appendEntries
@@ -2326,6 +2339,13 @@ export class StateOwner {
       );
       if (privateWrites.length) this.#db.run("PRAGMA secure_delete=ON");
       for (const slot of privateWrites) {
+        if (
+          this.#db.get(
+            "SELECT 1 FROM state_private WHERE namespace=? AND key=?",
+            [namespace, slot.key],
+          )
+        )
+          erased = true;
         if (slot.body === null)
           this.#db.run(
             "DELETE FROM state_private WHERE namespace=? AND key=?",
@@ -2339,6 +2359,8 @@ export class StateOwner {
       }
       return records;
     });
+    if (erased) this.#truncateJournal();
+    return written;
   }
 
   /**

@@ -10,6 +10,7 @@ const fixture = join(
 for (const runtime of [process.execPath, Bun.which("node")!]) {
   for (const mode of [
     "reopen",
+    "reader-close",
     "out-of-band:closed",
     "out-of-band:retained",
     "restore",
