@@ -70,27 +70,29 @@ test("Board requests reuse one store connection until a request fails, then reop
   }
 }, 30_000);
 
-test("Board read requests pin read-only connections, never the pinned writer", async () => {
+test("Board read requests acquire only the reader stores, and writes only the writer stores", async () => {
   const root = mkdtempSync(join(tmpdir(), "forge-board-readers-"));
   try {
     const base = createSqliteStore(tmpdir());
-    const modes: string[] = [];
-    const counting = (kind: string): StorePort => ({
-      open: (options) => {
-        modes.push(`${kind}:${options.readOnly ? "read" : "write"}`);
-        return base.open(options);
-      },
-    });
-    const writerDevice = new LocalState(":memory:", counting("writer-device"));
-    const writerProject = new LocalState(
-      ":memory:",
-      counting("writer-project"),
-    );
-    const readerDevice = new LocalState(":memory:", counting("reader-device"));
-    const readerProject = new LocalState(
-      ":memory:",
-      counting("reader-project"),
-    );
+    const writerDevice = new LocalState(":memory:", base);
+    const writerProject = new LocalState(":memory:", base);
+    const readerDevice = new LocalState(":memory:", base);
+    const readerProject = new LocalState(":memory:", base);
+    const acquires = new Map<LocalState, boolean[]>();
+    for (const state of [
+      writerDevice,
+      writerProject,
+      readerDevice,
+      readerProject,
+    ]) {
+      const acquire = state.acquire.bind(state);
+      acquires.set(state, []);
+      state.acquire = (...args: Parameters<LocalState["acquire"]>) => {
+        acquires.get(state)!.push(args[0]);
+        return acquire(...args);
+      };
+    }
+    const calls = (state: LocalState) => [...acquires.get(state)!];
     try {
       const store = boardStore(
         {
@@ -108,18 +110,23 @@ test("Board read requests pin read-only connections, never the pinned writer", a
           state?.get("missing"),
         );
       await run(true);
-      const afterWrite = [...modes];
-      expect(afterWrite).toContain("writer-project:write");
+      const writerProjectAfterWrite = calls(writerProject);
+      const writerDeviceAfterWrite = calls(writerDevice);
+      expect(writerProjectAfterWrite).toContain(true);
+      expect(calls(readerProject)).toEqual([]);
       await run(false);
       await run(false);
-      expect(modes.slice(0, afterWrite.length)).toEqual(afterWrite);
-      expect(
-        modes
-          .slice(afterWrite.length)
-          .every(
-            (mode) => mode.startsWith("reader-") && mode.endsWith(":read"),
-          ),
-      ).toBe(true);
+      expect(calls(writerProject)).toEqual(writerProjectAfterWrite);
+      expect(calls(writerDevice)).toEqual(writerDeviceAfterWrite);
+      const readerProjectAfterReads = calls(readerProject);
+      expect(readerProjectAfterReads.length).toBeGreaterThanOrEqual(2);
+      expect(readerProjectAfterReads).not.toContain(true);
+      expect(calls(readerDevice)).not.toContain(true);
+      await run(true);
+      expect(calls(writerProject).length).toBeGreaterThan(
+        writerProjectAfterWrite.length,
+      );
+      expect(calls(readerProject)).toEqual(readerProjectAfterReads);
     } finally {
       for (const state of [
         readerProject,
