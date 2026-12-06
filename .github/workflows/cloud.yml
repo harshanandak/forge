@@ -396,9 +396,11 @@ jobs:
             )
           done
           bun conformance/command-cost.ts report
+          v3_seal_key="$(head -c 32 /dev/urandom | base64 | tr "+/" "-_" | tr -d "=")"
           for size in 50 200; do
             (
               export config=wrangler.large.jsonc FORGE_CLOUD_PROJECT="ci-v3-cost-$size" FORGE_CLOUD_ID_PREFIX=work
+              vars="--var V3_SEAL_KEY:$v3_seal_key"
               persist="$RUNNER_TEMP/wrangler-v3-cost-$size"
               start "v3-cost-$size"
               measured "v3-cost-$size" bun conformance/v3-cost.ts "$size"
