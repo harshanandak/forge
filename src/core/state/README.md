@@ -134,6 +134,18 @@ Restore checks each tombstone against the ledger and rejects ledger rows without
 matching history or with live records. Later checkpoints can fold the retired
 history, and their commitments bind the ledger once they cover it.
 
+`namespaceRetirement(namespace)` is an owner-only metadata read. `absent` means
+there is no watermark or other namespace history. `live` supplies the watermark
+for a namespace with no retirement ledger entry. `retired` supplies the
+watermark, the ledger's `throughSequence` and its `at` time. The ledger must
+cover the watermark, and the namespace must have no live records. Once the
+journal boundary is compacted, the checkpoint supplies its deletion evidence.
+A partial checkpoint may retain retirement tombstones. A checkpoint with a
+live value makes the status invalid.
+`invalid` means the retirement schema is unavailable or the metadata is
+inconsistent. It includes any valid watermark, coverage and ledger time the
+read could establish. The read uses indexed lookups and returns metadata only.
+
 ## Integration and evidence
 
 The compiled modules are present in the tarball. Assembly must add public package subpath exports for the owner and storage adapter; this lane does not own `package.json` or the root entry point. The fixture deliberately imports the installed tarball's compiled modules, never a source checkout.
