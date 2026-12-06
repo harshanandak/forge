@@ -29,7 +29,25 @@ async function open() {
   };
   const owner = new StateOwner(db, { now: () => 1000 });
   owner.initialize();
-  return { owner, counted, close: () => result.handle.close() };
+  const dump = () =>
+    Object.fromEntries(
+      real
+        .all(
+          "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+        )
+        .map(({ name }) => [
+          String(name),
+          real
+            .all(`SELECT * FROM "${String(name)}"`)
+            .map((row) =>
+              JSON.stringify(row, (_key, value: unknown) =>
+                typeof value === "bigint" ? `${value}n` : value,
+              ),
+            )
+            .sort(),
+        ]),
+    );
+  return { owner, counted, dump, close: () => result.handle.close() };
 }
 
 test("a batch of fifty records is one transaction; fifty single writes are fifty", async () => {
@@ -297,6 +315,77 @@ test("the assembly's client fences a leased batch to a named subject and refuses
       context: { variant: "stateless" },
     });
     expect(() => stateless.putMany(entries)).toThrow();
+  } finally {
+    await close();
+  }
+}, 30_000);
+
+test("a batch with a stale removal after valid puts and a valid removal writes no row, event or ledger entry, and the corrected batch applies", async () => {
+  const { owner, dump, close } = await open();
+  try {
+    owner.putMany(
+      ns,
+      [
+        { key: "r/a", value: "a", expectRevision: 0 },
+        { key: "r/b", value: "b", expectRevision: 0 },
+      ],
+      actor,
+    );
+    owner.put(ns, "r/b", "b2", actor, { expectRevision: 1 });
+    const before = dump();
+    const events = owner.events(ns).length;
+    const batch = (second: number) =>
+      owner.putMany(ns, [{ key: "n/1", value: 1, expectRevision: 0 }], actor, {
+        removals: [
+          { key: "r/a", expectRevision: 1 },
+          { key: "r/b", expectRevision: second },
+        ],
+      });
+    expect(() => batch(1)).toThrow(/Expected revision 1/);
+    expect(dump()).toEqual(before);
+    expect(owner.get(ns, "n/1")).toBeUndefined();
+    expect(owner.get(ns, "r/a")?.revision).toBe(1);
+    expect(owner.get(ns, "r/b")?.revision).toBe(2);
+    expect(owner.events(ns)).toHaveLength(events);
+    batch(2);
+    expect(owner.get(ns, "n/1")?.value).toBe(1);
+    expect(owner.get(ns, "r/a")).toBeUndefined();
+    expect(owner.get(ns, "r/b")).toBeUndefined();
+    expect(owner.events(ns)).toHaveLength(events + 3);
+  } finally {
+    await close();
+  }
+}, 30_000);
+
+test("a batch with a valid removal and a stale put writes no row, event or ledger entry", async () => {
+  const { owner, dump, close } = await open();
+  try {
+    owner.putMany(
+      ns,
+      [
+        { key: "r/a", value: "a", expectRevision: 0 },
+        { key: "r/c", value: "c", expectRevision: 0 },
+      ],
+      actor,
+    );
+    const before = dump();
+    const events = owner.events(ns).length;
+    expect(() =>
+      owner.putMany(
+        ns,
+        [
+          { key: "n/1", value: 1, expectRevision: 0 },
+          { key: "r/c", value: "c2", expectRevision: 7 },
+        ],
+        actor,
+        { removals: [{ key: "r/a", expectRevision: 1 }] },
+      ),
+    ).toThrow(/Expected revision 7/);
+    expect(dump()).toEqual(before);
+    expect(owner.get(ns, "r/a")?.value).toBe("a");
+    expect(owner.get(ns, "r/c")?.value).toBe("c");
+    expect(owner.get(ns, "n/1")).toBeUndefined();
+    expect(owner.events(ns)).toHaveLength(events);
   } finally {
     await close();
   }
