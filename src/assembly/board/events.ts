@@ -129,6 +129,11 @@ function eventMessage(value: unknown) {
   return { event, message, id, channel, thread };
 }
 type ParsedEvent = ReturnType<typeof eventMessage>;
+function currentEvent(owner: ExtendedStateClient, value: unknown): ParsedEvent {
+  const parsed = eventMessage(value);
+  const current = record(owner.get(messageKey(parsed.id))?.value);
+  return current?.deleted === true ? { ...parsed, message: current } : parsed;
+}
 function matchesLabel(labels: unknown, need: LabelNeed): boolean {
   const got = record(labels)?.[need.key];
   if (need.values === null) return got !== undefined;
@@ -176,7 +181,7 @@ function scanRange(
     const at = record(row.value)?.cursor;
     if (typeof at === "string" && eventCursor.test(at))
       cursor = BigInt(at).toString();
-    const parsed = eventMessage(row.value);
+    const parsed = currentEvent(owner, row.value);
     if (matchesEvent(owner, parsed, filter, caller))
       events.push(eventView(parsed));
   }
@@ -201,7 +206,7 @@ async function pollEvents(
       });
       const found: unknown[] = [];
       for (const row of rows) {
-        const parsed = eventMessage(row.value);
+        const parsed = currentEvent(owner, row.value);
         if (!matchesEvent(owner, parsed, filter, caller)) continue;
         found.unshift(eventView(parsed));
         if (found.length >= count) break;

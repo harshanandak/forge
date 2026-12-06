@@ -12,6 +12,7 @@ import { actorRoutes } from "./actors.ts";
 import { channelRoutes } from "./channels.ts";
 import { eventRoutes } from "./events.ts";
 import { messageRoutes } from "./messages.ts";
+import { threadRoutes } from "./threads.ts";
 import {
   BoardRefusal,
   boardRoutes,
@@ -217,6 +218,7 @@ export async function serveBoard(
       ...channelRoutes(store),
       ...messageRoutes(store),
       ...actorRoutes(store),
+      ...threadRoutes(store),
       ...eventRoutes(store),
     ]);
     const known = (headers: Headers) => {

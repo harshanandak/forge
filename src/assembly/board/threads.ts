@@ -1,0 +1,236 @@
+import type { ExtendedStateClient } from "../../ports/state.ts";
+import { record } from "../../surface/dispatch.ts";
+import { storeFailure } from "./channels.ts";
+import { boardError } from "./errors.ts";
+import {
+  readIndexedMessage,
+  readThreadRoot,
+  threadReplies,
+  type ThreadMessage,
+} from "./messages.ts";
+import type { BoardCaller, BoardRoute } from "./routes.ts";
+import {
+  channelKey,
+  counter,
+  isChannelPath,
+  sequenceKey,
+  threadActivityKey,
+  threadActivityPrefix,
+  type BoardStore,
+} from "./store.ts";
+type ThreadLabel = { key: string; values: readonly string[] | null };
+type ThreadQuery = {
+  channel: string;
+  labels: readonly ThreadLabel[];
+  after: string | null;
+  before: string | null;
+  limit: number;
+};
+type ThreadPage = {
+  message: ThreadMessage;
+  replies: number;
+  last: ThreadMessage | null;
+};
+type LiveThread = { activity: string; page: ThreadPage };
+const invalid = boardError(400, "invalid_request", "Invalid threads request.");
+const invalidCursor = boardError(
+  400,
+  "invalid_cursor",
+  "Invalid threads cursor.",
+);
+const decimal = /^[0-9]{1,128}$/;
+const olderPattern = /^([0-9]{1,128})\.([0-9]{1,128})$/;
+const labelPattern = /^[a-z0-9][a-z0-9_.-]*(=.*)?$/;
+const threadKeys = new Set(
+  "channel label after before limit by mentions from re".split(" "),
+);
+function threadQuery(query: URLSearchParams) {
+  const single = [...query.keys()].filter((key) => key !== "label");
+  const unknown =
+    single.length !== new Set(single).size ||
+    single.some((key) => !threadKeys.has(key));
+  if (unknown) return invalid;
+  const narrowed =
+    query.has("by") ||
+    query.has("mentions") ||
+    query.has("from") ||
+    query.has("re");
+  if (narrowed)
+    return boardError(501, "not_supported", "No search index is kept here.");
+  const channel = query.get("channel");
+  if (channel !== null && !isChannelPath(channel)) return invalid;
+  const labels: ThreadLabel[] = [];
+  for (const value of query.getAll("label")) {
+    if (!labelPattern.test(value)) return invalid;
+    const cut = value.indexOf("=");
+    labels.push({
+      key: cut === -1 ? value : value.slice(0, cut),
+      values: cut === -1 ? null : value.slice(cut + 1).split("|"),
+    });
+  }
+  const after = query.get("after");
+  if (after !== null && !decimal.test(after)) return invalidCursor;
+  const before = query.get("before");
+  const older = before === null ? null : olderPattern.exec(before);
+  if (before !== null && older === null) return invalidCursor;
+  if (after !== null && before !== null)
+    return boardError(400, "invalid_request", "Threads take before or after.");
+  const limit = query.get("limit");
+  const badLimit =
+    limit !== null &&
+    (!/^\d+$/.test(limit) || Number(limit) < 1 || Number(limit) > 500);
+  if (badLimit) return invalid;
+  if (channel === null)
+    return boardError(501, "not_supported", "Read one channel's threads.");
+  return {
+    channel,
+    labels,
+    after: after === null ? null : BigInt(after).toString(),
+    before: older ? BigInt(older[1]!).toString() : null,
+    limit: Number(limit ?? 50),
+  };
+}
+function matchesLabels(message: ThreadMessage, labels: readonly ThreadLabel[]) {
+  const current = record(message.labels ?? {});
+  return labels.every(({ key, values }) => {
+    const value = current?.[key];
+    return (
+      typeof value === "string" && (values === null || values.includes(value))
+    );
+  });
+}
+function readRoot(owner: ExtendedStateClient, channel: string, root: string) {
+  const message = readThreadRoot(owner, root);
+  const valid =
+    message !== undefined && message.id === root && message.channel === channel;
+  if (!valid) throw new Error("Invalid Board thread activity index.");
+  return message;
+}
+function channelThreads(
+  owner: ExtendedStateClient,
+  channel: string,
+  start: string,
+  end: string,
+  descending: boolean,
+  want: number,
+) {
+  const key = channelKey(channel);
+  const prefix = threadActivityPrefix(key);
+  const found: LiveThread[] = [];
+  let low = descending ? prefix : start;
+  let high = descending ? end : `${prefix.slice(0, -1)};`;
+  for (;;) {
+    const rows = owner.listRange(
+      descending
+        ? { from: low, to: high, limit: 100, descending: true }
+        : { from: low, to: high, limit: 100 },
+    );
+    if (rows.length === 0) return found;
+    for (const row of rows) {
+      const activity = row.key.slice(prefix.length);
+      if (
+        typeof row.value !== "string" ||
+        !decimal.test(row.value) ||
+        !/^[0-9]{128}$/.test(activity)
+      )
+        throw new Error("Invalid Board thread activity index.");
+      const at = BigInt(activity).toString();
+      if (owner.get(`head:${row.value}`)?.value !== at) continue;
+      const message = readRoot(owner, channel, row.value);
+      const replyPrefix = threadReplies(row.value);
+      const replies = owner.count(replyPrefix);
+      const last =
+        replies === 0
+          ? undefined
+          : owner
+              .listRange({
+                from: replyPrefix,
+                to: `${replyPrefix.slice(0, -1)};`,
+                descending: true,
+                limit: 1,
+              })
+              .at(0);
+      if (replies > 0 && !last)
+        throw new Error("Invalid Board thread reply index.");
+      const page = {
+        message,
+        replies,
+        last: last
+          ? readIndexedMessage(owner, replyPrefix, channel, last)
+          : null,
+      };
+      found.push({ activity: at, page });
+      if (found.length === want) return found;
+    }
+    const edge = rows.at(-1)!.key;
+    if (descending) high = edge;
+    else low = `${edge}\0`;
+  }
+}
+function listThreads(
+  owner: ExtendedStateClient | undefined,
+  query: ThreadQuery,
+  caller: BoardCaller,
+) {
+  const sequence = owner?.get(sequenceKey);
+  const cursor = sequence ? counter(sequence.value) : "0";
+  const forward = query.after !== null;
+  const key = channelKey(query.channel);
+  const top = `${threadActivityPrefix(key).slice(0, -1)};`;
+  const bound = query.after ?? query.before ?? null;
+  const [start, end] = forward
+    ? [`${threadActivityKey(key, bound!)}\0`, top]
+    : ["", bound === null ? top : threadActivityKey(key, bound)];
+  const page =
+    owner && caller.allows("read", query.channel)
+      ? channelThreads(
+          owner,
+          query.channel,
+          start,
+          end,
+          !forward,
+          query.limit + (forward ? 0 : 1),
+        )
+      : [];
+  const shown = forward ? page : page.slice(0, query.limit);
+  const oldest = forward ? undefined : shown.at(-1);
+  const threads = (forward ? shown : shown.reverse())
+    .map(({ page: thread }) => thread)
+    .filter(
+      ({ message, last }) =>
+        matchesLabels(message, query.labels) ||
+        (last !== null && matchesLabels(last, query.labels)),
+    );
+  const scanned = query.labels.length ? { scanned: shown.length } : {};
+  if (forward) {
+    const next = page.length === query.limit ? page.at(-1)!.activity : cursor;
+    return { status: 200, body: { threads, cursor: next, ...scanned } };
+  }
+  return {
+    status: 200,
+    body: {
+      threads,
+      cursor,
+      ...scanned,
+      older:
+        page.length > query.limit && oldest
+          ? `${oldest.activity}.${oldest.page.message.id}`
+          : null,
+    },
+  };
+}
+export function threadRoutes(store: BoardStore): readonly BoardRoute[] {
+  return [
+    {
+      method: "GET",
+      path: /^\/threads$/,
+      handle({ query, signal }, caller) {
+        const options = threadQuery(query);
+        if ("status" in options) return options;
+        return store(false, caller.actor, signal, (owner) =>
+          listThreads(owner, options, caller),
+        ).catch(storeFailure);
+      },
+    },
+  ];
+}

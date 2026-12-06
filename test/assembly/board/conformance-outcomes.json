@@ -21,12 +21,6 @@
     ]
   },
   "failed": {
-    "3b2c forge-2404": {
-      "Deferred route.": [13, 14, 15]
-    },
-    "Board PR 4 forge-2273": {
-      "Deferred route.": [23]
-    },
     "forge-2401 (suite scope)": {
       "a grant on conformance/grants/ from a caller narrowed out of conformance/grants/secret/: expected 403, got 501 no_grants": [
         68
