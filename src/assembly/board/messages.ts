@@ -251,7 +251,15 @@ function write(
     ),
   });
   if (superseded)
-    owner.delete(superseded.key, { expectRevision: superseded.revision });
+    try {
+      owner.delete(superseded.key, { expectRevision: superseded.revision });
+    } catch (error) {
+      if (
+        !(error instanceof ForgeFailure) ||
+        error.error.code !== "REVISION_CONFLICT"
+      )
+        throw error;
+    }
   notifyBoardEvent();
   return answer(message, 201, mention.mentions);
 }

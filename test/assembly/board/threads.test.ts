@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { ForgeFailure } from "../../../src/contract/failure.ts";
 import { messageRoutes } from "../../../src/assembly/board/messages.ts";
 import type { BoardCaller } from "../../../src/assembly/board/routes.ts";
 import type { BoardStore } from "../../../src/assembly/board/store.ts";
@@ -140,6 +141,12 @@ test(
         status: 200,
         body: { threads: [], cursor: "1002", older: null },
       });
+      expect(
+        ranges.filter(
+          ({ from, to }) =>
+            (from ?? "").includes(hidden) || (to ?? "").includes(hidden),
+        ),
+      ).toEqual([]);
     } finally {
       await state.close();
     }
@@ -283,6 +290,73 @@ test(
       expect(
         (await ids("/threads?channel=ops&limit=1")).body,
       ).not.toHaveProperty("scanned");
+    } finally {
+      await state.close();
+    }
+  },
+  timeout,
+);
+
+test(
+  "a forward thread page that fills its limit continues from its last thread",
+  async () => {
+    const state = new LocalState(":memory:");
+    try {
+      const owner = await state.open(true);
+      const client = owner!.client("~builtin/board", actor);
+      const store: BoardStore = async (_write, _actor, _signal, run) =>
+        run(client);
+      const viewer = caller(() => true);
+      for (const text of ["one", "two", "three"])
+        await post(store, viewer, { channel: "ops", text });
+      const seen: string[] = [];
+      let after = "0";
+      for (let page = 0; page < 4; page++) {
+        const response = await read(
+          store,
+          viewer,
+          `/threads?channel=ops&after=${after}&limit=1`,
+        );
+        const body = response.body as {
+          threads: { message: { text: string } }[];
+          cursor: string;
+        };
+        seen.push(...body.threads.map(({ message }) => message.text));
+        after = body.cursor;
+      }
+      expect(seen).toEqual(["one", "two", "three"]);
+    } finally {
+      await state.close();
+    }
+  },
+  timeout,
+);
+
+test(
+  "a reply stays posted when its old activity row was already removed",
+  async () => {
+    const state = new LocalState(":memory:");
+    try {
+      const owner = await state.open(true);
+      const client = owner!.client("~builtin/board", actor);
+      const racing = {
+        ...client,
+        delete: () => {
+          throw new ForgeFailure({
+            code: "REVISION_CONFLICT",
+            retry: "safe",
+            message: "Row changed.",
+          });
+        },
+      };
+      const store: BoardStore = async (_write, _actor, _signal, run) =>
+        run(racing);
+      const poster = caller(() => true);
+      const root = await post(store, poster, { channel: "ops", text: "root" });
+      const { id } = (root.body as { message: { id: string } }).message;
+      expect(
+        await post(store, poster, { channel: "ops", text: "reply", re: id }),
+      ).toMatchObject({ status: 201 });
     } finally {
       await state.close();
     }

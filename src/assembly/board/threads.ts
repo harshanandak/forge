@@ -202,7 +202,10 @@ function listThreads(
         (last !== null && matchesLabels(last, query.labels)),
     );
   const scanned = query.labels.length ? { scanned: shown.length } : {};
-  if (forward) return { status: 200, body: { threads, cursor, ...scanned } };
+  if (forward) {
+    const next = page.length === query.limit ? page.at(-1)!.activity : cursor;
+    return { status: 200, body: { threads, cursor: next, ...scanned } };
+  }
   return {
     status: 200,
     body: {
