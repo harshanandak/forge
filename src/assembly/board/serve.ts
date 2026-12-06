@@ -10,7 +10,12 @@ import { record, success } from "../../surface/dispatch.ts";
 import { cloudBinding } from "../cloud-binding.ts";
 import { channelRoutes } from "./channels.ts";
 import { messageRoutes } from "./messages.ts";
-import { boardRoutes, forgePrincipal, unauthorized } from "./routes.ts";
+import {
+  BoardRefusal,
+  boardRoutes,
+  forgePrincipal,
+  unauthorized,
+} from "./routes.ts";
 import type { BoardStore } from "./store.ts";
 import { temporaryAllows, temporaryCan } from "./temporary-caller.ts";
 import type { BoardCaller } from "./routes.ts";
@@ -31,7 +36,10 @@ interface ServeInput {
 const digest = (value: string) => createHash("sha256").update(value).digest();
 
 function profileFailure(message: string) {
-  return { status: 400, body: { error: { code: "invalid_profile", message } } };
+  return new BoardRefusal({
+    status: 400,
+    body: { error: { code: "invalid_profile", message } },
+  });
 }
 
 function profileCaller(
@@ -106,7 +114,7 @@ function profileCaller(
       profile,
       via: { name: base.me.handle, environment: null },
     },
-    allows: base.allows,
+    allows: (permission, channel) => base.allows(permission, channel),
   };
 }
 
