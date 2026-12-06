@@ -72,7 +72,6 @@ if (process.argv[2] === "report") {
   const actor = { kind: "agent", id: "v3-cost" };
   const device = "v3-cost-device";
   let sequence = 0;
-  let token = "";
   const results: V3Measurement[] = [];
 
   async function call(
@@ -155,7 +154,7 @@ if (process.argv[2] === "report") {
   });
   assert.equal(issued.response.status, 200);
   assert.equal(issued.reply.ok, true);
-  token = (issued.reply.value as { token: string }).token;
+  const token = (issued.reply.value as { token: string }).token;
   assert.equal(typeof token, "string");
   const bearer = { authorization: `Bearer ${token}` };
   const created: string[] = [];
@@ -296,7 +295,7 @@ if (process.argv[2] === "report") {
         subject,
         holder,
         generation: renewed.generation,
-        requestId: `cost-${++sequence}`,
+        requestId: `cost-${sequence + 1}`,
       },
       owner,
     );
