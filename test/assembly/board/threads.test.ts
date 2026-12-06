@@ -355,7 +355,7 @@ test(
       const root = await post(store, poster, { channel: "ops", text: "root" });
       const { id } = (root.body as { message: { id: string } }).message;
       expect(
-        await post(store, poster, { channel: "ops", text: "reply", re: id }),
+        await post(store, poster, { re: id, text: "reply" }),
       ).toMatchObject({ status: 201 });
     } finally {
       await state.close();
