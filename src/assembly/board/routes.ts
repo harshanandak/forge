@@ -73,7 +73,7 @@ const pendingRoutes = {
       /^\/tasks(?:\/(?:batch|claim|[^/]+\/(?:claim|renew|release|fail|block|unblock|reopen|assign|needs|cancel)))?$/,
     no_managed_sync: /^\/syncs(?:\/[^/]+\/remove)?$/,
     not_implemented:
-      /^\/(?:channels|messages(?:\/[^/]+\/(?:reactions|labels|typing))?|inbox\/[^/]+(?:\/[^/]+\/ack)?|sync\/(?:imports|receipts)|sources\/[^/]+\/join|webhooks\/[^/]+|watchers(?:\/matches\/[^/]+\/ack)?)$/,
+      /^\/(?:channels|messages|inbox\/[^/]+(?:\/[^/]+\/ack)?|sync\/(?:imports|receipts)|sources\/[^/]+\/join|webhooks\/[^/]+|watchers(?:\/matches\/[^/]+\/ack)?)$/,
   },
 };
 const localDiscovery = {

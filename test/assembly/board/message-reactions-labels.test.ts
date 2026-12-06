@@ -25,7 +25,8 @@ function callerFor(id: string, allows?: BoardCaller["allows"]): BoardCaller {
       can: { "*": ["read", "post"] },
     },
     allows:
-      allows ?? ((permission) => permission === "read" || permission === "post"),
+      allows ??
+      ((permission) => permission === "read" || permission === "post"),
   };
 }
 
@@ -100,7 +101,8 @@ async function threadAs(
     caller,
   );
   expect(response.status).toBe(200);
-  return (response.body as { message: Record<string, never> }).message as unknown as {
+  return (response.body as { message: Record<string, never> })
+    .message as unknown as {
     id: string;
     text: string;
     deleted: boolean;
@@ -417,7 +419,12 @@ test(
         {},
         { if: { state: null } },
         { set: { Bad: "open" } },
-        { set: { "a-very-long-key-that-runs-past-the-sixty-four-character-limit-x": "open" } },
+        {
+          set: {
+            "a-very-long-key-that-runs-past-the-sixty-four-character-limit-xyz":
+              "open",
+          },
+        },
         { set: { state: "a\u0001b" } },
         { set: { state: "x".repeat(257) } },
         { set: { state: 2 } },

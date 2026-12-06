@@ -293,9 +293,6 @@ test(
           "POST",
           "not_implemented",
           [
-            "/messages/example/reactions",
-            "/messages/example/labels",
-            "/messages/example/typing",
             "/inbox/example",
             "/inbox/example/example/ack",
             "/sync/imports",
