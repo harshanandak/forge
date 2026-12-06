@@ -12,6 +12,22 @@ type RecordValue = { revision: number } & (
   { value: unknown } | { deleted: true }
 );
 
+export type Touch = { revision: number; updatedAt: string };
+
+export function noteTouch(touched: Map<string, Touch>, outcome: unknown) {
+  if (!isObject(outcome) || outcome.status !== "ok") return;
+  const { scope, result } = outcome;
+  if (!isObject(scope) || scope.family !== "command") return;
+  if (!trackerValid(result)) return;
+  const { id, revision, updatedAt } = result as Touch & {
+    id: string;
+  };
+  const key = `r${id.replace(/^.*-/, "")}`;
+  if (!recordNumber(key)) return;
+  if ((touched.get(key)?.revision ?? 0) < revision)
+    touched.set(key, { revision, updatedAt });
+}
+
 export function recordNumber(key: string): number {
   const number = Number(key.slice(1));
   return isNat(number) && key === `r${number}` ? number : 0;

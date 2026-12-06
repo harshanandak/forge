@@ -47,8 +47,10 @@ import {
 } from "./v3-authority.ts";
 import type { roster as checkpointRoster } from "./v3-checkpoint.ts";
 import {
+  noteTouch,
   recordNumber,
   resultMatches,
+  type Touch,
   verifyRecordFrame,
 } from "./v3-record-transitions.ts";
 import { recordAlias, refusalOf } from "./v3-refusals.ts";
@@ -220,6 +222,7 @@ export interface V3Image {
   readonly entries: Readonly<Record<Collection, Map<string, Slot>>>;
   aliases?: Map<string, number>;
   aliasByKey?: Map<string, string>;
+  touched?: Map<string, Touch>;
   readonly usage: Usage;
   fold?: {
     context: "portable" | "rooted";
@@ -1564,8 +1567,18 @@ function apply(
   writes: readonly SlotWrite[],
 ) {
   for (const [collection, key, slot] of writes) {
+    const replaced = collection === "outcome" && image.entries.outcome.has(key);
     if (slot === undefined) image.entries[collection].delete(key);
     else image.entries[collection].set(key, slot);
+    if (collection === "outcome" && image.touched) {
+      if (replaced || slot === undefined || !("value" in slot))
+        delete image.touched;
+      else
+        noteTouch(
+          image.touched,
+          (slot.value as { outcome?: unknown } | undefined)?.outcome,
+        );
+    }
     if (collection !== "record") continue;
     countWork(image, "records.changed");
     const counts = image.aliases;
