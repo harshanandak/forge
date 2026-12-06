@@ -5,6 +5,7 @@ import {
   parseUntrustedJson,
 } from "../../contract/untrusted.ts";
 import type { ExtendedStateClient } from "../../ports/state.ts";
+import type { BoardHttpResponse } from "../../ports/board-http.ts";
 import { record } from "../../surface/dispatch.ts";
 import { storeFailure } from "./channels.ts";
 import { boardError } from "./errors.ts";
@@ -40,6 +41,19 @@ const noPost = boardError(404, "post_not_found", "Post not found.");
 const duplicate = boardError(409, "duplicate_id", "ID used in another thread.");
 const newer = boardError(409, "newer_message", "Newer message exists.");
 const unavailable = boardError(503, "unavailable", "Board store unavailable.");
+const revisionConflict = boardError(
+  409,
+  "revision_conflict",
+  "The message changed since it was read.",
+);
+const messageDeleted = boardError(
+  400,
+  "message_deleted",
+  "The message was deleted.",
+);
+const notAuthor = (verb: string) =>
+  boardError(403, "forbidden", `Only the author can ${verb} a message.`);
+const done = { status: 200, body: { ok: true } };
 const answer = (message: Message, status = 200, mentions?: Mention[]) => ({
   status,
   body: { message, ...(mentions?.length ? { mentions } : {}) },
@@ -113,11 +127,11 @@ function newMessage(
     by: { actor, principal, profile },
     author: { kind, handle, name, avatar, ...(via ? { via } : {}) },
     createdAt: new Date().toISOString(),
-    editedAt: null,
+    editedAt: null as string | null,
     deleted: false,
     version: 1,
     revision: 1,
-    reactions: {},
+    reactions: {} as Record<string, string[]>,
     undelivered: {},
     from: null,
     origin: null,
@@ -158,10 +172,12 @@ function getPost(
   )
     throw new Error("Invalid Board client ID record.");
   const event = record(owner?.get(eventKey(entry.id))?.value);
-  if (!event?.message) throw new Error("Missing Board post event.");
+  const current = getMessage(owner, entry.id);
+  if (!event?.message || !current) throw new Error("Missing Board post event.");
+  const gone = current.deleted;
   return {
-    message: event.message as Message,
-    mentions: entry.mentions as Mention[] | undefined,
+    message: gone ? current : (event.message as Message),
+    mentions: gone ? undefined : (entry.mentions as Mention[] | undefined),
   };
 }
 
@@ -276,6 +292,156 @@ async function post(
 }
 
 const cursorPattern = /^[0-9]{1,128}$/;
+
+const editFields = new Set(["text", "revision"]);
+const deleteFields = new Set(["revision"]);
+
+function isMessageText(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.trim().length > 0 &&
+    value.length <= limits.maxStringLength &&
+    value.isWellFormed() &&
+    !value.includes("\0")
+  );
+}
+
+function parseBody(body: Uint8Array, allowed: ReadonlySet<string>) {
+  if (body.length === 0) return {};
+  const parsed = parseUntrustedJson(body, limits);
+  const input = parsed.ok && record(parsed.value);
+  if (!input || Object.keys(input).some((key) => !allowed.has(key))) return;
+  return input;
+}
+
+function parseMutation(body: Uint8Array, allowed: ReadonlySet<string>) {
+  const input = parseBody(body, allowed);
+  if (!input) return;
+  const { revision, text } = input;
+  if (
+    revision !== undefined &&
+    (typeof revision !== "number" ||
+      !Number.isInteger(revision) ||
+      revision <= 0)
+  )
+    return;
+  return { revision, text };
+}
+
+function ownTarget(
+  owner: ExtendedStateClient,
+  id: string,
+  caller: BoardCaller,
+  verb: "edit" | "delete",
+) {
+  if (!decimal.test(id)) return missing;
+  const row = owner.get(messageKey(id));
+  const message = row?.value as Message | undefined;
+  if (!row || !message) return missing;
+  if (!caller.allows("read", message.channel)) return missing;
+  const byAuthor =
+    message.by.principal === caller.me.principal &&
+    (caller.me.profile === null || message.by.actor === caller.me.actor);
+  if (!byAuthor) return notAuthor(verb);
+  if (!caller.allows("post", message.channel)) return forbidden;
+  return { row, message };
+}
+
+function mutationId(path: string, suffix: string) {
+  try {
+    const id = decodeURIComponent(
+      path.slice("/messages/".length, -suffix.length),
+    );
+    return isRef(id) ? id : undefined;
+  } catch {
+    return;
+  }
+}
+
+async function mutate(
+  store: BoardStore,
+  caller: BoardCaller,
+  signal: AbortSignal,
+  run: (owner: ExtendedStateClient) => BoardHttpResponse,
+): Promise<BoardHttpResponse> {
+  for (let retried = false; ; retried = true) {
+    try {
+      return await store(true, caller.actor, signal, (owner) =>
+        owner ? run(owner) : unavailable,
+      );
+    } catch (error) {
+      if (
+        !(error instanceof ForgeFailure) ||
+        error.error.code !== "REVISION_CONFLICT"
+      )
+        throw error;
+      if (retried) return revisionConflict;
+    }
+  }
+}
+
+function applyOwn(
+  owner: ExtendedStateClient,
+  id: string,
+  verb: "edit" | "delete",
+  input: { revision: number | undefined; text: unknown },
+  caller: BoardCaller,
+) {
+  const target = ownTarget(owner, id, caller, verb);
+  if ("status" in target) return target;
+  const { row, message } = target;
+  if (message.deleted) {
+    if (input.revision !== undefined && input.revision !== message.revision)
+      return revisionConflict;
+    return verb === "edit" ? messageDeleted : done;
+  }
+  if (input.revision !== undefined && input.revision !== message.revision)
+    return revisionConflict;
+  if (verb === "delete") {
+    owner.putMany(
+      [
+        {
+          key: row.key,
+          value: {
+            ...message,
+            text: "",
+            labels: {},
+            reactions: {},
+            attachments: [],
+            links: [],
+            deleted: true,
+            version: message.version + 1,
+            revision: message.revision + 1,
+          },
+          expectRevision: row.revision,
+        },
+      ],
+      { readSet: [{ key: row.key, expectRevision: row.revision }] },
+    );
+    return done;
+  }
+  if (!isMessageText(input.text)) return invalid;
+  const mention = prepareMentions(owner, caller, message.channel, input.text);
+  if (mention.text.length > limits.maxStringLength) return invalid;
+  owner.putMany(
+    [
+      {
+        key: row.key,
+        value: {
+          ...message,
+          text: mention.text,
+          editedAt: new Date().toISOString(),
+          version: message.version + 1,
+          revision: message.revision + 1,
+        },
+        expectRevision: row.revision,
+      },
+      ...mention.entries,
+    ],
+    { readSet: [{ key: row.key, expectRevision: row.revision }] },
+  );
+  return done;
+}
 
 function pageQuery(query: URLSearchParams, allowChannel = false) {
   const keys = [...query.keys()];
@@ -406,6 +572,28 @@ function readThread(
   };
 }
 
+function mutationRoute(
+  store: BoardStore,
+  suffix: "/edit" | "/delete",
+  verb: "edit" | "delete",
+): BoardRoute {
+  return {
+    method: "POST",
+    path: new RegExp(`^/messages/[^/]+${suffix}$`),
+    handle({ path, body, signal }, caller) {
+      const id = mutationId(path, suffix);
+      const input =
+        id === undefined
+          ? undefined
+          : parseMutation(body, verb === "edit" ? editFields : deleteFields);
+      if (id === undefined || !input) return invalid;
+      return mutate(store, caller, signal, (owner) =>
+        applyOwn(owner, id, verb, input, caller),
+      ).catch(storeFailure);
+    },
+  };
+}
+
 export function messageRoutes(store: BoardStore): readonly BoardRoute[] {
   return [
     {
@@ -418,6 +606,8 @@ export function messageRoutes(store: BoardStore): readonly BoardRoute[] {
           : invalid;
       },
     },
+    mutationRoute(store, "/edit", "edit"),
+    mutationRoute(store, "/delete", "delete"),
     {
       method: "GET",
       path: /^\/messages$/,

@@ -73,7 +73,7 @@ const pendingRoutes = {
       /^\/tasks(?:\/(?:batch|claim|[^/]+\/(?:claim|renew|release|fail|block|unblock|reopen|assign|needs|cancel)))?$/,
     no_managed_sync: /^\/syncs(?:\/[^/]+\/remove)?$/,
     not_implemented:
-      /^\/(?:channels|messages(?:\/[^/]+\/(?:edit|delete|reactions|labels|typing))?|inbox\/[^/]+(?:\/[^/]+\/ack)?|sync\/(?:imports|receipts)|sources\/[^/]+\/join|webhooks\/[^/]+|watchers(?:\/matches\/[^/]+\/ack)?)$/,
+      /^\/(?:channels|messages(?:\/[^/]+\/(?:reactions|labels|typing))?|inbox\/[^/]+(?:\/[^/]+\/ack)?|sync\/(?:imports|receipts)|sources\/[^/]+\/join|webhooks\/[^/]+|watchers(?:\/matches\/[^/]+\/ack)?)$/,
   },
 };
 const localDiscovery = {
@@ -82,6 +82,14 @@ const localDiscovery = {
   project_id: null,
   sync: [],
 };
+export class BoardRefusal extends Error {
+  readonly response: BoardHttpResponse;
+  constructor(response: BoardHttpResponse) {
+    super("Board request refused.");
+    this.response = response;
+  }
+}
+
 export const unauthorized: BoardHttpResponse = {
   status: 401,
   body: { error: { code: "unauthorized", message: "Token required." } },
@@ -98,7 +106,13 @@ export function boardRoutes(
       const url = publicUrl ?? origin;
       return { status: 200, body: { ...localDiscovery, url, audience: url } };
     }
-    const authenticated = await authenticate(headers);
+    let authenticated: BoardCaller | undefined;
+    try {
+      authenticated = await authenticate(headers);
+    } catch (error) {
+      if (error instanceof BoardRefusal) return error.response;
+      throw error;
+    }
     signal.throwIfAborted();
     if (!authenticated) return unauthorized;
     if (headers.get("x-board-scope") !== null)
