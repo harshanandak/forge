@@ -18,7 +18,6 @@ export interface SqlDatabase {
   /** Runs `body` in one immediate transaction; a throw rolls everything back. */
   transaction<T>(body: () => T): T;
   withoutBusyWait?<T>(body: () => T): T;
-  /** Folds the write-ahead log into the file and truncates it; false when a reader blocked that. */
   checkpoint?(): boolean;
 }
 
