@@ -11,11 +11,11 @@ Prior Owner-Layer shape & mobile prototype: forge-1662 (local reports, not track
 ## 1. Core Thesis & Bitter-Lesson Boundary
 
 **Forge is not an agent, not a model, not a chat app, and does not store your code.**  
-Forge is the **deterministic coordination kernel and shared-state building blocks** underneath any coding agent or harness.
+Forge is the **deterministic coordination core and shared-state building blocks** underneath any coding agent or harness.
 
 - **What frontier models will make obsolete (keep OUT of Forge core):**
   - Lossy dual-view text compression (`human_text` vs `agent_text` / Caveman shorthand) — token prices drop fast, prompt caching already discounts static prefixes, and stronger models reason better on clean canonical text.
-  - A baked-in LLM compactor engine inside Forge — keep zero LLM inference inside the kernel; expose atomic, reversible primitives (`supersede`, `merge`, `revert`) so _any_ frontier agent or optional skill can garden the store.
+  - A baked-in LLM compactor engine inside Forge — keep zero LLM inference inside Forge core; expose atomic, reversible primitives (`supersede`, `merge`, `revert`) so _any_ frontier agent or optional skill can garden the store.
   - Bespoke heuristic RAG/ranking pipelines — stick to fast, deterministic structured filters and FTS.
 - **What gets _more_ valuable as models get 10× smarter (build & compound here):**
   1. **Concurrency & Authority:** atomic leases, fencing, and live cross-agent file/scope ownership (`expectedFiles`).
@@ -59,7 +59,7 @@ Built on Cloudflare Workers Paid + SQLite Durable Objects + R2, fixing the write
    - `50–100ms` write micro-batching in DO memory into packed append-only event rows (`1–3` rows/batch vs `20` normalized writes/cmd).
    - Restores, snapshots, and artifacts in **R2** (zero egress; `1` R2 object write vs `1.05M` SQLite row writes on restore).
 
-### Release 0.0.17 — Kernel Truth, Orientation & Deterministic Health Rollups
+### Release 0.0.17 — Core Truth, Orientation & Deterministic Health Rollups
 
 Make Forge's synced record contradiction-free, collision-aware, and fast to orient across every machine — with **zero LLM code inside Forge core**:
 
@@ -68,25 +68,25 @@ Make Forge's synced record contradiction-free, collision-aware, and fast to orie
    - Live queries return one current non-superseded truth per topic while preserving full history.
    - Atomic, reversible gardening primitives (`supersede`, `merge` with lineage, `revert <batch-id>`) plus Tier-0 deterministic cleanup (TTL expiry, stale leases/orphans).
    - Single clean canonical text (prompt-cache friendly, stable ordering; no dual-view drift). An optional standalone `forge-garden` skill lets any frontier agent curate notes on demand.
-2. **1-Call `<5ms` `forge orient <issue>` Deterministic Join:**
+2. **1-Call `<5ms` `forge issue orient <id>` Deterministic Join:**
    - Served straight from local WAL SQLite: structured issue contract (`purpose`, `acceptanceCheck`, `dependsOn`, `blocking`, `expectedFiles`), active non-superseded decisions for that scope, relevant memory entries, and the **live cross-agent file-ownership map** across active leases.
-3. **Deterministic Project Health Rollups (`forge status --health` / structured JSON):**
+3. **Deterministic Project Health Rollups (`forge project health` / structured JSON):**
    - Pure ledger queries (`$0` LLM) emitting compact trend series for:
      - **CI trend:** pass rate & median duration (spots CI rot early),
      - **Review / gate trend:** rework rounds & P1/P2 finding rate per PR,
      - **Issue flow:** opened vs closed net delta & stale unowned count,
      - **Bottleneck time:** time spent waiting on CI vs review vs human answers vs offline machines.
 4. **Swappable `memory` Interface (`src/ports/memory.ts` + Conformance Check Kit):**
-   - Mirror `src/ports/tracker.ts` so `forge/memory` (fast `<5ms`, `$0` LLM, local WAL, owner-governed) is the rock-solid built-in default, while external memory backends (Supermemory, Mem0, Zep/Graphiti, Honcho, `@mastra/memory`, etc.) can plug in cleanly behind the exact same contract without changing workflows or skills.
+   - Mirror `src/ports/tracker.ts` so `forge/memory` (fast `<5ms`, `$0` LLM, local WAL, owner-governed) is the rock-solid built-in default, while external memory backends (Supermemory, Mem0, Zep, Honcho, `@mastra/memory`, etc.) can plug in cleanly behind the exact same contract without changing workflows or skills.
 5. **Universal Typed `links[]` & Surface Pruning Audit (4-Primitive Simplicity):**
-   - Collapse scattered provenance (T3 threads, PRs, commits, worktrees, plan/RFC docs, receipts, decisions) into one typed `links[]` edge table `(from_id, rel, target)` attached directly to Issues and Decisions — returned automatically by `<5ms` `forge orient <issue>`.
+   - Collapse scattered provenance (T3 threads, PRs, commits, worktrees, plan/RFC docs, receipts, decisions) into one typed `links[]` edge table `(from_id, rel, target)` attached directly to Issues and Decisions — returned automatically by `<5ms` `forge issue orient <id>`.
    - Audit Forge's ~82 commands and ad-hoc brief/notes sprawl, retiring redundant or weak-model scaffolding so frontier models interact with a small, sharp, orthogonal core.
 
 ---
 
 ## 3. Future Horizon (Parked Until Cloud Sync Ships): Owner Layer, Mobile/Voice UX & Two-Plane External Sync
 
-Not in the active build queue — documented here so the kernel primitives above stay cleanly compatible with it:
+Not in the active build queue — documented here so the core primitives above stay cleanly compatible with it:
 
 - **Balanced Two-Plane GitHub / Linear Sync (via Forge Cloud + Board Compatibility + `src/ports/tracker.ts`):**
   - Keep **GitHub / Linear** clean and human-facing (milestones, PRs, human comments, curated bot status summaries) while **Forge** holds agent-speed working memory (leases, fencing, `expectedFiles`, bi-temporal decisions, intermediate receipts) synced to local WAL replicas for `<5ms` zero-rate-limit search across 500+ agents.
@@ -101,12 +101,12 @@ Not in the active build queue — documented here so the kernel primitives above
 
 ## 4. Verification & Cost/Latency Budgets
 
-| Metric                                              | Target                                           |
-| --------------------------------------------------- | ------------------------------------------------ |
-| Local `forge orient <issue>` read latency           | `< 5 ms` p95 from local WAL replica              |
-| Local `forge status --health` rollup cost & latency | `$0` LLM, `< 5 ms` p95 SQLite query              |
-| Cloud DO row writes per synced mutation batch       | `1–3` rows (down from `20` rows/cmd)             |
-| Cloud DO row writes per heartbeat / lease renewal   | `0` (DO RAM + alarm only)                        |
-| Cloud DO row writes per org restore                 | `< 10` (bulk snapshot in R2, down from `1.05M`)  |
-| Cloud WebSockets for 10 engineers × 100 agents      | `10` hibernatable sockets (1 per machine daemon) |
-| Gardening / compaction safety                       | `0` LLM in kernel; `100%` reversible batch diffs |
+| Metric                                             | Target                                           |
+| -------------------------------------------------- | ------------------------------------------------ |
+| Local `forge issue orient <id>` read latency       | `< 5 ms` p95 from local WAL replica              |
+| Local `forge project health` rollup cost & latency | `$0` LLM, `< 5 ms` p95 SQLite query              |
+| Cloud DO row writes per synced mutation batch      | `1–3` rows (down from `20` rows/cmd)             |
+| Cloud DO row writes per heartbeat / lease renewal  | `0` (DO RAM + alarm only)                        |
+| Cloud DO row writes per org restore                | `< 10` (bulk snapshot in R2, down from `1.05M`)  |
+| Cloud WebSockets for 10 engineers × 100 agents     | `10` hibernatable sockets (1 per machine daemon) |
+| Gardening / compaction safety                      | `0` LLM in core; `100%` reversible batch diffs   |
