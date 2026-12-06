@@ -396,6 +396,17 @@ jobs:
             )
           done
           bun conformance/command-cost.ts report
+          for size in 50 200; do
+            (
+              export config=wrangler.large.jsonc FORGE_CLOUD_PROJECT="ci-v3-cost-$size" FORGE_CLOUD_ID_PREFIX=work
+              persist="$RUNNER_TEMP/wrangler-v3-cost-$size"
+              start "v3-cost-$size"
+              measured "v3-cost-$size" bun conformance/v3-cost.ts "$size"
+              workerd_rss "v3-cost-$size"
+              stop
+            )
+          done
+          bun conformance/v3-cost.ts report
           # Number journey (forge-1306): comment and link numbers across deleted history, restore and concurrent adds. It has fresh
           # persistence and the default dump limits (the large config). The first Worker admits ci-numbers-a; the second starts on the
           # same persistence after a restart and admits ci-numbers-b, the project the first run restored into.
@@ -569,6 +580,7 @@ jobs:
           path: |
             ${{ runner.temp }}/restore-cost.json
             ${{ runner.temp }}/command-cost*.json
+            ${{ runner.temp }}/v3-cost*.json
           if-no-files-found: error
       - name: wrangler log
         if: failure()
