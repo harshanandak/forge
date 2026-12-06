@@ -104,6 +104,180 @@ function fixture(cwd: string) {
   return { cwd, git, write, commit, ancestor, manifest };
 }
 
+function runChanges(
+  cwd: string,
+  base: string,
+  head: string,
+  tested: string,
+  event = "pull_request",
+  guard = eventOnlyTarget,
+) {
+  return spawnSync(
+    process.execPath,
+    [join(import.meta.dirname, "../../tools/ci/change-scope.ts")],
+    {
+      cwd,
+      env: {
+        PATH: process.env.PATH,
+        PATHEXT: process.env.PATHEXT,
+        SystemRoot: process.env.SystemRoot,
+        EVENT: event,
+        BASE_SHA: base,
+        HEAD_SHA: head,
+        CI_BUILD_SHA: tested,
+        COMMENT_GUARD_PATHS: guard,
+      },
+      encoding: "utf8",
+      timeout: 10_000,
+      windowsHide: true,
+    },
+  );
+}
+
+const fullDiscovery = {
+  scope: "full",
+  linuxMode: "all",
+  linuxPacked: "all",
+  windows: true,
+  windows_acl: true,
+  comment_guard: true,
+} as const;
+
+test("an ambiguous merge base falls back to full discovery", async () => {
+  await withRepo(async ({ git, write, commit, manifest }) => {
+    git("checkout", "-qb", "head");
+    write(workValue, "export const value = 2;");
+    const head = commit("PR source change");
+
+    git("checkout", "-q", "base");
+    write("docs/base.md");
+    const base = commit("base change");
+    const tree = git("rev-parse", `${base}^{tree}`);
+    const crossBase = git(
+      "commit-tree",
+      tree,
+      "-p",
+      base,
+      "-p",
+      head,
+      "-m",
+      "one merge",
+    );
+    const crossHead = git(
+      "commit-tree",
+      tree,
+      "-p",
+      head,
+      "-p",
+      base,
+      "-m",
+      "other merge",
+    );
+    expect(
+      git("merge-base", "--all", crossBase, crossHead).split("\n").sort(),
+    ).toEqual([base, head].sort());
+    const tested = git(
+      "commit-tree",
+      tree,
+      "-p",
+      crossBase,
+      "-p",
+      crossHead,
+      "-m",
+      "tested merge",
+    );
+    git("checkout", "-q", "--detach", tested);
+
+    const result = await manifest(crossBase, crossHead, tested);
+    expect(result).toMatchObject({ ...fullDiscovery, testedSha: tested });
+    expect(result.tests).toEqual(fallbackTests);
+    expect(result.reasons).toContain("ambiguous-merge-base");
+  });
+}, 10_000);
+
+test("an ambiguous merge base still rejects a tested commit with a different second parent", async () => {
+  await withRepo(({ git, write, commit, manifest }) => {
+    git("checkout", "-qb", "head");
+    write(workValue, "export const value = 2;");
+    const head = commit("PR source change");
+
+    git("checkout", "-q", "base");
+    write("docs/base.md");
+    const base = commit("base change");
+    const tree = git("rev-parse", `${base}^{tree}`);
+    const crossBase = git(
+      "commit-tree",
+      tree,
+      "-p",
+      base,
+      "-p",
+      head,
+      "-m",
+      "one merge",
+    );
+    const crossHead = git(
+      "commit-tree",
+      tree,
+      "-p",
+      head,
+      "-p",
+      base,
+      "-m",
+      "other merge",
+    );
+    const tested = git(
+      "commit-tree",
+      tree,
+      "-p",
+      crossBase,
+      "-p",
+      base,
+      "-m",
+      "unrelated tested merge",
+    );
+    git("checkout", "-q", "--detach", tested);
+
+    expect(() => manifest(crossBase, crossHead, tested)).toThrow(
+      "Tested merge does not match the event base and head",
+    );
+  });
+}, 10_000);
+
+test("a missing merge-group base falls back to full discovery", async () => {
+  await withRepo(async ({ cwd, ancestor }) => {
+    const baseSha = "1".repeat(40);
+    const result = await classifyChangeManifest(
+      {
+        event: "merge_group",
+        baseSha,
+        headSha: ancestor,
+        testedSha: ancestor,
+        commentGuardPaths: [eventOnlyTarget],
+        selectAffected: true,
+      },
+      cwd,
+    );
+    expect(result).toMatchObject({ ...fullDiscovery, testedSha: ancestor });
+    expect(result.tests).toEqual(fallbackTests);
+    expect(result.reasons).toContain("merge-group-base-missing");
+  });
+}, 10_000);
+
+test("the change-scope CLI warns when a missing merge-group base uses full verification", async () => {
+  await withRepo(({ cwd, ancestor }) => {
+    const baseSha = "1".repeat(40);
+    const result = runChanges(cwd, baseSha, ancestor, ancestor, "merge_group");
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain("scope=full\n");
+    expect(result.stdout).toContain("windows=true\n");
+    expect(result.stdout).toContain("windows_acl=true\n");
+    expect(result.stdout).toContain("comment_guard=true\n");
+    expect(result.stderr).toContain(
+      "::warning::Changes using full verification (merge-group-base-missing)",
+    );
+  });
+}, 10_000);
+
 test("runs a selected cross-block test and keeps a consumer removed by the tested merge after the base moved", async () => {
   await withRepo(async ({ cwd, git, write, commit, ancestor, manifest }) => {
     git("checkout", "-qb", "head");

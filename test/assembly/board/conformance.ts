@@ -11,11 +11,10 @@ export type ExpectedCheck = Pick<CheckResult, "group" | "name"> &
   );
 
 const milestoneRank: Readonly<Record<string, number | "unassigned">> = {
-  "3b2b forge-2346": 32,
   "3b2c forge-2404": 33,
-  "3b3 forge-2347": 34,
-  "Board PR 4 (edits and labels)": 40,
-  "Board PR 5 (event feed)": 50,
+  "2b forge-2286": 34,
+  "Board PR 4 forge-2273": 40,
+  "Board PR 5 forge-2274": 50,
   "forge-2401 (suite scope)": "unassigned",
 };
 type DetailGroups = Readonly<Record<string, readonly number[]>>;
@@ -31,7 +30,7 @@ export function comparePinnedBoardOutcomes(
 ) {
   expect(
     createHash("sha256").update(JSON.stringify(inventory)).digest("hex"),
-  ).toBe("92d17f0a88d7ce138d791e75fc5bff19eac09f3cdd3b00889fd9b3903dd0ff1e");
+  ).toBe("3354abf1d1e3deebdbea9df4db1dbb290e88e127c3512e0875c0d9b68f1b58df");
   const expected: ExpectedCheck[] = inventory.map((row) => {
     const colon = row.indexOf(": ");
     return {

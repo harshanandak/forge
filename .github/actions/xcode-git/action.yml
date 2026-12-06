@@ -1,0 +1,14 @@
+name: Locate native Xcode Git
+description: Supply a PATH prefix for Forge builds that would otherwise use the macOS Git shim
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        if [[ "${RUNNER_OS:-}" != macOS ]]; then exit 0; fi
+        if ! developer_dir=$(xcode-select --print-path) ||
+          [[ "$developer_dir" != /* || "$developer_dir" == / || ! -x "$developer_dir/usr/bin/git" ]]; then
+          echo '::error::The active Xcode toolchain has no runnable Git.'
+          exit 1
+        fi
+        printf 'FORGE_CI_XCODE_GIT_PREFIX=%s/usr/bin:\n' "$developer_dir" >> "$GITHUB_ENV"

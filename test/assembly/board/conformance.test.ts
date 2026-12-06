@@ -42,13 +42,13 @@ function compare(
   compareBoardReport({ ...fixture, ok, checks }, plan, rows, milestone);
 }
 
-test("requires the exact pinned Board 0.57.0 inventory", () => {
-  expect(new Set(inventory).size).toBe(92);
+test("requires the exact pinned Board 0.64.0 inventory", () => {
+  expect(new Set(inventory).size).toBe(94);
   const hash = createHash("sha256").update(
     JSON.stringify([...inventory].sort()),
   );
   expect(hash.digest("hex")).toBe(
-    "c494a9d70999c442df805c604728e90f0f694f3417b88a17b8f933d3c864c8dd",
+    "c79bb8d999e808a5705769dace62f0ba27ece2912a50462eb5bd700c7589deb5",
   );
   expect(() => assertBoardConformance(fixture, expected, 2)).toThrow();
 }, 1000);

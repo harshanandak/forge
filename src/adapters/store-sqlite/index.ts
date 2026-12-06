@@ -489,12 +489,7 @@ function inspectionStamp(path: string): string {
 }
 
 function inspectionFailure(path: string, before: string, error: unknown) {
-  if (
-    error instanceof ForgeFailure ||
-    error instanceof NewerStoreError ||
-    error instanceof StoreRestoringError
-  )
-    return error;
+  if (error instanceof StoreRestoringError) return error;
   try {
     if (inspectionStamp(path) !== before)
       return new StoreRestoringError(
@@ -548,7 +543,7 @@ function inspectExisting(
       return true;
     } catch (error) {
       if (error instanceof ForgeFailure || error instanceof NewerStoreError)
-        throw error;
+        throw inspectionFailure(path, before, error);
       return false;
     }
   };
@@ -739,7 +734,12 @@ export function createSqliteStore(
                 false,
               );
               revalidated = true;
-            } catch {
+            } catch (error) {
+              if (
+                error instanceof ForgeFailure ||
+                error instanceof NewerStoreError
+              )
+                throw error;
               throw changed;
             }
           }
