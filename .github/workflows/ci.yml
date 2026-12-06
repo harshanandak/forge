@@ -82,17 +82,6 @@ jobs:
           if [ "$LABELED" = true ]; then
             echo 'Main jobs selected by ci:main-jobs'
             echo 'selected=true' >> "$GITHUB_OUTPUT"
-          else
-            # Compare the tested PR merge with its actual base parent.
-            paths=$(git diff --name-only HEAD^1 HEAD -- \
-              .github/workflows/ci.yml .github/actions tools \
-              test/node-fixtures test/tools/pack-smoke ':(glob)**/packed.integration.test.ts' \
-              ':(glob)test/**/*.integration.test.ts' ':(glob)hub/test/**/*.integration.test.ts' \
-              package.json bun.lock bunfig.toml ':(glob)tsconfig*.json' hub/tsconfig.json)
-            if [ -n "$paths" ]; then
-              echo 'Main jobs selected by changed paths'
-              echo 'selected=true' >> "$GITHUB_OUTPUT"
-            fi
           fi
       - id: manifest-cache
         if: &ready-code-pr-diff github.event_name == 'pull_request' && !github.event.pull_request.draft && steps.diff.outputs.scope == 'full'
@@ -454,7 +443,7 @@ jobs:
   verify:
     name: Verify (ubuntu-latest, Node 24${{ matrix.suite != 'all' && format(', {0}', matrix.suite) || '' }}${{ matrix.shard && format(', shard {0}', matrix.shard) || '' }})
     needs: [changes, pack]
-    if: needs.changes.outputs.scope == 'full' && needs.changes.outputs.tier != 'quick'
+    if: github.event_name != 'pull_request' && needs.changes.outputs.scope == 'full' && needs.changes.outputs.tier != 'quick'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
@@ -962,9 +951,11 @@ jobs:
           esac
 
           windows=skipped
+          verify=$heavy
           verify_pr=skipped
           acl=skipped
           admission=skipped
+          if [ "$EVENT" = pull_request ]; then verify=skipped; fi
           if [ "$EVENT:$DRAFT:$SCOPE" = pull_request:false:full ]; then verify_pr=success; fi
           if [ "$heavy" = success ] && [ "$WINDOWS_CHANGED" = true ]; then windows=success; fi
           if [ "$static" = success ] && [ "$ACL_CHANGED" = true ]; then acl=success; fi
@@ -976,7 +967,7 @@ jobs:
           require "pack" "$PACK" "$pack"
           require "speed" "$SPEED" "$heavy"
           require "speed-windows" "$SPEED_WINDOWS" "$main_jobs"
-          require "verify" "$VERIFY" "$heavy"
+          require "verify" "$VERIFY" "$verify"
           require "verify-pr" "$VERIFY_PR" "$verify_pr"
           require "verify-windows" "$VERIFY_WINDOWS" "$windows"
           require "verify-main" "$VERIFY_MAIN" "$main_jobs"

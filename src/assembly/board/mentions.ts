@@ -18,6 +18,7 @@ const handlePattern =
 const pattern = new RegExp(`${codeSpan}|${handlePattern.source}`, "gim");
 const digest = (text: string) =>
   createHash("sha256").update(text).digest("hex");
+export const actorKey = (id: string): string => `board-actor:${digest(id)}`;
 const handleKey = (handle: string) =>
   `by-handle:${digest(handle.toLowerCase())}`;
 const shown = ({ id, handle, name }: Identity) => ({ id, handle, name });
@@ -29,7 +30,7 @@ export function prepareMentions(
   text: string,
 ): { text: string; mentions: Mention[]; entries: BatchEntry[] } {
   const { actor: id, handle, name } = caller.me;
-  const key = `board-actor:${digest(id)}`;
+  const key = actorKey(id);
   const row = owner.get(key);
   const previous = row?.value as VisibleActor | undefined;
   const channels = previous?.channels ?? [];

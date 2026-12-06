@@ -390,3 +390,39 @@ test(
   },
   timeout,
 );
+
+test(
+  "a post replay answers as posted until a delete leaves the tombstone",
+  async () => {
+    const { routes, close } = await openStore();
+    try {
+      const caller = callerFor("team");
+      const replay = async (text: string) =>
+        (
+          (await call(routes, caller, "POST", "/messages", {
+            channel: "ops",
+            text,
+            id: "c1",
+          })) as { body: { message: { id: string; text: string } } }
+        ).body.message;
+      const posted = await replay("secret");
+      await call(routes, caller, "POST", `/messages/${posted.id}/edit`, {
+        text: "edited",
+      });
+      expect((await replay("secret")).text).toBe("secret");
+      await call(routes, caller, "POST", `/messages/${posted.id}/delete`, {});
+      expect(await replay("secret")).toMatchObject({
+        id: posted.id,
+        text: "",
+        deleted: true,
+      });
+      expect(await call(routes, caller, "GET", "/posts/c1")).toMatchObject({
+        status: 200,
+        body: { message: { text: "", deleted: true } },
+      });
+    } finally {
+      await close();
+    }
+  },
+  timeout,
+);
