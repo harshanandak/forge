@@ -8,6 +8,7 @@ import type {
 import { failure } from "../../surface/result.ts";
 import { record, success } from "../../surface/dispatch.ts";
 import { cloudBinding } from "../cloud-binding.ts";
+import { actorRoutes } from "./actors.ts";
 import { channelRoutes } from "./channels.ts";
 import { messageRoutes } from "./messages.ts";
 import { boardRoutes, forgePrincipal, unauthorized } from "./routes.ts";
@@ -123,6 +124,7 @@ export async function serveBoard(
     const handler = boardRoutes(authenticate, url?.href.replace(/\/+$/, ""), [
       ...channelRoutes(store),
       ...messageRoutes(store),
+      ...actorRoutes(store),
     ]);
     const origin = await listenBoardHttp(port, handler, {
       bind,

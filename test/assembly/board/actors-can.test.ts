@@ -40,7 +40,9 @@ function callerFor(
 const full = callerFor("bootstrap", "agent", () => true, "Forge Board");
 
 async function served(
-  run: (forCaller: (caller: BoardCaller) => ReturnType<typeof boardRoutes>) => Promise<void>,
+  run: (
+    forCaller: (caller: BoardCaller) => ReturnType<typeof boardRoutes>,
+  ) => Promise<void>,
 ) {
   const state = new LocalState(":memory:");
   try {
@@ -74,7 +76,8 @@ function call(
     path: target.split("?")[0]!,
     origin: "http://127.0.0.1:1",
     headers: new Headers(headers),
-    body: body === undefined ? new Uint8Array() : new TextEncoder().encode(body),
+    body:
+      body === undefined ? new Uint8Array() : new TextEncoder().encode(body),
     signal: new AbortController().signal,
   });
 }
@@ -162,10 +165,7 @@ test(
       expect(await call(forCaller(peer), "GET", "/actors")).toMatchObject({
         status: 200,
         body: {
-          actors: [
-            { id: "forge:agent:hidden" },
-            { id: "forge:agent:peer" },
-          ],
+          actors: [{ id: "forge:agent:hidden" }, { id: "forge:agent:peer" }],
         },
       });
     }),
