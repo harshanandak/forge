@@ -57,6 +57,12 @@ export function boardStore(options: BoardLevels): BoardStore {
           await candidate.open(false);
       }
       return result;
+    } catch (error) {
+      await Promise.allSettled([
+        options.projectState.unpin(),
+        options.deviceState.unpin(),
+      ]);
+      throw error;
     } finally {
       await scope.close();
     }

@@ -385,6 +385,15 @@ export class LocalState {
       return entry?.owner;
     });
   }
+  unpin(): Promise<void> {
+    return this.#serial(undefined, async () => {
+      for (const entry of [...this.#entries.values()])
+        if (entry.pinned) {
+          entry.pinned = false;
+          await this.#release(entry);
+        }
+    });
+  }
   acquire(
     write: boolean,
     signal?: AbortSignal,

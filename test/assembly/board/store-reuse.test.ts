@@ -7,7 +7,7 @@ import { boardStore } from "../../../src/assembly/board/store.ts";
 import { LocalState } from "../../../src/assembly/state.ts";
 import type { StorePort } from "../../../src/ports/store.ts";
 
-test("two Board requests reuse one project store connection", async () => {
+test("Board requests reuse one store connection until a request fails, then reopen", async () => {
   const root = mkdtempSync(join(tmpdir(), "forge-board-reuse-"));
   try {
     const base = createSqliteStore(tmpdir());
@@ -53,6 +53,14 @@ test("two Board requests reuse one project store connection", async () => {
         store(true, actor, aborted.signal, () => "unreached"),
       ).rejects.toThrow();
       expect(checking).toBe(2);
+      await expect(
+        store(true, actor, new AbortController().signal, () => {
+          throw new Error("Store identity changed; reopen required");
+        }),
+      ).rejects.toThrow("reopen required");
+      await run(true);
+      expect(opens.project).toBe(2);
+      expect(opens.device).toBe(2);
     } finally {
       await deviceState.close();
       await projectState.close();
