@@ -54,7 +54,7 @@ function storedActor(value: unknown): StoredActor | undefined {
     return undefined;
   const personField =
     typeof person === "string" && person.length > 0 ? { person } : {};
-  return { id, handle, name, channels: channels as string[], ...personField };
+  return { id, handle, name, channels, ...personField };
 }
 
 export function actorRoutes(store: BoardStore): readonly BoardRoute[] {
