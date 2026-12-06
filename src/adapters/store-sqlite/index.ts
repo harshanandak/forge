@@ -1028,8 +1028,12 @@ export function createSqliteStore(
               check(wrap(candidate));
               candidate.close();
               candidate = undefined;
-              removeDurable(candidatePath + "-wal", { force: true }, hooks.fs);
-              removeDurable(candidatePath + "-shm", { force: true }, hooks.fs);
+              if (
+                ["-wal", "-shm", "-journal"].some((suffix) =>
+                  existsSync(`${candidatePath}${suffix}`),
+                )
+              )
+                throw new Error("Restore candidate kept sidecars after close");
               syncFile(candidatePath);
               const approvedCandidate = inspectRecoveryFile(candidatePath);
               step("prepared");
