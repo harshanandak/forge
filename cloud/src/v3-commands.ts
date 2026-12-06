@@ -11,7 +11,12 @@ import { prepareReceipt } from "./command-write.ts";
 import * as api from "./issue-commands.ts";
 import { checked } from "./issue-create.ts";
 import { DEFAULT_TTL_SECONDS, holderOf } from "./issue-claim.ts";
-import { configured, shownId, storedId } from "./issue-read.ts";
+import {
+  configured,
+  MAX_SHOW_RESPONSE_BYTES,
+  shownId,
+  storedId,
+} from "./issue-read.ts";
 import { expiredReplay, RETENTION_MS } from "./issue-receipts.ts";
 import { receiptScope, type ReceiptPrincipal } from "./issue-request-id.ts";
 import { checkedUpdateInput, fence } from "./issue-update.ts";
@@ -23,6 +28,7 @@ import {
   isPromoteResult,
   UPDATE_REFUSALS,
 } from "./v3-authority.ts";
+import { showV3Issue } from "./v3-reads.ts";
 import { updateEffect } from "./v3-record-transitions.ts";
 import {
   CLAIM_INVALID,
@@ -201,6 +207,19 @@ const commands: Readonly<Record<string, Command>> = {
   },
 };
 
+const reads: Readonly<
+  Record<
+    string,
+    (
+      db: SqlDatabase,
+      image: store.V3Image,
+      input: unknown,
+      now: number,
+      prefix: string,
+    ) => unknown
+  >
+> = { "issue.show": showV3Issue };
+
 export function commandV3(
   db: SqlDatabase,
   seal: Seal,
@@ -219,17 +238,25 @@ export function commandV3(
   }
   const { op, requestId, input, context } = call;
   const { device, now, expiresAt, prefix, principal } = host;
+  const settled = <T>(value: T): T => JSON.parse(canonicalJson(value)) as T;
+  const respond = (value: unknown) => {
+    const result = settled(value);
+    const envelope = { ok: true, op, status: "OK", result, warnings: [] };
+    if (
+      new TextEncoder().encode(JSON.stringify(envelope)).length >
+      MAX_SHOW_RESPONSE_BYTES
+    )
+      throw store.fail("UNAVAILABLE", "response too large");
+    return Response.json(envelope);
+  };
+  const read = Object.hasOwn(reads, op) ? reads[op] : undefined;
+  if (read) return respond(read(db, image, input, now, prefix));
   const command = Object.hasOwn(commands, op) ? commands[op] : undefined;
   if (!command) throw store.fail("UNKNOWN_COMMAND", "No such v3 command");
   if (carriesToken(requestId))
     throw store.fail("INPUT_INVALID", "requestId must not carry a credential");
   configured(prefix);
   const state = { ...host, db, image, call };
-  const settled = <T>(value: T): T => JSON.parse(canonicalJson(value)) as T;
-  const respond = (value: unknown) => {
-    const result = settled(value);
-    return Response.json({ ok: true, op, status: "OK", result, warnings: [] });
-  };
   const { requestId: id, fingerprint } = prepareReceipt(
     "command",
     principal,

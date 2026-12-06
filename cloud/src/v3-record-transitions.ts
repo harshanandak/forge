@@ -54,14 +54,15 @@ export function updateEffect(
 ) {
   const { key, prefix, expectRevision, patch } = event;
   const id = `work-${key.slice(1)}`;
-  const value = { ...current, ...patch };
+  const updatedAt = new Date(time).toJSON();
+  const value = { ...current, ...patch, updatedAt };
   const revision = expectRevision + 1;
   const record = {
     namespace: "forge/work",
     key: `issue:${id}`,
     value,
     revision,
-    updatedAt: new Date(time).toJSON(),
+    updatedAt,
   };
   return {
     events: [{ ...event, revision }],
