@@ -104,7 +104,7 @@ function readRoot(owner: ExtendedStateClient, channel: string, root: string) {
   const valid =
     message !== undefined && message.id === root && message.channel === channel;
   if (!valid) throw new Error("Invalid Board thread activity index.");
-  return message!;
+  return message;
 }
 function channelThreads(
   owner: ExtendedStateClient,

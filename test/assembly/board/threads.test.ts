@@ -8,7 +8,6 @@ import {
   threadActivityPrefix,
 } from "../../../src/assembly/board/store.ts";
 import { LocalState } from "../../../src/assembly/state.ts";
-import type { Actor } from "../../../src/generated/types.ts";
 
 const timeout = 30_000;
 const actor = { kind: "agent", id: "reader" } as const;
@@ -69,7 +68,7 @@ test(
     const state = new LocalState(":memory:");
     try {
       const owner = await state.open(true);
-      const client = owner!.client("~builtin/board", actor as Actor);
+      const client = owner!.client("~builtin/board", actor);
       const store: BoardStore = async (_write, _actor, _signal, run) =>
         run(client);
       const poster = caller(() => true);
@@ -202,7 +201,7 @@ test(
     const state = new LocalState(":memory:");
     try {
       const owner = await state.open(true);
-      const client = owner!.client("~builtin/board", actor as Actor);
+      const client = owner!.client("~builtin/board", actor);
       const store: BoardStore = async (_write, _actor, _signal, run) =>
         run(client);
       const poster = caller(() => true);
@@ -249,7 +248,7 @@ test(
     const state = new LocalState(":memory:");
     try {
       const owner = await state.open(true);
-      const client = owner!.client("~builtin/board", actor as Actor);
+      const client = owner!.client("~builtin/board", actor);
       const store: BoardStore = async (_write, _actor, _signal, run) =>
         run(client);
       const poster = caller(() => true);
