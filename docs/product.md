@@ -18,9 +18,9 @@ Forge is a vendor-agnostic authority layer for coding agents and their owners. I
 
 ## Release and support
 
-Version `0.0.14`.
+Version `0.0.15`.
 
-The 0.0.14 release candidate supports local project storage only. Cloud projects and the paused Hub are outside this support boundary.
+The 0.0.15 release candidate supports local project storage only. Cloud projects and the paused Hub are outside this support boundary.
 
 ## Beta
 
