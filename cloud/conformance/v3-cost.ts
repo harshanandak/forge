@@ -264,42 +264,37 @@ if (process.argv[2] === "report") {
     },
     owner,
   );
-  if (rawClaim.response.status === 404) {
-    for (const operation of ["claim", "renew", "release"])
-      console.log(`SKIP v3 ${operation}: the test route answered 404`);
-  } else {
-    const lease = record(
-      "claim",
-      rawClaim.response,
-      rawClaim.reply,
-      rawClaim.wallMs,
-    ) as { generation: number };
-    assert.ok(Number.isSafeInteger(lease.generation));
-    const renewed = (await measure(
-      "renew",
-      "test-v3/renew",
-      {
-        subject,
-        holder,
-        generation: lease.generation,
-        ttlMs: 900_000,
-        requestId: `cost-${++sequence}`,
-      },
-      owner,
-    )) as { generation: number };
-    assert.ok(Number.isSafeInteger(renewed.generation));
-    await measure(
-      "release",
-      "test-v3/release",
-      {
-        subject,
-        holder,
-        generation: renewed.generation,
-        requestId: `cost-${sequence + 1}`,
-      },
-      owner,
-    );
-  }
+  const lease = record(
+    "claim",
+    rawClaim.response,
+    rawClaim.reply,
+    rawClaim.wallMs,
+  ) as { generation: number };
+  assert.ok(Number.isSafeInteger(lease.generation));
+  const renewed = (await measure(
+    "renew",
+    "test-v3/renew",
+    {
+      subject,
+      holder,
+      generation: lease.generation,
+      ttlMs: 900_000,
+      requestId: `cost-${++sequence}`,
+    },
+    owner,
+  )) as { generation: number };
+  assert.ok(Number.isSafeInteger(renewed.generation));
+  await measure(
+    "release",
+    "test-v3/release",
+    {
+      subject,
+      holder,
+      generation: renewed.generation,
+      requestId: `cost-${sequence + 1}`,
+    },
+    owner,
+  );
   await measure("checkpoint", "test-v3/checkpoint", {});
   console.log(
     `PASS v3 cost: ${size} source issues, ${results.length} measured operations`,
