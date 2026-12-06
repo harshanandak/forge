@@ -1,19 +1,19 @@
 import { createHash } from "node:crypto";
 import { ForgeFailure } from "../../contract/failure.ts";
-import type {
-  DeletableStateClient,
-  ExtendedStateClient,
-} from "../../ports/state.ts";
+import type { ExtendedStateClient } from "../../ports/state.ts";
+import type { RemovingStateClient } from "../state-client.ts";
 import type { Actor } from "../../generated/types.ts";
 import { record } from "../../surface/dispatch.ts";
 import { openLevels } from "../levels.ts";
 import type { LocalState } from "../state.ts";
 
+export type BoardOwner = ExtendedStateClient & RemovingStateClient;
+
 export type BoardStore = <T>(
   write: boolean,
   actor: Actor,
   signal: AbortSignal,
-  run: (owner: DeletableStateClient | undefined) => T | Promise<T>,
+  run: (owner: BoardOwner | undefined) => T | Promise<T>,
 ) => Promise<T>;
 
 type BoardLevels = Omit<
@@ -21,10 +21,8 @@ type BoardLevels = Omit<
   "namespace" | "servesProject" | "caller" | "actor" | "write" | "signal"
 >;
 
-function isDeletable(
-  state: ExtendedStateClient,
-): state is DeletableStateClient {
-  return typeof (state as Partial<DeletableStateClient>).delete === "function";
+function isBoardOwner(state: ExtendedStateClient): state is BoardOwner {
+  return typeof (state as Partial<BoardOwner>).putManyRemoving === "function";
 }
 
 type BoardReaders = Pick<BoardLevels, "projectState" | "deviceState">;
@@ -48,8 +46,8 @@ export function boardStore(
       const project = await scope.levels.project();
       signal.throwIfAborted();
       const state = project?.state;
-      if (state && !isDeletable(state))
-        throw new Error("Board store cannot delete records.");
+      if (state && !isBoardOwner(state))
+        throw new Error("Board store cannot remove records in a batch.");
       const result = await run(state);
       const candidates: readonly LocalState[] = [
         options.projectState,

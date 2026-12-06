@@ -88,6 +88,10 @@ export interface BatchWriteOptions {
   readonly appendEntries?: () => readonly BatchEntry[];
   readonly fence?: Fence;
   readonly readSet?: WriteOptions["readSet"];
+  readonly removals?: readonly {
+    readonly key: string;
+    readonly expectRevision: number;
+  }[];
   readonly private?: readonly {
     readonly key: string;
     readonly epoch: number;
@@ -98,6 +102,13 @@ export interface BatchWriteOptions {
     records: readonly StateRecord[],
     events: readonly StateEvent[],
   ) => void;
+}
+export interface RemovingBatch {
+  putManyRemoving(
+    entries: readonly BatchEntry[],
+    removals: NonNullable<BatchWriteOptions["removals"]>,
+    options?: BatchOptions,
+  ): readonly StateRecord[];
 }
 export interface DeleteWriteOptions extends DeleteOptions {
   readonly fence?: Fence;
@@ -1647,7 +1658,10 @@ export class StateOwner {
     });
   }
 
-  client(namespace: string, actor: Actor): DeletableStateClient {
+  client(
+    namespace: string,
+    actor: Actor,
+  ): DeletableStateClient & RemovingBatch {
     namespaceValid(namespace);
     if (!validateActor(actor).ok) invalid("Invalid actor");
     const boundActor = Object.freeze(JSON.parse(json(actor)) as Actor);
@@ -1663,6 +1677,22 @@ export class StateOwner {
           entries,
           { ...boundActor },
           {
+            ...(options?.readSet === undefined
+              ? {}
+              : { readSet: options.readSet }),
+          },
+        ),
+      putManyRemoving: (
+        entries: readonly BatchEntry[],
+        removals: NonNullable<BatchWriteOptions["removals"]>,
+        options?: BatchOptions,
+      ) =>
+        this.putMany(
+          namespace,
+          entries,
+          { ...boundActor },
+          {
+            removals,
             ...(options?.readSet === undefined
               ? {}
               : { readSet: options.readSet }),
@@ -2272,6 +2302,19 @@ export class StateOwner {
       };
     };
     const prepared = entries.map(prepare);
+    const removals = (options.removals ?? []).map((removal, index) => {
+      keyValid(removal.key);
+      this.#families.assertKey(namespace, removal.key);
+      wellFormedText(removal.key, `Batch removal ${index} key`);
+      if (
+        !Number.isSafeInteger(removal.expectRevision) ||
+        removal.expectRevision <= 0 ||
+        keys.has(removal.key)
+      )
+        invalid("Invalid or repeated batch removal");
+      keys.add(removal.key);
+      return { key: removal.key, expectRevision: removal.expectRevision };
+    });
     const privateKeys = new Set<string>();
     const privateWrites = (options.private ?? []).map(
       ({ key, epoch, value }) => {
@@ -2324,6 +2367,16 @@ export class StateOwner {
       const records = batch.map((entry) =>
         this.#apply(namespace, entry.key, entry.stored, actor, now, undefined),
       );
+      for (const removal of removals)
+        this.#removeRecord(
+          {
+            namespace,
+            key: removal.key,
+            revision: removal.expectRevision,
+          },
+          actor,
+          new Date(now).toISOString(),
+        );
       if (privateWrites.length) this.#db.run("PRAGMA secure_delete=ON");
       for (const slot of privateWrites) {
         if (slot.body === null)

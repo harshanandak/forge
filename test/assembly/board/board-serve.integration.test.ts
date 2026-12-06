@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
 import type { ConformanceReport } from "@vercel/board/conformance";
 import { execFile, spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -51,8 +51,25 @@ function enableBoard(root: string) {
   );
 }
 
+const ciWindowsOsDiskFlushCostTemp = "RUNNER_TEMP";
+const profileFixtureRoots: string[] = [];
+
+afterAll(() => {
+  for (const profile of profileFixtureRoots) removeQuietly(profile);
+});
+
+function boardProjectTemp() {
+  return (
+    (process.platform === "win32"
+      ? process.env[ciWindowsOsDiskFlushCostTemp]
+      : undefined) || tmpdir()
+  );
+}
+
 function fixture() {
-  const root = mkdtempSync(join(tmpdir(), "forge-board-serve-"));
+  const root = mkdtempSync(join(boardProjectTemp(), "forge-board-serve-"));
+  const profile = mkdtempSync(join(tmpdir(), "forge-board-profile-"));
+  profileFixtureRoots.push(profile);
   enableBoard(root);
   const token = randomUUID();
   const env = {
@@ -61,9 +78,9 @@ function fixture() {
         ([key]) => !/^VERCEL(?:_|$)/i.test(key),
       ),
     ),
-    FORGE_DEVICE_ROOT: join(root, "device"),
-    HOME: join(root, "home"),
-    USERPROFILE: join(root, "home"),
+    FORGE_DEVICE_ROOT: join(profile, "device"),
+    HOME: join(profile, "home"),
+    USERPROFILE: join(profile, "home"),
     [tokenEnv]: token,
   };
   const argv = [bin, "board", "serve", "--port", "0", "--token-env", tokenEnv];
@@ -670,11 +687,11 @@ for (const removal of ["tombstoned before lookup", "removed before commit"]) {
         let beforeCommit: (() => void) | undefined;
         const client: typeof owner = {
           ...owner,
-          putMany(entries, options) {
+          putManyRemoving(entries, removals, options) {
             const inject = beforeCommit;
             beforeCommit = undefined;
             inject?.();
-            return owner.putMany(entries, options);
+            return owner.putManyRemoving(entries, removals, options);
           },
         };
         const route = messageRoutes(async (_write, _actor, _signal, run) =>

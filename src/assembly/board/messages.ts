@@ -4,10 +4,7 @@ import {
   DEFAULT_PARSE_LIMITS,
   parseUntrustedJson,
 } from "../../contract/untrusted.ts";
-import type {
-  DeletableStateClient,
-  ExtendedStateClient,
-} from "../../ports/state.ts";
+import type { ExtendedStateClient } from "../../ports/state.ts";
 import type { BoardHttpResponse } from "../../ports/board-http.ts";
 import { record } from "../../surface/dispatch.ts";
 import { storeFailure } from "./channels.ts";
@@ -22,6 +19,7 @@ import {
   readChannel,
   sequenceKey,
   threadActivityKey,
+  type BoardOwner,
   type BoardStore,
 } from "./store.ts";
 
@@ -208,7 +206,7 @@ const entry = (key: string, value: unknown, expectRevision = 0) => ({
 });
 
 function write(
-  owner: DeletableStateClient,
+  owner: BoardOwner,
   input: PostInput,
   channel: string,
   caller: BoardCaller,
@@ -272,21 +270,17 @@ function write(
       }),
     );
   }
-  owner.putMany(entries, {
-    readSet: [head, parentRow].flatMap((row) =>
-      row ? [{ key: row.key, expectRevision: row.revision }] : [],
-    ),
-  });
-  if (superseded)
-    try {
-      owner.delete(superseded.key, { expectRevision: superseded.revision });
-    } catch (error) {
-      if (
-        !(error instanceof ForgeFailure) ||
-        error.error.code !== "REVISION_CONFLICT"
-      )
-        throw error;
-    }
+  owner.putManyRemoving(
+    entries,
+    superseded
+      ? [{ key: superseded.key, expectRevision: superseded.revision }]
+      : [],
+    {
+      readSet: [head, parentRow].flatMap((row) =>
+        row ? [{ key: row.key, expectRevision: row.revision }] : [],
+      ),
+    },
+  );
   notifyBoardEvent();
   return answer(message, 201, mention.mentions);
 }
