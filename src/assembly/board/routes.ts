@@ -61,7 +61,7 @@ const pendingRoutes = {
     no_tasks: /^\/tasks(?:\/batch\/[^/]+)?$/,
     no_managed_sync: /^\/syncs$/,
     not_implemented:
-      /^\/(?:channels|actors|messages(?:\/[^/]+(?:\/sync)?)?|links|events|posts\/[^/]+|inbox\/[^/]+(?:\/next)?|sync\/(?:threads\/[^/]+|find|copies)|sources\/[^/]+\/read|watchers(?:\/matches)?)$/,
+      /^\/(?:channels|actors|messages(?:\/[^/]+(?:\/sync)?)?|links|posts\/[^/]+|inbox\/[^/]+(?:\/next)?|sync\/(?:threads\/[^/]+|find|copies)|sources\/[^/]+\/read|watchers(?:\/matches)?)$/,
   },
   POST: {
     no_scheduler: /^\/schedules(?:\/[^/]+\/cancel)?$/,

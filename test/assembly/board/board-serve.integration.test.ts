@@ -242,7 +242,6 @@ test(
             "/sync/find",
             "/sync/copies",
             "/sources/example/read",
-            "/events",
             "/watchers",
             "/watchers/matches",
           ],
