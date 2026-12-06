@@ -57,8 +57,9 @@ function profileCaller(
     for (let at = 1; at < text.length - 1; at++) {
       const char = text[at]!;
       if (char === "\\") {
-        const next = text[++at]!;
-        if (next !== '"' && next !== "\\") fail("escapes only quotes.");
+        const next = text[++at];
+        if (at === text.length - 1 || (next !== '"' && next !== "\\"))
+          fail("escapes only quotes.");
         out += next;
       } else if (char < " " || char > "~") fail("holds printable ASCII.");
       else out += char;
@@ -68,8 +69,10 @@ function profileCaller(
   const segments: string[] = [];
   let current = "";
   let quoted = false;
+  let escaped = false;
   for (const char of header) {
-    if (char === '"') quoted = !quoted;
+    if (char === '"' && !escaped) quoted = !quoted;
+    escaped = quoted && char === "\\" && !escaped;
     if (char === ";" && !quoted) {
       segments.push(current);
       current = "";
