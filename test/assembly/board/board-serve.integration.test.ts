@@ -233,7 +233,6 @@ test(
           "GET",
           "not_implemented",
           [
-            "/threads",
             "/messages/example/sync",
             "/links",
             "/inbox/example",

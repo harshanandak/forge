@@ -21,11 +21,8 @@
     ]
   },
   "failed": {
-    "3b2c forge-2404": {
-      "Deferred route.": [13, 14, 15]
-    },
     "Board PR 4 forge-2273": {
-      "Deferred route.": [6, 8, 23],
+      "Deferred route.": [6, 8],
       "the claims that landed of three racing where no one had one: expected 1, got 0": [
         7
       ]

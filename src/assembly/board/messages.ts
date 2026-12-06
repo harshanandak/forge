@@ -4,7 +4,10 @@ import {
   DEFAULT_PARSE_LIMITS,
   parseUntrustedJson,
 } from "../../contract/untrusted.ts";
-import type { ExtendedStateClient } from "../../ports/state.ts";
+import type {
+  DeletableStateClient,
+  ExtendedStateClient,
+} from "../../ports/state.ts";
 import type { BoardHttpResponse } from "../../ports/board-http.ts";
 import { record } from "../../surface/dispatch.ts";
 import { storeFailure } from "./channels.ts";
@@ -18,6 +21,7 @@ import {
   isChannelPath,
   readChannel,
   sequenceKey,
+  threadActivityKey,
   type BoardStore,
 } from "./store.ts";
 
@@ -141,12 +145,17 @@ function newMessage(
   };
 }
 type Message = ReturnType<typeof newMessage>;
+export type ThreadMessage = Readonly<Record<string, unknown>> & {
+  readonly id: string;
+  readonly channel: string;
+  readonly labels: Readonly<Record<string, unknown>>;
+};
 
 const messageKey = (id: string) => `msg:${id.padStart(maxRef, "0")}`;
 const channelMessages = (key: string) => `by-channel:${key}:`;
 const channelMessageKey = (prefix: string, id: string) =>
   prefix + id.padStart(maxRef, "0");
-const threadReplies = (thread: string) => `reply:${thread}:`;
+export const threadReplies = (thread: string) => `reply:${thread}:`;
 const postKey = (principal: string, id: string) =>
   `post:${createHash("sha256")
     .update(JSON.stringify([principal, id]))
@@ -188,7 +197,7 @@ const entry = (key: string, value: unknown, expectRevision = 0) => ({
 });
 
 function write(
-  owner: ExtendedStateClient,
+  owner: DeletableStateClient,
   input: PostInput,
   channel: string,
   caller: BoardCaller,
@@ -215,6 +224,8 @@ function write(
   const seq = owner.get(sequenceKey);
   const id = counter((BigInt(seq ? counter(seq.value) : "0") + 1n).toString());
   const key = channelKey(channel);
+  const superseded =
+    head && owner.get(threadActivityKey(key, String(head.value)));
   const row = owner.get(key);
   if (row && readChannel(key, row.value).path !== channel)
     throw new Error("Board channel key collision.");
@@ -233,6 +244,7 @@ function write(
     entry(channelMessageKey(channelMessages(key), id), id),
     entry(key, row?.value ?? { path: channel }, row?.revision),
     entry(thread ? headKey : `head:${id}`, id, head?.revision),
+    entry(threadActivityKey(key, id), thread ?? id, 0),
     entry(eventKey(id), posted),
     ...mention.entries,
   ];
@@ -254,6 +266,16 @@ function write(
       row ? [{ key: row.key, expectRevision: row.revision }] : [],
     ),
   });
+  if (superseded)
+    try {
+      owner.delete(superseded.key, { expectRevision: superseded.revision });
+    } catch (error) {
+      if (
+        !(error instanceof ForgeFailure) ||
+        error.error.code !== "REVISION_CONFLICT"
+      )
+        throw error;
+    }
   notifyBoardEvent();
   return answer(message, 201, mention.mentions);
 }
@@ -517,12 +539,12 @@ function listIndexedMessages(
   return { messages, cursor, ...(rows.length > limit && { next: cursor }) };
 }
 
-function readIndexedMessage(
+export function readIndexedMessage(
   owner: ExtendedStateClient,
   prefix: string,
   channel: string,
   row: { key: string; value: unknown },
-) {
+): ThreadMessage {
   const id = counter(row.value);
   const message = getMessage(owner, id);
   if (
@@ -570,6 +592,13 @@ function readThread(
       schedules: [],
     },
   };
+}
+
+export function readThreadRoot(
+  owner: ExtendedStateClient,
+  id: string,
+): ThreadMessage | undefined {
+  return getMessage(owner, id);
 }
 
 function mutationRoute(
