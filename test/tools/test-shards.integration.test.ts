@@ -42,6 +42,54 @@ test("subsystem source, schema and generator paths stay in CI scope", () => {
   }
 }, 1_000);
 
+test("subsystem scope selects suites from subsystem imports (forge-2462)", () => {
+  expect(subsystemScope(null)).toEqual({ cloud: true, hub: true, team: true });
+  expect(subsystemScope([])).toEqual({ cloud: true, hub: true, team: true });
+  expect(subsystemScope(["docs/guide.md"])).toEqual({
+    cloud: false,
+    hub: false,
+    team: false,
+  });
+  expect(
+    subsystemScope(["src/assembly/board/auth.ts", "test/assembly/board/a.ts"]),
+  ).toEqual({ cloud: false, hub: false, team: false });
+  expect(subsystemScope(["src/core/state/index.ts"])).toEqual({
+    cloud: true,
+    hub: false,
+    team: false,
+  });
+  expect(subsystemScope(["hub/src/core/index.ts"])).toEqual({
+    cloud: false,
+    hub: true,
+    team: false,
+  });
+  expect(subsystemScope(["team/directory.ts"])).toEqual({
+    cloud: false,
+    hub: false,
+    team: true,
+  });
+  expect(subsystemScope(["src/ports/identity.ts"])).toEqual({
+    cloud: true,
+    hub: false,
+    team: true,
+  });
+  expect(subsystemScope(["package.json"])).toEqual({
+    cloud: true,
+    hub: true,
+    team: true,
+  });
+  expect(subsystemScope(["tools/ci/test-shards.ts"])).toEqual({
+    cloud: true,
+    hub: true,
+    team: true,
+  });
+  expect(subsystemScope(["src/a.ts"])).toEqual({
+    cloud: true,
+    hub: true,
+    team: true,
+  });
+}, 1_000);
+
 test("the classifier self-test runs without CI diff environment variables", () => {
   const result = spawnSync(
     process.execPath,
@@ -690,16 +738,23 @@ function coverShards(count: number) {
     scripts: Record<string, string>;
   };
   const expected = [
-    files.filter((path) => !path.endsWith(".integration.test.ts")),
     files.filter(
       (path) =>
+        !path.startsWith("test/structure/") &&
+        !path.endsWith(".integration.test.ts"),
+    ),
+    files.filter(
+      (path) =>
+        !path.startsWith("test/structure/") &&
         path.endsWith(".integration.test.ts") &&
         !["packed", "debug-packed", ...serial].some((name) =>
           path.endsWith(`/${name}.integration.test.ts`),
         ),
     ),
-    files.filter((path) =>
-      serial.some((name) => path.endsWith(`/${name}.integration.test.ts`)),
+    files.filter(
+      (path) =>
+        !path.startsWith("test/structure/") &&
+        serial.some((name) => path.endsWith(`/${name}.integration.test.ts`)),
     ),
   ];
   try {
@@ -959,7 +1014,7 @@ const unselectedPr = {
   scope: "full",
   event: "pull_request",
   pack: "success",
-  verify: "success",
+  verify: "skipped",
   mainJobs: false,
   expected: 0,
 };
@@ -1009,7 +1064,7 @@ test.each(
         expected: 1,
       })),
     ),
-    ...["failure", "cancelled", "skipped"].flatMap((result) => [
+    ...["failure", "cancelled", "success"].flatMap((result) => [
       {
         scope: "full",
         event: "pull_request",
@@ -1017,11 +1072,13 @@ test.each(
         verify: result,
         expected: 1,
       },
+    ]),
+    ...["failure", "cancelled", "skipped"].flatMap((result) => [
       {
         scope: "full",
         event: "pull_request",
         pack: result,
-        verify: "success",
+        verify: "skipped",
         expected: 1,
       },
     ]),
@@ -1068,7 +1125,7 @@ test.each(
         scope: "full",
         event: "pull_request",
         pack: "success",
-        verify: "success",
+        verify: "skipped",
         expected: 1,
       },
       {
@@ -1084,7 +1141,7 @@ test.each(
       scope: "full",
       event: "pull_request",
       pack: "success",
-      verify: "success",
+      verify: "skipped",
       commentGuard,
       expected: 1,
     })),
@@ -1100,7 +1157,7 @@ test.each(
       scope: "full",
       event: "pull_request",
       pack: "success",
-      verify: "success",
+      verify: "skipped",
       speed,
       expected: 1,
     })),
@@ -1108,7 +1165,7 @@ test.each(
       scope: "full",
       event: "pull_request",
       pack: "success",
-      verify: "success",
+      verify: "skipped",
       windowsAcl,
       expected: 1,
     })),
@@ -1124,7 +1181,7 @@ test.each(
       scope: "full",
       event: "pull_request",
       pack: "success",
-      verify: "success",
+      verify: "skipped",
       guardChanged: "false",
       commentGuard,
       expected: commentGuard === "skipped" ? 0 : 1,
