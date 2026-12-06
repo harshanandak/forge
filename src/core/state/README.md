@@ -85,7 +85,7 @@ Deleted keys disappear from `get`, `list` and `listRange`; their indexed events 
 
 The synchronous database adapter rejects nested and asynchronous transaction bodies. Both runtime bindings normalize an absent row to `undefined`. Native driver failures propagate; they are never blindly retried or swallowed.
 
-Writable SQLite connections pin and read back `journal_mode=WAL` (`memory` for `:memory:`), `synchronous=FULL`, and, on macOS, `fullfsync=ON`; mismatches refuse the connection.
+Writable SQLite connections pin and read back `journal_mode=DELETE` (`WAL` for a store that opts in with `journal: "wal"`, which only the project state store does; `memory` for `:memory:`), `synchronous=FULL`, and, on macOS, `fullfsync=ON`; mismatches refuse the connection.
 
 Reviewed first-party registrations supply migrations, table names (prefixed `domain_`), and a review digest. The owner persists each table's namespace and review identity. Outside clients have no registration method. A different registration cannot take over an existing table. The registration API is a trusted assembly boundary; a digest string alone is not code admission.
 
