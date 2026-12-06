@@ -373,6 +373,59 @@ test(
 );
 
 test(
+  "a label claim whose read went stale before its commit loses to the claim that landed",
+  async () => {
+    const state = new LocalState(":memory:");
+    try {
+      const owner = await state.open(true);
+      let rivalLanded = false;
+      const store: BoardStore = async (_write, actor, _signal, run) => {
+        const client = owner!.client("~builtin/board", actor);
+        return run({
+          ...client,
+          putMany: (entries, options) => {
+            const [target] = entries;
+            const row = target && client.get(target.key);
+            if (!rivalLanded && row && target.key.startsWith("msg:")) {
+              rivalLanded = true;
+              const value = row.value as Record<string, unknown>;
+              client.putMany([
+                {
+                  key: target.key,
+                  value: { ...value, labels: { owner: "rival" } },
+                  expectRevision: row.revision,
+                },
+              ]);
+            }
+            return client.putMany(entries, options);
+          },
+        });
+      };
+      const routes = messageRoutes(store);
+      const caller = callerFor("team");
+      const posted = await postAs(routes, caller, "ops", "stale");
+      rivalLanded = false;
+      expect(
+        await call(routes, caller, "POST", `/messages/${posted.id}/labels`, {
+          set: { owner: "late" },
+          if: { owner: null },
+        }),
+      ).toMatchObject({
+        status: 409,
+        body: { error: { code: "label_conflict" } },
+      });
+      expect(rivalLanded).toBe(true);
+      expect((await threadAs(routes, caller, posted.id)).labels).toEqual({
+        owner: "rival",
+      });
+    } finally {
+      await state.close();
+    }
+  },
+  timeout,
+);
+
+test(
   "refuses label writes it cannot make or parse",
   async () => {
     const { routes, close } = await openStore();
