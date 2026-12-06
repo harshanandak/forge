@@ -353,3 +353,58 @@ test(
     }),
   timeout,
 );
+
+test(
+  "Board actors read by key for IDs and refuse lists past the cap",
+  async () => {
+    const state = new LocalState(":memory:");
+    try {
+      const opened = await state.open(true);
+      if (!opened) throw new Error("Board state fixture unavailable");
+      const client = opened.client("~builtin/board", full.actor);
+      client.putMany(
+        Array.from({ length: 1001 }, (_, n) => ({
+          key: `board-actor:${String(n).padStart(64, "0")}`,
+          value: {
+            id: `forge:agent:a${n}`,
+            handle: `a${n}`,
+            name: `a${n}`,
+            channels: ["ops"],
+          },
+          expectRevision: 0,
+        })),
+      );
+      const reads: string[] = [];
+      const counted = {
+        ...client,
+        list: () => {
+          throw new Error("Unbounded actor scan.");
+        },
+        get: (key: string) => {
+          reads.push(`get ${key.slice(0, 12)}`);
+          return client.get(key);
+        },
+        listRange: (...args: Parameters<typeof client.listRange>) => {
+          reads.push(`range ${args[0].limit}`);
+          return client.listRange(...args);
+        },
+      };
+      const store: BoardStore = async (_write, _actor, _signal, runStore) =>
+        runStore(counted);
+      const route = boardRoutes(() => full, undefined, actorRoutes(store));
+      expect(await call(route, "GET", "/actors")).toMatchObject({
+        status: 501,
+        body: { error: { code: "not_supported" } },
+      });
+      expect(reads).toEqual(["range 1001"]);
+      reads.length = 0;
+      expect(
+        await call(route, "GET", "/actors?id=forge:agent:a1&id=forge:agent:zz"),
+      ).toMatchObject({ status: 200, body: { actors: [] } });
+      expect(reads).toEqual(["get board-actor:", "get board-actor:"]);
+    } finally {
+      await state.close();
+    }
+  },
+  timeout,
+);

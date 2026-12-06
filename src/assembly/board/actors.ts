@@ -1,6 +1,7 @@
 import { record } from "../../surface/dispatch.ts";
 import { storeFailure } from "./channels.ts";
 import { boardError } from "./errors.ts";
+import { actorKey } from "./mentions.ts";
 import type { BoardRoute } from "./routes.ts";
 import type { BoardStore } from "./store.ts";
 
@@ -22,7 +23,8 @@ type ActorView = {
 };
 
 const invalid = boardError(400, "invalid_request", "Invalid actors request.");
-const prefix = "board-actor:";
+const maxListed = 1000;
+const tooMany = boardError(501, "not_supported", "Ask for actors by id.");
 
 function actorsQuery(
   query: URLSearchParams,
@@ -48,19 +50,11 @@ function storedActor(value: unknown): StoredActor | undefined {
     !Array.isArray(channels)
   )
     return undefined;
-  const seen: string[] = [];
-  for (const channel of channels) {
-    if (typeof channel !== "string") return undefined;
-    seen.push(channel);
-  }
+  if (!channels.every((channel) => typeof channel === "string"))
+    return undefined;
   const personField =
     typeof person === "string" && person.length > 0 ? { person } : {};
-  return { id, handle, name, channels: seen, ...personField };
-}
-
-function actorKind(id: string): "person" | "agent" {
-  if (id.startsWith("forge:person:")) return "person";
-  return "agent";
+  return { id, handle, name, channels: channels as string[], ...personField };
 }
 
 export function actorRoutes(store: BoardStore): readonly BoardRoute[] {
@@ -72,8 +66,19 @@ export function actorRoutes(store: BoardStore): readonly BoardRoute[] {
         const options = actorsQuery(query);
         if (!options) return invalid;
         return store(false, caller.actor, signal, (owner) => {
+          const rows = options.ids.length
+            ? options.ids.flatMap((id) => {
+                const row = owner?.get(actorKey(id));
+                return row ? [row] : [];
+              })
+            : (owner?.listRange({
+                from: "board-actor:",
+                to: "board-actor;",
+                limit: maxListed + 1,
+              }) ?? []);
+          if (rows.length > maxListed) return tooMany;
           const actors = new Map<string, ActorView>();
-          for (const row of owner?.list(prefix) ?? []) {
+          for (const row of rows) {
             const stored = storedActor(row.value);
             if (!stored) continue;
             if (
@@ -83,7 +88,7 @@ export function actorRoutes(store: BoardStore): readonly BoardRoute[] {
               continue;
             actors.set(stored.id, {
               id: stored.id,
-              kind: actorKind(stored.id),
+              kind: stored.id.startsWith("forge:person:") ? "person" : "agent",
               handle: stored.handle,
               name: stored.name,
               avatar: null,
