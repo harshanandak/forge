@@ -169,7 +169,7 @@ test("the manifest binds the PR diff and synthetic merge diff to the tested comm
     });
     expect(empty.reasons).toContain("source-inventory-empty");
 
-    const acl = "tools/ci/windows-risk.ts";
+    const shared = "tools/ci/windows-risk.ts";
     const sourceTests = [
       "field-reports/test/field.test.ts",
       "src/a.test.ts",
@@ -179,7 +179,7 @@ test("the manifest binds the PR diff and synthetic merge diff to the tested comm
       sourceTests.push("test/line\nbreak.test.ts", "test/tab\tinside.test.ts");
     for (const path of [
       ...sourceTests,
-      acl,
+      shared,
       "test/base-only.test.ts",
       "test/.hidden/hidden.test.ts",
       "test/example/packed.integration.test.ts",
@@ -197,7 +197,7 @@ test("the manifest binds the PR diff and synthetic merge diff to the tested comm
     git("checkout", "event-base");
     git("rm", "test/base-only.test.ts");
     write("test/added-on-base.test.ts");
-    write(acl, "updated on the base\n");
+    write(shared, "updated on the base\n");
     write(guardPath);
     const baseSha = commit("base-only changes");
     const input = {
@@ -220,7 +220,6 @@ test("the manifest binds the PR diff and synthetic merge diff to the tested comm
       linuxMode: "all",
       linuxPacked: "none",
       windows: false,
-      windows_acl: false,
       comment_guard: false,
       tests: [],
       reasons: ["documentation-only"],
@@ -232,13 +231,12 @@ test("the manifest binds the PR diff and synthetic merge diff to the tested comm
       linuxMode: "all",
       linuxPacked: "all",
       windows: false,
-      windows_acl: false,
       comment_guard: false,
     });
 
     git("checkout", "event-base");
     git("merge", "--no-ff", "--no-commit", headSha);
-    git("rm", acl);
+    git("rm", shared);
     write("docs/merge-only.md");
     git("add", ".");
     git(
@@ -271,13 +269,11 @@ test("the manifest binds the PR diff and synthetic merge diff to the tested comm
       linuxMode: "all",
       linuxPacked: "all",
       windows: true,
-      windows_acl: true,
       comment_guard: true,
       tests: [...sourceTests, "test/added-on-base.test.ts"].sort(),
       reasons: [
         "affected-selection-inactive",
         "comment-guard-risk",
-        "windows-acl-risk",
         "windows-risk",
       ],
     });
@@ -314,7 +310,6 @@ test("the manifest binds the PR diff and synthetic merge diff to the tested comm
       linuxMode: "all",
       linuxPacked: "all",
       windows: false,
-      windows_acl: false,
       comment_guard: false,
     });
     expect(emptyDiff.reasons).toEqual(["empty-diff"]);
@@ -333,13 +328,11 @@ test("the manifest binds the PR diff and synthetic merge diff to the tested comm
         linuxMode: "all",
         linuxPacked: "all",
         windows: true,
-        windows_acl: true,
         comment_guard: true,
       });
       expect(full.reasons).toEqual([
         "comment-guard-risk",
         "full-event",
-        "windows-acl-risk",
         "windows-risk",
       ]);
     }
@@ -455,7 +448,6 @@ test("the manifest binds the PR diff and synthetic merge diff to the tested comm
       linuxMode: "all",
       linuxPacked: "all",
       windows: true,
-      windows_acl: true,
       comment_guard: true,
       tests: [...sourceTests, "test/added-on-base.test.ts"].sort(),
     });
@@ -616,7 +608,7 @@ test("H2: a code-to-doc rename requires full CI through the real selector", () =
       );
       expect(result.status, result.stderr).toBe(0);
       expect(result.stdout.trim()).toBe(
-        `scope=full\nwindows=true\nwindows_acl=false\ncomment_guard=${selected}\ncloud=true\nteam=true`,
+        `scope=full\nwindows=true\ncomment_guard=${selected}\ncloud=true\nteam=true`,
       );
     }
     expect(changedPaths(base, head, work).sort()).toEqual([
@@ -637,7 +629,7 @@ test("H2: a code-to-doc rename requires full CI through the real selector", () =
       );
       expect(main.status, main.stderr).toBe(0);
       expect(main.stdout.trim()).toBe(
-        "scope=full\nwindows=true\nwindows_acl=true\ncomment_guard=true\ncloud=true\nteam=true",
+        "scope=full\nwindows=true\ncomment_guard=true\ncloud=true\nteam=true",
       );
     }
     const invalid = spawnSync(

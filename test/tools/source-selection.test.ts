@@ -8,7 +8,6 @@ import {
   assignShards,
   discoverSourceFiles,
   requireShardFiles,
-  selectShardFiles,
 } from "../../tools/ci/test-shards.ts";
 import { readFileSync } from "node:fs";
 
@@ -36,16 +35,6 @@ test("an empty source shard fails before running a test phase", () => {
     "No source tests selected for shard 1/1",
   );
 });
-
-test("shard file selection keeps every selected file on every platform", () => {
-  const files = [
-    "test/tools/source-selection.test.ts",
-    "test/tools/other.test.ts",
-  ];
-  for (const platform of ["linux", "darwin", "win32"] as const) {
-    expect(selectShardFiles(files, platform)).toEqual(files);
-  }
-}, 30_000);
 
 test("source legs preserve every file and both majors cover every Node-sensitive file", () => {
   const files = discoverSourceFiles();

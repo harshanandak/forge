@@ -72,12 +72,10 @@ export function windowsRisk(
   commentGuardPaths: readonly string[],
 ) {
   const shared = paths.some(isSharedCiInput);
-  const acl = shared;
   const commentGuard =
     shared || paths.some((path) => includesPath(commentGuardPaths, path));
   return {
     windows:
-      acl ||
       commentGuard ||
       paths.some(
         (path) =>
@@ -85,7 +83,6 @@ export function windowsRisk(
           (!linuxOnlyFiles.has(path) &&
             !includesPath(linuxOnlyDirectories, path)),
       ),
-    windows_acl: acl,
     comment_guard: commentGuard,
   };
 }

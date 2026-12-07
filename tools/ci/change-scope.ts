@@ -63,7 +63,7 @@ function diffOutput(base: string, head: string, cwd: string): Buffer {
 }
 
 const sha = /^[a-f0-9]{40}$/;
-const fullRisks = { windows: true, windows_acl: true, comment_guard: true };
+const fullRisks = { windows: true, comment_guard: true };
 const diffEvents = new Set(["pull_request", "merge_group"]);
 const fullEvents = new Set(["push", "schedule"]);
 
@@ -221,7 +221,6 @@ function pathSelection(
   ];
   const risks = fullEvent ? fullRisks : windowsRisk(paths, guardPaths);
   if (risks.windows) reasons.push("windows-risk");
-  if (risks.windows_acl) reasons.push("windows-acl-risk");
   if (risks.comment_guard) reasons.push("comment-guard-risk");
   return {
     scope,
@@ -528,7 +527,6 @@ export function classifyChange(
     return {
       scope: "full",
       windows: true,
-      windows_acl: true,
       comment_guard: true,
       ...subsystemScope(null),
     };

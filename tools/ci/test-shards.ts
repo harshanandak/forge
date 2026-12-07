@@ -13,13 +13,6 @@ const firstShardPackSmokeMs: Partial<Record<NodeJS.Platform, number>> = {
   linux: 204_000,
 };
 
-export function selectShardFiles(
-  files: string[],
-  _platform: NodeJS.Platform,
-): string[] {
-  return files;
-}
-
 const windowsSeparateIntegrationFiles: ReadonlySet<string> = new Set([
   "test/tools/lane-evidence-consumer.integration.test.ts",
   "test/tools/lane-evidence-gate.integration.test.ts",
@@ -139,10 +132,7 @@ if (import.meta.main) {
     manifest === undefined
       ? undefined
       : await readSourceManifest(manifest, files);
-  const eligible = selectShardFiles(
-    selectSourceFiles(files, major),
-    process.platform,
-  );
+  const eligible = selectSourceFiles(files, major);
   const { scripts } = JSON.parse(readFileSync("package.json", "utf8")) as {
     scripts: Record<string, string>;
   };

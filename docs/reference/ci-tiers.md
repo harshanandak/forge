@@ -4,13 +4,13 @@ CI Gate is the required GitHub check. It requires success for each selected job
 and a skip for each unselected job. Missing results, invalid selection flags,
 and failed or cancelled required jobs fail the gate.
 
-| Event                            | Checks selected                                                                                                                           |
-| -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| Draft pull request               | Quick runs structure, lint, formatting and typecheck. CI Gate asks the author to mark the PR ready.                                       |
-| Ready documentation pull request | Changes, PR title, Structure guards, lint, formatting and typecheck.                                                                      |
-| Ready code pull request          | The documentation checks plus both full Linux Node 24 shards, Pack artifact and Linux Speed.                                              |
-| Merge group                      | The ready code checks except PR title. Changes reads the merge group's base and head.                                                     |
-| Push to main or nightly          | All 17 verification jobs, Pack artifact, Structure guards, lint, formatting, typecheck, both Speed jobs, both Windows proofs and CI Gate. |
+| Event                            | Checks selected                                                                                                                               |
+| -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| Draft pull request               | Quick runs structure, lint, formatting and typecheck. CI Gate asks the author to mark the PR ready.                                           |
+| Ready documentation pull request | Changes, PR title, Structure guards, lint, formatting and typecheck.                                                                          |
+| Ready code pull request          | The documentation checks plus both full Linux Node 24 shards, Pack artifact and Linux Speed.                                                  |
+| Merge group                      | The ready code checks except PR title. Changes reads the merge group's base and head.                                                         |
+| Push to main or nightly          | All 17 verification jobs, Pack artifact, Structure guards, lint, formatting, typecheck, both Speed jobs, the Comment guard proof and CI Gate. |
 
 Changes selects four Windows Node 24 source shards for ready code pull requests
 and merge groups unless every changed path is on the Linux-only allowlist and
@@ -19,9 +19,10 @@ memory and store block directories, the contract directory, the core catalog,
 config and trust directories, `src/index.ts`, `src/version.ts`, `test/contract`
 and `test/version`. Unknown or new paths outside the allowlist select Windows.
 
-The Hub ACL proof and Comment guard have separate flags and run for their own
-inputs. Workflow and action files, CI tools, package manifests and lockfiles,
-Bun and TypeScript configuration, and shared build inputs select all three.
+The Comment guard has its own flag and runs for its own inputs.
+Workflow and action files, CI tools, package manifests and lockfiles,
+Bun and TypeScript configuration, and shared build inputs select both
+Windows and the Comment guard.
 
 Add `ci:main-jobs` to a ready pull request to run Speed main (Windows Node 24),
 Verify main, and Verify Node 26, including their pack smoke jobs. CI also selects

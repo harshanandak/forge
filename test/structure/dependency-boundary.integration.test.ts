@@ -62,8 +62,6 @@ const cloudManifest = {
   path: "cloud/package.json",
   text: JSON.stringify(packageFixtures.cloud),
 };
-const timeout = 30_000;
-
 const guardCases = readJson(
   "test/structure/fixtures/package-guard-cases.json",
 ) as {

@@ -87,8 +87,8 @@ const diff = {
   HEAD_SHA: "b".repeat(40),
   COMMENT_GUARD_PATHS: "tools/checks tools/lint package.json",
 };
-const noRisks = { windows: false, windows_acl: false, comment_guard: false };
-const allRisks = { windows: true, windows_acl: true, comment_guard: true };
+const noRisks = { windows: false, comment_guard: false };
+const allRisks = { windows: true, comment_guard: true };
 const noSubsystems = { cloud: false, team: false };
 const allSubsystems = { cloud: true, team: true };
 const cloudOnly = { cloud: true, team: false };
@@ -117,7 +117,6 @@ test("PR and merge group classify their own diff while merge groups keep full sc
   ).toEqual({
     scope: "full",
     windows: true,
-    windows_acl: false,
     comment_guard: true,
     ...allSubsystems,
   });

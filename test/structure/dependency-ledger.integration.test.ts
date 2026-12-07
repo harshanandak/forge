@@ -98,8 +98,6 @@ test("cloud ledger adapters match their recorded owners", () => {
   ).toEqual([]);
 }, 30_000);
 
-const timeout = 30_000;
-
 test("the guard rejects a dependency with no entry or an incomplete entry", () => {
   const pkg = {
     dependencies: { yaml: "2.0.0" },

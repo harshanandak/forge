@@ -34,12 +34,6 @@ const beta = {
   docs: ["docs/fixture.md"],
   operations: [
     {
-      namespace: "hub",
-      declaredOp: "fixture_hub",
-      cli: null,
-      mcp: { exposure: "conditional", name: "fixture_hub" },
-    },
-    {
       ...operation,
       declaredOp: "example.apply",
       cli: "forge example apply",
@@ -310,14 +304,6 @@ test.each([
       ],
     }),
     "features[0].operations[0].mcp.name",
-  ],
-  [
-    "operation with both identity forms",
-    withFeature({
-      ...shipped,
-      operations: [{ ...operation, namespace: "hub" }],
-    }),
-    "features[0].operations[0].blockId",
   ],
 ] as const)("rejects %s at the named field", (_name, value, path) => {
   expect(() => parseProductRegistry(value)).toThrow(`${path}:`);

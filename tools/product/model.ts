@@ -16,7 +16,7 @@ type McpExposure =
 export type ProductOperation = {
   declaredOp: string;
   mcp: McpExposure;
-} & ({ blockId: string; cli: string } | { namespace: "hub"; cli: null });
+} & { blockId: string; cli: string };
 
 type MainWitness = {
   commit: string;
@@ -113,16 +113,7 @@ const mcp = {
   else: closed({ exposure: { enum: ["human-only", "not-applicable"] } }),
 };
 const operationFields = { declaredOp: text, mcp };
-const operation = {
-  type: "object",
-  if: { required: ["namespace"] },
-  then: closed({
-    namespace: { const: "hub" },
-    cli: { type: "null" },
-    ...operationFields,
-  }),
-  else: closed({ blockId: text, cli: text, ...operationFields }),
-};
+const operation = closed({ blockId: text, cli: text, ...operationFields });
 const activeOperations = { type: "array", items: operation };
 const inactiveOperations = { type: "array", maxItems: 0 };
 
@@ -264,13 +255,8 @@ export function parseProductRegistry(value: unknown): ProductRegistry {
         ? (feature.plannedOperations ?? [])
         : feature.operations;
     for (const operation of operations) {
-      const owner =
-        "blockId" in operation ? operation.blockId : operation.namespace;
-      const key = JSON.stringify([
-        "blockId" in operation,
-        owner,
-        operation.declaredOp,
-      ]);
+      const owner = operation.blockId;
+      const key = JSON.stringify([owner, operation.declaredOp]);
       const previous = owners.get(key);
       if (previous !== undefined)
         invalid(

@@ -72,7 +72,6 @@ export async function readSourceManifest(
     linuxMode,
     linuxPacked,
     windows,
-    windows_acl,
     comment_guard,
     reasons,
     tests,
@@ -90,7 +89,6 @@ export async function readSourceManifest(
     (linuxMode === "affected" && scope !== "full") ||
     (linuxPacked !== "all" && linuxPacked !== "none") ||
     typeof windows !== "boolean" ||
-    typeof windows_acl !== "boolean" ||
     typeof comment_guard !== "boolean" ||
     !stringArray(reasons) ||
     !stringArray(tests)

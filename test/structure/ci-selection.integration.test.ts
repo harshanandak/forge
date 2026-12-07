@@ -139,7 +139,6 @@ const fullDiscovery = {
   linuxMode: "all",
   linuxPacked: "all",
   windows: true,
-  windows_acl: true,
   comment_guard: true,
 } as const;
 
@@ -270,7 +269,6 @@ test("the change-scope CLI warns when a missing merge-group base uses full verif
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toContain("scope=full\n");
     expect(result.stdout).toContain("windows=true\n");
-    expect(result.stdout).toContain("windows_acl=true\n");
     expect(result.stdout).toContain("comment_guard=true\n");
     expect(result.stderr).toContain(
       "::warning::Changes using full verification (merge-group-base-missing)",
@@ -303,7 +301,6 @@ test("runs a selected cross-block test and keeps a consumer removed by the teste
       scope: "full",
       linuxPacked: "all",
       windows: true,
-      windows_acl: false,
       comment_guard: true,
     });
     expect(
@@ -369,7 +366,6 @@ test.each([
         linuxPacked: "all",
         tests: fallbackTests,
         windows: true,
-        windows_acl: true,
         comment_guard: true,
       });
     });
@@ -713,7 +709,6 @@ test.each([
         expect(result).toMatchObject({
           linuxMode: "all",
           linuxPacked: "all",
-          windows_acl: true,
           comment_guard: true,
           tests: fallbackTests,
         });

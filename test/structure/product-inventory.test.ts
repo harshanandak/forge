@@ -31,8 +31,7 @@ import { fakeProcess } from "../adapters/process/fake-process.ts";
 import fixture from "./fixtures/product-cases.json" with { type: "json" };
 
 function identity(operation: ProductOperation): string {
-  const owner =
-    "blockId" in operation ? operation.blockId : operation.namespace;
+  const owner = operation.blockId;
   return `${owner}/${operation.declaredOp}`;
 }
 
@@ -175,7 +174,7 @@ test("the product registry owns every first-party declaration once", async () =>
     feature.status === "planned" ? (feature.plannedOperations ?? []) : [],
   );
   expect(active.every((operation) => "blockId" in operation)).toBe(true);
-  expect(planned.every((operation) => "namespace" in operation)).toBe(true);
+  expect(planned).toEqual([]);
   const root = mkdtempSync(join(tmpdir(), "forge-product-"));
   try {
     const assembly = await createAssembly({

@@ -24,8 +24,7 @@ function list(values: readonly string[]): string {
 }
 
 function operationLine(operation: Product.ProductOperation): string {
-  const owner =
-    "blockId" in operation ? operation.blockId : operation.namespace;
+  const owner = operation.blockId;
   const cli =
     operation.cli === null
       ? ""

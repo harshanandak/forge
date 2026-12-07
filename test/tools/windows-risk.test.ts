@@ -2,11 +2,10 @@ import { expect, test } from "bun:test";
 import { windowsRisk } from "../../tools/ci/windows-risk.ts";
 
 const guards = ["tools/checks", "tools/git-executable.ts", "package.json"];
-const none = { windows: false, windows_acl: false, comment_guard: false };
+const none = { windows: false, comment_guard: false };
 const windows = { ...none, windows: true };
-const acl = { ...windows, windows_acl: true };
 const comment = { ...windows, comment_guard: true };
-const all = { ...acl, comment_guard: true };
+const all = { ...windows, comment_guard: true };
 
 test.each([
   ["src/index.ts", none],
@@ -31,6 +30,7 @@ test.each([
   ["test/child-step.ts", windows],
   ["test/structure/lib/powershell.ts", windows],
   ["test/surface/help-examples.integration.test.ts", windows],
+  ["packages/cloud/package.json.bak", windows],
   ["tools/checks/no-comments.ts", comment],
   ["tools/git-executable.ts", comment],
   [".github/workflows/ci.yml", all],
