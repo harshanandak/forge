@@ -1710,7 +1710,7 @@ export function renewEffect(
 ) {
   const { subject, prefix, given, holder, generation, ttlMs } = renew;
   configured(prefix);
-  const id = subject.slice(6);
+  const id = subject.startsWith("issue:") ? subject.slice(6) : "";
   const key = /^work-\d+$/.test(id) ? `r${id.slice(5)}` : "";
   if (image.load("record", key) === undefined)
     throw fail("NOT_FOUND", `Issue ${given} was not found`);
@@ -1737,7 +1737,7 @@ export function releaseEffect(
 ) {
   const { subject, prefix, given, holder, generation } = release;
   configured(prefix);
-  const id = subject.slice(6);
+  const id = subject.startsWith("issue:") ? subject.slice(6) : "";
   const key = /^work-\d+$/.test(id) ? `r${id.slice(5)}` : "";
   if (image.load("record", key) === undefined)
     throw fail("NOT_FOUND", `Issue ${given} was not found`);

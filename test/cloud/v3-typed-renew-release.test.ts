@@ -27,6 +27,8 @@ const actor = { kind: "agent", id: "fixture" };
 const session = { id: "fixture" };
 const holder = { actor, session };
 const subject = "issue:work-1";
+const renewedAt = time + 10_000;
+const renewed = new Date(renewedAt + 90_000).toISOString();
 
 beforeEach(() => setSystemTime(time));
 afterEach(() => setSystemTime());
@@ -142,16 +144,18 @@ test(
     const f = guardFixture(env);
     using _db = f.db;
     await createAndClaim(f);
+    setSystemTime(renewedAt);
     const reply = await send(
       f,
-      renewBody("renew-1", { id: "forge-1", ttlSeconds: 60 }),
+      renewBody("renew-1", { id: "forge-1", ttlSeconds: 90 }),
     );
     expect(reply.status).toBe(200);
     expect(reply.body).toMatchObject({
       ok: true,
       op: "issue.renew",
-      result: { id: "forge-1", generation: 1 },
+      result: { id: "forge-1", generation: 1, expiresAt: renewed },
     });
+    expect(leaseOf(f)?.expiresAt).toBe(renewed);
   },
   timeout,
 );
@@ -275,12 +279,14 @@ test(
     const f = guardFixture(env);
     using _db = f.db;
     await createAndClaim(f);
+    setSystemTime(renewedAt);
     expect(
-      await send(f, renewBody("renew-cold", { id: "forge-1", ttlSeconds: 60 })),
+      await send(f, renewBody("renew-cold", { id: "forge-1", ttlSeconds: 90 })),
     ).toMatchObject({ status: 200 });
     f.restart();
+    expect(leaseOf(f)?.expiresAt).toBe(renewed);
     expect(
-      await send(f, renewBody("renew-cold", { id: "forge-1", ttlSeconds: 60 })),
+      await send(f, renewBody("renew-cold", { id: "forge-1", ttlSeconds: 90 })),
     ).toMatchObject({ status: 200 });
     expect(
       await send(f, releaseBody("release-cold", { id: "forge-1" })),
@@ -305,10 +311,12 @@ test(
     const f = guardFixture(env);
     using _db = f.db;
     await createAndClaim(f);
+    setSystemTime(renewedAt);
     expect(
-      await send(f, renewBody("renew-mix", { id: "forge-1", ttlSeconds: 60 })),
+      await send(f, renewBody("renew-mix", { id: "forge-1", ttlSeconds: 90 })),
     ).toMatchObject({ status: 200 });
     f.restart();
+    expect(leaseOf(f)?.expiresAt).toBe(renewed);
     expect(
       await send(f, releaseBody("release-mix", { id: "forge-1" })),
     ).toMatchObject({ status: 200 });
@@ -399,6 +407,51 @@ test(
 );
 
 test(
+  "a re-signed typed release frame for a subject outside the issue namespace is unavailable after restart",
+  async () => {
+    const f = guardFixture(env);
+    using _db = f.db;
+    await createAndClaim(f);
+    const other = "other:work-1";
+    expect(
+      await f.send(
+        `${probe}/claim`,
+        { requestId: "raw-other", subject: other, holder, ttlMs: leaseMs },
+        headers(),
+      ),
+    ).toMatchObject({ status: 200 });
+    expect(
+      await send(f, releaseBody("release-other", { id: "forge-1" })),
+    ).toMatchObject({ status: 200 });
+    const stored = f.db
+      .query<{ sequence: number; body: string }, []>(
+        "SELECT sequence, body FROM cloud_v3_commits ORDER BY sequence",
+      )
+      .all();
+    const sequence = stored.at(-1)!.sequence;
+    const frame = JSON.parse(stored.at(-1)!.body) as Json;
+    (frame.events as Json[])[0]!.subject = other;
+    (frame.lease as Json).subject = other;
+    const body = canonicalJson(frame);
+    const rootBody = f.db
+      .query<{ body: string }, []>("SELECT body FROM cloud_v3_root")
+      .get()!.body;
+    const incarnation = (JSON.parse(rootBody) as { incarnation: string })
+      .incarnation;
+    f.db.run("UPDATE cloud_v3_commits SET body=?, mac=? WHERE sequence=?", [
+      body,
+      signRow(f.seal(), incarnation, sequence, body),
+      sequence,
+    ]);
+    f.restart();
+    expect(
+      await send(f, releaseBody("release-other", { id: "forge-1" })),
+    ).toMatchObject({ status: 503 });
+  },
+  timeout,
+);
+
+test(
   "a raw claim is renewable and releasable by typed renew and release after restart",
   async () => {
     const f = guardFixture(env);
@@ -424,11 +477,13 @@ test(
         headers(),
       ),
     ).toMatchObject({ status: 200 });
+    setSystemTime(renewedAt);
     expect(
-      await send(f, renewBody("renew-raw", { id: "forge-1", ttlSeconds: 60 })),
+      await send(f, renewBody("renew-raw", { id: "forge-1", ttlSeconds: 90 })),
     ).toMatchObject({ status: 200 });
     f.restart();
     expect(leaseOf(f)?.generation).toBe(1);
+    expect(leaseOf(f)?.expiresAt).toBe(renewed);
     expect(
       await send(f, releaseBody("release-raw", { id: "forge-1" })),
     ).toMatchObject({ status: 200 });
