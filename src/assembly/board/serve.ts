@@ -1,5 +1,6 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { isIP } from "node:net";
+import { warmFileSecurity } from "../state.ts";
 import { validateWithSchema, type JsonSchema } from "../../contract/schema.ts";
 import type {
   InvocationRequest,
@@ -231,6 +232,7 @@ export async function serveBoard(
     process.once("SIGINT", interrupt);
     process.once("SIGTERM", terminate);
   }
+  warmFileSecurity();
   try {
     const { listenBoardHttp } =
       await import("../../adapters/board-http/index.ts");
