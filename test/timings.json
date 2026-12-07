@@ -157,7 +157,6 @@
     "test/assembly/cloud-login.test.ts": 1142,
     "test/assembly/cloud-logout.test.ts": 333,
     "test/assembly/cloud-profile.test.ts": 328,
-    "test/assembly/cloud-record-state.test.ts": 416,
     "test/assembly/cloud-state-client.test.ts": 156,
     "test/assembly/command-graph.integration.test.ts": 8523,
     "test/assembly/config-defaults/captured-schema.test.ts": 1473,
