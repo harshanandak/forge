@@ -3,7 +3,6 @@ import { join } from "node:path";
 import type { LeaseRecord } from "../../src/generated/types.ts";
 import {
   evidenceConsumerFixture,
-  pr,
   refused,
   writes,
 } from "./lane-evidence-consumer-driver.ts";
