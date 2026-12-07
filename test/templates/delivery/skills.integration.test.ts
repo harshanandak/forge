@@ -1,7 +1,8 @@
-import { describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -20,6 +21,7 @@ import { DEFAULT_PARSE_LIMITS } from "../../../src/contract/untrusted.ts";
 import { verifyReceipt } from "../../../src/blocks/check/index.ts";
 import { parse } from "yaml";
 import { spawnBudget } from "../../spawn-budget.ts";
+import { copySeededRoot } from "../../seed-copy.ts";
 
 const branchBin = resolve(import.meta.dirname, "../../../dist/bin/forge.js");
 
@@ -137,6 +139,42 @@ function fixture(
   ) => void,
   importBin = branchBin,
 ) {
+  if (importBin === branchBin && seedProject !== undefined) {
+    const sandbox = mkdtempSync(join(tmpdir(), "forge-agent-skills-"));
+    const root = join(sandbox, "project");
+    const env = Object.fromEntries(
+      Object.entries(process.env).filter(([name]) =>
+        /^(PATH|PATHEXT|SYSTEMROOT|WINDIR|TEMP|TMP|HOME|USERPROFILE)$/i.test(
+          name,
+        ),
+      ),
+    );
+    env.FORGE_DEVICE_ROOT = join(sandbox, "device");
+    mkdirSync(join(sandbox, "device"), { recursive: true });
+    const copied = copySeededRoot(seedProject, "forge-agent-skills-seed-");
+    cpSync(copied, root, { recursive: true });
+    rmSync(copied, { recursive: true, force: true });
+    expect(readFileSync(join(root, ".forge/config.yaml"), "utf8")).toContain(
+      "forge.config/1",
+    );
+    expect(readFileSync(join(root, "package.json"), "utf8")).toContain(
+      "skills-fixture",
+    );
+    const cli = (args: string[], bin = branchBin, session?: string) =>
+      spawnSync(Bun.which("node")!, [bin, ...args], {
+        cwd: root,
+        env: { ...env, ...(session ? { FORGE_SESSION: session } : {}) },
+        encoding: "utf8",
+        windowsHide: true,
+        timeout: 45_000,
+      });
+    try {
+      run(root, cli);
+    } finally {
+      rmSync(sandbox, { recursive: true, force: true });
+    }
+    return;
+  }
   const sandbox = mkdtempSync(join(tmpdir(), "forge-agent-skills-"));
   const root = join(sandbox, "project");
   const env = Object.fromEntries(
@@ -178,6 +216,148 @@ function fixture(
     );
     expect(imported.status, imported.stdout).toBe(0);
     run(root, cli);
+  } finally {
+    rmSync(sandbox, { recursive: true, force: true });
+  }
+}
+let seedProject: string | undefined;
+let seedSandbox: string | undefined;
+beforeAll(() => {
+  const sandbox = mkdtempSync(join(tmpdir(), "forge-agent-skills-"));
+  const root = join(sandbox, "project");
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(([name]) =>
+      /^(PATH|PATHEXT|SYSTEMROOT|WINDIR|TEMP|TMP|HOME|USERPROFILE)$/i.test(
+        name,
+      ),
+    ),
+  );
+  env.FORGE_DEVICE_ROOT = join(sandbox, "device");
+  const cli = (args: string[]) =>
+    spawnSync(Bun.which("node")!, [branchBin, ...args], {
+      cwd: root,
+      env,
+      encoding: "utf8",
+      windowsHide: true,
+      timeout: 45_000,
+    });
+  mkdirSync(root);
+  writeFileSync(
+    join(root, "package.json"),
+    '{"name":"skills-fixture","scripts":{"test":"node --version"}}',
+  );
+  writeFileSync(join(root, "package-lock.json"), '{"lockfileVersion":3}');
+  mkdirSync(join(root, ".forge"));
+  writeFileSync(
+    join(root, ".forge/config.yaml"),
+    '{"schemaVersion":"forge.config/1","blocks":{}}',
+  );
+  const shown = cli(["config", "show"]);
+  expect(shown.status, shown.stdout).toBe(0);
+  const revision = (
+    JSON.parse(shown.stdout) as { result: { revision: string } }
+  ).result.revision;
+  const imported = cli([
+    "template",
+    "import",
+    "delivery",
+    "--expect-revision",
+    revision,
+  ]);
+  expect(imported.status, imported.stdout).toBe(0);
+  seedSandbox = sandbox;
+  seedProject = join(sandbox, "project");
+}, 120_000);
+afterAll(() => {
+  if (seedSandbox !== undefined)
+    rmSync(seedSandbox, { recursive: true, force: true });
+  seedSandbox = undefined;
+  seedProject = undefined;
+});
+const builtAssembly = new URL(
+  "../../../dist/src/assembly/index.js",
+  import.meta.url,
+).href;
+const builtSurface = new URL(
+  "../../../dist/src/surface/cli.js",
+  import.meta.url,
+).href;
+async function runLocal(
+  root: string,
+  deviceRoot: string,
+  args: string[],
+  baseEnv: Record<string, string | undefined>,
+) {
+  const { createAssembly, localContext } = (await import(builtAssembly)) as {
+    createAssembly: (options: Record<string, unknown>) => Promise<{
+      catalog: unknown;
+      close: () => Promise<void>;
+      root: string;
+      deviceRoot: string;
+    }>;
+    localContext: (
+      assembly: { root: string; deviceRoot: string },
+      actor: { kind: string; id: string },
+    ) => Record<string, unknown>;
+  };
+  const { runCli } = (await import(builtSurface)) as {
+    runCli: (
+      catalog: unknown,
+      argv: readonly string[],
+      options: Record<string, unknown>,
+    ) => Promise<{ envelope: unknown; stdout: string; exitCode: number }>;
+  };
+  const assembly = await createAssembly({
+    root,
+    deviceRoot,
+    oneShot: true,
+    providers: { env: baseEnv },
+  });
+  try {
+    const context = localContext(assembly, { kind: "human", id: "local-cli" });
+    const response = await runCli(assembly.catalog, args, {
+      caller: "human",
+      context,
+    });
+    return { stdout: response.stdout, status: response.exitCode };
+  } finally {
+    await assembly.close();
+  }
+}
+function seededEnv(root: string) {
+  const deviceRoot = join(root, "..", "device");
+  const baseEnv: Record<string, string | undefined> = Object.fromEntries(
+    Object.entries(process.env).filter(([name]) =>
+      /^(PATH|PATHEXT|SYSTEMROOT|WINDIR|TEMP|TMP|HOME|USERPROFILE)$/i.test(
+        name,
+      ),
+    ),
+  );
+  baseEnv.FORGE_DEVICE_ROOT = deviceRoot;
+  return { deviceRoot, baseEnv };
+}
+async function withSeededProject(
+  use: (
+    root: string,
+    deviceRoot: string,
+    baseEnv: Record<string, string | undefined>,
+  ) => Promise<void>,
+) {
+  const sandbox = mkdtempSync(join(tmpdir(), "forge-agent-skills-"));
+  const root = join(sandbox, "project");
+  mkdirSync(join(sandbox, "device"), { recursive: true });
+  const copied = copySeededRoot(seedProject!, "forge-agent-skills-seed-");
+  cpSync(copied, root, { recursive: true });
+  rmSync(copied, { recursive: true, force: true });
+  expect(readFileSync(join(root, ".forge/config.yaml"), "utf8")).toContain(
+    "forge.config/1",
+  );
+  expect(readFileSync(join(root, "package.json"), "utf8")).toContain(
+    "skills-fixture",
+  );
+  const { deviceRoot, baseEnv } = seededEnv(root);
+  try {
+    await use(root, deviceRoot, baseEnv);
   } finally {
     rmSync(sandbox, { recursive: true, force: true });
   }
@@ -301,11 +481,12 @@ function hashes(root: string) {
     ]);
 }
 
-test("built sync manages marked skills and companions in both adapter directories", () => {
-  fixture((root, cli) => {
-    const sync = () => cli(["skills", "sync"]);
-    const check = () => cli(["skills", "sync", "--check"]);
-    const first = sync();
+test("built sync manages marked skills and companions in both adapter directories", async () => {
+  await withSeededProject(async (root, deviceRoot, baseEnv) => {
+    const sync = () => runLocal(root, deviceRoot, ["skills", "sync"], baseEnv);
+    const check = () =>
+      runLocal(root, deviceRoot, ["skills", "sync", "--check"], baseEnv);
+    const first = await sync();
     expect(first.status, first.stdout).toBe(0);
     const original = new Map<string, string>();
     for (const dir of adapterDirs) {
@@ -334,23 +515,23 @@ test("built sync manages marked skills and companions in both adapter directorie
       writeFileSync(skill, text.replace(/\n/g, "\r\n"));
     }
     const crlf = hashes(root);
-    expect(check().status).toBe(0);
-    expect(sync().status).toBe(0);
+    expect((await check()).status).toBe(0);
+    expect((await sync()).status).toBe(0);
     expect(hashes(root)).toEqual(crlf);
     const target = join(root, adapterDirs[0]!, "forge-loop/SKILL.md");
     writeFileSync(target, `${original.get(target)}edited\n`);
     const before = hashes(root);
-    const drift = check();
+    const drift = await check();
     expect(drift.status).toBe(1);
     expect(drift.stdout).toContain(".claude/skills/forge-loop/SKILL.md");
     expect(drift.stdout).toContain(
       "run forge skills sync; it overwrites edits to generated files",
     );
     expect(hashes(root)).toEqual(before);
-    expect(sync().status).toBe(0);
+    expect((await sync()).status).toBe(0);
     expect(readFileSync(target, "utf8")).toBe(original.get(target)!);
     rmSync(target);
-    expect(sync().status).toBe(0);
+    expect((await sync()).status).toBe(0);
     expect(readFileSync(target, "utf8")).toBe(original.get(target)!);
     for (const dir of adapterDirs) {
       expect(readFileSync(join(root, dir, "forge-loop/NOTES.md"), "utf8")).toBe(
@@ -363,19 +544,19 @@ test("built sync manages marked skills and companions in both adapter directorie
     const unmarked = join(root, adapterDirs[0]!, "forge-loop");
     writeFileSync(join(unmarked, "SKILL.md"), "# mine\n");
     writeFileSync(join(unmarked, "agents/openai.yaml"), "mine: true\n");
-    expect(sync().status).toBe(0);
+    expect((await sync()).status).toBe(0);
     expect(readFileSync(join(unmarked, "SKILL.md"), "utf8")).toBe("# mine\n");
     expect(readFileSync(join(unmarked, "agents/openai.yaml"), "utf8")).toBe(
       "mine: true\n",
     );
-    const skipped = check();
+    const skipped = await check();
     expect(skipped.status).toBe(0);
     expect(skipped.stdout).toContain(
       "left alone because Forge did not write them:",
     );
     const edited = join(root, ".agents/skills/forge-intake/SKILL.md");
     writeFileSync(edited, `${readFileSync(edited, "utf8")}\nedit`);
-    const mixed = check();
+    const mixed = await check();
     expect(mixed.status).toBe(1);
     expect(mixed.stdout).toContain(".agents/skills/forge-intake/SKILL.md");
     expect(JSON.parse(mixed.stdout)).toMatchObject({
@@ -385,9 +566,10 @@ test("built sync manages marked skills and companions in both adapter directorie
   });
 }, 180_000);
 
-test("built sync rejects adapter escapes without mutating the outside directory", () => {
-  fixture((root, cli) => {
-    expect(cli(["skills", "sync"]).status).toBe(0);
+test("built sync rejects adapter escapes without mutating the outside directory", async () => {
+  await withSeededProject(async (root, deviceRoot, baseEnv) => {
+    const local = (args: string[]) => runLocal(root, deviceRoot, args, baseEnv);
+    expect((await local(["skills", "sync"])).status).toBe(0);
     const skill = join(root, ".agents/skills/forge-loop/SKILL.md");
     const original = readFileSync(skill, "utf8");
     const outsideSkill = join(root, "outside-skill");
@@ -406,7 +588,7 @@ test("built sync rejects adapter escapes without mutating the outside directory"
       expect(edited).not.toBe(original);
       writeFileSync(skill, edited);
       const before = hashes(root);
-      const refused = cli(["skills", "sync"]);
+      const refused = await local(["skills", "sync"]);
       expect(refused.status, refused.stdout).toBe(6);
       expect(hashes(root)).toEqual(before);
       expect(readFileSync(join(outsideSkill, "x"), "utf8")).toBe("untouched\n");
@@ -425,12 +607,12 @@ test("built sync rejects adapter escapes without mutating the outside directory"
     };
     for (const skills of ["../x", root]) {
       setAdapters([{ id: "bad", detect: [], skills }]);
-      const refused = cli(["skills", "sync"]);
+      const refused = await local(["skills", "sync"]);
       expect(refused.status, refused.stdout).toBe(6);
       expect(refused.stdout).toContain("refusing");
     }
     setAdapters([{ id: "bad", detect: [], surprise: true }]);
-    expect(cli(["skills", "sync"]).status).toBe(6);
+    expect((await local(["skills", "sync"])).status).toBe(6);
     const outside = mkdtempSync(join(tmpdir(), "forge-skills-outside-"));
     try {
       writeFileSync(join(outside, "NOTES.md"), "untouched\n");
@@ -440,7 +622,7 @@ test("built sync rejects adapter escapes without mutating the outside directory"
         process.platform === "win32" ? "junction" : "dir",
       );
       setAdapters([{ id: "bad", detect: [], skills: "escape/skills" }]);
-      expect(cli(["skills", "sync"]).status).toBe(6);
+      expect((await local(["skills", "sync"])).status).toBe(6);
       expect(readdirSync(outside)).toEqual(["NOTES.md"]);
       expect(readFileSync(join(outside, "NOTES.md"), "utf8")).toBe(
         "untouched\n",

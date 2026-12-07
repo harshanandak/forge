@@ -1,3 +1,4 @@
+import { expect } from "bun:test";
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -117,6 +118,37 @@ export async function seededCliFixture(
       session,
     );
     return laneFixture(root, repo, issue, generation, lane);
+  } finally {
+    await commands.dispose();
+  }
+}
+export async function quietSeededCliFixture(
+  root: string,
+  configure: (config: string) => string,
+) {
+  const { repo } = prepareLaneStepRepository(root, relativeBrief, configure);
+  const commands = await laneCommands(root, repo, device);
+  try {
+    const created = await commands.call(
+      "issue.create",
+      { title: "Inspect lane" },
+      session,
+    );
+    expect(created.exit).toBe(0);
+    if (!created.ok) throw new Error(JSON.stringify(created));
+    const issue = String(created.result.id);
+    const claim = await commands.call("issue.claim", { id: issue }, session);
+    expect(claim.exit).toBe(0);
+    if (!claim.ok) throw new Error(JSON.stringify(claim));
+    const generation = fixtureGeneration(claim.result.generation);
+    const lane = await commands.call(
+      "lane.start",
+      { id: issue, branch, brief: relativeBrief },
+      session,
+    );
+    expect(lane.exit).toBe(0);
+    if (!lane.ok) throw new Error(JSON.stringify(lane));
+    return laneFixture(root, repo, issue, generation, lane.result);
   } finally {
     await commands.dispose();
   }
