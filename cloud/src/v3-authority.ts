@@ -32,6 +32,10 @@ export const CLAIM_REFUSALS = [
 export const UPDATE_REFUSALS = REFUSALS.filter(
   (code) => code !== "LEASE_HELD",
 ).concat("NOT_FOUND", "REVISION_CONFLICT");
+export const RENEW_REFUSALS = REFUSALS.filter(
+  (code) => code !== "LEASE_HELD",
+).concat("NOT_FOUND");
+export const RELEASE_REFUSALS = RENEW_REFUSALS;
 
 export const trackerValid = (result: unknown) =>
   validators.validateTrackerItem(result).ok;
@@ -93,11 +97,20 @@ function outcomeFault(
   replay = false,
   grant = false,
   promote = false,
+  op?: string,
 ) {
   if (!isObject(outcome) || !isObject(outcome.scope)) return "outcome shape";
   const { scope, result } = outcome;
   const command = typed ?? scope.family === "command";
-  const codes = !command ? REFUSALS : grant ? CLAIM_REFUSALS : UPDATE_REFUSALS;
+  const codes = !command
+    ? REFUSALS
+    : op === "issue.renew"
+      ? RENEW_REFUSALS
+      : op === "issue.release"
+        ? RELEASE_REFUSALS
+        : grant
+          ? CLAIM_REFUSALS
+          : UPDATE_REFUSALS;
   const archived = replay && (command || outcome.status !== "ok");
   const liveKeys = result === undefined ? OUTCOME_KEYS : REFUSAL_KEYS;
   if (
@@ -128,12 +141,19 @@ function outcomeFault(
     return "command outcome";
   if (archived) return undefined;
   if (promote) return isPromoteResult(result) ? undefined : "promote result";
-  if (command && outcome.status === "ok")
-    return (grant
-      ? validators.validateLeaseGrant
-      : validators.validateTrackerItem)(result).ok
+  if (command && outcome.status === "ok") {
+    if (op === "issue.release")
+      return validators.validateItemRef(result).ok
+        ? undefined
+        : "command result";
+    if (grant)
+      return validators.validateLeaseGrant(result).ok
+        ? undefined
+        : "command result";
+    return validators.validateTrackerItem(result).ok
       ? undefined
       : "command result";
+  }
   const status = result === undefined ? "ok" : refusalCode(result, codes);
   return status !== undefined && outcome.status === status
     ? undefined
@@ -238,12 +258,20 @@ export function sealedAuthorityValid(
       keysOf(value) === "outcome,time" &&
       promoteOutcome(outcome, time) !== undefined
     );
+  const released = isObject(lease) && lease.releasedAt !== undefined;
   const grant =
-    lease !== undefined ||
+    (lease !== undefined && !released) ||
     (typeof outcome.status === "string" &&
       CLAIM_REFUSALS.includes(outcome.status));
   return (
-    outcomeFault(outcome, undefined, false, grant) === undefined &&
+    outcomeFault(
+      outcome,
+      undefined,
+      false,
+      grant,
+      false,
+      released ? "issue.release" : undefined,
+    ) === undefined &&
     (outcome.status === "ok" && (lease !== undefined || !("result" in outcome))
       ? validLease(lease)
       : lease === undefined)
@@ -263,20 +291,31 @@ export function authorityFault(
   if (lease !== undefined && !validLease(lease)) return "lease";
   if (
     isObject(lease) &&
-    (lease.releasedAt !== undefined) !== (operation === "lease.release")
+    (lease.releasedAt !== undefined) !==
+      (operation === "lease.release" || operation === "issue.release")
   )
     return "lease release marker";
   const create = operation === "issue.create";
   const claim = operation === "issue.claim";
-  const command = create || operation === "issue.update" || claim;
+  const renew = operation === "issue.renew";
+  const release = operation === "issue.release";
+  const command =
+    create || operation === "issue.update" || claim || renew || release;
   const outcomeError =
     outcome === undefined
       ? undefined
-      : outcomeFault(outcome, command, replay, claim);
+      : outcomeFault(
+          outcome,
+          command,
+          replay,
+          claim || renew,
+          false,
+          typeof operation === "string" ? operation : undefined,
+        );
   if (outcomeError !== undefined) return outcomeError;
   const refusal = command && isObject(outcome) && outcome.status !== "ok";
   if ((basis !== undefined) !== refusal) return "basis";
-  if (command && !claim)
+  if (command && !claim && !renew && !release)
     return lease === undefined &&
       witness === undefined &&
       isObject(outcome) &&
@@ -286,14 +325,14 @@ export function authorityFault(
       : "command frame";
   if (
     (outcome !== undefined) !==
-    (claim || OPERATIONS.includes(String(operation)))
+    (claim || renew || release || OPERATIONS.includes(String(operation)))
   )
     return "outcome operation";
   if (isObject(outcome)) {
     if (!fingerprintTied(operation, lease, outcome))
       return "outcome fingerprint";
     if (
-      !claim &&
+      !(claim || renew || release) &&
       !["ok", "INPUT_INVALID"].includes(String(outcome.status)) &&
       (outcome.status === "LEASE_HELD") !== (operation === "lease.claim")
     )

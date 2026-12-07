@@ -968,7 +968,13 @@ function foldRow(
   );
   let done: Frame = verify ? verify(frame) : frame;
   if (frame.basis !== undefined) {
-    const error = refusalOf(image, frame, claimEffect);
+    const error = refusalOf(
+      image,
+      frame,
+      claimEffect,
+      renewEffect,
+      releaseEffect,
+    );
     if (error === undefined) throw unavailable();
     const { resultDigest: _digest, ...receipt } = frame.outcome!;
     done = { ...done, outcome: { ...receipt, result: error } };
@@ -1255,10 +1261,14 @@ function append(
         throw new Error(`Refusing a v3 frame with an invalid ${fault}`);
       if (
         frame.basis !== undefined &&
-        (i > 0 || refusalOf(image, frame, claimEffect) === undefined)
+        (i > 0 ||
+          refusalOf(image, frame, claimEffect, renewEffect, releaseEffect) ===
+            undefined)
       )
         throw new Error("Refusing a v3 frame with an invalid refusal");
       if (frame.operation === "issue.claim") verifyClaimFrame(image, frame);
+      if (frame.operation === "issue.renew") verifyRenewFrame(image, frame);
+      if (frame.operation === "issue.release") verifyReleaseFrame(image, frame);
       const records = verifyRecordFrame(frame, floor, read, refuse, image.load);
       floor = records.floor;
       for (const { key, value } of records.changes) pending.set(key, value);
@@ -1681,6 +1691,70 @@ type IssueClaim = Pick<LeaseCommand, "subject" | "holder"> & {
   ttlMs: number;
 };
 
+type IssueRenew = Pick<LeaseCommand, "subject" | "holder" | "generation"> & {
+  prefix: string;
+  given: string;
+  ttlMs: number;
+};
+
+type IssueRelease = Pick<LeaseCommand, "subject" | "holder" | "generation"> & {
+  prefix: string;
+  given: string;
+};
+
+export function renewEffect(
+  image: V3Image,
+  renew: IssueRenew & { generation: number },
+  time: number,
+  expiresAt: number,
+) {
+  const { subject, prefix, given, holder, generation, ttlMs } = renew;
+  configured(prefix);
+  const id = subject.startsWith("issue:") ? subject.slice(6) : "";
+  const key = /^work-\d+$/.test(id) ? `r${id.slice(5)}` : "";
+  if (image.load("record", key) === undefined)
+    throw fail("NOT_FOUND", `Issue ${given} was not found`);
+  checkTtl(ttlMs, expiresAt, time);
+  const current = image.load("lease", subject) as Frame["lease"];
+  const lease = transition(
+    { route: "renew", subject, holder, ttlMs, generation },
+    current,
+    time,
+  );
+  checkLeaseRecord(lease);
+  const { expiresAt: expiry } = lease;
+  return {
+    lease,
+    events: [{ subject, prefix, holder, generation, ttlMs }],
+    result: { id: shownId(id, prefix), generation, expiresAt: expiry },
+  };
+}
+
+export function releaseEffect(
+  image: V3Image,
+  release: IssueRelease & { generation: number },
+  time: number,
+) {
+  const { subject, prefix, given, holder, generation } = release;
+  configured(prefix);
+  const id = subject.startsWith("issue:") ? subject.slice(6) : "";
+  const key = /^work-\d+$/.test(id) ? `r${id.slice(5)}` : "";
+  if (image.load("record", key) === undefined)
+    throw fail("NOT_FOUND", `Issue ${given} was not found`);
+  const current = image.load("lease", subject) as Frame["lease"];
+  const lease = transition(
+    { route: "release", subject, holder, ttlMs: null, generation },
+    current,
+    time,
+  );
+  checkLeaseRecord(lease);
+  return {
+    lease,
+    events: [{ subject, prefix, holder, generation }],
+    result: { id: shownId(id, prefix) },
+  };
+}
+
 export function claimEffect(
   image: V3Image,
   claim: IssueClaim,
@@ -1785,6 +1859,57 @@ function verifyClaimFrame(image: V3Image, frame: Frame): Frame {
   }
 }
 
+function verifyRenewFrame(image: V3Image, frame: Frame): Frame {
+  const outcome = frame.outcome!;
+  if (outcome.status !== "ok") {
+    if (frame.events.length !== 0) throw unavailable();
+    return frame;
+  }
+  const renew = frame.events[0] as IssueRenew & { generation: number };
+  try {
+    const { lease, events, result } = renewEffect(
+      image,
+      renew,
+      frame.time,
+      outcome.retryUntil,
+    );
+    const { resultDigest: _digest, ...receipt } = outcome;
+    if (
+      canonicalJson(frame.lease) !== canonicalJson(lease) ||
+      canonicalJson(frame.events) !== canonicalJson(events) ||
+      !resultMatches(outcome, result) ||
+      !validators.validateLeaseGrant(result).ok
+    )
+      throw unavailable();
+    return { ...frame, outcome: { ...receipt, result } };
+  } catch {
+    throw unavailable();
+  }
+}
+
+function verifyReleaseFrame(image: V3Image, frame: Frame): Frame {
+  const outcome = frame.outcome!;
+  if (outcome.status !== "ok") {
+    if (frame.events.length !== 0) throw unavailable();
+    return frame;
+  }
+  const release = frame.events[0] as IssueRelease & { generation: number };
+  try {
+    const { lease, events, result } = releaseEffect(image, release, frame.time);
+    const { resultDigest: _digest, ...receipt } = outcome;
+    if (
+      canonicalJson(frame.lease) !== canonicalJson(lease) ||
+      canonicalJson(frame.events) !== canonicalJson(events) ||
+      !resultMatches(outcome, result) ||
+      !validators.validateItemRef(result).ok
+    )
+      throw unavailable();
+    return { ...frame, outcome: { ...receipt, result } };
+  } catch {
+    throw unavailable();
+  }
+}
+
 function admitLease(
   command: LeaseCommand,
   expiresAt: number,
@@ -1823,6 +1948,9 @@ function verifyLeaseFrame(
     if (prior && prior.outcome.retryUntil > time) throw unavailable();
   }
   if (frame.operation === "issue.claim") return verifyClaimFrame(image, frame);
+  if (frame.operation === "issue.renew") return verifyRenewFrame(image, frame);
+  if (frame.operation === "issue.release")
+    return verifyReleaseFrame(image, frame);
   if (!verification || outcome?.scope.family !== "lease") return frame;
   const { pages, admit } = verification;
   const input = parse(outcome.fingerprint);

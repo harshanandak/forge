@@ -272,6 +272,14 @@ test(
         overBudget,
       ),
       "issue.claim": list("Expected a valid issue claim", "Invalid issue id"),
+      "issue.renew": list(
+        "input must be { id, ttlSeconds? } with a valid issue id",
+        "Invalid issue id",
+      ),
+      "issue.release": list(
+        "input must be { id } with a valid issue id",
+        "Invalid issue id",
+      ),
     });
     expect(JSON.stringify(m.INPUT_REFUSALS)).not.toContain("Unknown issue id");
   },

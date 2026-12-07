@@ -20,10 +20,24 @@ import {
   storedId,
 } from "./issue-read.ts";
 import { UPDATE_GRAPH, UPDATE_SCHEMA } from "./issue-update.ts";
-import { CLAIM_REFUSALS, UPDATE_REFUSALS } from "./v3-authority.ts";
-import type { claimEffect, Frame, V3Image } from "./v3-store.ts";
+import {
+  CLAIM_REFUSALS,
+  RELEASE_REFUSALS,
+  RENEW_REFUSALS,
+  UPDATE_REFUSALS,
+} from "./v3-authority.ts";
+import type {
+  claimEffect,
+  Frame,
+  releaseEffect,
+  renewEffect,
+  V3Image,
+} from "./v3-store.ts";
 
 export const CLAIM_INVALID = "Expected a valid issue claim";
+export const RENEW_INVALID =
+  "input must be { id, ttlSeconds? } with a valid issue id";
+export const RELEASE_INVALID = "input must be { id } with a valid issue id";
 const refused = (message: string): ForgeError => ({
   code: "INPUT_INVALID",
   message,
@@ -44,6 +58,8 @@ export const INPUT_REFUSALS = {
     ...Object.values(FILE_DECLARATION_REFUSALS),
   ].map(refused),
   "issue.claim": [CLAIM_INVALID, INVALID_ID].map(refused),
+  "issue.renew": [RENEW_INVALID, INVALID_ID].map(refused),
+  "issue.release": [RELEASE_INVALID, INVALID_ID].map(refused),
 };
 
 interface State {
@@ -57,9 +73,13 @@ export type UpdateBasis = State & {
   generation: number;
 };
 export type ClaimBasis = State & { ttlMs: number };
+export type RenewBasis = State & { generation: number; ttlMs: number };
+export type ReleaseBasis = State & { generation: number };
 const STATE_KEYS: Record<string, string> = {
   "issue.update": "expectRevision,generation,holder,id,prefix,stage",
   "issue.claim": "holder,id,prefix,stage,ttlMs",
+  "issue.renew": "generation,holder,id,prefix,stage,ttlMs",
+  "issue.release": "generation,holder,id,prefix,stage",
 };
 const bytes = (value: unknown) =>
   new TextEncoder().encode(canonicalJson(value)).length;
@@ -91,7 +111,11 @@ export function basisFault(
   const numbers =
     operation === "issue.update"
       ? counter(expectRevision) && counter(generation)
-      : ttl(ttlMs);
+      : operation === "issue.renew"
+        ? counter(generation) && ttl(ttlMs)
+        : operation === "issue.release"
+          ? counter(generation)
+          : ttl(ttlMs);
   if (!numbers) return "numbers";
   if (!validateLeaseHolder(holder).ok || bytes(holder) > 8192) return "holder";
   return bytes({ ...basis, holder: null }) > 2048 ? "size" : undefined;
@@ -187,6 +211,48 @@ export function claimDecision(
   });
 }
 
+export function renewDecision(
+  image: V3Image,
+  basis: RenewBasis,
+  time: number,
+  retryUntil: number,
+  effect: typeof renewEffect,
+) {
+  const { id: given, prefix, holder, generation, ttlMs } = basis;
+  return decided(RENEW_REFUSALS, () => {
+    const id = storedId(given, prefix, minted(image));
+    const renew = {
+      subject: `issue:${id}`,
+      prefix,
+      given,
+      holder,
+      generation,
+      ttlMs,
+    };
+    return { effect: effect(image, renew, time, retryUntil) };
+  });
+}
+
+export function releaseDecision(
+  image: V3Image,
+  basis: ReleaseBasis,
+  time: number,
+  effect: typeof releaseEffect,
+) {
+  const { id: given, prefix, holder, generation } = basis;
+  return decided(RELEASE_REFUSALS, () => {
+    const id = storedId(given, prefix, minted(image));
+    const release = {
+      subject: `issue:${id}`,
+      prefix,
+      given,
+      holder,
+      generation,
+    };
+    return { effect: effect(image, release, time) };
+  });
+}
+
 export class CommandRefusal extends ForgeFailure {
   readonly basis: unknown;
 
@@ -206,6 +272,8 @@ export function refusalOf(
   image: V3Image,
   frame: Frame,
   effect: typeof claimEffect,
+  renew?: typeof renewEffect,
+  release?: typeof releaseEffect,
 ): ForgeError | undefined {
   const { operation, time, outcome, basis } = frame;
   if (!outcome || basisFault(operation, basis) !== undefined) return undefined;
@@ -216,14 +284,24 @@ export function refusalOf(
       ? listed.find((error) => sameError(outcome, error))
       : operation === "issue.update"
         ? updateDecision(image, basis as UpdateBasis, time)
-        : claimDecision(
-            image,
-            basis as ClaimBasis,
-            time,
-            outcome.retryUntil,
-            image.entries.witness.has(outcome.id),
-            effect,
-          );
+        : operation === "issue.renew"
+          ? renewDecision(
+              image,
+              basis as RenewBasis,
+              time,
+              outcome.retryUntil,
+              renew!,
+            )
+          : operation === "issue.release"
+            ? releaseDecision(image, basis as ReleaseBasis, time, release!)
+            : claimDecision(
+                image,
+                basis as ClaimBasis,
+                time,
+                outcome.retryUntil,
+                image.entries.witness.has(outcome.id),
+                effect,
+              );
     const rebuilt =
       found && "refusal" in found
         ? found.recorded

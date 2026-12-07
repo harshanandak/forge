@@ -4,6 +4,7 @@ import { canonicalJson, digestBytes } from "../../src/core/config/pointer.ts";
 import type { ForgeError, LeaseGrant } from "../../src/generated/types.ts";
 import {
   validateClaimInput,
+  validateItemRef,
   validateLeaseHolder,
 } from "../../src/generated/validators.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
@@ -26,6 +27,8 @@ import { carriesToken } from "./tokens.ts";
 import {
   CLAIM_REFUSALS,
   isPromoteResult,
+  RELEASE_REFUSALS,
+  RENEW_REFUSALS,
   UPDATE_REFUSALS,
 } from "./v3-authority.ts";
 import {
@@ -40,6 +43,10 @@ import {
   CLAIM_INVALID,
   claimDecision,
   CommandRefusal,
+  RELEASE_INVALID,
+  releaseDecision,
+  RENEW_INVALID,
+  renewDecision,
   updateDecision,
 } from "./v3-refusals.ts";
 import type { Seal } from "./v3-seal.ts";
@@ -169,6 +176,92 @@ const commands: Readonly<Record<string, Command>> = {
           code: "LEASE_STALE",
           message: `Request no longer matches the current lease on ${subject}`,
         });
+    },
+  },
+  "issue.renew": {
+    refusalCodes: RENEW_REFUSALS,
+    write({ image, call, prefix, now, expiresAt }) {
+      store.countWork(image, "decisions.typed");
+      const { op, input, context } = call;
+      const checked = validateClaimInput(input);
+      if (!checked.ok) throw store.fail("INPUT_INVALID", RENEW_INVALID);
+      const { id: given, ttlSeconds = DEFAULT_TTL_SECONDS } = checked.value;
+      const stored = storedId(given, prefix, () => true);
+      const { holder, generation } = fence(context, stored, op);
+      const basis = {
+        stage: "state",
+        id: given,
+        prefix,
+        holder,
+        generation,
+        ttlMs: ttlSeconds * 1000,
+      } as const;
+      const decided = renewDecision(
+        image,
+        basis,
+        now,
+        expiresAt,
+        store.renewEffect,
+      );
+      if ("refusal" in decided)
+        throw decided.recorded
+          ? new CommandRefusal(decided.refusal, basis)
+          : new ForgeFailure(decided.refusal);
+      return decided.effect;
+    },
+    replay({ image, call, now }, result) {
+      const { id, expiresAt } = result as LeaseGrant;
+      const stored = `work-${id.replace(/^.*-/, "")}`;
+      const held = fence(call.context, stored, "issue.renew");
+      const { subject } = held;
+      const lease = image.load("lease", subject) as store.Frame["lease"];
+      const decision = decideLease(lease, {
+        subject,
+        holder: held.holder,
+        generation: held.generation,
+        mode: "held",
+        nowMs: now,
+      });
+      if (decision.ok && lease?.expiresAt === expiresAt) return;
+      throw new ForgeFailure({
+        code: "LEASE_STALE",
+        message: `Request no longer matches the current lease on ${subject}`,
+        retry: "reconcile_first",
+        lease:
+          lease === undefined
+            ? { subject }
+            : {
+                subject,
+                holder: lease.holder,
+                generation: lease.generation,
+                expiresAt: lease.expiresAt,
+              },
+      });
+    },
+  },
+  "issue.release": {
+    refusalCodes: RELEASE_REFUSALS,
+    write({ image, call, prefix, now }) {
+      store.countWork(image, "decisions.typed");
+      const { op, input, context } = call;
+      const checked = validateItemRef(input);
+      if (!checked.ok) throw store.fail("INPUT_INVALID", RELEASE_INVALID);
+      const { id: given } = checked.value;
+      const stored = storedId(given, prefix, () => true);
+      const { holder, generation } = fence(context, stored, op);
+      const basis = {
+        stage: "state",
+        id: given,
+        prefix,
+        holder,
+        generation,
+      } as const;
+      const decided = releaseDecision(image, basis, now, store.releaseEffect);
+      if ("refusal" in decided)
+        throw decided.recorded
+          ? new CommandRefusal(decided.refusal, basis)
+          : new ForgeFailure(decided.refusal);
+      return decided.effect;
     },
   },
   "issue.update": {
