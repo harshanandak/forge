@@ -1463,38 +1463,3 @@ const {main}=await import(${JSON.stringify(script)});process.exitCode=await main
   expect(outcomes()).toHaveLength(2);
   expect(display.attempts()).toHaveLength(before + 2);
 });
-
-function hasNoLiveProcess(pid: number, group: boolean) {
-  const listing = spawnSync("ps", ["-A", "-o", "pid=,pgid=,stat="], {
-    encoding: "utf8",
-    timeout: 10_000,
-  });
-  if (listing.status !== 0) return false;
-  return listing.stdout.split(/\r?\n/).every((line) => {
-    const [procPid, procPgid, stat] = line.trim().split(/\s+/);
-    if (!procPid || Number(group ? procPgid : procPid) !== pid) return true;
-    return stat?.startsWith("Z") === true;
-  });
-}
-
-function killFixture(pid: number, group = false) {
-  if (process.platform === "win32") {
-    childLaunches++;
-    spawnSync("taskkill", ["/T", "/F", "/PID", String(pid)], {
-      windowsHide: true,
-      stdio: "ignore",
-      timeout: 10_000,
-    });
-  } else {
-    try {
-      process.kill(group ? -pid : pid, "SIGKILL");
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      const zombieOnly =
-        code === "EPERM" &&
-        process.platform === "darwin" &&
-        hasNoLiveProcess(pid, group);
-      if (code !== "ESRCH" && !zombieOnly) throw error;
-    }
-  }
-}
