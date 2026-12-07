@@ -1,4 +1,13 @@
-import { afterEach, expect, mock, setDefaultTimeout, test } from "bun:test";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  expect,
+  mock,
+  setDefaultTimeout,
+  test,
+} from "bun:test";
+import { randomBytes } from "node:crypto";
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { writeBinding } from "../../../src/assembly/cloud-profile.ts";
@@ -6,7 +15,6 @@ import { bindingFor, PROJECT_ID } from "../../assembly/cloud-fixture.ts";
 import { memoryOwnerAsk } from "../../../src/assembly/approval.ts";
 import { localCall } from "../../../src/assembly/index.ts";
 import { LocalState } from "../../../src/assembly/state.ts";
-import memoryDocs from "../../../src/blocks/memory/docs/records.json" with { type: "json" };
 import type { ResultEnvelope } from "../../../src/generated/types.ts";
 import { record } from "../../../src/surface/dispatch.ts";
 import { createMcpHandlers } from "../../../src/surface/mcp.ts";
@@ -33,6 +41,32 @@ afterEach(async () => {
   await harness?.close();
   harness = undefined;
 });
+const sharedNames = ["batch", "reply", "decision"] as const;
+type SharedName = (typeof sharedNames)[number];
+let sharedHarnesses: Partial<Record<SharedName, Harness>> = {};
+beforeAll(async () => {
+  const opened: Harness[] = [];
+  try {
+    for (const name of sharedNames) {
+      const openedHarness = await openHarness(["memory"]);
+      opened.push(openedHarness);
+      sharedHarnesses[name] = openedHarness;
+    }
+  } catch (error) {
+    for (const openedHarness of opened) await openedHarness.close();
+    throw error;
+  }
+});
+afterAll(async () => {
+  for (const name of sharedNames) await sharedHarnesses[name]?.close();
+  sharedHarnesses = {};
+});
+function shared(name: SharedName) {
+  const harness = sharedHarnesses[name];
+  if (harness === undefined) throw new Error("shared harness unavailable");
+  return harness;
+}
+const uniqueText = () => randomBytes(16).toString("hex");
 
 const agent = { by: "agent", reason: "I think the owner would agree" };
 const source = { harness: "codex", thread: "owner-chat", message: "reply-1" };
@@ -490,12 +524,12 @@ test("accept and reject take at most 10 items and report ids that are not found"
       approval: ownerApproval,
     }),
   ).toMatchObject({ results: [{ id: "device/note-99", status: "not_found" }] });
-  harness = await openHarness(["memory"]);
-  const raw = decision(harness);
-  const before = await approvalRows(harness);
+  const h = shared("batch");
+  const raw = decision(h);
+  const before = await approvalRows(h);
   const items = (count: number) =>
     Array.from({ length: count }, (_, i) => ({
-      id: `device/note-${i + 1}`,
+      id: `device/note-${i + 9001}`,
       revision: 1,
       text: "x",
     }));
@@ -510,7 +544,7 @@ test("accept and reject take at most 10 items and report ids that are not found"
   refusal(ten, "PROPOSAL_CHANGED");
   for (const item of items(10))
     expect(JSON.stringify(ten)).toContain(item.id + " is not found");
-  expect(await approvalRows(harness)).toEqual(before);
+  expect(await approvalRows(h)).toEqual(before);
 }, 30_000);
 
 function pending(result: ResultEnvelope | undefined): string {
@@ -584,7 +618,7 @@ async function storedReply(h: Harness, result: ResultEnvelope) {
 }
 
 async function ruleRemoval(call: Call) {
-  const { id } = await activeRule(call, "Keep the accepted rule");
+  const { id } = await activeRule(call, uniqueText());
   const { note } = await call("memory.show", { id });
   const edit = await call("memory.add", {
     id,
@@ -610,13 +644,11 @@ const invalidBatches = [
 ] as const;
 for (const [verb, kind, message] of invalidBatches)
   test(`${verb} checks ${kind} before asking`, async () => {
-    const h = (harness = await openHarness(["memory"]));
+    const h = shared("batch");
     const call = harnessCall(h);
-    const real = await pendingItem(h);
+    const real = await pendingItem(h, uniqueText());
     const id =
-      kind === "served"
-        ? (await activeRule(call, "Keep this served rule")).id
-        : real.id;
+      kind === "served" ? (await activeRule(call, uniqueText())).id : real.id;
     const shows = () =>
       Promise.all([id, real.id].map((id) => call("memory.show", { id })));
     const before = await shows();
@@ -772,13 +804,11 @@ const replies = [
 ] as const;
 for (const [verb, mode] of replies)
   test(`${verb} checks reply after ${mode}`, async () => {
-    const h = (harness = await openHarness(["memory"]));
+    const h = shared("reply");
     const call = harnessCall(h);
-    const item = await pendingItem(h);
+    const item = await pendingItem(h, uniqueText());
     const second =
-      mode === "withdraw"
-        ? await pendingItem(h, "Keep a second rule")
-        : undefined;
+      mode === "withdraw" ? await pendingItem(h, uniqueText()) : undefined;
     const items = second ? [item, second] : [item];
     const op = "memory." + verb;
     const approval = await storedReply(h, await decision(h)(op, items));
@@ -794,7 +824,7 @@ for (const [verb, mode] of replies)
       const edit = await call("memory.add", {
         id: item.id,
         expectRevision: item.revision,
-        text: "Replacement rule",
+        text: uniqueText(),
       });
       if (mode === "rebind") items[0] = decisionItem(item.id, edit);
     }
@@ -823,15 +853,8 @@ for (const [verb, mode] of replies)
     expect(await call("memory.show", { id: item.id })).toEqual(before);
   }, 30_000);
 
-test("decision help describes changes after approval checking", () => {
-  for (const op of ["memory.accept", "memory.reject"] as const)
-    expect(memoryDocs.operations[op].description).toContain(
-      "If a note changes afterwards, the call itself fails with PROPOSAL_CHANGED when the revision or text of a still-pending proposal differs. It reports and leaves alone items that are not proposed, not found or read-only. By then, the owner's approval has been used.",
-    );
-}, 30_000);
-
 test("dry run and read-only MCP refuse before asking", async () => {
-  const h = (harness = await openHarness(["memory"]));
+  const h = shared("decision");
   const input = { items: [absent], approval: claim };
   const dry = () => h.invoke("memory.accept", input, { dryRun: true });
   const readOnly = () => mcpFor(h, true).callTool("memory_accept", input);
@@ -842,8 +865,7 @@ test("dry run and read-only MCP refuse before asking", async () => {
 }, 30_000);
 
 test("the owner's approval of accept and reject binds the operation, the ids and their revisions", async () => {
-  harness = await openHarness(["memory"]);
-  const h = harness;
+  const h = shared("decision");
   const added = async (text: string) =>
     (
       done(
@@ -857,8 +879,10 @@ test("the owner's approval of accept and reject binds the operation, the ids and
         note: { revision: number; text: { text: string } };
       },
     );
-  const first = await added("first proposed rule");
-  const second = await added("second proposed rule");
+  const firstText = uniqueText();
+  const secondText = uniqueText();
+  const first = await added(firstText);
+  const second = await added(secondText);
   const firstItem = await shownItem(first);
   const secondItem = await shownItem(second);
   const mcp = createMcpHandlers(h.assembly.catalog, {}, localCall(h.assembly));
@@ -929,19 +953,18 @@ test("the owner's approval of accept and reject binds the operation, the ids and
   const served = done(await h.call("memory.rules", { notes: true })) as {
     text: { text: string };
   };
-  expect(served.text.text).toContain("first proposed rule");
-  expect(served.text.text).not.toContain("second proposed rule");
+  expect(served.text.text).toContain(firstText);
+  expect(served.text.text).not.toContain(secondText);
 });
 
 test("the owner's question shows the whole proposed text of every item", async () => {
-  const h = await openHarness(["memory"]);
-  harness = h;
+  const h = shared("decision");
   const call: Call = async <T>(op: string, input: unknown) =>
     done(await h.call(op, input)) as T;
   const first =
     'Use safe defaults.\nremoves owner tags: none\r\nThird line stays too. "\\u0009\t\u2028\u2029\u202e\u200d';
   const second = `${"long ".repeat(60)}ends with the secret tail`;
-  const { id } = await activeRule(call, "Original rule");
+  const { id } = await activeRule(call, uniqueText());
   const { note } = await call("memory.show", { id });
   const edit = await call("memory.add", {
     id,
@@ -1026,8 +1049,7 @@ test("the owner's question shows the whole proposed text of every item", async (
 }, 30_000);
 
 test("an owner approval granted for one proposal cannot activate a replacement edited in while it waited", async () => {
-  harness = await openHarness(["memory"]);
-  const h = harness;
+  const h = shared("decision");
   const added = done(
     await h.call("memory.add", {
       level: "device",

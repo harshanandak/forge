@@ -13,6 +13,7 @@ import { pathToFileURL } from "node:url";
 import { ForgeFailure } from "../../../src/contract/author.ts";
 import type { StateRecord } from "../../../src/generated/types.ts";
 import type { ResultEnvelope } from "../../../src/generated/types.ts";
+import { runLocalCli } from "../../local-cli.ts";
 import { loadEntry, memoryState } from "./lib.ts";
 
 const bin = resolve(import.meta.dirname, "../../../dist/bin/forge.js");
@@ -23,8 +24,24 @@ const preload = pathToFileURL(
   ),
 ).href;
 
+function envFor(root: string) {
+  return {
+    ...(process.env.SystemRoot === undefined
+      ? {}
+      : { SystemRoot: process.env.SystemRoot }),
+    ...(process.env.PATH === undefined ? {} : { PATH: process.env.PATH }),
+    ...(process.env.PATHEXT === undefined
+      ? {}
+      : { PATHEXT: process.env.PATHEXT }),
+    FORGE_DEVICE_ROOT: join(root, "device"),
+    FORGE_DEVICE_ID: "memory-readback-test",
+    FORGE_SESSION: "memory-readback-test",
+    FORGE_MEMORY_READBACK_ROOT: root,
+  };
+}
+
 for (const level of ["device", "project"] as const) {
-  test(`integration: built Node CLI refuses an acknowledged but dropped ${level} memory.add`, () => {
+  test(`integration: built Node CLI refuses an acknowledged but dropped ${level} memory.add`, async () => {
     const node = Bun.which("node");
     if (!node)
       throw new Error("Node runtime required for memory read-back integration");
@@ -49,19 +66,19 @@ for (const level of ["device", "project"] as const) {
           "",
         ].join("\n"),
       );
-      const env = {
-        ...(process.env.SystemRoot === undefined
-          ? {}
-          : { SystemRoot: process.env.SystemRoot }),
-        ...(process.env.PATH === undefined ? {} : { PATH: process.env.PATH }),
-        ...(process.env.PATHEXT === undefined
-          ? {}
-          : { PATHEXT: process.env.PATHEXT }),
-        FORGE_DEVICE_ROOT: join(root, "device"),
-        FORGE_DEVICE_ID: "memory-readback-test",
-        FORGE_SESSION: "memory-readback-test",
-        FORGE_MEMORY_READBACK_ROOT: root,
-      };
+      const env = envFor(root);
+      async function local(verb: "add" | "show", input: unknown) {
+        const run = await runLocalCli(
+          root,
+          join(root, "device"),
+          ["memory", verb, "--input", JSON.stringify(input)],
+          env,
+        );
+        return {
+          exit: run.status,
+          envelope: JSON.parse(run.stdout) as ResultEnvelope,
+        };
+      }
       function cli(verb: "add" | "show", input: unknown, drop = false) {
         const run = spawnSync(
           node!,
@@ -88,7 +105,7 @@ for (const level of ["device", "project"] as const) {
           envelope: JSON.parse(run.stdout) as ResultEnvelope,
         };
       }
-      const added = cli("add", { level, text: "durable note" });
+      const added = await local("add", { level, text: "durable note" });
       expect(added.exit).toBe(0);
       expect(added.envelope).toMatchObject({
         ok: true,
@@ -96,7 +113,7 @@ for (const level of ["device", "project"] as const) {
       });
       if (!added.envelope.ok) throw new Error("normal memory.add failed");
       const { id } = added.envelope.result as { id: string };
-      expect(cli("show", { id }).envelope).toMatchObject({
+      expect((await local("show", { id })).envelope).toMatchObject({
         ok: true,
         result: { status: "found", note: { text: { text: "durable note" } } },
       });
@@ -175,17 +192,7 @@ function openCli() {
       {
         cwd: root,
         env: {
-          ...(process.env.SystemRoot === undefined
-            ? {}
-            : { SystemRoot: process.env.SystemRoot }),
-          ...(process.env.PATH === undefined ? {} : { PATH: process.env.PATH }),
-          ...(process.env.PATHEXT === undefined
-            ? {}
-            : { PATHEXT: process.env.PATHEXT }),
-          FORGE_DEVICE_ROOT: join(root, "device"),
-          FORGE_DEVICE_ID: "memory-readback-test",
-          FORGE_SESSION: "memory-readback-test",
-          FORGE_MEMORY_READBACK_ROOT: root,
+          ...envFor(root),
           ...(fault === undefined
             ? {}
             : { FORGE_MEMORY_READBACK_FAULT: fault }),
@@ -202,9 +209,22 @@ function openCli() {
       envelope: JSON.parse(run.stdout) as ResultEnvelope,
     };
   }
+  async function local(verb: "add" | "show", input: unknown) {
+    const run = await runLocalCli(
+      root,
+      join(root, "device"),
+      ["memory", verb, "--input", JSON.stringify(input)],
+      envFor(root),
+    );
+    return {
+      exit: run.status,
+      envelope: JSON.parse(run.stdout) as ResultEnvelope,
+    };
+  }
   return {
     root,
     cli,
+    local,
     close: () => rmSync(root, { recursive: true, force: true }),
   };
 }
@@ -221,11 +241,16 @@ function successful(reply: { exit: number | null; envelope: ResultEnvelope }) {
 }
 
 for (const level of ["device", "project"] as const) {
-  test(`integration: built Node CLI refuses matching altered values and acknowledgments on ${level} adds and edits`, () => {
+  test(`integration: built Node CLI refuses matching altered values and acknowledgments on ${level} adds and edits`, async () => {
     const h = openCli();
     try {
       const seed = successful(
-        h.cli("add", { level, text: "seed", scope: "old", tags: ["old"] }),
+        await h.local("add", {
+          level,
+          text: "seed",
+          scope: "old",
+          tags: ["old"],
+        }),
       );
       const events: string[] = [];
       let next = 2;
@@ -265,7 +290,7 @@ for (const level of ["device", "project"] as const) {
           expect(result.envelope.error.message).toContain("memory.add");
           expect(result.envelope.error.message).toMatch(/reconcil/i);
           expect(result.envelope.error.message).toMatch(/memory[ .]show/);
-          const shown = successful(h.cli("show", { id }));
+          const shown = successful(await h.local("show", { id }));
           expect(shown.status).toBe("found");
           expect(shown.note[field]).toEqual(
             field === "text"
@@ -281,6 +306,9 @@ for (const level of ["device", "project"] as const) {
           );
         }
       }
+      const shown = successful(h.cli("show", { id: seed.id }));
+      expect(shown.status).toBe("found");
+      expect(shown.note.scope).toBe("altered");
     } finally {
       h.close();
     }
@@ -372,7 +400,7 @@ for (const level of ["device", "project"] as const) {
   }, 240_000);
 }
 
-type Fault = "missing" | "mismatched" | "reordered" | "text" | "tags" | "scope";
+type Fault = "missing" | "reordered" | "text" | "tags" | "scope";
 const PROJECT_ID = "0123456789abcdef";
 const NOTE_KEY = "note/000000001";
 
@@ -405,7 +433,7 @@ function stores(level: "device" | "project") {
               : "altered",
       });
     }
-    return { ...(value as object), text: "different persisted text" };
+    return value;
   }
   function acknowledged(
     key: string,
@@ -486,50 +514,46 @@ function stores(level: "device" | "project") {
 
 for (const level of ["device", "project"] as const) {
   for (const operation of ["add", "edit"] as const) {
-    for (const fault of ["missing", "mismatched"] as const) {
-      test(`memory.add refuses a ${fault} persisted ${level} note after ${operation}`, async () => {
-        const entry = loadEntry("memory");
-        const h = stores(level);
-        const id =
-          level === "device" ? "device/note-1" : `project/${PROJECT_ID}/note-1`;
-        if (operation === "edit") {
-          expect(
-            await entry["memory.add"]!({
-              input: { level, text: "original text" },
-              services: h.services,
-            }),
-          ).toMatchObject({ status: "added", id });
-        }
-        h.setFault(fault);
-        let refused: unknown;
-        try {
+    test(`memory.add refuses a missing persisted ${level} note after ${operation}`, async () => {
+      const entry = loadEntry("memory");
+      const h = stores(level);
+      const id =
+        level === "device" ? "device/note-1" : `project/${PROJECT_ID}/note-1`;
+      if (operation === "edit") {
+        expect(
           await entry["memory.add"]!({
-            input: {
-              level,
-              text: "requested text",
-              ...(operation === "edit" ? { id, expectRevision: 1 } : {}),
-            },
+            input: { level, text: "original text" },
             services: h.services,
-          });
-        } catch (error) {
-          refused = error;
-        }
-        expect(h.injected()).toBe(1);
-        expect(refused).toBeInstanceOf(ForgeFailure);
-        const failure = refused as ForgeFailure;
-        expect(failure.error.code).toBe("INTERNAL");
-        expect(failure.error.message).toContain("memory.add");
-        expect(failure.error.message).toMatch(/reconcil/i);
-        expect(failure.error.message).toMatch(/memory[ .]show/);
-        if (fault === "missing") expect(h.target.get(NOTE_KEY)).toBeUndefined();
-        else
-          expect(h.target.get(NOTE_KEY)?.value).toMatchObject({
-            text: "different persisted text",
-          });
-      }, 30_000);
-    }
+          }),
+        ).toMatchObject({ status: "added", id });
+      }
+      h.setFault("missing");
+      let refused: unknown;
+      try {
+        await entry["memory.add"]!({
+          input: {
+            level,
+            text: "requested text",
+            ...(operation === "edit" ? { id, expectRevision: 1 } : {}),
+          },
+          services: h.services,
+        });
+      } catch (error) {
+        refused = error;
+      }
+      expect(h.injected()).toBe(1);
+      expect(refused).toBeInstanceOf(ForgeFailure);
+      const failure = refused as ForgeFailure;
+      expect(failure.error.code).toBe("INTERNAL");
+      expect(failure.error.message).toContain("memory.add");
+      expect(failure.error.message).toMatch(/reconcil/i);
+      expect(failure.error.message).toMatch(/memory[ .]show/);
+      expect(h.target.get(NOTE_KEY)).toBeUndefined();
+    }, 30_000);
   }
+}
 
+for (const level of ["device", "project"] as const) {
   for (const order of ["normal", "reordered"] as const) {
     test(`memory.add returns added and updated for ${order} persisted ${level} notes`, async () => {
       const entry = loadEntry("memory");

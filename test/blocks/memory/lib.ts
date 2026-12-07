@@ -277,88 +277,98 @@ export async function openHarness(
   const work = mkdtempSync(join(tmpdir(), "forge-l8-"));
   const root = join(work, place.project ?? "project");
   const deviceRoot = place.deviceRoot ?? join(work, "device");
-  mkdirSync(root);
-  const assembly = await createAssembly({
-    root,
-    deviceRoot,
-    ...(place.terminal === undefined ? {} : { terminal: place.terminal }),
-  });
-  let counter = 0;
-  const ambient = (actor: Actor): AmbientContext => ({
-    actor,
-    project: { id: assembly.root, root: assembly.root },
-    device: { id: assembly.deviceRoot },
-  });
-  async function invoke(
-    op: string,
-    input: unknown,
-    options: CallOptions = {},
-  ): Promise<ResultEnvelope> {
-    counter += 1;
-    const caller = options.caller ?? "human";
-    return assembly.catalog.invoke({
-      schemaVersion: "forge.invocation/1",
-      requestId: `l8-${counter}`,
-      op,
-      input,
-      caller,
-      context: options.context ?? ambient(caller === "human" ? human : agent),
-      ...(options.dryRun === undefined ? {} : { dryRun: options.dryRun }),
+  let assembly: Assembly | undefined;
+  try {
+    mkdirSync(root);
+    const opened = await createAssembly({
+      root,
+      deviceRoot,
+      ...(place.terminal === undefined ? {} : { terminal: place.terminal }),
     });
-  }
-  /** A call that claims the owner's words is relayed: ask, then retry with a request, quote and source. */
-  async function call(
-    op: string,
-    input: unknown,
-    options: CallOptions = {},
-  ): Promise<ResultEnvelope> {
-    const first = await invoke(op, input, options);
-    return !first.ok &&
-      first.error.code === "APPROVAL_REQUIRED" &&
-      claimsOwner(op, input)
-      ? invoke(
-          op,
-          relayedMemoryInput(input as { approval?: unknown }, first, {
-            harness: "fixture",
-            thread: "fixture",
-          }),
-          options,
-        )
-      : first;
-  }
-  const stage = join(root, "blocks");
-  mkdirSync(stage);
-  for (const name of blocks) {
-    stageBlock(name, stage);
-    const added = await call("block.add", { path: `./blocks/${name}` });
-    const { digest } = done(added) as { digest: string };
-    done(await relay(call, "block.admit", { digest }));
-    const grant = { digest, effects: place.grants ?? effects[name] };
-    done(await relay(call, "config.grant", grant));
-  }
-  for (const [path, value] of Object.entries(settings)) {
-    const shown = done(await call("config.show", {})) as { revision: string };
-    done(
-      await call("config.set", {
-        path,
-        value,
-        expectRevision: shown.revision,
-      }),
-    );
-  }
-  return {
-    assembly,
-    root,
-    deviceRoot,
-    work,
-    call,
-    invoke,
-    deviceOnly: () => ({ actor: agent, device: { id: assembly.deviceRoot } }),
-    async close() {
-      await assembly.close();
+    assembly = opened;
+    let counter = 0;
+    const ambient = (actor: Actor): AmbientContext => ({
+      actor,
+      project: { id: opened.root, root: opened.root },
+      device: { id: opened.deviceRoot },
+    });
+    async function invoke(
+      op: string,
+      input: unknown,
+      options: CallOptions = {},
+    ): Promise<ResultEnvelope> {
+      counter += 1;
+      const caller = options.caller ?? "human";
+      return opened.catalog.invoke({
+        schemaVersion: "forge.invocation/1",
+        requestId: `l8-${counter}`,
+        op,
+        input,
+        caller,
+        context: options.context ?? ambient(caller === "human" ? human : agent),
+        ...(options.dryRun === undefined ? {} : { dryRun: options.dryRun }),
+      });
+    }
+    async function call(
+      op: string,
+      input: unknown,
+      options: CallOptions = {},
+    ): Promise<ResultEnvelope> {
+      const first = await invoke(op, input, options);
+      return !first.ok &&
+        first.error.code === "APPROVAL_REQUIRED" &&
+        claimsOwner(op, input)
+        ? invoke(
+            op,
+            relayedMemoryInput(input as { approval?: unknown }, first, {
+              harness: "fixture",
+              thread: "fixture",
+            }),
+            options,
+          )
+        : first;
+    }
+    const stage = join(root, "blocks");
+    mkdirSync(stage);
+    for (const name of blocks) {
+      stageBlock(name, stage);
+      const added = await call("block.add", { path: `./blocks/${name}` });
+      const { digest } = done(added) as { digest: string };
+      done(await relay(call, "block.admit", { digest }));
+      const grant = { digest, effects: place.grants ?? effects[name] };
+      done(await relay(call, "config.grant", grant));
+    }
+    for (const [path, value] of Object.entries(settings)) {
+      const shown = done(await call("config.show", {})) as { revision: string };
+      done(
+        await call("config.set", {
+          path,
+          value,
+          expectRevision: shown.revision,
+        }),
+      );
+    }
+    return {
+      assembly: opened,
+      root,
+      deviceRoot,
+      work,
+      call,
+      invoke,
+      deviceOnly: () => ({ actor: agent, device: { id: opened.deviceRoot } }),
+      async close() {
+        await opened.close();
+        rmSync(work, { recursive: true, force: true });
+      },
+    };
+  } catch (error) {
+    try {
+      await assembly?.close();
+    } finally {
       rmSync(work, { recursive: true, force: true });
-    },
-  };
+    }
+    throw error;
+  }
 }
 
 /** Validate a value against one of a block's own schema files, as the runtime does. */
