@@ -151,7 +151,12 @@ export function laneRunFixtures() {
     } catch (failure) {
       try {
         rmSync(dir, { recursive: true, force: true });
-      } catch {}
+      } catch (cleanup) {
+        throw new AggregateError(
+          [failure, cleanup],
+          "fake claude build failed and its directory could not be removed",
+        );
+      }
       throw failure;
     }
     sharedClaude = dir;
