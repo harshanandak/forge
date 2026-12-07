@@ -112,9 +112,16 @@ test.concurrent.each([
 ])(
   "built delivery CLI summary and verbose contract: %j",
   async ({ flags, instance, checks, ...scenario }) => {
-    const release = await scenarioSlot();
-    const root = mkdtempSync(join(tmpdir(), "forge-import-summary-"));
     const budget = spawnBudget(TEST_TIMEOUT_MS);
+    const release = await scenarioSlot();
+    const root = (() => {
+      try {
+        return mkdtempSync(join(tmpdir(), "forge-import-summary-"));
+      } catch (error) {
+        release();
+        throw error;
+      }
+    })();
     const env = { ...process.env, FORGE_DEVICE_ROOT: join(root, "device") };
     const cli = async (...args: string[]): Promise<Record<string, unknown>> => {
       const result = await budget.runAsync(
