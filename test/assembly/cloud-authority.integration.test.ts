@@ -1638,8 +1638,8 @@ for (const [name, variants] of [
     ["counter", "permit", "pending", "verdict", "ask", "missing head"],
   ],
 ] as const)
-  test(`bound progress table: ${name}`, async () => {
-    for (const variant of variants) {
+  for (const variant of variants)
+    test(`bound progress table: ${name}: ${variant}`, async () => {
       let time = NOW;
       let lease: LeaseRecord = OWN_GRANT;
       let recordingGeneration = lease.generation;
@@ -2163,8 +2163,7 @@ for (const [name, variants] of [
           ).toBe(true);
         },
       );
-    }
-  });
+    });
 test("bound attachment: concurrent clones reserve before registry publication", async () => {
   for (const guarded of [true, false]) {
     const s = fx.sandbox();
