@@ -529,7 +529,7 @@ test("accept and reject take at most 10 items and report ids that are not found"
   const before = await approvalRows(h);
   const items = (count: number) =>
     Array.from({ length: count }, (_, i) => ({
-      id: `device/note-${i + 1}`,
+      id: `device/note-${i + 9001}`,
       revision: 1,
       text: "x",
     }));

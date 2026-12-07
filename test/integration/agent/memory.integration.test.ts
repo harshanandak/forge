@@ -176,10 +176,10 @@ test("integration: rendered memory command reads fresh rules from the installed 
     ]);
     expect(packet.endsWith(`${pointer.text.text}\n`)).toBe(true);
     expect(pointer.text.text).not.toContain("fresh general rule");
-    const codex = await local<Hook>(["agent", "memory", "codex"]);
+    const codex = spawned<Hook>(["agent", "memory", "codex"]);
     expect(codex.file).toBe("~/.codex/hooks.json");
     expect(codex.config.hooks.SessionStart[0]!.hooks[0]!.command).toBe(command);
-    const t3 = await local<{ instruction: string }>(["agent", "memory", "t3"]);
+    const t3 = spawned<{ instruction: string }>(["agent", "memory", "t3"]);
     expect(t3.instruction).toMatch(/underlying harness/i);
     expect(t3.instruction.split("\n")).toHaveLength(1);
     const firstSession = localSession;
@@ -189,14 +189,14 @@ test("integration: rendered memory command reads fresh rules from the installed 
     localSession = await openLocalCli(project, deviceRoot(), env);
     const prefixLength = "- [general] device/note-1 (created YYYY-MM-DD) "
       .length;
-    const cappedIds = await Promise.all(
-      [
-        "a".repeat(3000),
-        "b".repeat(3000 - 2 * prefixLength - 1),
-        "drop one",
-        "drop two",
-      ].map(async (text) => (await add(text, "general")).id),
-    );
+    const cappedIds: string[] = [];
+    for (const text of [
+      "a".repeat(3000),
+      "b".repeat(3000 - 2 * prefixLength - 1),
+      "drop one",
+      "drop two",
+    ])
+      cappedIds.push((await add(text, "general")).id);
     await accept(cappedIds);
     const capped = execute();
     expect(capped).toContain("2 more rule notes did not fit; search them.\n");

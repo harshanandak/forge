@@ -131,10 +131,10 @@ test("integration: built CLI loads moved project notes and resolves old ids once
       to: "project",
       expectRevision: 2,
     })) as { to: string };
-    expect(await local("scope", {})).toEqual({ scope: "forge-new" });
-    const rules = (await local("rules", {})) as { text: { text: string } };
+    expect(cli("scope", {})).toEqual({ scope: "forge-new" });
+    const rules = cli("rules", {}) as { text: { text: string } };
     expect(rules.text.text).toContain("forge-new 1");
-    const start = (await local("rules", { notes: true })) as {
+    const start = cli("rules", { notes: true }) as {
       text: { text: string };
     };
     expect(start.text.text).toContain("moved rule");
