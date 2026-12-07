@@ -1,6 +1,3 @@
-// A project as plain JSON: its issues (state_records), leases, events and receipts, and nothing else.
-// Device tokens and their hashes are never part of a dump. The database image is never used.
-// Every value is a string or a safe integer; anything else is refused on the way out and on the way in.
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import { storageFailure } from "./storage-failure.ts";
 import { canonicalJson, isObject } from "../../src/core/config/pointer.ts";
@@ -40,27 +37,26 @@ export const COMMAND_RECEIPTS = "domain_cloud_command_receipts";
 export const DENIAL_BARRIER_ID = "denial-capacity";
 export const EXPORT_STATE = "domain_cloud_export";
 
-// `keys` is each table's primary key in order: dump order, and the position a page cursor resumes after.
-const TABLES: Record<string, { columns: string[]; keys: string[] }> = {
+const TABLES: Record<string, { columns: string[]; dumpOrderKeys: string[] }> = {
   state_records: {
     columns: ["namespace", "key", "revision", "body"],
-    keys: ["namespace", "key"],
+    dumpOrderKeys: ["namespace", "key"],
   },
   state_events: {
     columns: ["sequence", "namespace", "key", "body"],
-    keys: ["sequence"],
+    dumpOrderKeys: ["sequence"],
   },
   state_leases: {
     columns: ["namespace", "subject", "generation", "body"],
-    keys: ["namespace", "subject"],
+    dumpOrderKeys: ["namespace", "subject"],
   },
   state_requests: {
     columns: ["namespace", "request_id", "fingerprint", "result"],
-    keys: ["namespace", "request_id"],
+    dumpOrderKeys: ["namespace", "request_id"],
   },
   domain_cloud_requests: {
     columns: ["request_id", "fingerprint", "outcome", "result", "created_at"],
-    keys: ["request_id"],
+    dumpOrderKeys: ["request_id"],
   },
   [COMMAND_RECEIPTS]: {
     columns: [
@@ -71,14 +67,12 @@ const TABLES: Record<string, { columns: string[]; keys: string[] }> = {
       "created_at",
       "expires_at",
     ],
-    keys: ["request_id"],
+    dumpOrderKeys: ["request_id"],
   },
 };
 
 export const PAGE_FORMAT = "forge-cloud-dump-page/2";
 
-// Triggers cover every mutation, including receipt-only refusals and deletes, in its transaction.
-// Export metadata is server-local: restoring rows never imports another project's epoch.
 export const DUMP_MIGRATION = {
   id: "005_cloud_command_receipts",
   statements: [
@@ -95,12 +89,10 @@ export const DUMP_MIGRATION = {
   ],
 };
 
-// Server-local provenance preserves audit bytes without trusting an imported expiry for admission.
 export const IMPORT_MIGRATION = {
   id: "006_cloud_imported_receipts",
   statements: [
     `ALTER TABLE ${COMMAND_RECEIPTS} ADD COLUMN imported INTEGER NOT NULL DEFAULT 0 CHECK(imported IN (0, 1))`,
-    // The shipped 005 schema writes this table only through restore; typed writes still use legacy records.
     `UPDATE ${COMMAND_RECEIPTS} SET imported=1`,
     `CREATE INDEX command_receipts_live ON ${COMMAND_RECEIPTS} (imported, expires_at)`,
   ],
@@ -124,7 +116,6 @@ export const RETENTION_MIGRATION = {
   ],
 };
 
-// Refresh installed byte counters and triggers when request age joins the dump columns.
 export const REQUEST_AGE_DUMP_MIGRATION = {
   id: "011_cloud_request_age_dump",
   statements: [
@@ -138,17 +129,11 @@ export const REQUEST_AGE_DUMP_MIGRATION = {
   ],
 };
 
-// Limits on a dump, on the way out and on the way in. The depth is exactly what the format needs:
-// document, tables, rows array, row. The caps keep a hostile or broken document from filling the isolate.
-const MAX_DEPTH = 4;
+const DUMP_FORMAT_DEPTH = 4;
 const MAX_ROWS_PER_TABLE = 10_000;
 const DEFAULT_MAX_ROWS = 30_000;
 const DEFAULT_MAX_BYTES = 64 * 1024 * 1024;
 const MAX_VALUE_LENGTH = 262_144;
-// The columns that hold open JSON (a stored record, an event, a replay request) have no schema maximum: a
-// 65,536 character body whose characters each escape to six is about 393,000 stored, and a record, its
-// event and its receipt each carry it. Their ceiling is the transport one, the 8 MiB restore body, which
-// no UTF-8 text can exceed in characters. Every other string keeps the compatibility ceiling.
 const MAX_TEXT_BYTES = 8 * 1024 * 1024;
 const WIDE_COLUMNS = [
   "state_records.body",
@@ -161,20 +146,17 @@ const valueLimit = (table: string, column: string): number =>
   WIDE_COLUMNS.includes(`${table}.${column}`)
     ? MAX_TEXT_BYTES
     : MAX_VALUE_LENGTH;
-// A cursor is two key parts of up to MAX_VALUE_LENGTH characters, each escaped to at most six, in a
-// 47 character skeleton with two 19 digit watermark numbers and their dot.
-const MAX_CURSOR_LENGTH = 47 + 2 * 6 * MAX_VALUE_LENGTH + 52;
+const CURSOR_SKELETON_CHARS = 47;
+const CURSOR_WATERMARK_CHARS = 52;
+const MAX_CURSOR_LENGTH =
+  CURSOR_SKELETON_CHARS + 2 * 6 * MAX_VALUE_LENGTH + CURSOR_WATERMARK_CHARS;
 const WATERMARK = /^(?:[a-f0-9]{32}\.\d{1,19})?$/;
 const encoder = new TextEncoder();
 const byteLength = (value: unknown): number =>
   encoder.encode(JSON.stringify(value)).length;
-// A whole (unpaged) dump holds at most this much stored. Escaping can grow it up to six times, so dumpOf
-// also measures the serialized size against the restore body.
-const WHOLE_DUMP_BYTES = 3 * 1024 * 1024;
-// Rows are read this many at a time, so a page never holds more than a page plus one batch.
-const BATCH = 16;
+const WHOLE_DUMP_STORED_BYTES = 3 * 1024 * 1024;
+const READ_BATCH_ROWS = 16;
 
-/** Page bytes, total stored-column bytes and per-table rows; limitsFrom resolves the effective Worker vars. */
 export interface Limits {
   readonly pageBytes: number;
   readonly maxBytes: number;
@@ -201,7 +183,6 @@ export interface Dump {
   format: string;
   tables: Record<string, Row[]>;
 }
-/** A piece of a project: whole tables or the part of one that fits, in dump order. */
 export interface Page extends Dump {
   page: number;
   last: boolean;
@@ -251,7 +232,6 @@ const validRequestAge = (age: unknown, now: number): boolean =>
   age >= 0 &&
   age - now <= REQUEST_CLOCK_SKEW_MS;
 
-/** Dumping is a read even when the object has just awakened. */
 export function dumpStore(storage: DurableStorage): SqlDatabase {
   const statements = [
     ...DUMP_USAGE_READS,
@@ -261,10 +241,10 @@ export function dumpStore(storage: DurableStorage): SqlDatabase {
       (table) => `SELECT 1 FROM ${table} LIMIT 1`,
     ),
     `SELECT epoch, revision FROM ${EXPORT_STATE} WHERE id=1`,
-    ...Object.entries(TABLES).flatMap(([table, { keys }]) =>
+    ...Object.entries(TABLES).flatMap(([table, { dumpOrderKeys }]) =>
       [false, true].map(
         (after) =>
-          `SELECT ${selectedColumns(table)} FROM ${table}${after ? ` WHERE (${keys.join(", ")}) > (${keys.map(() => "?").join(", ")})` : ""} ORDER BY ${keys.join(", ")} LIMIT ${BATCH}`,
+          `SELECT ${selectedColumns(table)} FROM ${table}${after ? ` WHERE (${dumpOrderKeys.join(", ")}) > (${dumpOrderKeys.map(() => "?").join(", ")})` : ""} ORDER BY ${dumpOrderKeys.join(", ")} LIMIT ${READ_BATCH_ROWS}`,
       ),
     ),
   ];
@@ -278,7 +258,6 @@ export function dumpStore(storage: DurableStorage): SqlDatabase {
   return db;
 }
 
-/** The same six-table accounting for diagnostics and enforcement, without loading stored rows. */
 export function dumpUsage(
   db: SqlDatabase | undefined,
   limits: Limits,
@@ -346,7 +325,6 @@ export function dumpUsage(
   };
 }
 
-// Both caps are checked before row validation can load a project into memory.
 function assertLimits(
   db: SqlDatabase,
   limits: Limits,
@@ -399,9 +377,7 @@ function rowOf(table: string, row: SqlRow): Row {
   );
 }
 
-// Every row from table index `from`, after the key `after` in that table, in dump order. Rows come from
-// SQLite a batch at a time, so a caller that stops early never loads the rest.
-function* rowsFrom(
+function* streamRowsInDumpOrder(
   db: SqlDatabase,
   from: number,
   after: Key | null,
@@ -410,23 +386,22 @@ function* rowsFrom(
   let key = after;
   for (let t = from; t < names.length; t += 1, key = null) {
     const table = names[t]!;
-    const { keys } = TABLES[table]!;
+    const { dumpOrderKeys } = TABLES[table]!;
     for (;;) {
       const found = db.all(
-        `SELECT ${selectedColumns(table)} FROM ${table}${key === null ? "" : ` WHERE (${keys.join(", ")}) > (${keys.map(() => "?").join(", ")})`} ORDER BY ${keys.join(", ")} LIMIT ${BATCH}`,
+        `SELECT ${selectedColumns(table)} FROM ${table}${key === null ? "" : ` WHERE (${dumpOrderKeys.join(", ")}) > (${dumpOrderKeys.map(() => "?").join(", ")})`} ORDER BY ${dumpOrderKeys.join(", ")} LIMIT ${READ_BATCH_ROWS}`,
         key ?? [],
       );
       for (const stored of found) {
         const row = rowOf(table, stored);
         yield { table: t, row };
-        key = keys.map((column) => row[column]!);
+        key = dumpOrderKeys.map((column) => row[column]!);
       }
-      if (found.length < BATCH) break;
+      if (found.length < READ_BATCH_ROWS) break;
     }
   }
 }
 
-/** The whole dump of a project; undefined means it was never provisioned, so it has no database. */
 export function dumpOf(db: SqlDatabase | undefined, limits?: Limits): Dump {
   if (db === undefined) return { format: DUMP_FORMAT, tables: emptyTables() };
   assertNoCheckpoint(db);
@@ -437,16 +412,14 @@ export function dumpOf(db: SqlDatabase | undefined, limits?: Limits): Dump {
       limits,
       "DUMP_TOO_LARGE",
       "The project",
-      Math.min(limits.maxBytes, WHOLE_DUMP_BYTES),
+      Math.min(limits.maxBytes, WHOLE_DUMP_STORED_BYTES),
       " Dump it in pages with GET dump?cursor=start.",
     );
   const tables = emptyTables();
   const names = Object.keys(TABLES);
-  // The dump is measured as it will be sent: escaping turns one stored byte into up to six, so a project
-  // within the stored limit can still be too large for the restore body, and could never be restored.
   let sent =
     limits === undefined ? 0 : byteLength({ format: DUMP_FORMAT, tables });
-  for (const { table, row } of rowsFrom(db, 0, null)) {
+  for (const { table, row } of streamRowsInDumpOrder(db, 0, null)) {
     const rows = tables[names[table]!]!;
     if (rows.length >= MAX_ROWS_PER_TABLE)
       throw new ForgeFailure({
@@ -492,15 +465,14 @@ function parseCursor(text: string): Cursor {
   )
     throw bad();
   const table = Object.values(TABLES)[cursor.t as number];
-  // Page 0 is always the start of the first table. Every other key has its table's types.
   if (
     table === undefined ||
     (cursor.p === 0 && (cursor.t !== 0 || cursor.k !== null)) ||
     (cursor.k !== null &&
       (!Array.isArray(cursor.k) ||
-        cursor.k.length !== table.keys.length ||
+        cursor.k.length !== table.dumpOrderKeys.length ||
         cursor.k.some((part: unknown, index) =>
-          table.keys[index] === "sequence"
+          table.dumpOrderKeys[index] === "sequence"
             ? !Number.isSafeInteger(part)
             : typeof part !== "string" || part.length > MAX_VALUE_LENGTH,
         )))
@@ -509,8 +481,7 @@ function parseCursor(text: string): Cursor {
   return cursor as unknown as Cursor;
 }
 
-// An epoch distinguishes restores; the transactional counter also detects deletions and updates.
-function watermark(db: SqlDatabase): string {
+function exportWatermark(db: SqlDatabase): string {
   const row = db.get(`SELECT epoch, revision FROM ${EXPORT_STATE} WHERE id=1`)!;
   return `${String(row.epoch)}.${String(row.revision).padStart(19, "0")}`;
 }
@@ -527,11 +498,6 @@ const pageOf = (
   tables,
 });
 
-/**
- * One page of a project. The whole page document, counted in UTF-8 with its arrays, commas, metadata and
- * cursor, is within `limits.pageBytes` and the 8 MiB restore body. A row is never split, so a row that
- * cannot fit alone with its envelope is refused as DUMP_TOO_LARGE rather than returned.
- */
 export function dumpPage(
   db: SqlDatabase | undefined,
   cursorText: string,
@@ -546,7 +512,6 @@ export function dumpPage(
       message: `${what} is over the ${budget} byte page limit.`,
       retry: "never",
     });
-  // A page with no rows is still a page: its envelope alone must be within the budget.
   const empty = (): Page => {
     const page = pageOf(from.p, tables, null);
     if (byteLength(page) > budget) throw tooLarge("A page envelope");
@@ -555,11 +520,7 @@ export function dumpPage(
   if (db === undefined) return empty();
   assertNoCheckpoint(db);
   assertNoEvidence(db);
-  // A page is cut in one synchronous call, so a write cannot land inside it. A write between pages
-  // would give a dump with a lease body and no event for it, which cannot be restored.
-  const now = watermark(db);
-  // Every page request is checked, not only the first: a forged continuation cursor must not reach rows
-  // that cursor=start refuses.
+  const now = exportWatermark(db);
   assertLimits(db, limits, "DUMP_TOO_LARGE", "The project");
   if (from.p !== 0 && from.w !== now)
     throw new ForgeFailure({
@@ -572,7 +533,7 @@ export function dumpPage(
   const bare = emptyTables();
   let used = 0; // bytes of the rows and the commas between them
   let next: Cursor = { p: from.p + 1, t: from.t, k: from.k, w: now };
-  const rows = rowsFrom(db, from.t, from.k);
+  const rows = streamRowsInDumpOrder(db, from.t, from.k);
   for (let step = rows.next(); !step.done;) {
     const { table, row } = step.value;
     const after = rows.next();
@@ -580,10 +541,9 @@ export function dumpPage(
     const here: Cursor = {
       p: from.p + 1,
       t: table,
-      k: TABLES[names[table]!]!.keys.map((column) => row[column]!),
+      k: TABLES[names[table]!]!.dumpOrderKeys.map((column) => row[column]!),
       w: now,
     };
-    // The page as it would be cut after this row. The last page has no cursor, so it is the smaller form.
     const added = byteLength(row) + (list.length > 0 ? 1 : 0);
     if (
       byteLength(pageOf(from.p, bare, after.done ? null : here)) +
@@ -602,8 +562,7 @@ export function dumpPage(
   return used === 0 ? empty() : pageOf(from.p, tables, null);
 }
 
-// One pass over the text, before JSON.parse builds anything: refuses nesting deeper than the format has.
-function checkDepth(text: string): void {
+function refuseNestingBeyondDumpFormat(text: string): void {
   let depth = 0;
   let inString = false;
   for (let i = 0; i < text.length; i += 1) {
@@ -614,23 +573,21 @@ function checkDepth(text: string): void {
     } else if (char === '"') inString = true;
     else if (char === "{" || char === "[") {
       depth += 1;
-      if (depth > MAX_DEPTH)
-        throw invalid(`The dump nests deeper than ${MAX_DEPTH} levels`);
+      if (depth > DUMP_FORMAT_DEPTH)
+        throw invalid(`The dump nests deeper than ${DUMP_FORMAT_DEPTH} levels`);
     } else if (char === "}" || char === "]") depth -= 1;
   }
 }
 
-/** Checks a dump or a dump page strictly and returns it with every row in column order. */
 export function parseDump(text: string): Dump | Page {
   const restoreNow = Date.now();
-  // Bounded by bytes before anything is built: UTF-8 is at most three bytes per UTF-16 unit.
   if (
     text.length > MAX_TEXT_BYTES ||
     (text.length * 3 > MAX_TEXT_BYTES &&
       encoder.encode(text).length > MAX_TEXT_BYTES)
   )
     throw invalid(`The dump is over ${MAX_TEXT_BYTES} bytes`);
-  checkDepth(text);
+  refuseNestingBeyondDumpFormat(text);
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
@@ -685,11 +642,9 @@ export function parseDump(text: string): Dump | Page {
     }
     const rows = given[table];
     if (!Array.isArray(rows)) throw invalid(`${table} must be an array`);
-    // A page is bounded by its bytes (the restore body limit), a whole dump by its rows.
     if (!paged && rows.length > MAX_ROWS_PER_TABLE)
       throw invalid(`${table} has more than ${MAX_ROWS_PER_TABLE} rows`);
     tables[table] = (rows as Record<string, unknown>[]).map((row) => {
-      // Shipped v1/v2 backups lack this age. Unknown means epoch, never restore time.
       if (
         table === "domain_cloud_requests" &&
         isObject(row) &&
@@ -746,7 +701,6 @@ const rejectedRow = (table: string, key: string): ForgeFailure =>
     retry: "never",
   });
 
-// The server's own receipts: what Project#replay reads back. The state owner checks its own tables.
 function checkServerReceipt(row: Row, now: number): void {
   const key = String(row.request_id);
   const bad = (): never => {
@@ -793,8 +747,7 @@ function checkServerReceipt(row: Row, now: number): void {
   }
 }
 
-// Every column that holds JSON the restore will parse, in dump order.
-const JSON_COLUMNS: Record<string, string[]> = {
+const RESTORE_PARSED_JSON_COLUMNS: Record<string, string[]> = {
   state_records: ["body"],
   state_events: ["body"],
   state_leases: ["body"],
@@ -803,12 +756,8 @@ const JSON_COLUMNS: Record<string, string[]> = {
   [COMMAND_RECEIPTS]: ["fingerprint", "result"],
 };
 
-/**
- * Refuses the first body, fingerprint or result past the raw-text JSON budget (32 levels, 5,000 values), naming its
- * table and key, before any of it is parsed: the verifier's JSON.parse would build a tree as large as the text asks.
- */
 function admitJson(tables: Record<string, Row[]>): void {
-  for (const [table, columns] of Object.entries(JSON_COLUMNS))
+  for (const [table, columns] of Object.entries(RESTORE_PARSED_JSON_COLUMNS))
     for (const row of tables[table] ?? [])
       for (const column of columns)
         if (
@@ -886,13 +835,9 @@ function admitFamilies(owner: StateOwner, rows: readonly Row[]): void {
   }
 }
 
-// The allocator's floor: the work block numbers issues as `issue:work-<n>` in forge/work, and a floor record
-// holds the highest number ever given. Comments and links are numbered per issue the same way, so each
-// observed `comment:<id>:` and `link:<id>:` has its own floor. Only this file names them; the state owner
-// takes the issue prefix and the family of the others as arguments.
 const FAMILY = (key: string) =>
   /^((?:comment|link):[^:]+:)[1-9][0-9]*$/.exec(key)?.[1];
-const NUMBERED = {
+const WORK_ISSUE_NUMBERING = {
   namespace: "forge/work",
   prefix: "issue:work-",
   family: FAMILY,
@@ -914,22 +859,23 @@ function admitStagedNamespaces(db: SqlDatabase): void {
   }
 }
 
-// The row checks of a restore, over every row now in the project (a whole dump, or all staged pages):
-// the server's receipts, then the state owner's own check of an imported image. Every body parses with
-// the runtime parsers, agrees with its indexed columns and replays from the events. The same replay
-// reports the highest issue number its history holds.
 function verifyRestored(db: SqlDatabase): {
   found: NumberedSummary;
   events: number;
 } {
   const receipts = Object.keys(TABLES).indexOf("domain_cloud_requests");
   const restoreNow = Date.now();
-  for (const { table, row } of rowsFrom(db, receipts, null))
+  for (const { table, row } of streamRowsInDumpOrder(db, receipts, null))
     if (table === receipts) checkServerReceipt(row, restoreNow);
     else checkCommandReceipt(row);
   const events = Number(db.get("SELECT COUNT(*) AS n FROM state_events")!.n);
   try {
-    const found = verifyEventDerivedState(db, events, undefined, NUMBERED);
+    const found = verifyEventDerivedState(
+      db,
+      events,
+      undefined,
+      WORK_ISSUE_NUMBERING,
+    );
     return { found: found!, events };
   } catch (error) {
     if (error instanceof RestoreConsistencyFailure)
@@ -938,11 +884,6 @@ function verifyRestored(db: SqlDatabase): {
   }
 }
 
-// The last step of a restore, in its transaction: a supplied floor is checked and kept as it is, and a
-// missing one is written (0 when nothing was ever numbered for issues), the issue floor first and then
-// each observed comment and link floor in prefix order. Each written pair is one more event, so the next
-// seed is told the count including it. Then the project is measured again, so the written pairs have the
-// same budgets as the rows that came in.
 function settleFloor(
   db: SqlDatabase,
   owner: StateOwner,
@@ -953,11 +894,17 @@ function settleFloor(
   try {
     let events = restored.events;
     for (const [prefix, found] of [
-      [NUMBERED.prefix, restored.found] as const,
+      [WORK_ISSUE_NUMBERING.prefix, restored.found] as const,
       ...(restored.found.groups ?? []),
     ])
       if (
-        owner.seedNumberFloor(NUMBERED.namespace, prefix, found, SEEDER, events)
+        owner.seedNumberFloor(
+          WORK_ISSUE_NUMBERING.namespace,
+          prefix,
+          found,
+          SEEDER,
+          events,
+        )
       )
         events++;
   } catch (error) {
@@ -973,15 +920,12 @@ function settleFloor(
   freshEpoch(db);
 }
 
-// Check through a read-only view: opening the owner can migrate an incompatible target.
 export function assertRestoreCompatible(storage: DurableStorage): void {
   const tables = Object.keys(checkpointTables);
   const statements = [
     "SELECT name FROM sqlite_master WHERE type='table' AND name=?",
     ...tables.map((table) => `SELECT 1 FROM ${table} LIMIT 1`),
   ];
-  // A target may predate some checkpoint tables. Any existing one provides the view;
-  // the owner's guard still checks every table and keeps its original refusal.
   for (const table of tables) {
     const db = readOnlyStore(storage, table, statements);
     if (db !== undefined) {
@@ -991,7 +935,6 @@ export function assertRestoreCompatible(storage: DurableStorage): void {
   }
 }
 
-/** Writes a dump into an empty project and reads it back in the same transaction; any difference rolls it back. */
 export function restoreDump(
   db: SqlDatabase,
   owner: StateOwner,
@@ -1037,12 +980,6 @@ export function clearStaged(db: SqlDatabase): void {
   });
 }
 
-/**
- * Stages one page of a paged restore. Page 0 clears what an earlier try staged. The limits are checked
- * after every page is written, in the same transaction, so the page that crosses one is the page that
- * is refused. The last page then runs the row checks over everything staged and settles the issue number
- * floor; a refusal rolls that page back, and the caller clears the rest.
- */
 export function restorePage(
   db: SqlDatabase,
   owner: StateOwner,
@@ -1057,7 +994,6 @@ export function restorePage(
     assertLimits(db, limits, "RESTORE_TOO_LARGE", "The staged restore");
     admitJson(page.tables);
     admitFamilies(owner, page.tables.state_records!);
-    // Only the last page looks at the whole staged set, so nothing is derived or written before it.
     if (page.last) {
       admitStagedNamespaces(db);
       settleFloor(db, owner, limits, verifyRestored(db), finalize);
@@ -1114,7 +1050,6 @@ function checkCommandReceipt(row: Row): void {
     bad();
 }
 
-/** Admit the exact prepared durable values using the same budgets and shapes as restore. */
 export function admitStateWrite(
   records: readonly StateRecord[],
   events: readonly StateEvent[],

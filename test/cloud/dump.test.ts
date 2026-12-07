@@ -2,9 +2,11 @@
 import { expect, mock, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import {
+  COMMAND_RECEIPTS,
   dumpOf,
   dumpPage,
   DUMP_MIGRATION,
+  EXPORT_STATE,
   IMPORT_MIGRATION,
   limitsFrom,
   PAGE_FORMAT,
@@ -619,3 +621,66 @@ test("a whole dump whose escaped size is over the 8 MiB restore body is DUMP_TOO
   ]);
   expect(dumpOf(ok, limits).tables.state_records).toHaveLength(1);
 }, 60_000);
+
+test("a dump holds exactly its six tables: side tables, tokens and the database image never appear", () => {
+  const db = database();
+  db.exec(
+    "CREATE TABLE device_tokens (id TEXT PRIMARY KEY, hash TEXT NOT NULL)",
+  );
+  db.run("INSERT INTO device_tokens VALUES (?, ?)", [
+    "tok-secret-1",
+    "hash-secret-1",
+  ]);
+  const dump = dumpOf(db);
+  expect(Object.keys(dump.tables).sort()).toEqual(Object.keys(ROW).sort());
+  expect(JSON.stringify(dump)).not.toContain("device_tokens");
+  expect(JSON.stringify(dump)).not.toContain("tok-secret-1");
+}, 30_000);
+
+test("an export carries no epoch, so a restore can never import another project's", () => {
+  const db = database([row("state_records")]);
+  expect(JSON.stringify(dumpOf(db))).not.toContain("0".repeat(32));
+}, 30_000);
+
+test("every insert, update and delete on a dump table advances the export revision", () => {
+  const db = database();
+  const revision = () =>
+    Number(db.get(`SELECT revision FROM ${EXPORT_STATE} WHERE id=1`)!.revision);
+  expect(revision()).toBe(0);
+  for (const [table, [sample]] of Object.entries(ROW)) {
+    const columns = Object.keys(sample);
+    const before = revision();
+    db.run(
+      `INSERT INTO ${table} (${columns.join(", ")}) VALUES (${columns.map(() => "?").join(", ")})`,
+      Object.values(sample),
+    );
+    expect(revision()).toBe(before + 1);
+    db.run(`UPDATE ${table} SET ${columns[0]}=${columns[0]}`);
+    expect(revision()).toBe(before + 2);
+    db.run(`DELETE FROM ${table}`);
+    expect(revision()).toBe(before + 3);
+  }
+}, 30_000);
+
+test("the import migration marks pre-existing receipts as locally stored, never imported", () => {
+  const raw = new Database(":memory:");
+  raw.run(
+    `CREATE TABLE ${COMMAND_RECEIPTS} (request_id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, outcome TEXT NOT NULL, result TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL)`,
+  );
+  raw.run(
+    `INSERT INTO ${COMMAND_RECEIPTS} VALUES ('r', '{}', 'ok', '{}', 1, 2)`,
+  );
+  for (const sql of IMPORT_MIGRATION.statements) raw.run(sql);
+  expect(raw.query(`SELECT imported FROM ${COMMAND_RECEIPTS}`).get()).toEqual({
+    imported: 1,
+  });
+}, 30_000);
+
+test("parseDump refuses text nested deeper than the four levels the dump format has", () => {
+  expect(() => parseDump("[[[[[]]]]]")).toThrow(
+    "The dump nests deeper than 4 levels",
+  );
+  expect(() => parseDump("[[[[]]]]")).toThrow(
+    "The dump must have exactly format and tables",
+  );
+}, 30_000);
