@@ -1,4 +1,4 @@
-import { expect, test, afterAll, beforeAll, setDefaultTimeout } from "bun:test";
+import { expect, test, afterAll, beforeAll } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createAssembly } from "../../../src/assembly/index.ts";
@@ -11,10 +11,6 @@ import {
   openHarness,
   type Harness,
 } from "./lib.ts";
-
-// Block-level level tests with in-memory stores: the level policy with no project, and the
-// transfer cases that need a failure injected between two stores. The real-store journeys are in
-// levels.integration.test.ts, in the serial integration lane.
 
 test("on a host with no project, nearest is the device and a project level is refused", async () => {
   const entry = loadEntry("memory");
@@ -391,14 +387,11 @@ test("a partial project export relinks only to the notes it restores", async () 
   expect(shown.note.links).toEqual([`project/${NEW}/note-1`, left]);
 }, 30_000);
 
-setDefaultTimeout(60_000);
-
 const POLICY = { "memory.levels": { human: "nearest", agent: "required" } };
 const agent = { caller: "agent" as const };
 
 let alpha: Harness;
 let beta: Harness;
-/** No level policy; its project store stays absent until the identity test writes to it. */
 let plain: Harness;
 let appOne: Harness;
 let appTwo: Harness;
