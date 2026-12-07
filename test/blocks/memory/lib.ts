@@ -309,7 +309,6 @@ export async function openHarness(
         ...(options.dryRun === undefined ? {} : { dryRun: options.dryRun }),
       });
     }
-    /** A call that claims the owner's words is relayed: ask, then retry with a request, quote and source. */
     async function call(
       op: string,
       input: unknown,
