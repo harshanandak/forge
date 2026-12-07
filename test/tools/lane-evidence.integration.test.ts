@@ -45,10 +45,10 @@ function prepared(target: string) {
     prepareLaneStepRepository(template, ".worktrees/briefs/lane.md");
   for (const name of ["project", "origin.git", "bin"])
     cpSync(join(template, name), join(target, name), { recursive: true });
-  return {
-    repo: join(target, "project"),
-    origin: join(target, "origin.git"),
-  };
+  const repo = join(target, "project");
+  const origin = join(target, "origin.git");
+  laneGit(["remote", "set-url", "origin", origin], repo);
+  return { repo, origin };
 }
 beforeEach(async () => {
   root = realpathSync(mkdtempSync(join(tmpdir(), "forge-evidence-")));

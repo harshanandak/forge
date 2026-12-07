@@ -139,8 +139,14 @@ test("ci-observe refuses PR identity mismatches before reserve", async () => {
     expect(writes(out)).toEqual([]);
     expect(out.data("pr.state")).toEqual([]);
     expect(f.show().evidence).toBeUndefined();
-    if (fault === "origin" || fault === "push-origin")
+    if (fault === "origin" || fault === "push-origin") {
       laneGit(["remote", "set-url", "origin", remote], workspace);
+      laneGit(["remote", "set-url", "--push", "origin", remote], workspace);
+      expect(laneGit(["remote", "get-url", "origin"], workspace)).toBe(remote);
+      expect(
+        laneGit(["remote", "get-url", "--push", "origin"], workspace),
+      ).toBe(remote);
+    }
   }
 });
 

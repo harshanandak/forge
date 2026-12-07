@@ -148,8 +148,6 @@ function github(
     expect(env.GH_HOST).toBe("github.com");
     if (++identities === 1 && fault.startsWith("before-"))
       inject(fault.slice(7));
-    if (identities === 3 && fault.startsWith("fix-settle-"))
-      inject(fault.slice(11));
     return {
       url: fault === "url" ? pr.replace("project", "elsewhere") : pr,
       number: fault === "number" ? 8 : 7,
