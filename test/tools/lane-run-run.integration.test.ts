@@ -30,7 +30,6 @@ import {
 } from "./lane-run-fixture.ts";
 
 setDefaultTimeout(60_000);
-let childLaunches = 0;
 const {
   fixture,
   roleFixture,
@@ -230,7 +229,6 @@ test("empty reply fails with a typed verdict and the log path", () => {
 test("a dead owner run lock is reclaimed and released", () => {
   const f = fixture();
   f.start();
-  childLaunches++;
   const dead = spawnBudget(DEFAULT_TIMEOUT_MS).run(
     "node -e (exited pid)",
     process.execPath,

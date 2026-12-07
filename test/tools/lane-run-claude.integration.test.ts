@@ -5,7 +5,6 @@ import { delimiter, join } from "node:path";
 import { laneRunFixtures } from "./lane-run-fixture.ts";
 
 setDefaultTimeout(60_000);
-let childLaunches = 0;
 const {
   fixture,
   roleFixture,
@@ -146,7 +145,6 @@ test.skipIf(process.platform !== "win32")(
   () => {
     const f = fixture();
     f.start();
-    childLaunches++;
     const dir = sharedClaudeDirectory(f.root);
     const pathKey =
       Object.keys(f.env).find((key) => key.toLowerCase() === "path") ?? "PATH";

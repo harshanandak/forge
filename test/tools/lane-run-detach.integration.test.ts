@@ -19,7 +19,6 @@ import {
 } from "./lane-run-fixture.ts";
 
 setDefaultTimeout(60_000);
-let childLaunches = 0;
 const {
   roleFixture,
   autoFixture,
@@ -331,7 +330,6 @@ for (const operation of ["reclaim", "rename"])
     );
     const lock = join(f.main, ".git", "forge-lane-one.lock");
     mkdirSync(lock);
-    childLaunches++;
     const dead = spawnBudget(DEFAULT_TIMEOUT_MS).run(
       "node -e (exited pid)",
       process.execPath,
