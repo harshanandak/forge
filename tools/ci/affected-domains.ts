@@ -3,7 +3,7 @@ import { isSharedCiInput } from "./windows-risk.ts";
 const blocks = new Map<string, readonly string[]>([
   ["accounts", ["test/blocks/accounts"]],
   ["agent", ["test/blocks/agent"]],
-  ["board", ["hub/test", "test/blocks/board"]],
+  ["board", ["test/blocks/board"]],
   ["check", ["test/blocks/l9-check"]],
   ["cloud", ["test/blocks/cloud", "test/cloud"]],
   ["memory", ["test/blocks/memory"]],
@@ -78,8 +78,7 @@ function domain(path: string): readonly string[] | undefined {
   const [root, layer, name, file] = path.split("/");
   if (root === "src" && name && file) {
     if (layer === "blocks") return blocks.get(name);
-    if (layer === "adapters" && adapters.has(name))
-      return ["test/adapters", "hub/test"];
+    if (layer === "adapters" && adapters.has(name)) return ["test/adapters"];
   }
   if (under(path, "templates")) return ["test/templates"];
 }

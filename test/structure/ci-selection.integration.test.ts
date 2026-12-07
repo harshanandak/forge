@@ -14,7 +14,7 @@ const memoryValue = "src/blocks/memory/index.ts";
 const crossBlock = "test/blocks/memory/cross.integration.test.ts";
 const formerReader = "test/blocks/agent/former.test.ts";
 const eventReader = "test/blocks/accounts/event-base.test.ts";
-const changedTest = "hub/test/direct.test.ts";
+const changedTest = "test/blocks/board/direct.test.ts";
 const inSource = "src/blocks/memory/local.test.ts";
 const nonConsumer = "test/blocks/project/other.test.ts";
 const packed = "test/integration/packed.integration.test.ts";
@@ -139,7 +139,6 @@ const fullDiscovery = {
   linuxMode: "all",
   linuxPacked: "all",
   windows: true,
-  windows_acl: true,
   comment_guard: true,
 } as const;
 
@@ -270,7 +269,6 @@ test("the change-scope CLI warns when a missing merge-group base uses full verif
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toContain("scope=full\n");
     expect(result.stdout).toContain("windows=true\n");
-    expect(result.stdout).toContain("windows_acl=true\n");
     expect(result.stdout).toContain("comment_guard=true\n");
     expect(result.stderr).toContain(
       "::warning::Changes using full verification (merge-group-base-missing)",
@@ -303,7 +301,6 @@ test("runs a selected cross-block test and keeps a consumer removed by the teste
       scope: "full",
       linuxPacked: "all",
       windows: true,
-      windows_acl: false,
       comment_guard: true,
     });
     expect(
@@ -369,7 +366,6 @@ test.each([
         linuxPacked: "all",
         tests: fallbackTests,
         windows: true,
-        windows_acl: true,
         comment_guard: true,
       });
     });
@@ -421,8 +417,8 @@ test("an owned source change narrows with the repository compiler config chain",
       '{"extends":"./tsconfig.build.json","compilerOptions":{"paths":{}}}',
     );
     write(
-      "hub/tsconfig.json",
-      '{"extends":"../tsconfig.json","compilerOptions":{"paths":{}}}',
+      "test/blocks/board/tsconfig.json",
+      '{"extends":"../../../tsconfig.json","compilerOptions":{"paths":{}}}',
     );
     write(
       "test/blocks/agent/tsconfig.json",
@@ -713,7 +709,6 @@ test.each([
         expect(result).toMatchObject({
           linuxMode: "all",
           linuxPacked: "all",
-          windows_acl: true,
           comment_guard: true,
           tests: fallbackTests,
         });

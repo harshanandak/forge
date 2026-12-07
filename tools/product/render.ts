@@ -24,14 +24,11 @@ function list(values: readonly string[]): string {
 }
 
 function operationLine(operation: Product.ProductOperation): string {
-  const owner =
-    "blockId" in operation ? operation.blockId : operation.namespace;
+  const owner = operation.blockId;
   const cli =
-    operation.cli === null
-      ? ""
-      : operation.cli === "source-only"
-        ? " · CLI source-only"
-        : ` · CLI ${code(operation.cli)}`;
+    operation.cli === "source-only"
+      ? " · CLI source-only"
+      : ` · CLI ${code(operation.cli)}`;
   const mcp = "name" in operation.mcp ? ` ${code(operation.mcp.name)}` : "";
   return `- ${code(owner)} / ${code(operation.declaredOp)}${cli} · MCP ${operation.mcp.exposure}${mcp}`;
 }

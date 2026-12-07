@@ -16,9 +16,16 @@ const work = [
   "test/blocks/work/show.test.ts",
 ];
 const reporter = "test/blocks/report/report.test.ts";
-const hub = "hub/test/consumer.test.ts";
+const boardConsumer = "test/blocks/board/consumer.test.ts";
 const packed = "test/integration/packed.integration.test.ts";
-const tests = [...assembly, adapter, check, ...work, reporter, hub].sort();
+const tests = [
+  ...assembly,
+  adapter,
+  check,
+  ...work,
+  reporter,
+  boardConsumer,
+].sort();
 const select = (paths: string[]) =>
   selectAffectedTests(paths, tests, (path) => scopeOf([path]) === "docs");
 
@@ -27,7 +34,7 @@ test("assembled blocks, adapters and templates contribute their cohorts and all 
     ["src/blocks/work/entry.cts", work],
     ["src/blocks/check/block.json", [check]],
     ["src/blocks/report/entry.ts", [reporter]],
-    ["src/adapters/process/index.ts", [adapter, hub]],
+    ["src/adapters/process/index.ts", [adapter]],
     ["templates/delivery/README.md", []],
   ] as const) {
     expect(select([path]), path).toEqual({
@@ -38,11 +45,14 @@ test("assembled blocks, adapters and templates contribute their cohorts and all 
 }, 1_000);
 
 test("changes to source tests select those tests while packed journeys keep their own selection", () => {
-  expect(select([hub, "docs/guide.md"])).toEqual({
-    tests: [hub],
+  expect(select([boardConsumer, "docs/guide.md"])).toEqual({
+    tests: [boardConsumer],
     linuxPacked: "none",
   });
-  expect(select([hub, packed])).toEqual({ tests: [hub], linuxPacked: "all" });
+  expect(select([boardConsumer, packed])).toEqual({
+    tests: [boardConsumer],
+    linuxPacked: "all",
+  });
 }, 1_000);
 
 test.each([
@@ -62,7 +72,7 @@ test.each([
   "retains fallback when a known test is added alongside %s",
   (path) => {
     expect(select([path])).toBeUndefined();
-    expect(select([hub, path])).toBeUndefined();
+    expect(select([boardConsumer, path])).toBeUndefined();
   },
   1_000,
 );

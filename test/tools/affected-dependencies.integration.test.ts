@@ -40,7 +40,7 @@ test("walks source, built aliases, literal dynamic imports and fixture reads", a
       'read(new URL("./input.json", import.meta.url));',
       'void "import(unknown)";',
     ].join("\n"),
-    "hub/test/indirect.test.ts": 'import "../../test/direct.test.js";',
+    "extra/test/indirect.test.ts": 'import "../../test/direct.test.js";',
   });
 
   const graph = await inventoryDependencies(snapshot, snapshot);
@@ -52,7 +52,7 @@ test("walks source, built aliases, literal dynamic imports and fixture reads", a
   ]);
   expect(graph.consumersOf(["src/value.ts", "test/input.json"])).toEqual({
     consumers: [
-      "hub/test/indirect.test.ts",
+      "extra/test/indirect.test.ts",
       "src/barrel.ts",
       "src/lazy.mts",
       "test/bun.test.ts",
@@ -242,17 +242,17 @@ test("flags cwd changes before literal and process.cwd fixture reads", async () 
   const base = tree({ [literal]: "export {};", [joined]: "export {};" });
   const tested = tree({
     "fixtures/settings.json": '{"tree":"root"}',
-    "hub/fixtures/settings.json": '{"tree":"hub"}',
+    "extra/fixtures/settings.json": '{"tree":"extra"}',
     [literal]: [
       'import { readFileSync } from "node:fs";',
-      'process.chdir("hub");',
+      'process.chdir("extra");',
       'readFileSync("fixtures/settings.json");',
     ].join("\n"),
     [joined]: [
       'import { readFileSync } from "node:fs";',
       'import { chdir as enter } from "node:process";',
       'import { join } from "node:path";',
-      'enter("hub");',
+      'enter("extra");',
       'readFileSync(join(process.cwd(), "fixtures/settings.json"));',
     ].join("\n"),
   });

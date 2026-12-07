@@ -34,7 +34,7 @@ const registry: ProductRegistry = {
     references: {
       vendorChoice: ["z.review", "a.inspect"],
       selfHosting: ["a.inspect"],
-      mcpHttp: ["b.hub"],
+      mcpHttp: ["b.serve"],
       phoneApproval: ["p.phone"],
       mergeReceipts: ["z.review"],
     },
@@ -47,7 +47,7 @@ const registry: ProductRegistry = {
       summary: "Review a proposed change.",
       status: "shipped",
       docs: ["docs/z.md", "docs/a.md"],
-      relatedFeatures: ["b.hub", "a.inspect"],
+      relatedFeatures: ["b.serve", "a.inspect"],
       operations: [
         {
           blockId: "review",
@@ -65,17 +65,17 @@ const registry: ProductRegistry = {
       evidence: { ...witness, sinceVersion: "1.0.0", releaseTag: "v1.0.0" },
     },
     {
-      id: "b.hub",
-      title: "Hub",
+      id: "b.serve",
+      title: "Serve",
       summary: "Serve tools over HTTP.",
       status: "beta",
       docs: [],
       operations: [
         {
-          namespace: "hub",
-          declaredOp: "hub_read",
-          cli: null,
-          mcp: { exposure: "conditional", name: "hub_read" },
+          blockId: "board",
+          declaredOp: "board.read",
+          cli: "forge board read",
+          mcp: { exposure: "conditional", name: "board_read" },
         },
       ],
       evidence: { ...witness, supportLimitation: "Preview deployments only." },
@@ -139,7 +139,7 @@ test("renders product claims and status evidence from a valid registry", () => {
     markdown.indexOf("### Review"),
   );
   expect(markdown).toContain("- Docs `docs/a.md`, `docs/z.md`");
-  expect(markdown).toContain("- Related features `a.inspect`, `b.hub`");
+  expect(markdown).toContain("- Related features `a.inspect`, `b.serve`");
   expect(markdown).toContain("- Since `1.0.0` · release `v1.0.0`");
   expect(markdown).toContain(
     `Main witness \`${witness.commit}\` · source \`src/a.ts\`, \`src/z.ts\` · tests \`test/a.test.ts\``,
@@ -149,7 +149,7 @@ test("renders product claims and status evidence from a valid registry", () => {
   );
   expect(markdown).toContain("CLI `forge review approve` · MCP human-only");
   expect(markdown).toContain(
-    "- `hub` / `hub_read` · MCP conditional `hub_read`",
+    "- `board` / `board.read` · CLI `forge board read` · MCP conditional `board_read`",
   );
   expect(markdown).toContain("- Support limitation: Preview deployments only.");
   expect(markdown).toContain(
@@ -235,7 +235,7 @@ test("refuses_an_operation_claimed_by_two_features", () => {
       ? { ...feature, operations: [...feature.operations, operation] }
       : feature,
   );
-  expect(() => parseProductRegistry(changed)).toThrow(/z\.review.*b\.hub/);
+  expect(() => parseProductRegistry(changed)).toThrow(/z\.review.*b\.serve/);
 });
 
 test("renders_a_registry_with_no_features", () => {

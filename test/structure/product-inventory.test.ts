@@ -10,10 +10,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
-import {
-  MCP_TOOL_NAMES,
-  SLACK_TOOL_NAMES,
-} from "../../hub/src/contract/mcp.ts";
 import pkg from "../../package.json" with { type: "json" };
 import { validateBlockManifest } from "../../src/generated/validators.ts";
 import { firstPartyBlocks } from "../../src/assembly/first-party.ts";
@@ -35,8 +31,7 @@ import { fakeProcess } from "../adapters/process/fake-process.ts";
 import fixture from "./fixtures/product-cases.json" with { type: "json" };
 
 function identity(operation: ProductOperation): string {
-  const owner =
-    "blockId" in operation ? operation.blockId : operation.namespace;
+  const owner = operation.blockId;
   return `${owner}/${operation.declaredOp}`;
 }
 
@@ -84,17 +79,6 @@ test("reconciliation fixtures use declared operation identities", () => {
       cli: `forge ${cliWords(cloud.operations["cloud.login"].cli)!.join(" ")}`,
       mcp: { exposure: "human-only" },
     },
-    ...MCP_TOOL_NAMES.filter((name) => name === "ask").map(
-      (name): ProductOperation => ({
-        namespace: "hub",
-        declaredOp: name,
-        cli: null,
-        mcp: {
-          exposure: SLACK_TOOL_NAMES.includes(name) ? "conditional" : "tool",
-          name,
-        },
-      }),
-    ),
   ];
   expect(cloud.operations["cloud.login"].callers).toEqual(["human"]);
   expect(discovery.declaration.callers).toContain("agent");
@@ -106,7 +90,7 @@ for (const { name, select, replace, findings } of fixture.cases) {
     const supplied = select.map((index) => {
       const { index: _, ...changes } =
         replace?.find((change) => change.index === index) ?? {};
-      return { ...operations[index]!, ...changes } as ProductOperation;
+      return { ...operations[index]!, ...changes };
     });
     expect(reconcile(operations, supplied)).toEqual(findings);
   }, 5_000);
@@ -175,18 +159,6 @@ test("nested source-only block declarations remain in the inventory", () => {
   }
 }, 5_000);
 
-function hubOperation(name: (typeof MCP_TOOL_NAMES)[number]): ProductOperation {
-  return {
-    namespace: "hub",
-    declaredOp: name,
-    cli: null,
-    mcp: {
-      exposure: SLACK_TOOL_NAMES.includes(name) ? "conditional" : "tool",
-      name,
-    },
-  };
-}
-
 test("the product registry owns every first-party declaration once", async () => {
   const registry = parseProductRegistry(
     JSON.parse(
@@ -202,7 +174,7 @@ test("the product registry owns every first-party declaration once", async () =>
     feature.status === "planned" ? (feature.plannedOperations ?? []) : [],
   );
   expect(active.every((operation) => "blockId" in operation)).toBe(true);
-  expect(planned.every((operation) => "namespace" in operation)).toBe(true);
+  expect(planned).toEqual([]);
   const root = mkdtempSync(join(tmpdir(), "forge-product-"));
   try {
     const assembly = await createAssembly({
@@ -220,11 +192,7 @@ test("the product registry owns every first-party declaration once", async () =>
         .map((entry) => blockOperation("forge/core", entry));
       expect(
         reconcile(
-          [
-            ...core,
-            ...firstPartyManifestOperations(),
-            ...MCP_TOOL_NAMES.map(hubOperation),
-          ],
+          [...core, ...firstPartyManifestOperations()],
           [...active, ...planned],
         ),
       ).toEqual([]);

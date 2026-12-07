@@ -8,17 +8,14 @@ import {
   assignShards,
   discoverSourceFiles,
   requireShardFiles,
-  selectShardFiles,
-  windowsAclProofFiles,
 } from "../../tools/ci/test-shards.ts";
 import { readFileSync } from "node:fs";
 
 setDefaultTimeout(30_000);
 
-test("source discovery retains root, hub, and field reports test files", () => {
+test("source discovery retains root and field reports test files", () => {
   const expected = [
     ...new Bun.Glob("{test,src}/**/*.test.ts").scanSync("."),
-    ...new Bun.Glob("hub/test/**/*.test.ts").scanSync("."),
     ...new Bun.Glob("field-reports/test/**/*.test.ts").scanSync("."),
   ]
     .map((file) => file.replaceAll("\\", "/"))
@@ -26,7 +23,6 @@ test("source discovery retains root, hub, and field reports test files", () => {
   const files = discoverSourceFiles();
   expect(files.toSorted()).toEqual(expected.toSorted());
   expect(files).toContain("test/tools/source-selection.test.ts");
-  expect(files).toContain("hub/test/scaffold.integration.test.ts");
   expect(files).toContain("test/blocks/report/debug-show.integration.test.ts");
   expect(files).not.toContain(
     "test/blocks/report/debug-packed.integration.test.ts",
@@ -39,27 +35,6 @@ test("an empty source shard fails before running a test phase", () => {
     "No source tests selected for shard 1/1",
   );
 });
-
-test("only Windows shards hand both PowerShell reference files to the ACL proof job", () => {
-  const proof = [
-    "hub/test/core/windows-security.test.ts",
-    "hub/test/core/windows-security-malformed.test.ts",
-  ];
-  const other = [
-    "hub/test/core/windows-security-native.test.ts",
-    "test/tools/source-selection.test.ts",
-  ];
-  const selected = selectSourceFiles([...proof, ...other], "24");
-  expect([...windowsAclProofFiles].sort()).toEqual(proof.toSorted());
-  for (const platform of ["linux", "darwin"] as const) {
-    expect(selectShardFiles(selected, platform)).toEqual(selected);
-  }
-  const windows = selectShardFiles(selected, "win32");
-  expect(windows).toEqual(other);
-  expect([...windows, ...windowsAclProofFiles].sort()).toEqual(
-    selected.toSorted(),
-  );
-}, 30_000);
 
 test("source legs preserve every file and both majors cover every Node-sensitive file", () => {
   const files = discoverSourceFiles();

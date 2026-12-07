@@ -13,9 +13,9 @@ import {
   repoRoot,
 } from "./lib/repo.ts";
 
-function ledgerSection(name: "root" | "Cloud" | "Hub"): string | undefined {
+function ledgerSection(name: "root" | "Cloud"): string | undefined {
   const sections = readTextFile(LEDGER_PATH)?.split(
-    /^## (Cloud|Hub) dependencies[ \t]*\r?$/m,
+    /^## (Cloud) dependencies[ \t]*\r?$/m,
   );
   if (name === "root") return sections?.[0];
   const heading = sections?.indexOf(name) ?? -1;
@@ -97,34 +97,6 @@ test("cloud ledger adapters match their recorded owners", () => {
     ),
   ).toEqual([]);
 }, 30_000);
-
-const timeout = 30_000;
-
-test(
-  "the real hub package has its own complete ledger section",
-  () => {
-    const ledger = ledgerSection("Hub");
-    const pkg = readJson("hub/package.json") as LedgerPackageJson;
-    expect(Object.keys(pkg.dependencies ?? {}).sort()).toEqual([
-      "@chat-adapter/slack",
-      "@modelcontextprotocol/node",
-      "@modelcontextprotocol/server",
-      "chat",
-      "koffi",
-    ]);
-    const check = (section: string | undefined) =>
-      format(findLedgerViolations(section, pkg, [], today));
-    expect(check(ledger)).toEqual([]);
-    if (ledger === undefined) throw new Error("hub ledger section is required");
-    expect(check(`${ledger}\n### stale-hub-package\n${full()}\n`)).toHaveLength(
-      1,
-    );
-    expect(check(ledger.replace(/^### chat\r?$/m, "#### chat"))).toHaveLength(
-      1,
-    );
-  },
-  timeout,
-);
 
 test("the guard rejects a dependency with no entry or an incomplete entry", () => {
   const pkg = {

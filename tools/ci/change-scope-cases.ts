@@ -1,4 +1,4 @@
-type RiskFlag = "windows" | "windows_acl" | "comment_guard";
+type RiskFlag = "windows" | "comment_guard";
 
 export const changeScopeCases: readonly {
   name: string;
@@ -28,13 +28,7 @@ export const changeScopeCases: readonly {
     name: "shared CI config",
     paths: [".github/workflows/ci.yml"],
     scope: "full",
-    requiredRisks: ["windows", "windows_acl", "comment_guard"],
-  },
-  {
-    name: "Windows ACL",
-    paths: ["hub/src/adapters/windows-security.ts"],
-    scope: "full",
-    requiredRisks: ["windows", "windows_acl"],
+    requiredRisks: ["windows", "comment_guard"],
   },
   {
     name: "comment admission",

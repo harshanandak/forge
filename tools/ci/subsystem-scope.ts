@@ -9,7 +9,6 @@ const roots = {
     "test/adapters/clerk",
     "test/adapters/workers-oauth",
   ],
-  hub: ["hub"],
   team: ["team", "test/team", teamBuildTest],
 } as const;
 
@@ -18,7 +17,7 @@ const documentation = new Set([
   "CODING_STANDARDS.md",
   "migrations/README.md",
 ]);
-const subsystemName = /(?:^|[./ _-])(?:cloud|hub|team)(?:$|[./ _-])/i;
+const subsystemName = /(?:^|[./ _-])(?:cloud|team)(?:$|[./ _-])/i;
 
 function isSubsystemIndependentDoc(path: string): boolean {
   return (
@@ -55,8 +54,6 @@ const cloudSpecific = [
   "tools/lane-control.ts",
 ] as const;
 
-const hubSpecific = ["hub/"] as const;
-
 const teamSpecific = [
   "team/",
   "test/team/",
@@ -77,24 +74,21 @@ function matchesAny(path: string, prefixes: readonly string[]): boolean {
 }
 
 const cloudPrefixes: readonly string[] = [...cloudSpecific, ...sharedInfra];
-const hubPrefixes: readonly string[] = [...hubSpecific, ...sharedInfra];
 const teamPrefixes: readonly string[] = [...teamSpecific, ...sharedInfra];
 
 export function subsystemScope(paths: readonly string[] | null) {
-  if (!paths?.length) return { cloud: true, hub: true, team: true };
+  if (!paths?.length) return { cloud: true, team: true };
   const relevant = paths.filter((path) => !isSubsystemIndependentDoc(path));
-  if (!relevant.length) return { cloud: false, hub: false, team: false };
+  if (!relevant.length) return { cloud: false, team: false };
   const recognized = relevant.every(
     (path) =>
       matchesAny(path, cloudPrefixes) ||
-      matchesAny(path, hubPrefixes) ||
       matchesAny(path, teamPrefixes) ||
       matchesAny(path, boardPrefixes),
   );
-  if (!recognized) return { cloud: true, hub: true, team: true };
+  if (!recognized) return { cloud: true, team: true };
   return {
     cloud: relevant.some((path) => matchesAny(path, cloudPrefixes)),
-    hub: relevant.some((path) => matchesAny(path, hubPrefixes)),
     team: relevant.some((path) => matchesAny(path, teamPrefixes)),
   };
 }
@@ -102,7 +96,6 @@ export function subsystemScope(paths: readonly string[] | null) {
 export function inactiveSubsystemRoots(env: NodeJS.ProcessEnv) {
   return [
     ...(env.CI_CLOUD === "false" ? roots.cloud : []),
-    ...(env.CI_HUB === "false" ? roots.hub : []),
     ...(env.CI_TEAM === "false" ? roots.team : []),
   ];
 }

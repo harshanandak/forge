@@ -160,62 +160,6 @@ test("capacity writer and finalizer reject separators and dot segments before jo
   }
 });
 
-test("Hub Windows ACL proof runs both PowerShell reference files in required steps", () => {
-  const proof = jobs["hub-windows-acl"]!;
-  assert.equal(proof["runs-on"], "windows-latest");
-  assert.equal(proof["timeout-minutes"], 8);
-  assert.equal(proof.needs, "changes");
-  assert.equal(
-    proof.if,
-    `needs.changes.outputs.windows_acl == 'true' && ${outsideQuick}`,
-  );
-  assert.equal(proof["continue-on-error"], undefined);
-  assert.equal(
-    proof.defaults?.run?.shell ?? workflow.defaults?.run?.shell,
-    "bash",
-  );
-  const native = proof.steps.findIndex(
-    (step) => step.name === "Compare the same-handle Windows ACL reader",
-  );
-  const upload = proof.steps.find(
-    (step) =>
-      step.uses?.startsWith("actions/upload-artifact@") &&
-      step.with?.name === "hub-acl-proof",
-  );
-  assert.equal(upload?.if, "always()");
-  const artifactPaths = upload?.with?.path?.trim().split("\n");
-  for (const [name, file, log] of [
-    [
-      "Compare portable ACL predicates with PowerShell",
-      "windows-security.test.ts",
-      "reference-predicates.log",
-    ],
-    [
-      "Compare portable ACL byte cases with PowerShell",
-      "windows-security-malformed.test.ts",
-      "reference-malformed.log",
-    ],
-  ] as const) {
-    const matches = proof.steps.filter((step) => step.run?.includes(file));
-    const [step] = matches;
-    assert.deepEqual(matches, [
-      {
-        name,
-        run: `bun test hub/test/core/${file} 2>&1 | tee "$RUNNER_TEMP/hub-acl-proof/${log}"`,
-      },
-    ]);
-    assert.ok(step && proof.steps.indexOf(step) < native);
-    assert.ok(
-      artifactPaths?.includes(`\${{ runner.temp }}/hub-acl-proof/${log}`),
-    );
-  }
-  assert.ok(gate.needs?.includes("hub-windows-acl"));
-  assert.equal(
-    gateStep.env?.HUB_WINDOWS_ACL,
-    "${{ needs.hub-windows-acl.result }}",
-  );
-}, 1_000);
-
 test("CI requests checks on merge group commits and keeps the PR triggers", () => {
   assert.deepEqual(workflow.on.merge_group, { types: ["checks_requested"] });
   assert.deepEqual(workflow.on.pull_request?.types, [
@@ -245,10 +189,8 @@ test("Changes preserves the diff, outputs and setup steps", () => {
   assert.deepEqual(changes.outputs, {
     scope: "${{ steps.diff.outputs.scope }}",
     windows: "${{ steps.diff.outputs.windows }}",
-    windows_acl: "${{ steps.diff.outputs.windows_acl }}",
     comment_guard: "${{ steps.diff.outputs.comment_guard }}",
     cloud: "${{ steps.diff.outputs.cloud }}",
-    hub: "${{ steps.diff.outputs.hub }}",
     team: "${{ steps.diff.outputs.team }}",
     main_jobs:
       "${{ (github.event_name == 'push' || github.event_name == 'schedule' || steps.main-jobs.outputs.selected == 'true') && 'true' || 'false' }}",
@@ -556,10 +498,8 @@ test("Changes selects Windows coverage for PRs and merge groups", () => {
   );
   for (const [output, input] of Object.entries({
     windows: "WINDOWS_CHANGED",
-    windows_acl: "ACL_CHANGED",
     comment_guard: "GUARD_CHANGED",
     cloud: "CLOUD_CHANGED",
-    hub: "HUB_CHANGED",
     team: "TEAM_CHANGED",
   })) {
     assert.equal(
@@ -576,21 +516,15 @@ test("Changes selects Windows coverage for PRs and merge groups", () => {
 test("CI scopes subsystem installs and builds without skipping core jobs", () => {
   for (const id of ["structure", "static", "verify"]) {
     const job = jobs[id]!;
-    for (const subsystem of ["Cloud", "Hub"]) {
-      const install = job.steps.find(
-        (step) => step.name === `Install ${subsystem} dependencies`,
-      );
-      const predicate =
-        id === "verify"
-          ? `matrix.suite != 'pack' && needs.changes.outputs.${subsystem.toLowerCase()} == 'true'`
-          : `needs.changes.outputs.${subsystem.toLowerCase()} == 'true'`;
-      assert.equal(install?.if, predicate);
-    }
+    const install = job.steps.find(
+      (step) => step.name === "Install Cloud dependencies",
+    );
+    const predicate =
+      id === "verify"
+        ? "matrix.suite != 'pack' && needs.changes.outputs.cloud == 'true'"
+        : "needs.changes.outputs.cloud == 'true'";
+    assert.equal(install?.if, predicate);
   }
-  assert.equal(
-    jobs.verify?.steps.find((step) => step.name === "Build hub")?.if,
-    "matrix.suite != 'pack' && needs.changes.outputs.hub == 'true'",
-  );
   assert.equal(
     jobs.speed?.steps.find((step) => step.name === "Build Team")?.if,
     "needs.changes.outputs.team == 'true'",
@@ -648,7 +582,6 @@ test("Heavy jobs wait for Changes and skip Quick", () => {
     pack: `(${fullScope} || ${mainJobsSelected})`,
     speed: fullScope,
     "comment-guard": "needs.changes.outputs.comment_guard == 'true'",
-    "hub-windows-acl": "needs.changes.outputs.windows_acl == 'true'",
     verify: `github.event_name != 'pull_request' && ${fullScope}`,
     "verify-pr": `github.event_name == 'pull_request' && ${fullScope}`,
     "verify-windows": `${fullScope} && needs.changes.outputs.windows == 'true'`,
@@ -787,15 +720,10 @@ test("CI pins the exact verification matrices and their event policy", () => {
 const draftMessage =
   "Draft PR: the quick tier ran. Mark the PR ready for review to run the merge tier.";
 const resultKeys =
-  "CHANGES PR_TITLE STRUCTURE STATIC PACK SPEED SPEED_WINDOWS VERIFY VERIFY_PR VERIFY_WINDOWS VERIFY_MAIN VERIFY_NODE26 COMMENT_GUARD HUB_WINDOWS_ACL";
-const subsystemFlags = [
-  "CLOUD_CHANGED",
-  "HUB_CHANGED",
-  "TEAM_CHANGED",
-] as const;
+  "CHANGES PR_TITLE STRUCTURE STATIC PACK SPEED SPEED_WINDOWS VERIFY VERIFY_PR VERIFY_WINDOWS VERIFY_MAIN VERIFY_NODE26 COMMENT_GUARD";
+const subsystemFlags = ["CLOUD_CHANGED", "TEAM_CHANGED"] as const;
 const skippedSubsystems = {
   CLOUD_CHANGED: "false",
-  HUB_CHANGED: "false",
   TEAM_CHANGED: "false",
 };
 const fixture = {
@@ -805,10 +733,8 @@ const fixture = {
   SCOPE: "full",
   MAIN_JOBS: "false",
   WINDOWS_CHANGED: "false",
-  ACL_CHANGED: "false",
   GUARD_CHANGED: "false",
   CLOUD_CHANGED: "true",
-  HUB_CHANGED: "true",
   TEAM_CHANGED: "true",
   STARTED: "",
 };
@@ -816,13 +742,12 @@ const docs = "CHANGES PR_TITLE STRUCTURE STATIC";
 const ready = `${docs} PACK SPEED VERIFY_PR`;
 const draft = { DRAFT: "true", TIER: "quick" };
 const windows = { WINDOWS_CHANGED: "true" };
-const acl = { ...windows, ACL_CHANGED: "true" };
 const comment = { ...windows, GUARD_CHANGED: "true" };
-const allRisks = { ...acl, GUARD_CHANGED: "true" };
+const allRisks = { ...windows, GUARD_CHANGED: "true" };
 const full = { ...allRisks, DRAFT: "", TIER: "full", MAIN_JOBS: "true" };
 const mainJobs = "SPEED_WINDOWS VERIFY_MAIN VERIFY_NODE26";
 const fullJobs =
-  "CHANGES STRUCTURE STATIC PACK SPEED SPEED_WINDOWS VERIFY VERIFY_WINDOWS VERIFY_MAIN VERIFY_NODE26 COMMENT_GUARD HUB_WINDOWS_ACL";
+  "CHANGES STRUCTURE STATIC PACK SPEED SPEED_WINDOWS VERIFY VERIFY_WINDOWS VERIFY_MAIN VERIFY_NODE26 COMMENT_GUARD";
 const mergeGroup = { EVENT: "merge_group", DRAFT: "" };
 const mergeJobs = "CHANGES STRUCTURE STATIC PACK SPEED VERIFY";
 
@@ -879,23 +804,12 @@ const expectedJobs: [string, string, Record<string, string>][] = [
     { MAIN_JOBS: "true" },
   ],
   ["Windows-risk PR", `${ready} VERIFY_WINDOWS`, windows],
-  ["ACL-risk PR", `${ready} VERIFY_WINDOWS HUB_WINDOWS_ACL`, acl],
   ["comment-risk PR", `${ready} VERIFY_WINDOWS COMMENT_GUARD`, comment],
-  [
-    "PR with both Windows proofs",
-    `${ready} VERIFY_WINDOWS HUB_WINDOWS_ACL COMMENT_GUARD`,
-    allRisks,
-  ],
   ["merge group", mergeJobs, mergeGroup],
   [
     "Windows-risk merge group",
     `${mergeJobs} VERIFY_WINDOWS`,
     { ...mergeGroup, ...windows },
-  ],
-  [
-    "merge group with both Windows proofs",
-    `${mergeJobs} VERIFY_WINDOWS HUB_WINDOWS_ACL COMMENT_GUARD`,
-    { ...mergeGroup, ...allRisks },
   ],
   ["main push", fullJobs, { ...full, EVENT: "push" }],
   ["nightly", fullJobs, { ...full, EVENT: "schedule" }],
@@ -984,7 +898,7 @@ test("CI Gate accepts skipped subsystems for a packaged documentation PR", () =>
   assert.equal(result.exit, 0, result.log);
 }, 10_000);
 
-for (const flag of ["WINDOWS_CHANGED", "ACL_CHANGED", "GUARD_CHANGED"]) {
+for (const flag of ["WINDOWS_CHANGED", "GUARD_CHANGED"]) {
   test(`CI Gate rejects a malformed ${flag}`, () => {
     for (const [, passed, env] of expectedJobs) {
       for (const value of ["", "False", "0"]) {

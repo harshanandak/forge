@@ -23,16 +23,10 @@ import { assignShards } from "../../tools/ci/test-shards.ts";
 import { subsystemScope } from "../../tools/ci/subsystem-scope.ts";
 import { listRepoFiles } from "../structure/lib/repo.ts";
 
-const windowsAclProofFiles = [
-  "hub/test/core/windows-security.test.ts",
-  "hub/test/core/windows-security-malformed.test.ts",
-];
-
 test("subsystem source, schema and generator paths stay in CI scope", () => {
   const files = listRepoFiles();
   for (const [subsystem, paths] of [
     ["cloud", /^(?:cloud|schemas|tools\/gen)\//],
-    ["hub", /^hub\//],
     ["team", /^team\//],
   ] as const) {
     const inputs = files.filter((path) => paths.test(path));
@@ -43,63 +37,46 @@ test("subsystem source, schema and generator paths stay in CI scope", () => {
 }, 1_000);
 
 test("subsystem scope selects suites from subsystem imports (forge-2462)", () => {
-  expect(subsystemScope(null)).toEqual({ cloud: true, hub: true, team: true });
-  expect(subsystemScope([])).toEqual({ cloud: true, hub: true, team: true });
+  expect(subsystemScope(null)).toEqual({ cloud: true, team: true });
+  expect(subsystemScope([])).toEqual({ cloud: true, team: true });
   expect(subsystemScope(["docs/guide.md"])).toEqual({
     cloud: false,
-    hub: false,
     team: false,
   });
   expect(
     subsystemScope(["src/assembly/board/auth.ts", "test/assembly/board/a.ts"]),
-  ).toEqual({ cloud: false, hub: false, team: false });
+  ).toEqual({ cloud: false, team: false });
   expect(subsystemScope(["src/core/state/index.ts"])).toEqual({
     cloud: true,
-    hub: false,
-    team: false,
-  });
-  expect(subsystemScope(["hub/src/core/index.ts"])).toEqual({
-    cloud: false,
-    hub: true,
     team: false,
   });
   expect(subsystemScope(["team/directory.ts"])).toEqual({
     cloud: false,
-    hub: false,
     team: true,
   });
   expect(subsystemScope(["src/ports/identity.ts"])).toEqual({
     cloud: true,
-    hub: false,
     team: true,
   });
   expect(subsystemScope(["package.json"])).toEqual({
     cloud: true,
-    hub: true,
     team: true,
   });
   expect(subsystemScope(["tools/ci/test-shards.ts"])).toEqual({
     cloud: true,
-    hub: true,
     team: true,
   });
   for (const mixed of [
     ["cloud/a.ts", "src/adapters/store-sqlite/y.ts"],
-    ["hub/a.ts", "tools/foo.ts"],
     ["team/directory.ts", "test/structure/lib/repo.ts"],
     ["src/assembly/board/auth.ts", "src/x.ts"],
   ])
     expect(subsystemScope(mixed)).toEqual({
       cloud: true,
-      hub: true,
       team: true,
     });
-  expect(
-    subsystemScope(["hub/a.ts", "src/assembly/board/auth.ts", "docs/x.md"]),
-  ).toEqual({ cloud: false, hub: true, team: false });
   expect(subsystemScope(["src/a.ts"])).toEqual({
     cloud: true,
-    hub: true,
     team: true,
   });
 }, 1_000);
@@ -192,7 +169,7 @@ test("the manifest binds the PR diff and synthetic merge diff to the tested comm
     });
     expect(empty.reasons).toContain("source-inventory-empty");
 
-    const acl = "hub/src/adapters/windows-security.ts";
+    const shared = "tools/ci/windows-risk.ts";
     const sourceTests = [
       "field-reports/test/field.test.ts",
       "src/a.test.ts",
@@ -202,8 +179,8 @@ test("the manifest binds the PR diff and synthetic merge diff to the tested comm
       sourceTests.push("test/line\nbreak.test.ts", "test/tab\tinside.test.ts");
     for (const path of [
       ...sourceTests,
-      acl,
-      "hub/test/base-only.test.ts",
+      shared,
+      "test/base-only.test.ts",
       "test/.hidden/hidden.test.ts",
       "test/example/packed.integration.test.ts",
     ])
@@ -218,9 +195,9 @@ test("the manifest binds the PR diff and synthetic merge diff to the tested comm
     const headSha = commit("PR-side comment guard change");
 
     git("checkout", "event-base");
-    git("rm", "hub/test/base-only.test.ts");
-    write("hub/test/added-on-base.test.ts");
-    write(acl, "updated on the base\n");
+    git("rm", "test/base-only.test.ts");
+    write("test/added-on-base.test.ts");
+    write(shared, "updated on the base\n");
     write(guardPath);
     const baseSha = commit("base-only changes");
     const input = {
@@ -243,7 +220,6 @@ test("the manifest binds the PR diff and synthetic merge diff to the tested comm
       linuxMode: "all",
       linuxPacked: "none",
       windows: false,
-      windows_acl: false,
       comment_guard: false,
       tests: [],
       reasons: ["documentation-only"],
@@ -255,13 +231,12 @@ test("the manifest binds the PR diff and synthetic merge diff to the tested comm
       linuxMode: "all",
       linuxPacked: "all",
       windows: false,
-      windows_acl: false,
       comment_guard: false,
     });
 
     git("checkout", "event-base");
     git("merge", "--no-ff", "--no-commit", headSha);
-    git("rm", acl);
+    git("rm", shared);
     write("docs/merge-only.md");
     git("add", ".");
     git(
@@ -294,13 +269,11 @@ test("the manifest binds the PR diff and synthetic merge diff to the tested comm
       linuxMode: "all",
       linuxPacked: "all",
       windows: true,
-      windows_acl: true,
       comment_guard: true,
-      tests: [...sourceTests, "hub/test/added-on-base.test.ts"].sort(),
+      tests: [...sourceTests, "test/added-on-base.test.ts"].sort(),
       reasons: [
         "affected-selection-inactive",
         "comment-guard-risk",
-        "windows-acl-risk",
         "windows-risk",
       ],
     });
@@ -337,7 +310,6 @@ test("the manifest binds the PR diff and synthetic merge diff to the tested comm
       linuxMode: "all",
       linuxPacked: "all",
       windows: false,
-      windows_acl: false,
       comment_guard: false,
     });
     expect(emptyDiff.reasons).toEqual(["empty-diff"]);
@@ -356,13 +328,11 @@ test("the manifest binds the PR diff and synthetic merge diff to the tested comm
         linuxMode: "all",
         linuxPacked: "all",
         windows: true,
-        windows_acl: true,
         comment_guard: true,
       });
       expect(full.reasons).toEqual([
         "comment-guard-risk",
         "full-event",
-        "windows-acl-risk",
         "windows-risk",
       ]);
     }
@@ -478,9 +448,8 @@ test("the manifest binds the PR diff and synthetic merge diff to the tested comm
       linuxMode: "all",
       linuxPacked: "all",
       windows: true,
-      windows_acl: true,
       comment_guard: true,
-      tests: [...sourceTests, "hub/test/added-on-base.test.ts"].sort(),
+      tests: [...sourceTests, "test/added-on-base.test.ts"].sort(),
     });
     expect(fallback.reasons).toContain("ambiguous-merge-base");
     write(".git/shallow", `${crossTested}\n`);
@@ -639,7 +608,7 @@ test("H2: a code-to-doc rename requires full CI through the real selector", () =
       );
       expect(result.status, result.stderr).toBe(0);
       expect(result.stdout.trim()).toBe(
-        `scope=full\nwindows=true\nwindows_acl=false\ncomment_guard=${selected}\ncloud=true\nhub=true\nteam=true`,
+        `scope=full\nwindows=true\ncomment_guard=${selected}\ncloud=true\nteam=true`,
       );
     }
     expect(changedPaths(base, head, work).sort()).toEqual([
@@ -660,7 +629,7 @@ test("H2: a code-to-doc rename requires full CI through the real selector", () =
       );
       expect(main.status, main.stderr).toBe(0);
       expect(main.stdout.trim()).toBe(
-        "scope=full\nwindows=true\nwindows_acl=true\ncomment_guard=true\ncloud=true\nhub=true\nteam=true",
+        "scope=full\nwindows=true\ncomment_guard=true\ncloud=true\nteam=true",
       );
     }
     const invalid = spawnSync(
@@ -881,37 +850,6 @@ function coverShards(count: number) {
         if (!shard)
           expect(groups[index]!.sort()).toEqual(expected[index]!.toSorted());
         else selected[index]!.push(...groups[index]!);
-      }
-    }
-    if (process.platform === "win32") {
-      const { jobs } = parse(
-        readFileSync(join(root, ".github/workflows/ci.yml"), "utf8"),
-      ) as { jobs: Record<string, { steps: { run?: string }[] }> };
-      const proof = jobs["hub-windows-acl"]!;
-      const proofDir = join(work, "hub-acl-proof");
-      mkdirSync(proofDir);
-      expect(
-        expected[0]!.filter((file) => !selected[0]!.includes(file)).sort(),
-      ).toEqual(windowsAclProofFiles.toSorted());
-      for (const file of windowsAclProofFiles) {
-        const step = proof.steps.find((step) =>
-          step.run?.startsWith(`bun test ${file} `),
-        );
-        expect(step?.run).toBeDefined();
-        const result = spawnSync(
-          "bash",
-          ["--noprofile", "--norc", "-eo", "pipefail", "-c", step!.run!],
-          {
-            cwd: work,
-            env: { ...process.env, RUNNER_TEMP: work.replaceAll("\\", "/") },
-            encoding: "utf8",
-            timeout: 10_000,
-          },
-        );
-        expect(result.status, result.stdout + result.stderr).toBe(0);
-        const proofPaths = paths(result.stdout);
-        expect(proofPaths).toEqual([file]);
-        selected[0]!.push(...proofPaths);
       }
     }
     for (let index = 0; index < selected.length; index++) {
@@ -1314,14 +1252,6 @@ test.each(
       speed,
       expected: 1,
     })),
-    ...["failure", "cancelled", "skipped"].map((windowsAcl) => ({
-      scope: "full",
-      event: "pull_request",
-      pack: "success",
-      verify: "skipped",
-      windowsAcl,
-      expected: 1,
-    })),
     ...["success", "failure", "cancelled"].map((speed) => ({
       scope: "docs",
       event: "pull_request",
@@ -1355,7 +1285,6 @@ test.each(
       node26: mainResult,
       verifyMain: mainResult,
       speedWindows: mainResult,
-      windowsAcl: windowsChanged ? "success" : "skipped",
       windowsChanged,
       ...entry,
     };
@@ -1376,7 +1305,6 @@ test.each(
     node26,
     verifyMain,
     speedWindows,
-    windowsAcl,
     windowsChanged,
   }) => {
     const { jobs } = parse(
@@ -1387,7 +1315,6 @@ test.each(
     const gate = jobs["ci-gate"]!;
     expect(gate.needs).toContain("verify");
     expect(gate.needs).toContain("speed");
-    expect(gate.needs).toContain("hub-windows-acl");
     const subsystemChanged = String(
       event !== "pull_request" || scope !== "docs",
     );
@@ -1409,12 +1336,9 @@ test.each(
         VERIFY_WINDOWS: windowsChanged ? "success" : "skipped",
         VERIFY_MAIN: verifyMain,
         VERIFY_NODE26: node26,
-        HUB_WINDOWS_ACL: windowsAcl,
         WINDOWS_CHANGED: String(windowsChanged),
-        ACL_CHANGED: String(windowsChanged),
         GUARD_CHANGED: guardChanged,
         CLOUD_CHANGED: subsystemChanged,
-        HUB_CHANGED: subsystemChanged,
         TEAM_CHANGED: subsystemChanged,
         PACK: pack,
         SPEED: speed,

@@ -87,14 +87,13 @@ const diff = {
   HEAD_SHA: "b".repeat(40),
   COMMENT_GUARD_PATHS: "tools/checks tools/lint package.json",
 };
-const noRisks = { windows: false, windows_acl: false, comment_guard: false };
-const allRisks = { windows: true, windows_acl: true, comment_guard: true };
-const noSubsystems = { cloud: false, hub: false, team: false };
-const allSubsystems = { cloud: true, hub: true, team: true };
-const cloudOnly = { cloud: true, hub: false, team: false };
-const hubOnly = { cloud: false, hub: true, team: false };
-const teamOnly = { cloud: false, hub: false, team: true };
-const cloudAndTeam = { cloud: true, hub: false, team: true };
+const noRisks = { windows: false, comment_guard: false };
+const allRisks = { windows: true, comment_guard: true };
+const noSubsystems = { cloud: false, team: false };
+const allSubsystems = { cloud: true, team: true };
+const cloudOnly = { cloud: true, team: false };
+const teamOnly = { cloud: false, team: true };
+const cloudAndTeam = { cloud: true, team: true };
 
 test("PR and merge group classify their own diff while merge groups keep full scope", () => {
   for (const [event, scope] of [
@@ -118,20 +117,19 @@ test("PR and merge group classify their own diff while merge groups keep full sc
   ).toEqual({
     scope: "full",
     windows: true,
-    windows_acl: false,
     comment_guard: true,
     ...allSubsystems,
   });
   expect(
     classifyChange({ ...diff, EVENT: "merge_group" }, () => [
-      "hub/src/main.ts",
+      "team/directory.ts",
     ]),
   ).toMatchObject(allSubsystems);
   expect(
     classifyChange({ ...diff, EVENT: "pull_request" }, () => [
-      "hub/src/main.ts",
+      "team/directory.ts",
     ]),
-  ).toMatchObject(hubOnly);
+  ).toMatchObject(teamOnly);
 }, 1_000);
 
 test("push and schedule select all jobs without reading a diff", () => {
@@ -173,7 +171,6 @@ test.each([
   ["docs/reference/example.json", allSubsystems],
   ["src/blocks/memory/index.cts", cloudOnly],
   ["cloud/src/store.ts", cloudOnly],
-  ["hub/src/main.ts", hubOnly],
   ["team/directory.ts", teamOnly],
   ["src/core/state/index.ts", cloudOnly],
   ["src/adapters/board-http/index.ts", allSubsystems],
@@ -187,8 +184,6 @@ test.each([
   [".github/workflows/ci.yml", allSubsystems],
   ["bun.lock", allSubsystems],
   ["cloud/bun.lock", cloudOnly],
-  ["hub/bun.lock", hubOnly],
-  ["hub/tsconfig.json", hubOnly],
   ["tsconfig.build.json", allSubsystems],
   ["tsconfig.team.json", allSubsystems],
 ] as const)(

@@ -20,14 +20,5 @@
       "forge-workflow/identity": ["./src/ports/identity.ts"]
     }
   },
-  "include": [
-    "bin",
-    "cloud",
-    "field-reports",
-    "hub",
-    "src",
-    "team",
-    "test",
-    "tools"
-  ]
+  "include": ["bin", "cloud", "field-reports", "src", "team", "test", "tools"]
 }

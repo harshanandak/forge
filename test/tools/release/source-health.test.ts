@@ -37,7 +37,6 @@ const names = [
   "Lint and format",
   "Speed (ubuntu-latest, Node 24)",
   "Speed main (windows-latest, Node 24)",
-  "Hub Windows ACL proof",
   "Comment guard (windows-latest, Node 24)",
 ];
 

@@ -255,46 +255,4 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Conservatively retains synthetic Node-launch guard fixtures.",
   "test/version/lazy-assembly.integration.test.ts":
     "Launches selected Node for lazy assembly coverage.",
-  "hub/test/remote/gate-command.integration.test.ts":
-    "Launches selected Node to check hub config selection and credential export.",
-  "hub/test/core/replies.test.ts":
-    "Uses the Hub SQLite fixture for T3 reply recovery and authorization.",
-  "hub/test/remote/t3.test.ts":
-    "Reads the T3 wire fixture and exercises the Hub WebSocket client.",
-  "hub/test/remote/hook-serve.integration.test.ts":
-    "Launches the built hub on selected Node to provision credentials and exercise hooks and MCP.",
-  "hub/test/remote/pre-tool.integration.test.ts":
-    "Exercises the shipped Node pre-tool launcher and Windows paths.",
-  "hub/test/remote/session-start.integration.test.ts":
-    "Exercises the shipped Node session-start launcher.",
-  "hub/test/remote/docs.test.ts":
-    "Checks guide examples containing the Node launcher commands.",
-  "hub/test/remote/hook-shared.test.ts":
-    "Conservatively follows the shared Node client fixture for its loopback helpers.",
-  "hub/test/remote/hook-launchers.integration.test.ts":
-    "Exercises launchers and emitted modules with selected Node.",
-  "hub/test/remote/hook-clients.integration.test.ts":
-    "Exercises real hooks and messages with the shipped Node clients.",
-  "hub/test/scaffold.integration.test.ts":
-    "Launches selected Node and npm on the built hub package.",
-  "hub/test/node-entry.integration.test.ts":
-    "Launches selected Node on the built hub entry.",
-  "hub/test/main/control.test.ts":
-    "Checks the hub entry's Node version gate before argument access.",
-  "hub/test/main/import-purity.integration.test.ts":
-    "Launches selected Node to check the hub source entry for import-time process and HTTP effects.",
-  "hub/test/core/windows-security-helper.integration.test.ts":
-    "Launches selected Node on the built Windows ACL helper entry.",
-  "hub/test/core/protect-helper.integration.test.ts":
-    "Launches selected Node on hub path protection to time each helper launch.",
-  "hub/test/core/node-sqlite.integration.test.ts":
-    "Launches selected Node on the built hub store to verify SQLite and answer locking.",
-  "hub/test/core/holds.test.ts":
-    "Exercises persistent hold recovery through the Node SQLite adapter.",
-  "hub/test/core/hold-reads.test.ts":
-    "Exercises held-item visibility through the Node SQLite adapter.",
-  "hub/test/core/answers.test.ts":
-    "Launches two selected Node contenders to verify concurrent hub answer locking.",
-  "hub/test/service/serve.integration.test.ts":
-    "Launches selected Node on the hub service to observe startup, shutdown and the fixed header limit.",
 };
