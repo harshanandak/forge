@@ -27,7 +27,10 @@ let sequence = 0;
 export const brief = ".worktrees/briefs/lane.md";
 export const git = (args: string[], cwd = repo) => laneGit(args, cwd);
 async function commandSet() {
-  commands ??= laneCommands(root, repo, device);
+  commands ??= laneCommands(root, repo, device).catch((error: unknown) => {
+    commands = undefined;
+    throw error;
+  });
   return commands;
 }
 export async function cli(args: string[], session = "lane-acceptance") {
@@ -43,6 +46,17 @@ export function spawnedCli(
     PATH: path,
     FORGE_DEVICE_ID: device,
   });
+}
+export function spawnedCall(
+  op: string,
+  input: unknown,
+  session = "lane-acceptance",
+) {
+  return spawnedCli(
+    [...op.split("."), "--input", JSON.stringify(input)],
+    repo,
+    session,
+  );
 }
 export function spawnedStart(id: string, extra = {}) {
   return spawnedCli([
@@ -122,6 +136,6 @@ export async function teardown() {
   try {
     if (open !== undefined) await (await open).dispose();
   } finally {
-    rmSync(root, { recursive: true, force: true });
+    if (root !== undefined) rmSync(root, { recursive: true, force: true });
   }
 }

@@ -159,7 +159,7 @@ test("lane CLI preserves and adopts work after registry publication fails", asyn
   const lock = join(repo, ".git/forge-lanes.json.lock");
   writeFileSync(lock, "held", { flag: "wx" });
   try {
-    const failed = await start(id);
+    const failed = spawnedStart(id);
     expect(failed.error?.code).toBe("INPUT_CONFLICT");
     expect(failed.error?.message).toContain("Worktree preserved");
     expect(git(["branch", "--list", `feat/${id}`])).toContain(id);
@@ -167,7 +167,7 @@ test("lane CLI preserves and adopts work after registry publication fails", asyn
   } finally {
     rmSync(lock);
   }
-  const adopted = await start(id);
+  const adopted = spawnedStart(id);
   expect(adopted.ok, JSON.stringify(adopted)).toBe(true);
   expect(
     readFileSync(join(String(adopted.result.worktree), "kept"), "utf8"),
