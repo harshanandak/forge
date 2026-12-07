@@ -20,7 +20,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 
 import { laneRun, runClaude, runCodex } from "../../tools/lane-run.ts";
 import { boundDispatch, openBoundRunner } from "../../tools/lane-control.ts";
@@ -880,22 +880,19 @@ async function waitForProcess(
     const watchers = [];
     for (const dir of dirs) {
       try {
-        watchers.push(watch(dir));
+        watchers.push(watch(nearestExisting(dir)));
       } catch {}
     }
     if (watchers.length === 0 && !signal) return;
     try {
+      if (settled()) return;
       const timeout = AbortSignal.timeout(deadline - Date.now());
-      const wakes = watchers.flatMap((watcher) => [
+      const wakes = watchers.map((watcher) =>
         once(watcher, "change", { signal: timeout }).then(
           () => true,
           () => false,
         ),
-        once(watcher, "rename", { signal: timeout }).then(
-          () => true,
-          () => false,
-        ),
-      ]);
+      );
       if (signal) wakes.push(once(signal, "abort").then(() => false));
       await Promise.race(wakes);
     } finally {
@@ -908,6 +905,12 @@ async function waitForProcess(
   expect(settled(), `waiting for ${step} after ${Date.now() - started}ms`).toBe(
     true,
   );
+}
+function nearestExisting(dir: string): string {
+  let current = resolve(dir);
+  while (!existsSync(current) && dirname(current) !== current)
+    current = dirname(current);
+  return current;
 }
 function alive(pid: number) {
   try {
