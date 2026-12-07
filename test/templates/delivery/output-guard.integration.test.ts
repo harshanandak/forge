@@ -1,14 +1,10 @@
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
-import { spawn, spawnSync } from "node:child_process";
-import {
-  closeSync,
-  mkdtempSync,
-  openSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { spawn } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { runBounded } from "../../integration/fixtures/run.ts";
+import { spawnCapture } from "../../spawn-capture.ts";
 
 setDefaultTimeout(30_000);
 const script = resolve(
@@ -22,33 +18,23 @@ const env = Object.fromEntries(
     /^(PATH|PATHEXT|SYSTEMROOT|WINDIR|TEMP|TMP)$/i.test(name),
   ),
 );
+const CONCURRENCY = 6;
 afterAll(() => rmSync(root, { recursive: true, force: true }));
-let sequence = 0;
 function invoke(
   harness: string,
   input: unknown,
   raw = false,
   preload?: string,
 ) {
-  const path = join(root, `${sequence++}.json`);
-  writeFileSync(path, raw ? String(input) : JSON.stringify(input));
-  const fd = openSync(path, "r");
-  try {
-    const args = preload
-      ? ["--import", preload, script, harness]
-      : [script, harness];
-    return spawnSync(node, args, {
-      cwd: root,
-      env,
-      stdio: [fd, "pipe", "pipe"],
-      encoding: "utf8",
-      windowsHide: true,
-      timeout: 10_000,
-    });
-  } finally {
-    closeSync(fd);
-    rmSync(path);
-  }
+  const args = preload
+    ? ["--import", preload, script, harness]
+    : [script, harness];
+  return spawnCapture(node, args, {
+    cwd: root,
+    env,
+    timeout: 10_000,
+    input: raw ? String(input) : JSON.stringify(input),
+  });
 }
 const payload = (
   tool_response: unknown,
@@ -90,19 +76,23 @@ const providers = [
   ["AK", "IA", "ABCD2345EFGH6789"].join(""),
   ["AI", "za", material(35)].join(""),
 ];
-test("near-limit output still warns across fields with an advancing clock", () => {
+test("near-limit output still warns across fields with an advancing clock", async () => {
   const clock = `data:text/javascript,${encodeURIComponent(
     "let now = 0; performance.now = () => (now += 1000);",
   )}`;
-  for (const harness of ["claude", "codex"]) {
-    const result = invoke(
+  const results = await runBounded(["claude", "codex"], 2, (harness) =>
+    invoke(
       harness,
       payload({ stdout: "z".repeat(1_048_000), stderr: providers[2] }),
       false,
       clock,
-    );
+    ),
+  );
+  for (const [index, result] of results.entries()) {
     expect(result.status).toBe(0);
-    expect(result.stdout + result.stderr).toBe(expected(harness));
+    expect(result.stdout + result.stderr).toBe(
+      expected(["claude", "codex"][index]!),
+    );
   }
 });
 const uri = (password: string) => `postgres://user:${password}@host/db`;
@@ -192,19 +182,31 @@ for (const content of [
   positives.push({ stdout: content, stderr: "" });
 
 for (const harness of ["claude", "codex"])
-  test(`${harness} property: every positive fixture emits only the fixed warning`, () => {
-    for (const response of positives) {
-      const result = invoke(harness, payload(response));
+  test(`${harness} property: every positive fixture emits only the fixed warning without altering or blocking tool results`, async () => {
+    const cases = positives.map((response) => ({
+      response,
+      original: JSON.stringify(response),
+    }));
+    const results = await runBounded(cases, CONCURRENCY, async (fixture) => ({
+      fixture,
+      result: await invoke(
+        harness,
+        payload(fixture.response, "mcp__example__read"),
+      ),
+    }));
+    for (const { fixture, result } of results) {
       const output = result.stdout + result.stderr;
       expect(result.status).toBe(0);
       expect(["", expected(harness)].includes(output)).toBe(true);
       // Valid, bounded positive fixtures must actually warn; empty is not success.
       expect(output === expected(harness)).toBe(true);
+      expect(result.stdout + result.stderr === expected(harness)).toBe(true);
+      expect(JSON.stringify(fixture.response)).toBe(fixture.original);
     }
   });
 
-test("Codex envelope pins UI warning and model context", () => {
-  const result = invoke("codex", payload({ stdout: providers[0] }));
+test("Codex envelope pins UI warning and model context", async () => {
+  const result = await invoke("codex", payload({ stdout: providers[0] }));
   expect(result.status).toBe(0);
   expect(result.stderr).toBe("");
   expect(JSON.parse(result.stdout)).toEqual({
@@ -216,18 +218,8 @@ test("Codex envelope pins UI warning and model context", () => {
   });
 });
 
-test("tool results are never altered or blocked for either protocol or tool shape", () => {
-  for (const harness of ["claude", "codex"])
-    for (const response of positives) {
-      const original = JSON.stringify(response);
-      const result = invoke(harness, payload(response, "mcp__example__read"));
-      expect(result.status).toBe(0);
-      expect(result.stdout + result.stderr === expected(harness)).toBe(true);
-      expect(JSON.stringify(response)).toBe(original);
-    }
-});
-
-test("Claude failure paths retain the fixed warning even for warning-word passwords", () => {
+test("Claude failure paths retain the fixed warning even for warning-word passwords", async () => {
+  const inputs = [];
   for (const password of [
     providers[0]!,
     "credentials",
@@ -242,16 +234,20 @@ test("Claude failure paths retain the fixed warning even for warning-word passwo
         tool_response: { content: uri(password) },
         error: "ordinary",
       },
-    ]) {
-      const result = invoke("claude", input);
-      expect(result.status).toBe(0);
-      expect(result.stdout + result.stderr === expected("claude", true)).toBe(
-        true,
-      );
-    }
+    ])
+      inputs.push(input);
+  const results = await runBounded(inputs, CONCURRENCY, (input) =>
+    invoke("claude", input),
+  );
+  for (const result of results) {
+    expect(result.status).toBe(0);
+    expect(result.stdout + result.stderr === expected("claude", true)).toBe(
+      true,
+    );
+  }
 });
 
-test("round-1 and round-2 negative cases remain silent", () => {
+test("round-1 and round-2 negative cases remain silent", async () => {
   const uuid = ["014df517", "39d1", "4453", "b7b3", "9930c563627c"].join("-");
   const negatives: unknown[] = [
     {
@@ -280,17 +276,22 @@ test("round-1 and round-2 negative cases remain silent", () => {
         { stdout: `${key}=${value}`, stderr: "" },
         { nested: { [key]: value } },
       );
+  const cases = [];
   for (const harness of ["claude", "codex"])
-    for (const response of negatives) {
-      const result = invoke(harness, payload(response));
-      expect(result.status).toBe(0);
-      expect(result.stdout + result.stderr).toBe("");
-    }
+    for (const response of negatives) cases.push({ harness, response });
+  const results = await runBounded(cases, CONCURRENCY, (fixture) =>
+    invoke(fixture.harness, payload(fixture.response)),
+  );
+  for (const result of results) {
+    expect(result.status).toBe(0);
+    expect(result.stdout + result.stderr).toBe("");
+  }
 });
 
-test("depth, malformed, oversized and unsupported input fail open silently", () => {
+test("depth, malformed, oversized and unsupported input fail open silently", async () => {
   let deep: unknown = providers[0];
   for (let i = 0; i < 70; i++) deep = { child: deep };
+  const cases = [];
   for (const harness of ["claude", "codex"])
     for (const input of [
       `{${providers[0]}`,
@@ -300,11 +301,15 @@ test("depth, malformed, oversized and unsupported input fail open silently", () 
       "{}",
       JSON.stringify(payload("safe", "Bash", "PreToolUse")),
       JSON.stringify(payload(deep)),
-    ]) {
-      const result = invoke(harness, input, true);
-      expect(result.status).toBe(0);
-      expect(result.stdout + result.stderr).toBe("");
-    }
+    ])
+      cases.push({ harness, input });
+  const results = await runBounded(cases, CONCURRENCY, (fixture) =>
+    invoke(fixture.harness, fixture.input, true),
+  );
+  for (const result of results) {
+    expect(result.status).toBe(0);
+    expect(result.stdout + result.stderr).toBe("");
+  }
 });
 
 test("an open stdin pipe is bounded without waiting for EOF", async () => {

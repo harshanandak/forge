@@ -4,6 +4,7 @@ import {
   type SpawnSyncReturns,
 } from "node:child_process";
 import { rmSync } from "node:fs";
+import { spawnCapture, type CapturedProcess } from "./spawn-capture.ts";
 
 /**
  * Time kept back from the test's declared timeout for work that is not a spawn: fixture writes,
@@ -35,6 +36,21 @@ export type SpawnBudget = {
     options?: Omit<SpawnSyncOptionsWithStringEncoding, "encoding" | "timeout">,
     expectStatus?: number,
   ): SpawnSyncReturns<string>;
+  runAsync(
+    label: string,
+    command: string,
+    args: readonly string[],
+    options?: Omit<SpawnSyncOptionsWithStringEncoding, "encoding" | "timeout">,
+    expectStatus?: number,
+  ): Promise<CapturedProcess>;
+};
+
+type Captured = {
+  status: number | null;
+  signal: NodeJS.Signals | null;
+  stdout: string;
+  stderr: string;
+  error?: Error | null;
 };
 
 /** Starts the scenario clock now, from the test's declared timeout. */
@@ -48,15 +64,43 @@ export function spawnBudget(
   const started = now();
   const spent: string[] = [];
   const remainingMs = () => Math.max(0, budgetMs - (now() - started));
+  const finish = <Result extends Captured>(
+    label: string,
+    result: Result,
+    took: number,
+    left: number,
+    earlier: string,
+    expectStatus: number | undefined,
+  ): Result => {
+    const output = [result.stderr, result.stdout].filter(Boolean).join("");
+    const detail = output ? `\n${output}` : "";
+    if (result.status === null)
+      throw new Error(
+        `${label} was killed after ${took} ms of a ${left} ms budget (status null; signal ${result.signal ?? "none"}; error ${result.error?.message ?? "none"}); earlier calls: ${earlier}${detail}`,
+      );
+    if (expectStatus !== undefined && result.status !== expectStatus)
+      throw new Error(
+        `${label} exited ${result.status}, expected ${expectStatus}, after ${took} ms of a ${left} ms budget; earlier calls: ${earlier}${detail}`,
+      );
+    return result;
+  };
+  const begin = (label: string) => {
+    const left = Math.floor(remainingMs());
+    if (left < 1)
+      throw new Error(
+        `${label} was not started: the ${budgetMs} ms scenario budget is used up by ${spent.join("; ") || "nothing"}`,
+      );
+    return { left, callStarted: now() };
+  };
+  const record = (label: string, took: number) => {
+    const earlier = spent.join("; ") || "none";
+    spent.push(`${label} ${took} ms`);
+    return earlier;
+  };
   return {
     remainingMs,
     run(label, command, args, options = {}, expectStatus) {
-      const left = Math.floor(remainingMs());
-      if (left < 1)
-        throw new Error(
-          `${label} was not started: the ${budgetMs} ms scenario budget is used up by ${spent.join("; ") || "nothing"}`,
-        );
-      const callStarted = now();
+      const { left, callStarted } = begin(label);
       const result = spawn(command, args, {
         ...options,
         encoding: "utf8",
@@ -64,19 +108,20 @@ export function spawnBudget(
         timeout: left,
       });
       const took = now() - callStarted;
-      const earlier = spent.join("; ") || "none";
-      spent.push(`${label} ${took} ms`);
-      const output = [result.stderr, result.stdout].filter(Boolean).join("");
-      const detail = output ? `\n${output}` : "";
-      if (result.status === null)
-        throw new Error(
-          `${label} was killed after ${took} ms of a ${left} ms budget (status null; signal ${result.signal ?? "none"}; error ${result.error?.message ?? "none"}); earlier calls: ${earlier}${detail}`,
-        );
-      if (expectStatus !== undefined && result.status !== expectStatus)
-        throw new Error(
-          `${label} exited ${result.status}, expected ${expectStatus}, after ${took} ms of a ${left} ms budget; earlier calls: ${earlier}${detail}`,
-        );
-      return result;
+      const earlier = record(label, took);
+      return finish(label, result, took, left, earlier, expectStatus);
+    },
+    async runAsync(label, command, args, options = {}, expectStatus) {
+      const { left, callStarted } = begin(label);
+      const result = await spawnCapture(command, args, {
+        cwd: String(options.cwd ?? "."),
+        env: options.env ?? process.env,
+        timeout: left,
+        ...(typeof options.input === "string" ? { input: options.input } : {}),
+      });
+      const took = now() - callStarted;
+      const earlier = record(label, took);
+      return finish(label, result, took, left, earlier, expectStatus);
     },
   };
 }
