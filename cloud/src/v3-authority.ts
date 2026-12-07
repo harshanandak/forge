@@ -147,8 +147,7 @@ function outcomeFault(
         ? undefined
         : "command result";
     if (grant)
-      return validators.validateLeaseGrant(result).ok ||
-        (op === undefined && validators.validateItemRef(result).ok)
+      return validators.validateLeaseGrant(result).ok
         ? undefined
         : "command result";
     return validators.validateTrackerItem(result).ok
@@ -259,12 +258,20 @@ export function sealedAuthorityValid(
       keysOf(value) === "outcome,time" &&
       promoteOutcome(outcome, time) !== undefined
     );
+  const released = isObject(lease) && lease.releasedAt !== undefined;
   const grant =
-    lease !== undefined ||
+    (lease !== undefined && !released) ||
     (typeof outcome.status === "string" &&
       CLAIM_REFUSALS.includes(outcome.status));
   return (
-    outcomeFault(outcome, undefined, false, grant) === undefined &&
+    outcomeFault(
+      outcome,
+      undefined,
+      false,
+      grant,
+      false,
+      released ? "issue.release" : undefined,
+    ) === undefined &&
     (outcome.status === "ok" && (lease !== undefined || !("result" in outcome))
       ? validLease(lease)
       : lease === undefined)

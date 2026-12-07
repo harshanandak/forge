@@ -180,20 +180,14 @@ const commands: Readonly<Record<string, Command>> = {
   },
   "issue.renew": {
     refusalCodes: RENEW_REFUSALS,
-    write({ image, call, device, principal, prefix, now, expiresAt }) {
+    write({ image, call, prefix, now, expiresAt }) {
       store.countWork(image, "decisions.typed");
-      const { op, requestId, input, context } = call;
+      const { op, input, context } = call;
       const checked = validateClaimInput(input);
       if (!checked.ok) throw store.fail("INPUT_INVALID", RENEW_INVALID);
       const { id: given, ttlSeconds = DEFAULT_TTL_SECONDS } = checked.value;
       const stored = storedId(given, prefix, () => true);
-      const { subject, holder, generation } = fence(context, stored, op);
-      const identity = prepareReceipt("command", principal, requestId, {
-        op,
-        input,
-        context,
-        device,
-      });
+      const { holder, generation } = fence(context, stored, op);
       const basis = {
         stage: "state",
         id: given,
@@ -247,20 +241,14 @@ const commands: Readonly<Record<string, Command>> = {
   },
   "issue.release": {
     refusalCodes: RELEASE_REFUSALS,
-    write({ image, call, device, principal, prefix, now }) {
+    write({ image, call, prefix, now }) {
       store.countWork(image, "decisions.typed");
-      const { op, requestId, input, context } = call;
+      const { op, input, context } = call;
       const checked = validateItemRef(input);
       if (!checked.ok) throw store.fail("INPUT_INVALID", RELEASE_INVALID);
       const { id: given } = checked.value;
       const stored = storedId(given, prefix, () => true);
-      const { subject, holder, generation } = fence(context, stored, op);
-      const identity = prepareReceipt("command", principal, requestId, {
-        op,
-        input,
-        context,
-        device,
-      });
+      const { holder, generation } = fence(context, stored, op);
       const basis = {
         stage: "state",
         id: given,

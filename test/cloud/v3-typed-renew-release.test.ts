@@ -2,6 +2,7 @@ import { timingSafeEqual } from "node:crypto";
 import { afterEach, beforeEach, expect, setSystemTime, test } from "bun:test";
 import { writableStore } from "../../cloud/src/store.ts";
 import { readV3Value } from "../../cloud/src/v3-store.ts";
+import { sealedAuthorityValid } from "../../cloud/src/v3-authority.ts";
 import { canonicalJson } from "../../src/core/config/pointer.ts";
 import { signRow } from "../../cloud/src/v3-seal.ts";
 import {
@@ -86,6 +87,54 @@ function leaseOf(f: Fixture) {
   const db = writableStore(f.storage);
   return readV3Value(db, recovered(db, f.seal()), "lease", subject);
 }
+
+function outcomeKeys(f: Fixture) {
+  const db = writableStore(f.storage);
+  return new Set(recovered(db, f.seal()).entries.outcome.keys());
+}
+
+async function sealedSlotOf(f: Fixture, body: object) {
+  const before = outcomeKeys(f);
+  expect((await send(f, body)).status).toBe(200);
+  const db = writableStore(f.storage);
+  const image = recovered(db, f.seal());
+  const [key] = [...image.entries.outcome.keys()].filter((k) => !before.has(k));
+  const value = structuredClone(
+    readV3Value(db, image, "outcome", key!),
+  ) as Json;
+  return { key: key!, value };
+}
+
+test(
+  "a sealed typed renew or release slot must carry the result its lease state implies",
+  async () => {
+    const f = guardFixture(env);
+    using _db = f.db;
+    await createAndClaim(f);
+    const renew = await sealedSlotOf(
+      f,
+      renewBody("renew-1", { id: "forge-1", ttlSeconds: 60 }),
+    );
+    const release = await sealedSlotOf(
+      f,
+      releaseBody("release-1", { id: "forge-1" }),
+    );
+    const outcome = (slot: { value: Json }) => slot.value.outcome as Json;
+    expect(sealedAuthorityValid("outcome", renew.key, renew.value)).toBe(true);
+    expect(sealedAuthorityValid("outcome", release.key, release.value)).toBe(
+      true,
+    );
+    const grant = outcome(renew).result;
+    const ref = outcome(release).result;
+    outcome(renew).result = ref;
+    outcome(release).result = grant;
+    expect(sealedAuthorityValid("outcome", renew.key, renew.value)).toBe(false);
+    expect(sealedAuthorityValid("outcome", release.key, release.value)).toBe(
+      false,
+    );
+  },
+  timeout,
+);
 
 test(
   "v3 typed renew returns the same envelope as v2 for success",
