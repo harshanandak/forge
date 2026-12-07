@@ -111,6 +111,10 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node for competing-attempt cleanup and cap coverage.",
   "test/blocks/l7-work/lane-attempt.integration.test.ts":
     "Launches selected Node for attempt lanes and registry recovery coverage.",
+  "test/blocks/l7-work/lane-acceptance.integration.test.ts":
+    "Launches selected Node for lane acceptance CLI boundary coverage.",
+  "test/blocks/l7-work/lane-close.integration.test.ts":
+    "Launches selected Node for lane close process cleanup coverage.",
   "test/blocks/l7-work/lane-start.integration.test.ts":
     "Launches selected Node for lane start and registry recovery coverage.",
   "test/blocks/l7-work/lane-private-ref.integration.test.ts":

@@ -1,237 +1,50 @@
 import {
-  acceptanceCases,
-  acceptancePassCases,
-  acceptanceTable,
-} from "./lane-brief-fixture.ts";
-import {
-  laneBin as bin,
   laneBrief as text,
-  laneCli,
-  laneCommands,
-  laneGit,
-  laneRepository,
-  landFixtureMerge,
   processStartTime,
-  pullFiles,
 } from "./lane-repository-fixture.ts";
+import {
+  brief,
+  call,
+  configure,
+  git,
+  helper,
+  issue,
+  repo,
+  setup,
+  spawnedStart,
+  start,
+  teardown,
+} from "./lane-start-fixture.ts";
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { spawn, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
-  chmodSync,
   existsSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
   readdirSync,
-  realpathSync,
-  renameSync,
   rmSync,
-  rmdirSync,
-  symlinkSync,
-  unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
-import { delimiter, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 
-let root: string;
-let repo: string;
-let origin: string;
-let sequence = 0;
-const brief = ".worktrees/briefs/lane.md";
-const git = (args: string[], cwd = repo) => laneGit(args, cwd);
-function cli(
-  args: string[],
-  cwd = repo,
-  session = "lane-acceptance",
-  path = process.env.PATH,
-) {
-  return laneCli(root, cwd, args, session, { PATH: path });
-}
-function helper(args: string[]) {
-  const result = spawnSync(
-    process.execPath,
-    [resolve(import.meta.dirname, "../../../tools/lane.ts"), ...args],
-    {
-      cwd: repo,
-      env: {
-        ...process.env,
-        PATH: join(root, "bin") + delimiter + process.env.PATH,
-        FORGE_DEVICE_ROOT: join(root, "device"),
-        FORGE_SESSION: "lane-acceptance",
-      },
-      encoding: "utf8",
-      windowsHide: true,
-      timeout: 20000,
-    },
-  );
-  expect(result.error).toBeUndefined();
-  return JSON.parse(result.stdout) as {
-    verdict: string;
-    lanes: { issue: string }[];
-  };
-}
-function call(op: string, input: unknown) {
-  return cli([...op.split("."), "--input", JSON.stringify(input)]);
-}
-function issue() {
-  const created = call("issue.create", { title: `Lane ${++sequence}` });
-  expect(created.ok, JSON.stringify(created)).toBe(true);
-  return String(created.result.id);
-}
-function start(id: string, extra = {}) {
-  return call("lane.start", { id, branch: `feat/${id}`, brief, ...extra });
-}
-function configure(max: number, base?: string) {
-  const current = cli(["config", "show"]);
-  const result = call("config.apply", {
-    expectRevision: current.result.revision,
-    patch: [
-      {
-        op: "set",
-        path: "/blocks/work/config/lanes",
-        value: { max, ...(base ? { base } : {}) },
-      },
-    ],
-  });
-  expect(result.ok, JSON.stringify(result)).toBe(true);
-}
-beforeAll(() => {
-  root = realpathSync(mkdtempSync(join(tmpdir(), "forge-lane-cli-")));
-  ({ repo, origin } = laneRepository(root, brief, { max: 1, checkExit: 0 }));
-  writeFileSync(
-    join(root, "bin/forge"),
-    `#!/bin/sh\nexec node "${bin.replaceAll("\\", "/")}" "$@"\n`,
-  );
-  chmodSync(join(root, "bin/forge"), 0o755);
-}, 30000);
-afterAll(() => rmSync(root, { recursive: true, force: true }), 30000);
+beforeAll(setup, 30000);
+afterAll(teardown, 30000);
 
-test("hosted lane close records CI Gate evidence and frees the cap without changing a failed receipt", async () => {
-  const sandbox = realpathSync(
-    mkdtempSync(join(tmpdir(), "forge-hosted-close-")),
-  );
-  let commands: Awaited<ReturnType<typeof laneCommands>> | undefined;
-  try {
-    const { repo } = laneRepository(sandbox, brief, {
-      max: 1,
-      base: "main",
-      checkExit: 1,
-    });
-    commands = await laneCommands(sandbox, repo);
-    const { call, cli, good } = commands;
-    const start = (id: string) =>
-      call("lane.start", { id, branch: `feat/${id}`, brief });
-    const addIssue = async (title: string) =>
-      String((await good("issue.create", { title })).id);
-    const id = await addIssue("Hosted lane");
-    const started = await start(id);
-    expect(started.ok).toBe(true);
-    const head = String(started.result.base);
-    await good("issue.claim", { id });
-    const blocked = await addIssue("Replacement lane");
-    expect((await start(blocked)).error?.code).toBe("LIMIT_REACHED");
-    const failed = await call("check.run", { checks: ["acceptance"] });
-    expect(failed.ok, JSON.stringify(failed)).toBe(false);
-    expect(failed.error?.code).toBe("CHECK_FAIL");
-    const failedReceipt = String(failed.result.id);
-    const failedBefore = (await call("check.show", { id: failedReceipt }))
-      .result;
-    expect(failedBefore).toMatchObject({ status: "FAIL" });
-    const url = "https://github.com/harshanandak/forge/pull/42";
-    const pr = {
-      state: "MERGED",
-      headRefName: `feat/${id}`,
-      baseRefName: "main",
-      headRefOid: head,
-      mergeCommit: { oid: landFixtureMerge(repo, head) },
-      url,
-      baseRefOid: head,
-      mergeStateStatus: "UNKNOWN",
-      changedFiles: 1,
-    };
-    const gate = {
-      __typename: "CheckRun",
-      databaseId: 17,
-      name: "CI Gate",
-      status: "COMPLETED",
-      conclusion: "SUCCESS",
-      isRequired: true,
-      checkSuite: {
-        app: { slug: "github-actions" },
-        workflowRun: { workflow: { databaseId: 10 } },
-        commit: { oid: head },
-        repository: { nameWithOwner: "harshanandak/forge" },
-      },
-    };
-    const contexts = {
-      totalCount: 1,
-      pageInfo: { hasNextPage: false, endCursor: null },
-      nodes: [gate],
-    };
-    const object = { oid: head, statusCheckRollup: { contexts } };
-    pullFiles(sandbox);
-    writeFileSync(join(sandbox, "bin/pull.json"), JSON.stringify(pr));
-    writeFileSync(
-      join(sandbox, "bin/checks.json"),
-      JSON.stringify([{ data: { repository: { object } } }]),
-    );
-    const result = await cli([
-      "lane",
-      "close",
-      id,
-      "--pr",
-      "42",
-      "--hosted-evidence",
-    ]);
-    expect(result.result, JSON.stringify(result)).toMatchObject({
-      status: "closed",
-      removed: true,
-    });
-    const evidence = `github-actions:check-run:17:${head}:success`;
-    expect((await call("issue.show", { id })).result).toMatchObject({
-      receipt: evidence,
-    });
-    expect((await call("check.show", { id: failedReceipt })).result).toEqual(
-      failedBefore,
-    );
-    expect((await call("check.show", { id: evidence })).error?.code).toBe(
-      "INPUT_INVALID",
-    );
-    expect(registry(repo).some((lane) => lane.issue === id)).toBe(false);
-    expect((await start(blocked)).ok).toBe(true);
-    expect((await call("issue.claim", { id: blocked })).ok).toBe(true);
-    expect(
-      (
-        await call("lane.close", {
-          id: blocked,
-          noPr: true,
-          dropped: "Fixture complete",
-        })
-      ).ok,
-    ).toBe(true);
-  } finally {
-    try {
-      await commands?.dispose();
-    } finally {
-      rmSync(sandbox, { recursive: true, force: true });
-    }
-  }
-}, 30_000);
-
-test("lane CLI starts and shows a recorded worktree and deduplicates the issue", () => {
-  const id = issue();
-  const started = start(id);
+test("lane CLI starts and shows a recorded worktree and deduplicates the issue", async () => {
+  const id = await issue();
+  const started = await start(id);
   expect(started.ok, JSON.stringify(started)).toBe(true);
   expect(started.result).toMatchObject({
     issue: id,
     branch: `feat/${id}`,
     base: git(["rev-parse", "HEAD"]),
   });
-  expect(call("lane.show", { id }).result).toMatchObject(started.result);
-  expect(start(id).result).toMatchObject(started.result);
-  expect(start(id, { branch: "feat/different" }).error?.code).toBe(
+  expect((await call("lane.show", { id })).result).toMatchObject(
+    started.result,
+  );
+  expect((await start(id)).result).toMatchObject(started.result);
+  expect((await start(id, { branch: "feat/different" })).error?.code).toBe(
     "INPUT_CONFLICT",
   );
   const registry = JSON.parse(
@@ -248,13 +61,13 @@ test("lane CLI starts and shows a recorded worktree and deduplicates the issue",
         },
       ]),
     );
-    expect(start(id).ok).toBe(true);
+    expect((await start(id)).ok).toBe(true);
   }
   expect(helper(["list"]).lanes.map((lane) => lane.issue)).toEqual([id]);
   expect(
     helper([
       "start",
-      issue(),
+      await issue(),
       "--branch",
       "feat/helper",
       "--brief",
@@ -266,47 +79,48 @@ test("lane CLI starts and shows a recorded worktree and deduplicates the issue",
   expect(helper(["list"]).lanes.map((lane) => lane.issue)).toEqual([id]);
 }, 30000);
 
-test("lane CLI enforces the active lane cap", () => {
-  configure(1);
-  expect(start(issue()).error?.code).toBe("LIMIT_REACHED");
-  configure(3);
+test("lane CLI enforces the active lane cap", async () => {
+  await configure(1);
+  expect((await start(await issue())).error?.code).toBe("LIMIT_REACHED");
+  await configure(3);
 }, 30000);
 
-test("lane CLI rejects missing paths and incomplete briefs", () => {
-  const id = issue();
-  expect(start(id, { brief: ".worktrees/briefs/missing.md" }).error?.code).toBe(
-    "INPUT_INVALID",
-  );
+test("lane CLI rejects missing paths and incomplete briefs", async () => {
+  const id = await issue();
+  expect(
+    (await start(id, { brief: ".worktrees/briefs/missing.md" })).error?.code,
+  ).toBe("INPUT_INVALID");
   writeFileSync(
     join(repo, ".worktrees/briefs/bad.md"),
     "## Goal\nOnly one section\n",
   );
-  expect(start(id, { brief: ".worktrees/briefs/bad.md" }).error?.code).toBe(
-    "INPUT_INVALID",
-  );
+  expect(
+    (await start(id, { brief: ".worktrees/briefs/bad.md" })).error?.code,
+  ).toBe("INPUT_INVALID");
   expect(git(["branch", "--list", `feat/${id}`])).toBe("");
 }, 30000);
 
-test("lane CLI refuses a closed issue", () => {
-  const id = issue();
-  expect(call("issue.claim", { id }).ok).toBe(true);
+test("lane CLI refuses a closed issue", async () => {
+  const id = await issue();
+  expect((await call("issue.claim", { id })).ok).toBe(true);
   expect(
-    call("issue.close", { id, withoutReceipt: "Acceptance fixture" }).ok,
+    (await call("issue.close", { id, withoutReceipt: "Acceptance fixture" }))
+      .ok,
   ).toBe(true);
-  expect(start(id).error?.code).toBe("INPUT_CONFLICT");
+  expect((await start(id)).error?.code).toBe("INPUT_CONFLICT");
 }, 30000);
 
-test("lane CLI follows an origin master default", () => {
+test("lane CLI follows an origin master default", async () => {
   git(["branch", "master"]);
   git(["push", "origin", "master"]);
   git(["remote", "set-head", "origin", "master"]);
-  const result = start(issue());
+  const result = await start(await issue());
   expect(result.ok, JSON.stringify(result)).toBe(true);
   expect(result.result.base).toBe(git(["rev-parse", "master"]));
   git(["remote", "set-head", "origin", "main"]);
 }, 30000);
 
-test("lane CLI uses FETCH_HEAD with a restricted refspec", () => {
+test("lane CLI uses FETCH_HEAD with a restricted refspec", async () => {
   git([
     "config",
     "remote.origin.fetch",
@@ -317,19 +131,19 @@ test("lane CLI uses FETCH_HEAD with a restricted refspec", () => {
   git(["push", "origin", "HEAD:main"]);
   const head = git(["rev-parse", "HEAD"]);
   git(["update-ref", "refs/remotes/origin/main", "HEAD~1"]);
-  const result = start(issue());
+  const result = await start(await issue());
   expect(result.ok, JSON.stringify(result)).toBe(true);
   expect(result.result.base).toBe(head);
   expect(git(["rev-parse", "HEAD"], String(result.result.worktree))).toBe(head);
   git(["config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"]);
 }, 30000);
 
-test("lane CLI refuses a held registry lock without creating a branch", () => {
-  const id = issue();
+test("lane CLI refuses a held registry lock without creating a branch", async () => {
+  const id = await issue();
   const lock = join(repo, ".git/forge-lanes-registry.lock");
   writeFileSync(lock, "held", { flag: "wx" });
   try {
-    const result = start(id);
+    const result = spawnedStart(id);
     expect(result.error?.code).toBe("INPUT_CONFLICT");
     expect(result.error?.message).toContain("forge-lanes-registry.lock");
     expect(git(["branch", "--list", `feat/${id}`])).toBe("");
@@ -339,13 +153,13 @@ test("lane CLI refuses a held registry lock without creating a branch", () => {
 }, 30000);
 
 // The publication lock injects failure after checkout, without changing the block.
-test("lane CLI preserves and adopts work after registry publication fails", () => {
-  configure(4);
-  const id = issue();
+test("lane CLI preserves and adopts work after registry publication fails", async () => {
+  await configure(4);
+  const id = await issue();
   const lock = join(repo, ".git/forge-lanes.json.lock");
   writeFileSync(lock, "held", { flag: "wx" });
   try {
-    const failed = start(id);
+    const failed = spawnedStart(id);
     expect(failed.error?.code).toBe("INPUT_CONFLICT");
     expect(failed.error?.message).toContain("Worktree preserved");
     expect(git(["branch", "--list", `feat/${id}`])).toContain(id);
@@ -353,28 +167,30 @@ test("lane CLI preserves and adopts work after registry publication fails", () =
   } finally {
     rmSync(lock);
   }
-  const adopted = start(id);
+  const adopted = spawnedStart(id);
   expect(adopted.ok, JSON.stringify(adopted)).toBe(true);
   expect(
     readFileSync(join(String(adopted.result.worktree), "kept"), "utf8"),
   ).toBe("user work");
-  expect(call("lane.show", { id }).result).toMatchObject(adopted.result);
+  expect((await call("lane.show", { id })).result).toMatchObject(
+    adopted.result,
+  );
 }, 30000);
 
-test("lane CLI refuses a recorded checkout on a different branch or detached HEAD", () => {
-  configure(5);
-  const id = issue(),
-    lane = start(id);
+test("lane CLI refuses a recorded checkout on a different branch or detached HEAD", async () => {
+  await configure(5);
+  const id = await issue(),
+    lane = await start(id);
   expect(lane.ok, JSON.stringify(lane)).toBe(true);
   const cwd = String(lane.result.worktree);
   git(["switch", "--detach"], cwd);
-  expect(start(id).error?.code).toBe("INPUT_CONFLICT");
+  expect((await start(id)).error?.code).toBe("INPUT_CONFLICT");
   git(["switch", "-c", "feat/other"], cwd);
-  expect(start(id).error?.code).toBe("INPUT_CONFLICT");
+  expect((await start(id)).error?.code).toBe("INPUT_CONFLICT");
   git(["switch", `feat/${id}`], cwd);
 }, 30000);
 
-test("lane CLI excludes a missing locked checkout from the active cap", () => {
+test("lane CLI excludes a missing locked checkout from the active cap", async () => {
   const lanes = JSON.parse(
     readFileSync(join(repo, ".git/forge-lanes.json"), "utf8"),
   ) as { worktree: string }[];
@@ -382,7 +198,7 @@ test("lane CLI excludes a missing locked checkout from the active cap", () => {
   git(["worktree", "lock", missing]);
   rmSync(missing, { recursive: true, force: true });
   expect(git(["worktree", "list", "--porcelain"])).toContain(missing);
-  const result = start(issue());
+  const result = await start(await issue());
   expect(result.ok, JSON.stringify(result)).toBe(true);
 }, 30000);
 
@@ -478,8 +294,8 @@ test("lane fetch uses its own ref despite another fetch replacing FETCH_HEAD", a
   }
 }, 30000);
 
-test("lane CLI recovers a registry lock left by a dead helper owner", () => {
-  configure(6);
+test("lane CLI recovers a registry lock left by a dead helper owner", async () => {
+  await configure(6);
   const source = resolve(
     import.meta.dirname,
     "../../../tools/lane-registry.ts",
@@ -500,7 +316,7 @@ test("lane CLI recovers a registry lock left by a dead helper owner", () => {
   };
   expect(typeof record.startTime).toBe("string");
   expect(record.startTime).not.toBe("");
-  const result = start(issue());
+  const result = spawnedStart(await issue());
   expect(result.ok, JSON.stringify(result)).toBe(true);
 }, 30000);
 
@@ -531,9 +347,9 @@ test.each([
   "untagged",
 ])(
   "lane CLI checks a live registry owner's %s start time",
-  (identity) => {
-    configure(30);
-    const id = issue();
+  async (identity) => {
+    await configure(30);
+    const id = await issue();
     const lock = join(repo, ".git/forge-lanes-registry.lock");
     const marker = `owner-${process.pid}-${randomUUID()}`;
     const startTime = currentStartTime();
@@ -562,7 +378,7 @@ test.each([
       }),
     );
     try {
-      const result = start(id);
+      const result = spawnedStart(id);
       if (identity !== "different") {
         expect(result.error?.code, JSON.stringify(result)).toBe(
           "INPUT_CONFLICT",
@@ -580,690 +396,17 @@ test.each([
   30000,
 );
 
-test("lane CLI reclaims a legacy registry marker with a dead PID", () => {
-  configure(30);
+test("lane CLI reclaims a legacy registry marker with a dead PID", async () => {
+  await configure(30);
   const deadPid = 2147483647;
   expect(() => process.kill(deadPid, 0)).toThrow(/ESRCH/);
   const lock = join(repo, ".git/forge-lanes-registry.lock");
   mkdirSync(lock);
   writeFileSync(join(lock, `owner-${deadPid}-${randomUUID()}`), "");
   try {
-    const result = start(issue());
+    const result = spawnedStart(await issue());
     expect(result.ok, JSON.stringify(result)).toBe(true);
   } finally {
     rmSync(lock, { recursive: true, force: true });
   }
-}, 30000);
-
-function closeFixture(deliveredFile?: string) {
-  configure(30);
-  const id = issue();
-  const closeRecord = start(id).result;
-  expect(call("issue.claim", { id }).ok).toBe(true);
-  const worktree = String(closeRecord.worktree);
-  let head = git(["rev-parse", "HEAD"], worktree);
-  const firstParent = deliveredFile === undefined ? undefined : head;
-  if (deliveredFile !== undefined) {
-    writeFileSync(join(worktree, deliveredFile), "fixture delivery\n");
-    git(["add", "--", deliveredFile], worktree);
-    git(["commit", "-m", "Deliver fixture file"], worktree);
-    head = git(["rev-parse", "HEAD"], worktree);
-  }
-  const merge = landFixtureMerge(repo, head, firstParent);
-  git(["merge", "--ff-only", merge]);
-  const pull = {
-    state: "MERGED",
-    headRefName: closeRecord.branch,
-    baseRefName: "main",
-    headRefOid: head,
-    mergeCommit: { oid: merge },
-    url: "https://github.com/example/project/pull/42",
-  };
-  writeFileSync(join(root, "pull.json"), JSON.stringify(pull));
-  writeFileSync(
-    join(root, "bin/gh.cjs"),
-    `process.stdout.write(require('node:fs').readFileSync(${JSON.stringify(join(root, "pull.json"))}, 'utf8'));`,
-  );
-  writeFileSync(
-    join(root, "bin/gh"),
-    `#!/bin/sh\nexec node "${join(root, "bin/gh.cjs").replaceAll("\\", "/")}" "$@"\n`,
-  );
-  chmodSync(join(root, "bin/gh"), 0o755);
-  writeFileSync(
-    join(root, "bin/gh.cmd"),
-    `@echo off\r\nnode "${join(root, "bin/gh.cjs")}" %*\r\n`,
-  );
-  return { id, lane: closeRecord, head, pull };
-}
-function close(
-  id: string,
-  extra: Record<string, unknown>,
-  cwd = repo,
-  session = "lane-acceptance",
-) {
-  const args = ["--input", JSON.stringify({ id, pr: 42, ...extra })];
-  return cli(
-    ["lane", "close", ...args],
-    cwd,
-    session,
-    join(root, "bin") + delimiter + process.env.PATH,
-  );
-}
-
-test("lane close drops a clean no-PR lane at base and records the reason", () => {
-  const { id, lane } = closeFixture();
-  const result = close(id, {
-    pr: undefined,
-    noPr: true,
-    dropped: "Abandoned before PR",
-  });
-  expect(result.ok, JSON.stringify(result)).toBe(true);
-  expect(existsSync(String(lane.worktree))).toBe(false);
-  expect(git(["branch", "--list", String(lane.branch)])).toBe("");
-  expect(call("issue.show", { id }).result.status).toBe("open");
-  expect(JSON.stringify(call("issue.comments", { id }).result)).toContain(
-    "Abandoned before PR",
-  );
-}, 30000);
-
-test.each(["no-pr", "merged keep-open"])(
-  "a repeated %s close cannot bypass a different session's lease",
-  (mode) => {
-    const { id, head } = closeFixture();
-    const input =
-      mode === "no-pr"
-        ? { pr: undefined, noPr: true, dropped: "Paused work" }
-        : { receipt: receipt(), keepOpen: true };
-    expect(close(id, input).ok).toBe(true);
-    expect(call("issue.release", { id }).ok).toBe(true);
-    expect(cli(["issue", "claim", id], repo, "lane-second").ok).toBe(true);
-    const { result: secondCheckout } = start(id);
-    if (mode === "merged keep-open")
-      git(["reset", "--keep", head], String(secondCheckout.worktree));
-    const before = git(["rev-parse", String(secondCheckout.branch)]);
-    expect(close(id, input).ok).toBe(false);
-    expect(existsSync(String(secondCheckout.worktree))).toBe(true);
-    expect(git(["rev-parse", String(secondCheckout.branch)])).toBe(before);
-    const closed = close(id, input, repo, "lane-second");
-    expect(closed.ok, JSON.stringify(closed)).toBe(true);
-    if (mode === "no-pr") {
-      const directory = join(repo, ".git/forge-lane-runs", id);
-      const archives = readdirSync(directory).filter((name) =>
-        name.startsWith("close-no-pr-"),
-      );
-      expect(archives).toHaveLength(2);
-      for (const name of archives)
-        expect(
-          JSON.parse(readFileSync(join(directory, name), "utf8")),
-        ).toMatchObject({ dropped: "Paused work" });
-    }
-  },
-  30000,
-);
-
-test("no-PR close explains how to repair a legacy lane without a recorded base", () => {
-  const { id, lane } = closeFixture();
-  writeFileSync(
-    join(repo, ".git/forge-lanes.json"),
-    JSON.stringify(registry().map(({ base: _base, ...row }) => row)),
-  );
-  const result = close(id, {
-    pr: undefined,
-    noPr: true,
-    dropped: "Legacy lane",
-  });
-  expect(result.error?.message).toContain(
-    "Re-record its verified starting commit",
-  );
-  expect(result.error?.message).toContain("--pr instead of --no-pr");
-  expect(existsSync(String(lane.worktree))).toBe(true);
-  expect(git(["branch", "--list", String(lane.branch)])).toContain(
-    String(lane.branch),
-  );
-}, 30000);
-
-test("lane close refuses a dirty no-PR drop and preserves ahead commits", () => {
-  const { id, lane } = closeFixture(),
-    laneDirectory = String(lane.worktree);
-  writeFileSync(join(laneDirectory, "unfinished"), "keep");
-  const input = { pr: undefined, noPr: true, dropped: "Paused work" };
-  expect(close(id, input).error?.code).toBe("INPUT_CONFLICT");
-  expect(existsSync(laneDirectory)).toBe(true);
-  git(["add", "unfinished"], laneDirectory);
-  git(["commit", "-m", "preserve this work"], laneDirectory);
-  const head = git(["rev-parse", "HEAD"], laneDirectory);
-  const result = close(id, input);
-  expect(result.ok, JSON.stringify(result)).toBe(true);
-  expect(existsSync(laneDirectory)).toBe(false);
-  expect(git(["rev-parse", String(lane.branch)])).toBe(head);
-  const notes = JSON.stringify(call("issue.comments", { id }).result);
-  expect(notes).toContain(head);
-  expect(notes).toContain("preserve this work");
-}, 30000);
-
-test("lane close invoked inside the lane finishes post-removal cleanup", () => {
-  const { id, lane } = closeFixture();
-  const proof = receipt(),
-    laneDirectory = String(lane.worktree);
-  mkdirSync(join(laneDirectory, ".forge"));
-  writeFileSync(
-    join(laneDirectory, ".forge/config.yaml"),
-    readFileSync(join(repo, ".forge/config.yaml")),
-  );
-  writeFileSync(join(repo, ".git/info/exclude"), ".worktrees/\n.forge/\n");
-  const result = close(
-    id,
-    { receipt: proof, discardIgnored: true },
-    laneDirectory,
-  );
-  expect(result.ok, JSON.stringify(result)).toBe(true);
-  expect(existsSync(String(lane.worktree))).toBe(false);
-  expect(git(["branch", "--list", String(lane.branch)])).toBe("");
-  expect(registry().some((row) => row.issue === id)).toBe(false);
-}, 30000);
-
-function receipt() {
-  const result = call("check.run", { checks: ["acceptance"] });
-  expect(result.ok, JSON.stringify(result)).toBe(true);
-  return String(result.result.id);
-}
-function registry(cwd = repo) {
-  return JSON.parse(
-    readFileSync(join(cwd, ".git/forge-lanes.json"), "utf8"),
-  ) as Record<string, unknown>[];
-}
-
-test("lane close CLI learns delivered files on a legacy issue with a verified receipt", () => {
-  const path = "legacy-delivery.txt";
-  const { id, lane, pull } = closeFixture(path),
-    proof = receipt();
-  const previous = call("issue.show", { id }).result;
-  expect(previous).not.toHaveProperty("expectedFiles");
-  expect(previous).not.toHaveProperty("actualFiles");
-  expect(previous).not.toHaveProperty("filesAt");
-  expect(close(id, { receipt: "missing" }).error?.code).toBe("RECEIPT_INVALID");
-  expect(existsSync(join(repo, `.git/forge-lane-close-${id}.json`))).toBe(
-    false,
-  );
-  const contender = `
-const fs = require('node:fs');
-const staged = fs.mkdtempSync(${JSON.stringify(join(root, "contender-"))});
-fs.writeFileSync(staged + '/owner', 'held');
-try { fs.renameSync(staged, ${JSON.stringify(join(repo, `.git/forge-lane-${id}.lock`))}); fs.writeFileSync(${JSON.stringify(join(root, "contender"))}, 'entered'); }
-catch { fs.writeFileSync(${JSON.stringify(join(root, "contender"))}, 'excluded'); }
-finally { fs.rmSync(staged, { recursive: true, force: true }); }
-`;
-  const ghScript = join(root, "bin/gh.cjs");
-  writeFileSync(ghScript, contender + readFileSync(ghScript, "utf8"));
-  const result = close(id, { receipt: proof });
-  expect(result.ok, JSON.stringify(result)).toBe(true);
-  expect(readFileSync(join(root, "contender"), "utf8")).toBe("excluded");
-  expect(result.result).toMatchObject({
-    issue: id,
-    status: "closed",
-    removed: true,
-  });
-  expect(call("issue.show", { id }).result).toMatchObject({
-    status: "closed",
-    receipt: proof,
-    expectedFiles: [path],
-    actualFiles: [path],
-    filesAt: pull.mergeCommit.oid,
-  });
-  expect(result.result.leftover).toBeUndefined();
-  expect(existsSync(String(lane.worktree))).toBe(false);
-  expect(git(["branch", "--list", String(lane.branch)])).toBe("");
-  expect(registry().some((row) => row.issue === id)).toBe(false);
-}, 30000);
-
-test("lane close finishes and names a lane directory another process still uses", async () => {
-  const { id, lane } = closeFixture(),
-    proof = receipt(),
-    laneDirectory = String(lane.worktree);
-  const holder = spawn("node", ["-e", "setInterval(() => {}, 1000)"], {
-    cwd: laneDirectory,
-    stdio: "ignore",
-    windowsHide: true,
-  });
-  const stopped = new Promise((done) => holder.once("exit", done));
-  let result: ReturnType<typeof close>;
-  try {
-    result = close(id, { receipt: proof });
-  } finally {
-    holder.kill();
-    await stopped;
-  }
-  expect(result.ok, JSON.stringify(result)).toBe(true);
-  const held = process.platform === "win32";
-  expect(existsSync(laneDirectory)).toBe(held);
-  expect(result.result).toMatchObject({
-    issue: id,
-    status: "closed",
-    removed: true,
-  });
-  const leftover = result.result.leftover as
-    { path: string; reason: string; next: string[][] } | undefined;
-  if (held) {
-    expect(leftover).toMatchObject({
-      path: laneDirectory,
-      next: [["rmdir", laneDirectory]],
-    });
-    expect(leftover?.reason).toContain("failed to delete");
-    expect(leftover).toMatchObject({ empty: true });
-  } else expect(leftover).toBeUndefined();
-  expect(call("issue.show", { id }).result.status).toBe("closed");
-  expect(git(["worktree", "list", "--porcelain"])).not.toContain(
-    `branch refs/heads/${String(lane.branch)}`,
-  );
-  expect(git(["branch", "--list", String(lane.branch)])).toBe("");
-  expect(registry().some((row) => row.issue === id)).toBe(false);
-  expect(existsSync(join(repo, `.git/forge-lane-close-${id}.json`))).toBe(
-    false,
-  );
-  if (held) {
-    expect(readdirSync(laneDirectory)).toEqual([]);
-    rmdirSync(laneDirectory);
-  }
-}, 30000);
-
-test("lane close names the closed issue and the worktree git kept, and the retry removes it", () => {
-  const { id, lane } = closeFixture(),
-    proof = receipt(),
-    laneDirectory = String(lane.worktree);
-  git(["worktree", "lock", laneDirectory]);
-  const failed = close(id, { receipt: proof });
-  expect(failed.ok, JSON.stringify(failed)).toBe(false);
-  expect(failed.error?.code).toBe("INPUT_CONFLICT");
-  expect(failed.error?.message).toContain(`Issue ${id} is closed`);
-  expect(failed.error?.message).toContain(laneDirectory);
-  expect(failed.error?.message).toContain("locked");
-  expect(call("issue.show", { id }).result.status).toBe("closed");
-  expect(existsSync(laneDirectory)).toBe(true);
-  git(["worktree", "unlock", laneDirectory]);
-  const events = call("issue.events", { id }).result.events;
-  const comments = call("issue.comments", { id }).result.records;
-  const result = close(id, { receipt: proof });
-  expect(result.ok, JSON.stringify(result)).toBe(true);
-  expect(result.result.leftover).toBeUndefined();
-  expect(existsSync(laneDirectory)).toBe(false);
-  expect(git(["branch", "--list", String(lane.branch)])).toBe("");
-  expect(registry().some((row) => row.issue === id)).toBe(false);
-  expect(call("issue.events", { id }).result.events).toEqual(events);
-  expect(call("issue.comments", { id }).result.records).toEqual(comments);
-}, 30000);
-
-test("a close retried after git left an empty lane directory finishes without repeating the close", () => {
-  const { id, lane } = closeFixture(),
-    proof = receipt(),
-    laneDirectory = String(lane.worktree),
-    branchLock = join(repo, ".git/refs/heads", `${String(lane.branch)}.lock`);
-  writeFileSync(branchLock, "", { flag: "wx" });
-  try {
-    const failed = close(id, { receipt: proof });
-    expect(failed.error?.code, JSON.stringify(failed)).toBe("INPUT_CONFLICT");
-  } finally {
-    rmSync(branchLock);
-  }
-  expect(existsSync(laneDirectory)).toBe(false);
-  mkdirSync(laneDirectory);
-  expect(call("issue.show", { id }).result.status).toBe("closed");
-  const events = call("issue.events", { id }).result.events;
-  const comments = call("issue.comments", { id }).result.records;
-  const result = close(id, { receipt: proof });
-  expect(result.ok, JSON.stringify(result)).toBe(true);
-  expect(result.result).toMatchObject({
-    issue: id,
-    status: "closed",
-    removed: true,
-    leftover: { path: laneDirectory, next: [["rmdir", laneDirectory]] },
-  });
-  expect(result.result.leftover).toMatchObject({ empty: true });
-  expect(call("issue.events", { id }).result.events).toEqual(events);
-  expect(call("issue.comments", { id }).result.records).toEqual(comments);
-  expect(git(["branch", "--list", String(lane.branch)])).toBe("");
-  expect(registry().some((row) => row.issue === id)).toBe(false);
-  expect(existsSync(join(repo, `.git/forge-lane-close-${id}.json`))).toBe(
-    false,
-  );
-  expect(readdirSync(laneDirectory)).toEqual([]);
-  rmdirSync(laneDirectory);
-}, 30000);
-
-test("a close retried through a linked .worktrees after the lane directory is gone finishes cleanup", () => {
-  const { id, lane } = closeFixture(),
-    proof = receipt(),
-    laneDirectory = String(lane.worktree),
-    lanes = join(repo, ".worktrees"),
-    moved = join(root, `lanes-${id}`),
-    branchLock = join(repo, ".git/refs/heads", `${String(lane.branch)}.lock`);
-  writeFileSync(branchLock, "", { flag: "wx" });
-  try {
-    const failed = close(id, { receipt: proof });
-    expect(failed.error?.code, JSON.stringify(failed)).toBe("INPUT_CONFLICT");
-  } finally {
-    rmSync(branchLock);
-  }
-  expect(existsSync(laneDirectory)).toBe(false);
-  renameSync(lanes, moved);
-  symlinkSync(moved, lanes, "junction");
-  try {
-    const result = close(id, { receipt: proof });
-    expect(result.ok, JSON.stringify(result)).toBe(true);
-    expect(result.result.leftover).toBeUndefined();
-  } finally {
-    unlinkSync(lanes);
-    renameSync(moved, lanes);
-  }
-  expect(git(["branch", "--list", String(lane.branch)])).toBe("");
-  expect(registry().some((row) => row.issue === id)).toBe(false);
-  expect(existsSync(join(repo, `.git/forge-lane-close-${id}.json`))).toBe(
-    false,
-  );
-}, 30000);
-
-test("a close retried through a .worktrees linked outside the checkout finishes cleanup and offers rmdir for an empty leftover", () => {
-  const { id, lane } = closeFixture(),
-    proof = receipt(),
-    laneDirectory = String(lane.worktree),
-    lanes = join(repo, ".worktrees"),
-    moved = join(root, `lanes-${id}`),
-    branchLock = join(repo, ".git/refs/heads", `${String(lane.branch)}.lock`);
-  writeFileSync(branchLock, "", { flag: "wx" });
-  try {
-    const failed = close(id, { receipt: proof });
-    expect(failed.error?.code, JSON.stringify(failed)).toBe("INPUT_CONFLICT");
-  } finally {
-    rmSync(branchLock);
-  }
-  expect(existsSync(laneDirectory)).toBe(false);
-  renameSync(lanes, moved);
-  symlinkSync(moved, lanes, "junction");
-  try {
-    mkdirSync(laneDirectory);
-    const result = close(id, { receipt: proof });
-    expect(result.ok, JSON.stringify(result)).toBe(true);
-    expect(result.result.leftover).toMatchObject({
-      path: laneDirectory,
-      empty: true,
-      next: [["rmdir", laneDirectory]],
-    });
-    expect(readdirSync(laneDirectory)).toEqual([]);
-  } finally {
-    rmdirSync(laneDirectory);
-    unlinkSync(lanes);
-    renameSync(moved, lanes);
-  }
-  expect(git(["branch", "--list", String(lane.branch)])).toBe("");
-  expect(registry().some((row) => row.issue === id)).toBe(false);
-  expect(existsSync(join(repo, `.git/forge-lane-close-${id}.json`))).toBe(
-    false,
-  );
-}, 30000);
-
-test("lane close CLI drops a closed unmerged PR and keeps the issue and branch", () => {
-  const { id, lane, pull } = closeFixture();
-  git(["config", "user.name", "Lane test"], origin);
-  git(["config", "user.email", "lane@example.test"], origin);
-  const remoteHead = git(["commit-tree", "HEAD^{tree}", "-p", "HEAD"], origin);
-  git(["--git-dir", origin, "update-ref", "refs/pull/42/head", remoteHead]);
-  writeFileSync(
-    join(root, "pull.json"),
-    JSON.stringify({
-      ...pull,
-      headRefOid: remoteHead,
-      state: "CLOSED",
-      mergeCommit: null,
-    }),
-  );
-  const result = close(id, { dropped: "Replaced by another approach" });
-  expect(result.ok, JSON.stringify(result)).toBe(true);
-  expect(call("issue.show", { id }).result.status).toBe("open");
-  expect(existsSync(String(lane.worktree))).toBe(false);
-  expect(git(["branch", "--list", String(lane.branch)])).toContain(
-    String(lane.branch),
-  );
-  const records = call("issue.comments", { id }).result.records as {
-    value: { body: string };
-  }[];
-  expect(
-    records.filter((row) =>
-      row.value.body.includes("Replaced by another approach"),
-    ),
-  ).toHaveLength(1);
-}, 30000);
-
-test("lane close CLI refuses a receipt for another merged PR on the same issue", () => {
-  const { id, lane, pull } = closeFixture();
-  const otherUrl = "https://github.com/example/project/pull/43";
-  git(["switch", "--detach"]);
-  let proof: string, otherHead: string;
-  try {
-    git(["commit", "--allow-empty", "-m", "other merged PR"]);
-    otherHead = git(["rev-parse", "HEAD"]);
-    proof = receipt();
-  } finally {
-    git(["switch", "main"]);
-  }
-  expect(otherHead).not.toBe(pull.mergeCommit.oid);
-  for (const url of [pull.url, otherUrl])
-    expect(call("issue.link", { id, relation: "delivers", url }).ok).toBe(true);
-  writeFileSync(
-    join(root, "pull-43.json"),
-    JSON.stringify({
-      ...pull,
-      url: otherUrl,
-      headRefOid: otherHead,
-      mergeCommit: { oid: otherHead },
-    }),
-  );
-  writeFileSync(
-    join(root, "bin/gh.cjs"),
-    `const file = process.argv[4].endsWith('/43') ? 'pull-43.json' : 'pull.json';
-process.stdout.write(require('node:fs').readFileSync(${JSON.stringify(root)} + '/' + file, 'utf8'));`,
-  );
-  const result = close(id, { receipt: proof });
-  expect(result.error?.code, JSON.stringify(result)).toBe(
-    "RECEIPT_HEAD_MISMATCH",
-  );
-  expect(call("issue.show", { id }).result.status).toBe("open");
-  expect(existsSync(String(lane.worktree))).toBe(true);
-  expect(existsSync(join(repo, `.git/forge-lane-close-${id}.json`))).toBe(
-    false,
-  );
-  const correct = close(id, { receipt: receipt() });
-  expect(correct.ok, JSON.stringify(correct)).toBe(true);
-  expect(existsSync(String(lane.worktree))).toBe(false);
-}, 30000);
-
-test("lane close CLI retries failed cleanup without another close event or comment", () => {
-  const { id, lane } = closeFixture(),
-    proof = receipt();
-  expect(call("issue.release", { id }).ok).toBe(true);
-  expect(close(id, { receipt: proof }).error?.code).toBe("CONTEXT_MISSING");
-  expect(call("issue.claim", { id }).ok).toBe(true);
-  const lock = join(repo, ".git/forge-lanes.json.lock");
-  writeFileSync(lock, "held", { flag: "wx" });
-  try {
-    const failed = close(id, { receipt: proof });
-    expect(failed.error?.code, JSON.stringify(failed)).toBe("INPUT_CONFLICT");
-  } finally {
-    rmSync(lock);
-  }
-  const accepted = call("issue.show", { id }).result;
-  expect(accepted).toMatchObject({ status: "closed", receipt: proof });
-  expect(existsSync(String(lane.worktree))).toBe(false);
-  expect(call("issue.release", { id }).ok).toBe(true);
-  const released = call("issue.show", { id }).result;
-  expect(released.lease).toBeUndefined();
-  const beforeEvents = call("issue.events", { id }).result.events;
-  const beforeComments = call("issue.comments", { id }).result.records;
-  expect(beforeComments).toHaveLength(1);
-  const result = close(id, { receipt: proof });
-  expect(result.ok, JSON.stringify(result)).toBe(true);
-  expect(call("issue.show", { id }).result).toEqual(released);
-  expect(call("issue.events", { id }).result.events).toEqual(beforeEvents);
-  expect(call("issue.comments", { id }).result.records).toEqual(beforeComments);
-  expect(existsSync(join(repo, `.git/forge-lane-close-${id}.json`))).toBe(
-    false,
-  );
-}, 30000);
-
-test("lane close CLI refuses a nonempty run lock", () => {
-  const { id, lane } = closeFixture(),
-    lock = join(repo, `.git/forge-lane-${id}.lock`);
-  mkdirSync(lock);
-  writeFileSync(join(lock, "owner"), "held");
-  try {
-    const result = close(id, { receipt: "unused" });
-    expect(result.error?.code).toBe("INPUT_CONFLICT");
-    expect(result.error?.message).toContain("run lock");
-    expect(existsSync(String(lane.worktree))).toBe(true);
-  } finally {
-    rmSync(lock, { recursive: true });
-  }
-}, 30000);
-
-test("lane close CLI refuses an unmerged PR before tracker or checkout changes", () => {
-  const { id, lane, pull } = closeFixture();
-  writeFileSync(
-    join(root, "pull.json"),
-    JSON.stringify({ ...pull, state: "OPEN", mergeCommit: null }),
-  );
-  expect(close(id, { receipt: "unused" }).error?.code).toBe("PR_NOT_MERGED");
-  expect(call("issue.show", { id }).result.status).toBe("open");
-  expect(existsSync(String(lane.worktree))).toBe(true);
-}, 30000);
-
-test("lane close CLI resumes the helper journal after registry removal without duplicate comments", () => {
-  const { id, lane, head, pull } = closeFixture(),
-    proof = receipt();
-  // Match the old helper's note by body, even when its comment id was not journaled.
-  const body = `PR #42 landed: ${pull.url}\nMerge commit: ${pull.mergeCommit.oid}\nReceipt: ${proof}\nChecks: acceptance: PASS`;
-  expect(call("issue.comment", { id, body }).ok).toBe(true);
-  const journal = join(repo, `.git/forge-lane-close-${id}.json`);
-  writeFileSync(
-    journal,
-    JSON.stringify({
-      pr: 42,
-      receipt: proof,
-      keepOpen: false,
-      dropped: "",
-      branch: lane.branch,
-      worktree: lane.worktree,
-      head,
-      mergeCommit: pull.mergeCommit.oid,
-      claimed: true,
-    }),
-  );
-  writeFileSync(
-    join(repo, ".git/forge-lanes.json"),
-    JSON.stringify(registry().filter((row) => row.issue !== id)),
-  );
-  expect(close(id, { receipt: proof }).ok).toBe(true);
-  const records = call("issue.comments", { id }).result.records as {
-    value: { body: string };
-  }[];
-  expect(records.filter((row) => row.value.body === body)).toHaveLength(1);
-  expect(existsSync(journal)).toBe(false);
-  expect(existsSync(String(lane.worktree))).toBe(false);
-}, 30000);
-
-test("lane registry survives a reverted display prefix for show, start and close", () => {
-  configure(30);
-  const id = issue();
-  const setPrefix = (value: string) => {
-    const current = cli(["config", "show"]);
-    expect(
-      call("config.apply", {
-        expectRevision: current.result.revision,
-        patch: [{ op: "set", path: "/blocks/work/config/idPrefix", value }],
-      }).ok,
-    ).toBe(true);
-  };
-  setPrefix("temporary");
-  const temporary = id.replace(/^sample-/, "temporary-"),
-    lane = start(temporary).result;
-  setPrefix("sample");
-  expect(call("lane.show", { id }).ok).toBe(true);
-  expect(start(id, { branch: lane.branch }).ok).toBe(true);
-  expect(start(issue()).ok).toBe(true);
-  // Slice 1 and helper records have no stable-id field. They must remain readable too.
-  const old = registry().map(({ issueId: _identity, ...row }) => row);
-  writeFileSync(join(repo, ".git/forge-lanes.json"), JSON.stringify(old));
-  expect(call("lane.show", { id }).ok).toBe(true);
-  expect(call("issue.claim", { id }).ok).toBe(true);
-  const head = git(["rev-parse", "HEAD"], String(lane.worktree));
-  writeFileSync(
-    join(root, "pull.json"),
-    JSON.stringify({
-      state: "CLOSED",
-      headRefName: lane.branch,
-      headRefOid: head,
-      mergeCommit: null,
-      url: "https://github.com/example/project/pull/42",
-    }),
-  );
-  expect(close(id, { dropped: "Prefix recovery" }).ok).toBe(true);
-}, 30000);
-
-for (const [name, body, problem] of acceptanceCases) {
-  test(`lane acceptance table refuses ${name} without creating anything`, () => {
-    configure(100);
-    const id = issue(),
-      file = `.worktrees/briefs/${id}.md`;
-    writeFileSync(join(repo, file), text.replaceAll(acceptanceTable, body));
-    const registry = join(repo, ".git/forge-lanes.json");
-    const before = existsSync(registry) ? readFileSync(registry, "utf8") : null;
-    const trees = git(["worktree", "list", "--porcelain"]);
-    const run = start(id, { brief: file });
-    expect(run).toMatchObject({
-      ok: false,
-      error: { code: "INPUT_INVALID", message: problem },
-    });
-    expect(run.exit).toBe(6);
-    expect(git(["branch", "--list", `feat/${id}`])).toBe("");
-    expect(git(["worktree", "list", "--porcelain"])).toBe(trees);
-    expect(existsSync(join(repo, ".worktrees", id))).toBe(false);
-    expect(existsSync(registry) ? readFileSync(registry, "utf8") : null).toBe(
-      before,
-    );
-  }, 30000);
-}
-
-for (const [name, table] of [
-  [
-    "reordered mixed headers and extra columns",
-    "| Extra | eLiGiBiLiTy | EXIT | Status | Input | Case | Unchanged |\n|---|:---|---:|---|---|---|---|\n| extra | lane | 0 | OK | brief | sample | existing |",
-  ],
-  ...acceptancePassCases,
-] as const) {
-  test(`lane acceptance table accepts ${name}`, () => {
-    configure(100);
-    const id = issue(),
-      file = `.worktrees/briefs/${id}.md`;
-    writeFileSync(join(repo, file), text.replaceAll(acceptanceTable, table));
-    const run = start(id, { brief: file });
-    expect(run.ok, JSON.stringify(run)).toBe(true);
-    expect(run.exit).toBe(0);
-    expect(existsSync(String(run.result.worktree))).toBe(true);
-    expect(call("lane.show", { id }).result).toMatchObject(run.result);
-  }, 30000);
-}
-
-test("stored lane briefs without tables keep show and next output", () => {
-  configure(100);
-  const id = issue(),
-    file = `.worktrees/briefs/${id}.md`;
-  writeFileSync(join(repo, file), text);
-  const started = start(id, { brief: file });
-  expect(started.ok, JSON.stringify(started)).toBe(true);
-  const shown = call("lane.show", { id });
-  const next = call("lane.next", { id });
-  expect(next.ok, JSON.stringify(next)).toBe(true);
-  writeFileSync(
-    join(repo, file),
-    text.replaceAll(acceptanceTable, "Concrete prose only."),
-  );
-  expect(call("lane.show", { id })).toEqual(shown);
-  expect(call("lane.next", { id })).toEqual(next);
 }, 30000);
