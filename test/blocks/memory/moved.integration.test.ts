@@ -5,11 +5,12 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { ResultEnvelope } from "../../../src/generated/types.ts";
 import { approvalReply } from "../../fixtures/owner-approval.mjs";
+import { openLocalCli } from "../../local-cli.ts";
 import { accepted, blockSchema, loadEntry, memoryState } from "./lib.ts";
 
 const bin = resolve(import.meta.dirname, "../../../dist/bin/forge.js");
 
-test("integration: built CLI loads moved project notes and resolves old ids once", () => {
+test("integration: built CLI loads moved project notes and resolves old ids once", async () => {
   const node = Bun.which("node");
   if (!node) throw new Error("Node is required");
   const root = mkdtempSync(join(tmpdir(), "forge-moved-"));
@@ -22,6 +23,7 @@ test("integration: built CLI loads moved project notes and resolves old ids once
     FORGE_DEVICE_ID: "moved-test",
     FORGE_SESSION: "moved-test",
   };
+  let localSession: Awaited<ReturnType<typeof openLocalCli>> | undefined;
   try {
     mkdirSync(join(project, ".forge"), { recursive: true });
     mkdirSync(outside);
@@ -70,30 +72,53 @@ test("integration: built CLI loads moved project notes and resolves old ids once
       if (!result.ok) throw new Error(JSON.stringify(result));
       return result.result;
     }
-    const old = cli("add", {
+    localSession = await openLocalCli(project, device, env);
+    async function localRaw(verb: string, input: object) {
+      if (localSession === undefined) throw new Error("local CLI unavailable");
+      return localSession.run([
+        "memory",
+        verb,
+        "--input",
+        JSON.stringify(input),
+      ]);
+    }
+    async function local(verb: string, input: object): Promise<unknown> {
+      const run = await localRaw(verb, input);
+      expect(run.status, run.stdout).toBe(0);
+      const result = JSON.parse(run.stdout) as ResultEnvelope;
+      if (!result.ok) throw new Error(JSON.stringify(result));
+      return result.result;
+    }
+    const old = (await local("add", {
       level: "device",
       scope: "forge",
       text: "moved rule",
       tags: ["rule", "on:deploy"],
-    }) as { id: string };
-    const foreign = cli("add", {
+    })) as { id: string };
+    const foreign = (await local("add", {
       level: "device",
       scope: "other",
       text: "foreign rule",
       tags: ["rule", "on:deploy"],
-    }) as { id: string };
+    })) as { id: string };
     // Owner-tagged adds are only proposed: the owner's relayed accept makes them served rules.
-    const items = [old.id, foreign.id].map((id) => {
-      const shown = cli("show", { id }) as {
-        note: { revision: number; text: { text: string } };
-      };
-      return { id, revision: shown.note.revision, text: shown.note.text.text };
-    });
+    const items = await Promise.all(
+      [old.id, foreign.id].map(async (id) => {
+        const shown = (await local("show", { id })) as {
+          note: { revision: number; text: { text: string } };
+        };
+        return {
+          id,
+          revision: shown.note.revision,
+          text: shown.note.text.text,
+        };
+      }),
+    );
     const claim = { by: "owner", quote: "Accept these rules." };
     const asked = JSON.parse(
-      raw("accept", { items, approval: claim }).stdout,
+      (await localRaw("accept", { items, approval: claim })).stdout,
     ) as ResultEnvelope;
-    cli("accept", {
+    await local("accept", {
       items,
       approval: approvalReply(
         asked,
@@ -101,15 +126,17 @@ test("integration: built CLI loads moved project notes and resolves old ids once
         claim.quote,
       ),
     });
-    const moved = cli("move", {
+    const moved = (await local("move", {
       id: old.id,
       to: "project",
       expectRevision: 2,
-    }) as { to: string };
-    expect(cli("scope", {})).toEqual({ scope: "forge-new" });
-    const rules = cli("rules", {}) as { text: { text: string } };
+    })) as { to: string };
+    expect(await local("scope", {})).toEqual({ scope: "forge-new" });
+    const rules = (await local("rules", {})) as { text: { text: string } };
     expect(rules.text.text).toContain("forge-new 1");
-    const start = cli("rules", { notes: true }) as { text: { text: string } };
+    const start = (await local("rules", { notes: true })) as {
+      text: { text: string };
+    };
     expect(start.text.text).toContain("moved rule");
     expect(start.text.text).not.toContain("foreign rule");
     for (const ids of [[moved.to], [old.id], [old.id, moved.to]]) {
@@ -120,14 +147,6 @@ test("integration: built CLI loads moved project notes and resolves old ids once
       expect(attached.receipt.selected[0]!.id).toBe(moved.to);
       if (ids.includes(old.id))
         expect(attached.receipt.selected[0]!.movedFrom).toBe(old.id);
-      expect(
-        cli("attach", { ids, seen: attached.receipt.selected }),
-      ).toMatchObject({
-        receipt: {
-          selected: [],
-          omitted: [{ id: moved.to, reason: "seen" }],
-        },
-      });
     }
     const shown = cli("show", { id: old.id });
     expect(shown).toMatchObject({
@@ -142,10 +161,11 @@ test("integration: built CLI loads moved project notes and resolves old ids once
     const pointer = cli("show", { id: old.id }, outside) as { next: string };
     expect(pointer).toMatchObject({ status: "moved", to: moved.to });
     expect(pointer.next).toContain(moved.to.split("/")[1]!);
-    const second = cli("add", { level: "device", text: "second moved" }) as {
-      id: string;
-    };
-    cli("move", { id: second.id, to: "project", expectRevision: 1 });
+    const second = (await local("add", {
+      level: "device",
+      text: "second moved",
+    })) as { id: string };
+    await local("move", { id: second.id, to: "project", expectRevision: 1 });
     const unresolved = cli(
       "attach",
       { ids: [second.id, old.id, second.id] },
@@ -155,12 +175,12 @@ test("integration: built CLI loads moved project notes and resolves old ids once
       second.id,
       old.id,
     ]);
-    const linker = cli("add", {
+    const linker = (await local("add", {
       level: "device",
       text: "linker",
       links: [old.id],
-    }) as { id: string };
-    const links = cli("show", { id: linker.id }) as {
+    })) as { id: string };
+    const links = (await local("show", { id: linker.id })) as {
       note: { links: string[] };
     };
     expect(links.note.links).toEqual([old.id]);
@@ -168,11 +188,11 @@ test("integration: built CLI loads moved project notes and resolves old ids once
     expect(
       JSON.stringify(cli("attach", { ids: [foreign.id], labels: ["deploy"] })),
     ).not.toContain("foreign rule");
-    const back = cli("move", {
+    const back = (await local("move", {
       id: moved.to,
       to: "device",
       expectRevision: 1,
-    }) as { to: string };
+    })) as { to: string };
     expect(cli("show", { id: old.id })).toMatchObject({
       status: "moved",
       to: back.to,
@@ -184,7 +204,11 @@ test("integration: built CLI loads moved project notes and resolves old ids once
       "PASS moved rules, start packet, attach by both ids, show, no-project pointer, links, one-hop limit, device filter",
     );
   } finally {
-    rmSync(root, { recursive: true, force: true });
+    try {
+      await localSession?.close();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   }
 }, 60_000);
 

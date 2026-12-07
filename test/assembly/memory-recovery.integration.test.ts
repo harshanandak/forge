@@ -1,31 +1,60 @@
 // [integration] Built CLI probes use synthetic configs and isolated device/project stores.
-import { expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { ResultEnvelope } from "../../src/generated/types.ts";
+import { runLocalCli } from "../local-cli.ts";
 
 const bin = resolve(import.meta.dirname, "../../dist/bin/forge.js");
 const inherited: Record<string, string> = {};
 for (const name of ["PATH", "Path", "PATHEXT", "SystemRoot", "TEMP", "TMP"])
   if (process.env[name] !== undefined) inherited[name] = process.env[name]!;
 
-function fixture(name = "project") {
+let sharedFixture:
+  { readonly work: string; readonly repository: string } | undefined;
+beforeAll(() => {
   const work = mkdtempSync(join(tmpdir(), "forge-memory-recovery-"));
-  const root = join(work, name);
+  try {
+    const repository = join(work, "repository");
+    mkdirSync(repository);
+    const initialized = spawnSync("git", ["init", "--quiet"], {
+      cwd: repository,
+      env: inherited,
+      encoding: "utf8",
+      windowsHide: true,
+      timeout: 30_000,
+    });
+    expect(initialized.status, initialized.stderr).toBe(0);
+    sharedFixture = { work, repository };
+  } catch (error) {
+    rmSync(work, { recursive: true, force: true });
+    throw error;
+  }
+}, 30_000);
+afterAll(() => {
+  if (sharedFixture !== undefined)
+    rmSync(sharedFixture.work, { recursive: true, force: true });
+  sharedFixture = undefined;
+});
+function shared() {
+  if (sharedFixture === undefined)
+    throw new Error("shared fixture unavailable");
+  return sharedFixture;
+}
+let fixtureCount = 0;
+function fixture() {
+  const base = shared();
+  const fixtureId = fixtureCount++;
+  const root = join(base.work, `fixture-${fixtureId}`, "project");
   const nested = join(root, "nested");
-  const deviceRoot = join(work, "device");
   mkdirSync(join(root, ".forge"), { recursive: true });
   mkdirSync(nested);
-  const initialized = spawnSync("git", ["init", "--quiet"], {
-    cwd: root,
-    env: inherited,
-    encoding: "utf8",
-    windowsHide: true,
-    timeout: 30_000,
+  cpSync(join(base.repository, ".git"), join(root, ".git"), {
+    recursive: true,
   });
-  expect(initialized.status, initialized.stderr).toBe(0);
+  const deviceRoot = join(base.work, `device-${fixtureId}`);
   return {
     root,
     nested,
@@ -47,18 +76,30 @@ function fixture(name = "project") {
         envelope: JSON.parse(result.stdout) as ResultEnvelope,
       };
     },
+    async local(args: string[], cwd = root) {
+      const result = await runLocalCli(cwd, deviceRoot, args, {
+        ...inherited,
+        FORGE_DEVICE_ROOT: deviceRoot,
+      });
+      expect(result.status, result.stdout).toBe(0);
+      return {
+        ...result,
+        envelope: JSON.parse(result.stdout) as ResultEnvelope,
+      };
+    },
     close() {
-      rmSync(work, { recursive: true, force: true });
+      rmSync(join(root, ".."), { recursive: true, force: true });
+      rmSync(deviceRoot, { recursive: true, force: true });
     },
   };
 }
-
-test("healthy child project uses its own scope and alias for rules and default device adds", () => {
+test("healthy child project uses its own scope and alias for rules and default device adds", async () => {
   for (const aliased of [false, true]) {
-    const place = fixture("repo");
+    const place = fixture();
     const app = join(place.root, "app");
+    rmSync(app, { recursive: true, force: true });
     const scope = aliased ? "app-alias" : "app";
-    const checkoutScope = aliased ? "repo-alias" : "repo";
+    const checkoutScope = aliased ? "repo-alias" : "project";
     try {
       mkdirSync(join(app, ".forge"), { recursive: true });
       writeFileSync(join(app, ".forge/config.yaml"), "blocks:\n  memory: {}\n");
@@ -66,7 +107,7 @@ test("healthy child project uses its own scope and alias for rules and default d
         mkdirSync(place.deviceRoot, { recursive: true });
         writeFileSync(
           join(place.deviceRoot, "memory-scopes.json"),
-          JSON.stringify({ app: scope, repo: checkoutScope }),
+          JSON.stringify({ app: scope, project: checkoutScope }),
         );
       }
       const scoped = place.call(["memory", "scope"], app);
@@ -83,7 +124,7 @@ test("healthy child project uses its own scope and alias for rules and default d
         checkoutScope,
         checkoutScope,
       ]) {
-        const added = place.call(
+        const added = await place.local(
           [
             "memory",
             "add",
@@ -212,7 +253,7 @@ test("healthy full and short configs retain cwd discovery when an ancestor renam
   }
 }, 120_000);
 
-test("an unavailable unrelated block preserves healthy memory override project notes and discovery", () => {
+test("an unavailable unrelated block preserves healthy memory override project notes and discovery", async () => {
   for (const full of [true, false]) {
     const place = fixture();
     const memory = {
@@ -230,7 +271,7 @@ test("an unavailable unrelated block preserves healthy memory override project n
         }),
       );
       for (const level of ["device", "project"]) {
-        const added = place.call([
+        const added = await place.local([
           "memory",
           "add",
           "--input",
