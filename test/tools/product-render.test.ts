@@ -72,10 +72,10 @@ const registry: ProductRegistry = {
       docs: [],
       operations: [
         {
-          blockId: "serve",
-          declaredOp: "serve.read",
-          cli: "forge serve read",
-          mcp: { exposure: "conditional", name: "serve_read" },
+          blockId: "board",
+          declaredOp: "board.read",
+          cli: "forge board read",
+          mcp: { exposure: "conditional", name: "board_read" },
         },
       ],
       evidence: { ...witness, supportLimitation: "Preview deployments only." },
@@ -149,7 +149,7 @@ test("renders product claims and status evidence from a valid registry", () => {
   );
   expect(markdown).toContain("CLI `forge review approve` · MCP human-only");
   expect(markdown).toContain(
-    "- `serve` / `serve.read` · CLI `forge serve read` · MCP conditional `serve_read`",
+    "- `board` / `board.read` · CLI `forge board read` · MCP conditional `board_read`",
   );
   expect(markdown).toContain("- Support limitation: Preview deployments only.");
   expect(markdown).toContain(
