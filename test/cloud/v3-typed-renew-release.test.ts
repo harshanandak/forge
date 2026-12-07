@@ -1,6 +1,7 @@
+import { timingSafeEqual } from "node:crypto";
 import { afterEach, beforeEach, expect, setSystemTime, test } from "bun:test";
-import { Project } from "../../cloud/src/project.ts";
 import { writableStore } from "../../cloud/src/store.ts";
+import { readV3Value } from "../../cloud/src/v3-store.ts";
 import { canonicalJson } from "../../src/core/config/pointer.ts";
 import { signRow } from "../../cloud/src/v3-seal.ts";
 import {
@@ -9,6 +10,11 @@ import {
   probe,
   recovered,
 } from "./v3-project.fixture.ts";
+
+if (!("timingSafeEqual" in crypto.subtle))
+  Object.defineProperty(crypto.subtle, "timingSafeEqual", {
+    value: timingSafeEqual,
+  });
 
 const timeout = 30_000;
 const time = Date.parse("2026-11-20T12:00:00.000Z");
@@ -78,8 +84,7 @@ const releaseBody = (requestId: string, input: object, generation = 1) => ({
 
 function leaseOf(f: Fixture) {
   const db = writableStore(f.storage);
-  const image = recovered(db, f.seal());
-  return image.entries.lease.get(subject);
+  return readV3Value(db, recovered(db, f.seal()), "lease", subject);
 }
 
 test(
@@ -125,7 +130,10 @@ test(
     const f = guardFixture(env);
     using _db = f.db;
     await createAndClaim(f);
-    const notHeld = await send(f, renewBody("renew-missing", { id: "forge-9" }));
+    const notHeld = await send(
+      f,
+      renewBody("renew-missing", { id: "forge-9" }),
+    );
     expect(notHeld).toMatchObject({ status: 404 });
     expect((notHeld.body as Json).error).toMatchObject({ code: "NOT_FOUND" });
     const foreign = await send(
@@ -225,9 +233,14 @@ test(
     expect(
       await send(f, renewBody("renew-cold", { id: "forge-1", ttlSeconds: 60 })),
     ).toMatchObject({ status: 200 });
-    expect(await send(f, releaseBody("release-cold", { id: "forge-1" }))).toMatchObject(
-      { status: 200 },
-    );
+    expect(
+      await send(f, releaseBody("release-cold", { id: "forge-1" })),
+    ).toMatchObject({ status: 200 });
+    for (let more = true; more;) {
+      const reply = await f.send(`${probe}/checkpoint`, {});
+      expect(reply.status).toBe(200);
+      more = (reply.body as { value: { more: boolean } }).value.more;
+    }
     f.restart();
     expect(leaseOf(f)?.releasedAt).toBeDefined();
     expect(
@@ -377,12 +390,64 @@ test(
 );
 
 test(
-  "v3 typed renew and release refuse unknown commands on v2 and stay off the v2 path",
+  "v2 typed renew and release still use the v2 writer when the selector is enabled",
   async () => {
     const f = guardFixture(env);
     using _db = f.db;
-    await createAndClaim(f);
-    expect(Project.admitLeaseRequest).toBeDefined();
+    f.restart(false);
+    expect(await f.send(probe, {})).toMatchObject({ status: 404 });
+    const device = await f.send("devices", { device: "laptop", ttlMs });
+    expect(device.status).toBe(200);
+    const { token } = (device.body as { value: { token: string } }).value;
+    const auth = { authorization: `Bearer ${token}` };
+    expect(
+      await f.send(
+        "command",
+        {
+          op: "issue.create",
+          requestId: "create",
+          input: { title: "Before" },
+          context: { actor },
+        },
+        auth,
+      ),
+    ).toMatchObject({ status: 200 });
+    expect(
+      await f.send(
+        "command",
+        {
+          op: "issue.claim",
+          requestId: "claim",
+          input: { id: "forge-1", ttlSeconds: 60 },
+          context: holder,
+        },
+        auth,
+      ),
+    ).toMatchObject({ status: 200, body: { result: { generation: 1 } } });
+    expect(
+      await f.send(
+        "command",
+        {
+          op: "issue.renew",
+          requestId: "renew",
+          input: { id: "forge-1", ttlSeconds: 60 },
+          context: { ...holder, leaseGeneration: 1 },
+        },
+        auth,
+      ),
+    ).toMatchObject({ status: 200, body: { result: { generation: 1 } } });
+    expect(
+      await f.send(
+        "command",
+        {
+          op: "issue.release",
+          requestId: "release",
+          input: { id: "forge-1" },
+          context: { ...holder, leaseGeneration: 1 },
+        },
+        auth,
+      ),
+    ).toMatchObject({ status: 200, body: { result: { id: "forge-1" } } });
   },
   timeout,
 );
