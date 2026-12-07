@@ -1,5 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
 import { afterEach, beforeEach, expect, setSystemTime, test } from "bun:test";
+import { signRow } from "../../cloud/src/v3-seal.ts";
+import { canonicalJson } from "../../src/core/config/pointer.ts";
 import { guardFixture, newKey, noWrites, probe } from "./v3-project.fixture.ts";
 
 if (!("timingSafeEqual" in crypto.subtle))
@@ -846,6 +848,201 @@ test(
       ok: true,
       value: { subject: "issue:cap-1", generation: 1 },
     });
+  },
+  timeout,
+);
+
+test(
+  "a token lease frame re-signed with an extra fingerprint key is unavailable after restart",
+  async () => {
+    const b = await open("v3");
+    using _db = b.f.db;
+    expect((await b.claim("issue:forged-extra")).status).toBe(200);
+    expect((await b.renew("issue:forged-extra", 1)).status).toBe(200);
+    const stored = b.f.db
+      .query<{ sequence: number; body: string }, []>(
+        "SELECT sequence, body FROM cloud_v3_commits ORDER BY sequence",
+      )
+      .all();
+    expect(stored).toHaveLength(2);
+    const sequence = stored[1]!.sequence;
+    const frame = JSON.parse(stored[1]!.body) as Record<string, unknown>;
+    const outcome = frame.outcome as Record<string, unknown>;
+    const fingerprint = JSON.parse(String(outcome.fingerprint)) as Record<
+      string,
+      unknown
+    >;
+    outcome.fingerprint = canonicalJson({ ...fingerprint, extra: 1 });
+    const nextBody = canonicalJson(frame);
+    const rootBody = b.f.db
+      .query<{ body: string }, []>("SELECT body FROM cloud_v3_root")
+      .get()!.body;
+    const incarnation = (JSON.parse(rootBody) as { incarnation: string })
+      .incarnation;
+    b.f.db.run("UPDATE cloud_v3_commits SET body=?, mac=? WHERE sequence=?", [
+      nextBody,
+      signRow(b.f.seal(), incarnation, sequence, nextBody),
+      sequence,
+    ]);
+    b.restart();
+    const read = await b.holder("issue:forged-extra");
+    expect([read.status, codeOf(read)]).toEqual([503, "UNAVAILABLE"]);
+  },
+  timeout,
+);
+
+test(
+  "a token lease frame re-signed with a changed scope is unavailable after restart",
+  async () => {
+    const b = await open("v3");
+    using _db = b.f.db;
+    expect((await b.claim("issue:forged-scope")).status).toBe(200);
+    expect((await b.renew("issue:forged-scope", 1)).status).toBe(200);
+    const stored = b.f.db
+      .query<{ sequence: number; body: string }, []>(
+        "SELECT sequence, body FROM cloud_v3_commits ORDER BY sequence",
+      )
+      .all();
+    expect(stored).toHaveLength(2);
+    const sequence = stored[1]!.sequence;
+    const frame = JSON.parse(stored[1]!.body) as Record<string, unknown>;
+    const outcome = frame.outcome as Record<string, unknown>;
+    const fingerprint = JSON.parse(String(outcome.fingerprint)) as Record<
+      string,
+      unknown
+    >;
+    const scope = fingerprint.scope as Record<string, unknown>;
+    outcome.fingerprint = canonicalJson({
+      ...fingerprint,
+      scope: { ...scope, principal: `sha256:${"1".repeat(64)}` },
+    });
+    const nextBody = canonicalJson(frame);
+    const rootBody = b.f.db
+      .query<{ body: string }, []>("SELECT body FROM cloud_v3_root")
+      .get()!.body;
+    const incarnation = (JSON.parse(rootBody) as { incarnation: string })
+      .incarnation;
+    b.f.db.run("UPDATE cloud_v3_commits SET body=?, mac=? WHERE sequence=?", [
+      nextBody,
+      signRow(b.f.seal(), incarnation, sequence, nextBody),
+      sequence,
+    ]);
+    b.restart();
+    const read = await b.holder("issue:forged-scope");
+    expect([read.status, codeOf(read)]).toEqual([503, "UNAVAILABLE"]);
+  },
+  timeout,
+);
+
+test(
+  "a token lease frame re-signed with a changed subject is unavailable after restart",
+  async () => {
+    const b = await open("v3");
+    using _db = b.f.db;
+    expect((await b.claim("issue:forged-subject")).status).toBe(200);
+    expect((await b.renew("issue:forged-subject", 1)).status).toBe(200);
+    const stored = b.f.db
+      .query<{ sequence: number; body: string }, []>(
+        "SELECT sequence, body FROM cloud_v3_commits ORDER BY sequence",
+      )
+      .all();
+    expect(stored).toHaveLength(2);
+    const sequence = stored[1]!.sequence;
+    const frame = JSON.parse(stored[1]!.body) as Record<string, unknown>;
+    const outcome = frame.outcome as Record<string, unknown>;
+    const fingerprint = JSON.parse(String(outcome.fingerprint)) as Record<
+      string,
+      unknown
+    >;
+    outcome.fingerprint = canonicalJson({
+      ...fingerprint,
+      subject: "issue:forged-other",
+    });
+    const nextBody = canonicalJson(frame);
+    const rootBody = b.f.db
+      .query<{ body: string }, []>("SELECT body FROM cloud_v3_root")
+      .get()!.body;
+    const incarnation = (JSON.parse(rootBody) as { incarnation: string })
+      .incarnation;
+    b.f.db.run("UPDATE cloud_v3_commits SET body=?, mac=? WHERE sequence=?", [
+      nextBody,
+      signRow(b.f.seal(), incarnation, sequence, nextBody),
+      sequence,
+    ]);
+    b.restart();
+    const read = await b.holder("issue:forged-subject");
+    expect([read.status, codeOf(read)]).toEqual([503, "UNAVAILABLE"]);
+  },
+  timeout,
+);
+
+test(
+  "typed claim and raw renew share the lease with v2 semantics",
+  async () => {
+    const { v2, v3 } = await both();
+    using _a = v2.f.db;
+    using _b = v3.f.db;
+    for (const b of [v2, v3]) {
+      const created = await b.f.send(
+        "command",
+        {
+          op: "issue.create",
+          requestId: "mix-create-1",
+          input: { title: "Mix one" },
+          context: { actor },
+        },
+        bearer(b.token),
+      );
+      expect(created.status).toBe(200);
+      const typed = await b.f.send(
+        "command",
+        {
+          op: "issue.claim",
+          requestId: "mix-claim-1",
+          input: { id: "forge-1", ttlSeconds: 60 },
+          context: { actor, session: { id: "fixture" } },
+        },
+        bearer(b.token),
+      );
+      expect(typed.status).toBe(200);
+      const renewed = await b.renew("issue:work-1", 1);
+      expect(renewed.status).toBe(200);
+      expect(
+        (renewed.body as { value: { generation: number } }).value.generation,
+      ).toBe(1);
+    }
+    expect(await v3.holder("issue:work-1")).toEqual(
+      await v2.holder("issue:work-1"),
+    );
+    for (const b of [v2, v3]) {
+      const created = await b.f.send(
+        "command",
+        {
+          op: "issue.create",
+          requestId: "mix-create-2",
+          input: { title: "Mix two" },
+          context: { actor },
+        },
+        bearer(b.token),
+      );
+      expect(created.status).toBe(200);
+      expect((await b.claim("issue:work-2")).status).toBe(200);
+      const other = await issue(b.f, "laptop", "second");
+      const typed = await b.f.send(
+        "command",
+        {
+          op: "issue.claim",
+          requestId: "mix-claim-2",
+          input: { id: "forge-2", ttlSeconds: 60 },
+          context: { actor, session: { id: "second" } },
+        },
+        bearer(other),
+      );
+      expect([typed.status, codeOf(typed)]).toEqual([409, "LEASE_HELD"]);
+    }
+    expect(await v3.holder("issue:work-2")).toEqual(
+      await v2.holder("issue:work-2"),
+    );
   },
   timeout,
 );

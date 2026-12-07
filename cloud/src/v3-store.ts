@@ -26,6 +26,7 @@ import {
   type ReceiptScope,
   receiptScope,
   scopeRequestId,
+  versioned,
 } from "./issue-request-id.ts";
 import {
   type LeaseCommand,
@@ -1854,25 +1855,14 @@ function verifyLeaseFrame(
   } catch {
     throw unavailable();
   }
+  const scope = {
+    version: outcome.scope.version,
+    principal: outcome.scope.principal,
+  };
+  if (!versioned({ scope })) throw unavailable();
+  if (leaseFingerprint({ ...command, scope }) !== outcome.fingerprint)
+    throw unavailable();
   if (
-    ((): boolean => {
-      if (leaseFingerprint(command) === outcome.fingerprint) return true;
-      if (!isObject(input) || !isObject(input.scope)) return false;
-      const stored = input as Record<string, unknown>;
-      const scope = stored.scope as Record<string, unknown>;
-      if (
-        canonicalJson({ family: "lease", ...scope }) !==
-        canonicalJson(outcome.scope)
-      )
-        return false;
-      return (
-        stored.route === command.route &&
-        stored.subject === command.subject &&
-        canonicalJson(stored.holder) === canonicalJson(command.holder) &&
-        (stored.generation ?? null) === (command.generation ?? null) &&
-        (stored.ttlMs ?? null) === (command.ttlMs ?? null)
-      );
-    })() === false ||
     (readV3Value(db, image, "outcome", outcome.id, pages)?.outcome.retryUntil ??
       0) > time
   )
