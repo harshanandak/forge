@@ -237,26 +237,6 @@ test("main jobs are selected on a ready PR only by label", () => {
   );
 }, 1_000);
 
-function assertScriptPathsSelected(
-  scripts: Record<string, string>,
-  tracked: ReadonlySet<string>,
-  selected: ReadonlySet<string>,
-): void {
-  const pathPattern =
-    /(?<![\w./@*?{}\\-])(?:\.\/)?(?:[\w.-]+\/)*[\w.][\w.-]*\.(?:m?ts|[cm]?js|json|toml)(?![\w./@*?{}\\-])/g;
-  const uncovered: string[] = [];
-  for (const [name, command] of Object.entries(scripts)) {
-    for (const [reference] of command.matchAll(pathPattern)) {
-      const path = posix.normalize(reference);
-      if (!tracked.has(path))
-        uncovered.push(`scripts.${name}: ${path} is untracked`);
-      else if (!selected.has(path))
-        uncovered.push(`scripts.${name}: ${path} is outside the selector`);
-    }
-  }
-  assert.equal(uncovered.length, 0, uncovered.join("\n"));
-}
-
 test("main jobs run on push and schedule without a label", () => {
   assert.match(
     jobs.changes?.outputs?.main_jobs ?? "",
@@ -267,19 +247,6 @@ test("main jobs run on push and schedule without a label", () => {
     /github\.event_name == 'schedule'/,
   );
 }, 1_000);
-
-test("script path coverage rejects an uncovered path and an untracked quoted import", () => {
-  const scripts = {
-    build: "npm --silent run x",
-    x: "bun scripts/new-build.ts",
-    inline: `bun -e 'await import("./tools/missing.mjs")'`,
-  };
-  const tracked = new Set(["scripts/new-build.ts"]);
-  assert.throws(
-    () => assertScriptPathsSelected(scripts, tracked, new Set()),
-    /scripts\.x: scripts\/new-build\.ts is outside the selector\nscripts\.inline: tools\/missing\.mjs is untracked/,
-  );
-});
 
 test("an unlabeled PR never selects main jobs while a labelled PR always does", () => {
   const run = select?.run;
