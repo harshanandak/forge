@@ -288,10 +288,29 @@ async function open<T>(
  * instance is pointed at a copy of the shipped block with a stub entry; listing never runs it.
  * The installed-package journey is packed.integration.test.ts.
  */
+async function withDelivery(
+  run: (
+    root: string,
+    call: Call,
+    lint: (text: string) => readonly string[],
+  ) => Promise<void>,
+): Promise<void> {
+  const root = mkdtempSync(join(tmpdir(), "forge-delivery-"));
+  try {
+    cpSync(seed as string, root, { recursive: true, filter: seedFilter });
+    await open(root, (call, assembly) =>
+      run(root, call, (text) =>
+        lintSkill(text, assembly.catalog.list(), undefined, 4096),
+      ),
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
 let seed: string | undefined;
 
-beforeAll(async () => {
-  const built = mkdtempSync(join(tmpdir(), "forge-delivery-seed-"));
+async function buildSeed(built: string): Promise<void> {
   writeFileSync(
     join(built, "package.json"),
     JSON.stringify({ name: "p", scripts: { test: "node test.js" } }),
@@ -326,8 +345,17 @@ beforeAll(async () => {
     }
   });
   rmSync(join(built, "device"), { recursive: true, force: true });
-  rmSync(join(built, ".forge/authority.lock"), { force: true });
-  rmSync(join(built, "trust.sqlite.lock"), { force: true });
+  rmSync(join(built, ".forge", "authority.lock"), { force: true });
+}
+
+beforeAll(async () => {
+  const built = mkdtempSync(join(tmpdir(), "forge-delivery-seed-"));
+  try {
+    await buildSeed(built);
+  } catch (error) {
+    rmSync(built, { recursive: true, force: true });
+    throw error;
+  }
   seed = built;
 });
 
@@ -340,32 +368,10 @@ function seedFilter(src: string): boolean {
   if (src.endsWith(`${sep}device`) || src.includes(`${sep}device${sep}`))
     return false;
   return !(
-    src.endsWith(".forge/authority.lock") ||
-    src.endsWith("trust.sqlite.lock") ||
     src.endsWith(".sqlite") ||
     src.endsWith(".sqlite-journal") ||
     src.endsWith(".sqlite-wal")
   );
-}
-
-async function withDelivery(
-  run: (
-    root: string,
-    call: Call,
-    lint: (text: string) => readonly string[],
-  ) => Promise<void>,
-): Promise<void> {
-  const root = mkdtempSync(join(tmpdir(), "forge-delivery-"));
-  try {
-    cpSync(seed as string, root, { recursive: true, filter: seedFilter });
-    await open(root, (call, assembly) =>
-      run(root, call, (text) =>
-        lintSkill(text, assembly.catalog.list(), undefined, 4096),
-      ),
-    );
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
 }
 
 test("delivery sync replaces loop with forge-loop and forge-intake", async () => {
