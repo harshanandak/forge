@@ -238,7 +238,7 @@ writeFileSync(pidPending,String(process.pid));
 renameSync(pidPending,pidFile);
 if(mode==='capacity'||mode==='limit')console.log('session id: fake-session');else console.log(JSON.stringify({type:'thread.started',thread_id:'fake-session'}));
 if(mode==='limit'||(mode==='capacity'&&count===0)){console.log('Selected model is at capacity');process.exit(1)}
-if(mode==='auto-slow')await new Promise(ready=>{if(existsSync(join(root,'finish')))return ready();const watcher=watch(root,(_event,name)=>{if(name==='finish'){watcher.close();ready();}});});
+if(mode==='auto-slow')await new Promise(ready=>{const watcher=watch(root,(_event,name)=>{if(name==='finish'){watcher.close();ready();}});if(existsSync(join(root,'finish'))){watcher.close();ready();}});
 if(mode==='auto-hold'&&args[args.indexOf('-m')+1]==='tester')await new Promise(()=>setInterval(()=>{},1000));
 const flag=args.findIndex(a=>a==='--output-last-message'||a==='-o');if(flag<0)process.exit(8);
 if(mode.startsWith('auto')){
@@ -259,7 +259,7 @@ if(mode.startsWith('auto')){
 }
 if(mode==='no-reply')process.exit(0);
 writeFileSync(args[flag+1],mode==='empty'?'':'Fixture final reply.');
-if(mode==='hold'){if(existsSync(join(root,'finish')))process.exit(0);watch(root,(_event,name)=>{if(name==='finish')process.exit(0)});}
+if(mode==='hold'){watch(root,(_event,name)=>{if(name==='finish')process.exit(0)});if(existsSync(join(root,'finish')))process.exit(0);}
 else if(mode==='hang'){setInterval(()=>{},1000)}else process.exit(mode==='timeout'?124:mode==='fail'?1:0);`,
   );
   writeFileSync(join(root, "mode"), "ok");
@@ -832,6 +832,8 @@ test("concurrent builders are refused until the active lane run finishes", async
       "first builder attempt",
       () => f.attempts().length === 1,
       [f.root],
+      undefined,
+      10_000,
     );
     const runs = join(f.main, ".git", "forge-lane-runs", "one");
     const started = JSON.parse(
@@ -888,7 +890,7 @@ async function waitForProcess(
     if (watchers.length === 0 && !signal) return;
     try {
       if (settled()) return;
-      const timeout = AbortSignal.timeout(deadline - Date.now());
+      const timeout = AbortSignal.timeout(Math.max(0, deadline - Date.now()));
       const wakes = watchers.map((watcher) =>
         once(watcher, "change", { signal: timeout }).then(
           () => true,
@@ -1944,7 +1946,7 @@ for (const detect of ["list", "auto", "run"])
           readFileSync(join(record, "..", "log.txt"), "utf8").includes(
             "fake-session",
           ),
-        [f.runs],
+        [dirname(record)],
       );
       const lock = join(f.main, ".git", "forge-lane-one.lock");
       const child = Number(readdirSync(lock)[0]!.split("-").at(-1));
@@ -3356,7 +3358,7 @@ test("detach reports a configured readiness stall and leaves the child alive", a
   );
   writeFileSync(
     forge,
-    `import {existsSync,watch,writeFileSync} from 'node:fs';writeFileSync(${JSON.stringify(join(f.root, "startup-pid"))},String(process.pid));writeFileSync(${JSON.stringify(marker)},'started');await new Promise(stall=>{if(existsSync(${JSON.stringify(finish)}))return stall();const watcher=watch(${JSON.stringify(f.root)},(_event,name)=>{if(name==="finish-startup"){watcher.close();stall();}});});${readFileSync(forge, "utf8")}`,
+    `import {existsSync,watch,writeFileSync} from 'node:fs';writeFileSync(${JSON.stringify(join(f.root, "startup-pid"))},String(process.pid));writeFileSync(${JSON.stringify(marker)},'started');await new Promise(stall=>{const watcher=watch(${JSON.stringify(f.root)},(_event,name)=>{if(name==="finish-startup"){watcher.close();stall();}});if(existsSync(${JSON.stringify(finish)})){watcher.close();stall();}});${readFileSync(forge, "utf8")}`,
   );
   writeFileSync(
     probe.helper,
