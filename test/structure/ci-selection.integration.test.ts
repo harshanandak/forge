@@ -1,7 +1,7 @@
-import { expect, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { classifyChangeManifest } from "../../tools/ci/change-scope.ts";
@@ -42,18 +42,31 @@ const fallbackTests = [
   nonConsumer,
 ].sort();
 
+let seededRepo: { cwd: string; ancestor: string } | undefined;
+
+afterAll(() => {
+  if (seededRepo) rmSync(seededRepo.cwd, { recursive: true, force: true });
+});
+
+function baseRepo() {
+  if (!seededRepo) seededRepo = seedRepo();
+  return seededRepo;
+}
+
 async function withRepo(
   run: (repo: ReturnType<typeof fixture>) => Promise<void> | void,
 ) {
+  const base = baseRepo();
   const cwd = mkdtempSync(join(tmpdir(), "forge-ci-selection-"));
   try {
-    await run(fixture(cwd));
+    cpSync(base.cwd, cwd, { recursive: true });
+    await run(fixture(cwd, base.ancestor));
   } finally {
     rmSync(cwd, { recursive: true, force: true });
   }
 }
 
-function fixture(cwd: string) {
+function repoTools(cwd: string) {
   const git = (...args: string[]) =>
     execFileSync("git", args, {
       cwd,
@@ -70,6 +83,12 @@ function fixture(cwd: string) {
     git("commit", "-qm", label);
     return git("rev-parse", "HEAD");
   };
+  return { git, write, commit };
+}
+
+function seedRepo() {
+  const cwd = mkdtempSync(join(tmpdir(), "forge-ci-selection-seed-"));
+  const { git, write, commit } = repoTools(cwd);
   git("init", "-qb", "base");
   git("config", "user.name", "Selection Fixture");
   git("config", "user.email", "selection@example.invalid");
@@ -89,7 +108,11 @@ function fixture(cwd: string) {
       'test("memory observes the tested work value", () => expect(value).toBe(2), 1000);',
     ].join("\n"),
   );
-  const ancestor = commit("seed selection tree");
+  return { cwd, ancestor: commit("seed selection tree") };
+}
+
+function fixture(cwd: string, ancestor: string) {
+  const { git, write, commit } = repoTools(cwd);
   const manifest = (baseSha: string, headSha: string, testedSha = headSha) => {
     const input = {
       event: "pull_request",
