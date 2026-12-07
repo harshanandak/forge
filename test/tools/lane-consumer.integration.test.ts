@@ -28,7 +28,7 @@ import { bindingFor } from "../assembly/cloud-fixture.ts";
 import {
   expectedContext,
   inspectFixture,
-  quietSeededCliFixture,
+  seededCliFixture,
 } from "./lane-step-fixture.ts";
 
 setDefaultTimeout(30_000);
@@ -54,19 +54,19 @@ const refused = (field: string, code: string): InspectRefusal => ({
 
 async function withLane(
   use: (
-    f: Awaited<ReturnType<typeof quietSeededCliFixture>>,
+    f: Awaited<ReturnType<typeof seededCliFixture>>,
     root: string,
   ) => Promise<void>,
 ) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "forge-consumer-")));
   try {
-    await use(await quietSeededCliFixture(root, (config) => config), root);
+    await use(await seededCliFixture(root, (config) => config), root);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
 }
 
-async function inspected(f: Awaited<ReturnType<typeof quietSeededCliFixture>>) {
+async function inspected(f: Awaited<ReturnType<typeof seededCliFixture>>) {
   const result = await f.run(f.request);
   expect(result.exitCode, result.stderr).toBe(0);
   const context = expectedContext(f.request);
@@ -85,7 +85,7 @@ function legacyPolicy(repo: string) {
 }
 
 async function legacyDispatch(
-  f: Awaited<ReturnType<typeof quietSeededCliFixture>>,
+  f: Awaited<ReturnType<typeof seededCliFixture>>,
   root: string,
   marker: string,
 ) {

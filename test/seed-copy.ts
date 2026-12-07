@@ -1,25 +1,20 @@
-import { cpSync, mkdtempSync, readdirSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { cpSync, readdirSync } from "node:fs";
+import { join, relative, sep } from "node:path";
 
-function excluded(source: string): boolean {
-  if (source.endsWith(".forge/authority.lock")) return true;
-  if (source.includes("/device/") || source.endsWith("/device")) return true;
-  const base = source.split("/").pop() ?? source;
-  if (base.includes(".sqlite")) return true;
-  return false;
+function excluded(seedRoot: string, source: string): boolean {
+  const parts = relative(seedRoot, source).split(sep);
+  if (parts.join("/") === ".forge/authority.lock") return true;
+  if (parts.includes("device")) return true;
+  return (parts.at(-1) ?? "").includes(".sqlite");
 }
 
-export function copySeededRoot(seedRoot: string, prefix: string): string {
-  const dest = mkdtempSync(join(tmpdir(), prefix));
+export function copySeededRoot(seedRoot: string, dest: string): void {
   for (const entry of readdirSync(seedRoot)) {
     const from = join(seedRoot, entry);
-    const to = join(dest, entry);
-    if (excluded(from)) continue;
-    cpSync(from, to, {
+    if (excluded(seedRoot, from)) continue;
+    cpSync(from, join(dest, entry), {
       recursive: true,
-      filter: (source) => !excluded(source),
+      filter: (source) => !excluded(seedRoot, source),
     });
   }
-  return dest;
 }

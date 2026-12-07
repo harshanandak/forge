@@ -2,7 +2,6 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
-  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -150,16 +149,6 @@ function fixture(
       ),
     );
     env.FORGE_DEVICE_ROOT = join(sandbox, "device");
-    mkdirSync(join(sandbox, "device"), { recursive: true });
-    const copied = copySeededRoot(seedProject, "forge-agent-skills-seed-");
-    cpSync(copied, root, { recursive: true });
-    rmSync(copied, { recursive: true, force: true });
-    expect(readFileSync(join(root, ".forge/config.yaml"), "utf8")).toContain(
-      "forge.config/1",
-    );
-    expect(readFileSync(join(root, "package.json"), "utf8")).toContain(
-      "skills-fixture",
-    );
     const cli = (args: string[], bin = branchBin, session?: string) =>
       spawnSync(Bun.which("node")!, [bin, ...args], {
         cwd: root,
@@ -169,6 +158,7 @@ function fixture(
         timeout: 45_000,
       });
     try {
+      seedInto(sandbox, root);
       run(root, cli);
     } finally {
       rmSync(sandbox, { recursive: true, force: true });
@@ -324,6 +314,30 @@ async function runLocal(
     await assembly.close();
   }
 }
+function seedInto(sandbox: string, root: string) {
+  mkdirSync(join(sandbox, "device"));
+  mkdirSync(root);
+  copySeededRoot(seedProject!, root);
+  expect(readFileSync(join(root, ".forge/config.yaml"), "utf8")).toContain(
+    "forge.config/1",
+  );
+  expect(readFileSync(join(root, "package.json"), "utf8")).toContain(
+    "skills-fixture",
+  );
+}
+function spawnedSync(
+  root: string,
+  baseEnv: Record<string, string | undefined>,
+  args: string[] = [],
+) {
+  return spawnSync(Bun.which("node")!, [branchBin, "skills", "sync", ...args], {
+    cwd: root,
+    env: baseEnv,
+    encoding: "utf8",
+    windowsHide: true,
+    timeout: 45_000,
+  });
+}
 function seededEnv(root: string) {
   const deviceRoot = join(root, "..", "device");
   const baseEnv: Record<string, string | undefined> = Object.fromEntries(
@@ -345,18 +359,9 @@ async function withSeededProject(
 ) {
   const sandbox = mkdtempSync(join(tmpdir(), "forge-agent-skills-"));
   const root = join(sandbox, "project");
-  mkdirSync(join(sandbox, "device"), { recursive: true });
-  const copied = copySeededRoot(seedProject!, "forge-agent-skills-seed-");
-  cpSync(copied, root, { recursive: true });
-  rmSync(copied, { recursive: true, force: true });
-  expect(readFileSync(join(root, ".forge/config.yaml"), "utf8")).toContain(
-    "forge.config/1",
-  );
-  expect(readFileSync(join(root, "package.json"), "utf8")).toContain(
-    "skills-fixture",
-  );
   const { deviceRoot, baseEnv } = seededEnv(root);
   try {
+    seedInto(sandbox, root);
     await use(root, deviceRoot, baseEnv);
   } finally {
     rmSync(sandbox, { recursive: true, force: true });
@@ -563,6 +568,19 @@ test("built sync manages marked skills and companions in both adapter directorie
       result: { skipped: [".claude/skills/forge-loop/SKILL.md"] },
       warnings: [{ code: "SKILLS_SKIPPED" }],
     });
+    const spawnedCheck = spawnedSync(root, baseEnv, ["--check"]);
+    expect(spawnedCheck.status, spawnedCheck.stdout).toBe(1);
+    expect(spawnedCheck.stdout).toContain(
+      ".agents/skills/forge-intake/SKILL.md",
+    );
+    expect(JSON.parse(spawnedCheck.stdout)).toMatchObject({
+      result: { skipped: [".claude/skills/forge-loop/SKILL.md"] },
+      warnings: [{ code: "SKILLS_SKIPPED" }],
+    });
+    const spawned = spawnedSync(root, baseEnv);
+    expect(spawned.status, spawned.stdout).toBe(0);
+    expect(readFileSync(edited, "utf8")).not.toContain("\nedit");
+    expect(readFileSync(join(unmarked, "SKILL.md"), "utf8")).toBe("# mine\n");
   });
 }, 180_000);
 
@@ -623,6 +641,8 @@ test("built sync rejects adapter escapes without mutating the outside directory"
       );
       setAdapters([{ id: "bad", detect: [], skills: "escape/skills" }]);
       expect((await local(["skills", "sync"])).status).toBe(6);
+      const spawned = spawnedSync(root, baseEnv);
+      expect(spawned.status, spawned.stdout).toBe(6);
       expect(readdirSync(outside)).toEqual(["NOTES.md"]);
       expect(readFileSync(join(outside, "NOTES.md"), "utf8")).toBe(
         "untouched\n",
