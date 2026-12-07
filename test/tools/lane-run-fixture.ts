@@ -155,6 +155,7 @@ export function laneRunFixtures() {
         throw new AggregateError(
           [failure, cleanup],
           "fake claude build failed and its directory could not be removed",
+          { cause: cleanup },
         );
       }
       throw failure;
