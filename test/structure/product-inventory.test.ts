@@ -90,7 +90,7 @@ for (const { name, select, replace, findings } of fixture.cases) {
     const supplied = select.map((index) => {
       const { index: _, ...changes } =
         replace?.find((change) => change.index === index) ?? {};
-      return { ...operations[index]!, ...changes } as ProductOperation;
+      return { ...operations[index]!, ...changes };
     });
     expect(reconcile(operations, supplied)).toEqual(findings);
   }, 5_000);
