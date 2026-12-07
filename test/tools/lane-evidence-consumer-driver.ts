@@ -11,53 +11,28 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { LeaseRecord } from "../../src/generated/types.ts";
-import {
-  laneCli,
-  laneCommands,
-  laneGit,
-} from "../blocks/l7-work/lane-repository-fixture.ts";
-import { openEvidenceStore } from "../blocks/work/lane-evidence-fixture.ts";
-import { gitFixtureDirectory } from "../fixtures/git-resolution.ts";
-import {
-  copyLaneFixtureTree,
-  emptyLaneFixtureDirectory,
-} from "./lane-fixture-copy.ts";
+import { laneCli, laneGit } from "../blocks/l7-work/lane-repository-fixture.ts";
 import {
   cliFixture,
-  cliFixtureSeed,
   expectedContext,
   prepareLaneStepRepository,
   readFixtureLane,
-  restoredCliFixture,
   seededCliFixture,
 } from "./lane-step-fixture.ts";
 
 export const pr = "https://github.com/example/project/pull/7";
 const preload = new URL("./lane-evidence-consumer-fixture.ts", import.meta.url);
 
-type FixtureTemplate = {
-  files: string;
-  seed: ReturnType<typeof cliFixtureSeed>;
-};
-
 export function evidenceConsumerFixture() {
-  const roots = new Set<string>();
+  const roots: string[] = [];
   const repositoryTemplates = new Map<string, string>();
-  const fixtureTemplates = new Map<string, FixtureTemplate>();
   let templatesRoot: string | undefined;
-  const defaultRoot = () =>
-    realpathSync(mkdtempSync(join(tmpdir(), "forge-ci-observe-")));
-  const homeRoot = () => gitFixtureDirectory("forge-ci-observe-home-");
   function cleanTests() {
-    for (const root of roots) rmSync(root, { recursive: true, force: true });
-    roots.clear();
+    for (const root of roots.splice(0))
+      rmSync(root, { recursive: true, force: true });
   }
   function cleanTemplates() {
     if (templatesRoot) rmSync(templatesRoot, { recursive: true, force: true });
-  }
-  function templates() {
-    templatesRoot ??= mkdtempSync(join(tmpdir(), "forge-evidence-templates-"));
-    return templatesRoot;
   }
 
   function copyPreparedRepository(
@@ -66,7 +41,10 @@ export function evidenceConsumerFixture() {
     return (root, brief, configure) => {
       let template = repositoryTemplates.get(key);
       if (!template) {
-        template = mkdtempSync(join(templates(), "repo-"));
+        templatesRoot ??= mkdtempSync(
+          join(tmpdir(), "forge-evidence-templates-"),
+        );
+        template = mkdtempSync(join(templatesRoot, "repo-"));
         prepareLaneStepRepository(template, brief, configure);
         repositoryTemplates.set(key, template);
       }
@@ -79,56 +57,24 @@ export function evidenceConsumerFixture() {
     };
   }
 
-  function capture(root: string, cli: ReturnType<typeof cliFixture>) {
-    const container = mkdtempSync(join(templates(), "fixture-"));
-    const files = join(container, "files");
-    cpSync(root, files, { recursive: true });
-    return { files, seed: cliFixtureSeed(root, cli) };
-  }
-
-  function restore(template: FixtureTemplate, root: string) {
-    copyLaneFixtureTree(template.files, root);
-    return restoredCliFixture(root, template.seed);
-  }
-
-  function setup(budgets?: object, root = defaultRoot(), gate = false) {
-    roots.add(root);
-    const repositoryKey = JSON.stringify({ gate, budgets });
-    const key = JSON.stringify({ gate, budgets, seeded: false });
-    let template = fixtureTemplates.get(key);
-    let cli: ReturnType<typeof cliFixture>;
-    if (template) cli = restore(template, root);
-    else {
-      emptyLaneFixtureDirectory(root);
-      cli = cliFixture(
-        root,
-        configureConsumer(budgets, gate),
-        copyPreparedRepository(repositoryKey),
-      );
-      template = capture(root, cli);
-      fixtureTemplates.set(key, template);
-    }
+  function setup(
+    budgets?: object,
+    root = realpathSync(mkdtempSync(join(tmpdir(), "forge-ci-observe-"))),
+    gate = false,
+  ) {
+    roots.push(root);
+    const cli = cliFixture(
+      root,
+      configureConsumer(budgets, gate),
+      copyPreparedRepository(JSON.stringify({ gate, budgets })),
+    );
     return consumer(root, cli, gate);
   }
 
   async function setupSeeded(budgets: object) {
-    const root = defaultRoot();
-    roots.add(root);
-    const repositoryKey = JSON.stringify({ gate: false, budgets });
-    const key = JSON.stringify({ budgets, seeded: true });
-    let template = fixtureTemplates.get(key);
-    let cli: ReturnType<typeof cliFixture>;
-    if (template) cli = restore(template, root);
-    else {
-      emptyLaneFixtureDirectory(root);
-      cli = await seededCliFixture(
-        root,
-        configureConsumer(budgets, false),
-        copyPreparedRepository(repositoryKey),
-      );
-      template = capture(root, cli);
-      fixtureTemplates.set(key, template);
-    }
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "forge-ci-observe-")));
+    roots.push(root);
+    const cli = await seededCliFixture(root, configureConsumer(budgets, false));
     return consumer(root, cli, false);
   }
 
@@ -166,56 +112,43 @@ export function evidenceConsumerFixture() {
     );
     const context = expectedContext(cli.request);
     let pinnedGeneration = cli.generation;
-    const show = async () => {
-      const db = await openEvidenceStore(cli.repo, ".forge/state.sqlite", true);
-      try {
-        const suffix = issue.split("-").at(-1);
-        const lease = db.owner.lease("forge/work", `issue:work-${suffix}`);
-        if (lease) pinnedGeneration = lease.generation;
-        return {
-          lease,
-          evidence: db.owner.get("forge/work", `lane-evidence:work-${suffix}`),
-        };
-      } finally {
-        await db.close();
-      }
+    const show = () => {
+      const lane = cli.forge(["lane", "show", issue]);
+      const lease = lane.lease as LeaseRecord | undefined;
+      if (lease) pinnedGeneration = lease.generation;
+      return lane;
     };
-    const generation = async () =>
-      ((await show()).lease as LeaseRecord).generation;
+    const generation = () => (show().lease as LeaseRecord).generation;
     const { issue: id, ...binding } = context;
-    const seed = async (kind: string, result?: string, head = context.head) => {
-      const commands = await laneCommands(root, cli.repo, "lane-step-fixture");
-      try {
-        const evidence = (changes: object) =>
-          commands.good(
-            "lane.evidence",
-            {
-              ...binding,
-              id,
-              pr,
-              generation: pinnedGeneration,
-              ...changes,
-            },
-            "lane-step-builder",
-          );
-        const reserve = await evidence({
+    const evidence = (changes: object) =>
+      cli.forge([
+        "lane",
+        "evidence",
+        "--input",
+        JSON.stringify({
+          ...binding,
+          id,
+          pr,
+          generation: pinnedGeneration,
+          ...changes,
+        }),
+      ]);
+    const seed = (kind: string, result?: string, head = context.head) => {
+      const reserve = evidence({
+        kind,
+        head,
+        transition: "reserve",
+        expectRevision: 0,
+      });
+      if (result)
+        evidence({
           kind,
           head,
-          transition: "reserve",
-          expectRevision: 0,
+          result,
+          transition: "settle",
+          reservation: 1,
+          expectRevision: reserve.revision,
         });
-        if (result)
-          await evidence({
-            kind,
-            head,
-            result,
-            transition: "settle",
-            reservation: 1,
-            expectRevision: reserve.revision,
-          });
-      } finally {
-        await commands.dispose();
-      }
     };
     async function run(
       fault = "",
@@ -285,7 +218,7 @@ export function evidenceConsumerFixture() {
     return { cli, context, show, read, generation, seed, run, receipt };
   }
 
-  return { setup, setupSeeded, homeRoot, cleanTests, cleanTemplates };
+  return { setup, setupSeeded, cleanTests, cleanTemplates };
 }
 
 type Setup = ReturnType<typeof evidenceConsumerFixture>["setup"];

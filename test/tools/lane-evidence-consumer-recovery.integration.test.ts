@@ -1,8 +1,14 @@
 import { afterAll, afterEach, expect, setDefaultTimeout, test } from "bun:test";
-import { join } from "node:path";
+import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { delimiter, dirname, join } from "node:path";
+import { createProcessPort } from "../../src/adapters/process/index.ts";
+import { resolveOutside } from "../../src/assembly/providers.ts";
 import type { LeaseRecord } from "../../src/generated/types.ts";
+import { laneGit } from "../blocks/l7-work/lane-repository-fixture.ts";
+import { gitFixtureDirectory } from "../fixtures/git-resolution.ts";
 import {
   evidenceConsumerFixture,
+  pr,
   refused,
   writes,
 } from "./lane-evidence-consumer-driver.ts";
@@ -18,7 +24,7 @@ test("ci-observe reconciles an INTERNAL response after reserve committed", async
   refused(out, "reserve", "INTERNAL", "reconcile-pending");
   expect(out.data("committed")).toEqual([1]);
   expect(out.data("pr.state")).toEqual([]);
-  expect((await f.show()).evidence).toMatchObject({
+  expect(f.show().evidence).toMatchObject({
     revision: 1,
     value: { phase: "reserved", actions: 1 },
   });
@@ -26,7 +32,7 @@ test("ci-observe reconciles an INTERNAL response after reserve committed", async
 
 test("ci-observe settles a lease claimed by the same MCP session", async () => {
   const f = setup();
-  const { holder } = (await f.show()).lease as LeaseRecord;
+  const { holder } = f.show().lease as LeaseRecord;
   f.cli.forge(["issue", "release", f.context.issue]);
   const { createAssembly, localContext } = await import("#built-assembly");
   const { dispatch } = await import("#built-dispatch");
@@ -51,12 +57,12 @@ test("ci-observe settles a lease claimed by the same MCP session", async () => {
   } finally {
     await assembly.close();
   }
-  expect((await f.show()).lease).toMatchObject({
+  expect(f.show().lease).toMatchObject({
     holder: { actor, session: holder.session },
   });
   const out = await f.run();
   expect(out.result.status).toBe("ci-observed");
-  expect((await f.show()).evidence).toMatchObject({
+  expect(f.show().evidence).toMatchObject({
     revision: 2,
     updatedBy: holder.actor,
     value: { phase: "settled", holder },
@@ -67,23 +73,23 @@ test.each(["same", "head", "kind", "generation"])(
   "ci-observe refuses pending evidence with %s binding",
   async (fault) => {
     const f = setup();
-    await f.seed(
+    f.seed(
       fault === "kind" ? "gate" : "ci-observe",
       undefined,
       fault === "head" ? "a".repeat(40) : f.context.head,
     );
-    const before = (await f.show()).evidence;
+    const before = f.show().evidence;
     if (fault === "generation") {
-      const generation = await f.generation();
+      const generation = f.generation();
       f.cli.forge(["issue", "release", f.context.issue]);
       f.cli.forge(["issue", "claim", f.context.issue]);
-      expect(await f.generation()).toBe(generation + 1);
+      expect(f.generation()).toBe(generation + 1);
     }
     const out = await f.run();
     refused(out, "authority", "INPUT_CONFLICT", "reconcile-pending");
     expect(writes(out)).toEqual([]);
     expect(out.data("pr.state")).toEqual([]);
-    expect((await f.show()).evidence).toEqual(before);
+    expect(f.show().evidence).toEqual(before);
   },
 );
 
@@ -106,7 +112,7 @@ test.each([
     expect(out.data("injected")).toEqual([fault.split("-").at(-1)]);
     expect(out.data("pr.state")).toHaveLength(operations);
     expect(writes(out)).toHaveLength(revision);
-    expect((await f.show()).evidence).toMatchObject({
+    expect(f.show().evidence).toMatchObject({
       revision,
       value: { phase: revision === 1 ? "reserved" : "settled", reservation: 1 },
     });
@@ -129,7 +135,7 @@ test.each([
     expect(out.data("pr.state")).toHaveLength(revision - 1);
     expect(writes(out)).toHaveLength(revision);
     expect(out.data("committed").at(-1)).toBe(revision);
-    expect((await f.show()).evidence).toMatchObject({
+    expect(f.show().evidence).toMatchObject({
       revision,
       value: { reservation: 1, actions: 1 },
     });
@@ -147,7 +153,7 @@ test.each(["close-null", "malformed", "result-head"])(
       expect(out.stderr).toContain("ci-observe runtime cleanup failed");
     expect(out.data("pr.state")).toHaveLength(1);
     expect(writes(out)).toHaveLength(1);
-    expect((await f.show()).evidence).toMatchObject({
+    expect(f.show().evidence).toMatchObject({
       revision: 1,
       value: { phase: "reserved" },
     });
@@ -156,7 +162,7 @@ test.each(["close-null", "malformed", "result-head"])(
 
 test("ci-observe does not retry a lost CAS race on a positive revision", async () => {
   const f = setup();
-  await f.seed("ci-observe", "observed");
+  f.seed("ci-observe", "observed");
   const out = await f.run("race");
   refused(out, "reserve", "REVISION_CONFLICT");
   expect(out.data("opponent")).toMatchObject([
@@ -164,7 +170,7 @@ test("ci-observe does not retry a lost CAS race on a positive revision", async (
   ]);
   expect(writes(out).map((input) => input.expectRevision)).toEqual([2, 2, 3]);
   expect(out.data("pr.state")).toHaveLength(1);
-  expect((await f.show()).evidence).toMatchObject({
+  expect(f.show().evidence).toMatchObject({
     revision: 4,
     value: { actions: 2, reservation: 2, phase: "settled" },
   });

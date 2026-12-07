@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { createProcessPort } from "../../src/adapters/process/index.ts";
 import type { InspectRequest } from "../../tools/lane-step-contract.ts";
 import type { InspectReads, LaneRecord } from "../../tools/lane-step.ts";
@@ -101,9 +101,8 @@ function fixtureCommand(root: string, repo: string) {
 export async function seededCliFixture(
   root: string,
   configure: (config: string) => string,
-  prepare = prepareLaneStepRepository,
 ) {
-  const { repo } = prepare(root, relativeBrief, configure);
+  const { repo } = prepareLaneStepRepository(root, relativeBrief, configure);
   const commands = await laneCommands(root, repo, device);
   try {
     const issue = String(
@@ -159,41 +158,6 @@ export function cliFixture(
     relativeBrief,
   ]);
   return laneFixture(root, repo, issue, generation, lane);
-}
-
-export interface CliFixtureSeed {
-  readonly issue: string;
-  readonly generation: number;
-  readonly brief: string;
-  readonly workspace: string;
-}
-
-export function cliFixtureSeed(
-  root: string,
-  cli: ReturnType<typeof cliFixture>,
-) {
-  return {
-    issue: cli.request.issue,
-    generation: cli.generation,
-    brief: relative(root, cli.request.brief.path),
-    workspace: relative(root, cli.request.workspace),
-  } satisfies CliFixtureSeed;
-}
-
-export function restoredCliFixture(root: string, seed: CliFixtureSeed) {
-  const repo = join(root, "project");
-  const worktree = join(root, seed.workspace);
-  const registryPath = join(repo, ".git", "forge-lanes.json");
-  const lanes = JSON.parse(readFileSync(registryPath, "utf8")) as {
-    worktree?: string;
-  }[];
-  for (const lane of lanes) lane.worktree = worktree;
-  writeFileSync(registryPath, JSON.stringify(lanes));
-  laneGit(["worktree", "repair", worktree], repo);
-  return laneFixture(root, repo, seed.issue, seed.generation, {
-    brief: join(root, seed.brief),
-    worktree,
-  });
 }
 
 function laneFixture(

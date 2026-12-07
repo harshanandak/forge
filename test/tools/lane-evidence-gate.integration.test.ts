@@ -25,7 +25,7 @@ test("interrupted gate omits the GitHub configuration directory from diagnostics
   const native = out.data("interrupted-native");
   expect(native).toMatchObject([{ error: { code: "INVOCATION_CANCELLED" } }]);
   expect(JSON.stringify(native)).toContain('"processes"');
-  const evidence = (await f.show()).evidence;
+  const evidence = f.show().evidence;
   expect(evidence).toMatchObject({ value: { phase: "reserved" } });
   expect(
     JSON.stringify([native, out.result, out.stderr, evidence]),
@@ -60,7 +60,7 @@ test("gate preserves GitHub authentication from the configuration directory alon
   expect(out.data("github-config")).toHaveLength(4 + out.data("github").length);
   expect(new Set(out.data("github-config"))).toEqual(new Set([config]));
   expect(out.data("git-config")).toEqual([]);
-  expect((await f.show()).evidence).toMatchObject({
+  expect(f.show().evidence).toMatchObject({
     value: { phase: "settled", result: "PASS" },
   });
 });
@@ -114,7 +114,7 @@ test("gate returns merge-ready only after native PASS and its last allowed settl
       result: "PASS",
     },
   ]);
-  expect((await f.show()).evidence).toMatchObject({
+  expect(f.show().evidence).toMatchObject({
     revision: 2,
     value: {
       phase: "settled",
@@ -182,7 +182,7 @@ test.each([
     expect(out.data("forbidden")).toEqual([]);
     expect(out.data("launch")).toEqual([]);
     expect(writes(out)).toHaveLength(2);
-    expect((await f.show()).evidence).toMatchObject({
+    expect(f.show().evidence).toMatchObject({
       revision: 2,
       value: { phase: "settled", result: verdict, pr, head: f.context.head },
     });
@@ -218,7 +218,7 @@ test.each([
       },
     ]);
     expect(writes(out)).toHaveLength(1);
-    expect((await f.show()).evidence).toMatchObject({
+    expect(f.show().evidence).toMatchObject({
       revision: 1,
       value: { phase: "reserved" },
     });
@@ -241,7 +241,7 @@ test.each([
     if (operations)
       expect(out.data("native-gate")).toMatchObject([{ verdict: "PASS" }]);
     expect(writes(out)).toHaveLength(revision);
-    expect((await f.show()).evidence).toMatchObject({
+    expect(f.show().evidence).toMatchObject({
       revision,
       value:
         revision === 1

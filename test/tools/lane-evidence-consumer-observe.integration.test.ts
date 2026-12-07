@@ -3,7 +3,9 @@ import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import { createProcessPort } from "../../src/adapters/process/index.ts";
 import { resolveOutside } from "../../src/assembly/providers.ts";
+import type { LeaseRecord } from "../../src/generated/types.ts";
 import { laneGit } from "../blocks/l7-work/lane-repository-fixture.ts";
+import { gitFixtureDirectory } from "../fixtures/git-resolution.ts";
 import {
   evidenceConsumerFixture,
   pr,
@@ -12,8 +14,7 @@ import {
 } from "./lane-evidence-consumer-driver.ts";
 
 setDefaultTimeout(60_000);
-const { setup, homeRoot, cleanTests, cleanTemplates } =
-  evidenceConsumerFixture();
+const { setup, cleanTests, cleanTemplates } = evidenceConsumerFixture();
 afterEach(cleanTests);
 afterAll(cleanTemplates);
 
@@ -48,11 +49,7 @@ test.each([
     expect(out.data("launch")).toEqual([]);
     expect(out.data("identity")).toHaveLength(6);
     expect(writes(out)).toMatchObject([
-      {
-        transition: "reserve",
-        expectRevision: 0,
-        generation: await f.generation(),
-      },
+      { transition: "reserve", expectRevision: 0, generation: f.generation() },
       {
         transition: "settle",
         expectRevision: 1,
@@ -60,7 +57,7 @@ test.each([
         result: "observed",
       },
     ]);
-    expect((await f.show()).evidence).toMatchObject({
+    expect(f.show().evidence).toMatchObject({
       revision: 2,
       value: {
         phase: "settled",
@@ -76,7 +73,7 @@ test.each([
 test("closed action refuses before discovery with an armed launch observer", async () => {
   const f = setup();
   const { context } = f;
-  const valid = { kind: "ci-observe", pr, generation: await f.generation() };
+  const valid = { kind: "ci-observe", pr, generation: f.generation() };
   const probe = await f.run("probe", "", {
     context,
     step: { ...valid, argv: ["invalid"] },
@@ -141,7 +138,7 @@ test("ci-observe refuses PR identity mismatches before reserve", async () => {
     expect(out.data("identity")).toHaveLength(field === "pr.origin" ? 0 : 1);
     expect(writes(out)).toEqual([]);
     expect(out.data("pr.state")).toEqual([]);
-    expect((await f.show()).evidence).toBeUndefined();
+    expect(f.show().evidence).toBeUndefined();
     if (fault === "origin" || fault === "push-origin") {
       laneGit(["remote", "set-url", "origin", remote], workspace);
       laneGit(["remote", "set-url", "--push", "origin", remote], workspace);
@@ -172,7 +169,7 @@ test.each([
     expect(out.data("injected")).toEqual([fault]);
     expect(writes(out)).toEqual([]);
     expect(out.data("pr.state")).toEqual([]);
-    expect((await f.show()).evidence).toBeUndefined();
+    expect(f.show().evidence).toBeUndefined();
   },
 );
 
@@ -180,12 +177,12 @@ test("ci-observe refuses a stale pinned generation", async () => {
   const f = setup();
   const out = await f.run("", "", {
     context: f.context,
-    step: { kind: "ci-observe", pr, generation: (await f.generation()) + 1 },
+    step: { kind: "ci-observe", pr, generation: f.generation() + 1 },
   });
   refused(out, "authority", "LEASE_STALE");
   expect(out.data("lane.show")).toHaveLength(1);
   expect(writes(out)).toEqual([]);
-  expect((await f.show()).evidence).toBeUndefined();
+  expect(f.show().evidence).toBeUndefined();
 });
 
 test.each([
@@ -197,15 +194,15 @@ test.each([
   "ci-observe pauses at an exhausted %s budget",
   async (budget, kind, result) => {
     const f = setup({ [budget]: budget === "activeHours" ? 0.00001 : 1 });
-    await f.seed(kind, result);
-    const before = (await f.show()).evidence;
+    f.seed(kind, result);
+    const before = f.show().evidence;
     const out = await f.run();
     refused(out, "reserve", "INPUT_CONFLICT", "paused");
     expect(writes(out)).toMatchObject([
       { transition: "reserve", expectRevision: 2 },
     ]);
     expect(out.data("pr.state")).toEqual([]);
-    expect((await f.show()).evidence).toEqual(before);
+    expect(f.show().evidence).toEqual(before);
   },
 );
 
@@ -214,7 +211,7 @@ test("ci-observe settles its last allowed call", async () => {
   const out = await f.run();
   expect(out.result.status).toBe("ci-observed");
   expect(out.data("committed")).toEqual([1, 2]);
-  expect((await f.show()).evidence).toMatchObject({
+  expect(f.show().evidence).toMatchObject({
     revision: 2,
     value: { actions: 1, phase: "settled" },
   });
@@ -223,7 +220,7 @@ test("ci-observe settles its last allowed call", async () => {
 test.each(["owning checkout", "separate checkout", "separate linked worktree"])(
   "ci-observe skips the GitHub CLI in the %s in favor of the installed one",
   async (kind) => {
-    const f = setup(undefined, homeRoot());
+    const f = setup(undefined, gitFixtureDirectory("forge-ci-observe-"));
     const foreign = kind !== "owning checkout";
     const checkout = foreign ? join(f.cli.repo, "..", "foreign") : f.cli.repo;
     const checkoutBin = join(checkout, foreign ? "bin" : ".git");
