@@ -10,10 +10,12 @@ import {
   helper,
   issue,
   repo,
+  setup,
   spawnedStart,
   start,
+  teardown,
 } from "./lane-start-fixture.ts";
-import { expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
@@ -25,6 +27,9 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join, resolve } from "node:path";
+
+beforeAll(setup, 30000);
+afterAll(teardown, 30000);
 
 test("lane CLI starts and shows a recorded worktree and deduplicates the issue", async () => {
   const id = await issue();

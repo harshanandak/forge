@@ -14,10 +14,12 @@ import {
   origin,
   repo,
   root,
+  setup,
   spawnedCli,
   start,
+  teardown,
 } from "./lane-start-fixture.ts";
-import { expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
 import {
   chmodSync,
@@ -36,6 +38,9 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
+
+beforeAll(setup, 30000);
+afterAll(teardown, 30000);
 
 test("hosted lane close records CI Gate evidence and frees the cap without changing a failed receipt", async () => {
   const sandbox = realpathSync(
@@ -205,6 +210,19 @@ async function close(
     );
   return cli(["lane", "close", ...args], session);
 }
+function spawnedClose(
+  id: string,
+  extra: Record<string, unknown>,
+  session = "lane-acceptance",
+) {
+  const args = ["--input", JSON.stringify({ id, pr: 42, ...extra })];
+  return spawnedCli(
+    ["lane", "close", ...args],
+    repo,
+    session,
+    join(root, "bin") + delimiter + process.env.PATH,
+  );
+}
 
 test("lane close drops a clean no-PR lane at base and records the reason", async () => {
   const { id, lane } = await closeFixture();
@@ -231,16 +249,18 @@ test.each(["no-pr", "merged keep-open"])(
         ? { pr: undefined, noPr: true, dropped: "Paused work" }
         : { receipt: await receipt(), keepOpen: true };
     expect((await close(id, input)).ok).toBe(true);
-    expect((await call("issue.release", { id })).ok).toBe(true);
-    expect((await cli(["issue", "claim", id], "lane-second")).ok).toBe(true);
+    expect(spawnedCli(["issue", "release", id]).ok).toBe(true);
+    expect(spawnedCli(["issue", "claim", id], repo, "lane-second").ok).toBe(
+      true,
+    );
     const { result: secondCheckout } = await start(id);
     if (mode === "merged keep-open")
       git(["reset", "--keep", head], String(secondCheckout.worktree));
     const before = git(["rev-parse", String(secondCheckout.branch)]);
-    expect((await close(id, input)).ok).toBe(false);
+    expect(spawnedClose(id, input).ok).toBe(false);
     expect(existsSync(String(secondCheckout.worktree))).toBe(true);
     expect(git(["rev-parse", String(secondCheckout.branch)])).toBe(before);
-    const closed = await close(id, input, repo, "lane-second");
+    const closed = spawnedClose(id, input, "lane-second");
     expect(closed.ok, JSON.stringify(closed)).toBe(true);
     if (mode === "no-pr") {
       const directory = join(repo, ".git/forge-lane-runs", id);
@@ -384,9 +404,9 @@ test("lane close finishes and names a lane directory another process still uses"
     windowsHide: true,
   });
   const stopped = new Promise((done) => holder.once("exit", done));
-  let result: Awaited<ReturnType<typeof close>>;
+  let result: ReturnType<typeof spawnedClose>;
   try {
-    result = await close(id, { receipt: proof });
+    result = spawnedClose(id, { receipt: proof });
   } finally {
     holder.kill();
     await stopped;
@@ -429,7 +449,7 @@ test("lane close names the closed issue and the worktree git kept, and the retry
     proof = await receipt(),
     laneDirectory = String(lane.worktree);
   git(["worktree", "lock", laneDirectory]);
-  const failed = await close(id, { receipt: proof });
+  const failed = spawnedClose(id, { receipt: proof });
   expect(failed.ok, JSON.stringify(failed)).toBe(false);
   expect(failed.error?.code).toBe("INPUT_CONFLICT");
   expect(failed.error?.message).toContain(`Issue ${id} is closed`);
@@ -440,7 +460,7 @@ test("lane close names the closed issue and the worktree git kept, and the retry
   git(["worktree", "unlock", laneDirectory]);
   const events = (await call("issue.events", { id })).result.events;
   const comments = (await call("issue.comments", { id })).result.records;
-  const result = await close(id, { receipt: proof });
+  const result = spawnedClose(id, { receipt: proof });
   expect(result.ok, JSON.stringify(result)).toBe(true);
   expect(result.result.leftover).toBeUndefined();
   expect(existsSync(laneDirectory)).toBe(false);
@@ -459,7 +479,7 @@ test("a close retried after git left an empty lane directory finishes without re
     branchLock = join(repo, ".git/refs/heads", `${String(lane.branch)}.lock`);
   writeFileSync(branchLock, "", { flag: "wx" });
   try {
-    const failed = await close(id, { receipt: proof });
+    const failed = spawnedClose(id, { receipt: proof });
     expect(failed.error?.code, JSON.stringify(failed)).toBe("INPUT_CONFLICT");
   } finally {
     rmSync(branchLock);
@@ -469,7 +489,7 @@ test("a close retried after git left an empty lane directory finishes without re
   expect((await call("issue.show", { id })).result.status).toBe("closed");
   const events = (await call("issue.events", { id })).result.events;
   const comments = (await call("issue.comments", { id })).result.records;
-  const result = await close(id, { receipt: proof });
+  const result = spawnedClose(id, { receipt: proof });
   expect(result.ok, JSON.stringify(result)).toBe(true);
   expect(result.result).toMatchObject({
     issue: id,
@@ -500,7 +520,7 @@ test("a close retried through a linked .worktrees after the lane directory is go
     branchLock = join(repo, ".git/refs/heads", `${String(lane.branch)}.lock`);
   writeFileSync(branchLock, "", { flag: "wx" });
   try {
-    const failed = await close(id, { receipt: proof });
+    const failed = spawnedClose(id, { receipt: proof });
     expect(failed.error?.code, JSON.stringify(failed)).toBe("INPUT_CONFLICT");
   } finally {
     rmSync(branchLock);
@@ -509,7 +529,7 @@ test("a close retried through a linked .worktrees after the lane directory is go
   renameSync(lanes, moved);
   symlinkSync(moved, lanes, "junction");
   try {
-    const result = await close(id, { receipt: proof });
+    const result = spawnedClose(id, { receipt: proof });
     expect(result.ok, JSON.stringify(result)).toBe(true);
     expect(result.result.leftover).toBeUndefined();
   } finally {
@@ -532,7 +552,7 @@ test("a close retried through a .worktrees linked outside the checkout finishes 
     branchLock = join(repo, ".git/refs/heads", `${String(lane.branch)}.lock`);
   writeFileSync(branchLock, "", { flag: "wx" });
   try {
-    const failed = await close(id, { receipt: proof });
+    const failed = spawnedClose(id, { receipt: proof });
     expect(failed.error?.code, JSON.stringify(failed)).toBe("INPUT_CONFLICT");
   } finally {
     rmSync(branchLock);
@@ -542,7 +562,7 @@ test("a close retried through a .worktrees linked outside the checkout finishes 
   symlinkSync(moved, lanes, "junction");
   try {
     mkdirSync(laneDirectory);
-    const result = await close(id, { receipt: proof });
+    const result = spawnedClose(id, { receipt: proof });
     expect(result.ok, JSON.stringify(result)).toBe(true);
     expect(result.result.leftover).toMatchObject({
       path: laneDirectory,

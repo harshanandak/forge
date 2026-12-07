@@ -10,21 +10,37 @@ import {
   git,
   issue,
   repo,
+  setup,
   spawnedStart,
   start,
+  teardown,
 } from "./lane-start-fixture.ts";
-import { expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-for (const [name, body, problem] of acceptanceCases) {
+beforeAll(setup, 30000);
+afterAll(teardown, 30000);
+
+let registrySeeded = false;
+for (const [index, [name, body, problem]] of acceptanceCases.entries()) {
   test(`lane acceptance table refuses ${name} without creating anything`, async () => {
     await configure(100);
+    if (index > 0 && !registrySeeded) {
+      const valid = await issue();
+      const seeded = await start(valid);
+      expect(seeded.ok, JSON.stringify(seeded)).toBe(true);
+      registrySeeded = true;
+    }
     const id = await issue(),
       file = `.worktrees/briefs/${id}.md`;
     writeFileSync(join(repo, file), text.replaceAll(acceptanceTable, body));
     const registry = join(repo, ".git/forge-lanes.json");
     const before = existsSync(registry) ? readFileSync(registry, "utf8") : null;
+    if (index > 0) {
+      expect(before).not.toBeNull();
+      expect(JSON.parse(before ?? "[]")).not.toHaveLength(0);
+    }
     const trees = git(["worktree", "list", "--porcelain"]);
     const run = spawnedStart(id, { brief: file });
     expect(run).toMatchObject({

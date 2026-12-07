@@ -5,7 +5,7 @@ import {
   laneGit,
   laneRepository,
 } from "./lane-repository-fixture.ts";
-import { afterAll, beforeAll, expect } from "bun:test";
+import { expect } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
   chmodSync,
@@ -21,13 +21,13 @@ import { delimiter, join, resolve } from "node:path";
 export let root: string;
 export let repo: string;
 export let origin: string;
-let commands: Awaited<ReturnType<typeof laneCommands>> | undefined;
+let commands: Promise<Awaited<ReturnType<typeof laneCommands>>> | undefined;
 let device: string;
 let sequence = 0;
 export const brief = ".worktrees/briefs/lane.md";
 export const git = (args: string[], cwd = repo) => laneGit(args, cwd);
 async function commandSet() {
-  commands ??= await laneCommands(root, repo, device);
+  commands ??= laneCommands(root, repo, device);
   return commands;
 }
 export async function cli(args: string[], session = "lane-acceptance") {
@@ -101,7 +101,11 @@ export async function configure(max: number, base?: string) {
   });
   expect(result.ok, JSON.stringify(result)).toBe(true);
 }
-beforeAll(() => {
+export async function setup() {
+  const open = commands;
+  commands = undefined;
+  sequence = 0;
+  if (open !== undefined) await (await open).dispose();
   root = realpathSync(mkdtempSync(join(tmpdir(), "forge-lane-cli-")));
   ({ repo, origin } = laneRepository(root, brief, { max: 1, checkExit: 0 }));
   writeFileSync(
@@ -110,13 +114,14 @@ beforeAll(() => {
   );
   chmodSync(join(root, "bin/forge"), 0o755);
   device = nodeDeviceIdentity(join(root, "device")).acquire();
-}, 30000);
-afterAll(async () => {
+}
+export async function teardown() {
   const open = commands;
   commands = undefined;
+  sequence = 0;
   try {
-    await open?.dispose();
+    if (open !== undefined) await (await open).dispose();
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
-}, 30000);
+}
