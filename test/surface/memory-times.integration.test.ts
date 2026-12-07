@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { PassThrough } from "node:stream";
 import { pathToFileURL } from "node:url";
 import { done } from "../blocks/memory/lib.ts";
 import type { ResultEnvelope } from "../../src/generated/types.ts";
@@ -17,7 +17,9 @@ const { createAssembly, localCall } = (await import(
 const { createMcpHandlers } = (await import(
   pathToFileURL(resolve("dist/src/surface/mcp.js")).href
 )) as typeof import("../../src/surface/mcp.ts");
-const bin = resolve("dist/bin/forge.js");
+const { runCommand } = (await import(
+  pathToFileURL(resolve("dist/src/surface/command.js")).href
+)) as typeof import("../../src/surface/command.ts");
 interface Note {
   id: string;
   createdAt: string;
@@ -54,44 +56,47 @@ for (const route of ["cli", "mcp"] as const)
         },
       }),
     );
-    const assembly =
-      route === "mcp" ? await createAssembly({ root, deviceRoot }) : undefined;
-    const handlers = assembly
-      ? createMcpHandlers(
-          assembly.catalog,
-          { budget: 100 },
-          localCall(assembly),
-        )
-      : undefined;
+    const assembly = await createAssembly({ root, deviceRoot });
+    const handlers =
+      route === "mcp"
+        ? createMcpHandlers(
+            assembly.catalog,
+            { budget: 100 },
+            localCall(assembly),
+          )
+        : undefined;
     const send = async (
       op: string,
       input: Record<string, unknown>,
     ): Promise<ResultEnvelope> => {
-      if (handlers) {
-        const result = await handlers.callTool(op.replace(".", "_"), input);
+      if (route === "mcp") {
+        const result = await handlers!.callTool(op.replace(".", "_"), input);
         if (!result) throw new Error(`Missing MCP operation ${op}`);
         return result;
       }
-      const result = spawnSync(
-        "node",
-        [bin, ...op.split("."), "--input", JSON.stringify(input)],
+      const output = new PassThrough();
+      const errorOutput = new PassThrough();
+      let text = "";
+      let errorText = "";
+      output.on("data", (chunk: Buffer) => {
+        text += chunk.toString();
+      });
+      errorOutput.on("data", (chunk: Buffer) => {
+        errorText += chunk.toString();
+      });
+      const exitCode = await runCommand(
+        [...op.split("."), "--input", JSON.stringify(input)],
         {
-          cwd: root,
-          env: {
-            ...process.env,
-            FORGE_DEVICE_ROOT: deviceRoot,
-            FORGE_AGENT: "time-test",
-          },
-          encoding: "utf8",
-          timeout: 20_000,
-          windowsHide: true,
+          catalog: assembly.catalog,
+          version: "0.0.0",
+          call: localCall(assembly),
+          output,
+          errorOutput,
         },
       );
-      if (result.error) throw result.error;
-      const envelope = JSON.parse(result.stdout) as ResultEnvelope;
-      expect(result.status, result.stdout + result.stderr).toBe(
-        envelope.ok ? 0 : 1,
-      );
+      output.end();
+      const envelope = JSON.parse(text) as ResultEnvelope;
+      expect(exitCode, text + errorText).toBe(envelope.ok ? 0 : 1);
       return envelope;
     };
     // An owner claim is relayed: Forge asks, then the retry carries its request, quote and source.
@@ -244,7 +249,7 @@ for (const route of ["cli", "mcp"] as const)
         ],
       });
     } finally {
-      await assembly?.close();
+      await assembly.close();
       rmSync(root, { recursive: true, force: true });
     }
   }, 240_000);

@@ -116,6 +116,7 @@ for (const shell of shells) {
               )
               .join("; ");
       const args = shell === "POSIX" ? ["-c", script] : powerShellArgs(script);
+      const stall = process.env.HELP_FAULT === "stall";
       const result = await childStep(`${shell} help examples`, async () => {
         shellStarts += 1;
         const env: Record<string, string> = {};
@@ -129,7 +130,7 @@ for (const shell of shells) {
         const result = await children.run(found, args, {
           cwd: root,
           env,
-          timeoutMs: 20_000,
+          timeoutMs: stall ? 10_000 : 20_000,
           maxOutputBytes: 1_000_000,
           observer: {
             push(_stream, chunk) {
