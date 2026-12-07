@@ -214,6 +214,7 @@ let seedProject: string | undefined;
 let seedSandbox: string | undefined;
 beforeAll(() => {
   const sandbox = mkdtempSync(join(tmpdir(), "forge-agent-skills-"));
+  seedSandbox = sandbox;
   const root = join(sandbox, "project");
   const env = Object.fromEntries(
     Object.entries(process.env).filter(([name]) =>
@@ -255,8 +256,7 @@ beforeAll(() => {
     revision,
   ]);
   expect(imported.status, imported.stdout).toBe(0);
-  seedSandbox = sandbox;
-  seedProject = join(sandbox, "project");
+  seedProject = root;
 }, 120_000);
 afterAll(() => {
   if (seedSandbox !== undefined)
