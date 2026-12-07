@@ -93,13 +93,11 @@ async function buildFixture(): Promise<{
 async function useFixture(group: string): Promise<void> {
   const cached = fixtures.get(group);
   if (cached !== undefined) {
-    work = cached.work;
     assembly = cached.assembly;
     return;
   }
   const built = await buildFixture();
   fixtures.set(group, built);
-  work = built.work;
   assembly = built.assembly;
 }
 
