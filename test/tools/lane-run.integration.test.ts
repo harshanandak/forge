@@ -881,7 +881,9 @@ async function waitForProcess(
     for (const dir of dirs) {
       try {
         watchers.push(watch(nearestExisting(dir)));
-      } catch {}
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      }
     }
     if (watchers.length === 0 && !signal) return;
     try {
@@ -921,7 +923,7 @@ function alive(pid: number) {
   }
 }
 const EXIT_CONFIRM_STEP_MS = 20;
-async function confirmProcessExit(step: string, pid: number) {
+function confirmProcessExit(step: string, pid: number) {
   const started = Date.now();
   const deadline = started + 8_000;
   const pace = new Int32Array(new SharedArrayBuffer(4));
@@ -960,7 +962,7 @@ test("hard-killed runner retains the harness lock until the harness exits", asyn
   } finally {
     writeFileSync(join(f.root, "finish"), "finish");
     await first;
-    if (pid) await confirmProcessExit("harness exit", pid);
+    if (pid) confirmProcessExit("harness exit", pid);
   }
   const reclaimed = f.run(["run", "one", "--role", "builder"]);
   expect(second?.code).toBe(1);
@@ -1037,14 +1039,14 @@ process.exitCode = await main();`,
     ) as Record<string, unknown>;
     expect(record.verdict).toBe("failed");
     expect(record.end).toMatch(/^\d{4}-/);
-    await confirmProcessExit("harness exit", pid);
+    confirmProcessExit("harness exit", pid);
     if (observeReleaseOrder)
       expect(readFileSync(unlockObservation, "utf8")).toBe("exited");
     expect(existsSync(lock)).toBe(false);
   } finally {
     writeFileSync(join(f.root, "finish"), "finish");
     await first;
-    if (pid) await confirmProcessExit("harness exit", pid);
+    if (pid) confirmProcessExit("harness exit", pid);
   }
   writeFileSync(join(f.root, "mode"), "ok");
   expect(f.run(["run", "one", "--role", "builder"]).code).toBe(0);
@@ -1950,8 +1952,8 @@ for (const detect of ["list", "auto", "run"])
       await first;
       killFixture(child, true);
       killFixture(pid);
-      await confirmProcessExit("killed harness", pid);
-      await confirmProcessExit("killed harness child", child);
+      confirmProcessExit("killed harness", pid);
+      confirmProcessExit("killed harness child", child);
       writeFileSync(join(f.root, "mode"), "auto-clean");
       if (detect === "list") {
         const listed = f.run(["list"]);
@@ -3239,7 +3241,7 @@ test("detach validates child issue lookup taking longer than five seconds", asyn
         tree.push(Number(readFileSync(startupPid, "utf8")));
       for (const pid of tree) killFixture(pid, true);
       for (const pid of tree)
-        await confirmProcessExit("detached process tree exit", pid);
+        confirmProcessExit("detached process tree exit", pid);
       expect(tree.filter(alive)).toEqual([]);
     }
   }
@@ -3293,7 +3295,7 @@ test("detach reclaims the lock when the parent dies before handoff", async () =>
   ]);
   try {
     expect(result.code).toBe(73);
-    await confirmProcessExit("orphaned child completion", probe.pid());
+    confirmProcessExit("orphaned child completion", probe.pid());
     const log = readdirSync(f.runs).find((name) => name.endsWith(".log"))!;
     expect(readFileSync(join(f.runs, log), "utf8")).toContain(
       '"outcome":"ready"',
@@ -3324,7 +3326,7 @@ test("detach reclaims after parent death even when its polled PID stays alive", 
     expect(readFileSync(inherited, "utf8")).toStartWith(
       `owner-${process.pid}-`,
     );
-    await confirmProcessExit(
+    confirmProcessExit(
       "orphan reclaim despite a live recycled parent PID",
       probe.pid(),
     );
@@ -3376,7 +3378,7 @@ test("detach reports a configured readiness stall and leaves the child alive", a
     expect(alive(probe.pid())).toBe(true);
     expect(f.attempts()).toHaveLength(0);
     writeFileSync(finish, "continue");
-    await confirmProcessExit("stalled child completion", probe.pid());
+    confirmProcessExit("stalled child completion", probe.pid());
     expect(readFileSync(result.output.log!, "utf8")).toContain(
       '"outcome":"ready"',
     );
@@ -3385,7 +3387,7 @@ test("detach reports a configured readiness stall and leaves the child alive", a
     const startupPid = join(f.root, "startup-pid");
     if (existsSync(startupPid))
       killFixture(Number(readFileSync(startupPid, "utf8")));
-    await confirmProcessExit("stalled child cleanup", probe.pid());
+    confirmProcessExit("stalled child cleanup", probe.pid());
   }
 });
 
@@ -3406,7 +3408,7 @@ test("detach waits for a deliberately delayed parent lock handoff", async () => 
       [f.runs],
     );
     expect(readFileSync(log, "utf8")).not.toContain('"outcome":"blocked"');
-    await confirmProcessExit("detached exit", pid);
+    confirmProcessExit("detached exit", pid);
   } finally {
     if (pid) killFixture(pid, true);
   }
@@ -3486,7 +3488,7 @@ test("list never locks idle history during 25 concurrent detached autos", async 
         expect(pid).toBeGreaterThan(0);
         detachedPid = pid;
         detached.push(pid);
-        await confirmProcessExit("auto exit", pid);
+        confirmProcessExit("auto exit", pid);
       }
       rmSync(marker, { force: true });
     } finally {
@@ -3501,7 +3503,7 @@ test("list never locks idle history during 25 concurrent detached autos", async 
       const orphan = detachedPid;
       if (orphan && alive(orphan)) {
         killFixture(orphan, true);
-        await confirmProcessExit("detached cleanup", orphan);
+        confirmProcessExit("detached cleanup", orphan);
       }
     }
   }
