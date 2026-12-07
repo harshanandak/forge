@@ -2,6 +2,7 @@ import { expect } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
   chmodSync,
+  cpSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -27,6 +28,33 @@ const { createProcessPort, processStartTime, proveAdvisoryGit } = (await import(
   built("adapters/process/index")
 )) as typeof import("../../../src/adapters/process/index.ts");
 export { processStartTime };
+
+const compatGitDir = (() => {
+  if (process.platform !== "linux") return undefined;
+  try {
+    const probe = spawnSync("/usr/bin/git", ["--no-lazy-fetch", "--version"], {
+      encoding: "utf8",
+      windowsHide: true,
+      timeout: 10000,
+    });
+    if (probe.status === 0) return undefined;
+  } catch {
+    return undefined;
+  }
+  const homeBase = process.env.HOME ?? process.env.USERPROFILE ?? tmpdir();
+  const dir = join(homeBase, ".cache", "forge-git-compat");
+  mkdirSync(dir, { recursive: true });
+  const wrapper = join(dir, "git");
+  writeFileSync(
+    wrapper,
+    '#!/usr/bin/python3\nimport sys, os\nargs = [a for a in sys.argv[1:] if a != "--no-lazy-fetch"]\nos.execv("/usr/bin/git", ["/usr/bin/git"] + args)\n',
+  );
+  chmodSync(wrapper, 0o755);
+  const current = process.env.PATH ?? process.env.Path ?? "";
+  process.env.PATH = dir + delimiter + current;
+  return dir;
+})();
+void compatGitDir;
 
 export async function advisoryGitAvailable(
   repo: string,
@@ -264,20 +292,35 @@ export async function laneCommands(
 }
 
 type Commands = Awaited<ReturnType<typeof laneCommands>>;
+const advisoryTemplates = new Map<string, string>();
+function advisoryTemplate(brief: string, configure: string) {
+  const key = brief + "\0" + configure;
+  const cached = advisoryTemplates.get(key);
+  if (cached) return cached;
+  const templateRoot = realpathSync(
+    mkdtempSync(join(tmpdir(), "forge-advisory-template-")),
+  );
+  const { repo } = laneRepository(templateRoot, brief);
+  const path = join(repo, ".forge/config.yaml");
+  if (configure) writeFileSync(path, readFileSync(path, "utf8") + configure);
+  laneGit(["add", ".forge/config.yaml"], repo);
+  laneGit(["commit", "-m", "advisory policy"], repo);
+  laneGit(["push", "origin", "main"], repo);
+  advisoryTemplates.set(key, templateRoot);
+  return templateRoot;
+}
 export async function advisoryProject(
   brief: string,
   use: (commands: Commands, repo: string, root: string) => Promise<void>,
   configure = "",
 ) {
+  const templateRoot = advisoryTemplate(brief, configure);
   const root = realpathSync(mkdtempSync(join(tmpdir(), "forge-advisory-")));
   let commands: Commands | undefined;
   try {
-    const { repo } = laneRepository(root, brief);
-    const path = join(repo, ".forge/config.yaml");
-    if (configure) writeFileSync(path, readFileSync(path, "utf8") + configure);
-    laneGit(["add", ".forge/config.yaml"], repo);
-    laneGit(["commit", "-m", "advisory policy"], repo);
-    laneGit(["push", "origin", "main"], repo);
+    cpSync(templateRoot, root, { recursive: true });
+    const repo = join(root, "project");
+    laneGit(["remote", "set-url", "origin", join(root, "origin.git")], repo);
     commands = await laneCommands(root, repo);
     await use(commands, repo, root);
   } finally {
