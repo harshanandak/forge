@@ -11,14 +11,12 @@ const timeout = 30_000;
 const time = Date.parse("2026-11-20T12:00:00.000Z");
 const ttlMs = 3_600_000;
 const leaseMs = 60_000;
-const iso = (ms: number) => new Date(ms).toISOString();
 const env = {
   FORGE_CLOUD_PROJECT: "a",
   FORGE_CLOUD_ID_PREFIX: "forge",
   ADMIN_TOKEN: newKey(),
 };
 const actor = { kind: "agent", id: "fixture" };
-const session = { id: "fixture" };
 const holderFor = (device = "laptop", id = "fixture") => ({
   actor,
   session: { id, device },
@@ -27,7 +25,6 @@ const holderFor = (device = "laptop", id = "fixture") => ({
 type Fixture = ReturnType<typeof guardFixture>;
 type Answer = { status: number; body: unknown };
 type Token = { id: string; token: string };
-type Backend = Awaited<ReturnType<typeof open>>;
 
 const codeOf = (a: Answer) =>
   (a.body as { error?: { code: string } }).error?.code;
@@ -66,40 +63,52 @@ async function open(kind: "v2" | "v3") {
     t: Token = token,
     over: Record<string, unknown> = {},
   ): Promise<Answer> =>
-    raw("claim", {
-      subject,
-      holder: holderFor(),
-      requestId: `claim-${subject}`,
-      ttlMs: leaseMs,
-      ...over,
-    });
+    raw(
+      "claim",
+      {
+        subject,
+        holder: holderFor(),
+        requestId: `claim-${subject}`,
+        ttlMs: leaseMs,
+        ...over,
+      },
+      t,
+    );
   const renew = (
     subject: string,
     generation: number,
     t: Token = token,
     over: Record<string, unknown> = {},
   ): Promise<Answer> =>
-    raw("renew", {
-      subject,
-      holder: holderFor(),
-      requestId: `renew-${subject}`,
-      generation,
-      ttlMs: leaseMs,
-      ...over,
-    });
+    raw(
+      "renew",
+      {
+        subject,
+        holder: holderFor(),
+        requestId: `renew-${subject}`,
+        generation,
+        ttlMs: leaseMs,
+        ...over,
+      },
+      t,
+    );
   const release = (
     subject: string,
     generation: number,
     t: Token = token,
     over: Record<string, unknown> = {},
   ): Promise<Answer> =>
-    raw("release", {
-      subject,
-      holder: holderFor(),
-      requestId: `release-${subject}`,
-      generation,
-      ...over,
-    });
+    raw(
+      "release",
+      {
+        subject,
+        holder: holderFor(),
+        requestId: `release-${subject}`,
+        generation,
+        ...over,
+      },
+      t,
+    );
   const holder = (subject: string, t: Token = token): Promise<Answer> =>
     f.send(`holder?subject=${subject}`, undefined, bearer(t));
   const restart = () => f.restart(kind === "v3");

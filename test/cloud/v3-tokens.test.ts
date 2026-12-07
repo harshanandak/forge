@@ -981,35 +981,21 @@ v3test(
   },
 );
 
-v3test(
-  "a valid v3 token opens no state route, lease route or login route",
-  async (f) => {
-    const t = await issued(f);
-    expect(check(f, t).device).toBe("laptop");
-    const headers = { authorization: `Bearer ${t.token}` };
-    const holder = { actor: { kind: "agent", id: "x" } };
-    const claim = {
-      subject: "work-1",
-      holder: { ...holder, session: { id: "run-1", device: "laptop" } },
-      requestId: "r",
-      ttlMs: HOUR,
-    };
-    const effects = f.observeEffects();
-    const routes: [string, object | undefined, number, string][] = [
-      ["state/read", {}, 401, "AUTH_INVALID"],
-      ["holder", undefined, 401, "AUTH_INVALID"],
-      ["claim", claim, 401, "AUTH_INVALID"],
-      ["renew", claim, 401, "AUTH_INVALID"],
-      ["release", claim, 401, "AUTH_INVALID"],
-      ["loginstart", {}, 403, "AUTH_FORBIDDEN"],
-      ["loginpoll", {}, 403, "AUTH_FORBIDDEN"],
-    ];
-    for (const [route, input, status, code] of routes)
-      answers(await f.send(route, input, headers), status, code, 1);
-    expect(effects()).toEqual(noWrites);
-    expect(tokenRows(f)).toHaveLength(1);
-  },
-);
+v3test("a valid v3 token opens no state route or login route", async (f) => {
+  const t = await issued(f);
+  expect(check(f, t).device).toBe("laptop");
+  const headers = { authorization: `Bearer ${t.token}` };
+  const effects = f.observeEffects();
+  const routes: [string, object | undefined, number, string][] = [
+    ["state/read", {}, 401, "AUTH_INVALID"],
+    ["loginstart", {}, 403, "AUTH_FORBIDDEN"],
+    ["loginpoll", {}, 403, "AUTH_FORBIDDEN"],
+  ];
+  for (const [route, input, status, code] of routes)
+    answers(await f.send(route, input, headers), status, code, 1);
+  expect(effects()).toEqual(noWrites);
+  expect(tokenRows(f)).toHaveLength(1);
+});
 
 test(
   "v2 devices and revoke with the selection on and no seal key are unchanged",

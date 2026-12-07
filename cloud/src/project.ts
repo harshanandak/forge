@@ -943,7 +943,7 @@ export class Project {
         authorizeV3Token(dbV3, sealV3, partsV3, Date.now());
         if (reads) {
           const nowV3 = Date.now();
-          const tokenV3 = authorizeV3Token(dbV3, sealV3, partsV3, nowV3);
+          authorizeV3Token(dbV3, sealV3, partsV3, nowV3);
           const subject = url.searchParams.get("subject");
           if (subject === null || subject === "")
             throw fail("INPUT_INVALID", "subject is required");
