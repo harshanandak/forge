@@ -3,7 +3,6 @@ import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import { createProcessPort } from "../../src/adapters/process/index.ts";
 import { resolveOutside } from "../../src/assembly/providers.ts";
-import type { LeaseRecord } from "../../src/generated/types.ts";
 import { laneGit } from "../blocks/l7-work/lane-repository-fixture.ts";
 import { gitFixtureDirectory } from "../fixtures/git-resolution.ts";
 import {
