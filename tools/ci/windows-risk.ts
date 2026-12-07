@@ -60,17 +60,6 @@ const windowsPaths = [
   "tools/gen",
 ];
 
-const aclPaths = [
-  "hub/bin/windows-security-helper.mjs",
-  "hub/src/adapters/windows-security.ts",
-  "hub/src/contract/windows-security.ts",
-  "hub/test/koffi-deadline.fixture.ts",
-  "hub/test/koffi-load.fixture.ts",
-  "hub/test/koffi-package.fixture.ts",
-];
-const aclStems =
-  /^hub\/(?:(?:src|test)\/core\/(?:protect|windows-security)|test\/installed-protect)[.-]/;
-
 const includesPath = (paths: readonly string[], candidate: string): boolean =>
   paths.some((path) => candidate === path || candidate.startsWith(path + "/"));
 
@@ -83,9 +72,7 @@ export function windowsRisk(
   commentGuardPaths: readonly string[],
 ) {
   const shared = paths.some(isSharedCiInput);
-  const acl =
-    shared ||
-    paths.some((path) => includesPath(aclPaths, path) || aclStems.test(path));
+  const acl = shared;
   const commentGuard =
     shared || paths.some((path) => includesPath(commentGuardPaths, path));
   return {

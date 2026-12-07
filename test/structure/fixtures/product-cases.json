@@ -11,38 +11,29 @@
       "declaredOp": "cloud.login",
       "cli": "forge auth login",
       "mcp": { "exposure": "human-only" }
-    },
-    {
-      "namespace": "hub",
-      "declaredOp": "ask",
-      "cli": null,
-      "mcp": { "exposure": "conditional", "name": "ask" }
     }
   ],
   "cases": [
-    { "name": "exact inventory", "select": [0, 1, 2], "findings": [] },
+    { "name": "exact inventory", "select": [0, 1], "findings": [] },
     {
       "name": "repeated primary operation",
-      "select": [0, 1, 2, 1],
+      "select": [0, 1, 1],
       "findings": ["duplicate forge/cloud/cloud.login"]
     },
     {
       "name": "human-only operation omitted by an MCP-only inventory",
-      "select": [0, 2],
+      "select": [0],
       "findings": ["missing forge/cloud/cloud.login"]
     },
     {
-      "name": "wrong CLI spelling and MCP exposure",
-      "select": [0, 1, 2],
-      "replace": [
-        { "index": 1, "cli": "forge cloud login" },
-        { "index": 2, "mcp": { "exposure": "tool", "name": "ask" } }
-      ],
-      "findings": ["projection forge/cloud/cloud.login", "projection hub/ask"]
+      "name": "wrong CLI spelling",
+      "select": [0, 1],
+      "replace": [{ "index": 1, "cli": "forge cloud login" }],
+      "findings": ["projection forge/cloud/cloud.login"]
     },
     {
       "name": "unknown block claims a real operation name",
-      "select": [0, 1, 2],
+      "select": [0, 1],
       "replace": [{ "index": 0, "blockId": "forge/work" }],
       "findings": [
         "missing forge/core/catalog.list",

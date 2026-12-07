@@ -14,7 +14,7 @@ const memoryValue = "src/blocks/memory/index.ts";
 const crossBlock = "test/blocks/memory/cross.integration.test.ts";
 const formerReader = "test/blocks/agent/former.test.ts";
 const eventReader = "test/blocks/accounts/event-base.test.ts";
-const changedTest = "hub/test/direct.test.ts";
+const changedTest = "test/blocks/board/direct.test.ts";
 const inSource = "src/blocks/memory/local.test.ts";
 const nonConsumer = "test/blocks/project/other.test.ts";
 const packed = "test/integration/packed.integration.test.ts";
@@ -421,8 +421,8 @@ test("an owned source change narrows with the repository compiler config chain",
       '{"extends":"./tsconfig.build.json","compilerOptions":{"paths":{}}}',
     );
     write(
-      "hub/tsconfig.json",
-      '{"extends":"../tsconfig.json","compilerOptions":{"paths":{}}}',
+      "test/blocks/board/tsconfig.json",
+      '{"extends":"../../../tsconfig.json","compilerOptions":{"paths":{}}}',
     );
     write(
       "test/blocks/agent/tsconfig.json",

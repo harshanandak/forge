@@ -89,14 +89,6 @@ for (const name of [
   }, 30_000);
 }
 
-test("the dependency guard allows a literal SQLite load in hub core", () => {
-  const path = "hub/src/core/storage.ts";
-  const text = fixture("literal getBuiltinModule");
-  expect(
-    format(findDependencyViolations([{ path, text }], pkg, manifests)),
-  ).toEqual([]);
-}, 30_000);
-
 test("the team boundary ignores getBuiltinModule in comments and strings", () => {
   const path = "src/blocks/load.ts";
   expect(

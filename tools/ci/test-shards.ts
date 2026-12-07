@@ -13,25 +13,18 @@ const firstShardPackSmokeMs: Partial<Record<NodeJS.Platform, number>> = {
   linux: 204_000,
 };
 
-export const windowsAclProofFiles: ReadonlySet<string> = new Set([
-  "hub/test/core/windows-security.test.ts",
-  "hub/test/core/windows-security-malformed.test.ts",
-]);
+export function selectShardFiles(
+  files: string[],
+  _platform: NodeJS.Platform,
+): string[] {
+  return files;
+}
 
 const windowsSeparateIntegrationFiles: ReadonlySet<string> = new Set([
   "test/tools/lane-evidence-consumer.integration.test.ts",
   "test/tools/lane-evidence-gate.integration.test.ts",
   "test/tools/lane-evidence-reserve-fix.integration.test.ts",
 ]);
-
-export function selectShardFiles(
-  files: string[],
-  platform: NodeJS.Platform,
-): string[] {
-  return platform === "win32"
-    ? files.filter((file) => !windowsAclProofFiles.has(file))
-    : files;
-}
 
 // Timings are whole-file milliseconds; unmeasured files get one second.
 export function assignShards(
@@ -69,7 +62,7 @@ export function assignShards(
 export function discoverSourceFiles(): string[] {
   return [
     ...new Bun.Glob("{test,src}/**/*.test.ts").scanSync("."),
-    ...new Bun.Glob("{hub,field-reports}/test/**/*.test.ts").scanSync("."),
+    ...new Bun.Glob("field-reports/test/**/*.test.ts").scanSync("."),
   ]
     .map((file) =>
       process.platform === "win32" ? file.replaceAll("\\", "/") : file,
@@ -84,7 +77,7 @@ export function requireShardFiles(files: string[], shard: string): string[] {
 }
 
 const suites = ["test:unit", "test:integration"] as const;
-const testPaths = /(?:hub\/)?test\/\S+\.test\.ts/g;
+const testPaths = /test\/\S+\.test\.ts/g;
 const buildCommand = "bun run build";
 
 function parseOptions(args: string[]) {

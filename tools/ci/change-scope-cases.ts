@@ -31,12 +31,6 @@ export const changeScopeCases: readonly {
     requiredRisks: ["windows", "windows_acl", "comment_guard"],
   },
   {
-    name: "Windows ACL",
-    paths: ["hub/src/adapters/windows-security.ts"],
-    scope: "full",
-    requiredRisks: ["windows", "windows_acl"],
-  },
-  {
     name: "comment admission",
     paths: ["tools/checks/no-comments.ts"],
     scope: "full",

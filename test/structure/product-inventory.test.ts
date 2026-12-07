@@ -10,10 +10,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
-import {
-  MCP_TOOL_NAMES,
-  SLACK_TOOL_NAMES,
-} from "../../hub/src/contract/mcp.ts";
 import pkg from "../../package.json" with { type: "json" };
 import { validateBlockManifest } from "../../src/generated/validators.ts";
 import { firstPartyBlocks } from "../../src/assembly/first-party.ts";
@@ -84,17 +80,6 @@ test("reconciliation fixtures use declared operation identities", () => {
       cli: `forge ${cliWords(cloud.operations["cloud.login"].cli)!.join(" ")}`,
       mcp: { exposure: "human-only" },
     },
-    ...MCP_TOOL_NAMES.filter((name) => name === "ask").map(
-      (name): ProductOperation => ({
-        namespace: "hub",
-        declaredOp: name,
-        cli: null,
-        mcp: {
-          exposure: SLACK_TOOL_NAMES.includes(name) ? "conditional" : "tool",
-          name,
-        },
-      }),
-    ),
   ];
   expect(cloud.operations["cloud.login"].callers).toEqual(["human"]);
   expect(discovery.declaration.callers).toContain("agent");
@@ -175,18 +160,6 @@ test("nested source-only block declarations remain in the inventory", () => {
   }
 }, 5_000);
 
-function hubOperation(name: (typeof MCP_TOOL_NAMES)[number]): ProductOperation {
-  return {
-    namespace: "hub",
-    declaredOp: name,
-    cli: null,
-    mcp: {
-      exposure: SLACK_TOOL_NAMES.includes(name) ? "conditional" : "tool",
-      name,
-    },
-  };
-}
-
 test("the product registry owns every first-party declaration once", async () => {
   const registry = parseProductRegistry(
     JSON.parse(
@@ -220,11 +193,7 @@ test("the product registry owns every first-party declaration once", async () =>
         .map((entry) => blockOperation("forge/core", entry));
       expect(
         reconcile(
-          [
-            ...core,
-            ...firstPartyManifestOperations(),
-            ...MCP_TOOL_NAMES.map(hubOperation),
-          ],
+          [...core, ...firstPartyManifestOperations()],
           [...active, ...planned],
         ),
       ).toEqual([]);

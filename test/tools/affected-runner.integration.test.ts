@@ -35,7 +35,7 @@ const unit = "test/cloud/v3-capacity-admission.test.ts";
 const unusual = `test/argv ;$[marker]${process.platform === "win32" ? "" : "\nnext"}.integration.test.ts`;
 const serial = "test/adapters/process/windows-spawn-speed.integration.test.ts";
 const movedSerial = "test/moved/windows-spawn-speed.integration.test.ts";
-const acl = "hub/test/core/windows-security.test.ts";
+const extra = "test/extra.test.ts";
 const omitted = "test/omitted.test.ts";
 const provider = "src/blocks/provider/value.ts";
 const bridge = "src/blocks/consumer/value.ts";
@@ -82,7 +82,7 @@ function createSeed(serialPath: string) {
     );
     write(provider, "export const value = 42;\n");
     write(bridge, 'export { value } from "../provider/value.ts";\n');
-    for (const file of [unit, unusual, serialPath, acl, omitted]) {
+    for (const file of [unit, unusual, serialPath, extra, omitted]) {
       const imports =
         file === unit
           ? 'import { value } from "../../src/blocks/consumer/value.ts";\n'
@@ -232,14 +232,14 @@ test("runs the cross-block consumer and the parallel and serial selections exact
   });
 }, 30_000);
 
-test("keeps Node and Windows exclusions while admitting a shard with work elsewhere", async () => {
+test("keeps Node exclusions while admitting a shard with work elsewhere", async () => {
   await withCheckout(({ manifest, run, write }) => {
     write(
       "selection.json",
       seal({
         ...manifest,
         linuxMode: "affected",
-        tests: [omitted, serial, acl],
+        tests: [omitted, serial, extra],
       }),
     );
     const listed = run(
@@ -255,7 +255,7 @@ test("keeps Node and Windows exclusions while admitting a shard with work elsewh
 
     write(
       "selection.json",
-      seal({ ...manifest, linuxMode: "affected", tests: [acl, unit] }),
+      seal({ ...manifest, linuxMode: "affected", tests: [extra, unit] }),
     );
     const platform = run(
       "test:unit",
@@ -265,9 +265,7 @@ test("keeps Node and Windows exclusions while admitting a shard with work elsewh
       "--list",
     );
     expect(platform.status, platform.stderr).toBe(0);
-    expect(paths(platform.stdout, "[").sort()).toEqual(
-      process.platform === "win32" ? [unit] : [acl, unit].sort(),
-    );
+    expect(paths(platform.stdout, "[").sort()).toEqual([extra, unit].sort());
 
     write(
       "selection.json",
@@ -310,10 +308,7 @@ test("a dependency uncertainty falls back to full test execution", async () => {
     const result = run("test:unit", "1/1", "--manifest", "selection.json");
     expect(result.status, result.stderr).toBe(0);
     expect(paths(`${result.stdout}\n${result.stderr}`, "RAN:").sort()).toEqual(
-      (process.platform === "win32"
-        ? [omitted, unit]
-        : [acl, omitted, unit]
-      ).sort(),
+      [extra, omitted, unit].sort(),
     );
   });
 }, 30_000);

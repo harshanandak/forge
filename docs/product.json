@@ -298,53 +298,9 @@
       "title": "Phone approvals through the Hub",
       "summary": "The Hub, including its Slack, Telegram, and T3 reply work, is paused until after the cloud launch.",
       "status": "planned",
-      "docs": ["hub/README.md"],
+      "docs": [],
       "operations": [],
       "issue": "forge-1901",
-      "plannedOperations": [
-        {
-          "namespace": "hub",
-          "declaredOp": "hello",
-          "cli": null,
-          "mcp": { "name": "hello", "exposure": "tool" }
-        },
-        {
-          "namespace": "hub",
-          "declaredOp": "inbox",
-          "cli": null,
-          "mcp": { "name": "inbox", "exposure": "tool" }
-        },
-        {
-          "namespace": "hub",
-          "declaredOp": "ask",
-          "cli": null,
-          "mcp": { "name": "ask", "exposure": "conditional" }
-        },
-        {
-          "namespace": "hub",
-          "declaredOp": "wait",
-          "cli": null,
-          "mcp": { "name": "wait", "exposure": "tool" }
-        },
-        {
-          "namespace": "hub",
-          "declaredOp": "reply",
-          "cli": null,
-          "mcp": { "name": "reply", "exposure": "conditional" }
-        },
-        {
-          "namespace": "hub",
-          "declaredOp": "report",
-          "cli": null,
-          "mcp": { "name": "report", "exposure": "conditional" }
-        },
-        {
-          "namespace": "hub",
-          "declaredOp": "send",
-          "cli": null,
-          "mcp": { "name": "send", "exposure": "tool" }
-        }
-      ],
       "evidence": { "targetRelease": "R2" }
     },
     {

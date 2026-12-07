@@ -185,7 +185,6 @@ function sourceTests(testedSha: string, cwd: string): string[] {
         "--",
         "test",
         "src",
-        "hub/test",
         "field-reports/test",
       ],
       cwd,
