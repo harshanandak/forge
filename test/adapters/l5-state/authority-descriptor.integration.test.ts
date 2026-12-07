@@ -272,6 +272,50 @@ for (const recovered of [true, false])
     },
   );
 
+test.skipIf(process.platform === "win32")(
+  "a connection that saw identity drift is replaced before the retry",
+  async () => {
+    await fixture(async (root, path) => {
+      let attempts = 0;
+      let checks = 0;
+      const lock = await open(root, (step) => {
+        if (step !== "begin") return;
+        if (++attempts === 1) {
+          renameSync(path, path + ".old");
+          writeFileSync(path, "");
+        } else if (attempts === 2) {
+          renameSync(path + ".old", path);
+        }
+      });
+      const exec = Object.getOwnPropertyDescriptor(Database.prototype, "exec")!
+        .value as Database["exec"];
+      const begun = new Set<Database>();
+      const sqlite = spyOn(Database.prototype, "exec").mockImplementation(
+        function (this: Database, sql, ...params) {
+          if (sql === "BEGIN IMMEDIATE") {
+            if (begun.has(this)) {
+              throw Object.assign(new Error("disk I/O error"), {
+                code: "SQLITE_IOERR_VNODE",
+              });
+            }
+            begun.add(this);
+          }
+          return exec.call(this, sql, ...params);
+        },
+      );
+      try {
+        lock.enter(() => {
+          checks++;
+        })();
+        expect([attempts, checks]).toEqual([2, 1]);
+      } finally {
+        sqlite.mockRestore();
+        lock.close();
+      }
+    });
+  },
+);
+
 for (const statement of ["PRAGMA busy_timeout=0", "BEGIN IMMEDIATE"])
   test(`authority replaces a stale connection after VNODE from ${statement} on the original inode`, async () => {
     await fixture(async (root, path) => {
