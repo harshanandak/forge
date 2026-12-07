@@ -1,16 +1,22 @@
 import ItemRef from "../../src/blocks/work/schemas/ItemRef.json" with { type: "json" };
-import { isObject } from "../../src/core/config/pointer.ts";
+import { canonicalJson, isObject } from "../../src/core/config/pointer.ts";
 import type { TrackerItem } from "../../src/generated/types.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
+import { MAX_SCAN_BYTES } from "./issue-list.ts";
 import {
   configured,
   fail,
+  holdsLease,
   invalid,
   schemas,
   shownItem,
   storedId,
 } from "./issue-read.ts";
-import { noteTouch, type Touch } from "./v3-record-transitions.ts";
+import {
+  noteTouch,
+  recordNumber,
+  type Touch,
+} from "./v3-record-transitions.ts";
 import { minted } from "./v3-refusals.ts";
 import * as store from "./v3-store.ts";
 
@@ -69,4 +75,218 @@ export function showV3Issue(
     now,
     prefix,
   );
+}
+
+type Input = {
+  parent?: string;
+  kind?: string;
+  label?: string[];
+  labels?: string[];
+  status?: string;
+  createdSince?: string;
+  ready?: boolean;
+  limit?: number;
+};
+type Stored = {
+  status: string;
+  kind?: string;
+  parent?: string;
+  labels: string[];
+  createdAt: string;
+  dependsOn: string[];
+};
+type Row = {
+  id: string;
+  key: string;
+  revision: number;
+  value: Record<string, unknown>;
+  stored: Stored;
+  size: number;
+};
+const CLOUD_LABEL_ORDER: readonly string[] = [];
+const strings = (value: unknown): value is string[] =>
+  Array.isArray(value) &&
+  value.every((name): name is string => typeof name === "string");
+
+function storedOf(id: string, value: Record<string, unknown>): Stored {
+  const { status, kind, parent, labels, createdAt, dependsOn } = value;
+  if (
+    value.id !== id ||
+    typeof status !== "string" ||
+    !strings(labels) ||
+    typeof createdAt !== "string" ||
+    !strings(dependsOn)
+  )
+    throw invalid();
+  return {
+    status,
+    ...(typeof kind === "string" ? { kind } : {}),
+    ...(typeof parent === "string" ? { parent } : {}),
+    labels,
+    createdAt,
+    dependsOn,
+  };
+}
+
+function scanV3Records(db: SqlDatabase, image: store.V3Image): Row[] {
+  const rows: Row[] = [];
+  for (const key of [...image.entries.record.keys()].sort()) {
+    const slot = image.entries.record.get(key);
+    if (slot === undefined || "deleted" in slot) continue;
+    if (!recordNumber(key)) throw store.unavailable();
+    const value = store.readV3Value(db, image, "record", key);
+    if (value === undefined) continue;
+    if (!isObject(value) || slot.revision === undefined) throw invalid();
+    const id = `work-${key.slice(1)}`;
+    rows.push({
+      id,
+      key,
+      revision: slot.revision,
+      value,
+      stored: storedOf(id, value),
+      size:
+        "length" in slot
+          ? slot.length
+          : new TextEncoder().encode(canonicalJson(value)).length,
+    });
+  }
+  return rows;
+}
+
+function leaseOfV3(
+  db: SqlDatabase,
+  image: store.V3Image,
+  id: string,
+): Record<string, unknown> | undefined {
+  const subject = `issue:${id}`;
+  const lease = store.readV3Value(db, image, "lease", subject);
+  if (lease !== undefined && lease.subject !== subject) throw invalid();
+  return isObject(lease) ? lease : undefined;
+}
+
+const rank = (order: readonly string[], issue: Stored): number => {
+  const at = order.findIndex((label) => issue.labels.includes(label));
+  return at === -1 ? order.length : at;
+};
+
+function list(
+  db: SqlDatabase,
+  image: store.V3Image,
+  input: unknown,
+  now: number,
+  prefix: string,
+  mode?: "blocked" | "stale",
+  forceReady = false,
+): { items: TrackerItem[]; truncated: boolean } {
+  configured(prefix);
+  if (schemas().validate("#", input).length > 0)
+    throw fail("INPUT_INVALID", "Invalid issue list input");
+  const { limit = 1000, label = [], labels = [], ...by } = input as Input;
+  const parent =
+    by.parent === undefined || by.parent === "none"
+      ? undefined
+      : storedId(by.parent, prefix, minted(image));
+  const since = by.createdSince === undefined ? 0 : Date.parse(by.createdSince);
+  const rows = scanV3Records(db, image);
+  const statusById = new Map(rows.map((row) => [row.id, row.stored.status]));
+  const closed = (dep: string) => statusById.get(dep) === "closed";
+  const leases = new Map<string, Record<string, unknown> | undefined>();
+  const lease = (id: string) => {
+    if (!leases.has(id)) leases.set(id, leaseOfV3(db, image, id));
+    return leases.get(id);
+  };
+  const wanted = [...labels, ...label];
+  const onlyReady = mode === undefined && (forceReady || by.ready === true);
+  const inMode = (id: string, v: Stored): boolean => {
+    if (v.status !== "open") return false;
+    if (mode === "blocked") return v.dependsOn.some((dep) => !closed(dep));
+    const held = lease(id);
+    return (
+      !holdsLease(held, now) &&
+      held !== undefined &&
+      held.releasedAt === undefined &&
+      Date.parse(String(held.expiresAt)) <= now
+    );
+  };
+  const order = CLOUD_LABEL_ORDER;
+  const picked: Row[] = [];
+  for (const row of rows) {
+    const { id, stored: v } = row;
+    const ok =
+      (by.parent === undefined || v.parent === parent) &&
+      (by.kind === undefined || v.kind === by.kind) &&
+      wanted.every((name) => v.labels.includes(name)) &&
+      (by.status === undefined || v.status === by.status) &&
+      (by.createdSince === undefined || Date.parse(v.createdAt) >= since) &&
+      (mode === undefined || inMode(id, v)) &&
+      (!onlyReady ||
+        (v.status === "open" &&
+          v.dependsOn.every(closed) &&
+          !holdsLease(lease(id), now)));
+    if (!ok) continue;
+    picked.push(row);
+    if (order.length === 0 && picked.length > limit) break;
+  }
+  const ranked =
+    order.length === 0
+      ? picked
+      : picked.toSorted(
+          (a, b) => rank(order, a.stored) - rank(order, b.stored),
+        );
+  const page = ranked.slice(0, limit);
+  if (page.reduce((sum, row) => sum + row.size, 0) > MAX_SCAN_BYTES)
+    throw fail("UNAVAILABLE", "Issue list is over its read budget");
+  return {
+    items: page.map((row) => {
+      const record = {
+        namespace: "forge/work",
+        key: `issue:${row.id}`,
+        value: row.value,
+        revision: row.revision,
+        updatedAt: updatedAtOf(db, image, row.key, row.revision, row.value),
+      };
+      return shownItem(record, row.id, lease(row.id), now, prefix);
+    }),
+    truncated: ranked.length > limit,
+  };
+}
+
+export function listV3Issues(
+  db: SqlDatabase,
+  image: store.V3Image,
+  input: unknown,
+  now: number,
+  prefix: string,
+) {
+  return list(db, image, input, now, prefix);
+}
+
+export function readyV3Issues(
+  db: SqlDatabase,
+  image: store.V3Image,
+  input: unknown,
+  now: number,
+  prefix: string,
+) {
+  return list(db, image, input, now, prefix, undefined, true);
+}
+
+export function blockedV3Issues(
+  db: SqlDatabase,
+  image: store.V3Image,
+  input: unknown,
+  now: number,
+  prefix: string,
+) {
+  return list(db, image, input, now, prefix, "blocked");
+}
+
+export function staleV3Issues(
+  db: SqlDatabase,
+  image: store.V3Image,
+  input: unknown,
+  now: number,
+  prefix: string,
+) {
+  return list(db, image, input, now, prefix, "stale");
 }

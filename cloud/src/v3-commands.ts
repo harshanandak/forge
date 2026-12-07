@@ -28,7 +28,13 @@ import {
   isPromoteResult,
   UPDATE_REFUSALS,
 } from "./v3-authority.ts";
-import { showV3Issue } from "./v3-reads.ts";
+import {
+  blockedV3Issues,
+  listV3Issues,
+  readyV3Issues,
+  showV3Issue,
+  staleV3Issues,
+} from "./v3-reads.ts";
 import { updateEffect } from "./v3-record-transitions.ts";
 import {
   CLAIM_INVALID,
@@ -218,7 +224,13 @@ const reads: Readonly<
       prefix: string,
     ) => unknown
   >
-> = { "issue.show": showV3Issue };
+> = {
+  "issue.show": showV3Issue,
+  "issue.list": listV3Issues,
+  "issue.ready": readyV3Issues,
+  "issue.blocked": blockedV3Issues,
+  "issue.stale": staleV3Issues,
+};
 
 export function commandV3(
   db: SqlDatabase,
