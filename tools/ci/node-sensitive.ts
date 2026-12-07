@@ -227,8 +227,18 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Names node.exe as a fixture process in the injected host evidence response.",
   "test/tools/cli-speed.integration.test.ts":
     "Launches selected Node to verify paired built-CLI memory measurements.",
-  "test/tools/lane-run.integration.test.ts":
-    "Launches selected Node for lane run coverage.",
+  "test/tools/lane-run-claude.integration.test.ts":
+    "Launches selected Node for lane-run claude harness coverage.",
+  "test/tools/lane-run-run.integration.test.ts":
+    "Launches selected Node for lane-run run lock and signal coverage.",
+  "test/tools/lane-run-auto.integration.test.ts":
+    "Launches selected Node for lane-run auto chain coverage.",
+  "test/tools/lane-run-tier.integration.test.ts":
+    "Launches selected Node for lane-run tier coverage.",
+  "test/tools/lane-run-prompts.integration.test.ts":
+    "Launches selected Node for lane-run prompt and history coverage.",
+  "test/tools/lane-run-detach.integration.test.ts":
+    "Launches selected Node for lane-run detach and list coverage.",
   "test/tools/lane-consumer.integration.test.ts":
     "Prepares a recorded lane through the built Forge CLI on selected Node.",
   "test/tools/lane-evidence.integration.test.ts":

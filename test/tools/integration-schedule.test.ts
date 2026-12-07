@@ -56,7 +56,6 @@ test.each(["test:integration", "test:changed"])(
       ["adapters/process", "windows-spawn-speed"],
       ["adapters/vcs-git", "vcs-git"],
       ["assembly/shared-store", "shared-store"],
-      ["tools", "lane-run"],
       ["tools", "lane"],
       ["tools", "cli-speed"],
     ];

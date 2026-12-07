@@ -49,7 +49,7 @@ test("test:changed selects affected tools or memory tests, excludes packed journ
       .map((match) => match[1]!.trim())
       .sort();
   const tools = "test/tools/changed.test.ts";
-  const serial = "test/tools/lane-run.integration.test.ts";
+  const serial = "test/tools/lane.integration.test.ts";
   const memory = "test/blocks/memory/changed.test.ts";
   const packed = "test/integration/changed/packed.integration.test.ts";
   const fixtures = [
