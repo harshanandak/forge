@@ -36,6 +36,8 @@ export function spawnCapture(
     });
     child.once("error", (cause) => {
       error = cause;
+      if (child.pid === undefined)
+        resolve({ status: null, signal: null, stdout, stderr, error });
     });
     child.once("close", (status, signal) => {
       resolve({ status, signal, stdout, stderr, error });

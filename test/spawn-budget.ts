@@ -40,9 +40,15 @@ export type SpawnBudget = {
     label: string,
     command: string,
     args: readonly string[],
-    options?: Omit<SpawnSyncOptionsWithStringEncoding, "encoding" | "timeout">,
+    options?: AsyncRunOptions,
     expectStatus?: number,
   ): Promise<CapturedProcess>;
+};
+
+export type AsyncRunOptions = {
+  cwd?: string;
+  env?: NodeJS.ProcessEnv;
+  input?: string;
 };
 
 type Captured = {
@@ -114,13 +120,18 @@ export function spawnBudget(
     async runAsync(label, command, args, options = {}, expectStatus) {
       const { left, callStarted } = begin(label);
       const result = await spawnCapture(command, args, {
-        cwd: String(options.cwd ?? "."),
+        cwd: options.cwd ?? ".",
         env: options.env ?? process.env,
         timeout: left,
-        ...(typeof options.input === "string" ? { input: options.input } : {}),
+        ...(options.input === undefined ? {} : { input: options.input }),
       });
       const took = now() - callStarted;
       const earlier = record(label, took);
+      if (result.error !== null)
+        throw new Error(
+          `${label} failed after ${took} ms of a ${left} ms budget (status ${result.status ?? "null"}; signal ${result.signal ?? "none"}): ${result.error.message}; earlier calls: ${earlier}`,
+          { cause: result.error },
+        );
       return finish(label, result, took, left, earlier, expectStatus);
     },
   };
