@@ -25,7 +25,7 @@ test("interrupted gate omits the GitHub configuration directory from diagnostics
   const native = out.data("interrupted-native");
   expect(native).toMatchObject([{ error: { code: "INVOCATION_CANCELLED" } }]);
   expect(JSON.stringify(native)).toContain('"processes"');
-  const evidence = f.show().evidence;
+  const evidence = (await f.show()).evidence;
   expect(evidence).toMatchObject({ value: { phase: "reserved" } });
   expect(
     JSON.stringify([native, out.result, out.stderr, evidence]),
@@ -34,7 +34,7 @@ test("interrupted gate omits the GitHub configuration directory from diagnostics
 
 test("gate does not pass GitHub environment to an executable also resolved as Git", async () => {
   const f = setupGate();
-  f.receipt();
+  await f.receipt();
   const out = await f.run("shared-git-gh", "pass", undefined, {
     GH_CONFIG_DIR: join(f.cli.repo, "..", "gh-auth"),
   });
@@ -45,7 +45,7 @@ test("gate does not pass GitHub environment to an executable also resolved as Gi
 
 test("gate preserves GitHub authentication from the configuration directory alone", async () => {
   const f = setupGate();
-  f.receipt();
+  await f.receipt();
   const config = join(f.cli.repo, "..", "gh-auth");
   mkdirSync(config);
   const out = await f.run("config-dir-auth", "pass", undefined, {
@@ -60,14 +60,14 @@ test("gate preserves GitHub authentication from the configuration directory alon
   expect(out.data("github-config")).toHaveLength(4 + out.data("github").length);
   expect(new Set(out.data("github-config"))).toEqual(new Set([config]));
   expect(out.data("git-config")).toEqual([]);
-  expect(f.show().evidence).toMatchObject({
+  expect((await f.show()).evidence).toMatchObject({
     value: { phase: "settled", result: "PASS" },
   });
 });
 
 test("gate returns merge-ready only after native PASS and its last allowed settlement", async () => {
   const f = setupGate({ calls: 1, reviewRounds: 1 });
-  const receipt = f.receipt();
+  const receipt = await f.receipt();
   const out = await f.run("actions");
   const { head } = f.context;
   expect(out.result).toEqual({
@@ -114,7 +114,7 @@ test("gate returns merge-ready only after native PASS and its last allowed settl
       result: "PASS",
     },
   ]);
-  expect(f.show().evidence).toMatchObject({
+  expect((await f.show()).evidence).toMatchObject({
     revision: 2,
     value: {
       phase: "settled",
@@ -159,7 +159,7 @@ test.each([
   "gate settles %s evidence with fault %j as %s",
   async (bucket, fault, verdict, reason) => {
     const f = setupGate();
-    f.receipt();
+    await f.receipt();
     const out = await f.run(fault, bucket);
     const early = bucket === "early-incomplete";
     expect(out.result).toEqual({
@@ -182,7 +182,7 @@ test.each([
     expect(out.data("forbidden")).toEqual([]);
     expect(out.data("launch")).toEqual([]);
     expect(writes(out)).toHaveLength(2);
-    expect(f.show().evidence).toMatchObject({
+    expect((await f.show()).evidence).toMatchObject({
       revision: 2,
       value: { phase: "settled", result: verdict, pr, head: f.context.head },
     });
@@ -202,7 +202,7 @@ test.each([
   "gate leaves a reservation pending on %s native result",
   async (fault, bucket) => {
     const f = setupGate();
-    f.receipt();
+    await f.receipt();
     const out = await f.run("gate-result-" + fault, bucket);
     const early = bucket === "early-incomplete";
     refused(out, "gate", "GATE_RESULT_INVALID", "reconcile-pending");
@@ -218,7 +218,7 @@ test.each([
       },
     ]);
     expect(writes(out)).toHaveLength(1);
-    expect(f.show().evidence).toMatchObject({
+    expect((await f.show()).evidence).toMatchObject({
       revision: 1,
       value: { phase: "reserved" },
     });
@@ -233,7 +233,7 @@ test.each([
   "gate withholds merge-ready after %s",
   async (fault, stage, code, operations, revision) => {
     const f = setupGate();
-    if (operations) f.receipt();
+    if (operations) await f.receipt();
     const out = await f.run(fault);
     refused(out, stage, code, "reconcile-pending");
     expect(out.data("injected")).toEqual([fault.split("-").at(-1)]);
@@ -241,7 +241,7 @@ test.each([
     if (operations)
       expect(out.data("native-gate")).toMatchObject([{ verdict: "PASS" }]);
     expect(writes(out)).toHaveLength(revision);
-    expect(f.show().evidence).toMatchObject({
+    expect((await f.show()).evidence).toMatchObject({
       revision,
       value:
         revision === 1

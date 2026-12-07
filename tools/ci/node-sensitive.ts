@@ -229,8 +229,10 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Prepares a recorded lane through the built Forge CLI on selected Node.",
   "test/tools/lane-evidence.integration.test.ts":
     "Reserves lane evidence through the built Forge CLI on selected Node.",
-  "test/tools/lane-evidence-consumer.integration.test.ts":
-    "Exercises lane evidence consumers against a store prepared on selected Node.",
+  "test/tools/lane-evidence-consumer-observe.integration.test.ts":
+    "Exercises lane evidence observation against a store prepared on selected Node.",
+  "test/tools/lane-evidence-consumer-recovery.integration.test.ts":
+    "Exercises lane evidence recovery against a store prepared on selected Node.",
   "test/tools/lane-evidence-gate.integration.test.ts":
     "Exercises lane gate evidence against a store prepared on selected Node.",
   "test/tools/lane-evidence-reserve-fix.integration.test.ts":

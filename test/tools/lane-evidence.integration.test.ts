@@ -21,9 +21,15 @@ import { laneCli, laneGit } from "../blocks/l7-work/lane-repository-fixture.ts";
 import * as fixture from "../blocks/work/lane-evidence-fixture.ts";
 import { laneEvidenceRefusalGroups } from "./lane-evidence-cases.ts";
 import {
+  copyLaneFixtureTree,
+  emptyLaneFixtureDirectory,
+} from "./lane-fixture-copy.ts";
+import {
   cliFixture,
+  cliFixtureSeed,
   expectedContext,
   prepareLaneStepRepository,
+  restoredCliFixture,
 } from "./lane-step-fixture.ts";
 
 const { afterEach, beforeEach, afterAll, expect, setDefaultTimeout, test } =
@@ -35,8 +41,14 @@ const dotPrs = [".", ".."].map((repo) => ({
   pr: fixture.evidenceInput.pr.replace("project", repo),
 }));
 type Sample = InspectRefusal | { status: "verified" };
-let root: string, f: Awaited<ReturnType<typeof setup>>;
+const root = realpathSync(mkdtempSync(join(tmpdir(), "forge-evidence-")));
+let f: Awaited<ReturnType<typeof setup>>;
 let template: string | undefined;
+let laneTemplate:
+  { files: string; seed: ReturnType<typeof cliFixtureSeed> } | undefined;
+let laneTemplateRoot: string | undefined;
+let laneTemplateVerified = false;
+let laneGeneration: number | undefined;
 function prepared(target: string) {
   template ??= realpathSync(
     mkdtempSync(join(tmpdir(), "forge-evidence-base-")),
@@ -51,13 +63,14 @@ function prepared(target: string) {
   return { repo, origin };
 }
 beforeEach(async () => {
-  root = realpathSync(mkdtempSync(join(tmpdir(), "forge-evidence-")));
   f = await setup(root);
 });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 afterAll(() => {
   if (template !== undefined)
     rmSync(template, { recursive: true, force: true });
+  if (laneTemplateRoot !== undefined)
+    rmSync(laneTemplateRoot, { recursive: true, force: true });
 });
 
 async function store(repo: string) {
@@ -82,7 +95,20 @@ function observe(target: string) {
 }
 
 async function setup(target: string) {
-  const cli = cliFixture(target, undefined, prepared);
+  let cli: ReturnType<typeof cliFixture>;
+  if (laneTemplate) {
+    copyLaneFixtureTree(laneTemplate.files, target);
+    cli = restoredCliFixture(target, laneTemplate.seed);
+  } else {
+    emptyLaneFixtureDirectory(target);
+    cli = cliFixture(target, undefined, prepared);
+    laneTemplateRoot ??= mkdtempSync(
+      join(tmpdir(), "forge-evidence-lane-template-"),
+    );
+    const files = join(laneTemplateRoot, "files");
+    cpSync(target, files, { recursive: true });
+    laneTemplate = { files, seed: cliFixtureSeed(cli) };
+  }
   const { issue: id } = cli.request;
   const context = expectedContext({ ...cli.request, expectedHead: cli.head() });
   const request = { context, step: { kind: "verify-brief" } };
@@ -96,10 +122,15 @@ async function setup(target: string) {
     expect(exitCode, stderr).toBe(result.status === "verified" ? 0 : 2);
     return result;
   }
-  expect(await sample()).toEqual({ status: "verified" });
-  const shown = cli.forge(["lane", "show", id]);
-  const { generation } = shown.lease as { generation: number };
-  expect(generation).toBeGreaterThan(0);
+  let generation = laneGeneration ?? cli.generation;
+  if (!laneTemplateVerified) {
+    expect(await sample()).toEqual({ status: "verified" });
+    const shown = cli.forge(["lane", "show", id]);
+    generation = (shown.lease as { generation: number }).generation;
+    expect(generation).toBeGreaterThan(0);
+    laneTemplateVerified = true;
+    laneGeneration = generation;
+  }
   const { issue: _issue, ...binding } = context;
   const input = { ...fixture.evidenceInput, ...binding, id, generation };
   const observer = observe(target);

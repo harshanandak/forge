@@ -101,8 +101,9 @@ function fixtureCommand(root: string, repo: string) {
 export async function seededCliFixture(
   root: string,
   configure: (config: string) => string,
+  prepare = prepareLaneStepRepository,
 ) {
-  const { repo } = prepareLaneStepRepository(root, relativeBrief, configure);
+  const { repo } = prepare(root, relativeBrief, configure);
   const commands = await laneCommands(root, repo, device);
   try {
     const issue = String(
@@ -158,6 +159,29 @@ export function cliFixture(
     relativeBrief,
   ]);
   return laneFixture(root, repo, issue, generation, lane);
+}
+
+export interface CliFixtureSeed {
+  readonly issue: string;
+  readonly generation: number;
+  readonly brief: string;
+  readonly workspace: string;
+}
+
+export function cliFixtureSeed(cli: ReturnType<typeof cliFixture>) {
+  return {
+    issue: cli.request.issue,
+    generation: cli.generation,
+    brief: cli.request.brief.path,
+    workspace: cli.request.workspace,
+  } satisfies CliFixtureSeed;
+}
+
+export function restoredCliFixture(root: string, seed: CliFixtureSeed) {
+  return laneFixture(root, join(root, "project"), seed.issue, seed.generation, {
+    brief: seed.brief,
+    worktree: seed.workspace,
+  });
 }
 
 function laneFixture(

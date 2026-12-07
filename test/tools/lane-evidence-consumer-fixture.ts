@@ -11,6 +11,7 @@ import * as projectFiles from "../../src/adapters/fs/project-files.ts";
 import { createAssemblyProviders } from "../../src/assembly/providers.ts";
 import { record } from "../../src/surface/dispatch.ts";
 import type { LaneStepContext } from "../../tools/lane-step-contract.ts";
+import type { ProcessResult } from "../../src/ports/process.ts";
 import { laneCli, laneGit } from "../blocks/l7-work/lane-repository-fixture.ts";
 
 const builtProcessUrl = new URL(
@@ -55,6 +56,29 @@ const emit = (event: string, data?: unknown) =>
     join(root, "consumer.log"),
     JSON.stringify({ event, data }) + "\n",
   );
+const repeatableGitReads = new Set([
+  "--version",
+  "config",
+  "ls-files",
+  "remote",
+  "rev-parse",
+  "status",
+]);
+const repeatableGitResults = new Map<string, ProcessResult>();
+function repeatableGitKey(
+  executable: string,
+  argv: readonly string[],
+  cwd: string,
+) {
+  if (!/[/\\]git(?:\.exe)?$/i.test(executable)) return undefined;
+  let index = 0;
+  while (argv[index] === "-c" && argv[index + 1] !== undefined) index += 2;
+  while (argv[index] === "-C" && argv[index + 1] !== undefined) index += 2;
+  const command = argv[index];
+  if (command === undefined || !repeatableGitReads.has(command))
+    return undefined;
+  return JSON.stringify([executable, argv, cwd]);
+}
 const { dispatch } = surface;
 const { nodeProjectFiles } = projectFiles;
 await mock.module("../../src/adapters/fs/project-files.ts", () => ({
@@ -132,6 +156,7 @@ function inject(kind: string) {
     default:
       return;
   }
+  repeatableGitResults.clear();
   emit("injected", kind);
 }
 
@@ -347,7 +372,27 @@ function observeProcess(adapter: typeof processAdapter) {
             emit("git", argv.some((a) => a === "status") ? "status" : "read");
             if (options.env.GH_CONFIG_DIR !== undefined) emit("git-config");
           }
-          return port.run(...args);
+          const cacheKey = repeatableGitKey(executable.path, argv, options.cwd);
+          if (cacheKey) {
+            const cached = repeatableGitResults.get(cacheKey);
+            if (cached) {
+              const { supervision: _supervision, ...reused } = cached;
+              return { ...reused, durationMs: 0 };
+            }
+          }
+          const result = await port.run(...args);
+          if (
+            cacheKey &&
+            result.exitCode === 0 &&
+            result.signal === null &&
+            !result.timedOut &&
+            !result.truncated &&
+            Object.values(result.outputEvidence ?? {}).every(
+              (output) => output.complete,
+            )
+          )
+            repeatableGitResults.set(cacheKey, { ...result });
+          return result;
         },
         ...(fault === "shared-git-gh" && {
           resolve(name: string, env: Record<string, string>) {

@@ -109,10 +109,10 @@ test("reserve-fix withholds fix-reserved after a lost reserve and restarts clean
   expect(writes(out)).toHaveLength(1);
   expectFixIntentOnly(out);
   expect(out.data("committed").at(-1)).toBe(1);
-  expect(f.show().evidence).toMatchObject(fixRecord(1));
+  expect((await f.show()).evidence).toMatchObject(fixRecord(1));
   const restarted = await f.run();
   refused(restarted, "authority", "INPUT_CONFLICT", "reconcile-pending");
   expect(writes(restarted)).toEqual([]);
   expectFixIntentOnly(restarted);
-  expect(f.show().evidence).toMatchObject(fixRecord(1));
+  expect((await f.show()).evidence).toMatchObject(fixRecord(1));
 });
