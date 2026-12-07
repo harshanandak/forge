@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { LeaseRecord } from "../../src/generated/types.ts";
 import {
+  laneCli,
   laneCommands,
   laneGit,
 } from "../blocks/l7-work/lane-repository-fixture.ts";
@@ -269,18 +270,21 @@ export function evidenceConsumerFixture() {
       return { result, exit: output.exitCode, stderr: output.stderr, data };
     }
     async function receipt() {
-      const commands = await laneCommands(root, cli.repo, "lane-step-fixture");
-      try {
-        const reply = await commands.cli(["check", "run"], "lane-step-builder");
-        expect(reply.result).toMatchObject({
-          status: "PASS",
-          subject: context.head,
-        });
-        expect(reply.ok).toBe(true);
-        return reply.result.id;
-      } finally {
-        await commands.dispose();
-      }
+      const reply = laneCli(
+        root,
+        workspace,
+        ["check", "run"],
+        "lane-step-builder",
+        {
+          FORGE_DEVICE_ID: "lane-step-fixture",
+        },
+      );
+      expect(reply.result).toMatchObject({
+        status: "PASS",
+        subject: context.head,
+      });
+      expect(reply.ok).toBe(true);
+      return reply.result.id;
     }
     const read = () => readFixtureLane(root, cli.repo, issue);
     return { cli, context, show, read, generation, seed, run, receipt };
