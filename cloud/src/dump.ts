@@ -325,7 +325,7 @@ export function dumpUsage(
   };
 }
 
-function assertLimitsBeforeLoadingRows(
+function assertLimits(
   db: SqlDatabase,
   limits: Limits,
   code: string,
@@ -407,7 +407,7 @@ export function dumpOf(db: SqlDatabase | undefined, limits?: Limits): Dump {
   assertNoCheckpoint(db);
   assertNoEvidence(db);
   if (limits !== undefined)
-    assertLimitsBeforeLoadingRows(
+    assertLimits(
       db,
       limits,
       "DUMP_TOO_LARGE",
@@ -521,7 +521,7 @@ export function dumpPage(
   assertNoCheckpoint(db);
   assertNoEvidence(db);
   const now = exportWatermark(db);
-  assertLimitsBeforeLoadingRows(db, limits, "DUMP_TOO_LARGE", "The project");
+  assertLimits(db, limits, "DUMP_TOO_LARGE", "The project");
   if (from.p !== 0 && from.w !== now)
     throw new ForgeFailure({
       code: "DUMP_CHANGED",
@@ -756,9 +756,7 @@ const RESTORE_PARSED_JSON_COLUMNS: Record<string, string[]> = {
   [COMMAND_RECEIPTS]: ["fingerprint", "result"],
 };
 
-function refuseOverBudgetJsonBeforeParsing(
-  tables: Record<string, Row[]>,
-): void {
+function admitJson(tables: Record<string, Row[]>): void {
   for (const [table, columns] of Object.entries(RESTORE_PARSED_JSON_COLUMNS))
     for (const row of tables[table] ?? [])
       for (const column of columns)
@@ -837,12 +835,12 @@ function admitFamilies(owner: StateOwner, rows: readonly Row[]): void {
   }
 }
 
-const commentOrLinkFamilyOf = (key: string) =>
+const FAMILY = (key: string) =>
   /^((?:comment|link):[^:]+:)[1-9][0-9]*$/.exec(key)?.[1];
 const WORK_ISSUE_NUMBERING = {
   namespace: "forge/work",
   prefix: "issue:work-",
-  family: commentOrLinkFamilyOf,
+  family: FAMILY,
 };
 const SEEDER = { kind: "agent", id: "cloud-restore" } as const;
 
@@ -917,12 +915,7 @@ function settleFloor(
   owner.releaseRestoredLeases();
   finalize?.();
   assertRetentionAuthority(db);
-  assertLimitsBeforeLoadingRows(
-    db,
-    limits,
-    "RESTORE_TOO_LARGE",
-    "The restored project",
-  );
+  assertLimits(db, limits, "RESTORE_TOO_LARGE", "The restored project");
   db.run(`UPDATE ${COMMAND_RECEIPTS} SET imported=1`);
   freshEpoch(db);
 }
@@ -958,13 +951,8 @@ export function restoreDump(
         retry: "never",
       });
     insertRows(db, dump.tables);
-    assertLimitsBeforeLoadingRows(
-      db,
-      limits,
-      "RESTORE_TOO_LARGE",
-      "The restored project",
-    );
-    refuseOverBudgetJsonBeforeParsing(dump.tables);
+    assertLimits(db, limits, "RESTORE_TOO_LARGE", "The restored project");
+    admitJson(dump.tables);
     admitFamilies(owner, dump.tables.state_records!);
     const restored = verifyRestored(db);
     if (JSON.stringify(dumpOf(db)) !== JSON.stringify(dump))
@@ -1003,13 +991,8 @@ export function restorePage(
     assertNoCheckpoint(db);
     if (page.page === 0) clearStaged(db);
     insertRows(db, page.tables);
-    assertLimitsBeforeLoadingRows(
-      db,
-      limits,
-      "RESTORE_TOO_LARGE",
-      "The staged restore",
-    );
-    refuseOverBudgetJsonBeforeParsing(page.tables);
+    assertLimits(db, limits, "RESTORE_TOO_LARGE", "The staged restore");
+    admitJson(page.tables);
     admitFamilies(owner, page.tables.state_records!);
     if (page.last) {
       admitStagedNamespaces(db);
@@ -1079,6 +1062,6 @@ export function admitStateWrite(
     for (const value of values)
       if (!withinRestoreBudget(canonicalJson(value)) || !validate(value).ok)
         throw rejectedRow(table, value.key);
-  refuseOverBudgetJsonBeforeParsing({ [COMMAND_RECEIPTS]: [receipt] });
+  admitJson({ [COMMAND_RECEIPTS]: [receipt] });
   checkCommandReceipt(receipt);
 }

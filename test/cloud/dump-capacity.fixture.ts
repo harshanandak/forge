@@ -37,12 +37,9 @@ type Change = [string, string];
 const mutations: Record<Mutation, Change> = {
   row: ["used >= Math.ceil(limits.maxRows * 0.7)", "false"],
   byte: ["bytes >= Math.ceil(limits.maxBytes * 0.7)", "false"],
-  export: [
-    'assertLimitsBeforeLoadingRows(db, limits, "DUMP_TOO_LARGE", "The project");',
-    "",
-  ],
+  export: ['assertLimits(db, limits, "DUMP_TOO_LARGE", "The project");', ""],
   restore: [
-    'assertLimitsBeforeLoadingRows(\n      db,\n      limits,\n      "RESTORE_TOO_LARGE",\n      "The staged restore",\n    );',
+    'assertLimits(db, limits, "RESTORE_TOO_LARGE", "The staged restore");',
     "",
   ],
   busy: ["from.p !== 0 && from.w !== now", "false"],
