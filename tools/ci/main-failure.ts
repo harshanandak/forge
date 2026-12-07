@@ -8,6 +8,9 @@ const repository = "harshanandak/forge";
 const ref = "refs/heads/main";
 const workflows = { "ci.yml": "push", "ci-macos-nightly.yml": "schedule" };
 const context = { actor: { kind: "agent", id: "ci-main-failure" } };
+const unconfiguredNotice =
+  "::notice::Main CI failure reporter is not configured; skipping";
+const blank = (value: string | undefined) => !value?.trim();
 const day = 86_400_000;
 const rerunSearchDays = 32;
 type Fetch = (url: string, init: RequestInit) => Promise<Response>;
@@ -85,9 +88,15 @@ export async function report(
 ) {
   const triggered = preflight(env, event);
   const token = env.FORGE_CI_DEVICE_TOKEN;
-  if (!token?.trim()) throw new ReportError("FORGE_CI_DEVICE_TOKEN is missing");
-  const origin = validateOrigin(env.FORGE_CI_CLOUD_URL ?? "");
-  const project = validateProject(env.FORGE_CI_CLOUD_PROJECT ?? "");
+  const url = env.FORGE_CI_CLOUD_URL;
+  const cloudProject = env.FORGE_CI_CLOUD_PROJECT;
+  if (blank(token) && blank(url) && blank(cloudProject)) {
+    console.log(unconfiguredNotice);
+    return;
+  }
+  if (blank(token)) throw new ReportError("FORGE_CI_DEVICE_TOKEN is missing");
+  const origin = validateOrigin(url ?? "");
+  const project = validateProject(cloudProject ?? "");
   const api = `https://api.github.com/repos/${repository}/actions`;
   const authority = `${origin}/p/${project}/command`;
 

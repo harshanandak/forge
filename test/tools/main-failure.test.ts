@@ -1,4 +1,4 @@
-import { setDefaultTimeout, test, expect } from "bun:test";
+import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { parseCommand } from "../../cloud/src/issue-commands.ts";
 import { preflight, report } from "../../tools/ci/main-failure.ts";
 
@@ -126,6 +126,26 @@ function fake(
   return state;
 }
 
+const unconfigured = {
+  ...env,
+  FORGE_CI_DEVICE_TOKEN: "",
+  FORGE_CI_CLOUD_URL: "",
+  FORGE_CI_CLOUD_PROJECT: "",
+};
+
+async function consoleLines(run: () => Promise<unknown>) {
+  const lines: string[] = [];
+  const log = spyOn(console, "log").mockImplementation((...args: unknown[]) => {
+    lines.push(args.map(String).join(" "));
+  });
+  try {
+    await run();
+  } finally {
+    log.mockRestore();
+  }
+  return lines;
+}
+
 test("only the exact repository, default ref, source workflow and source event are admitted", () => {
   preflight(env, event);
   preflight(env, {
@@ -179,6 +199,39 @@ test("refused scope and missing credential fail before any transport call", asyn
   await expect(
     report({ ...env, FORGE_CI_DEVICE_TOKEN: "" }, event, transport.fetch, now),
   ).rejects.toThrow(/FORGE_CI_DEVICE_TOKEN is missing/);
+  expect(transport.paths).toEqual([]);
+  expect(transport.calls).toEqual([]);
+});
+
+test("an unconfigured reporter skips with one notice and no transport", async () => {
+  const transport = fake();
+  const lines = await consoleLines(async () => {
+    await report(unconfigured, event, transport.fetch, now);
+  });
+  expect(lines).toEqual([
+    "::notice::Main CI failure reporter is not configured; skipping",
+  ]);
+  expect(transport.paths).toEqual([]);
+  expect(transport.calls).toEqual([]);
+});
+
+test("a wrong-scope event is refused before the unconfigured skip", async () => {
+  const transport = fake();
+  let failure: unknown;
+  const lines = await consoleLines(async () => {
+    failure = await report(
+      { ...unconfigured, GITHUB_REF: "refs/pull/1/merge" },
+      event,
+      transport.fetch,
+      now,
+    ).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+  });
+  expect(failure).toBeInstanceOf(Error);
+  expect((failure as Error).message).toMatch(/outside the admitted scope/);
+  expect(lines).toEqual([]);
   expect(transport.paths).toEqual([]);
   expect(transport.calls).toEqual([]);
 });
