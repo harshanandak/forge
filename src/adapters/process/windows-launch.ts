@@ -9,8 +9,6 @@ import {
   type WindowsJob,
 } from "./windows-job.ts";
 
-// Starts a command inside a per-command Job Object in one CreateProcessW call, so no helper
-// process is needed and the command has no moment outside the job.
 const PROC_THREAD_ATTRIBUTE_HANDLE_LIST = 0x00020002;
 const PROC_THREAD_ATTRIBUTE_JOB_LIST = 0x0002000d;
 const EXTENDED_STARTUPINFO_PRESENT = 0x00080000;
@@ -20,6 +18,7 @@ const STARTF_USESHOWWINDOW = 0x00000001;
 const STARTF_USESTDHANDLES = 0x00000100;
 const SW_HIDE = 0;
 const SW_SHOWDEFAULT = 10;
+const WINDOWS_HIDE_DEFAULT = true;
 const GENERIC_READ = 0x80000000;
 const GENERIC_WRITE = 0x40000000;
 const FILE_SHARE_READ_WRITE = 0x00000003;
@@ -29,11 +28,8 @@ const HANDLE_FLAG_INHERIT = 0x00000001;
 const ERROR_INSUFFICIENT_BUFFER = 122;
 const WAIT_OBJECT_0 = 0;
 const WAIT_TIMEOUT = 258;
-/**
- * What libuv's `uv_translate_sys_error` reports for the errors CreateProcessW returns, so a failed
- * start carries the same errno name as Node's spawn gives today (access denied is EPERM there).
- */
-const ERRNO_FOR_WINDOWS_ERROR: Readonly<Record<number, string>> = {
+const ZERO_WAIT_MILLISECONDS = 0;
+const LIBUV_ERRNO_FOR_WINDOWS_ERROR: Readonly<Record<number, string>> = {
   2: "ENOENT",
   3: "ENOENT",
   15: "ENOENT",
@@ -51,10 +47,6 @@ const ERRNO_FOR_WINDOWS_ERROR: Readonly<Record<number, string>> = {
   206: "ENAMETOOLONG",
 };
 const MAX_COMMAND_LINE_UNITS = 32766;
-/**
- * libuv copies these from its parent process when the caller's environment lacks them (process.c).
- * Here "its parent" is `minimalHostEnvironment`, never the real host environment.
- */
 const LIBUV_REQUIRED_VARIABLES = [
   "HOMEDRIVE",
   "HOMEPATH",
@@ -71,18 +63,8 @@ const LIBUV_REQUIRED_VARIABLES = [
 
 export interface LaunchOptions {
   readonly cwd: string;
-  /**
-   * The command's whole environment. Nothing is inherited from the host, with one exception: if it
-   * lacks SystemRoot, the host's SystemRoot is added, because the helper this launcher replaced did
-   * the same for every command and many Windows programs fail without it.
-   */
   readonly env: Readonly<Record<string, string>>;
-  /** Defaults to true, like `windowsHide: true` in the helper. */
   readonly windowsHide?: boolean;
-  /**
-   * Names of named pipes the host is already listening on. The launcher opens the client ends and
-   * hands them to the command; any stream left out stays on the NUL device.
-   */
   readonly pipes?: {
     readonly stdin?: string;
     readonly stdout?: string;
@@ -98,7 +80,6 @@ export interface LaunchOptions {
 
 export interface LaunchedProcess {
   readonly pid: number;
-  /** The caller owns this handle and must close it with `closeLaunchedProcess`. */
   readonly processHandle: bigint;
 }
 
@@ -321,7 +302,6 @@ function isHandle(value: unknown, pointerBytes: number): value is bigint {
   );
 }
 
-/** Same quoting as libuv `quote_cmd_arg`, so the child parses the argument it was given. */
 export function quoteWindowsArgument(source: string): string {
   if (source.length === 0) return '""';
   if (!/[ \t"]/.test(source)) return source;
@@ -340,7 +320,6 @@ export function quoteWindowsArgument(source: string): string {
   return `"${reversed.split("").reverse().join("")}"`;
 }
 
-/** libuv `make_program_args`: quote each argument, or copy verbatim for the cmd.exe plan. */
 export function buildWindowsCommandLine(plan: SpawnPlan): string {
   const parts = [plan.file, ...plan.args].map((part) => part.toWellFormed());
   return plan.windowsVerbatimArguments
@@ -355,20 +334,10 @@ function upperName(name: string): string {
   }).join("");
 }
 
-/**
- * What the helper this launcher replaced gave libuv to copy from: its whole environment was
- * SystemRoot. Copying from the real host environment would pass PATH, TEMP, USERPROFILE and more to
- * a command whose caller left them out.
- */
 function minimalHostEnvironment(): Record<string, string> {
   return { SystemRoot: process.env.SystemRoot ?? "C:/Windows" };
 }
 
-/**
- * libuv `make_program_env`: only entries with `=`, sorted by case-insensitive name, plus the
- * required variables above copied from the parent when missing. UTF-16, NUL separated, ending
- * with an extra NUL.
- */
 export function buildWindowsEnvironmentBlock(
   env: Readonly<Record<string, string>>,
   parent: Readonly<
@@ -376,8 +345,6 @@ export function buildWindowsEnvironmentBlock(
   > = minimalHostEnvironment(),
 ): Buffer {
   const entries = new Map<string, string>();
-  // Node (lib/child_process.js, win32): sort the keys, then keep only the first of each
-  // case-insensitive name, so { Path, PATH } passes PATH alone.
   const sawName = new Set<string>();
   for (const name of Object.keys(env).sort()) {
     const folded = name.toUpperCase();
@@ -404,17 +371,19 @@ export function buildWindowsEnvironmentBlock(
     a < b ? -1 : a > b ? 1 : 0,
   );
   const text = sorted.map(([entry]) => `${entry}\0`).join("");
-  // Windows wants two NULs even for an empty block.
   return Buffer.from(`${text}\0${sorted.length === 0 ? "\0" : ""}`, "utf16le");
 }
 
 const ABSOLUTE = /^(?:[A-Za-z]:[\\/]|\\\\[^\\/]+[\\/][^\\/])/;
 
-/**
- * The command interpreter for the one bare name the plan can produce, cmd.exe, taken from the
- * trusted Windows system directory and never from the command's environment or the working folder.
- */
-function systemCommandInterpreter(): string | undefined {
+function hostSystemCommandInterpreter(): string | undefined {
+  const root = process.env.SystemRoot;
+  return root !== undefined && ABSOLUTE.test(root)
+    ? win32.join(root, "System32", "cmd.exe")
+    : undefined;
+}
+
+function trustedSystemCommandInterpreter(): string | undefined {
   try {
     const buffer = Buffer.alloc(520);
     const length = loadLaunchApi().getSystemDirectory(buffer, 260);
@@ -423,24 +392,16 @@ function systemCommandInterpreter(): string | undefined {
       if (ABSOLUTE.test(directory)) return win32.join(directory, "cmd.exe");
     }
   } catch {
-    // Fall back to the host's own SystemRoot below.
+    return hostSystemCommandInterpreter();
   }
-  const root = process.env.SystemRoot;
-  return root !== undefined && ABSOLUTE.test(root)
-    ? win32.join(root, "System32", "cmd.exe")
-    : undefined;
+  return hostSystemCommandInterpreter();
 }
 
-/**
- * `lpApplicationName` must be absolute or CreateProcessW searches the working directory. The one
- * bare name the plan can produce, the cmd.exe fallback, is resolved from the system directory, never
- * searched.
- */
 function absoluteApplication(file: string): string {
   if (file.includes("\0")) refuse("The program path holds a NUL.");
   const resolved =
     file.toLowerCase() === "cmd.exe"
-      ? (systemCommandInterpreter() ?? file)
+      ? (trustedSystemCommandInterpreter() ?? file)
       : file;
   if (!ABSOLUTE.test(resolved))
     refuse(
@@ -471,18 +432,12 @@ function requireOwnPipeServer(api: LaunchApi, handle: bigint): void {
   );
 }
 
-/**
- * Opens the NUL device or a pipe client end for a standard stream. The handle is not inheritable
- * yet: `launchInJob` makes it inheritable only just before CreateProcessW, so nothing else started
- * in this process during the rest of the launch can inherit it.
- */
 function openStdio(
   api: LaunchApi,
   name: string,
   write: boolean,
   nonce?: Buffer,
 ): bigint {
-  // A pipe's client end can send the nonce only with write access, even when it is the stdin end.
   const identify = nonce !== undefined && name !== "NUL";
   const handle = api.createFile(
     name,
@@ -528,9 +483,8 @@ function asError(value: unknown): Error {
   return value instanceof Error ? value : new Error(String(value));
 }
 
-/** SPAWN_FAILED carrying the errno name Node's spawn would report for this Windows error. */
 function startFailure(error: number): ProcessSpawnError {
-  const code = ERRNO_FOR_WINDOWS_ERROR[error];
+  const code = LIBUV_ERRNO_FOR_WINDOWS_ERROR[error];
   const message = `CreateProcessW failed with Windows error ${error}.`;
   return new ProcessSpawnError(
     "SPAWN_FAILED",
@@ -541,12 +495,45 @@ function startFailure(error: number): ProcessSpawnError {
   );
 }
 
-/** Ends every process in the per-command job, so a launch that cannot be returned runs nowhere. */
-function endJob(job: WindowsJob): void {
+function probeAttributeListSize(api: LaunchApi, sizeSlot: bigint): number {
+  api.initializeAttributeList(null, 2, 0, sizeSlot);
+  const needed = Number(api.koffi.decode(sizeSlot, "uintptr_t"));
+  if (!Number.isSafeInteger(needed) || needed <= 0)
+    throw new ProcessSpawnError(
+      "SPAWN_FAILED",
+      "Could not size the process attribute list.",
+      new Error(
+        `InitializeProcThreadAttributeList failed with Windows error ${api.lastError()} (expected ${ERROR_INSUFFICIENT_BUFFER}).`,
+      ),
+    );
+  return needed;
+}
+
+function markStdioInheritableForCreateProcess(
+  api: LaunchApi,
+  handles: readonly bigint[],
+): void {
+  for (const handle of handles)
+    if (
+      api.setHandleInformation(
+        handle,
+        HANDLE_FLAG_INHERIT,
+        HANDLE_FLAG_INHERIT,
+      ) === 0
+    )
+      throw new ProcessSpawnError(
+        "SPAWN_FAILED",
+        "Could not make a standard handle inheritable.",
+        new Error(
+          `SetHandleInformation failed with Windows error ${api.lastError()}.`,
+        ),
+      );
+}
+
+function terminateUnreturnedJob(job: WindowsJob): void {
   void job.stop().catch(() => undefined);
 }
 
-/** Runs every release step even when one throws, and returns the first error. */
 function releaseLaunch(
   api: LaunchApi,
   attributeList: bigint | undefined,
@@ -568,11 +555,6 @@ function releaseLaunch(
   return errors[0];
 }
 
-/**
- * Starts `plan` directly inside `job`. Its standard handles are the pipe client ends in
- * `options.pipes`, or the NUL device. Only those three handles are inherited; the job handle never
- * is, and the launcher closes its own copies before it returns.
- */
 export function launchInJob(
   plan: SpawnPlan,
   job: WindowsJob,
@@ -610,7 +592,7 @@ export function launchInJob(
   const { koffi } = api;
   const size = api.pointerBytes;
   const stdioHandles: bigint[] = [];
-  const allocations: bigint[] = [];
+  const pinnedAllocations: bigint[] = [];
   let attributeList: bigint | undefined;
   let launched: LaunchedProcess | undefined;
   let failure: Error | undefined;
@@ -622,20 +604,10 @@ export function launchInJob(
         openStdio(api, name ?? "NUL", index !== 0, pipes?.nonce),
       );
     const sizeSlot = koffi.alloc("uintptr_t", 1);
-    allocations.push(sizeSlot);
-    // The first call fails by design and reports the buffer size the list needs.
-    api.initializeAttributeList(null, 2, 0, sizeSlot);
-    const needed = Number(koffi.decode(sizeSlot, "uintptr_t"));
-    if (!Number.isSafeInteger(needed) || needed <= 0)
-      throw new ProcessSpawnError(
-        "SPAWN_FAILED",
-        "Could not size the process attribute list.",
-        new Error(
-          `InitializeProcThreadAttributeList failed with Windows error ${api.lastError()} (expected ${ERROR_INSUFFICIENT_BUFFER}).`,
-        ),
-      );
+    pinnedAllocations.push(sizeSlot);
+    const needed = probeAttributeListSize(api, sizeSlot);
     const list = koffi.alloc("uint8_t", needed);
-    allocations.push(list);
+    pinnedAllocations.push(list);
     if (api.initializeAttributeList(list, 2, 0, sizeSlot) === 0)
       throw new ProcessSpawnError(
         "SPAWN_FAILED",
@@ -645,11 +617,10 @@ export function launchInJob(
         ),
       );
     attributeList = list;
-    // The list keeps pointers to these values, so they stay allocated until after the launch.
     const jobSlot = koffi.alloc("void *", 1);
-    allocations.push(jobSlot);
+    pinnedAllocations.push(jobSlot);
     const handleSlots = koffi.alloc("void *", stdioHandles.length);
-    allocations.push(handleSlots);
+    pinnedAllocations.push(handleSlots);
     koffi.encode(jobSlot, 0, "void *", jobHandle);
     stdioHandles.forEach((handle, index) =>
       koffi.encode(handleSlots, index * size, "void *", handle),
@@ -673,28 +644,8 @@ export function launchInJob(
           ),
         );
     }
-    // A handle list only accepts inheritable handles, so they become inheritable here. What is left
-    // open is the span of the next few synchronous native calls, down from the whole launch. Another
-    // thread starting a process without a handle list in that span could still inherit them; that
-    // needs a second thread spawning at that exact moment. One command starts at a time
-    // (MAX_SUPERVISORS is 1, pinned by test/adapters/process/supervisor-limit.test.ts), and the
-    // handles are closed again below.
-    for (const handle of stdioHandles)
-      if (
-        api.setHandleInformation(
-          handle,
-          HANDLE_FLAG_INHERIT,
-          HANDLE_FLAG_INHERIT,
-        ) === 0
-      )
-        throw new ProcessSpawnError(
-          "SPAWN_FAILED",
-          "Could not make a standard handle inheritable.",
-          new Error(
-            `SetHandleInformation failed with Windows error ${api.lastError()}.`,
-          ),
-        );
-    const hide = options.windowsHide !== false;
+    markStdioInheritableForCreateProcess(api, stdioHandles);
+    const hide = options.windowsHide !== WINDOWS_HIDE_DEFAULT;
     const [stdin, stdout, stderr] = stdioHandles;
     const startup = {
       cb: api.startupSize,
@@ -738,9 +689,8 @@ export function launchInJob(
     if (isHandle(hProcess, size) && typeof dwProcessId === "number") {
       launched = { pid: dwProcessId, processHandle: hProcess };
     } else {
-      // The command is already running in the job; end it rather than leave it unowned.
       if (isHandle(hProcess, size)) api.closeHandle(hProcess);
-      endJob(job);
+      terminateUnreturnedJob(job);
       throw new ProcessSpawnError(
         "SPAWN_FAILED",
         "Windows returned no process handle for the command.",
@@ -752,29 +702,26 @@ export function launchInJob(
   const cleanupError = releaseLaunch(
     api,
     attributeList,
-    allocations,
+    pinnedAllocations,
     stdioHandles,
   );
-  // A failed launch reports its own error; a cleanup error never hides it.
   if (failure !== undefined) throw failure;
   if (launched === undefined)
     throw new ProcessSpawnError("SPAWN_FAILED", "The command did not start.");
   if (cleanupError !== undefined) {
-    // Cleanup failed after a good launch: hand back nothing that could leak or run unowned.
     api.closeHandle(launched.processHandle);
-    endJob(job);
+    terminateUnreturnedJob(job);
     throw cleanupError;
   }
   return launched;
 }
 
-/**
- * The exit code once the process has ended, or undefined while it still runs. A zero-wait check,
- * so the event loop is never blocked.
- */
 export function processExitCode(launched: LaunchedProcess): number | undefined {
   const api = loadLaunchApi();
-  const waited = api.waitForSingleObject(launched.processHandle, 0);
+  const waited = api.waitForSingleObject(
+    launched.processHandle,
+    ZERO_WAIT_MILLISECONDS,
+  );
   if (waited === WAIT_TIMEOUT) return undefined;
   if (waited !== WAIT_OBJECT_0)
     throw new ProcessSpawnError(
@@ -796,7 +743,6 @@ export function processExitCode(launched: LaunchedProcess): number | undefined {
   return code.readUInt32LE(0);
 }
 
-/** Releases the process handle `launchInJob` returned. */
 export function closeLaunchedProcess(launched: LaunchedProcess): void {
   loadLaunchApi().closeHandle(launched.processHandle);
 }

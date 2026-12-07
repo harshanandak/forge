@@ -119,3 +119,17 @@ test("the post-exit stop skips an empty job and fully stops one that still count
   });
   expect(busy.stops()).toBe(1);
 }, 5000);
+
+test("a command environment keeps its own SystemRoot and otherwise gains only the required parent variables", () => {
+  const nul = String.fromCharCode(0);
+  const block = buildWindowsEnvironmentBlock(
+    { SystemRoot: "C:\\Own", EXTRA: "1" },
+    { SystemRoot: "C:\\Host", PATH: "P", Unrelated: "X" },
+  );
+  const entries = block.toString("utf16le").split(nul);
+  expect(entries).toContain("SystemRoot=C:\\Own");
+  expect(entries).toContain("EXTRA=1");
+  expect(entries).toContain("PATH=P");
+  expect(entries).not.toContain("SystemRoot=C:\\Host");
+  expect(entries).not.toContain("Unrelated=X");
+}, 5000);

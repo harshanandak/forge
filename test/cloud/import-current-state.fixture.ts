@@ -329,7 +329,7 @@ export async function project(
         ])
       : mutant === "cap"
         ? await moduleUrl("../../cloud/src/dump.ts", [
-            '  finalize?.();\n  assertRetentionAuthority(db);\n  assertLimits(db, limits, "RESTORE_TOO_LARGE", "The restored project");',
+            '  finalize?.();\n  assertRetentionAuthority(db);\n  assertLimitsBeforeLoadingRows(\n    db,\n    limits,\n    "RESTORE_TOO_LARGE",\n    "The restored project",\n  );',
             "  finalize?.();\n  assertRetentionAuthority(db);",
           ])
         : undefined;
