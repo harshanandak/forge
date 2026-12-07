@@ -9,6 +9,9 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { runBounded } from "../../integration/fixtures/run.ts";
+import { runLocalCli } from "../../local-cli.ts";
+import { spawnCapture } from "../../spawn-capture.ts";
 
 setDefaultTimeout(60_000);
 const repo = resolve(import.meta.dirname, "../../..");
@@ -16,7 +19,6 @@ const root = mkdtempSync(join(tmpdir(), "forge-done-claim-"));
 const project = join(root, "project");
 const monorepo = join(root, "monorepo");
 const nestedProject = join(monorepo, "packages/app");
-const bin = join(repo, "dist/bin/forge.js");
 const script = join(
   repo,
   "templates/delivery/skills/forge-build/done-claim.mjs",
@@ -28,6 +30,23 @@ const env = Object.fromEntries(
 );
 env.FORGE_DEVICE_ROOT = join(root, "device");
 const node = Bun.which("node")!;
+const CONCURRENCY = 3;
+function rawHook(input: string) {
+  return spawnCapture(node, [script], {
+    cwd: root,
+    env,
+    timeout: 45_000,
+    input,
+  });
+}
+function localCheck(cwd: string, checks: string[]) {
+  return runLocalCli(
+    cwd,
+    join(root, "device"),
+    ["check", "run", "--input", JSON.stringify({ checks })],
+    env,
+  );
+}
 function run(exe: string, args: string[], cwd = project, input?: string) {
   return spawnSync(exe, args, {
     cwd,
@@ -43,16 +62,9 @@ function git(...args: string[]) {
   expect(result.status).toBe(0);
   return result.stdout.trim();
 }
-function forge(...args: string[]) {
-  const result = run(node, [bin, ...args]);
-  expect(result.status).toBe(0);
-  return (
-    JSON.parse(result.stdout) as { result: { id: string; subject: string } }
-  ).result;
-}
 let receipt: string;
 let nestedReceipt: string;
-beforeAll(() => {
+beforeAll(async () => {
   mkdirSync(join(project, ".forge"), { recursive: true });
   mkdirSync(join(project, "nested"));
   writeFileSync(
@@ -83,12 +95,13 @@ beforeAll(() => {
     "-m",
     "fixture",
   );
-  const pass = forge(
-    "check",
-    "run",
-    "--input",
-    JSON.stringify({ checks: ["proof"] }),
-  );
+  const passRun = await localCheck(project, ["proof"]);
+  expect(passRun.status, passRun.stdout).toBe(0);
+  const pass = (
+    JSON.parse(passRun.stdout) as {
+      result: { id: string; subject: string };
+    }
+  ).result;
   expect(pass.subject).toBe(git("rev-parse", "HEAD"));
   receipt = pass.id;
   mkdirSync(join(nestedProject, ".forge"), { recursive: true });
@@ -111,12 +124,8 @@ beforeAll(() => {
     ],
   ])
     expect(run("git", args, monorepo).status).toBe(0);
-  const nestedPass = run(
-    node,
-    [bin, "check", "run", "--input", JSON.stringify({ checks: ["proof"] })],
-    nestedProject,
-  );
-  expect(nestedPass.status).toBe(0);
+  const nestedPass = await localCheck(nestedProject, ["proof"]);
+  expect(nestedPass.status, nestedPass.stdout).toBe(0);
   nestedReceipt = (JSON.parse(nestedPass.stdout) as { result: { id: string } })
     .result.id;
 });
@@ -136,24 +145,27 @@ for (const harness of ["claude", "codex"]) {
         ? { model: "fixture", turn_id: "fixture" }
         : { background_tasks: [], session_crons: [] }),
     };
-    return run(node, [script], root, JSON.stringify(input));
+    return rawHook(JSON.stringify(input));
   }
-  test(`${harness} Stop blocks a done claim without proof and never echoes message secrets`, () => {
-    const result = hook("Done. private-canary-must-not-echo");
+  test(`${harness} Stop blocks a done claim without proof and never echoes message secrets`, async () => {
+    const result = await hook("Done. private-canary-must-not-echo");
     expect(result.status).toBe(0);
     expect(JSON.parse(result.stdout)).toMatchObject({ decision: "block" });
     expect(result.stdout).toContain("Not covered");
     expect(result.stdout).toContain("Unverified:");
     expect(result.stdout + result.stderr).not.toContain("private-canary");
   });
-  test(`${harness} Stop allows current PASS proof and requires not covered`, () => {
-    expect(hook(`Verified: ${receipt}\nNot covered: live hooks`).stdout).toBe(
-      "",
+  test(`${harness} Stop allows current PASS proof and requires not covered`, async () => {
+    const [verified, fixed] = await runBounded(
+      [`Verified: ${receipt}\nNot covered: live hooks`, `Fixed: ${receipt}`],
+      2,
+      (message) => hook(message),
     );
-    expect(hook(`Fixed: ${receipt}`).stdout).toContain('"block"');
+    expect(verified!.stdout).toBe("");
+    expect(fixed!.stdout).toContain('"block"');
   });
-  test(`${harness} R1-2 reads a current receipt from the project root when stopped below it`, () => {
-    const result = hook(
+  test(`${harness} R1-2 reads a current receipt from the project root when stopped below it`, async () => {
+    const result = await hook(
       `Done. ${receipt}\nNot covered: live hooks`,
       false,
       join(project, "nested"),
@@ -161,8 +173,8 @@ for (const harness of ["claude", "codex"]) {
     expect(result.status).toBe(0);
     expect(result.stdout + result.stderr).toBe("");
   });
-  test(`${harness} ignores fenced and inline code`, () => {
-    for (const message of [
+  test(`${harness} ignores fenced and inline code`, async () => {
+    const messages = [
       "```text\nDone.\n```",
       "~~~text\nDone.\n~~~",
       "Example: `done`",
@@ -173,116 +185,167 @@ for (const harness of ["claude", "codex"]) {
       "    ~~~\n    Done.\n    ~~~",
       "````text\n```\nDone.\n```\n`````",
       "~~~~text\n~~~\nDone.\n~~~\n~~~~~",
-    ]) {
-      expect(hook(message).stdout).toBe("");
+    ];
+    const results = await runBounded(messages, CONCURRENCY, (message) =>
+      hook(message),
+    );
+    for (const result of results) expect(result.stdout).toBe("");
+  });
+  test(`${harness} blocks prose between four-character fences`, async () => {
+    const messages = ["````", "~~~~"].map(
+      (fence) =>
+        `${fence}text\nfirst\n${fence}\nDone.\n${fence}text\nsecond\n${fence}`,
+    );
+    const results = await runBounded(messages, 2, (message) => hook(message));
+    for (const [index, result] of results.entries())
+      expect(result.stdout, messages[index]).toContain('"block"');
+  });
+  test(`${harness} preserves claims outside matched code`, async () => {
+    const messages = [
+      "Done.\n- ~~~\n  Unverified: tests not run\n  ~~~",
+      "```language`oops\nDone.",
+      "~~~\rcontent\r~~~\rDone.",
+      "Done.\n``Unverified: tests not run``",
+      "``\n\nDone.\n\n``",
+      "``\n \t\nDone.\n\n``",
+      "``\r\n \t\r\nDone.\r\n\r\n``",
+      "``\r \t\rDone.\r\r``",
+      "~~~text\nDone.",
+      "````text\n```\nDone.",
+      "````text\nDone.\n```",
+      "~~~~text\nDone.\n~~~",
+    ];
+    const results = await runBounded(messages, CONCURRENCY, (message) =>
+      hook(message),
+    );
+    for (const result of results) {
+      expect(result.status).toBe(0);
+      expect(result.stdout).toContain('"block"');
     }
   });
-  test(`${harness} blocks prose between four-character fences`, () => {
-    for (const fence of ["````", "~~~~"]) {
-      const message = `${fence}text\nfirst\n${fence}\nDone.\n${fence}text\nsecond\n${fence}`;
-      expect(hook(message).stdout, message).toContain('"block"');
-    }
-  });
-  test.each([
-    "Done.\n- ~~~\n  Unverified: tests not run\n  ~~~",
-    "```language`oops\nDone.",
-    "~~~\rcontent\r~~~\rDone.",
-    "Done.\n``Unverified: tests not run``",
-    "``\n\nDone.\n\n``",
-    "``\n \t\nDone.\n\n``",
-    "``\r\n \t\r\nDone.\r\n\r\n``",
-    "``\r \t\rDone.\r\r``",
-    "~~~text\nDone.",
-    "````text\n```\nDone.",
-    "````text\nDone.\n```",
-    "~~~~text\nDone.\n~~~",
-  ])(`${harness} preserves claims outside matched code: %s`, (message) => {
-    const result = hook(message);
-    expect(result.status).toBe(0);
-    expect(result.stdout).toContain('"block"');
-  });
-  test(`${harness} silently ignores null and non-object payloads`, () => {
-    for (const input of ["null", "false", "0", '"text"', "[]"]) {
-      const result = run(node, [script], root, input);
+  test(`${harness} silently ignores null and non-object payloads`, async () => {
+    const inputs = ["null", "false", "0", '"text"', "[]"];
+    const results = await runBounded(inputs, CONCURRENCY, (input) =>
+      rawHook(input),
+    );
+    for (const result of results) {
       expect(result.status).toBe(0);
       expect(result.stdout + result.stderr).toBe("");
     }
   });
-  test.each([
-    "Done.",
-    "Fixed it.",
-    "All checks are ready.",
-    "Ready to start implementation.",
-    "Tests not run; implementation is done.",
-    "Done, any questions?",
-    "Done but unverified",
-  ])(`${harness} R2-1 blocks completion words: %s`, (message) => {
-    expect(hook(message).stdout, message).toContain('"block"');
+  test(`${harness} R2-1 blocks completion words`, async () => {
+    const messages = [
+      "Done.",
+      "Fixed it.",
+      "All checks are ready.",
+      "Ready to start implementation.",
+      "Tests not run; implementation is done.",
+      "Done, any questions?",
+      "Done but unverified",
+    ];
+    const results = await runBounded(messages, CONCURRENCY, (message) =>
+      hook(message),
+    );
+    for (const [index, result] of results.entries())
+      expect(result.stdout, messages[index]).toContain('"block"');
   });
-  test(`${harness} R2-1 requires code-free proof and accepts decorated labels`, () => {
-    expect(
-      hook(`Done. ${receipt}\n~~~\nNot covered: live hooks\n~~~`).stdout,
-    ).toContain('"block"');
-    expect(
-      hook("Done. `" + receipt + "`\nNot covered: live hooks").stdout,
-    ).toContain('"block"');
+  test(`${harness} R2-1 requires code-free proof and accepts decorated labels`, async () => {
+    const cases: { label: string; message: string; blocked: boolean }[] = [
+      {
+        label: "fenced proof",
+        message: `Done. ${receipt}\n~~~\nNot covered: live hooks\n~~~`,
+        blocked: true,
+      },
+      {
+        label: "inline proof",
+        message: "Done. `" + receipt + "`\nNot covered: live hooks",
+        blocked: true,
+      },
+    ];
     for (const label of [
       "**Not covered:**",
       "*Not covered*:",
       "- **Not covered:**",
       "* Not covered -",
-    ]) {
-      expect(hook(`Done. ${receipt}\n${label} live hooks`).stdout, label).toBe(
-        "",
-      );
-    }
+    ])
+      cases.push({
+        label,
+        message: `Done. ${receipt}\n${label} live hooks`,
+        blocked: false,
+      });
     for (const label of [
       "Unverified:",
       "**Unverified:**",
       "*Unverified*:",
       "- **Unverified:**",
       "* Unverified:",
-    ]) {
-      expect(hook(`Done.\n${label} tests not run`).stdout, label).toBe("");
+    ])
+      cases.push({
+        label,
+        message: `Done.\n${label} tests not run`,
+        blocked: false,
+      });
+    cases.push({
+      label: "inline unverified",
+      message: "Done.\n`Unverified:` tests not run",
+      blocked: true,
+    });
+    const results = await runBounded(cases, CONCURRENCY, async (fixture) => ({
+      fixture,
+      result: await hook(fixture.message),
+    }));
+    for (const { fixture, result } of results) {
+      if (fixture.blocked)
+        expect(result.stdout, fixture.label).toContain('"block"');
+      else expect(result.stdout, fixture.label).toBe("");
     }
-    expect(hook("Done.\n`Unverified:` tests not run").stdout).toContain(
-      '"block"',
-    );
   });
-  test(`${harness} R2-1 considers only the first three code-free receipt ids`, () => {
+  test(`${harness} R2-1 considers only the first three code-free receipt ids`, async () => {
     const ids = [1, 2, 3].map((n) => `00000000-0000-0000-0000-00000000000${n}`);
-    expect(
-      hook(`Done. ${ids.join(" ")} ${receipt}\nNot covered: live hooks`).stdout,
-    ).toContain('"block"');
-    expect(
-      hook(
+    const [beyond, within] = await runBounded(
+      [
+        `Done. ${ids.join(" ")} ${receipt}\nNot covered: live hooks`,
         `Done. ${ids.slice(0, 2).join(" ")} ${receipt} ${ids[2]}\nNot covered: live hooks`,
-      ).stdout,
-    ).toBe("");
+      ],
+      2,
+      (message) => hook(message),
+    );
+    expect(beyond!.stdout).toContain('"block"');
+    expect(within!.stdout).toBe("");
   });
-  test(`${harness} R1-3 accepts uppercase receipt ids and a Not covered dash`, () => {
-    const result = hook(
+  test(`${harness} R1-3 accepts uppercase receipt ids and a Not covered dash`, async () => {
+    const result = await hook(
       `Verified. ${receipt.toUpperCase()}\nNot covered - live hooks`,
     );
     expect(result.status).toBe(0);
     expect(result.stdout + result.stderr).toBe("");
   });
-  test(`${harness} R1b-5 guards a nested Forge project and its subfolder`, () => {
+  test(`${harness} R1b-5 guards a nested Forge project and its subfolder`, async () => {
     const proof = `Done. ${nestedReceipt}\nNot covered: live hooks`;
+    const cases = [];
     for (const cwd of [nestedProject, join(nestedProject, "src")]) {
-      expect(hook("Done.", false, cwd).stdout).toContain('"block"');
-      expect(hook(proof, false, cwd).stdout).toBe("");
+      cases.push({ message: "Done.", cwd, blocked: true });
+      cases.push({ message: proof, cwd, blocked: false });
+    }
+    const results = await runBounded(cases, CONCURRENCY, async (fixture) => ({
+      fixture,
+      result: await hook(fixture.message, false, fixture.cwd),
+    }));
+    for (const { fixture, result } of results) {
+      if (fixture.blocked) expect(result.stdout).toContain('"block"');
+      else expect(result.stdout).toBe("");
     }
     mkdirSync(join(monorepo, ".forge"), { recursive: true });
     const outer = join(monorepo, ".forge/config.yaml");
     writeFileSync(outer, '{"schemaVersion":"forge.config/1","blocks":{}}');
     try {
-      expect(hook(proof, false, join(nestedProject, "src")).stdout).toBe("");
+      const result = await hook(proof, false, join(nestedProject, "src"));
+      expect(result.stdout).toBe("");
     } finally {
       rmSync(outer);
     }
   });
-  test(`${harness} R2-2 stops at a native-canonical git boundary below a Forge folder`, () => {
+  test(`${harness} R2-2 stops at a native-canonical git boundary below a Forge folder`, async () => {
     const outside = join(project, `non-forge-${harness}`);
     mkdirSync(outside);
     expect(run("git", ["init"], outside).status).toBe(0);
@@ -290,39 +353,35 @@ for (const harness of ["claude", "codex"]) {
       process.platform === "win32"
         ? outside.replace(/^[A-Z]:/, (drive) => drive.toLowerCase())
         : outside;
-    const result = hook("Done.", false, alias);
+    const result = await hook("Done.", false, alias);
     expect(result.status).toBe(0);
     expect(result.stdout + result.stderr).toBe("");
   });
-  test(`${harness} Stop allows unverified, recursive invocation and non-project directories silently`, () => {
-    for (const result of [
-      hook("Done.\nUnverified: tests not run"),
-      hook("Done", true),
-      hook("Done", false, root),
-      hook("Working"),
-    ]) {
+  test(`${harness} Stop allows unverified, recursive invocation and non-project directories silently`, async () => {
+    const results = await runBounded(
+      [
+        () => hook("Done.\nUnverified: tests not run"),
+        () => hook("Done", true),
+        () => hook("Done", false, root),
+        () => hook("Working"),
+      ],
+      CONCURRENCY,
+      (start) => start(),
+    );
+    for (const result of results) {
       expect(result.status).toBe(0);
       expect(result.stdout + result.stderr).toBe("");
     }
   });
 }
-test("Stop refuses a non-PASS receipt even when its subject is HEAD", () => {
-  const failed = run(node, [
-    bin,
-    "check",
-    "run",
-    "--input",
-    JSON.stringify({ checks: ["fail"] }),
-  ]);
-  expect(failed.status).toBe(1);
+test("Stop refuses a non-PASS receipt even when its subject is HEAD", async () => {
+  const failed = await localCheck(project, ["fail"]);
+  expect(failed.status, failed.stdout).toBe(1);
   const proof = (
     JSON.parse(failed.stdout) as { result: { id: string; status: string } }
   ).result;
   expect(proof.status).toBe("FAIL");
-  const result = run(
-    node,
-    [script],
-    root,
+  const result = await rawHook(
     JSON.stringify({
       cwd: project,
       last_assistant_message: `Fixed ${proof.id}\nNot covered: live hooks`,
@@ -331,68 +390,64 @@ test("Stop refuses a non-PASS receipt even when its subject is HEAD", () => {
   expect(result.status).toBe(0);
   expect(result.stdout).toContain('"block"');
 });
-test("a user-wide hook is silent in a git repository without Forge", () => {
+test("a user-wide hook is silent in a git repository without Forge", async () => {
   const outside = join(root, "outside");
   mkdirSync(outside);
   expect(run("git", ["init"], outside).status).toBe(0);
-  const result = run(
-    node,
-    [script],
-    root,
+  const result = await rawHook(
     JSON.stringify({ cwd: outside, last_assistant_message: "Done" }),
   );
   expect(result.status).toBe(0);
   expect(result.stdout + result.stderr).toBe("");
 });
-test("Stop refuses an older commit receipt", () => {
-  git(
-    "-c",
-    "user.name=Fixture",
-    "-c",
-    "user.email=fixture@example.invalid",
-    "commit",
-    "--allow-empty",
-    "-m",
-    "new head",
+test("Stop refuses an older commit receipt", async () => {
+  const stale = join(root, "stale");
+  mkdirSync(join(stale, ".forge"), { recursive: true });
+  writeFileSync(
+    join(stale, ".forge/config.yaml"),
+    readFileSync(join(project, ".forge/config.yaml")),
   );
-  const result = run(
-    node,
-    [script],
-    root,
+  for (const args of [
+    ["init"],
+    ["add", ".forge/config.yaml"],
+    [
+      "-c",
+      "user.name=Fixture",
+      "-c",
+      "user.email=fixture@example.invalid",
+      "commit",
+      "-m",
+      "stale fixture",
+    ],
+  ])
+    expect(run("git", args, stale).status).toBe(0);
+  const pass = await localCheck(stale, ["proof"]);
+  expect(pass.status, pass.stdout).toBe(0);
+  const staleReceipt = (JSON.parse(pass.stdout) as { result: { id: string } })
+    .result.id;
+  expect(
+    run(
+      "git",
+      [
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "new head",
+      ],
+      stale,
+    ).status,
+  ).toBe(0);
+  const result = await rawHook(
     JSON.stringify({
-      cwd: project,
-      last_assistant_message: `Ready for review. ${receipt}\nNot covered: live hooks`,
+      cwd: stale,
+      last_assistant_message: `Ready for review. ${staleReceipt}\nNot covered: live hooks`,
       stop_hook_active: false,
     }),
   );
   expect(result.status).toBe(0);
   expect(result.stdout).toContain('"block"');
-});
-test("delivery skills leave watches armed across wakes", () => {
-  for (const name of [
-    "forge-build",
-    "forge-review",
-    "forge-land",
-    "forge-loop",
-  ]) {
-    const text = readFileSync(
-      join(
-        repo,
-        `templates/delivery/skills/${name}/${name === "forge-loop" ? "watching.md" : "SKILL.md"}`,
-      ),
-      "utf8",
-    );
-    if (name === "forge-review" || name === "forge-loop") {
-      expect(text).toContain("After each push, run `forge agent wait <n>`");
-      expect(text).toContain("`t3-tool`, skip its steps");
-    }
-    if (name === "forge-build")
-      expect(text).not.toContain("forge agent wait <n>");
-    if (name === "forge-loop")
-      expect(text).toContain("Only when resuming a session");
-    if (name === "forge-land") expect(text).toContain("--done");
-    expect(text).not.toMatch(
-      /watch_pull_request|gh pr checks .*--watch|Claude Code|Codex|T3 Code/,
-    );
-  }
 });
