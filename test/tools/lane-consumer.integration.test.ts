@@ -26,9 +26,9 @@ import type {
 import { laneGit } from "../blocks/l7-work/lane-repository-fixture.ts";
 import { bindingFor } from "../assembly/cloud-fixture.ts";
 import {
-  cliFixture,
   expectedContext,
   inspectFixture,
+  seededCliFixture,
 } from "./lane-step-fixture.ts";
 
 setDefaultTimeout(30_000);
@@ -53,17 +53,20 @@ const refused = (field: string, code: string): InspectRefusal => ({
 });
 
 async function withLane(
-  use: (f: ReturnType<typeof cliFixture>, root: string) => Promise<void>,
+  use: (
+    f: Awaited<ReturnType<typeof seededCliFixture>>,
+    root: string,
+  ) => Promise<void>,
 ) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "forge-consumer-")));
   try {
-    await use(cliFixture(root), root);
+    await use(await seededCliFixture(root, (config) => config), root);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
 }
 
-async function inspected(f: ReturnType<typeof cliFixture>) {
+async function inspected(f: Awaited<ReturnType<typeof seededCliFixture>>) {
   const result = await f.run(f.request);
   expect(result.exitCode, result.stderr).toBe(0);
   const context = expectedContext(f.request);
@@ -82,7 +85,7 @@ function legacyPolicy(repo: string) {
 }
 
 async function legacyDispatch(
-  f: ReturnType<typeof cliFixture>,
+  f: Awaited<ReturnType<typeof seededCliFixture>>,
   root: string,
   marker: string,
 ) {

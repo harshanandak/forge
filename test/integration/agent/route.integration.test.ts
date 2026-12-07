@@ -62,6 +62,49 @@ function run(args: string[], extra: NodeJS.ProcessEnv = {}) {
     timeout: 45_000,
   });
 }
+const builtAssembly = new URL(
+  "../../../dist/src/assembly/index.js",
+  import.meta.url,
+).href;
+const builtCli = new URL("../../../dist/src/surface/cli.js", import.meta.url)
+  .href;
+async function runLocal(args: string[], extra: NodeJS.ProcessEnv = {}) {
+  const { createAssembly, localContext } = (await import(builtAssembly)) as {
+    createAssembly: (options: Record<string, unknown>) => Promise<{
+      catalog: unknown;
+      close: () => Promise<void>;
+      root: string;
+      deviceRoot: string;
+    }>;
+    localContext: (
+      assembly: { root: string; deviceRoot: string },
+      actor: { kind: string; id: string },
+    ) => Record<string, unknown>;
+  };
+  const { runCli } = (await import(builtCli)) as {
+    runCli: (
+      catalog: unknown,
+      argv: readonly string[],
+      options: Record<string, unknown>,
+    ) => Promise<{ envelope: unknown; stdout: string; exitCode: number }>;
+  };
+  const assembly = await createAssembly({
+    root,
+    deviceRoot: join(root, "device"),
+    oneShot: true,
+    providers: { env: { ...env, ...extra } },
+  });
+  try {
+    const context = localContext(assembly, { kind: "human", id: "local-cli" });
+    const response = await runCli(assembly.catalog, args, {
+      caller: "human",
+      context,
+    });
+    return { stdout: response.stdout, status: response.exitCode };
+  } finally {
+    await assembly.close();
+  }
+}
 beforeAll(() => {
   writeFileSync(
     join(root, "package.json"),
@@ -98,15 +141,15 @@ test("imported delivery detects Claude without admission or persisted adapter co
     "adapters",
   );
 });
-test("no detect variable uses current", () => {
-  const result = run(["route", "get", "build", "--text"]);
+test("no detect variable uses current", async () => {
+  const result = await runLocal(["route", "get", "build", "--text"]);
   expect(result.stdout).toContain(
     "line: current high standard current single-family",
   );
   expect(result.status).toBe(0);
 });
-test("Codex wins over inherited CLAUDECODE", () => {
-  const result = run(["route", "get", "build", "--text"], {
+test("Codex wins over inherited CLAUDECODE", async () => {
+  const result = await runLocal(["route", "get", "build", "--text"], {
     CLAUDECODE: "1",
     CODEX_THREAD_ID: "test",
   });
@@ -175,23 +218,23 @@ for (const [name, extra, harness, guard, kind] of [
   ],
   ["no harness", {}, "current", undefined, "gh-checks"],
 ] as const) {
-  test(`${name} selects the shipped watch and guard`, () => {
-    const route = run(["route", "get", "build"], extra);
+  test(`${name} selects the shipped watch and guard`, async () => {
+    const route = await runLocal(["route", "get", "build"], extra);
     expect(route.status).toBe(0);
     expect(readResult<{ harness: string }>(route.stdout).harness).toBe(harness);
-    const wait = run(["agent", "wait", "7"], extra);
+    const wait = await runLocal(["agent", "wait", "7"], extra);
     expect(wait.status).toBe(0);
     expect(readResult<WaitResult>(wait.stdout).kind).toBe(kind);
     if (guard) {
-      const result = run(["agent", "guard"], extra);
+      const result = await runLocal(["agent", "guard"], extra);
       expect(result.status).toBe(0);
       expect(readResult<GuardResult>(result.stdout).file).toBe(guard);
     }
   });
 }
 
-test("inherited T3 detection supports the explicit worker wait fallback", () => {
-  const result = run(["agent", "wait", "7", "--fallback"], {
+test("inherited T3 detection supports the explicit worker wait fallback", async () => {
+  const result = await runLocal(["agent", "wait", "7", "--fallback"], {
     T3CODE_CLI_PATH: "fixture",
     CODEX_THREAD_ID: "1",
     CLAUDECODE: "1",
@@ -199,15 +242,15 @@ test("inherited T3 detection supports the explicit worker wait fallback", () => 
   expect(result.status).toBe(0);
   expect(readResult<WaitResult>(result.stdout).kind).toBe("gh-checks");
 });
-test("the shipped Codex adapter detects only its exact variable", () => {
-  const result = run(["route", "get", "build", "--text"], {
+test("the shipped Codex adapter detects only its exact variable", async () => {
+  const result = await runLocal(["route", "get", "build", "--text"], {
     CODEX_THREAD_ID: "test",
   });
   expect(result.stdout).toContain(
     "line: current high standard codex single-family",
   );
   expect(result.status).toBe(0);
-  const companion = run(["route", "get", "build", "--text"], {
+  const companion = await runLocal(["route", "get", "build", "--text"], {
     CODEX_COMPANION_SESSION_ID: "test",
   });
   expect(companion.stdout).toContain(
@@ -290,8 +333,8 @@ test("a renamed forge/agent instance still detects the harness", () => {
     writeFileSync(config, original);
   }
 });
-test("unknown role lists all allowed roles with INPUT_INVALID", () => {
-  const result = run(["route", "get", "deploy"]);
+test("unknown role lists all allowed roles with INPUT_INVALID", async () => {
+  const result = await runLocal(["route", "get", "deploy"]);
   expect(result.stdout).toContain("INPUT_INVALID");
   for (const role of [
     "intake",
@@ -309,16 +352,16 @@ test("unknown role lists all allowed roles with INPUT_INVALID", () => {
     expect(result.stdout).toContain(role);
   expect(result.status).toBe(6);
 });
-test("max names the routing file with INPUT_INVALID", () => {
-  const result = run(["route", "get", "build", "--max"]);
+test("max names the routing file with INPUT_INVALID", async () => {
+  const result = await runLocal(["route", "get", "build", "--max"]);
   expect(result.stdout).toContain("~/.forge/routing.yaml");
   expect(result.stdout).toContain("INPUT_INVALID");
   expect(result.status).toBe(6);
 });
 
-test("agent wait and cleanup render guidance without contacting GitHub", () => {
+test("agent wait and cleanup render guidance without contacting GitHub", async () => {
   for (const harness of [{}, { CODEX_THREAD_ID: "1" }]) {
-    const result = run(["agent", "wait", "42"], harness);
+    const result = await runLocal(["agent", "wait", "42"], harness);
     expect(result.status).toBe(0);
     const value = readResult<WaitResult>(result.stdout);
     expect(value).toEqual({
@@ -333,12 +376,14 @@ test("agent wait and cleanup render guidance without contacting GitHub", () => {
     );
   }
   for (const args of [["42", "--done"], ["--sweep"], ["42", "--sweep"]]) {
-    const result = run(["agent", "wait", ...args]);
+    const result = await runLocal(["agent", "wait", ...args]);
     expect(result.status).toBe(0);
     expect(readResult<WaitResult>(result.stdout).steps).toEqual([]);
   }
-  expect(run(["agent", "wait", "0"]).status).toBe(6);
-  expect(run(["agent", "wait", "42", "--done", "--sweep"]).status).toBe(6);
+  expect((await runLocal(["agent", "wait", "0"])).status).toBe(6);
+  expect(
+    (await runLocal(["agent", "wait", "42", "--done", "--sweep"])).status,
+  ).toBe(6);
 });
 
 test("shipped guards resolve an existing installed companion from an unrelated cwd", () => {
@@ -417,8 +462,8 @@ test("R1b-1 a symlinked package prints its canonical hook path while logical pre
   expect(realpathSync(printed)).toBe(realpathSync(expected));
 });
 
-test("R1-5 an undetected agent refuses and lists known ids", () => {
-  const result = run(["agent", "guard"]);
+test("R1-5 an undetected agent refuses and lists known ids", async () => {
+  const result = await runLocal(["agent", "guard"]);
   expect(result.status).toBe(6);
   for (const text of [
     "INPUT_INVALID",
