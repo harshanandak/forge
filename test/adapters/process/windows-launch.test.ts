@@ -3,6 +3,7 @@ import {
   buildWindowsCommandLine,
   buildWindowsEnvironmentBlock,
   quoteWindowsArgument,
+  hidesCommandWindow,
 } from "../../../src/adapters/process/windows-launch.ts";
 import { stopAfterExit } from "../../../src/adapters/process/windows-launch-stdio.ts";
 import type { WindowsJob } from "../../../src/adapters/process/windows-job.ts";
@@ -131,5 +132,23 @@ test("a command environment keeps its own SystemRoot and otherwise gains only th
   expect(entries).toContain("EXTRA=1");
   expect(entries).toContain("PATH=P");
   expect(entries).not.toContain("SystemRoot=C:\\Host");
+  expect(entries).not.toContain("Unrelated=X");
+}, 5000);
+
+test("a command window stays hidden unless the caller passes windowsHide false", () => {
+  expect(hidesCommandWindow(undefined)).toBe(true);
+  expect(hidesCommandWindow(true)).toBe(true);
+  expect(hidesCommandWindow(false)).toBe(false);
+}, 5000);
+
+test("a command environment without SystemRoot gains the host SystemRoot", () => {
+  const nul = String.fromCharCode(0);
+  const block = buildWindowsEnvironmentBlock(
+    { EXTRA: "1" },
+    { SystemRoot: "C:\\Host", Unrelated: "X" },
+  );
+  const entries = block.toString("utf16le").split(nul);
+  expect(entries).toContain("SystemRoot=C:\\Host");
+  expect(entries).toContain("EXTRA=1");
   expect(entries).not.toContain("Unrelated=X");
 }, 5000);

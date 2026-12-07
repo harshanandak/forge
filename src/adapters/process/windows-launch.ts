@@ -302,6 +302,10 @@ function isHandle(value: unknown, pointerBytes: number): value is bigint {
   );
 }
 
+export function hidesCommandWindow(windowsHide: boolean | undefined): boolean {
+  return windowsHide ?? WINDOWS_HIDE_DEFAULT;
+}
+
 export function quoteWindowsArgument(source: string): string {
   if (source.length === 0) return '""';
   if (!/[ \t"]/.test(source)) return source;
@@ -645,7 +649,7 @@ export function launchInJob(
         );
     }
     markStdioInheritableForCreateProcess(api, stdioHandles);
-    const hide = options.windowsHide !== WINDOWS_HIDE_DEFAULT;
+    const hide = hidesCommandWindow(options.windowsHide);
     const [stdin, stdout, stderr] = stdioHandles;
     const startup = {
       cb: api.startupSize,
