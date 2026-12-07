@@ -258,6 +258,7 @@ export async function openAuthorityLock(
             ) {
               if (matches()) break;
               rollback();
+              shared.close?.(true);
             } else {
               shared.close?.(true);
             }
