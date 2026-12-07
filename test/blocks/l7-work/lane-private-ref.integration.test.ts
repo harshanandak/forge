@@ -5,12 +5,15 @@ import {
   chmodSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
+  readdirSync,
   realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
+import { createCloneFilesLease } from "../../../src/adapters/fs/clone-files.ts";
 
 const bin = resolve(import.meta.dirname, "../../../dist/bin/forge.js");
 const brief = ".worktrees/briefs/lane.md";
@@ -313,3 +316,321 @@ test("the private fetch leaves a populated submodule's remote-tracking refs alon
     git(["config", "--unset", "fetch.recurseSubmodules"]);
   }
 }, 30000);
+
+type Handler = (call: {
+  input: Record<string, unknown>;
+  config: unknown;
+  services: unknown;
+  signal: AbortSignal;
+  deadline: number;
+}) => Promise<{ base: string }>;
+let startOperation: Handler;
+const globals = globalThis as Record<string, unknown>;
+const previousFail = globals.fail;
+beforeAll(() => {
+  globals.fail = (code: string, message: string) => {
+    throw new Error(`${code}: ${message}`);
+  };
+  const operations = require(
+    resolve(import.meta.dirname, "../../../src/blocks/work/entry.cts"),
+  ) as Record<string, Handler>;
+  startOperation = operations["lane.start"]!;
+});
+afterAll(() => {
+  if (previousFail === undefined) delete globals.fail;
+  else globals.fail = previousFail;
+});
+
+function fixture() {
+  const calls: string[][] = [],
+    refs = new Set<string>(),
+    hooks = {
+      afterFetch: undefined as (() => void) | undefined,
+      failRevParse: false,
+      failUpdateRef: false,
+      refuse: false,
+      uuid: "11111111-2222-4333-8444-555555555555",
+    };
+  let pinned = "";
+  const held = new Set<string>();
+  const probes: string[] = [];
+  const time = { value: Date.now() };
+  const services = {
+    clock: { now: () => time.value },
+    state: {
+      acquire() {},
+      lease() {},
+      get: () => ({ value: { id: "work-1", status: "open", dependsOn: [] } }),
+    },
+    files: {
+      root: "/project",
+      read: (path: string) =>
+        path === "forge-lanes.json" ? undefined : briefText,
+      write() {},
+      lock: ([name]: string[]) => {
+        if (
+          name !== `forge-lane-ref-${hooks.uuid}.lock` &&
+          name?.startsWith("forge-lane-ref-")
+        )
+          probes.push(name);
+        if (held.has(name!)) throw new Error(`held: ${name}`);
+        held.add(name!);
+        return { release: () => void held.delete(name!) };
+      },
+    },
+    environment: { platform: "linux", select: () => ({}) },
+    crypto: { randomUUID: () => hooks.uuid },
+    process: {
+      resolve: () => ({ kind: "resolved", path: "git" }),
+      run: (
+        _git: unknown,
+        args: string[],
+        options?: { signal?: AbortSignal },
+      ) => {
+        if (hooks.refuse || options?.signal?.aborted)
+          return Promise.reject(new Error(`SERVICE_EXPIRED: ${args[0]}`));
+        calls.push(args);
+        let stdout = "",
+          exitCode = 0;
+        if (args[0] === "fetch") {
+          pinned = args[2]!.split(":")[1]!;
+          refs.add(pinned);
+          hooks.afterFetch?.();
+        } else if (args[0] === "update-ref") {
+          if (hooks.failUpdateRef) exitCode = 1;
+          else refs.delete(args[2]!);
+        } else if (args[0] === "for-each-ref") stdout = [...refs].join("\n");
+        else if (args[0] === "check-ref-format") stdout = "feat/test";
+        else if (args[0] === "rev-parse") {
+          if (hooks.failRevParse) exitCode = 1;
+          stdout =
+            args[2] === pinned + "^{commit}" ? "a".repeat(40) : "b".repeat(40);
+        } else if (args[0] === "worktree" && args[1] === "list")
+          stdout = "worktree /project\0branch refs/heads/main\0\0";
+        return Promise.resolve({
+          exitCode,
+          stdout,
+          stderr: exitCode ? "boom" : "",
+          timedOut: false,
+          truncated: false,
+        });
+      },
+    },
+  };
+  const run = (call: { signal?: AbortSignal; deadline?: number } = {}) =>
+    startOperation({
+      input: { id: "work-1", branch: "feat/test", brief: "brief.md" },
+      config: { lanes: { base: "main" } },
+      services,
+      signal: call.signal ?? new AbortController().signal,
+      deadline: call.deadline ?? Number.MAX_SAFE_INTEGER,
+    });
+  return { calls, refs, held, hooks, run, time, probes, services };
+}
+
+test("the base fetch writes only its own ref", async () => {
+  const f = fixture();
+  await f.run();
+  const fetch = f.calls.find((args) => args[0] === "fetch");
+  expect(fetch?.slice(3)).toEqual([
+    "--refmap=",
+    "--no-tags",
+    "--no-prune",
+    "--no-recurse-submodules",
+  ]);
+}, 30_000);
+
+async function runLater(f: ReturnType<typeof fixture>) {
+  f.hooks.refuse = false;
+  f.hooks.afterFetch = undefined;
+  f.time.value += 2 * 3600000;
+  await f.run();
+}
+
+test("a signal aborted right after the fetch reports the original error and the next start removes the leftover ref", async () => {
+  const f = fixture(),
+    controller = new AbortController();
+  f.hooks.afterFetch = () => {
+    controller.abort();
+    f.hooks.refuse = true;
+  };
+  await expect(f.run({ signal: controller.signal })).rejects.toThrow(
+    "SERVICE_EXPIRED: rev-parse",
+  );
+  await runLater(f);
+  expect(f.refs.size).toBe(0);
+}, 30_000);
+
+test("a deadline that expires right after the fetch reports the original error and the next start removes the leftover ref", async () => {
+  const f = fixture(),
+    deadline = f.time.value + 60_000;
+  f.hooks.afterFetch = () => {
+    f.time.value = deadline + 1;
+    f.hooks.refuse = true;
+  };
+  await expect(f.run({ deadline })).rejects.toThrow("INVOCATION_TIMEOUT");
+  await runLater(f);
+  expect(f.refs.size).toBe(0);
+}, 30_000);
+
+test("a failed cleanup does not replace the original error", async () => {
+  const f = fixture();
+  f.hooks.failRevParse = true;
+  f.hooks.failUpdateRef = true;
+  await expect(f.run()).rejects.toThrow("git rev-parse failed");
+}, 30_000);
+
+test("the next start removes a stale private ref and keeps a fresh one", async () => {
+  const f = fixture(),
+    fresh = `refs/forge/lane-base/${f.time.value}-aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee`;
+  f.refs.add("refs/forge/lane-base/1-aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee");
+  f.refs.add(fresh);
+  await f.run();
+  expect([...f.refs]).toEqual([fresh]);
+}, 30_000);
+
+const own = "forge-lane-ref-11111111-2222-4333-8444-555555555555.lock";
+const stale = (ms: number, uuid: string) =>
+  `refs/forge/lane-base/${ms}-${uuid}`;
+
+test.each([{ live: false }, { live: true }])(
+  "the sweep preserves foreign owner markers and both private refs when its PID is locally live=$live",
+  async ({ live }) => {
+    const f = fixture();
+    const root = realpathSync(
+      mkdtempSync(join(tmpdir(), "forge-foreign-ref-")),
+    );
+    const uuid = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+    const lockPath = `forge-lane-ref-${uuid}.lock`;
+    const path = join(root, lockPath);
+    const marker = "owner-12345-bbbbbbbb-cccc-4ddd-8eee-ffffffffffff";
+    const record = JSON.stringify({
+      hostIdentity: "fedcba9876543210",
+      startTime: "linux-starttime-v1:100",
+    });
+    const lease = createCloneFilesLease({
+      projectRoot: root,
+      gitDirectory: root,
+      commonDirectory: root,
+      read: true,
+      write: true,
+      signal: new AbortController().signal,
+      hostIdentity: "0123456789abcdef",
+      processProbe: () => {
+        if (!live) throw Object.assign(new Error("dead"), { code: "ESRCH" });
+      },
+      processStartTime: () => "linux-starttime-v1:101",
+    });
+    mkdirSync(path);
+    writeFileSync(join(path, marker), record);
+    const refs = [stale(1, uuid), `refs/forge/lane-close/1-${uuid}`];
+    for (const ref of refs) f.refs.add(ref);
+    const original = f.services.files.lock;
+    f.services.files.lock = ([name]: string[]) => {
+      if (name !== lockPath) return original([name!]);
+      const held = lease.service.lock([name], { recoverDeadOwner: true });
+      return { release: () => void held.release() };
+    };
+    try {
+      await f.run();
+      expect([...f.refs]).toEqual(refs);
+      expect(readdirSync(path)).toEqual([marker]);
+      expect(readFileSync(join(path, marker), "utf8")).toBe(record);
+      expect(
+        f.calls.filter(
+          (args) => args[0] === "update-ref" && refs.includes(args[2]!),
+        ),
+      ).toEqual([]);
+    } finally {
+      lease.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+  30_000,
+);
+
+test("the start holds an exclusion lock for its ref while it fetches and releases it after", async () => {
+  const f = fixture();
+  let heldDuringFetch = false;
+  f.hooks.afterFetch = () => {
+    heldDuringFetch = f.held.has(own);
+  };
+  await f.run();
+  expect(heldDuringFetch).toBe(true);
+  expect(f.held.size).toBe(0);
+}, 30_000);
+
+test("the sweep keeps a ref older than an hour while its owner still holds the lock", async () => {
+  const f = fixture(),
+    uuid = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+    behind = stale(f.time.value - 3 * 3600000, uuid);
+  f.refs.add(behind);
+  f.held.add(`forge-lane-ref-${uuid}.lock`);
+  await f.run();
+  expect([...f.refs]).toEqual([behind]);
+}, 30_000);
+
+test("the sweep removes a ref dated more than an hour ahead when no owner holds it", async () => {
+  const f = fixture(),
+    ahead = stale(
+      f.time.value + 3 * 3600000,
+      "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+    );
+  f.refs.add(ahead);
+  await f.run();
+  expect(f.refs.size).toBe(0);
+}, 30_000);
+
+test("the sweep keeps a ref dated more than an hour ahead while its owner holds the lock", async () => {
+  const f = fixture(),
+    uuid = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+    ahead = stale(f.time.value + 3 * 3600000, uuid);
+  f.refs.add(ahead);
+  f.held.add(`forge-lane-ref-${uuid}.lock`);
+  await f.run();
+  expect([...f.refs]).toEqual([ahead]);
+}, 30_000);
+
+for (const live of [false, true]) {
+  test(`a sweep probes at most 32 ${live ? "live" : "abandoned"} owners and the next sweep continues`, async () => {
+    const f = fixture();
+    for (let index = 0; index < 40; index++) {
+      const uuid = `${index.toString(16).padStart(8, "0")}-bbbb-4ccc-8ddd-eeeeeeeeeeee`;
+      f.refs.add(stale(1, uuid));
+      if (live) f.held.add(`forge-lane-ref-${uuid}.lock`);
+    }
+    await f.run();
+    expect(f.probes).toHaveLength(32);
+    expect(f.refs.size).toBe(live ? 40 : 8);
+    if (live) f.held.clear();
+    f.probes.length = 0;
+    await f.run();
+    expect(f.probes).toHaveLength(live ? 32 : 8);
+    expect(f.refs.size).toBe(live ? 8 : 0);
+    expect(f.held.size).toBe(0);
+  }, 30_000);
+}
+
+test("rotating sweeps reach abandoned refs while the first 32 owners stay live", async () => {
+  const f = fixture();
+  const liveRefs: string[] = [];
+  for (let index = 0; index < 40; index++) {
+    const uuid = `${index.toString(16).padStart(8, "0")}-bbbb-4ccc-8ddd-eeeeeeeeeeee`;
+    const ref = stale(1, uuid);
+    f.refs.add(ref);
+    if (index < 32) {
+      f.held.add(`forge-lane-ref-${uuid}.lock`);
+      liveRefs.push(ref);
+    }
+  }
+  for (const offset of [0, 32]) {
+    f.hooks.uuid = `${offset.toString(16).padStart(8, "0")}-2222-4333-8444-555555555555`;
+    f.probes.length = 0;
+    await f.run();
+    expect(f.probes).toHaveLength(32);
+    expect(f.held.size).toBe(32);
+    expect(liveRefs.every((ref) => f.refs.has(ref))).toBe(true);
+    if (offset === 0) expect(f.refs.size).toBe(40);
+  }
+  expect([...f.refs]).toEqual(liveRefs);
+}, 30_000);
