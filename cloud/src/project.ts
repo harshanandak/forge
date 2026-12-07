@@ -144,6 +144,7 @@ import {
   provisionV3,
   publishV3,
   readV3Root,
+  readV3Value,
   recoverV3,
   type V3Image,
   unavailable,
@@ -921,6 +922,61 @@ export class Project {
           "UNKNOWN_COMMAND",
           `No route for ${request.method} /${route}`,
         );
+      if (this.#testV3 && this.#hasV3Root()) {
+        if (
+          request.headers.has("X-Forge-Owner") ||
+          request.headers.has("X-Forge-Owner-Expires") ||
+          url.pathname.split("/")[2] !== this.#env.FORGE_CLOUD_PROJECT
+        )
+          throw fail(
+            "AUTH_FORBIDDEN",
+            "Commands are for a device token on the admitted project",
+          );
+        const presentedV3 = bearer(request);
+        if (presentedV3 === undefined)
+          throw fail("AUTH_REQUIRED", "A device token is required");
+        if (!wellFormed(presentedV3))
+          throw fail("AUTH_FORBIDDEN", "Commands need a device token");
+        const partsV3 = await tokenParts(presentedV3);
+        const sealV3 = this.#seal();
+        const dbV3 = writableStore(this.#storage);
+        authorizeV3Token(dbV3, sealV3, partsV3, Date.now());
+        if (reads) {
+          const nowV3 = Date.now();
+          authorizeV3Token(dbV3, sealV3, partsV3, nowV3);
+          const subject = url.searchParams.get("subject");
+          if (subject === null || subject === "")
+            throw fail("INPUT_INVALID", "subject is required");
+          const lease = readV3Value(
+            dbV3,
+            this.#image(dbV3, sealV3),
+            "lease",
+            subject,
+          );
+          return Response.json({ ok: true, value: lease ?? null });
+        }
+        const bodyV3 = await bounded(request);
+        const nowV3 = Date.now();
+        const tokenV3 = authorizeV3Token(dbV3, sealV3, partsV3, nowV3);
+        const leaseCommand = Project.admitLeaseRequest(
+          route as "claim" | "renew" | "release",
+          bodyV3,
+          tokenV3.device,
+          tokenV3.session,
+          ["token", tokenV3.id, tokenV3.device],
+          tokenV3.expiresAt,
+          nowV3,
+        );
+        const valueV3 = leaseV3(
+          dbV3,
+          sealV3,
+          this.#image(dbV3, sealV3),
+          leaseCommand,
+          tokenV3.expiresAt,
+          nowV3,
+        );
+        return Response.json({ ok: true, value: valueV3 });
+      }
       // The device is checked before the body is read, and again right before the write: nothing
       // awaits between that second check and the write, so a revoke cannot land between them.
       // The private binding receives this only after the Worker strips outside headers and authorizes.

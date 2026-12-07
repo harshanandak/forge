@@ -26,6 +26,7 @@ import {
   type ReceiptScope,
   receiptScope,
   scopeRequestId,
+  versioned,
 } from "./issue-request-id.ts";
 import {
   type LeaseCommand,
@@ -1854,8 +1855,14 @@ function verifyLeaseFrame(
   } catch {
     throw unavailable();
   }
+  const scope = {
+    version: outcome.scope.version,
+    principal: outcome.scope.principal,
+  };
+  if (!versioned({ scope })) throw unavailable();
+  if (leaseFingerprint({ ...command, scope }) !== outcome.fingerprint)
+    throw unavailable();
   if (
-    leaseFingerprint(command) !== outcome.fingerprint ||
     (readV3Value(db, image, "outcome", outcome.id, pages)?.outcome.retryUntil ??
       0) > time
   )
