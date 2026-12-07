@@ -1,6 +1,8 @@
 import * as BunTest from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
+  cpSync,
+  existsSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
@@ -18,9 +20,14 @@ import { bindingFor } from "../assembly/cloud-fixture.ts";
 import { laneCli, laneGit } from "../blocks/l7-work/lane-repository-fixture.ts";
 import * as fixture from "../blocks/work/lane-evidence-fixture.ts";
 import { laneEvidenceRefusalGroups } from "./lane-evidence-cases.ts";
-import { cliFixture, expectedContext } from "./lane-step-fixture.ts";
+import {
+  cliFixture,
+  expectedContext,
+  prepareLaneStepRepository,
+} from "./lane-step-fixture.ts";
 
-const { afterEach, beforeEach, expect, setDefaultTimeout, test } = BunTest;
+const { afterEach, beforeEach, afterAll, expect, setDefaultTimeout, test } =
+  BunTest;
 setDefaultTimeout(30_000);
 const read = (file: string) => readFileSync(file, "utf8");
 const session = "lane-step-builder";
@@ -29,11 +36,29 @@ const dotPrs = [".", ".."].map((repo) => ({
 }));
 type Sample = InspectRefusal | { status: "verified" };
 let root: string, f: Awaited<ReturnType<typeof setup>>;
+let template: string | undefined;
+function prepared(target: string) {
+  template ??= realpathSync(
+    mkdtempSync(join(tmpdir(), "forge-evidence-base-")),
+  );
+  if (!existsSync(join(template, "project")))
+    prepareLaneStepRepository(template, ".worktrees/briefs/lane.md");
+  for (const name of ["project", "origin.git", "bin"])
+    cpSync(join(template, name), join(target, name), { recursive: true });
+  return {
+    repo: join(target, "project"),
+    origin: join(target, "origin.git"),
+  };
+}
 beforeEach(async () => {
   root = realpathSync(mkdtempSync(join(tmpdir(), "forge-evidence-")));
-  f = await setup();
+  f = await setup(root);
 });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
+afterAll(() => {
+  if (template !== undefined)
+    rmSync(template, { recursive: true, force: true });
+});
 
 async function store(repo: string) {
   const db = await fixture.openEvidenceStore(repo, ".forge/state.sqlite", true);
@@ -44,8 +69,8 @@ async function store(repo: string) {
   }
 }
 
-function observe() {
-  const log = join(root, "effects.log"),
+function observe(target: string) {
+  const log = join(target, "effects.log"),
     preload = new URL("./lane-evidence-observer.mjs", import.meta.url);
   writeFileSync(log, "");
   return {
@@ -56,8 +81,8 @@ function observe() {
   };
 }
 
-async function setup() {
-  const cli = cliFixture(root);
+async function setup(target: string) {
+  const cli = cliFixture(target, undefined, prepared);
   const { issue: id } = cli.request;
   const context = expectedContext({ ...cli.request, expectedHead: cli.head() });
   const request = { context, step: { kind: "verify-brief" } };
@@ -77,13 +102,13 @@ async function setup() {
   expect(generation).toBeGreaterThan(0);
   const { issue: _issue, ...binding } = context;
   const input = { ...fixture.evidenceInput, ...binding, id, generation };
-  const observer = observe();
+  const observer = observe(target);
   const env = {
     FORGE_DEVICE_ID: "lane-step-fixture",
     FORGE_EVIDENCE_OBSERVER_LOG: observer.log,
   };
   function call(args: string[], who = session, input?: string) {
-    return laneCli(root, cli.repo, args, who, env, observer.args, input);
+    return laneCli(target, cli.repo, args, who, env, observer.args, input);
   }
   const probe = spawnSync("node", [...observer.args, "-e", ""], {
     cwd: cli.repo,

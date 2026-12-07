@@ -105,37 +105,43 @@ test("closed action refuses before discovery with an armed launch observer", asy
   expect(missing.data("git")).toEqual([]);
 });
 
-test.each([
-  ["url", "pr"],
-  ["number", "pr"],
-  ["base", "pr"],
-  ["fork", "pr"],
-  ["branch", "pr"],
-  ["draft", "pr"],
-  ["closed", "pr"],
-  ["origin", "pr.origin"],
-  ["push-origin", "pr.origin"],
-])("ci-observe refuses %s PR identity before reserve", async (fault, field) => {
+test("ci-observe refuses PR identity mismatches before reserve", async () => {
   const f = setup();
+  const faults = [
+    ["url", "pr"],
+    ["number", "pr"],
+    ["base", "pr"],
+    ["fork", "pr"],
+    ["branch", "pr"],
+    ["draft", "pr"],
+    ["closed", "pr"],
+    ["origin", "pr.origin"],
+    ["push-origin", "pr.origin"],
+  ] as const;
   const workspace = f.context.workspace;
-  if (fault === "origin" || fault === "push-origin")
-    laneGit(
-      [
-        "remote",
-        "set-url",
-        ...(fault === "push-origin" ? ["--push"] : []),
-        "origin",
-        "https://github.com/foreign/project.git",
-      ],
-      workspace,
-    );
-  const out = await f.run(fault);
-  refused(out, "pr-preflight", "PR_IDENTITY_MISMATCH");
-  expect(out.result.field).toBe(field);
-  expect(out.data("identity")).toHaveLength(field === "pr.origin" ? 0 : 1);
-  expect(writes(out)).toEqual([]);
-  expect(out.data("pr.state")).toEqual([]);
-  expect(f.show().evidence).toBeUndefined();
+  const remote = laneGit(["remote", "get-url", "origin"], workspace);
+  for (const [fault, field] of faults) {
+    if (fault === "origin" || fault === "push-origin")
+      laneGit(
+        [
+          "remote",
+          "set-url",
+          ...(fault === "push-origin" ? ["--push"] : []),
+          "origin",
+          "https://github.com/foreign/project.git",
+        ],
+        workspace,
+      );
+    const out = await f.run(fault);
+    refused(out, "pr-preflight", "PR_IDENTITY_MISMATCH");
+    expect(out.result.field).toBe(field);
+    expect(out.data("identity")).toHaveLength(field === "pr.origin" ? 0 : 1);
+    expect(writes(out)).toEqual([]);
+    expect(out.data("pr.state")).toEqual([]);
+    expect(f.show().evidence).toBeUndefined();
+    if (fault === "origin" || fault === "push-origin")
+      laneGit(["remote", "set-url", "origin", remote], workspace);
+  }
 });
 
 test.each([
