@@ -14,7 +14,7 @@ const firstShardPackSmokeMs: Partial<Record<NodeJS.Platform, number>> = {
 };
 
 const windowsSeparateIntegrationFiles: ReadonlySet<string> = new Set([
-  "test/tools/lane-evidence-consumer.integration.test.ts",
+  "test/tools/lane-evidence-consumer-observe.integration.test.ts",
   "test/tools/lane-evidence-gate.integration.test.ts",
   "test/tools/lane-evidence-reserve-fix.integration.test.ts",
 ]);
