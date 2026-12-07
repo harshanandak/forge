@@ -53,6 +53,17 @@ function deviceStoreSecurity(
     requireOwner: "device",
   }));
 }
+
+export function warmFileSecurity(): boolean {
+  try {
+    storeSecurity();
+    deviceStoreSecurity(false);
+    deviceStoreSecurity(true);
+    return true;
+  } catch {
+    return false;
+  }
+}
 const sqliteStore: StorePort = {
   open(options) {
     const security = storeSecurity();
@@ -310,6 +321,10 @@ export class LocalState {
     let verifiedExisting = false;
     const clock = { now: () => Date.now() };
     let result: Awaited<ReturnType<StorePort["open"]>> | undefined;
+    const pendingFamilies = write
+      ? import("../blocks/work/state-families.ts")
+      : undefined;
+    if (pendingFamilies) void pendingFamilies.catch(() => undefined);
     if (this.#deviceRecords) {
       const strictRead = !write && this.#strictDeviceRead;
       result = await openDeviceRecordStore(
@@ -346,9 +361,8 @@ export class LocalState {
           : result.unavailable.reason,
       });
     try {
-      const families = write
-        ? (await import("../blocks/work/state-families.ts"))
-            .localEvidenceFamilies
+      const families = pendingFamilies
+        ? (await pendingFamilies).localEvidenceFamilies
         : [];
       signal?.throwIfAborted();
       const owner = new StateOwner(result.handle.value, clock, families);
