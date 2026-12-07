@@ -174,7 +174,79 @@ test("CI requests checks on merge group commits and keeps the PR triggers", () =
   ]);
 }, 1_000);
 
+test("Changes selects the tier from the event and draft flag", () => {
+  assert.equal(
+    jobs.changes?.outputs?.tier,
+    "${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && (github.event.pull_request.draft && 'quick' || 'merge') || 'full' }}",
+  );
+  assert.equal(gateStep.env?.EVENT, "${{ github.event_name }}");
+  assert.equal(gateStep.env?.DRAFT, "${{ github.event.pull_request.draft }}");
+  assert.equal(gateStep.env?.TIER, "${{ needs.changes.outputs.tier }}");
+}, 1_000);
+
+test("Changes preserves the diff, outputs and setup steps", () => {
+  const changes = jobs.changes!;
+  assert.deepEqual(changes.outputs, {
+    scope: "${{ steps.diff.outputs.scope }}",
+    windows: "${{ steps.diff.outputs.windows }}",
+    comment_guard: "${{ steps.diff.outputs.comment_guard }}",
+    cloud: "${{ steps.diff.outputs.cloud }}",
+    team: "${{ steps.diff.outputs.team }}",
+    main_jobs:
+      "${{ (github.event_name == 'push' || github.event_name == 'schedule' || steps.main-jobs.outputs.selected == 'true') && 'true' || 'false' }}",
+    source_manifest: "${{ steps.upload-source-manifest.outputs.artifact-id }}",
+    started: "${{ steps.start.outputs.at }}",
+    tier: "${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && (github.event.pull_request.draft && 'quick' || 'merge') || 'full' }}",
+  });
+  assert.deepEqual(
+    changes.steps.map((step) => step.id ?? step.uses?.split("@")[0]),
+    [
+      "start",
+      "actions/checkout",
+      "oven-sh/setup-bun",
+      "diff",
+      "main-jobs",
+      "manifest-cache",
+      "source-manifest",
+      "upload-source-manifest",
+    ],
+  );
+  assert.deepEqual(changes.steps[1]?.with, { "fetch-depth": 0 });
+  assert.equal(
+    changes.steps[3]?.run?.trim(),
+    'bun tools/ci/change-scope.ts | tee -a "$GITHUB_OUTPUT"',
+  );
+}, 1_000);
+
 const select = jobs.changes?.steps.find((step) => step.id === "main-jobs");
+
+test("main jobs are selected on a ready PR only by label", () => {
+  assert.equal(
+    select?.if,
+    "github.event_name == 'pull_request' && !github.event.pull_request.draft",
+  );
+  assert.equal(
+    select?.env?.LABELED,
+    "${{ contains(github.event.pull_request.labels.*.name, 'ci:main-jobs') }}",
+  );
+  assert.match(select?.run ?? "", /LABELED/);
+  assert.doesNotMatch(select?.run ?? "", /git diff/);
+  assert.equal(
+    gateStep.env?.MAIN_JOBS,
+    "${{ needs.changes.outputs.main_jobs }}",
+  );
+}, 1_000);
+
+test("main jobs run on push and schedule without a label", () => {
+  assert.match(
+    jobs.changes?.outputs?.main_jobs ?? "",
+    /github\.event_name == 'push'/,
+  );
+  assert.match(
+    jobs.changes?.outputs?.main_jobs ?? "",
+    /github\.event_name == 'schedule'/,
+  );
+}, 1_000);
 
 test("an unlabeled PR never selects main jobs while a labelled PR always does", () => {
   const run = select?.run;
@@ -357,6 +429,57 @@ test("packed CI builds and tests share the event commit", () => {
   }
 }, 1_000);
 
+test("CI restores Bun's package cache before each job's first install", () => {
+  for (const [id, job] of Object.entries(jobs)) {
+    const install = job.steps.findIndex((step) =>
+      /^\s*bun install\b/m.test(step.run ?? ""),
+    );
+    if (install < 0) continue;
+    const cache = job.steps
+      .slice(0, install)
+      .find(
+        (step) =>
+          step.uses?.startsWith("actions/cache@") ||
+          step.uses === "./.github/actions/bun-cache" ||
+          step.uses === "./.workflow-actions/.github/actions/bun-cache",
+      );
+    assert.ok(cache, `${id} must restore the Bun cache before installing`);
+    if (cache.if !== undefined)
+      assert.equal(
+        cache.if,
+        job.steps[install]?.if,
+        `${id} cache and install conditions`,
+      );
+  }
+}, 1_000);
+
+test("Changes selects Windows coverage for PRs and merge groups", () => {
+  const diff = jobs.changes?.steps.find((step) => step.id === "diff");
+  assert.equal(
+    diff?.env?.BASE_SHA,
+    "${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}",
+  );
+  assert.equal(
+    diff?.env?.HEAD_SHA,
+    "${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}",
+  );
+  for (const [output, input] of Object.entries({
+    windows: "WINDOWS_CHANGED",
+    comment_guard: "GUARD_CHANGED",
+    cloud: "CLOUD_CHANGED",
+    team: "TEAM_CHANGED",
+  })) {
+    assert.equal(
+      jobs.changes?.outputs?.[output],
+      `\${{ steps.diff.outputs.${output} }}`,
+    );
+    assert.equal(
+      gateStep.env?.[input],
+      `\${{ needs.changes.outputs.${output} }}`,
+    );
+  }
+}, 1_000);
+
 test("CI scopes subsystem installs and builds without skipping core jobs", () => {
   for (const id of ["structure", "static", "verify"]) {
     const job = jobs[id]!;
@@ -507,6 +630,58 @@ test("additive PR verification transfers one manifest to both Linux shards witho
     "${{ needs.changes.outputs.source_manifest }}",
   );
   assert.equal(download?.with?.path, "${{ runner.temp }}/pr-source-selection");
+}, 1_000);
+
+test("CI pins the exact verification matrices and their event policy", () => {
+  assert.deepEqual(workflow.on.push, { branches: ["main"] });
+  assert.deepEqual(jobs.verify?.strategy?.matrix, {
+    include: [
+      { os: "ubuntu-latest", node: "24", suite: "all", shard: "1/2" },
+      { os: "ubuntu-latest", node: "24", suite: "tests", shard: "2/2" },
+    ],
+  });
+  assert.deepEqual(jobs["verify-windows"]?.strategy?.matrix, {
+    include: ["1/4", "2/4", "3/4", "4/4"].map((shard) => ({
+      os: "windows-latest",
+      node: "24",
+      suite: "tests",
+      shard,
+    })),
+  });
+  assert.deepEqual(jobs["verify-windows"]?.steps, jobs.verify?.steps);
+  assert.deepEqual(jobs["verify-main"]?.strategy?.matrix, {
+    include: [
+      { os: "ubuntu-latest", node: "26", suite: "all", shard: "1/2" },
+      { os: "ubuntu-latest", node: "26", suite: "tests", shard: "2/2" },
+      { os: "macos-latest", node: "24", suite: "all", shard: "1/3" },
+      { os: "macos-latest", node: "24", suite: "tests", shard: "2/3" },
+      { os: "macos-latest", node: "24", suite: "tests", shard: "3/3" },
+      { os: "windows-latest", node: "24", suite: "pack" },
+    ],
+  });
+  assert.deepEqual(jobs["verify-node26"]?.strategy?.matrix, {
+    include: [
+      { os: "windows-latest", node: "26", suite: "tests", shard: "1/3" },
+      { os: "windows-latest", node: "26", suite: "tests", shard: "2/3" },
+      { os: "windows-latest", node: "26", suite: "tests", shard: "3/3" },
+      { os: "windows-latest", node: "26", suite: "pack" },
+      { os: "macos-latest", node: "26", suite: "pack" },
+    ],
+  });
+  assert.deepEqual(jobs.speed?.strategy?.matrix, { os: ["ubuntu-latest"] });
+  assert.deepEqual(jobs["speed-windows"]?.strategy?.matrix, {
+    os: ["windows-latest"],
+  });
+  for (const [id, needs] of [
+    ["verify-main", ["changes", "pack"]],
+    ["verify-node26", ["changes", "pack"]],
+    ["speed-windows", "changes"],
+  ] as const) {
+    assert.equal(jobs[id]?.if, mainJobsSelected, id);
+    assert.deepEqual(jobs[id]?.needs, needs, id);
+    const key = id.toUpperCase().replace("-", "_");
+    assert.equal(gateStep.env?.[key], `\${{ needs.${id}.result }}`);
+  }
 }, 1_000);
 
 const draftMessage =
