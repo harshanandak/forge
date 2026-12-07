@@ -285,10 +285,6 @@ async function buildProject(
   }
 }
 
-/**
- * The shipped work and memory blocks as a project enables them; entries are stubs, listing never
- * runs them. A human admits the blocks named in `admit`; the rest stay enabled but unadmitted.
- */
 async function withProject(
   run: (assembly: Assembly, root: string) => Promise<void> | void,
   admit: readonly string[] = ["work", "memory"],

@@ -25,7 +25,6 @@ import { relay } from "../fixtures/owner-approval.ts";
 import { dispatch } from "../../src/surface/dispatch.ts";
 
 const repo = resolve(import.meta.dirname, "../..");
-let work: string;
 let assembly: Assembly;
 const fixtures = new Map<string, { work: string; assembly: Assembly }>();
 
@@ -61,7 +60,6 @@ async function buildFixture(): Promise<{
     root,
     deviceRoot: join(root, "device"),
   });
-  work = root;
   assembly = built;
   try {
     const digest = (await forge(["block", "check", "./blocks/work"])).result
@@ -117,7 +115,6 @@ type Envelope = {
   result?: Record<string, unknown>;
   error?: { code: string };
 };
-/** `forge <argv>` through the generated CLI, as one plain command in the given session. */
 async function forge(argv: readonly string[], session = "agent-one") {
   const previous = process.env.FORGE_SESSION;
   process.env.FORGE_SESSION = session;
