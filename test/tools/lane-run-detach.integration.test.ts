@@ -109,6 +109,28 @@ test.skipIf(process.platform !== "win32")(
   },
 );
 
+test("detach reclaims the lock when the parent dies before handoff", async () => {
+  const f = autoFixture("auto-clean"),
+    probe = detachProbe(f, "process.exit(73);");
+  const result = await f.launch(probe.helper, true, [
+    "auto",
+    "one",
+    "--detach",
+  ]);
+  try {
+    expect(result.code).toBe(73);
+    confirmProcessExit("orphaned child completion", probe.pid());
+    const log = readdirSync(f.runs).find((name) => name.endsWith(".log"))!;
+    expect(readFileSync(join(f.runs, log), "utf8")).toContain(
+      '"outcome":"ready"',
+    );
+    expect(f.roles()).toEqual(["builder", "tester"]);
+    expect(existsSync(join(f.main, ".git", "forge-lane-one.lock"))).toBe(false);
+  } finally {
+    killFixture(probe.pid(), true);
+  }
+});
+
 test("detach reclaims after parent death even when its polled PID stays alive", async () => {
   const f = autoFixture("auto-clean"),
     probe = detachProbe(f, "process.exit(73);"),

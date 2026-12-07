@@ -268,10 +268,11 @@ test("reply guard releases the lane run lock after stopping the harness", () => 
   expect(f.run(["run", "one", "--role", "builder"]).code).toBe(0);
 });
 
-test("a changed caller role model changes the launched Codex model", async () => {
-  const f = roleFixture();
+test("a changed caller role model changes the launched Codex model", () => {
+  const f = fixture();
+  f.start();
   f.roles("fixture-other-model");
-  const result = await f.runRole("builder");
+  const result = f.run(["run", "one", "--role", "builder"]);
   expect(result.code).toBe(0);
   expect(result.output.model).toBe("fixture-other-model");
   expectModel(f.attempts()[0]!, "fixture-other-model");
@@ -311,11 +312,16 @@ for (const reason of ["unknown role", "missing table", "unsupported harness"])
     expect(f.attempts()).toEqual([]);
   });
 
-test("custom prompt is persisted and passed to an explicit resumed session", async () => {
-  const f = roleFixture();
+test("custom prompt is persisted and passed to an explicit resumed session", () => {
+  const f = fixture();
+  f.start();
   const custom = join(f.root, "custom.md");
   writeFileSync(custom, "A custom continuation prompt.\n");
-  const result = await f.runRole("builder", [
+  const result = f.run([
+    "run",
+    "one",
+    "--role",
+    "builder",
     "--prompt",
     custom,
     "--resume",
