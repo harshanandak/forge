@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   mkdirSync,
@@ -11,6 +10,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { PassThrough } from "node:stream";
 import { pathToFileURL } from "node:url";
 import type { ResultEnvelope } from "../../src/generated/types.ts";
 import { done } from "../blocks/memory/lib.ts";
@@ -26,7 +26,9 @@ const { createAssembly, localCall } = (await import(
 const { createMcpHandlers } = (await import(
   pathToFileURL(resolve("dist/src/surface/mcp.js")).href
 )) as typeof import("../../src/surface/mcp.ts");
-const bin = resolve("dist/bin/forge.js");
+const { runCommand } = (await import(
+  pathToFileURL(resolve("dist/src/surface/command.js")).href
+)) as typeof import("../../src/surface/command.ts");
 const owner = {
   by: "owner",
   quote: "Forget that rule; bring it back when I ask.",
@@ -119,20 +121,26 @@ async function fixture(
             JSON.stringify(input.approval),
           ]
         : ["--input", JSON.stringify(input)];
-    const result = spawnSync("node", [bin, ...op.split("."), ...args], {
-      cwd: root,
-      env: {
-        ...process.env,
-        FORGE_DEVICE_ROOT: deviceRoot,
-        FORGE_AGENT: "approval-test",
-      },
-      encoding: "utf8",
-      timeout: 20_000,
-      windowsHide: true,
+    const output = new PassThrough();
+    const errorOutput = new PassThrough();
+    let text = "";
+    let errorText = "";
+    output.on("data", (chunk: Buffer) => {
+      text += chunk.toString();
     });
-    if (result.error) throw result.error;
-    const envelope = JSON.parse(result.stdout) as ResultEnvelope;
-    expect(result.status).toBe(envelope.ok ? 0 : 1);
+    errorOutput.on("data", (chunk: Buffer) => {
+      errorText += chunk.toString();
+    });
+    const exitCode = await runCommand([...op.split("."), ...args], {
+      catalog: assembly.catalog,
+      version: "0.0.0",
+      call: options,
+      output,
+      errorOutput,
+    });
+    output.end();
+    const envelope = JSON.parse(text) as ResultEnvelope;
+    expect(exitCode, text + errorText).toBe(envelope.ok ? 0 : 1);
     return envelope;
   };
   // An owner claim is relayed: Forge asks, then the retry carries its request, quote and source.

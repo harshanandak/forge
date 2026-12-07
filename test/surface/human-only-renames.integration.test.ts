@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   mkdirSync,
@@ -11,6 +10,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { PassThrough } from "node:stream";
 import { pathToFileURL } from "node:url";
 import type { ResultEnvelope } from "../../src/generated/types.ts";
 import { done } from "../blocks/memory/lib.ts";
@@ -22,7 +22,9 @@ const { createAssembly, localCall } = (await import(
 const { createMcpHandlers } = (await import(
   pathToFileURL(resolve("dist/src/surface/mcp.js")).href
 )) as typeof import("../../src/surface/mcp.ts");
-const bin = resolve(import.meta.dirname, "../../dist/bin/forge.js");
+const { runCommand } = (await import(
+  pathToFileURL(resolve("dist/src/surface/command.js")).href
+)) as typeof import("../../src/surface/command.ts");
 const operations = [
   {
     op: "notes.forget",
@@ -94,6 +96,26 @@ for (const route of ["cli", "cli-catalog", "mcp", "mcp-catalog"] as const)
       );
       const assembly = await createAssembly({ root, deviceRoot });
       const options = localCall(assembly);
+      const runArgv = async (args: readonly string[]) => {
+        const output = new PassThrough();
+        const errorOutput = new PassThrough();
+        let text = "";
+        output.on("data", (chunk: Buffer) => {
+          text += chunk.toString();
+        });
+        const exitCode = await runCommand(args, {
+          catalog: assembly.catalog,
+          version: "0.0.0",
+          call: options,
+          output,
+          errorOutput,
+        });
+        output.end();
+        return {
+          envelope: JSON.parse(text) as ResultEnvelope,
+          status: exitCode,
+        };
+      };
       let request = 0;
       const prepare = async (name: string, value: unknown) =>
         done(
@@ -119,24 +141,13 @@ for (const route of ["cli", "cli-catalog", "mcp", "mcp-catalog"] as const)
             route === "cli"
               ? [...op.split("."), "--input", JSON.stringify(input)]
               : ["catalog", "call", "--input", JSON.stringify({ op, input })];
-          const result = spawnSync("node", [bin, ...args], {
-            cwd: root,
-            env: {
-              ...process.env,
-              FORGE_DEVICE_ROOT: deviceRoot,
-              FORGE_AGENT: "test-agent",
-            },
-            encoding: "utf8",
-            timeout: 20_000,
-            windowsHide: true,
-          });
-          if (result.error) throw result.error;
-          refused = JSON.parse(result.stdout);
+          const ran = await runArgv(args);
+          refused = ran.envelope;
           expect(refused).toMatchObject({
             ok: false,
             error: { code: "HUMAN_REQUIRED" },
           });
-          expect(result.status).toBe(1);
+          expect(ran.status).toBe(1);
         } else {
           const handlers = createMcpHandlers(assembly.catalog, {}, options);
           refused = await handlers.callTool(
@@ -179,22 +190,7 @@ for (const route of ["cli", "cli-catalog", "mcp", "mcp-catalog"] as const)
                     "--input",
                     JSON.stringify({ op, input: body }),
                   ];
-            const sent = spawnSync("node", [bin, ...args], {
-              cwd: root,
-              env: {
-                ...process.env,
-                FORGE_DEVICE_ROOT: deviceRoot,
-                FORGE_AGENT: "test-agent",
-              },
-              encoding: "utf8",
-              timeout: 20_000,
-              windowsHide: true,
-            });
-            if (sent.error) throw sent.error;
-            return Promise.resolve({
-              envelope: JSON.parse(sent.stdout) as ResultEnvelope,
-              status: sent.status,
-            });
+            return runArgv(args);
           }
           const handlers = createMcpHandlers(assembly.catalog, {}, options);
           return handlers

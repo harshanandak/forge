@@ -1,5 +1,5 @@
 import { relay } from "../fixtures/owner-approval.ts";
-import { expect, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
 import {
   cpSync,
   existsSync,
@@ -72,7 +72,7 @@ function skillCalls(text: string, op: string) {
 }
 
 test("every generated operation retains its own calling facts and issue has 1024 bytes of headroom", async () => {
-  await withProject((assembly) => {
+  await withSharedProject((assembly) => {
     const catalog = assembly.catalog.list();
     for (const name of allBlocks)
       expect(
@@ -149,7 +149,7 @@ test("every generated operation retains its own calling facts and issue has 1024
 }, 30_000);
 
 test("shared call rules and exceptions resolve every operation, renamed deprecation and missing MCP tool", async () => {
-  await withProject((assembly) => {
+  await withSharedProject((assembly) => {
     const old: McpCandidate = {
       ...candidate("demo.old", {
         stability: "deprecated",
@@ -225,14 +225,9 @@ async function forge(assembly: Assembly, argv: readonly string[]) {
   return JSON.parse(text) as { ok: boolean; result?: unknown };
 }
 
-/**
- * The shipped work and memory blocks as a project enables them; entries are stubs, listing never
- * runs them. A human admits the blocks named in `admit`; the rest stay enabled but unadmitted.
- */
-async function withProject(
-  run: (assembly: Assembly, root: string) => Promise<void> | void,
+async function buildProject(
   admit: readonly string[] = ["work", "memory"],
-): Promise<void> {
+): Promise<{ assembly: Assembly; root: string }> {
   const root = mkdtempSync(join(tmpdir(), "forge-skills-"));
   try {
     const blocks: Record<string, unknown> = {};
@@ -279,14 +274,64 @@ async function withProject(
           ),
         ).toMatchObject({ ok: true });
       }
-      await run(assembly, root);
-    } finally {
+    } catch (error) {
       await assembly.close();
+      throw error;
     }
-  } finally {
+    return { assembly, root };
+  } catch (error) {
     rmSync(root, { recursive: true, force: true });
+    throw error;
   }
 }
+
+/**
+ * The shipped work and memory blocks as a project enables them; entries are stubs, listing never
+ * runs them. A human admits the blocks named in `admit`; the rest stay enabled but unadmitted.
+ */
+async function withProject(
+  run: (assembly: Assembly, root: string) => Promise<void> | void,
+  admit: readonly string[] = ["work", "memory"],
+): Promise<void> {
+  const { assembly, root } = await buildProject(admit);
+  try {
+    await run(assembly, root);
+  } finally {
+    try {
+      await assembly.close();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+}
+
+const sharedProjects = new Map<string, { assembly: Assembly; root: string }>();
+
+async function sharedProject(
+  admit: readonly string[] = ["work", "memory"],
+): Promise<{ assembly: Assembly; root: string }> {
+  const key = [...admit].sort().join(",");
+  const cached = sharedProjects.get(key);
+  if (cached !== undefined) return cached;
+  const built = await buildProject(admit);
+  sharedProjects.set(key, built);
+  return built;
+}
+
+async function withSharedProject(
+  run: (assembly: Assembly, root: string) => Promise<void> | void,
+  admit: readonly string[] = ["work", "memory"],
+): Promise<void> {
+  const { assembly, root } = await sharedProject(admit);
+  await run(assembly, root);
+}
+
+afterAll(async () => {
+  for (const built of sharedProjects.values()) {
+    await built.assembly.close();
+    rmSync(built.root, { recursive: true, force: true });
+  }
+});
 
 test("skills.sync writes one linted skill per block noun, deterministically, from CLI and catalog.call", async () => {
   await withProject(async (assembly, root) => {
@@ -411,7 +456,7 @@ test("the generated issue skill lists the resolved issue.create input fields wit
 }, 30_000);
 
 test("the generated issue skill explains the inclusive timestamp cutoff within its size limit", async () => {
-  await withProject((assembly) => {
+  await withSharedProject((assembly) => {
     const catalog = assembly.catalog.list();
     const text = renderSkills(catalog).find(
       (skill) => skill.noun === "issue",
@@ -469,7 +514,7 @@ test("an enabled but unadmitted block gets no skill and none of its text reaches
 }, 30_000);
 
 test("every generated CLI call for the shipped blocks delivers its --input JSON through the real CLI parser", async () => {
-  await withProject(async (assembly) => {
+  await withSharedProject(async (assembly) => {
     const catalog = assembly.catalog.list();
     const input = { probe: [1, "two words"], nested: { ok: true } };
     const ops: string[] = [];
@@ -691,7 +736,7 @@ test("input fields are shown for display only; non-object and $ref/anyOf inputs 
 }, 30_000);
 
 test("noun references split every built-in operation and route once within both issue budgets", async () => {
-  await withProject((assembly) => {
+  await withSharedProject((assembly) => {
     const catalog = assembly.catalog.list();
     const files = renderSkills(catalog);
     for (const router of files.filter((file) =>

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
 import {
   cpSync,
   mkdirSync,
@@ -27,6 +27,90 @@ import { dispatch } from "../../src/surface/dispatch.ts";
 const repo = resolve(import.meta.dirname, "../..");
 let work: string;
 let assembly: Assembly;
+const fixtures = new Map<string, { work: string; assembly: Assembly }>();
+
+async function buildFixture(): Promise<{
+  work: string;
+  assembly: Assembly;
+}> {
+  const root = mkdtempSync(join(tmpdir(), "forge-held-"));
+  const block = join(root, "blocks", "work");
+  cpSync(join(repo, "src/blocks/work"), block, {
+    recursive: true,
+    filter: (path) => !path.endsWith(".cts"),
+  });
+  const source = readFileSync(join(repo, "src/blocks/work/entry.cts"), "utf8");
+  writeFileSync(
+    join(block, "entry.cjs"),
+    await inlineWorkPrimitives(
+      new Bun.Transpiler({ loader: "ts" }).transformSync(source),
+      join(repo, "src/blocks/work/record-primitives.ts"),
+    ),
+  );
+  mkdirSync(join(root, ".forge"));
+  writeFileSync(
+    join(root, ".forge", "config.yaml"),
+    JSON.stringify({
+      schemaVersion: "forge.config/1",
+      blocks: {
+        work: { source: { path: "./blocks/work" }, bind: { state: "core" } },
+      },
+    }),
+  );
+  const built = await createAssembly({
+    root,
+    deviceRoot: join(root, "device"),
+  });
+  work = root;
+  assembly = built;
+  try {
+    const digest = (await forge(["block", "check", "./blocks/work"])).result
+      ?.digest as string;
+    const approve = (op: string, input: Record<string, unknown>) =>
+      relay(
+        (op, input) =>
+          dispatch(assembly.catalog, op, input, localCall(assembly)),
+        op,
+        input,
+      );
+    expect((await approve("block.admit", { digest })).ok).toBe(true);
+    const granted = await approve("config.grant", {
+      digest,
+      effects: [
+        "issue:write",
+        "external:process",
+        "external:network",
+        "environment:read",
+      ],
+    });
+    expect(granted.ok).toBe(true);
+  } catch (error) {
+    await built.close();
+    rmSync(root, { recursive: true, force: true });
+    throw error;
+  }
+  return { work: root, assembly: built };
+}
+
+async function useFixture(group: string): Promise<void> {
+  const cached = fixtures.get(group);
+  if (cached !== undefined) {
+    work = cached.work;
+    assembly = cached.assembly;
+    return;
+  }
+  const built = await buildFixture();
+  fixtures.set(group, built);
+  work = built.work;
+  assembly = built.assembly;
+}
+
+afterAll(async () => {
+  for (const built of fixtures.values()) {
+    await built.assembly.close();
+    rmSync(built.work, { recursive: true, force: true });
+  }
+}, 30_000);
 
 type Envelope = {
   ok: boolean;
@@ -44,61 +128,6 @@ async function forge(argv: readonly string[], session = "agent-one") {
   return JSON.parse(response.stdout) as Envelope;
 }
 
-beforeEach(async () => {
-  work = mkdtempSync(join(tmpdir(), "forge-held-"));
-  const block = join(work, "blocks", "work");
-  cpSync(join(repo, "src/blocks/work"), block, {
-    recursive: true,
-    filter: (path) => !path.endsWith(".cts"),
-  });
-  const source = readFileSync(join(repo, "src/blocks/work/entry.cts"), "utf8");
-  writeFileSync(
-    join(block, "entry.cjs"),
-    await inlineWorkPrimitives(
-      new Bun.Transpiler({ loader: "ts" }).transformSync(source),
-      join(repo, "src/blocks/work/record-primitives.ts"),
-    ),
-  );
-  mkdirSync(join(work, ".forge"));
-  writeFileSync(
-    join(work, ".forge", "config.yaml"),
-    JSON.stringify({
-      schemaVersion: "forge.config/1",
-      blocks: {
-        work: { source: { path: "./blocks/work" }, bind: { state: "core" } },
-      },
-    }),
-  );
-  assembly = await createAssembly({
-    root: work,
-    deviceRoot: join(work, "device"),
-  });
-  const digest = (await forge(["block", "check", "./blocks/work"])).result
-    ?.digest as string;
-  const approve = (op: string, input: Record<string, unknown>) =>
-    relay(
-      (op, input) => dispatch(assembly.catalog, op, input, localCall(assembly)),
-      op,
-      input,
-    );
-  expect((await approve("block.admit", { digest })).ok).toBe(true);
-  const granted = await approve("config.grant", {
-    digest,
-    effects: [
-      "issue:write",
-      "external:process",
-      "external:network",
-      "environment:read",
-    ],
-  });
-  expect(granted.ok).toBe(true);
-}, 30_000);
-
-afterEach(async () => {
-  await assembly.close();
-  rmSync(work, { recursive: true, force: true });
-}, 30_000);
-
 async function created(): Promise<string> {
   const issue = await forge([
     "issue",
@@ -111,6 +140,7 @@ async function created(): Promise<string> {
 }
 
 test("claim, link and close are three plain commands in one session", async () => {
+  await useFixture("main");
   const id = await created();
   const claimed = await forge(["issue", "claim", "--input", `{"id":"${id}"}`]);
   expect(claimed).toMatchObject({ ok: true, result: { id, generation: 1 } });
@@ -134,6 +164,7 @@ test("claim, link and close are three plain commands in one session", async () =
 }, 30_000);
 
 test("another session cannot link or close a claim it does not hold", async () => {
+  await useFixture("main");
   const id = await created();
   expect((await forge(["issue", "claim", id])).ok).toBe(true);
   const link = JSON.stringify({ id, relation: "pr", url: "https://x.dev/1" });
@@ -157,6 +188,7 @@ test("another session cannot link or close a claim it does not hold", async () =
 }, 30_000);
 
 test("a held command on an unclaimed item still names the missing lease", async () => {
+  await useFixture("main");
   const id = await created();
   const refused = await forge(["issue", "close", id]);
   expect(refused).toMatchObject({
@@ -166,6 +198,7 @@ test("a held command on an unclaimed item still names the missing lease", async 
 }, 30_000);
 
 test("restricted MCP held writes find hidden lease reads without widening exposure or session authority", async () => {
+  await useFixture("fresh");
   const id = await created();
   const mcp = (session: string) =>
     createMcpHandlers(
@@ -231,6 +264,7 @@ for (const [label, rejection] of [
 ] as const)
   for (const thrown of [false, true])
     test(`a ${thrown ? "thrown" : "rejected"} hidden lease read (${label}) keeps the write's own result private`, async () => {
+      await useFixture("main");
       const id = await created();
       const ops: string[] = [];
       const catalog: SurfaceCatalog = {
@@ -272,6 +306,7 @@ for (const [label, rejection] of [
     }, 30_000);
 
 test("a terminal claim refuses every unsourced non-TTY leased write and supports explicit script recovery", async () => {
+  await useFixture("main");
   const id = await created();
   async function call(
     verb: string,
