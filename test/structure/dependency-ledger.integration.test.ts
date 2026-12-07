@@ -15,7 +15,7 @@ import {
 
 function ledgerSection(name: "root" | "Cloud"): string | undefined {
   const sections = readTextFile(LEDGER_PATH)?.split(
-    /^## Cloud dependencies[ \t]*\r?$/m,
+    /^## (Cloud) dependencies[ \t]*\r?$/m,
   );
   if (name === "root") return sections?.[0];
   const heading = sections?.indexOf(name) ?? -1;

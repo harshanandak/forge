@@ -269,7 +269,6 @@ const needed = [
   "Structure guards",
   "Lint and format",
   "Pack artifact",
-  "Hub Windows ACL proof",
   "Comment guard (windows-latest, Node 24)",
   "Speed (${{ matrix.os }}, Node 24)",
   "Verify (${{ matrix.os }}, Node ${{ matrix.node }})",
@@ -305,7 +304,6 @@ test("reruns everything when needed jobs were never created", () => {
 test("reruns everything when a docs-only run lost its verify job", () => {
   const jobs = [
     ...created,
-    named("Hub Windows ACL proof"),
     { ...skipped, name: "Pack artifact" },
     { ...skipped, name: "Comment guard (windows-latest, Node 24)" },
     { ...skipped, name: "Speed (${{ matrix.os }}, Node 24)" },
@@ -381,7 +379,6 @@ const verifyPrNames = ["1/2", "2/2"].map(
 const complete = [
   ...created,
   named("Pack artifact"),
-  named("Hub Windows ACL proof"),
   named("Comment guard (windows-latest, Node 24)"),
   named("Speed (ubuntu-latest, Node 24)"),
   ...[
@@ -434,7 +431,6 @@ test("reads the needed jobs from the CI Gate in ci.yml", () => {
     "Structure guards",
     "Lint and format",
     "Pack artifact",
-    "Hub Windows ACL proof",
     "Comment guard (",
     "Speed (",
     "Speed main (",
@@ -466,7 +462,6 @@ test("a failed ready PR with optional and main-only jobs skipped has no missing 
   const skippedJobs = [
     ciJobs["verify-windows"].name,
     mainOnlyNames[1]!,
-    "Hub Windows ACL proof",
     "Comment guard (windows-latest, Node 24)",
   ];
   const active = complete.filter(
@@ -546,7 +541,6 @@ test("does not rerun a red draft with GitHub's rewritten Verify name", () => {
       "Pack artifact",
       "Verify Node 26 (${{ matrix.os }}, ${{ matrix.suite }}) ${{ matrix.shard }}",
       "Comment guard (windows-latest, Node 24)",
-      "Hub Windows ACL proof",
       "Verify (ubuntu-latest, Node 24${{ (((matrix.suite != 'all') && format(', {0}', matrix.suite)) || '') }}${{ ((matrix.shard && format(', shard {0}', matrix.shard)) || '') }})",
       ciJobs["verify-windows"].name,
       ciJobs["verify-pr"].name,
