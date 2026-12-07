@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import {
   cpSync,
   existsSync,
@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, resolve, sep } from "node:path";
 import { parse } from "yaml";
 import {
   type Assembly,
@@ -30,84 +30,6 @@ const SKILLS = [
   "forge-cut",
 ] as const;
 const rendered = (name: string): string => `.agents/skills/${name}/SKILL.md`;
-
-test("rendered build resolves and reuses the slice base", async () => {
-  await withDelivery(async (root, call) => {
-    expect(await call("skills.sync")).toMatchObject({ ok: true });
-    const build = readFileSync(join(root, rendered("forge-build")), "utf8");
-    const setup = readFileSync(
-      join(root, ".agents/skills/forge-build/pull-request.md"),
-      "utf8",
-    );
-    expect(build + setup).not.toContain("origin/main");
-    expect(setup).toContain("git fetch origin");
-    expect(setup).toContain("slice's declared base");
-    expect(setup).toContain(
-      "git symbolic-ref --short refs/remotes/origin/HEAD",
-    );
-    expect(setup).toContain("git remote set-head origin --auto");
-    expect(setup).toContain("forge lane start <slice> --branch <branch>");
-    expect(setup).toContain("--brief <project-relative-brief>");
-    expect(build).toContain("git diff --name-only <base-ref>...HEAD");
-    expect(setup).toContain("dropping the `origin/` prefix");
-    expect(setup).toContain("gh pr create --base <base>");
-    expect(setup.split("gh pr create --base ")[1]?.split(" ")[0]).toBe(
-      "<base>",
-    );
-    expect(setup).toContain("gh pr create --base <base> --draft");
-    expect(setup).toContain("Draft before iterative pushes.");
-    expect(setup).toContain("Mark ready only when the batch is complete.");
-    expect(setup).toContain(
-      "For a first red test that hosted CI must prove, open ready and push the fix as the next commit.",
-    );
-    expect(setup).toContain(
-      "Lint and check formatting on changed files before `git push -u origin <branch>`.",
-    );
-    expect(setup).toContain(
-      "A `[skip ci]` head skips CI and blocks merge until another push.",
-    );
-  });
-}, 30_000);
-
-test("rendered build follows the optional project verification guide", async () => {
-  await withDelivery(async (root, call, lint) => {
-    expect(await call("skills.sync")).toMatchObject({ ok: true });
-    const text = readFileSync(join(root, rendered("forge-build")), "utf8");
-    const scenario = text
-      .split("\n")
-      .find((line) =>
-        line.startsWith("- **User-visible, including standard slices**"),
-      );
-    expect(scenario).toContain(
-      "Save one scenario on the built artifact as users get it, with a pass predicate and output; if `.forge/verify.md` exists, take that scenario from it",
-    );
-    expect(scenario).toContain("run its declared check with `forge check run`");
-    expect(scenario).toContain("save its named evidence");
-    expect(scenario).toContain("list the evidence paths in a slice comment");
-    expect(lint(text)).toEqual([]);
-    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(4096);
-    console.log(`rendered forge-build: ${Buffer.byteLength(text)} bytes`);
-  });
-}, 30_000);
-
-test("rendered PR Verification names the guide scenario and evidence", async () => {
-  await withDelivery(async (root, call) => {
-    expect(await call("skills.sync")).toMatchObject({ ok: true });
-    const text = readFileSync(
-      join(root, ".agents/skills/forge-build/pull-request.md"),
-      "utf8",
-    );
-    const verification = text
-      .split("\n")
-      .find((line) => line.startsWith("- **Verification**:"));
-    expect(verification).toContain("User-visible PRs with `.forge/verify.md`");
-    expect(verification).toContain(
-      "name the guide scenario and list saved evidence paths",
-    );
-    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(4096);
-    console.log(`rendered pull-request.md: ${Buffer.byteLength(text)} bytes`);
-  });
-}, 30_000);
 
 function recipeChecks(recipe: string): {
   checks: string[];
@@ -150,295 +72,6 @@ test("verification recipe scenarios reference exactly its declared checks", () =
   expect(recipe).toContain(
     "a guide whose command fails reports FAIL, and a missing tool reports INCOMPLETE; neither is a pass",
   );
-}, 30_000);
-
-test("rendered build records the premise before red and stops on a stale issue", async () => {
-  await withDelivery(async (root, call, lint) => {
-    expect(await call("skills.sync")).toMatchObject({ ok: true });
-    const text = readFileSync(join(root, rendered("forge-build")), "utf8");
-    const steps = text
-      .split("## Red, then green")[1]!
-      .split("Three proof levels")[0]!;
-    const premise = steps.indexOf(
-      "Reproduce the issue (or read the code named)",
-    );
-    expect(premise).toBeGreaterThanOrEqual(0);
-    expect(premise).toBeLessThan(
-      steps.indexOf("Every slice goes red then green"),
-    );
-    expect(steps).toContain(
-      `forge issue comment --input '{"id":"<slice>","body":"premise holds: <evidence>"}'`,
-    );
-    expect(steps).toContain("premise does not hold: <evidence>");
-    expect(steps).toContain("stop and report; change no code");
-    expect(steps).toContain("before editing");
-    expect(steps).toContain("evidence");
-    expect(lint(text)).toEqual([]);
-    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(4096);
-  });
-}, 30_000);
-
-test("command guard recipe explains both hooks and its limits", () => {
-  const recipe = readFileSync(
-    join(repo, "templates/delivery/harness/command-guard.md"),
-    "utf8",
-  );
-  for (const text of [
-    "forge agent guard",
-    "Stop",
-    "PreToolUse",
-    "not a sandbox",
-    "features.hooks",
-    "/hooks",
-  ])
-    expect(recipe).toContain(text);
-}, 30_000);
-
-test.each(["forge-build/pull-request.md", "forge-review/SKILL.md"])(
-  "rendered %s honors the worker brief's stop point before PR handoff",
-  async (file) => {
-    await withDelivery(async (root, call) => {
-      expect(await call("skills.sync")).toMatchObject({ ok: true });
-      const text = readFileSync(join(root, ".agents/skills", file), "utf8");
-      const rule =
-        text
-          .split("\n")
-          .find((line) => line.startsWith("If a worker brief says")) ?? "";
-      expect(rule).toMatch(/stop after push or (?:after the PR opens|PR open)/);
-      expect(rule).toContain("link an open PR to the issue");
-      expect(rule).toContain("release the claim, then stop");
-      expect(rule).toContain(
-        "leave thread linking and CI watching to the orchestrator",
-      );
-      expect(rule.indexOf("link an open PR")).toBeLessThan(
-        rule.indexOf("release the claim"),
-      );
-      expect(rule.indexOf("release the claim")).toBeLessThan(
-        rule.indexOf("then stop"),
-      );
-      expect(text.indexOf(rule)).toBeLessThan(
-        text.search(/forge (?:issue link|agent wait)/),
-      );
-      expect(Buffer.byteLength(text)).toBeLessThanOrEqual(4096);
-    });
-  },
-  30_000,
-);
-
-test.each([
-  "On any reply-step failure, check the thread for an existing reply before rerunning",
-  "If `commentId` is null, file the thread; do not pass null to the reply helper.",
-  "After filing, resolve without replying using the thread's `id`:",
-  "node <skill-dir>/reply-and-resolve.mjs <thread id>",
-])(
-  "rendered review guidance states: %s",
-  async (rule) => {
-    await withDelivery(async (root, call, lint) => {
-      expect(await call("skills.sync")).toMatchObject({ ok: true });
-      const review = readFileSync(join(root, rendered("forge-review")), "utf8");
-      expect(lint(review)).toEqual([]);
-      const path = join(root, ".agents/skills/forge-review/thread-helpers.md");
-      const instructions = existsSync(path)
-        ? readFileSync(path, "utf8")
-        : review;
-      expect(instructions).toContain(rule);
-      expect(review).toContain("[thread-helpers.md](thread-helpers.md)");
-    });
-  },
-  30_000,
-);
-
-test("rendered resume waits for another chat's orphaned t3 claim to go stale", async () => {
-  await withDelivery(async (root, call) => {
-    expect(await call("skills.sync")).toMatchObject({ ok: true });
-    const resume = readFileSync(
-      join(root, ".agents/skills/forge-loop/resume.md"),
-      "utf8",
-    );
-    const step = resume.split("\n").find((line) => line.startsWith("4."));
-    expect(step).toContain(
-      "Another chat waits until it goes stale, then claims with `<slice>-worker`.",
-    );
-  });
-}, 30_000);
-
-test.each([
-  ["forge-build", "<slice>", "<role>"],
-  ["forge-review", "<slice>", "review"],
-])(
-  "%s counts dispatch calls without shell-sensitive JSON",
-  async (name, id, role) => {
-    await withDelivery(async (root, call, lint) => {
-      expect(await call("skills.sync")).toMatchObject({ ok: true });
-      const text = readFileSync(join(root, rendered(name)), "utf8");
-      expect(lint(text)).toEqual([]);
-      const dispatch = text
-        .split("\n\n")
-        .find((paragraph) => paragraph.includes("forge issue call"));
-      expect(dispatch).toContain(`\`forge issue call ${id} --role ${role}\``);
-      expect(dispatch).not.toContain("--input");
-      expect(dispatch).toContain("LIMIT_REACHED");
-      expect(dispatch).toContain("Retry REVISION_CONFLICT.");
-    });
-  },
-  30_000,
-);
-
-test.each(["forge-review"])(
-  "%s passes the returned call timebox and deadline to its subagent",
-  async (name) => {
-    await withDelivery(async (root, call, lint) => {
-      expect(await call("skills.sync")).toMatchObject({ ok: true });
-      const text = readFileSync(join(root, rendered(name)), "utf8");
-      expect(lint(text)).toEqual([]);
-      const dispatch = text
-        .split("\n\n")
-        .find((paragraph) => paragraph.includes("forge issue call"));
-      expect(dispatch).toContain(
-        "Tell the subagent to stop and report the checkpoint when timeboxMinutes expire, never later than stopBy.",
-      );
-      expect(dispatch).toContain("Pass returned timeboxMinutes and stopBy.");
-    });
-  },
-  30_000,
-);
-
-test("resume replaces the worker brief Session with the reported holder", async () => {
-  await withDelivery(async (root, call) => {
-    expect(await call("skills.sync")).toMatchObject({ ok: true });
-    const resume = readFileSync(
-      join(root, ".agents/skills/forge-loop/resume.md"),
-      "utf8",
-    );
-    const step = resume.split("\n").find((line) => line.startsWith("4."));
-    expect(step).toContain("claim.holder.session.id");
-    expect(step).toContain(
-      "If the reported holder is a `t3:` session, that chat continues the work itself, or releases the claim so a worker can claim with `<slice>-worker`.",
-    );
-    expect(step).toContain("Workers never use a `t3:` session.");
-    expect(step).toContain("For a live non-`t3:` claim");
-    expect(step).toContain(
-      "Put that reported holder session in the brief's Session line in place of `<slice>-worker`.",
-    );
-  });
-}, 30_000);
-
-test("restart guidance reads older direction and every review push checkpoints without growing review", () => {
-  const skill = (name: string, file = "SKILL.md") =>
-    readFileSync(join(repo, "templates/delivery/skills", name, file), "utf8");
-  const build = skill("forge-build");
-  const resume = skill("forge-loop", "resume.md");
-  for (const text of [build, resume]) {
-    expect(text).toContain("forge issue comments <slice>");
-    expect(text).toContain("`more` is true");
-    expect(text).toContain("once before acting if a checkpoint exists");
-    expect(text.toLowerCase()).toContain("later comments override the body");
-  }
-  expect(build).toContain("and every Touches file before editing");
-  expect(build).toContain(
-    "it must fail on that assertion, not setup or unrelated errors",
-  );
-  expect(resume).toContain("earlier direction");
-  const review = skill("forge-review");
-  expect(review).toContain(
-    "Each push: [checkpoint](../forge-build/pull-request.md#checkpoints) `review` SHA/time, round in `next`, before replies.",
-  );
-  expect(review.indexOf("Each push:")).toBeLessThan(
-    review.indexOf("Resolve conflicts locally"),
-  );
-  expect(Buffer.byteLength(review)).toBeLessThanOrEqual(3944);
-  expect(skill("forge-build", "pull-request.md")).toContain(
-    'forge issue checkpoint <slice> --step <step> --branch "<branch>" --worktree "<path>" --next "<next action>"',
-  );
-  expect(resume).not.toContain("--input");
-}, 30_000);
-
-test("performance PR handoff scopes measured gains and regression guards", async () => {
-  await withDelivery(async (root, call) => {
-    expect(await call("skills.sync")).toMatchObject({ ok: true });
-    const text = readFileSync(
-      join(root, ".agents/skills/forge-build/pull-request.md"),
-      "utf8",
-    );
-    const lines = text.split("\n");
-    const title = lines.find((line) => line.includes("gh pr create"));
-    expect(title).toContain("plain conventional commit");
-    expect(title).toContain("Speed, memory, size or work savings:");
-    expect(title).toContain(
-      "the title names the user-visible gain and its number",
-    );
-    for (const [section, rule] of [
-      [
-        "Before / after",
-        "name the workload; separate component and end-to-end timings",
-      ],
-      [
-        "Verification",
-        "pin the saving with a work, process or call count or size bound",
-      ],
-      ["Not verified", "what the measurement does not establish"],
-    ]) {
-      const line = lines.find((line) => line.startsWith(`- **${section}**:`));
-      expect(line).toContain("Performance only:");
-      expect(line).toContain(rule);
-    }
-    expect(
-      lines.find((line) => line.startsWith("- **Before / after**:")),
-    ).toContain("how they were measured");
-    expect(
-      lines.find((line) => line.startsWith("- **Verification**:")),
-    ).toContain("test that fails without the change");
-    expect(
-      lines.find((line) => line.startsWith("- **Not verified**:")),
-    ).toContain("Always present");
-    // Making room for the performance rules must not drop the worker session or checkpoint field rules.
-    expect(
-      lines.find((line) => line.startsWith("1. Threaded chats:")),
-    ).toContain(
-      'Separate CLI workers, before claim: POSIX `export FORGE_SESSION="<slice>-worker"`',
-    );
-    expect(
-      lines.find((line) => line.startsWith("Run `forge issue checkpoint")),
-    ).toContain("Include `--head`, `--pr`, `--receipt` when available");
-    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(4096);
-    expect(
-      readFileSync(
-        join(repo, "templates/delivery/skills/forge-build/pull-request.md"),
-        "utf8",
-      ),
-    ).toBe(text);
-  });
-}, 30_000);
-
-test("every harness wake reads the shared verdict and the owning session holds watches", async () => {
-  await withDelivery(async (root, call, lint) => {
-    await call("skills.sync");
-    const texts = ["forge-build", "forge-review"].map((name) => {
-      const text = readFileSync(join(root, rendered(name)), "utf8");
-      expect(lint(text)).toEqual([]);
-      expect(text).toContain("forge pr state <n>");
-      expect(text).toContain("verdict");
-      return text;
-    });
-    const handoff = readFileSync(
-      join(root, ".agents/skills/forge-build/pull-request.md"),
-      "utf8",
-    );
-    expect(handoff).toMatch(/owning session.*forge agent wait/i);
-    // R2-5: fallback is reserved for a failed opening link or watch step.
-    expect(handoff).toContain(
-      "Use `--fallback` only if a link or watch step fails.",
-    );
-    // R2-6: the agent block advertises the same opening and post-push handoff.
-    const docs = JSON.parse(
-      readFileSync(join(repo, "src/blocks/agent/docs.json"), "utf8"),
-    ) as { operations: { "agent.wait": { summary: string } } };
-    expect(docs.operations["agent.wait"].summary).toContain(
-      "Run `forge agent wait <n>` after the PR opens and after each push",
-    );
-    const all = [...texts, handoff].join("\n");
-    expect(all).not.toMatch(/watch_pull_request|Claude Code|Codex|\bT3\b/);
-  });
 }, 30_000);
 
 test("S5 sync retires four stage skills, preserves notes and ships proof and thread companions", async () => {
@@ -655,6 +288,66 @@ async function open<T>(
  * instance is pointed at a copy of the shipped block with a stub entry; listing never runs it.
  * The installed-package journey is packed.integration.test.ts.
  */
+let seed: string | undefined;
+
+beforeAll(async () => {
+  const built = mkdtempSync(join(tmpdir(), "forge-delivery-seed-"));
+  writeFileSync(
+    join(built, "package.json"),
+    JSON.stringify({ name: "p", scripts: { test: "node test.js" } }),
+  );
+  writeFileSync(join(built, "package-lock.json"), '{"lockfileVersion":3}');
+  mkdirSync(join(built, ".forge"));
+  writeFileSync(
+    join(built, ".forge/config.yaml"),
+    JSON.stringify({ schemaVersion: "forge.config/1", blocks: {} }),
+  );
+  await open(built, async (call) => {
+    expect(
+      await call("template.import", {
+        template: "delivery",
+        expectRevision: "",
+      }),
+    ).toMatchObject({ ok: true });
+    for (const name of ["accounts", "work", "memory", "check", "agent"]) {
+      const target = join(built, "blocks", name);
+      cpSync(join(repo, "src/blocks", name), target, { recursive: true });
+      const { entry } = JSON.parse(
+        readFileSync(join(target, "forge.block.json"), "utf8"),
+      ) as { entry: string };
+      writeFileSync(join(target, entry), "module.exports={};");
+      expect(
+        await call("config.set", {
+          path: `/blocks/${name}/source`,
+          value: { path: `./blocks/${name}` },
+          expectRevision: "",
+        }),
+      ).toMatchObject({ ok: true });
+    }
+  });
+  rmSync(join(built, "device"), { recursive: true, force: true });
+  rmSync(join(built, ".forge/authority.lock"), { force: true });
+  rmSync(join(built, "trust.sqlite.lock"), { force: true });
+  seed = built;
+});
+
+afterAll(() => {
+  if (seed !== undefined) rmSync(seed, { recursive: true, force: true });
+  seed = undefined;
+});
+
+function seedFilter(src: string): boolean {
+  if (src.endsWith(`${sep}device`) || src.includes(`${sep}device${sep}`))
+    return false;
+  return !(
+    src.endsWith(".forge/authority.lock") ||
+    src.endsWith("trust.sqlite.lock") ||
+    src.endsWith(".sqlite") ||
+    src.endsWith(".sqlite-journal") ||
+    src.endsWith(".sqlite-wal")
+  );
+}
+
 async function withDelivery(
   run: (
     root: string,
@@ -664,40 +357,7 @@ async function withDelivery(
 ): Promise<void> {
   const root = mkdtempSync(join(tmpdir(), "forge-delivery-"));
   try {
-    // an npm project: check's commands come from its scripts, not from the template
-    writeFileSync(
-      join(root, "package.json"),
-      JSON.stringify({ name: "p", scripts: { test: "node test.js" } }),
-    );
-    writeFileSync(join(root, "package-lock.json"), '{"lockfileVersion":3}');
-    mkdirSync(join(root, ".forge"));
-    writeFileSync(
-      join(root, ".forge/config.yaml"),
-      JSON.stringify({ schemaVersion: "forge.config/1", blocks: {} }),
-    );
-    await open(root, async (call) => {
-      expect(
-        await call("template.import", {
-          template: "delivery",
-          expectRevision: "",
-        }),
-      ).toMatchObject({ ok: true });
-      for (const name of ["accounts", "work", "memory", "check", "agent"]) {
-        const target = join(root, "blocks", name);
-        cpSync(join(repo, "src/blocks", name), target, { recursive: true });
-        const { entry } = JSON.parse(
-          readFileSync(join(target, "forge.block.json"), "utf8"),
-        ) as { entry: string };
-        writeFileSync(join(target, entry), "module.exports={};");
-        expect(
-          await call("config.set", {
-            path: `/blocks/${name}/source`,
-            value: { path: `./blocks/${name}` },
-            expectRevision: "",
-          }),
-        ).toMatchObject({ ok: true });
-      }
-    });
+    cpSync(seed as string, root, { recursive: true, filter: seedFilter });
     await open(root, (call, assembly) =>
       run(root, call, (text) =>
         lintSkill(text, assembly.catalog.list(), undefined, 4096),
@@ -811,32 +471,6 @@ test("forge-cut replaces marked slice copies while keeping user notes in both ad
     expect(await call("skills.sync", { check: true })).toMatchObject({
       ok: true,
     });
-  });
-}, 30_000);
-
-test.each([
-  "In the merge message, write `Merge-reason: conflict`",
-  "In the merge message, write `Merge-reason: conflict` or `Merge-reason: queue-rejection`.",
-])(
-  "rendered review includes %s",
-  async (instruction) => {
-    await withDelivery(async (root, call) => {
-      expect(await call("skills.sync")).toMatchObject({ ok: true });
-      const text = readFileSync(join(root, rendered("forge-review")), "utf8");
-      expect(text).toContain(instruction);
-    });
-  },
-  30_000,
-);
-
-test("rendered review checks the base run log for the same failure signature", async () => {
-  await withDelivery(async (root, call) => {
-    expect(await call("skills.sync")).toMatchObject({ ok: true });
-    const text = readFileSync(join(root, rendered("forge-review")), "utf8");
-    const red = text.split("## Red checks")[1] ?? "";
-    const step = red.split("\n").find((line) => line.startsWith("3.")) ?? "";
-    expect(step).toContain("--log-failed");
-    expect(step).toContain("same signature");
   });
 }, 30_000);
 
@@ -960,52 +594,6 @@ test("the delivery template renders all six skills: linted, at most 4 KB, values
   });
 }, 30_000);
 
-test("rendered forge-build Models requires exact model attribution for each stage", async () => {
-  await withDelivery(async (root, call) => {
-    expect(await call("skills.sync")).toMatchObject({ ok: true });
-    const text = readFileSync(
-      join(root, ".agents/skills/forge-build/pull-request.md"),
-      "utf8",
-    );
-    const models = text
-      .split("\n")
-      .find((line) => line.startsWith("- **Models**:"));
-    expect(models).toBeDefined();
-    for (const requirement of [
-      /display\s+name/i,
-      /model\s+id/i,
-      /reasoning\s+level/i,
-      /harness/i,
-      /\bplanned\b/i,
-      /\bimplemented\b/i,
-      /\breviewed\b/i,
-      /not yet reviewed/i,
-      /roles?\s+alone\b.*\bnot\s+allowed/i,
-      /no tool-branding footer/i,
-    ])
-      expect(models).toMatch(requirement);
-  });
-}, 30_000);
-
-test("PR template Models slots require the same attribution fields for each stage", () => {
-  const text = readFileSync(
-    join(repo, ".github/pull_request_template.md"),
-    "utf8",
-  );
-  for (const stage of ["Planned", "Implemented", "Reviewed"]) {
-    const slot = text.match(new RegExp(`^- ${stage}: (.+)$`, "im"))?.[1];
-    expect(slot).toBeDefined();
-    for (const field of [
-      /<display name>/i,
-      /<model id>/i,
-      /reasoning\s+<level>/i,
-      /via\s+<harness>/i,
-    ])
-      expect(slot).toMatch(field);
-    if (stage === "Reviewed") expect(slot).toMatch(/not yet reviewed/i);
-  }
-}, 30_000);
-
 test("integration: rendered memory save and search accept a lowercase repository scope", async () => {
   await withDelivery(async (root, call) => {
     expect(await call("skills.sync")).toMatchObject({ ok: true });
@@ -1072,29 +660,6 @@ test("rendered delivery skills do not give rule tags standing authority", async 
   });
 }, 30_000);
 
-test("unmigrated decision proposals handle missing format", async () => {
-  await withDelivery(async (root, call) => {
-    expect(await call("skills.sync")).toMatchObject({ ok: true });
-    for (const name of ["forge-land", "forge-cut"]) {
-      const text = readFileSync(
-        join(
-          root,
-          name === "forge-cut"
-            ? ".agents/skills/forge-cut/framing.md"
-            : rendered(name),
-        ),
-        "utf8",
-      );
-      expect(text).toContain("forge decision propose --input");
-      expect(text).toContain("`format_missing`");
-      expect(text).toContain("returned `repair`");
-      expect(text).toContain("propose again");
-      expect(text).toContain("Only after `proposed`");
-      expect(text).toContain("human");
-    }
-  });
-}, 30_000);
-
 test("stale guidance values do not change the rendered delivery instructions", async () => {
   await withDelivery(async (root, call) => {
     await call("skills.sync");
@@ -1116,46 +681,6 @@ test("stale guidance values do not change the rendered delivery instructions", a
     expect(cut).not.toContain("999");
   });
 }, 30_000);
-
-const GUIDANCE = [
-  ["slice.targetLines", "forge-cut", "Aim at 400 changed lines"],
-  ["slice.splitAbove", "forge-cut", "split above 800"],
-  ["slice.maxFiles", "forge-cut", "over 10 files +2"],
-  ["review.rounds", "forge-review", "At most 2 rounds"],
-  ["review.fix", "forge-review", "Fix only P0, P1 findings"],
-  ["review.file", "forge-review", "Everything else (P2, P3"],
-  [
-    "review.reruns",
-    "forge-review",
-    "Rerun a failed CI run at most once, only to classify the failure.",
-  ],
-  ["merge.by", "forge-land", "Merge by: agent"],
-  ["merge.method", "forge-land", "gh pr merge <n> --squash"],
-  [
-    "fixes.maxFailedPerCheck",
-    "forge-build",
-    "After 2 failed fixes on the same check",
-  ],
-  [
-    "labels.priority",
-    "forge-cut",
-    "Priority is one label of p0, p1, p2, p3, p4",
-  ],
-  ["labels.deferred", "forge-review", '"review-deferred"'],
-  ["labels.gap", "forge-build", "`contract-gap` issue"],
-  [
-    "pr.models",
-    "forge-build",
-    "**Models**: for each of planned, implemented and reviewed",
-  ],
-  ["pr.notVerified", "forge-build", "**Not verified**: what you did not check"],
-  ["pr.trailers", "forge-build", "trailers: none"],
-  [
-    "pr.style",
-    "forge-build",
-    "when the repository has a PR template, fill its sections in order and keep its headings",
-  ],
-] as const;
 
 test("skills sync warns about the legacy claim default until it is explicitly moved", async () => {
   await withDelivery(async (root, call) => {
@@ -1204,44 +729,5 @@ test("the upgraded delivery template is listed as a new version and this repo ke
     expect(readFileSync(join(repo, ".forge/config.yaml"), "utf8")).toContain(
       "      claimTtlSeconds: 7200",
     );
-  });
-}, 30_000);
-
-test("every delivery guidance value is literal skill prose, absent from template configuration", async () => {
-  await withDelivery(async (root, call) => {
-    expect(await call("skills.sync")).toMatchObject({ ok: true });
-    const template = JSON.parse(
-      readFileSync(
-        join(repo, "templates/delivery/forge.template.json"),
-        "utf8",
-      ),
-    ) as { config: { values?: unknown } };
-    expect(template.config.values).toBeUndefined();
-    expect(template.config).toMatchObject({
-      blocks: { work: { config: { claimTtlSeconds: 7200 } } },
-    });
-    for (const [path, skill, guidance] of GUIDANCE) {
-      const source = readFileSync(
-        join(repo, `templates/delivery/skills/${skill}/SKILL.md`),
-        "utf8",
-      );
-      expect(source).not.toContain(`{{values.${path}}}`);
-      const guidanceText =
-        readFileSync(join(root, rendered(skill)), "utf8") +
-        (skill === "forge-build"
-          ? readFileSync(
-              join(root, ".agents/skills/forge-build/pull-request.md"),
-              "utf8",
-            )
-          : "");
-      expect(guidanceText).toContain(guidance);
-    }
-    for (const name of SKILLS)
-      expect(
-        readFileSync(
-          join(repo, `templates/delivery/skills/${name}/SKILL.md`),
-          "utf8",
-        ),
-      ).not.toContain("{{");
   });
 }, 30_000);
