@@ -45,14 +45,9 @@ export function evidenceConsumerFixture() {
   const repositoryTemplates = new Map<string, string>();
   const fixtureTemplates = new Map<string, FixtureTemplate>();
   let templatesRoot: string | undefined;
-  let sharedRoot: string | undefined;
-  let sharedHomeRoot: string | undefined;
   const defaultRoot = () =>
-    (sharedRoot ??= realpathSync(
-      mkdtempSync(join(tmpdir(), "forge-ci-observe-")),
-    ));
-  const homeRoot = () =>
-    (sharedHomeRoot ??= gitFixtureDirectory("forge-ci-observe-home-"));
+    realpathSync(mkdtempSync(join(tmpdir(), "forge-ci-observe-")));
+  const homeRoot = () => gitFixtureDirectory("forge-ci-observe-home-");
   function cleanTests() {
     for (const root of roots) rmSync(root, { recursive: true, force: true });
     roots.clear();
@@ -88,7 +83,7 @@ export function evidenceConsumerFixture() {
     const container = mkdtempSync(join(templates(), "fixture-"));
     const files = join(container, "files");
     cpSync(root, files, { recursive: true });
-    return { files, seed: cliFixtureSeed(cli) };
+    return { files, seed: cliFixtureSeed(root, cli) };
   }
 
   function restore(template: FixtureTemplate, root: string) {
@@ -99,7 +94,7 @@ export function evidenceConsumerFixture() {
   function setup(budgets?: object, root = defaultRoot(), gate = false) {
     roots.add(root);
     const repositoryKey = JSON.stringify({ gate, budgets });
-    const key = JSON.stringify({ root, gate, budgets, seeded: false });
+    const key = JSON.stringify({ gate, budgets, seeded: false });
     let template = fixtureTemplates.get(key);
     let cli: ReturnType<typeof cliFixture>;
     if (template) cli = restore(template, root);
@@ -120,7 +115,7 @@ export function evidenceConsumerFixture() {
     const root = defaultRoot();
     roots.add(root);
     const repositoryKey = JSON.stringify({ gate: false, budgets });
-    const key = JSON.stringify({ root, budgets, seeded: true });
+    const key = JSON.stringify({ budgets, seeded: true });
     let template = fixtureTemplates.get(key);
     let cli: ReturnType<typeof cliFixture>;
     if (template) cli = restore(template, root);
@@ -269,7 +264,7 @@ export function evidenceConsumerFixture() {
         events.filter((e) => e.event === name).map((e) => e.data);
       return { result, exit: output.exitCode, stderr: output.stderr, data };
     }
-    async function receipt() {
+    function receipt() {
       const reply = laneCli(
         root,
         workspace,

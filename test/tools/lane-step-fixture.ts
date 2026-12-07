@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { createProcessPort } from "../../src/adapters/process/index.ts";
 import type { InspectRequest } from "../../tools/lane-step-contract.ts";
 import type { InspectReads, LaneRecord } from "../../tools/lane-step.ts";
@@ -168,19 +168,31 @@ export interface CliFixtureSeed {
   readonly workspace: string;
 }
 
-export function cliFixtureSeed(cli: ReturnType<typeof cliFixture>) {
+export function cliFixtureSeed(
+  root: string,
+  cli: ReturnType<typeof cliFixture>,
+) {
   return {
     issue: cli.request.issue,
     generation: cli.generation,
-    brief: cli.request.brief.path,
-    workspace: cli.request.workspace,
+    brief: relative(root, cli.request.brief.path),
+    workspace: relative(root, cli.request.workspace),
   } satisfies CliFixtureSeed;
 }
 
 export function restoredCliFixture(root: string, seed: CliFixtureSeed) {
-  return laneFixture(root, join(root, "project"), seed.issue, seed.generation, {
-    brief: seed.brief,
-    worktree: seed.workspace,
+  const repo = join(root, "project");
+  const worktree = join(root, seed.workspace);
+  const registryPath = join(repo, ".git", "forge-lanes.json");
+  const lanes = JSON.parse(readFileSync(registryPath, "utf8")) as {
+    worktree?: string;
+  }[];
+  for (const lane of lanes) lane.worktree = worktree;
+  writeFileSync(registryPath, JSON.stringify(lanes));
+  laneGit(["worktree", "repair", worktree], repo);
+  return laneFixture(root, repo, seed.issue, seed.generation, {
+    brief: join(root, seed.brief),
+    worktree,
   });
 }
 

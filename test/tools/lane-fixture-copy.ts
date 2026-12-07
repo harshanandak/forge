@@ -9,6 +9,7 @@ import { privateFileGuard } from "../../src/adapters/store-sqlite/private-files.
 
 const copiedStores = [
   join("project", ".forge", "state.sqlite"),
+  join("project", ".forge", "authority.lock"),
   join("device", "records.sqlite"),
 ];
 const copiedStorePaths = new Set(

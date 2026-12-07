@@ -107,7 +107,7 @@ async function setup(target: string) {
     );
     const files = join(laneTemplateRoot, "files");
     cpSync(target, files, { recursive: true });
-    laneTemplate = { files, seed: cliFixtureSeed(cli) };
+    laneTemplate = { files, seed: cliFixtureSeed(target, cli) };
   }
   const { issue: id } = cli.request;
   const context = expectedContext({ ...cli.request, expectedHead: cli.head() });

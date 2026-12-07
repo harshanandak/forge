@@ -34,7 +34,7 @@ test("interrupted gate omits the GitHub configuration directory from diagnostics
 
 test("gate does not pass GitHub environment to an executable also resolved as Git", async () => {
   const f = setupGate();
-  await f.receipt();
+  f.receipt();
   const out = await f.run("shared-git-gh", "pass", undefined, {
     GH_CONFIG_DIR: join(f.cli.repo, "..", "gh-auth"),
   });
@@ -45,7 +45,7 @@ test("gate does not pass GitHub environment to an executable also resolved as Gi
 
 test("gate preserves GitHub authentication from the configuration directory alone", async () => {
   const f = setupGate();
-  await f.receipt();
+  f.receipt();
   const config = join(f.cli.repo, "..", "gh-auth");
   mkdirSync(config);
   const out = await f.run("config-dir-auth", "pass", undefined, {
@@ -67,7 +67,7 @@ test("gate preserves GitHub authentication from the configuration directory alon
 
 test("gate returns merge-ready only after native PASS and its last allowed settlement", async () => {
   const f = setupGate({ calls: 1, reviewRounds: 1 });
-  const receipt = await f.receipt();
+  const receipt = f.receipt();
   const out = await f.run("actions");
   const { head } = f.context;
   expect(out.result).toEqual({
@@ -159,7 +159,7 @@ test.each([
   "gate settles %s evidence with fault %j as %s",
   async (bucket, fault, verdict, reason) => {
     const f = setupGate();
-    await f.receipt();
+    f.receipt();
     const out = await f.run(fault, bucket);
     const early = bucket === "early-incomplete";
     expect(out.result).toEqual({
@@ -202,7 +202,7 @@ test.each([
   "gate leaves a reservation pending on %s native result",
   async (fault, bucket) => {
     const f = setupGate();
-    await f.receipt();
+    f.receipt();
     const out = await f.run("gate-result-" + fault, bucket);
     const early = bucket === "early-incomplete";
     refused(out, "gate", "GATE_RESULT_INVALID", "reconcile-pending");
@@ -233,7 +233,7 @@ test.each([
   "gate withholds merge-ready after %s",
   async (fault, stage, code, operations, revision) => {
     const f = setupGate();
-    if (operations) await f.receipt();
+    if (operations) f.receipt();
     const out = await f.run(fault);
     refused(out, stage, code, "reconcile-pending");
     expect(out.data("injected")).toEqual([fault.split("-").at(-1)]);
