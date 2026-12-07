@@ -3,6 +3,7 @@ import { acceptanceTable } from "../blocks/l7-work/lane-brief-fixture.ts";
 import { afterAll, afterEach, expect, setDefaultTimeout } from "bun:test";
 import { test as runTest } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { createHash, randomUUID } from "node:crypto";
 import { createGitScope } from "../../src/assembly/providers.ts";
 import {
@@ -15,10 +16,11 @@ import {
   renameSync,
   realpathSync,
   rmSync,
+  watch,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 
 import { laneRun, runClaude, runCodex } from "../../tools/lane-run.ts";
 import { boundDispatch, openBoundRunner } from "../../tools/lane-control.ts";
@@ -226,7 +228,7 @@ function fixture(trustedPolicy = `values:\n  lanes:\n${tiers}`) {
   writeFileSync(
     codex,
     // The test polls this log while the child writes; publish complete JSON lines.
-    String.raw`import {existsSync,readFileSync,renameSync,writeFileSync} from 'node:fs';import {join} from 'node:path';import {spawnSync} from 'node:child_process';
+    String.raw`import {existsSync,readFileSync,renameSync,watch,writeFileSync} from 'node:fs';import {join} from 'node:path';import {spawnSync} from 'node:child_process';
 const root=process.env.LANE_FIXTURE,args=process.argv.slice(2),file=join(root,'attempts.jsonl');
 const prompt=readFileSync(0,'utf8');const count=existsSync(file)?readFileSync(file,'utf8').trim().split('\n').length:0;
 const pending=file+'.'+process.pid+'.tmp';writeFileSync(pending,(existsSync(file)?readFileSync(file,'utf8'):'')+JSON.stringify({args,cwd:process.cwd(),prompt})+'\n');renameSync(pending,file);
@@ -236,7 +238,7 @@ writeFileSync(pidPending,String(process.pid));
 renameSync(pidPending,pidFile);
 if(mode==='capacity'||mode==='limit')console.log('session id: fake-session');else console.log(JSON.stringify({type:'thread.started',thread_id:'fake-session'}));
 if(mode==='limit'||(mode==='capacity'&&count===0)){console.log('Selected model is at capacity');process.exit(1)}
-if(mode==='auto-slow')while(!existsSync(join(root,'finish')))await new Promise(done=>setTimeout(done,10));
+if(mode==='auto-slow')await new Promise(ready=>{const watcher=watch(root,(_event,name)=>{if(name==='finish'){watcher.close();ready();}});if(existsSync(join(root,'finish'))){watcher.close();ready();}});
 if(mode==='auto-hold'&&args[args.indexOf('-m')+1]==='tester')await new Promise(()=>setInterval(()=>{},1000));
 const flag=args.findIndex(a=>a==='--output-last-message'||a==='-o');if(flag<0)process.exit(8);
 if(mode.startsWith('auto')){
@@ -257,7 +259,7 @@ if(mode.startsWith('auto')){
 }
 if(mode==='no-reply')process.exit(0);
 writeFileSync(args[flag+1],mode==='empty'?'':'Fixture final reply.');
-if(mode==='hold'){setInterval(()=>{if(existsSync(join(root,'finish')))process.exit(0)},10)}
+if(mode==='hold'){watch(root,(_event,name)=>{if(name==='finish')process.exit(0)});if(existsSync(join(root,'finish')))process.exit(0);}
 else if(mode==='hang'){setInterval(()=>{},1000)}else process.exit(mode==='timeout'?124:mode==='fail'?1:0);`,
   );
   writeFileSync(join(root, "mode"), "ok");
@@ -280,7 +282,7 @@ if(mode==='no-reply')process.exit(0);
 if(mode==='error-result'){console.log(JSON.stringify({type:'result',is_error:true,result:'Failed'}));process.exit(1)}
 console.log(JSON.stringify({type:'assistant',message:{content:[{type:'text',text:'Not the final reply'}]}}));
 const result=JSON.stringify({type:'result',subtype:'success',is_error:false,session_id:'claude-session',result:'Verdict: PASS\nClaude final reply.'});
-process.stdout.write(result.slice(0,20));setTimeout(()=>{process.stdout.write(result.slice(20)+'\n');
+process.stdout.write(result.slice(0,20));setImmediate(()=>{process.stdout.write(result.slice(20)+'\n');
  if(mode==='hang')setInterval(()=>{},1000);else process.exit(0);
 },10);`,
   );
@@ -824,16 +826,15 @@ test("concurrent builders are refused until the active lane run finishes", async
   f.start();
   writeFileSync(join(f.root, "mode"), "hold");
   const first = f.launch();
-  const waitFor = async (ready: () => boolean) => {
-    const deadline = Date.now() + 10_000;
-    while (!ready() && Date.now() < deadline)
-      await new Promise((done) => setTimeout(done, 10));
-    expect(ready()).toBe(true);
-  };
   let second: ReturnType<typeof f.launch> | undefined;
-  let refused: Awaited<ReturnType<typeof f.launch>> | undefined;
   try {
-    await waitFor(() => f.attempts().length === 1);
+    await waitForProcess(
+      "first builder attempt",
+      () => f.attempts().length === 1,
+      [f.root],
+      undefined,
+      10_000,
+    );
     const runs = join(f.main, ".git", "forge-lane-runs", "one");
     const started = JSON.parse(
       readFileSync(join(runs, readdirSync(runs)[0]!, "run.json"), "utf8"),
@@ -845,31 +846,75 @@ test("concurrent builders are refused until the active lane run finishes", async
       end: null,
     });
     second = f.launch();
-    void second.then((result) => {
-      refused = result;
-    });
-    await waitFor(() => refused !== undefined || f.attempts().length === 2);
+    const refused = await second;
+    expect(refused.code).toBe(1);
+    expect(refused.output.verdict).toBe("refused");
+    expect(refused.output.next).toMatch(/wait|finish/i);
+    expect(f.attempts()).toHaveLength(1);
   } finally {
     writeFileSync(join(f.root, "finish"), "finish");
     await Promise.all([first, second]);
   }
   expect((await first).code).toBe(0);
-  expect(refused?.code).toBe(1);
-  expect(refused?.output.verdict).toBe("refused");
-  expect(refused?.output.next).toMatch(/wait|finish/i);
   expect(f.attempts()).toHaveLength(1);
   writeFileSync(join(f.root, "mode"), "ok");
   expect(f.run(["run", "one", "--role", "builder"]).code).toBe(0);
 });
 
-async function waitForProcess(step: string, ready: () => boolean) {
+async function waitForProcess(
+  step: string,
+  ready: () => boolean,
+  dirs: string[] = [],
+  signal?: AbortSignal,
+  timeoutMs = 8_000,
+) {
   const started = Date.now();
-  const deadline = started + 8_000;
-  while (!ready() && Date.now() < deadline)
-    await new Promise((done) => setTimeout(done, 20));
-  expect(ready(), `waiting for ${step} after ${Date.now() - started}ms`).toBe(
+  const deadline = started + timeoutMs;
+  const settled = () => {
+    try {
+      return ready();
+    } catch {
+      return false;
+    }
+  };
+  const rest = async (): Promise<void> => {
+    if (settled() || signal?.aborted || Date.now() >= deadline) return;
+    const watchers = [];
+    for (const dir of dirs) {
+      try {
+        watchers.push(watch(nearestExisting(dir)));
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      }
+    }
+    if (watchers.length === 0 && !signal) return;
+    try {
+      if (settled()) return;
+      const timeout = AbortSignal.timeout(Math.max(0, deadline - Date.now()));
+      const wakes = watchers.map((watcher) =>
+        once(watcher, "change", { signal: timeout }).then(
+          () => true,
+          () => false,
+        ),
+      );
+      if (signal) wakes.push(once(signal, "abort").then(() => false));
+      await Promise.race(wakes);
+    } finally {
+      for (const watcher of watchers) watcher.close();
+    }
+    return rest();
+  };
+  await rest();
+  if (signal?.aborted) return;
+  expect(settled(), `waiting for ${step} after ${Date.now() - started}ms`).toBe(
     true,
   );
+}
+function nearestExisting(dir: string): string {
+  let current = resolve(dir);
+  while (!existsSync(current) && dirname(current) !== current)
+    current = dirname(current);
+  return current;
 }
 function alive(pid: number) {
   try {
@@ -878,6 +923,18 @@ function alive(pid: number) {
   } catch {
     return false;
   }
+}
+const EXIT_CONFIRM_STEP_MS = 20;
+function confirmProcessExit(step: string, pid: number) {
+  const started = Date.now();
+  const deadline = started + 8_000;
+  const pace = new Int32Array(new SharedArrayBuffer(4));
+  while (alive(pid) && Date.now() < deadline)
+    Atomics.wait(pace, 0, 0, EXIT_CONFIRM_STEP_MS);
+  expect(
+    alive(pid),
+    `waiting for ${step} after ${Date.now() - started}ms`,
+  ).toBe(false);
 }
 
 test("hard-killed runner retains the harness lock until the harness exits", async () => {
@@ -888,8 +945,10 @@ test("hard-killed runner retains the harness lock until the harness exits", asyn
   let pid = 0;
   let second: ReturnType<typeof f.run> | undefined;
   try {
-    await waitForProcess("harness startup", () =>
-      existsSync(join(f.root, "harness-pid")),
+    await waitForProcess(
+      "harness startup",
+      () => existsSync(join(f.root, "harness-pid")),
+      [f.root],
     );
     pid = Number(readFileSync(join(f.root, "harness-pid"), "utf8"));
     expect(first.child.kill("SIGKILL")).toBe(true);
@@ -905,7 +964,7 @@ test("hard-killed runner retains the harness lock until the harness exits", asyn
   } finally {
     writeFileSync(join(f.root, "finish"), "finish");
     await first;
-    if (pid) await waitForProcess("harness exit", () => !alive(pid));
+    if (pid) confirmProcessExit("harness exit", pid);
   }
   const reclaimed = f.run(["run", "one", "--role", "builder"]);
   expect(second?.code).toBe(1);
@@ -952,19 +1011,25 @@ if (process.platform !== "win32") mock.module("node:fs", () => ({
     }
   },
 }));
-const timer = setInterval(() => {
-  if (native.existsSync(${JSON.stringify(signal)})) {
-    clearInterval(timer);
+const watcher = native.watch(${JSON.stringify(f.root)}, (_event, name) => {
+  if (name === "signal") {
+    watcher.close();
     process.emit("SIGTERM");
   }
-}, 20);
+});
+if (native.existsSync(${JSON.stringify(signal)})) {
+  watcher.close();
+  process.emit("SIGTERM");
+}
 const { main } = await import(${JSON.stringify(script)});
 process.exitCode = await main();`,
   );
   const first = f.launch(emitted ? helper : script, true);
   let pid = 0;
   try {
-    await waitForProcess("harness startup", () => existsSync(harnessPid));
+    await waitForProcess("harness startup", () => existsSync(harnessPid), [
+      f.root,
+    ]);
     pid = Number(readFileSync(harnessPid, "utf8"));
     expect(Number.isSafeInteger(pid) && pid > 0, "harness PID").toBe(true);
     if (emitted) writeFileSync(signal, "terminate");
@@ -976,14 +1041,14 @@ process.exitCode = await main();`,
     ) as Record<string, unknown>;
     expect(record.verdict).toBe("failed");
     expect(record.end).toMatch(/^\d{4}-/);
-    await waitForProcess("harness exit", () => !alive(pid));
+    confirmProcessExit("harness exit", pid);
     if (observeReleaseOrder)
       expect(readFileSync(unlockObservation, "utf8")).toBe("exited");
     expect(existsSync(lock)).toBe(false);
   } finally {
     writeFileSync(join(f.root, "finish"), "finish");
     await first;
-    if (pid) await waitForProcess("harness exit", () => !alive(pid));
+    if (pid) confirmProcessExit("harness exit", pid);
   }
   writeFileSync(join(f.root, "mode"), "ok");
   expect(f.run(["run", "one", "--role", "builder"]).code).toBe(0);
@@ -1664,14 +1729,24 @@ const {main}=await import(${JSON.stringify(script)});process.exitCode=await main
   reset();
   writeFileSync(join(display.root, "mode"), "fail");
   const before = display.attempts().length;
-  for (let attempt = 1; attempt <= 3; attempt++) {
-    expect(
-      display.run(["run", "work-1", "--role", "builder"], display.caller, entry)
-        .code,
-    ).toBe(1);
-    expect(outcomes()).toHaveLength(Math.min(attempt, 2));
-    expect(display.attempts()).toHaveLength(before + Math.min(attempt, 2));
-  }
+  expect(
+    display.run(["run", "work-1", "--role", "builder"], display.caller, entry)
+      .code,
+  ).toBe(1);
+  expect(outcomes()).toHaveLength(1);
+  expect(display.attempts()).toHaveLength(before + 1);
+  expect(
+    display.run(["run", "work-1", "--role", "builder"], display.caller, entry)
+      .code,
+  ).toBe(1);
+  expect(outcomes()).toHaveLength(2);
+  expect(display.attempts()).toHaveLength(before + 2);
+  expect(
+    display.run(["run", "work-1", "--role", "builder"], display.caller, entry)
+      .code,
+  ).toBe(1);
+  expect(outcomes()).toHaveLength(2);
+  expect(display.attempts()).toHaveLength(before + 2);
 });
 
 function change(
@@ -1808,7 +1883,9 @@ test("detached auto survives parent exit and refuses a second chain", async () =
     expect(pid).toBeGreaterThan(0);
     expect(log).toStartWith(f.runs);
     killFixture(launched.child.pid!, true);
-    await waitForProcess("detached harness", () => f.attempts().length === 1);
+    await waitForProcess("detached harness", () => f.attempts().length === 1, [
+      f.root,
+    ]);
     const folders = readdirSync(f.runs);
     const second = f.auto(["--detach"]);
     expect(second.code).toBe(1);
@@ -1824,12 +1901,13 @@ test("detached auto survives parent exit and refuses a second chain", async () =
     f.run(["list"]);
     expect(readFileSync(record, "utf8")).toBe(before);
     writeFileSync(join(f.root, "finish"), "continue");
-    const deadline = Date.now() + 20_000;
-    while (
-      !readFileSync(log, "utf8").includes('"outcome":"ready"') &&
-      Date.now() < deadline
-    )
-      await new Promise((done) => setTimeout(done, 50));
+    await waitForProcess(
+      "detached ready",
+      () => readFileSync(log, "utf8").includes('"outcome":"ready"'),
+      [f.runs],
+      undefined,
+      20_000,
+    );
     expect(
       JSON.parse(readFileSync(log, "utf8").trim().split(/\r?\n/).at(-1)!),
     ).toMatchObject({ outcome: "ready" });
@@ -1855,15 +1933,20 @@ for (const detect of ["list", "auto", "run"])
     ]);
     let pid = 0;
     try {
-      await waitForProcess("held tester", () =>
-        existsSync(join(f.root, "harness-pid")),
+      await waitForProcess(
+        "held tester",
+        () => existsSync(join(f.root, "harness-pid")),
+        [f.root],
       );
       pid = Number(readFileSync(join(f.root, "harness-pid"), "utf8"));
       const record = join(f.runs, readdirSync(f.runs)[0]!, "run.json");
-      await waitForProcess("session log", () =>
-        readFileSync(join(record, "..", "log.txt"), "utf8").includes(
-          "fake-session",
-        ),
+      await waitForProcess(
+        "session log",
+        () =>
+          readFileSync(join(record, "..", "log.txt"), "utf8").includes(
+            "fake-session",
+          ),
+        [dirname(record)],
       );
       const lock = join(f.main, ".git", "forge-lane-one.lock");
       const child = Number(readdirSync(lock)[0]!.split("-").at(-1));
@@ -1871,10 +1954,8 @@ for (const detect of ["list", "auto", "run"])
       await first;
       killFixture(child, true);
       killFixture(pid);
-      await waitForProcess(
-        "killed harness",
-        () => !alive(pid) && !alive(child),
-      );
+      confirmProcessExit("killed harness", pid);
+      confirmProcessExit("killed harness child", child);
       writeFileSync(join(f.root, "mode"), "auto-clean");
       if (detect === "list") {
         const listed = f.run(["list"]);
@@ -2016,16 +2097,22 @@ test("auto chains builder, failed tester, fixer and passing tester to ready", ()
 
 test("auto blocks a builder reply without a commit and preserves the block on resume", () => {
   const f = autoFixture("auto-no-commit");
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const result = f.auto();
-    expect(result.code).toBe(1);
-    expect(result.lines.at(-1)).toMatchObject({
-      outcome: "blocked",
-      reason: "no-commit",
-      step: "builder",
-    });
-    expect(f.roles()).toEqual(["builder"]);
-  }
+  const first = f.auto();
+  expect(first.code).toBe(1);
+  expect(first.lines.at(-1)).toMatchObject({
+    outcome: "blocked",
+    reason: "no-commit",
+    step: "builder",
+  });
+  expect(f.roles()).toEqual(["builder"]);
+  const second = f.auto();
+  expect(second.code).toBe(1);
+  expect(second.lines.at(-1)).toMatchObject({
+    outcome: "blocked",
+    reason: "no-commit",
+    step: "builder",
+  });
+  expect(f.roles()).toEqual(["builder"]);
 });
 
 test("auto rejects resumed builder and PASS history without a lane commit", () => {
@@ -2051,20 +2138,30 @@ for (const mode of ["auto-clean", "auto-act"])
   test(`auto requires the security review before ready after ${mode}`, () => {
     const f = autoFixture(mode);
     change(f, ["src/core/trust/access.ts"]);
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const result = f.auto();
-      expect(result.code).toBe(1);
-      expect(result.lines.at(-1)).toMatchObject({
-        outcome: "blocked",
-        reason: "security-review",
-        next: "run the security review, then push",
-      });
-      expect(f.roles()).toEqual(
-        mode === "auto-clean"
-          ? ["tester", "reviewer"]
-          : ["tester", "reviewer", "fixer", "tester"],
-      );
-    }
+    const first = f.auto();
+    expect(first.code).toBe(1);
+    expect(first.lines.at(-1)).toMatchObject({
+      outcome: "blocked",
+      reason: "security-review",
+      next: "run the security review, then push",
+    });
+    expect(f.roles()).toEqual(
+      mode === "auto-clean"
+        ? ["tester", "reviewer"]
+        : ["tester", "reviewer", "fixer", "tester"],
+    );
+    const second = f.auto();
+    expect(second.code).toBe(1);
+    expect(second.lines.at(-1)).toMatchObject({
+      outcome: "blocked",
+      reason: "security-review",
+      next: "run the security review, then push",
+    });
+    expect(f.roles()).toEqual(
+      mode === "auto-clean"
+        ? ["tester", "reviewer"]
+        : ["tester", "reviewer", "fixer", "tester"],
+    );
   });
 
 for (const state of ["tracked", "staged", "untracked"])
@@ -2731,6 +2828,13 @@ test("tier run keeps complete builder and fixer prompts identical", async () => 
     expect(f.prompt()).toBe(expected);
     expect(result.output.tier).toBe("code");
     expect(result.code).toBe(0);
+    expect(existsSync(join(result.output.folder!, "run.json"))).toBe(true);
+    const record = JSON.parse(
+      readFileSync(join(result.output.folder!, "run.json"), "utf8"),
+    ) as Record<string, unknown>;
+    expect(record.start).toMatch(/^\d{4}-/);
+    expect(record.end).toMatch(/^\d{4}-/);
+    expect(record.verdict).toBe("completed");
   }
 });
 
@@ -2858,36 +2962,6 @@ test("review uses read-only template, exact lane diff and optional PR", async ()
   expect((await f.runRole("reviewer")).code).toBe(0);
   expect(f.prompt()).toContain("You are an independent code reviewer.");
   expect(f.prompt()).not.toContain("PR #");
-});
-
-test("builder and fixer assembly remains byte-identical while every launch records metadata", async () => {
-  const f = roleFixture();
-  const result = await f.runRole("builder");
-  const issue = {
-    ok: true,
-    result: {
-      id: "one",
-      title: "Fixture issue title",
-      body: "Fixture issue body: implement the requested lane.",
-    },
-  };
-  const expected = [
-    readFileSync(template, "utf8"),
-    "\nIssue:\n",
-    JSON.stringify(issue),
-    "\nLane contract (takes precedence):\n",
-    readFileSync(f.brief, "utf8"),
-  ].join("\n");
-  expect(f.prompt()).toBe(expected);
-  expect(existsSync(join(result.output.folder!, "run.json"))).toBe(true);
-  const record = JSON.parse(
-    readFileSync(join(result.output.folder!, "run.json"), "utf8"),
-  ) as Record<string, unknown>;
-  expect(record.start).toMatch(/^\d{4}-/);
-  expect(record.end).toMatch(/^\d{4}-/);
-  expect(record.verdict).toBe("completed");
-  expect((await f.runRole("fixer")).code).toBe(0);
-  expect(f.prompt()).toBe(expected);
 });
 
 test("failed and empty tester records do not count, explicit prompts override templates", async () => {
@@ -3168,9 +3242,8 @@ test("detach validates child issue lookup taking longer than five seconds", asyn
       if (existsSync(startupPid))
         tree.push(Number(readFileSync(startupPid, "utf8")));
       for (const pid of tree) killFixture(pid, true);
-      await waitForProcess("detached process tree exit", () =>
-        tree.every((pid) => !alive(pid)),
-      );
+      for (const pid of tree)
+        confirmProcessExit("detached process tree exit", pid);
       expect(tree.filter(alive)).toEqual([]);
     }
   }
@@ -3197,7 +3270,9 @@ test.skipIf(process.platform !== "win32")(
           return 0;
         }
       };
-      await waitForProcess("detached harness pid", () => harnessPid() > 0);
+      await waitForProcess("detached harness pid", () => harnessPid() > 0, [
+        f.root,
+      ]);
       harness = harnessPid();
       expect([pid, harness].filter(alive)).toEqual([pid, harness]);
       await children.cleanup(() => {});
@@ -3222,10 +3297,7 @@ test("detach reclaims the lock when the parent dies before handoff", async () =>
   ]);
   try {
     expect(result.code).toBe(73);
-    await waitForProcess(
-      "orphaned child completion",
-      () => !alive(probe.pid()),
-    );
+    confirmProcessExit("orphaned child completion", probe.pid());
     const log = readdirSync(f.runs).find((name) => name.endsWith(".log"))!;
     expect(readFileSync(join(f.runs, log), "utf8")).toContain(
       '"outcome":"ready"',
@@ -3256,9 +3328,9 @@ test("detach reclaims after parent death even when its polled PID stays alive", 
     expect(readFileSync(inherited, "utf8")).toStartWith(
       `owner-${process.pid}-`,
     );
-    await waitForProcess(
+    confirmProcessExit(
       "orphan reclaim despite a live recycled parent PID",
-      () => !alive(probe.pid()),
+      probe.pid(),
     );
     const log = readdirSync(f.runs).find((name) => name.endsWith(".log"))!;
     expect(readFileSync(join(f.runs, log), "utf8")).toContain(
@@ -3286,7 +3358,7 @@ test("detach reports a configured readiness stall and leaves the child alive", a
   );
   writeFileSync(
     forge,
-    `import {existsSync,writeFileSync} from 'node:fs';writeFileSync(${JSON.stringify(join(f.root, "startup-pid"))},String(process.pid));writeFileSync(${JSON.stringify(marker)},'started');while(!existsSync(${JSON.stringify(finish)}))await new Promise(done=>setTimeout(done,20));${readFileSync(forge, "utf8")}`,
+    `import {existsSync,watch,writeFileSync} from 'node:fs';writeFileSync(${JSON.stringify(join(f.root, "startup-pid"))},String(process.pid));writeFileSync(${JSON.stringify(marker)},'started');await new Promise(stall=>{const watcher=watch(${JSON.stringify(f.root)},(_event,name)=>{if(name==="finish-startup"){watcher.close();stall();}});if(existsSync(${JSON.stringify(finish)})){watcher.close();stall();}});${readFileSync(forge, "utf8")}`,
   );
   writeFileSync(
     probe.helper,
@@ -3308,7 +3380,7 @@ test("detach reports a configured readiness stall and leaves the child alive", a
     expect(alive(probe.pid())).toBe(true);
     expect(f.attempts()).toHaveLength(0);
     writeFileSync(finish, "continue");
-    await waitForProcess("stalled child completion", () => !alive(probe.pid()));
+    confirmProcessExit("stalled child completion", probe.pid());
     expect(readFileSync(result.output.log!, "utf8")).toContain(
       '"outcome":"ready"',
     );
@@ -3317,7 +3389,7 @@ test("detach reports a configured readiness stall and leaves the child alive", a
     const startupPid = join(f.root, "startup-pid");
     if (existsSync(startupPid))
       killFixture(Number(readFileSync(startupPid, "utf8")));
-    await waitForProcess("stalled child cleanup", () => !alive(probe.pid()));
+    confirmProcessExit("stalled child cleanup", probe.pid());
   }
 });
 
@@ -3332,11 +3404,13 @@ test("detach waits for a deliberately delayed parent lock handoff", async () => 
   const { pid, log } = result.output as unknown as { pid: number; log: string };
   try {
     expect(result.code).toBe(0);
-    await waitForProcess("detached decision", () =>
-      /"outcome":"(ready|blocked)"/.test(readFileSync(log, "utf8")),
+    await waitForProcess(
+      "detached decision",
+      () => /"outcome":"(ready|blocked)"/.test(readFileSync(log, "utf8")),
+      [f.runs],
     );
     expect(readFileSync(log, "utf8")).not.toContain('"outcome":"blocked"');
-    await waitForProcess("detached exit", () => !alive(pid));
+    confirmProcessExit("detached exit", pid);
   } finally {
     if (pid) killFixture(pid, true);
   }
@@ -3395,13 +3469,18 @@ test("list never locks idle history during 25 concurrent detached autos", async 
     let detachedPid: number | undefined;
     try {
       // The old list implementation holds its lock here; the fixed list finishes.
-      await Promise.race([
-        listing,
-        waitForProcess(
-          "list lock or exit",
-          () => existsSync(marker) || listing.child.exitCode !== null,
-        ),
-      ]);
+      const stopListWait = new AbortController();
+      listing.then(
+        () => stopListWait.abort(),
+        () => stopListWait.abort(),
+      );
+      await waitForProcess(
+        "list lock or exit",
+        () => existsSync(marker),
+        [f.root],
+        stopListWait.signal,
+      );
+      stopListWait.abort();
       competing = f.launch(autoHelper, false, ["auto", "one", "--detach"]);
       const result = await competing;
       expect((await listing).code).toBe(0);
@@ -3411,7 +3490,7 @@ test("list never locks idle history during 25 concurrent detached autos", async 
         expect(pid).toBeGreaterThan(0);
         detachedPid = pid;
         detached.push(pid);
-        await waitForProcess("auto exit", () => !alive(pid));
+        confirmProcessExit("auto exit", pid);
       }
       rmSync(marker, { force: true });
     } finally {
@@ -3426,7 +3505,7 @@ test("list never locks idle history during 25 concurrent detached autos", async 
       const orphan = detachedPid;
       if (orphan && alive(orphan)) {
         killFixture(orphan, true);
-        await waitForProcess("detached cleanup", () => !alive(orphan));
+        confirmProcessExit("detached cleanup", orphan);
       }
     }
   }
@@ -3486,7 +3565,7 @@ for (const operation of ["reclaim", "rename"])
   });
 
 // Registration is synchronous even when Bun selects a focused subset to execute.
-expect(caseNames).toHaveLength(130);
+expect(caseNames).toHaveLength(129);
 expect(
   createHash("sha256").update(JSON.stringify(caseNames)).digest("hex"),
-).toBe("dd92c1c35eaecbce0b8b786d2a5c0cfe058e4e1a868da27999920b57ad11619e");
+).toBe("a752fe804bae6e291ec60496ac446352a0b6373db45ae939a04849de03bd9154");
