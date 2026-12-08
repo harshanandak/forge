@@ -9,9 +9,26 @@ export interface ReplyCacheEntry {
   readonly fetchedAt: number;
 }
 
+export interface ReplyCacheRow {
+  readonly op: string;
+  readonly input: string;
+  readonly result: string;
+  readonly fetchedAt: number;
+  readonly readAt: number;
+}
+
 export interface ReplyCache {
-  read(op: string, input: string): ReplyCacheEntry | undefined;
-  write(op: string, input: string, result: string, fetchedAt: number): void;
+  read(op: string, input: string, readAt: number): ReplyCacheEntry | undefined;
+  write(
+    op: string,
+    input: string,
+    result: string,
+    fetchedAt: number,
+    readAt: number,
+    invalidations: number,
+  ): void;
+  hot(since: number, limit: number, ops: readonly string[]): ReplyCacheRow[];
+  lastRead(): number;
   invalidate(ops: readonly string[]): void;
   clear(): void;
   invalidations(): number;

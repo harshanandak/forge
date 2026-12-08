@@ -359,7 +359,12 @@ export async function selectCloud(
     const credentials = credentialStore(openCloudFiles(home, security, {}));
     if (cacheable && session !== undefined) {
       const readAt = clockNow();
-      const hit = session.hit(declared, canonicalJson(request.input), valid);
+      const hit = session.hit(
+        declared,
+        canonicalJson(request.input),
+        valid,
+        readAt,
+      );
       const age = hit === undefined ? -1 : readAt - hit.fetchedAt;
       if (hit !== undefined && age >= 0 && age < CLOUD_REPLY_FRESH_MS) {
         requireCredential(
@@ -414,6 +419,7 @@ export async function selectCloud(
         canonicalJson(request.input),
         result,
         startedAt,
+        clockNow(),
         invalidations,
       );
     return {

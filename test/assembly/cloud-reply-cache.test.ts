@@ -21,10 +21,15 @@ import {
   openCloudFiles,
 } from "../../src/assembly/cloud-profile.ts";
 import {
+  READ_THROTTLE_MS,
+  SCHEMA_VERSION,
   openReplyCache,
   replyCachePath,
 } from "../../src/adapters/store-sqlite/reply-cache.ts";
+import { replyCacheSession } from "../../src/assembly/cloud-replica.ts";
 import { loadBinding } from "../../src/adapters/store-sqlite/index.ts";
+import { windowsPrivateFiles } from "../../src/adapters/process/windows-acl.ts";
+import { privateFileGuard } from "../../src/adapters/store-sqlite/private-files.ts";
 import type { InvocationRequest } from "../../src/generated/types.ts";
 import * as fx from "./cloud-fixture.ts";
 
@@ -151,6 +156,70 @@ async function rig(
 
 const opsOf = (net: ReturnType<typeof fx.network>) =>
   net.calls.map((call) => (call.body as { op: string }).op);
+
+interface StoredRow {
+  readonly op: string;
+  readonly input: string;
+  readonly result: string;
+  readonly fetchedAt: number;
+  readonly readAt: number;
+}
+
+const storedRows = (path: string): Promise<StoredRow[]> =>
+  withConnection(path, (db) => {
+    const statement = db.prepare(
+      "SELECT op, input, result, fetched_at, read_at FROM replies",
+    );
+    try {
+      return (statement.all() as readonly Record<string, unknown>[]).map(
+        (row) => ({
+          op: String(row.op),
+          input: String(row.input),
+          result: String(row.result),
+          fetchedAt: Number(row.fetched_at),
+          readAt: Number(row.read_at),
+        }),
+      );
+    } finally {
+      statement.finalize?.();
+    }
+  });
+
+const userVersion = (path: string): Promise<number> =>
+  withConnection(path, (db) => {
+    const statement = db.prepare("PRAGMA user_version");
+    try {
+      const row = statement.get() as Record<string, unknown> | null | undefined;
+      return Number(
+        row === null || row === undefined ? 0 : Object.values(row)[0],
+      );
+    } finally {
+      statement.finalize?.();
+    }
+  });
+
+const hostSecurity = () =>
+  process.platform === "win32"
+    ? privateFileGuard(windowsPrivateFiles(), { requireOwner: true })
+    : undefined;
+
+const execute = (path: string, ...statements: readonly string[]) =>
+  withConnection(path, (db) => {
+    for (const sql of statements) db.exec(sql);
+  });
+
+async function withConnection<T>(
+  path: string,
+  run: (db: ReturnType<Awaited<ReturnType<typeof loadBinding>>>) => T,
+): Promise<T> {
+  const connect = await loadBinding();
+  const db = connect(path, false);
+  try {
+    return run(db);
+  } finally {
+    db.close();
+  }
+}
 
 test("a warm issue.show hit makes no cloud request and returns a byte-identical result with a freshness warning", async () => {
   const r = await rig();
@@ -766,9 +835,9 @@ test("a read without the entry point's explicit cache option goes to the cloud e
   }
 });
 
-test("the cache path is the first 32 hex of sha256 over origin, identity and project inside the private replica folder", () => {
+test("the cache path is the first 32 hex of sha256 over schema version, origin, identity and project inside the private replica folder", () => {
   const digest = createHash("sha256")
-    .update(`${fx.ORIGIN}|${fx.PROJECT_ID}|${fx.PROJECT}`)
+    .update(`${SCHEMA_VERSION}|${fx.ORIGIN}|${fx.PROJECT_ID}|${fx.PROJECT}`)
     .digest("hex")
     .slice(0, 32);
   expect(replyCachePath("/home/x", KEY)).toBe(
@@ -795,7 +864,14 @@ test("two reading connections and one writing connection never surface SQLITE_BU
     const writer = await openReplyCache(s.home, KEY);
     if (writer === undefined) throw new Error("writer cache did not open");
     opened.push(writer);
-    writer.write("issue.show", '{"id":"x"}', "{}", 1);
+    writer.write(
+      "issue.show",
+      '{"id":"x"}',
+      "{}",
+      1,
+      0,
+      writer.invalidations(),
+    );
     const connect = await loadBinding();
     const first = connect(path, false);
     opened.push(first);
@@ -814,7 +890,14 @@ test("two reading connections and one writing connection never surface SQLITE_BU
     second.exec("BEGIN");
     try {
       for (let n = 0; n < 100; n++)
-        writer.write("issue.show", `{"id":"x${n}"}`, "{}", n);
+        writer.write(
+          "issue.show",
+          `{"id":"x${n}"}`,
+          "{}",
+          n,
+          0,
+          writer.invalidations(),
+        );
       const countFirst = first.prepare("SELECT count(*) AS n FROM replies");
       const countSecond = second.prepare("SELECT count(*) AS n FROM replies");
       let inFirst: { n?: number | bigint };
@@ -869,5 +952,277 @@ test("measurements: cached issue.show p50 and p95, zero cloud requests per 100 w
     expect(cloudRequests).toBe(0);
   } finally {
     r.close();
+  }
+});
+
+test("a foreground miss-store marks the row read at the store time", async () => {
+  const r = await rig();
+  try {
+    await r.select("issue.show", { id: "forge-1" });
+    const [row] = await storedRows(r.cache);
+    expect(row).toBeDefined();
+    expect(row!.fetchedAt).toBe(NOW);
+    expect(row!.readAt).toBe(NOW);
+  } finally {
+    r.close();
+  }
+});
+
+test("a store that passes no read time keeps the row's earlier read time", async () => {
+  const r = await rig();
+  try {
+    await r.select("issue.show", { id: "forge-1" });
+    const [first] = await storedRows(r.cache);
+    const cache = await openReplyCache(r.s.home, KEY);
+    if (cache === undefined) throw new Error("reply cache did not open");
+    try {
+      cache.write(
+        "issue.show",
+        first!.input,
+        JSON.stringify(UPDATED),
+        NOW + 1000,
+        0,
+        cache.invalidations(),
+      );
+    } finally {
+      cache.close();
+    }
+    const [next] = await storedRows(r.cache);
+    expect(next!.result).toBe(JSON.stringify(UPDATED));
+    expect(next!.fetchedAt).toBe(NOW + 1000);
+    expect(next!.readAt).toBe(first!.readAt);
+    expect(next!.readAt).toBe(NOW);
+  } finally {
+    r.close();
+  }
+});
+
+test("a store under a stale invalidation counter is dropped while a store under the bumped counter lands", async () => {
+  const s = fx.sandbox();
+  const cache = await openReplyCache(s.home, KEY);
+  if (cache === undefined) throw new Error("reply cache did not open");
+  try {
+    const stale = cache.invalidations();
+    cache.write(
+      "issue.show",
+      '{"id":"a"}',
+      JSON.stringify(ISSUE),
+      NOW,
+      0,
+      stale,
+    );
+    expect(cache.read("issue.show", '{"id":"a"}', NOW)).toBeDefined();
+    cache.invalidate(["issue.show"]);
+    cache.write(
+      "issue.show",
+      '{"id":"b"}',
+      JSON.stringify(ISSUE),
+      NOW,
+      0,
+      stale,
+    );
+    expect(cache.read("issue.show", '{"id":"b"}', NOW)).toBeUndefined();
+    cache.write(
+      "issue.show",
+      '{"id":"b"}',
+      JSON.stringify(ISSUE),
+      NOW,
+      0,
+      cache.invalidations(),
+    );
+    expect(cache.read("issue.show", '{"id":"b"}', NOW)).toEqual({
+      result: JSON.stringify(ISSUE),
+      fetchedAt: NOW,
+    });
+    expect(cache.invalidations()).toBe(stale + 1);
+  } finally {
+    cache.close();
+    s.close();
+  }
+});
+
+test("a hit marks read_at at most once per 500 ms for one key", async () => {
+  const s = fx.sandbox();
+  const path = replyCachePath(s.home, KEY);
+  const cache = await openReplyCache(s.home, KEY);
+  if (cache === undefined) throw new Error("reply cache did not open");
+  try {
+    const input = '{"id":"a"}';
+    const firstRead = 10_000;
+    cache.write("issue.show", input, "{}", NOW, 1000, cache.invalidations());
+    cache.read("issue.show", input, firstRead);
+    const [marked] = await storedRows(path);
+    expect(marked!.readAt).toBe(firstRead);
+    cache.read("issue.show", input, firstRead + READ_THROTTLE_MS - 100);
+    const [throttled] = await storedRows(path);
+    expect(throttled!.readAt).toBe(firstRead);
+    const laterRead = firstRead + READ_THROTTLE_MS + 1;
+    cache.read("issue.show", input, laterRead);
+    const [renewed] = await storedRows(path);
+    expect(renewed!.readAt).toBe(laterRead);
+  } finally {
+    cache.close();
+    s.close();
+  }
+});
+
+test("a failed read_at update still returns a hit and raises no cache-unavailable warning", async () => {
+  const s = fx.sandbox();
+  const path = replyCachePath(s.home, KEY);
+  let warnings = 0;
+  try {
+    const seed = await openReplyCache(s.home, KEY, hostSecurity());
+    if (seed === undefined) throw new Error("reply cache did not open");
+    try {
+      seed.write(
+        "issue.show",
+        '{"id":"a"}',
+        JSON.stringify(ISSUE),
+        NOW,
+        0,
+        seed.invalidations(),
+      );
+    } finally {
+      seed.close();
+    }
+    await execute(
+      path,
+      "CREATE TRIGGER refuse_read_mark BEFORE UPDATE ON replies BEGIN SELECT RAISE(ABORT, 'read mark refused'); END",
+    );
+    const session = await replyCacheSession(
+      s.home,
+      KEY,
+      undefined,
+      true,
+      () => {
+        warnings += 1;
+      },
+    );
+    try {
+      const hit = session.hit("issue.show", '{"id":"a"}', () => true, NOW);
+      expect(hit).toBeDefined();
+      expect(hit!.result).toEqual(ISSUE);
+      expect(hit!.fetchedAt).toBe(NOW);
+      expect(warnings).toBe(0);
+    } finally {
+      session.close();
+    }
+    const [row] = await storedRows(path);
+    expect(row!.readAt).toBe(0);
+  } finally {
+    s.close();
+  }
+});
+
+test("a schema v2 cache file at the current path is rebuilt to v3 under a new counter seed", async () => {
+  const s = fx.sandbox();
+  const path = replyCachePath(s.home, KEY);
+  try {
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    writeFileSync(path, "", { mode: 0o600 });
+    await execute(
+      path,
+      "CREATE TABLE replies (op TEXT NOT NULL, input TEXT NOT NULL, result TEXT NOT NULL, fetched_at INTEGER NOT NULL, PRIMARY KEY (op, input))",
+      "CREATE TABLE meta (name TEXT NOT NULL PRIMARY KEY, value INTEGER NOT NULL)",
+      "INSERT INTO replies (op, input, result, fetched_at) VALUES ('issue.show', '{\"id\":\"a\"}', '{}', 1)",
+      "PRAGMA user_version=2",
+    );
+    expect(await userVersion(path)).toBe(2);
+    const cache = await openReplyCache(s.home, KEY);
+    if (cache === undefined) throw new Error("reply cache did not open");
+    try {
+      expect(cache.read("issue.show", '{"id":"a"}', NOW)).toBeUndefined();
+      const counter = cache.invalidations();
+      expect(counter).toBeGreaterThan(0);
+      expect(counter).toBeLessThan(2 ** 31);
+      cache.write("issue.show", '{"id":"a"}', "{}", NOW, 0, counter);
+      expect(cache.read("issue.show", '{"id":"a"}', NOW)).toEqual({
+        result: "{}",
+        fetchedAt: NOW,
+      });
+    } finally {
+      cache.close();
+    }
+    expect(await userVersion(path)).toBe(SCHEMA_VERSION);
+  } finally {
+    s.close();
+  }
+});
+
+test("a corrupt cache file is rebuilt with an invalidation counter that is not zero", async () => {
+  const s = fx.sandbox();
+  const path = replyCachePath(s.home, KEY);
+  try {
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    writeFileSync(path, Buffer.alloc(4096, 7), { mode: 0o600 });
+    const cache = await openReplyCache(s.home, KEY);
+    if (cache === undefined) throw new Error("reply cache did not open");
+    try {
+      const counter = cache.invalidations();
+      expect(counter).toBeGreaterThan(0);
+      expect(counter).toBeLessThan(2 ** 31);
+    } finally {
+      cache.close();
+    }
+  } finally {
+    s.close();
+  }
+});
+
+test("the cache path digest carries the schema version so two installed Forge versions never rebuild each other's file", () => {
+  const digestFor = (version: number) =>
+    createHash("sha256")
+      .update(`${version}|${fx.ORIGIN}|${fx.PROJECT_ID}|${fx.PROJECT}`)
+      .digest("hex")
+      .slice(0, 32);
+  expect(SCHEMA_VERSION).toBe(3);
+  expect(replyCachePath("/home/x", KEY)).toBe(
+    join(
+      "/home/x",
+      ".forge",
+      "cache",
+      "cloud",
+      `${digestFor(SCHEMA_VERSION)}.sqlite`,
+    ),
+  );
+  expect(digestFor(SCHEMA_VERSION)).not.toBe(digestFor(SCHEMA_VERSION - 1));
+});
+
+test("hot honours the op allowlist, the read-time floor, the newest-first order and the limit, and lastRead reports the newest read", async () => {
+  const s = fx.sandbox();
+  const cache = await openReplyCache(s.home, KEY);
+  if (cache === undefined) throw new Error("reply cache did not open");
+  try {
+    expect(cache.lastRead()).toBe(0);
+    const counter = cache.invalidations();
+    const written = [
+      { op: "issue.show", at: 3000 },
+      { op: "issue.list", at: 2000 },
+      { op: "issue.update", at: 4000 },
+      { op: "issue.comment", at: 5000 },
+    ];
+    for (const row of written) {
+      const input = `{"id":"${row.op}"}`;
+      cache.write(row.op, input, "{}", NOW, row.at, counter);
+    }
+    expect(
+      cache
+        .hot(1000, 2, ["issue.show", "issue.list", "issue.comment"])
+        .map((row) => row.op),
+    ).toEqual(["issue.comment", "issue.show"]);
+    expect(cache.hot(2500, 10, ["issue.show", "issue.list"])).toEqual([
+      {
+        op: "issue.show",
+        input: '{"id":"issue.show"}',
+        result: "{}",
+        fetchedAt: NOW,
+        readAt: 3000,
+      },
+    ]);
+    expect(cache.hot(1000, 10, [])).toEqual([]);
+    expect(cache.lastRead()).toBe(5000);
+  } finally {
+    cache.close();
+    s.close();
   }
 });
