@@ -59,6 +59,11 @@ import {
   type DeviceBrowserOptions,
 } from "./auth/device-browser.ts";
 import {
+  inviteRoute,
+  isInviteCallback,
+  isInviteRoute,
+} from "./auth/invite-browser.ts";
+import {
   isLoginRoute,
   LIMITS,
   LIMITS_MIGRATION,
@@ -1071,6 +1076,30 @@ export class Project {
           v3 ? this.#v3LoginMinter(db, this.#seal()) : undefined,
         );
       }
+      if (
+        !hasUnsupportedCallbackState(url) &&
+        (isInviteRoute(request) || isInviteCallback(request))
+      ) {
+        const v3 = this.#testV3 && this.#hasV3Root();
+        if (!v3 && !(await this.#isProvisioned()))
+          throw fail(
+            "AUTH_FORBIDDEN",
+            "Invites are not available for this project",
+          );
+        const db = v3
+          ? writableStore(this.#storage)
+          : (request.method === "GET" || request.method === "HEAD") &&
+              url.pathname === "/invite"
+            ? this.#open().db
+            : this.#public(LOGIN, LIMITS).db;
+        return await inviteRoute(
+          db,
+          this.#env,
+          request,
+          this.#browser,
+          request.method === "POST" ? await bounded(request, 2048) : "",
+        );
+      }
       // The owner's browser pages: public, and every decision still needs the Clerk proof of the exact owner.
       if (
         !hasUnsupportedCallbackState(url) &&
@@ -1432,7 +1461,10 @@ export class Project {
       }
       return Response.json({ ok: true, value });
     } catch (caught) {
-      const reconcile = request.method !== "GET" || isDeviceCallback(request);
+      const reconcile =
+        request.method !== "GET" ||
+        isDeviceCallback(request) ||
+        isInviteCallback(request);
       const error = storageFailure(caught, reconcile) ?? caught;
       await discard(request);
       if (!(error instanceof ForgeFailure)) {

@@ -1,0 +1,460 @@
+import { expect, mock, spyOn, test } from "bun:test";
+import { Database } from "bun:sqlite";
+import { Project } from "../../../cloud/src/project.ts";
+import { Directory } from "../../../cloud/src/adapters/workers-oauth/directory.ts";
+import {
+  durableDirectory,
+  type DirectoryPort,
+} from "../../../cloud/src/auth/directory.ts";
+import type { InviteUpstream } from "../../../cloud/src/auth/invite-browser.ts";
+import type { IdentityClaims } from "../../../src/ports/identity.ts";
+import { browserStorage } from "../browser-storage.fixture.ts";
+import { testIdentityVerifier } from "../../contract/lib/identity-verifier.ts";
+
+if (!("timingSafeEqual" in crypto.subtle))
+  Object.defineProperty(crypto.subtle, "timingSafeEqual", {
+    value: crypto.timingSafeEqual.bind(crypto),
+  });
+await mock.module("cloudflare:workers", () => ({ WorkerEntrypoint: class {} }));
+const { createConfiguredWorker } =
+  await import("../../../cloud/src/adapters/workers-oauth/compose.ts");
+
+const start = 1_800_000_000_000;
+const day = 86_400_000;
+const ORIGIN = "https://w.example";
+const MEMBER = "user_Member1";
+const OTHER = "user_Other2";
+const vars: Record<string, string> = {
+  FORGE_CLOUD_PROJECT: "p",
+  DEVICE_LOGIN_HMAC_KEY: Buffer.alloc(32, 7).toString("base64url"),
+  CLERK_ISSUER: "https://clerk.example",
+  FORGE_OWNER_SUBJECT: "user_Owner1",
+  CLERK_CLIENT_ID: "client",
+  CLERK_REDIRECT_URI: `${ORIGIN}/callback`,
+  FORGE_API_RESOURCE: ORIGIN,
+  OAUTH_TIMEOUT_MS: "5000",
+  ADMIN_TOKEN: "admin-secret",
+};
+const secretShape = /^[A-Za-z0-9_-]{43}$/;
+interface Reply {
+  status: number;
+  text: string;
+  headers: Headers;
+}
+interface Init {
+  form?: Record<string, string>;
+  json?: unknown;
+  cookie?: string;
+  ip?: string | null;
+  method?: string;
+  headers?: Record<string, string>;
+}
+type Fetcher = { fetch: (request: Request, env: never) => Promise<Response> };
+const outcome = (reply: Reply): string =>
+  /<code[^>]*\bclass="result"[^>]*>([^<]+)<\/code>/.exec(reply.text)?.[1] ??
+  (JSON.parse(reply.text) as { error: { code: string } }).error.code;
+const hex = async (value: string) =>
+  Array.from(
+    new Uint8Array(
+      await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value)),
+    ),
+    (byte) => byte.toString(16).padStart(2, "0"),
+  ).join("");
+
+function fixture(env: Record<string, string> = vars) {
+  let t = start;
+  spyOn(Date, "now").mockImplementation(() => t);
+  const db = new Database(":memory:");
+  const { storage } = browserStorage(db);
+  const seen = {
+    begun: [] as { state: string; verifier?: string | undefined }[],
+    verified: [] as { url: string; verifier?: string | undefined }[],
+  };
+  const claims = new Map<string, number>();
+  const scenario = (name: string): IdentityClaims => ({
+    issuer: "https://clerk.example",
+    subject: MEMBER,
+    audience: "client",
+    expiresAt: name === "expired" ? t - 1 : t + 3_600_000,
+    authenticatedAt: t - 1_000,
+    ...(name === "other" ? { subject: OTHER } : {}),
+    ...(name === "other-issuer" ? { issuer: "https://other.example" } : {}),
+    ...(name === "wrong-audience" ? { audience: "elsewhere" } : {}),
+  });
+  const upstream: InviteUpstream = {
+    begin: (state, verifier) => {
+      seen.begun.push({ state, verifier });
+      return Promise.resolve(
+        `https://clerk.example/oauth/authorize?s=${state}`,
+      );
+    },
+    verify: async (request, now, verifier) => {
+      seen.verified.push({ url: request.url, verifier });
+      const proof = new URL(request.url).searchParams.get("proof") ?? "";
+      const known =
+        proof === "forged" ? [] : ([[proof, scenario(proof)]] as const);
+      const result = await testIdentityVerifier(new Map(known)).verify(
+        proof,
+        "client",
+        now,
+      );
+      return {
+        ...result,
+        ...(result.ok ? { verifiedAudience: result.identity.audience } : {}),
+      };
+    },
+  };
+  const redemption = {
+    claimOnce: (hash: string, until: number) => {
+      if ((claims.get(hash) ?? 0) > t) return Promise.resolve(false);
+      claims.set(hash, until);
+      return Promise.resolve(true);
+    },
+  };
+  const directoryStore = browserStorage(new Database(":memory:"));
+  const directoryObject = new Directory({ storage: directoryStore.storage });
+  const DIRECTORY = {
+    idFromName: (name: string) => name,
+    get: () => directoryObject,
+  };
+  const directory: DirectoryPort = durableDirectory(DIRECTORY);
+  const project = new Project(
+    { storage },
+    { ...env, DIRECTORY },
+    { upstream, redemption, directory },
+  );
+  const bindings = {
+    ...env,
+    DIRECTORY,
+    PROJECTS: {
+      idFromName: (name: string) => name,
+      get: () => project,
+    },
+  };
+  const worker: Fetcher = createConfiguredWorker();
+  async function send(path: string, init: Init = {}): Promise<Reply> {
+    const method =
+      init.method ?? (init.form || init.json !== undefined ? "POST" : "GET");
+    const headers: Record<string, string> = { ...init.headers };
+    if (init.ip !== null)
+      headers["CF-Connecting-IP"] = init.ip ?? "203.0.113.1";
+    if (init.cookie) headers.Cookie = init.cookie;
+    if (init.form)
+      headers["Content-Type"] = "application/x-www-form-urlencoded";
+    const payload = init.form
+      ? new URLSearchParams(init.form).toString()
+      : init.json === undefined
+        ? undefined
+        : JSON.stringify(init.json);
+    const request = new Request(`${ORIGIN}${path}`, {
+      method,
+      headers,
+      ...(payload === undefined ? {} : { body: payload }),
+    });
+    const response = await worker.fetch(request, bindings as never);
+    return {
+      status: response.status,
+      text: await response.text(),
+      headers: response.headers,
+    };
+  }
+  const bindOf = (reply: Reply) =>
+    (reply.headers.get("set-cookie") ?? "").split(";")[0]!;
+  const stateOf = (reply: Reply) => {
+    const params = new URL(
+      reply.headers.get("location") ?? "https://none.example/",
+    ).searchParams;
+    return params.get("s") ?? params.get("state") ?? "";
+  };
+  const post = (secret: string) => send("/invite", { form: { secret } });
+  const callback = (state: string, proof: string, cookie?: string) =>
+    send(
+      `/callback?${new URLSearchParams({ state, code: "clerk-code", proof })}`,
+      cookie === undefined ? {} : { cookie },
+    );
+  const through = async (proof = "member", ttlMs?: number) => {
+    const invite = await directory.mintInvite("p", "tester", ttlMs);
+    const posted = await post(invite.secret);
+    const state = stateOf(posted);
+    const bind = bindOf(posted);
+    return {
+      invite,
+      posted,
+      state,
+      bind,
+      done: () => callback(state, proof, bind),
+    };
+  };
+  return {
+    send,
+    post,
+    callback,
+    through,
+    stateOf,
+    bindOf,
+    seen,
+    claims,
+    directory,
+    now: () => t,
+    advance: (ms: number) => {
+      t += ms;
+    },
+    provision: () =>
+      send("/p/p/devices", {
+        json: { device: "seed", ttlMs: day },
+        headers: { authorization: `Bearer ${env.ADMIN_TOKEN}` },
+      }),
+    close: () => db.close(),
+  };
+}
+
+test("an invite signs in through Clerk and makes the tester a member", async () => {
+  const f = fixture();
+  try {
+    expect((await f.provision()).status).toBe(200);
+    const flow = await f.through();
+    expect(flow.posted.status).toBe(302);
+    expect(flow.state.startsWith("forge-invite.")).toBe(true);
+    expect(flow.state).toMatch(/^forge-invite\.[A-Za-z0-9_-]{43}$/);
+    expect(flow.bind).toMatch(/^__Host-forge_invite_[A-Za-z0-9]{24}=/);
+    const cookie = flow.posted.headers.get("set-cookie")!;
+    for (const part of ["Secure", "HttpOnly", "SameSite=Lax", "Path=/"])
+      expect(cookie).toContain(part);
+    expect(cookie).not.toContain("Domain");
+    const target = new URL(flow.posted.headers.get("location")!);
+    expect(target.origin + target.pathname).toBe(
+      "https://clerk.example/oauth/authorize",
+    );
+    expect(f.seen.begun).toHaveLength(1);
+    expect(f.seen.begun[0]!.verifier).toMatch(secretShape);
+    const done = await flow.done();
+    expect(done.status).toBe(200);
+    expect(done.text).toContain("You're in");
+    expect(done.text).toContain("npm i -g forge-workflow");
+    expect(done.text).toContain("forge auth login");
+    expect(f.seen.verified.map((call) => call.verifier)).toEqual([
+      f.seen.begun[0]!.verifier,
+    ]);
+    expect([...f.claims.keys()]).toEqual([
+      await hex(`invite-upstream:${f.seen.begun[0]!.verifier}`),
+    ]);
+    expect(await f.directory.listMembers("p")).toMatchObject([
+      {
+        project: "p",
+        issuer: "https://clerk.example",
+        subject: MEMBER,
+        role: "tester",
+        addedAt: start,
+        revokedAt: null,
+      },
+    ]);
+    expect((await f.directory.listInvites("p"))[0]).toMatchObject({
+      usedAt: start,
+      usedIssuer: "https://clerk.example",
+      usedSubject: MEMBER,
+    });
+  } finally {
+    f.close();
+  }
+}, 30_000);
+
+test("a used invite cannot add a second person", async () => {
+  const f = fixture();
+  try {
+    await f.provision();
+    const first = await f.through();
+    expect((await first.done()).status).toBe(200);
+    const again = await f.post(first.invite.secret);
+    expect(again.status).toBe(302);
+    const reused = await f.callback(f.stateOf(again), "other", f.bindOf(again));
+    expect([reused.status, outcome(reused)]).toEqual([403, "invite_refused"]);
+    expect(
+      await f.directory.isMember("p", "https://clerk.example", OTHER),
+    ).toBe(false);
+    expect((await f.directory.listInvites("p"))[0]).toMatchObject({
+      usedIssuer: "https://clerk.example",
+      usedSubject: MEMBER,
+    });
+  } finally {
+    f.close();
+  }
+}, 30_000);
+
+test("a revoked invite is refused after sign-in", async () => {
+  const f = fixture();
+  try {
+    await f.provision();
+    const invite = await f.directory.mintInvite("p", "tester");
+    expect(await f.directory.revokeInvite("p", invite.inviteId)).toBe(true);
+    const posted = await f.post(invite.secret);
+    const done = await f.callback(
+      f.stateOf(posted),
+      "member",
+      f.bindOf(posted),
+    );
+    expect([done.status, outcome(done)]).toEqual([403, "invite_refused"]);
+    expect(
+      await f.directory.isMember("p", "https://clerk.example", MEMBER),
+    ).toBe(false);
+  } finally {
+    f.close();
+  }
+}, 30_000);
+
+test("an expired invite is refused after sign-in", async () => {
+  const f = fixture();
+  try {
+    await f.provision();
+    const flow = await f.through("member", 1_000);
+    f.advance(1_000);
+    const done = await flow.done();
+    expect([done.status, outcome(done)]).toEqual([403, "invite_refused"]);
+    expect(
+      await f.directory.isMember("p", "https://clerk.example", MEMBER),
+    ).toBe(false);
+  } finally {
+    f.close();
+  }
+}, 30_000);
+
+test("a wrong state is refused without burning the live state", async () => {
+  const f = fixture();
+  try {
+    await f.provision();
+    const flow = await f.through();
+    const wrong = await f.callback("forge-invite.unknown", "member", flow.bind);
+    expect([wrong.status, outcome(wrong)]).toEqual([400, "wrong_state"]);
+    expect((await flow.done()).status).toBe(200);
+  } finally {
+    f.close();
+  }
+}, 30_000);
+
+test("a missing bind cookie is refused without burning the live state", async () => {
+  const f = fixture();
+  try {
+    await f.provision();
+    const flow = await f.through();
+    const missing = await f.callback(flow.state, "member");
+    expect([missing.status, outcome(missing)]).toEqual([400, "missing_cookie"]);
+    expect(f.seen.verified).toEqual([]);
+    expect((await flow.done()).status).toBe(200);
+  } finally {
+    f.close();
+  }
+}, 30_000);
+
+test("a Clerk code claimed twice cannot redeem the invite", async () => {
+  const f = fixture();
+  try {
+    await f.provision();
+    const flow = await f.through();
+    f.claims.set(
+      await hex(`invite-upstream:${f.seen.begun[0]!.verifier}`),
+      f.now() + day,
+    );
+    const done = await flow.done();
+    expect([done.status, outcome(done)]).toEqual([400, "code_replayed"]);
+    expect(f.seen.verified).toEqual([]);
+    expect(
+      await f.directory.isMember("p", "https://clerk.example", MEMBER),
+    ).toBe(false);
+  } finally {
+    f.close();
+  }
+}, 30_000);
+
+test("the secret is absent from responses, headers and the Clerk redirect", async () => {
+  const f = fixture();
+  try {
+    await f.provision();
+    const page = await f.send("/invite");
+    const flow = await f.through();
+    const done = await flow.done();
+    const failedPost = await f.post("x".repeat(43));
+    const failed = await f.callback(
+      f.stateOf(failedPost),
+      "other",
+      f.bindOf(failedPost),
+    );
+    const secret = flow.invite.secret;
+    expect(secret).toMatch(secretShape);
+    const target = flow.posted.headers.get("location")!;
+    expect(target).not.toContain(secret);
+    for (const reply of [page, flow.posted, done, failedPost, failed]) {
+      expect(reply.text).not.toContain(secret);
+      for (const value of reply.headers.values())
+        expect(value).not.toContain(secret);
+    }
+  } finally {
+    f.close();
+  }
+}, 30_000);
+
+test("invite pages use strict CSP without form-action and send no referrer", async () => {
+  const f = fixture();
+  try {
+    await f.provision();
+    const page = await f.send("/invite");
+    const flow = await f.through();
+    const done = await flow.done();
+    const missing = await f.callback(flow.state, "member");
+    for (const reply of [page, flow.posted, done, missing]) {
+      const policy = reply.headers.get("content-security-policy")!;
+      expect(policy).not.toContain("form-action");
+      expect(policy).not.toContain("unsafe-inline");
+      expect(policy).toContain("style-src 'self'");
+      expect(policy).toContain("script-src 'self'");
+      expect(reply.headers.get("referrer-policy")).toBe("no-referrer");
+      expect(reply.headers.get("cache-control")).toBe("no-store");
+    }
+    expect(page.text).toContain(
+      '<link rel="stylesheet" href="/site/forge.css">',
+    );
+    expect(page.text).toContain(
+      '<script src="/site/invite.js" defer></script>',
+    );
+    expect(page.text).not.toMatch(/<script(?![^>]*\ssrc=)/i);
+    expect(page.text).not.toMatch(/\son[a-z]+\s*=/i);
+    expect(done.text).toContain('<section class="device">');
+    expect(missing.text).toMatch(
+      /<code[^>]*\bclass="result"[^>]*>wrong_state<\/code>/,
+    );
+  } finally {
+    f.close();
+  }
+}, 30_000);
+
+test("invite assets are GET and HEAD only while the invite post is POST only", async () => {
+  const f = fixture();
+  try {
+    await f.provision();
+    const page = await f.send("/invite");
+    expect(page.status).toBe(200);
+    expect(page.text).toContain("You're invited");
+    const head = await f.send("/invite", { method: "HEAD" });
+    expect([head.status, head.text]).toEqual([200, ""]);
+    for (const method of ["PUT", "PATCH", "DELETE"]) {
+      const refused = await f.send("/invite", { method });
+      expect(refused.status).toBe(405);
+      expect(refused.headers.get("allow")).toBe("GET, HEAD, POST");
+    }
+    const script = await f.send("/site/invite.js");
+    expect(script.status).toBe(200);
+    expect(script.text).toContain("location.hash");
+    expect(script.text).toContain("history.replaceState");
+    expect(script.text).toContain('name="secret"');
+    const scriptHead = await f.send("/site/invite.js", { method: "HEAD" });
+    expect([scriptHead.status, scriptHead.text]).toEqual([200, ""]);
+    const scriptPost = await f.send("/site/invite.js", {
+      method: "POST",
+      form: { secret: "x".repeat(43) },
+    });
+    expect(scriptPost.status).toBe(405);
+    expect(scriptPost.headers.get("allow")).toBe("GET, HEAD");
+    const empty = await f.post("");
+    expect([empty.status, outcome(empty)]).toEqual([400, "invalid_request"]);
+  } finally {
+    f.close();
+  }
+}, 30_000);

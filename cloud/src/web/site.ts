@@ -1,6 +1,7 @@
 import { css } from "./css.ts";
 import { js } from "./js.ts";
 import { landing, uninvited } from "./landing.ts";
+import { INVITE_SCRIPT, inviteScript } from "./invite.ts";
 import { errorPage, htmlReply } from "./shell.ts";
 
 const CACHE = "public, max-age=300, must-revalidate";
@@ -17,6 +18,7 @@ const routes = new Map<string, (method: string) => Response>([
   ["/uninvited", (method) => htmlReply(method, uninvited())],
   ["/site/forge.css", asset("text/css; charset=utf-8", css)],
   ["/site/landing.js", asset("text/javascript; charset=utf-8", js)],
+  [INVITE_SCRIPT, asset("text/javascript; charset=utf-8", inviteScript)],
 ]);
 
 export function siteResponse({ url, method }: Request) {

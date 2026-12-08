@@ -102,9 +102,9 @@ export const landing = () =>
 
 const REASON =
   "My Forge Cloud invite link did not work. It may be used, expired or not for my account. Could you send me a new one?";
-export const uninvited = () =>
+export const uninvited = (reason = "invite_refused") =>
   page({
     title: "Invite link not working · Forge",
     description: "This Forge Cloud invite link cannot be used.",
-    main: `<section class="wrap calm"><h1 class="h-lg">This invite link did not work</h1><p class="lede">The link is used, expired or not for this account.</p><p class="note">Ask the person who invited you for a new link. You can send them this:</p><div class="pill"><code id="reason">${esc(REASON)}</code>${copyKey("reason")}</div></section>`,
+    main: `<section class="wrap calm"><h1 class="h-lg">This invite link did not work</h1><p class="lede">The link is used, expired or not for this account.</p><p class="note">Ask the person who invited you for a new link and include this machine reason:</p><div class="pill"><code id="reason" class="result">${esc(reason)}</code>${copyKey("reason")}</div><p class="note">${esc(REASON)}</p></section>`,
   });

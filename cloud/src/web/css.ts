@@ -77,6 +77,6 @@ code, pre, time, .eyebrow, .lane, .mem, .log, .tfoot, .tbar { font-family: var(-
 .device button.primary:hover { border-color: var(--primary-hover); background: var(--primary-hover); }
 .device .check { display: flex; align-items: flex-start; gap: 8px; font: 400 13px/1.5 var(--sans); color: var(--text-2); }
 .device .check input { margin: 3px 0 0; }
-.device code.result { display: inline-block; padding: 4px 8px; border: 1px solid var(--line); border-radius: 4px; font-size: 12px; color: var(--text-3); }
+code.result { display: inline-block; padding: 4px 8px; border: 1px solid var(--line); border-radius: 4px; font-size: 12px; color: var(--text-3); }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition-duration: .001ms !important; animation-duration: .001ms !important; } }
 `;

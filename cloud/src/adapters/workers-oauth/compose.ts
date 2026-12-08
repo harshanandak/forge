@@ -11,7 +11,7 @@ import {
   isAdminRoute,
   type ProjectForward,
 } from "../../worker.ts";
-import { Project as BaseProject } from "../../project.ts";
+import { Project as BaseProject, STATUS } from "../../project.ts";
 import {
   hasUnsupportedCallbackState,
   isDeviceCallback,
@@ -34,6 +34,14 @@ import { clerkUpstream, productionOptions } from "./production.ts";
 import { bearer, sha256, wellFormed } from "../../tokens.ts";
 import { durableRedemption, type RedemptionNamespace } from "./redemption.ts";
 import { isLoginRoute } from "../../auth/project-login.ts";
+import {
+  inviteConfigGap,
+  isInviteCallback,
+  isInviteRoute,
+  inviteMethodResponse,
+  invitePageResponse,
+} from "../../auth/invite-browser.ts";
+import { storageResponse } from "../../storage-failure.ts";
 import { commandProject } from "../../issue-commands.ts";
 import { isStatePath } from "../../state-access.ts";
 import { boundedOAuthRequest } from "./body.ts";
@@ -208,6 +216,29 @@ export function createConfiguredWorker(
       }).catch(appUnavailable);
       if (app) return app;
       const path = url.pathname;
+      if (path === "/invite" && request.method !== "POST") {
+        if (request.method === "GET" || request.method === "HEAD")
+          return invitePageResponse(request.method);
+        return inviteMethodResponse();
+      }
+      if (isInviteRoute(request) || isInviteCallback(request)) {
+        const project = env.FORGE_CLOUD_PROJECT;
+        const gap =
+          typeof project === "string" && project !== ""
+            ? inviteConfigGap(env)
+            : "FORGE_CLOUD_PROJECT";
+        if (gap !== undefined) {
+          void request.body?.cancel().catch(() => undefined);
+          return configUnavailable(gap, "Invite configuration unavailable");
+        }
+        try {
+          return await env.PROJECTS.get(
+            env.PROJECTS.idFromName(String(project)),
+          ).fetch(request);
+        } catch (error) {
+          return storageResponse(error, false, "reconcile_first", STATUS)!;
+        }
+      }
       const token = bearer(request);
       if (
         hasUnsupportedCallbackState(url) ||
