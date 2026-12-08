@@ -1568,7 +1568,7 @@ export class Project {
                 expiresAt: minted.expiresAt,
               },
             },
-            { status: 201 },
+            { status: 201, headers: { "Cache-Control": "no-store" } },
           );
         }
       }

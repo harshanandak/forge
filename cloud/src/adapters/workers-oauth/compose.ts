@@ -281,7 +281,7 @@ export function createConfiguredWorker(
             !token ||
             wellFormed(token) ||
             routeOf(path).includes("/") ||
-            isAdminRoute(routeOf(path))))
+            isAdminRoute(path.split("/").at(-1) ?? "")))
       )
         return worker.fetch(request, env);
       let config;
