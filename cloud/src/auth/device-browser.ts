@@ -154,9 +154,10 @@ const RESULTS: Readonly<
     next: "Run forge auth login again in your terminal.",
   },
   AUTH_FORBIDDEN: {
-    title: "Only the owner can approve",
-    message: "This account is not the owner of this project.",
-    next: "Sign in as the owner, or ask them to approve in the browser.",
+    title: "This account cannot approve",
+    message:
+      "Approval needs the project owner or an active member, or the member list was unavailable.",
+    next: "Sign in as the owner or a member, then run forge auth login again.",
   },
   AUTH_EXPIRED: {
     title: "This sign-in expired",
