@@ -412,6 +412,7 @@ test("login refuses without setup until an upgrade adds the token approver colum
   await f.issue();
   f.db.run("ALTER TABLE domain_cloud_tokens DROP COLUMN approver");
   f.db.run("DELETE FROM state_migrations WHERE id='014_cloud_token_approver'");
+  f.reopen();
   const login = async (path: string, body: string) => {
     f.calls.length = 0;
     const project = new Project({ storage: f.storage }, PUBLIC_ENV);
