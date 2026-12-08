@@ -894,7 +894,16 @@ export class Project {
         const seal = this.#seal();
         const input = object(await bounded(request));
         const db = writableStore(this.#storage);
-        const image = () => this.#image(db, seal);
+        let opened: V3Image | undefined;
+        let openedHead = 0;
+        const image = () => {
+          const loaded = this.#image(db, seal);
+          if (opened === undefined) {
+            opened = loaded;
+            openedHead = loaded.head;
+          }
+          return loaded;
+        };
         if (route === "revoke") {
           const gone = (device: string, session: string) =>
             this.#presence.drop(device, session);
@@ -914,7 +923,6 @@ export class Project {
               "INPUT_INVALID",
               "approver must be 64 lowercase hex characters",
             );
-          const head = image().head;
           try {
             const value =
               typeof presented === "string"
@@ -938,7 +946,8 @@ export class Project {
                   );
             return Response.json({ ok: true, value });
           } finally {
-            if (image().head !== head) await this.#armV3WriteMaintenance();
+            if (opened !== undefined && opened.head !== openedHead)
+              await this.#armV3WriteMaintenance();
           }
         }
         const value = await issueV3Token(

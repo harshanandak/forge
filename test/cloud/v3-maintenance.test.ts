@@ -21,6 +21,11 @@ import {
   probe,
 } from "./v3-project.fixture.ts";
 
+if (!("timingSafeEqual" in crypto.subtle))
+  Object.defineProperty(crypto.subtle, "timingSafeEqual", {
+    value: crypto.timingSafeEqual.bind(crypto),
+  });
+
 const timeout = 60_000;
 const T0 = Date.parse("2026-11-20T12:00:00.000Z");
 const HOUR = 3_600_000;
@@ -508,9 +513,9 @@ test(
           "X-Forge-Owner-Expires": String(T0 + 4 * HOUR),
         },
       );
-      expect(refused.status).toBe(404);
+      expect(refused.status).toBe(409);
       expect((refused.body as { error?: { code?: string } }).error?.code).toBe(
-        "NOT_FOUND",
+        "LEASE_NOT_HELD",
       );
       expect(tailRows(f)).toBe(301);
       expect(alarm.get()).toBe(T0 + V3_ARM_FLOOR_MS);
