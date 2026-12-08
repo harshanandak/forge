@@ -283,6 +283,8 @@ export class Project extends Shipped {
           if (deleted) (current.getStore() ?? boot).kv++;
           return deleted;
         },
+        setAlarm: (time) => ctx.storage.setAlarm?.(time) ?? Promise.resolve(),
+        getAlarm: () => ctx.storage.getAlarm?.() ?? Promise.resolve(null),
       },
     };
     const browser = { upstream: clerk(env), redemption };
@@ -415,6 +417,10 @@ export class Project extends Shipped {
           : target === undefined
             ? super.fetch(request)
             : target.fetch(request)));
+      if (kind === "drop-reply") {
+        await response.text().catch(() => undefined);
+        return new Response(null, { status: 500 });
+      }
       const headers = new Headers(response.headers);
       headers.set("x-cloud-sql-writes", String(fault.sql));
       headers.set("x-cloud-kv-writes", String(fault.kv));

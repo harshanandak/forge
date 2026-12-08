@@ -421,6 +421,17 @@ jobs:
             bun conformance/conformance.ts selector
             stop
           )
+          (
+            export FORGE_CLOUD_PROJECT=ci-v3-journey CONFORMANCE_STATE="$RUNNER_TEMP/journey-v3-state.json"
+            persist="$RUNNER_TEMP/wrangler-journey-v3"
+            vars="--var V3_SEAL_KEY:$v3_seal_key --var FORGE_V3_PROJECTS:ci-v3-journey,ci-v3-journey-restore"
+            start journey-v3
+            bun conformance/conformance.ts journey-v3
+            stop
+            start journey-v3-restart
+            bun conformance/conformance.ts journey-v3-restart
+            stop
+          )
           # Number journey (forge-1306): comment and link numbers across deleted history, restore and concurrent adds. It has fresh
           # persistence and the default dump limits (the large config). The first Worker admits ci-numbers-a; the second starts on the
           # same persistence after a restart and admits ci-numbers-b, the project the first run restored into.
