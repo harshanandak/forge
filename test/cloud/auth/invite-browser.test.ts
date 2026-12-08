@@ -324,6 +324,28 @@ test("an expired invite is refused after sign-in", async () => {
   }
 }, 30_000);
 
+test("a forged, other-issuer, wrong-audience or expired ID token is refused and spends no invite", async () => {
+  for (const proof of ["forged", "other-issuer", "wrong-audience", "expired"]) {
+    const f = fixture();
+    try {
+      await f.provision();
+      const flow = await f.through(proof);
+      const done = await flow.done();
+      expect([proof, done.status, outcome(done)]).toEqual([
+        proof,
+        401,
+        "sign_in_failed",
+      ]);
+      expect(await f.directory.listMembers("p")).toEqual([]);
+      expect((await f.directory.listInvites("p"))[0]).toMatchObject({
+        usedAt: null,
+      });
+    } finally {
+      f.close();
+    }
+  }
+}, 30_000);
+
 test("a wrong state is refused without burning the live state", async () => {
   const f = fixture();
   try {
