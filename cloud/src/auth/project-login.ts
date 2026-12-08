@@ -34,6 +34,26 @@ export const LIMITS_MIGRATION = {
   ],
 };
 
+export interface LoginMint {
+  id: string;
+  token: string;
+  device: string;
+  expiresAt: string;
+  revoke: () => void;
+}
+export type LoginMinter = (input: {
+  device: string;
+  session: string | null;
+  approver: string;
+}) => Promise<LoginMint>;
+
+export function initializeLoginTables(db: SqlDatabase): void {
+  db.transaction(() => {
+    for (const migration of [LOGIN_MIGRATION, LIMITS_MIGRATION])
+      for (const statement of migration.statements) db.exec(statement);
+  });
+}
+
 // Public start budget: a fixed window, shared by the project and by each address.
 const WINDOW_MS = 60_000;
 const PROJECT_STARTS = 30;
@@ -227,6 +247,29 @@ export async function loginRoute(
   input: Record<string, unknown>,
   address: string | null,
   project: string,
+  minter: LoginMinter = async ({ device, session, approver }) => {
+    const token = await issueToken(
+      db,
+      {
+        device,
+        session,
+        agent: null,
+        harness: null,
+        ttlMs: LOGIN_TTL_MS,
+        approver,
+      },
+      Date.now(),
+    );
+    return {
+      id: String(token.id),
+      token: String(token.token),
+      device: String(token.device),
+      expiresAt: String(token.expiresAt),
+      revoke: () => {
+        revokeToken(db, String(token.id), Date.now());
+      },
+    };
+  },
 ): Promise<Response> {
   if (
     env.FORGE_CLOUD_PROJECT === undefined ||
@@ -272,28 +315,21 @@ export async function loginRoute(
         (member && !(await memberAllowed(directory, project, identity)))
       )
         throw new Error("Identity may not approve devices");
-      const token = await issueToken(
-        db,
-        {
-          device: device.label,
-          session: device.session ?? null,
-          agent: null,
-          harness: null,
-          ttlMs: LOGIN_TTL_MS,
-          approver: await approverOf(identity),
-        },
-        now,
-      );
+      const minted = await minter({
+        device: device.label,
+        session: device.session ?? null,
+        approver: await approverOf(identity),
+      });
       if (member && !(await memberAllowed(directory, project, identity))) {
-        revokeToken(db, String(token.id), Date.now());
+        minted.revoke();
         throw new Error("Identity may not approve devices");
       }
       return JSON.stringify({
         format: "forge/device-credential/1",
-        id: token.id,
-        token: token.token,
-        device: token.device,
-        expiresAt: token.expiresAt,
+        id: minted.id,
+        token: minted.token,
+        device: minted.device,
+        expiresAt: minted.expiresAt,
         ...(device.session === undefined ? {} : { session: device.session }),
       });
     },

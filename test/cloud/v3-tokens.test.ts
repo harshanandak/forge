@@ -3351,9 +3351,11 @@ browserCase(
     expect(kept.html).toContain(`name="csrf" value="${csrf}"`);
     const invalid = await readPromotionPage(client, "not-an-id", jar);
     expect(invalid.html).toContain('name="id" value=""');
-    expect(tableNames(f).some((name) => name.startsWith("domain_cloud_"))).toBe(
-      false,
-    );
+    expect(
+      tableNames(f).some(
+        (name) => name.startsWith("domain_cloud_") && !LOGIN_TABLES.has(name),
+      ),
+    ).toBe(false);
     expect(effects()).toEqual(noWrites);
   },
 );
