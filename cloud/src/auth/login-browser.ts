@@ -268,14 +268,11 @@ export async function webLoginRoute(
     const owner =
       session.issuer === String(env.CLERK_ISSUER) &&
       session.subject === String(env.FORGE_OWNER_SUBJECT);
-    if (
-      !owner &&
-      !(await memberAllowed(
-        options.directory,
-        String(env.FORGE_CLOUD_PROJECT ?? ""),
-        session,
-      ))
-    )
+    const project =
+      typeof env.FORGE_CLOUD_PROJECT === "string"
+        ? env.FORGE_CLOUD_PROJECT
+        : "";
+    if (!owner && !(await memberAllowed(options.directory, project, session)))
       return noAccess(request.method);
     const approver = await approverOf(session);
     if (revoking) {
