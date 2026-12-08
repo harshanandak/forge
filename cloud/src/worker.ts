@@ -45,6 +45,7 @@ const ADMIN_ROUTES = new Set([
   "export",
   "restore",
   "upgrade",
+  "provision",
 ]);
 
 export function isAdminRoute(route: string): boolean {

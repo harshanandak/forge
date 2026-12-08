@@ -231,6 +231,7 @@ export class Project extends Shipped {
         throw new Error(fault.limit);
     };
     const state: DurableState = {
+      ...(ctx.id === undefined ? {} : { id: ctx.id }),
       storage: {
         sql: {
           exec: (statement, ...bindings) => {

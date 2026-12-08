@@ -1655,7 +1655,7 @@ if (phase === "selector") {
           body: (await response.json()) as AdminBody,
         };
       };
-      const provisioned = await probe(selected);
+      const provisioned = await adminCall(selected, "POST", "provision", "{}");
       assert.equal(provisioned.status, 200, JSON.stringify(provisioned.body));
       const unselected = await probe("ci-v3-unselected");
       assert.equal(unselected.status, 200, JSON.stringify(unselected.body));
