@@ -91,8 +91,8 @@ const ACTIVATION_BYTES = 2048;
 const ROOT_FORMAT = "forge-cloud-root/4";
 const KINDS = ["directory", "snapshot", "transcript"];
 export const COLLECTIONS = [
-  "control",
   "comment",
+  "control",
   "lease",
   "outcome",
   "record",
@@ -794,8 +794,7 @@ export function recoverV3(
       )
       .map(({ id, body }) => [id, body]),
   );
-  let priorRank = -1;
-  let prior = "";
+  let prior = ["", ""] as [string, string];
   for (const page of root.pages) {
     if (page.kind !== "directory") continue;
     const body = bodies.get(page.id);
@@ -814,11 +813,9 @@ export function recoverV3(
     )
       throw unavailable();
     for (const { collection, key, ...slot } of entries) {
-      const rank = COLLECTIONS.indexOf(collection);
-      if (rank < priorRank || (rank === priorRank && key <= prior))
+      if (collection < prior[0] || (collection === prior[0] && key <= prior[1]))
         throw unavailable();
-      priorRank = rank;
-      prior = key;
+      prior = [collection, key];
       image.entries[collection].set(key, slot);
       countSlot(image.usage, collection, key, slot, 1);
       if (collection === "record")

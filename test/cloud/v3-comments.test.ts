@@ -12,7 +12,7 @@ import { canonicalJson, digestBytes } from "../../src/core/config/pointer.ts";
 import { commandV3 } from "../../cloud/src/v3-commands.ts";
 import { writableStore } from "../../cloud/src/store.ts";
 import { recordNumber } from "../../cloud/src/v3-record-transitions.ts";
-import { readV3Value } from "../../cloud/src/v3-store.ts";
+import { append, readV3Value } from "../../cloud/src/v3-store.ts";
 import {
   guardFixture,
   newKey,
@@ -66,15 +66,22 @@ async function issue(f: Fixture): Promise<Token> {
   return (reply.body as { value: Token }).value;
 }
 
-async function open(kind: "v2" | "v3") {
-  const f = guardFixture({ ...env });
+async function open(
+  kind: "v2" | "v3",
+  initialPrefix = env.FORGE_CLOUD_ID_PREFIX,
+) {
+  const f = guardFixture({ ...env, FORGE_CLOUD_ID_PREFIX: initialPrefix });
   if (kind === "v2") f.restart(false);
   else expect((await f.send(probe, {})).status).toBe(200);
   const token = await issue(f);
   const run = (body: object): Promise<Answer> =>
     f.sendText("command", body, bearer(token));
   const restart = () => f.restart(kind === "v3");
-  return { kind, f, token, run, restart };
+  const reprefix = (prefix: string) => {
+    (f.env as Record<string, unknown>).FORGE_CLOUD_ID_PREFIX = prefix;
+    restart();
+  };
+  return { kind, f, token, run, restart, reprefix };
 }
 
 const create = (requestId = "create", title = "Before") => ({
@@ -346,14 +353,71 @@ test("comment numbers and the floor survive restart, checkpoint and portable res
   });
 });
 
+test("a comment on a historical id carries the active prefix through checkpoint and cold replay", async () => {
+  const backend = await open("v3", "old");
+  using _db = backend.f.db;
+  expect((await backend.run(create())).status).toBe(200);
+  backend.reprefix("new");
+  const call = comment("prefix-comment", "old-1", "carried");
+  const live = await backend.run(call);
+  expect(live.status).toBe(200);
+  expect(resultOf(live)).toEqual({
+    id: "new-1",
+    commentId: "comment:work-1:1",
+  });
+  await drainCheckpoint(backend.f);
+  backend.restart();
+  expect(await backend.run(call)).toEqual(live);
+  const read = await backend.run(comments("old-1", "prefix-comments"));
+  expect(read.status).toBe(200);
+  expect(
+    (resultOf(read).records as { key: string; value: { body: string } }[]).map(
+      ({ key, value }) => [key, value.body],
+    ),
+  ).toEqual([["comment:work-1:1", "carried"]]);
+});
+
+test("append refuses an issue.comment frame whose event prefix is missing, extra-keyed or unconfigured", async () => {
+  const donor = await commented();
+  using _donor = donor.f.db;
+  const row = donor.f.db
+    .query<{ body: string }, [number]>(
+      "SELECT body FROM cloud_v3_commits WHERE sequence=?",
+    )
+    .get(2);
+  expect(row).toBeDefined();
+  const honest = JSON.parse(row!.body) as Json;
+  delete honest.format;
+  delete honest.sequence;
+  const backend = await open("v3");
+  using _backend = backend.f.db;
+  expect((await backend.run(create())).status).toBe(200);
+  const db = writableStore(backend.f.storage);
+  const image = recovered(db, backend.f.seal());
+  const cases: [string, (event: Json) => void][] = [
+    ["missing", (event) => delete event.prefix],
+    ["extra", (event) => (event.extra = true)],
+    ["unconfigured", (event) => (event.prefix = "Bad")],
+  ];
+  for (const [, edit] of cases) {
+    const frame = structuredClone(honest);
+    edit((frame.events as Json[])[0]!);
+    const before = backend.f.snapshot();
+    const effects = backend.f.observeEffects();
+    expect(() => append(db, backend.f.seal(), image, [frame])).toThrow(
+      "Invalid v3 record transition",
+    );
+    expect(effects()).toEqual(noWrites);
+    expect(backend.f.snapshot()).toEqual(before);
+  }
+});
+
 test("recovery refuses a forged comment frame whose number is not the stored floor plus one", async () => {
   const backend = await commented(2);
   using _db = backend.f.db;
   rewriteFrame(backend.f, 3, (frame) => {
     const events = frame.events as Json[];
     events[0]!.key = "comment:work-1:3";
-    events[1]!.revision = 3;
-    (events[1]!.data as Json).number = 3;
     ((frame.outcome as Json).result as Json).commentId = "comment:work-1:3";
   });
   await unavailableAfterRestart(backend);
@@ -523,6 +587,9 @@ test("pre-comment readers fail closed on the transcript operation and on a check
   ]);
   expect(preSliceOperations.has("issue.comment")).toBe(false);
   const firstEvent = (commentFrame as Json).events as Json[];
+  expect(firstEvent).toEqual([
+    { key: "comment:work-1:1", prefix: "forge", body: "c1", actor },
+  ]);
   expect(recordNumber(String(firstEvent[0]!.key))).toBe(0);
   const directory = JSON.parse(
     backend.f.db

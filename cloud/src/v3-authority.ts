@@ -157,7 +157,8 @@ function outcomeFault(
       return validators.validateCommentOutput(result).ok
         ? undefined
         : "command result";
-    return validators.validateTrackerItem(result).ok
+    return validators.validateTrackerItem(result).ok ||
+      validators.validateCommentOutput(result).ok
       ? undefined
       : "command result";
   }

@@ -5,7 +5,7 @@ import {
 } from "../../src/core/config/pointer.ts";
 import type { Actor } from "../../src/generated/types.ts";
 import { validateActor } from "../../src/generated/validators.ts";
-import { shownId, shownItem } from "./issue-read.ts";
+import { configured, shownId, shownItem } from "./issue-read.ts";
 import { checkedUpdateInput } from "./issue-update.ts";
 import { isNat, trackerValid } from "./v3-authority.ts";
 import type { Frame, V3Image } from "./v3-store.ts";
@@ -105,31 +105,9 @@ export function commentEffect({
   const next = floor + 1;
   const updatedAt = new Date(time).toJSON();
   const commentKey = `comment:${id}:${next}`;
-  const floorKey = `allocation:comment:${id}:`;
-  const data = { id, body };
-  const floorData = { prefix: `comment:${id}:`, number: next };
   const value = { id, body, updatedAt, updatedBy: actor };
   return {
-    events: [
-      {
-        type: "forge/work:record.updated@1",
-        namespace: "forge/work",
-        key: commentKey,
-        revision: 1,
-        at: updatedAt,
-        actor,
-        data,
-      },
-      {
-        type: "forge/work:record.updated@1",
-        namespace: "forge/work",
-        key: floorKey,
-        revision: next,
-        at: updatedAt,
-        actor,
-        data: floorData,
-      },
-    ],
+    events: [{ key: commentKey, prefix, body, actor }],
     writes: [
       { key: `c${number}.${next}`, value },
       { key: `c${number}`, value: { floor: next } },
@@ -209,29 +187,38 @@ export function verifyRecordFrame(
     if (
       !frame.outcome ||
       frame.changes !== undefined ||
-      frame.events.length !== 2
+      frame.events.length !== 1
     )
       throw refuse();
     const [written] = frame.events;
-    if (!isObject(written) || !isObject(frame.events[1])) throw refuse();
+    if (!isObject(written)) throw refuse();
+    if (Object.keys(written).sort().join() !== "actor,body,key,prefix")
+      throw refuse();
+    const { actor, body, key, prefix } = written;
     const match =
-      typeof written.key === "string"
-        ? /^comment:work-([1-9]\d*):([1-9]\d*)$/.exec(written.key)
+      typeof key === "string"
+        ? /^comment:work-([1-9]\d*):([1-9]\d*)$/.exec(key)
         : null;
-    const data = isObject(written.data) ? written.data : undefined;
-    if (match === null || data === undefined) throw refuse();
+    if (match === null) throw refuse();
     const number = Number(match[1]);
     const next = Number(match[2]);
     const id = `work-${number}`;
     if (
       !isNat(number) ||
       !isNat(next) ||
-      data.id !== id ||
-      typeof data.body !== "string" ||
-      [...data.body].length === 0 ||
-      [...data.body].length > 65_536
+      typeof prefix !== "string" ||
+      typeof body !== "string" ||
+      [...body].length === 0 ||
+      [...body].length > 65_536
     )
       throw refuse();
+    try {
+      configured(prefix);
+    } catch {
+      throw refuse();
+    }
+    const checkedActor = validateActor(actor);
+    if (!checkedActor.ok) throw refuse();
     const floorKey = `c${number}`;
     const storedFloor = load("comment", floorKey);
     let commentFloor = 0;
@@ -251,13 +238,10 @@ export function verifyRecordFrame(
       throw refuse();
     const issue = load("record", `r${number}`);
     if (!isObject(issue)) throw refuse();
-    const prefix = typeof issue.prefix === "string" ? issue.prefix : "work";
-    const actor = written.actor as Actor;
-    if (!validateActor(actor).ok) throw refuse();
     const effect = commentEffect({
       id,
-      body: data.body,
-      actor,
+      body,
+      actor: checkedActor.value,
       floor: commentFloor,
       time: frame.time,
       prefix,
