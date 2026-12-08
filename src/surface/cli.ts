@@ -310,7 +310,8 @@ export async function runCli(
       // The next CLI call asks the host again, including after config or trust edits.
       catalog = {
         list: () => entries,
-        invoke: (request) => source.invoke(request),
+        invoke: (request, signal, invokeOptions) =>
+          source.invoke(request, signal, invokeOptions),
         ...(source.admit === undefined
           ? {}
           : {
@@ -395,6 +396,7 @@ export async function runCli(
     const envelope = await dispatch(catalog, target ?? op, input, {
       ...options,
       foreground: true,
+      cacheReplies: true,
       ...(dryRun === undefined ? {} : { dryRun }),
     });
     const response = respond(envelope, text);

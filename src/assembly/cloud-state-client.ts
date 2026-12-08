@@ -116,6 +116,20 @@ export class CloudCommandFailure extends ForgeFailure {
   }
 }
 
+export function requireCredential(
+  credentials: Pick<CredentialStore, "lookup">,
+  key: CredentialKey,
+  nowMs: number,
+): NonNullable<ReturnType<CredentialStore["lookup"]>> {
+  const found = credentials.lookup(key, nowMs);
+  if (found === undefined)
+    throw failure(
+      "AUTH_REQUIRED",
+      "No usable cloud credential is stored; run forge auth login.",
+    );
+  return found;
+}
+
 function cloudExchange(
   options: Pick<CloudLeaseOptions, "key" | "credentials" | "now" | "signal"> & {
     readonly http: Pick<CloudHttp, "origin" | "project">;
@@ -130,13 +144,7 @@ function cloudExchange(
         "INPUT_INVALID",
         "The cloud transport is bound to a different origin or project than the credential key.",
       );
-    const found = credentials.lookup(key, now());
-    if (found === undefined)
-      throw failure(
-        "AUTH_REQUIRED",
-        "No usable cloud credential is stored; run forge auth login.",
-      );
-    return found;
+    return requireCredential(credentials, key, now());
   }
 
   /** One request. Whatever the transport throws is rebuilt: only a cancellation keeps its code, never its text. */

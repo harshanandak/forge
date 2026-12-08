@@ -123,6 +123,10 @@ export function ensurePrivateDirectory(
   }
 }
 
+export function reservePrivateFile(path: string): void {
+  closeSync(createPrivateFile(path, "wx"));
+}
+
 export function createPrivateFile(
   path: string,
   flags: "wx" | "wx+",
