@@ -131,7 +131,12 @@ import {
   bearer,
   wellFormed,
 } from "./tokens.ts";
-import { authorizeV3Token, issueV3Token, revokeV3Token } from "./v3-tokens.ts";
+import {
+  authorizeV3Token,
+  issueV3Token,
+  revokeV3Token,
+  revokeV3TokensByApprover,
+} from "./v3-tokens.ts";
 
 import { stateMigrations } from "../../src/core/state/migrations.ts";
 import { requestV3Approval } from "./v3-approvals.ts";
@@ -697,10 +702,43 @@ export class Project {
         const input = object(await bounded(request));
         const db = writableStore(this.#storage);
         const image = () => this.#image(db, seal);
-        const value =
-          route === "devices"
-            ? await issueV3Token(db, seal, deviceFields(input), Date.now())
-            : revokeV3Token(db, seal, text(input, "id"), Date.now(), image);
+        if (route === "revoke") {
+          const hasId = input.id !== undefined,
+            hasApprover = input.approver !== undefined;
+          if (hasId === hasApprover)
+            throw fail(
+              "INPUT_INVALID",
+              "Exactly one of id or approver is required",
+            );
+          const presented = input.approver;
+          if (
+            hasApprover &&
+            (typeof presented !== "string" || !/^[0-9a-f]{64}$/.test(presented))
+          )
+            throw fail(
+              "INPUT_INVALID",
+              "approver must be 64 lowercase hex characters",
+            );
+          const value =
+            typeof presented === "string"
+              ? {
+                  revoked: revokeV3TokensByApprover(
+                    db,
+                    seal,
+                    presented,
+                    Date.now(),
+                    image,
+                  ),
+                }
+              : revokeV3Token(db, seal, text(input, "id"), Date.now(), image);
+          return Response.json({ ok: true, value });
+        }
+        const value = await issueV3Token(
+          db,
+          seal,
+          deviceFields(input),
+          Date.now(),
+        );
         return Response.json({ ok: true, value });
       }
       if (
