@@ -1,9 +1,17 @@
 import { ForgeFailure } from "../../../src/contract/failure.ts";
 import { isVerifiedIdentity } from "../../../src/ports/identity.ts";
 import type { SqlDatabase } from "../../../src/ports/store.ts";
-import { same, sha256 } from "../tokens.ts";
+import {
+  approverOf,
+  ownedToken,
+  same,
+  sha256,
+  tokensByApprover,
+  type OwnedDevice,
+} from "../tokens.ts";
 import { escapeHtml, page } from "../web/shell.ts";
 import type { DeviceBrowserOptions } from "./device-browser.ts";
+import { memberAllowed } from "./directory.ts";
 import {
   cookieOf,
   inviteHeaders,
@@ -23,6 +31,7 @@ const MAX_PENDING_STATES = 256;
 const MAX_SESSIONS = 512;
 const SESSIONS_PER_PERSON = 5;
 const SESSION_COOKIE = "__Host-forge_session";
+const TOKEN_ID = /^[0-9a-f]{16}$/;
 const COOKIE_FLAGS = "Path=/; Secure; HttpOnly; SameSite=Lax";
 const bindName = (stateHash: string) =>
   `__Host-forge_login_${stateHash.slice(0, 24)}`;
@@ -45,7 +54,7 @@ export const isWebLoginRoute = (request: Request): boolean => {
   const path = new URL(request.url).pathname;
   return (
     (request.method === "POST" && path === "/login") ||
-    ["/portal", "/logout"].includes(path)
+    ["/portal", "/portal/revoke", "/logout"].includes(path)
   );
 };
 export const isWebLoginCallback = (request: Request): boolean => {
@@ -83,12 +92,41 @@ const loginHome = () =>
     description: "Sign in to Forge Cloud.",
     main: `<section class="device"><h1 class="h-lg">Sign in</h1><p class="lede">Sign in with your Forge Cloud account to see your devices.</p><form method="post" action="/login"><button class="primary" type="submit">Sign in</button></form></section>`,
   });
-const portalHome = (subject: string) =>
+const ownedDevice = (device: OwnedDevice): string => {
+  const facts = device.naming
+    .map(
+      ([name, value]) =>
+        `<p class="fact">${escapeHtml(name)} <code>${escapeHtml(value)}</code></p>`,
+    )
+    .join("");
+  return `<form method="post" action="/portal/revoke"><input type="hidden" name="id" value="${escapeHtml(device.id)}"><p class="fact">Device <code>${escapeHtml(device.device)}</code></p>${facts}<p class="fact">Expires <code>${escapeHtml(device.expiresAt)}</code></p><label class="check"><input type="checkbox" name="confirm" value="yes" required> I no longer use this device.</label><button type="submit">Revoke</button></form>`;
+};
+const portalHome = (subject: string, devices: readonly OwnedDevice[]) =>
   page({
     title: "Your devices · Forge",
     description: "Your Forge Cloud devices.",
-    main: `<section class="device"><h1 class="h-lg">Your devices</h1><p class="lede">Signed in as <code>${escapeHtml(subject)}</code>.</p><p class="note">Device listing arrives next.</p><form method="post" action="/logout"><button type="submit">Sign out</button></form></section>`,
+    main: `<section class="device"><h1 class="h-lg">Your devices</h1><p class="lede">Signed in as <code>${escapeHtml(subject)}</code>.${devices.length === 0 ? " No device is signed in to this account." : ""}</p>${devices.map(ownedDevice).join("")}<form method="post" action="/logout"><button type="submit">Sign out</button></form></section>`,
   });
+const noAccess = (method: string) =>
+  html(
+    method,
+    403,
+    page({
+      title: "No access · Forge",
+      description: "This account cannot see devices for this project.",
+      main: `<section class="device"><h1 class="h-lg">No access</h1><p class="lede">This account cannot see or revoke devices for this project.</p><p class="note">Ask the project owner for an invite, then sign in again.</p></section>`,
+    }),
+  );
+const deviceRefused = (method: string) =>
+  html(
+    method,
+    400,
+    page({
+      title: "Device not revoked · Forge",
+      description: "This device could not be revoked.",
+      main: `<section class="device"><h1 class="h-lg">Device not revoked</h1><p class="lede">Nothing changed. That device is not one you can revoke.</p><form method="post" action="/logout"><button type="submit">Sign out</button></form></section>`,
+    }),
+  );
 const refusal = (status: number, reason: string, allow?: string) => {
   const response = html(
     "GET",
@@ -117,7 +155,8 @@ export async function webLoginRoute(
   env: LoginEnv,
   request: Request,
   options: DeviceBrowserOptions,
-  _body: string,
+  body: string,
+  revoke: (id: string) => unknown,
 ): Promise<Response> {
   const url = new URL(request.url);
   const gap = inviteConfigGap(env);
@@ -201,9 +240,20 @@ export async function webLoginRoute(
     });
     return redirect(303, "/portal", sessionCookie(id, 28_800));
   }
-  if (url.pathname === "/portal") {
-    if (request.method !== "GET" && request.method !== "HEAD")
-      return refusal(405, "method_not_allowed", "GET, HEAD");
+  if (url.pathname === "/portal" || url.pathname === "/portal/revoke") {
+    const revoking = url.pathname === "/portal/revoke";
+    if (
+      revoking
+        ? request.method !== "POST"
+        : request.method !== "GET" && request.method !== "HEAD"
+    )
+      return refusal(
+        405,
+        "method_not_allowed",
+        revoking ? "POST" : "GET, HEAD",
+      );
+    if (revoking && !sameOrigin(request, url))
+      return refusal(400, "invalid_request");
     const presented = cookieOf(request, SESSION_COOKIE);
     if (presented === undefined) return redirect(303, "/login");
     const hash = await sha256(presented);
@@ -214,9 +264,35 @@ export async function webLoginRoute(
         (entry) => now < entry.expiresAt && same(entry.hash, hash),
       );
     });
-    return session === undefined
-      ? redirect(303, "/login")
-      : html(request.method, 200, portalHome(session.subject));
+    if (session === undefined) return redirect(303, "/login");
+    const owner =
+      session.issuer === String(env.CLERK_ISSUER) &&
+      session.subject === String(env.FORGE_OWNER_SUBJECT);
+    if (
+      !owner &&
+      !(await memberAllowed(
+        options.directory,
+        String(env.FORGE_CLOUD_PROJECT ?? ""),
+        session,
+      ))
+    )
+      return noAccess(request.method);
+    const approver = await approverOf(session);
+    if (revoking) {
+      const form = new URLSearchParams(body);
+      const id = form.get("id") ?? "";
+      if (form.get("confirm") !== "yes" || !TOKEN_ID.test(id))
+        return refusal(400, "invalid_request");
+      if (ownedToken(db, id, approver) === undefined)
+        return deviceRefused(request.method);
+      revoke(id);
+      return redirect(303, "/portal");
+    }
+    return html(
+      request.method,
+      200,
+      portalHome(session.subject, tokensByApprover(db, approver, Date.now())),
+    );
   }
   if (url.pathname === "/logout") {
     if (request.method !== "POST")
