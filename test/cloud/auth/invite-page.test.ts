@@ -26,7 +26,7 @@ test("GET and HEAD serve the invite page with the strict invite policy", async (
   expect(page.text).toContain(
     '<form id="invite-form" method="post" action="/invite">',
   );
-  expect(page.text).toContain('name="secret"');
+  expect(page.text).toContain('type="hidden" name="secret"');
   expect(page.text).toContain('<script src="/site/invite.js" defer></script>');
   expect(page.text).not.toMatch(/<script(?![^>]*\ssrc=)/i);
   expect(page.text).not.toMatch(/\son[a-z]+\s*=/i);
