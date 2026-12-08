@@ -1689,36 +1689,48 @@ export function revokeV3Leases(
   token: TokenFields,
   now: number,
 ) {
-  const { id, device, session, revokedAt } = token;
-  const principal = ["owner", device, device] as const;
-  const scope = receiptScope(principal);
-  const frame = { operation: "lease.release", time: now, events: [] };
+  return revokeV3LeasesForTokens(db, seal, image, [token], now);
+}
+
+export function revokeV3LeasesForTokens(
+  db: SqlDatabase,
+  seal: Seal,
+  image: V3Image,
+  tokens: readonly TokenFields[],
+  now: number,
+) {
   const family = "lease" as const;
-  const outcome = { scope: { family, ...scope }, status: "ok" };
   const batch: Frame[] = [];
   const released: string[] = [];
-  for (const subject of [...image.entries.lease.keys()].sort()) {
-    countWork(image, "leases.revoke");
-    const rawId = `revoke/${id}/${subject}`;
-    const requestId = scopeRequestId(family, principal, rawId);
-    if (revokedAt !== null) {
-      if (image.entries.outcome.has(requestId)) released.push(subject);
-      continue;
+  for (const token of tokens) {
+    const { id, device, session, revokedAt } = token;
+    const principal = ["owner", device, device] as const;
+    const scope = receiptScope(principal);
+    const frame = { operation: "lease.release", time: now, events: [] };
+    const outcome = { scope: { family, ...scope }, status: "ok" };
+    for (const subject of [...image.entries.lease.keys()].sort()) {
+      countWork(image, "leases.revoke");
+      const rawId = `revoke/${id}/${subject}`;
+      const requestId = scopeRequestId(family, principal, rawId);
+      if (revokedAt !== null) {
+        if (image.entries.outcome.has(requestId)) released.push(subject);
+        continue;
+      }
+      const prior = readV3Value(db, image, "lease", subject);
+      if (!prior || prior.releasedAt !== undefined) continue;
+      const held = prior.holder.session;
+      const retryUntil = Date.parse(prior.expiresAt);
+      if (held.device !== device || held.id !== session || !(retryUntil > now))
+        continue;
+      const input = { ...prior, rawId, requestId, scope };
+      const command = { ...input, route: "release" as const, ttlMs: null };
+      const lease = transition(command, prior, now);
+      checkLeaseRecord(lease);
+      const fingerprint = leaseFingerprint(command);
+      const receipt = { ...outcome, id: requestId, fingerprint, retryUntil };
+      batch.push({ ...frame, lease, outcome: receipt });
+      released.push(subject);
     }
-    const prior = readV3Value(db, image, "lease", subject);
-    if (!prior || prior.releasedAt !== undefined) continue;
-    const held = prior.holder.session;
-    const retryUntil = Date.parse(prior.expiresAt);
-    if (held.device !== device || held.id !== session || !(retryUntil > now))
-      continue;
-    const input = { ...prior, rawId, requestId, scope };
-    const command = { ...input, route: "release" as const, ttlMs: null };
-    const lease = transition(command, prior, now);
-    checkLeaseRecord(lease);
-    const fingerprint = leaseFingerprint(command);
-    const receipt = { ...outcome, id: requestId, fingerprint, retryUntil };
-    batch.push({ ...frame, lease, outcome: receipt });
-    released.push(subject);
   }
   if (batch.length) append(db, seal, image, batch);
   return released;

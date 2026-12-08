@@ -1901,6 +1901,7 @@ type Stored = { id: string; hash: string; session: string } & {
   harness: string | null;
   expires_at: number;
   revoked_at: number | null;
+  approver: string | null;
 };
 async function enrollAs(f: Fixture, device: string, session = "fixture") {
   if (!tokens.has(f)) return;
@@ -1929,6 +1930,7 @@ async function enrollAs(f: Fixture, device: string, session = "fixture") {
       harness: row.harness,
       expiresAt: row.expires_at,
       revokedAt: row.revoked_at,
+      approver: row.approver,
     });
     f.db.run("UPDATE cloud_v3_tokens SET mac=? WHERE id=?", [mac, issued.id]);
   }
