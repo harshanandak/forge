@@ -116,13 +116,14 @@ async function scenario(steps: readonly Step[]) {
     steps.map((step) => step.expect),
   );
   const v3 = await run("v3", steps);
+  const firstWrite = steps.findIndex(({ writes }) => writes > 0);
   expect(v3).toEqual(
     v2.map(({ status, body }, i) => ({
       status,
       body,
       writes: steps[i]!.writes,
       committed: steps[i]!.writes,
-      alarmWrites: i === 0 && steps[i]!.writes > 0 ? 1 : 0,
+      alarmWrites: i === firstWrite ? 1 : 0,
       kvIntact: true,
     })),
   );
