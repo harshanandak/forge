@@ -210,7 +210,6 @@ function devicePage(
   cookie?: string,
 ): Response {
   const headers = new Headers(pageHeaders("no-store"));
-  // no-referrer makes the browser send Origin: null on its own form POSTs.
   headers.set("Content-Security-Policy", devicePolicy(env));
   if (cookie !== undefined) headers.set("Set-Cookie", cookie);
   return new Response(

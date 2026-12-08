@@ -2059,6 +2059,19 @@ test("the browser pages use the shell stylesheet and a strict CSP without unsafe
   );
 }, 30_000);
 
+test("the device pages keep same-origin, because no-referrer sends Origin: null on their form POSTs", async () => {
+  const f = fixture();
+  await f.provision();
+  const login = body(await f.begin());
+  const jar = await f.open();
+  const shown = await f.preview(login.user_code, jar);
+  for (const page of [jar.page, shown]) {
+    expect(page.headers.get("referrer-policy")).toBe("same-origin");
+    expect(page.headers.get("cache-control")).toBe("no-store");
+    expect(page.text).toContain('method="post"');
+  }
+}, 30_000);
+
 test("the device pages drop form-action when the Clerk origin is unusable", async () => {
   const f = fixture({ ...vars, CLERK_ISSUER: "clerk.example" });
   await f.provision();
