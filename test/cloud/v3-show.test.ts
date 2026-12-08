@@ -2,7 +2,9 @@ import { timingSafeEqual } from "node:crypto";
 import { afterEach, beforeEach, expect, setSystemTime, test } from "bun:test";
 import { MAX_SHOW_RESPONSE_BYTES } from "../../cloud/src/issue-read.ts";
 import { writableStore } from "../../cloud/src/store.ts";
+import { signToken } from "../../cloud/src/v3-seal.ts";
 import { readV3Value } from "../../cloud/src/v3-store.ts";
+import contextSchema from "../../schemas/context.json" with { type: "json" };
 import {
   guardFixture,
   newKey,
@@ -28,6 +30,8 @@ const env = {
 };
 const actor = { kind: "agent", id: "fixture" };
 const session = { id: "fixture" };
+const sessionLimits = contextSchema.$defs.Session.properties;
+const overLongDevice = "d".repeat(sessionLimits.device.maxLength + 1);
 
 const create = {
   op: "issue.create",
@@ -84,6 +88,15 @@ type Json = Record<string, unknown>;
 type Answer = { status: number; body: unknown };
 type Token = { id: string; token: string };
 type Backend = Awaited<ReturnType<typeof open>>;
+type StoredToken = {
+  id: string;
+  hash: string;
+  session: string;
+  agent: string | null;
+  harness: string | null;
+  expires_at: number;
+  revoked_at: number | null;
+};
 
 const codeOf = (a: Answer) =>
   (a.body as { error?: { code: string } }).error?.code;
@@ -129,6 +142,28 @@ async function both() {
   await play(v2);
   await play(v3);
   return { v2, v3 };
+}
+
+function overlongDevice(b: Backend) {
+  b.f.db.run(
+    `UPDATE ${b.kind === "v2" ? "domain_cloud_tokens" : "cloud_v3_tokens"} SET device=? WHERE id=?`,
+    [overLongDevice, b.token.id],
+  );
+  if (b.kind === "v2") return;
+  const row = b.f.db
+    .query<StoredToken, [string]>("SELECT * FROM cloud_v3_tokens WHERE id=?")
+    .get(b.token.id)!;
+  const mac = signToken(b.f.seal(), {
+    id: row.id,
+    hash: row.hash,
+    device: overLongDevice,
+    session: row.session,
+    agent: row.agent,
+    harness: row.harness,
+    expiresAt: row.expires_at,
+    revokedAt: row.revoked_at,
+  });
+  b.f.db.run("UPDATE cloud_v3_tokens SET mac=? WHERE id=?", [mac, b.token.id]);
 }
 
 const commitCount = ({ db }: Fixture) =>
@@ -187,6 +222,37 @@ test(
 );
 
 test(
+  "show from a caller presenting a lease context with an over-long device label matches v2 while its write is refused",
+  async () => {
+    const { v2, v3 } = await both();
+    using _a = v2.f.db;
+    using _b = v3.f.db;
+    for (const b of [v2, v3]) overlongDevice(b);
+    const leasedRead = {
+      ...show(),
+      context: { actor, session, leaseGeneration: 1 },
+    };
+    const expected = await v2.run(leasedRead);
+    const actual = await v3.run(leasedRead);
+    expect(expected.status).toBe(200);
+    expect(actual).toEqual(expected);
+    const write = {
+      ...update,
+      requestId: "update-over-long-device",
+      input: { id: "forge-1", expectRevision: 2, title: "Over-long" },
+    };
+    const refused = await v3.run(write);
+    expect([refused.status, codeOf(refused)]).toEqual([403, "AUTH_FORBIDDEN"]);
+    expect(
+      (refused.body as { error?: { message?: string } }).error?.message,
+    ).toBe(
+      "This caller cannot hold a lease: its device or owner label is empty or too long",
+    );
+  },
+  timeout,
+);
+
+test(
   "show follows a later update after an earlier show, with the new revision and time",
   async () => {
     const { v2, v3 } = await both();
@@ -239,6 +305,42 @@ test(
 );
 
 test(
+  "show fails closed without writes when a revision-two record has no revision-two update outcome",
+  async () => {
+    const b = await open("v3");
+    using _db = b.f.db;
+    expect((await b.run(create)).status).toBe(200);
+    const value = {
+      id: "work-1",
+      prefix: "forge",
+      title: "Without outcome",
+      body: "Details",
+      status: "open",
+      labels: ["cloud", "sync"],
+      dependsOn: [],
+      createdAt: iso(time),
+    };
+    const put = await b.f.send(`${probe}/commits`, {
+      frames: [
+        {
+          operation: "fixture.put",
+          time: time + 1000,
+          events: [{ key: "r1", revision: 2, value }],
+          changes: [{ key: "r1", value: { revision: 2, value } }],
+        },
+      ],
+    });
+    expect(put.status).toBe(200);
+    b.restart();
+    const effects = b.f.observeEffects();
+    const reply = await b.run(show());
+    expect([reply.status, codeOf(reply)]).toEqual([503, "UNAVAILABLE"]);
+    expect(effects()).toEqual(noWrites);
+  },
+  timeout,
+);
+
+test(
   "a lease shows only while it is live, and an expired one is left out as in v2",
   async () => {
     const { v2, v3 } = await both();
@@ -253,6 +355,36 @@ test(
     expect(expired).toEqual(await v2.run(show()));
     expect(expired.status).toBe(200);
     expect(Object.hasOwn(resultOf(expired), "lease")).toBe(false);
+  },
+  timeout,
+);
+
+test(
+  "a refused issue.update leaves the updatedAt shown by issue.show unchanged",
+  async () => {
+    const { v2, v3 } = await both();
+    using _a = v2.f.db;
+    using _b = v3.f.db;
+    const before = await v3.run(show());
+    expect(before).toEqual(await v2.run(show()));
+    expect(resultOf(before)).toMatchObject({
+      revision: 2,
+      updatedAt: iso(time + 1000),
+    });
+    const stale = {
+      ...update,
+      requestId: "stale-update",
+      input: { id: "forge-1", expectRevision: 1, title: "Stale" },
+    };
+    for (const b of [v2, v3]) {
+      const refused = await b.run(stale);
+      expect([refused.status, codeOf(refused)]).toEqual([
+        409,
+        "REVISION_CONFLICT",
+      ]);
+    }
+    expect(await v3.run(show())).toEqual(before);
+    expect(await v3.run(show())).toEqual(await v2.run(show()));
   },
   timeout,
 );
@@ -299,6 +431,42 @@ test(
     expect(resultOf(historical)).toMatchObject({ id: "next-1", revision: 2 });
     const unknown = await v3.run(show("zz-1"));
     expect([unknown.status, codeOf(unknown)]).toEqual([400, "INPUT_INVALID"]);
+  },
+  timeout,
+);
+
+test(
+  "show fails closed after an expired update outcome is replaced by a later refusal",
+  async () => {
+    const f = guardFixture({ ...env });
+    using _db = f.db;
+    expect((await f.send(probe, {})).status).toBe(200);
+    const firstExpiry = time + leaseMs;
+    const retryExpiry = firstExpiry + 1000;
+    const owner = (expiresAt: number) => ({
+      "X-Forge-Owner": "laptop",
+      "X-Forge-Owner-Expires": String(expiresAt),
+    });
+    const run = (body: object, expiresAt: number) =>
+      f.send(`${probe}/command`, body, owner(expiresAt));
+    const outcomeCount = () =>
+      recovered(writableStore(f.storage), f.seal()).entries.outcome.size;
+    expect((await run(create, firstExpiry)).status).toBe(200);
+    expect((await run(claim, firstExpiry)).status).toBe(200);
+    setSystemTime(time + 1000);
+    expect((await run(update, firstExpiry)).status).toBe(200);
+    const before = await run(show(), firstExpiry);
+    expect(resultOf(before)).toMatchObject({
+      revision: 2,
+      updatedAt: iso(time + 1000),
+    });
+    const outcomes = outcomeCount();
+    setSystemTime(firstExpiry);
+    const replaced = await run(update, retryExpiry);
+    expect([replaced.status, codeOf(replaced)]).toEqual([409, "LEASE_EXPIRED"]);
+    expect(outcomeCount()).toBe(outcomes);
+    const reply = await run(show(), retryExpiry);
+    expect([reply.status, codeOf(reply)]).toEqual([503, "UNAVAILABLE"]);
   },
   timeout,
 );
