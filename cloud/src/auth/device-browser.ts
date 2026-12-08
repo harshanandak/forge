@@ -98,7 +98,8 @@ export const hasUnsupportedCallbackState = (url: URL): boolean =>
       (state) =>
         state.includes(".") &&
         !state.startsWith(DEVICE_STATE_PREFIX) &&
-        !state.startsWith("forge-invite."),
+        !state.startsWith("forge-invite.") &&
+        !state.startsWith("forge-login."),
     );
 
 const SHELL_POLICY = pageHeaders("no-store")["Content-Security-Policy"];
