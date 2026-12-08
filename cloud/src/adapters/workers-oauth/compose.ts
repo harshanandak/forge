@@ -41,6 +41,7 @@ import {
   isInviteCallback,
   isInviteRoute,
 } from "../../auth/invite-browser.ts";
+import * as webLogin from "../../auth/login-browser.ts";
 import { inviteHome } from "../../web/invite.ts";
 import { uninvited } from "../../web/landing.ts";
 import { pageHeaders } from "../../web/shell.ts";
@@ -233,7 +234,14 @@ export function createConfiguredWorker(
           headers,
         });
       }
-      if (isInviteRoute(request) || isInviteCallback(request)) {
+      if (path === "/login" && request.method !== "POST")
+        return webLogin.webLoginPage(request.method);
+      if (
+        webLogin.isWebLoginRoute(request) ||
+        webLogin.isWebLoginCallback(request) ||
+        isInviteRoute(request) ||
+        isInviteCallback(request)
+      ) {
         const project = env.FORGE_CLOUD_PROJECT;
         const gap =
           typeof project === "string" && project !== ""
@@ -241,7 +249,15 @@ export function createConfiguredWorker(
             : "FORGE_CLOUD_PROJECT";
         if (gap !== undefined) {
           void request.body?.cancel().catch(() => undefined);
-          return configUnavailable(gap, "Invite configuration unavailable");
+          const login =
+            webLogin.isWebLoginRoute(request) ||
+            webLogin.isWebLoginCallback(request);
+          return configUnavailable(
+            gap,
+            login
+              ? "Sign-in configuration unavailable"
+              : "Invite configuration unavailable",
+          );
         }
         try {
           return await env.PROJECTS.get(

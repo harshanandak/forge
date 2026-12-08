@@ -48,6 +48,7 @@ import {
   writableStore,
   PRAGMA_TABLE,
   readOnlyStore,
+  TABLE_PROBE,
   type DurableState,
   type DurableStorage,
 } from "./store.ts";
@@ -63,6 +64,7 @@ import {
   isInviteCallback,
   isInviteRoute,
 } from "./auth/invite-browser.ts";
+import * as webLogin from "./auth/login-browser.ts";
 import {
   MAX_INVITE_TTL_MS,
   MEMBER_ROLE,
@@ -166,6 +168,7 @@ import {
   checkpointDue,
   guardedCheckpoint,
   maintainV3,
+  retentionNextAt,
   V3_ARM_FLOOR_MS,
 } from "./v3-maintenance.ts";
 import { exportV3 } from "./v3-export.ts";
@@ -187,7 +190,10 @@ import {
   STAGED,
   type V3Image,
   unavailable,
+  V3_APPROVAL_BROWSER,
+  V3_APPROVALS,
   V3_DATA_PROBE,
+  V3_TOKENS,
   viewV3,
   withinDepth,
 } from "./v3-store.ts";
@@ -444,6 +450,15 @@ function v3Status(db: SqlDatabase, seal: () => Seal, verify: () => void) {
     : { initialized: false, restore: staged };
 }
 
+const provisionSummary = (root: V3Image["root"], image: V3Image) => ({
+  format: root.format,
+  generation: root.generation,
+  coveredHead: root.coveredHead,
+  eventWatermark: root.eventWatermark,
+  counts: root.counts,
+  image: { head: image.head, eventWatermark: image.eventWatermark },
+});
+
 interface ProjectNamespace {
   readonly idFromName: (
     name: string,
@@ -456,9 +471,22 @@ interface V3Selection {
 
 const V2_REFUSAL = "Cloud v3 projects cannot use v2 routes";
 const RESTORE_REFUSAL = "An admin restore is under way";
+const FRESH_PROJECT_REFUSAL = "Cloud v3 requires a fresh project";
+const V3_CHECKPOINT_TABLES = [
+  "cloud_v3_checkpoint",
+  "cloud_v3_checkpoint_pages",
+  "cloud_v3_retired_pages",
+];
+const V3_ROOTLESS_TABLES = [
+  V3_TOKENS,
+  V3_APPROVALS,
+  V3_APPROVAL_BROWSER,
+  ...V3_CHECKPOINT_TABLES,
+];
+const STOPPED_REFUSAL = "The restored project is stopped";
 const LOGIN_REFUSAL = "Login is not available for this project";
 const ADMIN_ROUTE =
-  /^(devices|revoke|status|dump|export|restore|upgrade|invites(?:\/revoke)?|members(?:\/revoke)?)$/;
+  /^(devices|revoke|status|dump|export|restore|upgrade|provision|invites(?:\/revoke)?|members(?:\/revoke)?)$/;
 
 function v3SelectionOf(
   env: Readonly<Record<string, unknown>>,
@@ -597,6 +625,20 @@ export class Project {
         })
       )
         await this.#armV3Maintenance(Date.now() + V3_ARM_FLOOR_MS);
+    } catch {
+      return;
+    }
+  }
+
+  async #armV3Retention(): Promise<void> {
+    if (!this.#selection.selected || !this.#hasV3Root()) return;
+    try {
+      const next = retentionNextAt(
+        writableStore(this.#storage),
+        this.#seal(),
+        Date.now(),
+      );
+      if (next !== null) await this.#armV3Maintenance(next);
     } catch {
       return;
     }
@@ -769,6 +811,7 @@ export class Project {
         Date.now(),
         approver,
       );
+      await this.#armV3Retention();
       return {
         id: String(token.id),
         token: String(token.token),
@@ -784,6 +827,7 @@ export class Project {
             (goneDevice, goneSession) =>
               this.#presence.drop(goneDevice, goneSession),
           );
+          void this.#armV3Retention();
         },
       };
     };
@@ -1046,6 +1090,44 @@ export class Project {
         return Response.json({ ok: true, value });
       }
       if (
+        route === "provision" &&
+        request.method === "POST" &&
+        this.#selection.selected
+      ) {
+        if (Object.keys(object(await bounded(request))).length !== 0)
+          throw fail("INPUT_INVALID", "Expected an empty provision body");
+        const db = writableStore(this.#storage);
+        const seal = this.#seal();
+        if (this.#hasV3Root()) {
+          const root = readV3Root(db, seal);
+          if (root.activationDigest !== undefined)
+            throw fail("INPUT_CONFLICT", STOPPED_REFUSAL);
+          return Response.json({
+            ok: true,
+            value: provisionSummary(root, this.#image(db, seal)),
+          });
+        }
+        if (hasV3Restore(db)) throw fail("INPUT_CONFLICT", RESTORE_REFUSAL);
+        if (
+          V3_ROOTLESS_TABLES.some(
+            (table) => db.get(TABLE_PROBE, [table]) !== undefined,
+          )
+        )
+          throw unavailable();
+        if (await this.#v2Data(db))
+          throw fail("INPUT_CONFLICT", FRESH_PROJECT_REFUSAL);
+        this.#presence.clear();
+        const image = provisionV3(db, seal, false, ordinaryCheck(db));
+        this.#v3Image = image;
+        this.#v3Root = true;
+        this.#probe = undefined;
+        await this.#armV3WriteMaintenance();
+        return Response.json({
+          ok: true,
+          value: provisionSummary(image.root, image),
+        });
+      }
+      if (
         route === "restore" &&
         request.method === "POST" &&
         this.#selection.selected &&
@@ -1168,6 +1250,7 @@ export class Project {
                     image,
                     gone,
                   );
+            await this.#armV3Retention();
             return Response.json({ ok: true, value });
           } finally {
             if (opened !== undefined && opened.head !== openedHead)
@@ -1180,6 +1263,7 @@ export class Project {
           deviceFields(input),
           Date.now(),
         );
+        await this.#armV3Retention();
         return Response.json({ ok: true, value });
       }
       if (
@@ -1199,7 +1283,7 @@ export class Project {
       ) {
         const db = writableStore(this.#storage);
         const seal = this.#seal();
-        return await promoteRoute(
+        const response = await promoteRoute(
           db,
           seal,
           () => this.#image(db, seal),
@@ -1209,6 +1293,8 @@ export class Project {
           this.#browser,
           () => bounded(request, 2048),
         );
+        await this.#armV3Retention();
+        return response;
       }
       if (
         route === "upgrade" ||
@@ -1261,6 +1347,28 @@ export class Project {
           request.headers.get("CF-Connecting-IP"),
           url.pathname.split("/")[2] ?? "",
           v3 ? this.#v3LoginMinter(db, this.#seal()) : undefined,
+        );
+      }
+      if (
+        !hasUnsupportedCallbackState(url) &&
+        (webLogin.isWebLoginRoute(request) ||
+          webLogin.isWebLoginCallback(request))
+      ) {
+        const v3 = this.#testV3 && this.#hasV3Root();
+        if (!v3 && !(await this.#isProvisioned()))
+          throw fail(
+            "AUTH_FORBIDDEN",
+            "Sign-in is not available for this project",
+          );
+        const db = v3
+          ? writableStore(this.#storage)
+          : this.#public(LOGIN, LIMITS).db;
+        return await webLogin.webLoginRoute(
+          db,
+          this.#env,
+          request,
+          this.#browser,
+          request.method === "POST" ? await bounded(request, 2048) : "",
         );
       }
       if (
@@ -1716,7 +1824,8 @@ export class Project {
       const reconcile =
         request.method !== "GET" ||
         isDeviceCallback(request) ||
-        isInviteCallback(request);
+        isInviteCallback(request) ||
+        webLogin.isWebLoginCallback(request);
       const error = storageFailure(caught, reconcile) ?? caught;
       await discard(request);
       if (!(error instanceof ForgeFailure)) {
@@ -1866,6 +1975,7 @@ export class Project {
       now,
       () => this.#image(db, seal),
     );
+    await this.#armV3Retention();
     return Response.json({ ok: true, value });
   }
 

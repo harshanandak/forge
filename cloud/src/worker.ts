@@ -49,6 +49,7 @@ const ADMIN_ROUTES = new Set([
   "members",
   "invites/revoke",
   "members/revoke",
+  "provision",
 ]);
 
 export function isAdminRoute(route: string): boolean {

@@ -472,7 +472,14 @@ test("forged owner headers grant nothing and OAuth cannot reach any admin route"
       });
     }
     f.names.length = 0;
-    for (const route of ["devices", "revoke", "status", "dump", "restore"]) {
+    for (const route of [
+      "devices",
+      "revoke",
+      "status",
+      "dump",
+      "restore",
+      "provision",
+    ]) {
       expect((await f.configured.fetch(f.request(route), f.env)).status).toBe(
         401,
       );

@@ -315,24 +315,29 @@ jobs:
           [ -z "$gaps" ] || { echo "::error::the full-strength run fell short"; echo "$gaps"; exit 1; }
           # Counterfactual "live mode leaked into the full CI run": the same Worker and test limits with CLOUD_LIVE=1 forced for the
           # run (a subshell, with its own state file, so the environment and the restart state are untouched). The guard above must
-          # then name exactly the four journeys that need the small limits, which print SKIP instead of PASS, and the run must exit 0
-          # with no FAIL and those four SKIP rows with their reasons.
+          # then name exactly the six journeys among the full-strength rows that a live run skips (four that need the small limits,
+          # and the restore-order and staged-validation journeys that name a second project), which print SKIP instead of PASS, and
+          # the run must exit 0 with no FAIL and those SKIP rows with their reasons.
           leak=0
           (
             export CLOUD_LIVE=1 CONFORMANCE_STATE="$RUNNER_TEMP/leak-state.json"
             bun conformance/conformance.ts main > "$RUNNER_TEMP/leak.out" 2>&1
           ) || leak=$?
           leaked=$(full_gaps "$RUNNER_TEMP/leak.out")
-          wanted=$(printf 'no PASS: %s\n' "${FULL_ROWS[0]}" "${FULL_ROWS[2]}" "${FULL_ROWS[4]}" "${FULL_ROWS[5]}"; echo "a journey was skipped")
-          [ "$leaked" = "$wanted" ] || { echo "::error::live mode leaked into the full run: the guard did not name exactly the four skipped journeys"; echo "$leaked"; exit 1; }
-          # The four are SKIP rows with their reasons, not FAIL rows: the run exits 0 and no journey failed.
+          wanted=$(printf 'no PASS: %s\n' "${FULL_ROWS[@]}"; echo "a journey was skipped")
+          [ "$leaked" = "$wanted" ] || { echo "::error::live mode leaked into the full run: the guard did not name exactly the six skipped journeys"; echo "$leaked"; exit 1; }
+          # The six are SKIP rows with their reasons, not FAIL rows: the run exits 0 and no journey failed.
           [ "$leak" = 0 ] || { echo "::error::the leaked live run exited $leak"; exit 1; }
           [ "$(grep -c '^FAIL ' "$RUNNER_TEMP/leak.out")" = 0 ] || { echo "::error::the leaked live run failed a journey"; exit 1; }
           for row in "${LIVE_SKIPS[@]}"; do
             grep -Fxq -- "SKIP $row" "$RUNNER_TEMP/leak.out" || { echo "::error::the leaked live run did not print SKIP $row"; exit 1; }
             echo "leak counterfactual matched: SKIP $row"
           done
-          echo "leak counterfactual: the guard named exactly the four skipped journeys:"; echo "$leaked"
+          for row in "${FULL_ROWS[1]}" "${FULL_ROWS[3]}"; do
+            grep -Fxq -- "SKIP $row -- requires a second project; a live Worker admits one project (forge-1808)" "$RUNNER_TEMP/leak.out" || { echo "::error::the leaked live run did not print the one-project SKIP for $row"; exit 1; }
+            echo "leak counterfactual matched: SKIP $row -- requires a second project; a live Worker admits one project (forge-1808)"
+          done
+          echo "leak counterfactual: the guard named exactly the six skipped journeys:"; echo "$leaked"
           stop
           start second
           bun conformance/rows-written.ts restart
@@ -434,10 +439,11 @@ jobs:
             grep -q "^PASS comment and link numbers survive deleted history, restore and concurrent adds$" "$RUNNER_TEMP/numbers.out" || { echo "::error::the number journey did not pass"; exit 1; }
             grep -q "^PASS comment and link floors survive a restart, and later adds continue above them$" "$RUNNER_TEMP/numbers-restart.out" || { echo "::error::the number restart journey did not pass"; exit 1; }
           )
-          # Live-mode simulation (forge-1318): the main journeys on the production-default Worker (the config copy above, no DUMP_*
+          # Live-mode simulation (forge-1318, forge-1808): the main journeys on the production-default Worker (the config copy above, no DUMP_*
           # overrides) with CLOUD_LIVE=1, fresh persistence and its own state file, so nothing leaks into the runs above or below.
-          # It needs no FAIL, the four production-limit exclusions and the existing ones each with a reason, and the restore-order
-          # and staged-validation journeys to pass on pages split from the real source. Every check is reported before it fails.
+          # It needs no FAIL, every skipped journey with its reason, and the exact COVERAGE line: only the one local row that names
+          # no project runs, because every other main journey names a second project, needs the wrapper, the Clerk double, the
+          # admitted fixture project, or the small CI limits. Every check is reported before it fails.
           (
             export CLOUD_LIVE=1 config=wrangler.large.jsonc FORGE_CLOUD_PROJECT=ci-live-sim CONFORMANCE_STATE="$RUNNER_TEMP/live-sim-state.json"
             persist="$RUNNER_TEMP/wrangler-live-sim"
@@ -455,13 +461,16 @@ jobs:
               grep -Fxq -- "SKIP $row" "$out" || fail "missing SKIP $row"
             done
             for row in "${FULL_ROWS[1]}" "${FULL_ROWS[3]}"; do
-              grep -Fxq -- "PASS $row" "$out" || fail "missing PASS $row"
+              grep -Fxq -- "SKIP $row -- requires a second project; a live Worker admits one project (forge-1808)" "$out" || fail "missing one-project SKIP $row"
             done
-            [ "$(grep -c '^SKIP ' "$out")" = 33 ] || fail "expected 33 skipped journeys"
-            [ "$(grep -c '^SKIP .* -- .\+$' "$out")" = 33 ] || fail "a skipped journey has no reason"
+            [ "$(grep -c '^SKIP ' "$out")" = 56 ] || fail "expected 56 skipped journeys"
+            [ "$(grep -c '^SKIP .* -- .\+$' "$out")" = 56 ] || fail "a skipped journey has no reason"
             [ "$(grep -c -- ' -- requires the local Clerk double' "$out")" = 8 ] || fail "expected 8 device skips with their reason"
             [ "$(grep -c -- " -- requires the wrapper's fault headers" "$out")" = 2 ] || fail "expected 2 fault skips with their reason"
             [ "$(grep -c -- ' -- requires the admitted fixture project' "$out")" = 19 ] || fail "expected 19 typed skips with their reason"
+            [ "$(grep -cF -- ' -- requires a second project; a live Worker admits one project (forge-1808)' "$out")" = 23 ] || fail "expected 23 one-project skips with their reason"
+            coverage='COVERAGE ran=1 skipped=56 (requires a second project; a live Worker admits one project (forge-1808): 23, requires the wrapper'\''s fault headers: 2, requires the small CI page limit; live limits are not discovered: 1, requires a real continuation cursor under the small CI page limit: 1, requires the small CI project limits (131072 bytes, 100 rows per table): 1, requires the local Worker to answer an incomplete upload before the body arrives; deployed ingress is not covered by that transport assumption: 1, requires the admitted fixture project: 19, requires the local Clerk double: 8)'
+            grep -Fxq -- "$coverage" "$out" || fail "coverage line mismatch"
             [ "$bad" = 0 ]
           )
           # The maximum journey's own time counts toward the added time of the budget cases.
@@ -774,6 +783,16 @@ jobs:
           lrefuse "var FORGE_CLOUD_ID_PREFIX" "FORGE_CLOUD_ID_PREFIX=\"$(printf 'a%.0s' $(seq 33))\""
           lpass 'FORGE_OAUTH_REDIRECTS="https://a.ci.test/cb,https://b.ci.test/cb"'
           lpass 'FORGE_CLOUD_ID_PREFIX="a1-b2"'
+          lrefuse "var FORGE_V3_PROJECTS is invalid" 'FORGE_V3_PROJECTS="bad name PRIVATEMARKER"'
+          lrefuse "var FORGE_V3_PROJECTS is invalid" 'FORGE_V3_PROJECTS="ci-project,ci-project"'
+          lrefuse "var FORGE_V3_PROJECTS is invalid" 'FORGE_V3_PROJECTS="bad name PRIVATEMARKER,ci-project"'
+          lrefuse "FORGE_V3_PROJECTS must name only" 'FORGE_V3_PROJECTS="other-project"'
+          lrefuse "FORGE_V3_PROJECTS must name only" 'FORGE_V3_PROJECTS="ci-project,other-project"'
+          lpass 'FORGE_V3_PROJECTS=""'
+          v3both=DEVICE_LOGIN_HMAC_KEY,ADMIN_TOKEN,V3_SEAL_KEY
+          variant 'FORGE_V3_PROJECTS="ci-project"'
+          run "$v3both" "$RUNNER_TEMP/case.jsonc" || { cat "$RUNNER_TEMP/pre.out"; note "preflight refused a valid selector with the seal key present"; }
+          if run "$both" "$RUNNER_TEMP/case.jsonc"; then note "preflight passed with a selector and no seal key"; elif ! grep -q "secret V3_SEAL_KEY is not set" "$RUNNER_TEMP/pre.out"; then note "a selector without the seal key was refused for another reason"; cat "$RUNNER_TEMP/pre.out"; fi
           # Fault: the id-prefix rule throws (its schema gains a keyword whose error text would quote the marker).
           # The refusal is still fixed and local. The schema is restored in this step.
           schema=../src/blocks/work/schemas/config.json

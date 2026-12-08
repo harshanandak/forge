@@ -440,7 +440,7 @@ async function issueAndCheckRow(f: Fixture) {
     tableNames(f).filter((name) => /^(state_|domain_cloud_)/.test(name)),
   ).toEqual([]);
   expect(core(f)).toBe(before);
-  expect(f.alarms).toEqual([]);
+  expect(f.alarms).toEqual([tokenRows(f)[0]!.expires_at + 7 * 24 * HOUR]);
   expect(effects().sqlWriteAttempts).toBe(2);
   const parts = await tokenParts(value.token);
   expect(check(f, { ...value, parts })).toEqual({
