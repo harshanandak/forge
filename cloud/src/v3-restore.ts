@@ -24,6 +24,7 @@ import {
 } from "./v3-checkpoint.ts";
 import {
   authenticateManifest,
+  isVerifiedManifest,
   type Manifest,
   type Seal,
   type VerifiedManifest,
@@ -36,6 +37,7 @@ import {
   inheritV3Work,
   PAGES,
   readV3Root,
+  recoverPortableTranscript,
   recoverV3,
   rejectOldCommits,
 } from "./v3-store.ts";
@@ -129,23 +131,34 @@ function watch(db: SqlDatabase) {
   return watched;
 }
 
-function verify(
+export interface PortableVerification {
+  readonly head: number;
+  readonly eventWatermark: number;
+  readonly recordFloor: number;
+  readonly publicDigest: string;
+  readonly members: readonly { id: string; bytes: number; hash: string }[];
+  readonly transcript: { id: string; bytes: number; hash: string };
+}
+
+export function verifyV3Portable(
   db: SqlDatabase,
   seal: Seal,
-  manifest: VerifiedManifest,
+  manifest: PortableVerification,
   admit: AdmitLeaseRequest,
-  table: string,
+  load: () => ReadonlyMap<string, string>,
   note?: (error: unknown) => void,
 ) {
   let sql: ReturnType<typeof watch> | undefined;
   try {
-    const pages = storedPages(db, table);
+    const pages = load();
     sql = watch(db);
     check(pages.size === IDS.length);
     for (const member of manifest.members)
       check(matches(pages.get(member.id), member));
     const portableTranscript = pages.get("transcript:0")!;
-    const image = recoverV3(sql, seal, { admit, manifest, portableTranscript });
+    const image = isVerifiedManifest(manifest)
+      ? recoverV3(sql, seal, { admit, manifest, portableTranscript })
+      : recoverPortableTranscript(sql, portableTranscript, admit);
     const expected = inventory(image, new Map());
     reconcile(pages, expected, portableTranscript);
     check(image.head === manifest.head);
@@ -164,6 +177,24 @@ function verify(
     if (sql?.called === false && error instanceof ForgeFailure) note?.(out);
     throw out;
   }
+}
+
+function verify(
+  db: SqlDatabase,
+  seal: Seal,
+  manifest: VerifiedManifest,
+  admit: AdmitLeaseRequest,
+  table: string,
+  note?: (error: unknown) => void,
+) {
+  return verifyV3Portable(
+    db,
+    seal,
+    manifest,
+    admit,
+    () => storedPages(db, table),
+    note,
+  );
 }
 
 export function restoreV3Page(

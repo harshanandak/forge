@@ -148,6 +148,7 @@ import { requestV3Approval } from "./v3-approvals.ts";
 import { isPromoteRoute, promoteRoute } from "./auth/promote-browser.ts";
 import { archivedCheck, checkpointV3 } from "./v3-checkpoint.ts";
 import { commandV3 } from "./v3-commands.ts";
+import { exportV3 } from "./v3-export.ts";
 import { hasV3Restore, restoreV3Page } from "./v3-restore.ts";
 import { type Seal, sealOf } from "./v3-seal.ts";
 import {
@@ -683,6 +684,21 @@ export class Project {
           this.#v3Root = true;
           return Response.json({ ok: true, value: viewV3(this.#v3Image) });
         }
+      }
+      if (
+        route === "export" &&
+        request.method === "POST" &&
+        this.#testV3 &&
+        this.#hasV3Root()
+      ) {
+        await bounded(request, 0, "INPUT_INVALID", true);
+        const value = exportV3(
+          writableStore(this.#storage),
+          this.#seal(),
+          String(this.#id),
+          Project.admitLeaseRequest,
+        );
+        return Response.json({ ok: true, value });
       }
       if (route === "restore" && request.method === "POST" && this.#testV3) {
         const seal = this.#seal();

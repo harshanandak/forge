@@ -290,6 +290,8 @@ Rule: each rollback has one named authority and leaves evidence; no rollback tur
 
 - Not claimed: per-person admin identity (`ADMIN_TOKEN` is one shared secret, `cloud/src/worker.ts:40-51`); undoing a merged close or a dispatched lane. Preflight lacks `V3_SEAL_KEY` (`cloud/scripts/preflight.mjs:11`); slice 26 adds it by name.
 
+Slice 20's production export is read-only: it performs one synchronous read pass and writes nothing. It refuses generation 0's two-page roster, an un-checkpointed commit tail, a staged restore and an activated-restore root; it also refuses when a page row does not match the authenticated root. The producer rebuilds the image from the authenticated checkpoint, runs the same portable-content verifier restore uses over exactly the exported pages, and only then signs the manifest. Backup pages carry ordinary frames, in which device and session ids may appear, but no token id, token hash, token MAC or token secret. A portable manifest itself carries no authorization scope, so restoring it into a fresh target in another project is intended when that target trusts the signing key; the source incarnation remains unrecorded, and `source` is informational rather than a permission or ownership proof.
+
 ## G. Refusal basis (forge-1825, slice 2)
 
 Rule: every recorded command-family refusal frame carries a closed bounded basis; state-stage refusals are re-derived against prior state by the same decision function the writer used, and input-stage refusals are checked for membership in a fixed per-operation list (O7 A); this runs on append before signing and on every fold of history, including history already checkpointed; an image needing this check carries root format `forge-cloud-root/4`, which a pre-slice-2 reader rejects whenever it reads the root (a warm old reader can still answer cached replays; see F).
@@ -437,11 +439,10 @@ Rule: every slice from 2 to 34 names in its brief which rules it touches and add
 ## Open points
 
 1. Slice 10: frame encoding of revoke releases, under A4's stated historical limit.
-2. Slice 20: whether the manifest records the source incarnation (portable format change) or this stays unrecorded.
-3. Slice 24: name and shape of the selection setting; slice 26 validates it.
-4. Slice 2 scope grows (root `/4`, history fold, `restore.activate` key set, portable create refusals); slice 4 gains H items 1 to 3. No slice reorder proposed.
-5. Class 7 repair: an admin path to inspect and clear an unavailable project is outside the pilot; until it exists such a project needs manual handling by the owner.
-6. Not re-read by me, taken from the check: `cloud/src/project.ts:1287-1306` (raw metadata), `src/contract/lease.ts:90-158`, `cloud/src/auth/device-browser.ts:294-314`, `cloud/src/auth/compose.ts:14-17`, `cloud/src/adapters/workers-oauth/compose.ts:267-284`, `state-access.ts:72-78`, `cloud/src/dump.ts:430-431`, and the 20-line test-bit inventory. Slices citing them re-read them.
+2. Slice 24: name and shape of the selection setting; slice 26 validates it.
+3. Slice 2 scope grows (root `/4`, history fold, `restore.activate` key set, portable create refusals); slice 4 gains H items 1 to 3. No slice reorder proposed.
+4. Class 7 repair: an admin path to inspect and clear an unavailable project is outside the pilot; until it exists such a project needs manual handling by the owner.
+5. Not re-read by me, taken from the check: `cloud/src/project.ts:1287-1306` (raw metadata), `src/contract/lease.ts:90-158`, `cloud/src/auth/device-browser.ts:294-314`, `cloud/src/auth/compose.ts:14-17`, `cloud/src/adapters/workers-oauth/compose.ts:267-284`, `state-access.ts:72-78`, `cloud/src/dump.ts:430-431`, and the 20-line test-bit inventory. Slices citing them re-read them.
 
 ## Evidence
 
@@ -449,7 +450,7 @@ Read in full: the check (forge-1853), the path report (forge-1851), forge-1838, 
 
 Code read with `git show 0fb2aa74:<path>` (revision 0 list, plus for this revision): `cloud/src/v3-store.ts` 100-190, 220-360, 425-721, 956-1063; `cloud/src/v3-checkpoint.ts` 94-101, 276-427; `cloud/src/v3-commands.ts` 40-252; `cloud/src/lease-ttl.ts` all; `cloud/src/issue-read.ts` 28, 110-140; `cloud/src/v3-restore.ts` 106-171; `cloud/src/v3-authority.ts` 175-234; `cloud/src/issue-claim.ts` 50-70; `cloud/src/v3-seal.ts` 30-52; `cloud/src/auth/project-login.ts` 15-19, 263-282; `src/surface/result.ts` 69-89; `test/cloud/v3-tokens.test.ts` 852-872; `test/cloud/v3-manifest-seal.test.ts` 178-270 (grep); `schemas/tracker.json` 6-9, 240-275; `schemas/state.json` 40-68; `schemas/context.json` 6-60.
 
-Read the line: every current-behavior statement with a reference I read. Traced: the format rejection by an old reader (G), the class table (C), the cold-fold placement (G), the promotion fold (H), retention (E). Taken from the check without re-reading: open point 6. Nothing was run: no tests, builds, deploys or tracker writes.
+Read the line: every current-behavior statement with a reference I read. Traced: the format rejection by an old reader (G), the class table (C), the cold-fold placement (G), the promotion fold (H), retention (E). Taken from the check without re-reading: open point 5. Nothing was run: no tests, builds, deploys or tracker writes.
 
 ## Changes after the check
 

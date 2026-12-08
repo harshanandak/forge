@@ -860,22 +860,29 @@ interface PortableVerification {
   portableTranscript: string;
 }
 
-function recoverPortableV3(
+export function recoverPortableTranscript(
   db: SqlDatabase,
-  { admit, manifest, portableTranscript }: PortableVerification,
+  portableTranscript: string,
+  admit: AdmitLeaseRequest,
 ): V3Image {
-  const bytes = Buffer.byteLength(portableTranscript);
-  if (
-    bytes > PAGE_BYTES ||
-    !isVerifiedManifest(manifest) ||
-    bytes !== manifest.transcript.bytes ||
-    digestBytes(portableTranscript) !== manifest.transcript.hash
-  )
-    throw unavailable();
+  if (Buffer.byteLength(portableTranscript) > PAGE_BYTES) throw unavailable();
   const frames = parse(portableTranscript, MAX_JSON_DEPTH + 1);
   if (!Array.isArray(frames) || storedCanonical(frames) !== portableTranscript)
     throw unavailable();
   return foldTranscript(db, frames, "portable", admit);
+}
+
+function recoverPortableV3(
+  db: SqlDatabase,
+  { admit, manifest, portableTranscript }: PortableVerification,
+): V3Image {
+  if (
+    !isVerifiedManifest(manifest) ||
+    Buffer.byteLength(portableTranscript) !== manifest.transcript.bytes ||
+    digestBytes(portableTranscript) !== manifest.transcript.hash
+  )
+    throw unavailable();
+  return recoverPortableTranscript(db, portableTranscript, admit);
 }
 
 type FoldMode = "live" | "archived" | "portable";
