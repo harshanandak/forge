@@ -1,3 +1,4 @@
+import { checkedCloudRefusalReason } from "../../src/blocks/work/cloud-refusal.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import { decideLease } from "../../src/contract/lease.ts";
 import { canonicalJson, digestBytes } from "../../src/core/config/pointer.ts";
@@ -19,10 +20,13 @@ import { checked } from "./issue-create.ts";
 import { DEFAULT_TTL_SECONDS, holderOf } from "./issue-claim.ts";
 import {
   configured,
+  INVALID_ID,
   MAX_SHOW_RESPONSE_BYTES,
+  QUALIFIED,
   shownId,
   UNKNOWN_PREFIX,
   storedId,
+  validateCloseInput,
 } from "./issue-read.ts";
 import { expiredReplay, RETENTION_MS } from "./issue-receipts.ts";
 import { receiptScope, type ReceiptPrincipal } from "./issue-request-id.ts";
@@ -37,6 +41,7 @@ import {
   RENEW_REFUSALS,
   UPDATE_REFUSALS,
   COMMENT_REFUSALS,
+  CLOSE_REFUSALS,
 } from "./v3-authority.ts";
 import {
   blockedV3Issues,
@@ -46,11 +51,21 @@ import {
   showV3Issue,
   staleV3Issues,
 } from "./v3-reads.ts";
-import { commentEffect, updateEffect } from "./v3-record-transitions.ts";
+import {
+  closeEffect,
+  commentEffect,
+  updateEffect,
+} from "./v3-record-transitions.ts";
 import {
   CLAIM_INVALID,
   COMMENT_INVALID,
   claimDecision,
+  closeDecision,
+  CLOSE_DELIVERY_INVALID,
+  CLOSE_PLAIN_INVALID,
+  CLOSE_PR_INVALID,
+  CLOSE_RECEIPT_INVALID,
+  CLOSE_RECEIPT_REQUIRED,
   CommandRefusal,
   minted,
   RELEASE_INVALID,
@@ -84,13 +99,13 @@ interface Command {
   refusalCodes?: readonly string[];
 }
 
-function updateLease(state: Call, id: string, replay = false) {
+function updateLease(state: Call, id: string, normalize = false) {
   const { db, image, call, now } = state;
   const held = fence(call.context, id, call.op);
   const lease = store.readV3Value(db, image, "lease", held.subject);
   const decision = decideLease(lease, { ...held, mode: "held", nowMs: now });
   if (decision.ok) return lease;
-  if (!replay) throw new ForgeFailure(decision.error);
+  if (!normalize) throw new ForgeFailure(decision.error);
   throw new ForgeFailure({
     ...decision.error,
     code: "LEASE_STALE",
@@ -143,6 +158,86 @@ const commands: Readonly<Record<string, Command>> = {
       return { events: effect.events, result: effect.result };
     },
   },
+  "issue.close": {
+    refusalCodes: CLOSE_REFUSALS,
+    write(state) {
+      const { image, call, now, prefix } = state;
+      store.countWork(image, "decisions.typed");
+      const input = call.input;
+      if (call.closeRevision === "replay")
+        throw store.fail(
+          "INPUT_CONFLICT",
+          "No accepted guarded close can be replayed",
+        );
+      const object = typeof input === "object" && input !== null;
+      const form =
+        object && "pr" in input ? ("pr" as const) : ("plain" as const);
+      if (form === "plain" && object && "receipt" in input)
+        throw new CommandRefusal(
+          store.fail("INPUT_INVALID", CLOSE_RECEIPT_INVALID).error,
+          { stage: "input" },
+        );
+      if (
+        validateCloseInput(input).length > 0 ||
+        (form === "pr" && !(input as { pr?: unknown }).pr)
+      )
+        throw new CommandRefusal(
+          store.fail(
+            "INPUT_INVALID",
+            form === "pr" ? CLOSE_PR_INVALID : CLOSE_PLAIN_INVALID,
+          ).error,
+          { stage: "input" },
+        );
+      const fields = input as {
+        id: string;
+        reason?: string;
+        withoutReceipt?: string;
+      };
+      const given = fields.id;
+      if (!QUALIFIED.test(given))
+        throw new CommandRefusal(
+          store.fail("INPUT_INVALID", INVALID_ID).error,
+          { stage: "input" },
+        );
+      const basis = { stage: "state" as const, form, id: given, prefix };
+      const decided = closeDecision(image, basis);
+      if ("refusal" in decided)
+        throw new CommandRefusal(decided.refusal, basis, decided.recorded);
+      if (form === "plain" && fields.withoutReceipt === undefined)
+        throw store.fail("RECEIPT_REQUIRED", CLOSE_RECEIPT_REQUIRED);
+      const lease = updateLease(
+        state,
+        `work-${decided.key.slice(1)}`,
+        form === "pr",
+      );
+      if (form === "pr") {
+        if ((decided.current as { status?: unknown }).status === "closed")
+          throw store.fail("INPUT_CONFLICT", "Issue is already closed");
+        throw new CommandRefusal(
+          store.fail("INPUT_INVALID", CLOSE_DELIVERY_INVALID).error,
+          basis,
+          false,
+        );
+      }
+      return closeEffect(
+        {
+          key: decided.key,
+          prefix,
+          revision: decided.expectRevision + 1,
+          withoutReceipt: fields.withoutReceipt!,
+          ...(fields.reason === undefined ? {} : { reason: fields.reason }),
+        },
+        decided.current,
+        now,
+        lease,
+      );
+    },
+    replay(state) {
+      const { id } = state.call.input as { id: string };
+      updateLease(state, `work-${id.replace(/^.*-/, "")}`, true);
+    },
+  },
+
   "issue.create": {
     write({ image, call, prefix, now }) {
       store.countWork(image, "decisions.typed");
@@ -431,6 +526,17 @@ export function commandV3(
   };
   const read = Object.hasOwn(reads, op) ? reads[op] : undefined;
   if (read) return respond(read(db, image, input, now, prefix));
+  const replyFailure = (error: ForgeError) =>
+    new ForgeFailure(
+      error,
+      checkedCloudRefusalReason(
+        error.message === CLOSE_DELIVERY_INVALID
+          ? "receipt.delivery_mismatch"
+          : undefined,
+        error.code,
+        op,
+      ),
+    );
   const command = Object.hasOwn(commands, op) ? commands[op] : undefined;
   if (!command) throw store.fail("UNKNOWN_COMMAND", "No such v3 command");
   if (carriesToken(requestId))
@@ -441,14 +547,22 @@ export function commandV3(
     "command",
     principal,
     requestId,
-    { op, input, context, device },
+    {
+      op,
+      input,
+      context,
+      device,
+      ...(op === "issue.close" && typeof call.closeRevision === "number"
+        ? { closeRevision: call.closeRevision }
+        : {}),
+    },
   );
   const prior = store.readV3Value(db, image, "outcome", id);
   if (prior && now < prior.outcome.retryUntil) {
     const { result, status } = prior.outcome;
     if (now >= prior.time + RETENTION_MS) expiredReplay(status !== "ok");
     if (prior.outcome.fingerprint !== fingerprint) throw requestConflict();
-    if (status !== "ok") throw new ForgeFailure(settled(result as ForgeError));
+    if (status !== "ok") throw replyFailure(settled(result as ForgeError));
     if (isPromoteResult(result)) throw requestConflict();
     command.replay?.(state, result);
     return respond(result);
@@ -459,6 +573,8 @@ export function commandV3(
     effect = command.write(state);
   } catch (error) {
     if (!(error instanceof ForgeFailure)) throw error;
+    if (error instanceof CommandRefusal && !error.recorded)
+      throw replyFailure(error.error);
     const codes = command.refusalCodes ?? ["INPUT_INVALID"];
     if (!codes.includes(error.error.code)) throw error;
     refusal =
@@ -488,6 +604,6 @@ export function commandV3(
     },
   ]);
   store.publishV3(image);
-  if (refusal) throw new ForgeFailure(settled(refusal.error));
+  if (refusal) throw replyFailure(settled(refusal.error));
   return respond(result);
 }
