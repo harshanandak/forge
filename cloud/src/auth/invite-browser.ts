@@ -250,3 +250,8 @@ export async function inviteRoute(
   headers.set("Location", location);
   return new Response(null, { status: 302, headers });
 }
+export {
+  cookieOf as webCookie,
+  inviteHeaders as webHeaders,
+  token as webToken,
+};

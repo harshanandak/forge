@@ -63,6 +63,7 @@ import {
   isInviteCallback,
   isInviteRoute,
 } from "./auth/invite-browser.ts";
+import * as webLogin from "./auth/login-browser.ts";
 import {
   isLoginRoute,
   LIMITS,
@@ -1078,6 +1079,28 @@ export class Project {
       }
       if (
         !hasUnsupportedCallbackState(url) &&
+        (webLogin.isWebLoginRoute(request) ||
+          webLogin.isWebLoginCallback(request))
+      ) {
+        const v3 = this.#testV3 && this.#hasV3Root();
+        if (!v3 && !(await this.#isProvisioned()))
+          throw fail(
+            "AUTH_FORBIDDEN",
+            "Sign-in is not available for this project",
+          );
+        const db = v3
+          ? writableStore(this.#storage)
+          : this.#public(LOGIN, LIMITS).db;
+        return await webLogin.webLoginRoute(
+          db,
+          this.#env,
+          request,
+          this.#browser,
+          request.method === "POST" ? await bounded(request, 2048) : "",
+        );
+      }
+      if (
+        !hasUnsupportedCallbackState(url) &&
         (isInviteRoute(request) || isInviteCallback(request))
       ) {
         const v3 = this.#testV3 && this.#hasV3Root();
@@ -1461,7 +1484,8 @@ export class Project {
       const reconcile =
         request.method !== "GET" ||
         isDeviceCallback(request) ||
-        isInviteCallback(request);
+        isInviteCallback(request) ||
+        webLogin.isWebLoginCallback(request);
       const error = storageFailure(caught, reconcile) ?? caught;
       await discard(request);
       if (!(error instanceof ForgeFailure)) {
