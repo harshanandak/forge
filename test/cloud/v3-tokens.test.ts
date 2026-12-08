@@ -26,6 +26,7 @@ import {
   revokeV3TokensByApprover,
   TOKEN_READ,
   tokenInventory,
+  V3_MAX_TTL_MS,
 } from "../../cloud/src/v3-tokens.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import type { ForgeError } from "../../src/generated/types.ts";
@@ -209,8 +210,12 @@ const LOGIN_TABLES = new Set([
   "domain_cloud_browser_attempts",
   "domain_cloud_login",
 ]);
-const legacyTable = (name: string) =>
-  /^(state_|domain_cloud_)/.test(name) && !LOGIN_TABLES.has(name);
+const loginTables = (f: Base) =>
+  f.db
+    .query<{ name: string }, []>(
+      "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('domain_cloud_login', 'domain_cloud_browser_attempts')",
+    )
+    .all();
 const ownerClaims = () => {
   const now = Date.now();
   return {
@@ -430,7 +435,9 @@ async function issueAndCheckRow(f: Fixture) {
   expect(row!.mac).toBe(macOf(f, row!));
   for (const key of ["provisioned", "STATE_EPOCH", "restore:next"])
     expect(f.values.has(key)).toBe(false);
-  expect(tableNames(f).filter(legacyTable)).toEqual([]);
+  expect(
+    tableNames(f).filter((name) => /^(state_|domain_cloud_)/.test(name)),
+  ).toEqual([]);
   expect(core(f)).toBe(before);
   expect(f.alarms).toEqual([]);
   expect(effects().sqlWriteAttempts).toBe(2);
@@ -1164,7 +1171,9 @@ test(
     ).toEqual([]);
     const page = await f.fetch(new Request("https://fixture.example/device"));
     expect(page.status).toBe(200);
+    const startedAt = Date.now();
     const credential = await loginCredential(f);
+    const finishedAt = Date.now();
     expect(
       tableNames(f)
         .filter((name) => LOGIN_TABLES.has(name))
@@ -1177,8 +1186,10 @@ test(
     });
     expect(credential.token).toMatch(/^fct_[0-9a-f]{16}\.[A-Za-z0-9_-]{43}$/);
     const expiresAt = Date.parse(credential.expiresAt);
+    const mintedAt = expiresAt - V3_MAX_TTL_MS;
+    expect(mintedAt).toBeGreaterThanOrEqual(startedAt);
+    expect(mintedAt).toBeLessThanOrEqual(finishedAt);
     expect(expiresAt).toBeGreaterThan(Date.now());
-    expect(expiresAt).toBeLessThanOrEqual(Date.now() + 7 * 24 * HOUR);
     const approver = await ownerApprover();
     const row = tokenRows(f).find(({ id }) => id === credential.id);
     expect(row).toMatchObject({
@@ -1219,6 +1230,148 @@ test(
         .all(),
     ).toEqual([]);
     expect(tableNames(f)).not.toContain("cloud_v3_tokens");
+  },
+  timeout,
+);
+
+test(
+  "v3 loginstart with a bad device creates no login tables",
+  async () => {
+    const f = guardFixture(loginEnv);
+    using _db = f.db;
+    await provision(f);
+    const effects = f.observeEffects();
+    answers(
+      await f.send(
+        "loginstart",
+        { device: "bad device!", session: "run-1" },
+        { "CF-Connecting-IP": "203.0.113.1" },
+      ),
+      400,
+      "INPUT_INVALID",
+    );
+    expect(effects()).toEqual(noWrites);
+    expect(loginTables(f)).toEqual([]);
+    expect(tableNames(f)).not.toContain("cloud_v3_tokens");
+  },
+  timeout,
+);
+
+test(
+  "v3 loginstart with a bad session creates no login tables",
+  async () => {
+    const f = guardFixture(loginEnv);
+    using _db = f.db;
+    await provision(f);
+    const effects = f.observeEffects();
+    answers(
+      await f.send(
+        "loginstart",
+        { device: "laptop", session: "no spaces allowed" },
+        { "CF-Connecting-IP": "203.0.113.1" },
+      ),
+      400,
+      "INPUT_INVALID",
+    );
+    expect(effects()).toEqual(noWrites);
+    expect(loginTables(f)).toEqual([]);
+    expect(tableNames(f)).not.toContain("cloud_v3_tokens");
+  },
+  timeout,
+);
+
+test(
+  "v3 loginstart without the login HMAC key creates no login tables",
+  async () => {
+    const f = guardFixture({
+      ...env,
+      CLERK_ISSUER: "https://clerk.example",
+      FORGE_OWNER_SUBJECT: "user_Owner1",
+      CLERK_CLIENT_ID: "client",
+    });
+    using _db = f.db;
+    await provision(f);
+    const effects = f.observeEffects();
+    answers(
+      await f.send(
+        "loginstart",
+        { device: "laptop", session: "run-1" },
+        { "CF-Connecting-IP": "203.0.113.1" },
+      ),
+      503,
+      "AUTH_CONFIG_UNAVAILABLE",
+    );
+    expect(effects()).toEqual(noWrites);
+    expect(loginTables(f)).toEqual([]);
+    expect(tableNames(f)).not.toContain("cloud_v3_tokens");
+  },
+  timeout,
+);
+
+test(
+  "v3 loginpoll with an invalid device_code creates no login tables",
+  async () => {
+    const f = guardFixture(loginEnv);
+    using _db = f.db;
+    await provision(f);
+    const effects = f.observeEffects();
+    expect(
+      await f.send(
+        "loginpoll",
+        { device_code: "A".repeat(43) },
+        { "CF-Connecting-IP": "203.0.113.1" },
+      ),
+    ).toEqual({
+      status: 400,
+      body: { ok: false, error: "invalid_grant" },
+    });
+    expect(effects()).toEqual(noWrites);
+    expect(loginTables(f)).toEqual([]);
+    expect(tableNames(f)).not.toContain("cloud_v3_tokens");
+  },
+  timeout,
+);
+
+test(
+  "v3 device approve without valid owner proof creates no login tables",
+  async () => {
+    const f = guardFixture(loginEnv);
+    using _db = f.db;
+    await provision(f);
+    const effects = f.observeEffects();
+    const refused = await f.fetch(
+      new Request("https://fixture.example/device/approve", {
+        method: "POST",
+        headers: {
+          Origin: "https://fixture.example",
+          "Content-Type": "application/x-www-form-urlencoded",
+        },
+        body: new URLSearchParams({ csrf: "not-a-proof" }).toString(),
+      }),
+    );
+    expect(refused.status).toBe(503);
+    expect(await refused.json()).toMatchObject({
+      ok: false,
+      error: { code: "AUTH_CONFIG_UNAVAILABLE" },
+    });
+    expect(effects()).toEqual(noWrites);
+    expect(loginTables(f)).toEqual([]);
+    expect(tableNames(f)).not.toContain("cloud_v3_tokens");
+  },
+  timeout,
+);
+
+test(
+  "a repeat v3 provision after a login recovers the existing root",
+  async () => {
+    const f = guardFixture(loginEnv);
+    using _db = f.db;
+    const first = await f.send(probe, {});
+    answers(first, 200);
+    await loginCredential(f);
+    const again = await f.send(probe, {});
+    answers(again, 200);
+    expect(again.body).toEqual(first.body);
   },
   timeout,
 );
@@ -3363,11 +3516,9 @@ browserCase(
     expect(kept.html).toContain(`name="csrf" value="${csrf}"`);
     const invalid = await readPromotionPage(client, "not-an-id", jar);
     expect(invalid.html).toContain('name="id" value=""');
-    expect(
-      tableNames(f).some(
-        (name) => name.startsWith("domain_cloud_") && !LOGIN_TABLES.has(name),
-      ),
-    ).toBe(false);
+    expect(tableNames(f).some((name) => name.startsWith("domain_cloud_"))).toBe(
+      false,
+    );
     expect(effects()).toEqual(noWrites);
   },
 );

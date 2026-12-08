@@ -4,6 +4,7 @@
 import { ForgeFailure } from "../../../src/contract/failure.ts";
 import { isLoginSession } from "../../../src/contract/login-session.ts";
 import { storageFailure } from "../storage-failure.ts";
+import { TABLE_PROBE } from "../store.ts";
 import type { SqlDatabase } from "../../../src/ports/store.ts";
 import { approverOf, issueToken, revokeToken, sha256 } from "../tokens.ts";
 import { directoryClient, memberAllowed } from "./directory.ts";
@@ -140,17 +141,22 @@ export function loginStore(db: SqlDatabase): ChallengeStore {
   return {
     conditionalUpdate: (operation) =>
       db.transaction(() => {
-        const row = db.get(`SELECT state FROM ${LOGIN} WHERE id=1`);
+        const present = db.get(TABLE_PROBE, [LOGIN]) !== undefined;
+        const row = present
+          ? db.get(`SELECT state FROM ${LOGIN} WHERE id=1`)
+          : undefined;
         const before = row === undefined ? EMPTY : String(row.state);
         const state = JSON.parse(before) as LoginState;
         const result = operation(state);
         // A refusal changes nothing, so it writes nothing.
         const after = JSON.stringify(state);
-        if (after !== before)
+        if (after !== before) {
+          if (!present) initializeLoginTables(db);
           db.run(
             `INSERT INTO ${LOGIN} (id, state) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET state=excluded.state`,
             [after],
           );
+        }
         return result;
       }),
   };
@@ -205,6 +211,7 @@ export function browserAttempt(
   now: number,
 ): boolean {
   return db.transaction(() => {
+    const present = db.get(TABLE_PROBE, [LIMITS]) !== undefined;
     const buckets: [string, number][] = [
       ["project", PROJECT_STARTS],
       [`address:${address}`, ADDRESS_STARTS],
@@ -212,18 +219,21 @@ export function browserAttempt(
         ? []
         : ([[`challenge:${challenge}`, ADDRESS_STARTS]] as [string, number][])),
     ];
-    const full = buckets.some(([bucket, cap]) => {
-      const row = db.get(
-        `SELECT count, reset_at FROM ${LIMITS} WHERE bucket=?`,
-        [bucket],
-      );
-      return (
-        row !== undefined &&
-        now < Number(row.reset_at) &&
-        Number(row.count) >= cap
-      );
-    });
+    const full =
+      present &&
+      buckets.some(([bucket, cap]) => {
+        const row = db.get(
+          `SELECT count, reset_at FROM ${LIMITS} WHERE bucket=?`,
+          [bucket],
+        );
+        return (
+          row !== undefined &&
+          now < Number(row.reset_at) &&
+          Number(row.count) >= cap
+        );
+      });
     if (full) return false;
+    if (!present) initializeLoginTables(db);
     db.run(`DELETE FROM ${LIMITS} WHERE reset_at<=?`, [now]);
     for (const [bucket] of buckets)
       db.run(

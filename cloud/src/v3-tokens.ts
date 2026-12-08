@@ -21,7 +21,7 @@ const HASH = /^[0-9a-f]{64}$/;
 const DAY_MS = 86_400_000;
 const MAX_TOKENS = 64;
 const RETENTION_MS = 7 * DAY_MS;
-const V3_MAX_TTL_MS = 7 * DAY_MS;
+export const V3_MAX_TTL_MS = 7 * DAY_MS;
 
 const exact = (column: string, bytes: number) =>
   `typeof(${column})='text' AND length(CAST(${column} AS BLOB))=${bytes}`;

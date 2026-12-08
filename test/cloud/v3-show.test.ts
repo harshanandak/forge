@@ -555,7 +555,7 @@ test(
     expect(
       b.f.db
         .query(
-          "SELECT name FROM sqlite_schema WHERE (name GLOB 'state_*' OR name GLOB 'domain_cloud_*') AND name NOT IN ('domain_cloud_login', 'domain_cloud_browser_attempts')",
+          "SELECT name FROM sqlite_schema WHERE name GLOB 'state_*' OR name GLOB 'domain_cloud_*'",
         )
         .all(),
     ).toEqual([]);

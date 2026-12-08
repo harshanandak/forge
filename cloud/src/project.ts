@@ -59,7 +59,6 @@ import {
   type DeviceBrowserOptions,
 } from "./auth/device-browser.ts";
 import {
-  initializeLoginTables,
   isLoginRoute,
   LIMITS,
   LIMITS_MIGRATION,
@@ -138,6 +137,7 @@ import {
   issueV3Token,
   revokeV3Token,
   revokeV3TokensByApprover,
+  V3_MAX_TTL_MS,
 } from "./v3-tokens.ts";
 import {
   createPresence,
@@ -181,7 +181,6 @@ const PROVISIONED = "provisioned";
 // every device route stops at "not provisioned" before it runs any SQL.
 const STAGED = "restore:next";
 const REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
-const V3_LOGIN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 // StateOwner.lease's own statement, the only one the holder view may run.
 const LEASE_SELECT =
   "SELECT body FROM state_leases WHERE namespace=? AND subject=?";
@@ -514,7 +513,7 @@ export class Project {
           session,
           agent: null,
           harness: null,
-          ttlMs: V3_LOGIN_TTL_MS,
+          ttlMs: V3_MAX_TTL_MS,
         },
         Date.now(),
         approver,
@@ -869,7 +868,6 @@ export class Project {
         if (v3 && route === "loginstart" && input.session === undefined)
           throw fail("INPUT_INVALID", "session is required");
         const db = v3 ? writableStore(this.#storage) : this.#public(LOGIN).db;
-        if (v3) initializeLoginTables(db);
         if (!v3 && !this.#hasTokenApprover())
           throw fail("UNAVAILABLE", "Project maintenance is required");
         return await loginRoute(
@@ -898,8 +896,6 @@ export class Project {
           : request.method === "GET" && url.pathname === "/device"
             ? this.#open().db
             : this.#public(LOGIN, LIMITS).db;
-        if (v3 && !(request.method === "GET" && url.pathname === "/device"))
-          initializeLoginTables(db);
         return await deviceRoute(
           db,
           this.#env,
