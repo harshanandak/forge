@@ -3696,7 +3696,7 @@ for (const damage of ["missing", "altered", "extra", "mac"] as const) {
           );
         target.restart();
         const before = target.observeEffects();
-        expect(await target.send("status")).toMatchObject(stopped);
+        expect(await target.send("status")).toMatchObject(refused);
         expect(await target.send(probe)).toMatchObject(refused);
         expect(before()).toEqual(noWrites);
       }),

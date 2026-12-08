@@ -396,14 +396,18 @@ function stagedStatus(db: SqlDatabase) {
   if (
     rows.length === 0 ||
     rows.length > STAGE_STATUS_IDS.length ||
-    rows.some((row, index) => row.id !== STAGE_STATUS_IDS[index]) ||
+    rows.some(
+      (row, index) =>
+        row.id !== STAGE_STATUS_IDS[index] ||
+        (row.pin !== pin && row.pin !== null),
+    ) ||
     typeof pin !== "string"
   )
     throw badRestoreStatus();
   return { staged: rows.length, next: rows.length, pin };
 }
 
-function v3Status(db: SqlDatabase, seal: () => Seal) {
+function v3Status(db: SqlDatabase, seal: () => Seal, verify: () => void) {
   if (hasV3Root(db)) {
     const root = readV3Root(db, seal());
     const staged = stagedStatus(db);
@@ -413,9 +417,11 @@ function v3Status(db: SqlDatabase, seal: () => Seal) {
     if (!activated) return { initialized: true, v3 };
     if (staged === undefined || staged.staged !== STAGE_STATUS_IDS.length)
       throw badRestoreStatus();
+    verify();
     return { initialized: true, stopped: true, v3, restore: staged };
   }
   const staged = stagedStatus(db);
+  if (staged?.staged === STAGE_STATUS_IDS.length) throw badRestoreStatus();
   return staged === undefined
     ? undefined
     : { initialized: false, restore: staged };
@@ -1101,7 +1107,14 @@ export class Project {
       }
       if (request.method === "GET" && route === "status") {
         const v3 = this.#testV3
-          ? v3Status(writableStore(this.#storage), () => this.#seal())
+          ? v3Status(
+              writableStore(this.#storage),
+              () => this.#seal(),
+              () => {
+                const db = writableStore(this.#storage);
+                this.#image(db, this.#seal());
+              },
+            )
           : undefined;
         if (v3 !== undefined) return Response.json({ ok: true, value: v3 });
         try {

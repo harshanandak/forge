@@ -4,6 +4,14 @@ import { fileURLToPath } from "node:url";
 import { canonicalJson } from "../../src/core/config/pointer.ts";
 const SWITCH =
   "use a fresh project object; a started restore cannot switch backups";
+const NOT_EMPTY = "target project is not empty; use a fresh project object";
+const EXPORT_PREFIX = "Cloud v3 export requires a completed checkpoint: ";
+const NOT_CHECKPOINTED = [
+  `${EXPORT_PREFIX}commits follow the covered head`,
+  `${EXPORT_PREFIX}the checkpoint roster is not portable`,
+];
+const TOKEN_CHARSET = /^[\x21-\x7e]{1,4096}$/;
+const REQUEST_FAILED = "request failed";
 const isObject = (value) =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 const invalid = (what) => new Error(`invalid ${what}`);
@@ -58,7 +66,10 @@ export async function exportBackup(send) {
       valueOf(await send("export", { method: "POST" }), "export"),
     );
   } catch (error) {
-    if (error?.code === "INPUT_CONFLICT")
+    if (
+      error?.code === "INPUT_CONFLICT" &&
+      NOT_CHECKPOINTED.includes(error.message)
+    )
       throw new Error(`checkpoint first: ${error.message}`, { cause: error });
     throw error;
   }
@@ -83,13 +94,11 @@ export async function uploadBackup(send, backup) {
   if (restore?.pin !== undefined && restore.pin !== pin)
     throw new Error(SWITCH);
   if (first.initialized) {
-    if (
-      isObject(first.v3) &&
-      first.v3.activated === true &&
-      restore?.pin === pin
-    )
-      return { done: true };
-    throw new Error(SWITCH);
+    const same =
+      isObject(first.v3) && first.v3.activated === true && restore?.pin === pin;
+    if (!same) throw new Error(NOT_EMPTY);
+    if (first.stopped !== true) throw invalid("status");
+    return { done: true };
   }
   const next = restore === undefined ? 0 : restore.next;
   if (
@@ -105,6 +114,7 @@ export async function uploadBackup(send, backup) {
   const finished = isObject(done.restore) ? done.restore : undefined;
   if (
     !done.initialized ||
+    done.stopped !== true ||
     !isObject(done.v3) ||
     done.v3.activated !== true ||
     finished?.pin !== pin
@@ -131,11 +141,18 @@ function argumentsOf(argv) {
     throw new Error(usage);
   return { command, project, file, url, tokenFile };
 }
+let secret = "";
+const printable = (error) =>
+  error instanceof Error && (secret === "" || !error.message.includes(secret))
+    ? error.message
+    : "backup failed";
 async function main() {
   const { command, project, file, url, tokenFile } = argumentsOf(
     process.argv.slice(2),
   );
   const token = readFileSync(tokenFile, "utf8").trim();
+  if (!TOKEN_CHARSET.test(token)) throw new Error("invalid token file");
+  secret = token;
   const base = new URL(url);
   const endpoint = (route) =>
     new URL(
@@ -143,10 +160,20 @@ async function main() {
       base.href.endsWith("/") ? base.href : `${base.href}/`,
     );
   const send = async (route, init) => {
-    const headers = new Headers(init.headers);
-    headers.set("authorization", `Bearer ${token}`);
-    const response = await fetch(endpoint(route), { ...init, headers });
-    const text = await response.text();
+    let response;
+    try {
+      const headers = new Headers(init.headers);
+      headers.set("authorization", `Bearer ${token}`);
+      response = await fetch(endpoint(route), { ...init, headers });
+    } catch {
+      throw new Error(REQUEST_FAILED);
+    }
+    let text;
+    try {
+      text = await response.text();
+    } catch {
+      throw new Error(REQUEST_FAILED);
+    }
     let body;
     try {
       body = text === "" ? null : JSON.parse(text);
@@ -171,6 +198,6 @@ if (
   resolve(process.argv[1]) === fileURLToPath(import.meta.url)
 )
   main().catch((error) => {
-    console.error(error instanceof Error ? error.message : "backup failed");
+    console.error(printable(error));
     process.exitCode = 1;
   });

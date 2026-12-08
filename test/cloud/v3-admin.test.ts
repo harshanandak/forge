@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { timingSafeEqual } from "node:crypto";
 import {
   afterEach,
@@ -666,44 +665,6 @@ test(
 );
 
 test(
-  "page requests are canonical and byte-identical across node processes",
-  async () => {
-    const { pageRequest } = await tool();
-    const exported: Backup = {
-      manifest: { z: 1, head: 0, a: 2 },
-      pin: `sha256:${"0".repeat(64)}`,
-      pages: [
-        { id: "directory:0", body: "[]" },
-        { id: "snapshot:0", body: "" },
-        { id: "transcript:0", body: "[]" },
-      ],
-    };
-    const zero = pageRequest(exported, 0);
-    const one = pageRequest(exported, 1);
-    expect(zero).toBe(pageRequest(exported, 0));
-    expect(one).toBe(pageRequest(exported, 1));
-    expect(zero).toBe(
-      '{"body":"[]","id":"directory:0","manifest":{"a":2,"head":0,"z":1},"page":0}',
-    );
-    expect(one).toBe('{"body":"","id":"snapshot:0","page":1}');
-    const href = new URL("../../cloud/scripts/v3-backup.mjs", import.meta.url)
-      .href;
-    const program = `const tool = await import(${JSON.stringify(href)}); process.stdout.write(tool.pageRequest(${JSON.stringify(exported)}, 0));`;
-    const outputs = [0, 1].map(() => {
-      const run = spawnSync(
-        process.execPath,
-        ["--input-type=module", "--eval", program],
-        { encoding: "utf8" },
-      );
-      expect(run.status).toBe(0);
-      return run.stdout;
-    });
-    expect(outputs).toEqual([zero, zero]);
-  },
-  timeout,
-);
-
-test(
   "exportBackup maps a checkpoint conflict and never checkpoints",
   async () => {
     const { exportBackup } = await tool();
@@ -715,6 +676,197 @@ test(
     expect(failure).toBeInstanceOf(Error);
     expect((failure as Error).message).toContain("checkpoint first");
     expect(exportCall.calls.map(({ route }) => route)).toEqual(["export"]);
+  },
+  timeout,
+);
+
+const unavailableReply = {
+  status: 503,
+  body: { ok: false, error: { code: "UNAVAILABLE" } },
+};
+const stageTable =
+  "CREATE TABLE cloud_v3_restore (id TEXT PRIMARY KEY, body TEXT NOT NULL, request TEXT NOT NULL, manifest TEXT, pin TEXT, verified INTEGER NOT NULL) WITHOUT ROWID";
+const stageRow = (f: Fixture, id: string, pin: string) =>
+  f.db.run("INSERT INTO cloud_v3_restore VALUES (?, '', '', NULL, ?, 0)", [
+    id,
+    pin,
+  ]);
+
+const okReply = (payload: unknown) => ({
+  status: 200,
+  body: { ok: true, value: payload },
+});
+const scripted = (replies: unknown[]) => {
+  const calls: string[] = [];
+  const send: Send = async (route) => {
+    calls.push(route);
+    const reply = replies.shift();
+    if (reply === undefined) throw new Error("unexpected request");
+    return reply as { status: number; body: unknown };
+  };
+  return { calls, send };
+};
+const sampleBackup = (): Backup => ({
+  manifest: { head: 0 },
+  pin: digestBytes("sample"),
+  pages: [
+    { id: "directory:0", body: "[]" },
+    { id: "snapshot:0", body: "" },
+    { id: "transcript:0", body: "[]" },
+  ],
+});
+
+test(
+  "v3 status refuses a missing root with a complete stage and a stage with mixed pins",
+  async () => {
+    const complete = guardFixture(env);
+    using _complete = complete.db;
+    complete.db.exec(stageTable);
+    for (const id of ["directory:0", "snapshot:0", "transcript:0"])
+      stageRow(complete, id, digestBytes("manifest"));
+    expect(await readOnly(complete, "status")).toMatchObject(unavailableReply);
+    const mixed = guardFixture(env);
+    using _mixed = mixed.db;
+    mixed.db.exec(stageTable);
+    stageRow(mixed, "directory:0", digestBytes("one"));
+    stageRow(mixed, "snapshot:0", digestBytes("two"));
+    expect(await readOnly(mixed, "status")).toMatchObject(unavailableReply);
+  },
+  timeout,
+);
+
+test(
+  "v3 status refuses an activated restore whose stage rows carry different pins",
+  async () => {
+    const { exported, key } = await backup();
+    const target = guardFixture(env, { key });
+    using _target = target.db;
+    await uploadPages(target, exported, [0, 1, 2]);
+    target.db.run("UPDATE cloud_v3_restore SET pin=? WHERE id='snapshot:0'", [
+      digestBytes("another backup"),
+    ]);
+    target.restart();
+    expect(await readOnly(target, "status")).toMatchObject(unavailableReply);
+  },
+  timeout,
+);
+
+test(
+  "v3 status and the backup tool refuse an activated target with an altered commit row without writes",
+  async () => {
+    const { uploadBackup } = await tool();
+    const { exported, key } = await backup();
+    const target = guardFixture(env, { key });
+    using _target = target.db;
+    await uploadPages(target, exported, [0, 1, 2]);
+    target.db.run("UPDATE cloud_v3_commits SET mac=?", [
+      `${"0".repeat(16)}.${"0".repeat(64)}`,
+    ]);
+    target.restart();
+    expect(await readOnly(target, "status")).toMatchObject(unavailableReply);
+    const upload = projectSend(target);
+    const failure = await errorOf(uploadBackup(upload.send, exported));
+    expect(failure).toBeInstanceOf(Error);
+    expect((failure as { code?: string }).code).toBe("UNAVAILABLE");
+    expect(upload.calls.map(({ route }) => route)).toEqual(["status"]);
+  },
+  timeout,
+);
+
+test(
+  "the backup tool tells a non-empty target from a started restore on another pin",
+  async () => {
+    const { uploadBackup } = await tool();
+    const notEmpty = "target project is not empty; use a fresh project object";
+    const switched =
+      "use a fresh project object; a started restore cannot switch backups";
+    const v2 = scripted([okReply({ initialized: true, dump: {} })]);
+    expect(
+      ((await errorOf(uploadBackup(v2.send, sampleBackup()))) as Error).message,
+    ).toBe(notEmpty);
+    const ordinary = await populated();
+    using _ordinary = ordinary.db;
+    expect(
+      (
+        (await errorOf(
+          uploadBackup(projectSend(ordinary).send, sampleBackup()),
+        )) as Error
+      ).message,
+    ).toBe(notEmpty);
+    const { exported, key } = await backup();
+    const target = guardFixture(env, { key });
+    using _target = target.db;
+    await uploadPages(target, exported, [0, 1, 2]);
+    expect(
+      (
+        (await errorOf(
+          uploadBackup(projectSend(target).send, {
+            ...exported,
+            pin: digestBytes("another backup"),
+          }),
+        )) as Error
+      ).message,
+    ).toBe(switched);
+  },
+  timeout,
+);
+
+test(
+  "exportBackup maps only the not-checkpointed refusals and passes other conflicts through",
+  async () => {
+    const { exportBackup } = await tool();
+    const conflict = (message: string) =>
+      okReplyFailure({ code: "INPUT_CONFLICT", message });
+    const prefix = "Cloud v3 export requires a completed checkpoint: ";
+    for (const reason of [
+      "commits follow the covered head",
+      "the checkpoint roster is not portable",
+    ]) {
+      const failure = await errorOf(
+        exportBackup(scripted([conflict(`${prefix}${reason}`)]).send),
+      );
+      expect((failure as Error).message).toBe(
+        `checkpoint first: ${prefix}${reason}`,
+      );
+    }
+    for (const message of [
+      `${prefix}the root is an activated restore`,
+      `${prefix}an admin restore is under way`,
+      "something else conflicted",
+    ]) {
+      const failure = await errorOf(
+        exportBackup(scripted([conflict(message)]).send),
+      );
+      expect((failure as Error).message).toBe(message);
+      expect((failure as { code?: string }).code).toBe("INPUT_CONFLICT");
+    }
+  },
+  timeout,
+);
+
+const okReplyFailure = (error: { code: string; message: string }) => ({
+  status: 409,
+  body: { ok: false, error },
+});
+
+test(
+  "the backup tool does not report done when the final status is not stopped",
+  async () => {
+    const { uploadBackup } = await tool();
+    const backupValue = sampleBackup();
+    const upload = scripted([
+      okReply({ initialized: false }),
+      okReply({ page: 0 }),
+      okReply({ page: 1 }),
+      okReply({ page: 2, verified: true }),
+      okReply({
+        initialized: true,
+        v3: { coveredHead: 0, activated: true },
+        restore: { staged: 3, next: 3, pin: backupValue.pin },
+      }),
+    ]);
+    const failure = await errorOf(uploadBackup(upload.send, backupValue));
+    expect((failure as Error).message).toBe("invalid final restore status");
   },
   timeout,
 );

@@ -291,8 +291,8 @@ for (const [at, where] of [
         f.db.run("INSERT INTO cloud_v3_commits VALUES (?, 'junk', '')", [at]);
         f.restart();
         const effects = f.observeEffects();
-        expect(await f.send("status")).toMatchObject(stopped);
-        expect(await f.send(probe)).toMatchObject(refused);
+        for (const route of ["status", probe])
+          expect(await f.send(route)).toMatchObject(refused);
         expect(effects()).toEqual(noWrites);
       }),
     timeout,
