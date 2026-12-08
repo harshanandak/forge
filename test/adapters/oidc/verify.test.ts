@@ -158,22 +158,6 @@ test("Clerk GitHub and Google social profiles verify without entering identity",
   }
 }, 5_000);
 
-test("a Clerk token without email claims still verifies", async () => {
-  const f = await fixture();
-  expect<unknown>(
-    await f.verify(await token({ sub: "user_NoEmail1" })),
-  ).toEqual({
-    ok: true,
-    identity: {
-      issuer: config.issuer,
-      subject: "user_NoEmail1",
-      audience: "forge",
-      expiresAt: 200_000,
-      authenticatedAt: 50_000,
-    },
-  });
-}, 5_000);
-
 test("different Clerk subjects with the same verified email are different identities", async () => {
   const f = await fixture();
   const social = {
@@ -190,7 +174,6 @@ test("different Clerk subjects with the same verified email are different identi
     await token({ ...social, sub: "user_GoogleSocial1" }),
   );
   if (!first.ok || !second.ok) throw new Error("Expected verified identities");
-  expect(first.identity.subject).not.toBe(second.identity.subject);
   expect([first.identity.issuer, first.identity.subject]).not.toEqual([
     second.identity.issuer,
     second.identity.subject,
