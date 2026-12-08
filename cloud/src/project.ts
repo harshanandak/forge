@@ -186,7 +186,6 @@ export const domain = {
       ],
     },
     TOKEN_MIGRATION,
-    TOKEN_APPROVER_MIGRATION,
     LOGIN_MIGRATION,
     LIMITS_MIGRATION,
     DUMP_MIGRATION,
@@ -198,6 +197,7 @@ export const domain = {
     REQUEST_AGE_DUMP_MIGRATION,
     ISSUE_INDEX_MIGRATION,
     CLEAR_LANE_BROWSER_MIGRATION,
+    TOKEN_APPROVER_MIGRATION,
   ],
   tables: [
     PRAGMA_TABLE,

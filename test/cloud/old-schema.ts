@@ -14,6 +14,8 @@ export const OLD_SCHEMA = [
   "DROP TABLE domain_cloud_browser_attempts",
   "DELETE FROM state_migrations WHERE id='004_cloud_browser_attempts'",
   "DELETE FROM state_domains WHERE table_name='domain_cloud_browser_attempts'",
+  "ALTER TABLE domain_cloud_tokens DROP COLUMN approver",
+  "DELETE FROM state_migrations WHERE id='014_cloud_token_approver'",
 ] as const;
 
 // Call evidence catches idempotent setup that a before/after data snapshot cannot.
