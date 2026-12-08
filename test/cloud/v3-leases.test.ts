@@ -652,7 +652,7 @@ test(
       },
       b.token,
     );
-    expect([reply.status, codeOf(reply)]).toEqual([401, "AUTH_INVALID"]);
+    expect([reply.status, codeOf(reply)]).toEqual([409, "INPUT_CONFLICT"]);
   },
   timeout,
 );

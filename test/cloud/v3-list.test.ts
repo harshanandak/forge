@@ -60,7 +60,7 @@ async function open(kind: "v2" | "v3") {
     f.send("command", body, bearer(t));
   const restart = () => f.restart(kind === "v3");
   const reprefix = (prefix: string) => {
-    (f.env as Record<string, unknown>).FORGE_CLOUD_ID_PREFIX = prefix;
+    f.env.FORGE_CLOUD_ID_PREFIX = prefix;
     restart();
   };
   return { kind, f, token, run, restart, reprefix };

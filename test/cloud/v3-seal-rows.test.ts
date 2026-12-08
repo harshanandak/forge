@@ -174,7 +174,10 @@ async function ordinary(setup: SealSetup) {
   const f = guardFixture(env, setup);
   using _db = f.db;
   const { testV3: _testV3, ...context } = f.context;
-  const project = new Project(context, f.env);
+  const project = new Project(context, {
+    ...f.env,
+    FORGE_V3_PROJECTS: "deselected",
+  });
   const statements = watch(f);
   const report = new Request("https://fixture.example/__forge/report?issue=x", {
     headers: { [REPORT_UNTIL]: String(Date.now() + 60_000) },

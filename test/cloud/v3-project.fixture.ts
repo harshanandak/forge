@@ -6,11 +6,7 @@ import type { ForgeError, ResultEnvelope } from "../../src/generated/types.ts";
 import { exitCode } from "../../src/surface/result.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
 import { archivedCheck } from "../../cloud/src/v3-checkpoint.ts";
-import {
-  recoverV3,
-  unavailable,
-  V3_DATA_PROBE,
-} from "../../cloud/src/v3-store.ts";
+import { recoverV3, unavailable } from "../../cloud/src/v3-store.ts";
 import {
   canonicalJson,
   digestBytes,
@@ -129,6 +125,9 @@ export interface SealSetup {
 }
 export const newKey = () => randomBytes(32).toString("base64url");
 
+export const ROOT_OR_STAGE_PROBE =
+  "SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('cloud_v3_root','cloud_v3_restore')";
+
 export function fixture(
   before?: (sql: string) => void,
   env?: unknown,
@@ -156,7 +155,7 @@ export function fixture(
   const exec = storage.sql.exec.bind(storage.sql);
   storage.sql.exec = (statement, ...bindings) => {
     const rows = exec(statement, ...bindings).toArray();
-    if (statement === V3_DATA_PROBE) return { toArray: () => rows };
+    if (statement === ROOT_OR_STAGE_PROBE) return { toArray: () => rows };
     reads.rows += rows.length;
     for (const value of rows.flatMap((row) => Object.values(row)))
       reads.bytes +=
@@ -221,7 +220,10 @@ export function fixture(
     sign,
     restart: (selected = true) => {
       sealed.FORGE_V3_PROJECTS = selected ? selectedProjects : "deselected";
-      project = new Project(context, sealed);
+      project = new Project(
+        selected ? context : { ...context, testV3: false },
+        sealed,
+      );
     },
     send: async (
       route: string,

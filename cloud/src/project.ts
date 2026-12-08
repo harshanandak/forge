@@ -48,7 +48,6 @@ import {
   writableStore,
   PRAGMA_TABLE,
   readOnlyStore,
-  TABLE_PROBE,
   type DurableState,
   type DurableStorage,
 } from "./store.ts";
@@ -178,10 +177,7 @@ import {
   STAGED,
   type V3Image,
   unavailable,
-  V3_APPROVAL_BROWSER,
   V3_DATA_PROBE,
-  V3_APPROVALS,
-  V3_TOKENS,
   viewV3,
   withinDepth,
 } from "./v3-store.ts";
@@ -514,6 +510,7 @@ export class Project {
   readonly #id: DurableState["id"];
   readonly #selection: V3Selection;
   #v3Rearm = false;
+  #probe: { root: boolean; stage: boolean } | undefined;
 
   // The existing parser resolves DUMP_PAGE_BYTES, DUMP_MAX_ROWS and DUMP_MAX_BYTES once.
   constructor(
@@ -531,6 +528,15 @@ export class Project {
   }
 
   async alarm(): Promise<void> {
+    this.#probe = undefined;
+    try {
+      await this.#maintain();
+    } finally {
+      this.#probe = undefined;
+    }
+  }
+
+  async #maintain(): Promise<void> {
     const data = this.#v3Data();
     this.#maintenanceAt = undefined;
     if (data.root) {
@@ -640,14 +646,27 @@ export class Project {
     }
   }
 
+  #refusal(): ForgeFailure {
+    if (this.#id?.toString()) return fail("INPUT_CONFLICT", V2_REFUSAL);
+    try {
+      this.#seal();
+    } catch (error) {
+      if (error instanceof ForgeFailure) return error;
+      throw error;
+    }
+    return fail("INPUT_CONFLICT", V2_REFUSAL);
+  }
+
   #v3Data(): { root: boolean; stage: boolean } {
+    if (this.#probe !== undefined) return this.#probe;
     const names = writableStore(this.#storage).all(V3_DATA_PROBE);
     const root = names.some((row) => row.name === ROOT);
     this.#v3Root = root;
-    return {
+    this.#probe = {
       root,
       stage: names.some((row) => row.name === "cloud_v3_restore"),
     };
+    return this.#probe;
   }
 
   #hasV3Root(): boolean {
@@ -759,16 +778,6 @@ export class Project {
     return hasV2Data(db, provisioned, staged);
   }
 
-  #refuseV3Selection(): never {
-    const reason = this.#selection.reason;
-    throw fail(
-      "INPUT_CONFLICT",
-      reason === undefined
-        ? "Cloud v3 is not selected for this project"
-        : `Cloud v3 is not selected for this project: ${reason}`,
-    );
-  }
-
   #readiness(): UpgradeReadiness {
     const ledger = "SELECT id FROM state_migrations ORDER BY id";
     const version = `SELECT value FROM ${PRAGMA_TABLE} WHERE name='user_version'`;
@@ -805,6 +814,25 @@ export class Project {
   }
 
   async fetch(request: Request): Promise<Response> {
+    this.#probe = undefined;
+    try {
+      const response = await this.#serve(request);
+      if (
+        response.status < 400 &&
+        !this.#v3Rearm &&
+        new URL(request.url).pathname.split("/")[3] !== "test-v3" &&
+        this.#v3Data().root
+      ) {
+        this.#v3Rearm = true;
+        await this.#armV3WriteMaintenance();
+      }
+      return response;
+    } finally {
+      this.#probe = undefined;
+    }
+  }
+
+  async #serve(request: Request): Promise<Response> {
     try {
       const url = new URL(request.url);
       const route = url.pathname.split("/")[3] ?? "";
@@ -816,15 +844,16 @@ export class Project {
               url.pathname === REPORT_ROUTE ||
               isLoginRoute(request) ||
               isDeviceRoute(request) ||
-              isDeviceCallback(request);
+              url.pathname === "/callback";
             if (publicRoute) throw fail("AUTH_FORBIDDEN", LOGIN_REFUSAL);
-            throw fail("INPUT_CONFLICT", V2_REFUSAL);
+            const refusal = this.#refusal();
+            if (isStatePath(request) || commandProject(request) !== undefined)
+              return Response.json(failed(refusal.error), {
+                status: STATUS[refusal.error.code] ?? 500,
+              });
+            throw refusal;
           }
         } else {
-          if (data.root && !this.#v3Rearm) {
-            this.#v3Rearm = true;
-            await this.#armV3WriteMaintenance();
-          }
           if (url.pathname === REPORT_ROUTE)
             throw fail(
               "INPUT_CONFLICT",
@@ -963,6 +992,7 @@ export class Project {
             ordinaryCheck(db),
           );
           this.#v3Root = true;
+          this.#probe = undefined;
           return Response.json({ ok: true, value: viewV3(this.#v3Image) });
         }
       }
@@ -1001,6 +1031,7 @@ export class Project {
         );
         const legacy = await this.#v2Data(db);
         this.#v3Root = this.#v3Image = undefined;
+        this.#probe = undefined;
         this.#presence.clear();
         const value = restoreV3Page(
           db,

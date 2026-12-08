@@ -1150,9 +1150,9 @@ v3test("a valid v3 token opens no state route", async (f) => {
   const effects = f.observeEffects();
   answers(
     await f.send("state/read", {}, { authorization: `Bearer ${t.token}` }),
-    401,
-    "AUTH_INVALID",
-    1,
+    409,
+    "INPUT_CONFLICT",
+    4,
   );
   expect(effects()).toEqual(noWrites);
   expect(tokenRows(f)).toHaveLength(1);
@@ -1450,7 +1450,10 @@ v3test("a v3 object with the selection off answers as on main", async (f) => {
     error: { message: "Cloud v3 projects cannot use v2 routes" },
   });
   const unknown = await f.send("revoke", { id: "0".repeat(16) });
-  answers(unknown, 400, "INPUT_INVALID");
+  answers(unknown, 409, "INPUT_CONFLICT");
+  expect(unknown.body).toMatchObject({
+    error: { message: "Cloud v3 projects cannot use v2 routes" },
+  });
   expect(effects()).toEqual(noWrites);
   expect(tableNames(f)).not.toContain("cloud_v3_tokens");
 });
@@ -3316,7 +3319,8 @@ function browserPorts() {
 }
 
 function browserProject(f: Base, ports: DeviceBrowserOptions, selected = true) {
-  return new Project({ ...f.context, testV3: selected }, f.env, ports);
+  const env = selected ? f.env : { ...f.env, FORGE_V3_PROJECTS: "deselected" };
+  return new Project({ ...f.context, testV3: selected }, env, ports);
 }
 
 const browserEnv = (f: Base) => Object.assign(f.env, promoteEnv);
@@ -3466,10 +3470,19 @@ browserCase(
       ...browserRoutes.map((route) => routeRequest(f, route, h)),
       decisionRequest(browserTicket(f, h, cookie, "deny"), cookie, "deny"),
     ])
-      await beforeBrowserWrite(f, () => client.fetch(request), [
-        404,
-        "UNKNOWN_COMMAND",
-      ]);
+      await (new URL(request.url).pathname === "/callback"
+        ? beforeBrowserWrite(
+            f,
+            () => client.fetch(request),
+            [403, "AUTH_FORBIDDEN"],
+            "Login is not available for this project",
+          )
+        : beforeBrowserWrite(
+            f,
+            () => client.fetch(request),
+            [409, "INPUT_CONFLICT"],
+            "Cloud v3 projects cannot use v2 routes",
+          ));
     expect(ports.begins).toEqual([]);
     expect(ports.verifies).toEqual([]);
     expect(ports.claims).toEqual([]);

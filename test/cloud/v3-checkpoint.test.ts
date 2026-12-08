@@ -1280,8 +1280,14 @@ test(
       const before = f.snapshot();
       f.restart(false);
       expect(await checkpoint(f)).toMatchObject({
-        status: 404,
-        body: { ok: false, error: { code: "UNKNOWN_COMMAND" } },
+        status: 409,
+        body: {
+          ok: false,
+          error: {
+            code: "INPUT_CONFLICT",
+            message: "Cloud v3 projects cannot use v2 routes",
+          },
+        },
       });
       expect(f.snapshot()).toEqual(before);
     }),
