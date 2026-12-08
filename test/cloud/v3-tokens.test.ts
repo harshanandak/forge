@@ -1157,6 +1157,11 @@ test(
     const f = guardFixture(loginEnv);
     using _db = f.db;
     await provision(f);
+    expect(
+      tableNames(f)
+        .filter((name) => LOGIN_TABLES.has(name))
+        .sort(),
+    ).toEqual([]);
     const page = await f.fetch(new Request("https://fixture.example/device"));
     expect(page.status).toBe(200);
     const credential = await loginCredential(f);
@@ -1206,9 +1211,12 @@ test(
     );
     answers(reply, 400, "INPUT_INVALID", 6);
     expect(effects()).toEqual(noWrites);
-    expect(f.db.query("SELECT * FROM domain_cloud_login").all()).toEqual([]);
     expect(
-      f.db.query("SELECT * FROM domain_cloud_browser_attempts").all(),
+      f.db
+        .query<{ name: string }, []>(
+          "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('domain_cloud_login', 'domain_cloud_browser_attempts')",
+        )
+        .all(),
     ).toEqual([]);
     expect(tableNames(f)).not.toContain("cloud_v3_tokens");
   },

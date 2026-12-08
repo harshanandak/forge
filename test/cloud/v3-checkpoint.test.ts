@@ -2472,8 +2472,6 @@ test(
         "cloud_v3_commits",
         "cloud_v3_pages",
         "cloud_v3_root",
-        "domain_cloud_browser_attempts",
-        "domain_cloud_login",
       ]);
       expect(commits(target)).toEqual([]);
       expect(pages(target)).toEqual([
@@ -3461,8 +3459,6 @@ test(
         "cloud_v3_pages",
         "cloud_v3_restore",
         "cloud_v3_root",
-        "domain_cloud_browser_attempts",
-        "domain_cloud_login",
       ]);
       expect([...target.values]).toEqual([]);
       expect(
