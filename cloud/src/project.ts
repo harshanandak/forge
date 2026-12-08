@@ -317,6 +317,45 @@ function deviceFields(input: Record<string, unknown>) {
     ttlMs: integer(input, "ttlMs"),
   };
 }
+function revokeV2Token(
+  db: SqlDatabase,
+  owner: StateOwner,
+  id: string,
+  now: number,
+): Record<string, unknown> {
+  const token = db.get(TOKEN_LOOKUP, [id]);
+  const result = revokeToken(db, id, now);
+  if (token === undefined || token.revoked_at !== null) return result;
+  const released: string[] = [];
+  for (const row of db.all(
+    "SELECT body FROM state_leases WHERE namespace=? ORDER BY subject",
+    [NAMESPACE],
+  )) {
+    const lease = JSON.parse(String(row.body)) as LeaseRecord;
+    const session = lease.holder.session;
+    if (
+      session.device !== token.device ||
+      (token.session !== null && session.id !== token.session) ||
+      lease.releasedAt !== undefined ||
+      Date.parse(lease.expiresAt) <= now
+    )
+      continue;
+    if (
+      db.get(
+        `SELECT id FROM ${TOKENS} WHERE device=? AND (session IS NULL OR session=?) AND revoked_at IS NULL AND expires_at>?`,
+        [String(token.device), session.id, now],
+      ) !== undefined
+    )
+      continue;
+    owner.release(NAMESPACE, {
+      subject: lease.subject,
+      holder: lease.holder,
+      generation: lease.generation,
+    });
+    released.push(lease.subject);
+  }
+  return { ...result, released };
+}
 function object(body: string): Record<string, unknown> {
   let parsed: unknown;
   try {
@@ -792,6 +831,11 @@ export class Project {
         },
       };
     };
+  }
+
+  #revokeOwnedDevice(id: string): Record<string, unknown> {
+    const { db, owner } = this.#openWrite();
+    return db.transaction(() => revokeV2Token(db, owner, id, Date.now()));
   }
 
   #hasTokenApprover(): boolean {
@@ -1327,6 +1371,7 @@ export class Project {
           request,
           this.#browser,
           request.method === "POST" ? await bounded(request, 2048) : "",
+          (id) => this.#revokeOwnedDevice(id),
         );
       }
       if (
@@ -1458,38 +1503,7 @@ export class Project {
             }
             return { revoked, released };
           }
-          const token = db.get(TOKEN_LOOKUP, [id!]);
-          const result = revokeToken(db, id!, now);
-          if (token === undefined || token.revoked_at !== null) return result;
-          const released: string[] = [];
-          for (const row of db.all(
-            "SELECT body FROM state_leases WHERE namespace=? ORDER BY subject",
-            [NAMESPACE],
-          )) {
-            const lease = JSON.parse(String(row.body)) as LeaseRecord;
-            const session = lease.holder.session;
-            if (
-              session.device !== token.device ||
-              (token.session !== null && session.id !== token.session) ||
-              lease.releasedAt !== undefined ||
-              Date.parse(lease.expiresAt) <= now
-            )
-              continue;
-            if (
-              db.get(
-                `SELECT id FROM ${TOKENS} WHERE device=? AND (session IS NULL OR session=?) AND revoked_at IS NULL AND expires_at>?`,
-                [String(token.device), session.id, now],
-              ) !== undefined
-            )
-              continue;
-            owner.release(NAMESPACE, {
-              subject: lease.subject,
-              holder: lease.holder,
-              generation: lease.generation,
-            });
-            released.push(lease.subject);
-          }
-          return { ...result, released };
+          return revokeV2Token(db, owner, id!, now);
         });
         return Response.json({ ok: true, value });
       }

@@ -3,6 +3,7 @@
 // time. Admin calls (issue, revoke) use a separate admin token held as a Worker secret.
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import type { SqlDatabase, SqlRow } from "../../src/ports/store.ts";
+import { TABLE_PROBE } from "./store.ts";
 
 export const TOKENS = "domain_cloud_tokens";
 export const TOKEN_MIGRATION = {
@@ -136,6 +137,56 @@ export function revokeToken(db: SqlDatabase, id: string, now: number) {
     [now, id],
   );
   return holderOf(row);
+}
+
+export interface OwnedDevice {
+  readonly id: string;
+  readonly device: string;
+  readonly expiresAt: string;
+  readonly naming: readonly (readonly [string, string])[];
+}
+
+const approverColumn = (db: SqlDatabase): boolean =>
+  db.get(TABLE_PROBE, [TOKENS]) !== undefined &&
+  db.get(TOKEN_APPROVER_PROBE, []) !== undefined;
+
+export function tokensByApprover(
+  db: SqlDatabase,
+  approver: string,
+  now: number,
+): OwnedDevice[] {
+  if (!approverColumn(db)) return [];
+  return db
+    .all(
+      `SELECT * FROM ${TOKENS} WHERE approver=? AND revoked_at IS NULL AND expires_at>? ORDER BY rowid`,
+      [approver, now],
+    )
+    .map((row) => {
+      const named = Object.entries(holderOf(row)).filter(
+        ([key]) => key !== "device" && key !== "expiresAt",
+      );
+      return {
+        id: String(row.id),
+        device: String(row.device),
+        expiresAt: new Date(Number(row.expires_at)).toISOString(),
+        naming: named,
+      };
+    });
+}
+
+export function ownedToken(
+  db: SqlDatabase,
+  id: string,
+  approver: string,
+): SqlRow | undefined {
+  if (!approverColumn(db)) return undefined;
+  const row = db.get(TOKEN_LOOKUP, [id]);
+  return row === undefined ||
+    revoked(row) ||
+    typeof row.approver !== "string" ||
+    !same(String(row.approver), approver)
+    ? undefined
+    : row;
 }
 
 export function revokeTokensByApprover(
