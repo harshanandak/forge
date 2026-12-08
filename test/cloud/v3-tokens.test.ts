@@ -17,6 +17,7 @@ import { tokenParts } from "../../cloud/src/tokens.ts";
 import { type TokenFields, verifyToken } from "../../cloud/src/v3-seal.ts";
 import {
   authorizeV3Token,
+  issueV3Token,
   TOKEN_READ,
   tokenInventory,
 } from "../../cloud/src/v3-tokens.ts";
@@ -175,6 +176,23 @@ async function issued(f: Base, extra: object = {}): Promise<Issued> {
   const reply = await f.send("devices", { ...body, ...extra });
   answers(reply, 200);
   const value = (reply.body as { value: { id: string; token: string } }).value;
+  return { ...value, parts: await tokenParts(value.token) };
+}
+
+const approverA = "a".repeat(64);
+const approverB = "b".repeat(64);
+async function approved(
+  f: Base,
+  approver: string,
+  device: string,
+): Promise<Issued> {
+  const value = (await issueV3Token(
+    store(f),
+    f.seal(),
+    { device, session: "run-1", agent: null, harness: null, ttlMs: HOUR },
+    Date.now(),
+    approver,
+  )) as { id: string; token: string };
   return { ...value, parts: await tokenParts(value.token) };
 }
 const check = (f: Base, t: Issued, now = Date.now()) =>
@@ -531,6 +549,62 @@ v3test(
     expect(ended.map((row) => row.id)).toEqual([id]);
   },
 );
+
+v3test(
+  "v3 admin revoke by approver returns sorted ids and spares another approver",
+  async (f) => {
+    const first = await approved(f, approverA, "laptop");
+    const second = await approved(f, approverA, "tablet");
+    const other = await approved(f, approverB, "phone");
+    const reply = await f.send("revoke", { approver: approverA });
+    expect(reply).toEqual({
+      status: 200,
+      body: { ok: true, value: { revoked: [first.id, second.id].sort() } },
+    });
+    expect(checked(f, first)).toBe("AUTH_REVOKED");
+    expect(checked(f, second)).toBe("AUTH_REVOKED");
+    expect(check(f, other).device).toBe("phone");
+    const effects = f.observeEffects();
+    expect(await f.send("revoke", { approver: approverA })).toEqual({
+      status: 200,
+      body: { ok: true, value: { revoked: [] } },
+    });
+    expect(effects()).toEqual(noWrites);
+  },
+);
+
+const badRevokes: [string, (id: string) => object, string][] = [
+  [
+    "neither id nor approver",
+    () => ({}),
+    "Exactly one of id or approver is required",
+  ],
+  [
+    "both id and approver",
+    (id) => ({ id, approver: approverA }),
+    "Exactly one of id or approver is required",
+  ],
+  [
+    "a malformed approver",
+    () => ({ approver: "A".repeat(64) }),
+    "approver must be 64 lowercase hex characters",
+  ],
+];
+for (const [label, input, message] of badRevokes)
+  v3test(`v3 admin revoke refuses ${label} and writes nothing`, async (f) => {
+    const t = await approved(f, approverA, "laptop");
+    const effects = f.observeEffects();
+    const reply = await f.send("revoke", input(t.id));
+    expect(reply).toEqual({
+      status: 400,
+      body: {
+        ok: false,
+        error: { code: "INPUT_INVALID", message, retry: "never" },
+      },
+    });
+    expect(effects()).toEqual(noWrites);
+    expect(checked(f, t)).toBe("ok");
+  });
 
 v3test("v3 revoke sets revoked_at once and keeps the first time", async (f) => {
   const t = await issued(f);
