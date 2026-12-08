@@ -1157,14 +1157,14 @@ test(
     const f = guardFixture(loginEnv);
     using _db = f.db;
     await provision(f);
+    const page = await f.fetch(new Request("https://fixture.example/device"));
+    expect(page.status).toBe(200);
+    const credential = await loginCredential(f);
     expect(
       tableNames(f)
         .filter((name) => LOGIN_TABLES.has(name))
         .sort(),
     ).toEqual([...LOGIN_TABLES].sort());
-    const page = await f.fetch(new Request("https://fixture.example/device"));
-    expect(page.status).toBe(200);
-    const credential = await loginCredential(f);
     expect(credential).toMatchObject({
       format: "forge/device-credential/1",
       device: "laptop",

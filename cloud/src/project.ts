@@ -182,7 +182,6 @@ const PROVISIONED = "provisioned";
 const STAGED = "restore:next";
 const REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const V3_LOGIN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-const NON_LOGIN_LEGACY_TABLES = `SELECT 1 FROM sqlite_schema WHERE type='table' AND (name GLOB 'state_*' OR name GLOB 'domain_cloud_*') AND name NOT IN ('${LOGIN}', '${LIMITS}') LIMIT 1`;
 // StateOwner.lease's own statement, the only one the holder view may run.
 const LEASE_SELECT =
   "SELECT body FROM state_leases WHERE namespace=? AND subject=?";
@@ -713,23 +712,12 @@ export class Project {
             (await this.#storage.get(PROVISIONED)) !== undefined ||
             (await this.#storage.get(STAGED)) !== undefined;
           this.#presence.clear();
-          this.#v3Image = db.transaction(() => {
-            const replaceable =
-              !legacy &&
-              !hasV3Restore(db) &&
-              hasV3Root(db) &&
-              db.get(NON_LOGIN_LEGACY_TABLES) === undefined;
-            const image = replaceable
-              ? recoverV3(db, seal, ordinaryCheck(db))
-              : provisionV3(
-                  db,
-                  seal,
-                  legacy || hasV3Restore(db),
-                  ordinaryCheck(db),
-                );
-            initializeLoginTables(db);
-            return image;
-          });
+          this.#v3Image = provisionV3(
+            db,
+            seal,
+            legacy || hasV3Restore(db),
+            ordinaryCheck(db),
+          );
           this.#v3Root = true;
           return Response.json({ ok: true, value: viewV3(this.#v3Image) });
         }
@@ -761,7 +749,6 @@ export class Project {
           legacy,
           Project.admitLeaseRequest,
         );
-        if (value.verified) initializeLoginTables(db);
         return Response.json({ ok: true, value });
       }
       if (
@@ -882,6 +869,7 @@ export class Project {
         if (v3 && route === "loginstart" && input.session === undefined)
           throw fail("INPUT_INVALID", "session is required");
         const db = v3 ? writableStore(this.#storage) : this.#public(LOGIN).db;
+        if (v3) initializeLoginTables(db);
         if (!v3 && !this.#hasTokenApprover())
           throw fail("UNAVAILABLE", "Project maintenance is required");
         return await loginRoute(
@@ -905,13 +893,15 @@ export class Project {
             "AUTH_FORBIDDEN",
             "Login is not available for this project",
           );
+        const db = v3
+          ? writableStore(this.#storage)
+          : request.method === "GET" && url.pathname === "/device"
+            ? this.#open().db
+            : this.#public(LOGIN, LIMITS).db;
+        if (v3 && !(request.method === "GET" && url.pathname === "/device"))
+          initializeLoginTables(db);
         return await deviceRoute(
-          (v3
-            ? { db: writableStore(this.#storage) }
-            : request.method === "GET" && url.pathname === "/device"
-              ? this.#open()
-              : this.#public(LOGIN, LIMITS)
-          ).db,
+          db,
           this.#env,
           request,
           typeof this.#env.FORGE_CLOUD_PROJECT === "string"

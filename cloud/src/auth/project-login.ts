@@ -48,8 +48,19 @@ export type LoginMinter = (input: {
 }) => Promise<LoginMint>;
 
 export function initializeLoginTables(db: SqlDatabase): void {
+  const found = new Set(
+    db
+      .all(
+        `SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('${LOGIN}', '${LIMITS}')`,
+      )
+      .map((row) => String(row.name)),
+  );
+  const missing: (typeof LOGIN_MIGRATION)[] = [];
+  if (!found.has(LOGIN)) missing.push(LOGIN_MIGRATION);
+  if (!found.has(LIMITS)) missing.push(LIMITS_MIGRATION);
+  if (missing.length === 0) return;
   db.transaction(() => {
-    for (const migration of [LOGIN_MIGRATION, LIMITS_MIGRATION])
+    for (const migration of missing)
       for (const statement of migration.statements) db.exec(statement);
   });
 }
