@@ -83,7 +83,7 @@ export function createClerkUpstream(
         response_type: "code",
         client_id: config.clientId,
         redirect_uri: config.redirectUri,
-        scope: "openid",
+        scope: "openid profile email",
         code_challenge: challenge,
         code_challenge_method: "S256",
       }))
