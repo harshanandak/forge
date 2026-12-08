@@ -63,7 +63,6 @@ afterEach(() => setSystemTime());
 
 type Fixture = ReturnType<typeof guardFixture>;
 type Json = Record<string, unknown>;
-type Reply = { status: number; body: Json };
 type Backup = {
   manifest: { head: number } & Json;
   pin: string;
@@ -79,9 +78,12 @@ type Send = (
   init: SendInit,
 ) => Promise<{ status: number; body: unknown }>;
 type Tool = {
-  exportBackup(send: Send): Promise<Backup>;
-  uploadBackup(send: Send, backup: Backup): Promise<{ done: true }>;
-  pageRequest(backup: Backup, page: number): string;
+  readonly exportBackup: (send: Send) => Promise<Backup>;
+  readonly uploadBackup: (
+    send: Send,
+    backup: Backup,
+  ) => Promise<{ done: true }>;
+  readonly pageRequest: (backup: Backup, page: number) => string;
 };
 
 const toolPath = "../../cloud/scripts/v3-backup.mjs";
@@ -613,7 +615,9 @@ test(
       done: true,
     });
     const bodies = restoreBodies(upload.calls);
-    expect(bodies.map((body) => JSON.parse(body!).page)).toEqual([0, 1, 1, 2]);
+    expect(
+      bodies.map((body) => (JSON.parse(body!) as { page: number }).page),
+    ).toEqual([0, 1, 1, 2]);
     expect(bodies[1]).toBe(bodies[2]);
   },
   timeout,
@@ -631,7 +635,9 @@ test(
       done: true,
     });
     const bodies = restoreBodies(upload.calls);
-    expect(bodies.map((body) => JSON.parse(body!).page)).toEqual([0, 1, 2, 2]);
+    expect(
+      bodies.map((body) => (JSON.parse(body!) as { page: number }).page),
+    ).toEqual([0, 1, 2, 2]);
     expect(bodies[2]).toBe(bodies[3]);
   },
   timeout,

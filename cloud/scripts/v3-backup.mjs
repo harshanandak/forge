@@ -59,7 +59,7 @@ export async function exportBackup(send) {
     );
   } catch (error) {
     if (error?.code === "INPUT_CONFLICT")
-      throw new Error(`checkpoint first: ${error.message}`);
+      throw new Error(`checkpoint first: ${error.message}`, { cause: error });
     throw error;
   }
 }
@@ -147,10 +147,12 @@ async function main() {
     headers.set("authorization", `Bearer ${token}`);
     const response = await fetch(endpoint(route), { ...init, headers });
     const text = await response.text();
-    let body = null;
+    let body;
     try {
       body = text === "" ? null : JSON.parse(text);
-    } catch {}
+    } catch {
+      body = { unparsed: text };
+    }
     return { status: response.status, body };
   };
   if (command === "export") {

@@ -22,7 +22,7 @@ import {
   test,
 } from "bun:test";
 import { failed } from "../../cloud/src/issue-commands.ts";
-import { domain, Project } from "../../cloud/src/project.ts";
+import { Project } from "../../cloud/src/project.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import {
   canonicalJson,
