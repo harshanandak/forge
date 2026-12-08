@@ -332,7 +332,7 @@ test(
         "cloud_v3_root",
       ]);
       const dump = await f.send("dump");
-      expect(dump.status).toBe(200);
+      expect(dump.status).toBe(409);
       const log = commits(f);
       const original = log.map(({ body }) => JSON.parse(body) as Json);
       const { result: refusal, ...receipt } = original[2]!.outcome as Json;
@@ -654,17 +654,13 @@ for (const point of [
         f.restart();
         await expectCut(f, switched ? 1 : 0, switched ? 5 : 0, before.image);
         if (switched && !collected) {
-          const dump = await f.send("dump");
-          const rows = (
-            dump.body as { value: { tables: Record<string, unknown[]> } }
-          ).value.tables;
           expect(
-            Object.keys(rows).every(
-              (name) =>
-                name.startsWith("state_") || domain.tables.includes(name),
-            ),
-          ).toBe(true);
-          expect(Object.values(rows).flat()).toEqual([]);
+            f.db
+              .query(
+                "SELECT name FROM sqlite_schema WHERE type='table' AND (name GLOB 'state_*' OR name GLOB 'domain_cloud_*')",
+              )
+              .all(),
+          ).toEqual([]);
           expect(await f.send("upgrade")).toMatchObject({ status: 409 });
           expect(await f.send("restore", {})).toMatchObject({ status: 409 });
           expect(tableNames(f)).toEqual(tables.concat(maintenance).sort());
@@ -3700,7 +3696,7 @@ for (const damage of ["missing", "altered", "extra", "mac"] as const) {
           );
         target.restart();
         const before = target.observeEffects();
-        expect(await target.send("status")).toMatchObject(refused);
+        expect(await target.send("status")).toMatchObject(stopped);
         expect(await target.send(probe)).toMatchObject(refused);
         expect(before()).toEqual(noWrites);
       }),
