@@ -2016,12 +2016,150 @@ for (const [query, code] of [
     expect(reply.status).toBe(200);
     expect(reply.text).toContain(`name="code" value="${code}"`);
     expect(reply.text).not.toContain("<script>");
-    expect(reply.text).toContain("<button>Continue</button>");
+    expect(reply.text).toContain(
+      '<button class="primary" type="submit">Continue</button>',
+    );
     expect(reply.headers.get("set-cookie")).toContain(
       "Secure; HttpOnly; SameSite=Lax",
     );
     expect(reply.headers.get("referrer-policy")).toBe("same-origin");
     expect(f.frozen()).toBe(before);
+  }, 30_000);
+}
+
+test("the browser pages use the shell stylesheet and a strict CSP without unsafe-inline", async () => {
+  const f = fixture();
+  await f.provision();
+  const login = body(await f.begin());
+  const jar = await f.open();
+  const shown = await f.preview(login.user_code, jar);
+  const refused = await f.preview("BBBB-BBBB", jar);
+  for (const page of [jar.page, shown, refused]) {
+    const policy = page.headers.get("content-security-policy")!;
+    expect(policy).toContain("form-action 'self' https://clerk.example");
+    expect(policy).toContain("style-src 'self'");
+    expect(policy).toContain("script-src 'self'");
+    expect(policy).not.toContain("unsafe-inline");
+    expect(policy).not.toContain("*");
+    expect(page.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(page.text).toContain(
+      '<link rel="stylesheet" href="/site/forge.css">',
+    );
+    expect(page.text).toContain('<a class="mark" href="/">');
+    expect(page.text).not.toMatch(/<style/i);
+    expect(page.text).not.toMatch(/\sstyle\s*=/i);
+    expect(page.text).not.toMatch(/<script(?![^>]*\ssrc=)/i);
+    expect(page.text).not.toMatch(/\son[a-z]+\s*=/i);
+  }
+  expect(shown.text).toContain(
+    '<button class="primary" type="submit">Approve</button>',
+  );
+  expect(shown.text).toContain(
+    '<button class="secondary" type="submit">Deny</button>',
+  );
+}, 30_000);
+
+test("the device pages drop form-action when the Clerk origin is unusable", async () => {
+  const f = fixture({ ...vars, CLERK_ISSUER: "clerk.example" });
+  await f.provision();
+  const page = await f.send("/device");
+  expect(page.status).toBe(200);
+  const policy = page.headers.get("content-security-policy")!;
+  expect(policy).not.toContain("form-action");
+  expect(policy).toContain("style-src 'self'");
+  expect(policy).not.toContain("*");
+  expect(page.text).toContain('<link rel="stylesheet" href="/site/forge.css">');
+}, 30_000);
+
+test("the result pages keep the machine word and a next step", async () => {
+  const f = fixture();
+  await f.provision();
+  const jar = await f.open();
+  const invalid = await f.preview("BBBB-BBBB", jar);
+  const unknown = await f.callback("forge-device.unknown", "owner");
+  const approve = await f.through("approve", "owner");
+  const approved = await approve.done();
+  const deny = await f.through("deny", "owner");
+  const denied = await deny.done();
+  for (const [reply, word] of [
+    [invalid, "invalid_code"],
+    [unknown, "access_denied"],
+    [approved, "approved"],
+    [denied, "denied"],
+  ] as const) {
+    expect(reply.text).toContain(`<code class="result">${word}</code>`);
+    expect(reply.text).toContain('<section class="device">');
+    expect(reply.text).toMatch(/<p class="note">[^<]+<\/p>/);
+  }
+  expect(approved.text).toContain(
+    '<p class="note">Go back to your terminal.</p>',
+  );
+}, 30_000);
+
+test("the refusal result pages keep their machine words", async () => {
+  const f = fixture();
+  await f.provision();
+  const p = await previewed(f);
+  fillChallenge(f, 2);
+  const busy = await f.preview(p.login.user_code, await f.open());
+  expect(busy.status).toBe(409);
+  const forged = await f.through("approve", "forged");
+  const invalid = await forged.done();
+  const other = await f.through("approve", "other-subject");
+  const forbidden = await other.done();
+  const stray = await post(f, p);
+  expect(stray.status).toBe(400);
+  for (const [reply, word] of [
+    [busy, "code_busy"],
+    [invalid, "AUTH_INVALID"],
+    [forbidden, "AUTH_FORBIDDEN"],
+    [stray, "invalid_request"],
+  ] as const) {
+    expect(reply.text).toContain(`<code class="result">${word}</code>`);
+    expect(reply.text).toContain('<section class="device">');
+  }
+}, 30_000);
+
+test("a rate-limited page keeps the machine word", async () => {
+  const f = fixture();
+  await f.provision();
+  const jar = await f.open();
+  for (let n = 0; n < 5; n++)
+    expect((await f.preview("BBBB-BBBB", jar)).status).toBe(400);
+  const limited = await f.preview("BBBB-BBBB", jar);
+  expect(limited.status).toBe(429);
+  expect(limited.text).toContain('<code class="result">rate_limited</code>');
+  expect(limited.text).toContain(
+    '<p class="note">Wait a minute, then run forge auth login again.</p>',
+  );
+}, 30_000);
+
+for (const hostile of [
+  '"><script>alert(1)</script>',
+  "</code><img src=x onerror=alert(1)>",
+  "' onfocus='alert(1)",
+  "&lt;script&gt;",
+]) {
+  test(`a hostile code value is escaped or refused, never raw: ${hostile}`, async () => {
+    const f = fixture();
+    try {
+      await f.provision();
+      const jar = await f.open();
+      const prefill = await f.send(
+        `/device?${new URLSearchParams({ code: hostile })}`,
+      );
+      const posted = await f.preview(hostile, jar);
+      for (const reply of [prefill, posted]) {
+        expect(reply.text).not.toContain(hostile);
+        expect(reply.text).not.toMatch(/<script(?![^>]*\ssrc=)/i);
+        expect(reply.text).not.toContain("<img");
+        expect(reply.text).not.toMatch(/\son[a-z]+\s*=/i);
+      }
+      expect(prefill.text).toContain('name="code" value=""');
+      expect(outcome(posted)).toBe("invalid_code");
+    } finally {
+      f.close();
+    }
   }, 30_000);
 }
 

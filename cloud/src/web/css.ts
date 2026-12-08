@@ -62,5 +62,21 @@ code, pre, time, .eyebrow, .lane, .mem, .log, .tfoot, .tbar { font-family: var(-
 @media (max-width: 720px) { .wrap, .bar { padding-inline: 16px; } .hero { padding-block: 32px 48px; } .lede { font-size: 16px; } .chapter { grid-template-columns: minmax(0, 1fr); } .no { padding: 0 0 8px; } }
 @media (max-width: 560px) { .pill { flex-direction: column; align-items: stretch; padding: 12px; } .seg button, .key { min-height: 44px; } .lane { grid-template-columns: 64px minmax(0, 1fr) auto; row-gap: 8px; } .lane .meter { grid-column: 1 / -1; grid-row: 2; } .lane .st { grid-row: 1; grid-column: 3; } }
 @media (hover: none) { .seg button, .key { min-height: 44px; } }
+.device { width: min(100% - 32px, 480px); margin: 0 auto; padding-block: 72px 96px; }
+.device .h-lg { margin-bottom: 12px; } .device p { margin: 0 0 12px; color: var(--text-2); }
+.device .lede { margin-bottom: 24px; }
+.device .code-now { margin: 0 0 24px; font-size: 13px; color: var(--text-3); }
+.device .code-now code { display: block; margin-top: 8px; font-size: 30px; font-weight: 600; letter-spacing: .1em; color: var(--text); }
+.device .fact { margin: 0 0 6px; font-size: 13px; color: var(--text-3); } .device .fact code { color: var(--text-2); }
+.device form { display: grid; gap: 12px; margin: 24px 0 0; }
+.device .field { display: grid; gap: 8px; font-size: 13px; color: var(--text-2); }
+.device .input { height: 40px; padding: 0 12px; border: 1px solid var(--line-strong); border-radius: 4px; background: var(--surface-1); color: var(--text); font: 500 16px var(--mono); letter-spacing: .12em; text-transform: uppercase; }
+.device button { height: 40px; border: 1px solid var(--line-strong); border-radius: 4px; background: var(--surface-2); color: var(--text); font: 600 14px var(--sans); cursor: pointer; transition: background 120ms, border-color 120ms; }
+.device button:hover { border-color: var(--line-hover); background: var(--surface-3); }
+.device button.primary { border-color: var(--primary); background: var(--primary); color: var(--on-primary); }
+.device button.primary:hover { border-color: var(--primary-hover); background: var(--primary-hover); }
+.device .check { display: flex; align-items: flex-start; gap: 8px; font: 400 13px/1.5 var(--sans); color: var(--text-2); }
+.device .check input { margin: 3px 0 0; }
+.device code.result { display: inline-block; padding: 4px 8px; border: 1px solid var(--line); border-radius: 4px; font-size: 12px; color: var(--text-3); }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition-duration: .001ms !important; animation-duration: .001ms !important; } }
 `;
