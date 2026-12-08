@@ -109,12 +109,15 @@ function openWrapped(db: Binding): ReplyCache {
         db.exec("ROLLBACK");
         throw error;
       }
-      let failure: unknown;
+      let failure: Error | undefined;
       for (const op of ops) {
         try {
           dropOperation.run(op);
         } catch (error) {
-          failure ??= error;
+          failure ??=
+            error instanceof Error
+              ? error
+              : new Error("Reply cache invalidation failed");
         }
       }
       if (failure !== undefined) throw failure;
