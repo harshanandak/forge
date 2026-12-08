@@ -438,6 +438,15 @@ function v3Status(db: SqlDatabase, seal: () => Seal, verify: () => void) {
     : { initialized: false, restore: staged };
 }
 
+const PROVISION_SUMMARY_OMITS = new Set(["incarnation", "activationDigest"]);
+
+const provisionSummary = (image: V3Image) =>
+  Object.fromEntries(
+    Object.entries(viewV3(image)).filter(
+      ([key]) => !PROVISION_SUMMARY_OMITS.has(key),
+    ),
+  );
+
 interface ProjectNamespace {
   readonly idFromName: (
     name: string,
@@ -450,6 +459,7 @@ interface V3Selection {
 
 const V2_REFUSAL = "Cloud v3 projects cannot use v2 routes";
 const RESTORE_REFUSAL = "An admin restore is under way";
+const STOPPED_REFUSAL = "The restored project is stopped";
 const LOGIN_REFUSAL = "Login is not available for this project";
 const ADMIN_ROUTE =
   /^(devices|revoke|status|dump|export|restore|upgrade|provision)$/;
@@ -1009,12 +1019,15 @@ export class Project {
       ) {
         if (Object.keys(object(await bounded(request))).length !== 0)
           throw fail("INPUT_INVALID", "Expected an empty provision body");
-        if (this.#hasV3Root())
-          throw fail(
-            "INPUT_CONFLICT",
-            "Cloud v3 project is already provisioned",
-          );
         const db = writableStore(this.#storage);
+        if (this.#hasV3Root()) {
+          if (readV3Root(db, this.#seal()).activationDigest !== undefined)
+            throw fail("INPUT_CONFLICT", STOPPED_REFUSAL);
+          return Response.json({
+            ok: true,
+            value: provisionSummary(this.#image(db, this.#seal())),
+          });
+        }
         if (
           (await this.#v2Data(db)) ||
           hasV3Restore(db) ||
@@ -1031,7 +1044,10 @@ export class Project {
         this.#v3Root = true;
         this.#probe = undefined;
         await this.#armV3WriteMaintenance();
-        return Response.json({ ok: true, value: viewV3(this.#v3Image) });
+        return Response.json({
+          ok: true,
+          value: provisionSummary(this.#v3Image),
+        });
       }
       if (
         route === "restore" &&

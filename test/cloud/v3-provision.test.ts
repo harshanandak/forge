@@ -2,7 +2,13 @@ import { timingSafeEqual } from "node:crypto";
 import { expect, test } from "bun:test";
 import { Project } from "../../cloud/src/project.ts";
 import { createWorker } from "../../cloud/src/worker.ts";
-import { guardFixture, noWrites } from "./v3-project.fixture.ts";
+import {
+  guardFixture,
+  noWrites,
+  portableOf,
+  portableUpload,
+  probe,
+} from "./v3-project.fixture.ts";
 
 if (!("timingSafeEqual" in crypto.subtle))
   Object.defineProperty(crypto.subtle, "timingSafeEqual", {
@@ -87,21 +93,83 @@ test(
 );
 
 test(
-  "a provisioned project refuses a second provision and writes nothing",
+  "a second provision returns the same summary and writes nothing",
+  async () => {
+    const f = guardFixture(env);
+    using _db = f.db;
+    const first = await send(selectedProject(f), f, "provision", {});
+    expect(first.status).toBe(200);
+    const image = (first.body.value as Json).image as Json;
+    const effects = f.observeEffects();
+    const again = await send(selectedProject(f), f, "provision", {});
+    expect(again.status).toBe(200);
+    expect(again.body).toEqual(first.body);
+    expect((again.body.value as Json).image).toMatchObject({
+      head: image.head,
+      eventWatermark: image.eventWatermark,
+    });
+    expect(effects()).toEqual(noWrites);
+  },
+  timeout,
+);
+
+test(
+  "the provision summary carries no incarnation",
   async () => {
     const f = guardFixture(env);
     using _db = f.db;
     const project = selectedProject(f);
-    expect((await send(project, f, "provision", {})).status).toBe(200);
-    const effects = f.observeEffects();
+    const first = await send(project, f, "provision", {});
     const again = await send(project, f, "provision", {});
-    expect(again).toEqual({
+    const stored = JSON.parse(
+      f.db.query<{ body: string }, []>("SELECT body FROM cloud_v3_root").get()!
+        .body,
+    ) as { incarnation: string };
+    expect(typeof stored.incarnation).toBe("string");
+    for (const reply of [first, again]) {
+      expect(reply.status).toBe(200);
+      const value = reply.body.value as Json;
+      expect(value).not.toHaveProperty("incarnation");
+      expect(value).not.toHaveProperty("activationDigest");
+    }
+  },
+  timeout,
+);
+
+const checkpointed = async (f: Fixture) => {
+  expect((await f.send(probe, {})).status).toBe(200);
+  const checkpoint = async () => {
+    const reply = await f.send(`${probe}/checkpoint`, {});
+    expect(reply.status).toBe(200);
+    return (reply.body as { value: { more: boolean } }).value;
+  };
+  while ((await checkpoint()).more) continue;
+};
+
+const activated = async () => {
+  const source = guardFixture(env);
+  using _sourceDb = source.db;
+  await checkpointed(source);
+  const target = guardFixture(env);
+  const upload = portableUpload(target, portableOf(source));
+  for (const page of [0, 1, 2]) expect((await upload(page)).status).toBe(200);
+  return target;
+};
+
+test(
+  "an activated root refuses provision and writes nothing",
+  async () => {
+    const f = await activated();
+    using _db = f.db;
+    const effects = f.observeEffects();
+    const refused = await send(selectedProject(f), f, "provision", {});
+    expect(refused).toEqual({
       status: 409,
       body: {
         ok: false,
         error: {
           code: "INPUT_CONFLICT",
-          message: "Cloud v3 project is already provisioned",
+          message: "The restored project is stopped",
           retry: "never",
         },
       },
