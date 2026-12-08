@@ -42,17 +42,13 @@ import {
 } from "../../core/config/files.ts";
 import { ForgeFailure } from "../../contract/failure.ts";
 import {
+  errorCode,
   publishExclusive,
   removeDurable,
+  sameFile,
   syncParentDirectory,
 } from "./durable-io.ts";
 import { nodeProjectFiles } from "./project-files.ts";
-
-function errorCode(error: unknown): string | undefined {
-  return typeof error === "object" && error !== null && "code" in error
-    ? String(error.code)
-    : undefined;
-}
 
 function escape(path: string, why: string): Error {
   return new Error(`refusing "${path}": ${why}`);
@@ -224,10 +220,6 @@ function restoreAfterRemoveFailure(
     }
   }
   throw failure;
-}
-
-function sameFile(a: BigIntStats, b: BigIntStats): boolean {
-  return a.dev === b.dev && a.ino === b.ino;
 }
 
 function claimIntact(

@@ -10,9 +10,7 @@ import {
 import type { BigIntStats } from "node:fs";
 import { isAbsolute, join, relative, sep, win32 } from "node:path";
 import { fileLimitExceeded } from "../../core/config/files.ts";
-
-const same = (a: BigIntStats, b: BigIntStats): boolean =>
-  a.dev === b.dev && a.ino === b.ino;
+import { sameFile } from "./durable-io.ts";
 
 /** Bounded pathname mitigation, not directory-handle-relative, race-free access. */
 export function nodeProjectFiles(
@@ -73,9 +71,10 @@ export function nodeProjectFiles(
       try {
         const opened = fstatSync(fd, { bigint: true });
         if (
-          !same(opened, leaf) ||
+          !sameFile(opened, leaf) ||
           [...walked].some(
-            ([entry, info]) => !same(info, lstatSync(entry, { bigint: true })),
+            ([entry, info]) =>
+              !sameFile(info, lstatSync(entry, { bigint: true })),
           )
         )
           refuse("project root or file changed during open");
