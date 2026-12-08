@@ -555,8 +555,35 @@ function get(state: LeaseStateClient, id: string, given = id): StateRecord {
   if (!record) fail("NOT_FOUND", `Issue ${given} was not found`);
   return record;
 }
+function bind(services: unknown, config: unknown) {
+  const state = client(services);
+  return { state, ids: idsFor(state, config) };
+}
+function issueTarget(services: unknown, config: unknown, given: string) {
+  const bound = bind(services, config);
+  return { ...bound, id: bound.ids.stored(given) };
+}
+function existingIssue(services: unknown, config: unknown, given: string) {
+  const found = issueTarget(services, config, given);
+  get(found.state, found.id, given);
+  return found;
+}
+function issueView(
+  state: LeaseStateClient,
+  ids: Ids,
+  id: string,
+  given = id,
+): TrackerItem {
+  return item(state, get(state, id, given), ids);
+}
 const stamp = (state: LeaseStateClient): string =>
   new Date(state.now()).toISOString();
+const claimTtlMs = (seconds: number | undefined, config: unknown): number =>
+  (seconds ?? (config as WorkConfig | undefined)?.claimTtlSeconds ?? 3600) *
+  1000;
+function assertHeld(state: LeaseStateClient, subject: string): void {
+  state.putMany([], { subject: key(subject) });
+}
 function stored(record: Pick<StateRecord, "value">): Stored {
   return record.value as Stored;
 }
@@ -1962,10 +1989,8 @@ async function readPull(
 }
 async function tailNext(call: HandlerCall<TailInput>): Promise<TailAction> {
   const { input, services, config } = call;
-  const state = client(services),
-    ids = idsFor(state, config),
-    id = ids.stored(input.id);
-  const issue = item(state, get(state, id, input.id), ids);
+  const { state, ids, id } = issueTarget(services, config, input.id);
+  const issue = issueView(state, ids, id, input.id);
   const files = laneFiles(services);
   const bound = services as {
     process?: ProcessService;
@@ -3146,8 +3171,7 @@ async function guardedNext(
   id: string,
 ): Promise<TailAction> {
   const { input, services, config } = call;
-  const state = client(services),
-    ids = idsFor(state, config),
+  const { state, ids } = bind(services, config),
     shown = ids.shown(id),
     limits = limitsOf(config);
   if (!limits.enabled) {
@@ -3569,8 +3593,7 @@ function ownerRoute(
   actions: TailAction[],
 ): TailAction[] {
   const { services, config } = call;
-  const state = client(services),
-    ids = idsFor(state, config),
+  const { state, ids } = bind(services, config),
     channel = channelOf(services);
   const direct = () =>
     actions.map((action) =>
@@ -3760,8 +3783,8 @@ async function laneStep(
   call: HandlerCall<NextInput>,
   id: string,
 ): Promise<TailAction> {
-  const state = client(call.services),
-    shown = idsFor(state, call.config).shown(id);
+  const { state, ids } = bind(call.services, call.config),
+    shown = ids.shown(id);
   let row: AskRow | undefined;
   try {
     row = readAsk(state, id);
@@ -4046,9 +4069,7 @@ function ownerRequest(call: HandlerCall<TailRecordInput>): {
   recorded: true;
 } {
   const { input, services, config } = call;
-  const state = client(services),
-    ids = idsFor(state, config),
-    id = ids.stored(input.id!);
+  const { state, ids, id } = issueTarget(services, config, input.id!);
   const { request, scope, replaces } = input;
   if (
     !nonEmpty(request) ||
@@ -4161,8 +4182,7 @@ async function laneNext(
   call: HandlerCall<NextInput>,
 ): Promise<TailAction | { actions: TailAction[] }> {
   const { input, services, config } = call;
-  const state = client(services),
-    ids = idsFor(state, config);
+  const { state, ids } = bind(services, config);
   if (input.all === true) {
     if (input.id !== undefined || input.pr !== undefined || input.head)
       fail("INPUT_INVALID", "--all takes no id, pr or head");
@@ -4192,15 +4212,17 @@ async function laneNext(
   ]);
   return routed!;
 }
+function requireScope(input: StopInput): void {
+  if ((input.all === true) === (input.id !== undefined))
+    fail("INPUT_INVALID", "Give exactly one of a lane id or --all");
+}
 function laneStop(call: HandlerCall<StopInput>): {
   stopped: string;
   at: string;
 } {
   const { input, services, config } = call;
-  const state = client(services),
-    ids = idsFor(state, config);
-  if ((input.all === true) === (input.id !== undefined))
-    fail("INPUT_INVALID", "Give exactly one of a lane id or --all");
+  const { state, ids } = bind(services, config);
+  requireScope(input);
   const record = state.get(GLOBAL);
   refuseFrozenRecord(record);
   const at = stamp(state);
@@ -4397,8 +4419,7 @@ async function laneStatus(
   call: HandlerCall<Record<string, never>>,
 ): Promise<LaneStatus> {
   const { services, config } = call;
-  const state = client(services),
-    ids = idsFor(state, config),
+  const { state, ids } = bind(services, config),
     limits = limitsOf(config),
     lanes = await activeAttemptLanes(
       services,
@@ -4505,10 +4526,7 @@ function laneRecord(call: HandlerCall<TailRecordInput>):
   }
   if (input.id === undefined)
     return fail("INPUT_INVALID", "Give a lane id, or a reply with its source");
-  const state = client(services),
-    ids = idsFor(state, config),
-    id = ids.stored(input.id);
-  get(state, id, input.id);
+  const { state, ids, id } = existingIssue(services, config, input.id);
   if (input.replaces !== undefined && input.request === undefined)
     return fail("INPUT_INVALID", "replaces goes with a new request id");
   if (input.request !== undefined) {
@@ -4831,9 +4849,8 @@ const operations: Operations<WorkOperations> = {
   "lane.record": atomicRuntime(laneRecord, pinFreeze),
   "lane.evidence": laneEvidence,
   "lane.show": ({ input, services, config }) => {
-    const state = client(services),
-      ids = idsFor(state, config);
-    const issue = item(state, get(state, ids.stored(input.id), input.id), ids);
+    const { state, ids } = bind(services, config);
+    const issue = issueView(state, ids, ids.stored(input.id), input.id);
     const files = laneFiles(services),
       identity = ids.stored(issue.id);
     let lane = laneRegistry(files).lanes.find(
@@ -4891,10 +4908,8 @@ const operations: Operations<WorkOperations> = {
   },
   "lane.attempt": (call) => operations["lane.start"](call),
   "lane.start": async ({ input, services, config, signal, deadline }) => {
-    const state = client(services),
-      ids = idsFor(state, config);
-    const issueId = ids.stored(input.id);
-    const issue = item(state, get(state, issueId, input.id), ids);
+    const { state, ids, id: issueId } = issueTarget(services, config, input.id);
+    const issue = issueView(state, ids, issueId, input.id);
     if (issue.status === "closed")
       fail("INPUT_CONFLICT", `Issue ${issue.id} is closed`);
     let attemptState: LeaseStateClient | undefined;
@@ -4903,7 +4918,7 @@ const operations: Operations<WorkOperations> = {
       const record = state.get(`attempt:${issueId}:${input.attempt}`);
       if (!record) fail("NOT_FOUND", "No such attempt on this issue");
       attemptState ??= state.withOwnLease(key(record.key));
-      attemptState.putMany([], { subject: key(record.key) });
+      assertHeld(attemptState, record.key);
     };
     fence();
     const files = laneFiles(services);
@@ -5392,7 +5407,7 @@ const operations: Operations<WorkOperations> = {
           { area: "common", expected: saved.text },
         );
         return {
-          issue: item(state, get(state, id), ids).id,
+          issue: issueView(state, ids, id).id,
           removed: true,
           keptBranch: lane.branch,
         };
@@ -5471,7 +5486,7 @@ const operations: Operations<WorkOperations> = {
       );
       // Retaining every branch avoids guessing merge ancestry from stale local refs.
       return {
-        issue: item(state, get(state, id), ids).id,
+        issue: issueView(state, ids, id).id,
         removed: true,
         keptBranch: lane.branch,
       };
@@ -5908,7 +5923,7 @@ const operations: Operations<WorkOperations> = {
         !keepOpen &&
         current.status === "closed" &&
         matchesLanding();
-      if (!resumingLanding) state.putMany([], { subject: key(id) });
+      if (!resumingLanding) assertHeld(state, id);
       if (!dropped) {
         // A merge into another branch has not landed. Check before any write.
         const main = await laneMainBranch(config, () =>
@@ -6030,10 +6045,7 @@ const operations: Operations<WorkOperations> = {
         current.status === "closed" &&
         accepted !== undefined &&
         canonical(accepted.value) === canonical(landing);
-      if (!recovering) {
-        // An empty batch asserts the caller's holder and generation without recording a write.
-        state.putMany([], { subject: key(id) });
-      }
+      if (!recovering) assertHeld(state, id);
       const progressState = {
         ...progress,
         pr: input.pr,
@@ -6134,7 +6146,7 @@ const operations: Operations<WorkOperations> = {
         Object.assign(progressState, { commentId: written.key });
         save();
       }
-      if (dropped || keepOpen) state.putMany([], { subject: key(id) });
+      if (dropped || keepOpen) assertHeld(state, id);
       if (hasBranch && (await run(["rev-parse", ref])) !== head)
         refuse("INPUT_CONFLICT", "Lane head changed during close");
       let reason = "The lane directory is no longer a git worktree";
@@ -6252,8 +6264,7 @@ const operations: Operations<WorkOperations> = {
   },
 
   "issue.create": ({ input, services, config }) => {
-    const state = client(services);
-    const ids = idsFor(state, config);
+    const { state, ids } = bind(services, config);
     const declarations = normalizeFileDeclarations(input, ["expectedFiles"]);
     if (!declarations.ok) fail("INPUT_INVALID", declarations.message);
     checkKind(input.kind);
@@ -6284,15 +6295,13 @@ const operations: Operations<WorkOperations> = {
     return item(state, checked(state, written), ids);
   },
   "issue.show": ({ input, services, config }) => {
-    const state = client(services);
-    const ids = idsFor(state, config);
-    const id = ids.stored(input.id),
+    const { state, ids, id } = issueTarget(services, config, input.id),
       invited = invitations(state, id);
     const slots = state.get(`slots:${id}`)?.value as
       { count: number } | undefined;
     if (slots)
       return {
-        ...item(state, get(state, id, input.id), ids),
+        ...issueView(state, ids, id, input.id),
         mode: "competing",
         slots: slots.count,
         attempts: attempts(state, id).map((row) => attemptView(state, row)),
@@ -6306,19 +6315,18 @@ const operations: Operations<WorkOperations> = {
       };
     if (invited.length)
       return {
-        ...item(state, get(state, id, input.id), ids),
+        ...issueView(state, ids, id, input.id),
         mode: "collaborative",
         participants: invited.flatMap(
           (record) => live(state, record.key) ?? [],
         ),
       };
-    return item(state, get(state, ids.stored(input.id), input.id), ids);
+    return issueView(state, ids, id, input.id);
   },
   "issue.list": ({ input, services, config }) =>
     list(client(services), input, undefined, config as WorkConfig | undefined),
   "issue.tree": ({ input, services, config }) => {
-    const state = client(services);
-    const ids = idsFor(state, config);
+    const { state, ids } = bind(services, config);
     const records = state.list("issue:");
     const byId = new Map(records.map((record) => [stored(record).id, record]));
     const children = new Map<string, StateRecord[]>();
@@ -6402,8 +6410,7 @@ const operations: Operations<WorkOperations> = {
   "issue.stale": ({ input, services, config }) =>
     list(client(services), input, "stale", config as WorkConfig | undefined),
   "issue.update": ({ input, services, config }) => {
-    const state = client(services);
-    const ids = idsFor(state, config);
+    const { state, ids } = bind(services, config);
     return update(
       state,
       {
@@ -6418,12 +6425,10 @@ const operations: Operations<WorkOperations> = {
     );
   },
   "attempt.slots": ({ input, services, config }) => {
-    let state = client(services);
-    const ids = idsFor(state, config),
-      id = ids.stored(input.id);
-    get(state, id, input.id);
-    state = state.withOwnLease(key(id));
-    state.putMany([], { subject: key(id) });
+    const found = existingIssue(services, config, input.id),
+      { ids, id } = found;
+    const state = found.state.withOwnLease(key(id));
+    assertHeld(state, id);
     if (!Number.isInteger(input.count) || input.count < 1 || input.count > 16)
       fail("INPUT_INVALID", "Slot count must be an integer from 1 to 16");
     const slot = state.get(`slots:${id}`),
@@ -6445,9 +6450,7 @@ const operations: Operations<WorkOperations> = {
   },
   "attempt.reserve": ({ input, services, config }) => {
     services = withReadFence(services, input.id, config, ["selection"]);
-    const state = client(services),
-      ids = idsFor(state, config),
-      id = ids.stored(input.id);
+    const { state, id } = issueTarget(services, config, input.id);
     const issue = get(state, id, input.id),
       slot = state.get(`slots:${id}`);
     if (state.get(`selection:${id}`))
@@ -6565,14 +6568,13 @@ const operations: Operations<WorkOperations> = {
     return { id: ids.shown(id) };
   },
   "attempt.select": ({ input, services, config }) => {
-    let state = client(services);
-    const ids = idsFor(state, config),
-      id = ids.stored(input.id);
-    const issue = get(state, id, input.id),
-      slots = state.get(`slots:${id}`),
-      rows = attempts(state, id);
-    state = state.withOwnLease(key(id));
-    state.putMany([], { subject: key(id) });
+    const bound = issueTarget(services, config, input.id),
+      { ids, id } = bound;
+    const issue = get(bound.state, id, input.id),
+      slots = bound.state.get(`slots:${id}`),
+      rows = attempts(bound.state, id);
+    const state = bound.state.withOwnLease(key(id));
+    assertHeld(state, id);
     if (state.get(`selection:${id}`))
       fail("INPUT_CONFLICT", "Already selected");
     if (stored(issue).status !== "open")
@@ -6673,11 +6675,8 @@ const operations: Operations<WorkOperations> = {
     return { id: ids.shown(id) };
   },
   "issue.invite": ({ input, services, config }) => {
-    const state = client(services),
-      ids = idsFor(state, config),
-      id = ids.stored(input.id);
-    get(state, id, input.id);
-    state.putMany([], { subject: key(id) });
+    const { state, ids, id } = existingIssue(services, config, input.id);
+    assertHeld(state, id);
     const holder: LeaseHolder = {
       actor: state.holder().actor,
       session: {
@@ -6704,9 +6703,7 @@ const operations: Operations<WorkOperations> = {
     return { id: ids.shown(id) };
   },
   "issue.join": ({ input, services, config }) => {
-    const state = client(services),
-      ids = idsFor(state, config),
-      id = ids.stored(input.id);
+    const { state, ids, id } = issueTarget(services, config, input.id);
     const record = get(state, id, input.id),
       invited = invitations(state, id),
       caller = state.holder();
@@ -6740,10 +6737,7 @@ const operations: Operations<WorkOperations> = {
     return { ...grant(state, invitation.key, lease, ids), id: ids.shown(id) };
   },
   "issue.leave": ({ input, services, config }) => {
-    const state = client(services),
-      ids = idsFor(state, config),
-      id = ids.stored(input.id);
-    get(state, id, input.id);
+    const { state, ids, id } = existingIssue(services, config, input.id);
     const caller = state.holder();
     const invitation = invitations(state, id).find((row) =>
       matches((row.value as { holder: LeaseHolder }).holder, caller),
@@ -6756,9 +6750,7 @@ const operations: Operations<WorkOperations> = {
     return { id: ids.shown(id) };
   },
   "issue.claim": ({ input, services, config }) => {
-    const state = client(services);
-    const ids = idsFor(state, config);
-    const id = ids.stored(input.id);
+    const { state, ids, id } = issueTarget(services, config, input.id);
     const held = cleanupHeld(state, id);
     if (held) cleanupConflict(held);
     if (input.reopen !== undefined) {
@@ -6840,13 +6832,9 @@ const operations: Operations<WorkOperations> = {
           .withOwnLease(key(id))
           .putMany(entries, { subject: key(id), readSet });
       }
-      const ttl =
-        input.ttlSeconds ??
-        (config as WorkConfig | undefined)?.claimTtlSeconds ??
-        3600;
       const acquired =
         own ??
-        state.acquire(key(id), ttl * 1000, {
+        state.acquire(key(id), claimTtlMs(input.ttlSeconds, config), {
           readSet,
           entries,
           ...(reason === undefined ? {} : { metadata: { reason } }),
@@ -6884,12 +6872,8 @@ const operations: Operations<WorkOperations> = {
         expectRevision: graph.read(dependency)?.revision ?? 0,
       })),
     ];
-    const ttl =
-      input.ttlSeconds ??
-      (config as WorkConfig | undefined)?.claimTtlSeconds ??
-      3600;
     const acquire = () =>
-      state.acquire(key(id), ttl * 1000, {
+      state.acquire(key(id), claimTtlMs(input.ttlSeconds, config), {
         readSet,
         ...(reason === undefined ? {} : { metadata: { reason } }),
       });
@@ -6935,21 +6919,16 @@ const operations: Operations<WorkOperations> = {
     };
   },
   "issue.renew": ({ input, services, config }) => {
-    const state = client(services);
-    const ids = idsFor(state, config);
-    const id = ids.stored(input.id);
-    get(state, id, input.id);
-    const ttl =
-      input.ttlSeconds ??
-      (config as WorkConfig | undefined)?.claimTtlSeconds ??
-      3600;
-    return grant(state, id, state.renew(key(id), ttl * 1000), ids);
+    const { state, ids, id } = existingIssue(services, config, input.id);
+    return grant(
+      state,
+      id,
+      state.renew(key(id), claimTtlMs(input.ttlSeconds, config)),
+      ids,
+    );
   },
   "issue.release": ({ input, services, config }) => {
-    const state = client(services);
-    const ids = idsFor(state, config);
-    const id = ids.stored(input.id);
-    get(state, id, input.id);
+    const { state, ids, id } = existingIssue(services, config, input.id);
     const released = state.release(key(id));
     if (canonical(state.lease(key(id))) !== canonical(released))
       fail("INTERNAL", "Released lease did not match its readback");
@@ -6966,9 +6945,7 @@ const operations: Operations<WorkOperations> = {
       "slots",
       "selection",
     ]);
-    const state = client(services);
-    const ids = idsFor(state, config);
-    const id = ids.stored(input.id);
+    const { state, ids, id } = issueTarget(services, config, input.id);
     const record = get(state, id, input.id);
     const competition = ["slots", "selection"].map((prefix) => ({
       key: `${prefix}:${id}`,
@@ -6979,7 +6956,7 @@ const operations: Operations<WorkOperations> = {
       competition[0]!.expectRevision > 0 &&
       competition[1]!.expectRevision === 0
     ) {
-      state.putMany([], { subject: key(id) });
+      assertHeld(state, id);
       fail(
         "INPUT_CONFLICT",
         "Select an attempt before closing a competing issue",
@@ -7156,17 +7133,13 @@ const operations: Operations<WorkOperations> = {
     );
   },
   "issue.comment": ({ input, services, config }) => {
-    const state = client(services);
-    const ids = idsFor(state, config);
-    const id = ids.stored(input.id);
-    get(state, id, input.id);
+    const { state, ids, id } = existingIssue(services, config, input.id);
     const comment = { id, body: input.body };
     const written = appendNext(state, `comment:${id}:`, comment);
     return { id: ids.shown(id), commentId: written.key };
   },
   "issue.call": ({ input, services, config }) => {
-    const state = client(services);
-    const ids = idsFor(state, config);
+    const { state, ids } = bind(services, config);
     const { id, comments, used, stop, minutes } = callBudget(
       state,
       ids,
@@ -7219,10 +7192,7 @@ const operations: Operations<WorkOperations> = {
     };
   },
   "issue.checkpoint": ({ input, services, config }) => {
-    const state = client(services);
-    const ids = idsFor(state, config);
-    const id = ids.stored(input.id);
-    get(state, id, input.id);
+    const { state, ids, id } = existingIssue(services, config, input.id);
     const length = [...input.next].length;
     if (!length || length > 300)
       fail("INPUT_INVALID", "Checkpoint next must contain 1-300 characters");
@@ -7235,8 +7205,7 @@ const operations: Operations<WorkOperations> = {
     return { id: ids.shown(id), commentId: written.key };
   },
   "issue.resume": ({ input, services, config }) => {
-    const state = client(services);
-    const ids = idsFor(state, config);
+    const { state, ids } = bind(services, config);
     if (input.id === undefined) {
       const items: ResumeRow[] = [];
       for (const record of state.list("issue:")) {
@@ -7303,21 +7272,15 @@ const operations: Operations<WorkOperations> = {
     };
   },
   "issue.comments": ({ input, services, config }) => {
-    const state = client(services);
-    const id = idsFor(state, config).stored(input.id);
-    get(state, id, input.id);
+    const { state, id } = existingIssue(services, config, input.id);
     return { records: appended(state, `comment:${id}:`) };
   },
   "issue.events": ({ input, services, config }) => {
-    const state = client(services);
-    const id = idsFor(state, config).stored(input.id);
-    get(state, id, input.id);
+    const { state, id } = existingIssue(services, config, input.id);
     return { events: state.events(key(id)) };
   },
   "issue.dep": ({ input, services, config }) => {
-    const state = client(services);
-    const ids = idsFor(state, config);
-    const id = ids.stored(input.id);
+    const { state, ids, id } = issueTarget(services, config, input.id);
     const value = stored(get(state, id, input.id));
     const target = ids.stored(input.target);
     const dependsOn =
@@ -7334,25 +7297,20 @@ const operations: Operations<WorkOperations> = {
     );
   },
   "issue.link": ({ input, services, config }) => {
-    const state = client(services);
-    const id = idsFor(state, config).stored(input.id);
-    get(state, id, input.id);
+    const { state, id } = existingIssue(services, config, input.id);
     if (!/^https?:\/\/[^\s/]+(?:\/[^\s]*)?$/.test(input.url))
       fail("INPUT_INVALID", "Links require an http or https URL");
     return appendNext(state, `link:${id}:`, { ...input, id }, key(id));
   },
   "issue.links": ({ input, services, config }) => {
-    const state = client(services);
-    const id = idsFor(state, config).stored(input.id);
-    get(state, id, input.id);
+    const { state, id } = existingIssue(services, config, input.id);
     return { records: appended(state, `link:${id}:`) };
   },
   "issue.lint": ({ services, config }) => {
-    const state = client(services);
+    const { state, ids } = bind(services, config);
     const problems: string[] = [];
     const records = state.list("issue:");
     const graph = dependencyGraph(state, records);
-    const ids = idsFor(state, config);
     for (const record of records) {
       const value = stored(record);
       const id = ids.shown(value.id);
