@@ -9,21 +9,29 @@ import type {
   DeviceBrowserOptions,
   DeviceUpstream,
 } from "../../cloud/src/auth/device-browser.ts";
+import { createDeviceLogin } from "../../cloud/src/auth/device-login.ts";
+import {
+  importLoginKey,
+  loginStore,
+} from "../../cloud/src/auth/project-login.ts";
 import { Project } from "../../cloud/src/project.ts";
 import { failed } from "../../cloud/src/issue-commands.ts";
 import { createWorker } from "../../cloud/src/worker.ts";
 import { writableStore } from "../../cloud/src/store.ts";
-import { tokenParts } from "../../cloud/src/tokens.ts";
+import { approverOf, tokenParts } from "../../cloud/src/tokens.ts";
 import { type TokenFields, verifyToken } from "../../cloud/src/v3-seal.ts";
 import {
   authorizeV3Token,
   issueV3Token,
+  revokeV3TokensByApprover,
   TOKEN_READ,
   tokenInventory,
+  V3_MAX_TTL_MS,
 } from "../../cloud/src/v3-tokens.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import type { ForgeError } from "../../src/generated/types.ts";
 import { exitCode } from "../../src/surface/result.ts";
+import { testIdentityVerifier } from "../contract/lib/identity-verifier.ts";
 import contextSchema from "../../schemas/context.json" with { type: "json" };
 import {
   canonicalJson,
@@ -38,6 +46,7 @@ import {
   portableOf,
   portableUpload,
   probe,
+  recovered,
   type SealSetup,
   sqlMutation,
   trustedManifest,
@@ -78,6 +87,14 @@ interface Issued {
   id: string;
   token: string;
   parts: { id: string; hash: string };
+}
+interface LoginCredential {
+  format: string;
+  id: string;
+  token: string;
+  device: string;
+  session?: string;
+  expiresAt: string;
 }
 interface Answer {
   status: number;
@@ -181,6 +198,75 @@ async function issued(f: Base, extra: object = {}): Promise<Issued> {
 
 const approverA = "a".repeat(64);
 const approverB = "b".repeat(64);
+const LOGIN_KEY = Buffer.alloc(32, 7).toString("base64url");
+const loginEnv = {
+  ...env,
+  DEVICE_LOGIN_HMAC_KEY: LOGIN_KEY,
+  CLERK_ISSUER: "https://clerk.example",
+  FORGE_OWNER_SUBJECT: "user_Owner1",
+  CLERK_CLIENT_ID: "client",
+};
+const LOGIN_TABLES = new Set([
+  "domain_cloud_browser_attempts",
+  "domain_cloud_login",
+]);
+const loginTables = (f: Base) =>
+  f.db
+    .query<{ name: string }, []>(
+      "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('domain_cloud_login', 'domain_cloud_browser_attempts')",
+    )
+    .all();
+const ownerClaims = () => {
+  const now = Date.now();
+  return {
+    issuer: loginEnv.CLERK_ISSUER,
+    subject: loginEnv.FORGE_OWNER_SUBJECT,
+    audience: loginEnv.CLERK_CLIENT_ID,
+    expiresAt: now + HOUR,
+    authenticatedAt: now - 1_000,
+  };
+};
+const ownerApprover = () =>
+  approverOf({
+    issuer: loginEnv.CLERK_ISSUER,
+    subject: loginEnv.FORGE_OWNER_SUBJECT,
+  });
+async function approveLogin(f: Base, userCode: string) {
+  const engine = createDeviceLogin({
+    store: loginStore(store(f)),
+    userCodeKey: await importLoginKey(LOGIN_KEY),
+    now: () => Date.now(),
+    random: (length) => crypto.getRandomValues(new Uint8Array(length)),
+    issue: () => Promise.resolve("unused"),
+  });
+  const verified = await testIdentityVerifier(
+    new Map([["owner", ownerClaims()]]),
+  ).verify("owner", loginEnv.CLERK_CLIENT_ID, Date.now());
+  if (!verified.ok) throw new Error(verified.reason);
+  return engine.approve(userCode, verified.identity);
+}
+async function loginCredential(f: Base): Promise<LoginCredential> {
+  const started = await f.send(
+    "loginstart",
+    { device: "laptop", session: "run-1" },
+    { "CF-Connecting-IP": "203.0.113.1" },
+  );
+  expect(started.status).toBe(200);
+  const challenge = started.body as {
+    device_code: string;
+    user_code: string;
+    session?: string;
+  };
+  expect(challenge.session).toBe("run-1");
+  expect((await approveLogin(f, challenge.user_code)).ok).toBe(true);
+  const polled = await f.send("loginpoll", {
+    device_code: challenge.device_code,
+  });
+  expect(polled.status).toBe(200);
+  const body = polled.body as { ok?: boolean; credential?: string };
+  expect(body.ok).toBe(true);
+  return JSON.parse(body.credential!) as LoginCredential;
+}
 async function approved(
   f: Base,
   approver: string,
@@ -1058,21 +1144,283 @@ v3test(
   },
 );
 
-v3test("a valid v3 token opens no state route or login route", async (f) => {
+v3test("a valid v3 token opens no state route", async (f) => {
   const t = await issued(f);
   expect(check(f, t).device).toBe("laptop");
-  const headers = { authorization: `Bearer ${t.token}` };
   const effects = f.observeEffects();
-  const routes: [string, object | undefined, number, string][] = [
-    ["state/read", {}, 401, "AUTH_INVALID"],
-    ["loginstart", {}, 403, "AUTH_FORBIDDEN"],
-    ["loginpoll", {}, 403, "AUTH_FORBIDDEN"],
-  ];
-  for (const [route, input, status, code] of routes)
-    answers(await f.send(route, input, headers), status, code, 1);
+  answers(
+    await f.send("state/read", {}, { authorization: `Bearer ${t.token}` }),
+    401,
+    "AUTH_INVALID",
+    1,
+  );
   expect(effects()).toEqual(noWrites);
   expect(tokenRows(f)).toHaveLength(1);
 });
+
+test(
+  "owner-approved v3 login mints a seven-day token that authorizes a command",
+  async () => {
+    const f = guardFixture(loginEnv);
+    using _db = f.db;
+    await provision(f);
+    expect(
+      tableNames(f)
+        .filter((name) => LOGIN_TABLES.has(name))
+        .sort(),
+    ).toEqual([]);
+    const page = await f.fetch(new Request("https://fixture.example/device"));
+    expect(page.status).toBe(200);
+    const startedAt = Date.now();
+    const credential = await loginCredential(f);
+    const finishedAt = Date.now();
+    expect(
+      tableNames(f)
+        .filter((name) => LOGIN_TABLES.has(name))
+        .sort(),
+    ).toEqual([...LOGIN_TABLES].sort());
+    expect(credential).toMatchObject({
+      format: "forge/device-credential/1",
+      device: "laptop",
+      session: "run-1",
+    });
+    expect(credential.token).toMatch(/^fct_[0-9a-f]{16}\.[A-Za-z0-9_-]{43}$/);
+    const expiresAt = Date.parse(credential.expiresAt);
+    const mintedAt = expiresAt - V3_MAX_TTL_MS;
+    expect(mintedAt).toBeGreaterThanOrEqual(startedAt);
+    expect(mintedAt).toBeLessThanOrEqual(finishedAt);
+    expect(expiresAt).toBeGreaterThan(Date.now());
+    const approver = await ownerApprover();
+    const row = tokenRows(f).find(({ id }) => id === credential.id);
+    expect(row).toMatchObject({
+      session: "run-1",
+      expires_at: expiresAt,
+      revoked_at: null,
+      approver,
+    });
+    answers(
+      await f.send("command", create, {
+        authorization: `Bearer ${credential.token}`,
+      }),
+      200,
+    );
+  },
+  timeout,
+);
+
+test(
+  "v3 login without a session is refused and spends nothing",
+  async () => {
+    const f = guardFixture(loginEnv);
+    using _db = f.db;
+    await provision(f);
+    const effects = f.observeEffects();
+    const reply = await f.send(
+      "loginstart",
+      { device: "laptop" },
+      { "CF-Connecting-IP": "203.0.113.1" },
+    );
+    answers(reply, 400, "INPUT_INVALID", 6);
+    expect(effects()).toEqual(noWrites);
+    expect(
+      f.db
+        .query<{ name: string }, []>(
+          "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('domain_cloud_login', 'domain_cloud_browser_attempts')",
+        )
+        .all(),
+    ).toEqual([]);
+    expect(tableNames(f)).not.toContain("cloud_v3_tokens");
+  },
+  timeout,
+);
+
+test(
+  "v3 loginstart with a bad device creates no login tables",
+  async () => {
+    const f = guardFixture(loginEnv);
+    using _db = f.db;
+    await provision(f);
+    const effects = f.observeEffects();
+    answers(
+      await f.send(
+        "loginstart",
+        { device: "bad device!", session: "run-1" },
+        { "CF-Connecting-IP": "203.0.113.1" },
+      ),
+      400,
+      "INPUT_INVALID",
+    );
+    expect(effects()).toEqual(noWrites);
+    expect(loginTables(f)).toEqual([]);
+    expect(tableNames(f)).not.toContain("cloud_v3_tokens");
+  },
+  timeout,
+);
+
+test(
+  "v3 loginstart with a bad session creates no login tables",
+  async () => {
+    const f = guardFixture(loginEnv);
+    using _db = f.db;
+    await provision(f);
+    const effects = f.observeEffects();
+    answers(
+      await f.send(
+        "loginstart",
+        { device: "laptop", session: "no spaces allowed" },
+        { "CF-Connecting-IP": "203.0.113.1" },
+      ),
+      400,
+      "INPUT_INVALID",
+    );
+    expect(effects()).toEqual(noWrites);
+    expect(loginTables(f)).toEqual([]);
+    expect(tableNames(f)).not.toContain("cloud_v3_tokens");
+  },
+  timeout,
+);
+
+test(
+  "v3 loginstart without the login HMAC key creates no login tables",
+  async () => {
+    const f = guardFixture({
+      ...env,
+      CLERK_ISSUER: "https://clerk.example",
+      FORGE_OWNER_SUBJECT: "user_Owner1",
+      CLERK_CLIENT_ID: "client",
+    });
+    using _db = f.db;
+    await provision(f);
+    const effects = f.observeEffects();
+    answers(
+      await f.send(
+        "loginstart",
+        { device: "laptop", session: "run-1" },
+        { "CF-Connecting-IP": "203.0.113.1" },
+      ),
+      503,
+      "AUTH_CONFIG_UNAVAILABLE",
+    );
+    expect(effects()).toEqual(noWrites);
+    expect(loginTables(f)).toEqual([]);
+    expect(tableNames(f)).not.toContain("cloud_v3_tokens");
+  },
+  timeout,
+);
+
+test(
+  "v3 loginpoll with an invalid device_code creates no login tables",
+  async () => {
+    const f = guardFixture(loginEnv);
+    using _db = f.db;
+    await provision(f);
+    const effects = f.observeEffects();
+    expect(
+      await f.send(
+        "loginpoll",
+        { device_code: "A".repeat(43) },
+        { "CF-Connecting-IP": "203.0.113.1" },
+      ),
+    ).toEqual({
+      status: 400,
+      body: { ok: false, error: "invalid_grant" },
+    });
+    expect(effects()).toEqual(noWrites);
+    expect(loginTables(f)).toEqual([]);
+    expect(tableNames(f)).not.toContain("cloud_v3_tokens");
+  },
+  timeout,
+);
+
+test(
+  "v3 device approve without valid owner proof creates no login tables",
+  async () => {
+    const f = guardFixture(loginEnv);
+    using _db = f.db;
+    await provision(f);
+    const effects = f.observeEffects();
+    const refused = await f.fetch(
+      new Request("https://fixture.example/device/approve", {
+        method: "POST",
+        headers: {
+          Origin: "https://fixture.example",
+          "Content-Type": "application/x-www-form-urlencoded",
+        },
+        body: new URLSearchParams({ csrf: "not-a-proof" }).toString(),
+      }),
+    );
+    expect(refused.status).toBe(503);
+    expect(await refused.json()).toMatchObject({
+      ok: false,
+      error: { code: "AUTH_CONFIG_UNAVAILABLE" },
+    });
+    expect(effects()).toEqual(noWrites);
+    expect(loginTables(f)).toEqual([]);
+    expect(tableNames(f)).not.toContain("cloud_v3_tokens");
+  },
+  timeout,
+);
+
+test(
+  "a repeat v3 provision after a login recovers the existing root",
+  async () => {
+    const f = guardFixture(loginEnv);
+    using _db = f.db;
+    const first = await f.send(probe, {});
+    answers(first, 200);
+    await loginCredential(f);
+    const again = await f.send(probe, {});
+    answers(again, 200);
+    expect(again.body).toEqual(first.body);
+  },
+  timeout,
+);
+
+test(
+  "revoking a v3 login approver revokes the login-minted token",
+  async () => {
+    const f = guardFixture(loginEnv);
+    using _db = f.db;
+    await provision(f);
+    const credential = await loginCredential(f);
+    const approver = await ownerApprover();
+    expect(
+      revokeV3TokensByApprover(store(f), f.seal(), approver, Date.now(), () =>
+        recovered(store(f), f.seal()),
+      ),
+    ).toEqual([credential.id]);
+    const parts = await tokenParts(credential.token);
+    expect(checked(f, { ...credential, parts })).toBe("AUTH_REVOKED");
+  },
+  timeout,
+);
+
+test(
+  "with testV3 off a v3 root refuses login as before",
+  async () => {
+    const f = guardFixture(loginEnv);
+    using _db = f.db;
+    await provision(f);
+    f.restart(false);
+    const effects = f.observeEffects();
+    for (const input of [
+      { device: "laptop", session: "run-1" },
+      { device_code: "A".repeat(43) },
+    ]) {
+      const route = "device" in input ? "loginstart" : "loginpoll";
+      answers(
+        await f.send(route, input, { "CF-Connecting-IP": "203.0.113.1" }),
+        403,
+        "AUTH_FORBIDDEN",
+        1,
+      );
+    }
+    const page = await f.fetch(new Request("https://fixture.example/device"));
+    expect(page.status).toBe(403);
+    expect(effects()).toEqual(noWrites);
+  },
+  timeout,
+);
 
 test(
   "v2 devices and revoke with the selection on and no seal key are unchanged",

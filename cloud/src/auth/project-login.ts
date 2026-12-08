@@ -4,6 +4,7 @@
 import { ForgeFailure } from "../../../src/contract/failure.ts";
 import { isLoginSession } from "../../../src/contract/login-session.ts";
 import { storageFailure } from "../storage-failure.ts";
+import { TABLE_PROBE } from "../store.ts";
 import type { SqlDatabase } from "../../../src/ports/store.ts";
 import { approverOf, issueToken, revokeToken, sha256 } from "../tokens.ts";
 import { directoryClient, memberAllowed } from "./directory.ts";
@@ -33,6 +34,37 @@ export const LIMITS_MIGRATION = {
     `CREATE TABLE IF NOT EXISTS ${LIMITS} (bucket TEXT PRIMARY KEY, count INTEGER NOT NULL, reset_at INTEGER NOT NULL)`,
   ],
 };
+
+export interface LoginMint {
+  id: string;
+  token: string;
+  device: string;
+  expiresAt: string;
+  revoke: () => void;
+}
+export type LoginMinter = (input: {
+  device: string;
+  session: string | null;
+  approver: string;
+}) => Promise<LoginMint>;
+
+export function initializeLoginTables(db: SqlDatabase): void {
+  const found = new Set(
+    db
+      .all(
+        `SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('${LOGIN}', '${LIMITS}')`,
+      )
+      .map((row) => String(row.name)),
+  );
+  const missing: (typeof LOGIN_MIGRATION)[] = [];
+  if (!found.has(LOGIN)) missing.push(LOGIN_MIGRATION);
+  if (!found.has(LIMITS)) missing.push(LIMITS_MIGRATION);
+  if (missing.length === 0) return;
+  db.transaction(() => {
+    for (const migration of missing)
+      for (const statement of migration.statements) db.exec(statement);
+  });
+}
 
 // Public start budget: a fixed window, shared by the project and by each address.
 const WINDOW_MS = 60_000;
@@ -109,17 +141,22 @@ export function loginStore(db: SqlDatabase): ChallengeStore {
   return {
     conditionalUpdate: (operation) =>
       db.transaction(() => {
-        const row = db.get(`SELECT state FROM ${LOGIN} WHERE id=1`);
+        const present = db.get(TABLE_PROBE, [LOGIN]) !== undefined;
+        const row = present
+          ? db.get(`SELECT state FROM ${LOGIN} WHERE id=1`)
+          : undefined;
         const before = row === undefined ? EMPTY : String(row.state);
         const state = JSON.parse(before) as LoginState;
         const result = operation(state);
         // A refusal changes nothing, so it writes nothing.
         const after = JSON.stringify(state);
-        if (after !== before)
+        if (after !== before) {
+          if (!present) initializeLoginTables(db);
           db.run(
             `INSERT INTO ${LOGIN} (id, state) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET state=excluded.state`,
             [after],
           );
+        }
         return result;
       }),
   };
@@ -174,6 +211,7 @@ export function browserAttempt(
   now: number,
 ): boolean {
   return db.transaction(() => {
+    const present = db.get(TABLE_PROBE, [LIMITS]) !== undefined;
     const buckets: [string, number][] = [
       ["project", PROJECT_STARTS],
       [`address:${address}`, ADDRESS_STARTS],
@@ -181,18 +219,21 @@ export function browserAttempt(
         ? []
         : ([[`challenge:${challenge}`, ADDRESS_STARTS]] as [string, number][])),
     ];
-    const full = buckets.some(([bucket, cap]) => {
-      const row = db.get(
-        `SELECT count, reset_at FROM ${LIMITS} WHERE bucket=?`,
-        [bucket],
-      );
-      return (
-        row !== undefined &&
-        now < Number(row.reset_at) &&
-        Number(row.count) >= cap
-      );
-    });
+    const full =
+      present &&
+      buckets.some(([bucket, cap]) => {
+        const row = db.get(
+          `SELECT count, reset_at FROM ${LIMITS} WHERE bucket=?`,
+          [bucket],
+        );
+        return (
+          row !== undefined &&
+          now < Number(row.reset_at) &&
+          Number(row.count) >= cap
+        );
+      });
     if (full) return false;
+    if (!present) initializeLoginTables(db);
     db.run(`DELETE FROM ${LIMITS} WHERE reset_at<=?`, [now]);
     for (const [bucket] of buckets)
       db.run(
@@ -227,6 +268,29 @@ export async function loginRoute(
   input: Record<string, unknown>,
   address: string | null,
   project: string,
+  minter: LoginMinter = async ({ device, session, approver }) => {
+    const token = await issueToken(
+      db,
+      {
+        device,
+        session,
+        agent: null,
+        harness: null,
+        ttlMs: LOGIN_TTL_MS,
+        approver,
+      },
+      Date.now(),
+    );
+    return {
+      id: String(token.id),
+      token: String(token.token),
+      device: String(token.device),
+      expiresAt: String(token.expiresAt),
+      revoke: () => {
+        revokeToken(db, String(token.id), Date.now());
+      },
+    };
+  },
 ): Promise<Response> {
   if (
     env.FORGE_CLOUD_PROJECT === undefined ||
@@ -272,28 +336,21 @@ export async function loginRoute(
         (member && !(await memberAllowed(directory, project, identity)))
       )
         throw new Error("Identity may not approve devices");
-      const token = await issueToken(
-        db,
-        {
-          device: device.label,
-          session: device.session ?? null,
-          agent: null,
-          harness: null,
-          ttlMs: LOGIN_TTL_MS,
-          approver: await approverOf(identity),
-        },
-        now,
-      );
+      const minted = await minter({
+        device: device.label,
+        session: device.session ?? null,
+        approver: await approverOf(identity),
+      });
       if (member && !(await memberAllowed(directory, project, identity))) {
-        revokeToken(db, String(token.id), Date.now());
+        minted.revoke();
         throw new Error("Identity may not approve devices");
       }
       return JSON.stringify({
         format: "forge/device-credential/1",
-        id: token.id,
-        token: token.token,
-        device: token.device,
-        expiresAt: token.expiresAt,
+        id: minted.id,
+        token: minted.token,
+        device: minted.device,
+        expiresAt: minted.expiresAt,
         ...(device.session === undefined ? {} : { session: device.session }),
       });
     },

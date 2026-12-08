@@ -127,7 +127,7 @@ const schema = {
 const tables = Object.keys(schema);
 const oldCommits = `SELECT 1 FROM (SELECT count(*) AS n, sum(name='mac') AS m FROM pragma_table_info('${COMMITS}')) WHERE n>0 AND m=0`;
 const legacyTables =
-  "SELECT 1 FROM sqlite_schema WHERE type='table' AND (name GLOB 'state_*' OR name GLOB 'domain_cloud_*') LIMIT 1";
+  "SELECT 1 FROM sqlite_schema WHERE type='table' AND (name GLOB 'state_*' OR (name GLOB 'domain_cloud_*' AND name NOT IN ('domain_cloud_login', 'domain_cloud_browser_attempts'))) LIMIT 1";
 
 const hasTable = (db: SqlDatabase, name: string): boolean =>
   db.get(TABLE_PROBE, [name]) !== undefined;

@@ -66,6 +66,7 @@ import {
   LOGIN_MIGRATION,
   loginRoute,
   type LoginEnv,
+  type LoginMinter,
 } from "./auth/project-login.ts";
 import {
   commandProject,
@@ -136,6 +137,7 @@ import {
   issueV3Token,
   revokeV3Token,
   revokeV3TokensByApprover,
+  V3_MAX_TTL_MS,
   TOKEN_INVENTORY_READS,
   tokenInventoryReadOnly,
 } from "./v3-tokens.ts";
@@ -548,6 +550,41 @@ export class Project {
     return this.#open();
   }
 
+  #v3LoginMinter(db: SqlDatabase, seal: Seal): LoginMinter {
+    return async ({ device, session, approver }) => {
+      const token = await issueV3Token(
+        db,
+        seal,
+        {
+          device,
+          session,
+          agent: null,
+          harness: null,
+          ttlMs: V3_MAX_TTL_MS,
+        },
+        Date.now(),
+        approver,
+      );
+      return {
+        id: String(token.id),
+        token: String(token.token),
+        device: String(token.device),
+        expiresAt: String(token.expiresAt),
+        revoke: () => {
+          revokeV3Token(
+            db,
+            seal,
+            String(token.id),
+            Date.now(),
+            () => this.#image(db, seal),
+            (goneDevice, goneSession) =>
+              this.#presence.drop(goneDevice, goneSession),
+          );
+        },
+      };
+    };
+  }
+
   #hasTokenApprover(): boolean {
     return this.#storage.sql.exec(TOKEN_APPROVER_PROBE).toArray().length === 1;
   }
@@ -917,14 +954,17 @@ export class Project {
       }
       // Login is public: the capability is the device code, and nothing here approves or mints for a caller.
       if (isLoginRoute(request)) {
-        if (!(await this.#isProvisioned()))
+        const v3 = this.#testV3 && this.#hasV3Root();
+        if (!v3 && !(await this.#isProvisioned()))
           throw fail(
             "AUTH_FORBIDDEN",
             "Login is not available for this project",
           );
         const input = object(await bounded(request));
-        const db = this.#public(LOGIN).db;
-        if (!this.#hasTokenApprover())
+        if (v3 && route === "loginstart" && input.session === undefined)
+          throw fail("INPUT_INVALID", "session is required");
+        const db = v3 ? writableStore(this.#storage) : this.#public(LOGIN).db;
+        if (!v3 && !this.#hasTokenApprover())
           throw fail("UNAVAILABLE", "Project maintenance is required");
         return await loginRoute(
           db,
@@ -933,6 +973,7 @@ export class Project {
           input,
           request.headers.get("CF-Connecting-IP"),
           url.pathname.split("/")[2] ?? "",
+          v3 ? this.#v3LoginMinter(db, this.#seal()) : undefined,
         );
       }
       // The owner's browser pages: public, and every decision still needs the Clerk proof of the exact owner.
@@ -940,16 +981,19 @@ export class Project {
         !hasUnsupportedCallbackState(url) &&
         (isDeviceRoute(request) || isDeviceCallback(request))
       ) {
-        if (!(await this.#isProvisioned()))
+        const v3 = this.#testV3 && this.#hasV3Root();
+        if (!v3 && !(await this.#isProvisioned()))
           throw fail(
             "AUTH_FORBIDDEN",
             "Login is not available for this project",
           );
+        const db = v3
+          ? writableStore(this.#storage)
+          : request.method === "GET" && url.pathname === "/device"
+            ? this.#open().db
+            : this.#public(LOGIN, LIMITS).db;
         return await deviceRoute(
-          (request.method === "GET" && url.pathname === "/device"
-            ? this.#open()
-            : this.#public(LOGIN, LIMITS)
-          ).db,
+          db,
           this.#env,
           request,
           typeof this.#env.FORGE_CLOUD_PROJECT === "string"
