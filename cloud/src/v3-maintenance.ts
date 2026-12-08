@@ -217,11 +217,11 @@ const retentionDuty: Duty = {
   },
   run: async ({ db, seal, now }) => ({
     more: false,
-    purged: {
+    purged: db.transaction(() => ({
       tokens: purgeExpiredTokens(db, seal, now).purged,
       approvals: purgeExpiredApprovals(db, seal, now).purged,
       browser: purgeExpiredBrowserRows(db, seal, now).purged,
-    },
+    })),
   }),
 };
 

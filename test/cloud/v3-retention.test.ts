@@ -342,6 +342,38 @@ test("a tampered token row fails the duty, records backoff and deletes nothing",
   }
 });
 
+test("a tampered approval row rolls back the token purge, records backoff and deletes nothing", async () => {
+  const f = guardFixture(env);
+  try {
+    setSystemTime(T0);
+    await provision(f);
+    await issue(f, "laptop", HOUR);
+    plantApproval(f, T0);
+    const purgeAt = T0 + HOUR + RETENTION;
+    const alarm = controlAlarm(f);
+    setSystemTime(purgeAt + 1_000);
+    const tokensBefore = tokenRows(f);
+    const approvalsBefore = approvalRows(f);
+    expect(tokensBefore).toHaveLength(1);
+    expect(approvalsBefore).toHaveLength(1);
+    f.db.run("UPDATE cloud_v3_approvals SET mac = replace(mac, '.', '-')");
+    alarm.fire();
+    await f.alarm();
+    expect(tokenRows(f)).toEqual(tokensBefore);
+    expect(approvalRows(f)).toEqual(approvalsBefore);
+    const until = purgeAt + 1_000 + BACKOFF_BASE_MS;
+    expect(stateOf(f).retention).toEqual({ attempts: 1, until });
+    expect(alarm.get()).toBe(until);
+    expect(retentionOf()).toEqual({
+      ran: true,
+      code: "UNAVAILABLE",
+      attempts: 1,
+    });
+  } finally {
+    f.db.close();
+  }
+});
+
 test("the issue path and the duty purge the same expired rows and keep the same survivors", async () => {
   const dutyPath = guardFixture(env);
   const issuePath = guardFixture(env);
