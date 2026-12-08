@@ -86,6 +86,8 @@ interface AdminReply {
   };
 }
 
+type HeaderCheck = (headers: Record<string, string>) => Record<string, string>;
+const unchangedHeaders: HeaderCheck = (headers) => headers;
 // Admin calls name the token they use. Device calls use the project's own device token unless the
 // caller passes an `authorization` header ("" sends none).
 async function admin(
@@ -93,13 +95,14 @@ async function admin(
   route: "devices" | "revoke",
   payload: object,
   token = adminToken,
+  checkHeaders: HeaderCheck = unchangedHeaders,
 ): Promise<AdminReply> {
   const response = await fetch(`${base}/p/${project}/${route}`, {
     method: "POST",
-    headers: {
+    headers: checkHeaders({
       "content-type": "application/json",
       ...(token === "" ? {} : { authorization: `Bearer ${token}` }),
-    },
+    }),
     body: JSON.stringify(payload),
     signal: AbortSignal.timeout(20_000),
   });
@@ -113,23 +116,33 @@ async function issue(
   device: string,
   ttlMs = 3_600_000,
   bound: boolean | string = true,
+  checkHeaders: HeaderCheck = unchangedHeaders,
 ): Promise<Device> {
-  const reply = await admin(project, "devices", {
-    device,
-    ...(bound
-      ? { session: typeof bound === "string" ? bound : `session-${device}` }
-      : {}),
-    agent: `agent-${device}`,
-    harness: "conformance",
-    ttlMs,
-  });
+  const reply = await admin(
+    project,
+    "devices",
+    {
+      device,
+      ...(bound
+        ? { session: typeof bound === "string" ? bound : `session-${device}` }
+        : {}),
+      agent: `agent-${device}`,
+      harness: "conformance",
+      ttlMs,
+    },
+    adminToken,
+    checkHeaders,
+  );
   assert.equal(reply.status, 200, JSON.stringify(reply.body));
   return reply.body.value!;
 }
 // Admin read: whether the project has a database yet. It never creates one.
-async function initialized(project: string): Promise<boolean> {
+async function initialized(
+  project: string,
+  checkHeaders: HeaderCheck = unchangedHeaders,
+): Promise<boolean> {
   const response = await fetch(`${base}/p/${project}/status`, {
-    headers: { authorization: `Bearer ${adminToken}` },
+    headers: checkHeaders({ authorization: `Bearer ${adminToken}` }),
     signal: AbortSignal.timeout(20_000),
   });
   const body = (await response.json()) as {
@@ -939,14 +952,15 @@ async function typedCall(
   call: Call,
   headers: Record<string, string> = {},
   project = typedProject,
+  checkHeaders: HeaderCheck = unchangedHeaders,
 ): Promise<TypedReply> {
   const response = await fetch(`${base}/p/${project}/command`, {
     method: "POST",
-    headers: {
+    headers: checkHeaders({
       "content-type": "application/json",
       authorization: `Bearer ${who.device.token}`,
       ...headers,
-    },
+    }),
     body: JSON.stringify(call),
     signal: AbortSignal.timeout(20_000),
   });
@@ -1683,7 +1697,7 @@ if (phase === "journey-v3" || phase === "journey-v3-restart") {
     "the export row fills the transcript page with its large bodies, so admission refuses ordinary writes after about fifty further commits and a 256-row tail cannot accumulate in this project under wrangler dev";
   const exportWaitMs = 120_000;
   interface JourneyExport {
-    readonly manifest: { readonly format: string };
+    readonly manifest: { readonly format: string; readonly head: number };
     readonly pin: string;
     readonly pages: readonly { readonly id: string; readonly body: string }[];
   }
@@ -1705,15 +1719,21 @@ if (phase === "journey-v3" || phase === "journey-v3-restart") {
     readonly first: Item;
     readonly second: Item;
   }
-  const noV3Selector = (
+  const noJourneySelectors = (
     headers: Record<string, string>,
   ): Record<string, string> => {
-    for (const name of Object.keys(headers))
+    for (const name of Object.keys(headers)) {
       assert.notEqual(
         name.toLowerCase(),
         "x-conformance-v3",
         "journey requests never carry the v3 selector header",
       );
+      assert.notEqual(
+        name.toLowerCase(),
+        "x-conformance-project",
+        "journey requests never carry the project selector header",
+      );
+    }
     return headers;
   };
   const journeyAdmin = async (
@@ -1723,10 +1743,12 @@ if (phase === "journey-v3" || phase === "journey-v3-restart") {
     body?: string,
     extra: Record<string, string> = {},
   ): Promise<{ status: number; body: AdminBody }> => {
-    noV3Selector(extra);
     const response = await fetch(`${base}/p/${project}/${route}`, {
       method,
-      headers: { authorization: `Bearer ${adminToken}`, ...extra },
+      headers: noJourneySelectors({
+        authorization: `Bearer ${adminToken}`,
+        ...extra,
+      }),
       ...(body === undefined ? {} : { body }),
       signal: AbortSignal.timeout(60_000),
     });
@@ -1754,7 +1776,7 @@ if (phase === "journey-v3" || phase === "journey-v3-restart") {
     call: Call,
     headers: Record<string, string> = {},
   ): Promise<TypedReply> =>
-    typedCall(who, call, noV3Selector(headers), journeyProject);
+    typedCall(who, call, headers, journeyProject, noJourneySelectors);
   const journeyRead = async <T>(
     who: Caller,
     op: string,
@@ -1779,14 +1801,13 @@ if (phase === "journey-v3" || phase === "journey-v3-restart") {
     call: Call,
     headers: Record<string, string>,
   ): Promise<{ status: number; text: string }> => {
-    noV3Selector(headers);
     const response = await fetch(`${base}/p/${journeyProject}/command`, {
       method: "POST",
-      headers: {
+      headers: noJourneySelectors({
         "content-type": "application/json",
         authorization: `Bearer ${who.device.token}`,
         ...headers,
-      },
+      }),
       body: JSON.stringify(call),
       signal: AbortSignal.timeout(60_000),
     });
@@ -1824,12 +1845,14 @@ if (phase === "journey-v3" || phase === "journey-v3-restart") {
           "journey-a",
           undefined,
           "s1",
+          noJourneySelectors,
         );
         const deviceB = await issue(
           journeyProject,
           "journey-b",
           undefined,
           "s2",
+          noJourneySelectors,
         );
         assert.equal(deviceA.session, "s1", JSON.stringify(deviceA));
         assert.equal(deviceB.session, "s2", JSON.stringify(deviceB));
@@ -1975,7 +1998,7 @@ if (phase === "journey-v3" || phase === "journey-v3-restart") {
       60_000,
     );
     await journey(
-      "journey-v3 4: a pr close on a production v3 project answers CLOSE_DELIVERY_INVALID",
+      "journey-v3 4: a pr close answers INPUT_INVALID receipt.delivery_mismatch with the CLOSE_DELIVERY_INVALID message",
       async () => {
         const callerA = a!;
         const callerB = b!;
@@ -2116,18 +2139,26 @@ if (phase === "journey-v3" || phase === "journey-v3-restart") {
           );
         }
         let exported: JourneyExport | undefined;
+        let lastExport: { status: number; body: AdminBody } | undefined;
         const until = Date.now() + exportWaitMs;
         while (exported === undefined && Date.now() < until) {
           const reply = await journeyAdmin(journeyProject, "POST", "export");
+          lastExport = reply;
           if (reply.status === 200)
             exported = okValue<JourneyExport>(reply, "journey export");
           else await sleep(1_000);
         }
-        assert.ok(exported, "export completed a checkpoint within the wait");
+        assert.ok(
+          exported,
+          `export completed a checkpoint within the wait; last reply ${lastExport?.status ?? "none"}: ${JSON.stringify(lastExport?.body)}`,
+        );
         assert.equal(exported.manifest.format, "forge-cloud-portable/4");
         assert.equal(exported.pages.length, 3);
         assert.equal(typeof exported.pin, "string");
-        assert.equal(await initialized(journeyRestoreProject), false);
+        assert.equal(
+          await initialized(journeyRestoreProject, noJourneySelectors),
+          false,
+        );
         for (const [index, page] of exported.pages.entries()) {
           const body = canonicalJson({
             page: index,
@@ -2152,6 +2183,11 @@ if (phase === "journey-v3" || phase === "journey-v3-restart") {
         assert.equal(target.selected, true, JSON.stringify(target));
         assert.equal(target.initialized, true, JSON.stringify(target));
         assert.equal(target.v3?.activated, true, JSON.stringify(target));
+        assert.equal(
+          target.v3?.coveredHead,
+          exported.manifest.head,
+          JSON.stringify(target),
+        );
         assert.equal(target.restore?.pin, exported.pin, JSON.stringify(target));
       },
       180_000,
@@ -2172,10 +2208,30 @@ if (phase === "journey-v3" || phase === "journey-v3-restart") {
         });
         assert.equal(dropped.status, 500, dropped.text.slice(0, 200));
         assert.equal(dropped.text, "");
+        const committed = await journeyRead<{ items: readonly Item[] }>(
+          callerA,
+          "issue.list",
+          {},
+        );
+        const added = committed.items.filter(
+          (item) => !idsBefore.includes(item.id),
+        );
+        assert.equal(
+          added.length,
+          1,
+          `dropped reply committed one new issue: ${JSON.stringify(added)}`,
+        );
+        assert.equal(added[0]?.title, "Journey dropped reply");
+        const committedId = added[0]!.id;
         const stored = typedOk<Item>(await journeyCall(callerA, call));
+        assert.equal(stored.id, committedId);
         assert.equal(stored.title, "Journey dropped reply");
         const idsAfter = await journeyIds(callerA, "issue.list");
-        assert.equal(idsAfter.filter((id) => id === stored.id).length, 1);
+        assert.equal(idsAfter.filter((id) => id === committedId).length, 1);
+        assert.deepEqual(
+          idsAfter.filter((id) => !idsBefore.includes(id)),
+          [committedId],
+        );
         assert.equal(idsAfter.length, idsBefore.length + 1);
         assert.deepEqual(await journeyShow(callerA, stored.id), stored);
       },
@@ -2190,10 +2246,14 @@ if (phase === "journey-v3" || phase === "journey-v3-restart") {
         const reply = await journeyCall(callerA, {
           requestId: "journey-overflow-1",
           op: "issue.create",
-          input: { title: "Journey overflow", body: "€".repeat(65_536) },
+          input: { title: "Journey overflow", body: "x".repeat(300_000) },
           context: asProject(callerA),
         });
         typedFail(reply, 503, "STORAGE_LIMIT_EXCEEDED");
+        assert.equal(
+          reply.body.error?.message,
+          "This write is too large to keep in the project's history",
+        );
         assert.equal(await coveredHeadOf(journeyProject), headBefore);
         assert.deepEqual(await journeyIds(callerA, "issue.list"), idsBefore);
       },
