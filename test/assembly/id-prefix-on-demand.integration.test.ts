@@ -1,5 +1,5 @@
 // [integration] Real Git origin queries and isolated project/device stores.
-import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
+import { afterAll, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
   cpSync,
@@ -21,6 +21,7 @@ import type { ProcessResult } from "../../src/ports/process.ts";
 import { result as processResult } from "../adapters/process/fake-process.ts";
 import { runCli } from "../../src/surface/cli.ts";
 import { done, stageBlock } from "../blocks/memory/lib.ts";
+import { copySeededRoot } from "../seed-copy.ts";
 
 setDefaultTimeout(30_000);
 
@@ -59,64 +60,51 @@ interface OriginLookup {
   diagnostics?: ProcessResult["diagnostics"];
 }
 
-async function fixture(workEnabled: boolean, idPrefix?: string) {
-  const folder = mkdtempSync(join(tmpdir(), "forge-prefix-on-demand-"));
-  const root = join(folder, "project");
-  mkdirSync(join(root, ".forge"), { recursive: true });
-  const trace = join(folder, "git-trace.jsonl");
-  writeFileSync(trace, "");
-  const originLookups: OriginLookup[] = [];
-  const originArgs = ["config", "--get", "remote.origin.url"];
-  const isOrigin = (args: readonly string[]) =>
-    JSON.stringify(args) === JSON.stringify(originArgs);
-  function traceEvents(): TraceEvent[] {
-    return readFileSync(trace, "utf8")
-      .split(/\r?\n/)
-      .filter(Boolean)
-      .map((line) => JSON.parse(line) as TraceEvent);
-  }
-  const diagnostics = () => JSON.stringify({ originLookups });
+function gitEnvironment(folder: string): Record<string, string> {
   const env: Record<string, string> = {};
   for (const name of ["PATH", "Path", "PATHEXT", "SystemRoot", "TEMP", "TMP"])
     if (process.env[name] !== undefined) env[name] = process.env[name]!;
   env.GIT_CONFIG_NOSYSTEM = "1";
   env.GIT_CONFIG_GLOBAL = join(folder, "gitconfig");
   writeFileSync(env.GIT_CONFIG_GLOBAL, "");
-  function git(...args: string[]) {
-    const result = spawnSync("git", args, {
-      cwd: root,
-      env,
-      encoding: "utf8",
-      windowsHide: true,
-      timeout: 10_000,
-    });
-    if (result.error || result.status !== 0)
-      throw new Error(result.error?.message ?? result.stderr);
-  }
-  git("init", "--quiet");
-  git("remote", "add", "origin", "https://example.invalid/team/Alpha.git");
-  writeFileSync(
-    join(root, ".forge/config.yaml"),
-    JSON.stringify({
-      schemaVersion: "forge.config/1",
-      blocks: {
-        memory: { source: { builtin: "forge/memory" } },
-        ...(workEnabled
-          ? {
-              work: {
-                source: { builtin: "forge/work" },
-                ...(idPrefix === undefined ? {} : { config: { idPrefix } }),
-              },
-            }
-          : {}),
-      },
-    }),
-  );
-  const stages = new Map<string, string>();
-  const builtins = join(folder, "builtins");
-  const memory = fileURLToPath(firstPartyBlocks["forge/memory"]!);
-  stages.set(memory, stageBlock("memory", builtins));
-  if (workEnabled) {
+  return env;
+}
+
+function runGit(
+  root: string,
+  env: Record<string, string>,
+  args: readonly string[],
+): void {
+  const result = spawnSync("git", args, {
+    cwd: root,
+    env,
+    encoding: "utf8",
+    windowsHide: true,
+    timeout: 10_000,
+  });
+  if (result.error || result.status !== 0)
+    throw new Error(result.error?.message ?? result.stderr);
+}
+
+let baselineDir: string | undefined;
+let baselineBuild: Promise<string> | undefined;
+
+async function buildBaseline(): Promise<string> {
+  const base = mkdtempSync(join(tmpdir(), "forge-prefix-baseline-"));
+  baselineDir = base;
+  try {
+    const root = join(base, "project");
+    mkdirSync(root);
+    const env = gitEnvironment(base);
+    runGit(root, env, ["init", "--quiet"]);
+    runGit(root, env, [
+      "remote",
+      "add",
+      "origin",
+      "https://example.invalid/team/Alpha.git",
+    ]);
+    const builtins = join(base, "builtins");
+    stageBlock("memory", builtins);
     const source = fileURLToPath(firstPartyBlocks["forge/work"]!);
     const target = join(builtins, "work");
     cpSync(source, target, {
@@ -132,7 +120,92 @@ async function fixture(workEnabled: boolean, idPrefix?: string) {
         join(source, "record-primitives.ts"),
       ),
     );
-    stages.set(source, target);
+    return base;
+  } catch (error) {
+    rmSync(base, { recursive: true, force: true });
+    baselineDir = undefined;
+    throw error;
+  }
+}
+
+function baseline(): Promise<string> {
+  if (baselineBuild === undefined) {
+    const building = buildBaseline();
+    baselineBuild = building;
+    return building.catch((error: unknown) => {
+      if (baselineBuild === building) baselineBuild = undefined;
+      throw error;
+    });
+  }
+  return baselineBuild;
+}
+
+afterAll(() => {
+  if (baselineDir !== undefined)
+    rmSync(baselineDir, { recursive: true, force: true });
+});
+
+async function fixture(workEnabled: boolean, idPrefix?: string) {
+  const base = await baseline();
+  const folder = mkdtempSync(join(tmpdir(), "forge-prefix-on-demand-"));
+  const root = join(folder, "project");
+  const trace = join(folder, "git-trace.jsonl");
+  const stages = new Map<string, string>();
+  let env: Record<string, string>;
+  try {
+    mkdirSync(root);
+    copySeededRoot(join(base, "project"), root);
+    mkdirSync(join(root, ".forge"), { recursive: true });
+    writeFileSync(trace, "");
+    env = gitEnvironment(folder);
+    writeFileSync(
+      join(root, ".forge/config.yaml"),
+      JSON.stringify({
+        schemaVersion: "forge.config/1",
+        blocks: {
+          memory: { source: { builtin: "forge/memory" } },
+          ...(workEnabled
+            ? {
+                work: {
+                  source: { builtin: "forge/work" },
+                  ...(idPrefix === undefined ? {} : { config: { idPrefix } }),
+                },
+              }
+            : {}),
+        },
+      }),
+    );
+    const builtins = join(folder, "builtins");
+    for (const name of workEnabled ? ["memory", "work"] : ["memory"])
+      cpSync(join(base, "builtins", name), join(builtins, name), {
+        recursive: true,
+      });
+    stages.set(
+      fileURLToPath(firstPartyBlocks["forge/memory"]!),
+      join(builtins, "memory"),
+    );
+    if (workEnabled)
+      stages.set(
+        fileURLToPath(firstPartyBlocks["forge/work"]!),
+        join(builtins, "work"),
+      );
+  } catch (error) {
+    rmSync(folder, { recursive: true, force: true });
+    throw error;
+  }
+  const originLookups: OriginLookup[] = [];
+  const originArgs = ["config", "--get", "remote.origin.url"];
+  const isOrigin = (args: readonly string[]) =>
+    JSON.stringify(args) === JSON.stringify(originArgs);
+  function traceEvents(): TraceEvent[] {
+    return readFileSync(trace, "utf8")
+      .split(/\r?\n/)
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as TraceEvent);
+  }
+  const diagnostics = () => JSON.stringify({ originLookups });
+  function git(...args: string[]) {
+    runGit(root, env, args);
   }
   const open = blockCapture.open.bind(blockCapture);
   const capture = spyOn(blockCapture, "open").mockImplementation((path) =>

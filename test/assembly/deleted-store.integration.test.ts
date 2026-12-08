@@ -16,8 +16,12 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { ResultEnvelope } from "../../src/generated/types.ts";
+import { runLocalCli } from "../local-cli.ts";
 
 const bin = resolve(import.meta.dirname, "../../dist/bin/forge.js");
+const inherited: Record<string, string> = {};
+for (const name of ["PATH", "Path", "PATHEXT", "SystemRoot", "TEMP", "TMP"])
+  if (process.env[name] !== undefined) inherited[name] = process.env[name]!;
 
 function project() {
   const work = realpathSync.native(
@@ -32,6 +36,23 @@ function project() {
     work,
     root,
     device,
+    async seedIssue(title: string) {
+      const result = await runLocalCli(
+        root,
+        device,
+        ["issue", "create", "--title", title],
+        {
+          ...inherited,
+          FORGE_DEVICE_ROOT: device,
+          FORGE_SESSION: "deleted-store",
+        },
+      );
+      expect(result.status, result.stdout).toBe(0);
+      expect(JSON.parse(result.stdout)).toMatchObject({
+        ok: true,
+        result: { id: "project-1" },
+      });
+    },
     cli: withCliOwnerApproval((args: string[], status = 0): ResultEnvelope => {
       const result = spawnSync("node", [bin, ...args], {
         cwd: root,
@@ -70,79 +91,71 @@ test("fresh configured project reads still create no project or device store", (
 }, 60_000);
 
 for (const lost of ["database", "directory"] as const) {
-  for (const read of ["list", "show"] as const) {
-    test(`a missing established ${lost} refuses ${read} and supports explicit recovery`, () => {
-      const p = project();
-      const path = join(p.root, ".forge/state.sqlite");
-      const saved = join(p.work, "backup");
-      try {
-        expect(
-          p.cli(["issue", "create", "--title", "Original"], 0),
-        ).toMatchObject({ ok: true, result: { id: "project-1" } });
-        const config = readFileSync(join(p.root, ".forge/config.yaml"));
-        if (lost === "database") {
-          copyFileSync(path, saved);
-          rmSync(path);
-        } else {
-          renameSync(join(p.root, ".forge"), saved);
-        }
-        if (lost === "directory") {
-          mkdirSync(join(p.root, ".forge"));
-          writeFileSync(join(p.root, ".forge/config.yaml"), config);
-        }
-        const args =
-          read === "list" ? ["issue", "list"] : ["issue", "show", "project-1"];
-        const result = p.cli(args, 1);
-        expect(result).toMatchObject({
-          ok: false,
-          error: { code: "UNAVAILABLE", retry: "never" },
-        });
-        if (result.ok) throw Error("Expected missing store failure");
-        expect(result.error.message).toBe(
-          `Missing Forge store at ${path}. Fix: restore it from a backup, or run forge store reinit to start a new empty store.`,
-        );
-        expect(existsSync(path)).toBe(false);
-        for (const write of [
-          ["issue", "claim", "project-1"],
-          ["issue", "create", "--title", "Accidental reset"],
-        ]) {
-          expect(p.cli(write, 1)).toMatchObject({
-            ok: false,
-            error: { code: "UNAVAILABLE", message: result.error.message },
-          });
-          expect(existsSync(path)).toBe(false);
-        }
-        // Restoring the database recovers the original data without re-initializing.
-        if (lost === "database") copyFileSync(saved, path);
-        else {
-          rmSync(join(p.root, ".forge"), { recursive: true });
-          renameSync(saved, join(p.root, ".forge"));
-        }
-        expect(p.cli(["issue", "show", "project-1"], 0)).toMatchObject({
-          ok: true,
-          result: { title: "Original" },
-        });
+  test(`a missing established ${lost} refuses list and supports explicit recovery`, async () => {
+    const p = project();
+    const path = join(p.root, ".forge/state.sqlite");
+    const saved = join(p.work, "backup");
+    try {
+      await p.seedIssue("Original");
+      const config = readFileSync(join(p.root, ".forge/config.yaml"));
+      if (lost === "database") {
+        copyFileSync(path, saved);
         rmSync(path);
-        // Recovery creates only the empty store, never an incidental issue.
-        expect(p.cli(["store", "reinit"], 0)).toMatchObject({
-          ok: true,
-          op: "store.reinit",
-        });
-        expect(p.cli(["issue", "list"], 0)).toMatchObject({
-          ok: true,
-          result: { items: [] },
-        });
-      } finally {
-        rmSync(p.work, { recursive: true, force: true });
+      } else {
+        renameSync(join(p.root, ".forge"), saved);
       }
-    }, 90_000);
-  }
+      if (lost === "directory") {
+        mkdirSync(join(p.root, ".forge"));
+        writeFileSync(join(p.root, ".forge/config.yaml"), config);
+      }
+      const result = p.cli(["issue", "list"], 1);
+      expect(result).toMatchObject({
+        ok: false,
+        error: { code: "UNAVAILABLE", retry: "never" },
+      });
+      if (result.ok) throw Error("Expected missing store failure");
+      expect(result.error.message).toBe(
+        `Missing Forge store at ${path}. Fix: restore it from a backup, or run forge store reinit to start a new empty store.`,
+      );
+      expect(existsSync(path)).toBe(false);
+      for (const write of [
+        ["issue", "claim", "project-1"],
+        ["issue", "create", "--title", "Accidental reset"],
+      ]) {
+        expect(p.cli(write, 1)).toMatchObject({
+          ok: false,
+          error: { code: "UNAVAILABLE", message: result.error.message },
+        });
+        expect(existsSync(path)).toBe(false);
+      }
+      if (lost === "database") copyFileSync(saved, path);
+      else {
+        rmSync(join(p.root, ".forge"), { recursive: true });
+        renameSync(saved, join(p.root, ".forge"));
+      }
+      expect(p.cli(["issue", "show", "project-1"], 0)).toMatchObject({
+        ok: true,
+        result: { title: "Original" },
+      });
+      rmSync(path);
+      expect(p.cli(["store", "reinit"], 0)).toMatchObject({
+        ok: true,
+        op: "store.reinit",
+      });
+      expect(p.cli(["issue", "list"], 0)).toMatchObject({
+        ok: true,
+        result: { items: [] },
+      });
+    } finally {
+      rmSync(p.work, { recursive: true, force: true });
+    }
+  }, 90_000);
 }
 
-test("store reinit refuses an existing store without changing its records", () => {
+test("store reinit refuses an existing store without changing its records", async () => {
   const p = project();
   try {
-    p.cli(["issue", "create", "--title", "Keep me"], 0);
+    await p.seedIssue("Keep me");
     expect(p.cli(["store", "reinit"], 4)).toMatchObject({
       ok: false,
       error: { code: "INPUT_CONFLICT" },

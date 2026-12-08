@@ -1,6 +1,7 @@
-import { beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import {
+  cpSync,
   mkdtempSync,
   mkdirSync,
   writeFileSync,
@@ -222,6 +223,39 @@ sourceRow(
   [{ line: 2, kind: "block comment" }],
 );
 
+const gitOptions = {
+  encoding: "utf8",
+  windowsHide: true,
+  stdio: "pipe",
+} as const;
+let baselineRoot: string | undefined;
+function baseline(): string {
+  if (baselineRoot !== undefined) return baselineRoot;
+  const root = mkdtempSync(join(tmpdir(), "forge-comments-baseline-"));
+  const git = (...args: string[]): void => {
+    execFileSync("git", args, { cwd: root, ...gitOptions });
+  };
+  try {
+    git("init", "-q");
+    git("config", "user.name", "Fixture");
+    git("config", "user.email", "fixture@example.invalid");
+    mkdirSync(join(root, "src"));
+    writeFileSync(join(root, "src/x.ts"), "// existing\nexport const x = 1;\n");
+    git("add", ".");
+    git("commit", "-qm", "base");
+    git("branch", "baseline");
+  } catch (cause) {
+    rmSync(root, { recursive: true, force: true });
+    throw new Error("comment fixture baseline failed", { cause });
+  }
+  baselineRoot = root;
+  return root;
+}
+afterAll(() => {
+  if (baselineRoot !== undefined)
+    rmSync(baselineRoot, { recursive: true, force: true });
+});
+
 function repository(
   run: (
     root: string,
@@ -229,26 +263,16 @@ function repository(
     put: (file: string, text: string) => void,
   ) => void,
 ): void {
+  const source = baseline();
   const root = mkdtempSync(join(tmpdir(), "forge-comments-"));
   const git = (...args: string[]): string =>
-    execFileSync("git", args, {
-      cwd: root,
-      encoding: "utf8",
-      windowsHide: true,
-      stdio: "pipe",
-    }).trim();
+    execFileSync("git", args, { cwd: root, ...gitOptions }).trim();
   const put = (file: string, text: string): void => {
     mkdirSync(dirname(join(root, file)), { recursive: true });
     writeFileSync(join(root, file), text);
   };
   try {
-    git("init", "-q");
-    git("config", "user.name", "Fixture");
-    git("config", "user.email", "fixture@example.invalid");
-    put("src/x.ts", "// existing\nexport const x = 1;\n");
-    git("add", ".");
-    git("commit", "-qm", "base");
-    git("branch", "baseline");
+    cpSync(source, root, { recursive: true });
     run(root, git, put);
   } finally {
     rmSync(root, { recursive: true, force: true });
