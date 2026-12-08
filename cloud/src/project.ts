@@ -1638,4 +1638,4 @@ export class Project {
   }
 }
 
-export type AdmitLeaseRequest = typeof Project.admitLeaseRequest;
+export type { AdmitLeaseRequest } from "./lease-command.ts";

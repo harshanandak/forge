@@ -6,7 +6,7 @@ import {
   isObject,
 } from "../../src/core/config/pointer.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
-import type { AdmitLeaseRequest } from "./project.ts";
+import type { AdmitLeaseRequest } from "./lease-command.ts";
 import { type DurableStorage, TABLE_PROBE } from "./store.ts";
 import {
   archive,
