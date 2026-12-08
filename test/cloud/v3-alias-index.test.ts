@@ -1160,6 +1160,7 @@ test(
     }
     expect(viewV3(image)).toEqual(viewV3(reference));
     expect(Object.keys(viewV3(image).image).sort()).toEqual([
+      "comment",
       "control",
       "eventWatermark",
       "head",

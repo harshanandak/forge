@@ -280,6 +280,10 @@ test(
         "input must be { id } with a valid issue id",
         "Invalid issue id",
       ),
+      "issue.comment": list(
+        "input must be { id, body } with a valid issue id and body",
+        "Invalid issue id",
+      ),
     });
     expect(JSON.stringify(m.INPUT_REFUSALS)).not.toContain("Unknown issue id");
   },

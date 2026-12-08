@@ -25,6 +25,7 @@ import {
   RELEASE_REFUSALS,
   RENEW_REFUSALS,
   UPDATE_REFUSALS,
+  COMMENT_REFUSALS,
 } from "./v3-authority.ts";
 import type {
   claimEffect,
@@ -38,6 +39,8 @@ export const CLAIM_INVALID = "Expected a valid issue claim";
 export const RENEW_INVALID =
   "input must be { id, ttlSeconds? } with a valid issue id";
 export const RELEASE_INVALID = "input must be { id } with a valid issue id";
+export const COMMENT_INVALID =
+  "input must be { id, body } with a valid issue id and body";
 const refused = (message: string): ForgeError => ({
   code: "INPUT_INVALID",
   message,
@@ -60,6 +63,7 @@ export const INPUT_REFUSALS = {
   "issue.claim": [CLAIM_INVALID, INVALID_ID].map(refused),
   "issue.renew": [RENEW_INVALID, INVALID_ID].map(refused),
   "issue.release": [RELEASE_INVALID, INVALID_ID].map(refused),
+  "issue.comment": [COMMENT_INVALID, INVALID_ID].map(refused),
 };
 
 interface State {
@@ -75,11 +79,13 @@ export type UpdateBasis = State & {
 export type ClaimBasis = State & { ttlMs: number };
 export type RenewBasis = State & { generation: number; ttlMs: number };
 export type ReleaseBasis = State & { generation: number };
+export type CommentBasis = Omit<State, "holder">;
 const STATE_KEYS: Record<string, string> = {
   "issue.update": "expectRevision,generation,holder,id,prefix,stage",
   "issue.claim": "holder,id,prefix,stage,ttlMs",
   "issue.renew": "generation,holder,id,prefix,stage,ttlMs",
   "issue.release": "generation,holder,id,prefix,stage",
+  "issue.comment": "id,prefix,stage",
 };
 const bytes = (value: unknown) =>
   new TextEncoder().encode(canonicalJson(value)).length;
@@ -115,9 +121,15 @@ export function basisFault(
         ? counter(generation) && ttl(ttlMs)
         : operation === "issue.release"
           ? counter(generation)
-          : ttl(ttlMs);
+          : operation === "issue.claim"
+            ? ttl(ttlMs)
+            : true;
   if (!numbers) return "numbers";
-  if (!validateLeaseHolder(holder).ok || bytes(holder) > 8192) return "holder";
+  if (
+    operation !== "issue.comment" &&
+    (!validateLeaseHolder(holder).ok || bytes(holder) > 8192)
+  )
+    return "holder";
   return bytes({ ...basis, holder: null }) > 2048 ? "size" : undefined;
 }
 
@@ -187,6 +199,16 @@ export function updateDecision(
         currentRevision: prior,
       });
     return { key, current, lease };
+  });
+}
+
+export function commentDecision(image: V3Image, basis: CommentBasis) {
+  const { id: given, prefix } = basis;
+  return decided(COMMENT_REFUSALS, () => {
+    const id = storedId(given, prefix, minted(image));
+    if (image.load("record", `r${id.slice(5)}`) === undefined)
+      throw fail("NOT_FOUND", "Issue was not found");
+    return {};
   });
 }
 
@@ -280,6 +302,17 @@ export function refusalOf(
   try {
     const state = (basis as { stage: string }).stage === "state";
     const listed = INPUT_REFUSALS[operation as keyof typeof INPUT_REFUSALS];
+    if (state && operation === "issue.comment") {
+      const found = commentDecision(image, basis as CommentBasis);
+      const rebuilt =
+        "refusal" in found && found.recorded ? found.refusal : undefined;
+      return rebuilt !== undefined &&
+        validateForgeError(rebuilt).ok &&
+        outcome.status === rebuilt.code &&
+        sameError(outcome, rebuilt)
+        ? rebuilt
+        : undefined;
+    }
     const found = !state
       ? listed.find((error) => sameError(outcome, error))
       : operation === "issue.update"

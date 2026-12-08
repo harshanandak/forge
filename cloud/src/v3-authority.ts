@@ -32,6 +32,7 @@ export const CLAIM_REFUSALS = [
 export const UPDATE_REFUSALS = REFUSALS.filter(
   (code) => code !== "LEASE_HELD",
 ).concat("NOT_FOUND", "REVISION_CONFLICT");
+export const COMMENT_REFUSALS = ["INPUT_INVALID", "NOT_FOUND"];
 export const RENEW_REFUSALS = REFUSALS.filter(
   (code) => code !== "LEASE_HELD",
 ).concat("NOT_FOUND");
@@ -108,9 +109,11 @@ function outcomeFault(
       ? RENEW_REFUSALS
       : op === "issue.release"
         ? RELEASE_REFUSALS
-        : grant
-          ? CLAIM_REFUSALS
-          : UPDATE_REFUSALS;
+        : op === "issue.comment"
+          ? COMMENT_REFUSALS
+          : grant
+            ? CLAIM_REFUSALS
+            : UPDATE_REFUSALS;
   const archived = replay && (command || outcome.status !== "ok");
   const liveKeys = result === undefined ? OUTCOME_KEYS : REFUSAL_KEYS;
   if (
@@ -150,7 +153,12 @@ function outcomeFault(
       return validators.validateLeaseGrant(result).ok
         ? undefined
         : "command result";
-    return validators.validateTrackerItem(result).ok
+    if (op === "issue.comment")
+      return validators.validateCommentOutput(result).ok
+        ? undefined
+        : "command result";
+    return validators.validateTrackerItem(result).ok ||
+      validators.validateCommentOutput(result).ok
       ? undefined
       : "command result";
   }
@@ -236,13 +244,43 @@ function controlSlotValid(key: string, value: Record<string, unknown>) {
   return valid && Buffer.byteLength(canonicalJson(value)) <= 1_024;
 }
 
+export function commentSlotValid(key: string, value: Record<string, unknown>) {
+  const floor = /^c([1-9]\d*)$/.exec(key);
+  if (floor !== null)
+    return (
+      keysOf(value) === "floor" &&
+      isNat(value.floor) &&
+      value.floor > 0 &&
+      isNat(Number(floor[1]))
+    );
+  const comment = /^c([1-9]\d*)\.([1-9]\d*)$/.exec(key);
+  if (
+    comment === null ||
+    !isNat(Number(comment[1])) ||
+    !isNat(Number(comment[2]))
+  )
+    return false;
+  const keys = keysOf(value);
+  return (
+    (keys === "body,id,updatedAt" || keys === "body,id,updatedAt,updatedBy") &&
+    value.id === `work-${comment[1]}` &&
+    typeof value.body === "string" &&
+    [...value.body].length > 0 &&
+    [...value.body].length <= 65_536 &&
+    validators.validateTimestamp(value.updatedAt).ok &&
+    (value.updatedBy === undefined ||
+      validators.validateActor(value.updatedBy).ok)
+  );
+}
+
 export function sealedAuthorityValid(
-  collection: "control" | "lease" | "outcome" | "witness",
+  collection: "control" | "comment" | "lease" | "outcome" | "witness",
   key: string,
   value: unknown,
 ): boolean {
   if (!isObject(value)) return false;
   if (collection === "control") return controlSlotValid(key, value);
+  if (collection === "comment") return commentSlotValid(key, value);
   if (collection === "lease") return value.subject === key && validLease(value);
   const { lease, outcome, time, witness } = value;
   if (collection === "witness")
@@ -300,7 +338,12 @@ export function authorityFault(
   const renew = operation === "issue.renew";
   const release = operation === "issue.release";
   const command =
-    create || operation === "issue.update" || claim || renew || release;
+    create ||
+    operation === "issue.update" ||
+    operation === "issue.comment" ||
+    claim ||
+    renew ||
+    release;
   const outcomeError =
     outcome === undefined
       ? undefined
@@ -320,6 +363,8 @@ export function authorityFault(
       witness === undefined &&
       isObject(outcome) &&
       (!create || ["ok", "INPUT_INVALID"].includes(String(outcome.status))) &&
+      (operation !== "issue.comment" ||
+        COMMENT_REFUSALS.concat("ok").includes(String(outcome.status))) &&
       fingerprintTied(operation, lease, outcome)
       ? undefined
       : "command frame";
