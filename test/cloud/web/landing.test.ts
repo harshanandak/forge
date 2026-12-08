@@ -215,3 +215,33 @@ test("a write to a page route is refused with Allow", async () => {
     expect(reply.headers.get("allow")).toBe("GET, HEAD");
   }
 });
+
+test("the site never answers an app route, by path or traversal", async () => {
+  const paths = [
+    "/device",
+    "/device/approve",
+    "/callback",
+    "/authorize",
+    "/oauth/token",
+    "/register",
+    "/.well-known/oauth-authorization-server",
+    "/app",
+    "/app/sign-in",
+    "/promote-approval",
+    "/p/a/status",
+    "/site/../device",
+  ];
+  for (const path of paths) {
+    for (const method of ["GET", "POST"] as const) {
+      const reply = await get(path, method);
+      expect(reply.headers.get("content-security-policy")).not.toBe(CSP);
+      expect(await reply.text()).not.toContain("Many agents.");
+      expect(
+        reply.status === 405 && reply.headers.get("allow") === "GET, HEAD",
+      ).toBe(false);
+    }
+  }
+  for (const path of ["/uninvited", "/site/forge.css", "/site/landing.js"]) {
+    expect(await (await get(path, "HEAD")).text()).toBe("");
+  }
+});

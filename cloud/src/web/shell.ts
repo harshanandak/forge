@@ -28,10 +28,11 @@ export interface Page {
   title: string;
   description: string;
   main: string;
+  footer?: string;
 }
 
-export const page = ({ title, description, main }: Page) =>
-  `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark"><meta name="description" content="${escapeHtml(description)}"><title>${escapeHtml(title)}</title><link rel="stylesheet" href="${STYLESHEET}"><script src="${SCRIPT}" defer></script></head><body><header class="bar"><a class="mark" href="/"><span class="glyph" aria-hidden="true"></span>forge</a></header><main>${main}</main></body></html>`;
+export const page = ({ title, description, main, footer = "" }: Page) =>
+  `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark"><meta name="description" content="${escapeHtml(description)}"><title>${escapeHtml(title)}</title><link rel="stylesheet" href="${STYLESHEET}"><script src="${SCRIPT}" defer></script></head><body><header class="bar"><a class="mark" href="/"><span class="glyph" aria-hidden="true"></span>forge</a></header><main>${main}</main>${footer}</body></html>`;
 
 export function htmlReply(
   method: string,
