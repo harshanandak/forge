@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { createClerkBinding } from "../../../cloud/src/adapters/workers-oauth/clerk/index.ts";
+import { createClerkUpstream } from "../../../cloud/src/adapters/workers-oauth/clerk/upstream.ts";
 import { createOidcVerifier } from "../../../src/adapters/oidc/index.ts";
 import { isVerifiedIdentity } from "../../../src/ports/identity.ts";
 
@@ -57,6 +58,41 @@ async function fixture(patch = {}, trustedIssuer = issuer, forged = false) {
   const binding = createClerkBinding(verifier, audience, clock);
   return { verify: () => binding.verify({ id_token: proof }), proof };
 }
+
+test("begin requests the Clerk profile and email scopes", async () => {
+  const upstream = createClerkUpstream(
+    {
+      authorizationUrl: `${issuer}authorize`,
+      tokenUrl: `${issuer}token`,
+      redirectUri: "https://auth.example/callback",
+      clientId: "forge-client",
+      timeoutMs: 25,
+    },
+    {
+      verify: () =>
+        Promise.resolve({ ok: false, reason: "invalid_proof" as const }),
+    },
+    { post: () => Promise.resolve(new Response()) },
+    clock,
+  );
+  const verifier = "x".repeat(43);
+  const url = new URL(await upstream.begin("state", verifier));
+  expect(url.origin + url.pathname).toBe(`${issuer}authorize`);
+  expect(url.searchParams.get("response_type")).toBe("code");
+  expect(url.searchParams.get("client_id")).toBe("forge-client");
+  expect(url.searchParams.get("redirect_uri")).toBe(
+    "https://auth.example/callback",
+  );
+  expect(url.searchParams.get("scope")).toBe("openid profile email");
+  expect(url.searchParams.get("code_challenge_method")).toBe("S256");
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(verifier),
+  );
+  expect(url.searchParams.get("code_challenge")).toBe(
+    Buffer.from(digest).toString("base64url"),
+  );
+}, 5_000);
 
 test("recorded issuers share the contract; profile changes never add authority or change the person key", async () => {
   const identities = [];

@@ -275,6 +275,7 @@ test("an approval that is not the owner's mints nothing", async () => {
   // Each case advances the clock, so the short expiry is taken from the clock at the moment it is used.
   const variants: ((now: number) => Partial<IdentityClaims>)[] = [
     () => ({ subject: "user_Other" }),
+    () => ({ subject: "user_GoogleSocial1" }),
     () => ({ issuer: "https://other.example" }),
     () => ({ audience: "other-client" }),
     (now) => ({ expiresAt: now + 1_000 }),

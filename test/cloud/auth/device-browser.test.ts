@@ -110,6 +110,9 @@ function fixture(
     expiresAt: name === "expired" ? t - 1 : t + 3_600_000,
     authenticatedAt: t - 1_000,
     ...(name === "other-subject" ? { subject: "user_Other2" } : {}),
+    ...(name === "github-social-non-owner"
+      ? { subject: "user_GitHubSocial1" }
+      : {}),
     ...(name === "other-issuer" ? { issuer: "https://other.example" } : {}),
     ...(name === "wrong-audience" ? { audience: "elsewhere" } : {}),
   });
@@ -802,6 +805,7 @@ test("another Clerk user cannot approve or deny, and the challenge stays pending
   await f.provision();
   for (const [action, proof] of [
     ["approve", "other-subject"],
+    ["approve", "github-social-non-owner"],
     ["approve", "other-issuer"],
     ["deny", "other-subject"],
   ] as const) {

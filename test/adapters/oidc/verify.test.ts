@@ -116,6 +116,87 @@ test("signed proof yields exact identity and millisecond times", async () => {
   expect(f.urls).toEqual([config.jwksUrl]);
 }, 5_000);
 
+test("Clerk GitHub and Google social profiles verify without entering identity", async () => {
+  const f = await fixture();
+  for (const patch of [
+    {
+      sub: "user_GitHubSocial1",
+      email: "octocat@github.example.test",
+      email_verified: true,
+      name: "Git Hub",
+      picture: "https://github.example.test/avatar.png",
+      preferred_username: "octocat",
+    },
+    {
+      sub: "user_GoogleSocial1",
+      email: "person@google.example.test",
+      email_verified: true,
+      name: "Google Person",
+      picture: "https://google.example.test/photo.png",
+      preferred_username: "googleperson",
+    },
+  ]) {
+    const result = await f.verify(await token(patch));
+    expect<unknown>(result).toEqual({
+      ok: true,
+      identity: {
+        issuer: config.issuer,
+        subject: patch.sub,
+        audience: "forge",
+        expiresAt: 200_000,
+        authenticatedAt: 50_000,
+      },
+    });
+    if (!result.ok) throw new Error("Expected verified identity");
+    expect(Object.keys(result.identity).sort()).toEqual([
+      "audience",
+      "authenticatedAt",
+      "expiresAt",
+      "issuer",
+      "subject",
+    ]);
+  }
+}, 5_000);
+
+test("a Clerk token without email claims still verifies", async () => {
+  const f = await fixture();
+  expect<unknown>(
+    await f.verify(await token({ sub: "user_NoEmail1" })),
+  ).toEqual({
+    ok: true,
+    identity: {
+      issuer: config.issuer,
+      subject: "user_NoEmail1",
+      audience: "forge",
+      expiresAt: 200_000,
+      authenticatedAt: 50_000,
+    },
+  });
+}, 5_000);
+
+test("different Clerk subjects with the same verified email are different identities", async () => {
+  const f = await fixture();
+  const social = {
+    email: "shared@example.test",
+    email_verified: true,
+    name: "Shared Person",
+    picture: "https://example.test/photo.png",
+    preferred_username: "shared",
+  };
+  const first = await f.verify(
+    await token({ ...social, sub: "user_GitHubSocial1" }),
+  );
+  const second = await f.verify(
+    await token({ ...social, sub: "user_GoogleSocial1" }),
+  );
+  if (!first.ok || !second.ok) throw new Error("Expected verified identities");
+  expect(first.identity.subject).not.toBe(second.identity.subject);
+  expect([first.identity.issuer, first.identity.subject]).not.toEqual([
+    second.identity.issuer,
+    second.identity.subject,
+  ]);
+}, 5_000);
+
 for (const [name, payload, header, reason] of [
   ["issuer", { iss: "https://issuer.example" }, {}, "invalid_proof"],
   ["audience", { aud: "other" }, {}, "wrong_audience"],
