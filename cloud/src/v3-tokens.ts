@@ -313,7 +313,7 @@ export function revokeV3Token(
         return false;
       return f.revokedAt === null && f.expiresAt > now;
     });
-    if (!sibling) left = [device, session];
+    if (token.revokedAt === null && !sibling) left = [device, session];
     const released =
       !activationDigest && !sibling
         ? store.revokeV3Leases(db, seal, (image = loadImage()), token, now)

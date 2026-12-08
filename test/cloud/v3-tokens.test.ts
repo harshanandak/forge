@@ -23,6 +23,7 @@ import { type TokenFields, verifyToken } from "../../cloud/src/v3-seal.ts";
 import {
   authorizeV3Token,
   issueV3Token,
+  revokeV3Token,
   revokeV3TokensByApprover,
   TOKEN_READ,
   tokenInventory,
@@ -718,6 +719,51 @@ v3test("v3 revoke sets revoked_at once and keeps the first time", async (f) => {
   );
   expect(rowOf(t.id).revoked_at).toBe(row.revoked_at);
 });
+
+v3test(
+  "v3 re-revoke of an already-revoked id does not evict a live sibling",
+  async (f) => {
+    const first = await issued(f);
+    const sibling = await issued(f);
+    const gone: [string, string][] = [];
+    const revoke = () =>
+      revokeV3Token(
+        store(f),
+        f.seal(),
+        first.id,
+        Date.now(),
+        () => recovered(store(f), f.seal()),
+        (device, session) => gone.push([device, session]),
+      );
+    revoke();
+    expect(gone).toEqual([]);
+    revoke();
+    expect(gone).toEqual([]);
+    expect(checked(f, first)).toBe("AUTH_REVOKED");
+    expect(check(f, sibling).device).toBe("laptop");
+  },
+);
+
+v3test(
+  "v3 re-revoke of an already-revoked solo token does not evict presence again",
+  async (f) => {
+    const solo = await issued(f);
+    const gone: [string, string][] = [];
+    const revoke = () =>
+      revokeV3Token(
+        store(f),
+        f.seal(),
+        solo.id,
+        Date.now(),
+        () => recovered(store(f), f.seal()),
+        (device, session) => gone.push([device, session]),
+      );
+    revoke();
+    expect(gone).toEqual([["laptop", "run-1"]]);
+    revoke();
+    expect(gone).toEqual([["laptop", "run-1"]]);
+  },
+);
 
 v3test("v3 revoke of an unknown id or a bad MAC changes nothing", async (f) => {
   const t = await issued(f);
