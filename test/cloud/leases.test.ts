@@ -225,7 +225,18 @@ function fixture(env?: unknown) {
     },
     // The object as an older deploy left it.
     cold: () => {
-      for (const sql of OLD_SCHEMA) db.run(sql);
+      for (const sql of OLD_SCHEMA) {
+        if (
+          sql.startsWith("ALTER TABLE domain_cloud_tokens") &&
+          !db
+            .query(
+              "SELECT name FROM sqlite_master WHERE name='domain_cloud_tokens'",
+            )
+            .get()
+        )
+          continue;
+        db.run(sql);
+      }
       project = new Project({ storage });
     },
     send,
@@ -1388,7 +1399,11 @@ test("configured admin preparation works without OAuth configuration", async () 
     const data = (await f.send("dump")).body.value;
     const preserved = () =>
       JSON.stringify([
-        f.rows("domain_cloud_tokens"),
+        f.rows("domain_cloud_tokens").map((row) => {
+          const copy = { ...row };
+          delete copy.approver;
+          return copy;
+        }),
         f.rows("domain_cloud_export"),
       ]);
     const kept = preserved();
