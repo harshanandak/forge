@@ -136,6 +136,8 @@ import {
   issueV3Token,
   revokeV3Token,
   revokeV3TokensByApprover,
+  TOKEN_INVENTORY_READS,
+  tokenInventoryReadOnly,
 } from "./v3-tokens.ts";
 import {
   createPresence,
@@ -381,6 +383,50 @@ const ordinaryCheck = (db: SqlDatabase) =>
     failure: unavailable,
   });
 
+const STAGE_STATUS_IDS = ["directory:0", "snapshot:0", "transcript:0"];
+const STAGE_STATUS_READ =
+  "SELECT id, pin FROM cloud_v3_restore ORDER BY id LIMIT 4";
+const badRestoreStatus = () =>
+  fail("UNAVAILABLE", "Cloud v3 restore status is unavailable");
+
+function stagedStatus(db: SqlDatabase) {
+  if (!hasV3Restore(db)) return undefined;
+  const rows = db.all(STAGE_STATUS_READ);
+  const pin = rows[0]?.pin;
+  if (
+    rows.length === 0 ||
+    rows.length > STAGE_STATUS_IDS.length ||
+    rows.some(
+      (row, index) =>
+        row.id !== STAGE_STATUS_IDS[index] ||
+        (row.pin !== pin && row.pin !== null),
+    ) ||
+    typeof pin !== "string"
+  )
+    throw badRestoreStatus();
+  return { staged: rows.length, next: rows.length, pin };
+}
+
+function v3Status(db: SqlDatabase, seal: () => Seal, verify: () => void) {
+  if (hasV3Root(db)) {
+    const root = readV3Root(db, seal());
+    const staged = stagedStatus(db);
+    const activated = root.activationDigest !== undefined;
+    if (staged !== undefined && !activated) throw badRestoreStatus();
+    const v3 = { coveredHead: root.coveredHead, activated };
+    if (!activated) return { initialized: true, v3 };
+    if (staged === undefined || staged.staged !== STAGE_STATUS_IDS.length)
+      throw badRestoreStatus();
+    verify();
+    return { initialized: true, stopped: true, v3, restore: staged };
+  }
+  const staged = stagedStatus(db);
+  if (staged?.staged === STAGE_STATUS_IDS.length) throw badRestoreStatus();
+  return staged === undefined
+    ? undefined
+    : { initialized: false, restore: staged };
+}
+
 export class Project {
   readonly #storage: DurableStorage;
   #opened: { db: SqlDatabase; owner: StateOwner } | undefined;
@@ -460,10 +506,10 @@ export class Project {
   }
 
   #requireV2(): void {
-    if (this.#testV3 && hasV3Restore(writableStore(this.#storage)))
-      throw fail("INPUT_CONFLICT", "An admin restore is under way");
     if (this.#hasV3Root())
       throw fail("INPUT_CONFLICT", "Cloud v3 projects cannot use v2 routes");
+    if (this.#testV3 && hasV3Restore(writableStore(this.#storage)))
+      throw fail("INPUT_CONFLICT", "An admin restore is under way");
   }
 
   // Forgets a half-finished paged restore: its staged rows and its place in the page order.
@@ -731,6 +777,35 @@ export class Project {
       }
       if (
         this.#testV3 &&
+        request.method === "GET" &&
+        route === "devices" &&
+        this.#hasV3Root()
+      ) {
+        const view = readOnlyStore(
+          this.#storage,
+          "cloud_v3_tokens",
+          TOKEN_INVENTORY_READS,
+        );
+        const rows =
+          view === undefined ? [] : tokenInventoryReadOnly(view, this.#seal());
+        return Response.json({
+          ok: true,
+          value: {
+            tokens: rows.map(({ fields }) => ({
+              id: fields.id,
+              device: fields.device,
+              session: fields.session,
+              agent: fields.agent,
+              harness: fields.harness,
+              approver: fields.approver,
+              expiresAt: fields.expiresAt,
+              revokedAt: fields.revokedAt,
+            })),
+          },
+        });
+      }
+      if (
+        this.#testV3 &&
         request.method === "POST" &&
         (route === "devices" || route === "revoke") &&
         this.#hasV3Root()
@@ -812,7 +887,12 @@ export class Project {
           () => bounded(request, 2048),
         );
       }
-      if (route === "upgrade" || route === "devices" || route === "restore")
+      if (
+        route === "upgrade" ||
+        route === "devices" ||
+        route === "restore" ||
+        route === "dump"
+      )
         this.#requireV2();
       if (isStatePath(request)) return await this.#state(request);
       if (route === "upgrade") {
@@ -1026,17 +1106,17 @@ export class Project {
         }
       }
       if (request.method === "GET" && route === "status") {
-        if (this.#testV3 && this.#hasV3Root()) {
-          const seal = this.#seal();
-          const db = writableStore(this.#storage);
-          if (readV3Root(db, seal).activationDigest !== undefined) {
-            this.#image(db, seal);
-            return Response.json({
-              ok: true,
-              value: { initialized: true, stopped: true },
-            });
-          }
-        }
+        const v3 = this.#testV3
+          ? v3Status(
+              writableStore(this.#storage),
+              () => this.#seal(),
+              () => {
+                const db = writableStore(this.#storage);
+                this.#image(db, this.#seal());
+              },
+            )
+          : undefined;
+        if (v3 !== undefined) return Response.json({ ok: true, value: v3 });
         try {
           const initialized = await this.#isProvisioned();
           const db = initialized

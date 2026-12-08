@@ -321,7 +321,7 @@ async function restoreInto(target: Fixture, data: Backup) {
   setSystemTime(time + 1);
   expect(await finish()).toEqual(restoreResult(2, true));
   target.restart();
-  expect(await target.send("status")).toEqual(stopped);
+  expect(await target.send("status")).toMatchObject(stopped);
   return finish;
 }
 
