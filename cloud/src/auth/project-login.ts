@@ -5,7 +5,7 @@ import { ForgeFailure } from "../../../src/contract/failure.ts";
 import { isLoginSession } from "../../../src/contract/login-session.ts";
 import { storageFailure } from "../storage-failure.ts";
 import type { SqlDatabase } from "../../../src/ports/store.ts";
-import { issueToken, sha256 } from "../tokens.ts";
+import { approverOf, issueToken, sha256 } from "../tokens.ts";
 import {
   createDeviceLogin,
   DeviceLoginFailure,
@@ -277,6 +277,7 @@ export async function loginRoute(
           agent: null,
           harness: null,
           ttlMs: LOGIN_TTL_MS,
+          approver: await approverOf(identity),
         },
         now,
       );
