@@ -258,7 +258,7 @@ test(
       commitRows: frames(f).length - before,
       sqlWriteAttempts,
       alarmWrites,
-    }).toEqual({ commitRows: 1, sqlWriteAttempts: 1, alarmWrites: 0 });
+    }).toEqual({ commitRows: 1, sqlWriteAttempts: 1, alarmWrites: 1 });
     expect(tokenRows(f)).toBe(rows);
     const principal = ["token", token.id, "laptop"] as const;
     expect(frames(f).at(-1)).toMatchObject({

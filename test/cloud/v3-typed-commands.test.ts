@@ -211,7 +211,7 @@ async function oneRow(
     code: status === 200 ? null : "INPUT_INVALID",
     commitRows: 1,
     sqlWriteAttempts: 1,
-    alarmWrites: 0,
+    alarmWrites: before === 0 ? 1 : 0,
   });
   const reply = response.body as Json;
   if ("op" in reply || "error" in reply)
@@ -527,7 +527,10 @@ async function updateRefusal(
   refused(response, status, code);
   expect(frames(f)).toHaveLength(before + 1);
   deadlines(f, before);
-  expect(effects()).toMatchObject({ sqlWriteAttempts: 1, alarmWrites: 0 });
+  expect(effects()).toMatchObject({
+    sqlWriteAttempts: 1,
+    alarmWrites: before === 0 ? 1 : 0,
+  });
   expect(frames(f).at(-1)).toMatchObject({
     operation: update.op,
     events: [],
@@ -1083,7 +1086,10 @@ async function claimRefusal(
   refused(reply, status, code);
   expect(frames(f)).toHaveLength(before + 1);
   deadlines(f, before);
-  expect(effects()).toMatchObject({ sqlWriteAttempts: 1, alarmWrites: 0 });
+  expect(effects()).toMatchObject({
+    sqlWriteAttempts: 1,
+    alarmWrites: before === 0 ? 1 : 0,
+  });
   const frame = frames(f).at(-1)!;
   expect(frame).toMatchObject({
     operation: typedClaim.op,

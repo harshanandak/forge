@@ -122,7 +122,7 @@ async function scenario(steps: readonly Step[]) {
       body,
       writes: steps[i]!.writes,
       committed: steps[i]!.writes,
-      alarmWrites: 0,
+      alarmWrites: i === 0 && steps[i]!.writes > 0 ? 1 : 0,
       kvIntact: true,
     })),
   );

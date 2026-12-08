@@ -160,11 +160,10 @@ import { isPromoteRoute, promoteRoute } from "./auth/promote-browser.ts";
 import { archivedCheck, checkpointV3 } from "./v3-checkpoint.ts";
 import { commandV3 } from "./v3-commands.ts";
 import {
-  checkpointDue,
+  checkpointArmAt,
   guardedCheckpoint,
   maintainV3,
   retentionNextAt,
-  V3_ARM_FLOOR_MS,
 } from "./v3-maintenance.ts";
 import { exportV3 } from "./v3-export.ts";
 import { hasV3Restore, restoreV3Page } from "./v3-restore.ts";
@@ -611,15 +610,13 @@ export class Project {
   async #armV3WriteMaintenance(): Promise<void> {
     if (!this.#selection.selected || !this.#hasV3Root()) return;
     try {
-      if (
-        await checkpointDue({
-          db: writableStore(this.#storage),
-          seal: this.#seal(),
-          storage: this.#storage,
-          now: Date.now(),
-        })
-      )
-        await this.#armV3Maintenance(Date.now() + V3_ARM_FLOOR_MS);
+      const at = await checkpointArmAt({
+        db: writableStore(this.#storage),
+        seal: this.#seal(),
+        storage: this.#storage,
+        now: Date.now(),
+      });
+      if (at !== null) await this.#armV3Maintenance(at);
     } catch {
       return;
     }
