@@ -1,8 +1,15 @@
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
 import type { DurableStorage } from "./store.ts";
+import {
+  approvalRetentionPlan,
+  browserRetentionPlan,
+  purgeExpiredApprovals,
+  purgeExpiredBrowserRows,
+} from "./v3-approvals.ts";
 import type { Seal } from "./v3-seal.ts";
 import { COMMITS, PAGE_BYTES, TAIL_ROWS, readSealedRoot } from "./v3-store.ts";
+import { purgeExpiredTokens, tokenRetentionPlan } from "./v3-tokens.ts";
 
 export const MAINTENANCE_KEY = "v3.maintenance";
 export const V3_ARM_FLOOR_MS = 1_000;
@@ -12,6 +19,7 @@ export const CHECKPOINT_TAIL_ROWS = 256;
 export const CHECKPOINT_TAIL_BYTES = PAGE_BYTES;
 export const CHECKPOINT_TURN_ROWS = 12;
 const CHECKPOINT = "checkpoint";
+const RETENTION = "retention";
 const RAW_TAIL_LIMIT = 1_024 * 1_024;
 const EVENT = "forge.v3.maintenance";
 const MINUTE_MS = 60_000;
@@ -64,14 +72,29 @@ interface Duty {
   readonly name: string;
   readonly due: (context: DutyContext) => boolean;
   readonly blocked?: (context: DutyContext) => boolean;
-  readonly run: (context: RunContext) => Promise<boolean>;
+  readonly nextAt?: (context: DutyContext) => number | null;
+  readonly run: (context: RunContext) => Promise<boolean | DutyOutcome>;
 }
+
+interface PurgedCounts {
+  readonly tokens: number;
+  readonly approvals: number;
+  readonly browser: number;
+}
+
+interface DutyOutcome {
+  readonly more?: boolean;
+  readonly purged?: PurgedCounts;
+}
+
+const NO_PURGE: PurgedCounts = { tokens: 0, approvals: 0, browser: 0 };
 
 type DutyReport = {
   ran: boolean;
   more?: boolean;
   code?: string;
   attempts?: number;
+  purged?: PurgedCounts;
 };
 
 export interface MaintenanceReport {
@@ -154,7 +177,55 @@ const checkpointDuty: Duty = {
   run: async ({ checkpoint }) => (await checkpoint()).more === true,
 };
 
-const DUTIES: readonly Duty[] = [checkpointDuty];
+const retentionPlanOf = (db: SqlDatabase, seal: Seal, now: number) => {
+  const plans = [
+    tokenRetentionPlan(db, seal, now),
+    approvalRetentionPlan(db, seal, now),
+    browserRetentionPlan(db, seal, now),
+  ];
+  const next = plans.reduce<number | null>(
+    (earliest, { next }) =>
+      next !== null && (earliest === null || next < earliest) ? next : earliest,
+    null,
+  );
+  return { due: plans.some(({ due }) => due.length > 0), next };
+};
+
+export function retentionNextAt(
+  db: SqlDatabase,
+  seal: Seal,
+  now: number,
+): number | null {
+  return retentionPlanOf(db, seal, now).next;
+}
+
+const retentionDuty: Duty = {
+  name: RETENTION,
+  due: (context) => {
+    try {
+      return retentionPlanOf(context.db, context.seal, context.now).due;
+    } catch {
+      return true;
+    }
+  },
+  nextAt: (context) => {
+    try {
+      return retentionPlanOf(context.db, context.seal, context.now).next;
+    } catch {
+      return null;
+    }
+  },
+  run: async ({ db, seal, now }) => ({
+    more: false,
+    purged: {
+      tokens: purgeExpiredTokens(db, seal, now).purged,
+      approvals: purgeExpiredApprovals(db, seal, now).purged,
+      browser: purgeExpiredBrowserRows(db, seal, now).purged,
+    },
+  }),
+};
+
+const DUTIES: readonly Duty[] = [checkpointDuty, retentionDuty];
 
 const bucket = (
   next: number | null,
@@ -195,30 +266,43 @@ export async function maintainV3(input: MaintainV3Input): Promise<{
     const at = Math.max(time, now + V3_ARM_FLOOR_MS);
     next = next === null ? at : Math.min(next, at);
   };
+  const reportFor = (duty: Duty, entry: DutyReport): DutyReport =>
+    duty.nextAt === undefined ? entry : { purged: NO_PURGE, ...entry };
   for (const duty of DUTIES) {
     const entry = state[duty.name];
     const context: DutyContext = { db, seal, storage, now, snapshot, state };
+    const planned = duty.nextAt?.(context) ?? null;
+    if (planned !== null) consider(planned);
     if (entry !== undefined && entry.until > now) {
       if (duty.due(context)) consider(entry.until);
-      duties[duty.name] = { ran: false, attempts: entry.attempts };
+      duties[duty.name] = reportFor(duty, {
+        ran: false,
+        attempts: entry.attempts,
+      });
       continue;
     }
     if (!duty.due(context)) {
-      duties[duty.name] = { ran: false };
+      duties[duty.name] = reportFor(duty, { ran: false });
       continue;
     }
     if (duty.blocked?.(context) === true) {
       consider(now + V3_ARM_FLOOR_MS);
-      duties[duty.name] = { ran: false };
+      duties[duty.name] = reportFor(duty, { ran: false });
       continue;
     }
     try {
-      const more = await duty.run({ ...context, checkpoint });
+      const result = await duty.run({ ...context, checkpoint });
+      const outcome = typeof result === "object" ? result : undefined;
+      const more = result === true || outcome?.more === true;
       if (state[duty.name] !== undefined) {
         delete state[duty.name];
         dirty = true;
       }
-      duties[duty.name] = { ran: true, more };
+      duties[duty.name] = reportFor(duty, {
+        ran: true,
+        more,
+        ...(outcome?.purged === undefined ? {} : { purged: outcome.purged }),
+      });
       if (more) consider(now + V3_ARM_FLOOR_MS);
     } catch (error) {
       const attempts = (state[duty.name]?.attempts ?? 0) + 1;

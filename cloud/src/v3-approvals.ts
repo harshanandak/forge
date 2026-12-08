@@ -147,6 +147,48 @@ function approvalInventory(db: SqlDatabase, seal: Seal): StoredApproval[] {
   }
 }
 
+const retentionPlan = <Row extends { readonly expiresAt: number }>(
+  rows: Row[],
+  now: number,
+): { live: Row[]; due: Row[]; next: number | null } => {
+  const due = rows.filter(({ expiresAt }) => expiresAt <= now);
+  const live = rows.filter(({ expiresAt }) => expiresAt > now);
+  const next = live.reduce<number | null>(
+    (earliest, { expiresAt }) =>
+      earliest === null || expiresAt < earliest ? expiresAt : earliest,
+    null,
+  );
+  return { live, due, next };
+};
+
+export function approvalRetentionPlan(
+  db: SqlDatabase,
+  seal: Seal,
+  now: number,
+) {
+  if (!db.get(TABLE_PROBE, [V3_APPROVALS]))
+    return retentionPlan<StoredApproval>([], now);
+  return retentionPlan(approvalInventory(db, seal), now);
+}
+
+export function purgeExpiredApprovals(
+  db: SqlDatabase,
+  seal: Seal,
+  now: number,
+): { purged: number; kept: number; next: number | null } {
+  return db.transaction(() => {
+    readV3Root(db, seal);
+    const { live, due, next } = approvalRetentionPlan(db, seal, now);
+    for (const { id, mac } of due)
+      if (
+        db.run(`DELETE FROM ${V3_APPROVALS} WHERE id=? AND mac=?`, [id, mac])
+          .changes !== 1
+      )
+        throw approvalUnavailable();
+    return { purged: due.length, kept: live.length, next };
+  });
+}
+
 export function requestV3Approval(
   db: SqlDatabase,
   seal: Seal,
@@ -168,18 +210,11 @@ export function requestV3Approval(
     const control = readV3GlobalControl(db, current);
     if (control.incarnation !== root.incarnation || control.epoch !== 1)
       throw unavailable();
-    const rows = approvalInventory(db, seal);
-    const expired = rows.filter((row) => row.expiresAt <= now);
-    if (rows.length - expired.length >= MAX_APPROVALS)
+    const plan = approvalRetentionPlan(db, seal, now);
+    if (plan.live.length >= MAX_APPROVALS)
       throw fail("INPUT_CONFLICT", "Too many open promotion requests");
+    purgeExpiredApprovals(db, seal, now);
     db.exec(CREATE);
-    for (const { id, mac } of expired) {
-      if (
-        db.run(`DELETE FROM ${V3_APPROVALS} WHERE id=? AND mac=?`, [id, mac])
-          .changes !== 1
-      )
-        throw approvalUnavailable();
-    }
     const row: ApprovalFields = {
       id: crypto.randomUUID(),
       project,
@@ -352,6 +387,32 @@ function browserInventory(db: SqlDatabase, seal: Seal): StoredBrowser[] {
   }
 }
 
+export function browserRetentionPlan(db: SqlDatabase, seal: Seal, now: number) {
+  if (!db.get(TABLE_PROBE, [V3_APPROVAL_BROWSER]))
+    return retentionPlan<StoredBrowser>([], now);
+  return retentionPlan(browserInventory(db, seal), now);
+}
+
+export function purgeExpiredBrowserRows(
+  db: SqlDatabase,
+  seal: Seal,
+  now: number,
+): { purged: number; live: StoredBrowser[]; next: number | null } {
+  return db.transaction(() => {
+    readV3Root(db, seal);
+    const { live, due, next } = browserRetentionPlan(db, seal, now);
+    for (const { stateHash, mac } of due)
+      if (
+        db.run(
+          `DELETE FROM ${V3_APPROVAL_BROWSER} WHERE state_hash=? AND mac=?`,
+          [stateHash, mac],
+        ).changes !== 1
+      )
+        throw approvalUnavailable();
+    return { purged: due.length, live, next };
+  });
+}
+
 export function chooseV3Approval(context: ApprovalContext, row: BrowserFields) {
   const { db, seal } = context;
   return db.transaction(() => {
@@ -363,29 +424,20 @@ export function chooseV3Approval(context: ApprovalContext, row: BrowserFields) {
     );
     if (approval.expiresAt !== row.expiresAt || !coherentBrowserRow(row))
       throw invalidBrowser();
-    const rows = browserInventory(db, seal);
-    if (rows.some(({ nonce }) => nonce === row.nonce)) throw invalidBrowser();
-    const live = rows.filter(({ expiresAt }) => row.createdAt < expiresAt);
+    const plan = browserRetentionPlan(db, seal, row.createdAt);
+    if ([...plan.due, ...plan.live].some(({ nonce }) => nonce === row.nonce))
+      throw invalidBrowser();
     if (
-      live.length >= MAX_BROWSER_ROWS ||
-      live.filter(({ approvalId }) => approvalId === row.approvalId).length >=
-        MAX_APPROVAL_CONTEXTS
+      plan.live.length >= MAX_BROWSER_ROWS ||
+      plan.live.filter(({ approvalId }) => approvalId === row.approvalId)
+        .length >= MAX_APPROVAL_CONTEXTS
     )
       throw fail(
         "INPUT_CONFLICT",
         "Too many open promotion approval browser requests",
       );
+    purgeExpiredBrowserRows(db, seal, row.createdAt);
     db.exec(CREATE_BROWSER);
-    for (const { stateHash, mac, expiresAt } of rows) {
-      if (row.createdAt < expiresAt) continue;
-      if (
-        db.run(
-          `DELETE FROM ${V3_APPROVAL_BROWSER} WHERE state_hash=? AND mac=?`,
-          [stateHash, mac],
-        ).changes !== 1
-      )
-        throw approvalUnavailable();
-    }
     const signed = { ...row, mac: signBrowserRow(seal, row) };
     db.run(
       INSERT_BROWSER,

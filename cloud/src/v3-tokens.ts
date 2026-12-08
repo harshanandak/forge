@@ -174,6 +174,51 @@ export function tokenInventoryReadOnly(db: SqlDatabase, seal: Seal) {
 
 const audit = (line: object) => console.log(JSON.stringify(line));
 
+const tokenPurgeAt = ({
+  expiresAt,
+  revokedAt,
+}: Pick<TokenFields, "expiresAt" | "revokedAt">) =>
+  Math.max(expiresAt, revokedAt ?? 0) + RETENTION_MS;
+
+export function tokenRetentionPlan(
+  db: SqlDatabase,
+  seal: Seal,
+  now: number,
+): {
+  due: { fields: TokenFields; mac: string }[];
+  kept: number;
+  next: number | null;
+} {
+  if (db.get(TABLE_PROBE, [V3_TOKENS]) === undefined)
+    return { due: [], kept: 0, next: null };
+  const rows = tokenInventoryReadOnly(db, seal);
+  const due = rows.filter(({ fields }) => tokenPurgeAt(fields) <= now);
+  const next = rows.reduce<number | null>((earliest, { fields }) => {
+    const at = tokenPurgeAt(fields);
+    return at > now && (earliest === null || at < earliest) ? at : earliest;
+  }, null);
+  return { due, kept: rows.length - due.length, next };
+}
+
+export function purgeExpiredTokens(
+  db: SqlDatabase,
+  seal: Seal,
+  now: number,
+): { purged: number; kept: number; next: number | null } {
+  return db.transaction(() => {
+    readV3Root(db, seal);
+    const { due, kept, next } = tokenRetentionPlan(db, seal, now);
+    for (const { fields, mac } of due) {
+      const { changes } = db.run(
+        `DELETE FROM ${V3_TOKENS} WHERE id=? AND mac=?`,
+        [fields.id, mac],
+      );
+      if (changes !== 1) throw unavailable();
+    }
+    return { purged: due.length, kept, next };
+  });
+}
+
 export function authorizeV3Token(
   db: SqlDatabase,
   seal: Seal,
@@ -252,24 +297,14 @@ export async function issueV3Token(
   };
   db.transaction(() => {
     readV3Root(db, seal);
-    const rows = tokenInventory(db, seal);
-    const due = rows.filter(
-      ({ fields: f }) =>
-        Math.max(f.expiresAt, f.revokedAt ?? 0) + RETENTION_MS <= now,
-    );
-    if (rows.length - due.length >= MAX_TOKENS)
+    const plan = tokenRetentionPlan(db, seal, now);
+    if (plan.kept >= MAX_TOKENS)
       throw fail(
         "STORAGE_LIMIT_EXCEEDED",
         "This project keeps at most 64 device tokens. A row can be removed during a later issue only when both its expiry and any revoke are at least 7 days old.",
       );
+    purgeExpiredTokens(db, seal, now);
     if (!openTokenTable(db)) db.exec(CREATE);
-    for (const { fields, mac } of due) {
-      const { changes } = db.run(
-        `DELETE FROM ${V3_TOKENS} WHERE id=? AND mac=?`,
-        [fields.id, mac],
-      );
-      if (changes !== 1) throw unavailable();
-    }
     db.run(
       `INSERT INTO ${V3_TOKENS} (id, hash, device, session, agent, harness, expires_at, revoked_at, mac, approver) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
       [

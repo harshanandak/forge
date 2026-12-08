@@ -87,6 +87,10 @@ const stateOf = (f: Fixture) =>
   f.values.get(MAINTENANCE_KEY) as
     Record<string, { attempts: number; until: number }> | undefined;
 const telemetry = (line: string) => JSON.parse(line) as Record<string, unknown>;
+const idleRetention = {
+  ran: false,
+  purged: { tokens: 0, approvals: 0, browser: 0 },
+};
 
 const provision = async (f: Fixture) =>
   expect((await f.send(probe, {})).status).toBe(200);
@@ -163,6 +167,7 @@ test(
         const line = telemetry(logLines.at(-1)!);
         expect(line.duties).toEqual({
           checkpoint: { ran: true, more: true },
+          retention: idleRetention,
         });
         expect(line.nextIn).toBe("1s");
       }
@@ -198,6 +203,7 @@ test(
       expect(stateOf(f)).toBeUndefined();
       expect(telemetry(logLines.at(-1)!).duties).toEqual({
         checkpoint: { ran: false },
+        retention: idleRetention,
       });
     } finally {
       f.db.close();
@@ -230,6 +236,7 @@ test(
       expect(stateOf(f)).toBeUndefined();
       expect(telemetry(logLines.at(-1)!).duties).toEqual({
         checkpoint: { ran: false },
+        retention: idleRetention,
       });
     } finally {
       f.db.close();
@@ -271,6 +278,7 @@ test(
       expect(stateOf(f)).toBeUndefined();
       expect(telemetry(logLines.at(-1)!).duties).toEqual({
         checkpoint: { ran: false },
+        retention: idleRetention,
       });
       release();
       expect((await pending).status).toBe(200);
@@ -316,6 +324,7 @@ test(
       expect(stateOf(f)).toBeUndefined();
       expect(telemetry(logLines.at(-1)!).duties).toEqual({
         checkpoint: { ran: false },
+        retention: idleRetention,
       });
       release();
       expect((await pending).status).toBe(200);
@@ -407,6 +416,7 @@ test(
       expect(line).not.toContain("injected");
       expect(telemetry(line).duties).toEqual({
         checkpoint: { ran: true, code: "ERROR", attempts: 1 },
+        retention: idleRetention,
       });
     } finally {
       f.db.close();
@@ -544,7 +554,10 @@ test(
       expect(parsed.event).toBe("forge.v3.maintenance");
       expect(Object.keys(parsed.tail as object).sort()).toEqual(allowedTail);
       expect(Object.keys(parsed.usage as object).sort()).toEqual(allowedUsage);
-      expect(Object.keys(parsed.duties as object)).toEqual(["checkpoint"]);
+      expect(Object.keys(parsed.duties as object)).toEqual([
+        "checkpoint",
+        "retention",
+      ]);
       expect(
         Object.keys(
           (parsed.duties as Record<string, object>).checkpoint!,
