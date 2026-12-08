@@ -48,6 +48,7 @@ import {
   writableStore,
   PRAGMA_TABLE,
   readOnlyStore,
+  TABLE_PROBE,
   type DurableState,
   type DurableStorage,
 } from "./store.ts";
@@ -177,7 +178,10 @@ import {
   STAGED,
   type V3Image,
   unavailable,
+  V3_APPROVAL_BROWSER,
+  V3_APPROVALS,
   V3_DATA_PROBE,
+  V3_TOKENS,
   viewV3,
   withinDepth,
 } from "./v3-store.ts";
@@ -447,7 +451,8 @@ interface V3Selection {
 const V2_REFUSAL = "Cloud v3 projects cannot use v2 routes";
 const RESTORE_REFUSAL = "An admin restore is under way";
 const LOGIN_REFUSAL = "Login is not available for this project";
-const ADMIN_ROUTE = /^(devices|revoke|status|dump|export|restore|upgrade)$/;
+const ADMIN_ROUTE =
+  /^(devices|revoke|status|dump|export|restore|upgrade|provision)$/;
 
 function v3SelectionOf(
   env: Readonly<Record<string, unknown>>,
@@ -996,6 +1001,37 @@ export class Project {
           Project.admitLeaseRequest,
         );
         return Response.json({ ok: true, value });
+      }
+      if (
+        route === "provision" &&
+        request.method === "POST" &&
+        this.#selection.selected
+      ) {
+        if (Object.keys(object(await bounded(request))).length !== 0)
+          throw fail("INPUT_INVALID", "Expected an empty provision body");
+        if (this.#hasV3Root())
+          throw fail(
+            "INPUT_CONFLICT",
+            "Cloud v3 project is already provisioned",
+          );
+        const db = writableStore(this.#storage);
+        if (
+          (await this.#v2Data(db)) ||
+          hasV3Restore(db) ||
+          [V3_TOKENS, V3_APPROVALS, V3_APPROVAL_BROWSER].some(
+            (table) => db.get(TABLE_PROBE, [table]) !== undefined,
+          )
+        )
+          throw fail(
+            "INPUT_CONFLICT",
+            "Cloud v3 provision needs an empty project",
+          );
+        this.#presence.clear();
+        this.#v3Image = provisionV3(db, this.#seal(), false, ordinaryCheck(db));
+        this.#v3Root = true;
+        this.#probe = undefined;
+        await this.#armV3WriteMaintenance();
+        return Response.json({ ok: true, value: viewV3(this.#v3Image) });
       }
       if (
         route === "restore" &&
