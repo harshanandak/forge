@@ -710,8 +710,8 @@ test("revoke by approver revokes only that person's tokens", async () => {
     otherApprover = "b".repeat(64);
   const first = await f.issue("phone"),
     second = await f.issue("tablet"),
-    other = await f.issue("laptop"),
-    legacy = await f.issue("legacy");
+    other = await f.issue("laptop");
+  await f.issue("legacy");
   for (const device of [first, second]) f.setApprover(device, approver);
   f.setApprover(other, otherApprover);
   const reply = await f.send("revoke", { approver });
@@ -725,9 +725,9 @@ test("revoke by approver revokes only that person's tokens", async () => {
     "tablet",
   ]);
   expect(value.released).toEqual([]);
-  const rows = Object.fromEntries(
-    f.rows("domain_cloud_tokens").map((row) => [row.device, row]),
-  );
+  const rows: Record<string, Record<string, unknown>> = {};
+  for (const row of f.rows("domain_cloud_tokens"))
+    rows[String(row.device)] = row;
   for (const device of ["phone", "tablet"])
     expect(rows[device]).toMatchObject({ revoked_at: now });
   for (const device of ["laptop", "legacy"])
