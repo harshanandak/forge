@@ -775,6 +775,8 @@ jobs:
           lpass 'FORGE_OAUTH_REDIRECTS="https://a.ci.test/cb,https://b.ci.test/cb"'
           lpass 'FORGE_CLOUD_ID_PREFIX="a1-b2"'
           lrefuse "var FORGE_V3_PROJECTS is invalid" 'FORGE_V3_PROJECTS="bad name PRIVATEMARKER"'
+          lrefuse "var FORGE_V3_PROJECTS is invalid" 'FORGE_V3_PROJECTS="ci-project,ci-project"'
+          lrefuse "var FORGE_V3_PROJECTS is invalid" 'FORGE_V3_PROJECTS="bad name PRIVATEMARKER,ci-project"'
           lrefuse "FORGE_V3_PROJECTS must name only" 'FORGE_V3_PROJECTS="other-project"'
           lrefuse "FORGE_V3_PROJECTS must name only" 'FORGE_V3_PROJECTS="ci-project,other-project"'
           lpass 'FORGE_V3_PROJECTS=""'
