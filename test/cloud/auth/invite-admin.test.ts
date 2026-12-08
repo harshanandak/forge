@@ -72,7 +72,7 @@ function fixture(bound = true) {
     begun: [] as { state: string; verifier?: string | undefined }[],
   };
   const claims = new Map<string, number>();
-  const scenario = (name: string): IdentityClaims => ({
+  const scenario = (): IdentityClaims => ({
     issuer: CLAIMS_ISSUER,
     subject: MEMBER,
     audience: "client",
@@ -86,10 +86,10 @@ function fixture(bound = true) {
         `https://clerk.example/oauth/authorize?s=${state}`,
       );
     },
-    verify: async (request, now, verifier) => {
+    verify: async (request, now) => {
       const proof = new URL(request.url).searchParams.get("proof") ?? "";
       const result = await testIdentityVerifier(
-        new Map([[proof, scenario(proof)]]),
+        new Map([[proof, scenario()]]),
       ).verify(proof, "client", now);
       return {
         ...result,
@@ -421,18 +421,29 @@ test("a minted invite makes its redeemer a member, and revoking the member stops
     expect(done.status).toBe(200);
     expect(done.text).toContain("You're in");
     const members = await f.admin("/p/p/members");
-    expect(body(members).value).toEqual({
-      members: [
-        {
-          project: "p",
-          issuer: CLAIMS_ISSUER,
-          subject: MEMBER,
-          approver: expect.stringMatching(/^[0-9a-f]{64}$/),
-          role: "tester",
-          addedAt: start,
-          revokedAt: null,
-        },
-      ],
+    const listed = (
+      body(members).value as {
+        members: {
+          approver: string;
+          project: string;
+          issuer: string;
+          subject: string;
+          role: string;
+          addedAt: number;
+          revokedAt: number | null;
+        }[];
+      }
+    ).members;
+    expect(listed).toHaveLength(1);
+    const { approver, ...rest } = listed[0]!;
+    expect(approver).toMatch(/^[0-9a-f]{64}$/);
+    expect(rest).toEqual({
+      project: "p",
+      issuer: CLAIMS_ISSUER,
+      subject: MEMBER,
+      role: "tester",
+      addedAt: start,
+      revokedAt: null,
     });
     const before = await f.device();
     expect([(await before.done()).status]).toEqual([200]);

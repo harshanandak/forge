@@ -30,7 +30,7 @@ interface Env extends LoginEnv {
   };
 }
 
-const PATH = new RegExp(`^/p/(${PROJECT_NAME})/([a-z]+)$`);
+const PATH = new RegExp(`^/p/(${PROJECT_NAME})/([a-z]+)(?:/([a-z]+))?$`);
 const LEASE_ROUTES = new Set(["claim", "renew", "release", "holder"]);
 const NOT_ADMITTED: [string, string, number] = [
   "AUTH_FORBIDDEN",
@@ -45,10 +45,20 @@ const ADMIN_ROUTES = new Set([
   "export",
   "restore",
   "upgrade",
+  "invites",
+  "members",
+  "invites/revoke",
+  "members/revoke",
 ]);
 
 export function isAdminRoute(route: string): boolean {
   return ADMIN_ROUTES.has(route);
+}
+
+export function routeOf(pathname: string): string {
+  const match = PATH.exec(pathname);
+  if (match === null) return "";
+  return match[3] === undefined ? match[2]! : `${match[2]}/${match[3]}`;
 }
 
 // A refusal drops the request body unread, so nothing reads the stream after the response is sent.
@@ -157,7 +167,11 @@ const legacyWorker = {
       return auth?.route(request) ?? configUnavailable("OAUTH_COMPOSITION");
     const match = PATH.exec(url.pathname);
     const project = match?.[1];
-    if (project === undefined)
+    const routeName = routeOf(url.pathname);
+    if (
+      project === undefined ||
+      (match![3] !== undefined && !isAdminRoute(routeName))
+    )
       return Response.json(
         {
           ok: false,
@@ -192,7 +206,7 @@ const legacyWorker = {
         return storageResponse(error, false, "reconcile_first", STATUS)!;
       }
     }
-    const lease = LEASE_ROUTES.has(match![2]!);
+    const lease = LEASE_ROUTES.has(routeName);
     if ((pilot || lease) && project !== env.FORGE_CLOUD_PROJECT)
       return unauthorized(request, ...NOT_ADMITTED);
     const presented = bearer(request);
@@ -202,16 +216,13 @@ const legacyWorker = {
         "AUTH_REQUIRED",
         "A bearer token is required",
       );
-    if (
-      isAdminRoute(match![2]!) &&
-      !(await isAdmin(presented, env.ADMIN_TOKEN))
-    )
+    if (isAdminRoute(routeName) && !(await isAdmin(presented, env.ADMIN_TOKEN)))
       return unauthorized(
         request,
         "AUTH_INVALID",
         "An admin token is required",
       );
-    if (match![2] === "upgrade") {
+    if (routeName === "upgrade") {
       try {
         await validateUpgrade(request);
         if (request.method === "POST")
@@ -225,7 +236,7 @@ const legacyWorker = {
         );
       }
     }
-    const legacy = isAdminRoute(match![2]!) || wellFormed(presented);
+    const legacy = isAdminRoute(routeName) || wellFormed(presented);
     if (!legacy && auth === undefined)
       return unauthorized(request, "AUTH_INVALID", "Token is not valid");
     try {
@@ -233,7 +244,7 @@ const legacyWorker = {
         return await env.PROJECTS.get(env.PROJECTS.idFromName(project)).fetch(
           request,
         );
-      const access = await auth!.authorize(request, project, match![2]!);
+      const access = await auth!.authorize(request, project, routeName);
       if (!access.decision.allowed || forward === undefined)
         return unauthorized(
           request,

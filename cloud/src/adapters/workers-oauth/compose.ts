@@ -9,6 +9,7 @@ import { createOAuthAdapter, type OAuthOptions } from "./index.ts";
 import {
   createWorker,
   isAdminRoute,
+  routeOf,
   type ProjectForward,
 } from "../../worker.ts";
 import { Project as BaseProject, STATUS } from "../../project.ts";
@@ -262,7 +263,7 @@ export function createConfiguredWorker(
             isLoginRoute(request) ||
             !token ||
             wellFormed(token) ||
-            isAdminRoute(path.split("/").at(-1) ?? "")))
+            isAdminRoute(routeOf(path))))
       )
         return worker.fetch(request, env);
       let config;

@@ -142,6 +142,12 @@ export async function redeemInvite(
       Number(invite.expires_at) <= now
     )
       return undefined;
+    if (
+      existing !== undefined &&
+      existing.revoked_at !== null &&
+      Number(invite.created_at) <= Number(existing.revoked_at)
+    )
+      return undefined;
     db.run(
       `UPDATE ${INVITES} SET used_at=?, used_issuer=?, used_subject=? WHERE hash=?`,
       [now, identity.issuer, identity.subject, hash],
