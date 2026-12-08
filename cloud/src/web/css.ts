@@ -63,7 +63,7 @@ code, pre, time, .eyebrow, .lane, .mem, .log, .tfoot, .tbar { font-family: var(-
 @media (max-width: 560px) { .pill { flex-direction: column; align-items: stretch; padding: 12px; } .seg button, .key { min-height: 44px; } .lane { grid-template-columns: 64px minmax(0, 1fr) auto; row-gap: 8px; } .lane .meter { grid-column: 1 / -1; grid-row: 2; } .lane .st { grid-row: 1; grid-column: 3; } }
 @media (hover: none) { .seg button, .key { min-height: 44px; } }
 .device { width: min(100% - 32px, 480px); margin: 0 auto; padding-block: 72px 96px; }
-.device .h-lg { margin-bottom: 12px; } .device p { margin: 0 0 12px; color: var(--text-2); }
+.device .h-lg { margin-bottom: 12px; } .device p:not([class]) { margin: 0 0 12px; }
 .device .lede { margin-bottom: 24px; }
 .device .code-now { margin: 0 0 24px; font-size: 13px; color: var(--text-3); }
 .device .code-now code { display: block; margin-top: 8px; font-size: 30px; font-weight: 600; letter-spacing: .1em; color: var(--text); }

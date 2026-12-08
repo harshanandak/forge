@@ -2027,7 +2027,7 @@ for (const [query, code] of [
   }, 30_000);
 }
 
-test("the browser pages use the shell stylesheet and a strict CSP without unsafe-inline", async () => {
+test("the browser pages use the shell stylesheet and a strict CSP without unsafe-inline or form-action, because Clerk sends sign-in on to its accounts origin", async () => {
   const f = fixture();
   await f.provision();
   const login = body(await f.begin());
@@ -2036,7 +2036,7 @@ test("the browser pages use the shell stylesheet and a strict CSP without unsafe
   const refused = await f.preview("BBBB-BBBB", jar);
   for (const page of [jar.page, shown, refused]) {
     const policy = page.headers.get("content-security-policy")!;
-    expect(policy).toContain("form-action 'self' https://clerk.example");
+    expect(policy).not.toContain("form-action");
     expect(policy).toContain("style-src 'self'");
     expect(policy).toContain("script-src 'self'");
     expect(policy).not.toContain("unsafe-inline");
@@ -2070,18 +2070,6 @@ test("the device pages keep same-origin, because no-referrer sends Origin: null 
     expect(page.headers.get("cache-control")).toBe("no-store");
     expect(page.text).toContain('method="post"');
   }
-}, 30_000);
-
-test("the device pages drop form-action when the Clerk origin is unusable", async () => {
-  const f = fixture({ ...vars, CLERK_ISSUER: "clerk.example" });
-  await f.provision();
-  const page = await f.send("/device");
-  expect(page.status).toBe(200);
-  const policy = page.headers.get("content-security-policy")!;
-  expect(policy).not.toContain("form-action");
-  expect(policy).toContain("style-src 'self'");
-  expect(policy).not.toContain("*");
-  expect(page.text).toContain('<link rel="stylesheet" href="/site/forge.css">');
 }, 30_000);
 
 test("the result pages keep the machine word and a next step", async () => {

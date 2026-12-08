@@ -159,59 +159,23 @@ const RESULTS: Readonly<
       "Approval needs the project owner or an active member, or the member list was unavailable.",
     next: "Sign in as the owner or a member, then run forge auth login again.",
   },
-  AUTH_EXPIRED: {
-    title: "This sign-in expired",
-    message: "The approval window closed before the browser returned.",
-    next: "Run forge auth login again in your terminal.",
-  },
-  INPUT_CONFLICT: {
-    title: "That sign-in was already used",
-    message: "An approval link can only be used once.",
-    next: "Run forge auth login again in your terminal.",
-  },
-  AUTH_CONFIG_UNAVAILABLE: {
-    title: "Approval is not configured",
-    message: "The server cannot start a browser approval right now.",
-    next: "Ask the project owner to check the Clerk settings.",
-  },
   "Temporarily unavailable. Start a new login.": {
     title: "Temporarily unavailable",
     message: "The identity provider could not answer in time.",
     next: "Start a new login in your terminal.",
   },
 };
-const clerkOrigin = (env: LoginEnv): string | undefined => {
-  const value = env.CLERK_ISSUER;
-  if (typeof value !== "string") return undefined;
-  try {
-    const url = new URL(value);
-    return url.protocol === "https:" &&
-      url.username === "" &&
-      url.password === "" &&
-      url.search === "" &&
-      url.hash === ""
-      ? url.origin
-      : undefined;
-  } catch {
-    return undefined;
-  }
-};
-function devicePolicy(env: LoginEnv): string {
-  const origin = clerkOrigin(env);
-  return SHELL_POLICY.split("; ")
-    .filter((directive) => !directive.startsWith("form-action"))
-    .concat(origin === undefined ? [] : [`form-action 'self' ${origin}`])
-    .join("; ");
-}
+const DEVICE_POLICY = SHELL_POLICY.split("; ")
+  .filter((directive) => !directive.startsWith("form-action"))
+  .join("; ");
 function devicePage(
-  env: LoginEnv,
   status: number,
   title: string,
   main: string,
   cookie?: string,
 ): Response {
   const headers = new Headers(pageHeaders("no-store"));
-  headers.set("Content-Security-Policy", devicePolicy(env));
+  headers.set("Content-Security-Policy", DEVICE_POLICY);
   if (cookie !== undefined) headers.set("Set-Cookie", cookie);
   return new Response(
     shellPage({
@@ -222,10 +186,9 @@ function devicePage(
     { status, headers },
   );
 }
-const result = (env: LoginEnv, status: number, word: string) => {
+const result = (status: number, word: string) => {
   const shown = RESULTS[word] ?? FAILED;
   return devicePage(
-    env,
     status,
     shown.title,
     `<section class="device"><h1 class="h-lg">${escapeHtml(shown.title)}</h1><p class="lede">${escapeHtml(shown.message)}</p><p><code class="result">${escapeHtml(word)}</code></p><p class="note">${escapeHtml(shown.next)}</p></section>`,
@@ -302,7 +265,6 @@ export async function deviceRoute(
     const code =
       codes.length === 1 && USER_CODE.test(codes[0]!) ? codes[0]! : "";
     return devicePage(
-      env,
       200,
       "Approve a device",
       `<section class="device"><h1 class="h-lg">Approve a device</h1><p class="lede">Sign in to the terminal you are using. Nothing is shared until you approve.</p><p class="code-now">Code <code>${escapeHtml(code)}</code></p><form method="post" action="/device"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><label class="field">Code <input class="input" name="code" value="${escapeHtml(code)}" autocomplete="off" required></label><button class="primary" type="submit">Continue</button></form></section>`,
@@ -372,8 +334,8 @@ export async function deviceRoute(
       );
       return row.decided;
     });
-    if (taken === "limited") return result(env, 429, "rate_limited");
-    if (taken === undefined) return result(env, 400, "access_denied");
+    if (taken === "limited") return result(429, "rate_limited");
+    if (taken === undefined) return result(400, "access_denied");
     const callbackRejection = (error: unknown) => {
       if (error instanceof ForgeFailure) throw error;
       return undefined;
@@ -386,9 +348,9 @@ export async function deviceRoute(
       )
       .catch(callbackRejection);
     const restart = () =>
-      result(env, 503, "Temporarily unavailable. Start a new login.");
+      result(503, "Temporarily unavailable. Start a new login.");
     if (claimed === undefined) return restart();
-    if (!claimed) return result(env, 400, "access_denied");
+    if (!claimed) return result(400, "access_denied");
     const proof = await upstream!
       .verify(request, Date.now(), taken.verifier)
       .catch(callbackRejection);
@@ -409,7 +371,7 @@ export async function deviceRoute(
       !(at < proof.identity.expiresAt) ||
       at < proof.identity.authenticatedAt
     )
-      return result(env, 401, "AUTH_INVALID");
+      return result(401, "AUTH_INVALID");
     const decided = ownerPolicy(
       String(env.CLERK_ISSUER),
       String(env.FORGE_OWNER_SUBJECT),
@@ -424,13 +386,13 @@ export async function deviceRoute(
       const member =
         proof.identity.issuer === issuer &&
         (await memberAllowed(options.directory, project, proof.identity));
-      if (!member) return result(env, 403, "AUTH_FORBIDDEN");
+      if (!member) return result(403, "AUTH_FORBIDDEN");
     }
     // The verified identity goes to the engine as it came, in this same execution.
     const decision = await login[taken.action](taken.code, proof.identity);
     return decision.ok
-      ? result(env, 200, taken.action === "approve" ? "approved" : "denied")
-      : result(env, REFUSAL[decision.error] ?? 400, decision.error);
+      ? result(200, taken.action === "approve" ? "approved" : "denied")
+      : result(REFUSAL[decision.error] ?? 400, decision.error);
   }
 
   // The two POST routes below: same origin, and the cookie must match the form's proof.
@@ -496,8 +458,8 @@ export async function deviceRoute(
       };
       return "chosen";
     });
-    if (chosen === "limited") return result(env, 429, "rate_limited");
-    if (chosen !== "chosen") return result(env, 400, "invalid_request");
+    if (chosen === "limited") return result(429, "rate_limited");
+    if (chosen !== "chosen") return result(400, "invalid_request");
     const location = await upstream!.begin(state, verifier).catch(() => {
       throw unavailable("upstream");
     });
@@ -516,7 +478,7 @@ export async function deviceRoute(
     jar === undefined ||
     !same(await sha256(jar), await sha256(csrf))
   )
-    return result(env, 400, "invalid_request");
+    return result(400, "invalid_request");
   const cookieHash = await sha256(jar);
   if (address === null || address === "") throw noAddress();
   const typed = (form.get("code") ?? "").trim().toUpperCase();
@@ -564,13 +526,9 @@ export async function deviceRoute(
       session: challenge.deviceInfo.session,
     };
   });
-  if (shown.refused === "code_busy") return result(env, 409, "code_busy");
+  if (shown.refused === "code_busy") return result(409, "code_busy");
   if ("refused" in shown)
-    return result(
-      env,
-      shown.refused === "invalid_code" ? 400 : 429,
-      shown.refused,
-    );
+    return result(shown.refused === "invalid_code" ? 400 : 429, shown.refused);
   const confirmation =
     '<label class="check"><input type="checkbox" name="confirm" value="yes" required> I started this login myself, and this code matches the one in my terminal.</label>';
   const choice = (action: "approve" | "deny") =>
@@ -580,7 +538,6 @@ export async function deviceRoute(
       ? ""
       : `<p class="fact">Session <code>${escapeHtml(shown.session)}</code></p>`;
   return devicePage(
-    env,
     200,
     "Approve this device?",
     `<section class="device"><h1 class="h-lg">Approve this device?</h1><p class="lede">Only approve if you started this login and the code below matches your terminal.</p><p class="code-now">Code <code>${escapeHtml(code)}</code></p><p class="fact">Project <code>${escapeHtml(project)}</code></p><p class="fact">Device <code>${escapeHtml(shown.device)}</code></p>${session}${choice("approve")}${choice("deny")}</section>`,
