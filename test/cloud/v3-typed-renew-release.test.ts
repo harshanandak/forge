@@ -27,7 +27,7 @@ const actor = { kind: "agent", id: "fixture" };
 const session = { id: "fixture" };
 const holder = { actor, session };
 const subject = "issue:work-1";
-const renewedAt = time + 10_000;
+const renewedAt = time + 20_000;
 const renewed = new Date(renewedAt + 90_000).toISOString();
 
 beforeEach(() => setSystemTime(time));
@@ -113,6 +113,7 @@ test(
     const f = guardFixture(env);
     using _db = f.db;
     await createAndClaim(f);
+    setSystemTime(time + 31_000);
     const renew = await sealedSlotOf(
       f,
       renewBody("renew-1", { id: "forge-1", ttlSeconds: 60 }),
@@ -249,6 +250,7 @@ test(
     const f = guardFixture(env);
     using _db = f.db;
     await createAndClaim(f);
+    setSystemTime(time + 31_000);
     const renew = renewBody("renew-replay", { id: "forge-1", ttlSeconds: 60 });
     const first = await send(f, renew);
     expect(first.status).toBe(200);
@@ -332,6 +334,7 @@ test(
     const f = guardFixture(env);
     using _db = f.db;
     await createAndClaim(f);
+    setSystemTime(time + 31_000);
     expect(
       await send(
         f,

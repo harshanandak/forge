@@ -146,14 +146,14 @@ test(
         requestId: "ren-1",
         expect: 1,
         writes: 1,
-        at: T0 + 10 * MINUTE,
+        at: T0 + 31 * MINUTE,
       },
       {
         route: "renew",
         requestId: "ren-1",
         expect: 1,
         writes: 0,
-        at: T0 + 11 * MINUTE,
+        at: T0 + 32 * MINUTE,
         restart: true,
       },
       {
@@ -161,21 +161,21 @@ test(
         requestId: "acq-1",
         expect: 1,
         writes: 0,
-        at: T0 + 12 * MINUTE,
+        at: T0 + 33 * MINUTE,
       },
       {
         route: "release",
         requestId: "rel-1",
         expect: 1,
         writes: 1,
-        at: T0 + 20 * MINUTE,
+        at: T0 + 40 * MINUTE,
       },
       {
         route: "release",
         requestId: "rel-1",
         expect: 1,
         writes: 0,
-        at: T0 + 21 * MINUTE,
+        at: T0 + 41 * MINUTE,
         restart: true,
       },
       {
@@ -183,21 +183,21 @@ test(
         requestId: "ren-1",
         expect: "LEASE_STALE",
         writes: 0,
-        at: T0 + 22 * MINUTE,
+        at: T0 + 42 * MINUTE,
       },
       {
         route: "claim",
         requestId: "acq-1",
         expect: "LEASE_STALE",
         writes: 0,
-        at: T0 + 22 * MINUTE,
+        at: T0 + 42 * MINUTE,
       },
     ]);
     const value = (i: number) =>
       (v3[i]!.body as { value?: { expiresAt?: string } }).value;
     expect(value(4)).toEqual(value(2));
     expect([value(2)?.expiresAt, value(0)?.expiresAt]).toEqual([
-      new Date(T0 + 70 * MINUTE).toISOString(),
+      new Date(T0 + 91 * MINUTE).toISOString(),
       new Date(T0 + HOUR).toISOString(),
     ]);
   },
@@ -251,13 +251,20 @@ test(
         ttlMs: 30 * MINUTE,
         restart: true,
       },
-      { route: "renew", requestId: "ren-1", expect: 1, writes: 1 },
+      {
+        route: "renew",
+        requestId: "ren-1",
+        expect: 1,
+        writes: 1,
+        at: T0 + 31 * MINUTE,
+      },
       {
         route: "renew",
         requestId: "ren-1",
         expect: "INPUT_CONFLICT",
         writes: 0,
         ttlMs: 30 * MINUTE,
+        at: T0 + 32 * MINUTE,
       },
       { route: "release", requestId: "rel-1", expect: 1, writes: 1 },
       {

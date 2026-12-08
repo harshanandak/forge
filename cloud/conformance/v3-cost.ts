@@ -278,7 +278,7 @@ if (process.argv[2] === "report") {
       subject,
       holder,
       generation: lease.generation,
-      ttlMs: 900_000,
+      ttlMs: 1_500_000,
       requestId: `cost-${++sequence}`,
     },
     owner,

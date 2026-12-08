@@ -49,8 +49,10 @@ async function writerFrames(): Promise<Json[]> {
       ],
       ["release", "owner-a", { requestId: "rel-1", generation: 1 }, 200],
     ] as const;
-    for (const [route, owner, body, status] of steps)
+    for (const [route, owner, body, status] of steps) {
+      if (route === "renew") setSystemTime(T0 + HOUR / 2 + 1);
       expect((await send(route, owner, body)).status).toBe(status);
+    }
     return f.db
       .query<{ body: string }, []>(
         "SELECT body FROM cloud_v3_commits ORDER BY sequence",

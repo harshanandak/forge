@@ -910,7 +910,7 @@ test(
         status: 409,
         body: { error: { code: "LEASE_HELD" } },
       });
-      setSystemTime(T0 + 1);
+      setSystemTime(T0 + HOUR / 2 + 1);
       expect(
         await lease(f, "renew", "owner-a", {
           requestId: "ren-1",
@@ -922,10 +922,11 @@ test(
         body: {
           value: {
             generation: 1,
-            expiresAt: new Date(T0 + HOUR + 1).toISOString(),
+            expiresAt: new Date(T0 + HOUR / 2 + 1 + HOUR).toISOString(),
           },
         },
       });
+      setSystemTime(T0 + 1);
       expect(
         await lease(f, "release", "owner-a", {
           requestId: "rel-1",

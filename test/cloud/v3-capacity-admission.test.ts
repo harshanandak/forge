@@ -2337,12 +2337,14 @@ test.each([-1, 0])(
     using _db = f.db;
     const image = await provision(f);
     const prior = useLease(f, image, "claim", "work-1", "claim");
+    const renewalAt = now + hour / 2 + 1;
+    setSystemTime(renewalAt);
     const renew = leaseFrame(
       "renew",
       prior.subject,
       longer,
       "renew",
-      now,
+      renewalAt,
       expiry,
       1,
       hour,
@@ -3340,13 +3342,18 @@ function byteRow(
 
 const { byteMatrix, reserveMatrix } = capacityMatrices;
 
-function readMatrixFrame(f: Fixture, head: number, operation: string) {
+function readMatrixFrame(
+  f: Fixture,
+  head: number,
+  operation: string,
+  time = now,
+) {
   const rows = rowsOf(f, head);
   expect(rows, operation).toHaveLength(1);
   const { body, sequence } = rows[0]!;
   const frame = JSON.parse(body) as Body;
   expect(sequence).toBe(head + 1);
-  expect(frame).toMatchObject({ operation, time: now, sequence });
+  expect(frame).toMatchObject({ operation, time, sequence });
   expect(body).toBe(canonicalJson(frame));
   return { body, frame };
 }
@@ -3361,8 +3368,9 @@ async function measureFrame(
 ) {
   const before = projection(f, cold(f));
   const priorDirectory = packedDirectory(f);
+  const time = Date.now();
   await invoke();
-  const { body, frame } = readMatrixFrame(f, before.head, operation);
+  const { body, frame } = readMatrixFrame(f, before.head, operation, time);
   expect(frame.outcome?.status, kind).toBe(status);
   const expected = advance(before, frame);
   const image = await drain(f);
@@ -3415,12 +3423,14 @@ test.each(holderProfiles)(
       ["raw lease renew", "renew", "raw-renew", "ok"],
       ["raw lease release", "release", "raw-release", "ok"],
     ] as const) {
+      if (route === "renew") setSystemTime(now + hour / 2 + 1);
       const frame = await measureHolderFrame(
         kind,
         "lease." + route,
         status,
         () => sendLease(f, route, subject, id, leaseHolder),
       );
+      if (route === "renew") setSystemTime(now);
       if (kind === "raw lease claim")
         expect(frame.lease?.holder).toEqual(leaseHolder);
       if (route === "renew") prior = frame.lease;

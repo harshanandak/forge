@@ -1752,6 +1752,32 @@ type IssueRelease = Pick<LeaseCommand, "subject" | "holder" | "generation"> & {
   given: string;
 };
 
+export function inboundRenewal(
+  current: LeaseRecord | undefined,
+  renew: {
+    readonly subject: string;
+    readonly holder: LeaseRecord["holder"];
+    readonly generation: number;
+    readonly ttlMs: number;
+  },
+  now: number,
+): LeaseRecord | undefined {
+  const { subject, holder, generation, ttlMs } = renew;
+  const decision = decideLease(current, {
+    mode: "held",
+    subject,
+    holder,
+    generation,
+    nowMs: now,
+  });
+  if (!decision.ok || current === undefined) return undefined;
+  if (canonicalJson(current.holder) !== canonicalJson(holder)) return undefined;
+  const persisted = Date.parse(current.expiresAt);
+  return now + ttlMs >= persisted && persisted - now >= ttlMs / 2
+    ? current
+    : undefined;
+}
+
 export function renewEffect(
   image: V3Image,
   renew: IssueRenew & { generation: number },
@@ -2084,7 +2110,7 @@ export function leaseV3(
   expiresAt: number,
   now = Date.now(),
 ): LeaseRecord {
-  const { route, subject, holder, requestId } = command;
+  const { route, subject, holder, ttlMs, generation, requestId } = command;
   const result = db.transaction(
     (): { lease: LeaseRecord } | { refusal: ForgeFailure } => {
       const fingerprint = leaseFingerprint(command);
@@ -2147,6 +2173,14 @@ export function leaseV3(
       if (image.root.activationDigest) throw stopped();
       let lease: LeaseRecord;
       try {
+        if (route === "renew" && ttlMs !== null && generation !== null) {
+          const inbound = inboundRenewal(
+            current,
+            { subject, holder, generation, ttlMs },
+            now,
+          );
+          if (inbound !== undefined) return { lease: inbound };
+        }
         lease = transition(command, current, now);
         checkLeaseRecord(lease);
       } catch (error) {

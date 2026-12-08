@@ -297,7 +297,7 @@ if (process.argv[2] === "report") {
     subject,
     holder,
     generation: acquired.generation,
-    ttlMs: 900_000,
+    ttlMs: 1_500_000,
     requestId: `cost-${++sequence}`,
   });
   assert.equal(results.length, 12);

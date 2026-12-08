@@ -1795,7 +1795,7 @@ if (phase === "main") {
         subject,
         holder,
         generation: first.generation,
-        ttlMs: 900_000,
+        ttlMs: 1_500_000,
         requestId: "renew-1",
       };
       const renewed = granted(await send(project, "POST", "renew", renewal));
@@ -1851,7 +1851,7 @@ if (phase === "main") {
         subject,
         holder,
         generation: first.generation,
-        ttlMs: 900_000,
+        ttlMs: 1_500_000,
         requestId: "atomic-renew",
       };
       const failedRenew = await send(project, "POST", "renew", renewal, fault);
@@ -1961,7 +1961,7 @@ if (phase === "main") {
         subject,
         holder: a,
         generation: first.generation,
-        ttlMs: 900_000,
+        ttlMs: 1_500_000,
         requestId: "a-renew",
       };
       granted(await send(project, "POST", "renew", renewal));
@@ -2011,7 +2011,7 @@ if (phase === "main") {
           subject: "issue:work-8",
           holder,
           generation: held.generation,
-          ttlMs: 900_000,
+          ttlMs: 1_500_000,
           requestId: "shared-2",
         }),
       );
@@ -2037,13 +2037,13 @@ if (phase === "main") {
       );
       const { actor, session } = holder;
       const reordered = `{"session":{"harness":${JSON.stringify(session.harness)},"agent":${JSON.stringify(session.agent)},"device":${JSON.stringify(session.device)},"id":${JSON.stringify(session.id)}},"actor":{"id":${JSON.stringify(actor.id)},"kind":"agent"}}`;
-      const renewal = `{"requestId":"order-renew","ttlMs":900000,"generation":${first.generation},"subject":"${subject}","holder":${reordered}}`;
+      const renewal = `{"requestId":"order-renew","ttlMs":1500000,"generation":${first.generation},"subject":"${subject}","holder":${reordered}}`;
       const renewed = granted(
         await send(project, "POST", "renew", {
           subject,
           holder,
           generation: first.generation,
-          ttlMs: 900_000,
+          ttlMs: 1_500_000,
           requestId: "order-renew",
         }),
       );
@@ -2075,20 +2075,20 @@ if (phase === "main") {
         requestId,
       });
       const longer = granted(
-        await send(project, "POST", "renew", renewal(900_000, "renew-a")),
+        await send(project, "POST", "renew", renewal(1_500_000, "renew-a")),
       );
       const short = granted(
         await send(project, "POST", "renew", renewal(1_000, "renew-b")),
       );
       assert.notEqual(short.expiresAt, longer.expiresAt);
       for (const replay of [
-        send(project, "POST", "renew", renewal(900_000, "renew-a")),
+        send(project, "POST", "renew", renewal(1_500_000, "renew-a")),
         claim(project, subject, holder, "long-grant"),
       ])
         assert.deepEqual(granted(await replay), short);
       await sleep(1_300);
       refused(
-        await send(project, "POST", "renew", renewal(900_000, "renew-a")),
+        await send(project, "POST", "renew", renewal(1_500_000, "renew-a")),
         "LEASE_STALE",
       );
       refused(
@@ -2374,7 +2374,7 @@ if (phase === "main") {
           subject: "issue:dump-1",
           holder,
           generation: first.generation,
-          ttlMs: 900_000,
+          ttlMs: 1_500_000,
           requestId: "dump-renew",
         }),
       );
@@ -2508,7 +2508,7 @@ if (phase === "main") {
           subject: "issue:bad-1",
           holder,
           generation: first.generation,
-          ttlMs: 900_000,
+          ttlMs: 1_500_000,
           requestId: "invalid-renew",
         }),
       );
@@ -2849,7 +2849,7 @@ if (phase === "main") {
           subject: "issue:race-0",
           holder,
           generation: first.generation,
-          ttlMs: 900_000,
+          ttlMs: 1_500_000,
           requestId: "race-renew",
         }),
       );
@@ -3476,7 +3476,7 @@ if (phase === "main") {
         await typedCall(winner, {
           requestId: "typed-renew-1",
           op: "issue.renew",
-          input: { id: two.id, ttlSeconds: 600 },
+          input: { id: two.id, ttlSeconds: 1500 },
           context: asHolder(winner, 1),
         }),
       );
