@@ -547,9 +547,14 @@ const sleep = (ms: number): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, ms));
 
 // A live run skips a journey only by a rule chosen before its body runs, and every skipped row says why (forge-1318).
+let ranRows = 0;
+let skippedRows = 0;
+const skipReasons = new Map<string, number>();
 const skip =
   (reason: string) =>
   (name: string, _body: () => Promise<void>): Promise<void> => {
+    skippedRows += 1;
+    skipReasons.set(reason, (skipReasons.get(reason) ?? 0) + 1);
     console.log(`SKIP ${name} -- ${reason}`);
     return Promise.resolve();
   };
@@ -557,9 +562,12 @@ const SKIP_DEVICE = "requires the local Clerk double";
 const SKIP_FAULT = "requires the wrapper's fault headers";
 const SKIP_TYPED = "requires the admitted fixture project";
 const SKIP_TYPED_RESTART = "requires saved typed state";
+const SKIP_ONE_PROJECT =
+  "requires a second project; a live Worker admits one project (forge-1808)";
 // These four journeys need the small limits of wrangler.test.jsonc, or a transport the deployed ingress does not give. Live
 // limits are not discovered, so each is skipped live with its reason and runs unchanged everywhere else.
 const smallLimit = (reason: string) => (live ? skip(reason) : check);
+const liveOne = live ? skip(SKIP_ONE_PROJECT) : check;
 const SKIP_PAGES =
   "requires the small CI page limit; live limits are not discovered";
 const SKIP_CURSOR =
@@ -570,6 +578,7 @@ const SKIP_UPLOAD =
   "requires the local Worker to answer an incomplete upload before the body arrives; deployed ingress is not covered by that transport assumption";
 const failures: string[] = [];
 async function check(name: string, body: () => Promise<void>): Promise<void> {
+  ranRows += 1;
   try {
     await body();
     console.log(`PASS ${name}`);
@@ -579,6 +588,13 @@ async function check(name: string, body: () => Promise<void>): Promise<void> {
       `FAIL ${name}: ${error instanceof Error ? error.message : String(error)}`,
     );
   }
+}
+
+function printCoverage(): void {
+  const reasons = [...skipReasons]
+    .map(([reason, count]) => `${reason}: ${count}`)
+    .join(", ");
+  console.log(`COVERAGE ran=${ranRows} skipped=${skippedRows} (${reasons})`);
 }
 
 // Budget journeys (forge-1304): real exported pages restored through the Worker and compared exactly. A second
@@ -1045,7 +1061,7 @@ async function rolledBack(who: Caller, call: Call): Promise<Dump> {
 
 let revokedPhone: Device | undefined;
 const revokeCheck = (): Promise<void> =>
-  check("a revoked token is refused on its next request", async () => {
+  liveOne("a revoked token is refused on its next request", async () => {
     const project = `${run}-revoke`;
     const phone = await issue(project, "phone");
     revokedPhone = phone;
@@ -1662,7 +1678,7 @@ if (phase === "selector") {
 if (phase === "main") {
   await revokeCheck();
   if (typedProject !== "")
-    await check(
+    await liveOne(
       "raw lease admission uses explicit or fixed configuration",
       async () => {
         const project = `${run}-admission`;
@@ -1685,7 +1701,7 @@ if (phase === "main") {
   // The deployed Worker has no fault switch, so live runs skip that one case.
   const faulty = live ? skip(SKIP_FAULT) : check;
 
-  await check(
+  await liveOne(
     "no token, a wrong token, or a device token on an admin route is refused before any state is read",
     async () => {
       const project = `${run}-auth`;
@@ -1738,7 +1754,7 @@ if (phase === "main") {
     },
   );
 
-  await check("a device token claims only as its own device", async () => {
+  await liveOne("a device token claims only as its own device", async () => {
     const project = `${run}-device`;
     const tablet = await issue(project, "tablet");
     const claimAs = (named: object, requestId: string): Promise<Reply> =>
@@ -1772,7 +1788,7 @@ if (phase === "main") {
     );
   });
 
-  await check("an expired token is refused, naming the holder", async () => {
+  await liveOne("an expired token is refused, naming the holder", async () => {
     const project = `${run}-expiry`;
     const device = await issue(project, "watch", 300);
     const before = await lookup(project, "issue:expiry-1", asDevice(device));
@@ -1785,7 +1801,7 @@ if (phase === "main") {
       assert.ok(reply.body.error?.message.includes(part), `names ${part}`);
   });
 
-  await check(
+  await liveOne(
     "100 concurrent claims: 1 grant, 99 refusals naming the holder",
     async () => {
       const project = `${run}-race`;
@@ -1818,7 +1834,7 @@ if (phase === "main") {
     },
   );
 
-  await check(
+  await liveOne(
     "a retry with the same request id returns the same result, and changed input is refused",
     async () => {
       const project = `${run}-retry`;
@@ -1993,7 +2009,7 @@ if (phase === "main") {
     },
   );
 
-  await check(
+  await liveOne(
     "a replayed renew is refused once the next generation exists; a replayed release returns its released result",
     async () => {
       const project = `${run}-superseded`;
@@ -2028,7 +2044,7 @@ if (phase === "main") {
     },
   );
 
-  await check(
+  await liveOne(
     "one request id serves one route and one input across claim, renew and release",
     async () => {
       const project = `${run}-shared`;
@@ -2069,7 +2085,7 @@ if (phase === "main") {
     },
   );
 
-  await check(
+  await liveOne(
     "a retry with the same values in another key order is the same request",
     async () => {
       const project = `${run}-order`;
@@ -2103,7 +2119,7 @@ if (phase === "main") {
     },
   );
 
-  await check(
+  await liveOne(
     "a replay returns the current lease, never an old expiry",
     async () => {
       const project = `${run}-current`;
@@ -2141,7 +2157,7 @@ if (phase === "main") {
     },
   );
 
-  await check(
+  await liveOne(
     "a refused request keeps its id: another input conflicts and a retry stays refused",
     async () => {
       const project = `${run}-refused`;
@@ -2183,7 +2199,7 @@ if (phase === "main") {
     },
   );
 
-  await check(
+  await liveOne(
     "a refused renew or release keeps its id: the retry stays refused and another route or input conflicts",
     async () => {
       const project = `${run}-refused-write`;
@@ -2245,7 +2261,7 @@ if (phase === "main") {
     },
   );
 
-  await check(
+  await liveOne(
     "expiry and fencing: stale renew, release and claim replay are refused",
     async () => {
       const project = `${run}-fence`;
@@ -2297,7 +2313,7 @@ if (phase === "main") {
     },
   );
 
-  await check(
+  await liveOne(
     "a request outside the contract is refused, not guessed",
     async () => {
       const project = `${run}-input`;
@@ -2326,7 +2342,7 @@ if (phase === "main") {
     },
   );
 
-  await check(
+  await liveOne(
     "a bad token creates no project database, and a token for another project is refused",
     async () => {
       const fresh = `${run}-never-seen`;
@@ -2364,7 +2380,7 @@ if (phase === "main") {
     },
   );
 
-  await check(
+  await liveOne(
     "a bad token is refused by its token, not by its body size; a good token with a big body is refused for size",
     async () => {
       const project = `${run}-big`;
@@ -2403,7 +2419,7 @@ if (phase === "main") {
     },
   );
 
-  await check(
+  await liveOne(
     "a project dumps to JSON without token hashes and restores into an empty project, read back identical",
     async () => {
       const source = `${run}-dump-a`;
@@ -2538,7 +2554,7 @@ if (phase === "main") {
     },
   );
 
-  await check(
+  await liveOne(
     "a restore whose rows are not valid state is refused as RESTORE_INVALID_ROW and writes nothing",
     async () => {
       const source = `${run}-invalid-src`;
@@ -2692,24 +2708,7 @@ if (phase === "main") {
         granted(
           await claim(source, `issue:page-${i}`, holderOf("page"), `page-${i}`),
         );
-      if (!live) return { source, pages: await pagesOf(source) };
-      // A production Worker exports this small project as one page, so the restore protocol is checked on pages cut from
-      // its real dump, in table and row order. They are restore pages, not evidence of export boundaries.
-      const { pagesOf: cut } = await import("./max-source.ts");
-      const { tables } = await dumpOf(source);
-      const rows = Object.values(tables).reduce(
-        (n, list) => n + list.length,
-        0,
-      );
-      const pages = cut(
-        tables as Parameters<typeof cut>[0],
-        Math.max(1, Math.floor(rows / 4)),
-      ) as unknown as DumpPage[];
-      assert.ok(
-        pages.length >= 4,
-        `${pages.length} restore pages from ${rows} rows`,
-      );
-      return { source, pages };
+      return { source, pages: await pagesOf(source) };
     })());
 
   await smallLimit(SKIP_PAGES)(
@@ -2816,7 +2815,7 @@ if (phase === "main") {
     },
   );
 
-  await check(
+  await liveOne(
     "pages restore in order only, and a half restore is abandoned by starting again at page 0",
     async () => {
       const { source, pages } = await pagedSource();
@@ -2919,7 +2918,7 @@ if (phase === "main") {
     },
   );
 
-  await check(
+  await liveOne(
     "a paged restore runs the same row checks on the whole staged set, and a refusal leaves nothing staged",
     async () => {
       const { pages } = await pagedSource();
@@ -2946,7 +2945,7 @@ if (phase === "main") {
     },
   );
 
-  await check(
+  await liveOne(
     "a restore with duplicate JSON labels is refused as RESTORE_INVALID_ROW and writes nothing",
     async () => {
       // A valid work record precedes the floor, so malformed rows follow an already staged page.
@@ -3226,7 +3225,7 @@ if (phase === "main") {
     },
   );
 
-  await check(
+  await liveOne(
     "a restore with deep nesting or an extra top-level field is refused before anything is built",
     async () => {
       const head = '{"format":"forge-cloud-dump/2","tables":';
@@ -4060,40 +4059,57 @@ if (phase === "main") {
 
   await deviceChecks();
 
-  const project = `${run}-persist`;
-  const holder = holderOf("persist");
-  const claimed = granted(
-    await claim(project, "issue:work-5", holder, "persist-claim"),
+  if (!live) {
+    const project = `${run}-persist`;
+    const holder = holderOf("persist");
+    const claimed = granted(
+      await claim(project, "issue:work-5", holder, "persist-claim"),
+    );
+    const other = granted(
+      await claim(
+        project,
+        "issue:work-6",
+        holderOf("persist", 1),
+        "persist-other",
+      ),
+    );
+    const freed = granted(
+      await send(project, "POST", "release", {
+        subject: "issue:work-6",
+        holder: holderOf("persist", 1),
+        generation: other.generation,
+        requestId: "persist-release",
+      }),
+    );
+    writeFileSync(
+      stateFile,
+      JSON.stringify({
+        project,
+        rawToken: await tokenFor(project),
+        holder,
+        claimed,
+        freed,
+        revoked: revokedPhone,
+        typed: typedSaved,
+      }),
+    );
+    console.log(`saved restart state for ${project}`);
+  }
+  printCoverage();
+} else if (phase === "restart" && live) {
+  await skip(SKIP_TYPED_RESTART)(
+    "typed replay, show, list and ready survive a restart, and add no row",
+    async () => {},
   );
-  const other = granted(
-    await claim(
-      project,
-      "issue:work-6",
-      holderOf("persist", 1),
-      "persist-other",
-    ),
+  await skip(SKIP_ONE_PROJECT)(
+    "claims and request ids survive a restart",
+    async () => {},
   );
-  const freed = granted(
-    await send(project, "POST", "release", {
-      subject: "issue:work-6",
-      holder: holderOf("persist", 1),
-      generation: other.generation,
-      requestId: "persist-release",
-    }),
+  await skip(SKIP_ONE_PROJECT)(
+    "a revoked token is still refused after the restart",
+    async () => {},
   );
-  writeFileSync(
-    stateFile,
-    JSON.stringify({
-      project,
-      rawToken: await tokenFor(project),
-      holder,
-      claimed,
-      freed,
-      revoked: revokedPhone,
-      typed: typedSaved,
-    }),
-  );
-  console.log(`saved restart state for ${project}`);
+  printCoverage();
 } else if (phase === "restart") {
   const saved = JSON.parse(readFileSync(stateFile, "utf8")) as {
     project: string;
@@ -4123,7 +4139,7 @@ if (phase === "main") {
       assert.deepEqual(await dumpOf(typedProject), kept.dump);
     },
   );
-  await check("claims and request ids survive a restart", async () => {
+  await liveOne("claims and request ids survive a restart", async () => {
     assert.deepEqual(
       granted(await holderLookup(saved.project, "issue:work-5")),
       saved.claimed,
@@ -4163,7 +4179,7 @@ if (phase === "main") {
     assert.equal(free.generation, saved.freed.generation + 1);
   });
 
-  await check(
+  await liveOne(
     "a revoked token is still refused after the restart",
     async () => {
       const project = saved.project.replace(/persist$/, "revoke");
@@ -4176,6 +4192,7 @@ if (phase === "main") {
       assert.equal(reply.body.error?.code, "AUTH_REVOKED");
     },
   );
+  printCoverage();
 }
 
 if (phase === "large") {
