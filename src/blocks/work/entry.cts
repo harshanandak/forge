@@ -525,12 +525,8 @@ function withReadFence(
   config: unknown,
   prefixes: readonly string[],
 ) {
-  const state = client(services),
-    id = idsFor(state, config).stored(given);
-  const reads = prefixes.map((prefix) => ({
-    key: `${prefix}:${id}`,
-    expectRevision: state.get(`${prefix}:${id}`)?.revision ?? 0,
-  }));
+  const { state, id } = issueTarget(services, config, given);
+  const reads = prefixReads(state, id, prefixes);
   return {
     ...(services as object),
     state: {
@@ -555,16 +551,91 @@ function get(state: LeaseStateClient, id: string, given = id): StateRecord {
   if (!record) fail("NOT_FOUND", `Issue ${given} was not found`);
   return record;
 }
+const revisionReads = (
+  rows: readonly Pick<StateRecord, "key" | "revision">[],
+) => rows.map((row) => ({ key: row.key, expectRevision: row.revision }));
+function prefixReads(
+  state: LeaseStateClient,
+  id: string,
+  prefixes: readonly string[],
+) {
+  return prefixes.map((prefix) => ({
+    key: `${prefix}:${id}`,
+    expectRevision: state.get(`${prefix}:${id}`)?.revision ?? 0,
+  }));
+}
+function bind(services: unknown, config: unknown) {
+  const state = client(services);
+  return { state, ids: idsFor(state, config) };
+}
+function issueTarget(services: unknown, config: unknown, given: string) {
+  const bound = bind(services, config);
+  return { ...bound, id: bound.ids.stored(given) };
+}
+function existingIssue(services: unknown, config: unknown, given: string) {
+  const found = issueTarget(services, config, given);
+  get(found.state, found.id, given);
+  return found;
+}
+function issueView(
+  state: LeaseStateClient,
+  ids: Ids,
+  id: string,
+  given = id,
+): TrackerItem {
+  return item(state, get(state, id, given), ids);
+}
+const stamp = (state: LeaseStateClient): string =>
+  new Date(state.now()).toISOString();
+const claimTtlMs = (seconds: number | undefined, config: unknown): number =>
+  (seconds ?? (config as WorkConfig | undefined)?.claimTtlSeconds ?? 3600) *
+  1000;
+function assertHeld(state: LeaseStateClient, subject: string): void {
+  state.putMany([], { subject: key(subject) });
+}
+function attemptRecord(
+  state: LeaseStateClient,
+  id: string,
+  attempt: string,
+): StateRecord {
+  const record = state.get(`attempt:${id}:${attempt}`);
+  if (!record) fail("LEASE_NOT_HELD", "No such attempt on this issue");
+  return record;
+}
+function assertReleased(
+  state: LeaseStateClient,
+  subject: string,
+  released: unknown,
+  message: string,
+): void {
+  if (canonical(state.lease(key(subject))) !== canonical(released))
+    fail("INTERNAL", message);
+}
+function passReceipt(
+  services: unknown,
+  id: string,
+  unavailable: string,
+  invalid: string,
+) {
+  const receipts = (services as { receipts?: ReceiptsService }).receipts;
+  if (!receipts || typeof receipts.get !== "function")
+    fail("RECEIPTS_UNAVAILABLE", unavailable);
+  const receipt = receipts.get(id);
+  if (receipt?.reason?.startsWith("TRACKED_INPUTS_DIRTY:"))
+    fail("TRACKED_INPUTS_DIRTY", receipt.reason);
+  if (!receipt || receipt.status !== "PASS") fail("RECEIPT_INVALID", invalid);
+  return receipt;
+}
 function stored(record: Pick<StateRecord, "value">): Stored {
   return record.value as Stored;
 }
-function live(state: LeaseStateClient, id: string) {
+function unreleased(state: LeaseStateClient, id: string) {
   const lease = state.lease(key(id));
-  return lease &&
-    lease.releasedAt === undefined &&
-    Date.parse(lease.expiresAt) > state.now()
-    ? lease
-    : undefined;
+  return lease && lease.releasedAt === undefined ? lease : undefined;
+}
+function live(state: LeaseStateClient, id: string) {
+  const lease = unreleased(state, id);
+  return lease && Date.parse(lease.expiresAt) > state.now() ? lease : undefined;
 }
 const cleanupKey = (id: string) => `cleanup:${id}`;
 function cleanupHeld(state: LeaseStateClient, id: string): string | undefined {
@@ -734,7 +805,7 @@ function atomicRuntime<Input, Output>(
               key,
               value: copyPlanned(value),
               revision: (prior?.revision ?? 0) + 1,
-              updatedAt: new Date(state.now()).toISOString(),
+              updatedAt: stamp(state),
               updatedBy: prior?.updatedBy ?? { kind: "agent", id: "planned" },
             };
             records.set(key, record);
@@ -807,7 +878,7 @@ function boundedItem(
     fail("INPUT_INVALID", FILE_DECLARATION_REFUSALS.size);
   const projection = item(
     state,
-    { value, revision, updatedAt: new Date(state.now()).toISOString() },
+    { value, revision, updatedAt: stamp(state) },
     ids,
   );
   if (jsonBytes(projection) > (MAX_OUTPUT_BYTES * 3) / 4)
@@ -970,10 +1041,8 @@ function blockedBy(
   });
 }
 function holder(state: LeaseStateClient, id: string) {
-  const lease = state.lease(key(id));
-  return lease && lease.releasedAt === undefined
-    ? { holder: lease.holder, holderUnverified: true }
-    : {};
+  const lease = unreleased(state, id);
+  return lease ? { holder: lease.holder, holderUnverified: true } : {};
 }
 function readiness(
   state: LeaseStateClient,
@@ -1074,17 +1143,15 @@ function board(services: unknown, input: BoardInput, config: unknown) {
   const page = ordered.slice(offset, offset + (input.limit ?? 100));
   const items = page.map(({ record, id }) => {
     const value = stored(record),
-      lease = state.lease(key(id));
-    const checkpoint = recovery(appended(state, `comment:${id}:`));
-    const pr = appended(state, `link:${id}:`).findLast(
-      (r) => (r.value as LinkInput).relation === "delivers",
-    )?.value as LinkInput | undefined;
+      lease = unreleased(state, id);
+    const checkpoint = recoveryOf(state, id);
+    const pr = deliveryLinks(state, id).at(-1);
     const notReadyBecause = readiness(snapshot, graph, value, ids);
     return {
       id: ids.shown(id),
       title: value.title,
       ...holder(state, id),
-      ...(lease && lease.releasedAt === undefined
+      ...(lease
         ? {
             leaseState: live(snapshot, id) ? "live" : "stale",
             expiresAt: lease.expiresAt,
@@ -1189,11 +1256,9 @@ function list(
       if (value.status !== "open") return false;
       if (mode === "blocked") return blocked(graph, value);
       if (mode === "stale") {
-        const lease = state.lease(key(value.id));
+        const lease = unreleased(state, value.id);
         return (
-          lease !== undefined &&
-          lease.releasedAt === undefined &&
-          Date.parse(lease.expiresAt) <= state.now()
+          lease !== undefined && Date.parse(lease.expiresAt) <= state.now()
         );
       }
       return !blocked(graph, value) && !live(state, value.id);
@@ -1441,6 +1506,69 @@ function briefProblems(text: string): string[] {
 
 const registryPath = "forge-lanes.json";
 const registryLock = "forge-lanes-registry.lock";
+const ENV_CORE = ["PATH", "PATHEXT", "SystemRoot", "windir", "ComSpec"];
+const ENV_HOME = ["HOME", "USERPROFILE"];
+const ENV_TEMP = ["TEMP", "TMP", "TMPDIR"];
+const ENV_ROAMING = ["APPDATA", "LOCALAPPDATA"];
+const ENV_SSH = ["SSH_AUTH_SOCK"];
+const ENV_GITHUB = ["GH_TOKEN", "GH_HOST", "GH_ENTERPRISE_TOKEN"];
+const PROBE_ENV = [...ENV_CORE, ...ENV_HOME];
+const RELEASE_ENV = [...ENV_CORE, ...ENV_TEMP, ...ENV_HOME];
+const START_ENV = [...RELEASE_ENV, ...ENV_ROAMING, ...ENV_SSH];
+const GITHUB_ENV = [...RELEASE_ENV, ...ENV_ROAMING, ...ENV_GITHUB];
+const CLOSE_ENV = [...START_ENV, ...ENV_GITHUB];
+type LaneLock = ReturnType<FilesService["lock"]>;
+function porcelain(
+  fields: readonly string[],
+  name: string,
+): string | undefined {
+  return fields
+    .find((field) => field.startsWith(`${name} `))
+    ?.slice(name.length + 1);
+}
+function laneKey(id: string, attempt?: string): string {
+  return attempt === undefined ? id : `${id}:${attempt}`;
+}
+function findLane(lanes: readonly Lane[], id: string): Lane | undefined {
+  return lanes.find((row) => laneIdentity(row) === id);
+}
+function dropLane(
+  files: FilesService,
+  saved: { text: string | null; lanes: Lane[] },
+  id: string,
+): void {
+  files.write(
+    registryPath,
+    JSON.stringify(
+      saved.lanes.filter((row) => laneIdentity(row) !== id),
+      null,
+      2,
+    ) + "\n",
+    { area: "common", expected: saved.text },
+  );
+}
+function heldRunLock(
+  files: FilesService,
+  names: Iterable<string>,
+): string | undefined {
+  for (const name of names) {
+    const path = `forge-lane-${name}.lock`,
+      info = files.inspect(path, "common");
+    if (
+      info &&
+      (info.regular ? info.size > 0 : files.list(path, 10, "common").length > 0)
+    )
+      return path;
+  }
+  return undefined;
+}
+function releaseLocks(first: LaneLock | undefined, second: LaneLock): void {
+  try {
+    first?.release();
+  } finally {
+    second.release();
+  }
+}
 function laneFiles(services: unknown): FilesService {
   const files = (services as { files?: FilesService }).files;
   if (!files) fail("UNAVAILABLE", "Lane operations require the files service");
@@ -1512,15 +1640,7 @@ async function activeAttemptLanes(
     environment?: EnvironmentService;
   };
   if (!bound.process || !bound.environment) return lanes;
-  const env = bound.environment.select([
-    "PATH",
-    "PATHEXT",
-    "SystemRoot",
-    "windir",
-    "ComSpec",
-    "HOME",
-    "USERPROFILE",
-  ]);
+  const env = bound.environment.select(PROBE_ENV);
   const git = bound.process.resolve("git", env);
   if (git.kind !== "resolved") return lanes;
   try {
@@ -1555,14 +1675,7 @@ async function activeAttemptLanes(
         (row) =>
           !row.split("\0").some((field) => field.startsWith("prunable ")),
       )
-      .map((row) =>
-        path(
-          row
-            .split("\0")
-            .find((field) => field.startsWith("worktree "))
-            ?.slice(9) ?? "",
-        ),
-      );
+      .map((row) => path(porcelain(row.split("\0"), "worktree") ?? ""));
     const checkout = result.stdout.split("\0")[0]?.slice(9) ?? "";
     if (!result.stdout.startsWith("worktree ")) return lanes;
     const active: Lane[] = [];
@@ -1768,8 +1881,7 @@ async function sweepPrivateRefs(
 }
 
 function laneIdentity(lane: Lane): string {
-  const id = laneIssueIdentity(lane);
-  return lane.attempt === undefined ? id : `${id}:${lane.attempt}`;
+  return laneKey(laneIssueIdentity(lane), lane.attempt);
 }
 function laneIssueIdentity(lane: Lane): string {
   // Registry ids belong to this project; legacy writers stored a display prefix.
@@ -1876,9 +1988,36 @@ function emit(
   persist(
     state,
     `${prefix}${all.length + 1}`,
-    { id, type, at: new Date(state.now()).toISOString(), detail },
+    { id, type, at: stamp(state), detail },
     0,
   );
+}
+function githubTool(bound: {
+  process?: ProcessService;
+  environment?: EnvironmentService;
+}) {
+  if (!bound.process || !bound.environment)
+    fail("UNAVAILABLE", "Lane next needs process and environment services");
+  const env = bound.environment.select(GITHUB_ENV);
+  const gh = bound.process.resolve("gh", env);
+  if (gh.kind !== "resolved")
+    fail("UNAVAILABLE", "Install gh and put it on PATH");
+  return { proc: bound.process, env, gh };
+}
+const rawText = (raw: unknown): string =>
+  typeof raw === "string" ? raw : JSON.stringify(raw);
+const pullNumber = (url: string | undefined): number =>
+  Number(/\/pull\/(\d+)\/?$/.exec(url ?? "")?.[1] ?? 0);
+function deliveryLinks(state: LeaseStateClient, id: string): LinkInput[] {
+  return appended(state, `link:${id}:`)
+    .map((row) => row.value as LinkInput)
+    .filter((link) => link.relation === "delivers");
+}
+function recoveryOf(
+  state: LeaseStateClient,
+  id: string,
+): RecoveryPoint | undefined {
+  return recovery(appended(state, `comment:${id}:`));
 }
 async function readPull(
   call: { signal: AbortSignal; deadline: number },
@@ -1886,31 +2025,10 @@ async function readPull(
   cwd: string,
   target: string,
 ): Promise<TailPull | string> {
-  if (!bound.process || !bound.environment)
-    fail("UNAVAILABLE", "Lane next needs process and environment services");
-  const env = bound.environment.select([
-    "PATH",
-    "PATHEXT",
-    "SystemRoot",
-    "windir",
-    "ComSpec",
-    "TEMP",
-    "TMP",
-    "TMPDIR",
-    "HOME",
-    "USERPROFILE",
-    "APPDATA",
-    "LOCALAPPDATA",
-    "GH_TOKEN",
-    "GH_HOST",
-    "GH_ENTERPRISE_TOKEN",
-  ]);
-  const gh = bound.process.resolve("gh", env);
-  if (gh.kind !== "resolved")
-    fail("UNAVAILABLE", "Install gh and put it on PATH");
+  const { proc, env, gh } = githubTool(bound);
   const remaining = call.deadline - Date.now();
   if (remaining <= 0) fail("INVOCATION_TIMEOUT", "Lane next deadline expired");
-  const result = await bound.process.run(
+  const result = await proc.run(
     gh,
     [
       "pr",
@@ -1955,12 +2073,21 @@ async function readPull(
     url: row.url,
   };
 }
+function branchMismatch(
+  pr: number,
+  pull: TailPull,
+  lane: Lane,
+): [string, string, unknown] {
+  return [
+    `PR #${pr} is on ${pull.headRefName} but the lane is on ${lane.branch}`,
+    "The PR is on a different branch than the lane. Check it and tell me what to do.",
+    { lane: lane.branch, pr: pull.headRefName },
+  ];
+}
 async function tailNext(call: HandlerCall<TailInput>): Promise<TailAction> {
   const { input, services, config } = call;
-  const state = client(services),
-    ids = idsFor(state, config),
-    id = ids.stored(input.id);
-  const issue = item(state, get(state, id, input.id), ids);
+  const { state, ids, id } = issueTarget(services, config, input.id);
+  const issue = issueView(state, ids, id, input.id);
   const files = laneFiles(services);
   const bound = services as {
     process?: ProcessService;
@@ -1975,7 +2102,7 @@ async function tailNext(call: HandlerCall<TailInput>): Promise<TailAction> {
     records: saved?.counters.records ?? 0,
   });
   const pause = (why: string, ask: string, raw: unknown): TailAction => {
-    const quoted = typeof raw === "string" ? raw : JSON.stringify(raw);
+    const quoted = rawText(raw);
     emit(state, id, "pause", { why, raw: quoted });
     return {
       lane: issue.id,
@@ -1989,12 +2116,8 @@ async function tailNext(call: HandlerCall<TailInput>): Promise<TailAction> {
       raw: quoted,
     };
   };
-  const links = appended(state, `link:${id}:`)
-    .map((row) => row.value as LinkInput)
-    .filter((link) => link.relation === "delivers");
-  const linked = Number(
-    /\/pull\/(\d+)\/?$/.exec(links.at(-1)?.url ?? "")?.[1] ?? 0,
-  );
+  const links = deliveryLinks(state, id);
+  const linked = pullNumber(links.at(-1)?.url);
   if (saved && input.pr !== undefined && input.pr !== saved.pr)
     return pause(
       `Journal is for PR #${saved.pr} but PR #${input.pr} was given`,
@@ -2072,9 +2195,9 @@ async function tailNext(call: HandlerCall<TailInput>): Promise<TailAction> {
           readback: { head: pull.headRefOid, mergeCommit: pull.mergeCommit },
         },
       );
-    journal = JSON.parse(JSON.stringify(saved)) as Journal;
+    journal = cloneJournal(saved);
   } else {
-    const checkpointHead = recovery(appended(state, `comment:${id}:`))?.head;
+    const checkpointHead = recoveryOf(state, id)?.head;
     const expected = input.head ?? checkpointHead;
     if (expected === undefined)
       return pause(
@@ -2102,9 +2225,7 @@ async function tailNext(call: HandlerCall<TailInput>): Promise<TailAction> {
         "Which head did the merge gate review? Tell me which one is right.",
         { head: input.head, checkpoint: checkpointHead },
       );
-    const lane = laneRegistry(files).lanes.find(
-      (row) => laneIdentity(row) === id,
-    );
+    const lane = findLane(laneRegistry(files).lanes, id);
     if (!lane)
       return pause(
         `No recorded lane for ${issue.id}`,
@@ -2112,11 +2233,7 @@ async function tailNext(call: HandlerCall<TailInput>): Promise<TailAction> {
         { issue: issue.id },
       );
     if (lane.branch !== pull.headRefName)
-      return pause(
-        `PR #${pr} is on ${pull.headRefName} but the lane is on ${lane.branch}`,
-        "The PR is on a different branch than the lane. Check it and tell me what to do.",
-        { lane: lane.branch, pr: pull.headRefName },
-      );
+      return pause(...branchMismatch(pr, pull, lane));
     const windows =
       (bound.environment as { platform?: string } | undefined)?.platform ===
       "win32";
@@ -2365,6 +2482,8 @@ async function tailNext(call: HandlerCall<TailInput>): Promise<TailAction> {
     budget: { ...journal.counters },
   };
 }
+const cloneJournal = (journal: Journal): Journal =>
+  JSON.parse(JSON.stringify(journal)) as Journal;
 function closingRepair(id: string, target: string, action: number): string {
   const drop = { drop: target, reason: "<why>" };
   const replace = { replace: { from: target, to: "<id>" }, reason: "<why>" };
@@ -2457,29 +2576,7 @@ async function readMergeFacts(
   head: string,
   settings: MergeSettings | undefined,
 ): Promise<{ reasons: string[]; labels: string[]; paths: string[] }> {
-  if (!bound.process || !bound.environment)
-    fail("UNAVAILABLE", "Lane next needs process and environment services");
-  const proc = bound.process;
-  const env = bound.environment.select([
-    "PATH",
-    "PATHEXT",
-    "SystemRoot",
-    "windir",
-    "ComSpec",
-    "TEMP",
-    "TMP",
-    "TMPDIR",
-    "HOME",
-    "USERPROFILE",
-    "APPDATA",
-    "LOCALAPPDATA",
-    "GH_TOKEN",
-    "GH_HOST",
-    "GH_ENTERPRISE_TOKEN",
-  ]);
-  const gh = proc.resolve("gh", env);
-  if (gh.kind !== "resolved")
-    fail("UNAVAILABLE", "Install gh and put it on PATH");
+  const { proc, env, gh } = githubTool(bound);
   const run = async (args: string[]): Promise<string> => {
     const remaining = call.deadline - Date.now();
     if (remaining <= 0)
@@ -2783,7 +2880,7 @@ async function mergeNext(
     ...extra,
   });
   const pause = (why: string, ask: string, raw: unknown): TailAction => {
-    const quoted = typeof raw === "string" ? raw : JSON.stringify(raw);
+    const quoted = rawText(raw);
     emit(state, id, "pause", { why, raw: quoted });
     return action("pause", why, "an owner reply; Forge guesses nothing", {
       ask,
@@ -2797,9 +2894,7 @@ async function mergeNext(
       { checked: head, detail },
     );
   // The PR and its branch must belong to this lane before anything else is read.
-  const lane = laneRegistry(files).lanes.find(
-    (row) => laneIdentity(row) === id,
-  );
+  const lane = findLane(laneRegistry(files).lanes, id);
   if (!lane)
     return pause(
       `No recorded lane for ${issue}`,
@@ -2807,11 +2902,7 @@ async function mergeNext(
       { issue },
     );
   if (lane.branch !== pull.headRefName)
-    return pause(
-      `PR #${pr} is on ${pull.headRefName} but the lane is on ${lane.branch}`,
-      "The PR is on a different branch than the lane. Check it and tell me what to do.",
-      { lane: lane.branch, pr: pull.headRefName },
-    );
+    return pause(...branchMismatch(pr, pull, lane));
   if (at.linked !== 0 && at.linked !== pr)
     return pause(
       `${issue} delivers PR #${at.linked} but PR #${pr} was asked about`,
@@ -3133,7 +3224,7 @@ function guardPause(
     expect: "an owner reply; Forge guesses nothing",
     budget: { actions: 0, records: 0 },
     ask,
-    raw: typeof raw === "string" ? raw : JSON.stringify(raw),
+    raw: rawText(raw),
   };
 }
 async function guardedNext(
@@ -3141,8 +3232,7 @@ async function guardedNext(
   id: string,
 ): Promise<TailAction> {
   const { input, services, config } = call;
-  const state = client(services),
-    ids = idsFor(state, config),
+  const { state, ids } = bind(services, config),
     shown = ids.shown(id),
     limits = limitsOf(config);
   if (!limits.enabled) {
@@ -3192,12 +3282,7 @@ async function guardedNext(
     // An id that was never allocated must not leave a clock behind.
     get(state, id, shown);
     if (clockOf(state, id) === undefined)
-      persist(
-        state,
-        clockKey(id),
-        { startedAt: new Date(state.now()).toISOString() },
-        0,
-      );
+      persist(state, clockKey(id), { startedAt: stamp(state) }, 0);
     used = usageOf(state, ids, id, limits);
   } catch (error) {
     return unreadable(error);
@@ -3235,12 +3320,8 @@ function beforeMerge(
   state: LeaseStateClient,
   id: string,
 ): { step?: string; pr?: number } {
-  const step = recovery(appended(state, `comment:${id}:`))?.step;
-  const url = appended(state, `link:${id}:`)
-    .map((row) => row.value as LinkInput)
-    .filter((link) => link.relation === "delivers")
-    .at(-1)?.url;
-  const pr = Number(/\/pull\/(\d+)\/?$/.exec(url ?? "")?.[1] ?? 0);
+  const step = recoveryOf(state, id)?.step;
+  const pr = pullNumber(deliveryLinks(state, id).at(-1)?.url);
   return { ...(step ? { step } : {}), ...(pr ? { pr } : {}) };
 }
 /**
@@ -3378,6 +3459,17 @@ function readAsk(state: LeaseStateClient, id: string): AskRow | undefined {
   if (!validAsk(record.value))
     throw new StateProblem(`${ASK(id)} is not a valid ask`);
   return { value: record.value, revision: record.revision };
+}
+function conflictingAsk(
+  state: LeaseStateClient,
+  id: string,
+): AskRow | undefined {
+  try {
+    return readAsk(state, id);
+  } catch (error) {
+    if (!(error instanceof StateProblem)) throw error;
+    return fail("INPUT_CONFLICT", error.message);
+  }
 }
 function saveAsk(state: LeaseStateClient, ask: Ask, revision: number): AskRow {
   const written = persist(state, ASK(ask.lane), ask, revision);
@@ -3559,6 +3651,21 @@ function messageNumber(quote: string, source: ReplySource): number | undefined {
     ? found[0]
     : undefined;
 }
+function holdOwned(
+  actions: TailAction[],
+  ids: Ids,
+  current: Map<string, Ask>,
+  unsettled: (action: TailAction) => TailAction,
+): TailAction[] {
+  return actions.map((action): TailAction => {
+    const ask = current.get(ids.stored(action.lane));
+    return ask === undefined
+      ? action
+      : settledAsk(ask)
+        ? settledAction(action, ask)
+        : unsettled(action);
+  });
+}
 /**
  * Turns the pauses a `lane.next` call found into owner asks and decides what each lane's caller
  * gets: the composed message, a wait, or a hand-off to the owner channel. A session with no
@@ -3569,8 +3676,7 @@ function ownerRoute(
   actions: TailAction[],
 ): TailAction[] {
   const { services, config } = call;
-  const state = client(services),
-    ids = idsFor(state, config),
+  const { state, ids } = bind(services, config),
     channel = channelOf(services);
   const direct = () =>
     actions.map((action) =>
@@ -3627,33 +3733,21 @@ function ownerRoute(
     const owner = global.value.owner;
     // Nobody claims the channel by asking first: it is set only with the owner's approval.
     if (owner === undefined)
-      return actions.map((action): TailAction =>
-        current.get(ids.stored(action.lane)) === undefined
-          ? action
-          : settledAsk(current.get(ids.stored(action.lane))!)
-            ? settledAction(action, current.get(ids.stored(action.lane))!)
-            : {
-                ...action,
-                why: `${quoteDisplayText(action.why)}. The owner channel is not set, so this ask stays queued.`,
-                ask: `Set the owner channel with forge lane record --input '${recordJson({ ownerChannel: { harness: "<owner chat harness>", thread: "<owner chat thread>" } })}' (fill in the owner's chat harness and thread; Forge asks the owner to approve it). Then run lane next again.`,
-              },
-      );
+      return holdOwned(actions, ids, current, (action) => ({
+        ...action,
+        why: `${quoteDisplayText(action.why)}. The owner channel is not set, so this ask stays queued.`,
+        ask: `Set the owner channel with forge lane record --input '${recordJson({ ownerChannel: { harness: "<owner chat harness>", thread: "<owner chat thread>" } })}' (fill in the owner's chat harness and thread; Forge asks the owner to approve it). Then run lane next again.`,
+      }));
     const { harness, thread } = owner.channel;
     if (!sameChannel(owner.channel, channel))
-      return actions.map((action): TailAction =>
-        current.get(ids.stored(action.lane)) === undefined
-          ? action
-          : settledAsk(current.get(ids.stored(action.lane))!)
-            ? settledAction(action, current.get(ids.stored(action.lane))!)
-            : {
-                ...quiet(action),
-                step: "owner",
-                kind: "hand-to-owner",
-                why: `${quoteDisplayText(action.why)}. This session is not the owner channel (${quoteDisplayText(harness)}, ${quoteDisplayText(thread)}).`,
-                expect:
-                  "nothing from this session; hand this to the owner channel and stop",
-              },
-      );
+      return holdOwned(actions, ids, current, (action) => ({
+        ...quiet(action),
+        step: "owner",
+        kind: "hand-to-owner",
+        why: `${quoteDisplayText(action.why)}. This session is not the owner channel (${quoteDisplayText(harness)}, ${quoteDisplayText(thread)}).`,
+        expect:
+          "nothing from this session; hand this to the owner channel and stop",
+      }));
     const open: Ask[] = [];
     let highest = 0;
     for (const row of state.list("autopilot-ask:")) {
@@ -3760,8 +3854,8 @@ async function laneStep(
   call: HandlerCall<NextInput>,
   id: string,
 ): Promise<TailAction> {
-  const state = client(call.services),
-    shown = idsFor(state, call.config).shown(id);
+  const { state, ids } = bind(call.services, call.config),
+    shown = ids.shown(id);
   let row: AskRow | undefined;
   try {
     row = readAsk(state, id);
@@ -3825,13 +3919,7 @@ function setOwnerChannel(call: HandlerCall<TailRecordInput>): {
   const channel = input.ownerChannel;
   if (!isChannel(channel))
     return fail("INPUT_INVALID", "ownerChannel needs a harness and a thread");
-  let global: ReturnType<typeof readGlobal>;
-  try {
-    global = readGlobal(state);
-  } catch (error) {
-    if (!(error instanceof StateProblem)) throw error;
-    return fail("INPUT_INVALID", `${error.message}; repair or remove it first`);
-  }
+  const global = readGlobalOrRefuse(state);
   const owner = global.value.owner;
   // A different channel starts clean: an old message and reply window never carry over.
   if (owner === undefined || !sameChannel(owner.channel, channel)) {
@@ -3861,13 +3949,7 @@ function ownerReply(call: HandlerCall<TailRecordInput>): ReplyResult {
       "INPUT_INVALID",
       "A reply needs the owner's words (at most 2000 characters) and a source with harness, thread and message",
     );
-  let global: ReturnType<typeof readGlobal>;
-  try {
-    global = readGlobal(state);
-  } catch (error) {
-    if (!(error instanceof StateProblem)) throw error;
-    return fail("INPUT_INVALID", `${error.message}; repair or remove it first`);
-  }
+  const global = readGlobalOrRefuse(state);
   const owner = global.value.owner;
   if (owner?.batch === undefined || owner.batch.replied === true)
     return fail("INPUT_CONFLICT", "No owner message is waiting for a reply");
@@ -3888,18 +3970,13 @@ function ownerReply(call: HandlerCall<TailRecordInput>): ReplyResult {
       "INPUT_CONFLICT",
       `This reply answers message #${numbered} but the latest is #${owner.batch.seq}; nothing was recorded, every lane stays paused and the owner is asked again`,
     );
-  const at = new Date(state.now()).toISOString();
+  const at = stamp(state);
   const batch = owner.batch;
-  const rows = batch.items.map((id): AskRow => {
-    try {
-      const row = readAsk(state, id);
-      if (row) return row;
-    } catch (error) {
-      if (!(error instanceof StateProblem)) throw error;
-      return fail("INPUT_CONFLICT", error.message);
-    }
-    return fail("INPUT_CONFLICT", `${ASK(id)} is missing`);
-  });
+  const rows = batch.items.map(
+    (id): AskRow =>
+      conflictingAsk(state, id) ??
+      fail("INPUT_CONFLICT", `${ASK(id)} is missing`),
+  );
   const mapped = mapReply(
     quote.replace(LEADING_NUMBER, " "),
     rows.map((row) => row.value),
@@ -4017,13 +4094,7 @@ function ownerDecision(
   action: number,
   result: string,
 ): { lane: string; step: string; n: number; recorded: true } | undefined {
-  let row: AskRow | undefined;
-  try {
-    row = readAsk(state, id);
-  } catch (error) {
-    if (!(error instanceof StateProblem)) throw error;
-    return fail("INPUT_CONFLICT", error.message);
-  }
+  const row = conflictingAsk(state, id);
   if (row?.value.status !== "answered" || row.value.n !== action)
     return undefined;
   let done: unknown;
@@ -4046,9 +4117,7 @@ function ownerRequest(call: HandlerCall<TailRecordInput>): {
   recorded: true;
 } {
   const { input, services, config } = call;
-  const state = client(services),
-    ids = idsFor(state, config),
-    id = ids.stored(input.id!);
+  const { state, ids, id } = issueTarget(services, config, input.id!);
   const { request, scope, replaces } = input;
   if (
     !nonEmpty(request) ||
@@ -4061,13 +4130,7 @@ function ownerRequest(call: HandlerCall<TailRecordInput>): {
       "INPUT_INVALID",
       "Give the request id from APPROVAL_REQUIRED and the scope it was asked for",
     );
-  let row: AskRow | undefined;
-  try {
-    row = readAsk(state, id);
-  } catch (error) {
-    if (!(error instanceof StateProblem)) throw error;
-    return fail("INPUT_CONFLICT", error.message);
-  }
+  const row = conflictingAsk(state, id);
   const gate = row?.value.gated;
   // A renewal also reaches an ask whose owner answer carries the dead request; a hold or a done ask never.
   const renewable = openAsk(row?.value) || row?.value.status === "answered";
@@ -4107,7 +4170,7 @@ function ownerRequest(call: HandlerCall<TailRecordInput>): {
   // The runtime already reported the replaced request as expired or used. Every ask on it is asked
   // again, bound to the new id; an answer given for the old id is dropped, never carried over.
   if (replaces !== undefined) {
-    const at = new Date(state.now()).toISOString();
+    const at = stamp(state);
     for (const other of state.list("autopilot-ask:")) {
       const ask = other.value;
       if (
@@ -4161,8 +4224,7 @@ async function laneNext(
   call: HandlerCall<NextInput>,
 ): Promise<TailAction | { actions: TailAction[] }> {
   const { input, services, config } = call;
-  const state = client(services),
-    ids = idsFor(state, config);
+  const { state, ids } = bind(services, config);
   if (input.all === true) {
     if (input.id !== undefined || input.pr !== undefined || input.head)
       fail("INPUT_INVALID", "--all takes no id, pr or head");
@@ -4192,18 +4254,20 @@ async function laneNext(
   ]);
   return routed!;
 }
+function requireScope(input: StopInput): void {
+  if ((input.all === true) === (input.id !== undefined))
+    fail("INPUT_INVALID", "Give exactly one of a lane id or --all");
+}
 function laneStop(call: HandlerCall<StopInput>): {
   stopped: string;
   at: string;
 } {
   const { input, services, config } = call;
-  const state = client(services),
-    ids = idsFor(state, config);
-  if ((input.all === true) === (input.id !== undefined))
-    fail("INPUT_INVALID", "Give exactly one of a lane id or --all");
+  const { state, ids } = bind(services, config);
+  requireScope(input);
   const record = state.get(GLOBAL);
   refuseFrozenRecord(record);
-  const at = new Date(state.now()).toISOString();
+  const at = stamp(state);
   const revision = record?.revision ?? 0;
   let value: GlobalState;
   let scope = "all";
@@ -4226,18 +4290,9 @@ function laneStop(call: HandlerCall<StopInput>): {
 }
 function laneResume(call: HandlerCall<ResumeInput>): { resumed: string } {
   const { input, services, config } = call;
-  const state = client(services),
-    ids = idsFor(state, config);
-  if ((input.all === true) === (input.id !== undefined))
-    fail("INPUT_INVALID", "Give exactly one of a lane id or --all");
-  let value: GlobalState;
-  let revision: number;
-  try {
-    ({ value, revision } = readGlobal(state));
-  } catch (error) {
-    if (!(error instanceof StateProblem)) throw error;
-    return fail("INPUT_INVALID", `${error.message}; repair or remove it first`);
-  }
+  const { state, ids } = bind(services, config);
+  requireScope(input);
+  const { value, revision } = readGlobalOrRefuse(state);
   let scope = "all";
   if (input.all === true) {
     delete value.stopAll;
@@ -4250,7 +4305,7 @@ function laneResume(call: HandlerCall<ResumeInput>): { resumed: string } {
     scope = ids.shown(id);
   }
   value.resumed = {
-    at: new Date(state.now()).toISOString(),
+    at: stamp(state),
     scope,
     ...(input.approval?.quote === undefined
       ? {}
@@ -4269,7 +4324,7 @@ function laneResume(call: HandlerCall<ResumeInput>): { resumed: string } {
   }
   return { resumed: scope };
 }
-function readFreezable(state: LeaseStateClient) {
+function readGlobalOrRefuse(state: LeaseStateClient) {
   try {
     return readGlobal(state);
   } catch (error) {
@@ -4279,16 +4334,16 @@ function readFreezable(state: LeaseStateClient) {
 }
 function laneFreeze(call: HandlerCall<Record<string, never>>): FreezeState {
   const state = client(call.services);
-  const { value, revision } = readFreezable(state);
+  const { value, revision } = readGlobalOrRefuse(state);
   if (value.frozen === undefined) {
-    value.frozen = new Date(state.now()).toISOString();
+    value.frozen = stamp(state);
     persist(state, GLOBAL, value, revision);
   }
   return { frozen: true, at: value.frozen };
 }
 function laneUnfreeze(call: HandlerCall<Record<string, never>>): FreezeState {
   const state = client(call.services);
-  const { value, revision } = readFreezable(state);
+  const { value, revision } = readGlobalOrRefuse(state);
   if (value.frozen !== undefined) {
     delete value.frozen;
     persist(state, GLOBAL, value, revision);
@@ -4397,8 +4452,7 @@ async function laneStatus(
   call: HandlerCall<Record<string, never>>,
 ): Promise<LaneStatus> {
   const { services, config } = call;
-  const state = client(services),
-    ids = idsFor(state, config),
+  const { state, ids } = bind(services, config),
     limits = limitsOf(config),
     lanes = await activeAttemptLanes(
       services,
@@ -4505,10 +4559,7 @@ function laneRecord(call: HandlerCall<TailRecordInput>):
   }
   if (input.id === undefined)
     return fail("INPUT_INVALID", "Give a lane id, or a reply with its source");
-  const state = client(services),
-    ids = idsFor(state, config),
-    id = ids.stored(input.id);
-  get(state, id, input.id);
+  const { state, ids, id } = existingIssue(services, config, input.id);
   if (input.replaces !== undefined && input.request === undefined)
     return fail("INPUT_INVALID", "replaces goes with a new request id");
   if (input.request !== undefined) {
@@ -4545,7 +4596,7 @@ function laneRecord(call: HandlerCall<TailRecordInput>):
       head: gate.head.toLowerCase(),
       verdict: gate.verdict,
       reviewer: gate.reviewer.trim(),
-      at: new Date(state.now()).toISOString(),
+      at: stamp(state),
     };
     // Only the newest verdict is kept; one for another head never counts for this one.
     persist(
@@ -4584,7 +4635,7 @@ function laneRecord(call: HandlerCall<TailRecordInput>):
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed))
     return fail("INPUT_INVALID", "result must be a JSON object");
   const result = parsed as Record<string, unknown>;
-  const journal = JSON.parse(JSON.stringify(saved)) as Journal;
+  const journal = cloneJournal(saved);
   journal.counters.records += 1;
   const open = saved.action;
   // A correction to a named target applies even when no action is open yet.
@@ -4815,6 +4866,55 @@ function laneEvidence({
     releaseRefLock(lock);
   }
 }
+function claimBlockers(
+  state: LeaseStateClient,
+  graph: ReturnType<typeof dependencyGraph>,
+  value: Stored,
+  ids: Ids,
+) {
+  return blockedBy(graph, value).map((dependency) => ({
+    id: ids.shown(dependency),
+    ...holder(state, dependency),
+  }));
+}
+type ClaimBlockers = ReturnType<typeof claimBlockers>;
+function refuseClaimBlocked(
+  graph: ReturnType<typeof dependencyGraph>,
+  ids: Ids,
+  blockers: ClaimBlockers,
+): never {
+  return fail(
+    "CLAIM_BLOCKED",
+    blockers
+      .map(
+        (b) =>
+          `${b.id} (${graph.read(ids.stored(b.id)) ? "open" : "missing"}) ${b.holder ? JSON.stringify(b.holder) : ""}`,
+      )
+      .join(", "),
+    {
+      observed: { blockers },
+      repair:
+        "Pass --reason with a non-empty explanation to claim blocked work.",
+    },
+  );
+}
+const claimWarnings = (blockers: ClaimBlockers) =>
+  blockers.length ? { warnings: [{ code: "CLAIMED_BLOCKED", blockers }] } : {};
+function dependencyReads(
+  graph: ReturnType<typeof dependencyGraph>,
+  dependencies: readonly string[],
+) {
+  return dependencies.map((dependency) => ({
+    key: key(dependency),
+    expectRevision: graph.read(dependency)?.revision ?? 0,
+  }));
+}
+const REASON_REFUSAL =
+  "reason must contain 1 to 65536 characters after trimming";
+const listOperation =
+  (mode?: "ready" | "blocked" | "stale") =>
+  ({ input, services, config }: HandlerCall<WorkListInput>) =>
+    list(client(services), input, mode, config as WorkConfig | undefined);
 const operations: Operations<WorkOperations> = {
   "lane.control": () =>
     fail("UNAVAILABLE", "Lane control requires a cloud-bound project"),
@@ -4829,17 +4929,13 @@ const operations: Operations<WorkOperations> = {
   "lane.record": atomicRuntime(laneRecord, pinFreeze),
   "lane.evidence": laneEvidence,
   "lane.show": ({ input, services, config }) => {
-    const state = client(services),
-      ids = idsFor(state, config);
-    const issue = item(state, get(state, ids.stored(input.id), input.id), ids);
+    const { state, ids } = bind(services, config);
+    const issue = issueView(state, ids, ids.stored(input.id), input.id);
     const files = laneFiles(services),
       identity = ids.stored(issue.id);
-    let lane = laneRegistry(files).lanes.find(
-      (row) =>
-        laneIdentity(row) ===
-        (input.attempt === undefined
-          ? identity
-          : `${identity}:${input.attempt}`),
+    let lane = findLane(
+      laneRegistry(files).lanes,
+      laneKey(identity, input.attempt),
     );
     const journal = closeJournal(files, identity, lane, input.attempt).value;
     if (
@@ -4889,10 +4985,8 @@ const operations: Operations<WorkOperations> = {
   },
   "lane.attempt": (call) => operations["lane.start"](call),
   "lane.start": async ({ input, services, config, signal, deadline }) => {
-    const state = client(services),
-      ids = idsFor(state, config);
-    const issueId = ids.stored(input.id);
-    const issue = item(state, get(state, issueId, input.id), ids);
+    const { state, ids, id: issueId } = issueTarget(services, config, input.id);
+    const issue = issueView(state, ids, issueId, input.id);
     if (issue.status === "closed")
       fail("INPUT_CONFLICT", `Issue ${issue.id} is closed`);
     let attemptState: LeaseStateClient | undefined;
@@ -4901,7 +4995,7 @@ const operations: Operations<WorkOperations> = {
       const record = state.get(`attempt:${issueId}:${input.attempt}`);
       if (!record) fail("NOT_FOUND", "No such attempt on this issue");
       attemptState ??= state.withOwnLease(key(record.key));
-      attemptState.putMany([], { subject: key(record.key) });
+      assertHeld(attemptState, record.key);
     };
     fence();
     const files = laneFiles(services);
@@ -4926,21 +5020,7 @@ const operations: Operations<WorkOperations> = {
     const problems = briefProblems(brief);
     if (problems.length) fail("INPUT_INVALID", problems.join("; "));
     const executor = bound.process;
-    const env = bound.environment.select([
-      "PATH",
-      "PATHEXT",
-      "SystemRoot",
-      "windir",
-      "ComSpec",
-      "TEMP",
-      "TMP",
-      "TMPDIR",
-      "HOME",
-      "USERPROFILE",
-      "APPDATA",
-      "LOCALAPPDATA",
-      "SSH_AUTH_SOCK",
-    ]);
+    const env = bound.environment.select(START_ENV);
     const git = executor.resolve("git", env);
     if (git.kind !== "resolved")
       fail("UNAVAILABLE", `${git.reason} ${git.remedy}`);
@@ -5041,12 +5121,8 @@ const operations: Operations<WorkOperations> = {
         .map((record) => {
           const fields = record.split("\0");
           return {
-            path:
-              fields.find((field) => field.startsWith("worktree "))?.slice(9) ??
-              "",
-            branch:
-              fields.find((field) => field.startsWith("branch "))?.slice(7) ??
-              "",
+            path: porcelain(fields, "worktree") ?? "",
+            branch: porcelain(fields, "branch") ?? "",
           };
         });
       const lanes: Lane[] = [];
@@ -5070,9 +5146,8 @@ const operations: Operations<WorkOperations> = {
           area: "common",
           expected: exclude,
         });
-      const laneId =
-        input.attempt === undefined ? issueId : `${issueId}:${input.attempt}`;
-      const existing = lanes.find((lane) => laneIdentity(lane) === laneId);
+      const laneId = laneKey(issueId, input.attempt);
+      const existing = findLane(lanes, laneId);
       const worktree = `${slash(trees[0]!.path)}/.worktrees/${issue.id}${input.attempt === undefined ? "" : `-${input.attempt}`}`;
       if (
         saved.lanes.some(
@@ -5167,7 +5242,7 @@ const operations: Operations<WorkOperations> = {
       state = pinned(boundState, frozen),
       ids = idsFor(state, config),
       id = ids.stored(input.id),
-      laneId = input.attempt === undefined ? id : `${id}:${input.attempt}`,
+      laneId = laneKey(id, input.attempt),
       files = laneFiles(services);
     const bound = services as {
       process?: ProcessService;
@@ -5176,18 +5251,7 @@ const operations: Operations<WorkOperations> = {
     if (!bound.process || !bound.environment)
       fail("UNAVAILABLE", "Lane release needs process and environment");
     const executor = bound.process,
-      env = bound.environment.select([
-        "PATH",
-        "PATHEXT",
-        "SystemRoot",
-        "windir",
-        "ComSpec",
-        "TEMP",
-        "TMP",
-        "TMPDIR",
-        "HOME",
-        "USERPROFILE",
-      ]),
+      env = bound.environment.select(RELEASE_ENV),
       git = executor.resolve("git", env),
       clock = laneClock(services);
     const cleanupBudget = executor.cleanupBudgetMs;
@@ -5200,12 +5264,12 @@ const operations: Operations<WorkOperations> = {
     if (git.kind !== "resolved")
       fail("UNAVAILABLE", `${git.reason} ${git.remedy}`);
     const lock = files.lock([registryLock], { recoverDeadOwner: true });
-    let runLock: ReturnType<FilesService["lock"]> | undefined;
+    let runLock: LaneLock | undefined;
     let reservation: StateRecord | undefined;
     let removalStopped = true;
     try {
       const saved = laneRegistry(files),
-        lane = saved.lanes.find((row) => laneIdentity(row) === laneId);
+        lane = findLane(saved.lanes, laneId);
       if (!lane) fail("NOT_FOUND", `No recorded lane for ${input.id}`);
       const eligible = () => {
         if (input.attempt !== undefined) {
@@ -5261,17 +5325,8 @@ const operations: Operations<WorkOperations> = {
       ).finalizeDelete(reservation.key, reservation.revision, {
         readSet: [frozen],
       });
-      for (const name of new Set([input.id, lane.issue, id])) {
-        const path = `forge-lane-${name}.lock`,
-          info = files.inspect(path, "common");
-        if (
-          info &&
-          (info.regular
-            ? info.size > 0
-            : files.list(path, 10, "common").length > 0)
-        )
-          fail("INPUT_CONFLICT", `Lane run lock is held: ${path}`);
-      }
+      const busy = heldRunLock(files, new Set([input.id, lane.issue, id]));
+      if (busy) fail("INPUT_CONFLICT", `Lane run lock is held: ${busy}`);
       runLock = files.lock([`forge-lane-${lane.issue}.lock`], {
         recoverDeadOwner: true,
       });
@@ -5357,13 +5412,9 @@ const operations: Operations<WorkOperations> = {
         .map((row) => {
           const fields = row.split("\0");
           return {
-            path:
-              fields.find((field) => field.startsWith("worktree "))?.slice(9) ??
-              "",
+            path: porcelain(fields, "worktree") ?? "",
             prunable: fields.some((field) => field.startsWith("prunable ")),
-            branch: fields
-              .find((field) => field.startsWith("branch "))
-              ?.slice(7),
+            branch: porcelain(fields, "branch"),
           };
         });
       if (!trees[0] || !absolute(trees[0].path))
@@ -5405,17 +5456,9 @@ const operations: Operations<WorkOperations> = {
             "Preserve remaining attempt files before releasing the lane",
           );
         eligible();
-        files.write(
-          registryPath,
-          JSON.stringify(
-            saved.lanes.filter((row) => laneIdentity(row) !== laneId),
-            null,
-            2,
-          ) + "\n",
-          { area: "common", expected: saved.text },
-        );
+        dropLane(files, saved, laneId);
         return {
-          issue: item(state, get(state, id), ids).id,
+          issue: issueView(state, ids, id).id,
           removed: true,
           keptBranch: lane.branch,
         };
@@ -5483,18 +5526,9 @@ const operations: Operations<WorkOperations> = {
         );
       await run(["worktree", "remove", worktree], checkout, worktree);
       eligible();
-      files.write(
-        registryPath,
-        JSON.stringify(
-          saved.lanes.filter((row) => laneIdentity(row) !== laneId),
-          null,
-          2,
-        ) + "\n",
-        { area: "common", expected: saved.text },
-      );
-      // Retaining every branch avoids guessing merge ancestry from stale local refs.
+      dropLane(files, saved, laneId);
       return {
-        issue: item(state, get(state, id), ids).id,
+        issue: issueView(state, ids, id).id,
         removed: true,
         keptBranch: lane.branch,
       };
@@ -5504,26 +5538,20 @@ const operations: Operations<WorkOperations> = {
           persist(
             state,
             reservation.key,
-            { expiresAt: new Date(state.now()).toISOString() },
+            { expiresAt: stamp(state) },
             reservation.revision,
           );
       } finally {
-        try {
-          runLock?.release();
-        } finally {
-          lock.release();
-        }
+        releaseLocks(runLock, lock);
       }
     }
   },
 
   "lane.close": async (call) => {
     const { input, services, config, signal, deadline } = call;
-    const state = client(services),
-      ids = idsFor(state, config),
-      id = ids.stored(input.id),
-      laneId = input.attempt === undefined ? id : `${id}:${input.attempt}`;
-    let current = item(state, get(state, id, input.id), ids);
+    const { state, ids, id } = issueTarget(services, config, input.id),
+      laneId = laneKey(id, input.attempt);
+    let current = issueView(state, ids, id, input.id);
     if (input.dropped !== undefined && !input.dropped.trim())
       fail("INPUT_INVALID", "Supply a nonempty dropped reason");
     const files = laneFiles(services),
@@ -5535,24 +5563,7 @@ const operations: Operations<WorkOperations> = {
     if (!bound.process || !bound.environment)
       fail("UNAVAILABLE", "Lane close needs process and environment");
     const executor = bound.process,
-      env = bound.environment.select([
-        "PATH",
-        "PATHEXT",
-        "SystemRoot",
-        "windir",
-        "ComSpec",
-        "TEMP",
-        "TMP",
-        "TMPDIR",
-        "HOME",
-        "USERPROFILE",
-        "APPDATA",
-        "LOCALAPPDATA",
-        "SSH_AUTH_SOCK",
-        "GH_TOKEN",
-        "GH_HOST",
-        "GH_ENTERPRISE_TOKEN",
-      ]);
+      env = bound.environment.select(CLOSE_ENV);
     const git = executor.resolve("git", env),
       gh = executor.resolve("gh", env);
     if (git.kind !== "resolved")
@@ -5626,8 +5637,7 @@ const operations: Operations<WorkOperations> = {
     checkout = (await run(["worktree", "list", "--porcelain", "-z"]))
       .split("\0")[0]!
       .slice(9);
-    let lock: ReturnType<FilesService["lock"]>,
-      runLock: typeof lock | undefined;
+    let lock: LaneLock, runLock: LaneLock | undefined;
     try {
       lock = files.lock([registryLock], { recoverDeadOwner: true });
     } catch {
@@ -5638,7 +5648,7 @@ const operations: Operations<WorkOperations> = {
     }
     try {
       const saved = laneRegistry(files),
-        lane = saved.lanes.find((row) => laneIdentity(row) === laneId);
+        lane = findLane(saved.lanes, laneId);
       const journal = closeJournal(files, id, lane, input.attempt),
         progress = journal.value;
       const recorded = lane?.branch ?? progress?.branch,
@@ -5695,18 +5705,8 @@ const operations: Operations<WorkOperations> = {
       const lockId =
         lane?.issue ??
         journal.name.replace(/^forge-(?:lane|attempt)-close-|\.json$/g, "");
-      const names = new Set([current.id, lockId, id]);
-      for (const name of names) {
-        const path = `forge-lane-${name}.lock`,
-          info = files.inspect(path, "common");
-        if (
-          info &&
-          (info.regular
-            ? info.size > 0
-            : files.list(path, 10, "common").length > 0)
-        )
-          refuse("INPUT_CONFLICT", `Lane run lock is held: ${path}`);
-      }
+      const busy = heldRunLock(files, new Set([current.id, lockId, id]));
+      if (busy) refuse("INPUT_CONFLICT", `Lane run lock is held: ${busy}`);
       runLock = files.lock([`forge-lane-${lockId}.lock`], {
         recoverDeadOwner: true,
       });
@@ -5889,12 +5889,10 @@ const operations: Operations<WorkOperations> = {
       };
       if (exists()) await clean();
       else if (!progress) refuse("INPUT_CONFLICT", "Lane checkout is missing");
-      current = item(state, get(state, id, input.id), ids);
-      const links = appended(state, `link:${id}:`),
-        linked = links.some((record) => {
-          const link = record.value as LinkInput;
-          return link.relation === "delivers" && link.url === pull.url;
-        });
+      current = issueView(state, ids, id, input.id);
+      const linked = deliveryLinks(state, id).some(
+        (link) => link.url === pull.url,
+      );
       const landingKey = `landing:${id}:${input.pr}`;
       const accepted = state.get(landingKey);
       const generation = state.lease(key(id))?.generation;
@@ -5948,7 +5946,7 @@ const operations: Operations<WorkOperations> = {
         !keepOpen &&
         current.status === "closed" &&
         matchesLanding();
-      if (!resumingLanding) state.putMany([], { subject: key(id) });
+      if (!resumingLanding) assertHeld(state, id);
       if (!dropped) {
         // A merge into another branch has not landed. Check before any write.
         const main = await laneMainBranch(config, () =>
@@ -6070,10 +6068,7 @@ const operations: Operations<WorkOperations> = {
         current.status === "closed" &&
         accepted !== undefined &&
         canonical(accepted.value) === canonical(landing);
-      if (!recovering) {
-        // An empty batch asserts the caller's holder and generation without recording a write.
-        state.putMany([], { subject: key(id) });
-      }
+      if (!recovering) assertHeld(state, id);
       const progressState = {
         ...progress,
         pr: input.pr,
@@ -6174,7 +6169,7 @@ const operations: Operations<WorkOperations> = {
         Object.assign(progressState, { commentId: written.key });
         save();
       }
-      if (dropped || keepOpen) state.putMany([], { subject: key(id) });
+      if (dropped || keepOpen) assertHeld(state, id);
       if (hasBranch && (await run(["rev-parse", ref])) !== head)
         refuse("INPUT_CONFLICT", "Lane head changed during close");
       let reason = "The lane directory is no longer a git worktree";
@@ -6254,15 +6249,7 @@ const operations: Operations<WorkOperations> = {
           JSON.stringify(progressState),
           { area: "common" },
         );
-      files.write(
-        registryPath,
-        JSON.stringify(
-          saved.lanes.filter((row) => laneIdentity(row) !== laneId),
-          null,
-          2,
-        ) + "\n",
-        { area: "common", expected: saved.text },
-      );
+      dropLane(files, saved, laneId);
       files.remove(journal.name, { area: "common" });
       return {
         issue: current.id,
@@ -6283,17 +6270,12 @@ const operations: Operations<WorkOperations> = {
           : {}),
       };
     } finally {
-      try {
-        runLock?.release();
-      } finally {
-        lock.release();
-      }
+      releaseLocks(runLock, lock);
     }
   },
 
   "issue.create": ({ input, services, config }) => {
-    const state = client(services);
-    const ids = idsFor(state, config);
+    const { state, ids } = bind(services, config);
     const declarations = normalizeFileDeclarations(input, ["expectedFiles"]);
     if (!declarations.ok) fail("INPUT_INVALID", declarations.message);
     checkKind(input.kind);
@@ -6312,7 +6294,7 @@ const operations: Operations<WorkOperations> = {
         status: "open",
         labels: input.labels ?? [],
         dependsOn,
-        createdAt: new Date(state.now()).toISOString(),
+        createdAt: stamp(state),
         ...(input.kind ? { kind: input.kind } : {}),
         ...(input.body === undefined ? {} : { body: input.body }),
         ...(parent === undefined ? {} : { parent }),
@@ -6324,15 +6306,13 @@ const operations: Operations<WorkOperations> = {
     return item(state, checked(state, written), ids);
   },
   "issue.show": ({ input, services, config }) => {
-    const state = client(services);
-    const ids = idsFor(state, config);
-    const id = ids.stored(input.id),
+    const { state, ids, id } = issueTarget(services, config, input.id),
       invited = invitations(state, id);
     const slots = state.get(`slots:${id}`)?.value as
       { count: number } | undefined;
     if (slots)
       return {
-        ...item(state, get(state, id, input.id), ids),
+        ...issueView(state, ids, id, input.id),
         mode: "competing",
         slots: slots.count,
         attempts: attempts(state, id).map((row) => attemptView(state, row)),
@@ -6346,19 +6326,17 @@ const operations: Operations<WorkOperations> = {
       };
     if (invited.length)
       return {
-        ...item(state, get(state, id, input.id), ids),
+        ...issueView(state, ids, id, input.id),
         mode: "collaborative",
         participants: invited.flatMap(
           (record) => live(state, record.key) ?? [],
         ),
       };
-    return item(state, get(state, ids.stored(input.id), input.id), ids);
+    return issueView(state, ids, id, input.id);
   },
-  "issue.list": ({ input, services, config }) =>
-    list(client(services), input, undefined, config as WorkConfig | undefined),
+  "issue.list": listOperation(),
   "issue.tree": ({ input, services, config }) => {
-    const state = client(services);
-    const ids = idsFor(state, config);
+    const { state, ids } = bind(services, config);
     const records = state.list("issue:");
     const byId = new Map(records.map((record) => [stored(record).id, record]));
     const children = new Map<string, StateRecord[]>();
@@ -6435,15 +6413,11 @@ const operations: Operations<WorkOperations> = {
   },
   "issue.board": ({ input, services, config }) =>
     board(services, input, config),
-  "issue.ready": ({ input, services, config }) =>
-    list(client(services), input, "ready", config as WorkConfig | undefined),
-  "issue.blocked": ({ input, services, config }) =>
-    list(client(services), input, "blocked", config as WorkConfig | undefined),
-  "issue.stale": ({ input, services, config }) =>
-    list(client(services), input, "stale", config as WorkConfig | undefined),
+  "issue.ready": listOperation("ready"),
+  "issue.blocked": listOperation("blocked"),
+  "issue.stale": listOperation("stale"),
   "issue.update": ({ input, services, config }) => {
-    const state = client(services);
-    const ids = idsFor(state, config);
+    const { state, ids } = bind(services, config);
     return update(
       state,
       {
@@ -6458,12 +6432,10 @@ const operations: Operations<WorkOperations> = {
     );
   },
   "attempt.slots": ({ input, services, config }) => {
-    let state = client(services);
-    const ids = idsFor(state, config),
-      id = ids.stored(input.id);
-    get(state, id, input.id);
-    state = state.withOwnLease(key(id));
-    state.putMany([], { subject: key(id) });
+    const found = existingIssue(services, config, input.id),
+      { ids, id } = found;
+    const state = found.state.withOwnLease(key(id));
+    assertHeld(state, id);
     if (!Number.isInteger(input.count) || input.count < 1 || input.count > 16)
       fail("INPUT_INVALID", "Slot count must be an integer from 1 to 16");
     const slot = state.get(`slots:${id}`),
@@ -6485,9 +6457,7 @@ const operations: Operations<WorkOperations> = {
   },
   "attempt.reserve": ({ input, services, config }) => {
     services = withReadFence(services, input.id, config, ["selection"]);
-    const state = client(services),
-      ids = idsFor(state, config),
-      id = ids.stored(input.id);
+    const { state, id } = issueTarget(services, config, input.id);
     const issue = get(state, id, input.id),
       slot = state.get(`slots:${id}`);
     if (state.get(`selection:${id}`))
@@ -6516,52 +6486,40 @@ const operations: Operations<WorkOperations> = {
       id: attempt,
       holder: caller,
       baseRevision: issue.revision,
-      createdAt: new Date(state.now()).toISOString(),
+      createdAt: stamp(state),
       ...(input.label === undefined ? {} : { label: input.label }),
     };
-    state.acquire(
-      key(recordKey),
-      (input.ttlSeconds ??
-        (config as WorkConfig | undefined)?.claimTtlSeconds ??
-        3600) * 1000,
-      {
-        readSet: [issue, slot].map((row) => ({
-          key: row.key,
-          expectRevision: row.revision,
-        })),
-        entries: [
-          {
-            key: slot.key,
-            value: { ...value, next: value.next + 1 },
-            expectRevision: slot.revision,
-          },
-          { key: recordKey, value: record, expectRevision: 0 },
-        ],
-      },
-    );
+    state.acquire(key(recordKey), claimTtlMs(input.ttlSeconds, config), {
+      readSet: revisionReads([issue, slot]),
+      entries: [
+        {
+          key: slot.key,
+          value: { ...value, next: value.next + 1 },
+          expectRevision: slot.revision,
+        },
+        { key: recordKey, value: record, expectRevision: 0 },
+      ],
+    });
     return attemptView(state, state.get(recordKey)!);
   },
   "attempt.release": ({ input, services, config }) => {
-    const state = client(services),
-      ids = idsFor(state, config),
-      id = ids.stored(input.id);
-    get(state, id, input.id);
-    const record = state.get(`attempt:${id}:${input.attempt}`);
-    if (!record) fail("LEASE_NOT_HELD", "No such attempt on this issue");
+    const { state, ids, id } = existingIssue(services, config, input.id);
+    const record = attemptRecord(state, id, input.attempt);
     const released = state.releaseOwn(key(record.key));
-    if (canonical(state.lease(key(record.key))) !== canonical(released))
-      fail("INTERNAL", "Attempt release readback mismatch");
+    assertReleased(
+      state,
+      record.key,
+      released,
+      "Attempt release readback mismatch",
+    );
     return { id: ids.shown(id) };
   },
   "attempt.evidence": ({ input, services, config }) => {
-    let state = client(services);
-    const ids = idsFor(state, config),
-      id = ids.stored(input.id);
-    get(state, id, input.id);
-    const record = state.get(`attempt:${id}:${input.attempt}`);
-    if (!record) fail("LEASE_NOT_HELD", "No such attempt on this issue");
-    state = state.withOwnLease(key(record.key));
-    state.putMany([], { subject: key(record.key) });
+    const found = existingIssue(services, config, input.id),
+      { ids, id } = found;
+    const record = attemptRecord(found.state, id, input.attempt);
+    const state = found.state.withOwnLease(key(record.key));
+    assertHeld(state, record.key);
     const problem = evidenceProblem(input);
     if (problem === "sha")
       fail("INPUT_INVALID", "sha must be a full 40-hex commit id");
@@ -6571,20 +6529,12 @@ const operations: Operations<WorkOperations> = {
         "metrics must be a flat object of at most 32 numbers or strings",
       );
     if (input.receipt !== undefined) {
-      const receipts = (services as { receipts?: ReceiptsService }).receipts;
-      if (!receipts || typeof receipts.get !== "function")
-        fail(
-          "RECEIPTS_UNAVAILABLE",
-          "Cannot verify receipt: the receipts slot is unbound",
-        );
-      const receipt = receipts.get(input.receipt);
-      if (receipt?.reason?.startsWith("TRACKED_INPUTS_DIRTY:"))
-        fail("TRACKED_INPUTS_DIRTY", receipt.reason);
-      if (!receipt || receipt.status !== "PASS")
-        fail(
-          "RECEIPT_INVALID",
-          "Evidence requires an existing verified PASS receipt",
-        );
+      const receipt = passReceipt(
+        services,
+        input.receipt,
+        "Cannot verify receipt: the receipts slot is unbound",
+        "Evidence requires an existing verified PASS receipt",
+      );
       if (receipt.subject?.toLowerCase() !== input.sha.toLowerCase())
         fail("RECEIPT_HEAD_MISMATCH", "Receipt must cover the evidence sha");
     }
@@ -6597,7 +6547,7 @@ const operations: Operations<WorkOperations> = {
         ...proof,
         sha: input.sha.toLowerCase(),
         holder: state.holder(),
-        recordedAt: new Date(state.now()).toISOString(),
+        recordedAt: stamp(state),
       },
       0,
       key(record.key),
@@ -6605,14 +6555,13 @@ const operations: Operations<WorkOperations> = {
     return { id: ids.shown(id) };
   },
   "attempt.select": ({ input, services, config }) => {
-    let state = client(services);
-    const ids = idsFor(state, config),
-      id = ids.stored(input.id);
-    const issue = get(state, id, input.id),
-      slots = state.get(`slots:${id}`),
-      rows = attempts(state, id);
-    state = state.withOwnLease(key(id));
-    state.putMany([], { subject: key(id) });
+    const bound = issueTarget(services, config, input.id),
+      { ids, id } = bound;
+    const issue = get(bound.state, id, input.id),
+      slots = bound.state.get(`slots:${id}`),
+      rows = attempts(bound.state, id);
+    const state = bound.state.withOwnLease(key(id));
+    assertHeld(state, id);
     if (state.get(`selection:${id}`))
       fail("INPUT_CONFLICT", "Already selected");
     if (stored(issue).status !== "open")
@@ -6620,11 +6569,7 @@ const operations: Operations<WorkOperations> = {
     if (!slots)
       fail("ISSUE_NOT_COMPETING", "Coordinator must set attempt slots");
     const reason = input.reason.trim();
-    if (!validReason(reason))
-      fail(
-        "INPUT_INVALID",
-        "reason must contain 1 to 65536 characters after trimming",
-      );
+    if (!validReason(reason)) fail("INPUT_INVALID", REASON_REFUSAL);
     if (
       [input.attempt, input.combine, input.none].filter((v) => v !== undefined)
         .length !== 1 ||
@@ -6668,7 +6613,7 @@ const operations: Operations<WorkOperations> = {
             chosen,
             reason,
             holder: state.holder(),
-            selectedAt: new Date(state.now()).toISOString(),
+            selectedAt: stamp(state),
           },
           expectRevision: 0,
         },
@@ -6688,24 +6633,16 @@ const operations: Operations<WorkOperations> = {
       ],
       {
         subject: key(id),
-        readSet: [issue, slots, ...rows]
-          .map((row) => ({
-            key: row.key,
-            expectRevision: row.revision,
-          }))
-          .concat(evidenceFence),
+        readSet: revisionReads([issue, slots, ...rows]).concat(evidenceFence),
       },
     );
     return { id: ids.shown(id) };
   },
   "attempt.note": ({ input, services, config }) => {
-    let state = client(services);
-    const ids = idsFor(state, config),
-      id = ids.stored(input.id);
-    get(state, id, input.id);
-    const record = state.get(`attempt:${id}:${input.attempt}`);
-    if (!record) fail("LEASE_NOT_HELD", "No such attempt on this issue");
-    state = state.withOwnLease(key(record.key));
+    const found = existingIssue(services, config, input.id),
+      { ids, id } = found;
+    const record = attemptRecord(found.state, id, input.attempt);
+    const state = found.state.withOwnLease(key(record.key));
     const prefix = `note:${record.key}:`;
     persist(
       state,
@@ -6717,11 +6654,8 @@ const operations: Operations<WorkOperations> = {
     return { id: ids.shown(id) };
   },
   "issue.invite": ({ input, services, config }) => {
-    const state = client(services),
-      ids = idsFor(state, config),
-      id = ids.stored(input.id);
-    get(state, id, input.id);
-    state.putMany([], { subject: key(id) });
+    const { state, ids, id } = existingIssue(services, config, input.id);
+    assertHeld(state, id);
     const holder: LeaseHolder = {
       actor: state.holder().actor,
       session: {
@@ -6748,9 +6682,7 @@ const operations: Operations<WorkOperations> = {
     return { id: ids.shown(id) };
   },
   "issue.join": ({ input, services, config }) => {
-    const state = client(services),
-      ids = idsFor(state, config),
-      id = ids.stored(input.id);
+    const { state, ids, id } = issueTarget(services, config, input.id);
     const record = get(state, id, input.id),
       invited = invitations(state, id),
       caller = state.holder();
@@ -6769,25 +6701,13 @@ const operations: Operations<WorkOperations> = {
     const current = live(state, invitation.key);
     const lease =
       (current && matches(current.holder, caller) ? current : undefined) ??
-      state.acquire(
-        subject,
-        (input.ttlSeconds ??
-          (config as WorkConfig | undefined)?.claimTtlSeconds ??
-          3600) * 1000,
-        {
-          readSet: [record, invitation].map((row) => ({
-            key: row.key,
-            expectRevision: row.revision,
-          })),
-        },
-      );
+      state.acquire(subject, claimTtlMs(input.ttlSeconds, config), {
+        readSet: revisionReads([record, invitation]),
+      });
     return { ...grant(state, invitation.key, lease, ids), id: ids.shown(id) };
   },
   "issue.leave": ({ input, services, config }) => {
-    const state = client(services),
-      ids = idsFor(state, config),
-      id = ids.stored(input.id);
-    get(state, id, input.id);
+    const { state, ids, id } = existingIssue(services, config, input.id);
     const caller = state.holder();
     const invitation = invitations(state, id).find((row) =>
       matches((row.value as { holder: LeaseHolder }).holder, caller),
@@ -6795,14 +6715,16 @@ const operations: Operations<WorkOperations> = {
     if (!invitation)
       fail("LEASE_NOT_HELD", "This caller has no participant membership");
     const released = state.releaseOwn(key(invitation.key));
-    if (canonical(state.lease(key(invitation.key))) !== canonical(released))
-      fail("INTERNAL", "Released membership did not match its readback");
+    assertReleased(
+      state,
+      invitation.key,
+      released,
+      "Released membership did not match its readback",
+    );
     return { id: ids.shown(id) };
   },
   "issue.claim": ({ input, services, config }) => {
-    const state = client(services);
-    const ids = idsFor(state, config);
-    const id = ids.stored(input.id);
+    const { state, ids, id } = issueTarget(services, config, input.id);
     const held = cleanupHeld(state, id);
     if (held) cleanupConflict(held);
     if (input.reopen !== undefined) {
@@ -6813,50 +6735,28 @@ const operations: Operations<WorkOperations> = {
         !validReason(reopen) ||
         (reason !== undefined && !validReason(reason))
       )
-        fail(
-          "INPUT_INVALID",
-          "reason must contain 1 to 65536 characters after trimming",
-        );
+        fail("INPUT_INVALID", REASON_REFUSAL);
       if (stored(record).status !== "closed")
         fail("INPUT_CONFLICT", "Only closed issues can be reopened");
       const { receipt, withoutReceipt, closeReason, ...value } = stored(
         record,
       ) as Stored & { closeReason?: string };
       const graph = dependencyGraph(state);
-      const blockers = blockedBy(graph, value).map((dependency) => ({
-        id: ids.shown(dependency),
-        ...holder(state, dependency),
-      }));
+      const blockers = claimBlockers(state, graph, value, ids);
       const current = live(state, id);
       if (
         blockers.length &&
         reason === undefined &&
         (!current || matches(current.holder, state.holder()))
       )
-        fail(
-          "CLAIM_BLOCKED",
-          blockers
-            .map(
-              (b) =>
-                `${b.id} (${graph.read(ids.stored(b.id)) ? "open" : "missing"}) ${b.holder ? JSON.stringify(b.holder) : ""}`,
-            )
-            .join(", "),
-          {
-            observed: { blockers },
-            repair:
-              "Pass --reason with a non-empty explanation to claim blocked work.",
-          },
-        );
+        refuseClaimBlocked(graph, ids, blockers);
       const reservation = state.get(cleanupKey(id));
       const reserved = cleanupHeld(state, id);
       if (reserved) cleanupConflict(reserved);
       const readSet = [
         { key: record.key, expectRevision: record.revision },
         { key: cleanupKey(id), expectRevision: reservation?.revision ?? 0 },
-        ...value.dependsOn.map((dependency) => ({
-          key: key(dependency),
-          expectRevision: graph.read(dependency)?.revision ?? 0,
-        })),
+        ...dependencyReads(graph, value.dependsOn),
       ];
       const prefix = `reopen:${id}:`;
       const entries = [
@@ -6887,22 +6787,16 @@ const operations: Operations<WorkOperations> = {
           .withOwnLease(key(id))
           .putMany(entries, { subject: key(id), readSet });
       }
-      const ttl =
-        input.ttlSeconds ??
-        (config as WorkConfig | undefined)?.claimTtlSeconds ??
-        3600;
       const acquired =
         own ??
-        state.acquire(key(id), ttl * 1000, {
+        state.acquire(key(id), claimTtlMs(input.ttlSeconds, config), {
           readSet,
           entries,
           ...(reason === undefined ? {} : { metadata: { reason } }),
         });
       return {
         ...grant(state, id, acquired, ids),
-        ...(blockers.length
-          ? { warnings: [{ code: "CLAIMED_BLOCKED", blockers }] }
-          : {}),
+        ...claimWarnings(blockers),
       };
     }
     if (stored(get(state, id, input.id)).status === "closed")
@@ -6917,51 +6811,22 @@ const operations: Operations<WorkOperations> = {
       dependsOn: stored(record).dependsOn ?? [],
     };
     const graph = dependencyGraph(state);
-    const blockers = blockedBy(graph, value).map((dependency) => ({
-      id: ids.shown(dependency),
-      ...holder(state, dependency),
-    }));
+    const blockers = claimBlockers(state, graph, value, ids);
     const reason = input.reason?.trim();
     if (input.reason !== undefined && !validReason(reason))
-      fail(
-        "INPUT_INVALID",
-        "reason must contain 1 to 65536 characters after trimming",
-      );
+      fail("INPUT_INVALID", REASON_REFUSAL);
     const readSet = [
       { key: record.key, expectRevision: record.revision },
-      ...value.dependsOn.map((dependency) => ({
-        key: key(dependency),
-        expectRevision: graph.read(dependency)?.revision ?? 0,
-      })),
+      ...dependencyReads(graph, value.dependsOn),
     ];
-    const ttl =
-      input.ttlSeconds ??
-      (config as WorkConfig | undefined)?.claimTtlSeconds ??
-      3600;
     const acquire = () =>
-      state.acquire(key(id), ttl * 1000, {
+      state.acquire(key(id), claimTtlMs(input.ttlSeconds, config), {
         readSet,
         ...(reason === undefined ? {} : { metadata: { reason } }),
       });
     const replayed = live(state, id) ? acquire() : undefined;
     if (!replayed && blockers.length && reason === undefined)
-      fail(
-        "CLAIM_BLOCKED",
-        blockers
-          .map((blocker) =>
-            [
-              blocker.id,
-              graph.read(ids.stored(blocker.id)) ? "(open)" : "(missing)",
-              blocker.holder ? JSON.stringify(blocker.holder) : "",
-            ].join(" "),
-          )
-          .join(", "),
-        {
-          observed: { blockers },
-          repair:
-            "Pass --reason with a non-empty explanation to claim blocked work.",
-        },
-      );
+      refuseClaimBlocked(graph, ids, blockers);
     const acquired = replayed ?? acquire();
     // Cleanup may reserve between the first check and acquiring the issue lease.
     const reserved = cleanupHeld(state, id);
@@ -6977,32 +6842,26 @@ const operations: Operations<WorkOperations> = {
         "The issue closed during acquisition; the grant was revoked",
       );
     }
-    return {
-      ...grant(state, id, acquired, ids),
-      ...(blockers.length
-        ? { warnings: [{ code: "CLAIMED_BLOCKED", blockers }] }
-        : {}),
-    };
+    return { ...grant(state, id, acquired, ids), ...claimWarnings(blockers) };
   },
   "issue.renew": ({ input, services, config }) => {
-    const state = client(services);
-    const ids = idsFor(state, config);
-    const id = ids.stored(input.id);
-    get(state, id, input.id);
-    const ttl =
-      input.ttlSeconds ??
-      (config as WorkConfig | undefined)?.claimTtlSeconds ??
-      3600;
-    return grant(state, id, state.renew(key(id), ttl * 1000), ids);
+    const { state, ids, id } = existingIssue(services, config, input.id);
+    return grant(
+      state,
+      id,
+      state.renew(key(id), claimTtlMs(input.ttlSeconds, config)),
+      ids,
+    );
   },
   "issue.release": ({ input, services, config }) => {
-    const state = client(services);
-    const ids = idsFor(state, config);
-    const id = ids.stored(input.id);
-    get(state, id, input.id);
+    const { state, ids, id } = existingIssue(services, config, input.id);
     const released = state.release(key(id));
-    if (canonical(state.lease(key(id))) !== canonical(released))
-      fail("INTERNAL", "Released lease did not match its readback");
+    assertReleased(
+      state,
+      id,
+      released,
+      "Released lease did not match its readback",
+    );
     return { id: ids.shown(id) };
   },
   "issue.close": async (
@@ -7016,20 +6875,15 @@ const operations: Operations<WorkOperations> = {
       "slots",
       "selection",
     ]);
-    const state = client(services);
-    const ids = idsFor(state, config);
-    const id = ids.stored(input.id);
+    const { state, ids, id } = issueTarget(services, config, input.id);
     const record = get(state, id, input.id);
-    const competition = ["slots", "selection"].map((prefix) => ({
-      key: `${prefix}:${id}`,
-      expectRevision: state.get(`${prefix}:${id}`)?.revision ?? 0,
-    }));
+    const competition = prefixReads(state, id, ["slots", "selection"]);
     if (
       !validateOnly &&
       competition[0]!.expectRevision > 0 &&
       competition[1]!.expectRevision === 0
     ) {
-      state.putMany([], { subject: key(id) });
+      assertHeld(state, id);
       fail(
         "INPUT_CONFLICT",
         "Select an attempt before closing a competing issue",
@@ -7040,27 +6894,15 @@ const operations: Operations<WorkOperations> = {
     }
     const verifiedHosted = deliveredUrl && input.receipt === hostedProof;
     if (input.receipt !== undefined && !verifiedHosted) {
-      const receipts = (services as { receipts?: ReceiptsService }).receipts;
-      if (!receipts || typeof receipts.get !== "function")
-        fail(
-          "RECEIPTS_UNAVAILABLE",
-          "Cannot verify receipt: the receipts slot is unbound; bind forge.receipts@1 or omit receipt and supply withoutReceipt",
-        );
-      const receipt = receipts.get(input.receipt);
-      if (receipt?.reason?.startsWith("TRACKED_INPUTS_DIRTY:"))
-        fail("TRACKED_INPUTS_DIRTY", receipt.reason);
-      if (!receipt || receipt.status !== "PASS")
-        fail(
-          "RECEIPT_INVALID",
-          "Closing requires an existing verified PASS receipt",
-        );
-      let link = appended(state, `link:${id}:`).findLast((record) => {
-        const link = record.value as LinkInput;
-        return (
-          link.relation === "delivers" &&
-          (deliveredUrl === undefined || link.url === deliveredUrl)
-        );
-      })?.value as LinkInput | undefined;
+      const receipt = passReceipt(
+        services,
+        input.receipt,
+        "Cannot verify receipt: the receipts slot is unbound; bind forge.receipts@1 or omit receipt and supply withoutReceipt",
+        "Closing requires an existing verified PASS receipt",
+      );
+      let link = deliveryLinks(state, id).findLast(
+        (link) => deliveredUrl === undefined || link.url === deliveredUrl,
+      );
       if (!link && validateOnly && deliveredUrl)
         link = { id, relation: "delivers", url: deliveredUrl };
       const closeRepair =
@@ -7087,23 +6929,7 @@ const operations: Operations<WorkOperations> = {
       let output: string;
       let prNotFound = false;
       try {
-        const env = bound.environment.select([
-          "PATH",
-          "PATHEXT",
-          "SystemRoot",
-          "windir",
-          "ComSpec",
-          "TEMP",
-          "TMP",
-          "TMPDIR",
-          "HOME",
-          "USERPROFILE",
-          "APPDATA",
-          "LOCALAPPDATA",
-          "GH_TOKEN",
-          "GH_HOST",
-          "GH_ENTERPRISE_TOKEN",
-        ]);
+        const env = bound.environment.select(GITHUB_ENV);
         const gh = bound.process.resolve("gh", env);
         if (gh.kind !== "resolved")
           fail("UNAVAILABLE", "Install gh to verify the delivered PR");
@@ -7222,17 +7048,13 @@ const operations: Operations<WorkOperations> = {
     );
   },
   "issue.comment": ({ input, services, config }) => {
-    const state = client(services);
-    const ids = idsFor(state, config);
-    const id = ids.stored(input.id);
-    get(state, id, input.id);
+    const { state, ids, id } = existingIssue(services, config, input.id);
     const comment = { id, body: input.body };
     const written = appendNext(state, `comment:${id}:`, comment);
     return { id: ids.shown(id), commentId: written.key };
   },
   "issue.call": ({ input, services, config }) => {
-    const state = client(services);
-    const ids = idsFor(state, config);
+    const { state, ids } = bind(services, config);
     const { id, comments, used, stop, minutes } = callBudget(
       state,
       ids,
@@ -7285,10 +7107,7 @@ const operations: Operations<WorkOperations> = {
     };
   },
   "issue.checkpoint": ({ input, services, config }) => {
-    const state = client(services);
-    const ids = idsFor(state, config);
-    const id = ids.stored(input.id);
-    get(state, id, input.id);
+    const { state, ids, id } = existingIssue(services, config, input.id);
     const length = [...input.next].length;
     if (!length || length > 300)
       fail("INPUT_INVALID", "Checkpoint next must contain 1-300 characters");
@@ -7301,8 +7120,7 @@ const operations: Operations<WorkOperations> = {
     return { id: ids.shown(id), commentId: written.key };
   },
   "issue.resume": ({ input, services, config }) => {
-    const state = client(services);
-    const ids = idsFor(state, config);
+    const { state, ids } = bind(services, config);
     if (input.id === undefined) {
       const items: ResumeRow[] = [];
       for (const record of state.list("issue:")) {
@@ -7310,13 +7128,13 @@ const operations: Operations<WorkOperations> = {
         if (value.status !== "open") continue;
         const checkpoint = recovery(appended(state, `comment:${value.id}:`));
         if (!checkpoint || checkpoint.step === "merged") continue;
-        const lease = state.lease(key(value.id));
+        const lease = unreleased(state, value.id);
         items.push({
           id: ids.shown(value.id),
           title: value.title,
           step: checkpoint.step,
           time: checkpoint.time,
-          ...(lease && lease.releasedAt === undefined
+          ...(lease
             ? {
                 claim: {
                   status: live(state, value.id) ? "live" : "stale",
@@ -7369,21 +7187,15 @@ const operations: Operations<WorkOperations> = {
     };
   },
   "issue.comments": ({ input, services, config }) => {
-    const state = client(services);
-    const id = idsFor(state, config).stored(input.id);
-    get(state, id, input.id);
+    const { state, id } = existingIssue(services, config, input.id);
     return { records: appended(state, `comment:${id}:`) };
   },
   "issue.events": ({ input, services, config }) => {
-    const state = client(services);
-    const id = idsFor(state, config).stored(input.id);
-    get(state, id, input.id);
+    const { state, id } = existingIssue(services, config, input.id);
     return { events: state.events(key(id)) };
   },
   "issue.dep": ({ input, services, config }) => {
-    const state = client(services);
-    const ids = idsFor(state, config);
-    const id = ids.stored(input.id);
+    const { state, ids, id } = issueTarget(services, config, input.id);
     const value = stored(get(state, id, input.id));
     const target = ids.stored(input.target);
     const dependsOn =
@@ -7400,25 +7212,20 @@ const operations: Operations<WorkOperations> = {
     );
   },
   "issue.link": ({ input, services, config }) => {
-    const state = client(services);
-    const id = idsFor(state, config).stored(input.id);
-    get(state, id, input.id);
+    const { state, id } = existingIssue(services, config, input.id);
     if (!/^https?:\/\/[^\s/]+(?:\/[^\s]*)?$/.test(input.url))
       fail("INPUT_INVALID", "Links require an http or https URL");
     return appendNext(state, `link:${id}:`, { ...input, id }, key(id));
   },
   "issue.links": ({ input, services, config }) => {
-    const state = client(services);
-    const id = idsFor(state, config).stored(input.id);
-    get(state, id, input.id);
+    const { state, id } = existingIssue(services, config, input.id);
     return { records: appended(state, `link:${id}:`) };
   },
   "issue.lint": ({ services, config }) => {
-    const state = client(services);
+    const { state, ids } = bind(services, config);
     const problems: string[] = [];
     const records = state.list("issue:");
     const graph = dependencyGraph(state, records);
-    const ids = idsFor(state, config);
     for (const record of records) {
       const value = stored(record);
       const id = ids.shown(value.id);
