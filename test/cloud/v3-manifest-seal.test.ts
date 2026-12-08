@@ -61,6 +61,7 @@ interface DirectoryItem {
   collection: string;
   key: string;
   revision?: number;
+  updatedAt?: string;
   offset?: number;
   length?: number;
   digest?: string;
@@ -207,12 +208,18 @@ function rewriteRefusal(data: Portable) {
   data.pages[0]!.body = canonicalJson(entries);
   data.publicDigest = digestBytes(
     canonicalJson(
-      entries.map(({ collection, key, revision, digest }) => [
+      entries.map(({ collection, key, revision, digest, updatedAt }) => [
         collection,
         key,
         revision === undefined
           ? (digest ?? null)
-          : digestBytes(canonicalJson([revision, digest ?? null])),
+          : digestBytes(
+              canonicalJson(
+                updatedAt === undefined
+                  ? [revision, digest ?? null]
+                  : [revision, digest ?? null, updatedAt],
+              ),
+            ),
       ]),
     ),
   );

@@ -35,6 +35,8 @@ function updatedAtOf(
   revision: number,
   value: Record<string, unknown>,
 ): unknown {
+  const updatedAt = image.entries.record.get(key)?.updatedAt;
+  if (updatedAt !== undefined) return updatedAt;
   if (revision === 1) return value.createdAt;
   const touch = touches(db, image).get(key);
   if (touch?.revision !== revision) throw store.unavailable();

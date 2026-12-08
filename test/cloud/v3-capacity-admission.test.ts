@@ -133,12 +133,14 @@ type Fixture = ReturnType<typeof guardFixture>;
 type Image = store.V3Image;
 type Body = store.Frame & { format: "forge-cloud-commit/3"; sequence: number };
 type Slot =
-  { revision?: number; value: unknown } | { revision?: number; deleted: true };
+  | { revision?: number; value: unknown; updatedAt?: string }
+  | { revision?: number; deleted: true };
 type Item = readonly [
   collection: string,
   key: string,
   body: string | null,
   revision: number | undefined,
+  updatedAt?: string,
 ];
 
 const dimensions = Object.keys(cap) as Dimension[];
@@ -208,11 +210,12 @@ function archived(frame: Body): unknown {
   };
 }
 
-function directory([collection, key, body, revision]: Item) {
+function directory([collection, key, body, revision, updatedAt]: Item) {
   const identity = {
     collection,
     key,
     ...(revision === undefined ? {} : { revision }),
+    ...(updatedAt === undefined ? {} : { updatedAt }),
   };
   return (
     bytes(
@@ -252,13 +255,14 @@ function applyFrame(items: Map<string, Item>, frame: store.Frame) {
     key: string,
     value: unknown,
     revision?: number,
+    updatedAt?: string,
   ) => {
-    items.set(itemKey(collection, key), [
-      collection,
-      key,
-      canonicalJson(value),
-      revision,
-    ]);
+    items.set(
+      itemKey(collection, key),
+      updatedAt === undefined
+        ? [collection, key, canonicalJson(value), revision]
+        : [collection, key, canonicalJson(value), revision, updatedAt],
+    );
   };
   if (lease) save("lease", lease.subject, lease);
   if (outcome)
@@ -270,7 +274,7 @@ function applyFrame(items: Map<string, Item>, frame: store.Frame) {
   }[]) {
     if ("deleted" in value)
       items.set(itemKey("record", key), ["record", key, null, value.revision]);
-    else save("record", key, value.value, value.revision);
+    else save("record", key, value.value, value.revision, value.updatedAt);
   }
 }
 
@@ -2684,25 +2688,28 @@ function portableArtifact(frames: readonly store.Frame[]) {
   );
   let offset = 0;
   const snapshot: string[] = [];
-  const directoryPage = sorted.map(([collection, key, body, revision]) => {
-    const identity = {
-      collection,
-      key,
-      ...(revision === undefined ? {} : { revision }),
-    };
-    if (body === null) return { ...identity, deleted: true };
-    const length = Buffer.byteLength(body);
-    const entry = {
-      ...identity,
-      page: "snapshot:0",
-      offset,
-      length,
-      digest: digestBytes(body),
-    };
-    offset += length;
-    snapshot.push(body);
-    return entry;
-  });
+  const directoryPage = sorted.map(
+    ([collection, key, body, revision, updatedAt]) => {
+      const identity = {
+        collection,
+        key,
+        ...(revision === undefined ? {} : { revision }),
+        ...(updatedAt === undefined ? {} : { updatedAt }),
+      };
+      if (body === null) return { ...identity, deleted: true };
+      const length = Buffer.byteLength(body);
+      const entry = {
+        ...identity,
+        page: "snapshot:0",
+        offset,
+        length,
+        digest: digestBytes(body),
+      };
+      offset += length;
+      snapshot.push(body);
+      return entry;
+    },
+  );
   const head = frames.length;
   const backup: Portable = {
     pages: [

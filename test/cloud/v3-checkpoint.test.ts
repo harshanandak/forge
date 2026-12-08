@@ -90,6 +90,7 @@ interface DirectoryItem {
   collection: string;
   key: string;
   revision?: number;
+  updatedAt?: string;
   page?: string;
   offset?: number;
   length?: number;
@@ -979,7 +980,7 @@ test(
       f.restart();
       const rows = commits(f);
       const lengths = rows.map(({ body }) => Buffer.byteLength(body));
-      const [first, second, third] = [181_126, 181_126, 197_734] as const;
+      const [first, second, third] = [181_165, 181_165, 197_773] as const;
       expect(lengths).toEqual([first, second, third]);
       expect(Math.max(...lengths)).toBeLessThanOrEqual(PAGE_BYTES);
       expect(first + second).toBeLessThanOrEqual(512 * 1024);
@@ -2031,12 +2032,10 @@ function editProjection(
   directory!.body = canonicalJson(entries);
   data.publicDigest = digestBytes(
     canonicalJson(
-      entries.map(({ collection, key, revision, digest }) => [
+      entries.map(({ collection, key, revision, digest, updatedAt }) => [
         collection,
         key,
-        revision === undefined
-          ? (digest ?? null)
-          : digestBytes(canonicalJson([revision, digest ?? null])),
+        entryDigest(digest ?? null, revision, updatedAt),
       ]),
     ),
   );
@@ -4648,10 +4647,10 @@ function addSnapshotControl(
   directory!.body = canonicalJson(entries);
   snapshot!.body = bodies.join("") + snapshot!.body;
   data.publicDigest = digestValue(
-    entries.map(({ collection, key, digest, revision }) => [
+    entries.map(({ collection, key, digest, revision, updatedAt }) => [
       collection,
       key,
-      entryDigest(digest ?? null, revision),
+      entryDigest(digest ?? null, revision, updatedAt),
     ]),
   );
   return entries;
@@ -5606,6 +5605,7 @@ type FixtureSlot = {
   key: string;
   value: unknown;
   revision?: number;
+  updatedAt?: string;
 };
 
 function promotionProjection(rows: readonly Json[]) {
@@ -5615,12 +5615,14 @@ function promotionProjection(rows: readonly Json[]) {
     key: string,
     value: unknown,
     revision?: number,
+    updatedAt?: string,
   ) =>
     slots.set(`${collection}/${key}`, {
       collection,
       key,
       value,
       ...(revision === undefined ? {} : { revision }),
+      ...(updatedAt === undefined ? {} : { updatedAt }),
     });
   let floor = 0;
   let watermark = 0;
@@ -5642,7 +5644,13 @@ function promotionProjection(rows: readonly Json[]) {
       key: string;
       value: Json;
     }[]) {
-      put("record", key, value.value, value.revision as number);
+      put(
+        "record",
+        key,
+        value.value,
+        value.revision as number,
+        value.updatedAt as string | undefined,
+      );
       floor = Math.max(floor, Number(key.slice(1)));
     }
     const lease = row.lease as Json | undefined;
@@ -5674,30 +5682,33 @@ function promotionArtifact(
 ) {
   const { slots, floor, watermark } = promotionProjection(rows);
   let snapshot = "";
-  const directory = slots.map(({ collection, key, value, revision }) => {
-    const body = canonicalJson(value);
-    const offset = Buffer.byteLength(snapshot);
-    snapshot += body;
-    return {
-      collection,
-      key,
-      ...(revision === undefined ? {} : { revision }),
-      page: "snapshot:0",
-      offset,
-      length: Buffer.byteLength(body),
-      digest: digestBytes(body),
-    };
-  });
+  const directory = slots.map(
+    ({ collection, key, value, revision, updatedAt }) => {
+      const body = canonicalJson(value);
+      const offset = Buffer.byteLength(snapshot);
+      snapshot += body;
+      return {
+        collection,
+        key,
+        ...(revision === undefined ? {} : { revision }),
+        ...(updatedAt === undefined ? {} : { updatedAt }),
+        page: "snapshot:0",
+        offset,
+        length: Buffer.byteLength(body),
+        digest: digestBytes(body),
+      };
+    },
+  );
   const pages = [
     { id: "directory:0", body: canonicalJson(directory) },
     { id: "snapshot:0", body: snapshot },
     { id: "transcript:0", body: canonicalJson(history) },
   ];
   const publicDigest = digestValue(
-    directory.map(({ collection, key, revision, digest }) => [
+    directory.map(({ collection, key, revision, digest, updatedAt }) => [
       collection,
       key,
-      revision === undefined ? digest : digestValue([revision, digest]),
+      entryDigest(digest ?? null, revision, updatedAt),
     ]),
   );
   return {

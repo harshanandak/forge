@@ -2,6 +2,7 @@ import { timingSafeEqual } from "node:crypto";
 import { afterEach, beforeEach, expect, setSystemTime, test } from "bun:test";
 import { MAX_SHOW_RESPONSE_BYTES } from "../../cloud/src/issue-read.ts";
 import { writableStore } from "../../cloud/src/store.ts";
+import { canonicalJson } from "../../src/core/config/pointer.ts";
 import { signToken } from "../../cloud/src/v3-seal.ts";
 import { readV3Value } from "../../cloud/src/v3-store.ts";
 import contextSchema from "../../schemas/context.json" with { type: "json" };
@@ -183,6 +184,27 @@ function statements(f: Fixture) {
 
 const imageReads = (seen: string[]) =>
   seen.filter((sql) => /cloud_v3_(pages|commits)/.test(sql));
+
+function rewriteFrame(
+  f: Fixture,
+  sequence: number,
+  edit: (frame: Json) => void,
+) {
+  const row = f.db
+    .query<{ body: string }, [number]>(
+      "SELECT body FROM cloud_v3_commits WHERE sequence=?",
+    )
+    .get(sequence);
+  expect(row).toBeDefined();
+  const frame = JSON.parse(row!.body) as Json;
+  edit(frame);
+  const body = canonicalJson(frame);
+  f.db.run("UPDATE cloud_v3_commits SET body=?, mac=? WHERE sequence=?", [
+    body,
+    f.sign(sequence, body),
+    sequence,
+  ]);
+}
 
 const enc = (text: string) => new TextEncoder().encode(text);
 const slow = (text: string, between: () => unknown) =>
@@ -436,7 +458,7 @@ test(
 );
 
 test(
-  "show fails closed after an expired update outcome is replaced by a later refusal",
+  "show returns the update's time after an expired update outcome is replaced by a later refusal",
   async () => {
     const f = guardFixture({ ...env });
     using _db = f.db;
@@ -466,6 +488,50 @@ test(
     expect([replaced.status, codeOf(replaced)]).toEqual([409, "LEASE_EXPIRED"]);
     expect(outcomeCount()).toBe(outcomes);
     const reply = await run(show(), retryExpiry);
+    expect(reply.status).toBe(200);
+    expect(resultOf(reply)).toMatchObject({
+      revision: 2,
+      updatedAt: iso(time + 1000),
+    });
+  },
+  timeout,
+);
+
+test(
+  "show uses the outcome fallback for an old-shape revision-two slot",
+  async () => {
+    const b = await open("v3");
+    using _db = b.f.db;
+    await play(b);
+    rewriteFrame(b.f, 3, (frame) => {
+      const slot = (frame.changes as Json[])[0]!.value as Json;
+      expect(slot.updatedAt).toBe(iso(time + 1000));
+      delete slot.updatedAt;
+    });
+    b.restart();
+    const reply = await b.run(show());
+    expect(reply.status).toBe(200);
+    expect(resultOf(reply)).toMatchObject({
+      revision: 2,
+      updatedAt: iso(time + 1000),
+    });
+  },
+  timeout,
+);
+
+test(
+  "recovery refuses a forged record updatedAt that differs from its frame time",
+  async () => {
+    const b = await open("v3");
+    using _db = b.f.db;
+    await play(b);
+    rewriteFrame(b.f, 3, (frame) => {
+      const slot = (frame.changes as Json[])[0]!.value as Json;
+      expect(slot.updatedAt).toBe(iso(time + 1000));
+      slot.updatedAt = iso(time + 1001);
+    });
+    b.restart();
+    const reply = await b.f.send(probe, {});
     expect([reply.status, codeOf(reply)]).toEqual([503, "UNAVAILABLE"]);
   },
   timeout,

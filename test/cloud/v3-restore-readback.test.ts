@@ -446,6 +446,41 @@ test(
 );
 
 test(
+  "v3 restore rollback shows revision 2's updatedAt in an empty target",
+  async () => {
+    const source = open();
+    const target = open();
+    using _source = source.db;
+    using _target = target.db;
+    await provision(source);
+    expect((await typed(source, create)).status).toBe(200);
+    expect((await typed(source, claim)).status).toBe(200);
+    setSystemTime(time + 1000);
+    expect((await typed(source, update)).status).toBe(200);
+    setSystemTime(time);
+    const data = await checkpoint(source, 3);
+    await restoreInto(target, data);
+    const reply = await typed(target, {
+      op: "issue.show",
+      requestId: "show",
+      input: { id: "forge-1" },
+      context: { actor: holder.actor },
+    });
+    expect(reply).toMatchObject({
+      status: 200,
+      body: {
+        result: {
+          id: "forge-1",
+          revision: 2,
+          updatedAt: new Date(time + 1000).toISOString(),
+        },
+      },
+    });
+  },
+  timeout,
+);
+
+test(
   "v3 restores a refusal-only create backup and replays the exact refusal",
   async () => {
     const { source, replies, data } = await backupOf([refusedCreate]);
@@ -559,7 +594,14 @@ const rewrite = (f: Json, key: string, edit: (value: Json) => void) => {
   const event = entry(f);
   event.key = key;
   edit(event.value as Json);
-  Object.assign(change(f), { key, value: { revision: 1, value: event.value } });
+  Object.assign(change(f), {
+    key,
+    value: {
+      revision: 1,
+      value: event.value,
+      updatedAt: new Date(f.time as number).toJSON(),
+    },
+  });
   settle(f);
 };
 const verifyAt = (frame: Json, floor = 0, prior?: Prior) =>
@@ -763,12 +805,20 @@ function altered(data: Backup, title: string): Backup {
     const text = bytes.subarray(from, to).toString();
     if (entry.collection === "outcome")
       expect(text).toBe(original.subarray(from, to).toString());
-    return [
-      entry.collection as string,
-      entry.key as string,
-      text,
-      entry.revision as number,
-    ] as const;
+    return entry.updatedAt === undefined
+      ? ([
+          entry.collection as string,
+          entry.key as string,
+          text,
+          entry.revision as number,
+        ] as const)
+      : ([
+          entry.collection as string,
+          entry.key as string,
+          text,
+          entry.revision as number,
+          entry.updatedAt as string,
+        ] as const);
   });
   const fixed = entries.map((entry, i) => ({
     ...entry,
@@ -793,15 +843,30 @@ function repack(
 ): Backup {
   const [directory, snapshot] = data.pages as [Pages[0], Pages[0]];
   const bytes = Buffer.from(snapshot.body);
-  const items: (readonly [string, string, string, number])[] = [];
+  const items: (readonly [string, string, string, number, string?])[] = [];
   let offset = 0;
   const entries = (JSON.parse(directory.body) as Json[]).map((entry) => {
     const start = entry.offset as number;
     const old = bytes.subarray(start, start + (entry.length as number));
-    const [c, k, revision] = [entry.collection, entry.key, entry.revision];
+    const [c, k, revision, updatedAt] = [
+      entry.collection,
+      entry.key,
+      entry.revision,
+      entry.updatedAt,
+    ];
     const hit = c === collection && k === key;
     const text = hit ? edit(old.toString()) : old.toString();
-    items.push([c as string, k as string, text, revision as number]);
+    items.push(
+      updatedAt === undefined
+        ? [c as string, k as string, text, revision as number]
+        : [
+            c as string,
+            k as string,
+            text,
+            revision as number,
+            updatedAt as string,
+          ],
+    );
     const length = Buffer.byteLength(text);
     offset += length;
     return {
