@@ -698,11 +698,12 @@ const okReply = (payload: unknown) => ({
 });
 const scripted = (replies: unknown[]) => {
   const calls: string[] = [];
-  const send: Send = async (route) => {
+  const send: Send = (route) => {
     calls.push(route);
     const reply = replies.shift();
-    if (reply === undefined) throw new Error("unexpected request");
-    return reply as { status: number; body: unknown };
+    if (reply === undefined)
+      return Promise.reject(new Error("unexpected request"));
+    return Promise.resolve(reply as { status: number; body: unknown });
   };
   return { calls, send };
 };
