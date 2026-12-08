@@ -2,6 +2,12 @@ import { expect, mock, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { Project } from "../../../cloud/src/project.ts";
 import type { InviteUpstream } from "../../../cloud/src/auth/invite-browser.ts";
+import {
+  DIRECTORY_SCHEMA,
+  durableDirectory,
+  MEMBERS,
+} from "../../../cloud/src/auth/directory.ts";
+import { approverOf } from "../../../cloud/src/tokens.ts";
 import type { IdentityClaims } from "../../../src/ports/identity.ts";
 import { browserStorage } from "../browser-storage.fixture.ts";
 import { testIdentityVerifier } from "../../contract/lib/identity-verifier.ts";
@@ -11,13 +17,16 @@ if (!("timingSafeEqual" in crypto.subtle))
     value: crypto.timingSafeEqual.bind(crypto),
   });
 await mock.module("cloudflare:workers", () => ({ WorkerEntrypoint: class {} }));
-const { createConfiguredWorker } =
+const { createConfiguredWorker, Directory } =
   await import("../../../cloud/src/adapters/workers-oauth/compose.ts");
 
 const start = 1_800_000_000_000;
 const day = 86_400_000;
 const ORIGIN = "https://w.example";
 const MEMBER = "user_Member1";
+const OWNER = "user_Owner1";
+const STRANGER = "user_Stranger";
+const ISSUER = "https://clerk.example";
 const vars: Record<string, string> = {
   FORGE_CLOUD_PROJECT: "p",
   DEVICE_LOGIN_HMAC_KEY: Buffer.alloc(32, 7).toString("base64url"),
@@ -54,6 +63,8 @@ const hex = async (value: string) =>
     ),
     (byte) => byte.toString(16).padStart(2, "0"),
   ).join("");
+const hexSync = (value: string) =>
+  new Bun.CryptoHasher("sha256").update(value).digest("hex");
 
 function fixture(env: Record<string, string> = vars) {
   let t = start;
@@ -65,9 +76,11 @@ function fixture(env: Record<string, string> = vars) {
     verified: [] as { url: string; verifier?: string | undefined }[],
   };
   const claims = new Map<string, number>();
+  const subjectOf = (name: string) =>
+    name === "owner" ? OWNER : name === "stranger" ? STRANGER : MEMBER;
   const scenario = (name: string): IdentityClaims => ({
-    issuer: "https://clerk.example",
-    subject: MEMBER,
+    issuer: ISSUER,
+    subject: subjectOf(name),
     audience: "client",
     expiresAt: name === "expired" ? t - 1 : t + 3_600_000,
     authenticatedAt: t - 1_000,
@@ -104,7 +117,32 @@ function fixture(env: Record<string, string> = vars) {
       return Promise.resolve(true);
     },
   };
-  const project = new Project({ storage }, env, { upstream, redemption });
+  const directoryDb = new Database(":memory:");
+  const { storage: directoryStorage } = browserStorage(directoryDb);
+  for (const statement of DIRECTORY_SCHEMA) directoryDb.run(statement);
+  const directory = durableDirectory({
+    idFromName: (name: string) => name,
+    get: () => new Directory({ storage: directoryStorage }),
+  });
+  const member = (subject: string) =>
+    directoryDb.run(
+      `INSERT INTO ${MEMBERS} (project, issuer, subject, approver, role, invite_hash, added_at, revoked_at) VALUES (?, ?, ?, ?, ?, ?, ?, NULL)`,
+      [
+        "p",
+        ISSUER,
+        subject,
+        hexSync(JSON.stringify([ISSUER, subject])),
+        "tester",
+        "seed",
+        start,
+      ],
+    );
+  member(MEMBER);
+  const project = new Project({ storage }, env, {
+    upstream,
+    redemption,
+    directory,
+  });
   const bindings = {
     ...env,
     PROJECTS: {
@@ -189,7 +227,69 @@ function fixture(env: Record<string, string> = vars) {
         json: { device: "seed", ttlMs: day },
         headers: { authorization: `Bearer ${env.ADMIN_TOKEN}` },
       }),
-    close: () => db.close(),
+    device: async (subject: string, id: string, name: string) => {
+      const secret = "A".repeat(43);
+      db.run(
+        `INSERT INTO domain_cloud_tokens (id, hash, device, session, agent, harness, expires_at, approver) VALUES (?, ?, ?, ?, NULL, NULL, ?, ?)`,
+        [
+          id,
+          await hex(secret),
+          name,
+          name,
+          start + 30 * day,
+          await approverOf({ issuer: ISSUER, subject }),
+        ],
+      );
+      return { id, device: name, token: `fct_${id}.${secret}` };
+    },
+    claim: (token: string, name: string, subject: string) =>
+      send(`/p/p/claim`, {
+        json: {
+          subject,
+          holder: {
+            actor: { kind: "agent", id: "builder" },
+            session: { id: name, device: name },
+          },
+          ttlMs: day,
+          requestId: subject,
+        },
+        headers: { authorization: `Bearer ${token}` },
+      }),
+    tokenRow: (id: string) =>
+      db
+        .query(
+          "SELECT revoked_at, approver FROM domain_cloud_tokens WHERE id=?",
+        )
+        .get(id) as { revoked_at: number | null; approver: string } | null,
+    lease: (subject: string) => {
+      const row = db
+        .query(
+          "SELECT body FROM state_leases WHERE namespace='forge/work' AND subject=?",
+        )
+        .get(subject) as { body: string } | null;
+      return row === null
+        ? undefined
+        : (JSON.parse(row.body) as { releasedAt?: string });
+    },
+    revokeDevice: (
+      id: string,
+      init: {
+        cookie?: string;
+        origin?: string | null;
+        headers?: Record<string, string>;
+        confirm?: string;
+      } = {},
+    ) =>
+      send("/portal/revoke", {
+        form: { id, confirm: init.confirm ?? "yes" },
+        ...(init.cookie === undefined ? {} : { cookie: init.cookie }),
+        ...(init.origin === undefined ? {} : { origin: init.origin }),
+        ...(init.headers === undefined ? {} : { headers: init.headers }),
+      }),
+    close: () => {
+      db.close();
+      directoryDb.close();
+    },
   };
 }
 
@@ -232,7 +332,7 @@ test("sign-in sets the session cookie and /portal shows the subject", async () =
     expect(portal.status).toBe(200);
     expect(portal.text).toContain("Your devices");
     expect(portal.text).toContain(MEMBER);
-    expect(portal.text).toContain("Device listing arrives next");
+    expect(portal.text).toContain("No device is signed in to this account");
     expect(portal.text).toContain('<form method="post" action="/logout">');
     expect(portal.text).toContain(">Sign out</button>");
   } finally {
@@ -522,6 +622,197 @@ test("login and portal routes refuse the wrong methods", async () => {
       405,
       "method_not_allowed",
     ]);
+  } finally {
+    f.close();
+  }
+}, 30_000);
+
+test("the person's own device is listed and revoking it releases its leases", async () => {
+  const f = fixture();
+  try {
+    await f.provision();
+    const { session } = await (await f.through()).signedIn();
+    const own = await f.device(MEMBER, "0123456789abcdef", "laptop");
+    const other = await f.device("user_Other1", "fedcba9876543210", "phone");
+    expect((await f.claim(own.token, "laptop", "issue:own")).status).toBe(200);
+    const page = await f.portal(session);
+    expect(page.status).toBe(200);
+    expect(page.text).toContain('<form method="post" action="/portal/revoke">');
+    expect(page.text).toContain(`name="id" value="${own.id}"`);
+    expect(page.text).toContain("laptop");
+    expect(page.text).toContain("Expires");
+    expect(page.text).toContain('name="confirm" value="yes"');
+    expect(page.text).not.toContain(other.id);
+    expect(page.text).not.toContain("phone");
+    const revoked = await f.revokeDevice(own.id, { cookie: session });
+    expect(revoked.status).toBe(303);
+    expect(revoked.headers.get("location")).toBe("/portal");
+    expect(f.tokenRow(own.id)?.revoked_at).toBe(f.now());
+    expect(f.lease("issue:own")?.releasedAt).toBe(
+      new Date(f.now()).toISOString(),
+    );
+    expect(f.tokenRow(other.id)?.revoked_at).toBeNull();
+    const after = await f.portal(session);
+    expect(after.status).toBe(200);
+    expect(after.text).not.toContain(own.id);
+  } finally {
+    f.close();
+  }
+}, 30_000);
+
+test("the owner sees the same device list without a directory membership", async () => {
+  const f = fixture();
+  try {
+    await f.provision();
+    const { session } = await (await f.through("owner")).signedIn();
+    const own = await f.device(OWNER, "0123456789abcdef", "laptop");
+    const page = await f.portal(session);
+    expect(page.status).toBe(200);
+    expect(page.text).toContain(own.id);
+    expect((await f.revokeDevice(own.id, { cookie: session })).status).toBe(
+      303,
+    );
+    expect(f.tokenRow(own.id)?.revoked_at).toBe(f.now());
+  } finally {
+    f.close();
+  }
+}, 30_000);
+
+test("another person's device is neither listed nor revocable, and a refusal never says why", async () => {
+  const f = fixture();
+  try {
+    await f.provision();
+    const { session } = await (await f.through()).signedIn();
+    const mine = await f.device(MEMBER, "0123456789abcdef", "laptop");
+    const other = await f.device("user_Other1", "fedcba9876543210", "phone");
+    expect((await f.portal(session)).text).not.toContain(other.id);
+    const strangerToken = await f.revokeDevice(other.id, { cookie: session });
+    expect(strangerToken.status).toBe(400);
+    expect(strangerToken.text).toContain("Device not revoked");
+    expect(f.tokenRow(other.id)?.revoked_at).toBeNull();
+    expect((await f.revokeDevice(mine.id, { cookie: session })).status).toBe(
+      303,
+    );
+    const again = await f.revokeDevice(mine.id, { cookie: session });
+    const unknown = await f.revokeDevice("aaaaaaaaaaaaaaaa", {
+      cookie: session,
+    });
+    expect([again.status, unknown.status]).toEqual([400, 400]);
+    expect(again.text).toBe(strangerToken.text);
+    expect(unknown.text).toBe(strangerToken.text);
+    expect(again.text).not.toContain(mine.id);
+    expect(again.text).not.toContain(other.id);
+    expect(f.tokenRow(other.id)?.revoked_at).toBeNull();
+  } finally {
+    f.close();
+  }
+}, 30_000);
+
+test("a Clerk identity that is neither owner nor member sees no devices and cannot revoke", async () => {
+  const f = fixture();
+  try {
+    await f.provision();
+    const { session } = await (await f.through("stranger")).signedIn();
+    const own = await f.device(STRANGER, "0123456789abcdef", "laptop");
+    const page = await f.portal(session);
+    expect(page.status).toBe(403);
+    expect(page.text).toContain("No access");
+    expect(page.text).not.toContain(own.id);
+    expect(page.text).not.toContain("laptop");
+    expect(page.text).not.toContain('action="/portal/revoke"');
+    const refused = await f.revokeDevice(own.id, { cookie: session });
+    expect(refused.status).toBe(403);
+    expect(refused.text).toContain("No access");
+    expect(f.tokenRow(own.id)?.revoked_at).toBeNull();
+  } finally {
+    f.close();
+  }
+}, 30_000);
+
+test("a missing or expired session, and a cross-site or header-less revoke, are refused", async () => {
+  const f = fixture();
+  try {
+    await f.provision();
+    const { session } = await (await f.through()).signedIn();
+    const own = await f.device(MEMBER, "0123456789abcdef", "laptop");
+    const sameSite = { "Sec-Fetch-Site": "same-origin" };
+    const anonymous = await f.revokeDevice(own.id, { headers: sameSite });
+    expect(anonymous.status).toBe(303);
+    expect(anonymous.headers.get("location")).toBe("/login");
+    const cross = await f.revokeDevice(own.id, {
+      cookie: session,
+      origin: "https://evil.example",
+    });
+    expect([cross.status, outcome(cross)]).toEqual([400, "invalid_request"]);
+    const headerless = await f.revokeDevice(own.id, {
+      cookie: session,
+      origin: null,
+    });
+    expect([headerless.status, outcome(headerless)]).toEqual([
+      400,
+      "invalid_request",
+    ]);
+    const noHeader = await f.revokeDevice(own.id, {
+      cookie: session,
+      headers: { "Sec-Fetch-Site": "cross-site" },
+    });
+    expect([noHeader.status, outcome(noHeader)]).toEqual([
+      400,
+      "invalid_request",
+    ]);
+    const unconfirmed = await f.revokeDevice(own.id, {
+      cookie: session,
+      confirm: "no",
+    });
+    expect([unconfirmed.status, outcome(unconfirmed)]).toEqual([
+      400,
+      "invalid_request",
+    ]);
+    const wrongMethod = await f.send("/portal/revoke", { cookie: session });
+    expect([wrongMethod.status, outcome(wrongMethod)]).toEqual([
+      405,
+      "method_not_allowed",
+    ]);
+    expect(wrongMethod.headers.get("allow")).toBe("POST");
+    expect(f.tokenRow(own.id)?.revoked_at).toBeNull();
+    expect((await f.portal(session)).status).toBe(200);
+    f.advance(28_800_001);
+    const expired = await f.revokeDevice(own.id, { cookie: session });
+    expect(expired.status).toBe(303);
+    expect(expired.headers.get("location")).toBe("/login");
+    expect(f.tokenRow(own.id)?.revoked_at).toBeNull();
+  } finally {
+    f.close();
+  }
+}, 30_000);
+
+test("the device page, its refusals and the revoke redirect carry strict CSP, no-store and no-referrer", async () => {
+  const f = fixture();
+  try {
+    await f.provision();
+    const { session } = await (await f.through()).signedIn();
+    const own = await f.device(MEMBER, "0123456789abcdef", "laptop");
+    const page = await f.portal(session);
+    const revoked = await f.revokeDevice(own.id, { cookie: session });
+    const refused = await f.revokeDevice("aaaaaaaaaaaaaaaa", {
+      cookie: session,
+    });
+    const anonymous = await f.send("/portal", {});
+    const badRequest = await f.revokeDevice(own.id, {
+      cookie: session,
+      origin: "https://evil.example",
+    });
+    for (const item of [page, revoked, refused, anonymous, badRequest]) {
+      const policy = item.headers.get("content-security-policy")!;
+      expect(policy).not.toContain("unsafe-inline");
+      expect(policy).not.toContain("form-action");
+      expect(policy).toContain("style-src 'self'");
+      expect(policy).toContain("script-src 'self'");
+      expect(item.headers.get("referrer-policy")).toBe("no-referrer");
+      expect(item.headers.get("cache-control")).toBe("no-store");
+    }
+    expect(page.text).not.toContain("<svg");
+    expect(page.text).not.toContain("<script>");
   } finally {
     f.close();
   }
