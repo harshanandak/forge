@@ -1088,10 +1088,7 @@ export class Project {
           );
         const db = v3
           ? writableStore(this.#storage)
-          : (request.method === "GET" || request.method === "HEAD") &&
-              url.pathname === "/invite"
-            ? this.#open().db
-            : this.#public(LOGIN, LIMITS).db;
+          : this.#public(LOGIN, LIMITS).db;
         return await inviteRoute(
           db,
           this.#env,

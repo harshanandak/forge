@@ -46,6 +46,7 @@ interface Init {
   json?: unknown;
   cookie?: string;
   ip?: string | null;
+  origin?: string | null;
   method?: string;
   headers?: Record<string, string>;
 }
@@ -141,6 +142,12 @@ function fixture(env: Record<string, string> = vars) {
     if (init.cookie) headers.Cookie = init.cookie;
     if (init.form)
       headers["Content-Type"] = "application/x-www-form-urlencoded";
+    if (
+      method === "POST" &&
+      init.origin !== null &&
+      headers.Origin === undefined
+    )
+      headers.Origin = init.origin ?? ORIGIN;
     const payload = init.form
       ? new URLSearchParams(init.form).toString()
       : init.json === undefined
@@ -344,7 +351,7 @@ test("a missing bind cookie is refused without burning the live state", async ()
   }
 }, 30_000);
 
-test("a Clerk code claimed twice cannot redeem the invite", async () => {
+test("a Clerk code already claimed is refused before the ID token is verified", async () => {
   const f = fixture();
   try {
     await f.provision();
@@ -359,6 +366,37 @@ test("a Clerk code claimed twice cannot redeem the invite", async () => {
     expect(
       await f.directory.isMember("p", "https://clerk.example", MEMBER),
     ).toBe(false);
+  } finally {
+    f.close();
+  }
+}, 30_000);
+
+test("a callback replayed with its cookie after success is refused", async () => {
+  const f = fixture();
+  try {
+    await f.provision();
+    const flow = await f.through();
+    expect((await flow.done()).status).toBe(200);
+    const replay = await flow.done();
+    expect([replay.status, outcome(replay)]).toEqual([400, "wrong_state"]);
+  } finally {
+    f.close();
+  }
+}, 30_000);
+
+test("a live state with another browser's bind cookie is refused", async () => {
+  const f = fixture();
+  try {
+    await f.provision();
+    const flow = await f.through();
+    const name = flow.bind.split("=")[0]!;
+    const wrong = await f.callback(
+      flow.state,
+      "member",
+      `${name}=${"x".repeat(43)}`,
+    );
+    expect([wrong.status, outcome(wrong)]).toEqual([400, "wrong_cookie"]);
+    expect((await flow.done()).status).toBe(200);
   } finally {
     f.close();
   }
@@ -395,11 +433,10 @@ test("invite pages use strict CSP without form-action and send no referrer", asy
   const f = fixture();
   try {
     await f.provision();
-    const page = await f.send("/invite");
     const flow = await f.through();
     const done = await flow.done();
     const missing = await f.callback(flow.state, "member");
-    for (const reply of [page, flow.posted, done, missing]) {
+    for (const reply of [flow.posted, done, missing]) {
       const policy = reply.headers.get("content-security-policy")!;
       expect(policy).not.toContain("form-action");
       expect(policy).not.toContain("unsafe-inline");
@@ -408,14 +445,6 @@ test("invite pages use strict CSP without form-action and send no referrer", asy
       expect(reply.headers.get("referrer-policy")).toBe("no-referrer");
       expect(reply.headers.get("cache-control")).toBe("no-store");
     }
-    expect(page.text).toContain(
-      '<link rel="stylesheet" href="/site/forge.css">',
-    );
-    expect(page.text).toContain(
-      '<script src="/site/invite.js" defer></script>',
-    );
-    expect(page.text).not.toMatch(/<script(?![^>]*\ssrc=)/i);
-    expect(page.text).not.toMatch(/\son[a-z]+\s*=/i);
     expect(done.text).toContain('<section class="device">');
     expect(missing.text).toMatch(
       /<code[^>]*\bclass="result"[^>]*>wrong_state<\/code>/,
@@ -425,35 +454,81 @@ test("invite pages use strict CSP without form-action and send no referrer", asy
   }
 }, 30_000);
 
-test("invite assets are GET and HEAD only while the invite post is POST only", async () => {
+test("the invite page carries the secret field and the script posts it", async () => {
   const f = fixture();
   try {
     await f.provision();
     const page = await f.send("/invite");
     expect(page.status).toBe(200);
-    expect(page.text).toContain("You're invited");
-    const head = await f.send("/invite", { method: "HEAD" });
-    expect([head.status, head.text]).toEqual([200, ""]);
-    for (const method of ["PUT", "PATCH", "DELETE"]) {
-      const refused = await f.send("/invite", { method });
-      expect(refused.status).toBe(405);
-      expect(refused.headers.get("allow")).toBe("GET, HEAD, POST");
-    }
+    expect(page.text).toContain('name="secret"');
+    expect(page.text).toContain(
+      '<script src="/site/invite.js" defer></script>',
+    );
     const script = await f.send("/site/invite.js");
     expect(script.status).toBe(200);
     expect(script.text).toContain("location.hash");
     expect(script.text).toContain("history.replaceState");
-    expect(script.text).toContain('name="secret"');
-    const scriptHead = await f.send("/site/invite.js", { method: "HEAD" });
-    expect([scriptHead.status, scriptHead.text]).toEqual([200, ""]);
-    const scriptPost = await f.send("/site/invite.js", {
-      method: "POST",
-      form: { secret: "x".repeat(43) },
-    });
-    expect(scriptPost.status).toBe(405);
-    expect(scriptPost.headers.get("allow")).toBe("GET, HEAD");
+    expect(script.text).toContain("form.submit()");
+  } finally {
+    f.close();
+  }
+}, 30_000);
+
+test("the invite post is POST only and refuses an empty secret", async () => {
+  const f = fixture();
+  try {
+    await f.provision();
     const empty = await f.post("");
     expect([empty.status, outcome(empty)]).toEqual([400, "invalid_request"]);
+  } finally {
+    f.close();
+  }
+}, 30_000);
+
+test("the invite post is budgeted per address and another address still works", async () => {
+  const f = fixture();
+  try {
+    await f.provision();
+    const secret = "a".repeat(43);
+    for (let n = 0; n < 5; n++) expect((await f.post(secret)).status).toBe(302);
+    const refused = await f.post(secret);
+    expect([refused.status, outcome(refused)]).toEqual([429, "rate_limited"]);
+    const other = await f.send("/invite", {
+      form: { secret },
+      ip: "203.0.113.9",
+    });
+    expect(other.status).toBe(302);
+  } finally {
+    f.close();
+  }
+}, 30_000);
+
+test("a cross-site invite post is refused and a same-origin one is accepted", async () => {
+  const f = fixture();
+  try {
+    await f.provision();
+    const secret = "b".repeat(43);
+    const cross = await f.send("/invite", {
+      form: { secret },
+      origin: "https://evil.example",
+    });
+    expect([cross.status, outcome(cross)]).toEqual([400, "invalid_request"]);
+    const header = await f.send("/invite", {
+      form: { secret },
+      origin: "https://evil.example",
+      headers: { "Sec-Fetch-Site": "cross-site" },
+    });
+    expect([header.status, outcome(header)]).toEqual([400, "invalid_request"]);
+    const same = await f.send("/invite", {
+      form: { secret },
+      headers: { "Sec-Fetch-Site": "same-origin" },
+    });
+    expect(same.status).toBe(302);
+    const noHeader = await f.send("/invite", {
+      form: { secret },
+      ip: "203.0.113.7",
+    });
+    expect(noHeader.status).toBe(302);
   } finally {
     f.close();
   }

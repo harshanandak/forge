@@ -6,10 +6,15 @@ import {
 import type { SqlDatabase } from "../../../src/ports/store.ts";
 import { same, sha256 } from "../tokens.ts";
 import { pageHeaders } from "../web/shell.ts";
-import { inviteHome, inviteRefusal, inviteSuccess } from "../web/invite.ts";
+import { inviteRefusal, inviteSuccess } from "../web/invite.ts";
 import { DEVICE_POLICY } from "./device-browser.ts";
 import type { DirectoryPort } from "./directory.ts";
-import { loginStore, type LoginEnv, type LoginState } from "./project-login.ts";
+import {
+  loginStore,
+  spend,
+  type LoginEnv,
+  type LoginState,
+} from "./project-login.ts";
 
 export const INVITE_STATE_PREFIX = "forge-invite.";
 const STATE_TTL_MS = 600_000;
@@ -77,6 +82,12 @@ const unavailable = (what: string) =>
     message: `Invite configuration unavailable: ${what}`,
     retry: "never",
   });
+const noAddress = () =>
+  new ForgeFailure({
+    code: "AUTH_FORBIDDEN",
+    message: "Client address is unavailable",
+    retry: "never",
+  });
 
 const inviteHeaders = (cookie?: string) => {
   const headers = new Headers(pageHeaders("no-store"));
@@ -92,13 +103,6 @@ const html = (method: string, status: number, body: string, cookie?: string) =>
   });
 const refusal = (status: number, reason: string) =>
   html("GET", status, inviteRefusal(reason));
-export const invitePageResponse = (method: string) =>
-  html(method, 200, inviteHome());
-export const inviteMethodResponse = () => {
-  const reply = refusal(405, "method_not_allowed");
-  reply.headers.set("Allow", "GET, HEAD, POST");
-  return reply;
-};
 const requireClerk = (
   env: LoginEnv,
   url: URL,
@@ -121,11 +125,6 @@ export async function inviteRoute(
   body: string,
 ): Promise<Response> {
   const url = new URL(request.url);
-  if (url.pathname === "/invite") {
-    if (request.method === "GET" || request.method === "HEAD")
-      return invitePageResponse(request.method);
-    if (request.method !== "POST") return inviteMethodResponse();
-  }
   requireClerk(env, url, options);
   const store = loginStore(db);
   const { upstream, redemption, directory } = options;
@@ -207,17 +206,27 @@ export async function inviteRoute(
   const secrets = form.getAll("secret");
   if (secrets.length !== 1 || !SECRET.test(secrets[0]!))
     return refusal(400, "invalid_request");
+  const site = request.headers.get("Sec-Fetch-Site");
+  const origin = request.headers.get("Origin");
+  const sameOrigin =
+    site === null ? origin === url.origin : site === "same-origin";
+  if (!sameOrigin) return refusal(400, "invalid_request");
+  const address = request.headers.get("CF-Connecting-IP");
+  if (address === null || address === "") throw noAddress();
   const state = INVITE_STATE_PREFIX + token();
   const [verifier, bind] = [token(), token()];
-  const [stateHash, bindHash] = await Promise.all([
+  const [stateHash, bindHash, who] = await Promise.all([
     sha256(state),
     sha256(bind),
+    sha256(address),
   ]);
   const now = Date.now();
   const stored = store.conditionalUpdate((base) => {
     const held = base as Held;
     const live = (held.invites ?? []).filter((entry) => now < entry.expiresAt);
+    if (!spend(held, who, now, "admission", false)) return "limited";
     if (live.length >= MAX_PENDING_STATES) return "full";
+    spend(held, who, now);
     held.invites = [
       ...live,
       {
@@ -230,6 +239,7 @@ export async function inviteRoute(
     ];
     return "stored";
   });
+  if (stored === "limited") return refusal(429, "rate_limited");
   if (stored !== "stored") return refusal(429, "invite_busy");
   const location = await upstream!.begin(state, verifier).catch(() => {
     throw unavailable("upstream");

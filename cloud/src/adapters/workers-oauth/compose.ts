@@ -13,6 +13,7 @@ import {
 } from "../../worker.ts";
 import { Project as BaseProject, STATUS } from "../../project.ts";
 import {
+  DEVICE_POLICY,
   hasUnsupportedCallbackState,
   isDeviceCallback,
   isDeviceRoute,
@@ -38,9 +39,10 @@ import {
   inviteConfigGap,
   isInviteCallback,
   isInviteRoute,
-  inviteMethodResponse,
-  invitePageResponse,
 } from "../../auth/invite-browser.ts";
+import { inviteHome } from "../../web/invite.ts";
+import { uninvited } from "../../web/landing.ts";
+import { pageHeaders } from "../../web/shell.ts";
 import { storageResponse } from "../../storage-failure.ts";
 import { commandProject } from "../../issue-commands.ts";
 import { isStatePath } from "../../state-access.ts";
@@ -217,9 +219,18 @@ export function createConfiguredWorker(
       if (app) return app;
       const path = url.pathname;
       if (path === "/invite" && request.method !== "POST") {
+        const headers = new Headers(pageHeaders("no-store"));
+        headers.set("Content-Security-Policy", DEVICE_POLICY);
+        headers.set("Referrer-Policy", "no-referrer");
         if (request.method === "GET" || request.method === "HEAD")
-          return invitePageResponse(request.method);
-        return inviteMethodResponse();
+          return new Response(request.method === "HEAD" ? null : inviteHome(), {
+            headers,
+          });
+        headers.set("Allow", "GET, HEAD, POST");
+        return new Response(uninvited("method_not_allowed"), {
+          status: 405,
+          headers,
+        });
       }
       if (isInviteRoute(request) || isInviteCallback(request)) {
         const project = env.FORGE_CLOUD_PROJECT;
