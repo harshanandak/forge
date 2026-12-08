@@ -1150,9 +1150,9 @@ v3test("a valid v3 token opens no state route", async (f) => {
   const effects = f.observeEffects();
   answers(
     await f.send("state/read", {}, { authorization: `Bearer ${t.token}` }),
-    409,
-    "INPUT_CONFLICT",
-    4,
+    401,
+    "AUTH_INVALID",
+    1,
   );
   expect(effects()).toEqual(noWrites);
   expect(tokenRows(f)).toHaveLength(1);
@@ -1441,22 +1441,25 @@ test(
   timeout,
 );
 
-v3test("a v3 object with the selection off answers as on main", async (f) => {
-  f.restart(false);
-  const effects = f.observeEffects();
-  const refused = await f.send("devices", body);
-  answers(refused, 409, "INPUT_CONFLICT");
-  expect(refused.body).toMatchObject({
-    error: { message: "Cloud v3 projects cannot use v2 routes" },
-  });
-  const unknown = await f.send("revoke", { id: "0".repeat(16) });
-  answers(unknown, 409, "INPUT_CONFLICT");
-  expect(unknown.body).toMatchObject({
-    error: { message: "Cloud v3 projects cannot use v2 routes" },
-  });
-  expect(effects()).toEqual(noWrites);
-  expect(tableNames(f)).not.toContain("cloud_v3_tokens");
-});
+v3test(
+  "a v3 object with the selection off refuses admin routes as v2 routes",
+  async (f) => {
+    f.restart(false);
+    const effects = f.observeEffects();
+    const refused = await f.send("devices", body);
+    answers(refused, 409, "INPUT_CONFLICT");
+    expect(refused.body).toMatchObject({
+      error: { message: "Cloud v3 projects cannot use v2 routes" },
+    });
+    const unknown = await f.send("revoke", { id: "0".repeat(16) });
+    answers(unknown, 409, "INPUT_CONFLICT");
+    expect(unknown.body).toMatchObject({
+      error: { message: "Cloud v3 projects cannot use v2 routes" },
+    });
+    expect(effects()).toEqual(noWrites);
+    expect(tableNames(f)).not.toContain("cloud_v3_tokens");
+  },
+);
 
 const DAY = 24 * HOUR;
 const RETENTION = 7 * DAY;
@@ -3477,12 +3480,10 @@ browserCase(
             [403, "AUTH_FORBIDDEN"],
             "Login is not available for this project",
           )
-        : beforeBrowserWrite(
-            f,
-            () => client.fetch(request),
-            [409, "INPUT_CONFLICT"],
-            "Cloud v3 projects cannot use v2 routes",
-          ));
+        : beforeBrowserWrite(f, () => client.fetch(request), [
+            404,
+            "UNKNOWN_COMMAND",
+          ]));
     expect(ports.begins).toEqual([]);
     expect(ports.verifies).toEqual([]);
     expect(ports.claims).toEqual([]);

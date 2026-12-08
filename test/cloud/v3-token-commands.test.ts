@@ -850,7 +850,7 @@ row(
   "with the selection off the route is v2 and refuses a v3 token",
   async (f, t) => {
     f.restart(false);
-    await refuses(f, () => post(f, create, t), 409, "INPUT_CONFLICT", 4);
+    await refuses(f, () => post(f, create, t), 401, "AUTH_INVALID");
   },
 );
 

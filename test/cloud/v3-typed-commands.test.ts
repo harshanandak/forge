@@ -858,8 +858,8 @@ test(
       error(403, "AUTH_FORBIDDEN"),
     );
     f.restart(false);
-    expect(await send(f, create)).toMatchObject(error(409, "INPUT_CONFLICT"));
-    expect(await send(f, update)).toMatchObject(error(409, "INPUT_CONFLICT"));
+    expect(await send(f, create)).toMatchObject(error(404, "UNKNOWN_COMMAND"));
+    expect(await send(f, update)).toMatchObject(error(404, "UNKNOWN_COMMAND"));
     expect(effects()).toEqual(noWrites);
   },
   timeout,
@@ -1410,7 +1410,7 @@ test(
     );
     f.restart(false);
     expect(await send(f, typedClaim)).toMatchObject(
-      error(409, "INPUT_CONFLICT"),
+      error(404, "UNKNOWN_COMMAND"),
     );
     expect(effects()).toEqual(noWrites);
   },

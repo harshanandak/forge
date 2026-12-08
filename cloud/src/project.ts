@@ -435,7 +435,9 @@ function v3Status(db: SqlDatabase, seal: () => Seal, verify: () => void) {
 }
 
 interface ProjectNamespace {
-  readonly idFromName: (name: string) => unknown;
+  readonly idFromName: (
+    name: string,
+  ) => { toString(): string } | null | undefined;
 }
 interface V3Selection {
   readonly selected: boolean;
@@ -445,15 +447,7 @@ interface V3Selection {
 const V2_REFUSAL = "Cloud v3 projects cannot use v2 routes";
 const RESTORE_REFUSAL = "An admin restore is under way";
 const LOGIN_REFUSAL = "Login is not available for this project";
-
-function namespaceOf(value: unknown): ProjectNamespace | undefined {
-  if (typeof value !== "object" || value === null || !("idFromName" in value))
-    return undefined;
-  const { idFromName } = value;
-  return typeof idFromName === "function"
-    ? { idFromName: idFromName as (name: string) => unknown }
-    : undefined;
-}
+const ADMIN_ROUTE = /^(devices|revoke|status|dump|export|restore|upgrade)$/;
 
 function v3SelectionOf(
   env: Readonly<Record<string, unknown>>,
@@ -463,32 +457,22 @@ function v3SelectionOf(
   if (parsed.reason !== undefined)
     return { selected: false, reason: parsed.reason };
   if (parsed.names.length === 0 || id === undefined) return { selected: false };
-  const objectId = id.toString();
-  const projects = namespaceOf(env.PROJECTS);
-  if (projects === undefined)
+  const projects = env.PROJECTS as Partial<ProjectNamespace> | undefined;
+  if (typeof projects?.idFromName !== "function")
     return { selected: false, reason: "PROJECTS is not bound" };
-  for (const name of parsed.names) {
-    let mapped: unknown;
-    try {
-      mapped = projects.idFromName(name);
-    } catch {
-      return {
-        selected: false,
-        reason: "PROJECTS could not resolve FORGE_V3_PROJECTS",
-      };
-    }
-    if (mapped === undefined || mapped === null) continue;
-    try {
-      if ((mapped as { toString(): string }).toString() === objectId)
-        return { selected: true };
-    } catch {
-      return {
-        selected: false,
-        reason: "PROJECTS could not resolve FORGE_V3_PROJECTS",
-      };
-    }
+  try {
+    const objectId = id.toString();
+    return {
+      selected: parsed.names.some(
+        (name) => projects.idFromName?.(name)?.toString() === objectId,
+      ),
+    };
+  } catch {
+    return {
+      selected: false,
+      reason: "PROJECTS could not resolve FORGE_V3_PROJECTS",
+    };
   }
-  return { selected: false };
 }
 
 export class Project {
@@ -846,12 +830,14 @@ export class Project {
               isDeviceRoute(request) ||
               url.pathname === "/callback";
             if (publicRoute) throw fail("AUTH_FORBIDDEN", LOGIN_REFUSAL);
-            const refusal = this.#refusal();
-            if (isStatePath(request) || commandProject(request) !== undefined)
-              return Response.json(failed(refusal.error), {
-                status: STATUS[refusal.error.code] ?? 500,
-              });
-            throw refusal;
+            if (ADMIN_ROUTE.test(route) || !this.#id?.toString()) {
+              const refusal = this.#refusal();
+              if (isStatePath(request) || commandProject(request) !== undefined)
+                return Response.json(failed(refusal.error), {
+                  status: STATUS[refusal.error.code] ?? 500,
+                });
+              throw refusal;
+            }
           }
         } else {
           if (url.pathname === REPORT_ROUTE)
@@ -1014,7 +1000,10 @@ export class Project {
       if (
         route === "restore" &&
         request.method === "POST" &&
-        this.#selection.selected
+        this.#selection.selected &&
+        (data.root ||
+          data.stage ||
+          !(await this.#v2Data(writableStore(this.#storage))))
       ) {
         const seal = this.#seal();
         const db = writableStore(this.#storage);
@@ -1634,7 +1623,6 @@ export class Project {
       const route = stateRoute(request);
       if (route === undefined || request.method !== "POST")
         throw fail("UNKNOWN_COMMAND", "No such state route");
-      this.#requireV2();
       if (
         route.project !== this.#env.FORGE_CLOUD_PROJECT ||
         request.headers.has("X-Forge-Owner") ||

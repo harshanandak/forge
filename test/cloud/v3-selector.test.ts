@@ -156,26 +156,83 @@ test("a selected stage keeps restore-in-progress refusals and a deselected stage
   });
 });
 
-test("state routes and the report view answer typed refusals on a selected v3 root", async () => {
-  const f = guardFixture(env);
-  using _db = f.db;
-  expect((await f.send(probe, {})).status).toBe(200);
-  for (const route of ["state/read", "state/commit"]) {
-    const reply = await f.send(route, {});
-    expect(reply.status).toBe(409);
-    expect(reply.body).toMatchObject({
-      ok: false,
-      status: "FAIL",
-      error: conflict,
-    });
+const forgedBearer = `fct_${"0123456789abcdef"}.${"A".repeat(43)}`;
+const tokenRoutes = ["state/read", "state/commit", "command"];
+
+test("state and command routes keep main's 401 answers on selected and deselected v3 roots and the report view stays refused when selected", async () => {
+  for (const selected of [true, false]) {
+    const f = guardFixture(env);
+    using _db = f.db;
+    expect((await f.send(probe, {})).status).toBe(200);
+    if (!selected) f.restart(false);
+    for (const route of tokenRoutes) {
+      const bare = await f.send(route, {});
+      expect(bare.status).toBe(401);
+      expect(bare.body).toMatchObject({
+        ok: false,
+        error: { code: "AUTH_REQUIRED" },
+      });
+    }
+    for (const route of ["state/read", "state/commit"]) {
+      const forged = await f.send(
+        route,
+        {},
+        { authorization: `Bearer ${forgedBearer}` },
+      );
+      expect(forged.status).toBe(401);
+      expect(forged.body).toMatchObject({
+        ok: false,
+        error: { code: "AUTH_INVALID" },
+      });
+    }
   }
-  const report = await f.fetch(
+  const report = guardFixture(env);
+  using _report = report.db;
+  expect((await report.send(probe, {})).status).toBe(200);
+  const response = await report.fetch(
     new Request("https://fixture.example/__forge/report?issue=forge-1", {
       headers: { [REPORT_UNTIL]: String(Date.now() + 60_000) },
     }),
   );
-  expect(report.status).toBe(409);
-  expect(await report.json()).toMatchObject({ ok: false, error: conflict });
+  expect(response.status).toBe(409);
+  expect(await response.json()).toMatchObject({ ok: false, error: conflict });
+});
+
+test("a forged well-formed bearer on a state or command route of a deselected v3 root answers exactly main's status and code", async () => {
+  const f = guardFixture(env);
+  using _db = f.db;
+  expect((await f.send(probe, {})).status).toBe(200);
+  f.restart(false);
+  for (const route of tokenRoutes) {
+    const reply = await f.send(
+      route,
+      {},
+      { authorization: `Bearer ${forgedBearer}` },
+    );
+    expect([
+      reply.status,
+      (reply.body as { error: { code: string } }).error.code,
+    ]).toEqual([401, "AUTH_INVALID"]);
+  }
+});
+
+test("a selected project holding v2 data and no v3 root accepts an admin v2 restore exactly as an unselected one does", async () => {
+  const source = guardFixture(env);
+  using _source = source.db;
+  await source.send("devices", { device: "laptop", ttlMs: 60_000 });
+  const dump = value<object>(await source.send("dump"));
+  const replies = [];
+  for (const selection of [env, { ...env, FORGE_V3_PROJECTS: "other" }]) {
+    const target = guardFixture(selection);
+    using _target = target.db;
+    await target.send("devices", { device: "laptop", ttlMs: 60_000 });
+    replies.push(await target.send("restore", dump));
+  }
+  expect(replies[0]).toEqual(replies[1]);
+  expect(replies[0]).toMatchObject({
+    status: 409,
+    body: { ok: false, error: { code: "RESTORE_TARGET_NOT_EMPTY" } },
+  });
 });
 
 test("reselecting a v3 project re-arms checkpoint maintenance on the first selected request", async () => {

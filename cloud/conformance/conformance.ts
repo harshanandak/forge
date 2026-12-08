@@ -1616,7 +1616,7 @@ async function ownershipJourney(): Promise<void> {
 }
 if (phase === "ownership") await ownershipJourney();
 
-if (phase === "main") {
+if (phase === "selector") {
   await check(
     "the v3 selector resolves PROJECTS ids inside the Durable Object",
     async () => {
@@ -1653,6 +1653,9 @@ if (phase === "main") {
       );
     },
   );
+}
+
+if (phase === "main") {
   await revokeCheck();
   if (typedProject !== "")
     await check(
