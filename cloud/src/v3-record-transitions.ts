@@ -319,10 +319,10 @@ export function verifyRecordFrame(
       typeof prefix !== "string" ||
       !isNat(revision) ||
       typeof withoutReceipt !== "string" ||
-      withoutReceipt.length > 2000 ||
+      [...withoutReceipt].length > 2000 ||
       !/\S/.test(withoutReceipt) ||
       (reason !== undefined &&
-        (typeof reason !== "string" || reason.length > 2000))
+        (typeof reason !== "string" || [...reason].length > 2000))
     )
       throw refuse();
     try {
@@ -336,18 +336,23 @@ export function verifyRecordFrame(
     const id = `work-${key.slice(1)}`;
     const current = "value" in prior ? prior.value : load("record", key);
     if (!isObject(current)) throw refuse();
-    const effect = closeEffect(
-      {
-        key,
-        prefix,
-        revision,
-        withoutReceipt,
-        ...(typeof reason === "string" ? { reason } : {}),
-      },
-      current,
-      frame.time,
-      load("lease", `issue:${id}`),
-    );
+    let effect: ReturnType<typeof closeEffect>;
+    try {
+      effect = closeEffect(
+        {
+          key,
+          prefix,
+          revision,
+          withoutReceipt,
+          ...(typeof reason === "string" ? { reason } : {}),
+        },
+        current,
+        frame.time,
+        load("lease", `issue:${id}`),
+      );
+    } catch {
+      throw refuse();
+    }
     if (
       canonicalJson(frame.events) !== canonicalJson(effect.events) ||
       canonicalJson(frame.changes) !== canonicalJson(effect.changes) ||

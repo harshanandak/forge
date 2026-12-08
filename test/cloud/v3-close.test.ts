@@ -280,6 +280,21 @@ test("a plain close matches v2 byte for byte, keeps the lease and re-closes with
   }
 });
 
+test("a close whose reason is 1,500 astral code points matches v2 and survives cold recovery", async () => {
+  const { v2, v3 } = await pair();
+  using _v2 = v2.f.db;
+  using _v3 = v3.f.db;
+  await createAndClaimBoth({ v2, v3 });
+  const wide = "😀".repeat(1500);
+  const input = { id: "forge-1", withoutReceipt: "manual", reason: wide };
+  const first = await sameRepairedAnswer(v2, v3, close("close-astral", input));
+  expect(first.status).toBe(200);
+  expect(storedRecord(v3.f, "r1")).toMatchObject({ closeReason: wide });
+  await drainCheckpoint(v3.f);
+  v3.restart();
+  expect(await v3.run(close("close-astral", input))).toEqual(first);
+});
+
 const plainCases: [string, object][] = [
   ["receipt", { id: "forge-1", receipt: "local" }],
   ["no-proof", { id: "forge-1" }],
