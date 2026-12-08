@@ -304,16 +304,18 @@ export function revokeV3Token(
     if (token === undefined)
       throw fail("INPUT_INVALID", "No such device token");
     const { device, session } = token;
-    const live = token.revokedAt === null;
-    const peers = live ? tokenInventory(db, seal) : [];
+    const peers =
+      !activationDigest && token.revokedAt === null
+        ? tokenInventory(db, seal)
+        : [];
     const sibling = peers.some(({ fields: f }) => {
       if (f.id === id || f.device !== device || f.session !== session)
         return false;
       return f.revokedAt === null && f.expiresAt > now;
     });
-    if (live && !sibling) left = [device, session];
+    if (token.revokedAt === null && !sibling) left = [device, session];
     const released =
-      !activationDigest && live && !sibling
+      !activationDigest && !sibling
         ? store.revokeV3Leases(db, seal, (image = loadImage()), token, now)
         : [];
     if (token.revokedAt === null) {
