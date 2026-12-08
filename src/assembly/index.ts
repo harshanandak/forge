@@ -47,6 +47,7 @@ import {
   quoteDisplayText,
 } from "../contract/display-text.ts";
 import { ForgeFailure, foregroundRequired } from "../contract/failure.ts";
+import { markInternalRead } from "../contract/internal-read.ts";
 import { invocationDeadline } from "../core/runtime/deadline.ts";
 import { interfaceSatisfies } from "../contract/version.ts";
 import { decideLease } from "../contract/lease.ts";
@@ -2735,6 +2736,7 @@ async function assemble(
                           : { leaseGeneration: generation }),
                       },
                     };
+                    markInternalRead(nestedRequest);
                     const answer = await (mcp ? mcpCatalog : catalog).invoke(
                       nestedRequest,
                       signal,
@@ -3523,11 +3525,13 @@ async function assemble(
                     ? { op: nested, leaseUnavailable: false }
                     : undefined;
                 advisoryIssues = scan;
+                const scanRequest = { ...request, op: nested, input };
+                markInternalRead(scanRequest);
                 try {
-                  const answer = await runtime.invoke(
-                    { ...request, op: nested, input },
-                    { signal, deadline },
-                  );
+                  const answer = await runtime.invoke(scanRequest, {
+                    signal,
+                    deadline,
+                  });
                   if (!answer.ok) throw new ForgeFailure(answer.error);
                   return {
                     result: answer.result,

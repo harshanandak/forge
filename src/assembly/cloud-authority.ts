@@ -2,8 +2,10 @@
 // A bound project writes only through the cloud; no local store or device is created.
 import { nodeDeviceIdentity } from "../adapters/fs/device-identity.ts";
 import { ForgeFailure } from "../contract/failure.ts";
+import { isInternalRead } from "../contract/internal-read.ts";
 import { BOUND_LANES } from "../blocks/work/bound-lane-ops.ts";
 import type { BoundProject } from "../blocks/work/bound-lane-state.ts";
+import { canonicalJson } from "../core/config/pointer.ts";
 import {
   failureEnvelope,
   refuseDryRun,
@@ -11,7 +13,11 @@ import {
   type Preflight,
 } from "../core/runtime/index.ts";
 import type { BoundContext } from "../generated/types.ts";
-import type { InvocationRequest, ResultEnvelope } from "../generated/types.ts";
+import type {
+  InvocationRequest,
+  ResultEnvelope,
+  Warning,
+} from "../generated/types.ts";
 import { cloudBinding } from "./cloud-binding.ts";
 import type { CloudLoginDeps } from "./cloud-login.ts";
 import { credentialStore, openCloudFiles } from "./cloud-profile.ts";
@@ -22,6 +28,30 @@ import { wireDeviceId } from "./wire-device.ts";
 // Only a routed call to a cloud-bound project reaches the network, so a local call never loads these.
 const loadHttp = lazy(() => import("../adapters/http/index.ts"));
 const loadLeaseClient = lazy(() => import("./cloud-state-client.ts"));
+const loadReplyCache = lazy(() => import("./cloud-replica.ts"));
+
+export const CLOUD_REPLY_FRESH_MS = 2000;
+const CACHED_READS: ReadonlySet<string> = new Set([
+  "issue.show",
+  "issue.list",
+  "issue.ready",
+  "issue.blocked",
+]);
+const INVALIDATING_WRITES: ReadonlySet<string> = new Set([
+  "issue.create",
+  "issue.comment",
+  "issue.update",
+  "issue.dep",
+  "issue.link",
+  "issue.close",
+  "issue.claim",
+  "issue.renew",
+  "issue.release",
+  "lane.stop",
+  "lane.control",
+  "lane.resume",
+  "lane.dispatch",
+]);
 
 export interface CloudAuthorityDeps {
   readonly coordinate?: (
@@ -290,14 +320,60 @@ export async function selectCloud(
     wireDeviceId(named) !== wireDeviceId(device)
   )
     throw fail("AUTH_DEVICE_MISMATCH", "This session is not on this machine.");
+  const { fetch, now, security } = deps.cloud ?? {};
+  const clockNow = now ?? Date.now;
+  const cacheable = CACHED_READS.has(declared) && !isInternalRead(request);
+  const invalidates = INVALIDATING_WRITES.has(declared);
+  const cacheWarnings: Warning[] = [];
+  const cacheUnavailable = () => {
+    if (cacheWarnings.length === 0)
+      cacheWarnings.push({
+        code: "CLOUD_REPLY_CACHE_UNAVAILABLE",
+        message:
+          "The local reply cache is unavailable, so this answer comes straight from the cloud.",
+      });
+  };
+  const session =
+    cacheable || invalidates
+      ? await (
+          await loadReplyCache()
+        ).replyCacheSession(
+          home,
+          { origin, identity, project },
+          security,
+          cacheable,
+          cacheUnavailable,
+        )
+      : undefined;
+  const valid = (value: unknown) =>
+    block.validate(operation.declaration.output, value);
+  if (cacheable && session !== undefined) {
+    const hit = session.hit(declared, canonicalJson(request.input), valid);
+    const age =
+      hit === undefined ? -1 : Math.max(0, clockNow() - hit.fetchedAt);
+    if (hit !== undefined && age < CLOUD_REPLY_FRESH_MS) {
+      session.close();
+      return {
+        ok: true,
+        op: request.op,
+        status: "OK",
+        result: hit.result,
+        warnings: [
+          {
+            code: "CLOUD_REPLY_CACHED",
+            message: `Served from the local reply cache with no cloud request; the cloud answer is ${age} ms old.`,
+          },
+        ],
+      };
+    }
+  }
   const [{ createCloudHttp }, { createCloudLeaseClient, CloudCommandFailure }] =
     await Promise.all([loadHttp(), loadLeaseClient()]);
   deps.signal?.throwIfAborted();
-  const { fetch, now, security } = deps.cloud ?? {};
   const client = createCloudLeaseClient({
     key: { origin, identity, project },
     credentials: credentialStore(openCloudFiles(home, security, {})),
-    now: now ?? Date.now,
+    now: clockNow,
     http: createCloudHttp({ origin, project, ...(fetch ? { fetch } : {}) }),
     ...(deps.signal === undefined ? {} : { signal: deps.signal }),
   });
@@ -317,11 +393,28 @@ export async function selectCloud(
           device: { id: device },
         },
       },
-      (value) => block.validate(operation.declaration.output, value),
+      valid,
     );
-    return { ok: true, op: request.op, status: "OK", result, warnings: [] };
+    if (cacheable && session !== undefined)
+      session.store(declared, canonicalJson(request.input), result, clockNow());
+    return {
+      ok: true,
+      op: request.op,
+      status: "OK",
+      result,
+      warnings: cacheWarnings,
+    };
   } catch (error) {
     if (!(error instanceof CloudCommandFailure)) throw error;
-    return { ...failureEnvelope(request, error), result: error.result };
+    return {
+      ...failureEnvelope(request, error),
+      result: error.result,
+      warnings: cacheWarnings,
+    };
+  } finally {
+    if (session !== undefined) {
+      if (invalidates) session.invalidate(request.input);
+      session.close();
+    }
   }
 }

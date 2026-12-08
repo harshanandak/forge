@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { ForgeFailure, foregroundRequired } from "../contract/failure.ts";
+import { markInternalRead } from "../contract/internal-read.ts";
 import { closestNames, SchemaRegistry } from "../contract/schema.ts";
 import { inputError } from "../contract/input-error.ts";
 import { SCHEMA_DOCUMENTS } from "../generated/schemas.ts";
@@ -341,6 +342,7 @@ async function heldContext(
       caller: options.caller,
       context,
     } as const;
+    markInternalRead(request);
     shown = await catalog.invoke(request, options.signal);
   } catch {
     return context;
