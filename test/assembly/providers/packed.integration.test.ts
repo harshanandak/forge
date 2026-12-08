@@ -4,14 +4,13 @@ import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import {
   cpSync,
-  existsSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { delimiter, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   packedCoverage,
@@ -20,6 +19,7 @@ import {
 import { providerCounterfactuals } from "../../node-fixtures/assembly-providers/counterfactuals.ts";
 import { runFixtures } from "../../integration/fixtures/run.ts";
 import { packedConsumer } from "../../integration/packed-consumer.ts";
+import { environmentWithoutBun } from "../../../tools/pack-smoke/environment.ts";
 
 const root = resolve(import.meta.dirname, "../../..");
 function run(
@@ -47,22 +47,6 @@ function run(
     );
   }
 }
-function withoutBun(): NodeJS.ProcessEnv {
-  const env = { ...process.env };
-  const key =
-    Object.keys(env).find((name) => name.toLowerCase() === "path") ?? "PATH";
-  env[key] = (env[key] ?? "")
-    .split(delimiter)
-    .filter(
-      (directory) =>
-        !["bun", "bun.exe", "bunx", "bunx.exe"].some((name) =>
-          existsSync(join(directory, name)),
-        ),
-    )
-    .join(delimiter);
-  delete env.BUN_INSTALL;
-  return env;
-}
 test("packed stock providers: declared capabilities, generated CLI/MCP, bounded clone files, snapshot and scoped processes", async () => {
   const started = performance.now();
   let phaseStarted = started;
@@ -76,7 +60,7 @@ test("packed stock providers: declared capabilities, generated CLI/MCP, bounded 
   const work = mkdtempSync(join(shared, "ap-"));
   const node = Bun.which("node");
   if (!node) throw Error("Node is required");
-  const env = withoutBun();
+  const env = environmentWithoutBun(node);
   try {
     const consumer = work;
     writeFileSync(

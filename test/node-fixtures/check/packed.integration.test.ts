@@ -2,17 +2,17 @@ import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
   cpSync,
-  existsSync,
   mkdtempSync,
   readFileSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { delimiter, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { counterfactuals } from "./counterfactuals.ts";
 import { packedConsumer } from "../../integration/packed-consumer.ts";
+import { environmentWithoutBun } from "../../../tools/pack-smoke/environment.ts";
 
 let ecosystems: string[] = [];
 const root = resolve(import.meta.dirname, "../../..");
@@ -46,20 +46,7 @@ test("packed Node check journeys and sharded remove-the-fix proofs", () => {
     if (!node) throw new Error("Node runtime required");
     const consumer = packedConsumer();
     const installed = join(consumer, "node_modules/forge-workflow");
-    const artifactEnv = { ...process.env };
-    const pathKey =
-      Object.keys(artifactEnv).find((key) => key.toLowerCase() === "path") ??
-      "PATH";
-    artifactEnv[pathKey] = (artifactEnv[pathKey] ?? "")
-      .split(delimiter)
-      .filter(
-        (directory) =>
-          !["bun", "bun.exe", "bunx", "bunx.exe"].some((name) =>
-            existsSync(join(directory, name)),
-          ),
-      )
-      .join(delimiter);
-    delete artifactEnv.BUN_INSTALL;
+    const artifactEnv = environmentWithoutBun(node);
     // Node cannot strip TypeScript here, so the journeys get the shared
     // state-aware probe as plain JS.
     const liveness = join(work, "liveness.mjs");

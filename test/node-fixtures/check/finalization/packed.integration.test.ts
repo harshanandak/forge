@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { join } from "node:path";
 import { packedConsumer } from "../../../integration/packed-consumer.ts";
+import { environmentWithoutBun } from "../../../../tools/pack-smoke/environment.ts";
 
 test("packed unscoped slow finalization returns the durable receipt", () => {
   const work = mkdtempSync(join(tmpdir(), "forge-finalization-proof-"));
@@ -12,22 +13,10 @@ test("packed unscoped slow finalization returns the durable receipt", () => {
     if (!node) throw new Error("Node runtime required");
     const consumer = packedConsumer();
     const installed = join(consumer, "node_modules/forge-workflow");
-    const env: NodeJS.ProcessEnv = {
+    const env = environmentWithoutBun(node, {
       ...process.env,
       FORGE_DEVICE_ROOT: join(work, "device"),
-    };
-    const pathKey =
-      Object.keys(env).find((key) => key.toLowerCase() === "path") ?? "PATH";
-    env[pathKey] = (env[pathKey] ?? "")
-      .split(delimiter)
-      .filter(
-        (directory) =>
-          !["bun", "bun.exe", "bunx", "bunx.exe"].some((name) =>
-            existsSync(join(directory, name)),
-          ),
-      )
-      .join(delimiter);
-    delete env.BUN_INSTALL;
+    });
     for (const mode of ["lock", "write", "readback"] as const) {
       const result = spawnSync(
         node,

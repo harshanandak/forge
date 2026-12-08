@@ -2,13 +2,12 @@ import { test, expect } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
   cpSync,
-  existsSync,
   mkdtempSync,
   readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { delimiter, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { counterfactuals } from "../../node-fixtures/work/counterfactuals.ts";
 import {
   packedCoverage,
@@ -16,6 +15,7 @@ import {
 } from "../../node-fixtures/state/counterfactuals.ts";
 import { runFixtures } from "../../integration/fixtures/run.ts";
 import { packedConsumer } from "../../integration/packed-consumer.ts";
+import { environmentWithoutBun } from "../../../tools/pack-smoke/environment.ts";
 
 const root = resolve(import.meta.dirname, "../../..");
 function timed<T>(label: string, action: () => T): T {
@@ -52,19 +52,7 @@ test("installed work block: CLI readback, lease fixtures and remove-the-fix chec
     const node = Bun.which("node");
     if (!node) throw new Error("Node is required");
     const installed = join(consumer, "node_modules/forge-workflow");
-    const env = { ...process.env };
-    const path =
-      Object.keys(env).find((key) => key.toLowerCase() === "path") ?? "PATH";
-    env[path] = (env[path] ?? "")
-      .split(delimiter)
-      .filter(
-        (dir) =>
-          !["bun", "bun.exe", "bun.cmd", "bunx", "bunx.exe"].some((name) =>
-            existsSync(join(dir, name)),
-          ),
-      )
-      .join(delimiter);
-    delete env.BUN_INSTALL;
+    const env = environmentWithoutBun(node);
     const coverage = packedCoverage(process.env.STATE_NODE_LEG);
     const nodes = [
       ...new Set(

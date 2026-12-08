@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { packedConsumer } from "../packed-consumer.ts";
+import { environmentWithoutBun } from "../../../tools/pack-smoke/environment.ts";
 
 const root = resolve(import.meta.dirname, "../../..");
 function run(
@@ -33,20 +34,7 @@ test("a new user's first run works end to end from the packed package", () => {
     const node = Bun.which("node");
     if (!node) throw new Error("Node runtime required");
     const consumer = packedConsumer();
-    // The journey runs as a Node-only user: no Bun on PATH.
-    const env = { ...process.env };
-    const pathKey =
-      Object.keys(env).find((key) => key.toLowerCase() === "path") ?? "PATH";
-    env[pathKey] = (env[pathKey] ?? "")
-      .split(delimiter)
-      .filter(
-        (directory) =>
-          !["bun", "bun.exe", "bunx", "bunx.exe"].some((name) =>
-            existsSync(join(directory, name)),
-          ),
-      )
-      .join(delimiter);
-    delete env.BUN_INSTALL;
+    const env = environmentWithoutBun(node);
     expect(
       spawnSync("bun", ["--version"], { env, windowsHide: true }).error,
     ).toBeDefined();
