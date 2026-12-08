@@ -525,12 +525,8 @@ function withReadFence(
   config: unknown,
   prefixes: readonly string[],
 ) {
-  const state = client(services),
-    id = idsFor(state, config).stored(given);
-  const reads = prefixes.map((prefix) => ({
-    key: `${prefix}:${id}`,
-    expectRevision: state.get(`${prefix}:${id}`)?.revision ?? 0,
-  }));
+  const { state, id } = issueTarget(services, config, given);
+  const reads = prefixReads(state, id, prefixes);
   return {
     ...(services as object),
     state: {
@@ -554,6 +550,19 @@ function get(state: LeaseStateClient, id: string, given = id): StateRecord {
   const record = state.get(key(id));
   if (!record) fail("NOT_FOUND", `Issue ${given} was not found`);
   return record;
+}
+const revisionReads = (
+  rows: readonly Pick<StateRecord, "key" | "revision">[],
+) => rows.map((row) => ({ key: row.key, expectRevision: row.revision }));
+function prefixReads(
+  state: LeaseStateClient,
+  id: string,
+  prefixes: readonly string[],
+) {
+  return prefixes.map((prefix) => ({
+    key: `${prefix}:${id}`,
+    expectRevision: state.get(`${prefix}:${id}`)?.revision ?? 0,
+  }));
 }
 function bind(services: unknown, config: unknown) {
   const state = client(services);
@@ -3583,6 +3592,21 @@ function messageNumber(quote: string, source: ReplySource): number | undefined {
     ? found[0]
     : undefined;
 }
+function holdOwned(
+  actions: TailAction[],
+  ids: Ids,
+  current: Map<string, Ask>,
+  unsettled: (action: TailAction) => TailAction,
+): TailAction[] {
+  return actions.map((action): TailAction => {
+    const ask = current.get(ids.stored(action.lane));
+    return ask === undefined
+      ? action
+      : settledAsk(ask)
+        ? settledAction(action, ask)
+        : unsettled(action);
+  });
+}
 /**
  * Turns the pauses a `lane.next` call found into owner asks and decides what each lane's caller
  * gets: the composed message, a wait, or a hand-off to the owner channel. A session with no
@@ -3650,33 +3674,21 @@ function ownerRoute(
     const owner = global.value.owner;
     // Nobody claims the channel by asking first: it is set only with the owner's approval.
     if (owner === undefined)
-      return actions.map((action): TailAction =>
-        current.get(ids.stored(action.lane)) === undefined
-          ? action
-          : settledAsk(current.get(ids.stored(action.lane))!)
-            ? settledAction(action, current.get(ids.stored(action.lane))!)
-            : {
-                ...action,
-                why: `${quoteDisplayText(action.why)}. The owner channel is not set, so this ask stays queued.`,
-                ask: `Set the owner channel with forge lane record --input '${recordJson({ ownerChannel: { harness: "<owner chat harness>", thread: "<owner chat thread>" } })}' (fill in the owner's chat harness and thread; Forge asks the owner to approve it). Then run lane next again.`,
-              },
-      );
+      return holdOwned(actions, ids, current, (action) => ({
+        ...action,
+        why: `${quoteDisplayText(action.why)}. The owner channel is not set, so this ask stays queued.`,
+        ask: `Set the owner channel with forge lane record --input '${recordJson({ ownerChannel: { harness: "<owner chat harness>", thread: "<owner chat thread>" } })}' (fill in the owner's chat harness and thread; Forge asks the owner to approve it). Then run lane next again.`,
+      }));
     const { harness, thread } = owner.channel;
     if (!sameChannel(owner.channel, channel))
-      return actions.map((action): TailAction =>
-        current.get(ids.stored(action.lane)) === undefined
-          ? action
-          : settledAsk(current.get(ids.stored(action.lane))!)
-            ? settledAction(action, current.get(ids.stored(action.lane))!)
-            : {
-                ...quiet(action),
-                step: "owner",
-                kind: "hand-to-owner",
-                why: `${quoteDisplayText(action.why)}. This session is not the owner channel (${quoteDisplayText(harness)}, ${quoteDisplayText(thread)}).`,
-                expect:
-                  "nothing from this session; hand this to the owner channel and stop",
-              },
-      );
+      return holdOwned(actions, ids, current, (action) => ({
+        ...quiet(action),
+        step: "owner",
+        kind: "hand-to-owner",
+        why: `${quoteDisplayText(action.why)}. This session is not the owner channel (${quoteDisplayText(harness)}, ${quoteDisplayText(thread)}).`,
+        expect:
+          "nothing from this session; hand this to the owner channel and stop",
+      }));
     const open: Ask[] = [];
     let highest = 0;
     for (const row of state.list("autopilot-ask:")) {
@@ -4833,8 +4845,55 @@ function laneEvidence({
     releaseRefLock(lock);
   }
 }
+function claimBlockers(
+  state: LeaseStateClient,
+  graph: ReturnType<typeof dependencyGraph>,
+  value: Stored,
+  ids: Ids,
+) {
+  return blockedBy(graph, value).map((dependency) => ({
+    id: ids.shown(dependency),
+    ...holder(state, dependency),
+  }));
+}
+type ClaimBlockers = ReturnType<typeof claimBlockers>;
+function refuseClaimBlocked(
+  graph: ReturnType<typeof dependencyGraph>,
+  ids: Ids,
+  blockers: ClaimBlockers,
+): never {
+  return fail(
+    "CLAIM_BLOCKED",
+    blockers
+      .map(
+        (b) =>
+          `${b.id} (${graph.read(ids.stored(b.id)) ? "open" : "missing"}) ${b.holder ? JSON.stringify(b.holder) : ""}`,
+      )
+      .join(", "),
+    {
+      observed: { blockers },
+      repair:
+        "Pass --reason with a non-empty explanation to claim blocked work.",
+    },
+  );
+}
+const claimWarnings = (blockers: ClaimBlockers) =>
+  blockers.length ? { warnings: [{ code: "CLAIMED_BLOCKED", blockers }] } : {};
+function dependencyReads(
+  graph: ReturnType<typeof dependencyGraph>,
+  dependencies: readonly string[],
+) {
+  return dependencies.map((dependency) => ({
+    key: key(dependency),
+    expectRevision: graph.read(dependency)?.revision ?? 0,
+  }));
+}
 const REASON_REFUSAL =
   "reason must contain 1 to 65536 characters after trimming";
+const listOperation =
+  (mode?: "ready" | "blocked" | "stale") =>
+  ({ input, services, config }: HandlerCall<WorkListInput>) =>
+    list(client(services), input, mode, config as WorkConfig | undefined);
 const operations: Operations<WorkOperations> = {
   "lane.control": () =>
     fail("UNAVAILABLE", "Lane control requires a cloud-bound project"),
@@ -6323,8 +6382,7 @@ const operations: Operations<WorkOperations> = {
       };
     return issueView(state, ids, id, input.id);
   },
-  "issue.list": ({ input, services, config }) =>
-    list(client(services), input, undefined, config as WorkConfig | undefined),
+  "issue.list": listOperation(),
   "issue.tree": ({ input, services, config }) => {
     const { state, ids } = bind(services, config);
     const records = state.list("issue:");
@@ -6403,12 +6461,9 @@ const operations: Operations<WorkOperations> = {
   },
   "issue.board": ({ input, services, config }) =>
     board(services, input, config),
-  "issue.ready": ({ input, services, config }) =>
-    list(client(services), input, "ready", config as WorkConfig | undefined),
-  "issue.blocked": ({ input, services, config }) =>
-    list(client(services), input, "blocked", config as WorkConfig | undefined),
-  "issue.stale": ({ input, services, config }) =>
-    list(client(services), input, "stale", config as WorkConfig | undefined),
+  "issue.ready": listOperation("ready"),
+  "issue.blocked": listOperation("blocked"),
+  "issue.stale": listOperation("stale"),
   "issue.update": ({ input, services, config }) => {
     const { state, ids } = bind(services, config);
     return update(
@@ -6482,26 +6537,17 @@ const operations: Operations<WorkOperations> = {
       createdAt: stamp(state),
       ...(input.label === undefined ? {} : { label: input.label }),
     };
-    state.acquire(
-      key(recordKey),
-      (input.ttlSeconds ??
-        (config as WorkConfig | undefined)?.claimTtlSeconds ??
-        3600) * 1000,
-      {
-        readSet: [issue, slot].map((row) => ({
-          key: row.key,
-          expectRevision: row.revision,
-        })),
-        entries: [
-          {
-            key: slot.key,
-            value: { ...value, next: value.next + 1 },
-            expectRevision: slot.revision,
-          },
-          { key: recordKey, value: record, expectRevision: 0 },
-        ],
-      },
-    );
+    state.acquire(key(recordKey), claimTtlMs(input.ttlSeconds, config), {
+      readSet: revisionReads([issue, slot]),
+      entries: [
+        {
+          key: slot.key,
+          value: { ...value, next: value.next + 1 },
+          expectRevision: slot.revision,
+        },
+        { key: recordKey, value: record, expectRevision: 0 },
+      ],
+    });
     return attemptView(state, state.get(recordKey)!);
   },
   "attempt.release": ({ input, services, config }) => {
@@ -6646,12 +6692,7 @@ const operations: Operations<WorkOperations> = {
       ],
       {
         subject: key(id),
-        readSet: [issue, slots, ...rows]
-          .map((row) => ({
-            key: row.key,
-            expectRevision: row.revision,
-          }))
-          .concat(evidenceFence),
+        readSet: revisionReads([issue, slots, ...rows]).concat(evidenceFence),
       },
     );
     return { id: ids.shown(id) };
@@ -6722,18 +6763,9 @@ const operations: Operations<WorkOperations> = {
     const current = live(state, invitation.key);
     const lease =
       (current && matches(current.holder, caller) ? current : undefined) ??
-      state.acquire(
-        subject,
-        (input.ttlSeconds ??
-          (config as WorkConfig | undefined)?.claimTtlSeconds ??
-          3600) * 1000,
-        {
-          readSet: [record, invitation].map((row) => ({
-            key: row.key,
-            expectRevision: row.revision,
-          })),
-        },
-      );
+      state.acquire(subject, claimTtlMs(input.ttlSeconds, config), {
+        readSet: revisionReads([record, invitation]),
+      });
     return { ...grant(state, invitation.key, lease, ids), id: ids.shown(id) };
   },
   "issue.leave": ({ input, services, config }) => {
@@ -6768,40 +6800,21 @@ const operations: Operations<WorkOperations> = {
         record,
       ) as Stored & { closeReason?: string };
       const graph = dependencyGraph(state);
-      const blockers = blockedBy(graph, value).map((dependency) => ({
-        id: ids.shown(dependency),
-        ...holder(state, dependency),
-      }));
+      const blockers = claimBlockers(state, graph, value, ids);
       const current = live(state, id);
       if (
         blockers.length &&
         reason === undefined &&
         (!current || matches(current.holder, state.holder()))
       )
-        fail(
-          "CLAIM_BLOCKED",
-          blockers
-            .map(
-              (b) =>
-                `${b.id} (${graph.read(ids.stored(b.id)) ? "open" : "missing"}) ${b.holder ? JSON.stringify(b.holder) : ""}`,
-            )
-            .join(", "),
-          {
-            observed: { blockers },
-            repair:
-              "Pass --reason with a non-empty explanation to claim blocked work.",
-          },
-        );
+        refuseClaimBlocked(graph, ids, blockers);
       const reservation = state.get(cleanupKey(id));
       const reserved = cleanupHeld(state, id);
       if (reserved) cleanupConflict(reserved);
       const readSet = [
         { key: record.key, expectRevision: record.revision },
         { key: cleanupKey(id), expectRevision: reservation?.revision ?? 0 },
-        ...value.dependsOn.map((dependency) => ({
-          key: key(dependency),
-          expectRevision: graph.read(dependency)?.revision ?? 0,
-        })),
+        ...dependencyReads(graph, value.dependsOn),
       ];
       const prefix = `reopen:${id}:`;
       const entries = [
@@ -6841,9 +6854,7 @@ const operations: Operations<WorkOperations> = {
         });
       return {
         ...grant(state, id, acquired, ids),
-        ...(blockers.length
-          ? { warnings: [{ code: "CLAIMED_BLOCKED", blockers }] }
-          : {}),
+        ...claimWarnings(blockers),
       };
     }
     if (stored(get(state, id, input.id)).status === "closed")
@@ -6858,19 +6869,13 @@ const operations: Operations<WorkOperations> = {
       dependsOn: stored(record).dependsOn ?? [],
     };
     const graph = dependencyGraph(state);
-    const blockers = blockedBy(graph, value).map((dependency) => ({
-      id: ids.shown(dependency),
-      ...holder(state, dependency),
-    }));
+    const blockers = claimBlockers(state, graph, value, ids);
     const reason = input.reason?.trim();
     if (input.reason !== undefined && !validReason(reason))
       fail("INPUT_INVALID", REASON_REFUSAL);
     const readSet = [
       { key: record.key, expectRevision: record.revision },
-      ...value.dependsOn.map((dependency) => ({
-        key: key(dependency),
-        expectRevision: graph.read(dependency)?.revision ?? 0,
-      })),
+      ...dependencyReads(graph, value.dependsOn),
     ];
     const acquire = () =>
       state.acquire(key(id), claimTtlMs(input.ttlSeconds, config), {
@@ -6879,23 +6884,7 @@ const operations: Operations<WorkOperations> = {
       });
     const replayed = live(state, id) ? acquire() : undefined;
     if (!replayed && blockers.length && reason === undefined)
-      fail(
-        "CLAIM_BLOCKED",
-        blockers
-          .map((blocker) =>
-            [
-              blocker.id,
-              graph.read(ids.stored(blocker.id)) ? "(open)" : "(missing)",
-              blocker.holder ? JSON.stringify(blocker.holder) : "",
-            ].join(" "),
-          )
-          .join(", "),
-        {
-          observed: { blockers },
-          repair:
-            "Pass --reason with a non-empty explanation to claim blocked work.",
-        },
-      );
+      refuseClaimBlocked(graph, ids, blockers);
     const acquired = replayed ?? acquire();
     // Cleanup may reserve between the first check and acquiring the issue lease.
     const reserved = cleanupHeld(state, id);
@@ -6911,12 +6900,7 @@ const operations: Operations<WorkOperations> = {
         "The issue closed during acquisition; the grant was revoked",
       );
     }
-    return {
-      ...grant(state, id, acquired, ids),
-      ...(blockers.length
-        ? { warnings: [{ code: "CLAIMED_BLOCKED", blockers }] }
-        : {}),
-    };
+    return { ...grant(state, id, acquired, ids), ...claimWarnings(blockers) };
   },
   "issue.renew": ({ input, services, config }) => {
     const { state, ids, id } = existingIssue(services, config, input.id);
@@ -6947,10 +6931,7 @@ const operations: Operations<WorkOperations> = {
     ]);
     const { state, ids, id } = issueTarget(services, config, input.id);
     const record = get(state, id, input.id);
-    const competition = ["slots", "selection"].map((prefix) => ({
-      key: `${prefix}:${id}`,
-      expectRevision: state.get(`${prefix}:${id}`)?.revision ?? 0,
-    }));
+    const competition = prefixReads(state, id, ["slots", "selection"]);
     if (
       !validateOnly &&
       competition[0]!.expectRevision > 0 &&
