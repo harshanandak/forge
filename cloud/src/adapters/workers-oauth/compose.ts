@@ -45,6 +45,7 @@ import { record } from "./report-session-store.ts";
 import { appUnavailable } from "../../report-http.ts";
 import { reportRequest } from "../../report-app.ts";
 import { directoryClient } from "../../auth/directory.ts";
+import { siteResponse } from "../../web/site.ts";
 export { GrantState } from "./grant-state.ts";
 export { CodeRedemption } from "./redemption.ts";
 export { RegistrationLimiter } from "./registration.ts";
@@ -184,6 +185,8 @@ export function createConfiguredWorker(
       env: Parameters<typeof worker.fetch>[1] &
         Readonly<Record<string, unknown>>,
     ) {
+      const site = siteResponse(request);
+      if (site) return site;
       const url = new URL(request.url);
       const app = await report(request, env, () => {
         const cfg = readOAuthConfig(env, url.origin);

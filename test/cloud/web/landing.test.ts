@@ -131,6 +131,11 @@ test("the stylesheet honours prefers-reduced-motion and the touch rules", async 
   expect(css).toContain("--canvas: #0a0a0a");
 });
 
+test("no grid track can grow past the viewport on a phone", async () => {
+  const css = await (await get("/site/forge.css")).text();
+  expect(css).not.toMatch(/grid-template-columns:\s*(1fr|1fr 1fr)\s*[;}]/);
+});
+
 test("the script reads navigator.platform and respects reduced motion", async () => {
   const js = await (await get("/site/landing.js")).text();
   expect(js).toContain("navigator.platform");
