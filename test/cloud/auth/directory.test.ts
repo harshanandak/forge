@@ -259,6 +259,8 @@ test("revoking everywhere revokes the member and their devices by approver", asy
 
 test("revoking everywhere needs both bindings", async () => {
   const f = fixture();
+  const invite = await f.mint();
+  await f.redeem(invite.secret, TESTER);
   for (const env of [{ PROJECTS: {} }, { DIRECTORY: f.namespace }]) {
     const caught = (await revokeMemberEverywhere(
       env,
