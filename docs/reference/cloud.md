@@ -320,14 +320,14 @@ The owner mints, lists and revokes invites and revokes members with the same adm
 
     umask 077 && printf 'header = "Authorization: Bearer %s"\n' "$ADMIN_TOKEN" > ~/forge-admin.curl
 
-    curl -K ~/forge-admin.curl -X POST https://<origin>/p/<project>/invites
+    curl -K ~/forge-admin.curl -X POST https://<origin>/p/<project>/invites -H 'Content-Type: application/json' -d '{}'
     curl -K ~/forge-admin.curl -X POST https://<origin>/p/<project>/invites -H 'Content-Type: application/json' -d '{"ttlDays": 3}'
     curl -K ~/forge-admin.curl https://<origin>/p/<project>/invites
     curl -K ~/forge-admin.curl https://<origin>/p/<project>/members
     curl -K ~/forge-admin.curl -X POST https://<origin>/p/<project>/invites/revoke -H 'Content-Type: application/json' -d '{"inviteId": "<inviteId>"}'
     curl -K ~/forge-admin.curl -X POST https://<origin>/p/<project>/members/revoke -H 'Content-Type: application/json' -d '{"issuer": "<issuer>", "subject": "<subject>"}'
 
-`POST invites` answers 201 with `{ inviteId, url, expiresAt }`, where `url` is `<origin>/invite#<secret>`; that one response is the only place the secret appears. `ttlDays` defaults to 7 and is refused over 30. `GET invites` answers `{ invites }` and `GET members` answers `{ members }`; neither carries a secret, and the invite id, the SHA-256 of the secret, is the only hash shown. `POST invites/revoke` answers `{ revoked }`, false for an invite that is unknown, used, already revoked or from another project. `POST members/revoke` answers `{ member, devices }` and is idempotent: the `devices` half is the same revocation `/p/<project>/revoke` performs for `{ approver }`, so every token that member approved stops working in that one call. A missing `DIRECTORY` binding answers `AUTH_CONFIG_UNAVAILABLE` (503) on all four routes.
+`POST invites` answers 201 with `{ inviteId, url, expiresAt }`, where `url` is `<origin>/invite#<secret>`; that one response is the only place the secret appears. `ttlDays` defaults to 7 and is refused over 30. `GET invites` answers `{ invites }` and `GET members` answers `{ members }`; neither carries a secret, and the invite id, the SHA-256 of the secret, is the only hash shown. `POST invites/revoke` answers `{ revoked }`, false for an invite that is unknown, used, already revoked or from another project. `POST members/revoke` answers `{ member, devices }` and is idempotent: the `devices` half is the same revocation `/p/<project>/revoke` performs for `{ approver }`, so every token that member approved stops working in that one call. Check `devices.ok` in the answer: `false` means the member is revoked but some of their device tokens may still work, so fix the reported error and repeat the same call, which keeps the original revocation time. A missing `DIRECTORY` binding answers `AUTH_CONFIG_UNAVAILABLE` (503) on all four routes.
 
 A revoked member is re-admitted only by an invite created after their revocation. An invite that was already live, or created in the same millisecond, answers the same 403 as a used one; mint a fresh invite to let them back in.
 
