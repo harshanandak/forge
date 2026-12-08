@@ -103,6 +103,8 @@ const tokenRows = (f: Fixture) =>
         f.db.query("SELECT * FROM cloud_v3_tokens ORDER BY id").all(),
       )
     : "";
+const checkpointArmed = (f: Fixture) =>
+  f.alarms.some((at) => at < time + 24 * 3_600_000);
 const send = (
   f: Fixture,
   body: object,
@@ -195,6 +197,7 @@ async function oneRow(
 ) {
   const before = frames(f).length;
   const rows = tokenRows(f);
+  const armed = checkpointArmed(f);
   const effects = f.observeEffects();
   const response = await run();
   const { sqlWriteAttempts, alarmWrites } = effects();
@@ -211,7 +214,7 @@ async function oneRow(
     code: status === 200 ? null : "INPUT_INVALID",
     commitRows: 1,
     sqlWriteAttempts: 1,
-    alarmWrites: before === 0 ? 1 : 0,
+    alarmWrites: armed ? 0 : 1,
   });
   const reply = response.body as Json;
   if ("op" in reply || "error" in reply)
@@ -521,6 +524,7 @@ async function updateRefusal(
 ) {
   const before = frames(f).length;
   const rows = tokenRows(f);
+  const armed = checkpointArmed(f);
   const effects = f.observeEffects();
   const response = await send(f, body, owner);
   expect(tokenRows(f)).toBe(rows);
@@ -529,7 +533,7 @@ async function updateRefusal(
   deadlines(f, before);
   expect(effects()).toMatchObject({
     sqlWriteAttempts: 1,
-    alarmWrites: before === 0 ? 1 : 0,
+    alarmWrites: armed ? 0 : 1,
   });
   expect(frames(f).at(-1)).toMatchObject({
     operation: update.op,
@@ -1080,6 +1084,7 @@ async function claimRefusal(
 ) {
   const before = frames(f).length;
   const rows = tokenRows(f);
+  const armed = checkpointArmed(f);
   const effects = f.observeEffects();
   const reply = await send(f, body, owner, as);
   expect(tokenRows(f)).toBe(rows);
@@ -1088,7 +1093,7 @@ async function claimRefusal(
   deadlines(f, before);
   expect(effects()).toMatchObject({
     sqlWriteAttempts: 1,
-    alarmWrites: before === 0 ? 1 : 0,
+    alarmWrites: armed ? 0 : 1,
   });
   const frame = frames(f).at(-1)!;
   expect(frame).toMatchObject({

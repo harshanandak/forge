@@ -156,7 +156,11 @@ const commitTime = (body: unknown): number | null => {
   }
 };
 
-const snapshotOf = (db: SqlDatabase, seal: Seal): Snapshot | undefined => {
+const snapshotOf = (
+  db: SqlDatabase,
+  seal: Seal,
+  readCommitTime = true,
+): Snapshot | undefined => {
   try {
     const { root } = readSealedRoot(db, seal);
     const row = db.get(
@@ -168,7 +172,7 @@ const snapshotOf = (db: SqlDatabase, seal: Seal): Snapshot | undefined => {
     if (!Number.isSafeInteger(tailRows) || !Number.isSafeInteger(tailBytes))
       return undefined;
     const newest =
-      tailRows === 0
+      !readCommitTime || tailRows === 0
         ? undefined
         : db.get(
             `SELECT body FROM ${COMMITS} WHERE sequence>? ORDER BY sequence DESC LIMIT 1`,
@@ -392,14 +396,13 @@ export async function checkpointArmAt(input: {
   readonly now: number;
 }): Promise<number | null> {
   const state = await readState(input.storage, input.now);
-  const snapshot = snapshotOf(input.db, input.seal);
+  const snapshot = snapshotOf(input.db, input.seal, false);
   const context: DutyContext = { ...input, snapshot, state };
   const entry = state[CHECKPOINT];
   if (entry !== undefined && entry.until > input.now) return null;
   if (checkpointDuty.blocked?.(context) === true) return null;
   if (checkpointDuty.due(context)) return input.now + V3_ARM_FLOOR_MS;
-  const planned = checkpointDuty.nextAt?.(context) ?? null;
-  return planned === null
-    ? null
-    : Math.max(planned, input.now + V3_ARM_FLOOR_MS);
+  return snapshot !== undefined && !snapshot.activation && snapshot.tailRows > 0
+    ? input.now + V3_IDLE_CHECKPOINT_MS
+    : null;
 }
