@@ -4096,6 +4096,20 @@ if (phase === "main") {
     console.log(`saved restart state for ${project}`);
   }
   printCoverage();
+} else if (phase === "restart" && live) {
+  await skip(SKIP_TYPED_RESTART)(
+    "typed replay, show, list and ready survive a restart, and add no row",
+    async () => {},
+  );
+  await skip(SKIP_ONE_PROJECT)(
+    "claims and request ids survive a restart",
+    async () => {},
+  );
+  await skip(SKIP_ONE_PROJECT)(
+    "a revoked token is still refused after the restart",
+    async () => {},
+  );
+  printCoverage();
 } else if (phase === "restart") {
   const saved = JSON.parse(readFileSync(stateFile, "utf8")) as {
     project: string;
