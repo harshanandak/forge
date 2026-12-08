@@ -30,10 +30,12 @@ import { ForgeFailure } from "../../contract/failure.ts";
 import {
   createPrivateDirectory,
   createPrivateFile,
+  errorCode,
   removeDurable,
   publishExclusive,
   removePrivateDirectory,
   replaceDurable,
+  sameFile,
 } from "./durable-io.ts";
 
 export type CloneFileArea = "project" | "git" | "common";
@@ -486,11 +488,6 @@ function active(options: CloneFilesOptions): void {
       "Clone file service invocation deadline expired",
     );
 }
-function errorCode(error: unknown): string | undefined {
-  return typeof error === "object" && error !== null && "code" in error
-    ? String(error.code)
-    : undefined;
-}
 function boundedLimit(value: number, ceiling: number): number {
   if (!Number.isSafeInteger(value) || value < 1 || value > ceiling)
     failure(
@@ -563,9 +560,6 @@ function regular(info: BigIntStats): void {
       "INPUT_INVALID",
       "Clone files must be regular files without symlinks or hard links",
     );
-}
-function sameFile(left: BigIntStats, right: BigIntStats): boolean {
-  return left.dev === right.dev && left.ino === right.ino;
 }
 function sameCapturedFile(
   before: BigIntStats | null,
