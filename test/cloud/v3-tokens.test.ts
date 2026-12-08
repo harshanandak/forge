@@ -29,8 +29,8 @@ import {
 } from "../../cloud/src/v3-tokens.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import type { ForgeError } from "../../src/generated/types.ts";
-import { mintIdentity } from "../../src/ports/identity-mint.ts";
 import { exitCode } from "../../src/surface/result.ts";
+import { testIdentityVerifier } from "../contract/lib/identity-verifier.ts";
 import contextSchema from "../../schemas/context.json" with { type: "json" };
 import {
   canonicalJson,
@@ -211,15 +211,15 @@ const LOGIN_TABLES = new Set([
 ]);
 const legacyTable = (name: string) =>
   /^(state_|domain_cloud_)/.test(name) && !LOGIN_TABLES.has(name);
-const ownerIdentity = () => {
+const ownerClaims = () => {
   const now = Date.now();
-  return mintIdentity({
+  return {
     issuer: loginEnv.CLERK_ISSUER,
     subject: loginEnv.FORGE_OWNER_SUBJECT,
     audience: loginEnv.CLERK_CLIENT_ID,
     expiresAt: now + HOUR,
     authenticatedAt: now - 1_000,
-  });
+  };
 };
 const ownerApprover = () =>
   approverOf({
@@ -234,7 +234,11 @@ async function approveLogin(f: Base, userCode: string) {
     random: (length) => crypto.getRandomValues(new Uint8Array(length)),
     issue: () => Promise.resolve("unused"),
   });
-  return engine.approve(userCode, ownerIdentity());
+  const verified = await testIdentityVerifier(
+    new Map([["owner", ownerClaims()]]),
+  ).verify("owner", loginEnv.CLERK_CLIENT_ID, Date.now());
+  if (!verified.ok) throw new Error(verified.reason);
+  return engine.approve(userCode, verified.identity);
 }
 async function loginCredential(f: Base): Promise<LoginCredential> {
   const started = await f.send(
