@@ -144,10 +144,19 @@ export interface VerifiedManifest {
 }
 const issued = new WeakSet<object>();
 
-const manifestParts = ({ mac: _mac, ...manifest }: Manifest) => [
+type UnsignedManifest = Omit<Manifest, "mac"> & { mac?: string };
+
+const manifestParts = ({ mac: _mac, ...manifest }: UnsignedManifest) => [
   "forge/v3/manifest/1",
   manifest,
 ];
+
+export function signManifest(
+  seal: Seal,
+  manifest: Omit<Manifest, "mac">,
+): Manifest {
+  return { ...manifest, mac: sealed(seal, manifestParts(manifest)) };
+}
 
 export const verifyManifest = (seal: Seal, manifest: Manifest) =>
   authentic(seal, manifestParts(manifest), manifest.mac);
