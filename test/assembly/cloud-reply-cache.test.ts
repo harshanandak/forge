@@ -28,6 +28,8 @@ import {
 } from "../../src/adapters/store-sqlite/reply-cache.ts";
 import { replyCacheSession } from "../../src/assembly/cloud-replica.ts";
 import { loadBinding } from "../../src/adapters/store-sqlite/index.ts";
+import { windowsPrivateFiles } from "../../src/adapters/process/windows-acl.ts";
+import { privateFileGuard } from "../../src/adapters/store-sqlite/private-files.ts";
 import type { InvocationRequest } from "../../src/generated/types.ts";
 import * as fx from "./cloud-fixture.ts";
 
@@ -195,6 +197,11 @@ const userVersion = (path: string): Promise<number> =>
       statement.finalize?.();
     }
   });
+
+const hostSecurity = () =>
+  process.platform === "win32"
+    ? privateFileGuard(windowsPrivateFiles(), { requireOwner: true })
+    : undefined;
 
 const execute = (path: string, ...statements: readonly string[]) =>
   withConnection(path, (db) => {
@@ -1064,7 +1071,7 @@ test("a failed read_at update still returns a hit and raises no cache-unavailabl
   const path = replyCachePath(s.home, KEY);
   let warnings = 0;
   try {
-    const seed = await openReplyCache(s.home, KEY);
+    const seed = await openReplyCache(s.home, KEY, hostSecurity());
     if (seed === undefined) throw new Error("reply cache did not open");
     try {
       seed.write(
