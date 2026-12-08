@@ -376,6 +376,40 @@ test(
 );
 
 test(
+  "list returns the update's time after the update outcome is replaced by a later refusal",
+  async () => {
+    const f = guardFixture({ ...env });
+    using _db = f.db;
+    expect((await f.send(probe, {})).status).toBe(200);
+    const firstExpiry = time + 60_000;
+    const retryExpiry = firstExpiry + 1000;
+    const owner = (expiresAt: number) => ({
+      "X-Forge-Owner": "laptop",
+      "X-Forge-Owner-Expires": String(expiresAt),
+    });
+    const run = (body: object, expiresAt: number) =>
+      f.send(`${probe}/command`, body, owner(expiresAt));
+    const patch = update(1, { title: "Changed" });
+    expect((await run(create(1), firstExpiry)).status).toBe(200);
+    expect((await run(claim(1), firstExpiry)).status).toBe(200);
+    setSystemTime(time + 1000);
+    expect((await run(patch, firstExpiry)).status).toBe(200);
+    setSystemTime(firstExpiry);
+    const replaced = await run(patch, retryExpiry);
+    expect([replaced.status, codeOf(replaced)]).toEqual([409, "LEASE_EXPIRED"]);
+    const reply = await run(read("issue.list"), retryExpiry);
+    expect(reply.status).toBe(200);
+    expect(resultOf(reply).items[0]).toMatchObject({
+      id: "forge-1",
+      title: "Changed",
+      revision: 2,
+      updatedAt: iso(time + 1000),
+    });
+  },
+  timeout,
+);
+
+test(
   "the list family refuses bad input with the same status and error as v2",
   async () => {
     const { v2, v3 } = await seeded();

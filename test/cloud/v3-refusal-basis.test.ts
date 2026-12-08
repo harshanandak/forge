@@ -731,10 +731,16 @@ function forge(data: Portable, id: string, { result, frame }: Edit) {
     }
     snapshot.body = parts.join("");
     directory.body = canonicalJson(entries);
-    const leaf = ({ revision, digest }: Json) =>
+    const leaf = ({ revision, digest, updatedAt }: Json) =>
       revision === undefined
         ? (digest ?? null)
-        : digestBytes(canonicalJson([revision, digest ?? null]));
+        : digestBytes(
+            canonicalJson(
+              updatedAt === undefined
+                ? [revision, digest ?? null]
+                : [revision, digest ?? null, updatedAt],
+            ),
+          );
     data.publicDigest = digestBytes(
       canonicalJson(entries.map((e) => [e.collection, e.key, leaf(e)])),
     );

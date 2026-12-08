@@ -107,7 +107,7 @@ const commands: Readonly<Record<string, Command>> = {
       checkFileDeclarationBudget(value);
       return {
         events: [{ key, revision, value }],
-        changes: [{ key, value: { revision, value } }],
+        changes: [{ key, value: { revision, value, updatedAt } }],
         result: { ...item, id: shownId(id, prefix), revision, updatedAt },
       };
     },

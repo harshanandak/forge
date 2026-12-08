@@ -62,7 +62,13 @@ export function checkpointPrefixLength(lengths: readonly number[]): number {
   return count;
 }
 
-type Item = readonly [string, string, string | null, number | undefined];
+type Item = readonly [
+  string,
+  string,
+  string | null,
+  number | undefined,
+  string?,
+];
 
 function parse(text: string): unknown {
   try {
@@ -82,9 +88,12 @@ export function inventory(
     [...image.entries[collection].keys()].sort().map((key): Item => {
       countWork(image, "visits.inventory");
       const slot = image.entries[collection].get(key)!;
-      if ("deleted" in slot) return [collection, key, null, slot.revision];
-      if ("value" in slot)
-        return [collection, key, canonicalJson(slot.value), slot.revision];
+      const item = (body: string | null): Item =>
+        slot.updatedAt === undefined
+          ? [collection, key, body, slot.revision]
+          : [collection, key, body, slot.revision, slot.updatedAt];
+      if ("deleted" in slot) return item(null);
+      if ("value" in slot) return item(canonicalJson(slot.value));
       const data = pages
         .get(slot.page)
         ?.subarray(slot.offset, slot.offset + slot.length);
@@ -93,7 +102,7 @@ export function inventory(
       );
       const body = data.toString("utf8");
       requireCheckpoint(digestBytes(body) === slot.digest);
-      return [collection, key, body, slot.revision];
+      return item(body);
     }),
   );
   inheritV3Work(items, image);
@@ -116,23 +125,28 @@ export function storedPages(db: SqlDatabase, table: string) {
 function pack(items: readonly Item[], transcript: string) {
   let offset = 0;
   const snapshot: string[] = [];
-  const directory = items.map(([collection, key, body, revision]) => {
-    const metadata = revision === undefined ? {} : { revision };
-    if (body === null) return { collection, key, ...metadata, deleted: true };
-    const length = Buffer.byteLength(body);
-    const entry = {
-      collection,
-      key,
-      ...metadata,
-      page: SNAPSHOT,
-      offset,
-      length,
-      digest: digestBytes(body),
-    };
-    offset += length;
-    snapshot.push(body);
-    return entry;
-  });
+  const directory = items.map(
+    ([collection, key, body, revision, updatedAt]) => {
+      const metadata = {
+        ...(revision === undefined ? {} : { revision }),
+        ...(updatedAt === undefined ? {} : { updatedAt }),
+      };
+      if (body === null) return { collection, key, ...metadata, deleted: true };
+      const length = Buffer.byteLength(body);
+      const entry = {
+        collection,
+        key,
+        ...metadata,
+        page: SNAPSHOT,
+        offset,
+        length,
+        digest: digestBytes(body),
+      };
+      offset += length;
+      snapshot.push(body);
+      return entry;
+    },
+  );
   return new Map([
     ["directory:0", canonicalJson(directory)],
     [SNAPSHOT, snapshot.join("")],
@@ -197,28 +211,38 @@ export function reconcile(
   );
   const bytes = Buffer.from(snapshot);
   let offset = 0;
-  const entries = expected.map(([collection, key, value, revision]) => {
-    countWork(expected, "visits.reconcile");
-    const metadata = revision === undefined ? {} : { revision };
-    if (value === null) return { collection, key, ...metadata, deleted: true };
-    const length = Buffer.byteLength(value);
-    const digest = digestBytes(value);
-    requireCheckpoint(
-      digestBytes(bytes.subarray(offset, offset + length)) === digest,
-    );
-    const entry = { collection, key, page: SNAPSHOT, offset, length, digest };
-    offset += length;
-    return { ...entry, ...metadata };
-  });
+  const entries = expected.map(
+    ([collection, key, value, revision, updatedAt]) => {
+      countWork(expected, "visits.reconcile");
+      const metadata = {
+        ...(revision === undefined ? {} : { revision }),
+        ...(updatedAt === undefined ? {} : { updatedAt }),
+      };
+      if (value === null)
+        return { collection, key, ...metadata, deleted: true };
+      const length = Buffer.byteLength(value);
+      const digest = digestBytes(value);
+      requireCheckpoint(
+        digestBytes(bytes.subarray(offset, offset + length)) === digest,
+      );
+      const entry = { collection, key, page: SNAPSHOT, offset, length, digest };
+      offset += length;
+      return { ...entry, ...metadata };
+    },
+  );
   requireCheckpoint(offset === bytes.length && canonicalJson(entries) === body);
 }
 
 export function digestProjection(items: readonly Item[]) {
   return digestValue(
-    items.map(([collection, key, body, revision]) => [
+    items.map(([collection, key, body, revision, updatedAt]) => [
       collection,
       key,
-      entryDigest(body === null ? null : digestBytes(body), revision),
+      entryDigest(
+        body === null ? null : digestBytes(body),
+        revision,
+        updatedAt,
+      ),
     ]),
   );
 }

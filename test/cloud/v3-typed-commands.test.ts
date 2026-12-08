@@ -223,9 +223,11 @@ async function oneRow(
 function record(f: Fixture, key = "r1") {
   const db = writableStore(f.storage);
   const image = recovered(db, f.seal());
+  const slot = image.entries.record.get(key);
   return {
     value: readV3Value(db, image, "record", key),
-    revision: image.entries.record.get(key)?.revision,
+    revision: slot?.revision,
+    ...(slot?.updatedAt === undefined ? {} : { updatedAt: slot.updatedAt }),
   };
 }
 
@@ -326,7 +328,11 @@ test.each(modes)(
       status: "OK",
       result: { id: "forge-1", title: "Before", revision: 1 },
     });
-    expect(record(f)).toEqual({ revision: 1, value: initial });
+    expect(record(f)).toEqual({
+      revision: 1,
+      value: initial,
+      updatedAt: initial.createdAt,
+    });
     const other = await oneRow(f, () => send(f, create, "tablet"));
     expect(other.body).toMatchObject({
       result: { id: "forge-2", revision: 1 },
@@ -334,6 +340,7 @@ test.each(modes)(
     expect(record(f, "r2")).toEqual({
       revision: 1,
       value: { ...initial, id: "work-2" },
+      updatedAt: initial.createdAt,
     });
     for (const [i, owner] of ["laptop", "tablet"].entries()) {
       const principal = principalOf(f, owner);
@@ -376,10 +383,15 @@ test.each(modes)(
     });
     expect(frames(f).at(-1)?.changes).toBeUndefined();
     await checkpoint(f);
-    expect(record(f)).toEqual({ revision: 1, value: initial });
+    expect(record(f)).toEqual({
+      revision: 1,
+      value: initial,
+      updatedAt: initial.createdAt,
+    });
     expect(record(f, "r2")).toEqual({
       revision: 1,
       value: { ...initial, id: "work-2" },
+      updatedAt: initial.createdAt,
     });
     const replay = f.observeEffects();
     expect(await send(f, create)).toEqual(first);
@@ -630,6 +642,7 @@ test.each(modes)(
     expect(record(f)).toEqual({
       revision: 2,
       value: { ...initial, title: "After" },
+      updatedAt: initial.createdAt,
     });
   },
   timeout,
@@ -661,7 +674,11 @@ test.each(modes)(
       "NOT_FOUND",
     );
     await updateRefusal(f, update, 409, "LEASE_NOT_HELD");
-    expect(record(f)).toEqual({ revision: 1, value: initial });
+    expect(record(f)).toEqual({
+      revision: 1,
+      value: initial,
+      updatedAt: initial.createdAt,
+    });
     expect(record(f, "r9")).toEqual({ revision: undefined, value: undefined });
   },
   timeout,

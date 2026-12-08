@@ -9,8 +9,22 @@ import { isNat, trackerValid } from "./v3-authority.ts";
 import type { Frame, V3Image } from "./v3-store.ts";
 
 type RecordValue = { revision: number } & (
-  { value: unknown } | { deleted: true }
+  { value: unknown; updatedAt?: string } | { deleted: true }
 );
+type Change = { key: string; value: RecordValue };
+
+const unstamped = ({ key, value }: Change): Change => ({
+  key,
+  value:
+    "value" in value
+      ? { revision: value.revision, value: value.value }
+      : { revision: value.revision, deleted: true },
+});
+
+const stamped = ({ key, value }: Change, updatedAt: string): Change => ({
+  key,
+  value: "value" in value ? { ...value, updatedAt } : value,
+});
 
 export type Touch = { revision: number; updatedAt: string };
 
@@ -72,16 +86,17 @@ export function updateEffect(
   const id = `work-${key.slice(1)}`;
   const value = { ...current, ...patch };
   const revision = expectRevision + 1;
+  const updatedAt = new Date(time).toJSON();
   const record = {
     namespace: "forge/work",
     key: `issue:${id}`,
     value,
     revision,
-    updatedAt: new Date(time).toJSON(),
+    updatedAt,
   };
   return {
     events: [{ ...event, revision }],
-    changes: [{ key, value: { revision, value } }],
+    changes: [{ key, value: { revision, value, updatedAt } }],
     result: shownItem(
       record,
       id,
@@ -141,14 +156,22 @@ export function verifyRecordFrame(
         frame.time,
         load("lease", `issue:${id}`),
       );
+      const written = canonicalJson(frame.changes);
+      const legacy = effect.changes.map(unstamped);
+      const changes =
+        written === canonicalJson(effect.changes)
+          ? effect.changes
+          : written === canonicalJson(legacy)
+            ? legacy
+            : undefined;
       if (
         canonicalJson(frame.events) !== canonicalJson(effect.events) ||
-        canonicalJson(frame.changes) !== canonicalJson(effect.changes) ||
+        changes === undefined ||
         !resultMatches(frame.outcome, effect.result) ||
         !trackerValid(effect.result)
       )
         throw refuse();
-      return { floor, changes: effect.changes, result: effect.result };
+      return { floor, changes, result: effect.result };
     } catch {
       throw refuse();
     }
@@ -201,6 +224,18 @@ export function verifyRecordFrame(
       value: put ? { revision, value } : { revision, deleted: true },
     });
   }
-  if (canonicalJson(frame.changes) !== canonicalJson(changes)) throw refuse();
-  return { floor, changes, result };
+  let verified = changes;
+  if (canonicalJson(frame.changes) !== canonicalJson(changes)) {
+    if (!create) throw refuse();
+    let timed: Change[];
+    try {
+      const updatedAt = new Date(frame.time).toJSON();
+      timed = changes.map((change) => stamped(change, updatedAt));
+    } catch {
+      throw refuse();
+    }
+    if (canonicalJson(frame.changes) !== canonicalJson(timed)) throw refuse();
+    verified = timed;
+  }
+  return { floor, changes: verified, result };
 }

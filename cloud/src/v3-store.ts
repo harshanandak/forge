@@ -193,7 +193,7 @@ interface Pointer {
 }
 type Slot = (
   { readonly value: unknown } | Pointer | { readonly deleted: true }
-) & { readonly revision?: number };
+) & { readonly revision?: number; readonly updatedAt?: string };
 type Usage = { transcript: number; snapshot: number; directory: number };
 type Measure = Usage & { rows: number; raw: number; leases: number };
 type LeaseBudget = { lease: LeaseRecord; cost: Measure };
@@ -432,9 +432,20 @@ function directoryEntry(entry: unknown, byId: ReadonlyMap<string, Page>) {
   const revision = collection === "record" ? nat(entry.revision) : undefined;
   if (revision !== undefined && (!revision || !recordNumber(key)))
     throw unavailable();
-  const metadata = revision === undefined ? {} : { revision };
-  if (collection === "record" && entry.deleted === true)
+  const updatedAt = entry.updatedAt;
+  if (
+    updatedAt !== undefined &&
+    (collection !== "record" || typeof updatedAt !== "string")
+  )
+    throw unavailable();
+  const metadata = {
+    ...(revision === undefined ? {} : { revision }),
+    ...(updatedAt === undefined ? {} : { updatedAt }),
+  };
+  if (collection === "record" && entry.deleted === true) {
+    if (updatedAt !== undefined) throw unavailable();
     return { collection, key, ...metadata, deleted: true as const };
+  }
   const target =
     typeof entry.page === "string" ? byId.get(entry.page) : undefined;
   const offset = nat(entry.offset);
@@ -1081,8 +1092,18 @@ export function activateV3(
   ]);
 }
 
-export const entryDigest = (digest: string | null, revision?: number) =>
-  revision === undefined ? digest : digestValue([revision, digest]);
+export const entryDigest = (
+  digest: string | null,
+  revision?: number,
+  updatedAt?: string,
+) =>
+  revision === undefined
+    ? digest
+    : digestValue(
+        updatedAt === undefined
+          ? [revision, digest]
+          : [revision, digest, updatedAt],
+      );
 
 export function viewV3(image: V3Image) {
   const digest = (slot: Slot) =>
@@ -1091,6 +1112,7 @@ export function viewV3(image: V3Image) {
       : entryDigest(
           "value" in slot ? digestValue(slot.value) : slot.digest,
           slot.revision,
+          slot.updatedAt,
         );
   return {
     ...image.root,
@@ -1314,11 +1336,24 @@ export interface Frame {
   };
 }
 
-const validChange = (change: unknown) =>
-  isObject(change) &&
-  typeof change.key === "string" &&
-  change.key.length > 0 &&
-  Object.keys(change).sort().join() === "key,value";
+const validChange = (change: unknown) => {
+  if (
+    !isObject(change) ||
+    typeof change.key !== "string" ||
+    change.key.length === 0 ||
+    Object.keys(change).sort().join() !== "key,value" ||
+    !isObject(change.value) ||
+    !isNat(change.value.revision)
+  )
+    return false;
+  const keys = Object.keys(change.value).sort().join();
+  return (
+    (keys === "deleted,revision" && change.value.deleted === true) ||
+    keys === "revision,value" ||
+    (keys === "revision,updatedAt,value" &&
+      typeof change.value.updatedAt === "string")
+  );
+};
 
 function validShape(frame: unknown): frame is Frame & Record<string, unknown> {
   return (
@@ -1362,6 +1397,8 @@ function countSlot(
   if (slot === undefined) return;
   const revision =
     slot.revision === undefined ? {} : { revision: slot.revision };
+  const stamped =
+    slot.updatedAt === undefined ? {} : { updatedAt: slot.updatedAt };
   const entry =
     "deleted" in slot
       ? { collection, key, ...revision, deleted: true }
@@ -1369,6 +1406,7 @@ function countSlot(
           collection,
           key,
           ...revision,
+          ...stamped,
           page: "snapshot:0",
           offset: 999999,
           length: 999999,

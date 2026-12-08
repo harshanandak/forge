@@ -55,7 +55,7 @@ export function recount(
 ): Usage {
   let snapshot = 0;
   let directory = 2;
-  for (const [collection, key, body, revision] of inventory(
+  for (const [collection, key, body, revision, updatedAt] of inventory(
     image,
     buffers(stored),
   )) {
@@ -63,6 +63,7 @@ export function recount(
       collection,
       key,
       ...(revision === undefined ? {} : { revision }),
+      ...(updatedAt === undefined ? {} : { updatedAt }),
     };
     if (body !== null) snapshot += Buffer.byteLength(body);
     const entry =

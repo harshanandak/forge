@@ -54,6 +54,7 @@ type Fixture = ReturnType<typeof fixture>;
 type Json = Record<string, unknown>;
 type Slot = ({ readonly value: unknown } | { readonly deleted: true }) & {
   readonly revision?: number;
+  readonly updatedAt?: string;
 };
 type Item = readonly [collection: string, key: string, slot: Slot];
 interface Page {
@@ -289,12 +290,22 @@ function seal(
           string,
           string | null,
           number | undefined,
-        ] => [
-          collection,
-          key,
-          "value" in slot ? canonicalJson(slot.value) : null,
-          slot.revision,
-        ],
+          string?,
+        ] =>
+          slot.updatedAt === undefined
+            ? [
+                collection,
+                key,
+                "value" in slot ? canonicalJson(slot.value) : null,
+                slot.revision,
+              ]
+            : [
+                collection,
+                key,
+                "value" in slot ? canonicalJson(slot.value) : null,
+                slot.revision,
+                slot.updatedAt,
+              ],
       ),
     ),
   });
