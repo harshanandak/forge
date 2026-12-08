@@ -1,5 +1,5 @@
 // [integration] Real package entry, Git projects and a linked checkout use isolated stores.
-import { expect, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
 import {
   cpSync,
   existsSync,
@@ -7,29 +7,73 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
+  rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { ResultEnvelope } from "../../src/generated/types.ts";
+import { runLocalCli } from "../local-cli.ts";
+import { copySeededRoot } from "../seed-copy.ts";
 import { removeQuietly, spawnBudget } from "../spawn-budget.ts";
 
 const repo = resolve(import.meta.dirname, "../..");
+const config = JSON.stringify({
+  schemaVersion: "forge.config/1",
+  blocks: { work: { source: { builtin: "forge/work" } } },
+});
+const ENV_NAMES = [
+  "PATH",
+  "Path",
+  "PATHEXT",
+  "SystemRoot",
+  "TEMP",
+  "TMP",
+  "HOME",
+];
+
+let baselineDir: string | undefined;
+const baselineRepos = new Map<string, string>();
+function baselineRepo(origin: string): string {
+  const known = baselineRepos.get(origin);
+  if (known !== undefined) return known;
+  baselineDir ??= mkdtempSync(join(tmpdir(), "forge-project-routing-base-"));
+  const root = join(baselineDir, origin);
+  const env: Record<string, string> = {};
+  for (const name of ENV_NAMES)
+    if (process.env[name] !== undefined) env[name] = process.env[name]!;
+  env.GIT_CONFIG_NOSYSTEM = "1";
+  env.GIT_CONFIG_GLOBAL = join(baselineDir, "gitconfig");
+  try {
+    writeFileSync(env.GIT_CONFIG_GLOBAL, "");
+    mkdirSync(join(root, ".forge"), { recursive: true });
+    writeFileSync(join(root, ".forge/config.yaml"), config);
+    const budget = spawnBudget(30_000);
+    budget.run("git init", "git", ["init", "--quiet"], { cwd: root, env }, 0);
+    budget.run(
+      "git remote add",
+      "git",
+      ["remote", "add", "origin", `https://example.invalid/team/${origin}.git`],
+      { cwd: root, env },
+      0,
+    );
+  } catch (error) {
+    rmSync(root, { recursive: true, force: true });
+    throw error;
+  }
+  baselineRepos.set(origin, root);
+  return root;
+}
+afterAll(() => {
+  if (baselineDir !== undefined) removeQuietly(baselineDir);
+});
 
 function fixture() {
   const sandbox = mkdtempSync(join(tmpdir(), "forge-project-routing-"));
   const budget = spawnBudget(30_000);
   const env: Record<string, string> = {};
-  for (const name of [
-    "PATH",
-    "Path",
-    "PATHEXT",
-    "SystemRoot",
-    "TEMP",
-    "TMP",
-    "HOME",
-  ])
+  for (const name of ENV_NAMES)
     if (process.env[name] !== undefined) env[name] = process.env[name]!;
   env.GIT_CONFIG_NOSYSTEM = "1";
   env.GIT_CONFIG_GLOBAL = join(sandbox, "gitconfig");
@@ -38,24 +82,12 @@ function fixture() {
   const a = join(sandbox, "project-a");
   const b = join(sandbox, "project-b");
   const install = join(sandbox, "installed");
-  const config = JSON.stringify({
-    schemaVersion: "forge.config/1",
-    blocks: { work: { source: { builtin: "forge/work" } } },
-  });
   function git(cwd: string, ...args: string[]) {
     return budget.run("git " + args.join(" "), "git", args, { cwd, env }, 0);
   }
   function project(root: string, origin: string) {
-    mkdirSync(join(root, ".forge"), { recursive: true });
-    writeFileSync(join(root, ".forge/config.yaml"), config);
-    git(root, "init", "--quiet");
-    git(
-      root,
-      "remote",
-      "add",
-      "origin",
-      `https://example.invalid/team/${origin}.git`,
-    );
+    mkdirSync(root, { recursive: true });
+    copySeededRoot(baselineRepo(origin), root);
   }
   try {
     project(a, "acme");
@@ -93,7 +125,7 @@ function fixture() {
     const create = (cwd: string, title: string) =>
       call(cwd, ["issue", "create", "--title", title]);
     const list = (cwd: string) => call(cwd, ["issue", "list"]);
-    return { sandbox, a, b, install, git, project, call, create, list };
+    return { sandbox, a, b, install, env, git, project, call, create, list };
   } catch (error) {
     removeQuietly(sandbox);
     throw error;
@@ -110,6 +142,29 @@ function seed(f: ReturnType<typeof fixture>) {
     ok: true,
     result: { id: "beta-1" },
   });
+}
+
+async function seedInProcess(f: ReturnType<typeof fixture>) {
+  const run = async (root: string, args: string[]) => {
+    const reply = await runLocalCli(
+      root,
+      f.env.FORGE_DEVICE_ROOT!,
+      args,
+      f.env,
+    );
+    expect(reply.status, reply.stdout).toBe(0);
+    return JSON.parse(reply.stdout) as ResultEnvelope;
+  };
+  expect(
+    await run(f.a, ["issue", "create", "--title", "Only A"]),
+  ).toMatchObject({ ok: true, result: { id: "acme-1" } });
+  expect(await run(f.b, ["issue", "list"])).toMatchObject({
+    ok: true,
+    result: { items: [] },
+  });
+  expect(
+    await run(f.b, ["issue", "create", "--title", "Only B"]),
+  ).toMatchObject({ ok: true, result: { id: "beta-1" } });
 }
 
 function expectIssues(f: ReturnType<typeof fixture>) {
@@ -143,10 +198,10 @@ test("the shipped bin keeps A and B isolated from its install location and an un
   }
 }, 30_000);
 
-test("a linked checkout shares A's store while B keeps its own store", () => {
+test("a linked checkout shares A's store while B keeps its own store", async () => {
   const f = fixture();
   try {
-    seed(f);
+    await seedInProcess(f);
     f.git(f.a, "add", ".forge/config.yaml");
     f.git(
       f.a,
@@ -185,10 +240,10 @@ test("a linked checkout shares A's store while B keeps its own store", () => {
 }, 30_000);
 
 for (const fault of ["config", "store"] as const) {
-  test(`a broken ${fault} refuses with its project root and leaves both other stores untouched`, () => {
+  test(`a broken ${fault} refuses with its project root and leaves both other stores untouched`, async () => {
     const f = fixture();
     try {
-      seed(f);
+      await seedInProcess(f);
       const broken = join(f.sandbox, `broken-${fault}`);
       f.project(broken, "broken");
       const path = join(

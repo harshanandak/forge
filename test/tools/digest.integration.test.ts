@@ -1,6 +1,6 @@
 // [integration] Real CLI and git in disposable repos; source commands are fakes.
-import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
-import { spawnSync } from "node:child_process";
+import { afterAll, afterEach, expect, setDefaultTimeout, test } from "bun:test";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   chmodSync,
   copyFileSync,
@@ -14,13 +14,39 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
-import { spawnBudget } from "../spawn-budget.ts";
+import { copySeededRoot } from "../seed-copy.ts";
 
 setDefaultTimeout(30_000);
 const roots: string[] = [];
 afterEach(() => {
   for (const root of roots.splice(0))
     rmSync(root, { recursive: true, force: true });
+});
+let baselineRoot: string | undefined;
+function baseline(): string {
+  if (baselineRoot !== undefined) return baselineRoot;
+  const root = mkdtempSync(join(tmpdir(), "forge-digest-baseline-"));
+  try {
+    for (const args of [
+      ["init"],
+      ["remote", "add", "origin", "https://github.com/owner/repo.git"],
+    ])
+      execFileSync("git", args, {
+        cwd: root,
+        stdio: "pipe",
+        windowsHide: true,
+        timeout: 10_000,
+      });
+  } catch (cause) {
+    rmSync(root, { recursive: true, force: true });
+    throw new Error("digest fixture baseline failed", { cause });
+  }
+  baselineRoot = root;
+  return root;
+}
+afterAll(() => {
+  if (baselineRoot !== undefined)
+    rmSync(baselineRoot, { recursive: true, force: true });
 });
 const since = new Date(Date.now() - 24 * 3600_000).toISOString();
 const mergedAt = new Date(Date.now() - 3600_000).toISOString();
@@ -60,13 +86,7 @@ function fixture(
     join(root, "src/adapters/process"),
     { recursive: true },
   );
-  const budget = spawnBudget(30_000);
-  const git = (...args: string[]) =>
-    budget
-      .run(`git ${args.join(" ")}`, "git", args, { cwd: root }, 0)
-      .stdout.trim();
-  git("init");
-  git("remote", "add", "origin", "https://github.com/owner/repo.git");
+  copySeededRoot(baseline(), root);
   const marker = join(root, ".git/forge-digest.json");
   writeFileSync(marker, JSON.stringify({ lastSeen: since }));
   for (const [name, reply] of Object.entries(options.replies ?? {}))
