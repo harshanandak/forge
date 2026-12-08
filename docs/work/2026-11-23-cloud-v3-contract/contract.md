@@ -418,6 +418,10 @@ Must be settled before:
 
 Entry points: `activateV3`, `activationFrame`, `applyActivation` `cloud/src/v3-store.ts:684-721`, `433-483`; activation branch 557-560; `foldRow` 621-651; `restoreV3Page` `cloud/src/v3-restore.ts:173-252`; status `cloud/src/project.ts:837-848`.
 
+## Slice 11. Issue comments
+
+Rule: `issue.comment` stores comments in a distinct `comment` collection rather than in `changes` or the issue `record` collection. For issue number `N`, comment number `K` is stored at `c<N>.<K>` with the immutable `{id, body, updatedAt, updatedBy?}` slot value, and the durable per-issue floor is stored at `c<N>` as `{floor: K}`. One `issue.comment` frame writes the comment slot and floor slot together, carries the v2 work events and v2 reply outcome, and leaves the issue record untouched. Recovery re-derives both writes from the events, requires the issue to exist at that point, requires `K` to be the stored floor plus one, and requires exact equality of the events and outcome digest. `issue.comments` reconstructs v2 `StateRecord` rows ordered numerically by `K`, performs no write, and refuses the whole read on an oversize envelope or invalid comment slot. The collection is part of checkpoint inventory and portable restore. Root and commit format labels stay unchanged; pre-comment readers fail closed because the transcript operation is outside their command grammar and because directory lookup has no `comment` collection.
+
 ## I. Non-deferrable rules
 
 Rule: every slice from 2 to 34 names in its brief which rules it touches and adds acceptance rows for each; the merge gate refuses a slice that weakens one.

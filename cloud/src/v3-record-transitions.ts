@@ -3,7 +3,9 @@ import {
   digestValue,
   isObject,
 } from "../../src/core/config/pointer.ts";
-import { shownItem } from "./issue-read.ts";
+import type { Actor } from "../../src/generated/types.ts";
+import { validateActor } from "../../src/generated/validators.ts";
+import { shownId, shownItem } from "./issue-read.ts";
 import { checkedUpdateInput } from "./issue-update.ts";
 import { isNat, trackerValid } from "./v3-authority.ts";
 import type { Frame, V3Image } from "./v3-store.ts";
@@ -69,6 +71,73 @@ function created(frame: Frame, number: number, input: unknown) {
   }
 }
 
+type CommentValue = {
+  readonly id: string;
+  readonly body: string;
+  readonly updatedAt: string;
+  readonly updatedBy?: Actor;
+};
+type CommentWrite = {
+  key: string;
+  value: CommentValue | { readonly floor: number };
+};
+
+export function commentEffect({
+  id,
+  body,
+  actor,
+  floor,
+  time,
+  prefix,
+}: {
+  id: string;
+  body: string;
+  actor: Actor;
+  floor: number;
+  time: number;
+  prefix: string;
+}): {
+  events: Record<string, unknown>[];
+  writes: CommentWrite[];
+  result: { id: string; commentId: string };
+} {
+  const number = Number(id.slice(5));
+  const next = floor + 1;
+  const updatedAt = new Date(time).toJSON();
+  const commentKey = `comment:${id}:${next}`;
+  const floorKey = `allocation:comment:${id}:`;
+  const data = { id, body };
+  const floorData = { prefix: `comment:${id}:`, number: next };
+  const value = { id, body, updatedAt, updatedBy: actor };
+  return {
+    events: [
+      {
+        type: "forge/work:record.updated@1",
+        namespace: "forge/work",
+        key: commentKey,
+        revision: 1,
+        at: updatedAt,
+        actor,
+        data,
+      },
+      {
+        type: "forge/work:record.updated@1",
+        namespace: "forge/work",
+        key: floorKey,
+        revision: next,
+        at: updatedAt,
+        actor,
+        data: floorData,
+      },
+    ],
+    writes: [
+      { key: `c${number}.${next}`, value },
+      { key: `c${number}`, value: { floor: next } },
+    ],
+    result: { id: shownId(id, prefix), commentId: commentKey },
+  };
+}
+
 type Update = {
   key: string;
   prefix: string;
@@ -107,6 +176,9 @@ export function updateEffect(
   };
 }
 
+const keysOfCommentFloor = (value: Record<string, unknown>) =>
+  Object.keys(value).sort().join();
+
 export const resultMatches = (
   { result, resultDigest }: NonNullable<Frame["outcome"]>,
   expected: unknown,
@@ -121,11 +193,82 @@ export function verifyRecordFrame(
 ): {
   floor: number;
   changes: { key: string; value: RecordValue }[];
+  comments: CommentWrite[];
   result?: unknown;
 } {
   const changes: { key: string; value: RecordValue }[] = [];
+  const comments: CommentWrite[] = [];
   const create = frame.operation === "issue.create";
   const update = frame.operation === "issue.update";
+  if (frame.operation === "issue.comment") {
+    if (frame.outcome?.status !== "ok") {
+      if (frame.changes !== undefined || frame.events.length !== 0)
+        throw refuse();
+      return { floor, changes, comments, result: undefined };
+    }
+    if (
+      !frame.outcome ||
+      frame.changes !== undefined ||
+      frame.events.length !== 2
+    )
+      throw refuse();
+    const [written] = frame.events;
+    if (!isObject(written) || !isObject(frame.events[1])) throw refuse();
+    const match =
+      typeof written.key === "string"
+        ? /^comment:work-([1-9]\d*):([1-9]\d*)$/.exec(written.key)
+        : null;
+    const data = isObject(written.data) ? written.data : undefined;
+    if (match === null || data === undefined) throw refuse();
+    const number = Number(match[1]);
+    const next = Number(match[2]);
+    const id = `work-${number}`;
+    if (
+      !isNat(number) ||
+      !isNat(next) ||
+      data.id !== id ||
+      typeof data.body !== "string" ||
+      [...data.body].length === 0 ||
+      [...data.body].length > 65_536
+    )
+      throw refuse();
+    const floorKey = `c${number}`;
+    const storedFloor = load("comment", floorKey);
+    let commentFloor = 0;
+    if (storedFloor !== undefined) {
+      if (
+        !isObject(storedFloor) ||
+        !isNat(storedFloor.floor) ||
+        keysOfCommentFloor(storedFloor) !== "floor"
+      )
+        throw refuse();
+      commentFloor = storedFloor.floor;
+    }
+    if (
+      next !== commentFloor + 1 ||
+      load("comment", `c${number}.${next}`) !== undefined
+    )
+      throw refuse();
+    const issue = load("record", `r${number}`);
+    if (!isObject(issue)) throw refuse();
+    const prefix = typeof issue.prefix === "string" ? issue.prefix : "work";
+    const actor = written.actor as Actor;
+    if (!validateActor(actor).ok) throw refuse();
+    const effect = commentEffect({
+      id,
+      body: data.body,
+      actor,
+      floor: commentFloor,
+      time: frame.time,
+      prefix,
+    });
+    if (
+      canonicalJson(frame.events) !== canonicalJson(effect.events) ||
+      !resultMatches(frame.outcome, effect.result)
+    )
+      throw refuse();
+    return { floor, changes, comments: effect.writes, result: effect.result };
+  }
   if (update && frame.outcome?.status === "ok") {
     const event = frame.events[0];
     if (!isObject(event)) throw refuse();
@@ -171,7 +314,7 @@ export function verifyRecordFrame(
         !trackerValid(effect.result)
       )
         throw refuse();
-      return { floor, changes, result: effect.result };
+      return { floor, changes, comments, result: effect.result };
     } catch {
       throw refuse();
     }
@@ -186,7 +329,7 @@ export function verifyRecordFrame(
       (frame.operation !== "fixture.note" && !frame.outcome)
     )
       throw refuse();
-    return { floor, changes, result: undefined };
+    return { floor, changes, comments, result: undefined };
   }
   if (frame.events.length === 0 || (create && frame.events.length !== 1))
     throw refuse();
@@ -237,5 +380,5 @@ export function verifyRecordFrame(
     if (canonicalJson(frame.changes) !== canonicalJson(timed)) throw refuse();
     verified = timed;
   }
-  return { floor, changes: verified, result };
+  return { floor, changes: verified, comments, result };
 }

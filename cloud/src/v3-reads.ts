@@ -1,8 +1,10 @@
 import ItemRef from "../../src/blocks/work/schemas/ItemRef.json" with { type: "json" };
 import { canonicalJson, isObject } from "../../src/core/config/pointer.ts";
-import type { TrackerItem } from "../../src/generated/types.ts";
+import type { Actor, TrackerItem } from "../../src/generated/types.ts";
+import * as validators from "../../src/generated/validators.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
 import { MAX_SCAN_BYTES } from "./issue-list.ts";
+import { commentSlotValid } from "./v3-authority.ts";
 import {
   configured,
   fail,
@@ -77,6 +79,67 @@ export function showV3Issue(
     now,
     prefix,
   );
+}
+
+type CommentSlot = {
+  id: string;
+  body: string;
+  updatedAt: string;
+  updatedBy?: Actor;
+};
+
+function commentSlot(key: string, value: unknown): CommentSlot {
+  if (!isObject(value) || !commentSlotValid(key, value))
+    throw store.unavailable();
+  return value as unknown as CommentSlot;
+}
+
+export function commentsV3(
+  db: SqlDatabase,
+  image: store.V3Image,
+  input: unknown,
+  _now: number,
+  prefix: string,
+): { records: Record<string, unknown>[] } {
+  configured(prefix);
+  if (schemas().validate(ItemRef.$ref, input).length > 0)
+    throw fail("INPUT_INVALID", "input must be { id } with a valid issue id");
+  const given = (input as { id: string }).id;
+  const id = storedId(given, prefix, minted(image));
+  const number = id.slice(5);
+  if (image.load("record", `r${number}`) === undefined)
+    throw fail("NOT_FOUND", `Issue ${given} was not found`);
+  const slotPrefix = `c${number}.`;
+  const records: Record<string, unknown>[] = [];
+  for (const key of image.entries.comment.keys()) {
+    if (!key.startsWith(slotPrefix)) continue;
+    const suffix = key.slice(slotPrefix.length);
+    const commentNumber = Number(suffix);
+    if (!/^[1-9]\d*$/.test(suffix) || !Number.isSafeInteger(commentNumber))
+      throw store.unavailable();
+    const stored = commentSlot(
+      key,
+      store.readV3Value(db, image, "comment", key),
+    );
+    const record: Record<string, unknown> = {
+      namespace: "forge/work",
+      key: `comment:${id}:${commentNumber}`,
+      revision: 1,
+      value: { id: stored.id, body: stored.body },
+      updatedAt: stored.updatedAt,
+      ...(stored.updatedBy === undefined
+        ? {}
+        : { updatedBy: stored.updatedBy }),
+    };
+    if (!validators.validateStateRecord(record).ok) throw store.unavailable();
+    records.push(record);
+  }
+  records.sort(
+    (a, b) =>
+      Number(String(a.key).split(":").at(-1)) -
+      Number(String(b.key).split(":").at(-1)),
+  );
+  return { records };
 }
 
 type Input = {

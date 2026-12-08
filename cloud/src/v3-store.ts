@@ -92,6 +92,7 @@ const ROOT_FORMAT = "forge-cloud-root/4";
 const KINDS = ["directory", "snapshot", "transcript"];
 export const COLLECTIONS = [
   "control",
+  "comment",
   "lease",
   "outcome",
   "record",
@@ -201,6 +202,14 @@ type SlotWrite = [collection: Collection, key: string, slot: Slot | undefined];
 
 interface Values {
   readonly control: LaneControlGlobal | LaneControlIssue;
+  readonly comment:
+    | {
+        readonly id: string;
+        readonly body: string;
+        readonly updatedAt: string;
+        readonly updatedBy?: unknown;
+      }
+    | { readonly floor: number };
   readonly lease: LeaseRecord;
   readonly outcome: {
     readonly time: number;
@@ -240,7 +249,7 @@ export interface V3Image {
   tailBytes: number;
   stale: boolean;
   readonly staged: [sequence: number, body: string][];
-  readonly load: (collection: "record" | "lease", key: string) => unknown;
+  readonly load: (collection: Collection, key: string) => unknown;
 }
 
 export const fail = (code: string, message: string) =>
@@ -546,6 +555,7 @@ function recoveryImage(
     root,
     entries: {
       control: new Map(),
+      comment: new Map(),
       lease: new Map(),
       outcome: new Map(),
       record: new Map(),
@@ -784,7 +794,8 @@ export function recoverV3(
       )
       .map(({ id, body }) => [id, body]),
   );
-  let prior = ["", ""];
+  let priorRank = -1;
+  let prior = "";
   for (const page of root.pages) {
     if (page.kind !== "directory") continue;
     const body = bodies.get(page.id);
@@ -803,12 +814,11 @@ export function recoverV3(
     )
       throw unavailable();
     for (const { collection, key, ...slot } of entries) {
-      if (
-        collection < prior[0]! ||
-        (collection === prior[0] && key <= prior[1]!)
-      )
+      const rank = COLLECTIONS.indexOf(collection);
+      if (rank < priorRank || (rank === priorRank && key <= prior))
         throw unavailable();
-      prior = [collection, key];
+      priorRank = rank;
+      prior = key;
       image.entries[collection].set(key, slot);
       countSlot(image.usage, collection, key, slot, 1);
       if (collection === "record")
@@ -1006,7 +1016,7 @@ function foldRow(
   }
   const canonical =
     done === frame ? done : (parse(storedCanonical(done)) as Frame);
-  const writes = ordinaryWrites(canonical, records.changes);
+  const writes = ordinaryWrites(canonical, records.changes, records.comments);
   let archived = String(body);
   if (mode === "live") archived = canonicalJson(archive(archived));
   else if (mode === "portable" && frame.operation === "fixture.note")
@@ -1274,6 +1284,7 @@ function append(
         "This write is too large to keep in the project's history",
       );
     const pending = new Map<string, Slot>();
+    const pendingComments = new Map<string, Slot>();
     let floor = image.recordFloor;
     const read = (key: string) =>
       pending.get(key) ?? image.entries.record.get(key);
@@ -1298,10 +1309,23 @@ function append(
       if (frame.operation === "issue.claim") verifyClaimFrame(image, frame);
       if (frame.operation === "issue.renew") verifyRenewFrame(image, frame);
       if (frame.operation === "issue.release") verifyReleaseFrame(image, frame);
-      const records = verifyRecordFrame(frame, floor, read, refuse, image.load);
+      const load = (collection: Collection, key: string) => {
+        const slot =
+          collection === "comment" ? pendingComments.get(key) : undefined;
+        return slot !== undefined && "value" in slot
+          ? slot.value
+          : image.load(collection, key);
+      };
+      const records = verifyRecordFrame(frame, floor, read, refuse, load);
       floor = records.floor;
       for (const { key, value } of records.changes) pending.set(key, value);
-      return { body, frame, writes: ordinaryWrites(frame, records.changes) };
+      for (const { key, value } of records.comments)
+        pendingComments.set(key, { value });
+      return {
+        body,
+        frame,
+        writes: ordinaryWrites(frame, records.changes, records.comments),
+      };
     });
     admitFrames(db, image, prepared);
     image.stale = true;
@@ -1442,6 +1466,7 @@ function countFrame(
 function ordinaryWrites(
   frame: Frame,
   changes: ReturnType<typeof verifyRecordFrame>["changes"],
+  comments: ReturnType<typeof verifyRecordFrame>["comments"] = [],
 ) {
   const { time, lease, outcome, witness } = frame;
   const writes: SlotWrite[] = [];
@@ -1457,6 +1482,8 @@ function ordinaryWrites(
   if (witness)
     writes.push(["witness", witness.id, { value: { lease, witness } }]);
   for (const { key, value } of changes) writes.push(["record", key, value]);
+  for (const { key, value } of comments)
+    writes.push(["comment", key, { value }]);
   return writes;
 }
 
