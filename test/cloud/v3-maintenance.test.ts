@@ -12,6 +12,7 @@ import {
   CHECKPOINT_TURN_ROWS,
   MAINTENANCE_KEY,
   V3_ARM_FLOOR_MS,
+  V3_IDLE_CHECKPOINT_MS,
 } from "../../cloud/src/v3-maintenance.ts";
 import {
   guardFixture,
@@ -61,9 +62,14 @@ afterEach(() => {
   setSystemTime();
 });
 
-const frame = () => ({ operation: "fixture.note", time: T0, events: [] });
-const putRecord = (key: string, revision: number, value: unknown) => ({
-  ...frame(),
+const frame = (time = T0) => ({ operation: "fixture.note", time, events: [] });
+const putRecord = (
+  key: string,
+  revision: number,
+  value: unknown,
+  time = T0,
+) => ({
+  ...frame(time),
   operation: "fixture.put",
   events: [{ key, revision, value }],
   changes: [{ key, value: { revision, value } }],
@@ -100,11 +106,12 @@ const appendRows = async (
   count: number,
   first: number,
   value: unknown = { n: 1 },
+  time = T0,
 ) => {
   for (let offset = 0; offset < count; offset += 32) {
     const size = Math.min(32, count - offset);
     const frames = Array.from({ length: size }, (_, i) =>
-      putRecord(`r${first + offset + i}`, 1, value),
+      putRecord(`r${first + offset + i}`, 1, value, time),
     );
     expect((await append(f, frames)).status).toBe(200);
   }
@@ -132,6 +139,16 @@ const checkpoint = async (f: Fixture) => {
   return (reply.body as { value: { more: boolean } }).value;
 };
 
+const exportBackup = async (f: Fixture) => {
+  const response = await f.fetch(
+    new Request("https://fixture.example/p/a/export", { method: "POST" }),
+  );
+  return {
+    status: response.status,
+    body: (await response.json()) as Record<string, unknown>,
+  };
+};
+
 const activated = async () => {
   const source = guardFixture(env);
   await provision(source);
@@ -144,7 +161,7 @@ const activated = async () => {
 };
 
 test(
-  "a v3 alarm drains the tail one checkpoint turn per second while more and then arms nothing",
+  "a v3 alarm drains the threshold tail one checkpoint turn per second and then arms the idle deadline",
   async () => {
     const f = guardFixture(env);
     try {
@@ -153,7 +170,10 @@ test(
       const alarm = controlAlarm(f);
       await appendRows(f, 300, 1);
       expect(tailRows(f)).toBe(300);
-      expect(f.alarms).toEqual([T0 + V3_ARM_FLOOR_MS]);
+      expect(f.alarms).toEqual([
+        T0 + V3_IDLE_CHECKPOINT_MS,
+        T0 + V3_ARM_FLOOR_MS,
+      ]);
       let covered = root(f).coveredHead;
       let turns = 0;
       while (tailRows(f) >= 256) {
@@ -176,7 +196,11 @@ test(
       alarm.fire();
       await f.alarm();
       expect(root(f).coveredHead).toBe(covered);
-      expect(alarm.get()).toBeNull();
+      expect(alarm.get()).toBe(T0 + V3_IDLE_CHECKPOINT_MS);
+      expect(telemetry(logLines.at(-1)!).duties).toEqual({
+        checkpoint: { ran: false },
+        retention: idleRetention,
+      });
     } finally {
       f.db.close();
     }
@@ -185,7 +209,42 @@ test(
 );
 
 test(
-  "a tail below the checkpoint threshold runs nothing and sets no alarm",
+  "a quiet ten-row tail checkpoints after the idle window and exports without a probe checkpoint",
+  async () => {
+    const f = guardFixture(env);
+    try {
+      setSystemTime(T0);
+      await provision(f);
+      const alarm = controlAlarm(f);
+      await appendRows(f, 10, 1);
+      const idleAt = T0 + V3_IDLE_CHECKPOINT_MS;
+      expect(f.alarms).toEqual([idleAt]);
+      expect(tailRows(f)).toBe(10);
+      setSystemTime(idleAt);
+      alarm.fire();
+      await f.alarm();
+      expect(root(f).coveredHead).toBe(10);
+      expect(tailRows(f)).toBe(0);
+      expect(alarm.get()).toBeNull();
+      expect(telemetry(logLines.at(-1)!).duties).toEqual({
+        checkpoint: { ran: true, more: false },
+        retention: idleRetention,
+      });
+      const exported = await exportBackup(f);
+      expect(exported.status).toBe(200);
+      expect(exported.body).toMatchObject({
+        ok: true,
+        value: { manifest: { format: "forge-cloud-portable/4" } },
+      });
+    } finally {
+      f.db.close();
+    }
+  },
+  timeout,
+);
+
+test(
+  "a small tail before the idle window does not checkpoint and stays armed at the newest commit deadline",
   async () => {
     const f = guardFixture(env);
     try {
@@ -193,13 +252,50 @@ test(
       await provision(f);
       const alarm = controlAlarm(f);
       await appendRows(f, 5, 1);
-      expect(f.alarms).toEqual([]);
+      const idleAt = T0 + V3_IDLE_CHECKPOINT_MS;
+      expect(f.alarms).toEqual([idleAt]);
       const effects = f.observeEffects();
       alarm.fire();
       await f.alarm();
-      expect(effects()).toEqual(noWrites);
+      expect(effects()).toEqual({ ...noWrites, alarmWrites: 1 });
       expect(root(f).coveredHead).toBe(0);
-      expect(alarm.get()).toBeNull();
+      expect(alarm.get()).toBe(idleAt);
+      expect(stateOf(f)).toBeUndefined();
+      expect(telemetry(logLines.at(-1)!).duties).toEqual({
+        checkpoint: { ran: false },
+        retention: idleRetention,
+      });
+    } finally {
+      f.db.close();
+    }
+  },
+  timeout,
+);
+
+test(
+  "a growing tail inside the idle window re-arms instead of checkpointing at the old deadline",
+  async () => {
+    const f = guardFixture(env);
+    try {
+      setSystemTime(T0);
+      await provision(f);
+      const alarm = controlAlarm(f);
+      await appendRows(f, 5, 1);
+      const firstDeadline = T0 + V3_IDLE_CHECKPOINT_MS;
+      const secondAt = T0 + 30_000;
+      const secondDeadline = secondAt + V3_IDLE_CHECKPOINT_MS;
+      expect(alarm.get()).toBe(firstDeadline);
+      setSystemTime(secondAt);
+      await appendRows(f, 5, 6, { n: 2 }, secondAt);
+      expect(root(f).coveredHead).toBe(0);
+      expect(tailRows(f)).toBe(10);
+      expect(alarm.get()).toBe(firstDeadline);
+      setSystemTime(firstDeadline);
+      alarm.fire();
+      await f.alarm();
+      expect(root(f).coveredHead).toBe(0);
+      expect(tailRows(f)).toBe(10);
+      expect(alarm.get()).toBe(secondDeadline);
       expect(stateOf(f)).toBeUndefined();
       expect(telemetry(logLines.at(-1)!).duties).toEqual({
         checkpoint: { ran: false },
@@ -434,7 +530,10 @@ test(
       await provision(f);
       const alarm = controlAlarm(f);
       await appendRows(f, 300, 1);
-      expect(f.alarms).toEqual([T0 + V3_ARM_FLOOR_MS]);
+      expect(f.alarms).toEqual([
+        T0 + V3_IDLE_CHECKPOINT_MS,
+        T0 + V3_ARM_FLOOR_MS,
+      ]);
       setSystemTime(T0 + 2 * V3_ARM_FLOOR_MS);
       const claim = await f.send(
         `${probe}/claim`,
@@ -450,7 +549,10 @@ test(
         },
       );
       expect(claim.status).toBe(200);
-      expect(f.alarms).toEqual([T0 + V3_ARM_FLOOR_MS]);
+      expect(f.alarms).toEqual([
+        T0 + V3_IDLE_CHECKPOINT_MS,
+        T0 + V3_ARM_FLOOR_MS,
+      ]);
       expect(alarm.get()).toBe(T0 + V3_ARM_FLOOR_MS);
       setSystemTime(T0);
       alarm.fire();

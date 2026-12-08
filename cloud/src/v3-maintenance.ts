@@ -1,4 +1,5 @@
 import { ForgeFailure } from "../../src/contract/failure.ts";
+import { isObject } from "../../src/core/config/pointer.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
 import type { DurableStorage } from "./store.ts";
 import {
@@ -18,6 +19,7 @@ export const BACKOFF_CAP_MS = 3_600_000;
 export const CHECKPOINT_TAIL_ROWS = 256;
 export const CHECKPOINT_TAIL_BYTES = PAGE_BYTES;
 export const CHECKPOINT_TURN_ROWS = 12;
+export const V3_IDLE_CHECKPOINT_MS = 60_000;
 const CHECKPOINT = "checkpoint";
 const RETENTION = "retention";
 const RAW_TAIL_LIMIT = 1_024 * 1_024;
@@ -52,6 +54,7 @@ interface Snapshot {
   readonly activation: boolean;
   readonly tailRows: number;
   readonly tailBytes: number;
+  readonly newestCommitTime: number | null;
   readonly usage: Record<string, readonly [number, number]>;
 }
 
@@ -73,6 +76,7 @@ interface Duty {
   readonly due: (context: DutyContext) => boolean;
   readonly blocked?: (context: DutyContext) => boolean;
   readonly nextAt?: (context: DutyContext) => number | null;
+  readonly reportPurged?: boolean;
   readonly run: (context: RunContext) => Promise<boolean | DutyOutcome>;
 }
 
@@ -138,7 +142,25 @@ const readState = async (
   return state;
 };
 
-const snapshotOf = (db: SqlDatabase, seal: Seal): Snapshot | undefined => {
+const commitTime = (body: unknown): number | null => {
+  if (typeof body !== "string") return null;
+  try {
+    const frame: unknown = JSON.parse(body);
+    if (!isObject(frame)) return null;
+    const { time } = frame;
+    return typeof time === "number" && Number.isSafeInteger(time) && time >= 0
+      ? time
+      : null;
+  } catch {
+    return null;
+  }
+};
+
+const snapshotOf = (
+  db: SqlDatabase,
+  seal: Seal,
+  readCommitTime = true,
+): Snapshot | undefined => {
   try {
     const { root } = readSealedRoot(db, seal);
     const row = db.get(
@@ -149,10 +171,18 @@ const snapshotOf = (db: SqlDatabase, seal: Seal): Snapshot | undefined => {
     const tailBytes = Number(row?.bytes ?? 0);
     if (!Number.isSafeInteger(tailRows) || !Number.isSafeInteger(tailBytes))
       return undefined;
+    const newest =
+      !readCommitTime || tailRows === 0
+        ? undefined
+        : db.get(
+            `SELECT body FROM ${COMMITS} WHERE sequence>? ORDER BY sequence DESC LIMIT 1`,
+            [root.coveredHead],
+          );
     return {
       activation: root.activationDigest !== undefined,
       tailRows,
       tailBytes,
+      newestCommitTime: commitTime(newest?.body),
       usage: {
         transcript: [root.bytes.transcript ?? 0, PAGE_BYTES],
         snapshot: [root.bytes.snapshot ?? 0, PAGE_BYTES],
@@ -166,14 +196,38 @@ const snapshotOf = (db: SqlDatabase, seal: Seal): Snapshot | undefined => {
   }
 };
 
+const idleCheckpointAt = (snapshot: Snapshot | undefined): number | null => {
+  if (
+    snapshot === undefined ||
+    snapshot.activation ||
+    snapshot.tailRows === 0 ||
+    snapshot.newestCommitTime === null
+  )
+    return null;
+  return snapshot.newestCommitTime + V3_IDLE_CHECKPOINT_MS;
+};
+
+const checkpointIsDue = (
+  snapshot: Snapshot | undefined,
+  now: number,
+): boolean => {
+  if (snapshot === undefined || snapshot.activation) return false;
+  const idleAt = idleCheckpointAt(snapshot);
+  return (
+    snapshot.tailRows >= CHECKPOINT_TAIL_ROWS ||
+    snapshot.tailBytes >= CHECKPOINT_TAIL_BYTES ||
+    (idleAt !== null && idleAt <= now)
+  );
+};
+
 const checkpointDuty: Duty = {
   name: CHECKPOINT,
-  due: ({ snapshot }) =>
-    snapshot !== undefined &&
-    !snapshot.activation &&
-    (snapshot.tailRows >= CHECKPOINT_TAIL_ROWS ||
-      snapshot.tailBytes >= CHECKPOINT_TAIL_BYTES),
+  due: ({ snapshot, now }) => checkpointIsDue(snapshot, now),
   blocked: ({ storage }) => checkpointRunning(storage),
+  nextAt: ({ snapshot, now }) => {
+    const idleAt = idleCheckpointAt(snapshot);
+    return idleAt !== null && !checkpointIsDue(snapshot, now) ? idleAt : null;
+  },
   run: async ({ checkpoint }) => (await checkpoint()).more === true,
 };
 
@@ -201,6 +255,7 @@ export function retentionNextAt(
 
 const retentionDuty: Duty = {
   name: RETENTION,
+  reportPurged: true,
   due: (context) => {
     try {
       return retentionPlanOf(context.db, context.seal, context.now).due;
@@ -268,7 +323,7 @@ export async function maintainV3(input: MaintainV3Input): Promise<{
     next = next === null ? at : Math.min(next, at);
   };
   const reportFor = (duty: Duty, entry: DutyReport): DutyReport =>
-    duty.nextAt === undefined ? entry : { purged: NO_PURGE, ...entry };
+    duty.reportPurged === true ? { purged: NO_PURGE, ...entry } : entry;
   for (const duty of DUTIES) {
     const entry = state[duty.name];
     const context: DutyContext = { db, seal, storage, now, snapshot, state };
@@ -334,18 +389,20 @@ export async function maintainV3(input: MaintainV3Input): Promise<{
   return { next, report, state };
 }
 
-export async function checkpointDue(input: {
+export async function checkpointArmAt(input: {
   readonly db: SqlDatabase;
   readonly seal: Seal;
   readonly storage: DurableStorage;
   readonly now: number;
-}): Promise<boolean> {
+}): Promise<number | null> {
   const state = await readState(input.storage, input.now);
-  const snapshot = snapshotOf(input.db, input.seal);
+  const snapshot = snapshotOf(input.db, input.seal, false);
   const context: DutyContext = { ...input, snapshot, state };
   const entry = state[CHECKPOINT];
-  if (entry !== undefined && entry.until > input.now) return false;
-  return (
-    checkpointDuty.due(context) && checkpointDuty.blocked?.(context) !== true
-  );
+  if (entry !== undefined && entry.until > input.now) return null;
+  if (checkpointDuty.blocked?.(context) === true) return null;
+  if (checkpointDuty.due(context)) return input.now + V3_ARM_FLOOR_MS;
+  return snapshot !== undefined && !snapshot.activation && snapshot.tailRows > 0
+    ? input.now + V3_IDLE_CHECKPOINT_MS
+    : null;
 }

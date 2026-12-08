@@ -535,7 +535,10 @@ async function lifecycle([
   const expected = typeof error === "function" ? error(f) : error;
   expect(reply).toEqual({ status, body: answer(mode, expected) });
   exited(reply, expected.code);
-  expect(seen).toMatchObject({ sqlWriteAttempts: 1, alarmWrites: 0 });
+  expect(seen).toMatchObject({
+    sqlWriteAttempts: 1,
+    alarmWrites: before === 0 ? 1 : 0,
+  });
   expect(frames(f)).toHaveLength(before + 1);
   expect(last(f).basis).toEqual(basis);
   const id = idOf(last(f));

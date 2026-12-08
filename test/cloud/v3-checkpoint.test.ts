@@ -68,6 +68,7 @@ import {
 import {
   CHECKPOINT_TAIL_ROWS,
   V3_ARM_FLOOR_MS,
+  V3_IDLE_CHECKPOINT_MS,
 } from "../../cloud/src/v3-maintenance.ts";
 
 const timeout = 30_000;
@@ -433,7 +434,7 @@ test(
       console.log("v3 checkpoint fixture reads", reads);
       expect(reads.rows).toBeLessThanOrEqual(64);
       expect(reads.bytes).toBeLessThanOrEqual(4 * MiB);
-      expect(f.alarms).toEqual([]);
+      expect(f.alarms).toEqual([T0 + V3_IDLE_CHECKPOINT_MS]);
       expect(commits(f)).toEqual([]);
       expect(root(f).seal).not.toBe(source.root.seal);
       expect(pageSchema(f)).toEqual(schema);
@@ -906,7 +907,9 @@ for (const size of [13, 1024]) {
         await expectWarmAndCold(f, image);
         await drain(f, cut, size);
         expect(f.alarms).toEqual(
-          size >= CHECKPOINT_TAIL_ROWS ? [T0 + V3_ARM_FLOOR_MS] : [],
+          size >= CHECKPOINT_TAIL_ROWS
+            ? [T0 + V3_IDLE_CHECKPOINT_MS, T0 + V3_ARM_FLOOR_MS]
+            : [T0 + V3_IDLE_CHECKPOINT_MS],
         );
         await expectWarmAndCold(f, image);
       }),
