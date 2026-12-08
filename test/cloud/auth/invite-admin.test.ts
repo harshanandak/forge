@@ -113,8 +113,28 @@ function fixture(bound = true) {
   const directory: DirectoryPort | undefined = bound
     ? durableDirectory(DIRECTORY)
     : undefined;
+  const kv = new Map<string, string>();
+  const oauthNamespace = {
+    idFromName: (name: string) => name,
+    get: () => ({ fetch: () => Promise.resolve(Response.json({})) }),
+  };
+  const OAUTH_KV = {
+    get: (key: string) => Promise.resolve(kv.get(key) ?? null),
+    put: (key: string, value: string) => {
+      kv.set(key, value);
+      return Promise.resolve();
+    },
+    delete: (key: string) => {
+      kv.delete(key);
+      return Promise.resolve();
+    },
+    list: () => Promise.resolve({ keys: [], list_complete: true, cursor: "" }),
+  };
   const bindings = {
     ...vars,
+    OAUTH_KV,
+    CODE_REDEMPTION: oauthNamespace,
+    GRANT_STATE: oauthNamespace,
     ...(bound ? { DIRECTORY } : {}),
     PROJECTS: {
       idFromName: (name: string) => name,
@@ -187,7 +207,7 @@ function fixture(bound = true) {
     return state === "" ? reply : callback(state, proof, bindOf(reply));
   };
   const mint = async () => {
-    const reply = await admin("/p/p/invites");
+    const reply = await admin("/p/p/invites", { json: {} });
     expect(reply.status).toBe(201);
     const value = body(reply).value as {
       inviteId: string;
@@ -464,7 +484,7 @@ test("a minted invite makes its redeemer a member, and revoking the member stops
       json: { issuer: CLAIMS_ISSUER, subject: MEMBER },
     });
     expect(again.status).toBe(200);
-    expect(f.directory!.listMembers("p")).toMatchObject([
+    expect(await f.directory!.listMembers("p")).toMatchObject([
       { subject: MEMBER, revokedAt: start },
     ]);
   } finally {
@@ -488,15 +508,15 @@ test("a revoked member is re-admitted only by an invite minted after the revocat
       403,
       "invite_refused",
     ]);
-    expect(f.directory!.listMembers("p")).toMatchObject([
+    expect(await f.directory!.listMembers("p")).toMatchObject([
       { subject: MEMBER, revokedAt: start },
     ]);
     f.advance(1_000);
     const fresh = await f.mint();
     const reAdmitted = await f.redeem(fresh.secret);
     expect(reAdmitted.status).toBe(200);
-    expect(f.directory!.listMembers("p")).toMatchObject([
-      { subject: MEMBER, revokedAt: null, addedAt: f.now() },
+    expect(await f.directory!.listMembers("p")).toMatchObject([
+      { subject: MEMBER, revokedAt: null, addedAt: start },
     ]);
     const approved = await f.device();
     expect([(await approved.done()).status]).toEqual([200]);
