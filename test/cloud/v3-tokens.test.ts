@@ -23,6 +23,7 @@ import { type TokenFields, verifyToken } from "../../cloud/src/v3-seal.ts";
 import {
   authorizeV3Token,
   issueV3Token,
+  revokeV3Token,
   revokeV3TokensByApprover,
   TOKEN_READ,
   tokenInventory,
@@ -718,6 +719,112 @@ v3test("v3 revoke sets revoked_at once and keeps the first time", async (f) => {
   );
   expect(rowOf(t.id).revoked_at).toBe(row.revoked_at);
 });
+
+v3test(
+  "v3 revoke of an already-revoked id keeps a live sibling present and skips lease revocation",
+  async (f) => {
+    const first = await issued(f);
+    const sibling = await issued(f);
+    const gone: [string, string][] = [];
+    let loads = 0;
+    const loadImage = () => {
+      loads++;
+      return recovered(store(f), f.seal());
+    };
+    const revoke = () =>
+      revokeV3Token(
+        store(f),
+        f.seal(),
+        first.id,
+        Date.now(),
+        loadImage,
+        (device, session) => gone.push([device, session]),
+      );
+    const reply = revoke();
+    expect(reply).toMatchObject({ device: "laptop", leasesReleased: false });
+    expect(gone).toEqual([]);
+    expect(revoke()).toEqual(reply);
+    expect(gone).toEqual([]);
+    expect(loads).toBe(0);
+    expect(checked(f, first)).toBe("AUTH_REVOKED");
+    expect(check(f, sibling).device).toBe("laptop");
+  },
+);
+
+v3test(
+  "v3 revoke of an already-revoked solo token fires gone and loads leases only once",
+  async (f) => {
+    const solo = await issued(f);
+    const gone: [string, string][] = [];
+    let loads = 0;
+    const loadImage = () => {
+      loads++;
+      return recovered(store(f), f.seal());
+    };
+    const revoke = () =>
+      revokeV3Token(
+        store(f),
+        f.seal(),
+        solo.id,
+        Date.now(),
+        loadImage,
+        (device, session) => gone.push([device, session]),
+      );
+    const reply = revoke();
+    expect(reply).toMatchObject({ device: "laptop", leasesReleased: false });
+    expect(gone).toEqual([["laptop", "run-1"]]);
+    expect(loads).toBe(1);
+    expect(revoke()).toEqual(reply);
+    expect(gone).toEqual([["laptop", "run-1"]]);
+    expect(loads).toBe(1);
+  },
+);
+
+test(
+  "v3 revoke on an activated root keeps a live sibling present and drops presence only for the last token",
+  () =>
+    withActivated(async (target) => {
+      const first = await issued(target);
+      const sibling = await issued(target);
+      const gone: [string, string][] = [];
+      let loads = 0;
+      const loadImage = () => {
+        loads++;
+        return recovered(store(target), target.seal());
+      };
+      const revoke = (id: string) =>
+        revokeV3Token(
+          store(target),
+          target.seal(),
+          id,
+          Date.now(),
+          loadImage,
+          (device, session) => gone.push([device, session]),
+        );
+      expect(revoke(first.id)).toMatchObject({
+        device: "laptop",
+        leasesReleased: false,
+      });
+      expect(gone).toEqual([]);
+      expect(loads).toBe(0);
+      expect(check(target, sibling).device).toBe("laptop");
+
+      expect(revoke(sibling.id)).toMatchObject({
+        device: "laptop",
+        leasesReleased: false,
+      });
+      expect(gone).toEqual([["laptop", "run-1"]]);
+      expect(loads).toBe(0);
+
+      expect(revoke(sibling.id)).toMatchObject({
+        device: "laptop",
+        leasesReleased: false,
+      });
+      expect(gone).toEqual([["laptop", "run-1"]]);
+      expect(loads).toBe(0);
+    }),
+  timeout,
+);
 
 v3test("v3 revoke of an unknown id or a bad MAC changes nothing", async (f) => {
   const t = await issued(f);
