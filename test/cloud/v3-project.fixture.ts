@@ -6,7 +6,11 @@ import type { ForgeError, ResultEnvelope } from "../../src/generated/types.ts";
 import { exitCode } from "../../src/surface/result.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
 import { archivedCheck } from "../../cloud/src/v3-checkpoint.ts";
-import { recoverV3, unavailable } from "../../cloud/src/v3-store.ts";
+import {
+  recoverV3,
+  unavailable,
+  V3_DATA_PROBE,
+} from "../../cloud/src/v3-store.ts";
 import {
   canonicalJson,
   digestBytes,
@@ -135,17 +139,24 @@ export function fixture(
     previous,
     id = randomBytes(32).toString("hex"),
   } = setup;
-  const sealed = {
+  const sealed: Record<string, unknown> = {
     ...(env as Record<string, unknown> | undefined),
     ...(key === null ? {} : { V3_SEAL_KEY: key }),
     ...(previous === undefined ? {} : { V3_SEAL_KEY_PREVIOUS: previous }),
   };
+  sealed.PROJECTS ??= {
+    idFromName: (name: string) =>
+      name === "a" ? (id ?? "missing") : `other:${name}`,
+  };
+  sealed.FORGE_V3_PROJECTS ??= "a";
+  const selectedProjects = sealed.FORGE_V3_PROJECTS;
   const db = new Database(":memory:");
   const { storage, values } = browserStorage(db, before);
   const reads = { rows: 0, bytes: 0 };
   const exec = storage.sql.exec.bind(storage.sql);
   storage.sql.exec = (statement, ...bindings) => {
     const rows = exec(statement, ...bindings).toArray();
+    if (statement === V3_DATA_PROBE) return { toArray: () => rows };
     reads.rows += rows.length;
     for (const value of rows.flatMap((row) => Object.values(row)))
       reads.bytes +=
@@ -208,8 +219,9 @@ export function fixture(
     context,
     seal,
     sign,
-    restart: (testV3 = true) => {
-      project = new Project(testV3 ? context : { storage }, sealed);
+    restart: (selected = true) => {
+      sealed.FORGE_V3_PROJECTS = selected ? selectedProjects : "deselected";
+      project = new Project(context, sealed);
     },
     send: async (
       route: string,

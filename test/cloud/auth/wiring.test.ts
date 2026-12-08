@@ -767,6 +767,7 @@ test.each(Object.entries(entries))(
       "/claim",
       "/renew",
       "/release",
+      "/presence",
     ]) {
       const reply = await inspectIngress(
         new Request(issuer + "/p/a/test-v3" + suffix),

@@ -1617,6 +1617,39 @@ async function ownershipJourney(): Promise<void> {
 if (phase === "ownership") await ownershipJourney();
 
 if (phase === "main") {
+  await check(
+    "the v3 selector resolves PROJECTS ids inside the Durable Object",
+    async () => {
+      const selected = "ci-v3-selected";
+      const probe = async (project: string, route = "test-v3") => {
+        const response = await fetch(`${base}/p/${project}/${route}`, {
+          method: "POST",
+          headers: { "x-conformance-v3": "1" },
+          body: "{}",
+        });
+        return {
+          status: response.status,
+          body: (await response.json()) as AdminBody,
+        };
+      };
+      const provisioned = await probe(selected);
+      assert.equal(provisioned.status, 200, JSON.stringify(provisioned.body));
+      const unselected = await probe("ci-v3-unselected");
+      assert.equal(unselected.status, 200, JSON.stringify(unselected.body));
+      const refused = await probe("ci-v3-unselected", "devices");
+      assert.equal(refused.status, 409, JSON.stringify(refused.body));
+      assert.equal(
+        refused.body.error?.message,
+        "Cloud v3 projects cannot use v2 routes",
+      );
+      const status = await adminCall(selected, "GET", "status");
+      assert.equal(status.status, 200, JSON.stringify(status.body));
+      assert.equal(
+        (status.body.value as { selected?: boolean }).selected,
+        true,
+      );
+    },
+  );
   await revokeCheck();
   if (typedProject !== "")
     await check(

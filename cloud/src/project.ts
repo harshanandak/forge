@@ -48,6 +48,7 @@ import {
   writableStore,
   PRAGMA_TABLE,
   readOnlyStore,
+  TABLE_PROBE,
   type DurableState,
   type DurableStorage,
 } from "./store.ts";
@@ -161,17 +162,26 @@ import {
 import { exportV3 } from "./v3-export.ts";
 import { hasV3Restore, restoreV3Page } from "./v3-restore.ts";
 import { type Seal, sealOf } from "./v3-seal.ts";
+import { parseV3Projects } from "./v3-selector.ts";
 import {
   appendV3Frames,
+  hasV2Data,
   hasV3Root,
   leaseV3,
+  PROVISIONED,
   provisionV3,
   publishV3,
   readV3Root,
   readV3Value,
   recoverV3,
+  ROOT,
+  STAGED,
   type V3Image,
   unavailable,
+  V3_APPROVAL_BROWSER,
+  V3_DATA_PROBE,
+  V3_APPROVALS,
+  V3_TOKENS,
   viewV3,
   withinDepth,
 } from "./v3-store.ts";
@@ -182,13 +192,6 @@ const MAX_BODY = 8192;
 // about a third of the 128 MB a Worker has to hold the text, parse it and write it. It is enforced
 // while the body streams, and over it the request is refused as RESTORE_TOO_LARGE (413).
 const MAX_RESTORE_BODY = 8 * 1024 * 1024;
-// Set in the object's key-value storage when an admin first issues a token. Until then the object
-// runs no SQL at all, so a request that is not authenticated never makes a project database.
-const PROVISIONED = "provisioned";
-// The next page and original format share one persisted checkpoint, absent outside a restore.
-// Staged rows sit in the project's tables, but no device route reads them before the last page:
-// every device route stops at "not provisioned" before it runs any SQL.
-const STAGED = "restore:next";
 const REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 // StateOwner.lease's own statement, the only one the holder view may run.
 const LEASE_SELECT =
@@ -435,6 +438,63 @@ function v3Status(db: SqlDatabase, seal: () => Seal, verify: () => void) {
     : { initialized: false, restore: staged };
 }
 
+interface ProjectNamespace {
+  readonly idFromName: (name: string) => unknown;
+}
+interface V3Selection {
+  readonly selected: boolean;
+  readonly reason?: string;
+}
+
+const V2_REFUSAL = "Cloud v3 projects cannot use v2 routes";
+const RESTORE_REFUSAL = "An admin restore is under way";
+const LOGIN_REFUSAL = "Login is not available for this project";
+
+function namespaceOf(value: unknown): ProjectNamespace | undefined {
+  if (typeof value !== "object" || value === null || !("idFromName" in value))
+    return undefined;
+  const { idFromName } = value;
+  return typeof idFromName === "function"
+    ? { idFromName: idFromName as (name: string) => unknown }
+    : undefined;
+}
+
+function v3SelectionOf(
+  env: Readonly<Record<string, unknown>>,
+  id: DurableState["id"],
+): V3Selection {
+  const parsed = parseV3Projects(env.FORGE_V3_PROJECTS);
+  if (parsed.reason !== undefined)
+    return { selected: false, reason: parsed.reason };
+  if (parsed.names.length === 0 || id === undefined) return { selected: false };
+  const objectId = id.toString();
+  const projects = namespaceOf(env.PROJECTS);
+  if (projects === undefined)
+    return { selected: false, reason: "PROJECTS is not bound" };
+  for (const name of parsed.names) {
+    let mapped: unknown;
+    try {
+      mapped = projects.idFromName(name);
+    } catch {
+      return {
+        selected: false,
+        reason: "PROJECTS could not resolve FORGE_V3_PROJECTS",
+      };
+    }
+    if (mapped === undefined || mapped === null) continue;
+    try {
+      if ((mapped as { toString(): string }).toString() === objectId)
+        return { selected: true };
+    } catch {
+      return {
+        selected: false,
+        reason: "PROJECTS could not resolve FORGE_V3_PROJECTS",
+      };
+    }
+  }
+  return { selected: false };
+}
+
 export class Project {
   readonly #storage: DurableStorage;
   #opened: { db: SqlDatabase; owner: StateOwner } | undefined;
@@ -452,6 +512,8 @@ export class Project {
   readonly #browser: DeviceBrowserOptions;
   readonly #testV3: boolean;
   readonly #id: DurableState["id"];
+  readonly #selection: V3Selection;
+  #v3Rearm = false;
 
   // The existing parser resolves DUMP_PAGE_BYTES, DUMP_MAX_ROWS and DUMP_MAX_BYTES once.
   constructor(
@@ -465,11 +527,17 @@ export class Project {
     this.#browser = browser;
     this.#testV3 = ctx.testV3 === true;
     this.#id = ctx.id;
+    this.#selection = v3SelectionOf(this.#env, ctx.id);
   }
 
   async alarm(): Promise<void> {
-    if (this.#hasV3Root()) return this.#alarmV3();
+    const data = this.#v3Data();
     this.#maintenanceAt = undefined;
+    if (data.root) {
+      if (this.#selection.selected) return await this.#alarmV3();
+      return;
+    }
+    if (data.stage) return;
     if (!(await this.#isProvisioned())) return;
     const { db } = this.#openWrite();
     maintainReceipts(db, Date.now());
@@ -479,7 +547,7 @@ export class Project {
   }
 
   async #alarmV3(): Promise<void> {
-    if (!this.#testV3) return;
+    if (!this.#selection.selected) return;
     this.#maintenanceAt = undefined;
     try {
       const { next } = await maintainV3({
@@ -517,7 +585,7 @@ export class Project {
   }
 
   async #armV3WriteMaintenance(): Promise<void> {
-    if (!this.#testV3 || !this.#hasV3Root()) return;
+    if (!this.#selection.selected || !this.#hasV3Root()) return;
     try {
       if (
         await checkpointDue({
@@ -572,6 +640,16 @@ export class Project {
     }
   }
 
+  #v3Data(): { root: boolean; stage: boolean } {
+    const names = writableStore(this.#storage).all(V3_DATA_PROBE);
+    const root = names.some((row) => row.name === ROOT);
+    this.#v3Root = root;
+    return {
+      root,
+      stage: names.some((row) => row.name === "cloud_v3_restore"),
+    };
+  }
+
   #hasV3Root(): boolean {
     return (this.#v3Root ??= hasV3Root(writableStore(this.#storage)));
   }
@@ -587,10 +665,9 @@ export class Project {
   }
 
   #requireV2(): void {
-    if (this.#hasV3Root())
-      throw fail("INPUT_CONFLICT", "Cloud v3 projects cannot use v2 routes");
-    if (this.#testV3 && hasV3Restore(writableStore(this.#storage)))
-      throw fail("INPUT_CONFLICT", "An admin restore is under way");
+    const data = this.#v3Data();
+    if (data.root) throw fail("INPUT_CONFLICT", V2_REFUSAL);
+    if (data.stage) throw fail("INPUT_CONFLICT", RESTORE_REFUSAL);
   }
 
   // Forgets a half-finished paged restore: its staged rows and its place in the page order.
@@ -674,6 +751,24 @@ export class Project {
     return this.#provisioned;
   }
 
+  async #v2Data(db: SqlDatabase): Promise<boolean> {
+    const [provisioned, staged] = await Promise.all([
+      this.#storage.get(PROVISIONED),
+      this.#storage.get(STAGED),
+    ]);
+    return hasV2Data(db, provisioned, staged);
+  }
+
+  #refuseV3Selection(): never {
+    const reason = this.#selection.reason;
+    throw fail(
+      "INPUT_CONFLICT",
+      reason === undefined
+        ? "Cloud v3 is not selected for this project"
+        : `Cloud v3 is not selected for this project: ${reason}`,
+    );
+  }
+
   #readiness(): UpgradeReadiness {
     const ledger = "SELECT id FROM state_migrations ORDER BY id";
     const version = `SELECT value FROM ${PRAGMA_TABLE} WHERE name='user_version'`;
@@ -712,6 +807,31 @@ export class Project {
   async fetch(request: Request): Promise<Response> {
     try {
       const url = new URL(request.url);
+      const route = url.pathname.split("/")[3] ?? "";
+      const data = this.#v3Data();
+      if (data.root || data.stage) {
+        if (!this.#selection.selected) {
+          if (!(request.method === "GET" && route === "status")) {
+            const publicRoute =
+              url.pathname === REPORT_ROUTE ||
+              isLoginRoute(request) ||
+              isDeviceRoute(request) ||
+              isDeviceCallback(request);
+            if (publicRoute) throw fail("AUTH_FORBIDDEN", LOGIN_REFUSAL);
+            throw fail("INPUT_CONFLICT", V2_REFUSAL);
+          }
+        } else {
+          if (data.root && !this.#v3Rearm) {
+            this.#v3Rearm = true;
+            await this.#armV3WriteMaintenance();
+          }
+          if (url.pathname === REPORT_ROUTE)
+            throw fail(
+              "INPUT_CONFLICT",
+              data.root ? V2_REFUSAL : RESTORE_REFUSAL,
+            );
+        }
+      }
       if (url.pathname === REPORT_ROUTE) {
         if (request.method !== "GET") return appReply(405, { Allow: "GET" });
         try {
@@ -745,7 +865,6 @@ export class Project {
           return appUnavailable();
         }
       }
-      const route = url.pathname.split("/")[3] ?? "";
       if (
         this.#testV3 &&
         request.method === "GET" &&
@@ -835,9 +954,7 @@ export class Project {
           }
           if (Object.keys(input).length)
             throw fail("INPUT_INVALID", "Expected an empty provision body");
-          const legacy =
-            (await this.#storage.get(PROVISIONED)) !== undefined ||
-            (await this.#storage.get(STAGED)) !== undefined;
+          const legacy = await this.#v2Data(db);
           this.#presence.clear();
           this.#v3Image = provisionV3(
             db,
@@ -852,7 +969,7 @@ export class Project {
       if (
         route === "export" &&
         request.method === "POST" &&
-        this.#testV3 &&
+        this.#selection.selected &&
         this.#hasV3Root()
       ) {
         await bounded(request, 0, "INPUT_INVALID", true);
@@ -864,7 +981,11 @@ export class Project {
         );
         return Response.json({ ok: true, value });
       }
-      if (route === "restore" && request.method === "POST" && this.#testV3) {
+      if (
+        route === "restore" &&
+        request.method === "POST" &&
+        this.#selection.selected
+      ) {
         const seal = this.#seal();
         const db = writableStore(this.#storage);
         if (
@@ -878,9 +999,7 @@ export class Project {
           "RESTORE_TOO_LARGE",
           true,
         );
-        const legacy =
-          (await this.#storage.get(PROVISIONED)) !== undefined ||
-          (await this.#storage.get(STAGED)) !== undefined;
+        const legacy = await this.#v2Data(db);
         this.#v3Root = this.#v3Image = undefined;
         this.#presence.clear();
         const value = restoreV3Page(
@@ -894,7 +1013,7 @@ export class Project {
         return Response.json({ ok: true, value });
       }
       if (
-        this.#testV3 &&
+        this.#selection.selected &&
         request.method === "GET" &&
         route === "devices" &&
         this.#hasV3Root()
@@ -923,7 +1042,7 @@ export class Project {
         });
       }
       if (
-        this.#testV3 &&
+        this.#selection.selected &&
         request.method === "POST" &&
         (route === "devices" || route === "revoke") &&
         this.#hasV3Root()
@@ -996,7 +1115,7 @@ export class Project {
         return Response.json({ ok: true, value });
       }
       if (
-        this.#testV3 &&
+        this.#selection.selected &&
         request.method === "POST" &&
         /^\/p\/[^/]+\/promote\/approval$/.test(url.pathname) &&
         this.#hasV3Root()
@@ -1005,7 +1124,11 @@ export class Project {
           request,
           url.pathname.split("/")[2]!,
         );
-      if (this.#testV3 && isPromoteRoute(request, url) && this.#hasV3Root()) {
+      if (
+        this.#selection.selected &&
+        isPromoteRoute(request, url) &&
+        this.#hasV3Root()
+      ) {
         const db = writableStore(this.#storage);
         const seal = this.#seal();
         return await promoteRoute(
@@ -1023,7 +1146,8 @@ export class Project {
         route === "upgrade" ||
         route === "devices" ||
         route === "restore" ||
-        route === "dump"
+        route === "dump" ||
+        route === "revoke"
       )
         this.#requireV2();
       if (isStatePath(request)) return await this.#state(request);
@@ -1049,7 +1173,7 @@ export class Project {
       }
       // Login is public: the capability is the device code, and nothing here approves or mints for a caller.
       if (isLoginRoute(request)) {
-        const v3 = this.#testV3 && this.#hasV3Root();
+        const v3 = this.#selection.selected && this.#hasV3Root();
         if (!v3 && !(await this.#isProvisioned()))
           throw fail(
             "AUTH_FORBIDDEN",
@@ -1076,7 +1200,7 @@ export class Project {
         !hasUnsupportedCallbackState(url) &&
         (isDeviceRoute(request) || isDeviceCallback(request))
       ) {
-        const v3 = this.#testV3 && this.#hasV3Root();
+        const v3 = this.#selection.selected && this.#hasV3Root();
         if (!v3 && !(await this.#isProvisioned()))
           throw fail(
             "AUTH_FORBIDDEN",
@@ -1245,17 +1369,25 @@ export class Project {
         }
       }
       if (request.method === "GET" && route === "status") {
-        const v3 = this.#testV3
-          ? v3Status(
-              writableStore(this.#storage),
-              () => this.#seal(),
-              () => {
-                const db = writableStore(this.#storage);
-                this.#image(db, this.#seal());
-              },
-            )
-          : undefined;
-        if (v3 !== undefined) return Response.json({ ok: true, value: v3 });
+        const v3 = v3Status(
+          writableStore(this.#storage),
+          () => this.#seal(),
+          () => {
+            const db = writableStore(this.#storage);
+            this.#image(db, this.#seal());
+          },
+        );
+        if (v3 !== undefined)
+          return Response.json({
+            ok: true,
+            value: {
+              ...v3,
+              selected: this.#selection.selected,
+              ...(this.#selection.reason === undefined
+                ? {}
+                : { selectionReason: this.#selection.reason }),
+            },
+          });
         try {
           const initialized = await this.#isProvisioned();
           const db = initialized
@@ -1290,7 +1422,7 @@ export class Project {
           "UNKNOWN_COMMAND",
           `No route for ${request.method} /${route}`,
         );
-      if (this.#testV3 && this.#hasV3Root()) {
+      if (this.#selection.selected && this.#hasV3Root()) {
         if (
           request.headers.has("X-Forge-Owner") ||
           request.headers.has("X-Forge-Owner-Expires") ||
@@ -1471,6 +1603,7 @@ export class Project {
       const route = stateRoute(request);
       if (route === undefined || request.method !== "POST")
         throw fail("UNKNOWN_COMMAND", "No such state route");
+      this.#requireV2();
       if (
         route.project !== this.#env.FORGE_CLOUD_PROJECT ||
         request.headers.has("X-Forge-Owner") ||
@@ -1611,7 +1744,7 @@ export class Project {
       if (!wellFormed(presented))
         throw fail("AUTH_FORBIDDEN", "Commands need a device token");
       const parts = await tokenParts(presented);
-      if (this.#testV3 && this.#hasV3Root()) {
+      if (this.#selection.selected && this.#hasV3Root()) {
         const seal = this.#seal();
         const db = writableStore(this.#storage);
         authorizeV3Token(db, seal, parts, Date.now());

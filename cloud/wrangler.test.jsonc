@@ -31,6 +31,7 @@
     "CLERK_REDIRECT_URI": "http://127.0.0.1:8787/callback",
     "FORGE_API_RESOURCE": "http://127.0.0.1:8787",
     "OAUTH_TIMEOUT_MS": "5000",
+    "FORGE_V3_PROJECTS": "ci-v3-selected",
   },
   "dev": { "ip": "127.0.0.1", "port": 8787 },
   "send_metrics": false,
