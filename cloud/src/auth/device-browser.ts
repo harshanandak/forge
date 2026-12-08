@@ -95,7 +95,10 @@ export const hasUnsupportedCallbackState = (url: URL): boolean =>
   url.searchParams
     .getAll("state")
     .some(
-      (state) => state.includes(".") && !state.startsWith(DEVICE_STATE_PREFIX),
+      (state) =>
+        state.includes(".") &&
+        !state.startsWith(DEVICE_STATE_PREFIX) &&
+        !state.startsWith("forge-invite."),
     );
 
 const SHELL_POLICY = pageHeaders("no-store")["Content-Security-Policy"];
@@ -165,7 +168,7 @@ const RESULTS: Readonly<
     next: "Start a new login in your terminal.",
   },
 };
-const DEVICE_POLICY = SHELL_POLICY.split("; ")
+export const DEVICE_POLICY = SHELL_POLICY.split("; ")
   .filter((directive) => !directive.startsWith("form-action"))
   .join("; ");
 function devicePage(
