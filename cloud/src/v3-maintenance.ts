@@ -25,6 +25,7 @@ export async function guardedCheckpoint<T>(
   storage: DurableStorage,
   run: () => Promise<T>,
 ): Promise<T> {
+  if (activeCheckpoints.has(storage)) return await run();
   activeCheckpoints.add(storage);
   try {
     return await run();

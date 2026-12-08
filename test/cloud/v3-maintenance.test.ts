@@ -277,6 +277,51 @@ test(
 );
 
 test(
+  "a second route checkpoint during a running one leaves the guard to its caller",
+  async () => {
+    const f = guardFixture(env);
+    try {
+      setSystemTime(T0);
+      await provision(f);
+      const alarm = controlAlarm(f);
+      await appendRows(f, 300, 1);
+      let calls = 0;
+      let entered = () => {};
+      let release = () => {};
+      const reached = new Promise<void>((resolve) => {
+        entered = resolve;
+      });
+      f.storage.sync = () => {
+        calls += 1;
+        if (calls > 1) return Promise.resolve();
+        return new Promise<void>((resolve) => {
+          release = resolve;
+          entered();
+        });
+      };
+      const pending = f.send(checkpointRoute, {});
+      await reached;
+      const covered = root(f).coveredHead;
+      const overlapping = await f.send(checkpointRoute, {});
+      expect(overlapping.status).toBe(503);
+      alarm.fire();
+      await f.alarm();
+      expect(root(f).coveredHead).toBe(covered);
+      expect(alarm.get()).toBe(T0 + V3_ARM_FLOOR_MS);
+      expect(stateOf(f)).toBeUndefined();
+      expect(telemetry(logLines.at(-1)!).duties).toEqual({
+        checkpoint: { ran: false },
+      });
+      release();
+      expect((await pending).status).toBe(200);
+    } finally {
+      f.db.close();
+    }
+  },
+  timeout,
+);
+
+test(
   "a failing checkpoint backs off 30 s then 60 s across a restart and is capped at one hour",
   async () => {
     const f = guardFixture(env);
@@ -392,6 +437,84 @@ test(
       expect(claim.status).toBe(200);
       expect(f.alarms).toEqual([T0 + V3_ARM_FLOOR_MS]);
       expect(alarm.get()).toBe(T0 + V3_ARM_FLOOR_MS);
+      setSystemTime(T0);
+      alarm.fire();
+      f.restart();
+      const rearmed = await f.send(
+        `${probe}/claim`,
+        {
+          subject: "work-rearmed",
+          requestId: "claim-rearmed",
+          ttlMs: HOUR,
+          holder: { actor, session },
+        },
+        {
+          "X-Forge-Owner": "owner-a",
+          "X-Forge-Owner-Expires": String(T0 + 4 * HOUR),
+        },
+      );
+      expect(rearmed.status).toBe(200);
+      expect(alarm.get()).toBe(T0 + V3_ARM_FLOOR_MS);
+      const issued = await f.send("devices", {
+        device: "laptop",
+        session: "fixture",
+        ttlMs: HOUR,
+      });
+      expect(issued.status).toBe(200);
+      const token = (issued.body as { value: { token: string } }).value.token;
+      alarm.fire();
+      f.restart();
+      const typed = await f.send(
+        "claim",
+        {
+          subject: "work-typed",
+          requestId: "claim-typed",
+          ttlMs: 60_000,
+          holder: { actor, session: { id: "fixture", device: "laptop" } },
+        },
+        { authorization: `Bearer ${token}` },
+      );
+      expect(typed.status).toBe(200);
+      expect(alarm.get()).toBe(T0 + V3_ARM_FLOOR_MS);
+    } finally {
+      f.db.close();
+    }
+  },
+  timeout,
+);
+
+test(
+  "a refused typed command past the threshold arms the alarm from its appended outcome",
+  async () => {
+    const f = guardFixture(env);
+    try {
+      setSystemTime(T0);
+      await provision(f);
+      const alarm = controlAlarm(f);
+      await appendRows(f, 300, 1);
+      expect(alarm.get()).toBe(T0 + V3_ARM_FLOOR_MS);
+      alarm.fire();
+      f.restart();
+      const refused = await f.send(
+        `${probe}/command`,
+        {
+          op: "issue.update",
+          requestId: "refused-command",
+          input: { id: "forge-9", expectRevision: 1, title: "After" },
+          context: { actor, session, leaseGeneration: 1 },
+        },
+        {
+          "X-Forge-Owner": "owner-a",
+          "X-Forge-Owner-Expires": String(T0 + 4 * HOUR),
+        },
+      );
+      expect(refused.status).toBe(404);
+      expect((refused.body as { error?: { code?: string } }).error?.code).toBe(
+        "NOT_FOUND",
+      );
+      expect(tailRows(f)).toBe(301);
+      expect(alarm.get()).toBe(T0 + V3_ARM_FLOOR_MS);
+      expect(stateOf(f)).toBeUndefined();
     } finally {
       f.db.close();
     }

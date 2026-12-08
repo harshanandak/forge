@@ -755,17 +755,19 @@ export class Project {
               tokenLive(expiresAt, now);
               const image = this.#image(db, seal);
               const head = image.head;
-              const reply = commandV3(db, seal, image, body, {
-                project: url.pathname.split("/")[2]!,
-                device: owner,
-                principal: ["owner", owner, owner],
-                prefix: (this.#env as { FORGE_CLOUD_ID_PREFIX?: string })
-                  .FORGE_CLOUD_ID_PREFIX!,
-                expiresAt,
-                now,
-              });
-              if (image.head !== head) await this.#armV3WriteMaintenance();
-              return reply;
+              try {
+                return commandV3(db, seal, image, body, {
+                  project: url.pathname.split("/")[2]!,
+                  device: owner,
+                  principal: ["owner", owner, owner],
+                  prefix: (this.#env as { FORGE_CLOUD_ID_PREFIX?: string })
+                    .FORGE_CLOUD_ID_PREFIX!,
+                  expiresAt,
+                  now,
+                });
+              } finally {
+                if (image.head !== head) await this.#armV3WriteMaintenance();
+              }
             }
             const command = Project.admitLeaseRequest(
               probe[1] as "claim" | "renew" | "release",
@@ -777,9 +779,13 @@ export class Project {
               now,
             );
             const image = this.#image(db, seal);
-            const value = leaseV3(db, seal, image, command, expiresAt, now);
-            if (image.staged.length > 0) await this.#armV3WriteMaintenance();
-            return Response.json({ ok: true, value });
+            const head = image.head;
+            try {
+              const value = leaseV3(db, seal, image, command, expiresAt, now);
+              return Response.json({ ok: true, value });
+            } finally {
+              if (image.head !== head) await this.#armV3WriteMaintenance();
+            }
           }
           const input = object(body);
           if (probe[1]) {
@@ -908,27 +914,32 @@ export class Project {
               "INPUT_INVALID",
               "approver must be 64 lowercase hex characters",
             );
-          const value =
-            typeof presented === "string"
-              ? {
-                  revoked: revokeV3TokensByApprover(
+          const head = image().head;
+          try {
+            const value =
+              typeof presented === "string"
+                ? {
+                    revoked: revokeV3TokensByApprover(
+                      db,
+                      seal,
+                      presented,
+                      Date.now(),
+                      image,
+                      gone,
+                    ),
+                  }
+                : revokeV3Token(
                     db,
                     seal,
-                    presented,
+                    text(input, "id"),
                     Date.now(),
                     image,
                     gone,
-                  ),
-                }
-              : revokeV3Token(
-                  db,
-                  seal,
-                  text(input, "id"),
-                  Date.now(),
-                  image,
-                  gone,
-                );
-          return Response.json({ ok: true, value });
+                  );
+            return Response.json({ ok: true, value });
+          } finally {
+            if (image().head !== head) await this.#armV3WriteMaintenance();
+          }
         }
         const value = await issueV3Token(
           db,
@@ -1274,16 +1285,20 @@ export class Project {
           nowV3,
         );
         const imageV3 = this.#image(dbV3, sealV3);
-        const valueV3 = leaseV3(
-          dbV3,
-          sealV3,
-          imageV3,
-          leaseCommand,
-          tokenV3.expiresAt,
-          nowV3,
-        );
-        if (imageV3.staged.length > 0) await this.#armV3WriteMaintenance();
-        return Response.json({ ok: true, value: valueV3 });
+        const headV3 = imageV3.head;
+        try {
+          const valueV3 = leaseV3(
+            dbV3,
+            sealV3,
+            imageV3,
+            leaseCommand,
+            tokenV3.expiresAt,
+            nowV3,
+          );
+          return Response.json({ ok: true, value: valueV3 });
+        } finally {
+          if (imageV3.head !== headV3) await this.#armV3WriteMaintenance();
+        }
       }
       // The device is checked before the body is read, and again right before the write: nothing
       // awaits between that second check and the write, so a revoke cannot land between them.
@@ -1553,18 +1568,20 @@ export class Project {
         this.#presence.touch(token.device, token.session, now);
         const image = this.#image(db, seal);
         const head = image.head;
-        const reply = commandV3(db, seal, image, body, {
-          project: commandProject(request)!,
-          device: token.device,
-          session: token.session,
-          principal: ["token", token.id, token.device],
-          prefix: (this.#env as { FORGE_CLOUD_ID_PREFIX?: string })
-            .FORGE_CLOUD_ID_PREFIX!,
-          expiresAt: token.expiresAt,
-          now,
-        });
-        if (image.head !== head) await this.#armV3WriteMaintenance();
-        return reply;
+        try {
+          return commandV3(db, seal, image, body, {
+            project: commandProject(request)!,
+            device: token.device,
+            session: token.session,
+            principal: ["token", token.id, token.device],
+            prefix: (this.#env as { FORGE_CLOUD_ID_PREFIX?: string })
+              .FORGE_CLOUD_ID_PREFIX!,
+            expiresAt: token.expiresAt,
+            now,
+          });
+        } finally {
+          if (image.head !== head) await this.#armV3WriteMaintenance();
+        }
       }
       if (!(await this.#isProvisioned()))
         throw fail("AUTH_INVALID", "Token is not valid");
