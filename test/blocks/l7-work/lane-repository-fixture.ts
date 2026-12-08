@@ -2,7 +2,6 @@ import { expect } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
   chmodSync,
-  cpSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -13,6 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { copySeededRoot } from "../../seed-copy.ts";
 import { acceptanceTable } from "./lane-brief-fixture.ts";
 
 type LaneReply = {
@@ -28,33 +28,6 @@ const { createProcessPort, processStartTime, proveAdvisoryGit } = (await import(
   built("adapters/process/index")
 )) as typeof import("../../../src/adapters/process/index.ts");
 export { processStartTime };
-
-const compatGitDir = (() => {
-  if (process.platform !== "linux") return undefined;
-  try {
-    const probe = spawnSync("/usr/bin/git", ["--no-lazy-fetch", "--version"], {
-      encoding: "utf8",
-      windowsHide: true,
-      timeout: 10000,
-    });
-    if (probe.status === 0) return undefined;
-  } catch {
-    return undefined;
-  }
-  const homeBase = process.env.HOME ?? process.env.USERPROFILE ?? tmpdir();
-  const dir = join(homeBase, ".cache", "forge-git-compat");
-  mkdirSync(dir, { recursive: true });
-  const wrapper = join(dir, "git");
-  writeFileSync(
-    wrapper,
-    '#!/usr/bin/python3\nimport sys, os\nargs = [a for a in sys.argv[1:] if a != "--no-lazy-fetch"]\nos.execv("/usr/bin/git", ["/usr/bin/git"] + args)\n',
-  );
-  chmodSync(wrapper, 0o755);
-  const current = process.env.PATH ?? process.env.Path ?? "";
-  process.env.PATH = dir + delimiter + current;
-  return dir;
-})();
-void compatGitDir;
 
 export async function advisoryGitAvailable(
   repo: string,
@@ -292,35 +265,25 @@ export async function laneCommands(
 }
 
 type Commands = Awaited<ReturnType<typeof laneCommands>>;
-const advisoryTemplates = new Map<string, string>();
-function advisoryTemplate(brief: string, configure: string) {
-  const key = brief + "\0" + configure;
-  const cached = advisoryTemplates.get(key);
-  if (cached) return cached;
-  const templateRoot = realpathSync(
-    mkdtempSync(join(tmpdir(), "forge-advisory-template-")),
-  );
-  const { repo } = laneRepository(templateRoot, brief);
+
+function buildAdvisoryRoot(root: string, brief: string, configure: string) {
+  const { repo } = laneRepository(root, brief);
   const path = join(repo, ".forge/config.yaml");
   if (configure) writeFileSync(path, readFileSync(path, "utf8") + configure);
   laneGit(["add", ".forge/config.yaml"], repo);
   laneGit(["commit", "-m", "advisory policy"], repo);
   laneGit(["push", "origin", "main"], repo);
-  advisoryTemplates.set(key, templateRoot);
-  return templateRoot;
 }
-export async function advisoryProject(
-  brief: string,
+
+async function withAdvisoryRoot(
+  prepare: (root: string) => void | Promise<void>,
   use: (commands: Commands, repo: string, root: string) => Promise<void>,
-  configure = "",
 ) {
-  const templateRoot = advisoryTemplate(brief, configure);
   const root = realpathSync(mkdtempSync(join(tmpdir(), "forge-advisory-")));
   let commands: Commands | undefined;
   try {
-    cpSync(templateRoot, root, { recursive: true });
+    await prepare(root);
     const repo = join(root, "project");
-    laneGit(["remote", "set-url", "origin", join(root, "origin.git")], repo);
     commands = await laneCommands(root, repo);
     await use(commands, repo, root);
   } finally {
@@ -330,4 +293,86 @@ export async function advisoryProject(
       rmSync(root, { recursive: true, force: true });
     }
   }
+}
+
+export function advisoryProject(
+  brief: string,
+  use: (commands: Commands, repo: string, root: string) => Promise<void>,
+  configure = "",
+) {
+  return withAdvisoryRoot(
+    (root) => buildAdvisoryRoot(root, brief, configure),
+    use,
+  );
+}
+
+export function laneTemplate(build: (root: string) => void | Promise<void>) {
+  let ready: Promise<string> | undefined;
+  function create(): Promise<string> {
+    const root = realpathSync(
+      mkdtempSync(join(tmpdir(), "forge-lane-template-")),
+    );
+    return Promise.resolve()
+      .then(() => build(root))
+      .then(
+        () => root,
+        (error: unknown) => {
+          rmSync(root, { recursive: true, force: true });
+          throw new Error("Lane template setup failed", { cause: error });
+        },
+      );
+  }
+  return {
+    setup(): Promise<string> {
+      if (ready === undefined) {
+        const creating = create();
+        ready = creating;
+        void creating.catch(() => {
+          if (ready === creating) ready = undefined;
+        });
+      }
+      return ready;
+    },
+    async teardown() {
+      const pending = ready;
+      ready = undefined;
+      const root = await pending?.catch(() => undefined);
+      if (root !== undefined) rmSync(root, { recursive: true, force: true });
+    },
+  };
+}
+
+export function copyLaneTemplate(templateRoot: string, root: string) {
+  copySeededRoot(templateRoot, root);
+  laneGit(
+    ["remote", "set-url", "origin", join(root, "origin.git")],
+    join(root, "project"),
+  );
+}
+
+export function advisoryProjects(brief: string) {
+  const templates = new Map<string, ReturnType<typeof laneTemplate>>();
+  const template = (configure: string) => {
+    let found = templates.get(configure);
+    if (found === undefined) {
+      found = laneTemplate((root) => buildAdvisoryRoot(root, brief, configure));
+      templates.set(configure, found);
+    }
+    return found;
+  };
+  return {
+    setup: () => template("").setup(),
+    async teardown() {
+      const all = [...templates.values()];
+      templates.clear();
+      await Promise.all(all.map((entry) => entry.teardown()));
+    },
+    project: (
+      use: (commands: Commands, repo: string, root: string) => Promise<void>,
+      configure = "",
+    ) =>
+      withAdvisoryRoot(async (root) => {
+        copyLaneTemplate(await template(configure).setup(), root);
+      }, use),
+  };
 }

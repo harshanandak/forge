@@ -7,7 +7,6 @@ import {
   test,
 } from "bun:test";
 import {
-  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -17,11 +16,14 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import {
+  copyLaneTemplate,
+  laneCli,
   laneCommands,
   laneGit,
   laneRepository,
+  laneTemplate,
   landFixtureMerge,
   pullFiles,
 } from "./lane-repository-fixture.ts";
@@ -33,31 +35,47 @@ type Lane = {
   worktree: string;
 };
 const brief = ".worktrees/briefs/attempt.md";
-const attemptTemplateOptions = {
-  ignore: ".forge/\n.worktrees/\nprivate/\n",
-  base: "main",
-  checkExit: 0,
-};
-let template: string;
-let templateHead: string;
-let root: string, repo: string, id: string, head: string;
+const template = laneTemplate((root) => {
+  laneRepository(root, brief, {
+    ignore: ".forge/\n.worktrees/\nprivate/\n",
+    base: "main",
+    checkExit: 0,
+  });
+});
+let root: string, repo: string, id: string, head: string, baseHead: string;
 let merge: string | undefined;
-let commands: Awaited<ReturnType<typeof laneCommands>>;
+let commands: Awaited<ReturnType<typeof laneCommands>> | undefined;
 const git = (args: string[]) => laneGit(args, repo);
-async function call(op: string, input: object = {}, session = "coordinator") {
-  return commands.call(op, input, session);
-}
-async function good(op: string, input: object = {}, session = "coordinator") {
+function local(op: string, input: object = {}, session = "coordinator") {
+  if (commands === undefined) throw new Error("Lane commands are not open");
   return commands.good(op, input, session);
 }
+function call(op: string, input: object = {}, session = "coordinator") {
+  return laneCli(
+    root,
+    repo,
+    [...op.split("."), "--input", JSON.stringify(input)],
+    session,
+    {
+      PATH: join(root, "bin") + delimiter + process.env.PATH,
+      FORGE_DEVICE_ID: "lane-fixture",
+    },
+  );
+}
+function good(op: string, input: object = {}, session = "coordinator") {
+  const r = call(op, input, session);
+  expect(r.ok, JSON.stringify(r)).toBe(true);
+  expect(r.exit).toBe(0);
+  return r.result;
+}
 async function configure(patch: object[]) {
-  await good("config.apply", {
-    expectRevision: (await good("config.show")).revision,
+  await local("config.apply", {
+    expectRevision: (await local("config.show")).revision,
     patch,
   });
 }
-async function cap(max: number) {
-  await configure([
+function cap(max: number) {
+  return configure([
     { op: "set", path: "/blocks/work/config/lanes", value: { max } },
   ]);
 }
@@ -77,16 +95,16 @@ async function snapshot() {
       "--format=%(refname) %(objectname)",
       "refs/heads",
     ]),
-    issue: await good("issue.show", { id }),
+    issue: await local("issue.show", { id }),
   };
 }
 async function select() {
-  await good(
+  await local(
     "attempt.evidence",
     { id, attempt: attempt(2), sha: head },
     "builder-2",
   );
-  await good("attempt.select", {
+  await local("attempt.select", {
     id,
     attempt: attempt(2),
     reason: "Choose the second attempt",
@@ -108,7 +126,7 @@ function pull(n: number, merged: boolean) {
   );
 }
 async function receipt() {
-  return String((await good("check.run", { checks: ["acceptance"] })).id);
+  return String((await local("check.run", { checks: ["acceptance"] })).id);
 }
 const closeInput = (n: number, extra: object) => ({
   id,
@@ -116,12 +134,12 @@ const closeInput = (n: number, extra: object) => ({
   pr: n,
   ...extra,
 });
-async function close(n: number, extra: object) {
+function close(n: number, extra: object) {
   return call("lane.close", closeInput(n, extra));
 }
 async function refusedClose(n: number, extra: object, code: string) {
   const before = await snapshot();
-  const r = await close(n, extra);
+  const r = close(n, extra);
   expect(r.error?.code, JSON.stringify(r)).toBe(code);
   expect(r.exit).toBe(code === "INPUT_CONFLICT" ? 4 : 1);
   expect(await snapshot()).toEqual(before);
@@ -139,30 +157,27 @@ function removed(n: number) {
 }
 async function releaseAttempts() {
   for (const n of [1, 2])
-    await good("attempt.release", { id, attempt: attempt(n) }, `builder-${n}`);
+    await local("attempt.release", { id, attempt: attempt(n) }, `builder-${n}`);
 }
 async function newLane() {
-  const next = String((await good("issue.create", { title: "Next lane" })).id);
+  const next = String((await local("issue.create", { title: "Next lane" })).id);
   return { id: next, branch: `feat/${next}`, brief };
 }
 
-beforeAll(() => {
-  template = realpathSync(
-    mkdtempSync(join(tmpdir(), "forge-attempt-close-template-")),
+beforeAll(async () => {
+  baseHead = laneGit(
+    ["rev-parse", "HEAD"],
+    join(await template.setup(), "project"),
   );
-  laneRepository(template, brief, attemptTemplateOptions);
-  pullFiles(template);
-  templateHead = laneGit(["rev-parse", "HEAD"], join(template, "project"));
 }, 30000);
-afterAll(() => rmSync(template, { recursive: true, force: true }), 30000);
+afterAll(() => template.teardown(), 30000);
 beforeEach(async () => {
   root = realpathSync(mkdtempSync(join(tmpdir(), "forge-attempt-close-")));
-  cpSync(template, root, { recursive: true });
+  copyLaneTemplate(await template.setup(), root);
   repo = join(root, "project");
-  laneGit(["remote", "set-url", "origin", "../origin.git"], repo);
-  pullFiles(root);
-  head = templateHead;
+  head = baseHead;
   merge = undefined;
+  pullFiles(root);
   commands = await laneCommands(root, repo);
   id = String(
     (
@@ -187,6 +202,7 @@ afterEach(async () => {
   try {
     await commands?.dispose();
   } finally {
+    commands = undefined;
     rmSync(root, { recursive: true, force: true });
   }
 }, 30000);
@@ -194,12 +210,12 @@ afterEach(async () => {
 test("closing the selected merged attempt removes only its tree and keeps both branches", async () => {
   await select();
   pull(2, true);
-  const r = await close(2, { receipt: await receipt() });
+  const r = close(2, { receipt: await receipt() });
   expect(r.ok, JSON.stringify(r)).toBe(true);
   expect(r.exit).toBe(0);
   expect(r.result).toMatchObject({ removed: true, status: "closed" });
   removed(2);
-  expect((await good("issue.show", { id })).status).toBe("closed");
+  expect((await local("issue.show", { id })).status).toBe("closed");
   expect(existsSync(tree(1))).toBe(true);
   retained(1);
   expect(
@@ -213,33 +229,33 @@ for (const closed of [false, true]) {
   test(`dropping an unselected attempt preserves the ${closed ? "closed" : "open"} issue`, async () => {
     await select();
     if (closed)
-      await good("issue.close", { id, withoutReceipt: "Closed by hand" });
-    const before = await good("issue.show", { id });
+      await local("issue.close", { id, withoutReceipt: "Closed by hand" });
+    const before = await local("issue.show", { id });
     pull(1, false);
-    const r = await close(1, { dropped: "superseded" });
+    const r = close(1, { dropped: "superseded" });
     expect(r.ok, JSON.stringify(r)).toBe(true);
     expect(r.exit).toBe(0);
     removed(1);
-    expect(await good("issue.show", { id })).toEqual(before);
+    expect(await local("issue.show", { id })).toEqual(before);
     expect(existsSync(tree(2))).toBe(true);
     retained(2);
   }, 30000);
 }
 
 test("release removes a released attempt registry row after its tree was removed by hand", async () => {
-  await good("attempt.release", { id, attempt: attempt(1) }, "builder-1");
+  await local("attempt.release", { id, attempt: attempt(1) }, "builder-1");
   git(["worktree", "remove", tree(1)]);
-  const before = await good("issue.show", { id });
-  await good("lane.release", { id, attempt: attempt(1) });
+  const before = await local("issue.show", { id });
+  good("lane.release", { id, attempt: attempt(1) });
   removed(1);
-  expect(await good("issue.show", { id })).toEqual(before);
+  expect(await local("issue.show", { id })).toEqual(before);
   expect(existsSync(tree(2))).toBe(true);
   retained(2);
 }, 30000);
 
 test("release refuses a live attempt lease and keeps its work", async () => {
   const before = await snapshot();
-  const r = await call("lane.release", { id, attempt: attempt(1) });
+  const r = call("lane.release", { id, attempt: attempt(1) });
   expect(r.error?.code, JSON.stringify(r)).toBe("INPUT_CONFLICT");
   expect(r.exit).toBe(4);
   expect(await snapshot()).toEqual(before);
@@ -252,7 +268,7 @@ for (const op of ["lane.close", "lane.release"]) {
     if (op === "lane.release") await releaseAttempts();
     writeFileSync(join(tree(1), "tracked"), "keep this edit\n");
     const before = await snapshot();
-    const r = await call(op, {
+    const r = call(op, {
       id,
       attempt: attempt(1),
       ...(op === "lane.close" ? { pr: 1, dropped: "superseded" } : {}),
@@ -273,7 +289,7 @@ test("ignored attempt work requires explicit permission to discard", async () =>
   writeFileSync(join(tree(1), "private/kept"), "keep me\n");
   await refusedClose(1, { dropped: "superseded" }, "INPUT_CONFLICT");
   expect(readFileSync(join(tree(1), "private/kept"), "utf8")).toBe("keep me\n");
-  const r = await close(1, { dropped: "superseded", discardIgnored: true });
+  const r = close(1, { dropped: "superseded", discardIgnored: true });
   expect(r.ok, JSON.stringify(r)).toBe(true);
   expect(r.exit).toBe(0);
   removed(1);
@@ -344,39 +360,39 @@ test("two explicitly closed attempts free the cap alongside a live normal lane",
 
 test("released attempts with missing worktrees stop holding the cap and disappear from status", async () => {
   const live = await newLane();
-  await good("lane.start", live);
+  await local("lane.start", live);
   await releaseAttempts();
   for (const n of [1, 2]) git(["worktree", "remove", tree(n)]);
-  const status = await good("lane.status");
+  const status = good("lane.status");
   expect(status.hold ?? "").not.toContain("lane cap");
   expect(
     (status.lanes as { id: string; attempt?: string }[]).map((lane) => lane.id),
   ).toEqual([live.id]);
-  await good("lane.start", await newLane());
+  good("lane.start", await newLane());
   retained(1);
   retained(2);
 }, 30000);
 
 test("released attempts with existing worktrees continue holding the shared cap", async () => {
-  await good("lane.start", await newLane());
+  await local("lane.start", await newLane());
   await releaseAttempts();
   const before = await snapshot();
-  const r = await call("lane.start", await newLane());
+  const r = call("lane.start", await newLane());
   expect(r.error?.code, JSON.stringify(r)).toBe("LIMIT_REACHED");
   expect(r.exit).toBe(1);
-  expect((await good("lane.status")).hold).toContain("lane cap 3 reached");
+  expect(good("lane.status").hold).toContain("lane cap 3 reached");
   expect(registry()).toEqual(before.lanes);
   expect(existsSync(tree(1))).toBe(true);
   expect(existsSync(tree(2))).toBe(true);
 }, 30000);
 
 test("three live attempts or normal lanes still hold the shared cap", async () => {
-  await good("lane.start", await newLane());
+  await local("lane.start", await newLane());
   const before = await snapshot();
-  const r = await call("lane.start", await newLane());
+  const r = call("lane.start", await newLane());
   expect(r.error?.code, JSON.stringify(r)).toBe("LIMIT_REACHED");
   expect(r.exit).toBe(1);
-  expect((await good("lane.status")).hold).toContain("lane cap 3 reached");
+  expect(good("lane.status").hold).toContain("lane cap 3 reached");
   expect(registry()).toEqual(before.lanes);
 }, 30000);
 
@@ -393,11 +409,11 @@ test("a selected attempt cannot be discarded as an unselected PR", async () => {
 }, 30000);
 
 test("release removes a clean released attempt without closing its open issue", async () => {
-  await good("attempt.release", { id, attempt: attempt(1) }, "builder-1");
-  const before = await good("issue.show", { id });
-  await good("lane.release", { id, attempt: attempt(1) });
+  await local("attempt.release", { id, attempt: attempt(1) }, "builder-1");
+  const before = await local("issue.show", { id });
+  good("lane.release", { id, attempt: attempt(1) });
   removed(1);
-  expect(await good("issue.show", { id })).toEqual(before);
+  expect(await local("issue.show", { id })).toEqual(before);
   expect(existsSync(tree(2))).toBe(true);
   retained(2);
 }, 30000);
@@ -412,7 +428,7 @@ test("closing one attempt preserves the other attempt's pending close journal", 
     pr: 2,
   });
   writeFileSync(journal, content);
-  const r = await close(1, { dropped: "superseded" });
+  const r = close(1, { dropped: "superseded" });
   expect(r.ok, JSON.stringify(r)).toBe(true);
   expect(r.exit).toBe(0);
   removed(1);
@@ -427,8 +443,8 @@ test("an attempt cannot be dropped before the coordinator records a selection", 
 }, 30000);
 
 test("a released attempt with pruned registration and remaining files stays visible and registered", async () => {
-  await good("lane.start", await newLane());
-  await good("attempt.release", { id, attempt: attempt(1) }, "builder-1");
+  await local("lane.start", await newLane());
+  await local("attempt.release", { id, attempt: attempt(1) }, "builder-1");
   rmSync(join(tree(1), ".git"));
   git(["worktree", "prune", "--expire", "now"]);
   expect(
@@ -441,17 +457,15 @@ test("a released attempt with pruned registration and remaining files stays visi
     (lane) => lane.issue === id && lane.attempt === attempt(1),
   );
   if (!row) throw new Error("Fixture attempt lane is missing");
-  const status = await good("lane.status");
+  const status = good("lane.status");
   expect(status.hold).toContain("lane cap 3 reached");
   expect(status.lanes).toContainEqual(
     expect.objectContaining({ id, attempt: attempt(1) }),
   );
-  expect((await call("lane.start", await newLane())).error?.code).toBe(
-    "LIMIT_REACHED",
-  );
+  expect(call("lane.start", await newLane()).error?.code).toBe("LIMIT_REACHED");
   expect(registry()).toEqual(before);
   await cap(4);
-  await good("lane.start", await newLane());
+  good("lane.start", await newLane());
   expect(registry()).toContainEqual(row);
   expect(readFileSync(kept, "utf8")).toBe("preserve this work\n");
   retained(1);

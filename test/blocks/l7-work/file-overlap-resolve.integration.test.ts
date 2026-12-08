@@ -1,161 +1,31 @@
-import { expect, spyOn, test } from "bun:test";
-import { spawn } from "node:child_process";
-import {
-  existsSync,
-  mkdtempSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
-import { createMcpHandlers } from "../../../src/surface/mcp.ts";
 import { resolveFileOverlap } from "../../../src/blocks/work/file-overlap.ts";
 import schema from "../../../src/blocks/work/schemas/config.json" with { type: "json" };
 import { validateWithSchema } from "../../../src/contract/schema.ts";
-import type { ResultEnvelope } from "../../../src/generated/types.ts";
 import {
-  advisoryProject,
   advisoryGitAvailable,
-  laneBin,
+  advisoryProjects,
   laneCli,
-  laneCommands,
   laneGit,
-  laneRepository,
 } from "./lane-repository-fixture.ts";
+import {
+  brief,
+  expectUnprovedGit,
+  hasIncompleteMap,
+  laneInput,
+  mapWarnings,
+  observedCli,
+  planned,
+} from "./file-overlap-fixture.ts";
 
-const brief = ".worktrees/briefs/overlap.md";
-const sharedFile = "src/ui/ask.rs";
-const launch = (await import(
-  new URL("../../../dist/src/adapters/process/run.js", import.meta.url).href
-)) as typeof import("../../../src/adapters/process/run.ts");
-const runProcess = launch.runProcess;
-const advisoryGit = (args: readonly string[]) =>
-  args[0] === "--no-replace-objects" || args[0] === "ls-remote";
-const mapWarnings = (reply: object) =>
-  (reply as Pick<ResultEnvelope, "warnings">).warnings.filter(({ code }) =>
-    code.startsWith("WORK_FILE"),
-  );
-const expectUnprovedGit = (reply: object) =>
-  expect(mapWarnings(reply)).toEqual([
-    {
-      code: "WORK_FILE_MAP_INCOMPLETE",
-      message:
-        "File overlap map incomplete (advisory Git process cost unavailable). Some overlap may be missing.",
-    },
-  ]);
-
-const project = advisoryProject.bind(undefined, brief);
-const planned = { title: "Shared file", expectedFiles: [sharedFile] };
-const laneInput = (id: string) => ({ id, brief, branch: `feat/${id}` });
-const hasIncompleteMap = (reply: object) =>
-  mapWarnings(reply).some(({ code }) => code === "WORK_FILE_MAP_INCOMPLETE");
-
-function observedCli(
-  root: string,
-  repo: string,
-  args: string[],
-  {
-    failList = false,
-    snapshot,
-    now,
-    grantChange,
-  }: {
-    failList?: boolean;
-    snapshot?: { sha: string; config: string; ref?: string };
-    now?: number;
-    grantChange?: { id: string; regrant: boolean };
-  } = {},
-) {
-  const capture = join(root, "processes.log");
-  writeFileSync(capture, "");
-  const moduleUrl = (source: string) =>
-    `data:text/javascript,${encodeURIComponent(source)}`;
-  const built = (module: string) =>
-    new URL(`../../../dist/src/${module}.js`, import.meta.url).href;
-  const run = built("adapters/process/run");
-  const wrappedRun = moduleUrl(`
-    export * from ${JSON.stringify(run)};
-    import { runProcess as run } from ${JSON.stringify(run)};
-    import { appendFileSync } from "node:fs";
-    import { spawnSync } from "node:child_process";
-    export async function runProcess(executable, args, ...tail) {
-      appendFileSync(${JSON.stringify(capture)}, JSON.stringify(args) + "\\n");
-      const snapshot = ${JSON.stringify(snapshot)};
-      if (snapshot && args[0] === "--no-replace-objects") {
-        const op = args[2];
-        const stdout = op === "rev-parse" && args.at(-1) === (snapshot.ref ?? snapshot.sha) + "^{commit}"
-          ? snapshot.sha + "\\n"
-          : op === "ls-tree" && args.at(-1) === snapshot.sha
-            ? "tracked\\0"
-            : op === "cat-file" && args.at(-1) === snapshot.sha + ":.forge/config.yaml"
-              ? snapshot.config : undefined;
-        return { exitCode: stdout === undefined ? 1 : 0, stdout: stdout ?? "",
-          stderr: "", signal: null, timedOut: false, truncated: false, durationMs: 0 };
-      }
-      const result = await run(executable, args, ...tail);
-      const grantChange = ${JSON.stringify(grantChange)};
-      if (grantChange && args[0] === "fetch" && result.exitCode === 0) {
-        const invoke = (command, input) => {
-          const child = spawnSync(process.execPath, [
-            ${JSON.stringify(laneBin)}, "issue", command, "--input", JSON.stringify(input),
-          ], { encoding: "utf8", windowsHide: true, timeout: 10000 });
-          if (child.status !== 0 || !JSON.parse(child.stdout).ok)
-            throw new Error("Fixture grant change failed: " + child.stdout + child.stderr);
-        };
-        invoke("release", { id: grantChange.id });
-        if (grantChange.regrant) invoke("claim", { id: grantChange.id, ttlSeconds: 9 });
-      }
-      return result;
-    }
-  `);
-  const resolver = built("adapters/process/resolve");
-  const proof = moduleUrl(`
-    export * from ${JSON.stringify(resolver)};
-    export async function proveAdvisoryGit(executable) {
-      return { executable, unchanged: () => true };
-    }
-  `);
-  const hooks = moduleUrl(`
-    import { registerHooks } from "node:module";
-    if (${now !== undefined}) Date.now = () => ${now};
-    if (${snapshot !== undefined})
-      Object.defineProperty(performance, "now", { value: () => 0 });
-    if (${failList}) {
-      const { Runtime } = await import(${JSON.stringify(built("core/runtime/index"))});
-      const invoke = Runtime.prototype.invoke;
-      Runtime.prototype.invoke = function(request, ...rest) {
-        if (request.op === "issue.list") throw new Error("Fixture issue store read failed");
-        return invoke.call(this, request, ...rest);
-      };
-    }
-    registerHooks({ resolve(specifier, context, next) {
-      const found = next(specifier, context);
-      const wrapped = ${JSON.stringify(wrappedRun)};
-      const proof = ${JSON.stringify(proof)};
-      if (${snapshot !== undefined} && found.url === ${JSON.stringify(resolver)} && context.parentURL !== proof)
-        return { ...found, url: proof };
-      return found.url === ${JSON.stringify(run)} && context.parentURL !== wrapped
-        ? { ...found, url: wrapped } : found;
-    } });
-  `);
-  const reply = laneCli(
-    root,
-    repo,
-    args,
-    "coordinator",
-    { FORGE_DEVICE_ID: "lane-fixture" },
-    ["--import", hooks],
-  );
-  const calls = readFileSync(capture, "utf8")
-    .trim()
-    .split("\n")
-    .filter(Boolean)
-    .map((line) => JSON.parse(line) as string[]);
-  return { reply, calls };
-}
+const overlap = advisoryProjects(brief);
+const project = overlap.project;
+beforeAll(async () => {
+  await overlap.setup();
+}, 30000);
+afterAll(() => overlap.teardown(), 30000);
 
 test("a successful lane replay sees a claim made after its original start", async () => {
   await project(async ({ call, good }) => {
@@ -172,13 +42,16 @@ test("a successful lane replay sees a claim made after its original start", asyn
 }, 30_000);
 
 test("advisory authority reads stay in the invoking renamed work instance", async () => {
-  await project(async ({ good }, repo, root) => {
+  await project(async ({ call, good }, repo, root) => {
     const first = String((await good("labissue.create", planned)).id);
     const second = String((await good("labissue.create", planned)).id);
-    const claim = (id: string) =>
-      laneCli(root, repo, ["labissue", "claim", id], "coordinator");
-    expect(claim(first).ok).toBe(true);
-    const result = claim(second);
+    expect((await call("labissue.claim", { id: first })).ok).toBe(true);
+    const result = laneCli(
+      root,
+      repo,
+      ["labissue", "claim", second],
+      "coordinator",
+    );
     expect(result.ok).toBe(true);
     if (!(await advisoryGitAvailable(repo))) {
       expectUnprovedGit(result);
@@ -191,14 +64,17 @@ test("advisory authority reads stay in the invoking renamed work instance", asyn
 }, 30_000);
 
 test("a broken lane registry preserves claim overlap and reports incomplete evidence", async () => {
-  await project(async ({ good }, repo, root) => {
+  await project(async ({ call, good }, repo, root) => {
     const first = String((await good("issue.create", planned)).id);
     const second = String((await good("issue.create", planned)).id);
-    const claim = (id: string) =>
-      laneCli(root, repo, ["issue", "claim", id], "coordinator");
-    expect(claim(first).ok).toBe(true);
+    expect((await call("issue.claim", { id: first })).ok).toBe(true);
     writeFileSync(join(repo, ".git", "forge-lanes.json"), "{");
-    const result = claim(second);
+    const result = laneCli(
+      root,
+      repo,
+      ["issue", "claim", second],
+      "coordinator",
+    );
     expect(result.ok, JSON.stringify(result)).toBe(true);
     expect(hasIncompleteMap(result)).toBe(true);
     if (!(await advisoryGitAvailable(repo))) {
