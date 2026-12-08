@@ -13,7 +13,7 @@ afterEach(cleanTests);
 afterAll(cleanTemplates);
 
 test("ci-observe reconciles an INTERNAL response after reserve committed", async () => {
-  const f = setup();
+  const f = await setup();
   const out = await f.run("internal-reserve");
   refused(out, "reserve", "INTERNAL", "reconcile-pending");
   expect(out.data("committed")).toEqual([1]);
@@ -25,9 +25,9 @@ test("ci-observe reconciles an INTERNAL response after reserve committed", async
 });
 
 test("ci-observe settles a lease claimed by the same MCP session", async () => {
-  const f = setup();
+  const f = await setup();
   const { holder } = f.show().lease as LeaseRecord;
-  f.cli.forge(["issue", "release", f.context.issue]);
+  await f.arrange((good) => good("issue.release", { id: f.context.issue }));
   const { createAssembly, localContext } = await import("#built-assembly");
   const { dispatch } = await import("#built-dispatch");
   const assembly = await createAssembly({
@@ -66,17 +66,19 @@ test("ci-observe settles a lease claimed by the same MCP session", async () => {
 test.each(["same", "head", "kind", "generation"])(
   "ci-observe refuses pending evidence with %s binding",
   async (fault) => {
-    const f = setup();
-    f.seed(
+    const f = await setup();
+    await f.seed(
       fault === "kind" ? "gate" : "ci-observe",
       undefined,
       fault === "head" ? "a".repeat(40) : f.context.head,
     );
     const before = f.show().evidence;
     if (fault === "generation") {
-      const generation = f.generation();
-      f.cli.forge(["issue", "release", f.context.issue]);
-      f.cli.forge(["issue", "claim", f.context.issue]);
+      const generation = f.cli.generation;
+      await f.arrange(async (good) => {
+        await good("issue.release", { id: f.context.issue });
+        await good("issue.claim", { id: f.context.issue });
+      });
       expect(f.generation()).toBe(generation + 1);
     }
     const out = await f.run();
@@ -100,7 +102,7 @@ test.each([
 ])(
   "ci-observe withholds handback after %s",
   async (fault, stage, code, operations, revision) => {
-    const f = setup();
+    const f = await setup();
     const out = await f.run(fault);
     refused(out, stage, code, "reconcile-pending");
     expect(out.data("injected")).toEqual([fault.split("-").at(-1)]);
@@ -123,7 +125,7 @@ test.each([
 ])(
   "ci-observe preserves committed state on %s",
   async (fault, stage, revision) => {
-    const f = setup();
+    const f = await setup();
     const out = await f.run(fault);
     refused(out, stage, "EVIDENCE_UNCERTAIN", "reconcile-pending");
     expect(out.data("pr.state")).toHaveLength(revision - 1);
@@ -139,7 +141,7 @@ test.each([
 test.each(["close-null", "malformed", "result-head"])(
   "ci-observe leaves a pending record for %s observation",
   async (fault) => {
-    const f = setup();
+    const f = await setup();
     const out = await f.run(fault);
     refused(out, "observe", "OBSERVATION_INVALID", "reconcile-pending");
     expect(out.result.reservation).toBe(1);
@@ -155,8 +157,8 @@ test.each(["close-null", "malformed", "result-head"])(
 );
 
 test("ci-observe does not retry a lost CAS race on a positive revision", async () => {
-  const f = setup();
-  f.seed("ci-observe", "observed");
+  const f = await setup();
+  await f.seed("ci-observe", "observed");
   const out = await f.run("race");
   refused(out, "reserve", "REVISION_CONFLICT");
   expect(out.data("opponent")).toMatchObject([
