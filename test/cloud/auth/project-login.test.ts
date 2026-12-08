@@ -130,9 +130,9 @@ function fixture(
     claims: Partial<IdentityClaims> = {},
   ) {
     const c = {
-      issuer: vars.CLERK_ISSUER!,
-      subject: vars.FORGE_OWNER_SUBJECT!,
-      audience: vars.CLERK_CLIENT_ID!,
+      issuer: env.CLERK_ISSUER!,
+      subject: env.FORGE_OWNER_SUBJECT!,
+      audience: env.CLERK_CLIENT_ID!,
       expiresAt: t + 3_600_000,
       authenticatedAt: t - 1_000,
       ...claims,
@@ -267,6 +267,27 @@ test("an approved challenge yields one 30 day credential and never a second", as
     seed.token,
   ])
     expect(seen).not.toContain(secret);
+}, 30_000);
+
+test("a device-login token stores the exact approver digest", async () => {
+  const f = fixture({
+    ...vars,
+    CLERK_ISSUER: "https://x.clerk.accounts.dev",
+    FORGE_OWNER_SUBJECT: "user_abc",
+  });
+  await f.provision();
+  const { body } = await f.begin();
+  expect((await f.approve(body.user_code)).ok).toBe(true);
+  const done = await f.poll(body.device_code);
+  expect(done.body.ok).toBe(true);
+  const credential = credentialOf(done);
+  const row = f.rows(
+    `SELECT approver FROM domain_cloud_tokens WHERE id='${credential.id}'`,
+  )[0];
+  expect(row).toEqual({
+    approver:
+      "7e655a8c2d88d4f8191aa7b0a49418aacb045808421aff4e43960ca8b1103ef3",
+  });
 }, 30_000);
 
 test("an approval that is not the owner's mints nothing", async () => {
