@@ -524,3 +524,40 @@ test("a revoked member is re-admitted only by an invite minted after the revocat
     f.close();
   }
 }, 30_000);
+
+test("the admin member routes reach the directory without the Clerk configuration", async () => {
+  const { Project: Composed } =
+    await import("../../../cloud/src/adapters/workers-oauth/compose.ts");
+  const directoryObject = new Directory({
+    storage: browserStorage(new Database(":memory:")).storage,
+  });
+  const project = new Composed(
+    { storage: browserStorage(new Database(":memory:")).storage } as never,
+    {
+      FORGE_CLOUD_PROJECT: "p",
+      ADMIN_TOKEN,
+      DIRECTORY: {
+        idFromName: (name: string) => name,
+        get: () => directoryObject,
+      },
+    },
+  );
+  const reply = await project.fetch(new Request(`${ORIGIN}/p/p/members`));
+  expect([reply.status, await reply.json()]).toEqual([
+    200,
+    { ok: true, value: { members: [] } },
+  ]);
+}, 30_000);
+
+test("an unknown two-segment route answers the route 404 without the Clerk configuration", async () => {
+  const worker: Fetcher = createConfiguredWorker();
+  for (const path of ["/p/p/x/status", "/p/p/status/x"]) {
+    const response = await worker.fetch(
+      new Request(`${ORIGIN}${path}`, {
+        headers: { authorization: `Bearer ${ADMIN_TOKEN}` },
+      }),
+      { FORGE_CLOUD_PROJECT: "p", ADMIN_TOKEN } as never,
+    );
+    expect([path, response.status]).toEqual([path, 404]);
+  }
+}, 30_000);
