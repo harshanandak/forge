@@ -398,6 +398,12 @@ function requireSharingTerminal(): never {
   });
 }
 
+type ServiceScope = Parameters<NonNullable<RuntimeOptions["services"]>>[2];
+function requireProjectContext(context: BoundContext, message: string): void {
+  if (context.variant !== "project" && context.variant !== "leased")
+    refuse("CONTEXT_MISSING", message);
+}
+
 function checkCancellation(signal?: AbortSignal): void {
   if (signal?.aborted)
     throw new ForgeFailure({
@@ -2114,9 +2120,8 @@ async function assemble(
           if (configHandler) {
             if (!validateConfigValue(entry.declaration, "input", request.input))
               refuse("INPUT_INVALID", "Invalid config input");
-            if (request.op === "config.show") await trustState.open(false);
-            // laws.check reads which blocks are admitted, so it opens trust state the same way
-            if (request.op === "laws.check") await trustState.open(false);
+            if (request.op === "config.show" || request.op === "laws.check")
+              await trustState.open(false);
             checkCancellation(signal);
             const handled = configHandler(request.input);
             const deviceOnly = !call.inProject && !record(handled)?.configured;
@@ -2831,6 +2836,36 @@ async function assemble(
         let laneSnapshot: DefaultLaneSnapshot | undefined;
         let reportConfiguration:
           { host: object; cancellation: AbortController } | undefined;
+        const providedServices: ReadonlyArray<
+          readonly [string, (scope: ServiceScope) => unknown]
+        > = [
+          [
+            "forge.process@1.0.0",
+            (scope) => mergeOutcome.process(providers.process(scope)),
+          ],
+          [
+            "forge.device-files@1.0.0",
+            (scope) => {
+              if (!providers.deviceFiles)
+                refuse("PROVIDER_MISSING", "Private device files unavailable");
+              return providers.deviceFiles(scope);
+            },
+          ],
+          [
+            "forge.cloud-login@1.0.0",
+            (scope) => {
+              if (!providers.cloudLogin)
+                refuse("PROVIDER_MISSING", "Cloud login unavailable");
+              return providers.cloudLogin(scope);
+            },
+          ],
+          ["forge.environment@1.0.0", (scope) => providers.environment(scope)],
+          ["forge.crypto@1.0.0", (scope) => providers.crypto(scope)],
+          [
+            "forge.runner-output@1.0.0",
+            (scope) => providers.runnerOutput(scope),
+          ],
+        ];
         const runtime = runtimeFor(runtimeCatalog, {
           isolation: nodeRunIsolation,
           drainServicePreparation: true,
@@ -2904,52 +2939,11 @@ async function assemble(
                   };
                   continue;
                 }
-                if (
-                  interfaceSatisfies("forge.process@1.0.0", binding.interface)
-                ) {
-                  clients[binding.slot] = mergeOutcome.process(
-                    providers.process(scope),
-                  );
-                  continue;
-                }
-                if (
-                  interfaceSatisfies(
-                    "forge.device-files@1.0.0",
-                    binding.interface,
-                  )
-                ) {
-                  if (!providers.deviceFiles)
-                    refuse(
-                      "PROVIDER_MISSING",
-                      "Private device files unavailable",
-                    );
-                  clients[binding.slot] = providers.deviceFiles(scope);
-                  continue;
-                }
-                if (
-                  interfaceSatisfies(
-                    "forge.cloud-login@1.0.0",
-                    binding.interface,
-                  )
-                ) {
-                  if (!providers.cloudLogin)
-                    refuse("PROVIDER_MISSING", "Cloud login unavailable");
-                  clients[binding.slot] = providers.cloudLogin(scope);
-                  continue;
-                }
-                if (
-                  interfaceSatisfies(
-                    "forge.environment@1.0.0",
-                    binding.interface,
-                  )
-                ) {
-                  clients[binding.slot] = providers.environment(scope);
-                  continue;
-                }
-                if (
-                  interfaceSatisfies("forge.crypto@1.0.0", binding.interface)
-                ) {
-                  clients[binding.slot] = providers.crypto(scope);
+                const provided = providedServices.find(([id]) =>
+                  interfaceSatisfies(id, binding.interface),
+                );
+                if (provided) {
+                  clients[binding.slot] = provided[1](scope);
                   continue;
                 }
                 if (
@@ -2958,14 +2952,10 @@ async function assemble(
                     binding.interface,
                   )
                 ) {
-                  if (
-                    context.variant !== "project" &&
-                    context.variant !== "leased"
-                  )
-                    refuse(
-                      "CONTEXT_MISSING",
-                      "Store export requires project context",
-                    );
+                  requireProjectContext(
+                    context,
+                    "Store export requires project context",
+                  );
                   const lease = await projectState.acquire(false, scope.signal);
                   leases.push(lease);
                   clients[binding.slot] = (
@@ -2976,14 +2966,10 @@ async function assemble(
                 if (
                   interfaceSatisfies("forge.receipts@1.0.0", binding.interface)
                 ) {
-                  if (
-                    context.variant !== "project" &&
-                    context.variant !== "leased"
-                  )
-                    refuse(
-                      "CONTEXT_MISSING",
-                      "Receipts require project context",
-                    );
+                  requireProjectContext(
+                    context,
+                    "Receipts require project context",
+                  );
                   const configured = [...current.blocks.values()].some(
                     (block) => block.manifest.id === "forge/check",
                   );
@@ -2995,15 +2981,6 @@ async function assemble(
                         ? lease.value?.get("forge/check", key)
                         : undefined,
                   });
-                  continue;
-                }
-                if (
-                  interfaceSatisfies(
-                    "forge.runner-output@1.0.0",
-                    binding.interface,
-                  )
-                ) {
-                  clients[binding.slot] = providers.runnerOutput(scope);
                   continue;
                 }
                 if (
@@ -3028,14 +3005,10 @@ async function assemble(
                     );
                     continue;
                   }
-                  if (
-                    context.variant !== "project" &&
-                    context.variant !== "leased"
-                  )
-                    refuse(
-                      "CONTEXT_MISSING",
-                      "Clone files require project context",
-                    );
+                  requireProjectContext(
+                    context,
+                    "Clone files require project context",
+                  );
                   const lease = await providers.openFiles(scope);
                   leases.push(lease);
                   clients[binding.slot] = lease.value;
