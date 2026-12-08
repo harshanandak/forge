@@ -57,6 +57,7 @@ test("the selector matrix keeps fresh objects on v2, serves selected v3, and fai
   ).toMatchObject({ status: 200, body: { ok: true } });
 
   f.restart(false);
+  const armed = [...f.alarms];
   for (const [route, body] of [
     ["devices", { device: "tablet", ttlMs: 60_000 }],
     ["revoke", { id: "0".repeat(16) }],
@@ -97,7 +98,7 @@ test("the selector matrix keeps fresh objects on v2, serves selected v3, and fai
   const effects = f.observeEffects();
   await f.alarm();
   expect(effects()).toEqual(noWrites);
-  expect(f.alarms).toEqual([]);
+  expect(f.alarms).toEqual(armed);
 });
 
 test("a malformed selector behaves as empty and keeps its reason in status and refusals", async () => {

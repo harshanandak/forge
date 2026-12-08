@@ -163,6 +163,7 @@ import {
   checkpointDue,
   guardedCheckpoint,
   maintainV3,
+  retentionNextAt,
   V3_ARM_FLOOR_MS,
 } from "./v3-maintenance.ts";
 import { exportV3 } from "./v3-export.ts";
@@ -624,6 +625,20 @@ export class Project {
     }
   }
 
+  async #armV3Retention(): Promise<void> {
+    if (!this.#selection.selected || !this.#hasV3Root()) return;
+    try {
+      const next = retentionNextAt(
+        writableStore(this.#storage),
+        this.#seal(),
+        Date.now(),
+      );
+      if (next !== null) await this.#armV3Maintenance(next);
+    } catch {
+      return;
+    }
+  }
+
   async #checkpoint(): Promise<{ coveredHead: number; more: boolean }> {
     const db = writableStore(this.#storage);
     const seal = this.#seal();
@@ -757,6 +772,7 @@ export class Project {
         Date.now(),
         approver,
       );
+      await this.#armV3Retention();
       return {
         id: String(token.id),
         token: String(token.token),
@@ -772,6 +788,7 @@ export class Project {
             (goneDevice, goneSession) =>
               this.#presence.drop(goneDevice, goneSession),
           );
+          void this.#armV3Retention();
         },
       };
     };
@@ -1191,6 +1208,7 @@ export class Project {
                     image,
                     gone,
                   );
+            await this.#armV3Retention();
             return Response.json({ ok: true, value });
           } finally {
             if (opened !== undefined && opened.head !== openedHead)
@@ -1203,6 +1221,7 @@ export class Project {
           deviceFields(input),
           Date.now(),
         );
+        await this.#armV3Retention();
         return Response.json({ ok: true, value });
       }
       if (
@@ -1222,7 +1241,7 @@ export class Project {
       ) {
         const db = writableStore(this.#storage);
         const seal = this.#seal();
-        return await promoteRoute(
+        const response = await promoteRoute(
           db,
           seal,
           () => this.#image(db, seal),
@@ -1232,6 +1251,8 @@ export class Project {
           this.#browser,
           () => bounded(request, 2048),
         );
+        await this.#armV3Retention();
+        return response;
       }
       if (
         route === "upgrade" ||
@@ -1852,6 +1873,7 @@ export class Project {
       now,
       () => this.#image(db, seal),
     );
+    await this.#armV3Retention();
     return Response.json({ ok: true, value });
   }
 
