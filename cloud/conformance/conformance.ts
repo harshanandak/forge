@@ -2249,7 +2249,7 @@ if (phase === "journey-v3" || phase === "journey-v3-restart") {
         const reply = await journeyCall(callerA, {
           requestId: "journey-overflow-1",
           op: "issue.create",
-          input: { title: "Journey overflow", body: "x".repeat(300_000) },
+          input: { title: "Journey overflow", body: "€".repeat(65_536) },
           context: asProject(callerA),
         });
         typedFail(reply, 503, "STORAGE_LIMIT_EXCEEDED");
