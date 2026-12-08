@@ -344,9 +344,12 @@ test("the manifest binds the PR diff and synthetic merge diff to the tested comm
     let remaining =
       CHANGE_MANIFEST_MAX_BYTES - Buffer.byteLength(JSON.stringify(small));
     const marker = "test/cap-.test.ts";
-    for (let index = 0; ; index++) {
-      const path = `${prefix}/${index}.test.ts`;
-      if (remaining - sizeOfEntry(path) < sizeOfEntry(marker)) break;
+    const entryAt = (index: number) => `${prefix}/${index}.test.ts`;
+    while (
+      remaining - sizeOfEntry(entryAt(paths.length)) >=
+      sizeOfEntry(marker)
+    ) {
+      const path = entryAt(paths.length);
       paths.push(path);
       remaining -= sizeOfEntry(path);
     }
