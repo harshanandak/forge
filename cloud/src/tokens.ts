@@ -40,7 +40,10 @@ export async function sha256(value: string): Promise<string> {
   return hex(new Uint8Array(digest));
 }
 
-export function approverOf(identity: IdentityClaims): Promise<string> {
+export function approverOf(identity: {
+  readonly issuer: string;
+  readonly subject: string;
+}): Promise<string> {
   return sha256(JSON.stringify([identity.issuer, identity.subject]));
 }
 
