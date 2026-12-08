@@ -20,12 +20,14 @@ export interface ReplyCacheSession {
     op: string,
     inputKey: string,
     valid: (value: unknown) => boolean,
+    readAt: number,
   ): { result: unknown; fetchedAt: number } | undefined;
   store(
     op: string,
     inputKey: string,
     result: unknown,
     fetchedAt: number,
+    readAt: number,
     invalidations: number,
   ): void;
   invalidate(): void;
@@ -62,10 +64,10 @@ export async function replyCacheSession(
     }
   }
   return {
-    hit(op, inputKey, valid) {
+    hit(op, inputKey, valid, readAt) {
       if (cache === undefined) return undefined;
       try {
-        const entry = cache.read(op, inputKey);
+        const entry = cache.read(op, inputKey, readAt);
         if (entry === undefined) return undefined;
         const result: unknown = JSON.parse(entry.result);
         return valid(result)
@@ -76,11 +78,17 @@ export async function replyCacheSession(
         return undefined;
       }
     },
-    store(op, inputKey, result, fetchedAt, invalidations) {
+    store(op, inputKey, result, fetchedAt, readAt, invalidations) {
       if (cache === undefined) return;
       try {
-        if (cache.invalidations() !== invalidations) return;
-        cache.write(op, inputKey, JSON.stringify(result), fetchedAt);
+        cache.write(
+          op,
+          inputKey,
+          JSON.stringify(result),
+          fetchedAt,
+          readAt,
+          invalidations,
+        );
       } catch {
         unavailable();
       }

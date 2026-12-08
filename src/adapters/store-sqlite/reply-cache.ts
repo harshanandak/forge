@@ -1,6 +1,10 @@
-import { createHash } from "node:crypto";
+import { createHash, randomInt } from "node:crypto";
 import { dirname, join } from "node:path";
-import type { ReplyCache, ReplyCacheKey } from "../../ports/reply-cache.ts";
+import type {
+  ReplyCache,
+  ReplyCacheKey,
+  ReplyCacheRow,
+} from "../../ports/reply-cache.ts";
 import {
   ensurePrivateDirectory,
   removeDurable,
@@ -9,8 +13,10 @@ import {
 import { privateEntry } from "./private-files.ts";
 import { loadBinding } from "./index.ts";
 
-const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
+export const READ_THROTTLE_MS = 500;
 const BUSY_TIMEOUT_MS = 250;
+const COUNTER_SEED_MAX = 2 ** 31;
 const REBUILD_CODES: ReadonlySet<string> = new Set([
   "SQLITE_CORRUPT",
   "SQLITE_NOTADB",
@@ -27,7 +33,7 @@ export interface ReplyCacheSecurity {
 
 export function replyCachePath(home: string, key: ReplyCacheKey): string {
   const digest = createHash("sha256")
-    .update(`${key.origin}|${key.identity}|${key.project}`)
+    .update(`${SCHEMA_VERSION}|${key.origin}|${key.identity}|${key.project}`)
     .digest("hex")
     .slice(0, 32);
   return join(home, ".forge", "cache", "cloud", `${digest}.sqlite`);
@@ -69,8 +75,14 @@ function openWrapped(db: Binding): ReplyCache {
   const readStatement = db.prepare(
     "SELECT result, fetched_at FROM replies WHERE op = ? AND input = ?",
   );
+  const markReadStatement = db.prepare(
+    `UPDATE replies SET read_at = ? WHERE op = ? AND input = ? AND read_at < ? - ${READ_THROTTLE_MS}`,
+  );
   const writeStatement = db.prepare(
-    "INSERT OR REPLACE INTO replies (op, input, result, fetched_at) VALUES (?, ?, ?, ?)",
+    `INSERT INTO replies (op, input, result, fetched_at, read_at) SELECT ?, ?, ?, ?, ? WHERE (SELECT value FROM meta WHERE name = 'invalidations') = ? ON CONFLICT (op, input) DO UPDATE SET result = excluded.result, fetched_at = excluded.fetched_at, read_at = max(read_at, excluded.read_at)`,
+  );
+  const lastReadStatement = db.prepare(
+    "SELECT max(read_at) AS latest FROM replies",
   );
   const dropOperation = db.prepare("DELETE FROM replies WHERE op = ?");
   const bumpInvalidations = db.prepare(
@@ -79,12 +91,19 @@ function openWrapped(db: Binding): ReplyCache {
   const readInvalidations = db.prepare(
     "SELECT value FROM meta WHERE name = 'invalidations'",
   );
+  const markRead = (op: string, input: string, readAt: number): void => {
+    try {
+      markReadStatement.run(readAt, op, input, readAt);
+    } catch (error) {
+      void error;
+    }
+  };
   let closed = false;
   const open = () => {
     if (closed) throw new Error("Reply cache is closed");
   };
   return {
-    read(op, input) {
+    read(op, input, readAt) {
       open();
       const row = readStatement.get(op, input) as
         { result?: unknown; fetched_at?: unknown } | null | undefined;
@@ -93,11 +112,36 @@ function openWrapped(db: Binding): ReplyCache {
         throw new Error("Reply cache row is corrupt");
       const fetchedAt = Number(row.fetched_at);
       if (!Number.isFinite(fetchedAt) || fetchedAt < 0) return undefined;
+      markRead(op, input, readAt);
       return { result: row.result, fetchedAt };
     },
-    write(op, input, result, fetchedAt) {
+    write(op, input, result, fetchedAt, readAt, invalidations) {
       open();
-      writeStatement.run(op, input, result, fetchedAt);
+      writeStatement.run(op, input, result, fetchedAt, readAt, invalidations);
+    },
+    hot(since, limit, ops) {
+      open();
+      if (ops.length === 0 || limit <= 0) return [];
+      const marks = ops.map(() => "?").join(", ");
+      const hotStatement = db.prepare(
+        `SELECT op, input, result, fetched_at, read_at FROM replies WHERE read_at >= ? AND op IN (${marks}) ORDER BY read_at DESC LIMIT ?`,
+      );
+      try {
+        const rows = hotStatement.all(since, ...ops, limit) as readonly Record<
+          string,
+          unknown
+        >[];
+        return rows.map(hotRow);
+      } finally {
+        hotStatement.finalize?.();
+      }
+    },
+    lastRead() {
+      open();
+      const row = lastReadStatement.get() as
+        { latest?: unknown } | null | undefined;
+      const latest = Number(row?.latest);
+      return Number.isFinite(latest) && latest > 0 ? latest : 0;
     },
     invalidate(ops) {
       open();
@@ -140,7 +184,9 @@ function openWrapped(db: Binding): ReplyCache {
       closed = true;
       for (const statement of [
         readStatement,
+        markReadStatement,
         writeStatement,
+        lastReadStatement,
         dropOperation,
         bumpInvalidations,
         readInvalidations,
@@ -188,7 +234,7 @@ async function openOnce(
     const version = Number(scalar(db, "PRAGMA user_version"));
     if (version === 0) {
       db.exec(
-        "CREATE TABLE IF NOT EXISTS replies (op TEXT NOT NULL, input TEXT NOT NULL, result TEXT NOT NULL, fetched_at INTEGER NOT NULL, PRIMARY KEY (op, input))",
+        "CREATE TABLE IF NOT EXISTS replies (op TEXT NOT NULL, input TEXT NOT NULL, result TEXT NOT NULL, fetched_at INTEGER NOT NULL, read_at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (op, input))",
       );
       db.exec(
         "CREATE TABLE IF NOT EXISTS meta (name TEXT NOT NULL PRIMARY KEY, value INTEGER NOT NULL)",
@@ -196,10 +242,17 @@ async function openOnce(
       db.exec(`PRAGMA user_version=${SCHEMA_VERSION}`);
     } else if (version !== SCHEMA_VERSION)
       throw new RebuildRequired("Reply cache schema version mismatch");
-    db.exec(
-      "INSERT OR IGNORE INTO meta (name, value) VALUES ('invalidations', 0)",
+    const seedToken = db.prepare(
+      "INSERT OR IGNORE INTO meta (name, value) VALUES ('invalidations', ?)",
     );
-    const probe = db.prepare("SELECT result, fetched_at FROM replies LIMIT 0");
+    try {
+      seedToken.run(randomInt(1, COUNTER_SEED_MAX));
+    } finally {
+      seedToken.finalize?.();
+    }
+    const probe = db.prepare(
+      "SELECT result, fetched_at, read_at FROM replies LIMIT 0",
+    );
     probe.finalize?.();
     return openWrapped(db);
   } catch (error) {
@@ -227,6 +280,16 @@ export async function openReplyCache(
     dropFiles(path);
     return await openOnce(path, security);
   }
+}
+
+function hotRow(row: Record<string, unknown>): ReplyCacheRow {
+  return {
+    op: String(row.op),
+    input: String(row.input),
+    result: String(row.result),
+    fetchedAt: Number(row.fetched_at),
+    readAt: Number(row.read_at),
+  };
 }
 
 function rebuildable(error: unknown): boolean {
