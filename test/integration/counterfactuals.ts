@@ -50,7 +50,7 @@ export const firstSliceMutations: readonly FirstSliceMutation[] = [
   },
   {
     file: "src/assembly/index.js",
-    from: 'if (request.op === "config.show")',
+    from: 'if (request.op === "config.show" || request.op === "laws.check")',
     to: "if (false)",
     mode: "bootstrap",
     fixture: "review-two",

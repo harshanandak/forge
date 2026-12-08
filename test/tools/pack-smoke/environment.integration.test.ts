@@ -64,6 +64,56 @@ test("the absolute Bun runner starts with a Bun-free consumer environment", () =
   }
 }, 30000);
 
+test("every Bun launcher name hides its PATH directory from the consumer environment", () => {
+  const root = mkdtempSync(join(tmpdir(), "forge-bun-names-"));
+  try {
+    const launchers = [
+      "bun",
+      "bun.exe",
+      "bun.cmd",
+      "bunx",
+      "bunx.exe",
+      "bunx.cmd",
+    ];
+    const launcherDirectories = new Map<string, string>();
+    for (const [index, name] of launchers.entries()) {
+      const directory = join(root, `launcher-${index}`);
+      mkdirSync(directory);
+      const executable = join(directory, name);
+      writeFileSync(executable, "launcher");
+      chmodSync(executable, 0o755);
+      launcherDirectories.set(name, directory);
+    }
+    const clean = join(root, "clean");
+    mkdirSync(clean);
+    writeFileSync(join(clean, "unrelated"), "unrelated");
+    const key =
+      Object.keys(process.env).find((key) => key.toLowerCase() === "path") ??
+      "PATH";
+    const env = {
+      ...process.env,
+      [key]: [...launcherDirectories.values(), clean].join(delimiter),
+      BUN_INSTALL: root,
+    };
+    const node = Bun.which("node");
+    if (node === null)
+      throw new Error("Node is required for the consumer environment");
+    const filtered = environmentWithoutBun(node, env);
+    const entries = (filtered[key] ?? "").split(delimiter);
+    for (const [name, directory] of launcherDirectories) {
+      expect(
+        entries.includes(directory),
+        `${name} must hide its PATH directory`,
+      ).toBe(false);
+    }
+    expect(entries).toContain(clean);
+    expect(entries[0]).toBe(dirname(bunFreeNodeExecutable(node)));
+    expect(filtered.BUN_INSTALL).toBeUndefined();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 30000);
+
 test("the Bun-free Node executable lives outside the caller's root and is reused across calls", () => {
   const folder = mkdtempSync(join(tmpdir(), "forge-shared-node-env-"));
   try {

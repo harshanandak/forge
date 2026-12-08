@@ -21,7 +21,7 @@ import { laneCli, laneGit } from "../blocks/l7-work/lane-repository-fixture.ts";
 import * as fixture from "../blocks/work/lane-evidence-fixture.ts";
 import { laneEvidenceRefusalGroups } from "./lane-evidence-cases.ts";
 import {
-  cliFixture,
+  seededCliFixture,
   expectedContext,
   prepareLaneStepRepository,
 } from "./lane-step-fixture.ts";
@@ -82,7 +82,7 @@ function observe(target: string) {
 }
 
 async function setup(target: string) {
-  const cli = cliFixture(target, undefined, prepared);
+  const cli = await seededCliFixture(target, undefined, prepared);
   const { issue: id } = cli.request;
   const context = expectedContext({ ...cli.request, expectedHead: cli.head() });
   const request = { context, step: { kind: "verify-brief" } };

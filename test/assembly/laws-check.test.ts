@@ -14,7 +14,11 @@ setDefaultTimeout(30_000);
 const CODEX = "chatgpt-codex-connector[bot]";
 const GATE = "/blocks/check/config/gate";
 
-async function run(laws: unknown, checkBlock: Record<string, unknown> = {}) {
+async function run(
+  laws: unknown,
+  checkBlock: Record<string, unknown> = {},
+  prepareDeviceRoot?: (deviceRoot: string) => void,
+) {
   const root = mkdtempSync(join(tmpdir(), "forge-laws-check-"));
   mkdirSync(join(root, ".forge"));
   const text = JSON.stringify({
@@ -29,6 +33,8 @@ async function run(laws: unknown, checkBlock: Record<string, unknown> = {}) {
     laws,
   });
   writeFileSync(join(root, ".forge/config.yaml"), text);
+  const deviceRoot = join(root, "device");
+  prepareDeviceRoot?.(deviceRoot);
   // The source tree has no built entry.cjs, so without a built package the check block would be
   // unavailable; stub only that file, as the other assembly tests do. Everything else is real,
   // including the manifest's `enforces` and the block's config schema.
@@ -48,7 +54,7 @@ async function run(laws: unknown, checkBlock: Record<string, unknown> = {}) {
   });
   const assembly = await createAssembly({
     root,
-    deviceRoot: join(root, "device"),
+    deviceRoot,
     providers: { env: {} },
   });
   try {
@@ -130,4 +136,31 @@ test("laws check exits 2 when the check instance is disabled, though its values 
     },
   });
   expect(exitCode).toBe(2);
+});
+
+test("laws check refuses when trust state is unavailable, as config show does", async () => {
+  let storePath = "";
+  const { envelope, exitCode } = await run(
+    {
+      "codex-reviews": merge({
+        [`${GATE}/headReviewers`]: { contains: CODEX },
+      }),
+    },
+    {},
+    (deviceRoot) => {
+      storePath = join(deviceRoot, "trust.sqlite");
+      mkdirSync(storePath, { recursive: true });
+    },
+  );
+  expect(envelope, JSON.stringify(envelope)).toMatchObject({
+    ok: false,
+    error: { code: "UNAVAILABLE", retry: "never" },
+  });
+  if (envelope.ok) throw Error("Expected unavailable trust store");
+  expect(envelope.error.message).toContain(storePath);
+  expect(envelope.error.message).toContain(
+    "is a directory, expected the Forge store file; move or delete it",
+  );
+  expect(envelope).not.toHaveProperty("result");
+  expect(exitCode).toBe(1);
 });

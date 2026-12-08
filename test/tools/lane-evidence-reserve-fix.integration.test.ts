@@ -8,16 +8,15 @@ import {
 import type { Run } from "./lane-evidence-consumer-driver.ts";
 
 setDefaultTimeout(60_000);
-const { setup, setupSeeded, cleanTests, cleanTemplates } =
-  evidenceConsumerFixture();
+const { setup, cleanTests, cleanTemplates } = evidenceConsumerFixture();
 afterEach(cleanTests);
 afterAll(cleanTemplates);
 
-function setupFix(budgets?: object) {
-  return fixFixture(setup(budgets));
+async function setupFix(budgets?: object) {
+  return fixFixture(await setup(budgets));
 }
 
-function fixFixture(f: ReturnType<typeof setup>) {
+function fixFixture(f: Awaited<ReturnType<typeof setup>>) {
   const run = (fault = "", step: object = {}) =>
     f.run(fault, "pass", {
       context: f.context,
@@ -48,9 +47,7 @@ const fixRecord = (revision: number, reservation = 1) => ({
 
 test("reserve-fix settles two explicit rounds and charges each one once", async () => {
   const started = performance.now();
-  const f = fixFixture(
-    await setupSeeded({ calls: 2, ciFixRounds: 2, reviewRounds: 1 }),
-  );
+  const f = await setupFix({ calls: 2, ciFixRounds: 2, reviewRounds: 1 });
   const setupMs = performance.now() - started;
   const { issue: id, ...binding } = f.context;
   const { head } = binding;
@@ -102,7 +99,7 @@ test("reserve-fix settles two explicit rounds and charges each one once", async 
 
 const uncertainFix = "EVIDENCE_UNCERTAIN";
 test("reserve-fix withholds fix-reserved after a lost reserve and restarts cleanly", async () => {
-  const f = setupFix();
+  const f = await setupFix();
   const out = await f.run("lost-reserve");
   refused(out, "reserve", uncertainFix, "reconcile-pending");
   expect(out.data("injected")).toEqual(["lost-reserve"]);
