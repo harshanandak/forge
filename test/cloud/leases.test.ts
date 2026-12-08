@@ -225,7 +225,18 @@ function fixture(env?: unknown) {
     },
     // The object as an older deploy left it.
     cold: () => {
-      for (const sql of OLD_SCHEMA) db.run(sql);
+      for (const sql of OLD_SCHEMA) {
+        if (
+          sql.startsWith("ALTER TABLE domain_cloud_tokens") &&
+          !db
+            .query(
+              "SELECT name FROM sqlite_master WHERE name='domain_cloud_tokens'",
+            )
+            .get()
+        )
+          continue;
+        db.run(sql);
+      }
       project = new Project({ storage });
     },
     send,
@@ -236,6 +247,12 @@ function fixture(env?: unknown) {
     clock,
     row,
     rows,
+    setApprover: (device: Device, approver: string) => {
+      db.run("UPDATE domain_cloud_tokens SET approver=? WHERE id=?", [
+        approver,
+        device.id,
+      ]);
+    },
     revoke: (device: Device) => send("revoke", { id: device.id }),
     failMigration: (inject?: (id: string) => void) => {
       failMigration = inject;
@@ -388,6 +405,50 @@ test("public and admin reads never initialize a reopened Project", async () => {
         });
     }
   }
+}, 30_000);
+
+test("login refuses without setup until an upgrade adds the token approver column", async () => {
+  using f = fixture();
+  await f.issue();
+  f.db.run("ALTER TABLE domain_cloud_tokens DROP COLUMN approver");
+  f.db.run("DELETE FROM state_migrations WHERE id='014_cloud_token_approver'");
+  f.reopen();
+  const login = async (path: string, body: string) => {
+    f.calls.length = 0;
+    const project = new Project({ storage: f.storage }, PUBLIC_ENV);
+    const response = await project.fetch(
+      new Request(`https://fixture.example${path}`, { method: "POST", body }),
+    );
+    return [
+      response.status,
+      await response.json(),
+      setupCalls(f.calls),
+    ] as const;
+  };
+  const was = f.snapshot();
+  for (const [path, body] of [
+    ["/p/a/loginstart", '{"device":"laptop-1"}'],
+    ["/p/a/loginpoll", '{"device_code":"invalid"}'],
+  ] as const) {
+    const [status, reply, calls] = await login(path, body);
+    expect([status, calls]).toEqual([503, []]);
+    expect(reply).toEqual({
+      ok: false,
+      error: {
+        code: "UNAVAILABLE",
+        message: "Device login temporarily unavailable. Start a new login.",
+        retry: "reconcile_first",
+      },
+    });
+  }
+  expect(f.snapshot()).toBe(was);
+  const auth = { authorization: "Bearer fixture-admin" };
+  expect(
+    (await f.raw("upgrade", undefined, auth, "configured")).body.value,
+  ).toMatchObject({ ready: false, pending: ["014_cloud_token_approver"] });
+  expect((await f.raw("upgrade", {}, auth, "configured")).status).toBe(200);
+  const [status] = await login("/p/a/loginpoll", '{"device_code":"invalid"}');
+  expect(status).toBe(400);
 }, 30_000);
 
 test("invalid admin fields cannot initialize or provision storage", async () => {
@@ -697,6 +758,130 @@ for (const session of ["phone", null]) {
     });
   }, 30_000);
 }
+
+test("revoke by approver revokes only that person's tokens", async () => {
+  using f = fixture();
+  const approver = "a".repeat(64),
+    otherApprover = "b".repeat(64);
+  const first = await f.issue("phone"),
+    second = await f.issue("tablet"),
+    other = await f.issue("laptop");
+  await f.issue("legacy");
+  for (const device of [first, second]) f.setApprover(device, approver);
+  f.setApprover(other, otherApprover);
+  const reply = await f.send("revoke", { approver });
+  expect(reply.status).toBe(200);
+  const value = reply.body.value as {
+    revoked: { device: string }[];
+    released: string[];
+  };
+  expect(value.revoked.map((token) => token.device)).toEqual([
+    "phone",
+    "tablet",
+  ]);
+  expect(value.released).toEqual([]);
+  const rows: Record<string, Record<string, unknown>> = {};
+  for (const row of f.rows("domain_cloud_tokens"))
+    rows[String(row.device)] = row;
+  for (const device of ["phone", "tablet"])
+    expect(rows[device]).toMatchObject({ revoked_at: now });
+  for (const device of ["laptop", "legacy"])
+    expect(rows[device]).toMatchObject({ revoked_at: null });
+}, 30_000);
+
+test("revoke by approver releases leases only when no live token covers the device", async () => {
+  using f = fixture();
+  const approver = "a".repeat(64),
+    otherApprover = "b".repeat(64);
+  const phone = await f.issue("phone"),
+    tablet = await f.issue("tablet"),
+    other = await f.issue("laptop"),
+    covered = await f.issue("shared"),
+    covering = await f.issue("shared");
+  for (const device of [phone, tablet, covered])
+    f.setApprover(device, approver);
+  for (const device of [other, covering]) f.setApprover(device, otherApprover);
+  await f.claim("issue:approver-phone", phone);
+  await f.claim("issue:approver-tablet", tablet);
+  const beforeOther = await f.claim("issue:other", other);
+  const beforeCovered = await f.claim("issue:covered", covered);
+  const reply = await f.send("revoke", { approver });
+  expect(reply.status).toBe(200);
+  expect(reply.body.value).toMatchObject({
+    released: ["issue:approver-phone", "issue:approver-tablet"],
+  });
+  for (const subject of ["issue:approver-phone", "issue:approver-tablet"])
+    expect(await f.lookup(subject)).toMatchObject({
+      releasedAt: new Date(now).toISOString(),
+    });
+  expect(await f.lookup("issue:other")).toEqual(beforeOther);
+  expect(await f.lookup("issue:covered")).toEqual(beforeCovered);
+}, 30_000);
+
+test("revoke approver input conflicts and malformed digests are invalid", async () => {
+  using f = fixture();
+  const device = await f.issue();
+  const approver = "a".repeat(64);
+  const before = f.snapshot();
+  for (const input of [
+    { id: device.id, approver },
+    {},
+    { approver: "g".repeat(64) },
+    { approver: "A".repeat(64) },
+    { approver: "a".repeat(63) },
+    { approver: 5 },
+  ]) {
+    const reply = await f.send("revoke", input);
+    expect([reply.status, reply.body.error?.code]).toEqual([
+      400,
+      "INPUT_INVALID",
+    ]);
+  }
+  expect(f.snapshot()).toBe(before);
+}, 30_000);
+
+test("the approver migration upgrades an existing token table without losing rows", async () => {
+  using f = fixture();
+  await f.issue("phone");
+  await f.issue("laptop");
+  const before = f.rows("domain_cloud_tokens").map((row) => ({
+    id: row.id,
+    device: row.device,
+    session: row.session,
+  }));
+  f.db.run(
+    "CREATE TABLE domain_cloud_tokens_legacy (id TEXT PRIMARY KEY, hash TEXT NOT NULL, device TEXT NOT NULL, session TEXT, agent TEXT, harness TEXT, expires_at INTEGER NOT NULL, revoked_at INTEGER)",
+  );
+  f.db.run(
+    "INSERT INTO domain_cloud_tokens_legacy (id, hash, device, session, agent, harness, expires_at, revoked_at) SELECT id, hash, device, session, agent, harness, expires_at, revoked_at FROM domain_cloud_tokens",
+  );
+  f.db.run("DROP TABLE domain_cloud_tokens");
+  f.db.run(
+    "ALTER TABLE domain_cloud_tokens_legacy RENAME TO domain_cloud_tokens",
+  );
+  f.db.run("DELETE FROM state_migrations WHERE id='014_cloud_token_approver'");
+  f.reopen();
+  const probe = await f.issue("probe");
+  const columns = f.db
+    .query("PRAGMA table_info(domain_cloud_tokens)")
+    .all()
+    .map((row) => String((row as { name: string }).name));
+  expect(columns).toContain("approver");
+  const rows = f.rows("domain_cloud_tokens");
+  expect(
+    rows
+      .filter((row) => row.id !== probe.id)
+      .map((row) => ({
+        id: row.id,
+        device: row.device,
+        session: row.session,
+        approver: row.approver,
+      })),
+  ).toEqual(before.map((row) => ({ ...row, approver: null })));
+  expect(rows.find((row) => row.id === probe.id)).toMatchObject({
+    approver: null,
+  });
+}, 30_000);
 
 test("a release event failure rolls revocation and lease releases back together", async () => {
   using f = fixture();
@@ -1258,7 +1443,11 @@ test("configured admin preparation works without OAuth configuration", async () 
     const data = (await f.send("dump")).body.value;
     const preserved = () =>
       JSON.stringify([
-        f.rows("domain_cloud_tokens"),
+        f.rows("domain_cloud_tokens").map((row) => {
+          const copy = { ...row };
+          if (historical) delete copy.approver;
+          return copy;
+        }),
         f.rows("domain_cloud_export"),
       ]);
     const kept = preserved();

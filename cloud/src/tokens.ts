@@ -2,6 +2,7 @@
 // row, the secret is shown once and only its SHA-256 is stored. The hashes are compared in constant
 // time. Admin calls (issue, revoke) use a separate admin token held as a Worker secret.
 import { ForgeFailure } from "../../src/contract/failure.ts";
+import type { IdentityClaims } from "../../src/ports/identity.ts";
 import type { SqlDatabase, SqlRow } from "../../src/ports/store.ts";
 
 export const TOKENS = "domain_cloud_tokens";
@@ -11,9 +12,14 @@ export const TOKEN_MIGRATION = {
     `CREATE TABLE IF NOT EXISTS ${TOKENS} (id TEXT PRIMARY KEY, hash TEXT NOT NULL, device TEXT NOT NULL, session TEXT, agent TEXT, harness TEXT, expires_at INTEGER NOT NULL, revoked_at INTEGER)`,
   ],
 };
+export const TOKEN_APPROVER_MIGRATION = {
+  id: "014_cloud_token_approver",
+  statements: [`ALTER TABLE ${TOKENS} ADD COLUMN approver TEXT`],
+};
 
 /** The one token-by-id lookup. The read-only command view may run only this statement. */
 export const TOKEN_LOOKUP = `SELECT * FROM ${TOKENS} WHERE id=?`;
+export const TOKEN_APPROVER_PROBE = `SELECT name FROM pragma_table_info('${TOKENS}') WHERE name='approver'`;
 
 const TOKEN = /^fct_([0-9a-f]{16})\.([A-Za-z0-9_-]{43})$/;
 const NO_ROW_HASH = "0".repeat(64);
@@ -32,6 +38,10 @@ export async function sha256(value: string): Promise<string> {
     new TextEncoder().encode(value),
   );
   return hex(new Uint8Array(digest));
+}
+
+export function approverOf(identity: IdentityClaims): Promise<string> {
+  return sha256(JSON.stringify([identity.issuer, identity.subject]));
 }
 
 interface Subtle {
@@ -79,6 +89,7 @@ export interface DeviceInput {
   agent: string | null;
   harness: string | null;
   ttlMs: number;
+  approver?: string;
 }
 
 export function mint(): { id: string; secret: string } {
@@ -100,7 +111,7 @@ export async function issueToken(
   const expiresAt = now + input.ttlMs;
   const row: SqlRow = { ...input, expires_at: expiresAt };
   db.run(
-    `INSERT INTO ${TOKENS} (id, hash, device, session, agent, harness, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO ${TOKENS} (id, hash, device, session, agent, harness, expires_at, approver) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       id,
       await sha256(secret),
@@ -109,6 +120,7 @@ export async function issueToken(
       input.agent,
       input.harness,
       expiresAt,
+      input.approver ?? null,
     ],
   );
   return { id, token: `fct_${id}.${secret}`, ...holderOf(row) };
@@ -122,6 +134,22 @@ export function revokeToken(db: SqlDatabase, id: string, now: number) {
     [now, id],
   );
   return holderOf(row);
+}
+
+export function revokeTokensByApprover(
+  db: SqlDatabase,
+  approver: string,
+  now: number,
+) {
+  const rows = db.all(
+    `SELECT * FROM ${TOKENS} WHERE approver=? AND revoked_at IS NULL ORDER BY rowid`,
+    [approver],
+  );
+  db.run(
+    `UPDATE ${TOKENS} SET revoked_at=? WHERE approver=? AND revoked_at IS NULL`,
+    [now, approver],
+  );
+  return rows.map(holderOf);
 }
 
 /** First half of a device check: split the token and hash its secret. Reads no state. */

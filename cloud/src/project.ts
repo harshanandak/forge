@@ -120,8 +120,11 @@ import {
   authorizeToken,
   issueToken,
   revokeToken,
+  revokeTokensByApprover,
+  TOKEN_APPROVER_PROBE,
   TOKEN_LOOKUP,
   MAX_TTL_MS,
+  TOKEN_APPROVER_MIGRATION,
   TOKEN_MIGRATION,
   TOKENS,
   tokenParts,
@@ -195,6 +198,7 @@ export const domain = {
     REQUEST_AGE_DUMP_MIGRATION,
     ISSUE_INDEX_MIGRATION,
     CLEAR_LANE_BROWSER_MIGRATION,
+    TOKEN_APPROVER_MIGRATION,
   ],
   tables: [
     PRAGMA_TABLE,
@@ -483,6 +487,10 @@ export class Project {
     return this.#open();
   }
 
+  #hasTokenApprover(): boolean {
+    return this.#storage.sql.exec(TOKEN_APPROVER_PROBE).toArray().length === 1;
+  }
+
   async #isProvisioned(): Promise<boolean> {
     if (!this.#provisioned)
       this.#provisioned = (await this.#storage.get(PROVISIONED)) === true;
@@ -750,8 +758,11 @@ export class Project {
             "Login is not available for this project",
           );
         const input = object(await bounded(request));
+        const db = this.#public(LOGIN).db;
+        if (!this.#hasTokenApprover())
+          throw fail("UNAVAILABLE", "Project maintenance is required");
         return await loginRoute(
-          this.#public(LOGIN).db,
+          db,
           this.#env,
           route as "loginstart" | "loginpoll",
           input,
@@ -807,12 +818,65 @@ export class Project {
         const input = object(await bounded(request));
         if (!(await this.#isProvisioned()))
           throw fail("INPUT_INVALID", "No such device token");
-        const id = text(input, "id");
+        const hasId = input.id !== undefined,
+          hasApprover = input.approver !== undefined;
+        if (hasId === hasApprover)
+          throw fail(
+            "INPUT_INVALID",
+            "Exactly one of id or approver is required",
+          );
+        const presented = input.approver;
+        if (
+          hasApprover &&
+          (typeof presented !== "string" || !/^[0-9a-f]{64}$/.test(presented))
+        )
+          throw fail(
+            "INPUT_INVALID",
+            "approver must be 64 lowercase hex characters",
+          );
+        const id = hasId ? text(input, "id") : undefined;
         const { db, owner } = this.#openWrite(),
           now = Date.now();
         const value = db.transaction(() => {
-          const token = db.get(TOKEN_LOOKUP, [id]);
-          const result = revokeToken(db, id, now);
+          if (typeof presented === "string") {
+            const revoked = revokeTokensByApprover(db, presented, now);
+            const released: string[] = [];
+            for (const row of db.all(
+              "SELECT body FROM state_leases WHERE namespace=? ORDER BY subject",
+              [NAMESPACE],
+            )) {
+              const lease = JSON.parse(String(row.body)) as LeaseRecord;
+              const session = lease.holder.session;
+              const token = revoked.find(
+                (candidate) =>
+                  session.device === candidate.device &&
+                  (candidate.session === undefined ||
+                    session.id === candidate.session),
+              );
+              if (
+                token === undefined ||
+                lease.releasedAt !== undefined ||
+                Date.parse(lease.expiresAt) <= now
+              )
+                continue;
+              if (
+                db.get(
+                  `SELECT id FROM ${TOKENS} WHERE device=? AND (session IS NULL OR session=?) AND revoked_at IS NULL AND expires_at>?`,
+                  [String(token.device), session.id, now],
+                ) !== undefined
+              )
+                continue;
+              owner.release(NAMESPACE, {
+                subject: lease.subject,
+                holder: lease.holder,
+                generation: lease.generation,
+              });
+              released.push(lease.subject);
+            }
+            return { revoked, released };
+          }
+          const token = db.get(TOKEN_LOOKUP, [id!]);
+          const result = revokeToken(db, id!, now);
           if (token === undefined || token.revoked_at !== null) return result;
           const released: string[] = [];
           for (const row of db.all(
