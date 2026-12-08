@@ -566,9 +566,13 @@ test("an abort after the reply cache opens but before the request closes the ses
     const probe = connect(r.cache, false);
     try {
       probe.exec("PRAGMA busy_timeout=0");
-      const mode = probe.prepare("PRAGMA journal_mode=DELETE").get() as {
-        journal_mode?: string;
-      };
+      const switchMode = probe.prepare("PRAGMA journal_mode=DELETE");
+      let mode: { journal_mode?: string };
+      try {
+        mode = switchMode.get() as { journal_mode?: string };
+      } finally {
+        switchMode.finalize?.();
+      }
       expect(String(mode.journal_mode).toLowerCase()).toBe("delete");
     } finally {
       probe.close();
