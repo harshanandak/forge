@@ -407,6 +407,47 @@ test("public and admin reads never initialize a reopened Project", async () => {
   }
 }, 30_000);
 
+test("login refuses without setup until an upgrade adds the token approver column", async () => {
+  using f = fixture();
+  await f.issue();
+  f.db.run("ALTER TABLE domain_cloud_tokens DROP COLUMN approver");
+  f.db.run("DELETE FROM state_migrations WHERE id='014_cloud_token_approver'");
+  const login = async (path: string, body: string) => {
+    f.calls.length = 0;
+    const project = new Project({ storage: f.storage }, PUBLIC_ENV);
+    const response = await project.fetch(
+      new Request(`https://fixture.example${path}`, { method: "POST", body }),
+    );
+    return [
+      response.status,
+      await response.json(),
+      setupCalls(f.calls),
+    ] as const;
+  };
+  const was = f.snapshot();
+  for (const [path, body] of [
+    ["/p/a/loginstart", '{"device":"laptop-1"}'],
+    ["/p/a/loginpoll", '{"device_code":"invalid"}'],
+  ] as const) {
+    const [status, reply, calls] = await login(path, body);
+    expect([status, calls]).toEqual([503, []]);
+    expect(reply).toMatchObject({
+      error: {
+        code: "UNAVAILABLE",
+        message: "Project maintenance is required",
+      },
+    });
+  }
+  expect(f.snapshot()).toBe(was);
+  const auth = { authorization: "Bearer fixture-admin" };
+  expect(
+    (await f.raw("upgrade", undefined, auth, "configured")).body.value,
+  ).toMatchObject({ ready: false, pending: ["014_cloud_token_approver"] });
+  expect((await f.raw("upgrade", {}, auth, "configured")).status).toBe(200);
+  const [status] = await login("/p/a/loginpoll", '{"device_code":"invalid"}');
+  expect(status).toBe(400);
+}, 30_000);
+
 test("invalid admin fields cannot initialize or provision storage", async () => {
   for (const old of [false, true]) {
     using f = fixture();
@@ -1401,7 +1442,7 @@ test("configured admin preparation works without OAuth configuration", async () 
       JSON.stringify([
         f.rows("domain_cloud_tokens").map((row) => {
           const copy = { ...row };
-          delete copy.approver;
+          if (historical) delete copy.approver;
           return copy;
         }),
         f.rows("domain_cloud_export"),

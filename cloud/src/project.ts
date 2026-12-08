@@ -121,6 +121,7 @@ import {
   issueToken,
   revokeToken,
   revokeTokensByApprover,
+  TOKEN_APPROVER_PROBE,
   TOKEN_LOOKUP,
   MAX_TTL_MS,
   TOKEN_APPROVER_MIGRATION,
@@ -486,6 +487,10 @@ export class Project {
     return this.#open();
   }
 
+  #hasTokenApprover(): boolean {
+    return this.#storage.sql.exec(TOKEN_APPROVER_PROBE).toArray().length === 1;
+  }
+
   async #isProvisioned(): Promise<boolean> {
     if (!this.#provisioned)
       this.#provisioned = (await this.#storage.get(PROVISIONED)) === true;
@@ -753,8 +758,11 @@ export class Project {
             "Login is not available for this project",
           );
         const input = object(await bounded(request));
+        const db = this.#public(LOGIN).db;
+        if (!this.#hasTokenApprover())
+          throw fail("UNAVAILABLE", "Project maintenance is required");
         return await loginRoute(
-          this.#public(LOGIN).db,
+          db,
           this.#env,
           route as "loginstart" | "loginpoll",
           input,

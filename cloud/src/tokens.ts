@@ -19,6 +19,7 @@ export const TOKEN_APPROVER_MIGRATION = {
 
 /** The one token-by-id lookup. The read-only command view may run only this statement. */
 export const TOKEN_LOOKUP = `SELECT * FROM ${TOKENS} WHERE id=?`;
+export const TOKEN_APPROVER_PROBE = `SELECT name FROM pragma_table_info('${TOKENS}') WHERE name='approver'`;
 
 const TOKEN = /^fct_([0-9a-f]{16})\.([A-Za-z0-9_-]{43})$/;
 const NO_ROW_HASH = "0".repeat(64);
