@@ -554,6 +554,7 @@ test(
     );
     expect(replay.status).toBe(200);
     expect(commitCount(b.f)).toBe(start + 1);
+    setSystemTime(time + leaseMs / 2 + 1);
     expect((await b.renew("issue:a", 1)).status).toBe(200);
     expect(commitCount(b.f)).toBe(start + 2);
     expect((await b.release("issue:a", 1)).status).toBe(200);
@@ -858,6 +859,7 @@ test(
     const b = await open("v3");
     using _db = b.f.db;
     expect((await b.claim("issue:forged-extra")).status).toBe(200);
+    setSystemTime(time + leaseMs / 2 + 1);
     expect((await b.renew("issue:forged-extra", 1)).status).toBe(200);
     const stored = b.f.db
       .query<{ sequence: number; body: string }, []>(
@@ -897,6 +899,7 @@ test(
     const b = await open("v3");
     using _db = b.f.db;
     expect((await b.claim("issue:forged-scope")).status).toBe(200);
+    setSystemTime(time + leaseMs / 2 + 1);
     expect((await b.renew("issue:forged-scope", 1)).status).toBe(200);
     const stored = b.f.db
       .query<{ sequence: number; body: string }, []>(
@@ -940,6 +943,7 @@ test(
     const b = await open("v3");
     using _db = b.f.db;
     expect((await b.claim("issue:forged-subject")).status).toBe(200);
+    setSystemTime(time + leaseMs / 2 + 1);
     expect((await b.renew("issue:forged-subject", 1)).status).toBe(200);
     const stored = b.f.db
       .query<{ sequence: number; body: string }, []>(

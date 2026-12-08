@@ -1585,7 +1585,7 @@ test(
       expect((await checkpoint(f)).status).toBe(200);
       f.restart();
 
-      setSystemTime(T0 + 1);
+      setSystemTime(T0 + HOUR / 2 + 1);
       expect(
         (
           await sendLease(f, "renew", "owner-a", {
@@ -1596,7 +1596,7 @@ test(
         ).status,
       ).toBe(200);
       expect((await leaseClaim(f, "owner-b")).status).toBe(409);
-      setSystemTime(T0 + HOUR + 2);
+      setSystemTime(T0 + HOUR / 2 + 1 + HOUR + 1);
       expect(
         await sendLease(f, "claim", "owner-b", {
           requestId: "takeover-b",
@@ -3221,7 +3221,9 @@ async function history(source: Fixture) {
   ok(await typed(source, createBody));
   ok(await lease("claim", "owner-a", { requestId: "h-claim" }));
   ok(await typed(source, grantedUpdate));
+  setSystemTime(T0 + HOUR / 2 + 1);
   ok(await lease("renew", "owner-a", { requestId: "h-renew", generation: 1 }));
+  setSystemTime(T0);
   const release = { requestId: "h-release", generation: 1 };
   ok(await lease("release", "owner-a", release));
   ok(await typed(source, issueClaim));
@@ -3998,7 +4000,9 @@ async function kBuild(f: Fixture, withTail = false) {
   expect(await raw("claim", "owner-b", { requestId: "k-held" })).toMatchObject({
     status: 409,
   });
+  setSystemTime(T0 + HOUR / 2 + 1);
   ok(await raw("renew", "owner-a", { requestId: "k-renew", generation: 1 }));
+  setSystemTime(T0);
   ok(
     await raw("release", "owner-a", { requestId: "k-release", generation: 1 }),
   );
@@ -4415,7 +4419,9 @@ async function activatedScene(
   replies.push(
     await typed(source, { ...grantedUpdate, requestId: "m-update" }),
   );
+  setSystemTime(T0 + HOUR / 2 + 1);
   ok(await raw("renew", { requestId: "m-renew", generation: 1 }));
+  setSystemTime(T0);
   ok(await raw("release", { requestId: "m-release", generation: 1 }));
   replies.push(await typed(source, issueClaim));
   ok(await append(source, frame()));

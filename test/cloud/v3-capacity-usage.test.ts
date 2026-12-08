@@ -382,13 +382,19 @@ async function ordinaryScene(
       harness: '"'.repeat(100) + "\u0001\u0002",
     },
   };
+  setSystemTime(now + hour / 2 + 1);
   const renewed = lease(
     f,
     image,
     "renew",
     leaseInput("renew", subject, "warm-renew", extended),
   );
-  expect(renewed).toEqual({ ...claimed, holder: extended });
+  setSystemTime(now);
+  expect(renewed).toEqual({
+    ...claimed,
+    holder: extended,
+    expiresAt: new Date(now + hour / 2 + 1 + hour).toISOString(),
+  });
   step("renew with escaped holder fields");
   const wrong = {
     ...extended,
@@ -502,10 +508,12 @@ test(
       session: { ...holder.session, agent: "pointer renewal" },
     };
     const renew = leaseInput("renew", input.subject, "pointer-renew", longer);
+    setSystemTime(later + hour / 2 + 1);
     expect(lease(f, image, "renew", renew)).toMatchObject({
       holder: longer,
       generation: 1,
     });
+    setSystemTime(later);
     checkPointerWrite("renew a pointer lease");
     image = await drain(f, image);
     image = coldImage(f);

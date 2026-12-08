@@ -1,7 +1,11 @@
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import { decideLease } from "../../src/contract/lease.ts";
 import { canonicalJson, digestBytes } from "../../src/core/config/pointer.ts";
-import type { ForgeError, LeaseGrant } from "../../src/generated/types.ts";
+import type {
+  ForgeError,
+  LeaseGrant,
+  LeaseRecord,
+} from "../../src/generated/types.ts";
 import {
   validateClaimInput,
   validateItemRef,
@@ -66,6 +70,7 @@ type Call = Host & {
 };
 type Effect = Pick<store.Frame, "changes" | "events" | "lease" | "witness"> & {
   result: unknown;
+  inbound?: LeaseRecord;
 };
 interface Command {
   write(state: Call): Effect;
@@ -187,14 +192,15 @@ const commands: Readonly<Record<string, Command>> = {
       if (!checked.ok) throw store.fail("INPUT_INVALID", RENEW_INVALID);
       const { id: given, ttlSeconds = DEFAULT_TTL_SECONDS } = checked.value;
       const stored = storedId(given, prefix, () => true);
-      const { holder, generation } = fence(context, stored, op);
+      const { subject, holder, generation } = fence(context, stored, op);
+      const ttlMs = ttlSeconds * 1000;
       const basis = {
         stage: "state",
         id: given,
         prefix,
         holder,
         generation,
-        ttlMs: ttlSeconds * 1000,
+        ttlMs,
       } as const;
       const decided = renewDecision(
         image,
@@ -207,6 +213,24 @@ const commands: Readonly<Record<string, Command>> = {
         throw decided.recorded
           ? new CommandRefusal(decided.refusal, basis)
           : new ForgeFailure(decided.refusal);
+      const persisted =
+        image.root.activationDigest === undefined
+          ? store.inboundRenewal(
+              image.load("lease", subject) as store.Frame["lease"],
+              { subject, holder, generation, ttlMs },
+              now,
+            )
+          : undefined;
+      if (persisted !== undefined)
+        return {
+          events: [],
+          inbound: persisted,
+          result: {
+            ...(decided.effect.result as LeaseGrant),
+            generation: persisted.generation,
+            expiresAt: persisted.expiresAt,
+          },
+        };
       return decided.effect;
     },
     replay({ image, call, now }, result) {
@@ -392,7 +416,8 @@ export function commandV3(
         : new CommandRefusal(error.error, { stage: "input" });
     effect = { events: [], result: error.error };
   }
-  const { result, ...changes } = effect;
+  const { result, inbound, ...changes } = effect;
+  if (inbound !== undefined) return respond(result);
   const scope = { family: "command", ...receiptScope(principal) };
   const outcome = {
     id,
