@@ -431,10 +431,12 @@ test("login refuses without setup until an upgrade adds the token approver colum
   ] as const) {
     const [status, reply, calls] = await login(path, body);
     expect([status, calls]).toEqual([503, []]);
-    expect(reply).toMatchObject({
+    expect(reply).toEqual({
+      ok: false,
       error: {
         code: "UNAVAILABLE",
-        message: "Project maintenance is required",
+        message: "Device login temporarily unavailable. Start a new login.",
+        retry: "reconcile_first",
       },
     });
   }
