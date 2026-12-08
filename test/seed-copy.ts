@@ -3,7 +3,7 @@ import { join, relative, sep } from "node:path";
 
 function excluded(seedRoot: string, source: string): boolean {
   const parts = relative(seedRoot, source).split(sep);
-  if (parts.slice(-2).join("/") === ".forge/authority.lock") return true;
+  if (parts.join("/") === ".forge/authority.lock") return true;
   if (parts.includes("device")) return true;
   return (parts.at(-1) ?? "").includes(".sqlite");
 }
