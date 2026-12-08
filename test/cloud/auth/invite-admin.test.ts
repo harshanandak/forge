@@ -532,7 +532,7 @@ test("the admin member routes reach the directory without the Clerk configuratio
     storage: browserStorage(new Database(":memory:")).storage,
   });
   const project = new Composed(
-    { storage: browserStorage(new Database(":memory:")).storage } as never,
+    { storage: browserStorage(new Database(":memory:")).storage },
     {
       FORGE_CLOUD_PROJECT: "p",
       ADMIN_TOKEN,
