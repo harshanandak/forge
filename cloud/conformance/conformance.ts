@@ -2225,7 +2225,7 @@ if (phase === "journey-v3" || phase === "journey-v3-restart") {
           `dropped reply committed one new issue: ${JSON.stringify(added)}`,
         );
         assert.equal(added[0]?.title, "Journey dropped reply");
-        const committedId = added[0]!.id;
+        const committedId = added[0].id;
         const stored = typedOk<Item>(await journeyCall(callerA, call));
         assert.equal(stored.id, committedId);
         assert.equal(stored.title, "Journey dropped reply");
