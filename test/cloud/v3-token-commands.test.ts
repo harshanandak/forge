@@ -39,6 +39,7 @@ import {
   portableUpload,
   probe,
   recovered,
+  ROOT_OR_STAGE_PROBE,
   type SealSetup,
   verifiedPortable,
 } from "./v3-project.fixture.ts";
@@ -761,10 +762,10 @@ row(
     const seen = statements(f);
     Reflect.deleteProperty(f.env, "V3_SEAL_KEY");
     await refuses(f, () => post(f, create, t), 503, "UNAVAILABLE");
-    expect(seen).toEqual([]);
+    expect(seen).toEqual([ROOT_OR_STAGE_PROBE]);
     Reflect.set(f.env, "V3_SEAL_KEY", "short");
     await refuses(f, () => post(f, create, t), 503, "UNAVAILABLE");
-    expect(seen).toEqual([]);
+    expect(seen).toEqual([ROOT_OR_STAGE_PROBE, ROOT_OR_STAGE_PROBE]);
     for (const bad of [undefined, "short"]) {
       if (bad === undefined) Reflect.deleteProperty(f.env, "V3_SEAL_KEY");
       else Reflect.set(f.env, "V3_SEAL_KEY", bad);
@@ -775,7 +776,11 @@ row(
     Reflect.deleteProperty(f.context, "id");
     f.restart();
     await refuses(f, () => post(f, create, t), 503, "UNAVAILABLE");
-    expect(seen.every((statement) => statement === TABLE_PROBE)).toBe(true);
+    expect(
+      seen
+        .filter((statement) => statement !== ROOT_OR_STAGE_PROBE)
+        .every((statement) => statement === TABLE_PROBE),
+    ).toBe(true);
     Reflect.set(f.context, "id", id);
     f.restart();
     answers(await post(f, create, t), 200);
@@ -806,7 +811,7 @@ for (const state of ["warm", "cold"]) {
         warnings: [],
       });
       expect(effects()).toEqual(noWrites);
-      expect(seen).toEqual(state === "cold" ? [TABLE_PROBE] : []);
+      expect(seen).toEqual([ROOT_OR_STAGE_PROBE]);
     },
   );
 }
@@ -862,9 +867,9 @@ test(
     const { token } = (device.body as { value: { token: string } }).value;
     answers(await post(f, create, { id: "", token }), 200);
     expect(seen).toContain(TABLE_PROBE);
-    expect(seen.filter((statement) => statement.includes("cloud_v3"))).toEqual(
-      [],
-    );
+    expect(seen.filter((statement) => statement.includes("cloud_v3"))).toEqual([
+      ROOT_OR_STAGE_PROBE,
+    ]);
     expect(
       db
         .query("SELECT name FROM sqlite_schema WHERE name GLOB 'cloud_v3_*'")
@@ -1161,9 +1166,20 @@ async function traceStatements(f: Fixture, run: () => Promise<Answer>) {
   }
 }
 
+const SCHEMA_PROBE =
+  "SELECT 1 FROM (SELECT count(*) AS n, sum(name='mac') AS m FROM pragma_table_info('cloud_v3_commits')) WHERE n>0 AND m=0";
+const REARM_TAIL =
+  "SELECT count(*) AS rows, total(length(CAST(body AS BLOB))) AS bytes FROM cloud_v3_commits WHERE sequence>?";
+
+function withoutRearm(seen: string[]) {
+  const probe = seen.lastIndexOf(SCHEMA_PROBE);
+  expect(seen.filter((sql) => sql === SCHEMA_PROBE)).toHaveLength(2);
+  expect(seen.filter((sql) => sql === REARM_TAIL)).toHaveLength(1);
+  return seen.filter((sql, at) => at !== probe && sql !== REARM_TAIL);
+}
+
 function expectNoImageRead(seen: string[]) {
-  const schemaProbe =
-    "SELECT 1 FROM (SELECT count(*) AS n, sum(name='mac') AS m FROM pragma_table_info('cloud_v3_commits')) WHERE n>0 AND m=0";
+  const schemaProbe = SCHEMA_PROBE;
   expect(seen.filter((sql) => sql === schemaProbe)).toHaveLength(1);
   expect(
     seen.filter(
@@ -1233,7 +1249,7 @@ row(
     f.restart();
     const { reply, seen } = await traceStatements(f, () => revoke(f, t));
     kept(reply);
-    expectNoImageRead(seen);
+    expectNoImageRead(withoutRearm(seen));
     expect(frames(f)).toEqual(before);
     expect(heldLease(f)).toEqual(held);
     expect(tokenRow(f, sibling)).toEqual(row);
@@ -1746,7 +1762,7 @@ test.each([false, true])(
     const { reply, seen } = await traceStatements(f, () => revoke(f, t));
     if (sibling) {
       kept(reply);
-      expectNoImageRead(seen);
+      expectNoImageRead(withoutRearm(seen));
     } else {
       legacy(reply, 503, "UNAVAILABLE");
       expect(observe()).toEqual(noWrites);

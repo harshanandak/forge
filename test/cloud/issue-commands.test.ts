@@ -1867,6 +1867,11 @@ for (const kind of ["read", "commit"] as const)
             ),
             name,
           ).toEqual([]);
+          expect(probeCalls(got.touched), name).toEqual(
+            via === "direct" || f.reached.length > 0
+              ? [V3_ROOT_OR_STAGE_PROBE]
+              : [],
+          );
           if (
             via !== "direct" &&
             (options.name ||
@@ -1964,8 +1969,12 @@ for (const kind of ["read", "commit"] as const)
           strayCalls(got.touched).filter((call) => call !== "get state:epoch"),
           mode,
         ).toEqual([]);
+        expect(probeCalls(got.touched), mode).toEqual([V3_ROOT_OR_STAGE_PROBE]);
         if (mode === "cold")
-          expect(got.touched, mode).toEqual(["get provisioned"]);
+          expect(got.touched, mode).toEqual([
+            V3_ROOT_OR_STAGE_PROBE,
+            "get provisioned",
+          ]);
       } finally {
         f.db.close();
         mock.restore();
@@ -2045,6 +2054,8 @@ const configured = (forward?: () => Promise<Response>) =>
 const fakeToken = `fct_0123456789abcdef.${"A".repeat(43)}`;
 const oauthToken = "eyJhbGciOi.e30.sig";
 const TOKEN_PROBE = [TOKENS];
+const V3_ROOT_OR_STAGE_PROBE =
+  "SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('cloud_v3_root','cloud_v3_restore')";
 // A show read adds only the two work-table probes and readIssue's own fixed statements.
 const readCalls = (touched: string[]) =>
   strayCalls(touched).filter(
@@ -2053,14 +2064,19 @@ const readCalls = (touched: string[]) =>
       !(LEASE_READS as readonly string[]).includes(sql),
   );
 // A refusal reads only the token row and the provisioned flag: no work state, write or setup.
-const strayCalls = (touched: string[]) =>
-  touched.filter(
-    (call) =>
+const strayCalls = (touched: string[]) => {
+  const probe = touched.indexOf(V3_ROOT_OR_STAGE_PROBE);
+  return touched.filter(
+    (call, at) =>
+      at !== probe &&
       call !== "get provisioned" &&
       !/^SELECT (name FROM sqlite_schema WHERE type='table' AND name=\?|\* FROM domain_cloud_tokens WHERE id=\?)$/.test(
         call,
       ),
   );
+};
+const probeCalls = (touched: string[]) =>
+  touched.filter((call) => call === V3_ROOT_OR_STAGE_PROBE);
 // Makes the object older than the login migrations and reopens it with nothing set up; returns its snapshot.
 function goCold(f: F): string {
   for (const sql of OLD_SCHEMA) f.db.query(sql).run();

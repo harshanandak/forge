@@ -1441,19 +1441,25 @@ test(
   timeout,
 );
 
-v3test("a v3 object with the selection off answers as on main", async (f) => {
-  f.restart(false);
-  const effects = f.observeEffects();
-  const refused = await f.send("devices", body);
-  answers(refused, 409, "INPUT_CONFLICT");
-  expect(refused.body).toMatchObject({
-    error: { message: "Cloud v3 projects cannot use v2 routes" },
-  });
-  const unknown = await f.send("revoke", { id: "0".repeat(16) });
-  answers(unknown, 400, "INPUT_INVALID");
-  expect(effects()).toEqual(noWrites);
-  expect(tableNames(f)).not.toContain("cloud_v3_tokens");
-});
+v3test(
+  "a v3 object with the selection off refuses admin routes as v2 routes",
+  async (f) => {
+    f.restart(false);
+    const effects = f.observeEffects();
+    const refused = await f.send("devices", body);
+    answers(refused, 409, "INPUT_CONFLICT");
+    expect(refused.body).toMatchObject({
+      error: { message: "Cloud v3 projects cannot use v2 routes" },
+    });
+    const unknown = await f.send("revoke", { id: "0".repeat(16) });
+    answers(unknown, 409, "INPUT_CONFLICT");
+    expect(unknown.body).toMatchObject({
+      error: { message: "Cloud v3 projects cannot use v2 routes" },
+    });
+    expect(effects()).toEqual(noWrites);
+    expect(tableNames(f)).not.toContain("cloud_v3_tokens");
+  },
+);
 
 const DAY = 24 * HOUR;
 const RETENTION = 7 * DAY;
@@ -3316,7 +3322,8 @@ function browserPorts() {
 }
 
 function browserProject(f: Base, ports: DeviceBrowserOptions, selected = true) {
-  return new Project({ ...f.context, testV3: selected }, f.env, ports);
+  const env = selected ? f.env : { ...f.env, FORGE_V3_PROJECTS: "deselected" };
+  return new Project({ ...f.context, testV3: selected }, env, ports);
 }
 
 const browserEnv = (f: Base) => Object.assign(f.env, promoteEnv);
@@ -3466,10 +3473,17 @@ browserCase(
       ...browserRoutes.map((route) => routeRequest(f, route, h)),
       decisionRequest(browserTicket(f, h, cookie, "deny"), cookie, "deny"),
     ])
-      await beforeBrowserWrite(f, () => client.fetch(request), [
-        404,
-        "UNKNOWN_COMMAND",
-      ]);
+      await (new URL(request.url).pathname === "/callback"
+        ? beforeBrowserWrite(
+            f,
+            () => client.fetch(request),
+            [403, "AUTH_FORBIDDEN"],
+            "Login is not available for this project",
+          )
+        : beforeBrowserWrite(f, () => client.fetch(request), [
+            404,
+            "UNKNOWN_COMMAND",
+          ]));
     expect(ports.begins).toEqual([]);
     expect(ports.verifies).toEqual([]);
     expect(ports.claims).toEqual([]);

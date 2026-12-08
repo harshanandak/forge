@@ -214,6 +214,7 @@ test(
         ok: true,
         value: {
           initialized: true,
+          selected: true,
           v3: { coveredHead: root.coveredHead, activated: false },
         },
       },
@@ -246,6 +247,7 @@ test(
           ok: true,
           value: {
             initialized: false,
+            selected: true,
             restore: { staged, next: staged, pin: exported.pin },
           },
         },
@@ -269,6 +271,7 @@ test(
         ok: true,
         value: {
           initialized: true,
+          selected: true,
           stopped: true,
           v3: { coveredHead: exported.manifest.head, activated: true },
           restore: { staged: 3, next: 3, pin: exported.pin },
@@ -512,7 +515,7 @@ test(
 );
 
 test(
-  "v3 status fields and devices are unreachable without the test gate",
+  "a deselected v3 root reports its v3 status and selected false while devices stay refused",
   async () => {
     const f = guardFixture(env);
     using _db = f.db;
@@ -531,8 +534,11 @@ test(
     });
     const status = await f.send("status");
     expect(status.status).toBe(200);
-    expect(value<Json>(status)).not.toHaveProperty("v3");
-    expect(value<Json>(status)).not.toHaveProperty("restore");
+    expect(value<Json>(status)).toEqual({
+      initialized: true,
+      selected: false,
+      v3: { coveredHead: 0, activated: false },
+    });
   },
   timeout,
 );

@@ -128,9 +128,22 @@ const tables = Object.keys(schema);
 const oldCommits = `SELECT 1 FROM (SELECT count(*) AS n, sum(name='mac') AS m FROM pragma_table_info('${COMMITS}')) WHERE n>0 AND m=0`;
 const legacyTables =
   "SELECT 1 FROM sqlite_schema WHERE type='table' AND (name GLOB 'state_*' OR (name GLOB 'domain_cloud_*' AND name NOT IN ('domain_cloud_login', 'domain_cloud_browser_attempts'))) LIMIT 1";
+export const PROVISIONED = "provisioned";
+export const STAGED = "restore:next";
+
+export const hasV2Data = (
+  db: SqlDatabase,
+  provisioned: unknown,
+  staged: unknown,
+): boolean =>
+  provisioned !== undefined ||
+  staged !== undefined ||
+  db.get(legacyTables) !== undefined;
 
 const hasTable = (db: SqlDatabase, name: string): boolean =>
   db.get(TABLE_PROBE, [name]) !== undefined;
+
+export const V3_DATA_PROBE = `SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('${ROOT}','cloud_v3_restore')`;
 
 export const hasV3Root = (db: SqlDatabase): boolean => hasTable(db, ROOT);
 
@@ -1043,7 +1056,7 @@ export function provisionV3(
   verification: Verification & { readonly portableTranscript?: never },
 ) {
   return db.transaction(() => {
-    if (legacyMarker || db.get(legacyTables))
+    if (legacyMarker || hasV2Data(db, undefined, undefined))
       throw fail("INPUT_CONFLICT", "Cloud v3 requires a fresh project");
     if (!priorV3Tables.some((table) => hasTable(db, table))) {
       for (const [table, definition] of Object.entries(schema))

@@ -1035,17 +1035,22 @@ const LEASE_READS = [
   "SELECT body FROM state_leases WHERE namespace=? AND subject=?",
 ];
 // What a request did: status, error code or value, calls beyond `allowed`, and whether storage changed.
+const ROOT_OR_STAGE_PROBE =
+  "SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('cloud_v3_root','cloud_v3_restore')";
 const outcome = (
   f: Fixture,
   was: string,
   got: Awaited<ReturnType<Fixture["raw"]>>,
   allowed = TOKEN_READS,
-) => [
-  got.status,
-  got.body.error?.code ?? got.body.value,
-  got.calls.filter((sql) => !allowed.includes(sql)),
-  f.snapshot() === was,
-];
+) => {
+  const probe = got.calls.indexOf(ROOT_OR_STAGE_PROBE);
+  return [
+    got.status,
+    got.body.error?.code ?? got.body.value,
+    got.calls.filter((sql, at) => at !== probe && !allowed.includes(sql)),
+    f.snapshot() === was,
+  ];
+};
 // Every route, each on a fresh Project, is refused with `code`; only `allowed` reads run and nothing changes.
 async function refused(
   f: Fixture,

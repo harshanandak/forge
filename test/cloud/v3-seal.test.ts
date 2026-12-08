@@ -16,6 +16,7 @@ import {
   newKey,
   noWrites,
   probe,
+  ROOT_OR_STAGE_PROBE,
   type SealSetup,
   trustedSeal,
 } from "./v3-project.fixture.ts";
@@ -262,7 +263,11 @@ for (const [label, setup] of configs)
         expect(response).toMatchObject(refused);
         if (setup.key)
           expect(JSON.stringify(response)).not.toContain(setup.key);
-        expect(statements).toEqual(route === "status" ? [TABLE_PROBE] : []);
+        expect(statements).toEqual(
+          route === "status"
+            ? [ROOT_OR_STAGE_PROBE, TABLE_PROBE]
+            : [ROOT_OR_STAGE_PROBE],
+        );
       }
       expect(effects()).toEqual(noWrites);
     },
