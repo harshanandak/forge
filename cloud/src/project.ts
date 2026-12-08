@@ -137,6 +137,11 @@ import {
   revokeV3Token,
   revokeV3TokensByApprover,
 } from "./v3-tokens.ts";
+import {
+  createPresence,
+  PRESENCE_MAX_ENTRIES,
+  PRESENCE_TTL_MS,
+} from "./v3-presence.ts";
 
 import { stateMigrations } from "../../src/core/state/migrations.ts";
 import { requestV3Approval } from "./v3-approvals.ts";
@@ -382,6 +387,10 @@ export class Project {
   #provisioned = false;
   #v3Root: boolean | undefined;
   #v3Image: V3Image | undefined;
+  readonly #presence = createPresence({
+    ttlMs: PRESENCE_TTL_MS,
+    maxEntries: PRESENCE_MAX_ENTRIES,
+  });
   #maintenanceAt: number | undefined;
   readonly #limits: Limits;
   readonly #env: LoginEnv;
@@ -574,6 +583,16 @@ export class Project {
         }
       }
       const route = url.pathname.split("/")[3] ?? "";
+      if (
+        this.#testV3 &&
+        request.method === "GET" &&
+        /^\/p\/[^/]+\/test-v3\/presence$/.test(url.pathname) &&
+        !url.search
+      )
+        return Response.json({
+          ok: true,
+          value: this.#presence.list(Date.now()),
+        });
       const probe =
         this.#testV3 &&
         /^\/p\/[^/]+\/test-v3(?:\/(checkpoint|commits|command|claim|renew|release))?$/.exec(
@@ -654,6 +673,7 @@ export class Project {
           const legacy =
             (await this.#storage.get(PROVISIONED)) !== undefined ||
             (await this.#storage.get(STAGED)) !== undefined;
+          this.#presence.clear();
           this.#v3Image = provisionV3(
             db,
             seal,
@@ -682,6 +702,7 @@ export class Project {
           (await this.#storage.get(PROVISIONED)) !== undefined ||
           (await this.#storage.get(STAGED)) !== undefined;
         this.#v3Root = this.#v3Image = undefined;
+        this.#presence.clear();
         const value = restoreV3Page(
           db,
           seal,
@@ -703,6 +724,8 @@ export class Project {
         const db = writableStore(this.#storage);
         const image = () => this.#image(db, seal);
         if (route === "revoke") {
+          const gone = (device: string, session: string) =>
+            this.#presence.drop(device, session);
           const hasId = input.id !== undefined,
             hasApprover = input.approver !== undefined;
           if (hasId === hasApprover)
@@ -728,9 +751,17 @@ export class Project {
                     presented,
                     Date.now(),
                     image,
+                    gone,
                   ),
                 }
-              : revokeV3Token(db, seal, text(input, "id"), Date.now(), image);
+              : revokeV3Token(
+                  db,
+                  seal,
+                  text(input, "id"),
+                  Date.now(),
+                  image,
+                  gone,
+                );
           return Response.json({ ok: true, value });
         }
         const value = await issueV3Token(
@@ -1045,7 +1076,8 @@ export class Project {
         authorizeV3Token(dbV3, sealV3, partsV3, Date.now());
         if (reads) {
           const nowV3 = Date.now();
-          authorizeV3Token(dbV3, sealV3, partsV3, nowV3);
+          const tokenV3 = authorizeV3Token(dbV3, sealV3, partsV3, nowV3);
+          this.#presence.touch(tokenV3.device, tokenV3.session, nowV3);
           const subject = url.searchParams.get("subject");
           if (subject === null || subject === "")
             throw fail("INPUT_INVALID", "subject is required");
@@ -1060,6 +1092,7 @@ export class Project {
         const bodyV3 = await bounded(request);
         const nowV3 = Date.now();
         const tokenV3 = authorizeV3Token(dbV3, sealV3, partsV3, nowV3);
+        this.#presence.touch(tokenV3.device, tokenV3.session, nowV3);
         const leaseCommand = Project.admitLeaseRequest(
           route as "claim" | "renew" | "release",
           bodyV3,
@@ -1291,6 +1324,7 @@ export class Project {
     const body = await bounded(request);
     const now = Date.now();
     const token = authorizeV3Token(db, seal, parts, now);
+    this.#presence.touch(token.device, token.session, now);
     if (Object.keys(object(body)).length)
       throw fail("INPUT_INVALID", "Expected an empty approval request body");
     const policyIdentity = digestValue([
@@ -1343,6 +1377,7 @@ export class Project {
         const body = await bounded(request, MAX_COMMAND_BODY);
         const now = Date.now();
         const token = authorizeV3Token(db, seal, parts, now);
+        this.#presence.touch(token.device, token.session, now);
         return commandV3(db, seal, this.#image(db, seal), body, {
           project: commandProject(request)!,
           device: token.device,

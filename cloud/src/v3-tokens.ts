@@ -255,8 +255,10 @@ export function revokeV3Token(
   id: string,
   now: number,
   loadImage: () => store.V3Image,
+  gone?: (device: string, session: string) => void,
 ) {
   let image: store.V3Image | undefined;
+  let left: readonly [string, string] | undefined;
   const reply = db.transaction(() => {
     const { activationDigest } = readV3Root(db, seal);
     let token = authentic(db, seal, id);
@@ -272,6 +274,7 @@ export function revokeV3Token(
         return false;
       return f.revokedAt === null && f.expiresAt > now;
     });
+    if (!sibling) left = [device, session];
     const released =
       !activationDigest && !sibling
         ? store.revokeV3Leases(db, seal, (image = loadImage()), token, now)
@@ -288,6 +291,7 @@ export function revokeV3Token(
     return released.length ? { ...value, released } : value;
   });
   if (image?.staged.length) store.publishV3(image);
+  if (left) gone?.(...left);
   return reply;
 }
 
@@ -297,9 +301,11 @@ export function revokeV3TokensByApprover(
   approver: string,
   now: number,
   loadImage: () => store.V3Image,
+  gone?: (device: string, session: string) => void,
 ) {
   const wanted = requiredApprover(approver);
   let image: store.V3Image | undefined;
+  const leaving = new Map<string, readonly [string, string]>();
   const ids = db.transaction(() => {
     const { activationDigest } = readV3Root(db, seal);
     const rows = tokenInventory(db, seal);
@@ -319,6 +325,7 @@ export function revokeV3TokensByApprover(
         return f.revokedAt === null && f.expiresAt > now;
       });
       const key = JSON.stringify([device, session]);
+      if (!sibling) leaving.set(key, [device, session]);
       if (!activationDigest && !sibling) releasing.set(key, token);
       token = { ...token, revokedAt: now };
       const { changes } = db.run(
@@ -338,5 +345,6 @@ export function revokeV3TokensByApprover(
     return targets.map(({ fields }) => fields.id).sort();
   });
   if (image?.staged.length) store.publishV3(image);
+  for (const pair of leaving.values()) gone?.(...pair);
   return ids;
 }
