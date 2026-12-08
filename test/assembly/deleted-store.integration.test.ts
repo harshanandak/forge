@@ -128,7 +128,6 @@ for (const lost of ["database", "directory"] as const) {
         });
         expect(existsSync(path)).toBe(false);
       }
-      // Restoring the database recovers the original data without re-initializing.
       if (lost === "database") copyFileSync(saved, path);
       else {
         rmSync(join(p.root, ".forge"), { recursive: true });
@@ -139,7 +138,6 @@ for (const lost of ["database", "directory"] as const) {
         result: { title: "Original" },
       });
       rmSync(path);
-      // Recovery creates only the empty store, never an incidental issue.
       expect(p.cli(["store", "reinit"], 0)).toMatchObject({
         ok: true,
         op: "store.reinit",
