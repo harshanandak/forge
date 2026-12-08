@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { expect, test } from "bun:test";
 
 const timeout = 30_000;
@@ -58,7 +59,9 @@ const cli = (args: string[]) =>
   spawnSync(
     "node",
     [
-      new URL("../../cloud/scripts/v3-backup.mjs", import.meta.url).pathname,
+      fileURLToPath(
+        new URL("../../cloud/scripts/v3-backup.mjs", import.meta.url),
+      ),
       ...args,
     ],
     { encoding: "utf8", timeout: 20_000 },
@@ -92,6 +95,7 @@ for (const [name, content] of [
           tokenFile,
         ]);
         expect(run.status).not.toBe(0);
+        expect(run.stderr.trim()).toBe("invalid token file");
         const printed = `${run.stdout}${run.stderr}`.replace(
           /[\0\ufeff\ufffd]/g,
           "",
@@ -122,6 +126,7 @@ test(
         tokenFile,
       ]);
       expect(run.status).not.toBe(0);
+      expect(run.stderr.trim()).toBe("request failed");
       expect(`${run.stdout}${run.stderr}`).not.toContain(secret);
     } finally {
       rmSync(dir, { recursive: true, force: true });
