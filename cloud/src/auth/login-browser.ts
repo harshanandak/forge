@@ -5,9 +5,9 @@ import { same, sha256 } from "../tokens.ts";
 import { escapeHtml, page } from "../web/shell.ts";
 import type { DeviceBrowserOptions } from "./device-browser.ts";
 import {
-  webCookie,
-  webHeaders,
-  webToken,
+  cookieOf,
+  inviteHeaders,
+  token,
   inviteConfigGap,
 } from "./invite-browser.ts";
 import {
@@ -20,6 +20,8 @@ export const WEB_LOGIN_STATE_PREFIX = "forge-login.";
 const STATE_TTL_MS = 600_000;
 const SESSION_TTL_MS = 28_800_000;
 const MAX_PENDING_STATES = 256;
+const MAX_SESSIONS = 512;
+const SESSIONS_PER_PERSON = 5;
 const SESSION_COOKIE = "__Host-forge_session";
 const COOKIE_FLAGS = "Path=/; Secure; HttpOnly; SameSite=Lax";
 const bindName = (stateHash: string) =>
@@ -66,10 +68,10 @@ const unavailable = (what: string) =>
 const html = (method: string, status: number, body: string, cookie?: string) =>
   new Response(method === "HEAD" ? null : body, {
     status,
-    headers: webHeaders(cookie),
+    headers: inviteHeaders(cookie),
   });
 const redirect = (status: number, location: string, cookie?: string) => {
-  const headers = webHeaders(cookie);
+  const headers = inviteHeaders(cookie);
   headers.set("Location", location);
   return new Response(null, { status, headers });
 };
@@ -130,7 +132,7 @@ export async function webLoginRoute(
     const states = url.searchParams.getAll("state");
     const presented = states.length === 1 ? states[0]! : "";
     const stateHash = await sha256(presented);
-    const jar = webCookie(request, bindName(stateHash));
+    const jar = cookieOf(request, bindName(stateHash));
     const bound = await sha256(jar ?? "");
     const now = Date.now();
     const taken = store.conditionalUpdate((base) => {
@@ -184,16 +186,17 @@ export async function webLoginRoute(
       at < proof.identity.authenticatedAt
     )
       return refusal(401, "sign_in_failed");
-    const id = webToken();
+    const id = token();
     const hash = await sha256(id);
     const { issuer, subject } = proof.identity;
     const row = { hash, issuer, subject, expiresAt: at + SESSION_TTL_MS };
     store.conditionalUpdate((base) => {
       const held = base as Held;
-      held.webSessions = [
-        ...(held.webSessions ?? []).filter((entry) => at < entry.expiresAt),
-        row,
-      ];
+      const live = (held.webSessions ?? []).filter((s) => at < s.expiresAt);
+      const dropped = live
+        .filter((s) => s.issuer === issuer && s.subject === subject)
+        .slice(0, 1 - SESSIONS_PER_PERSON);
+      held.webSessions = [...live.filter((s) => !dropped.includes(s)), row];
       return true;
     });
     return redirect(303, "/portal", sessionCookie(id, 28_800));
@@ -201,7 +204,9 @@ export async function webLoginRoute(
   if (url.pathname === "/portal") {
     if (request.method !== "GET" && request.method !== "HEAD")
       return refusal(405, "method_not_allowed", "GET, HEAD");
-    const hash = await sha256(webCookie(request, SESSION_COOKIE) ?? "");
+    const presented = cookieOf(request, SESSION_COOKIE);
+    if (presented === undefined) return redirect(303, "/login");
+    const hash = await sha256(presented);
     const now = Date.now();
     const session = store.conditionalUpdate((base) => {
       const held = base as Held;
@@ -217,7 +222,10 @@ export async function webLoginRoute(
     if (request.method !== "POST")
       return refusal(405, "method_not_allowed", "POST");
     if (!sameOrigin(request, url)) return refusal(400, "invalid_request");
-    const hash = await sha256(webCookie(request, SESSION_COOKIE) ?? "");
+    const presented = cookieOf(request, SESSION_COOKIE);
+    if (presented === undefined)
+      return redirect(303, "/", sessionCookie("", 0));
+    const hash = await sha256(presented);
     store.conditionalUpdate((base) => {
       const held = base as Held;
       held.webSessions = (held.webSessions ?? []).filter(
@@ -235,8 +243,8 @@ export async function webLoginRoute(
       message: "Client address is unavailable",
       retry: "never",
     });
-  const state = WEB_LOGIN_STATE_PREFIX + webToken();
-  const [verifier, bind] = [webToken(), webToken()];
+  const state = WEB_LOGIN_STATE_PREFIX + token();
+  const [verifier, bind] = [token(), token()];
   const [stateHash, bindHash, who] = await Promise.all([
     sha256(state),
     sha256(bind),
@@ -249,7 +257,9 @@ export async function webLoginRoute(
       (entry) => now < entry.expiresAt,
     );
     if (!spend(held, who, now, "admission", false)) return "limited";
-    if (live.length >= MAX_PENDING_STATES) return "full";
+    const sessions = (held.webSessions ?? []).filter((s) => now < s.expiresAt);
+    if (live.length >= MAX_PENDING_STATES || sessions.length >= MAX_SESSIONS)
+      return "full";
     spend(held, who, now);
     held.webLogins = [
       ...live,

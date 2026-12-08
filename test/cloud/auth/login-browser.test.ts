@@ -406,6 +406,59 @@ test("logout refuses a cross-site post and invalidates the session server-side",
   }
 }, 30_000);
 
+test("one person keeps at most five live sessions and the oldest stops working", async () => {
+  const f = fixture();
+  try {
+    await f.provision();
+    const sessions: string[] = [];
+    for (let i = 0; i < 6; i += 1) {
+      sessions.push((await (await f.through()).signedIn()).session);
+      f.advance(61_000);
+    }
+    expect((await f.portal(sessions[0])).status).toBe(303);
+    for (const session of sessions.slice(1))
+      expect((await f.portal(session)).status).toBe(200);
+  } finally {
+    f.close();
+  }
+}, 30_000);
+
+test("a session cookie already in the browser is never adopted at sign-in", async () => {
+  const f = fixture();
+  try {
+    await f.provision();
+    const flow = await f.through();
+    const planted = "__Host-forge_session=planted-by-attacker";
+    const done = await f.callback(
+      flow.state,
+      "member",
+      `${flow.bind}; ${planted}`,
+    );
+    expect(done.status).toBe(303);
+    expect(f.bindOf(done)).toMatch(/^__Host-forge_session=/);
+    expect(f.bindOf(done)).not.toBe(planted);
+    expect((await f.portal(planted)).status).toBe(303);
+    expect((await f.portal(f.bindOf(done))).status).toBe(200);
+  } finally {
+    f.close();
+  }
+}, 30_000);
+
+test("a sign-in post with neither Origin nor Sec-Fetch-Site is refused", async () => {
+  const f = fixture();
+  try {
+    await f.provision();
+    const refused = await f.send("/login", { form: {}, origin: null });
+    expect([refused.status, outcome(refused)]).toEqual([
+      400,
+      "invalid_request",
+    ]);
+    expect(f.seen.begun).toHaveLength(0);
+  } finally {
+    f.close();
+  }
+}, 30_000);
+
 test("every page and redirect uses strict CSP without form-action, no-store and no-referrer", async () => {
   const f = fixture();
   try {
