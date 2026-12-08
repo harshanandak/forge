@@ -25,7 +25,7 @@ test.each([
 ])(
   "ci-observe settles one native observation with checks %j",
   async (bucket, observation) => {
-    const f = setup();
+    const f = await setup();
     const out = await f.run("close-before-brief", bucket);
     expect(out.result).toEqual({
       status: "ci-observed",
@@ -70,9 +70,9 @@ test.each([
 );
 
 test("closed action refuses before discovery with an armed launch observer", async () => {
-  const f = setup();
+  const f = await setup();
   const { context } = f;
-  const valid = { kind: "ci-observe", pr, generation: f.generation() };
+  const valid = { kind: "ci-observe", pr, generation: f.cli.generation };
   const probe = await f.run("probe", "", {
     context,
     step: { ...valid, argv: ["invalid"] },
@@ -105,7 +105,7 @@ test("closed action refuses before discovery with an armed launch observer", asy
 });
 
 test("ci-observe refuses PR identity mismatches before reserve", async () => {
-  const f = setup();
+  const f = await setup();
   const faults = [
     ["url", "pr"],
     ["number", "pr"],
@@ -161,7 +161,7 @@ test.each([
 ])(
   "ci-observe rechecks %s immediately before reserve",
   async (fault, code, field) => {
-    const f = setup();
+    const f = await setup();
     const out = await f.run("before-" + fault);
     refused(out, "reserve", code);
     expect(out.result.field).toBe(field);
@@ -173,10 +173,10 @@ test.each([
 );
 
 test("ci-observe refuses a stale pinned generation", async () => {
-  const f = setup();
+  const f = await setup();
   const out = await f.run("", "", {
     context: f.context,
-    step: { kind: "ci-observe", pr, generation: f.generation() + 1 },
+    step: { kind: "ci-observe", pr, generation: f.cli.generation + 1 },
   });
   refused(out, "authority", "LEASE_STALE");
   expect(out.data("lane.show")).toHaveLength(1);
@@ -192,8 +192,8 @@ test.each([
 ])(
   "ci-observe pauses at an exhausted %s budget",
   async (budget, kind, result) => {
-    const f = setup({ [budget]: budget === "activeHours" ? 0.00001 : 1 });
-    f.seed(kind, result);
+    const f = await setup({ [budget]: budget === "activeHours" ? 0.00001 : 1 });
+    await f.seed(kind, result);
     const before = f.show().evidence;
     const out = await f.run();
     refused(out, "reserve", "INPUT_CONFLICT", "paused");
@@ -206,7 +206,7 @@ test.each([
 );
 
 test("ci-observe settles its last allowed call", async () => {
-  const f = setup({ calls: 1 });
+  const f = await setup({ calls: 1 });
   const out = await f.run();
   expect(out.result.status).toBe("ci-observed");
   expect(out.data("committed")).toEqual([1, 2]);
@@ -219,7 +219,7 @@ test("ci-observe settles its last allowed call", async () => {
 test.each(["owning checkout", "separate checkout", "separate linked worktree"])(
   "ci-observe skips the GitHub CLI in the %s in favor of the installed one",
   async (kind) => {
-    const f = setup(undefined, gitFixtureDirectory("forge-ci-observe-"));
+    const f = await setup(undefined, gitFixtureDirectory("forge-ci-observe-"));
     const foreign = kind !== "owning checkout";
     const checkout = foreign ? join(f.cli.repo, "..", "foreign") : f.cli.repo;
     const checkoutBin = join(checkout, foreign ? "bin" : ".git");
@@ -272,7 +272,7 @@ test.each(["owning checkout", "separate checkout", "separate linked worktree"])(
 );
 
 test("ci-observe keeps a configured auth directory on GitHub calls only", async () => {
-  const f = setup();
+  const f = await setup();
   const config = join(f.cli.repo, "..", "gh-config");
   mkdirSync(config);
   const out = await f.run("", "pass", undefined, { GH_CONFIG_DIR: config });
@@ -286,7 +286,7 @@ test("ci-observe keeps a configured auth directory on GitHub calls only", async 
 test.each(["project/", "project.git/"])(
   "ci-observe accepts a matching origin ending in %s",
   async (suffix) => {
-    const f = setup();
+    const f = await setup();
     laneGit(
       ["remote", "set-url", "origin", `https://github.com/example/${suffix}`],
       f.context.workspace,

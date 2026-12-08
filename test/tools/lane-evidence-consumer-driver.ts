@@ -11,9 +11,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { LeaseRecord } from "../../src/generated/types.ts";
-import { laneCli, laneGit } from "../blocks/l7-work/lane-repository-fixture.ts";
+import { laneGit } from "../blocks/l7-work/lane-repository-fixture.ts";
 import {
-  cliFixture,
+  arrangeLane,
   expectedContext,
   prepareLaneStepRepository,
   readFixtureLane,
@@ -57,25 +57,18 @@ export function evidenceConsumerFixture() {
     };
   }
 
-  function setup(
+  async function setup(
     budgets?: object,
     root = realpathSync(mkdtempSync(join(tmpdir(), "forge-ci-observe-"))),
     gate = false,
   ) {
     roots.push(root);
-    const cli = cliFixture(
+    const cli = await seededCliFixture(
       root,
       configureConsumer(budgets, gate),
       copyPreparedRepository(JSON.stringify({ gate, budgets })),
     );
     return consumer(root, cli, gate);
-  }
-
-  async function setupSeeded(budgets: object) {
-    const root = realpathSync(mkdtempSync(join(tmpdir(), "forge-ci-observe-")));
-    roots.push(root);
-    const cli = await seededCliFixture(root, configureConsumer(budgets, false));
-    return consumer(root, cli, false);
   }
 
   function configureConsumer(budgets: object | undefined, gate: boolean) {
@@ -102,7 +95,7 @@ export function evidenceConsumerFixture() {
 
   function consumer(
     root: string,
-    cli: ReturnType<typeof cliFixture>,
+    cli: Awaited<ReturnType<typeof seededCliFixture>>,
     gate: boolean,
   ) {
     const { issue, workspace } = cli.request;
@@ -120,36 +113,37 @@ export function evidenceConsumerFixture() {
     };
     const generation = () => (show().lease as LeaseRecord).generation;
     const { issue: id, ...binding } = context;
-    const evidence = (changes: object) =>
-      cli.forge([
-        "lane",
-        "evidence",
-        "--input",
-        JSON.stringify({
-          ...binding,
-          id,
-          pr,
-          generation: pinnedGeneration,
-          ...changes,
-        }),
-      ]);
-    const seed = (kind: string, result?: string, head = context.head) => {
-      const reserve = evidence({
-        kind,
-        head,
-        transition: "reserve",
-        expectRevision: 0,
+    const evidenceInput = (changes: object) => ({
+      ...binding,
+      id,
+      pr,
+      generation: pinnedGeneration,
+      ...changes,
+    });
+    const seed = (kind: string, result?: string, head = context.head) =>
+      arrangeLane(root, cli.repo, async (good) => {
+        const reserve = await good(
+          "lane.evidence",
+          evidenceInput({
+            kind,
+            head,
+            transition: "reserve",
+            expectRevision: 0,
+          }),
+        );
+        if (result)
+          await good(
+            "lane.evidence",
+            evidenceInput({
+              kind,
+              head,
+              result,
+              transition: "settle",
+              reservation: 1,
+              expectRevision: reserve.revision,
+            }),
+          );
       });
-      if (result)
-        evidence({
-          kind,
-          head,
-          result,
-          transition: "settle",
-          reservation: 1,
-          expectRevision: reserve.revision,
-        });
-    };
     async function run(
       fault = "",
       bucket = "pass",
@@ -197,32 +191,38 @@ export function evidenceConsumerFixture() {
         events.filter((e) => e.event === name).map((e) => e.data);
       return { result, exit: output.exitCode, stderr: output.stderr, data };
     }
-    function receipt() {
-      const reply = laneCli(
-        root,
-        workspace,
-        ["check", "run"],
-        "lane-step-builder",
-        {
-          FORGE_DEVICE_ID: "lane-step-fixture",
-        },
-      );
-      expect(reply.result).toMatchObject({
-        status: "PASS",
-        subject: context.head,
+    async function receipt() {
+      const reply = await arrangeLane(root, workspace, async (good) => {
+        const reply = await good("check.run");
+        expect(reply).toMatchObject({
+          status: "PASS",
+          subject: context.head,
+        });
+        return reply;
       });
-      expect(reply.ok).toBe(true);
-      return reply.result.id;
+      return reply.id;
     }
     const read = () => readFixtureLane(root, cli.repo, issue);
-    return { cli, context, show, read, generation, seed, run, receipt };
+    const arrange = <Result>(use: Parameters<typeof arrangeLane<Result>>[2]) =>
+      arrangeLane(root, cli.repo, use);
+    return {
+      cli,
+      context,
+      show,
+      read,
+      generation,
+      seed,
+      run,
+      receipt,
+      arrange,
+    };
   }
 
-  return { setup, setupSeeded, cleanTests, cleanTemplates };
+  return { setup, cleanTests, cleanTemplates };
 }
 
 type Setup = ReturnType<typeof evidenceConsumerFixture>["setup"];
-export type Run = Awaited<ReturnType<ReturnType<Setup>["run"]>>;
+export type Run = Awaited<ReturnType<Awaited<ReturnType<Setup>>["run"]>>;
 export function refused(out: Run, stage: string, code: string, next = "stop") {
   expect(out.result).toMatchObject({ status: "refused", stage, code, next });
   expect(out.exit).toBe(2);
