@@ -125,6 +125,9 @@ export interface SealSetup {
 }
 export const newKey = () => randomBytes(32).toString("base64url");
 
+export const ROOT_OR_STAGE_PROBE =
+  "SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('cloud_v3_root','cloud_v3_restore')";
+
 export function fixture(
   before?: (sql: string) => void,
   env?: unknown,
@@ -135,17 +138,24 @@ export function fixture(
     previous,
     id = randomBytes(32).toString("hex"),
   } = setup;
-  const sealed = {
+  const sealed: Record<string, unknown> = {
     ...(env as Record<string, unknown> | undefined),
     ...(key === null ? {} : { V3_SEAL_KEY: key }),
     ...(previous === undefined ? {} : { V3_SEAL_KEY_PREVIOUS: previous }),
   };
+  sealed.PROJECTS ??= {
+    idFromName: (name: string) =>
+      name === "a" ? (id ?? "missing") : `other:${name}`,
+  };
+  sealed.FORGE_V3_PROJECTS ??= "a";
+  const selectedProjects = sealed.FORGE_V3_PROJECTS;
   const db = new Database(":memory:");
   const { storage, values } = browserStorage(db, before);
   const reads = { rows: 0, bytes: 0 };
   const exec = storage.sql.exec.bind(storage.sql);
   storage.sql.exec = (statement, ...bindings) => {
     const rows = exec(statement, ...bindings).toArray();
+    if (statement === ROOT_OR_STAGE_PROBE) return { toArray: () => rows };
     reads.rows += rows.length;
     for (const value of rows.flatMap((row) => Object.values(row)))
       reads.bytes +=
@@ -208,8 +218,12 @@ export function fixture(
     context,
     seal,
     sign,
-    restart: (testV3 = true) => {
-      project = new Project(testV3 ? context : { storage }, sealed);
+    restart: (selected = true) => {
+      sealed.FORGE_V3_PROJECTS = selected ? selectedProjects : "deselected";
+      project = new Project(
+        selected ? context : { ...context, testV3: false },
+        sealed,
+      );
     },
     send: async (
       route: string,

@@ -2,6 +2,7 @@
 import type { Database } from "bun:sqlite";
 import type { DatabaseSync } from "node:sqlite";
 import type { DurableStorage } from "../src/store.ts";
+import { V3_DATA_PROBE } from "../src/v3-store.ts";
 type SQLite = Database | DatabaseSync;
 
 export function scratchStorage<T extends SQLite>(
@@ -22,8 +23,10 @@ export function storageOf(
   const storage: DurableStorage = {
     sql: {
       exec: (statement, ...bindings) => {
-        count.n += 1;
-        before(statement);
+        if (statement !== V3_DATA_PROBE) {
+          count.n += 1;
+          before(statement);
+        }
         const query = db.prepare(statement);
         try {
           const rows = query.all(
