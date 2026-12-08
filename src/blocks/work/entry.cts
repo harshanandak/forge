@@ -555,6 +555,8 @@ function get(state: LeaseStateClient, id: string, given = id): StateRecord {
   if (!record) fail("NOT_FOUND", `Issue ${given} was not found`);
   return record;
 }
+const stamp = (state: LeaseStateClient): string =>
+  new Date(state.now()).toISOString();
 function stored(record: Pick<StateRecord, "value">): Stored {
   return record.value as Stored;
 }
@@ -734,7 +736,7 @@ function atomicRuntime<Input, Output>(
               key,
               value: copyPlanned(value),
               revision: (prior?.revision ?? 0) + 1,
-              updatedAt: new Date(state.now()).toISOString(),
+              updatedAt: stamp(state),
               updatedBy: prior?.updatedBy ?? { kind: "agent", id: "planned" },
             };
             records.set(key, record);
@@ -807,7 +809,7 @@ function boundedItem(
     fail("INPUT_INVALID", FILE_DECLARATION_REFUSALS.size);
   const projection = item(
     state,
-    { value, revision, updatedAt: new Date(state.now()).toISOString() },
+    { value, revision, updatedAt: stamp(state) },
     ids,
   );
   if (jsonBytes(projection) > (MAX_OUTPUT_BYTES * 3) / 4)
@@ -1441,6 +1443,17 @@ function briefProblems(text: string): string[] {
 
 const registryPath = "forge-lanes.json";
 const registryLock = "forge-lanes-registry.lock";
+const ENV_CORE = ["PATH", "PATHEXT", "SystemRoot", "windir", "ComSpec"];
+const ENV_HOME = ["HOME", "USERPROFILE"];
+const ENV_TEMP = ["TEMP", "TMP", "TMPDIR"];
+const ENV_ROAMING = ["APPDATA", "LOCALAPPDATA"];
+const ENV_SSH = ["SSH_AUTH_SOCK"];
+const ENV_GITHUB = ["GH_TOKEN", "GH_HOST", "GH_ENTERPRISE_TOKEN"];
+const PROBE_ENV = [...ENV_CORE, ...ENV_HOME];
+const RELEASE_ENV = [...ENV_CORE, ...ENV_TEMP, ...ENV_HOME];
+const START_ENV = [...RELEASE_ENV, ...ENV_ROAMING, ...ENV_SSH];
+const GITHUB_ENV = [...RELEASE_ENV, ...ENV_ROAMING, ...ENV_GITHUB];
+const CLOSE_ENV = [...START_ENV, ...ENV_GITHUB];
 function laneFiles(services: unknown): FilesService {
   const files = (services as { files?: FilesService }).files;
   if (!files) fail("UNAVAILABLE", "Lane operations require the files service");
@@ -1512,15 +1525,7 @@ async function activeAttemptLanes(
     environment?: EnvironmentService;
   };
   if (!bound.process || !bound.environment) return lanes;
-  const env = bound.environment.select([
-    "PATH",
-    "PATHEXT",
-    "SystemRoot",
-    "windir",
-    "ComSpec",
-    "HOME",
-    "USERPROFILE",
-  ]);
+  const env = bound.environment.select(PROBE_ENV);
   const git = bound.process.resolve("git", env);
   if (git.kind !== "resolved") return lanes;
   try {
@@ -1876,7 +1881,7 @@ function emit(
   persist(
     state,
     `${prefix}${all.length + 1}`,
-    { id, type, at: new Date(state.now()).toISOString(), detail },
+    { id, type, at: stamp(state), detail },
     0,
   );
 }
@@ -3192,12 +3197,7 @@ async function guardedNext(
     // An id that was never allocated must not leave a clock behind.
     get(state, id, shown);
     if (clockOf(state, id) === undefined)
-      persist(
-        state,
-        clockKey(id),
-        { startedAt: new Date(state.now()).toISOString() },
-        0,
-      );
+      persist(state, clockKey(id), { startedAt: stamp(state) }, 0);
     used = usageOf(state, ids, id, limits);
   } catch (error) {
     return unreadable(error);
@@ -3888,7 +3888,7 @@ function ownerReply(call: HandlerCall<TailRecordInput>): ReplyResult {
       "INPUT_CONFLICT",
       `This reply answers message #${numbered} but the latest is #${owner.batch.seq}; nothing was recorded, every lane stays paused and the owner is asked again`,
     );
-  const at = new Date(state.now()).toISOString();
+  const at = stamp(state);
   const batch = owner.batch;
   const rows = batch.items.map((id): AskRow => {
     try {
@@ -4107,7 +4107,7 @@ function ownerRequest(call: HandlerCall<TailRecordInput>): {
   // The runtime already reported the replaced request as expired or used. Every ask on it is asked
   // again, bound to the new id; an answer given for the old id is dropped, never carried over.
   if (replaces !== undefined) {
-    const at = new Date(state.now()).toISOString();
+    const at = stamp(state);
     for (const other of state.list("autopilot-ask:")) {
       const ask = other.value;
       if (
@@ -4203,7 +4203,7 @@ function laneStop(call: HandlerCall<StopInput>): {
     fail("INPUT_INVALID", "Give exactly one of a lane id or --all");
   const record = state.get(GLOBAL);
   refuseFrozenRecord(record);
-  const at = new Date(state.now()).toISOString();
+  const at = stamp(state);
   const revision = record?.revision ?? 0;
   let value: GlobalState;
   let scope = "all";
@@ -4250,7 +4250,7 @@ function laneResume(call: HandlerCall<ResumeInput>): { resumed: string } {
     scope = ids.shown(id);
   }
   value.resumed = {
-    at: new Date(state.now()).toISOString(),
+    at: stamp(state),
     scope,
     ...(input.approval?.quote === undefined
       ? {}
@@ -4281,7 +4281,7 @@ function laneFreeze(call: HandlerCall<Record<string, never>>): FreezeState {
   const state = client(call.services);
   const { value, revision } = readFreezable(state);
   if (value.frozen === undefined) {
-    value.frozen = new Date(state.now()).toISOString();
+    value.frozen = stamp(state);
     persist(state, GLOBAL, value, revision);
   }
   return { frozen: true, at: value.frozen };
@@ -4545,7 +4545,7 @@ function laneRecord(call: HandlerCall<TailRecordInput>):
       head: gate.head.toLowerCase(),
       verdict: gate.verdict,
       reviewer: gate.reviewer.trim(),
-      at: new Date(state.now()).toISOString(),
+      at: stamp(state),
     };
     // Only the newest verdict is kept; one for another head never counts for this one.
     persist(
@@ -4815,6 +4815,8 @@ function laneEvidence({
     releaseRefLock(lock);
   }
 }
+const REASON_REFUSAL =
+  "reason must contain 1 to 65536 characters after trimming";
 const operations: Operations<WorkOperations> = {
   "lane.control": () =>
     fail("UNAVAILABLE", "Lane control requires a cloud-bound project"),
@@ -4926,21 +4928,7 @@ const operations: Operations<WorkOperations> = {
     const problems = briefProblems(brief);
     if (problems.length) fail("INPUT_INVALID", problems.join("; "));
     const executor = bound.process;
-    const env = bound.environment.select([
-      "PATH",
-      "PATHEXT",
-      "SystemRoot",
-      "windir",
-      "ComSpec",
-      "TEMP",
-      "TMP",
-      "TMPDIR",
-      "HOME",
-      "USERPROFILE",
-      "APPDATA",
-      "LOCALAPPDATA",
-      "SSH_AUTH_SOCK",
-    ]);
+    const env = bound.environment.select(START_ENV);
     const git = executor.resolve("git", env);
     if (git.kind !== "resolved")
       fail("UNAVAILABLE", `${git.reason} ${git.remedy}`);
@@ -5176,18 +5164,7 @@ const operations: Operations<WorkOperations> = {
     if (!bound.process || !bound.environment)
       fail("UNAVAILABLE", "Lane release needs process and environment");
     const executor = bound.process,
-      env = bound.environment.select([
-        "PATH",
-        "PATHEXT",
-        "SystemRoot",
-        "windir",
-        "ComSpec",
-        "TEMP",
-        "TMP",
-        "TMPDIR",
-        "HOME",
-        "USERPROFILE",
-      ]),
+      env = bound.environment.select(RELEASE_ENV),
       git = executor.resolve("git", env),
       clock = laneClock(services);
     const cleanupBudget = executor.cleanupBudgetMs;
@@ -5504,7 +5481,7 @@ const operations: Operations<WorkOperations> = {
           persist(
             state,
             reservation.key,
-            { expiresAt: new Date(state.now()).toISOString() },
+            { expiresAt: stamp(state) },
             reservation.revision,
           );
       } finally {
@@ -5535,24 +5512,7 @@ const operations: Operations<WorkOperations> = {
     if (!bound.process || !bound.environment)
       fail("UNAVAILABLE", "Lane close needs process and environment");
     const executor = bound.process,
-      env = bound.environment.select([
-        "PATH",
-        "PATHEXT",
-        "SystemRoot",
-        "windir",
-        "ComSpec",
-        "TEMP",
-        "TMP",
-        "TMPDIR",
-        "HOME",
-        "USERPROFILE",
-        "APPDATA",
-        "LOCALAPPDATA",
-        "SSH_AUTH_SOCK",
-        "GH_TOKEN",
-        "GH_HOST",
-        "GH_ENTERPRISE_TOKEN",
-      ]);
+      env = bound.environment.select(CLOSE_ENV);
     const git = executor.resolve("git", env),
       gh = executor.resolve("gh", env);
     if (git.kind !== "resolved")
@@ -6312,7 +6272,7 @@ const operations: Operations<WorkOperations> = {
         status: "open",
         labels: input.labels ?? [],
         dependsOn,
-        createdAt: new Date(state.now()).toISOString(),
+        createdAt: stamp(state),
         ...(input.kind ? { kind: input.kind } : {}),
         ...(input.body === undefined ? {} : { body: input.body }),
         ...(parent === undefined ? {} : { parent }),
@@ -6516,7 +6476,7 @@ const operations: Operations<WorkOperations> = {
       id: attempt,
       holder: caller,
       baseRevision: issue.revision,
-      createdAt: new Date(state.now()).toISOString(),
+      createdAt: stamp(state),
       ...(input.label === undefined ? {} : { label: input.label }),
     };
     state.acquire(
@@ -6597,7 +6557,7 @@ const operations: Operations<WorkOperations> = {
         ...proof,
         sha: input.sha.toLowerCase(),
         holder: state.holder(),
-        recordedAt: new Date(state.now()).toISOString(),
+        recordedAt: stamp(state),
       },
       0,
       key(record.key),
@@ -6620,11 +6580,7 @@ const operations: Operations<WorkOperations> = {
     if (!slots)
       fail("ISSUE_NOT_COMPETING", "Coordinator must set attempt slots");
     const reason = input.reason.trim();
-    if (!validReason(reason))
-      fail(
-        "INPUT_INVALID",
-        "reason must contain 1 to 65536 characters after trimming",
-      );
+    if (!validReason(reason)) fail("INPUT_INVALID", REASON_REFUSAL);
     if (
       [input.attempt, input.combine, input.none].filter((v) => v !== undefined)
         .length !== 1 ||
@@ -6668,7 +6624,7 @@ const operations: Operations<WorkOperations> = {
             chosen,
             reason,
             holder: state.holder(),
-            selectedAt: new Date(state.now()).toISOString(),
+            selectedAt: stamp(state),
           },
           expectRevision: 0,
         },
@@ -6813,10 +6769,7 @@ const operations: Operations<WorkOperations> = {
         !validReason(reopen) ||
         (reason !== undefined && !validReason(reason))
       )
-        fail(
-          "INPUT_INVALID",
-          "reason must contain 1 to 65536 characters after trimming",
-        );
+        fail("INPUT_INVALID", REASON_REFUSAL);
       if (stored(record).status !== "closed")
         fail("INPUT_CONFLICT", "Only closed issues can be reopened");
       const { receipt, withoutReceipt, closeReason, ...value } = stored(
@@ -6923,10 +6876,7 @@ const operations: Operations<WorkOperations> = {
     }));
     const reason = input.reason?.trim();
     if (input.reason !== undefined && !validReason(reason))
-      fail(
-        "INPUT_INVALID",
-        "reason must contain 1 to 65536 characters after trimming",
-      );
+      fail("INPUT_INVALID", REASON_REFUSAL);
     const readSet = [
       { key: record.key, expectRevision: record.revision },
       ...value.dependsOn.map((dependency) => ({
@@ -7087,23 +7037,7 @@ const operations: Operations<WorkOperations> = {
       let output: string;
       let prNotFound = false;
       try {
-        const env = bound.environment.select([
-          "PATH",
-          "PATHEXT",
-          "SystemRoot",
-          "windir",
-          "ComSpec",
-          "TEMP",
-          "TMP",
-          "TMPDIR",
-          "HOME",
-          "USERPROFILE",
-          "APPDATA",
-          "LOCALAPPDATA",
-          "GH_TOKEN",
-          "GH_HOST",
-          "GH_ENTERPRISE_TOKEN",
-        ]);
+        const env = bound.environment.select(GITHUB_ENV);
         const gh = bound.process.resolve("gh", env);
         if (gh.kind !== "resolved")
           fail("UNAVAILABLE", "Install gh to verify the delivered PR");
