@@ -284,6 +284,12 @@ test(
         "input must be { id, body } with a valid issue id and body",
         "Invalid issue id",
       ),
+      "issue.close": list(
+        "input must be { id, reason?, withoutReceipt? } with a valid issue id",
+        "input must be { id, pr }",
+        "issue.close with a receipt is not supported in cloud yet",
+        "Invalid issue id",
+      ),
     });
     expect(JSON.stringify(m.INPUT_REFUSALS)).not.toContain("Unknown issue id");
   },

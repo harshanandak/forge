@@ -26,6 +26,7 @@ import {
   RENEW_REFUSALS,
   UPDATE_REFUSALS,
   COMMENT_REFUSALS,
+  CLOSE_REFUSALS,
 } from "./v3-authority.ts";
 import type {
   claimEffect,
@@ -41,6 +42,15 @@ export const RENEW_INVALID =
 export const RELEASE_INVALID = "input must be { id } with a valid issue id";
 export const COMMENT_INVALID =
   "input must be { id, body } with a valid issue id and body";
+export const CLOSE_PLAIN_INVALID =
+  "input must be { id, reason?, withoutReceipt? } with a valid issue id";
+export const CLOSE_PR_INVALID = "input must be { id, pr }";
+export const CLOSE_RECEIPT_INVALID =
+  "issue.close with a receipt is not supported in cloud yet";
+export const CLOSE_DELIVERY_INVALID =
+  "Newest delivery must name the admitted repository and PR";
+export const CLOSE_RECEIPT_REQUIRED =
+  "Supply a PASS receipt or an explicit withoutReceipt reason";
 const refused = (message: string): ForgeError => ({
   code: "INPUT_INVALID",
   message,
@@ -64,6 +74,12 @@ export const INPUT_REFUSALS = {
   "issue.renew": [RENEW_INVALID, INVALID_ID].map(refused),
   "issue.release": [RELEASE_INVALID, INVALID_ID].map(refused),
   "issue.comment": [COMMENT_INVALID, INVALID_ID].map(refused),
+  "issue.close": [
+    CLOSE_PLAIN_INVALID,
+    CLOSE_PR_INVALID,
+    CLOSE_RECEIPT_INVALID,
+    INVALID_ID,
+  ].map(refused),
 };
 
 interface State {
@@ -80,12 +96,16 @@ export type ClaimBasis = State & { ttlMs: number };
 export type RenewBasis = State & { generation: number; ttlMs: number };
 export type ReleaseBasis = State & { generation: number };
 export type CommentBasis = Omit<State, "holder">;
+export type CloseBasis = Omit<State, "holder"> & {
+  form: "plain" | "pr";
+};
 const STATE_KEYS: Record<string, string> = {
   "issue.update": "expectRevision,generation,holder,id,prefix,stage",
   "issue.claim": "holder,id,prefix,stage,ttlMs",
   "issue.renew": "generation,holder,id,prefix,stage,ttlMs",
   "issue.release": "generation,holder,id,prefix,stage",
   "issue.comment": "id,prefix,stage",
+  "issue.close": "form,id,prefix,stage",
 };
 const bytes = (value: unknown) =>
   new TextEncoder().encode(canonicalJson(value)).length;
@@ -123,10 +143,13 @@ export function basisFault(
           ? counter(generation)
           : operation === "issue.claim"
             ? ttl(ttlMs)
-            : true;
+            : operation === "issue.close"
+              ? basis.form === "plain" || basis.form === "pr"
+              : true;
   if (!numbers) return "numbers";
   if (
     operation !== "issue.comment" &&
+    operation !== "issue.close" &&
     (!validateLeaseHolder(holder).ok || bytes(holder) > 8192)
   )
     return "holder";
@@ -212,6 +235,25 @@ export function commentDecision(image: V3Image, basis: CommentBasis) {
   });
 }
 
+export function closeDecision(image: V3Image, basis: CloseBasis) {
+  const { id: given, prefix, form } = basis;
+  return decided(CLOSE_REFUSALS, () => {
+    const id = storedId(given, prefix, minted(image));
+    const key = `r${id.slice(5)}`;
+    const current = image.load("record", key);
+    const prior = image.entries.record.get(key)?.revision;
+    if (current === undefined || prior === undefined)
+      throw fail(
+        "NOT_FOUND",
+        form === "plain"
+          ? `Issue ${given} was not found`
+          : "Issue was not found",
+      );
+    if (!isObject(current)) throw fail("INTERNAL", "Invalid issue");
+    return { key, current, expectRevision: prior };
+  });
+}
+
 export function claimDecision(
   image: V3Image,
   basis: ClaimBasis,
@@ -277,10 +319,12 @@ export function releaseDecision(
 
 export class CommandRefusal extends ForgeFailure {
   readonly basis: unknown;
+  readonly recorded: boolean;
 
-  constructor(error: ForgeError, basis: unknown) {
+  constructor(error: ForgeError, basis: unknown, recorded = true) {
     super(error);
     this.basis = basis;
+    this.recorded = recorded;
   }
 }
 
@@ -302,6 +346,17 @@ export function refusalOf(
   try {
     const state = (basis as { stage: string }).stage === "state";
     const listed = INPUT_REFUSALS[operation as keyof typeof INPUT_REFUSALS];
+    if (state && operation === "issue.close") {
+      const found = closeDecision(image, basis as CloseBasis);
+      const rebuilt =
+        "refusal" in found && found.recorded ? found.refusal : undefined;
+      return rebuilt !== undefined &&
+        validateForgeError(rebuilt).ok &&
+        outcome.status === rebuilt.code &&
+        sameError(outcome, rebuilt)
+        ? rebuilt
+        : undefined;
+    }
     if (state && operation === "issue.comment") {
       const found = commentDecision(image, basis as CommentBasis);
       const rebuilt =

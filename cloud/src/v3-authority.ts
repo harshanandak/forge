@@ -33,6 +33,7 @@ export const UPDATE_REFUSALS = REFUSALS.filter(
   (code) => code !== "LEASE_HELD",
 ).concat("NOT_FOUND", "REVISION_CONFLICT");
 export const COMMENT_REFUSALS = ["INPUT_INVALID", "NOT_FOUND"];
+export const CLOSE_REFUSALS = ["INPUT_INVALID", "NOT_FOUND"];
 export const RENEW_REFUSALS = REFUSALS.filter(
   (code) => code !== "LEASE_HELD",
 ).concat("NOT_FOUND");
@@ -111,9 +112,11 @@ function outcomeFault(
         ? RELEASE_REFUSALS
         : op === "issue.comment"
           ? COMMENT_REFUSALS
-          : grant
-            ? CLAIM_REFUSALS
-            : UPDATE_REFUSALS;
+          : op === "issue.close"
+            ? CLOSE_REFUSALS
+            : grant
+              ? CLAIM_REFUSALS
+              : UPDATE_REFUSALS;
   const archived = replay && (command || outcome.status !== "ok");
   const liveKeys = result === undefined ? OUTCOME_KEYS : REFUSAL_KEYS;
   if (
@@ -341,6 +344,7 @@ export function authorityFault(
     create ||
     operation === "issue.update" ||
     operation === "issue.comment" ||
+    operation === "issue.close" ||
     claim ||
     renew ||
     release;
@@ -365,6 +369,8 @@ export function authorityFault(
       (!create || ["ok", "INPUT_INVALID"].includes(String(outcome.status))) &&
       (operation !== "issue.comment" ||
         COMMENT_REFUSALS.concat("ok").includes(String(outcome.status))) &&
+      (operation !== "issue.close" ||
+        CLOSE_REFUSALS.concat("ok").includes(String(outcome.status))) &&
       fingerprintTied(operation, lease, outcome)
       ? undefined
       : "command frame";

@@ -154,6 +154,54 @@ export function updateEffect(
   };
 }
 
+type Close = {
+  key: string;
+  prefix: string;
+  revision: number;
+  withoutReceipt: string;
+  reason?: string;
+};
+
+export function closeEffect(
+  event: Close,
+  current: Record<string, unknown>,
+  time: number,
+  lease: unknown,
+) {
+  const { key, prefix, revision, withoutReceipt, reason } = event;
+  const id = `work-${key.slice(1)}`;
+  const {
+    receipt: _receipt,
+    withoutReceipt: _exemption,
+    ...previous
+  } = current;
+  const updatedAt = new Date(time).toJSON();
+  const value = {
+    ...previous,
+    status: "closed",
+    withoutReceipt,
+    ...(reason === undefined ? {} : { closeReason: reason }),
+  };
+  const record = {
+    namespace: "forge/work",
+    key: `issue:${id}`,
+    value,
+    revision,
+    updatedAt,
+  };
+  return {
+    events: [{ ...event }],
+    changes: [{ key, value: { revision, value, updatedAt } }],
+    result: shownItem(
+      record,
+      id,
+      isObject(lease) ? lease : undefined,
+      time,
+      prefix,
+    ),
+  };
+}
+
 const keysOfCommentFloor = (value: Record<string, unknown>) =>
   Object.keys(value).sort().join();
 
@@ -252,6 +300,72 @@ export function verifyRecordFrame(
     )
       throw refuse();
     return { floor, changes, comments: effect.writes, result: effect.result };
+  }
+
+  if (frame.operation === "issue.close" && frame.outcome?.status === "ok") {
+    if (frame.events.length !== 1) throw refuse();
+    const event = frame.events[0];
+    if (!isObject(event)) throw refuse();
+    const keys = Object.keys(event).sort().join();
+    if (
+      keys !== "key,prefix,revision,withoutReceipt" &&
+      keys !== "key,prefix,reason,revision,withoutReceipt"
+    )
+      throw refuse();
+    const { key, prefix, revision, withoutReceipt, reason } = event;
+    if (
+      typeof key !== "string" ||
+      !recordNumber(key) ||
+      typeof prefix !== "string" ||
+      !isNat(revision) ||
+      typeof withoutReceipt !== "string" ||
+      [...withoutReceipt].length > 2000 ||
+      !/\S/.test(withoutReceipt) ||
+      (reason !== undefined &&
+        (typeof reason !== "string" || [...reason].length > 2000))
+    )
+      throw refuse();
+    try {
+      configured(prefix);
+    } catch {
+      throw refuse();
+    }
+    const prior = read(key);
+    if (!prior || "deleted" in prior || prior.revision !== revision - 1)
+      throw refuse();
+    const id = `work-${key.slice(1)}`;
+    const current = "value" in prior ? prior.value : load("record", key);
+    if (!isObject(current)) throw refuse();
+    let effect: ReturnType<typeof closeEffect>;
+    try {
+      effect = closeEffect(
+        {
+          key,
+          prefix,
+          revision,
+          withoutReceipt,
+          ...(typeof reason === "string" ? { reason } : {}),
+        },
+        current,
+        frame.time,
+        load("lease", `issue:${id}`),
+      );
+    } catch {
+      throw refuse();
+    }
+    if (
+      canonicalJson(frame.events) !== canonicalJson(effect.events) ||
+      canonicalJson(frame.changes) !== canonicalJson(effect.changes) ||
+      !resultMatches(frame.outcome, effect.result) ||
+      !trackerValid(effect.result)
+    )
+      throw refuse();
+    return { floor, changes: effect.changes, comments, result: effect.result };
+  }
+  if (frame.operation === "issue.close") {
+    if (frame.changes !== undefined || frame.events.length !== 0)
+      throw refuse();
+    return { floor, changes, comments, result: undefined };
   }
   if (update && frame.outcome?.status === "ok") {
     const event = frame.events[0];

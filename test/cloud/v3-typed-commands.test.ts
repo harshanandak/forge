@@ -2270,22 +2270,28 @@ test.each(modes)(
     ];
     expect(long[0]).toEqual(short[0]);
     expect(long[0]).toMatchObject({ reply: { status: 200 }, added: 1 });
-    const unknown = {
-      reply: {
-        status: 404,
-        body: answer(mode, never("UNKNOWN_COMMAND", "No such v3 command")),
-      },
-      ...noWrites,
-      added: 0,
-    };
-    exited(unknown.reply, "UNKNOWN_COMMAND");
     expect(long[1]).toEqual(short[1]);
     expect(long[1]).toMatchObject({
       reply: { status: 200 },
       ...noWrites,
       added: 0,
     });
-    expect(short[2]).toEqual(unknown);
+    const receiptRequired = {
+      reply: {
+        status: 400,
+        body: answer(
+          mode,
+          never(
+            "RECEIPT_REQUIRED",
+            "Supply a PASS receipt or an explicit withoutReceipt reason",
+          ),
+        ),
+      },
+      ...noWrites,
+      added: 0,
+    };
+    exited(receiptRequired.reply, "RECEIPT_REQUIRED");
+    expect(short[2]).toEqual(receiptRequired);
     expect(long[2]).toEqual({
       reply: { status: 403, body: answer(mode, guard) },
       ...noWrites,
