@@ -1143,17 +1143,15 @@ function board(services: unknown, input: BoardInput, config: unknown) {
   const page = ordered.slice(offset, offset + (input.limit ?? 100));
   const items = page.map(({ record, id }) => {
     const value = stored(record),
-      lease = state.lease(key(id));
-    const checkpoint = recovery(appended(state, `comment:${id}:`));
-    const pr = appended(state, `link:${id}:`).findLast(
-      (r) => (r.value as LinkInput).relation === "delivers",
-    )?.value as LinkInput | undefined;
+      lease = unreleased(state, id);
+    const checkpoint = recoveryOf(state, id);
+    const pr = deliveryLinks(state, id).at(-1);
     const notReadyBecause = readiness(snapshot, graph, value, ids);
     return {
       id: ids.shown(id),
       title: value.title,
       ...holder(state, id),
-      ...(lease && lease.releasedAt === undefined
+      ...(lease
         ? {
             leaseState: live(snapshot, id) ? "live" : "stale",
             expiresAt: lease.expiresAt,
@@ -1994,37 +1992,43 @@ function emit(
     0,
   );
 }
+function githubTool(bound: {
+  process?: ProcessService;
+  environment?: EnvironmentService;
+}) {
+  if (!bound.process || !bound.environment)
+    fail("UNAVAILABLE", "Lane next needs process and environment services");
+  const env = bound.environment.select(GITHUB_ENV);
+  const gh = bound.process.resolve("gh", env);
+  if (gh.kind !== "resolved")
+    fail("UNAVAILABLE", "Install gh and put it on PATH");
+  return { proc: bound.process, env, gh };
+}
+const rawText = (raw: unknown): string =>
+  typeof raw === "string" ? raw : JSON.stringify(raw);
+const pullNumber = (url: string | undefined): number =>
+  Number(/\/pull\/(\d+)\/?$/.exec(url ?? "")?.[1] ?? 0);
+function deliveryLinks(state: LeaseStateClient, id: string): LinkInput[] {
+  return appended(state, `link:${id}:`)
+    .map((row) => row.value as LinkInput)
+    .filter((link) => link.relation === "delivers");
+}
+function recoveryOf(
+  state: LeaseStateClient,
+  id: string,
+): RecoveryPoint | undefined {
+  return recovery(appended(state, `comment:${id}:`));
+}
 async function readPull(
   call: { signal: AbortSignal; deadline: number },
   bound: { process?: ProcessService; environment?: EnvironmentService },
   cwd: string,
   target: string,
 ): Promise<TailPull | string> {
-  if (!bound.process || !bound.environment)
-    fail("UNAVAILABLE", "Lane next needs process and environment services");
-  const env = bound.environment.select([
-    "PATH",
-    "PATHEXT",
-    "SystemRoot",
-    "windir",
-    "ComSpec",
-    "TEMP",
-    "TMP",
-    "TMPDIR",
-    "HOME",
-    "USERPROFILE",
-    "APPDATA",
-    "LOCALAPPDATA",
-    "GH_TOKEN",
-    "GH_HOST",
-    "GH_ENTERPRISE_TOKEN",
-  ]);
-  const gh = bound.process.resolve("gh", env);
-  if (gh.kind !== "resolved")
-    fail("UNAVAILABLE", "Install gh and put it on PATH");
+  const { proc, env, gh } = githubTool(bound);
   const remaining = call.deadline - Date.now();
   if (remaining <= 0) fail("INVOCATION_TIMEOUT", "Lane next deadline expired");
-  const result = await bound.process.run(
+  const result = await proc.run(
     gh,
     [
       "pr",
@@ -2069,6 +2073,17 @@ async function readPull(
     url: row.url,
   };
 }
+function branchMismatch(
+  pr: number,
+  pull: TailPull,
+  lane: Lane,
+): [string, string, unknown] {
+  return [
+    `PR #${pr} is on ${pull.headRefName} but the lane is on ${lane.branch}`,
+    "The PR is on a different branch than the lane. Check it and tell me what to do.",
+    { lane: lane.branch, pr: pull.headRefName },
+  ];
+}
 async function tailNext(call: HandlerCall<TailInput>): Promise<TailAction> {
   const { input, services, config } = call;
   const { state, ids, id } = issueTarget(services, config, input.id);
@@ -2087,7 +2102,7 @@ async function tailNext(call: HandlerCall<TailInput>): Promise<TailAction> {
     records: saved?.counters.records ?? 0,
   });
   const pause = (why: string, ask: string, raw: unknown): TailAction => {
-    const quoted = typeof raw === "string" ? raw : JSON.stringify(raw);
+    const quoted = rawText(raw);
     emit(state, id, "pause", { why, raw: quoted });
     return {
       lane: issue.id,
@@ -2101,12 +2116,8 @@ async function tailNext(call: HandlerCall<TailInput>): Promise<TailAction> {
       raw: quoted,
     };
   };
-  const links = appended(state, `link:${id}:`)
-    .map((row) => row.value as LinkInput)
-    .filter((link) => link.relation === "delivers");
-  const linked = Number(
-    /\/pull\/(\d+)\/?$/.exec(links.at(-1)?.url ?? "")?.[1] ?? 0,
-  );
+  const links = deliveryLinks(state, id);
+  const linked = pullNumber(links.at(-1)?.url);
   if (saved && input.pr !== undefined && input.pr !== saved.pr)
     return pause(
       `Journal is for PR #${saved.pr} but PR #${input.pr} was given`,
@@ -2184,9 +2195,9 @@ async function tailNext(call: HandlerCall<TailInput>): Promise<TailAction> {
           readback: { head: pull.headRefOid, mergeCommit: pull.mergeCommit },
         },
       );
-    journal = JSON.parse(JSON.stringify(saved)) as Journal;
+    journal = cloneJournal(saved);
   } else {
-    const checkpointHead = recovery(appended(state, `comment:${id}:`))?.head;
+    const checkpointHead = recoveryOf(state, id)?.head;
     const expected = input.head ?? checkpointHead;
     if (expected === undefined)
       return pause(
@@ -2222,11 +2233,7 @@ async function tailNext(call: HandlerCall<TailInput>): Promise<TailAction> {
         { issue: issue.id },
       );
     if (lane.branch !== pull.headRefName)
-      return pause(
-        `PR #${pr} is on ${pull.headRefName} but the lane is on ${lane.branch}`,
-        "The PR is on a different branch than the lane. Check it and tell me what to do.",
-        { lane: lane.branch, pr: pull.headRefName },
-      );
+      return pause(...branchMismatch(pr, pull, lane));
     const windows =
       (bound.environment as { platform?: string } | undefined)?.platform ===
       "win32";
@@ -2475,6 +2482,8 @@ async function tailNext(call: HandlerCall<TailInput>): Promise<TailAction> {
     budget: { ...journal.counters },
   };
 }
+const cloneJournal = (journal: Journal): Journal =>
+  JSON.parse(JSON.stringify(journal)) as Journal;
 function closingRepair(id: string, target: string, action: number): string {
   const drop = { drop: target, reason: "<why>" };
   const replace = { replace: { from: target, to: "<id>" }, reason: "<why>" };
@@ -2567,29 +2576,7 @@ async function readMergeFacts(
   head: string,
   settings: MergeSettings | undefined,
 ): Promise<{ reasons: string[]; labels: string[]; paths: string[] }> {
-  if (!bound.process || !bound.environment)
-    fail("UNAVAILABLE", "Lane next needs process and environment services");
-  const proc = bound.process;
-  const env = bound.environment.select([
-    "PATH",
-    "PATHEXT",
-    "SystemRoot",
-    "windir",
-    "ComSpec",
-    "TEMP",
-    "TMP",
-    "TMPDIR",
-    "HOME",
-    "USERPROFILE",
-    "APPDATA",
-    "LOCALAPPDATA",
-    "GH_TOKEN",
-    "GH_HOST",
-    "GH_ENTERPRISE_TOKEN",
-  ]);
-  const gh = proc.resolve("gh", env);
-  if (gh.kind !== "resolved")
-    fail("UNAVAILABLE", "Install gh and put it on PATH");
+  const { proc, env, gh } = githubTool(bound);
   const run = async (args: string[]): Promise<string> => {
     const remaining = call.deadline - Date.now();
     if (remaining <= 0)
@@ -2893,7 +2880,7 @@ async function mergeNext(
     ...extra,
   });
   const pause = (why: string, ask: string, raw: unknown): TailAction => {
-    const quoted = typeof raw === "string" ? raw : JSON.stringify(raw);
+    const quoted = rawText(raw);
     emit(state, id, "pause", { why, raw: quoted });
     return action("pause", why, "an owner reply; Forge guesses nothing", {
       ask,
@@ -2915,11 +2902,7 @@ async function mergeNext(
       { issue },
     );
   if (lane.branch !== pull.headRefName)
-    return pause(
-      `PR #${pr} is on ${pull.headRefName} but the lane is on ${lane.branch}`,
-      "The PR is on a different branch than the lane. Check it and tell me what to do.",
-      { lane: lane.branch, pr: pull.headRefName },
-    );
+    return pause(...branchMismatch(pr, pull, lane));
   if (at.linked !== 0 && at.linked !== pr)
     return pause(
       `${issue} delivers PR #${at.linked} but PR #${pr} was asked about`,
@@ -3241,7 +3224,7 @@ function guardPause(
     expect: "an owner reply; Forge guesses nothing",
     budget: { actions: 0, records: 0 },
     ask,
-    raw: typeof raw === "string" ? raw : JSON.stringify(raw),
+    raw: rawText(raw),
   };
 }
 async function guardedNext(
@@ -3337,12 +3320,8 @@ function beforeMerge(
   state: LeaseStateClient,
   id: string,
 ): { step?: string; pr?: number } {
-  const step = recovery(appended(state, `comment:${id}:`))?.step;
-  const url = appended(state, `link:${id}:`)
-    .map((row) => row.value as LinkInput)
-    .filter((link) => link.relation === "delivers")
-    .at(-1)?.url;
-  const pr = Number(/\/pull\/(\d+)\/?$/.exec(url ?? "")?.[1] ?? 0);
+  const step = recoveryOf(state, id)?.step;
+  const pr = pullNumber(deliveryLinks(state, id).at(-1)?.url);
   return { ...(step ? { step } : {}), ...(pr ? { pr } : {}) };
 }
 /**
@@ -4656,7 +4635,7 @@ function laneRecord(call: HandlerCall<TailRecordInput>):
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed))
     return fail("INPUT_INVALID", "result must be a JSON object");
   const result = parsed as Record<string, unknown>;
-  const journal = JSON.parse(JSON.stringify(saved)) as Journal;
+  const journal = cloneJournal(saved);
   journal.counters.records += 1;
   const open = saved.action;
   // A correction to a named target applies even when no action is open yet.
@@ -5910,12 +5889,10 @@ const operations: Operations<WorkOperations> = {
       };
       if (exists()) await clean();
       else if (!progress) refuse("INPUT_CONFLICT", "Lane checkout is missing");
-      current = item(state, get(state, id, input.id), ids);
-      const links = appended(state, `link:${id}:`),
-        linked = links.some((record) => {
-          const link = record.value as LinkInput;
-          return link.relation === "delivers" && link.url === pull.url;
-        });
+      current = issueView(state, ids, id, input.id);
+      const linked = deliveryLinks(state, id).some(
+        (link) => link.url === pull.url,
+      );
       const landingKey = `landing:${id}:${input.pr}`;
       const accepted = state.get(landingKey);
       const generation = state.lease(key(id))?.generation;
@@ -6917,27 +6894,15 @@ const operations: Operations<WorkOperations> = {
     }
     const verifiedHosted = deliveredUrl && input.receipt === hostedProof;
     if (input.receipt !== undefined && !verifiedHosted) {
-      const receipts = (services as { receipts?: ReceiptsService }).receipts;
-      if (!receipts || typeof receipts.get !== "function")
-        fail(
-          "RECEIPTS_UNAVAILABLE",
-          "Cannot verify receipt: the receipts slot is unbound; bind forge.receipts@1 or omit receipt and supply withoutReceipt",
-        );
-      const receipt = receipts.get(input.receipt);
-      if (receipt?.reason?.startsWith("TRACKED_INPUTS_DIRTY:"))
-        fail("TRACKED_INPUTS_DIRTY", receipt.reason);
-      if (!receipt || receipt.status !== "PASS")
-        fail(
-          "RECEIPT_INVALID",
-          "Closing requires an existing verified PASS receipt",
-        );
-      let link = appended(state, `link:${id}:`).findLast((record) => {
-        const link = record.value as LinkInput;
-        return (
-          link.relation === "delivers" &&
-          (deliveredUrl === undefined || link.url === deliveredUrl)
-        );
-      })?.value as LinkInput | undefined;
+      const receipt = passReceipt(
+        services,
+        input.receipt,
+        "Cannot verify receipt: the receipts slot is unbound; bind forge.receipts@1 or omit receipt and supply withoutReceipt",
+        "Closing requires an existing verified PASS receipt",
+      );
+      let link = deliveryLinks(state, id).findLast(
+        (link) => deliveredUrl === undefined || link.url === deliveredUrl,
+      );
       if (!link && validateOnly && deliveredUrl)
         link = { id, relation: "delivers", url: deliveredUrl };
       const closeRepair =
