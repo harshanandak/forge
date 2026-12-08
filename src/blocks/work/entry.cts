@@ -593,16 +593,49 @@ const claimTtlMs = (seconds: number | undefined, config: unknown): number =>
 function assertHeld(state: LeaseStateClient, subject: string): void {
   state.putMany([], { subject: key(subject) });
 }
+function attemptRecord(
+  state: LeaseStateClient,
+  id: string,
+  attempt: string,
+): StateRecord {
+  const record = state.get(`attempt:${id}:${attempt}`);
+  if (!record) fail("LEASE_NOT_HELD", "No such attempt on this issue");
+  return record;
+}
+function assertReleased(
+  state: LeaseStateClient,
+  subject: string,
+  released: unknown,
+  message: string,
+): void {
+  if (canonical(state.lease(key(subject))) !== canonical(released))
+    fail("INTERNAL", message);
+}
+function passReceipt(
+  services: unknown,
+  id: string,
+  unavailable: string,
+  invalid: string,
+) {
+  const receipts = (services as { receipts?: ReceiptsService }).receipts;
+  if (!receipts || typeof receipts.get !== "function")
+    fail("RECEIPTS_UNAVAILABLE", unavailable);
+  const receipt = receipts.get(id);
+  if (receipt?.reason?.startsWith("TRACKED_INPUTS_DIRTY:"))
+    fail("TRACKED_INPUTS_DIRTY", receipt.reason);
+  if (!receipt || receipt.status !== "PASS") fail("RECEIPT_INVALID", invalid);
+  return receipt;
+}
 function stored(record: Pick<StateRecord, "value">): Stored {
   return record.value as Stored;
 }
-function live(state: LeaseStateClient, id: string) {
+function unreleased(state: LeaseStateClient, id: string) {
   const lease = state.lease(key(id));
-  return lease &&
-    lease.releasedAt === undefined &&
-    Date.parse(lease.expiresAt) > state.now()
-    ? lease
-    : undefined;
+  return lease && lease.releasedAt === undefined ? lease : undefined;
+}
+function live(state: LeaseStateClient, id: string) {
+  const lease = unreleased(state, id);
+  return lease && Date.parse(lease.expiresAt) > state.now() ? lease : undefined;
 }
 const cleanupKey = (id: string) => `cleanup:${id}`;
 function cleanupHeld(state: LeaseStateClient, id: string): string | undefined {
@@ -1008,10 +1041,8 @@ function blockedBy(
   });
 }
 function holder(state: LeaseStateClient, id: string) {
-  const lease = state.lease(key(id));
-  return lease && lease.releasedAt === undefined
-    ? { holder: lease.holder, holderUnverified: true }
-    : {};
+  const lease = unreleased(state, id);
+  return lease ? { holder: lease.holder, holderUnverified: true } : {};
 }
 function readiness(
   state: LeaseStateClient,
@@ -1227,11 +1258,9 @@ function list(
       if (value.status !== "open") return false;
       if (mode === "blocked") return blocked(graph, value);
       if (mode === "stale") {
-        const lease = state.lease(key(value.id));
+        const lease = unreleased(state, value.id);
         return (
-          lease !== undefined &&
-          lease.releasedAt === undefined &&
-          Date.parse(lease.expiresAt) <= state.now()
+          lease !== undefined && Date.parse(lease.expiresAt) <= state.now()
         );
       }
       return !blocked(graph, value) && !live(state, value.id);
@@ -1490,6 +1519,58 @@ const RELEASE_ENV = [...ENV_CORE, ...ENV_TEMP, ...ENV_HOME];
 const START_ENV = [...RELEASE_ENV, ...ENV_ROAMING, ...ENV_SSH];
 const GITHUB_ENV = [...RELEASE_ENV, ...ENV_ROAMING, ...ENV_GITHUB];
 const CLOSE_ENV = [...START_ENV, ...ENV_GITHUB];
+type LaneLock = ReturnType<FilesService["lock"]>;
+function porcelain(
+  fields: readonly string[],
+  name: string,
+): string | undefined {
+  return fields
+    .find((field) => field.startsWith(`${name} `))
+    ?.slice(name.length + 1);
+}
+function laneKey(id: string, attempt?: string): string {
+  return attempt === undefined ? id : `${id}:${attempt}`;
+}
+function findLane(lanes: readonly Lane[], id: string): Lane | undefined {
+  return lanes.find((row) => laneIdentity(row) === id);
+}
+function dropLane(
+  files: FilesService,
+  saved: { text: string | null; lanes: Lane[] },
+  id: string,
+): void {
+  files.write(
+    registryPath,
+    JSON.stringify(
+      saved.lanes.filter((row) => laneIdentity(row) !== id),
+      null,
+      2,
+    ) + "\n",
+    { area: "common", expected: saved.text },
+  );
+}
+function heldRunLock(
+  files: FilesService,
+  names: Iterable<string>,
+): string | undefined {
+  for (const name of names) {
+    const path = `forge-lane-${name}.lock`,
+      info = files.inspect(path, "common");
+    if (
+      info &&
+      (info.regular ? info.size > 0 : files.list(path, 10, "common").length > 0)
+    )
+      return path;
+  }
+  return undefined;
+}
+function releaseLocks(first: LaneLock | undefined, second: LaneLock): void {
+  try {
+    first?.release();
+  } finally {
+    second.release();
+  }
+}
 function laneFiles(services: unknown): FilesService {
   const files = (services as { files?: FilesService }).files;
   if (!files) fail("UNAVAILABLE", "Lane operations require the files service");
@@ -1596,14 +1677,7 @@ async function activeAttemptLanes(
         (row) =>
           !row.split("\0").some((field) => field.startsWith("prunable ")),
       )
-      .map((row) =>
-        path(
-          row
-            .split("\0")
-            .find((field) => field.startsWith("worktree "))
-            ?.slice(9) ?? "",
-        ),
-      );
+      .map((row) => path(porcelain(row.split("\0"), "worktree") ?? ""));
     const checkout = result.stdout.split("\0")[0]?.slice(9) ?? "";
     if (!result.stdout.startsWith("worktree ")) return lanes;
     const active: Lane[] = [];
@@ -1809,8 +1883,7 @@ async function sweepPrivateRefs(
 }
 
 function laneIdentity(lane: Lane): string {
-  const id = laneIssueIdentity(lane);
-  return lane.attempt === undefined ? id : `${id}:${lane.attempt}`;
+  return laneKey(laneIssueIdentity(lane), lane.attempt);
 }
 function laneIssueIdentity(lane: Lane): string {
   // Registry ids belong to this project; legacy writers stored a display prefix.
@@ -2141,9 +2214,7 @@ async function tailNext(call: HandlerCall<TailInput>): Promise<TailAction> {
         "Which head did the merge gate review? Tell me which one is right.",
         { head: input.head, checkpoint: checkpointHead },
       );
-    const lane = laneRegistry(files).lanes.find(
-      (row) => laneIdentity(row) === id,
-    );
+    const lane = findLane(laneRegistry(files).lanes, id);
     if (!lane)
       return pause(
         `No recorded lane for ${issue.id}`,
@@ -2836,9 +2907,7 @@ async function mergeNext(
       { checked: head, detail },
     );
   // The PR and its branch must belong to this lane before anything else is read.
-  const lane = laneRegistry(files).lanes.find(
-    (row) => laneIdentity(row) === id,
-  );
+  const lane = findLane(laneRegistry(files).lanes, id);
   if (!lane)
     return pause(
       `No recorded lane for ${issue}`,
@@ -3412,6 +3481,17 @@ function readAsk(state: LeaseStateClient, id: string): AskRow | undefined {
     throw new StateProblem(`${ASK(id)} is not a valid ask`);
   return { value: record.value, revision: record.revision };
 }
+function conflictingAsk(
+  state: LeaseStateClient,
+  id: string,
+): AskRow | undefined {
+  try {
+    return readAsk(state, id);
+  } catch (error) {
+    if (!(error instanceof StateProblem)) throw error;
+    return fail("INPUT_CONFLICT", error.message);
+  }
+}
 function saveAsk(state: LeaseStateClient, ask: Ask, revision: number): AskRow {
   const written = persist(state, ASK(ask.lane), ask, revision);
   return { value: ask, revision: written.revision };
@@ -3860,13 +3940,7 @@ function setOwnerChannel(call: HandlerCall<TailRecordInput>): {
   const channel = input.ownerChannel;
   if (!isChannel(channel))
     return fail("INPUT_INVALID", "ownerChannel needs a harness and a thread");
-  let global: ReturnType<typeof readGlobal>;
-  try {
-    global = readGlobal(state);
-  } catch (error) {
-    if (!(error instanceof StateProblem)) throw error;
-    return fail("INPUT_INVALID", `${error.message}; repair or remove it first`);
-  }
+  const global = readGlobalOrRefuse(state);
   const owner = global.value.owner;
   // A different channel starts clean: an old message and reply window never carry over.
   if (owner === undefined || !sameChannel(owner.channel, channel)) {
@@ -3896,13 +3970,7 @@ function ownerReply(call: HandlerCall<TailRecordInput>): ReplyResult {
       "INPUT_INVALID",
       "A reply needs the owner's words (at most 2000 characters) and a source with harness, thread and message",
     );
-  let global: ReturnType<typeof readGlobal>;
-  try {
-    global = readGlobal(state);
-  } catch (error) {
-    if (!(error instanceof StateProblem)) throw error;
-    return fail("INPUT_INVALID", `${error.message}; repair or remove it first`);
-  }
+  const global = readGlobalOrRefuse(state);
   const owner = global.value.owner;
   if (owner?.batch === undefined || owner.batch.replied === true)
     return fail("INPUT_CONFLICT", "No owner message is waiting for a reply");
@@ -3925,16 +3993,11 @@ function ownerReply(call: HandlerCall<TailRecordInput>): ReplyResult {
     );
   const at = stamp(state);
   const batch = owner.batch;
-  const rows = batch.items.map((id): AskRow => {
-    try {
-      const row = readAsk(state, id);
-      if (row) return row;
-    } catch (error) {
-      if (!(error instanceof StateProblem)) throw error;
-      return fail("INPUT_CONFLICT", error.message);
-    }
-    return fail("INPUT_CONFLICT", `${ASK(id)} is missing`);
-  });
+  const rows = batch.items.map(
+    (id): AskRow =>
+      conflictingAsk(state, id) ??
+      fail("INPUT_CONFLICT", `${ASK(id)} is missing`),
+  );
   const mapped = mapReply(
     quote.replace(LEADING_NUMBER, " "),
     rows.map((row) => row.value),
@@ -4052,13 +4115,7 @@ function ownerDecision(
   action: number,
   result: string,
 ): { lane: string; step: string; n: number; recorded: true } | undefined {
-  let row: AskRow | undefined;
-  try {
-    row = readAsk(state, id);
-  } catch (error) {
-    if (!(error instanceof StateProblem)) throw error;
-    return fail("INPUT_CONFLICT", error.message);
-  }
+  const row = conflictingAsk(state, id);
   if (row?.value.status !== "answered" || row.value.n !== action)
     return undefined;
   let done: unknown;
@@ -4094,13 +4151,7 @@ function ownerRequest(call: HandlerCall<TailRecordInput>): {
       "INPUT_INVALID",
       "Give the request id from APPROVAL_REQUIRED and the scope it was asked for",
     );
-  let row: AskRow | undefined;
-  try {
-    row = readAsk(state, id);
-  } catch (error) {
-    if (!(error instanceof StateProblem)) throw error;
-    return fail("INPUT_CONFLICT", error.message);
-  }
+  const row = conflictingAsk(state, id);
   const gate = row?.value.gated;
   // A renewal also reaches an ask whose owner answer carries the dead request; a hold or a done ask never.
   const renewable = openAsk(row?.value) || row?.value.status === "answered";
@@ -4260,18 +4311,9 @@ function laneStop(call: HandlerCall<StopInput>): {
 }
 function laneResume(call: HandlerCall<ResumeInput>): { resumed: string } {
   const { input, services, config } = call;
-  const state = client(services),
-    ids = idsFor(state, config);
-  if ((input.all === true) === (input.id !== undefined))
-    fail("INPUT_INVALID", "Give exactly one of a lane id or --all");
-  let value: GlobalState;
-  let revision: number;
-  try {
-    ({ value, revision } = readGlobal(state));
-  } catch (error) {
-    if (!(error instanceof StateProblem)) throw error;
-    return fail("INPUT_INVALID", `${error.message}; repair or remove it first`);
-  }
+  const { state, ids } = bind(services, config);
+  requireScope(input);
+  const { value, revision } = readGlobalOrRefuse(state);
   let scope = "all";
   if (input.all === true) {
     delete value.stopAll;
@@ -4303,7 +4345,7 @@ function laneResume(call: HandlerCall<ResumeInput>): { resumed: string } {
   }
   return { resumed: scope };
 }
-function readFreezable(state: LeaseStateClient) {
+function readGlobalOrRefuse(state: LeaseStateClient) {
   try {
     return readGlobal(state);
   } catch (error) {
@@ -4313,7 +4355,7 @@ function readFreezable(state: LeaseStateClient) {
 }
 function laneFreeze(call: HandlerCall<Record<string, never>>): FreezeState {
   const state = client(call.services);
-  const { value, revision } = readFreezable(state);
+  const { value, revision } = readGlobalOrRefuse(state);
   if (value.frozen === undefined) {
     value.frozen = stamp(state);
     persist(state, GLOBAL, value, revision);
@@ -4322,7 +4364,7 @@ function laneFreeze(call: HandlerCall<Record<string, never>>): FreezeState {
 }
 function laneUnfreeze(call: HandlerCall<Record<string, never>>): FreezeState {
   const state = client(call.services);
-  const { value, revision } = readFreezable(state);
+  const { value, revision } = readGlobalOrRefuse(state);
   if (value.frozen !== undefined) {
     delete value.frozen;
     persist(state, GLOBAL, value, revision);
@@ -4912,12 +4954,9 @@ const operations: Operations<WorkOperations> = {
     const issue = issueView(state, ids, ids.stored(input.id), input.id);
     const files = laneFiles(services),
       identity = ids.stored(issue.id);
-    let lane = laneRegistry(files).lanes.find(
-      (row) =>
-        laneIdentity(row) ===
-        (input.attempt === undefined
-          ? identity
-          : `${identity}:${input.attempt}`),
+    let lane = findLane(
+      laneRegistry(files).lanes,
+      laneKey(identity, input.attempt),
     );
     const journal = closeJournal(files, identity, lane, input.attempt).value;
     if (
@@ -5103,12 +5142,8 @@ const operations: Operations<WorkOperations> = {
         .map((record) => {
           const fields = record.split("\0");
           return {
-            path:
-              fields.find((field) => field.startsWith("worktree "))?.slice(9) ??
-              "",
-            branch:
-              fields.find((field) => field.startsWith("branch "))?.slice(7) ??
-              "",
+            path: porcelain(fields, "worktree") ?? "",
+            branch: porcelain(fields, "branch") ?? "",
           };
         });
       const lanes: Lane[] = [];
@@ -5132,9 +5167,8 @@ const operations: Operations<WorkOperations> = {
           area: "common",
           expected: exclude,
         });
-      const laneId =
-        input.attempt === undefined ? issueId : `${issueId}:${input.attempt}`;
-      const existing = lanes.find((lane) => laneIdentity(lane) === laneId);
+      const laneId = laneKey(issueId, input.attempt);
+      const existing = findLane(lanes, laneId);
       const worktree = `${slash(trees[0]!.path)}/.worktrees/${issue.id}${input.attempt === undefined ? "" : `-${input.attempt}`}`;
       if (
         saved.lanes.some(
@@ -5229,7 +5263,7 @@ const operations: Operations<WorkOperations> = {
       state = pinned(boundState, frozen),
       ids = idsFor(state, config),
       id = ids.stored(input.id),
-      laneId = input.attempt === undefined ? id : `${id}:${input.attempt}`,
+      laneId = laneKey(id, input.attempt),
       files = laneFiles(services);
     const bound = services as {
       process?: ProcessService;
@@ -5251,12 +5285,12 @@ const operations: Operations<WorkOperations> = {
     if (git.kind !== "resolved")
       fail("UNAVAILABLE", `${git.reason} ${git.remedy}`);
     const lock = files.lock([registryLock], { recoverDeadOwner: true });
-    let runLock: ReturnType<FilesService["lock"]> | undefined;
+    let runLock: LaneLock | undefined;
     let reservation: StateRecord | undefined;
     let removalStopped = true;
     try {
       const saved = laneRegistry(files),
-        lane = saved.lanes.find((row) => laneIdentity(row) === laneId);
+        lane = findLane(saved.lanes, laneId);
       if (!lane) fail("NOT_FOUND", `No recorded lane for ${input.id}`);
       const eligible = () => {
         if (input.attempt !== undefined) {
@@ -5312,17 +5346,8 @@ const operations: Operations<WorkOperations> = {
       ).finalizeDelete(reservation.key, reservation.revision, {
         readSet: [frozen],
       });
-      for (const name of new Set([input.id, lane.issue, id])) {
-        const path = `forge-lane-${name}.lock`,
-          info = files.inspect(path, "common");
-        if (
-          info &&
-          (info.regular
-            ? info.size > 0
-            : files.list(path, 10, "common").length > 0)
-        )
-          fail("INPUT_CONFLICT", `Lane run lock is held: ${path}`);
-      }
+      const busy = heldRunLock(files, new Set([input.id, lane.issue, id]));
+      if (busy) fail("INPUT_CONFLICT", `Lane run lock is held: ${busy}`);
       runLock = files.lock([`forge-lane-${lane.issue}.lock`], {
         recoverDeadOwner: true,
       });
@@ -5408,13 +5433,9 @@ const operations: Operations<WorkOperations> = {
         .map((row) => {
           const fields = row.split("\0");
           return {
-            path:
-              fields.find((field) => field.startsWith("worktree "))?.slice(9) ??
-              "",
+            path: porcelain(fields, "worktree") ?? "",
             prunable: fields.some((field) => field.startsWith("prunable ")),
-            branch: fields
-              .find((field) => field.startsWith("branch "))
-              ?.slice(7),
+            branch: porcelain(fields, "branch"),
           };
         });
       if (!trees[0] || !absolute(trees[0].path))
@@ -5456,15 +5477,7 @@ const operations: Operations<WorkOperations> = {
             "Preserve remaining attempt files before releasing the lane",
           );
         eligible();
-        files.write(
-          registryPath,
-          JSON.stringify(
-            saved.lanes.filter((row) => laneIdentity(row) !== laneId),
-            null,
-            2,
-          ) + "\n",
-          { area: "common", expected: saved.text },
-        );
+        dropLane(files, saved, laneId);
         return {
           issue: issueView(state, ids, id).id,
           removed: true,
@@ -5534,16 +5547,7 @@ const operations: Operations<WorkOperations> = {
         );
       await run(["worktree", "remove", worktree], checkout, worktree);
       eligible();
-      files.write(
-        registryPath,
-        JSON.stringify(
-          saved.lanes.filter((row) => laneIdentity(row) !== laneId),
-          null,
-          2,
-        ) + "\n",
-        { area: "common", expected: saved.text },
-      );
-      // Retaining every branch avoids guessing merge ancestry from stale local refs.
+      dropLane(files, saved, laneId);
       return {
         issue: issueView(state, ids, id).id,
         removed: true,
@@ -5559,22 +5563,16 @@ const operations: Operations<WorkOperations> = {
             reservation.revision,
           );
       } finally {
-        try {
-          runLock?.release();
-        } finally {
-          lock.release();
-        }
+        releaseLocks(runLock, lock);
       }
     }
   },
 
   "lane.close": async (call) => {
     const { input, services, config, signal, deadline } = call;
-    const state = client(services),
-      ids = idsFor(state, config),
-      id = ids.stored(input.id),
-      laneId = input.attempt === undefined ? id : `${id}:${input.attempt}`;
-    let current = item(state, get(state, id, input.id), ids);
+    const { state, ids, id } = issueTarget(services, config, input.id),
+      laneId = laneKey(id, input.attempt);
+    let current = issueView(state, ids, id, input.id);
     if (input.dropped !== undefined && !input.dropped.trim())
       fail("INPUT_INVALID", "Supply a nonempty dropped reason");
     const files = laneFiles(services),
@@ -5660,8 +5658,7 @@ const operations: Operations<WorkOperations> = {
     checkout = (await run(["worktree", "list", "--porcelain", "-z"]))
       .split("\0")[0]!
       .slice(9);
-    let lock: ReturnType<FilesService["lock"]>,
-      runLock: typeof lock | undefined;
+    let lock: LaneLock, runLock: LaneLock | undefined;
     try {
       lock = files.lock([registryLock], { recoverDeadOwner: true });
     } catch {
@@ -5672,7 +5669,7 @@ const operations: Operations<WorkOperations> = {
     }
     try {
       const saved = laneRegistry(files),
-        lane = saved.lanes.find((row) => laneIdentity(row) === laneId);
+        lane = findLane(saved.lanes, laneId);
       const journal = closeJournal(files, id, lane, input.attempt),
         progress = journal.value;
       const recorded = lane?.branch ?? progress?.branch,
@@ -5729,18 +5726,8 @@ const operations: Operations<WorkOperations> = {
       const lockId =
         lane?.issue ??
         journal.name.replace(/^forge-(?:lane|attempt)-close-|\.json$/g, "");
-      const names = new Set([current.id, lockId, id]);
-      for (const name of names) {
-        const path = `forge-lane-${name}.lock`,
-          info = files.inspect(path, "common");
-        if (
-          info &&
-          (info.regular
-            ? info.size > 0
-            : files.list(path, 10, "common").length > 0)
-        )
-          refuse("INPUT_CONFLICT", `Lane run lock is held: ${path}`);
-      }
+      const busy = heldRunLock(files, new Set([current.id, lockId, id]));
+      if (busy) refuse("INPUT_CONFLICT", `Lane run lock is held: ${busy}`);
       runLock = files.lock([`forge-lane-${lockId}.lock`], {
         recoverDeadOwner: true,
       });
@@ -6285,15 +6272,7 @@ const operations: Operations<WorkOperations> = {
           JSON.stringify(progressState),
           { area: "common" },
         );
-      files.write(
-        registryPath,
-        JSON.stringify(
-          saved.lanes.filter((row) => laneIdentity(row) !== laneId),
-          null,
-          2,
-        ) + "\n",
-        { area: "common", expected: saved.text },
-      );
+      dropLane(files, saved, laneId);
       files.remove(journal.name, { area: "common" });
       return {
         issue: current.id,
@@ -6314,11 +6293,7 @@ const operations: Operations<WorkOperations> = {
           : {}),
       };
     } finally {
-      try {
-        runLock?.release();
-      } finally {
-        lock.release();
-      }
+      releaseLocks(runLock, lock);
     }
   },
 
@@ -6551,26 +6526,23 @@ const operations: Operations<WorkOperations> = {
     return attemptView(state, state.get(recordKey)!);
   },
   "attempt.release": ({ input, services, config }) => {
-    const state = client(services),
-      ids = idsFor(state, config),
-      id = ids.stored(input.id);
-    get(state, id, input.id);
-    const record = state.get(`attempt:${id}:${input.attempt}`);
-    if (!record) fail("LEASE_NOT_HELD", "No such attempt on this issue");
+    const { state, ids, id } = existingIssue(services, config, input.id);
+    const record = attemptRecord(state, id, input.attempt);
     const released = state.releaseOwn(key(record.key));
-    if (canonical(state.lease(key(record.key))) !== canonical(released))
-      fail("INTERNAL", "Attempt release readback mismatch");
+    assertReleased(
+      state,
+      record.key,
+      released,
+      "Attempt release readback mismatch",
+    );
     return { id: ids.shown(id) };
   },
   "attempt.evidence": ({ input, services, config }) => {
-    let state = client(services);
-    const ids = idsFor(state, config),
-      id = ids.stored(input.id);
-    get(state, id, input.id);
-    const record = state.get(`attempt:${id}:${input.attempt}`);
-    if (!record) fail("LEASE_NOT_HELD", "No such attempt on this issue");
-    state = state.withOwnLease(key(record.key));
-    state.putMany([], { subject: key(record.key) });
+    const found = existingIssue(services, config, input.id),
+      { ids, id } = found;
+    const record = attemptRecord(found.state, id, input.attempt);
+    const state = found.state.withOwnLease(key(record.key));
+    assertHeld(state, record.key);
     const problem = evidenceProblem(input);
     if (problem === "sha")
       fail("INPUT_INVALID", "sha must be a full 40-hex commit id");
@@ -6580,20 +6552,12 @@ const operations: Operations<WorkOperations> = {
         "metrics must be a flat object of at most 32 numbers or strings",
       );
     if (input.receipt !== undefined) {
-      const receipts = (services as { receipts?: ReceiptsService }).receipts;
-      if (!receipts || typeof receipts.get !== "function")
-        fail(
-          "RECEIPTS_UNAVAILABLE",
-          "Cannot verify receipt: the receipts slot is unbound",
-        );
-      const receipt = receipts.get(input.receipt);
-      if (receipt?.reason?.startsWith("TRACKED_INPUTS_DIRTY:"))
-        fail("TRACKED_INPUTS_DIRTY", receipt.reason);
-      if (!receipt || receipt.status !== "PASS")
-        fail(
-          "RECEIPT_INVALID",
-          "Evidence requires an existing verified PASS receipt",
-        );
+      const receipt = passReceipt(
+        services,
+        input.receipt,
+        "Cannot verify receipt: the receipts slot is unbound",
+        "Evidence requires an existing verified PASS receipt",
+      );
       if (receipt.subject?.toLowerCase() !== input.sha.toLowerCase())
         fail("RECEIPT_HEAD_MISMATCH", "Receipt must cover the evidence sha");
     }
@@ -6698,13 +6662,10 @@ const operations: Operations<WorkOperations> = {
     return { id: ids.shown(id) };
   },
   "attempt.note": ({ input, services, config }) => {
-    let state = client(services);
-    const ids = idsFor(state, config),
-      id = ids.stored(input.id);
-    get(state, id, input.id);
-    const record = state.get(`attempt:${id}:${input.attempt}`);
-    if (!record) fail("LEASE_NOT_HELD", "No such attempt on this issue");
-    state = state.withOwnLease(key(record.key));
+    const found = existingIssue(services, config, input.id),
+      { ids, id } = found;
+    const record = attemptRecord(found.state, id, input.attempt);
+    const state = found.state.withOwnLease(key(record.key));
     const prefix = `note:${record.key}:`;
     persist(
       state,
@@ -6777,8 +6738,12 @@ const operations: Operations<WorkOperations> = {
     if (!invitation)
       fail("LEASE_NOT_HELD", "This caller has no participant membership");
     const released = state.releaseOwn(key(invitation.key));
-    if (canonical(state.lease(key(invitation.key))) !== canonical(released))
-      fail("INTERNAL", "Released membership did not match its readback");
+    assertReleased(
+      state,
+      invitation.key,
+      released,
+      "Released membership did not match its readback",
+    );
     return { id: ids.shown(id) };
   },
   "issue.claim": ({ input, services, config }) => {
@@ -6914,8 +6879,12 @@ const operations: Operations<WorkOperations> = {
   "issue.release": ({ input, services, config }) => {
     const { state, ids, id } = existingIssue(services, config, input.id);
     const released = state.release(key(id));
-    if (canonical(state.lease(key(id))) !== canonical(released))
-      fail("INTERNAL", "Released lease did not match its readback");
+    assertReleased(
+      state,
+      id,
+      released,
+      "Released lease did not match its readback",
+    );
     return { id: ids.shown(id) };
   },
   "issue.close": async (
@@ -7194,13 +7163,13 @@ const operations: Operations<WorkOperations> = {
         if (value.status !== "open") continue;
         const checkpoint = recovery(appended(state, `comment:${value.id}:`));
         if (!checkpoint || checkpoint.step === "merged") continue;
-        const lease = state.lease(key(value.id));
+        const lease = unreleased(state, value.id);
         items.push({
           id: ids.shown(value.id),
           title: value.title,
           step: checkpoint.step,
           time: checkpoint.time,
-          ...(lease && lease.releasedAt === undefined
+          ...(lease
             ? {
                 claim: {
                   status: live(state, value.id) ? "live" : "stale",
