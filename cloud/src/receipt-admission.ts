@@ -4,9 +4,7 @@ import type { StateRecord, TrackerItem } from "../../src/generated/types.ts";
 import { validateTrackerItem } from "../../src/generated/validators.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
 import { commandWrite, prepareReceipt } from "./command-write.ts";
-import { decodeEvidence } from "./evidence-receipts.ts";
 import { closeIssue } from "./issue-close.ts";
-import { readGithubMergeEvidence } from "./github-evidence.ts";
 import type { composeGithub } from "./github-compose.ts";
 import { listLinks } from "./issue-links.ts";
 import {
@@ -20,8 +18,13 @@ import {
 import { refused, replay } from "./issue-receipts.ts";
 import { heldLease, heldReplay } from "./issue-update.ts";
 import type { WriteCall } from "./issue-write.ts";
-import { evaluateMergeEvidence } from "./merge-evidence.ts";
 import { carriesToken } from "./tokens.ts";
+import {
+  assertProofCurrent,
+  buildEvidenceReceipt,
+  deliveryMatches,
+  prepareMergeProof,
+} from "./v3-evidence.ts";
 
 type Ports = ReturnType<typeof composeGithub> & {
   readonly signal: AbortSignal;
@@ -114,9 +117,6 @@ export async function admitReceipt(
       call.expiresAt,
     );
   }
-  const binding = ports.mergePolicyBinding();
-  const p0 = await ports.mergePolicy();
-  // Prepare is synchronous; P0 is the server snapshot resolved before entering it.
   call.recheck();
   heldLease(owner, context, id, OP);
   if (checkedValue({ ...issue }, id).status === "closed")
@@ -130,13 +130,7 @@ export async function admitReceipt(
     );
   const link = delivery(),
     repository = { ...ports.repository };
-  const expectedUrl = `https://${repository.host}/${repository.owner}/${repository.repo}/pull/${pr}`;
-  const url = (link?.value as { url?: unknown } | undefined)?.url;
-  if (
-    !link ||
-    typeof url !== "string" ||
-    url.toLowerCase() !== expectedUrl.toLowerCase()
-  )
+  if (!deliveryMatches(link, repository, pr))
     throw new ForgeFailure(
       {
         code: "INPUT_INVALID",
@@ -145,37 +139,7 @@ export async function admitReceipt(
       },
       "receipt.delivery_mismatch",
     );
-  if (!p0.ok) throw fail(p0.code, p0.reason);
-  const policy = p0.policy;
-  const observed = await readGithubMergeEvidence(
-    {
-      locator: {
-        owner: repository.owner,
-        repo: repository.repo,
-        repositoryId: policy.repositoryId,
-        branch: policy.baseBranch,
-        prNumber: pr,
-      },
-      policy,
-      binding: {
-        project: policy.project,
-        issueId: id,
-        linkKey: link.key,
-        linkRevision: link.revision,
-        repositoryId: policy.repositoryId,
-        prNumber: pr,
-      },
-    },
-    ports,
-  );
-  if (!observed.ok) throw fail(observed.code, observed.reason);
-  const evaluated = evaluateMergeEvidence(
-    policy,
-    observed.value.binding,
-    observed.value,
-    new Date(ports.now()).toISOString(),
-  );
-  if (!evaluated.eligible) throw fail(evaluated.code, evaluated.reason);
+  const proof = await prepareMergeProof({ id, pr, link, repository, ports });
   const p1 = await ports.mergePolicy();
   return commandWrite(
     db,
@@ -194,35 +158,12 @@ export async function admitReceipt(
           "Issue changed after the learned revision",
         );
       const current = delivery();
-      if (current?.key !== link.key || current.revision !== link.revision)
-        throw fail(
-          "INPUT_CONFLICT",
-          "Delivery changed during evidence verification",
-        );
-      if (!p1.ok) throw fail(p1.code, p1.reason);
-      if (
-        p1.policy.digest !== policy.digest ||
-        ports
-          .mergePolicyBinding()
-          .some((value, index) => value !== binding[index])
-      )
-        throw fail(
-          "INPUT_CONFLICT",
-          "Merge policy changed during evidence verification",
-        );
-      const receipt = decodeEvidence(
-        JSON.stringify({
-          format: "forge.cloud-evidence-receipt/1",
-          id: crypto.randomUUID(),
-          origin: "verified",
-          subjectKind: "merge-commit",
-          candidate: evaluated.candidate,
-          policy,
-          repository,
-          verifierVersion: ports.verifierVersion,
-          actor: context.actor.id,
-          device: call.device,
-        }),
+      assertProofCurrent(proof, current, p1, ports.mergePolicyBinding());
+      const receipt = buildEvidenceReceipt(
+        { ...proof, repository },
+        context.actor.id,
+        call.device,
+        ports.verifierVersion,
       );
       owner.put(NAMESPACE, `evidence:${id}`, receipt, context.actor, {
         expectRevision: 0,

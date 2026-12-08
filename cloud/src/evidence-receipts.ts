@@ -1,11 +1,16 @@
 import { ForgeFailure } from "../../src/contract/failure.ts";
-import { SchemaRegistry } from "../../src/contract/schema.ts";
-import { parseUntrustedJson } from "../../src/contract/untrusted.ts";
 import { canonicalJson } from "../../src/core/config/pointer.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
-import receiptSchema from "../../src/blocks/work/schemas/receipt.output.json" with { type: "json" };
-import * as merge from "./merge-evidence.ts";
 import { isPlainJson } from "./plain-json.ts";
+import {
+  decodeEvidence,
+  evidenceEligible,
+  MAX_EVIDENCE_BYTES,
+  type EvidenceInput,
+  type EvidenceReceipt,
+} from "./v3-evidence.ts";
+export { decodeEvidence, evidenceEligible };
+export type { EvidenceInput, EvidenceReceipt };
 export const EVIDENCE_RECEIPTS = "domain_cloud_evidence_receipts";
 const T = EVIDENCE_RECEIPTS;
 export const EVIDENCE_MIGRATION = {
@@ -15,60 +20,9 @@ export const EVIDENCE_MIGRATION = {
     `CREATE INDEX evidence_receipts_issue ON ${T}(issue_id)`,
   ],
 };
-export type EvidenceInput = Readonly<{
-  candidate: merge.MergeCandidate;
-  policy: merge.MergePolicy;
-  repository: Readonly<{ host: "github.com"; owner: string; repo: string }>;
-  verifierVersion: string;
-  actor: string;
-  device: string;
-}>;
-export interface EvidenceReceipt extends EvidenceInput {
-  readonly format: "forge.cloud-evidence-receipt/1";
-  readonly id: string;
-  readonly origin: "verified" | "imported";
-  readonly subjectKind: "merge-commit";
-}
-const MAX_BYTES = 16 * 1024;
-const registry = new SchemaRegistry([receiptSchema]);
 const fail = (code = "RECEIPT_INVALID", message = code): never => {
   throw new ForgeFailure({ code, message, retry: "never" });
 };
-export function decodeEvidence(text: string): EvidenceReceipt {
-  const parsed = parseUntrustedJson(text, {
-    maxBytes: MAX_BYTES,
-    maxDepth: 16,
-    maxNodes: 4096,
-    maxStringLength: 256,
-  });
-  if (
-    !parsed.ok ||
-    !isPlainJson(parsed.value) ||
-    registry.validate("#", parsed.value).length
-  )
-    return fail();
-  const receipt = parsed.value as EvidenceReceipt;
-  const c = receipt.candidate;
-  const result = merge.evaluateMergeEvidence(
-    receipt.policy,
-    c.binding,
-    {
-      binding: c.binding,
-      initialPr: c.finalPr,
-      finalPr: c.finalPr,
-      targetTip: c.targetTip,
-      ancestry: c.ancestry,
-      completeness: "complete",
-      runs: c.runs,
-    },
-    c.verifiedAt,
-  );
-  if (!result.eligible || canonicalJson(result.candidate) !== canonicalJson(c))
-    return fail();
-  return receipt;
-}
-export const evidenceEligible = (receipt: EvidenceReceipt): boolean =>
-  receipt.origin === "verified";
 export function assertNoEvidence(db: SqlDatabase): void {
   if (
     db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", [T]) &&
@@ -107,7 +61,7 @@ export class EvidenceReceiptStore {
       origin: "verified",
       subjectKind: "merge-commit",
     });
-    if (new TextEncoder().encode(body).length > MAX_BYTES)
+    if (new TextEncoder().encode(body).length > MAX_EVIDENCE_BYTES)
       return fail("UNAVAILABLE", "Evidence receipt exceeds 16 KiB");
     const receipt = decodeEvidence(body),
       binding = receipt.candidate.binding;
