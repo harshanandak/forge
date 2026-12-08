@@ -774,6 +774,14 @@ jobs:
           lrefuse "var FORGE_CLOUD_ID_PREFIX" "FORGE_CLOUD_ID_PREFIX=\"$(printf 'a%.0s' $(seq 33))\""
           lpass 'FORGE_OAUTH_REDIRECTS="https://a.ci.test/cb,https://b.ci.test/cb"'
           lpass 'FORGE_CLOUD_ID_PREFIX="a1-b2"'
+          lrefuse "var FORGE_V3_PROJECTS is invalid" 'FORGE_V3_PROJECTS="bad name PRIVATEMARKER"'
+          lrefuse "FORGE_V3_PROJECTS must name only" 'FORGE_V3_PROJECTS="other-project"'
+          lrefuse "FORGE_V3_PROJECTS must name only" 'FORGE_V3_PROJECTS="ci-project,other-project"'
+          lpass 'FORGE_V3_PROJECTS=""'
+          v3both=DEVICE_LOGIN_HMAC_KEY,ADMIN_TOKEN,V3_SEAL_KEY
+          variant 'FORGE_V3_PROJECTS="ci-project"'
+          run "$v3both" "$RUNNER_TEMP/case.jsonc" || { cat "$RUNNER_TEMP/pre.out"; note "preflight refused a valid selector with the seal key present"; }
+          if run "$both" "$RUNNER_TEMP/case.jsonc"; then note "preflight passed with a selector and no seal key"; elif ! grep -q "secret V3_SEAL_KEY is not set" "$RUNNER_TEMP/pre.out"; then note "a selector without the seal key was refused for another reason"; cat "$RUNNER_TEMP/pre.out"; fi
           # Fault: the id-prefix rule throws (its schema gains a keyword whose error text would quote the marker).
           # The refusal is still fixed and local. The schema is restored in this step.
           schema=../src/blocks/work/schemas/config.json
