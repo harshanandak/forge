@@ -1621,14 +1621,18 @@ if (phase === "selector") {
     "the v3 selector resolves PROJECTS ids inside the Durable Object",
     async () => {
       const selected = "ci-v3-selected";
-      const probe = async (project: string, route = "test-v3") => {
+      const probe = async (
+        project: string,
+        route = "test-v3",
+        method = "POST",
+      ) => {
         const response = await fetch(`${base}/p/${project}/${route}`, {
-          method: "POST",
+          method,
           headers: {
             "x-conformance-project": project,
             "x-conformance-v3": "1",
           },
-          body: "{}",
+          ...(method === "POST" ? { body: "{}" } : {}),
         });
         return {
           status: response.status,
@@ -1645,7 +1649,7 @@ if (phase === "selector") {
         refused.body.error?.message,
         "Cloud v3 projects cannot use v2 routes",
       );
-      const status = await adminCall(selected, "GET", "status");
+      const status = await probe(selected, "status", "GET");
       assert.equal(status.status, 200, JSON.stringify(status.body));
       assert.equal(
         (status.body.value as { selected?: boolean }).selected,
