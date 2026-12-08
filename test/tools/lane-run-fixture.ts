@@ -43,6 +43,7 @@ export const sections = [
 ];
 export const DEFAULT_TIMEOUT_MS = 60_000;
 export const EXIT_CONFIRM_STEP_MS = 20;
+export const UNOWNED_PID_EXIT_TIMEOUT_MS = 8_000;
 export type Verdict = {
   verdict: string;
   role: string | null;
@@ -697,7 +698,7 @@ ${["builder", "fixer", "tester", "reviewer"]
   }
   function confirmProcessExit(step: string, pid: number) {
     const started = Date.now();
-    const deadline = started + 8_000;
+    const deadline = started + UNOWNED_PID_EXIT_TIMEOUT_MS;
     const pace = new Int32Array(new SharedArrayBuffer(4));
     while (alive(pid) && Date.now() < deadline)
       Atomics.wait(pace, 0, 0, EXIT_CONFIRM_STEP_MS);

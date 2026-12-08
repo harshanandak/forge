@@ -100,9 +100,10 @@ function fixtureCommand(root: string, repo: string) {
 
 export async function seededCliFixture(
   root: string,
-  configure: (config: string) => string,
+  configure?: (config: string) => string,
+  prepare = prepareLaneStepRepository,
 ) {
-  const { repo } = prepareLaneStepRepository(root, relativeBrief, configure);
+  const { repo } = prepare(root, relativeBrief, configure);
   const commands = await laneCommands(root, repo, device);
   try {
     const issue = String(
@@ -117,6 +118,21 @@ export async function seededCliFixture(
       session,
     );
     return laneFixture(root, repo, issue, generation, lane);
+  } finally {
+    await commands.dispose();
+  }
+}
+
+export async function arrangeLane<Result>(
+  root: string,
+  repo: string,
+  use: (
+    good: (op: string, input?: object) => Promise<Record<string, unknown>>,
+  ) => Promise<Result>,
+) {
+  const commands = await laneCommands(root, repo, device);
+  try {
+    return await use((op, input) => commands.good(op, input, session));
   } finally {
     await commands.dispose();
   }
