@@ -23,6 +23,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node to verify Git PATH rejection and process-local caching.",
   "test/cloud/import-current.integration.test.ts":
     "Launches selected Node to verify offline bundle admission before capacity measurement.",
+  "test/cloud/v3-backup-tool.integration.test.ts":
+    "Launches selected Node to verify the backup tool never prints its bearer token and keeps page requests byte-identical across processes.",
   "test/adapters/l5-state/durability-pragmas.integration.test.ts":
     "Launches selected Node for durability pragmas coverage.",
   "test/adapters/l5-state/filesystem-warning.integration.test.ts":

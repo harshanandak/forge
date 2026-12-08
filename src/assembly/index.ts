@@ -92,7 +92,7 @@ import type {
   StateRecord,
   TrackerItem,
 } from "../generated/types.ts";
-import type { SurfaceCatalog } from "../surface/catalog.ts";
+import type { InvokeOptions, SurfaceCatalog } from "../surface/catalog.ts";
 import { record } from "../surface/dispatch.ts";
 import { discoveryOperations } from "../generated/core-discovery.ts";
 import { createStateClient } from "./state-client.ts";
@@ -1788,7 +1788,7 @@ async function assemble(
         ),
       ];
     },
-    async invoke(request, signal) {
+    async invoke(request, signal, invoked) {
       const foreground = !mcp && consumeDirectRequest(request);
       const advisoryDeadline = foreground
         ? performance.now() + advisoryMs
@@ -1963,6 +1963,7 @@ async function assemble(
         signal,
         undefined,
         foreground,
+        invoked,
       );
       if (
         !result.ok &&
@@ -1994,6 +1995,7 @@ async function assemble(
       signal?: AbortSignal,
       selected?: ReturnType<typeof snapshot>,
       foreground = false,
+      invoked: InvokeOptions = {},
     ): ReturnType<Assembly["catalog"]["invoke"]> {
       try {
         checkCancellation(signal);
@@ -2755,6 +2757,7 @@ async function assemble(
             request,
             target?.declaredOp,
             target?.blockId,
+            invoked,
           );
         const route =
           target?.blockId === "forge/work"
@@ -3523,11 +3526,12 @@ async function assemble(
                     ? { op: nested, leaseUnavailable: false }
                     : undefined;
                 advisoryIssues = scan;
+                const scanRequest = { ...request, op: nested, input };
                 try {
-                  const answer = await runtime.invoke(
-                    { ...request, op: nested, input },
-                    { signal, deadline },
-                  );
+                  const answer = await runtime.invoke(scanRequest, {
+                    signal,
+                    deadline,
+                  });
                   if (!answer.ok) throw new ForgeFailure(answer.error);
                   return {
                     result: answer.result,

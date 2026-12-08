@@ -8,6 +8,7 @@ import type {
 } from "../../src/generated/types.ts";
 import {
   validateClaimInput,
+  validateCommentInput,
   validateItemRef,
   validateLeaseHolder,
 } from "../../src/generated/validators.ts";
@@ -20,6 +21,7 @@ import {
   configured,
   MAX_SHOW_RESPONSE_BYTES,
   shownId,
+  UNKNOWN_PREFIX,
   storedId,
 } from "./issue-read.ts";
 import { expiredReplay, RETENTION_MS } from "./issue-receipts.ts";
@@ -34,19 +36,23 @@ import {
   RELEASE_REFUSALS,
   RENEW_REFUSALS,
   UPDATE_REFUSALS,
+  COMMENT_REFUSALS,
 } from "./v3-authority.ts";
 import {
   blockedV3Issues,
+  commentsV3,
   listV3Issues,
   readyV3Issues,
   showV3Issue,
   staleV3Issues,
 } from "./v3-reads.ts";
-import { updateEffect } from "./v3-record-transitions.ts";
+import { commentEffect, updateEffect } from "./v3-record-transitions.ts";
 import {
   CLAIM_INVALID,
+  COMMENT_INVALID,
   claimDecision,
   CommandRefusal,
+  minted,
   RELEASE_INVALID,
   releaseDecision,
   RENEW_INVALID,
@@ -93,6 +99,50 @@ function updateLease(state: Call, id: string, replay = false) {
 }
 
 const commands: Readonly<Record<string, Command>> = {
+  "issue.comment": {
+    refusalCodes: COMMENT_REFUSALS,
+    write({ image, call, prefix, now }) {
+      store.countWork(image, "decisions.typed");
+      const checked = validateCommentInput(call.input);
+      if (!checked.ok) throw store.fail("INPUT_INVALID", COMMENT_INVALID);
+      const { id: given, body } = checked.value;
+      const basis = { stage: "state" as const, id: given, prefix };
+      let id: string;
+      try {
+        id = storedId(given, prefix, minted(image));
+      } catch (error) {
+        if (
+          error instanceof ForgeFailure &&
+          error.error.code === "INPUT_INVALID" &&
+          error.error.message === UNKNOWN_PREFIX
+        )
+          throw new CommandRefusal(error.error, basis);
+        throw error;
+      }
+      const number = id.slice(5);
+      if (image.load("record", `r${number}`) === undefined)
+        throw new CommandRefusal(
+          store.fail("NOT_FOUND", "Issue was not found").error,
+          basis,
+        );
+      const storedFloor = image.load("comment", `c${number}`) as
+        { floor?: unknown } | undefined;
+      const floor =
+        typeof storedFloor?.floor === "number" ? storedFloor.floor : 0;
+      const actor = "actor" in call.context ? call.context.actor : undefined;
+      if (actor === undefined)
+        throw store.fail("INPUT_INVALID", COMMENT_INVALID);
+      const effect = commentEffect({
+        id,
+        body,
+        actor,
+        floor,
+        time: now,
+        prefix,
+      });
+      return { events: effect.events, result: effect.result };
+    },
+  },
   "issue.create": {
     write({ image, call, prefix, now }) {
       store.countWork(image, "decisions.typed");
@@ -343,6 +393,7 @@ const reads: Readonly<
   >
 > = {
   "issue.show": showV3Issue,
+  "issue.comments": commentsV3,
   "issue.list": listV3Issues,
   "issue.ready": readyV3Issues,
   "issue.blocked": blockedV3Issues,

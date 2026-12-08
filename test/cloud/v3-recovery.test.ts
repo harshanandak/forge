@@ -729,6 +729,7 @@ for (const at of ["tail", "directory"] as const) {
           head: 2,
           eventWatermark: 4,
           control: {},
+          comment: {},
           lease: {},
           outcome: {},
           witness: {},

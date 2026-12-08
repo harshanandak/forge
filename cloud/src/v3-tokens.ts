@@ -1,5 +1,5 @@
 import { ForgeFailure } from "../../src/contract/failure.ts";
-import type { SqlDatabase } from "../../src/ports/store.ts";
+import type { SqlDatabase, SqlRow } from "../../src/ports/store.ts";
 import { TABLE_PROBE } from "./store.ts";
 import { type DeviceInput, holderOf, mint, same, sha256 } from "./tokens.ts";
 import * as store from "./v3-store.ts";
@@ -44,7 +44,18 @@ const SHAPES: Record<string, string> = {
 };
 const COLUMNS = Object.keys(SHAPES);
 
-export const TOKEN_READ = `WITH guarded AS (SELECT ${COLUMNS.map((c) => `(${SHAPES[c]}) AS ${c}_ok`).join(", ")}, ${COLUMNS.join(", ")} FROM ${V3_TOKENS} WHERE id=?) SELECT (${COLUMNS.map((c) => `${c}_ok`).join(" AND ")}) AS shape_ok, ${COLUMNS.map((c) => `CASE WHEN ${c}_ok THEN ${c} END AS ${c}`).join(", ")} FROM guarded`;
+const tokenRead = (withApprover: boolean) => {
+  const columns = COLUMNS.filter(
+    (column) => withApprover || column !== "approver",
+  );
+  const selected = columns.map(
+    (c) => `CASE WHEN ${c}_ok THEN ${c} END AS ${c}`,
+  );
+  if (!withApprover) selected.push("NULL AS approver");
+  return `WITH guarded AS (SELECT ${columns.map((c) => `(${SHAPES[c]}) AS ${c}_ok`).join(", ")}, ${columns.join(", ")} FROM ${V3_TOKENS} WHERE id=?) SELECT (${columns.map((c) => `${c}_ok`).join(" AND ")}) AS shape_ok, ${selected.join(", ")} FROM guarded`;
+};
+export const TOKEN_READ = tokenRead(true);
+const TOKEN_READ_LEGACY = tokenRead(false);
 
 const CREATE = `CREATE TABLE IF NOT EXISTS ${V3_TOKENS} (id TEXT PRIMARY KEY, hash TEXT NOT NULL, device TEXT NOT NULL, session TEXT NOT NULL, agent TEXT, harness TEXT, expires_at INTEGER NOT NULL, revoked_at INTEGER, mac TEXT NOT NULL, approver TEXT) WITHOUT ROWID`;
 const APPROVER_COLUMN = `SELECT 1 FROM pragma_table_info('${V3_TOKENS}') WHERE name='approver'`;
@@ -72,9 +83,7 @@ const holder = (t: TokenFields) =>
     expires_at: t.expiresAt,
   });
 
-function stored(db: SqlDatabase, id: string) {
-  if (!openTokenTable(db)) return undefined;
-  const row = db.get(TOKEN_READ, [id]);
+function tokenRow(row: SqlRow | undefined, id: string) {
   if (row === undefined) return undefined;
   const { hash, device, session, agent, harness, mac, approver } = row;
   const expiresAt = row.expires_at;
@@ -110,14 +119,25 @@ function stored(db: SqlDatabase, id: string) {
   return { fields, mac };
 }
 
+const readStored = (db: SqlDatabase, id: string, approver: boolean) =>
+  tokenRow(db.get(approver ? TOKEN_READ : TOKEN_READ_LEGACY, [id]), id);
+
+function stored(db: SqlDatabase, id: string) {
+  if (!openTokenTable(db)) return undefined;
+  return readStored(db, id, true);
+}
+
 function authentic(db: SqlDatabase, seal: Seal, id: string) {
   const found = stored(db, id);
   if (found && !verifyToken(seal, found.fields, found.mac)) throw unavailable();
   return found?.fields;
 }
 
-export function tokenInventory(db: SqlDatabase, seal: Seal) {
-  if (!openTokenTable(db)) return [];
+function inventory(
+  db: SqlDatabase,
+  seal: Seal,
+  read: (id: string) => ReturnType<typeof tokenRow>,
+) {
   const ids = db.all(IDS).map((row) => row.id);
   if (
     ids.length > MAX_TOKENS ||
@@ -126,11 +146,30 @@ export function tokenInventory(db: SqlDatabase, seal: Seal) {
   )
     throw unavailable();
   return (ids as string[]).map((id) => {
-    const found = stored(db, id);
+    const found = read(id);
     if (!found || !verifyToken(seal, found.fields, found.mac))
       throw unavailable();
     return found;
   });
+}
+
+export function tokenInventory(db: SqlDatabase, seal: Seal) {
+  if (!openTokenTable(db)) return [];
+  return inventory(db, seal, (id) => readStored(db, id, true));
+}
+
+export const TOKEN_INVENTORY_READS = [
+  TABLE_PROBE,
+  APPROVER_COLUMN,
+  IDS,
+  TOKEN_READ,
+  TOKEN_READ_LEGACY,
+] as const;
+
+export function tokenInventoryReadOnly(db: SqlDatabase, seal: Seal) {
+  if (db.get(TABLE_PROBE, [V3_TOKENS]) === undefined) return [];
+  const approver = db.get(APPROVER_COLUMN) !== undefined;
+  return inventory(db, seal, (id) => readStored(db, id, approver));
 }
 
 const audit = (line: object) => console.log(JSON.stringify(line));

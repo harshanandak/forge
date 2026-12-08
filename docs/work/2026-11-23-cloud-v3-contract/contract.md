@@ -290,6 +290,8 @@ Rule: each rollback has one named authority and leaves evidence; no rollback tur
 
 - Not claimed: per-person admin identity (`ADMIN_TOKEN` is one shared secret, `cloud/src/worker.ts:40-51`); undoing a merged close or a dispatched lane. Preflight lacks `V3_SEAL_KEY` (`cloud/scripts/preflight.mjs:11`); slice 26 adds it by name.
 
+Slice 20's production export is read-only: it performs one synchronous read pass and writes nothing. It refuses generation 0's two-page roster, an un-checkpointed commit tail, a staged restore and an activated-restore root; it also refuses when a page row does not match the authenticated root. The producer rebuilds the image from the authenticated checkpoint, runs the same portable-content verifier restore uses over exactly the exported pages, and only then signs the manifest. Backup pages carry ordinary frames, in which device and session ids may appear, but no token id, token hash, token MAC or token secret. A portable manifest itself carries no authorization scope, so restoring it into a fresh target in another project is intended when that target trusts the signing key; the source incarnation remains unrecorded, and `source` is informational rather than a permission or ownership proof.
+
 ## G. Refusal basis (forge-1825, slice 2)
 
 Rule: every recorded command-family refusal frame carries a closed bounded basis; state-stage refusals are re-derived against prior state by the same decision function the writer used, and input-stage refusals are checked for membership in a fixed per-operation list (O7 A); this runs on append before signing and on every fold of history, including history already checkpointed; an image needing this check carries root format `forge-cloud-root/4`, which a pre-slice-2 reader rejects whenever it reads the root (a warm old reader can still answer cached replays; see F).
@@ -416,6 +418,10 @@ Must be settled before:
 
 Entry points: `activateV3`, `activationFrame`, `applyActivation` `cloud/src/v3-store.ts:684-721`, `433-483`; activation branch 557-560; `foldRow` 621-651; `restoreV3Page` `cloud/src/v3-restore.ts:173-252`; status `cloud/src/project.ts:837-848`.
 
+## Slice 11. Issue comments
+
+Rule: `issue.comment` stores comments in a distinct `comment` collection rather than in `changes` or the issue `record` collection. For issue number `N`, comment number `K` is stored at `c<N>.<K>` with the immutable `{id, body, updatedAt, updatedBy?}` slot value, and the durable per-issue floor is stored at `c<N>` as `{floor: K}`. One `issue.comment` frame writes the comment slot and floor slot together, carries exactly one internal event `{key: "comment:work-N:K", prefix, body, actor}` and the v2 reply outcome, and leaves the issue record untouched. Like `issue.update`'s `{key, prefix, expectRevision, patch}` event, this event records the active prefix rather than a v2 work event; the two v2 work events are not stored; a later v3 events read derives them. Recovery re-derives both writes from the event, requires the prefix to pass the configured id-prefix rule and the actor to validate, requires the issue to exist at that point, requires `K` to be the stored floor plus one with no existing comment slot, and requires exact equality of the event and outcome digest. `issue.comments` reconstructs v2 `StateRecord` rows ordered numerically by `K`, performs no write, and refuses the whole read on an oversize envelope or invalid comment slot. The collection is part of checkpoint inventory and portable restore, whose directory order is lexicographic by `(collection, key)`; `comment` therefore sorts before `control`. Root and commit format labels stay unchanged; pre-comment readers fail closed because the transcript operation is outside their command grammar and because directory lookup has no `comment` collection.
+
 ## I. Non-deferrable rules
 
 Rule: every slice from 2 to 34 names in its brief which rules it touches and adds acceptance rows for each; the merge gate refuses a slice that weakens one.
@@ -434,14 +440,17 @@ Rule: every slice from 2 to 34 names in its brief which rules it touches and add
 | Hosted CI                  | tests run only on hosted CI, red first then green; unrelated assertions kept; any deliberate change of an existing assertion (as in G row 17) is named in the red-first plan                                                                                                                                                                                                      | owner rule                                                                                                                                                                                       | every slice                                          |
 | Old frames stay foldable   | A change to historical admission, schemas, validators, decision functions, canonicalization or refusal text must keep every previously written honest frame in the supported root format foldable with the same derived result, or bump the root format and apply the incompatible-format deployment and rollback rules.                                                          | none (new rule from forge-1825)                                                                                                                                                                  | 2, and every slice that changes these rules          |
 
+## Slice 21: truthful admin status, safe device inventory and resumable backup
+
+Slice 21 makes GET status classify v3 without folding or writing: ordinary roots report initialized with the sealed root's coveredHead and activated:false; activated roots also report stopped and the retained three-page restore stage as staged:3, next:3 and the manifest pin; a stage without a root reports initialized:false with its contiguous staged prefix. A root with an unactivated stage, a non-contiguous stage or a broken root seal is UNAVAILABLE, never initialized:false. v2 routes check a v3 root before a staged restore, and dump is one of those routes. GET devices on a gated v3 root is a read-only inventory of at most 64 authenticated token rows ordered by id, exposing only id, device, session, agent, harness, approver, expiresAt and revokedAt; a legacy row without the approver column reports approver:null. The operator backup tool exports only an existing checkpoint artifact and uploads pages in order using their canonical byte text and the manifest pin on every attempt, retrying a transport loss byte-identically, resuming from status restore.next, refusing a different started pin and requiring final activated status under the same pin.
+
 ## Open points
 
 1. Slice 10: frame encoding of revoke releases, under A4's stated historical limit.
-2. Slice 20: whether the manifest records the source incarnation (portable format change) or this stays unrecorded.
-3. Slice 24: name and shape of the selection setting; slice 26 validates it.
-4. Slice 2 scope grows (root `/4`, history fold, `restore.activate` key set, portable create refusals); slice 4 gains H items 1 to 3. No slice reorder proposed.
-5. Class 7 repair: an admin path to inspect and clear an unavailable project is outside the pilot; until it exists such a project needs manual handling by the owner.
-6. Not re-read by me, taken from the check: `cloud/src/project.ts:1287-1306` (raw metadata), `src/contract/lease.ts:90-158`, `cloud/src/auth/device-browser.ts:294-314`, `cloud/src/auth/compose.ts:14-17`, `cloud/src/adapters/workers-oauth/compose.ts:267-284`, `state-access.ts:72-78`, `cloud/src/dump.ts:430-431`, and the 20-line test-bit inventory. Slices citing them re-read them.
+2. Slice 24: name and shape of the selection setting; slice 26 validates it.
+3. Slice 2 scope grows (root `/4`, history fold, `restore.activate` key set, portable create refusals); slice 4 gains H items 1 to 3. No slice reorder proposed.
+4. Class 7 repair: an admin path to inspect and clear an unavailable project is outside the pilot; until it exists such a project needs manual handling by the owner.
+5. Not re-read by me, taken from the check: `cloud/src/project.ts:1287-1306` (raw metadata), `src/contract/lease.ts:90-158`, `cloud/src/auth/device-browser.ts:294-314`, `cloud/src/auth/compose.ts:14-17`, `cloud/src/adapters/workers-oauth/compose.ts:267-284`, `state-access.ts:72-78`, `cloud/src/dump.ts:430-431`, and the 20-line test-bit inventory. Slices citing them re-read them.
 
 ## Evidence
 
@@ -449,7 +458,7 @@ Read in full: the check (forge-1853), the path report (forge-1851), forge-1838, 
 
 Code read with `git show 0fb2aa74:<path>` (revision 0 list, plus for this revision): `cloud/src/v3-store.ts` 100-190, 220-360, 425-721, 956-1063; `cloud/src/v3-checkpoint.ts` 94-101, 276-427; `cloud/src/v3-commands.ts` 40-252; `cloud/src/lease-ttl.ts` all; `cloud/src/issue-read.ts` 28, 110-140; `cloud/src/v3-restore.ts` 106-171; `cloud/src/v3-authority.ts` 175-234; `cloud/src/issue-claim.ts` 50-70; `cloud/src/v3-seal.ts` 30-52; `cloud/src/auth/project-login.ts` 15-19, 263-282; `src/surface/result.ts` 69-89; `test/cloud/v3-tokens.test.ts` 852-872; `test/cloud/v3-manifest-seal.test.ts` 178-270 (grep); `schemas/tracker.json` 6-9, 240-275; `schemas/state.json` 40-68; `schemas/context.json` 6-60.
 
-Read the line: every current-behavior statement with a reference I read. Traced: the format rejection by an old reader (G), the class table (C), the cold-fold placement (G), the promotion fold (H), retention (E). Taken from the check without re-reading: open point 6. Nothing was run: no tests, builds, deploys or tracker writes.
+Read the line: every current-behavior statement with a reference I read. Traced: the format rejection by an old reader (G), the class table (C), the cold-fold placement (G), the promotion fold (H), retention (E). Taken from the check without re-reading: open point 5. Nothing was run: no tests, builds, deploys or tracker writes.
 
 ## Changes after the check
 

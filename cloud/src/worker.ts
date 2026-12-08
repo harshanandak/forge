@@ -42,6 +42,7 @@ const ADMIN_ROUTES = new Set([
   "revoke",
   "status",
   "dump",
+  "export",
   "restore",
   "upgrade",
 ]);
