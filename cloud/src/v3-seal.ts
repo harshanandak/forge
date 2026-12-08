@@ -203,6 +203,7 @@ export interface TokenFields {
   readonly harness: string | null;
   readonly expiresAt: number;
   readonly revokedAt: number | null;
+  readonly approver: string | null;
 }
 
 const tokenParts = ({ scope }: Seal, t: TokenFields) => [
@@ -216,6 +217,7 @@ const tokenParts = ({ scope }: Seal, t: TokenFields) => [
   t.harness,
   t.expiresAt,
   t.revokedAt,
+  ...(t.approver === null ? [] : [t.approver]),
 ];
 
 export const signToken = (seal: Seal, token: TokenFields) =>

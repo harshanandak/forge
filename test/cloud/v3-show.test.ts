@@ -97,6 +97,7 @@ type StoredToken = {
   harness: string | null;
   expires_at: number;
   revoked_at: number | null;
+  approver: string | null;
 };
 
 const codeOf = (a: Answer) =>
@@ -163,6 +164,7 @@ function overlongDevice(b: Backend) {
     harness: row.harness,
     expiresAt: row.expires_at,
     revokedAt: row.revoked_at,
+    approver: row.approver,
   });
   b.f.db.run("UPDATE cloud_v3_tokens SET mac=? WHERE id=?", [mac, b.token.id]);
 }

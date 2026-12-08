@@ -1091,6 +1091,7 @@ workTest(
           harness: null,
           expiresAt: expiry,
           revokedAt: null,
+          approver: null,
         },
         now,
       ),
@@ -3450,6 +3451,7 @@ test.each(holderProfiles)(
           harness: session.harness ?? null,
           expiresAt: expiry,
           revokedAt: null,
+          approver: null,
         };
         expect(
           store.revokeV3Leases(dbOf(f), f.seal(), cold(f), token, now),

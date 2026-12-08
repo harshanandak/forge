@@ -71,6 +71,7 @@ interface Stored {
   expires_at: number;
   revoked_at: number | null;
   mac: string;
+  approver: string | null;
 }
 interface Issued {
   id: string;
@@ -685,7 +686,7 @@ test(
     const row = only(f);
     const copy = (target: Base, id: string) =>
       target.db.run(
-        "INSERT INTO cloud_v3_tokens VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO cloud_v3_tokens VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         [
           id,
           row.hash,
@@ -696,6 +697,7 @@ test(
           row.expires_at,
           row.revoked_at,
           row.mac,
+          row.approver,
         ],
       );
     const moved = "1".repeat(16);
@@ -737,7 +739,7 @@ test(
 );
 
 const relaxed =
-  "CREATE TABLE cloud_v3_tokens (id, hash, device, session, agent, harness, expires_at, revoked_at, mac)";
+  "CREATE TABLE cloud_v3_tokens (id, hash, device, session, agent, harness, expires_at, revoked_at, mac, approver)";
 const valid: Record<string, unknown> = {
   id: "a".repeat(16),
   hash: "b".repeat(64),
@@ -748,10 +750,11 @@ const valid: Record<string, unknown> = {
   expires_at: Date.now() + HOUR,
   revoked_at: null,
   mac: `${"c".repeat(16)}.${"d".repeat(64)}`,
+  approver: null,
 };
 const insertRow = (f: Base, row: Record<string, unknown>) =>
   f.db.run(
-    "INSERT INTO cloud_v3_tokens VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    "INSERT INTO cloud_v3_tokens VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     Object.keys(valid).map((column) => row[column]) as never,
   );
 const big = "x".repeat(100_000);
@@ -1037,7 +1040,7 @@ const at = (time: number) => setSystemTime(time);
 afterEach(() => setSystemTime());
 
 const REAL =
-  "CREATE TABLE IF NOT EXISTS cloud_v3_tokens (id TEXT PRIMARY KEY, hash TEXT NOT NULL, device TEXT NOT NULL, session TEXT NOT NULL, agent TEXT, harness TEXT, expires_at INTEGER NOT NULL, revoked_at INTEGER, mac TEXT NOT NULL) WITHOUT ROWID";
+  "CREATE TABLE IF NOT EXISTS cloud_v3_tokens (id TEXT PRIMARY KEY, hash TEXT NOT NULL, device TEXT NOT NULL, session TEXT NOT NULL, agent TEXT, harness TEXT, expires_at INTEGER NOT NULL, revoked_at INTEGER, mac TEXT NOT NULL, approver TEXT) WITHOUT ROWID";
 type Over = Record<string, unknown>;
 const signed = (f: Base, i: number, over: Over = {}): Stored => {
   const row = {
@@ -1049,6 +1052,7 @@ const signed = (f: Base, i: number, over: Over = {}): Stored => {
     harness: null,
     expires_at: base + 30 * DAY,
     revoked_at: null,
+    approver: null,
     ...over,
   } as Stored;
   return { ...row, mac: (over.mac as string | undefined) ?? macOf(f, row) };
@@ -1088,6 +1092,7 @@ const fieldsOf = (r: Stored): TokenFields => ({
   harness: r.harness,
   expiresAt: r.expires_at,
   revokedAt: r.revoked_at,
+  approver: r.approver,
 });
 
 const err = (code: string, message: string, retry = "never") =>
