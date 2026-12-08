@@ -9,7 +9,7 @@ import {
   withinRestoreBudget,
 } from "../../src/core/state/restore-json.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
-import type { AdmitLeaseRequest } from "./project.ts";
+import type { AdmitLeaseRequest } from "./lease-command.ts";
 import { storageFailure } from "./storage-failure.ts";
 import { TABLE_PROBE } from "./store.ts";
 import { isDigest, isNat } from "./v3-authority.ts";

@@ -1637,5 +1637,3 @@ export class Project {
       throw fail("INTERNAL", "Lease request witness was not recorded");
   }
 }
-
-export type AdmitLeaseRequest = typeof Project.admitLeaseRequest;

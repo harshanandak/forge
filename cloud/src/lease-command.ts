@@ -7,7 +7,7 @@ import type {
   LeaseHolder,
   LeaseRecord,
 } from "../../src/generated/types.ts";
-import type { ReceiptScope } from "./issue-request-id.ts";
+import type { ReceiptPrincipal, ReceiptScope } from "./issue-request-id.ts";
 
 export const NAMESPACE = "forge/work";
 
@@ -21,6 +21,17 @@ export interface LeaseCommand {
   readonly requestId: string;
   readonly scope: ReceiptScope;
 }
+
+export type AdmitLeaseRequest = (
+  this: void,
+  route: "claim" | "renew" | "release",
+  body: string,
+  device: unknown,
+  tokenSession: string | null,
+  principal: ReceiptPrincipal | undefined,
+  expiresAt?: number,
+  now?: number,
+) => LeaseCommand;
 
 export const leaseFingerprint = ({
   scope,

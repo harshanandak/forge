@@ -29,6 +29,7 @@ import {
   versioned,
 } from "./issue-request-id.ts";
 import {
+  type AdmitLeaseRequest,
   type LeaseCommand,
   leaseFingerprint,
   NAMESPACE,
@@ -37,7 +38,6 @@ import {
   requestConflict,
 } from "./lease-command.ts";
 import { checkTtl } from "./lease-ttl.ts";
-import type { AdmitLeaseRequest } from "./project.ts";
 import {
   authorityFault,
   isDigest,
