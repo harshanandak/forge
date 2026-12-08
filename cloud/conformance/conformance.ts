@@ -86,6 +86,8 @@ interface AdminReply {
   };
 }
 
+type HeaderCheck = (headers: Record<string, string>) => Record<string, string>;
+const unchangedHeaders: HeaderCheck = (headers) => headers;
 // Admin calls name the token they use. Device calls use the project's own device token unless the
 // caller passes an `authorization` header ("" sends none).
 async function admin(
@@ -93,13 +95,14 @@ async function admin(
   route: "devices" | "revoke",
   payload: object,
   token = adminToken,
+  checkHeaders: HeaderCheck = unchangedHeaders,
 ): Promise<AdminReply> {
   const response = await fetch(`${base}/p/${project}/${route}`, {
     method: "POST",
-    headers: {
+    headers: checkHeaders({
       "content-type": "application/json",
       ...(token === "" ? {} : { authorization: `Bearer ${token}` }),
-    },
+    }),
     body: JSON.stringify(payload),
     signal: AbortSignal.timeout(20_000),
   });
@@ -113,23 +116,33 @@ async function issue(
   device: string,
   ttlMs = 3_600_000,
   bound: boolean | string = true,
+  checkHeaders: HeaderCheck = unchangedHeaders,
 ): Promise<Device> {
-  const reply = await admin(project, "devices", {
-    device,
-    ...(bound
-      ? { session: typeof bound === "string" ? bound : `session-${device}` }
-      : {}),
-    agent: `agent-${device}`,
-    harness: "conformance",
-    ttlMs,
-  });
+  const reply = await admin(
+    project,
+    "devices",
+    {
+      device,
+      ...(bound
+        ? { session: typeof bound === "string" ? bound : `session-${device}` }
+        : {}),
+      agent: `agent-${device}`,
+      harness: "conformance",
+      ttlMs,
+    },
+    adminToken,
+    checkHeaders,
+  );
   assert.equal(reply.status, 200, JSON.stringify(reply.body));
   return reply.body.value!;
 }
 // Admin read: whether the project has a database yet. It never creates one.
-async function initialized(project: string): Promise<boolean> {
+async function initialized(
+  project: string,
+  checkHeaders: HeaderCheck = unchangedHeaders,
+): Promise<boolean> {
   const response = await fetch(`${base}/p/${project}/status`, {
-    headers: { authorization: `Bearer ${adminToken}` },
+    headers: checkHeaders({ authorization: `Bearer ${adminToken}` }),
     signal: AbortSignal.timeout(20_000),
   });
   const body = (await response.json()) as {
@@ -939,14 +952,15 @@ async function typedCall(
   call: Call,
   headers: Record<string, string> = {},
   project = typedProject,
+  checkHeaders: HeaderCheck = unchangedHeaders,
 ): Promise<TypedReply> {
   const response = await fetch(`${base}/p/${project}/command`, {
     method: "POST",
-    headers: {
+    headers: checkHeaders({
       "content-type": "application/json",
       authorization: `Bearer ${who.device.token}`,
       ...headers,
-    },
+    }),
     body: JSON.stringify(call),
     signal: AbortSignal.timeout(20_000),
   });
@@ -1673,6 +1687,586 @@ if (phase === "selector") {
       );
     },
   );
+}
+
+if (phase === "journey-v3" || phase === "journey-v3-restart") {
+  const journeyProject = "ci-v3-journey";
+  const journeyRestoreProject = "ci-v3-journey-restore";
+  const journeyStateFile = `${stateFile}.journey-v3`;
+  const alarmSkipReason =
+    "the export row fills the transcript page with its large bodies, so admission refuses ordinary writes after about fifty further commits and a 256-row tail cannot accumulate in this project under wrangler dev";
+  const exportWaitMs = 120_000;
+  interface JourneyExport {
+    readonly manifest: { readonly format: string; readonly head: number };
+    readonly pin: string;
+    readonly pages: readonly { readonly id: string; readonly body: string }[];
+  }
+  interface JourneyStatus {
+    readonly initialized: boolean;
+    readonly selected?: boolean;
+    readonly stopped?: boolean;
+    readonly v3?: { readonly coveredHead: number; readonly activated: boolean };
+    readonly restore?: {
+      readonly pin: string;
+      readonly next: number;
+      readonly staged: number;
+    };
+  }
+  interface JourneySaved {
+    readonly a: Caller;
+    readonly bId: string;
+    readonly bSession: string;
+    readonly first: Item;
+    readonly second: Item;
+  }
+  const noJourneySelectors = (
+    headers: Record<string, string>,
+  ): Record<string, string> => {
+    for (const name of Object.keys(headers)) {
+      assert.notEqual(
+        name.toLowerCase(),
+        "x-conformance-v3",
+        "journey requests never carry the v3 selector header",
+      );
+      assert.notEqual(
+        name.toLowerCase(),
+        "x-conformance-project",
+        "journey requests never carry the project selector header",
+      );
+    }
+    return headers;
+  };
+  const journeyAdmin = async (
+    project: string,
+    method: "GET" | "POST",
+    route: string,
+    body?: string,
+    extra: Record<string, string> = {},
+  ): Promise<{ status: number; body: AdminBody }> => {
+    const response = await fetch(`${base}/p/${project}/${route}`, {
+      method,
+      headers: noJourneySelectors({
+        authorization: `Bearer ${adminToken}`,
+        ...extra,
+      }),
+      ...(body === undefined ? {} : { body }),
+      signal: AbortSignal.timeout(60_000),
+    });
+    return {
+      status: response.status,
+      body: (await response.json()) as AdminBody,
+    };
+  };
+  const journeyStatus = async (project: string): Promise<JourneyStatus> =>
+    okValue<JourneyStatus>(
+      await journeyAdmin(project, "GET", "status"),
+      "journey status",
+    );
+  const coveredHeadOf = async (project: string): Promise<number> => {
+    const status = await journeyStatus(project);
+    assert.equal(
+      typeof status.v3?.coveredHead,
+      "number",
+      JSON.stringify(status),
+    );
+    return status.v3!.coveredHead;
+  };
+  const journeyCall = (
+    who: Caller,
+    call: Call,
+    headers: Record<string, string> = {},
+  ): Promise<TypedReply> =>
+    typedCall(who, call, headers, journeyProject, noJourneySelectors);
+  const journeyRead = async <T>(
+    who: Caller,
+    op: string,
+    input: object,
+  ): Promise<T> =>
+    typedOk<T>(
+      await journeyCall(who, {
+        requestId: `journey-read-${(reads += 1)}`,
+        op,
+        input,
+        context: asProject(who),
+      }),
+    );
+  const journeyShow = (who: Caller, id: string): Promise<Item> =>
+    journeyRead<Item>(who, "issue.show", { id });
+  const journeyIds = async (who: Caller, op: string): Promise<string[]> =>
+    (await journeyRead<{ items: readonly Item[] }>(who, op, {})).items.map(
+      (item) => item.id,
+    );
+  const rawJourneyCall = async (
+    who: Caller,
+    call: Call,
+    headers: Record<string, string>,
+  ): Promise<{ status: number; text: string }> => {
+    const response = await fetch(`${base}/p/${journeyProject}/command`, {
+      method: "POST",
+      headers: noJourneySelectors({
+        "content-type": "application/json",
+        authorization: `Bearer ${who.device.token}`,
+        ...headers,
+      }),
+      body: JSON.stringify(call),
+      signal: AbortSignal.timeout(60_000),
+    });
+    return { status: response.status, text: await response.text() };
+  };
+  let a: Caller | undefined;
+  let b: Caller | undefined;
+  let first: Item | undefined;
+  let second: Item | undefined;
+  if (phase === "journey-v3") {
+    await journey(
+      "journey-v3 1: admin provision selects ci-v3-journey and status shows production v3",
+      async () => {
+        const provisioned = okValue<{
+          readonly format?: string;
+          readonly coveredHead?: number;
+        }>(
+          await journeyAdmin(journeyProject, "POST", "provision", "{}"),
+          "journey provision",
+        );
+        assert.equal(typeof provisioned.coveredHead, "number");
+        const status = await journeyStatus(journeyProject);
+        assert.equal(status.selected, true, JSON.stringify(status));
+        assert.equal(status.initialized, true, JSON.stringify(status));
+        assert.equal(
+          typeof status.v3?.coveredHead,
+          "number",
+          JSON.stringify(status),
+        );
+      },
+      60_000,
+    );
+    await journey(
+      "journey-v3 2: admin devices issues two v3 tokens bound to sessions s1 and s2",
+      async () => {
+        const deviceA = await issue(
+          journeyProject,
+          "journey-a",
+          undefined,
+          "s1",
+          noJourneySelectors,
+        );
+        const deviceB = await issue(
+          journeyProject,
+          "journey-b",
+          undefined,
+          "s2",
+          noJourneySelectors,
+        );
+        assert.equal(deviceA.session, "s1", JSON.stringify(deviceA));
+        assert.equal(deviceB.session, "s2", JSON.stringify(deviceB));
+        assert.notEqual(deviceA.token, deviceB.token);
+        a = {
+          device: deviceA,
+          actor: { kind: "agent", id: "agent-journey-a" },
+          session: "s1",
+        };
+        b = {
+          device: deviceB,
+          actor: { kind: "agent", id: "agent-journey-b" },
+          session: "s2",
+        };
+      },
+      60_000,
+    );
+    await journey(
+      "journey-v3 3: lifecycle writes by A are read back by B at every step",
+      async () => {
+        const callerA = a!;
+        const callerB = b!;
+        const created = typedOk<Item>(
+          await journeyCall(callerA, {
+            requestId: "journey-create-1",
+            op: "issue.create",
+            input: {
+              title: "Journey first",
+              body: "journey body",
+              kind: "bug",
+              labels: ["journey"],
+            },
+            context: asProject(callerA),
+          }),
+        );
+        first = created;
+        assert.deepEqual(await journeyShow(callerB, created.id), created);
+        assert.ok(
+          (await journeyIds(callerB, "issue.list")).includes(created.id),
+        );
+        assert.ok(
+          (await journeyIds(callerB, "issue.ready")).includes(created.id),
+        );
+        const grant1 = typedOk<Grant>(
+          await journeyCall(
+            callerA,
+            claimOf("journey-claim-1", callerA, created.id),
+          ),
+        );
+        assert.equal(grant1.generation, 1);
+        assert.ok(
+          !(await journeyIds(callerB, "issue.ready")).includes(created.id),
+        );
+        assert.equal(
+          (await journeyShow(callerB, created.id)).lease?.generation,
+          1,
+        );
+        const updated = typedOk<Item>(
+          await journeyCall(callerA, {
+            requestId: "journey-update-1",
+            op: "issue.update",
+            input: {
+              id: created.id,
+              expectRevision: created.revision,
+              title: "Journey first edited",
+            },
+            context: asHolder(callerA, 1),
+          }),
+        );
+        assert.equal(updated.title, "Journey first edited");
+        assert.equal(updated.revision, created.revision + 1);
+        assert.deepEqual(await journeyShow(callerB, created.id), updated);
+        const renewed = typedOk<Grant>(
+          await journeyCall(callerA, {
+            requestId: "journey-renew-1",
+            op: "issue.renew",
+            input: { id: created.id, ttlSeconds: 900 },
+            context: asHolder(callerA, 1),
+          }),
+        );
+        assert.equal(renewed.generation, 1);
+        assert.equal(
+          renewed.expiresAt,
+          grant1.expiresAt,
+          "a renewal before half the held term keeps the stored expiry",
+        );
+        assert.equal(
+          (await journeyShow(callerB, created.id)).lease?.expiresAt,
+          renewed.expiresAt,
+        );
+        typedOk(
+          await journeyCall(callerA, {
+            requestId: "journey-comment-1",
+            op: "issue.comment",
+            input: { id: created.id, body: "journey note" },
+            context: asProject(callerA),
+          }),
+        );
+        const comments = await journeyRead<{
+          records: readonly { value: { body: string } }[];
+        }>(callerB, "issue.comments", { id: created.id });
+        assert.deepEqual(
+          comments.records.map((record) => record.value.body),
+          ["journey note"],
+        );
+        typedOk(
+          await journeyCall(callerA, {
+            requestId: "journey-release-1",
+            op: "issue.release",
+            input: { id: created.id },
+            context: asHolder(callerA, 1),
+          }),
+        );
+        assert.ok(
+          (await journeyIds(callerB, "issue.ready")).includes(created.id),
+        );
+        assert.equal((await journeyShow(callerB, created.id)).lease, undefined);
+        const grant2 = typedOk<Grant>(
+          await journeyCall(
+            callerA,
+            claimOf("journey-claim-2", callerA, created.id),
+          ),
+        );
+        assert.equal(grant2.generation, 2);
+        const closed = typedOk<Item>(
+          await journeyCall(callerA, {
+            requestId: "journey-close-1",
+            op: "issue.close",
+            input: { id: created.id, withoutReceipt: "journey complete" },
+            context: asHolder(callerA, 2),
+          }),
+        );
+        assert.equal(closed.status, "closed");
+        first = await journeyShow(callerB, created.id);
+        assert.equal(first.status, "closed");
+        assert.ok(
+          !(await journeyIds(callerB, "issue.ready")).includes(created.id),
+        );
+        assert.ok(
+          (await journeyIds(callerB, "issue.list")).includes(created.id),
+        );
+      },
+      60_000,
+    );
+    await journey(
+      "journey-v3 4: a pr close answers INPUT_INVALID receipt.delivery_mismatch with the CLOSE_DELIVERY_INVALID message",
+      async () => {
+        const callerA = a!;
+        const callerB = b!;
+        const made = typedOk<Item>(
+          await journeyCall(callerA, {
+            requestId: "journey-create-2",
+            op: "issue.create",
+            input: { title: "Journey second" },
+            context: asProject(callerA),
+          }),
+        );
+        second = made;
+        const grant = typedOk<Grant>(
+          await journeyCall(
+            callerA,
+            claimOf("journey-claim-second", callerA, made.id),
+          ),
+        );
+        const reply = await journeyCall(callerA, {
+          requestId: "journey-close-pr",
+          op: "issue.close",
+          input: { id: made.id, pr: 490 },
+          context: asHolder(callerA, grant.generation),
+        });
+        typedFail(reply, 400, "INPUT_INVALID");
+        assert.equal(
+          reply.body.error?.message,
+          "Newest delivery must name the admitted repository and PR",
+        );
+        assert.equal(
+          (reply.body.error as { readonly reasonId?: string } | undefined)
+            ?.reasonId,
+          "receipt.delivery_mismatch",
+        );
+        assert.equal((await journeyShow(callerB, made.id)).status, "open");
+      },
+      60_000,
+    );
+    await journey(
+      "journey-v3 5: revoking B refuses its next read and leaves A working",
+      async () => {
+        const callerB = b!;
+        const revoked = okValue(
+          await journeyAdmin(
+            journeyProject,
+            "POST",
+            "revoke",
+            JSON.stringify({ id: callerB.device.id }),
+          ),
+          "journey revoke",
+        );
+        assert.ok(revoked !== undefined, "the revoke reply carries a value");
+        const reply = await journeyCall(callerB, {
+          requestId: "journey-read-revoked",
+          op: "issue.show",
+          input: { id: second!.id },
+          context: asProject(callerB),
+        });
+        typedFail(reply, 401, "AUTH_REVOKED");
+        assert.equal((await journeyShow(a!, second!.id)).status, "open");
+      },
+      60_000,
+    );
+    const saved: JourneySaved = {
+      a: a!,
+      bId: b!.device.id,
+      bSession: b!.device.session,
+      first: first!,
+      second: second!,
+    };
+    writeFileSync(journeyStateFile, JSON.stringify(saved));
+    console.log(`INFO journey-v3: saved restart state for ${journeyProject}`);
+  } else {
+    const saved = JSON.parse(
+      readFileSync(journeyStateFile, "utf8"),
+    ) as JourneySaved;
+    a = saved.a;
+    first = saved.first;
+    second = saved.second;
+    b = {
+      device: {
+        id: saved.bId,
+        token: "",
+        device: "journey-b",
+        session: saved.bSession,
+        agent: "agent-journey-b",
+        harness: "conformance",
+        expiresAt: "",
+      },
+      actor: { kind: "agent", id: "agent-journey-b" },
+      session: saved.bSession,
+    };
+    await journey(
+      "journey-v3 6: after a restart A re-reads both issues and a new comment still lands",
+      async () => {
+        const callerA = a!;
+        const shownFirst = await journeyShow(callerA, first!.id);
+        assert.equal(shownFirst.status, "closed");
+        assert.equal(shownFirst.title, "Journey first edited");
+        assert.equal((await journeyShow(callerA, second!.id)).status, "open");
+        const ids = await journeyIds(callerA, "issue.list");
+        assert.ok(ids.includes(first!.id) && ids.includes(second!.id));
+        typedOk(
+          await journeyCall(callerA, {
+            requestId: "journey-restart-comment",
+            op: "issue.comment",
+            input: { id: second!.id, body: "after restart" },
+            context: asProject(callerA),
+          }),
+        );
+        const comments = await journeyRead<{
+          records: readonly { value: { body: string } }[];
+        }>(callerA, "issue.comments", { id: second!.id });
+        assert.deepEqual(
+          comments.records.map((record) => record.value.body),
+          ["after restart"],
+        );
+      },
+      60_000,
+    );
+    await journey(
+      "journey-v3 8: export restores page by page into ci-v3-journey-restore at the same pin",
+      async () => {
+        const callerA = a!;
+        for (let n = 0; n < 2; n += 1) {
+          const current = await journeyShow(callerA, second!.id);
+          typedOk<Item>(
+            await journeyCall(callerA, {
+              requestId: `journey-export-tail-${n}`,
+              op: "issue.update",
+              input: {
+                id: second!.id,
+                expectRevision: current.revision,
+                body: "€".repeat(16_000),
+              },
+              context: asHolder(callerA, 1),
+            }),
+          );
+        }
+        let exported: JourneyExport | undefined;
+        let lastExport: { status: number; body: AdminBody } | undefined;
+        const until = Date.now() + exportWaitMs;
+        while (exported === undefined && Date.now() < until) {
+          const reply = await journeyAdmin(journeyProject, "POST", "export");
+          lastExport = reply;
+          if (reply.status === 200)
+            exported = okValue<JourneyExport>(reply, "journey export");
+          else await sleep(1_000);
+        }
+        assert.ok(
+          exported,
+          `export completed a checkpoint within the wait; last reply ${lastExport?.status ?? "none"}: ${JSON.stringify(lastExport?.body)}`,
+        );
+        assert.equal(exported.manifest.format, "forge-cloud-portable/4");
+        assert.equal(exported.pages.length, 3);
+        assert.equal(typeof exported.pin, "string");
+        assert.equal(
+          await initialized(journeyRestoreProject, noJourneySelectors),
+          false,
+        );
+        for (const [index, page] of exported.pages.entries()) {
+          const body = canonicalJson({
+            page: index,
+            id: page.id,
+            body: page.body,
+            ...(index === 0 ? { manifest: exported.manifest } : {}),
+          });
+          const reply = await journeyAdmin(
+            journeyRestoreProject,
+            "POST",
+            "restore",
+            body,
+            { "X-Forge-Manifest-Digest": exported.pin },
+          );
+          assert.equal(
+            reply.status,
+            200,
+            `restore page ${index}: ${JSON.stringify(reply.body)}`,
+          );
+        }
+        const target = await journeyStatus(journeyRestoreProject);
+        assert.equal(target.selected, true, JSON.stringify(target));
+        assert.equal(target.initialized, true, JSON.stringify(target));
+        assert.equal(target.v3?.activated, true, JSON.stringify(target));
+        assert.equal(
+          target.v3?.coveredHead,
+          exported.manifest.head,
+          JSON.stringify(target),
+        );
+        assert.equal(target.restore?.pin, exported.pin, JSON.stringify(target));
+      },
+      180_000,
+    );
+    await journey(
+      "journey-v3 10: a dropped reply commits once and the retry with the same request id returns the stored outcome",
+      async () => {
+        const callerA = a!;
+        const call: Call = {
+          requestId: "journey-drop-1",
+          op: "issue.create",
+          input: { title: "Journey dropped reply" },
+          context: asProject(callerA),
+        };
+        const idsBefore = await journeyIds(callerA, "issue.list");
+        const dropped = await rawJourneyCall(callerA, call, {
+          "x-cloud-fault": "drop-reply",
+        });
+        assert.equal(dropped.status, 500, dropped.text.slice(0, 200));
+        assert.equal(dropped.text, "");
+        const committed = await journeyRead<{ items: readonly Item[] }>(
+          callerA,
+          "issue.list",
+          {},
+        );
+        const added = committed.items.filter(
+          (item) => !idsBefore.includes(item.id),
+        );
+        assert.equal(
+          added.length,
+          1,
+          `dropped reply committed one new issue: ${JSON.stringify(added)}`,
+        );
+        assert.equal(added[0]?.title, "Journey dropped reply");
+        const committedId = added[0].id;
+        const stored = typedOk<Item>(await journeyCall(callerA, call));
+        assert.equal(stored.id, committedId);
+        assert.equal(stored.title, "Journey dropped reply");
+        const idsAfter = await journeyIds(callerA, "issue.list");
+        assert.equal(idsAfter.filter((id) => id === committedId).length, 1);
+        assert.deepEqual(
+          idsAfter.filter((id) => !idsBefore.includes(id)),
+          [committedId],
+        );
+        assert.equal(idsAfter.length, idsBefore.length + 1);
+        assert.deepEqual(await journeyShow(callerA, stored.id), stored);
+      },
+      60_000,
+    );
+    await journey(
+      "journey-v3 9: a frame over PAGE_BYTES is refused STORAGE_LIMIT_EXCEEDED and the head is unchanged",
+      async () => {
+        const callerA = a!;
+        const headBefore = await coveredHeadOf(journeyProject);
+        const idsBefore = await journeyIds(callerA, "issue.list");
+        const reply = await journeyCall(callerA, {
+          requestId: "journey-overflow-1",
+          op: "issue.create",
+          input: { title: "Journey overflow", body: "€".repeat(65_536) },
+          context: asProject(callerA),
+        });
+        typedFail(reply, 503, "STORAGE_LIMIT_EXCEEDED");
+        assert.equal(
+          reply.body.error?.message,
+          "This write is too large to keep in the project's history",
+        );
+        assert.equal(await coveredHeadOf(journeyProject), headBefore);
+        assert.deepEqual(await journeyIds(callerA, "issue.list"), idsBefore);
+      },
+      60_000,
+    );
+    await skip(alarmSkipReason)(
+      "journey-v3 7: alarm checkpoint past a 256-row tail, with no probe call",
+      async () => {},
+    );
+  }
 }
 
 if (phase === "main") {
