@@ -215,14 +215,15 @@ const retentionDuty: Duty = {
       return null;
     }
   },
-  run: async ({ db, seal, now }) => ({
-    more: false,
-    purged: db.transaction(() => ({
-      tokens: purgeExpiredTokens(db, seal, now).purged,
-      approvals: purgeExpiredApprovals(db, seal, now).purged,
-      browser: purgeExpiredBrowserRows(db, seal, now).purged,
-    })),
-  }),
+  run: ({ db, seal, now }) =>
+    Promise.resolve({
+      more: false,
+      purged: db.transaction(() => ({
+        tokens: purgeExpiredTokens(db, seal, now).purged,
+        approvals: purgeExpiredApprovals(db, seal, now).purged,
+        browser: purgeExpiredBrowserRows(db, seal, now).purged,
+      })),
+    }),
 };
 
 const DUTIES: readonly Duty[] = [checkpointDuty, retentionDuty];
