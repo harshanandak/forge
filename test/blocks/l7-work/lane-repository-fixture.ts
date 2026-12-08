@@ -12,6 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { copySeededRoot } from "../../seed-copy.ts";
 import { acceptanceTable } from "./lane-brief-fixture.ts";
 
 type LaneReply = {
@@ -264,20 +265,25 @@ export async function laneCommands(
 }
 
 type Commands = Awaited<ReturnType<typeof laneCommands>>;
-export async function advisoryProject(
-  brief: string,
+
+function buildAdvisoryRoot(root: string, brief: string, configure: string) {
+  const { repo } = laneRepository(root, brief);
+  const path = join(repo, ".forge/config.yaml");
+  if (configure) writeFileSync(path, readFileSync(path, "utf8") + configure);
+  laneGit(["add", ".forge/config.yaml"], repo);
+  laneGit(["commit", "-m", "advisory policy"], repo);
+  laneGit(["push", "origin", "main"], repo);
+}
+
+async function withAdvisoryRoot(
+  prepare: (root: string) => void | Promise<void>,
   use: (commands: Commands, repo: string, root: string) => Promise<void>,
-  configure = "",
 ) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "forge-advisory-")));
   let commands: Commands | undefined;
   try {
-    const { repo } = laneRepository(root, brief);
-    const path = join(repo, ".forge/config.yaml");
-    if (configure) writeFileSync(path, readFileSync(path, "utf8") + configure);
-    laneGit(["add", ".forge/config.yaml"], repo);
-    laneGit(["commit", "-m", "advisory policy"], repo);
-    laneGit(["push", "origin", "main"], repo);
+    await prepare(root);
+    const repo = join(root, "project");
     commands = await laneCommands(root, repo);
     await use(commands, repo, root);
   } finally {
@@ -287,4 +293,86 @@ export async function advisoryProject(
       rmSync(root, { recursive: true, force: true });
     }
   }
+}
+
+export function advisoryProject(
+  brief: string,
+  use: (commands: Commands, repo: string, root: string) => Promise<void>,
+  configure = "",
+) {
+  return withAdvisoryRoot(
+    (root) => buildAdvisoryRoot(root, brief, configure),
+    use,
+  );
+}
+
+export function laneTemplate(build: (root: string) => void | Promise<void>) {
+  let ready: Promise<string> | undefined;
+  function create(): Promise<string> {
+    const root = realpathSync(
+      mkdtempSync(join(tmpdir(), "forge-lane-template-")),
+    );
+    return Promise.resolve()
+      .then(() => build(root))
+      .then(
+        () => root,
+        (error: unknown) => {
+          rmSync(root, { recursive: true, force: true });
+          throw new Error("Lane template setup failed", { cause: error });
+        },
+      );
+  }
+  return {
+    setup(): Promise<string> {
+      if (ready === undefined) {
+        const creating = create();
+        ready = creating;
+        void creating.catch(() => {
+          if (ready === creating) ready = undefined;
+        });
+      }
+      return ready;
+    },
+    async teardown() {
+      const pending = ready;
+      ready = undefined;
+      const root = await pending?.catch(() => undefined);
+      if (root !== undefined) rmSync(root, { recursive: true, force: true });
+    },
+  };
+}
+
+export function copyLaneTemplate(templateRoot: string, root: string) {
+  copySeededRoot(templateRoot, root);
+  laneGit(
+    ["remote", "set-url", "origin", join(root, "origin.git")],
+    join(root, "project"),
+  );
+}
+
+export function advisoryProjects(brief: string) {
+  const templates = new Map<string, ReturnType<typeof laneTemplate>>();
+  const template = (configure: string) => {
+    let found = templates.get(configure);
+    if (found === undefined) {
+      found = laneTemplate((root) => buildAdvisoryRoot(root, brief, configure));
+      templates.set(configure, found);
+    }
+    return found;
+  };
+  return {
+    setup: () => template("").setup(),
+    async teardown() {
+      const all = [...templates.values()];
+      templates.clear();
+      await Promise.all(all.map((entry) => entry.teardown()));
+    },
+    project: (
+      use: (commands: Commands, repo: string, root: string) => Promise<void>,
+      configure = "",
+    ) =>
+      withAdvisoryRoot(async (root) => {
+        copyLaneTemplate(await template(configure).setup(), root);
+      }, use),
+  };
 }

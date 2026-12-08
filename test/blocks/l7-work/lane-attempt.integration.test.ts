@@ -9,7 +9,6 @@ import {
 } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
-  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -20,6 +19,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { copySeededRoot } from "../../seed-copy.ts";
 import { laneCommands } from "./lane-repository-fixture.ts";
 
 type Lane = {
@@ -78,15 +78,17 @@ function good(op: string, input: object = {}, session = "coordinator") {
   expect(r.ok, JSON.stringify(r)).toBe(true);
   return r.result;
 }
+const local = (op: string, input: object = {}, session = "coordinator") =>
+  commands.good(op, input, session);
 const branchAt = (cwd: string) => git(["branch", "--show-current"], cwd);
 const lanesFor = (id: string) => registry().filter((lane) => lane.issue === id);
 const registry = () =>
   JSON.parse(
     readFileSync(join(repo, ".git/forge-lanes.json"), "utf8"),
   ) as Lane[];
-function cap(max: number) {
-  good("config.apply", {
-    expectRevision: good("config.show").revision,
+async function cap(max: number) {
+  await local("config.apply", {
+    expectRevision: (await local("config.show")).revision,
     patch: [{ op: "set", path: "/blocks/work/config/lanes", value: { max } }],
   });
 }
@@ -154,7 +156,7 @@ beforeAll(() => {
 afterAll(() => rmSync(template, { recursive: true, force: true }), 30000);
 beforeEach(async () => {
   root = realpathSync(mkdtempSync(join(tmpdir(), "forge-attempt-lanes-")));
-  cpSync(template, root, { recursive: true });
+  copySeededRoot(template, root);
   repo = join(root, "project");
   commands = await laneCommands(root, repo);
   id = String((await commands.good("issue.create", { title: "Attempts" })).id);
@@ -214,11 +216,11 @@ test("attempt holders create separate lanes and retry once", () => {
   ]);
 }, 30000);
 
-test("attempt lanes count against the shared cap and refuse conflicting reruns", () => {
-  good("lane.attempt", args(id, 1), "B");
-  good("lane.attempt", args(id, 2), "C");
-  cap(registry().length);
-  const next = String(good("issue.create", { title: "Capped" }).id);
+test("attempt lanes count against the shared cap and refuse conflicting reruns", async () => {
+  await local("lane.attempt", args(id, 1), "B");
+  await local("lane.attempt", args(id, 2), "C");
+  await cap(registry().length);
+  const next = String((await local("issue.create", { title: "Capped" })).id);
   expect(
     call("lane.start", { id: next, branch: "feat/capped", brief }).error?.code,
   ).toBe("LIMIT_REACHED");
@@ -254,10 +256,10 @@ test("attempt authority refusals create no branch, worktree or registry row", as
   refused("INPUT_CONFLICT", args(id, 2), "C");
 }, 30000);
 
-test("selection preserves competing branches, worktrees and lane rows", () => {
-  good("lane.attempt", args(id, 2), "C");
+test("selection preserves competing branches, worktrees and lane rows", async () => {
+  await local("lane.attempt", args(id, 2), "C");
   for (const [index, session] of ["B", "C"].entries()) {
-    good(
+    await local(
       "attempt.evidence",
       { id, attempt: `attempt-${index + 1}`, sha: git(["rev-parse", "HEAD"]) },
       session,
@@ -269,8 +271,8 @@ test("selection preserves competing branches, worktrees and lane rows", () => {
   expect(existsSync(path(id, 2))).toBe(true);
 }, 30000);
 
-test("a failed registry write preserves work and retries adopt only their own checkout", () => {
-  const other = good("lane.attempt", args(id, 2), "C");
+test("a failed registry write preserves work and retries adopt only their own checkout", async () => {
+  const other = await local("lane.attempt", args(id, 2), "C");
   const before = registry();
   const lock = join(repo, ".git/forge-lanes.json.lock");
   writeFileSync(lock, "held", { flag: "wx" });
@@ -335,28 +337,31 @@ test("legacy show, start, close and release preserve both attempt lanes and stat
   expect(existsSync(String(legacy.worktree))).toBe(false);
 }, 30000);
 
-test("legacy release preserves both attempt lanes after a hand close", () => {
+test("legacy release preserves both attempt lanes after a hand close", async () => {
   // A hand-closed legacy lane can be released without touching attempt lanes.
   const next = id;
   for (const [n, session] of ["B", "C"].entries())
-    good("lane.attempt", args(next, n + 1), session);
-  const release = good("lane.start", {
+    await local("lane.attempt", args(next, n + 1), session);
+  const release = await local("lane.start", {
     id: next,
     branch: `feat/${next}-legacy`,
     brief,
   });
-  good(
+  await local(
     "attempt.evidence",
     { id: next, attempt: "attempt-1", sha: git(["rev-parse", "HEAD"]) },
     "B",
   );
-  good("attempt.select", {
+  await local("attempt.select", {
     id: next,
     attempt: "attempt-1",
     reason: "Fixture hand selection",
   });
-  good("issue.close", { id: next, withoutReceipt: "Fixture hand closed" });
-  good("issue.release", { id: next });
+  await local("issue.close", {
+    id: next,
+    withoutReceipt: "Fixture hand closed",
+  });
+  await local("issue.release", { id: next });
   const kept = lanesFor(next).filter((lane) => lane.attempt);
   good("lane.release", { id: next });
   expect(lanesFor(next)).toEqual(kept);

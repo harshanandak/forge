@@ -1,0 +1,613 @@
+import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
+import { spawn } from "node:child_process";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createMcpHandlers } from "../../../src/surface/mcp.ts";
+import type { ResultEnvelope } from "../../../src/generated/types.ts";
+import {
+  advisoryGitAvailable,
+  advisoryProjects,
+  copyLaneTemplate,
+  laneBin,
+  laneCli,
+  laneCommands,
+  laneGit,
+  laneRepository,
+  laneTemplate,
+} from "./lane-repository-fixture.ts";
+import {
+  advisoryGit,
+  brief,
+  expectUnprovedGit,
+  hasIncompleteMap,
+  laneInput,
+  mapWarnings,
+  observedCli,
+  planned,
+  sharedFile,
+} from "./file-overlap-fixture.ts";
+
+const launch = (await import(
+  new URL("../../../dist/src/adapters/process/run.js", import.meta.url).href
+)) as typeof import("../../../src/adapters/process/run.ts");
+const runProcess = launch.runProcess;
+const overlap = advisoryProjects(brief);
+const project = overlap.project;
+const plain = laneTemplate((root) => {
+  laneRepository(root, brief);
+});
+beforeAll(async () => {
+  await Promise.all([plain.setup(), overlap.setup()]);
+}, 30000);
+afterAll(async () => {
+  await Promise.all([plain.teardown(), overlap.teardown()]);
+}, 30000);
+
+for (const mode of [
+  "disjoint",
+  "shared",
+  "racing",
+  "embedded",
+  "stale default policy",
+  "cross-type replacement",
+] as const)
+  test(`local CLI overlap: ${mode}`, async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "forge-overlap-")));
+    let commands: Awaited<ReturnType<typeof laneCommands>> | undefined;
+    try {
+      copyLaneTemplate(await plain.setup(), root);
+      const repo = join(root, "project");
+      const configPath = join(repo, ".forge/config.yaml");
+      const config = readFileSync(configPath, "utf8");
+      const replacement = mode === "cross-type replacement";
+      const stalePolicy = mode === "stale default policy" || replacement;
+      const excluded = config.replace(
+        "config: {",
+        `config: { generatedFiles: [{glob: ${sharedFile}, regenerate: {argv: [fixture]}}],`,
+      );
+      if (stalePolicy) writeFileSync(configPath, excluded);
+      laneGit(["add", ".forge/config.yaml"], repo);
+      laneGit(["commit", "-m", "project policy"], repo);
+      laneGit(["push", "origin", "main"], repo);
+      const trackedDefault = "refs/remotes/origin/main";
+      const stale = laneGit(["rev-parse", trackedDefault], repo);
+      if (stalePolicy) {
+        writeFileSync(configPath, config);
+        laneGit(["add", ".forge/config.yaml"], repo);
+        laneGit(["commit", "-m", "stop excluding the shared file"], repo);
+        laneGit(["push", "origin", "main"], repo);
+        laneGit(["update-ref", trackedDefault, stale], repo);
+        laneGit(["switch", "--detach", stale], repo);
+        laneGit(["commit", "--allow-empty", "-m", "invoking checkout"], repo);
+      }
+      commands = await laneCommands(root, repo);
+      const { call, good } = commands;
+      const id = async (title: string, file: string) =>
+        String(
+          (await good("issue.create", { title, expectedFiles: [file] })).id,
+        );
+      const first = await id("Incumbent lane", sharedFile);
+      const second = await id(
+        "Candidate lane",
+        mode === "disjoint" ? "src/ui/other.rs" : sharedFile,
+      );
+      const cli = (args: string[]) =>
+        laneCli(root, repo, args, "coordinator", {
+          FORGE_DEVICE_ID: "lane-fixture",
+        });
+      const claim = (id: string) => cli(["issue", "claim", id]);
+      const arrange = (id: string) => call("issue.claim", { id });
+      const start = (id: string) =>
+        cli(["lane", "start", "--input", JSON.stringify(laneInput(id))]);
+      const checkLane = (lane: Awaited<ReturnType<typeof start>>) => {
+        expect(lane.ok, JSON.stringify(lane)).toBe(true);
+        expect(existsSync(join(String(lane.result.worktree), ".git"))).toBe(
+          true,
+        );
+      };
+      if (mode === "racing" || mode === "embedded") {
+        const { createAssembly, localContext } = (await import(
+          new URL("../../../dist/src/assembly/index.js", import.meta.url).href
+        )) as typeof import("../../../src/assembly/index.ts");
+        const tree = (await import(
+          new URL(
+            "../../../dist/src/adapters/process/process-tree.js",
+            import.meta.url,
+          ).href
+        )) as typeof import("../../../src/adapters/process/process-tree.ts");
+        const containment = (await import(
+          new URL(
+            "../../../dist/src/adapters/process/containment.js",
+            import.meta.url,
+          ).href
+        )) as typeof import("../../../src/adapters/process/containment.ts");
+        const options = {
+          root: repo,
+          deviceRoot: join(root, "device"),
+          oneShot: true,
+        };
+        const host = await createAssembly(options);
+        const other =
+          mode === "embedded" ? await createAssembly(options) : host;
+        const context = localContext(
+          host,
+          { kind: "human", id: "local-cli" },
+          "coordinator",
+        );
+        const mcp = createMcpHandlers(
+          host.mcpCatalog,
+          { expose: ["lane"] },
+          {
+            context: {
+              ...context,
+              session: {
+                ...context.session,
+                id: "coordinator",
+                device: "lane-fixture",
+              },
+            },
+          },
+        );
+        const { runCli } = (await import(
+          new URL("../../../dist/src/surface/cli.js", import.meta.url).href
+        )) as typeof import("../../../src/surface/cli.ts");
+        for (const issue of [first, second])
+          expect((await arrange(issue)).ok).toBe(true);
+        const entered = Promise.withResolvers<void>();
+        const resume = Promise.withResolvers<void>();
+        let arm = false;
+        let held = false;
+        const pause = async () => {
+          if (!arm || held) return;
+          held = true;
+          entered.resolve();
+          await resume.promise;
+        };
+        const open = containment.openContainment;
+        const runTree = tree.runProcessTree;
+        const spies = [
+          spyOn(launch, "runProcess").mockImplementation((...args) => {
+            if (advisoryGit(args[1])) arm = true;
+            return runProcess(...args);
+          }),
+          spyOn(containment, "openContainment").mockImplementation(
+            async (...args) => {
+              await pause();
+              return open(...args);
+            },
+          ),
+          spyOn(tree, "runProcessTree").mockImplementation(async (...args) => {
+            await pause();
+            return runTree(...args);
+          }),
+        ];
+        const attach = async (id: string) =>
+          mode === "racing"
+            ? mcp.callTool("lane_start", laneInput(id))
+            : (
+                await runCli(
+                  (id === first ? host : other).catalog,
+                  ["lane", "start", "--input", JSON.stringify(laneInput(id))],
+                  {
+                    caller: "human",
+                    context: {
+                      ...context,
+                      session: { id: "coordinator", device: "lane-fixture" },
+                    },
+                  },
+                )
+              ).envelope;
+        const admitting = attach(first);
+        try {
+          await Promise.race([entered.promise, admitting]);
+          const secondStart = await attach(second);
+          expect(secondStart?.ok, JSON.stringify(secondStart)).toBe(true);
+          resume.resolve();
+          const lane = await admitting;
+          expect(lane?.ok, JSON.stringify(lane)).toBe(true);
+          for (const result of [lane, secondStart])
+            expect(mapWarnings(result!)).toContainEqual({
+              code: "WORK_FILE_MAP_INCOMPLETE",
+              message:
+                "File overlap map incomplete (advisory skipped: shared process runner). Some overlap may be missing.",
+            });
+          expect(held).toBe(false);
+        } finally {
+          resume.resolve();
+          await admitting;
+          for (const spy of spies) spy.mockRestore();
+          if (other !== host) await other.close();
+          await host.close();
+        }
+        return;
+      }
+      expect((await arrange(first)).ok).toBe(true);
+      const original = start(first);
+      checkLane(original);
+      const replay = start(first);
+      checkLane(replay);
+      expect(replay.result).toEqual(original.result);
+      const claimed = claim(second);
+      expect(claimed.ok, JSON.stringify(claimed)).toBe(true);
+      const checkout = laneGit(["rev-parse", "HEAD"], repo);
+      const fetched = laneGit(["rev-parse", "refs/heads/main"], repo);
+      const base = replacement ? checkout : fetched;
+      if (replacement) {
+        laneGit(
+          ["tag", "-a", "-m", "replacement", "fixture-replacement", checkout],
+          repo,
+        );
+        laneGit(["replace", "-f", fetched, "fixture-replacement"], repo);
+      }
+      const observed = stalePolicy
+        ? observedCli(
+            root,
+            repo,
+            ["lane", "start", "--input", JSON.stringify(laneInput(second))],
+            {
+              snapshot: { sha: base, config: replacement ? excluded : config },
+            },
+          )
+        : undefined;
+      const started = observed?.reply ?? start(second);
+      checkLane(started);
+      expect(hasIncompleteMap(replay)).toBe(true);
+      const linuxAdvisory = await advisoryGitAvailable(repo);
+      if (observed) {
+        if (linuxAdvisory) expect(mapWarnings(claimed)).toEqual([]);
+        else expectUnprovedGit(claimed);
+        expect(laneGit(["rev-parse", trackedDefault], repo)).toBe(stale);
+        expect(new Set([checkout, stale, fetched]).size).toBe(3);
+        if (!replacement) {
+          for (const sha of [checkout, stale])
+            expect(laneGit(["show", `${sha}:.forge/config.yaml`], repo)).toBe(
+              excluded.trim(),
+            );
+          expect(laneGit(["show", `${fetched}:.forge/config.yaml`], repo)).toBe(
+            config.trim(),
+          );
+        }
+        expect(started.result).toMatchObject({ issue: second, base });
+        expect(
+          laneGit(["rev-parse", "HEAD"], String(started.result.worktree)),
+        ).toBe(base);
+        const shown = await call("lane.show", { id: second });
+        expect(shown.ok).toBe(true);
+        expect(started.result).toEqual(shown.result);
+        const shownIssue = await call("issue.show", { id: second });
+        expect(shownIssue.ok).toBe(true);
+        expect(started.result.lease).toEqual(shownIssue.result.lease);
+        expect(started.result.lease).toMatchObject({
+          generation: claimed.result.generation,
+          expiresAt: claimed.result.expiresAt,
+        });
+        expect(observed.calls.filter(([op]) => op === "fetch")).toHaveLength(1);
+        expect(observed.calls.flat()).not.toContain("ls-remote");
+        if (replacement) {
+          expect(hasIncompleteMap(started)).toBe(true);
+          expect(observed.calls.filter(advisoryGit)).toEqual([]);
+          return;
+        }
+        expect(mapWarnings(started)).toMatchObject([
+          { code: "WORK_FILE_OVERLAP" },
+        ]);
+        expect(mapWarnings(started)[0]?.message).toContain(sharedFile);
+        expect(mapWarnings(started)[0]?.message).toContain(first);
+        return;
+      }
+      if (!linuxAdvisory) {
+        expectUnprovedGit(claimed);
+        expectUnprovedGit(started);
+        return;
+      }
+      if (mode === "shared") {
+        expect(mapWarnings(started).map(({ code }) => code)).toEqual([
+          "WORK_FILE_OVERLAP",
+        ]);
+      }
+      if (mode === "disjoint") expect(mapWarnings(started)).toEqual([]);
+      {
+        if (mode === "disjoint") expect(mapWarnings(claimed)).toEqual([]);
+        else {
+          const row = mapWarnings(claimed).find(
+            ({ code }) => code === "WORK_FILE_OVERLAP",
+          );
+          expect(row?.message ?? "").toContain(sharedFile);
+          expect(row?.message).toContain(first);
+          expect(row?.message).toContain("Incumbent lane");
+          expect(row?.message).toContain(`feat/${first}`);
+          expect(row?.message).toMatch(/finish .* first/i);
+        }
+      }
+    } finally {
+      try {
+        await commands?.dispose();
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    }
+  }, 30_000);
+
+for (const [fault, replacement] of Object.entries({
+  "I/O error":
+    'throw Object.assign(new Error("Lease read failed"), { code: "EIO" });',
+  "missing expiry": "return {};",
+  "wrong subject":
+    'return { ...read.call(this, namespace, subject), subject: "issue:work-3" };',
+}))
+  test(`an advisory with a lease ${fault} preserves the healthy overlap`, async () => {
+    await project(async ({ good }, repo, root) => {
+      const damaged = String((await good("issue.create", planned)).id);
+      const candidate = String((await good("issue.create", planned)).id);
+      await good("issue.create", planned);
+      const incumbent = String((await good("issue.create", planned)).id);
+      await good("issue.claim", { id: incumbent });
+      await good("issue.claim", { id: damaged });
+      const state = new URL(
+        "../../../dist/src/core/state/index.js",
+        import.meta.url,
+      );
+      const preload = `data:text/javascript,${encodeURIComponent(`
+        import { StateOwner } from ${JSON.stringify(state.href)};
+        const read = StateOwner.prototype.lease;
+        StateOwner.prototype.lease = function (namespace, subject) {
+          if (namespace === "forge/work" && subject === "issue:work-1") {
+            ${replacement}
+          }
+          return read.call(this, namespace, subject);
+        };
+      `)}`;
+      const result = laneCli(
+        root,
+        repo,
+        ["issue", "claim", candidate],
+        "reader",
+        {
+          NODE_OPTIONS: `--import=${preload}`,
+        },
+      );
+      expect(result).toMatchObject({
+        exit: 0,
+        ok: true,
+        result: { id: candidate },
+      });
+      if (!(await advisoryGitAvailable(repo))) {
+        expectUnprovedGit(result);
+        return;
+      }
+      const warnings = mapWarnings(result);
+      expect(warnings.map(({ code }) => code)).toEqual([
+        "WORK_FILE_MAP_INCOMPLETE",
+        "WORK_FILE_OVERLAP",
+      ]);
+      expect(warnings[1]?.message).toContain(`overlaps ${incumbent}`);
+    });
+  }, 30_000);
+
+test("the later concurrent one-shot CLI claim reports overlap before lane start", async () => {
+  await project(async ({ good }, repo, root) => {
+    const first = String((await good("issue.create", planned)).id);
+    const second = String((await good("issue.create", planned)).id);
+    const reader = JSON.stringify(
+      new URL("../../../dist/src/assembly/work-map-read.js", import.meta.url)
+        .href,
+    );
+    const moduleUrl = (source: string) =>
+      `data:text/javascript,${encodeURIComponent(source)}`;
+    const checkpoint = "before work-map snapshot";
+    const gatedReader = moduleUrl(`
+      export * from ${reader};
+      import { readWorkMap as read } from ${reader};
+      export async function readWorkMap(...args) {
+        await new Promise((resolve) => {
+          process.stdin.once("data", resolve);
+          process.stderr.write(${JSON.stringify(checkpoint + "\n")});
+        });
+        process.stdin.pause();
+        return read(...args);
+      }
+    `);
+    const preload = moduleUrl(`
+      import { registerHooks } from "node:module";
+      const gatedReader = ${JSON.stringify(gatedReader)};
+      registerHooks({
+        resolve(specifier, context, next) {
+          const resolved = next(specifier, context);
+          return resolved.url === ${reader} && context.parentURL !== gatedReader
+            ? { ...resolved, url: gatedReader }
+            : resolved;
+        },
+      });
+    `);
+    const session = "overlap-race";
+    const device = { FORGE_DEVICE_ID: "lane-fixture" };
+    const startClaim = (id: string) => {
+      const child = spawn(
+        "node",
+        ["--import", preload, laneBin, "issue", "claim", id],
+        {
+          cwd: repo,
+          env: {
+            ...process.env,
+            ...device,
+            FORGE_DEVICE_ROOT: join(root, "device"),
+            FORGE_SESSION: session,
+          },
+          timeout: 15_000,
+          windowsHide: true,
+        },
+      );
+      let stdout = "";
+      let stderr = "";
+      const ready = Promise.withResolvers<string>();
+      child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+        stdout += chunk;
+      });
+      child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+        stderr += chunk;
+        if (stderr.includes(checkpoint + "\n")) ready.resolve(checkpoint);
+      });
+      const done = new Promise<{
+        code: number | null;
+        stdout: string;
+        stderr: string;
+      }>((resolve, reject) => {
+        child.once("error", reject);
+        child.stdin.once("error", reject);
+        child.once("close", (code) => resolve({ code, stdout, stderr }));
+      });
+      return { child, done, checkpoint: Promise.race([ready.promise, done]) };
+    };
+    const linuxAdvisory = await advisoryGitAvailable(repo);
+    const claims = [startClaim(first), startClaim(second)] as const;
+    try {
+      if (linuxAdvisory)
+        expect(
+          await Promise.all(claims.map(({ checkpoint }) => checkpoint)),
+        ).toEqual([checkpoint, checkpoint]);
+      const replies: ResultEnvelope[] = [];
+      for (const { child, done } of claims) {
+        if (linuxAdvisory) child.stdin.end("scan");
+        const { code, stdout, stderr } = await done;
+        expect(code, stderr + stdout).toBe(0);
+        replies.push(JSON.parse(stdout) as ResultEnvelope);
+      }
+      expect(replies[0]).toMatchObject({ ok: true, result: { id: first } });
+      expect(replies[1]).toMatchObject({ ok: true, result: { id: second } });
+      const claimOverlap = mapWarnings(replies[1]!).find(
+        ({ code }) => code === "WORK_FILE_OVERLAP",
+      );
+      if (linuxAdvisory) {
+        expect(claimOverlap?.message ?? "").toContain(sharedFile);
+        expect(claimOverlap?.message ?? "").toContain(first);
+      } else {
+        for (const reply of replies) expectUnprovedGit(reply);
+      }
+    } finally {
+      for (const { child } of claims) child.kill();
+      await Promise.allSettled(claims.map(({ done }) => done));
+    }
+    const args = [
+      "lane",
+      "start",
+      "--input",
+      JSON.stringify(laneInput(second)),
+    ];
+    const original = laneCli(root, repo, args, session, device);
+    expect(original.ok, JSON.stringify(original)).toBe(true);
+    if (linuxAdvisory)
+      expect(
+        mapWarnings(original).some(({ code }) => code === "WORK_FILE_OVERLAP"),
+      ).toBe(true);
+    else expectUnprovedGit(original);
+    const replay = laneCli(root, repo, args, session, device);
+    expect(replay.ok, JSON.stringify(replay)).toBe(true);
+    expect(replay.result).toEqual(original.result);
+    expect(hasIncompleteMap(replay)).toBe(true);
+  });
+}, 30_000);
+
+for (const entry of ["createAssembly", "wrapper", "runLocalCommand"] as const)
+  test(`embedded ${entry} claims leave the sole supervisor free for another admission`, async () => {
+    await project(async ({ good }, repo, root) => {
+      const first = String((await good("issue.create", planned)).id);
+      const second = String(
+        (
+          await good("issue.create", {
+            ...planned,
+            expectedFiles: ["elsewhere.rs"],
+          })
+        ).id,
+      );
+      const modulePath = (name: string) =>
+        JSON.stringify(
+          new URL(`../../../dist/src/${name}.js`, import.meta.url).href,
+        );
+      const run = modulePath("adapters/process/run");
+      const heldRunner = `data:text/javascript,${encodeURIComponent(`
+        export * from ${run};
+        import { runProcess as run } from ${run};
+        export async function runProcess(executable, args, options, platform, config) {
+          supervisorLimits.add(config?.supervision?.maxConcurrent);
+          if (args[0] === "--no-replace-objects" || args[0] === "ls-remote" || args[0] === "pr") {
+            scans++;
+            const pending = run(process.execPath, ["-e", "setInterval(() => {}, 1000)"],
+              { ...options, signal: gate.signal }, platform, config);
+            entered.resolve();
+            return pending;
+          }
+          return run(executable, args, options, platform, config);
+        }
+      `)}`;
+      const driver = `
+        import { registerHooks } from "node:module";
+        globalThis.scans = 0;
+        globalThis.gate = new AbortController();
+        globalThis.entered = Promise.withResolvers();
+        globalThis.supervisorLimits = new Set();
+        const held = ${JSON.stringify(heldRunner)};
+        registerHooks({ resolve(specifier, context, next) {
+          const found = next(specifier, context);
+          return found.url === ${run} && context.parentURL !== held
+            ? { ...found, url: held } : found;
+        } });
+        const { createAssembly, withLocalCommandAssembly, localCall } =
+          await import(${modulePath("assembly/index")});
+        const { runLocalCommand } = await import(${modulePath("assembly/command")});
+        const { runCli } = await import(${modulePath("surface/cli")});
+        const options = { root: process.cwd(), deviceRoot: process.env.FORGE_DEVICE_ROOT, oneShot: true };
+        const left = await createAssembly(options);
+        const right = await createAssembly(options);
+        const claim = ["issue", "claim", ${JSON.stringify(first)}];
+        const run = async (assembly, args) =>
+          (await runCli(assembly.catalog, args, localCall(assembly))).envelope;
+        const write = process.stdout.write;
+        let text = "";
+        async function importedCommand() {
+          process.stdout.write = (chunk) => { text += chunk; return true; };
+          try { await runLocalCommand(claim); return JSON.parse(text); }
+          finally { process.stdout.write = write; }
+        }
+        const mode = ${JSON.stringify(entry)};
+        const claiming = mode === "wrapper" ? withLocalCommandAssembly(true, (assembly) => run(assembly, claim))
+          : mode === "createAssembly" ? run(left, claim) : importedCommand();
+        let started;
+        try {
+          await Promise.race([entered.promise, claiming]);
+          started = await run(right, ["lane", "start", "--input", ${JSON.stringify(JSON.stringify(laneInput(second)))}]);
+        } finally { gate.abort(); }
+        const claimed = await claiming;
+        await Promise.all([left.close(), right.close()]);
+        console.log(JSON.stringify({ ok: true, result: { claimed, started, scans, limits: [...supervisorLimits] } }));
+      `;
+      const result = laneCli(
+        root,
+        repo,
+        [],
+        "coordinator",
+        { FORGE_DEVICE_ID: "lane-fixture" },
+        ["--input-type=module", "-e", driver, "--"],
+      );
+      expect(result.exit).toBe(0);
+      expect(result.result.claimed).toMatchObject({
+        ok: true,
+        result: { id: first },
+      });
+      expect(result.result.started).toMatchObject({
+        ok: true,
+        result: { issue: second },
+      });
+      for (const reply of [result.result.claimed, result.result.started])
+        expect(hasIncompleteMap(reply as object)).toBe(true);
+      expect(result.result.scans).toBe(0);
+      expect(result.result.limits).toEqual([1]);
+    });
+  }, 30_000);
