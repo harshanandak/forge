@@ -14,7 +14,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve, delimiter, relative, isAbsolute, sep } from "node:path";
+import { join, resolve, relative, isAbsolute, sep } from "node:path";
 import {
   packedCoverage,
   selectShard,
@@ -22,6 +22,7 @@ import {
 import { asyncCounterfactuals } from "../../node-fixtures/async-handlers/counterfactuals.ts";
 import { runFixtures } from "../../integration/fixtures/run.ts";
 import { packedConsumer } from "../../integration/packed-consumer.ts";
+import { environmentWithoutBun } from "../../../tools/pack-smoke/environment.ts";
 import { assertCounterfactualResult } from "../../integration/counterfactual-result.ts";
 const root = resolve(import.meta.dirname, "../../..");
 function run(
@@ -53,19 +54,7 @@ test("installed async ABI: supervised cleanup, strict containment, service revoc
   try {
     const node = Bun.which("node");
     if (!node) throw Error("Node required");
-    const env = { ...process.env };
-    const path =
-      Object.keys(env).find((key) => key.toLowerCase() === "path") ?? "PATH";
-    env[path] = (env[path] ?? "")
-      .split(delimiter)
-      .filter(
-        (dir) =>
-          !["bun", "bun.exe", "bunx", "bunx.exe"].some((name) =>
-            existsSync(join(dir, name)),
-          ),
-      )
-      .join(delimiter);
-    delete env.BUN_INSTALL;
+    const env = environmentWithoutBun(node);
     const fromRoot = relative(root, work);
     expect(
       fromRoot === ".." ||

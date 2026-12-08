@@ -5,14 +5,13 @@ import { test, expect } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
   cpSync,
-  existsSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { delimiter, join } from "node:path";
+import { join } from "node:path";
 import {
   packedCoverage,
   selectShard,
@@ -20,6 +19,7 @@ import {
 import { firstSliceMutations } from "./counterfactuals.ts";
 import { runFixtures } from "./fixtures/run.ts";
 import { packedConsumer } from "./packed-consumer.ts";
+import { environmentWithoutBun } from "../../tools/pack-smoke/environment.ts";
 
 function timed<T>(label: string, action: () => T): T {
   const started = performance.now();
@@ -31,23 +31,6 @@ function timed<T>(label: string, action: () => T): T {
     );
   }
 }
-function withoutBun(): NodeJS.ProcessEnv {
-  const env = { ...process.env };
-  const path =
-    Object.keys(env).find((key) => key.toLowerCase() === "path") ?? "PATH";
-  env[path] = (env[path] ?? "")
-    .split(delimiter)
-    .filter(
-      (dir) =>
-        !["bun", "bun.exe", "bun.cmd", "bunx", "bunx.exe"].some((name) =>
-          existsSync(join(dir, name)),
-        ),
-    )
-    .join(delimiter);
-  delete env.BUN_INSTALL;
-  return env;
-}
-
 test("packed first slice: npm detection, human admission, CLI/MCP parity and competing revisions", async () => {
   const mutations = selectShard(
     firstSliceMutations,
@@ -68,7 +51,7 @@ test("packed first slice: npm detection, human admission, CLI/MCP parity and com
       join(consumer, "package.json"),
       '{"name":"packed-consumer","version":"1.0.0","private":true,"type":"module"}',
     );
-    const env = withoutBun();
+    const env = environmentWithoutBun(node);
     const fixtures = [
       "journey",
       "writer",
