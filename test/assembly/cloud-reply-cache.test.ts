@@ -208,6 +208,11 @@ const execute = (path: string, ...statements: readonly string[]) =>
     for (const sql of statements) db.exec(sql);
   });
 
+const removeCheckpointedSidecars = async (path: string) => {
+  await execute(path, "PRAGMA wal_checkpoint(TRUNCATE)");
+  for (const suffix of ["-wal", "-shm"]) rmSync(path + suffix, { force: true });
+};
+
 async function withConnection<T>(
   path: string,
   run: (db: ReturnType<Awaited<ReturnType<typeof loadBinding>>>) => T,
@@ -572,6 +577,7 @@ test.skipIf(process.platform === "win32")(
     try {
       await r.select("issue.show", { id: "forge-1" });
       expect(r.net.calls).toHaveLength(1);
+      await removeCheckpointedSidecars(r.cache);
       const target = join(r.s.dir, "wal-target");
       writeFileSync(target, "wal-sentinel");
       symlinkSync(target, r.cache + "-wal");
@@ -597,6 +603,7 @@ test.skipIf(process.platform === "win32")(
     try {
       await r.select("issue.show", { id: "forge-1" });
       expect(r.net.calls).toHaveLength(1);
+      await removeCheckpointedSidecars(r.cache);
       writeFileSync(r.cache + "-shm", "shm-sentinel", { mode: 0o644 });
       chmodSync(r.cache + "-shm", 0o644);
       const read = (await r.select("issue.show", { id: "forge-1" })) as {
