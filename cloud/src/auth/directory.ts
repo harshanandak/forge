@@ -48,7 +48,7 @@ export interface DirectoryIdentity {
 const numberOrNull = (value: unknown): number | null =>
   value === null ? null : Number(value);
 const textOrNull = (value: unknown): string | null =>
-  value === null ? null : String(value);
+  typeof value === "string" ? value : null;
 
 const memberOf = (row: SqlRow): Member => ({
   project: String(row.project),

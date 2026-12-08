@@ -206,7 +206,7 @@ test("revoking everywhere revokes the member and their devices by approver", asy
   let status = 200;
   const projects = {
     idFromName: (name: string) => name,
-    get: (project: unknown) => ({
+    get: (_project: unknown) => ({
       fetch: async (request: Request) => {
         calls.push({ url: request.url, body: await request.text() });
         return Response.json(
@@ -259,10 +259,15 @@ test("revoking everywhere revokes the member and their devices by approver", asy
 
 test("revoking everywhere needs both bindings", async () => {
   const f = fixture();
-  for (const env of [{ PROJECTS: {} }, { DIRECTORY: f.namespace }])
-    await expect(
-      revokeMemberEverywhere(env, "p", TESTER.issuer, TESTER.subject),
-    ).rejects.toMatchObject({
-      error: { code: "AUTH_CONFIG_UNAVAILABLE" },
-    });
+  for (const env of [{ PROJECTS: {} }, { DIRECTORY: f.namespace }]) {
+    const caught = (await revokeMemberEverywhere(
+      env,
+      "p",
+      TESTER.issuer,
+      TESTER.subject,
+    ).catch((error: unknown) => error)) as {
+      error?: { code?: string };
+    };
+    expect(caught?.error?.code).toBe("AUTH_CONFIG_UNAVAILABLE");
+  }
 }, 30_000);

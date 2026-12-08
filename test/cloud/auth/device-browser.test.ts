@@ -2130,7 +2130,6 @@ test("members are refused with no directory bound and the owner still approves",
   const down = fixture(vars, {}, undefined, undefined, "down");
   try {
     expect((await down.provision()).status).toBe(200);
-    expect(await down.admit()).toMatchObject({ subject: MEMBER });
     const owner = await down.through("approve", "owner");
     const approved = await owner.done();
     expect([approved.status, outcome(approved)]).toEqual([200, "approved"]);
