@@ -13,6 +13,7 @@ import {
 } from "../../worker.ts";
 import { Project as BaseProject } from "../../project.ts";
 import {
+  DEVICE_POLICY,
   hasUnsupportedCallbackState,
   isDeviceCallback,
   isDeviceRoute,
@@ -34,6 +35,9 @@ import { clerkUpstream, productionOptions } from "./production.ts";
 import { bearer, sha256, wellFormed } from "../../tokens.ts";
 import { durableRedemption, type RedemptionNamespace } from "./redemption.ts";
 import { isLoginRoute } from "../../auth/project-login.ts";
+import { inviteHome } from "../../web/invite.ts";
+import { uninvited } from "../../web/landing.ts";
+import { pageHeaders } from "../../web/shell.ts";
 import { commandProject } from "../../issue-commands.ts";
 import { isStatePath } from "../../state-access.ts";
 import { boundedOAuthRequest } from "./body.ts";
@@ -208,6 +212,20 @@ export function createConfiguredWorker(
       }).catch(appUnavailable);
       if (app) return app;
       const path = url.pathname;
+      if (path === "/invite" && request.method !== "POST") {
+        const headers = new Headers(pageHeaders("no-store"));
+        headers.set("Content-Security-Policy", DEVICE_POLICY);
+        headers.set("Referrer-Policy", "no-referrer");
+        if (request.method === "GET" || request.method === "HEAD")
+          return new Response(request.method === "HEAD" ? null : inviteHome(), {
+            headers,
+          });
+        headers.set("Allow", "GET, HEAD, POST");
+        return new Response(uninvited("method_not_allowed"), {
+          status: 405,
+          headers,
+        });
+      }
       const token = bearer(request);
       if (
         hasUnsupportedCallbackState(url) ||
