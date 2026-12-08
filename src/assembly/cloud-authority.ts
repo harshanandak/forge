@@ -2,7 +2,6 @@
 // A bound project writes only through the cloud; no local store or device is created.
 import { nodeDeviceIdentity } from "../adapters/fs/device-identity.ts";
 import { ForgeFailure } from "../contract/failure.ts";
-import { isInternalRead } from "../contract/internal-read.ts";
 import { BOUND_LANES } from "../blocks/work/bound-lane-ops.ts";
 import type { BoundProject } from "../blocks/work/bound-lane-state.ts";
 import { canonicalJson } from "../core/config/pointer.ts";
@@ -20,6 +19,8 @@ import type {
 } from "../generated/types.ts";
 import { cloudBinding } from "./cloud-binding.ts";
 import type { CloudLoginDeps } from "./cloud-login.ts";
+import type { ReplyCacheSession } from "./cloud-replica.ts";
+import type { InvokeOptions } from "../surface/catalog.ts";
 import { credentialStore, openCloudFiles } from "./cloud-profile.ts";
 import { checkingAuthority } from "../adapters/store-sqlite/authority-lock.ts";
 import { lazy } from "./lazy.ts";
@@ -246,6 +247,7 @@ export async function selectCloud(
   request: InvocationRequest,
   declaredOp?: string,
   blockId?: string,
+  invoked: InvokeOptions = {},
 ): Promise<ResultEnvelope | undefined> {
   deps.signal?.throwIfAborted();
   if (blockId === "forge/work") admitPrClose(deps, declaredOp, request.input);
@@ -322,7 +324,7 @@ export async function selectCloud(
     throw fail("AUTH_DEVICE_MISMATCH", "This session is not on this machine.");
   const { fetch, now, security } = deps.cloud ?? {};
   const clockNow = now ?? Date.now;
-  const cacheable = CACHED_READS.has(declared) && !isInternalRead(request);
+  const cacheable = CACHED_READS.has(declared) && invoked.cacheReplies === true;
   const invalidates = INVALIDATING_WRITES.has(declared);
   const cacheWarnings: Warning[] = [];
   const cacheUnavailable = () => {
@@ -333,53 +335,64 @@ export async function selectCloud(
           "The local reply cache is unavailable, so this answer comes straight from the cloud.",
       });
   };
-  const session =
-    cacheable || invalidates
-      ? await (
-          await loadReplyCache()
-        ).replyCacheSession(
-          home,
-          { origin, identity, project },
-          security,
-          cacheable,
-          cacheUnavailable,
-        )
-      : undefined;
-  const valid = (value: unknown) =>
-    block.validate(operation.declaration.output, value);
-  if (cacheable && session !== undefined) {
-    const hit = session.hit(declared, canonicalJson(request.input), valid);
-    const age =
-      hit === undefined ? -1 : Math.max(0, clockNow() - hit.fetchedAt);
-    if (hit !== undefined && age < CLOUD_REPLY_FRESH_MS) {
-      session.close();
-      return {
-        ok: true,
-        op: request.op,
-        status: "OK",
-        result: hit.result,
-        warnings: [
-          {
-            code: "CLOUD_REPLY_CACHED",
-            message: `Served from the local reply cache with no cloud request; the cloud answer is ${age} ms old.`,
-          },
-        ],
-      };
-    }
-  }
-  const [{ createCloudHttp }, { createCloudLeaseClient, CloudCommandFailure }] =
-    await Promise.all([loadHttp(), loadLeaseClient()]);
+  const [
+    { createCloudHttp },
+    { createCloudLeaseClient, CloudCommandFailure, requireCredential },
+  ] = await Promise.all([loadHttp(), loadLeaseClient()]);
   deps.signal?.throwIfAborted();
-  const client = createCloudLeaseClient({
-    key: { origin, identity, project },
-    credentials: credentialStore(openCloudFiles(home, security, {})),
-    now: clockNow,
-    http: createCloudHttp({ origin, project, ...(fetch ? { fetch } : {}) }),
-    ...(deps.signal === undefined ? {} : { signal: deps.signal }),
-  });
+  let session: ReplyCacheSession | undefined;
   try {
+    session =
+      cacheable || invalidates
+        ? await (
+            await loadReplyCache()
+          ).replyCacheSession(
+            home,
+            { origin, identity, project },
+            security,
+            cacheable,
+            cacheUnavailable,
+          )
+        : undefined;
+    const valid = (value: unknown) =>
+      block.validate(operation.declaration.output, value);
+    const credentials = credentialStore(openCloudFiles(home, security, {}));
+    if (cacheable && session !== undefined) {
+      const readAt = clockNow();
+      const hit = session.hit(declared, canonicalJson(request.input), valid);
+      const age = hit === undefined ? -1 : readAt - hit.fetchedAt;
+      if (hit !== undefined && age >= 0 && age < CLOUD_REPLY_FRESH_MS) {
+        requireCredential(
+          credentials,
+          { origin, identity, project },
+          clockNow(),
+        );
+        return {
+          ok: true,
+          op: request.op,
+          status: "OK",
+          result: hit.result,
+          warnings: [
+            {
+              code: "CLOUD_REPLY_CACHED",
+              message: `Served from the local reply cache with no cloud request; the cloud answer is ${age} ms old.`,
+            },
+          ],
+        };
+      }
+    }
+    deps.signal?.throwIfAborted();
+    const client = createCloudLeaseClient({
+      key: { origin, identity, project },
+      credentials,
+      now: clockNow,
+      http: createCloudHttp({ origin, project, ...(fetch ? { fetch } : {}) }),
+      ...(deps.signal === undefined ? {} : { signal: deps.signal }),
+    });
     const { leaseGeneration: _generation, ...withoutGeneration } =
       request.context;
+    const invalidations = session === undefined ? -1 : session.invalidations();
+    const startedAt = clockNow();
     const result = await client.command(
       {
         requestId: request.requestId,
@@ -396,7 +409,13 @@ export async function selectCloud(
       valid,
     );
     if (cacheable && session !== undefined)
-      session.store(declared, canonicalJson(request.input), result, clockNow());
+      session.store(
+        declared,
+        canonicalJson(request.input),
+        result,
+        startedAt,
+        invalidations,
+      );
     return {
       ok: true,
       op: request.op,
@@ -413,7 +432,7 @@ export async function selectCloud(
     };
   } finally {
     if (session !== undefined) {
-      if (invalidates) session.invalidate(request.input);
+      if (invalidates) session.invalidate();
       session.close();
     }
   }

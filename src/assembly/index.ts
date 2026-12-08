@@ -47,7 +47,6 @@ import {
   quoteDisplayText,
 } from "../contract/display-text.ts";
 import { ForgeFailure, foregroundRequired } from "../contract/failure.ts";
-import { markInternalRead } from "../contract/internal-read.ts";
 import { invocationDeadline } from "../core/runtime/deadline.ts";
 import { interfaceSatisfies } from "../contract/version.ts";
 import { decideLease } from "../contract/lease.ts";
@@ -93,7 +92,7 @@ import type {
   StateRecord,
   TrackerItem,
 } from "../generated/types.ts";
-import type { SurfaceCatalog } from "../surface/catalog.ts";
+import type { InvokeOptions, SurfaceCatalog } from "../surface/catalog.ts";
 import { record } from "../surface/dispatch.ts";
 import { discoveryOperations } from "../generated/core-discovery.ts";
 import { createStateClient } from "./state-client.ts";
@@ -1789,7 +1788,7 @@ async function assemble(
         ),
       ];
     },
-    async invoke(request, signal) {
+    async invoke(request, signal, invoked) {
       const foreground = !mcp && consumeDirectRequest(request);
       const advisoryDeadline = foreground
         ? performance.now() + advisoryMs
@@ -1964,6 +1963,7 @@ async function assemble(
         signal,
         undefined,
         foreground,
+        invoked,
       );
       if (
         !result.ok &&
@@ -1995,6 +1995,7 @@ async function assemble(
       signal?: AbortSignal,
       selected?: ReturnType<typeof snapshot>,
       foreground = false,
+      invoked: InvokeOptions = {},
     ): ReturnType<Assembly["catalog"]["invoke"]> {
       try {
         checkCancellation(signal);
@@ -2736,7 +2737,6 @@ async function assemble(
                           : { leaseGeneration: generation }),
                       },
                     };
-                    markInternalRead(nestedRequest);
                     const answer = await (mcp ? mcpCatalog : catalog).invoke(
                       nestedRequest,
                       signal,
@@ -2757,6 +2757,7 @@ async function assemble(
             request,
             target?.declaredOp,
             target?.blockId,
+            invoked,
           );
         const route =
           target?.blockId === "forge/work"
@@ -3526,7 +3527,6 @@ async function assemble(
                     : undefined;
                 advisoryIssues = scan;
                 const scanRequest = { ...request, op: nested, input };
-                markInternalRead(scanRequest);
                 try {
                   const answer = await runtime.invoke(scanRequest, {
                     signal,

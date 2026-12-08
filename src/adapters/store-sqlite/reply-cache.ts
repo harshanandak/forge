@@ -1,16 +1,24 @@
 import { createHash } from "node:crypto";
-import { closeSync, existsSync, lstatSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { ReplyCache, ReplyCacheKey } from "../../ports/reply-cache.ts";
 import {
-  createPrivateFile,
   ensurePrivateDirectory,
   removeDurable,
+  reservePrivateFile,
 } from "./file-ops.ts";
+import { privateEntry } from "./private-files.ts";
 import { loadBinding } from "./index.ts";
 
-const SCHEMA_VERSION = 1;
-const BUSY_TIMEOUT_MS = 5000;
+const SCHEMA_VERSION = 2;
+const BUSY_TIMEOUT_MS = 250;
+const REBUILD_CODES: ReadonlySet<string> = new Set([
+  "SQLITE_CORRUPT",
+  "SQLITE_NOTADB",
+]);
+
+class RebuildRequired extends Error {}
+
+class PrivacyRefused extends Error {}
 
 export interface ReplyCacheSecurity {
   directory(path: string, created?: boolean): void;
@@ -22,27 +30,26 @@ export function replyCachePath(home: string, key: ReplyCacheKey): string {
     .update(`${key.origin}|${key.identity}|${key.project}`)
     .digest("hex")
     .slice(0, 32);
-  return join(home, ".forge", "cloud", "replica", `${digest}.sqlite`);
+  return join(home, ".forge", "cache", "cloud", `${digest}.sqlite`);
 }
 
-function verifyEntry(path: string, directory: boolean): void {
-  const info = lstatSync(path);
-  const plain = directory
-    ? info.isDirectory()
-    : info.isFile() && info.nlink === 1;
-  if (!plain || info.isSymbolicLink())
-    throw new Error("Reply cache entry is not a plain guarded path");
-  if (process.platform === "win32") return;
-  const uid = process.getuid?.();
-  if (uid !== undefined && info.uid !== uid)
-    throw new Error("Reply cache entry is not owned by this user");
-  if ((info.mode & 0o077) !== 0)
-    throw new Error("Reply cache entry is not private");
-}
+const SIDECAR_SUFFIXES: readonly string[] = ["-wal", "-shm"];
 
 function dropFiles(path: string): void {
   for (const suffix of ["", "-wal", "-shm", "-journal"])
     removeDurable(path + suffix, { force: true });
+}
+
+function guardedEntry(path: string, directory: boolean): boolean {
+  try {
+    return privateEntry(path, directory);
+  } catch (error) {
+    throw new PrivacyRefused(
+      error instanceof Error
+        ? error.message
+        : "Reply cache privacy check failed",
+    );
+  }
 }
 
 type Binding = ReturnType<Awaited<ReturnType<typeof loadBinding>>>;
@@ -66,8 +73,11 @@ function openWrapped(db: Binding): ReplyCache {
     "INSERT OR REPLACE INTO replies (op, input, result, fetched_at) VALUES (?, ?, ?, ?)",
   );
   const dropOperation = db.prepare("DELETE FROM replies WHERE op = ?");
-  const dropEntry = db.prepare(
-    "DELETE FROM replies WHERE op = ? AND input = ?",
+  const bumpInvalidations = db.prepare(
+    "UPDATE meta SET value = value + 1 WHERE name = 'invalidations'",
+  );
+  const readInvalidations = db.prepare(
+    "SELECT value FROM meta WHERE name = 'invalidations'",
   );
   let closed = false;
   const open = () => {
@@ -81,16 +91,46 @@ function openWrapped(db: Binding): ReplyCache {
       if (row === undefined || row === null) return undefined;
       if (typeof row.result !== "string")
         throw new Error("Reply cache row is corrupt");
-      return { result: row.result, fetchedAt: Number(row.fetched_at) };
+      const fetchedAt = Number(row.fetched_at);
+      if (!Number.isFinite(fetchedAt) || fetchedAt < 0) return undefined;
+      return { result: row.result, fetchedAt };
     },
     write(op, input, result, fetchedAt) {
       open();
       writeStatement.run(op, input, result, fetchedAt);
     },
-    drop(op, input) {
+    invalidate(ops) {
       open();
-      if (input === undefined) dropOperation.run(op);
-      else dropEntry.run(op, input);
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        bumpInvalidations.run();
+        db.exec("COMMIT");
+      } catch (error) {
+        db.exec("ROLLBACK");
+        throw error;
+      }
+      let failure: unknown;
+      for (const op of ops) {
+        try {
+          dropOperation.run(op);
+        } catch (error) {
+          failure ??= error;
+        }
+      }
+      if (failure !== undefined) throw failure;
+    },
+    clear() {
+      open();
+      db.exec("DELETE FROM replies");
+    },
+    invalidations() {
+      open();
+      const row = readInvalidations.get() as
+        { value?: unknown } | null | undefined;
+      const value = Number(row?.value);
+      if (!Number.isFinite(value))
+        throw new Error("Reply cache counter is corrupt");
+      return value;
     },
     close() {
       if (closed) return;
@@ -99,7 +139,8 @@ function openWrapped(db: Binding): ReplyCache {
         readStatement,
         writeStatement,
         dropOperation,
-        dropEntry,
+        bumpInvalidations,
+        readInvalidations,
       ])
         statement.finalize?.();
       db.close();
@@ -115,17 +156,19 @@ async function openOnce(
   const cloud = dirname(replica);
   ensurePrivateDirectory(replica);
   for (const directory of [dirname(cloud), cloud, replica])
-    verifyEntry(directory, true);
+    if (!guardedEntry(directory, true))
+      throw new PrivacyRefused("Reply cache directory is missing");
   security?.directory(cloud);
   security?.directory(replica);
-  if (!existsSync(path)) {
+  if (!guardedEntry(path, false)) {
     try {
-      closeSync(createPrivateFile(path, "wx"));
+      reservePrivateFile(path);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
     }
   }
-  verifyEntry(path, false);
+  for (const suffix of SIDECAR_SUFFIXES) guardedEntry(path + suffix, false);
+  guardedEntry(path, false);
   security?.file(path);
   const connect = await loadBinding();
   const db = connect(path, false);
@@ -144,9 +187,15 @@ async function openOnce(
       db.exec(
         "CREATE TABLE IF NOT EXISTS replies (op TEXT NOT NULL, input TEXT NOT NULL, result TEXT NOT NULL, fetched_at INTEGER NOT NULL, PRIMARY KEY (op, input))",
       );
+      db.exec(
+        "CREATE TABLE IF NOT EXISTS meta (name TEXT NOT NULL PRIMARY KEY, value INTEGER NOT NULL)",
+      );
       db.exec(`PRAGMA user_version=${SCHEMA_VERSION}`);
     } else if (version !== SCHEMA_VERSION)
-      throw new Error("Reply cache schema version mismatch");
+      throw new RebuildRequired("Reply cache schema version mismatch");
+    db.exec(
+      "INSERT OR IGNORE INTO meta (name, value) VALUES ('invalidations', 0)",
+    );
     const probe = db.prepare("SELECT result, fetched_at FROM replies LIMIT 0");
     probe.finalize?.();
     return openWrapped(db);
@@ -167,15 +216,18 @@ export async function openReplyCache(
   create: boolean = true,
 ): Promise<ReplyCache | undefined> {
   const path = replyCachePath(home, key);
-  if (!create && !existsSync(path)) return undefined;
+  if (!create && !guardedEntry(path, false)) return undefined;
   try {
     return await openOnce(path, security);
   } catch (first) {
+    if (!rebuildable(first)) throw first;
     dropFiles(path);
-    try {
-      return await openOnce(path, security);
-    } catch {
-      throw first;
-    }
+    return await openOnce(path, security);
   }
+}
+
+function rebuildable(error: unknown): boolean {
+  if (error instanceof RebuildRequired) return true;
+  const code = (error as { code?: unknown } | undefined)?.code;
+  return typeof code === "string" && REBUILD_CODES.has(code);
 }

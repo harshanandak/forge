@@ -101,10 +101,7 @@ for (const era of ["2025-11-25", "2026-07-28"]) {
       const closed: string[] = [];
       let calls = 0;
       const f = fixture("async ({ services, input }) => services.stage(input)");
-      const invoke = (
-        request: InvocationRequest,
-        ...signals: AbortSignal[]
-      ) => {
+      const invoke = (request: InvocationRequest, signal?: AbortSignal) => {
         const value = (request.input as { value: string }).value;
         calls++;
         const runtime = f.runtime({
@@ -133,7 +130,7 @@ for (const era of ["2025-11-25", "2026-07-28"]) {
         });
         const result = runtime.invoke(
           { ...request, input: value },
-          signals[0] ? { signal: signals[0] } : {},
+          signal === undefined ? {} : { signal },
         );
         if (value === "cancel")
           void result.then(finished.resolve, finished.reject);
@@ -192,10 +189,7 @@ for (const era of ["2025-11-25", "2026-07-28"]) {
     const initial = gates.slice(0, limit);
     const held: number[] = [];
     let calls = 0;
-    const invoke = async (
-      request: InvocationRequest,
-      ...signals: AbortSignal[]
-    ) => {
+    const invoke = async (request: InvocationRequest, signal?: AbortSignal) => {
       const value = (request.input as { value: string }).value;
       calls++;
       const slot = Number(value);
@@ -203,7 +197,7 @@ for (const era of ["2025-11-25", "2026-07-28"]) {
       if (gate) {
         held.push(slot);
         await gate.promise;
-        signals[0]?.throwIfAborted();
+        signal?.throwIfAborted();
         if (slot === 1) throw new Error("fixture failure");
       }
       return {

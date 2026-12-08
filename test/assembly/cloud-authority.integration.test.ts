@@ -3579,6 +3579,77 @@ test("a cloud issue.update result that fails TrackerItem is refused as UNAVAILAB
 const NOT_USABLE = "The Forge cloud gave no usable answer.";
 const ECHO = `before-${TOKEN}-after`;
 
+test("through the CLI, a second fresh issue show is served from the reply cache with no further cloud request", () =>
+  using({ steps: [() => answer()] }, async (r) => {
+    const context = r.request("issue.show", { id: "forge-1" }).context;
+    const argv = ["issue", "show", "forge-1"];
+    const first = await runCli(r.assembly.catalog, argv, {
+      caller: "agent",
+      context,
+    });
+    expect(first.envelope).toMatchObject({ ok: true, op: "issue.show" });
+    expect(r.net.calls).toHaveLength(1);
+    const second = await runCli(r.assembly.catalog, argv, {
+      caller: "agent",
+      context,
+    });
+    expect(second.envelope.ok).toBe(true);
+    expect(r.net.calls).toHaveLength(1);
+  }));
+
+test("an issue show made through dispatch as the tool runtimes make it goes to the cloud despite a fresh reply cache entry", () =>
+  using({ steps: [() => answer()] }, async (r) => {
+    const context = r.request("issue.show", { id: "forge-1" }).context;
+    await runCli(r.assembly.catalog, ["issue", "show", "forge-1"], {
+      caller: "agent",
+      context,
+    });
+    expect(sent(r)).toEqual(["issue.show"]);
+    const read = await dispatch(
+      r.assembly.catalog,
+      "issue.show",
+      { id: "forge-1" },
+      { caller: "agent", context },
+    );
+    expect(read).toMatchObject({ ok: true, op: "issue.show" });
+    expect(sent(r)).toEqual(["issue.show", "issue.show"]);
+  }));
+
+test("the hidden issue show that fills a held lease generation inside dispatch goes to the cloud despite a fresh reply cache entry", () =>
+  using(
+    {
+      steps: [
+        () => answer(),
+        () => answer({ ...ISSUE, lease: HELD }),
+        () =>
+          answer(
+            { id: "forge-1", generation: 4, expiresAt: iso(NOW + 60_000) },
+            "issue.renew",
+          ),
+      ],
+    },
+    async (r) => {
+      const context = localContext(
+        r.assembly,
+        { kind: "agent", id: "a1" },
+        "s1",
+      );
+      await runCli(r.assembly.catalog, ["issue", "show", "forge-1"], {
+        caller: "agent",
+        context,
+      });
+      expect(sent(r)).toEqual(["issue.show"]);
+      const renewed = await dispatch(
+        r.assembly.catalog,
+        "issue.renew",
+        { id: "forge-1" },
+        { caller: "agent", context },
+      );
+      expect(renewed.ok).toBe(true);
+      expect(sent(r)).toEqual(["issue.show", "issue.show", "issue.renew"]);
+    },
+  ));
+
 test("through the CLI wrapper, an issue show whose title carries the presented token is the fixed UNAVAILABLE, with the token in neither the envelope nor stdout", () =>
   using({ steps: [() => answer({ ...ISSUE, title: ECHO })] }, async (r) => {
     const done = await runCli(
@@ -4877,6 +4948,31 @@ for (const [name, creds] of [
       expect(failed(await show(r), "AUTH_REQUIRED")).toBe(1);
       expect(r.net.calls).toHaveLength(0);
     }));
+
+test("a cache file written by a read never creates the cloud credential folder, so a missing credential still gives AUTH_REQUIRED", () =>
+  using({ creds: false, steps: [() => answer()] }, async (r) => {
+    const context = r.request("issue.show", { id: "forge-1" }).context;
+    const argv = ["issue", "show", "forge-1"];
+    const first = await runCli(r.assembly.catalog, argv, {
+      caller: "agent",
+      context,
+    });
+    expect(first.envelope).toMatchObject({
+      ok: false,
+      error: { code: "AUTH_REQUIRED" },
+    });
+    expect(existsSync(join(r.s.home, ".forge", "cloud"))).toBe(false);
+    expect(existsSync(join(r.s.home, ".forge", "cache", "cloud"))).toBe(true);
+    const second = await runCli(r.assembly.catalog, argv, {
+      caller: "agent",
+      context,
+    });
+    expect(second.envelope).toMatchObject({
+      ok: false,
+      error: { code: "AUTH_REQUIRED" },
+    });
+    expect(r.net.calls).toHaveLength(0);
+  }));
 
 test("a corrupt credential store keeps ACCOUNT_INTEGRITY with no request", () =>
   using({}, async (r) => {

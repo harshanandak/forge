@@ -4,14 +4,12 @@ import {
 } from "../adapters/store-sqlite/reply-cache.ts";
 import { windowsPrivateFiles } from "../adapters/process/windows-acl.ts";
 import { privateFileGuard } from "../adapters/store-sqlite/private-files.ts";
-import { canonicalJson } from "../core/config/pointer.ts";
 import type { ReplyCache, ReplyCacheKey } from "../ports/reply-cache.ts";
 
 let guard: ReplyCacheSecurity | undefined;
 function windowsGuard(): ReplyCacheSecurity | undefined {
   if (process.platform !== "win32") return undefined;
   guard ??= privateFileGuard(windowsPrivateFiles(), {
-    protectDirectories: false,
     requireOwner: true,
   });
   return guard;
@@ -23,8 +21,15 @@ export interface ReplyCacheSession {
     inputKey: string,
     valid: (value: unknown) => boolean,
   ): { result: unknown; fetchedAt: number } | undefined;
-  store(op: string, inputKey: string, result: unknown, fetchedAt: number): void;
-  invalidate(input: unknown): void;
+  store(
+    op: string,
+    inputKey: string,
+    result: unknown,
+    fetchedAt: number,
+    invalidations: number,
+  ): void;
+  invalidate(): void;
+  invalidations(): number;
   close(): void;
 }
 
@@ -33,6 +38,8 @@ const LIST_READS: readonly string[] = [
   "issue.ready",
   "issue.blocked",
 ];
+const SHOW_READ = "issue.show";
+const INVALIDATED_READS: readonly string[] = [...LIST_READS, SHOW_READ];
 
 export async function replyCacheSession(
   home: string | undefined,
@@ -69,23 +76,40 @@ export async function replyCacheSession(
         return undefined;
       }
     },
-    store(op, inputKey, result, fetchedAt) {
+    store(op, inputKey, result, fetchedAt, invalidations) {
       if (cache === undefined) return;
       try {
+        if (cache.invalidations() !== invalidations) return;
         cache.write(op, inputKey, JSON.stringify(result), fetchedAt);
       } catch {
         unavailable();
       }
     },
-    invalidate(input) {
+    invalidate() {
       if (cache === undefined) return;
+      let failed = false;
+      for (const op of INVALIDATED_READS) {
+        try {
+          cache.invalidate([op]);
+        } catch {
+          failed = true;
+        }
+      }
+      if (!failed) return;
       try {
-        for (const op of LIST_READS) cache.drop(op);
-        const id = (input as { id?: unknown } | undefined)?.id;
-        if (typeof id === "string")
-          cache.drop("issue.show", canonicalJson({ id }));
-      } catch (dropped) {
-        void dropped;
+        cache.clear();
+      } catch (cleared) {
+        void cleared;
+      }
+      unavailable();
+    },
+    invalidations() {
+      if (cache === undefined) return -1;
+      try {
+        return cache.invalidations();
+      } catch {
+        unavailable();
+        return -1;
       }
     },
     close() {

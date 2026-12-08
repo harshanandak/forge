@@ -1,4 +1,4 @@
-import { lstatSync } from "node:fs";
+import { lstatSync, type Stats } from "node:fs";
 import type { PrivateFiles } from "../../ports/private-files.ts";
 
 /** The Administrators group owns what an elevated user creates; it is the one other owner accepted. */
@@ -9,6 +9,28 @@ const TRUSTED_INSTALLER =
 const AUTHENTICATED_USERS = "S-1-5-11";
 const DIRECTORY_READ_EXECUTE = 0xa01200a9;
 const ADD_SUBDIRECTORY = 0x4;
+
+export function privateEntry(path: string, directory: boolean): boolean {
+  let info: Stats;
+  try {
+    info = lstatSync(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
+  const plain = directory
+    ? info.isDirectory()
+    : info.isFile() && info.nlink === 1;
+  if (!plain || info.isSymbolicLink())
+    throw new Error("Private entry is not a plain guarded path");
+  if (process.platform === "win32") return true;
+  const uid = process.getuid?.();
+  if (uid !== undefined && info.uid !== uid)
+    throw new Error("Private entry is not owned by this user");
+  if ((info.mode & 0o077) !== 0)
+    throw new Error("Private entry is not private");
+  return true;
+}
 
 export interface DeviceDirectory {
   readonly dev?: bigint;

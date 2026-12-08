@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import { ForgeFailure, foregroundRequired } from "../contract/failure.ts";
-import { markInternalRead } from "../contract/internal-read.ts";
 import { closestNames, SchemaRegistry } from "../contract/schema.ts";
 import { inputError } from "../contract/input-error.ts";
 import { SCHEMA_DOCUMENTS } from "../generated/schemas.ts";
@@ -27,6 +26,7 @@ export interface CallOptions {
   readonly requestId?: string;
   readonly dryRun?: boolean;
   readonly explicitContext?: boolean;
+  readonly cacheReplies?: boolean;
   /** The embedding resolves local identity only when the declared context needs it. */
   readonly resolveContext?: (
     declaration: OperationDeclaration,
@@ -191,6 +191,7 @@ async function dispatchRaw(
       ...(options.dryRun === undefined && request.dryRun === undefined
         ? {}
         : { dryRun: options.dryRun === true || request.dryRun === true }),
+      ...(options.cacheReplies === true ? { cacheReplies: true } : {}),
     });
   }
   const entry = [...discoveryOperations, ...catalog.list(op)].find(
@@ -260,7 +261,11 @@ async function dispatchRaw(
       context: await heldContext(catalog, op, input, { ...options, context }),
       ...(options.dryRun === undefined ? {} : { dryRun: options.dryRun }),
     } as const;
-    const result = await catalog.invoke(request, options.signal);
+    const result = await catalog.invoke(
+      request,
+      options.signal,
+      options.cacheReplies === true ? { cacheReplies: true } : undefined,
+    );
     if (
       !result.ok &&
       result.error.code === "HUMAN_REQUIRED" &&
@@ -342,7 +347,6 @@ async function heldContext(
       caller: options.caller,
       context,
     } as const;
-    markInternalRead(request);
     shown = await catalog.invoke(request, options.signal);
   } catch {
     return context;

@@ -243,7 +243,8 @@ export function createMcpHandlers(
         : catalog.isForegroundOnly?.(op) === true;
     },
     diagnose,
-    invoke: (request, signal) => catalog.invoke(request, signal),
+    invoke: (request, signal, invokeOptions) =>
+      catalog.invoke(request, signal, invokeOptions),
     ...(catalog.admit === undefined
       ? {}
       : {
@@ -287,6 +288,7 @@ export function createMcpHandlers(
         return dispatch(restricted, core.op, args, {
           ...call,
           caller: "agent",
+          cacheReplies: true,
           ...(exposure.readOnly === undefined
             ? {}
             : { readOnly: exposure.readOnly }),
@@ -310,6 +312,7 @@ export function createMcpHandlers(
         : dispatch(catalog, candidate.op, args, {
             ...call,
             caller: "agent",
+            cacheReplies: true,
             ...(exposure.readOnly === undefined
               ? {}
               : { readOnly: exposure.readOnly }),

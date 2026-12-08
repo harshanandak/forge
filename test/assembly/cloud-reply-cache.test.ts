@@ -1,16 +1,21 @@
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
+import { Database } from "bun:sqlite";
 import { createHash, randomUUID } from "node:crypto";
 import {
   chmodSync,
   existsSync,
   lstatSync,
+  mkdirSync,
   readFileSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
-import { selectCloud } from "../../src/assembly/cloud-authority.ts";
+import { basename, dirname, join } from "node:path";
+import {
+  CLOUD_REPLY_FRESH_MS,
+  selectCloud,
+} from "../../src/assembly/cloud-authority.ts";
 import {
   credentialStore,
   openCloudFiles,
@@ -20,10 +25,6 @@ import {
   replyCachePath,
 } from "../../src/adapters/store-sqlite/reply-cache.ts";
 import { loadBinding } from "../../src/adapters/store-sqlite/index.ts";
-import {
-  isInternalRead,
-  markInternalRead,
-} from "../../src/contract/internal-read.ts";
 import type { InvocationRequest } from "../../src/generated/types.ts";
 import * as fx from "./cloud-fixture.ts";
 
@@ -48,6 +49,7 @@ const ISSUE = {
   revision: 3,
 };
 const OTHER = { ...ISSUE, id: "forge-2", title: "Issue 2" };
+const UPDATED = { ...ISSUE, title: "Renamed", revision: 4 };
 const PAGE = { items: [ISSUE], truncated: false };
 const answer = (result: object = ISSUE, op = "issue.show") =>
   fx.json({ ok: true, op, status: "OK", result, warnings: [] });
@@ -98,6 +100,7 @@ async function rig(
     steps?: fx.Step[];
     bind?: boolean;
     creds?: boolean;
+    signal?: AbortSignal;
   } = {},
 ): Promise<Rig & { close(): void }> {
   const s = fx.sandbox();
@@ -113,6 +116,7 @@ async function rig(
     scope: () => {},
     env: { HOME: s.home, FORGE_DEVICE_ID: "dev-1" },
     cloud: { fetch: net.fetch, now: time.now },
+    ...(options.signal === undefined ? {} : { signal: options.signal }),
   };
   const cache = replyCachePath(s.home, KEY);
   return {
@@ -130,7 +134,16 @@ async function rig(
         context: {},
         ...change,
       };
-      return selectCloud(deps, runtime as never, request);
+      return selectCloud(
+        deps,
+        runtime as never,
+        request,
+        undefined,
+        undefined,
+        {
+          cacheReplies: true,
+        },
+      );
     },
     close: () => s.close(),
   };
@@ -198,7 +211,7 @@ test("an entry exactly FRESH_MS old is stale and goes to the cloud, while a youn
   }
 });
 
-test("a successful write drops the list entries and the touched show entry but keeps another show entry", async () => {
+test("a successful write drops the list entries and every show entry, since the cloud accepts one issue under several id spellings", async () => {
   const r = await rig({
     steps: [
       (call) => {
@@ -234,6 +247,7 @@ test("a successful write drops the list entries and the touched show entry but k
     ]);
     await r.select("issue.list", {});
     await r.select("issue.show", { id: "forge-1" });
+    await r.select("issue.show", { id: "forge-2" });
     expect(opsOf(r.net)).toEqual([
       "issue.list",
       "issue.show",
@@ -241,10 +255,8 @@ test("a successful write drops the list entries and the touched show entry but k
       "issue.update",
       "issue.list",
       "issue.show",
+      "issue.show",
     ]);
-    const before = r.net.calls.length;
-    await r.select("issue.show", { id: "forge-2" });
-    expect(r.net.calls).toHaveLength(before);
   } finally {
     r.close();
   }
@@ -321,6 +333,300 @@ test("an ambiguous write whose transport fails still drops the cache entries", a
   }
 });
 
+test("an entry whose fetch time is in the future is stale, so a clock stepped back an hour goes to the cloud and re-stamps it", async () => {
+  const r = await rig();
+  try {
+    await r.select("issue.show", { id: "forge-1" });
+    expect(r.net.calls).toHaveLength(1);
+    r.time.advance(-60 * 60 * 1000);
+    await r.select("issue.show", { id: "forge-1" });
+    expect(r.net.calls).toHaveLength(2);
+    await r.select("issue.show", { id: "forge-1" });
+    expect(r.net.calls).toHaveLength(2);
+  } finally {
+    r.close();
+  }
+});
+
+test("a write through an id alias drops every show row, so a show under the original spelling goes to the cloud", async () => {
+  const r = await rig({
+    steps: [
+      (call) => {
+        const body = call.body as { op: string };
+        return body.op === "issue.update"
+          ? answer(ISSUE, "issue.update")
+          : answer(ISSUE, "issue.show");
+      },
+    ],
+  });
+  try {
+    await r.select("issue.show", { id: "work-1" });
+    await r.select("issue.update", { id: "forge-1", expectRevision: 3 });
+    await r.select("issue.show", { id: "work-1" });
+    expect(opsOf(r.net)).toEqual(["issue.show", "issue.update", "issue.show"]);
+  } finally {
+    r.close();
+  }
+});
+
+test("a read whose reply arrives after another process invalidated the cache is not stored, so the next read goes to the cloud", async () => {
+  let concurrent: Awaited<ReturnType<typeof openReplyCache>>;
+  const r = await rig({
+    steps: [
+      () => answer(),
+      () => {
+        concurrent?.invalidate(["issue.show"]);
+        return answer();
+      },
+    ],
+  });
+  try {
+    await r.select("issue.show", { id: "forge-1" });
+    expect(r.net.calls).toHaveLength(1);
+    r.time.advance(CLOUD_REPLY_FRESH_MS + 1);
+    concurrent = await openReplyCache(r.s.home, KEY);
+    if (concurrent === undefined)
+      throw new Error("the concurrent reply cache did not open");
+    await r.select("issue.show", { id: "forge-1" });
+    expect(r.net.calls).toHaveLength(2);
+    await r.select("issue.show", { id: "forge-1" });
+    expect(r.net.calls).toHaveLength(3);
+  } finally {
+    concurrent?.close();
+    r.close();
+  }
+});
+
+test("a SQLITE_BUSY open falls back to the cloud without deleting the live cache file or its entry", async () => {
+  const r = await rig();
+  try {
+    await r.select("issue.show", { id: "forge-1" });
+    expect(r.net.calls).toHaveLength(1);
+    const connect = await loadBinding();
+    const lock = connect(r.cache, false);
+    try {
+      lock.exec("PRAGMA busy_timeout=250");
+      lock.exec("BEGIN EXCLUSIVE");
+      const fallback = (await r.select("issue.show", { id: "forge-1" })) as {
+        ok: boolean;
+        warnings: readonly { code: string }[];
+      };
+      expect(fallback.ok).toBe(true);
+      expect(fallback.warnings.map((warning) => warning.code)).toContain(
+        "CLOUD_REPLY_CACHE_UNAVAILABLE",
+      );
+      expect(r.net.calls).toHaveLength(2);
+    } finally {
+      lock.exec("ROLLBACK");
+      lock.close();
+    }
+    await r.select("issue.show", { id: "forge-1" });
+    expect(r.net.calls).toHaveLength(2);
+  } finally {
+    r.close();
+  }
+});
+
+test("the reply cache connection takes a 250 ms busy timeout because the cache is disposable", async () => {
+  const s = fx.sandbox();
+  const exec = spyOn(Database.prototype, "exec");
+  try {
+    const cache = await openReplyCache(s.home, KEY);
+    expect(cache).toBeDefined();
+    cache?.close();
+    const statements = exec.mock.calls.map((call) => call[0]);
+    expect(statements).toContain("PRAGMA busy_timeout=250");
+    expect(statements).not.toContain("PRAGMA busy_timeout=5000");
+  } finally {
+    exec.mockRestore();
+    s.close();
+  }
+});
+
+test("a cached reply is never served without a usable credential, so a removed credential is AUTH_REQUIRED with no request", async () => {
+  const r = await rig();
+  try {
+    await r.select("issue.show", { id: "forge-1" });
+    expect(r.net.calls).toHaveLength(1);
+    rmSync(r.s.credentials);
+    const code = await r.select("issue.show", { id: "forge-1" }).then(
+      () => "served",
+      (error: unknown) => (error as { error?: { code?: string } }).error?.code,
+    );
+    expect(code).toBe("AUTH_REQUIRED");
+    expect(r.net.calls).toHaveLength(1);
+  } finally {
+    r.close();
+  }
+});
+
+test.skipIf(process.platform === "win32")(
+  "a replica folder that is a symlink is never deleted through: its files and sidecars stay unchanged",
+  async () => {
+    const r = await rig();
+    try {
+      await r.select("issue.show", { id: "forge-1" });
+      expect(r.net.calls).toHaveLength(1);
+      const replica = dirname(r.cache);
+      const holder = join(r.s.dir, "holder");
+      mkdirSync(holder);
+      const kept = ["", "-wal", "-shm"].map((suffix) => {
+        const target = join(holder, `${basename(r.cache)}${suffix}`);
+        const bytes = Buffer.from(`sentinel${suffix}`);
+        writeFileSync(target, bytes);
+        return { target, bytes };
+      });
+      rmSync(replica, { recursive: true, force: true });
+      symlinkSync(holder, replica);
+      const read = (await r.select("issue.show", { id: "forge-1" })) as {
+        ok: boolean;
+      };
+      expect(read.ok).toBe(true);
+      expect(r.net.calls).toHaveLength(2);
+      expect(lstatSync(replica).isSymbolicLink()).toBe(true);
+      for (const { target, bytes } of kept) {
+        expect(existsSync(target)).toBe(true);
+        expect(readFileSync(target).equals(bytes)).toBe(true);
+      }
+      await r.select("issue.show", { id: "forge-1" });
+      expect(r.net.calls).toHaveLength(3);
+    } finally {
+      r.close();
+    }
+  },
+);
+
+test.skipIf(process.platform === "win32")(
+  "a -wal sidecar that is a symlink gives a fallback without touching the target or the cache file",
+  async () => {
+    const r = await rig();
+    try {
+      await r.select("issue.show", { id: "forge-1" });
+      expect(r.net.calls).toHaveLength(1);
+      const target = join(r.s.dir, "wal-target");
+      writeFileSync(target, "wal-sentinel");
+      symlinkSync(target, r.cache + "-wal");
+      const read = (await r.select("issue.show", { id: "forge-1" })) as {
+        ok: boolean;
+      };
+      expect(read.ok).toBe(true);
+      expect(r.net.calls).toHaveLength(2);
+      expect(lstatSync(r.cache + "-wal").isSymbolicLink()).toBe(true);
+      expect(readFileSync(target, "utf8")).toBe("wal-sentinel");
+      await r.select("issue.show", { id: "forge-1" });
+      expect(r.net.calls).toHaveLength(3);
+    } finally {
+      r.close();
+    }
+  },
+);
+
+test.skipIf(process.platform === "win32")(
+  "a POSIX group-readable -shm sidecar gives a fallback without deleting the sidecar or the cache file",
+  async () => {
+    const r = await rig();
+    try {
+      await r.select("issue.show", { id: "forge-1" });
+      expect(r.net.calls).toHaveLength(1);
+      writeFileSync(r.cache + "-shm", "shm-sentinel", { mode: 0o644 });
+      chmodSync(r.cache + "-shm", 0o644);
+      const read = (await r.select("issue.show", { id: "forge-1" })) as {
+        ok: boolean;
+      };
+      expect(read.ok).toBe(true);
+      expect(r.net.calls).toHaveLength(2);
+      expect(readFileSync(r.cache + "-shm", "utf8")).toBe("shm-sentinel");
+      expect(lstatSync(r.cache + "-shm").mode & 0o777).toBe(0o644);
+      await r.select("issue.show", { id: "forge-1" });
+      expect(r.net.calls).toHaveLength(3);
+    } finally {
+      r.close();
+    }
+  },
+);
+
+test("an abort after the reply cache opens but before the request closes the session", async () => {
+  const controller = new AbortController();
+  const r = await rig({ signal: controller.signal });
+  try {
+    await r.select("issue.show", { id: "forge-1" });
+    expect(r.net.calls).toHaveLength(1);
+    r.time.advance(CLOUD_REPLY_FRESH_MS + 1);
+    const stopped = await Promise.resolve()
+      .then(() => {
+        queueMicrotask(() => controller.abort());
+        return r.select("issue.show", { id: "forge-1" });
+      })
+      .then(
+        () => "resolved",
+        () => "rejected",
+      );
+    expect(stopped).toBe("rejected");
+    const connect = await loadBinding();
+    const probe = connect(r.cache, false);
+    try {
+      probe.exec("PRAGMA busy_timeout=0");
+      const mode = probe.prepare("PRAGMA journal_mode=DELETE").get() as {
+        journal_mode?: string;
+      };
+      expect(String(mode.journal_mode).toLowerCase()).toBe("delete");
+    } finally {
+      probe.close();
+    }
+  } finally {
+    r.close();
+  }
+});
+
+test("a write whose cache invalidation fails still returns the cloud reply with a cache-unavailable warning and leaves no show entry fresh", async () => {
+  const r = await rig({
+    steps: [
+      (call) =>
+        (call.body as { op: string }).op === "issue.update"
+          ? answer(UPDATED, "issue.update")
+          : (call.body as { op: string }).op === "issue.list"
+            ? answer(PAGE, "issue.list")
+            : answer(ISSUE, "issue.show"),
+    ],
+  });
+  try {
+    await r.select("issue.show", { id: "forge-1" });
+    await r.select("issue.list", {});
+    expect(opsOf(r.net)).toEqual(["issue.show", "issue.list"]);
+    const connect = await loadBinding();
+    const trigger = connect(r.cache, false);
+    try {
+      trigger.exec(
+        "CREATE TRIGGER refuse_list_delete BEFORE DELETE ON replies WHEN old.op = 'issue.list' BEGIN SELECT RAISE(ABORT, 'drop refused'); END",
+      );
+    } finally {
+      trigger.close();
+    }
+    const write = (await r.select("issue.update", {
+      id: "forge-1",
+      expectRevision: 3,
+    })) as {
+      ok: boolean;
+      result: unknown;
+      warnings: readonly { code: string }[];
+    };
+    expect(write.ok).toBe(true);
+    expect(write.result).toEqual(UPDATED);
+    expect(write.warnings.map((warning) => warning.code)).toContain(
+      "CLOUD_REPLY_CACHE_UNAVAILABLE",
+    );
+    await r.select("issue.show", { id: "forge-1" });
+    expect(opsOf(r.net)).toEqual([
+      "issue.show",
+      "issue.list",
+      "issue.update",
+      "issue.show",
+    ]);
+  } finally {
+    r.close();
+  }
+});
+
 test("a corrupt cache file is rebuilt and the read still succeeds", async () => {
   const r = await rig();
   try {
@@ -339,31 +645,35 @@ test("a corrupt cache file is rebuilt and the read still succeeds", async () => 
   }
 });
 
-test("a cache file with group-readable mode is rebuilt privately and the read falls back to the cloud once", async () => {
-  const r = await rig();
-  try {
-    await r.select("issue.show", { id: "forge-1" });
-    chmodSync(r.cache, 0o644);
-    const read = (await r.select("issue.show", { id: "forge-1" })) as {
-      ok: boolean;
-    };
-    expect(read.ok).toBe(true);
-    expect(r.net.calls).toHaveLength(2);
-    if (process.platform !== "win32")
-      expect(lstatSync(r.cache).mode & 0o777).toBe(0o600);
-    await r.select("issue.show", { id: "forge-1" });
-    expect(r.net.calls).toHaveLength(2);
-  } finally {
-    r.close();
-  }
-});
-
 test.skipIf(process.platform === "win32")(
-  "a symlinked cache file is replaced by a real file and the read falls back to the cloud once",
+  "a POSIX group-readable cache file is never deleted or rebuilt, and every read falls back to the cloud",
   async () => {
     const r = await rig();
     try {
       await r.select("issue.show", { id: "forge-1" });
+      expect(r.net.calls).toHaveLength(1);
+      chmodSync(r.cache, 0o644);
+      const read = (await r.select("issue.show", { id: "forge-1" })) as {
+        ok: boolean;
+      };
+      expect(read.ok).toBe(true);
+      expect(r.net.calls).toHaveLength(2);
+      expect(lstatSync(r.cache).mode & 0o777).toBe(0o644);
+      await r.select("issue.show", { id: "forge-1" });
+      expect(r.net.calls).toHaveLength(3);
+    } finally {
+      r.close();
+    }
+  },
+);
+
+test.skipIf(process.platform === "win32")(
+  "a cache file replaced by a symlink is never deleted through, and every read falls back to the cloud",
+  async () => {
+    const r = await rig();
+    try {
+      await r.select("issue.show", { id: "forge-1" });
+      expect(r.net.calls).toHaveLength(1);
       const target = join(r.s.dir, "target");
       writeFileSync(target, "sentinel");
       rmSync(r.cache);
@@ -373,10 +683,10 @@ test.skipIf(process.platform === "win32")(
       };
       expect(read.ok).toBe(true);
       expect(r.net.calls).toHaveLength(2);
-      expect(lstatSync(r.cache).isSymbolicLink()).toBe(false);
+      expect(lstatSync(r.cache).isSymbolicLink()).toBe(true);
       expect(readFileSync(target, "utf8")).toBe("sentinel");
       await r.select("issue.show", { id: "forge-1" });
-      expect(r.net.calls).toHaveLength(2);
+      expect(r.net.calls).toHaveLength(3);
     } finally {
       r.close();
     }
@@ -412,15 +722,13 @@ test("an unbound project never creates the cache file", async () => {
   try {
     const result = await r.select("issue.show", { id: "forge-1" });
     expect(result).toBeUndefined();
-    expect(existsSync(join(r.s.home, ".forge", "cloud", "replica"))).toBe(
-      false,
-    );
+    expect(existsSync(join(r.s.home, ".forge", "cache", "cloud"))).toBe(false);
   } finally {
     r.close();
   }
 });
 
-test("an internal read goes to the cloud even when the cache holds a warm entry", async () => {
+test("a read without the entry point's explicit cache option goes to the cloud even when the cache holds a warm entry", async () => {
   const r = await rig();
   try {
     await r.select("issue.show", { id: "forge-1" });
@@ -433,9 +741,6 @@ test("an internal read goes to the cloud even when the cache holds a warm entry"
       caller: "agent",
       context: {},
     };
-    expect(isInternalRead(request)).toBe(false);
-    markInternalRead(request);
-    expect(isInternalRead(request)).toBe(true);
     const deps = {
       root: r.s.root,
       deviceRoot: r.s.deviceRoot,
@@ -463,7 +768,7 @@ test("the cache path is the first 32 hex of sha256 over origin, identity and pro
     .digest("hex")
     .slice(0, 32);
   expect(replyCachePath("/home/x", KEY)).toBe(
-    join("/home/x", ".forge", "cloud", "replica", `${digest}.sqlite`),
+    join("/home/x", ".forge", "cache", "cloud", `${digest}.sqlite`),
   );
 });
 
@@ -480,43 +785,57 @@ test("cache rows key the same input canonically regardless of property order", a
 
 test("two reading connections and one writing connection never surface SQLITE_BUSY", async () => {
   const s = fx.sandbox();
+  const opened: { close(): void }[] = [];
   try {
     const path = replyCachePath(s.home, KEY);
     const writer = await openReplyCache(s.home, KEY);
     if (writer === undefined) throw new Error("writer cache did not open");
+    opened.push(writer);
     writer.write("issue.show", '{"id":"x"}', "{}", 1);
     const connect = await loadBinding();
     const first = connect(path, false);
+    opened.push(first);
     const second = connect(path, false);
+    opened.push(second);
+    for (const db of [first, second]) db.exec("PRAGMA busy_timeout=5000");
+    const modeStatement = first.prepare("PRAGMA journal_mode");
+    let mode: { journal_mode?: string };
     try {
-      for (const db of [first, second]) db.exec("PRAGMA busy_timeout=5000");
-      const mode = first.prepare("PRAGMA journal_mode").get() as {
-        journal_mode?: string;
-      };
-      expect(String(mode.journal_mode).toLowerCase()).toBe("wal");
-      first.exec("BEGIN");
-      second.exec("BEGIN");
-      try {
-        for (let n = 0; n < 100; n++)
-          writer.write("issue.show", `{"id":"x${n}"}`, "{}", n);
-        const inFirst = first
-          .prepare("SELECT count(*) AS n FROM replies")
-          .get() as { n?: number | bigint };
-        const inSecond = second
-          .prepare("SELECT count(*) AS n FROM replies")
-          .get() as { n?: number | bigint };
-        expect(Number(inFirst.n)).toBeGreaterThanOrEqual(0);
-        expect(Number(inSecond.n)).toBeGreaterThanOrEqual(0);
-      } finally {
-        first.exec("COMMIT");
-        second.exec("COMMIT");
-      }
+      mode = modeStatement.get() as { journal_mode?: string };
     } finally {
-      first.close();
-      second.close();
-      writer.close();
+      modeStatement.finalize?.();
+    }
+    expect(String(mode.journal_mode).toLowerCase()).toBe("wal");
+    first.exec("BEGIN");
+    second.exec("BEGIN");
+    try {
+      for (let n = 0; n < 100; n++)
+        writer.write("issue.show", `{"id":"x${n}"}`, "{}", n);
+      const countFirst = first.prepare("SELECT count(*) AS n FROM replies");
+      const countSecond = second.prepare("SELECT count(*) AS n FROM replies");
+      let inFirst: { n?: number | bigint };
+      let inSecond: { n?: number | bigint };
+      try {
+        inFirst = countFirst.get() as { n?: number | bigint };
+        inSecond = countSecond.get() as { n?: number | bigint };
+      } finally {
+        countFirst.finalize?.();
+        countSecond.finalize?.();
+      }
+      expect(Number(inFirst.n)).toBeGreaterThanOrEqual(0);
+      expect(Number(inSecond.n)).toBeGreaterThanOrEqual(0);
+    } finally {
+      first.exec("COMMIT");
+      second.exec("COMMIT");
     }
   } finally {
+    for (const connection of opened.reverse()) {
+      try {
+        connection.close();
+      } catch (closed) {
+        void closed;
+      }
+    }
     s.close();
   }
 });

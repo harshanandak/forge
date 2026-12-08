@@ -12,6 +12,8 @@ export interface ReplyCacheEntry {
 export interface ReplyCache {
   read(op: string, input: string): ReplyCacheEntry | undefined;
   write(op: string, input: string, result: string, fetchedAt: number): void;
-  drop(op: string, input?: string): void;
+  invalidate(ops: readonly string[]): void;
+  clear(): void;
+  invalidations(): number;
   close(): void;
 }

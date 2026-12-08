@@ -29,7 +29,12 @@ export interface SurfaceCatalog {
   invoke(
     request: InvocationRequest,
     signal?: AbortSignal,
+    options?: InvokeOptions,
   ): Promise<ResultEnvelope>;
+}
+
+export interface InvokeOptions {
+  readonly cacheReplies?: boolean;
 }
 
 export const emptyCatalog: SurfaceCatalog = {
