@@ -65,6 +65,10 @@ import {
   typedReplyCases,
   verifiedPortable,
 } from "./v3-project.fixture.ts";
+import {
+  CHECKPOINT_TAIL_ROWS,
+  V3_ARM_FLOOR_MS,
+} from "../../cloud/src/v3-maintenance.ts";
 
 const timeout = 30_000;
 const MiB = 1024 * 1024;
@@ -901,7 +905,9 @@ for (const size of [13, 1024]) {
         expect(cut).toBeLessThan(size);
         await expectWarmAndCold(f, image);
         await drain(f, cut, size);
-        expect(f.alarms).toEqual([]);
+        expect(f.alarms).toEqual(
+          size >= CHECKPOINT_TAIL_ROWS ? [T0 + V3_ARM_FLOOR_MS] : [],
+        );
         await expectWarmAndCold(f, image);
       }),
     timeout,

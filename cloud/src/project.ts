@@ -152,6 +152,12 @@ import { requestV3Approval } from "./v3-approvals.ts";
 import { isPromoteRoute, promoteRoute } from "./auth/promote-browser.ts";
 import { archivedCheck, checkpointV3 } from "./v3-checkpoint.ts";
 import { commandV3 } from "./v3-commands.ts";
+import {
+  checkpointDue,
+  guardedCheckpoint,
+  maintainV3,
+  V3_ARM_FLOOR_MS,
+} from "./v3-maintenance.ts";
 import { exportV3 } from "./v3-export.ts";
 import { hasV3Restore, restoreV3Page } from "./v3-restore.ts";
 import { type Seal, sealOf } from "./v3-seal.ts";
@@ -462,7 +468,7 @@ export class Project {
   }
 
   async alarm(): Promise<void> {
-    if (this.#hasV3Root()) return;
+    if (this.#hasV3Root()) return this.#alarmV3();
     this.#maintenanceAt = undefined;
     if (!(await this.#isProvisioned())) return;
     const { db } = this.#openWrite();
@@ -470,6 +476,79 @@ export class Project {
     const next = receiptMaintenanceDeadline(db);
     if (next !== undefined)
       await this.#armMaintenance(Math.max(Date.now() + 1, next));
+  }
+
+  async #alarmV3(): Promise<void> {
+    if (!this.#testV3) return;
+    this.#maintenanceAt = undefined;
+    try {
+      const { next } = await maintainV3({
+        db: writableStore(this.#storage),
+        seal: this.#seal(),
+        storage: this.#storage,
+        checkpoint: () => this.#checkpoint(),
+        now: Date.now(),
+      });
+      if (next !== null) await this.#armV3Maintenance(next);
+    } catch {
+      return;
+    }
+  }
+
+  async #armV3Maintenance(time: number): Promise<void> {
+    if (!this.#storage.setAlarm) return;
+    const at = Math.max(Date.now() + 1, time);
+    if (this.#maintenanceAt === undefined) {
+      const existing = await this.#storage.getAlarm?.();
+      this.#maintenanceAt = Math.min(
+        this.#maintenanceAt ?? Infinity,
+        existing ?? Infinity,
+      );
+    }
+    if (at < this.#maintenanceAt) {
+      this.#maintenanceAt = at;
+      try {
+        await this.#storage.setAlarm(at);
+      } catch (error) {
+        this.#maintenanceAt = undefined;
+        throw error;
+      }
+    }
+  }
+
+  async #armV3WriteMaintenance(): Promise<void> {
+    if (!this.#testV3 || !this.#hasV3Root()) return;
+    try {
+      if (
+        await checkpointDue({
+          db: writableStore(this.#storage),
+          seal: this.#seal(),
+          storage: this.#storage,
+          now: Date.now(),
+        })
+      )
+        await this.#armV3Maintenance(Date.now() + V3_ARM_FLOOR_MS);
+    } catch {
+      return;
+    }
+  }
+
+  async #checkpoint(): Promise<{ coveredHead: number; more: boolean }> {
+    const db = writableStore(this.#storage);
+    const seal = this.#seal();
+    return guardedCheckpoint(this.#storage, () =>
+      checkpointV3(
+        db,
+        seal,
+        this.#storage,
+        this.#v3Image,
+        (image) => {
+          if (image === undefined || this.#v3Image === undefined)
+            this.#v3Image = image;
+        },
+        Project.admitLeaseRequest,
+      ),
+    );
   }
 
   async #armMaintenance(time: number): Promise<void> {
@@ -693,17 +772,7 @@ export class Project {
         if (probe[1] === "checkpoint" && request.method === "POST") {
           if (Object.keys(object(await bounded(request))).length)
             throw fail("INPUT_INVALID", "Expected an empty checkpoint body");
-          const value = await checkpointV3(
-            db,
-            seal,
-            this.#storage,
-            this.#v3Image,
-            (image) => {
-              if (image === undefined || this.#v3Image === undefined)
-                this.#v3Image = image;
-            },
-            Project.admitLeaseRequest,
-          );
+          const value = await this.#checkpoint();
           return Response.json({ ok: true, value });
         }
         if (request.method === "POST") {
@@ -721,15 +790,21 @@ export class Project {
             const now = Date.now();
             if (typed) {
               tokenLive(expiresAt, now);
-              return commandV3(db, seal, this.#image(db, seal), body, {
-                project: url.pathname.split("/")[2]!,
-                device: owner,
-                principal: ["owner", owner, owner],
-                prefix: (this.#env as { FORGE_CLOUD_ID_PREFIX?: string })
-                  .FORGE_CLOUD_ID_PREFIX!,
-                expiresAt,
-                now,
-              });
+              const image = this.#image(db, seal);
+              const head = image.head;
+              try {
+                return commandV3(db, seal, image, body, {
+                  project: url.pathname.split("/")[2]!,
+                  device: owner,
+                  principal: ["owner", owner, owner],
+                  prefix: (this.#env as { FORGE_CLOUD_ID_PREFIX?: string })
+                    .FORGE_CLOUD_ID_PREFIX!,
+                  expiresAt,
+                  now,
+                });
+              } finally {
+                if (image.head !== head) await this.#armV3WriteMaintenance();
+              }
             }
             const command = Project.admitLeaseRequest(
               probe[1] as "claim" | "renew" | "release",
@@ -741,8 +816,13 @@ export class Project {
               now,
             );
             const image = this.#image(db, seal);
-            const value = leaseV3(db, seal, image, command, expiresAt, now);
-            return Response.json({ ok: true, value });
+            const head = image.head;
+            try {
+              const value = leaseV3(db, seal, image, command, expiresAt, now);
+              return Response.json({ ok: true, value });
+            } finally {
+              if (image.head !== head) await this.#armV3WriteMaintenance();
+            }
           }
           const input = object(body);
           if (probe[1]) {
@@ -750,6 +830,7 @@ export class Project {
               this.#image(db, seal),
             );
             publishV3(this.#v3Image!);
+            await this.#armV3WriteMaintenance();
             return Response.json({ ok: true, value });
           }
           if (Object.keys(input).length)
@@ -850,7 +931,16 @@ export class Project {
         const seal = this.#seal();
         const input = object(await bounded(request));
         const db = writableStore(this.#storage);
-        const image = () => this.#image(db, seal);
+        let opened: V3Image | undefined;
+        let openedHead = 0;
+        const image = () => {
+          const loaded = this.#image(db, seal);
+          if (opened === undefined) {
+            opened = loaded;
+            openedHead = loaded.head;
+          }
+          return loaded;
+        };
         if (route === "revoke") {
           const gone = (device: string, session: string) =>
             this.#presence.drop(device, session);
@@ -870,27 +960,32 @@ export class Project {
               "INPUT_INVALID",
               "approver must be 64 lowercase hex characters",
             );
-          const value =
-            typeof presented === "string"
-              ? {
-                  revoked: revokeV3TokensByApprover(
+          try {
+            const value =
+              typeof presented === "string"
+                ? {
+                    revoked: revokeV3TokensByApprover(
+                      db,
+                      seal,
+                      presented,
+                      Date.now(),
+                      image,
+                      gone,
+                    ),
+                  }
+                : revokeV3Token(
                     db,
                     seal,
-                    presented,
+                    text(input, "id"),
                     Date.now(),
                     image,
                     gone,
-                  ),
-                }
-              : revokeV3Token(
-                  db,
-                  seal,
-                  text(input, "id"),
-                  Date.now(),
-                  image,
-                  gone,
-                );
-          return Response.json({ ok: true, value });
+                  );
+            return Response.json({ ok: true, value });
+          } finally {
+            if (opened !== undefined && opened.head !== openedHead)
+              await this.#armV3WriteMaintenance();
+          }
         }
         const value = await issueV3Token(
           db,
@@ -1242,15 +1337,21 @@ export class Project {
           tokenV3.expiresAt,
           nowV3,
         );
-        const valueV3 = leaseV3(
-          dbV3,
-          sealV3,
-          this.#image(dbV3, sealV3),
-          leaseCommand,
-          tokenV3.expiresAt,
-          nowV3,
-        );
-        return Response.json({ ok: true, value: valueV3 });
+        const imageV3 = this.#image(dbV3, sealV3);
+        const headV3 = imageV3.head;
+        try {
+          const valueV3 = leaseV3(
+            dbV3,
+            sealV3,
+            imageV3,
+            leaseCommand,
+            tokenV3.expiresAt,
+            nowV3,
+          );
+          return Response.json({ ok: true, value: valueV3 });
+        } finally {
+          if (imageV3.head !== headV3) await this.#armV3WriteMaintenance();
+        }
       }
       // The device is checked before the body is read, and again right before the write: nothing
       // awaits between that second check and the write, so a revoke cannot land between them.
@@ -1518,16 +1619,22 @@ export class Project {
         const now = Date.now();
         const token = authorizeV3Token(db, seal, parts, now);
         this.#presence.touch(token.device, token.session, now);
-        return commandV3(db, seal, this.#image(db, seal), body, {
-          project: commandProject(request)!,
-          device: token.device,
-          session: token.session,
-          principal: ["token", token.id, token.device],
-          prefix: (this.#env as { FORGE_CLOUD_ID_PREFIX?: string })
-            .FORGE_CLOUD_ID_PREFIX!,
-          expiresAt: token.expiresAt,
-          now,
-        });
+        const image = this.#image(db, seal);
+        const head = image.head;
+        try {
+          return commandV3(db, seal, image, body, {
+            project: commandProject(request)!,
+            device: token.device,
+            session: token.session,
+            principal: ["token", token.id, token.device],
+            prefix: (this.#env as { FORGE_CLOUD_ID_PREFIX?: string })
+              .FORGE_CLOUD_ID_PREFIX!,
+            expiresAt: token.expiresAt,
+            now,
+          });
+        } finally {
+          if (image.head !== head) await this.#armV3WriteMaintenance();
+        }
       }
       if (!(await this.#isProvisioned()))
         throw fail("AUTH_INVALID", "Token is not valid");

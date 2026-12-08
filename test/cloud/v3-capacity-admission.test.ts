@@ -2057,7 +2057,7 @@ test(
     expect(effects()).toEqual({
       sqlWriteAttempts: 1,
       sqlAndKvIntact: false,
-      alarmWrites: 0,
+      alarmWrites: 1,
     });
     const released = cold(f);
     expect(
