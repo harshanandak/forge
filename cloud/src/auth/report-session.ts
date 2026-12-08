@@ -16,7 +16,9 @@ const cookie = (name: string, value: string, age: number) =>
   `${name}=${value}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=${age}`;
 
 export type SessionOperation = "GET" | "DELETE" | number;
-type Backend = Required<DeviceBrowserOptions> & {
+type Backend = Required<
+  Pick<DeviceBrowserOptions, "upstream" | "redemption">
+> & {
   issuer: string;
   owner: string;
   clientId: string;

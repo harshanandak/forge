@@ -15,6 +15,7 @@ import { createWorker } from "../src/worker.ts";
 import { refreshControls } from "./refresh-controls.ts";
 export {
   CodeRedemption,
+  Directory,
   GrantState,
 } from "../src/adapters/workers-oauth/compose.ts";
 

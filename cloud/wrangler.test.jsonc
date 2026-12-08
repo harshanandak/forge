@@ -8,9 +8,15 @@
   "workers_dev": false,
   "preview_urls": false,
   "durable_objects": {
-    "bindings": [{ "name": "PROJECTS", "class_name": "Project" }],
+    "bindings": [
+      { "name": "PROJECTS", "class_name": "Project" },
+      { "name": "DIRECTORY", "class_name": "Directory" },
+    ],
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Project"] }],
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["Project"] },
+    { "tag": "v5-directory", "new_sqlite_classes": ["Directory"] },
+  ],
   // Test-only limits so a small project needs several dump pages and a larger one trips the size guard.
   "vars": {
     "DUMP_PAGE_BYTES": "4096",

@@ -6,6 +6,7 @@ import { isLoginSession } from "../../../src/contract/login-session.ts";
 import { storageFailure } from "../storage-failure.ts";
 import type { SqlDatabase } from "../../../src/ports/store.ts";
 import { approverOf, issueToken, sha256 } from "../tokens.ts";
+import { directoryClient, memberAllowed } from "./directory.ts";
 import {
   createDeviceLogin,
   DeviceLoginFailure,
@@ -254,6 +255,7 @@ export async function loginRoute(
     audience: env.CLERK_CLIENT_ID,
   };
   const store = loginStore(db);
+  const directory = directoryClient(env);
   const login = createDeviceLogin({
     store,
     userCodeKey,
@@ -264,11 +266,12 @@ export async function loginRoute(
       const now = Date.now();
       if (
         identity.issuer !== owner.issuer ||
-        identity.subject !== owner.subject ||
         identity.audience !== owner.audience ||
-        !(identity.expiresAt > now)
+        !(identity.expiresAt > now) ||
+        (identity.subject !== owner.subject &&
+          !(await memberAllowed(directory, project, identity)))
       )
-        throw new Error("Identity is not the owner");
+        throw new Error("Identity may not approve devices");
       const token = await issueToken(
         db,
         {

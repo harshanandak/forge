@@ -12,6 +12,7 @@ import {
 import type { SqlDatabase } from "../../../src/ports/store.ts";
 import { same, sha256 } from "../tokens.ts";
 import { ownerPolicy } from "./compose.ts";
+import { memberAllowed, type DirectoryPort } from "./directory.ts";
 import {
   createDeviceLogin,
   userCodeHash,
@@ -50,6 +51,7 @@ export interface DeviceBrowserOptions {
   readonly redemption?: {
     claimOnce(codeHash: string, expiresAt: number): Promise<boolean>;
   };
+  readonly directory?: DirectoryPort;
 }
 /** One browser's dealings with one challenge: first a preview with two tickets, then one decision. */
 interface Pending {
@@ -309,7 +311,13 @@ export async function deviceRoute(
       action: `device.${taken.action}`,
       authority: "single-owner",
     });
-    if (!decided.allowed) return result(403, "AUTH_FORBIDDEN");
+    if (!decided.allowed) {
+      const issuer = String(env.CLERK_ISSUER);
+      const member =
+        proof.identity.issuer === issuer &&
+        (await memberAllowed(options.directory, project, proof.identity));
+      if (!member) return result(403, "AUTH_FORBIDDEN");
+    }
     // The verified identity goes to the engine as it came, in this same execution.
     const decision = await login[taken.action](taken.code, proof.identity);
     return decision.ok

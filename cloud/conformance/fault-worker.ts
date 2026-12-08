@@ -30,6 +30,7 @@ import { createWorker } from "../src/worker.ts";
 import { PROJECT_NAME, isProjectName } from "../src/project-name.ts";
 
 const worker = createWorker();
+export { Directory } from "../src/adapters/workers-oauth/compose.ts";
 const raw = new RegExp(`^/p/${PROJECT_NAME}/(claim|renew|release|holder)$`);
 const selector = "x-conformance-project";
 const v3Selector = "x-conformance-v3";
