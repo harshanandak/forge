@@ -9,6 +9,7 @@ import { createOAuthAdapter, type OAuthOptions } from "./index.ts";
 import {
   createWorker,
   isAdminRoute,
+  routeOf,
   type ProjectForward,
 } from "../../worker.ts";
 import { Project as BaseProject, STATUS } from "../../project.ts";
@@ -63,24 +64,25 @@ export { RegistrationLimiter } from "./registration.ts";
 export { Directory } from "./directory.ts";
 /** The Clerk upstream and durable redemption the project object needs for owner approval; absent when unconfigured. */
 function deviceBrowser(env: unknown): DeviceBrowserOptions {
+  const vars = (env ?? {}) as Readonly<Record<string, unknown>>;
+  const directory = directoryClient(vars);
+  const known = directory === undefined ? {} : { directory };
   try {
-    const vars = (env ?? {}) as Readonly<Record<string, unknown>>;
     const config = readOAuthConfig(
       vars,
       new URL(String(vars.CLERK_REDIRECT_URI)).origin,
     );
     const namespace = vars.CODE_REDEMPTION as RedemptionNamespace | undefined;
-    const directory = directoryClient(vars);
     return {
       upstream: clerkUpstream(config, {}, true),
       ...(typeof namespace?.idFromName === "function" &&
       typeof namespace.get === "function"
         ? { redemption: durableRedemption(namespace) }
         : {}),
-      ...(directory === undefined ? {} : { directory }),
+      ...known,
     };
   } catch {
-    return {};
+    return known;
   }
 }
 /** The deployed project object: the claim server, plus the browser approval of device logins. */
@@ -278,6 +280,7 @@ export function createConfiguredWorker(
             isLoginRoute(request) ||
             !token ||
             wellFormed(token) ||
+            routeOf(path).includes("/") ||
             isAdminRoute(path.split("/").at(-1) ?? "")))
       )
         return worker.fetch(request, env);

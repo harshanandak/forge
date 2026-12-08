@@ -66,6 +66,11 @@ import {
 } from "./auth/invite-browser.ts";
 import * as webLogin from "./auth/login-browser.ts";
 import {
+  MAX_INVITE_TTL_MS,
+  MEMBER_ROLE,
+  type DirectoryPort,
+} from "./auth/directory.ts";
+import {
   isLoginRoute,
   LIMITS,
   LIMITS_MIGRATION,
@@ -520,7 +525,7 @@ const V3_ROOTLESS_TABLES = [
 const STOPPED_REFUSAL = "The restored project is stopped";
 const LOGIN_REFUSAL = "Login is not available for this project";
 const ADMIN_ROUTE =
-  /^(devices|revoke|status|dump|export|restore|upgrade|provision)$/;
+  /^(devices|revoke|status|dump|export|restore|upgrade|provision|invites(?:\/revoke)?|members(?:\/revoke)?)$/;
 
 function v3SelectionOf(
   env: Readonly<Record<string, unknown>>,
@@ -760,6 +765,40 @@ export class Project {
     if (data.stage) throw fail("INPUT_CONFLICT", RESTORE_REFUSAL);
   }
 
+  #directory(): DirectoryPort {
+    const directory = this.#browser.directory;
+    if (directory === undefined)
+      throw fail(
+        "AUTH_CONFIG_UNAVAILABLE",
+        "The member directory is not configured",
+      );
+    return directory;
+  }
+
+  async #revokeDevices(
+    project: string,
+    approver: string,
+  ): Promise<
+    | { readonly ok: true; readonly value: unknown }
+    | { readonly ok: false; readonly error: unknown }
+  > {
+    const response = await this.#serve(
+      new Request(
+        `https://project.internal/p/${encodeURIComponent(project)}/revoke`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ approver }),
+        },
+      ),
+    );
+    const envelope = (await response.json().catch(() => undefined)) as
+      { ok?: boolean; value?: unknown; error?: unknown } | undefined;
+    return response.ok && envelope?.ok === true
+      ? { ok: true, value: envelope.value }
+      : { ok: false, error: envelope?.error ?? { code: "UNAVAILABLE" } };
+  }
+
   // Forgets a half-finished paged restore: its staged rows and its place in the page order.
   async #abandon(): Promise<void> {
     clearStaged(this.#open().db);
@@ -913,7 +952,10 @@ export class Project {
   async #serve(request: Request): Promise<Response> {
     try {
       const url = new URL(request.url);
-      const route = url.pathname.split("/")[3] ?? "";
+      const segments = url.pathname.split("/");
+      const route = segments[3] ?? "";
+      const subroute =
+        segments[4] === undefined ? route : `${route}/${segments[4]}`;
       const data = this.#v3Data();
       if (data.root || data.stage) {
         if (!this.#selection.selected) {
@@ -924,7 +966,7 @@ export class Project {
               isDeviceRoute(request) ||
               url.pathname === "/callback";
             if (publicRoute) throw fail("AUTH_FORBIDDEN", LOGIN_REFUSAL);
-            if (ADMIN_ROUTE.test(route) || !this.#id?.toString()) {
+            if (ADMIN_ROUTE.test(subroute) || !this.#id?.toString()) {
               const refusal = this.#refusal();
               if (isStatePath(request) || commandProject(request) !== undefined)
                 return Response.json(failed(refusal.error), {
@@ -1506,6 +1548,66 @@ export class Project {
           return revokeV2Token(db, owner, id!, now);
         });
         return Response.json({ ok: true, value });
+      }
+      if (subroute === "invites" || subroute === "members") {
+        const project = segments[2]!;
+        if (request.method === "GET" && subroute === "members")
+          return Response.json({
+            ok: true,
+            value: { members: await this.#directory().listMembers(project) },
+          });
+        if (request.method === "GET")
+          return Response.json({
+            ok: true,
+            value: { invites: await this.#directory().listInvites(project) },
+          });
+        if (request.method === "POST" && subroute === "invites") {
+          const input = object(await bounded(request));
+          const days =
+            input.ttlDays === undefined ? undefined : integer(input, "ttlDays");
+          const ttlMs = days === undefined ? undefined : days * 86_400_000;
+          if (ttlMs !== undefined && ttlMs > MAX_INVITE_TTL_MS)
+            throw fail("INPUT_INVALID", "ttlDays is over 30 days");
+          const minted = await this.#directory().mintInvite(
+            project,
+            MEMBER_ROLE,
+            ttlMs,
+          );
+          return Response.json(
+            {
+              ok: true,
+              value: {
+                inviteId: minted.inviteId,
+                url: `${url.origin}/invite#${minted.secret}`,
+                expiresAt: minted.expiresAt,
+              },
+            },
+            { status: 201, headers: { "Cache-Control": "no-store" } },
+          );
+        }
+      }
+      if (request.method === "POST" && subroute === "invites/revoke") {
+        const revoked = await this.#directory().revokeInvite(
+          segments[2]!,
+          text(object(await bounded(request)), "inviteId"),
+        );
+        return Response.json({ ok: true, value: { revoked } });
+      }
+      if (request.method === "POST" && subroute === "members/revoke") {
+        const input = object(await bounded(request));
+        const project = segments[2]!;
+        const member = await this.#directory().revokeMember(
+          project,
+          text(input, "issuer"),
+          text(input, "subject"),
+        );
+        return Response.json({
+          ok: true,
+          value: {
+            member,
+            devices: await this.#revokeDevices(project, member.approver),
+          },
+        });
       }
       if (request.method === "GET" && route === "dump") {
         const db = (await this.#isProvisioned())
