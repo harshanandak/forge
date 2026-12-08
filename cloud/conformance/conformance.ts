@@ -1821,10 +1821,13 @@ if (phase === "journey-v3" || phase === "journey-v3-restart") {
     await journey(
       "journey-v3 1: admin provision selects ci-v3-journey and status shows production v3",
       async () => {
-        const provisioned = okValue(
+        const provisioned = okValue<{
+          readonly format?: string;
+          readonly coveredHead?: number;
+        }>(
           await journeyAdmin(journeyProject, "POST", "provision", "{}"),
           "journey provision",
-        ) as { readonly format?: string; readonly coveredHead?: number };
+        );
         assert.equal(typeof provisioned.coveredHead, "number");
         const status = await journeyStatus(journeyProject);
         assert.equal(status.selected, true, JSON.stringify(status));
