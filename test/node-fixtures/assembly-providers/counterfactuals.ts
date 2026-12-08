@@ -8,8 +8,8 @@ export const providerCounterfactuals = [
   },
   {
     file: "assembly/index.js",
-    from: "clients[binding.slot] = providers.runnerOutput(scope);",
-    to: "clients[binding.slot] = {};",
+    from: "(scope) => providers.runnerOutput(scope),",
+    to: "(scope) => ({}),",
     mode: "runner-output",
     evidence: "runner-output service must bind and parse",
   },
