@@ -142,7 +142,7 @@ test("an active member is returned and the second invite stays unspent", async (
   });
 }, 30_000);
 
-test("a revoked member who redeems a live invite is active again", async () => {
+test("a revoked member who redeems an invite minted after the revocation is active again", async () => {
   const f = fixture();
   const first = await f.mint();
   const member = await f.redeem(first.secret, TESTER);
@@ -150,6 +150,7 @@ test("a revoked member who redeems a live invite is active again", async () => {
     approver: member!.approver,
   });
   expect(await f.isMember(TESTER)).toBe(false);
+  f.advance(1);
   const next = await f.mint();
   const restored = await f.redeem(next.secret, TESTER);
   expect(restored).toMatchObject({ subject: "user_Member1", revokedAt: null });
@@ -159,7 +160,7 @@ test("a revoked member who redeems a live invite is active again", async () => {
     (await f.client.listMembers("p")).find(
       (row) => row.subject === "user_Member1",
     ),
-  ).toMatchObject({ revokedAt: start });
+  ).toMatchObject({ revokedAt: start + 1 });
 }, 30_000);
 
 test("revoking an unknown member is refused", async () => {
