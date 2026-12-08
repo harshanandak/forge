@@ -6,6 +6,13 @@ import type {
   ClerkUpstream,
 } from "../../../cloud/src/adapters/workers-oauth/clerk/upstream.ts";
 import { Project, STATUS } from "../../../cloud/src/project.ts";
+import { Directory } from "../../../cloud/src/adapters/workers-oauth/directory.ts";
+import {
+  durableDirectory,
+  revokeMemberEverywhere,
+  type DirectoryPort,
+} from "../../../cloud/src/auth/directory.ts";
+import { approverOf } from "../../../cloud/src/tokens.ts";
 import { ForgeFailure } from "../../../src/contract/failure.ts";
 import { browserStorage } from "../browser-storage.fixture.ts";
 import { stockIngress } from "../stock-ingress.fixture.ts";
@@ -77,11 +84,14 @@ const hex = async (value: string) =>
     (byte) => byte.toString(16).padStart(2, "0"),
   ).join("");
 
+const MEMBER = "user_Member1";
+const OTHER = "user_Other2";
 function fixture(
   env: Record<string, string> = vars,
   extra: Record<string, unknown> = {},
   ingress?: ReturnType<typeof stockIngress>,
   ProjectType?: typeof DeployedProject,
+  directoryMode: "none" | "live" | "down" | "revoked-mid-poll" = "none",
 ) {
   let t = start;
   spyOn(Date, "now").mockImplementation(() => t);
@@ -109,7 +119,8 @@ function fixture(
     audience: "client",
     expiresAt: name === "expired" ? t - 1 : t + 3_600_000,
     authenticatedAt: t - 1_000,
-    ...(name === "other-subject" ? { subject: "user_Other2" } : {}),
+    ...(name === "other-subject" ? { subject: OTHER } : {}),
+    ...(name === "member" ? { subject: MEMBER } : {}),
     ...(name === "other-issuer" ? { issuer: "https://other.example" } : {}),
     ...(name === "wrong-audience" ? { audience: "elsewhere" } : {}),
   });
@@ -143,13 +154,46 @@ function fixture(
       return Promise.resolve(true);
     },
   };
+  const directoryStore = browserStorage(new Database(":memory:"));
+  const directoryObject = new Directory({ storage: directoryStore.storage });
+  let memberReads = 0;
+  const revokedMidPoll = {
+    fetch: (request: Request) => {
+      if (new URL(request.url).pathname === "/member" && ++memberReads > 2)
+        return Promise.resolve(
+          Response.json({ ok: true, value: { active: false } }),
+        );
+      return directoryObject.fetch(request);
+    },
+  };
+  const DIRECTORY =
+    directoryMode === "none"
+      ? undefined
+      : {
+          idFromName: (name: string) => name,
+          get: () =>
+            directoryMode === "down"
+              ? { fetch: () => Promise.reject(new Error("Directory is down")) }
+              : directoryMode === "revoked-mid-poll"
+                ? revokedMidPoll
+                : directoryObject,
+        };
+  const directory: DirectoryPort | undefined =
+    DIRECTORY === undefined ? undefined : durableDirectory(DIRECTORY);
+  const directoryEnv = DIRECTORY === undefined ? {} : { DIRECTORY };
+  const browserOptions = {
+    upstream,
+    redemption,
+    ...(directory === undefined ? {} : { directory }),
+  };
   let project = ProjectType
-    ? new ProjectType({ storage }, { ...env, ...extra })
-    : new Project({ storage }, env, { upstream, redemption });
+    ? new ProjectType({ storage }, { ...env, ...extra, ...directoryEnv })
+    : new Project({ storage }, { ...env, ...directoryEnv }, browserOptions);
   const reached: unknown[] = [];
   const bindings = {
     ...env,
     ...extra,
+    ...directoryEnv,
     PROJECTS: {
       idFromName: (name: string) => name,
       get: (id: unknown) => {
@@ -158,6 +202,18 @@ function fixture(
       },
     },
   };
+  const admit = async () => {
+    const invite = await directory!.mintInvite("p", "tester");
+    return directory!.redeemInvite(invite.secret, {
+      issuer: "https://clerk.example",
+      subject: MEMBER,
+    });
+  };
+  const revokeEnv = () => ({
+    ...env,
+    ...directoryEnv,
+    PROJECTS: bindings.PROJECTS,
+  });
   let worker: Fetcher = createWorker();
   async function send(path: string, init: Init = {}): Promise<Reply> {
     const method = init.form || init.json !== undefined ? "POST" : "GET";
@@ -304,6 +360,9 @@ function fixture(
     seen,
     claims,
     reached,
+    directory,
+    admit,
+    revokeEnv,
     now: () => t,
     advance: (ms: number) => {
       t += ms;
@@ -314,7 +373,11 @@ function fixture(
         .query("UPDATE domain_cloud_login SET state = ?")
         .run(JSON.stringify(state)),
     restart: () => {
-      project = new Project({ storage }, env, { upstream, redemption });
+      project = new Project(
+        { storage },
+        { ...env, ...directoryEnv },
+        browserOptions,
+      );
     },
     // Everything a refused browser request must leave alone: login bytes and DML, tokens, events, receipts, calls.
     frozen: () =>
@@ -2022,3 +2085,124 @@ for (const [confirm, status] of [
     }
   }, 30_000);
 }
+
+test("a member approves their own device and polls a token stamped with their digest", async () => {
+  const f = fixture(vars, {}, undefined, undefined, "live");
+  try {
+    expect((await f.provision()).status).toBe(200);
+    expect(await f.admit()).toMatchObject({ subject: MEMBER });
+    const flow = await f.through("approve", "member");
+    expect(flow.decision.status).toBe(302);
+    const done = await flow.done();
+    expect([done.status, outcome(done)]).toEqual([200, "approved"]);
+    const polled = await f.poll(flow.login.device_code);
+    expect(polled.status).toBe(200);
+    const credential = JSON.parse(body(polled).credential) as { id: string };
+    const row = f.rows(
+      `SELECT approver FROM domain_cloud_tokens WHERE id='${credential.id}'`,
+    )[0]!;
+    expect(row.approver).toBe(
+      await approverOf({ issuer: "https://clerk.example", subject: MEMBER }),
+    );
+    expect(f.rows(`SELECT COUNT(*) AS n FROM domain_cloud_tokens`)[0]!.n).toBe(
+      2,
+    );
+  } finally {
+    f.close();
+  }
+}, 30_000);
+
+test("a Clerk user who is not a member is refused with the directory bound", async () => {
+  const f = fixture(vars, {}, undefined, undefined, "live");
+  try {
+    expect((await f.provision()).status).toBe(200);
+    const flow = await f.through("approve", "other-subject");
+    expect(flow.decision.status).toBe(302);
+    const done = await flow.done();
+    expect([done.status, outcome(done)]).toEqual([403, "AUTH_FORBIDDEN"]);
+    expect(await f.pending(flow.login)).toEqual([400, "authorization_pending"]);
+    expect(f.tokens()).toBe(1);
+  } finally {
+    f.close();
+  }
+}, 30_000);
+
+test("members are refused with no directory bound and the owner still approves", async () => {
+  const missing = fixture();
+  try {
+    expect((await missing.provision()).status).toBe(200);
+    const flow = await missing.through("approve", "member");
+    expect((await flow.done()).status).toBe(403);
+    const owner = await missing.through("approve", "owner");
+    const approved = await owner.done();
+    expect([approved.status, outcome(approved)]).toEqual([200, "approved"]);
+  } finally {
+    missing.close();
+  }
+  const down = fixture(vars, {}, undefined, undefined, "down");
+  try {
+    expect((await down.provision()).status).toBe(200);
+    const owner = await down.through("approve", "owner");
+    const approved = await owner.done();
+    expect([approved.status, outcome(approved)]).toEqual([200, "approved"]);
+    const member = await down.through("approve", "member");
+    expect((await member.done()).status).toBe(403);
+  } finally {
+    down.close();
+  }
+}, 30_000);
+
+test("revoking a member everywhere revokes their devices and refuses a new approval", async () => {
+  const f = fixture(vars, {}, undefined, undefined, "live");
+  try {
+    expect((await f.provision()).status).toBe(200);
+    await f.admit();
+    const flow = await f.through("approve", "member");
+    expect((await flow.done()).status).toBe(200);
+    const polled = await f.poll(flow.login.device_code);
+    expect(polled.status).toBe(200);
+    const credential = JSON.parse(body(polled).credential) as { id: string };
+    const revoked = await revokeMemberEverywhere(
+      f.revokeEnv(),
+      "p",
+      "https://clerk.example",
+      MEMBER,
+    );
+    expect(revoked.devices).toMatchObject({ ok: true });
+    expect(
+      f.rows(
+        `SELECT revoked_at FROM domain_cloud_tokens WHERE id='${credential.id}'`,
+      )[0]!.revoked_at,
+    ).toBe(start);
+    const again = await f.through("approve", "member");
+    expect([(await again.done()).status]).toEqual([403]);
+    expect(f.tokens()).toBe(2);
+  } finally {
+    f.close();
+  }
+}, 30_000);
+
+test("a token minted as its member is revoked is revoked again after the insert", async () => {
+  const f = fixture(vars, {}, undefined, undefined, "revoked-mid-poll");
+  try {
+    expect((await f.provision()).status).toBe(200);
+    await f.admit();
+    const flow = await f.through("approve", "member");
+    expect((await flow.done()).status).toBe(200);
+    const polled = await f.poll(flow.login.device_code);
+    expect([polled.status, body(polled).error]).toEqual([
+      500,
+      "issuance_failed",
+    ]);
+    const minted = f.rows(
+      "SELECT revoked_at FROM domain_cloud_tokens WHERE device='laptop-1'",
+    );
+    expect(minted).toHaveLength(1);
+    expect(minted[0]!.revoked_at).toBe(start);
+    expect(f.tokens()).toBe(2);
+    const again = await f.through("approve", "member");
+    expect((await again.done()).status).toBe(403);
+  } finally {
+    f.close();
+  }
+}, 30_000);

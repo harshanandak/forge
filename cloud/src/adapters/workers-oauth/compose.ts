@@ -44,9 +44,11 @@ import { report } from "../../auth/report-session.ts";
 import { record } from "./report-session-store.ts";
 import { appUnavailable } from "../../report-http.ts";
 import { reportRequest } from "../../report-app.ts";
+import { directoryClient } from "../../auth/directory.ts";
 export { GrantState } from "./grant-state.ts";
 export { CodeRedemption } from "./redemption.ts";
 export { RegistrationLimiter } from "./registration.ts";
+export { Directory } from "./directory.ts";
 /** The Clerk upstream and durable redemption the project object needs for owner approval; absent when unconfigured. */
 function deviceBrowser(env: unknown): DeviceBrowserOptions {
   try {
@@ -56,12 +58,14 @@ function deviceBrowser(env: unknown): DeviceBrowserOptions {
       new URL(String(vars.CLERK_REDIRECT_URI)).origin,
     );
     const namespace = vars.CODE_REDEMPTION as RedemptionNamespace | undefined;
+    const directory = directoryClient(vars);
     return {
       upstream: clerkUpstream(config, {}, true),
       ...(typeof namespace?.idFromName === "function" &&
       typeof namespace.get === "function"
         ? { redemption: durableRedemption(namespace) }
         : {}),
+      ...(directory === undefined ? {} : { directory }),
     };
   } catch {
     return {};

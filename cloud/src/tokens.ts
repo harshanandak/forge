@@ -2,7 +2,6 @@
 // row, the secret is shown once and only its SHA-256 is stored. The hashes are compared in constant
 // time. Admin calls (issue, revoke) use a separate admin token held as a Worker secret.
 import { ForgeFailure } from "../../src/contract/failure.ts";
-import type { IdentityClaims } from "../../src/ports/identity.ts";
 import type { SqlDatabase, SqlRow } from "../../src/ports/store.ts";
 
 export const TOKENS = "domain_cloud_tokens";
@@ -40,7 +39,10 @@ export async function sha256(value: string): Promise<string> {
   return hex(new Uint8Array(digest));
 }
 
-export function approverOf(identity: IdentityClaims): Promise<string> {
+export function approverOf(identity: {
+  readonly issuer: string;
+  readonly subject: string;
+}): Promise<string> {
   return sha256(JSON.stringify([identity.issuer, identity.subject]));
 }
 

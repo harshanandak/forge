@@ -1,0 +1,167 @@
+import {
+  DEFAULT_INVITE_TTL_MS,
+  DIRECTORY_SCHEMA,
+  MEMBER_ROLE,
+  isMember,
+  listInvites,
+  listMembers,
+  MAX_INVITE_TTL_MS,
+  mintInvite,
+  redeemInvite,
+  revokeInvite,
+  revokeMember,
+  type MemberRole,
+} from "../../auth/directory.ts";
+import { writableStore, type DurableStorage } from "../../store.ts";
+
+export interface DirectoryState {
+  readonly storage: DurableStorage;
+}
+
+type Input = Record<string, unknown>;
+
+const ok = (value: unknown) => Response.json({ ok: true, value });
+const refused = (code: string, message: string, status = 400) =>
+  Response.json(
+    { ok: false, error: { code, message, retry: "never" } },
+    { status },
+  );
+const refuseInvite = () =>
+  refused("AUTH_FORBIDDEN", "This invite cannot be redeemed", 403);
+
+const filled = (input: Input, key: string): string | undefined => {
+  const value = input[key];
+  return typeof value === "string" && value !== "" ? value : undefined;
+};
+
+export class Directory {
+  readonly #storage: DurableStorage;
+  #created = false;
+  constructor(state: DirectoryState, _env?: unknown) {
+    this.#storage = state.storage;
+  }
+  #db() {
+    const db = writableStore(this.#storage);
+    if (!this.#created) {
+      this.#storage.transactionSync(() => {
+        for (const statement of DIRECTORY_SCHEMA) db.run(statement);
+      });
+      this.#created = true;
+    }
+    return db;
+  }
+  async fetch(request: Request): Promise<Response> {
+    try {
+      const url = new URL(request.url);
+      const route = `${request.method} ${url.pathname}`;
+      const input: Input =
+        request.method === "POST"
+          ? (((await request.json()) as Input | null) ?? {})
+          : {};
+      if (typeof input !== "object" || Array.isArray(input))
+        return refused("INPUT_INVALID", "The body must be a JSON object");
+      if (route === "POST /invites") {
+        const project = filled(input, "project"),
+          role = filled(input, "role") as MemberRole | undefined,
+          ttlMs = input.ttlMs ?? DEFAULT_INVITE_TTL_MS;
+        if (
+          project === undefined ||
+          role !== MEMBER_ROLE ||
+          typeof ttlMs !== "number" ||
+          !Number.isSafeInteger(ttlMs) ||
+          ttlMs <= 0 ||
+          ttlMs > MAX_INVITE_TTL_MS
+        )
+          return refused(
+            "INPUT_INVALID",
+            "An invite needs the tester role and a lifetime within 30 days",
+          );
+        return ok(
+          await mintInvite(this.#db(), project, role, ttlMs, Date.now()),
+        );
+      }
+      if (route === "GET /invites" || route === "GET /members") {
+        const project = url.searchParams.get("project");
+        if (project === null || project === "")
+          return refused("INPUT_INVALID", "project is required");
+        return ok(
+          route === "GET /invites"
+            ? listInvites(this.#db(), project)
+            : listMembers(this.#db(), project),
+        );
+      }
+      if (route === "GET /member") {
+        const project = url.searchParams.get("project"),
+          issuer = url.searchParams.get("issuer"),
+          subject = url.searchParams.get("subject");
+        if (
+          project === null ||
+          project === "" ||
+          issuer === null ||
+          issuer === "" ||
+          subject === null ||
+          subject === ""
+        )
+          return refused(
+            "INPUT_INVALID",
+            "project, issuer and subject are required",
+          );
+        return ok({ active: isMember(this.#db(), project, issuer, subject) });
+      }
+      if (route === "POST /invites/revoke") {
+        const project = filled(input, "project"),
+          inviteId = filled(input, "inviteId");
+        if (project === undefined || inviteId === undefined)
+          return refused("INPUT_INVALID", "project and inviteId are required");
+        return ok({
+          revoked: revokeInvite(this.#db(), project, inviteId, Date.now()),
+        });
+      }
+      if (route === "POST /members/revoke") {
+        const project = filled(input, "project"),
+          issuer = filled(input, "issuer"),
+          subject = filled(input, "subject");
+        if (
+          project === undefined ||
+          issuer === undefined ||
+          subject === undefined
+        )
+          return refused(
+            "INPUT_INVALID",
+            "project, issuer and subject are required",
+          );
+        const member = revokeMember(
+          this.#db(),
+          project,
+          issuer,
+          subject,
+          Date.now(),
+        );
+        return member === undefined
+          ? refused("NOT_FOUND", "No such member", 404)
+          : ok(member);
+      }
+      if (route === "POST /redeem") {
+        const secret = filled(input, "secret"),
+          issuer = filled(input, "issuer"),
+          subject = filled(input, "subject");
+        if (
+          secret === undefined ||
+          issuer === undefined ||
+          subject === undefined
+        )
+          return refuseInvite();
+        const member = await redeemInvite(
+          this.#db(),
+          secret,
+          { issuer, subject },
+          Date.now(),
+        );
+        return member === undefined ? refuseInvite() : ok(member);
+      }
+      return refused("UNKNOWN_COMMAND", "No such directory route", 404);
+    } catch {
+      return refused("UNAVAILABLE", "The member directory is unavailable", 503);
+    }
+  }
+}
