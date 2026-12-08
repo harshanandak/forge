@@ -223,11 +223,11 @@ function relax(f: Fixture) {
   const rows = f.db.query<Json, []>("SELECT * FROM cloud_v3_tokens").all();
   f.db.run("DROP TABLE cloud_v3_tokens");
   f.db.run(
-    "CREATE TABLE cloud_v3_tokens (id, hash, device, session, agent, harness, expires_at, revoked_at, mac)",
+    "CREATE TABLE cloud_v3_tokens (id, hash, device, session, agent, harness, expires_at, revoked_at, mac, approver)",
   );
   for (const r of rows)
     f.db.run(
-      "INSERT INTO cloud_v3_tokens VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO cloud_v3_tokens VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       Object.values(r) as (string | number | null)[],
     );
 }
@@ -522,7 +522,7 @@ test(
     expect(tokenRows(a)).toBe(rows);
     const copied = c.db.query<Json, []>("SELECT * FROM cloud_v3_tokens").get()!;
     a.db.run(
-      "INSERT INTO cloud_v3_tokens VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO cloud_v3_tokens VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       Object.values(copied) as (string | number | null)[],
     );
     await refuses(a, () => post(a, create, twin), 503, "UNAVAILABLE");
@@ -1022,6 +1022,7 @@ const tokenRow = (f: Fixture, t: Token) =>
         expires_at: number;
         revoked_at: number | null;
         mac: string;
+        approver: string | null;
       },
       [string]
     >("SELECT * FROM cloud_v3_tokens WHERE id=?")
@@ -1210,6 +1211,7 @@ row(
           harness: signed.harness,
           expiresAt: signed.expires_at,
           revokedAt: signed.revoked_at,
+          approver: signed.approver,
         },
         signed.mac,
       ),
