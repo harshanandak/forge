@@ -86,28 +86,64 @@ function project() {
     },
   };
 }
-function projectWithIssues() {
-  const { root, call, configure } = project();
-  const epic = call("create", {
-    title: "epic",
-    kind: "epic",
-    labels: ["area:tracker", "p1"],
-  }).result;
-  const one = call("create", {
-    title: "one",
-    kind: "task",
-    labels: ["p1"],
-    parent: epic.id,
-  }).result;
-  const two = call("create", {
-    title: "two",
-    kind: "bug",
-    labels: ["area:tracker", "p1", "p2"],
-  }).result;
-  return { root, call, configure, epic, one, two };
+type Seed = {
+  title: string;
+  status?: "open" | "closed";
+  kind?: string;
+  labels?: string[];
+  parent?: string;
+};
+const seedClock = Date.parse("2026-01-01T00:00:00.000Z");
+async function seedIssues(root: string, seeds: readonly Seed[]) {
+  const state = new LocalState(join(root, ".forge/state.sqlite"));
+  const created: { id: string; createdAt: string }[] = [];
+  try {
+    const owner = (await state.open(true))!;
+    for (const seed of seeds) {
+      owner.putNext(
+        "forge/work",
+        "issue:work-",
+        (_key, sequence) => {
+          const createdAt = new Date(seedClock + sequence * 1000).toISOString();
+          created.push({ id: `demo-${sequence}`, createdAt });
+          return {
+            value: {
+              id: `work-${sequence}`,
+              prefix: "demo",
+              title: seed.title,
+              status: seed.status ?? "open",
+              labels: seed.labels ?? [],
+              dependsOn: [],
+              createdAt,
+              ...(seed.kind === undefined ? {} : { kind: seed.kind }),
+              ...(seed.parent === undefined
+                ? {}
+                : { parent: seed.parent.replace("demo-", "work-") }),
+              ...(seed.status === "closed"
+                ? { withoutReceipt: "disposable acceptance fixture" }
+                : {}),
+            },
+          };
+        },
+        { kind: "agent", id: "test" },
+      );
+    }
+  } finally {
+    await state.close();
+  }
+  return created;
 }
-test("built CLI updates parent with lease, revision, null, cycle and unknown-parent checks", () => {
-  const { call, epic, one, two } = projectWithIssues();
+async function projectWithIssues() {
+  const { root, call, configure } = project();
+  const [epic, one, two] = await seedIssues(root, [
+    { title: "epic", kind: "epic", labels: ["area:tracker", "p1"] },
+    { title: "one", kind: "task", labels: ["p1"], parent: "demo-1" },
+    { title: "two", kind: "bug", labels: ["area:tracker", "p1", "p2"] },
+  ]);
+  return { root, call, configure, epic: epic!, one: one!, two: two! };
+}
+test("built CLI updates parent with lease, revision, null, cycle and unknown-parent checks", async () => {
+  const { call, epic, one, two } = await projectWithIssues();
   call("claim", { id: two.id });
   expect(
     call("update", { id: two.id, parent: epic.id, expectRevision: 1 }).result
@@ -135,8 +171,8 @@ test("built CLI updates parent with lease, revision, null, cycle and unknown-par
     call("update", { id: one.id, parent: two.id, expectRevision: 1 }, 1).ok,
   ).toBe(false);
 });
-test("built CLI list returns exact ids for each filter and their AND combination", () => {
-  const { call, epic, one, two } = projectWithIssues();
+test("built CLI list returns exact ids for each filter and their AND combination", async () => {
+  const { call, epic, one, two } = await projectWithIssues();
   for (const [input, ids] of [
     [{ parent: epic.id }, [one.id]],
     [{ parent: "none" }, [epic.id, two.id]],
@@ -169,27 +205,13 @@ test("built CLI list returns exact ids for each filter and their AND combination
     ]).result.items.map((i: TrackerItem) => i.id),
   ).toEqual([one.id]);
 });
-test("built CLI tree shows counts, nesting, parentless and closed-parent issues", () => {
-  const { call, epic, one, two } = projectWithIssues();
-  const closed = call("create", { title: "closed", parent: epic.id }).result;
-  call("claim", { id: closed.id });
-  call("close", {
-    id: closed.id,
-    withoutReceipt: "disposable acceptance fixture",
-  });
-  const closedParent = call("create", {
-    title: "closed parent",
-    kind: "epic",
-  }).result;
-  const orphan = call("create", {
-    title: "orphan",
-    parent: closedParent.id,
-  }).result;
-  call("claim", { id: closedParent.id });
-  call("close", {
-    id: closedParent.id,
-    withoutReceipt: "disposable acceptance fixture",
-  });
+test("built CLI tree shows counts, nesting, parentless and closed-parent issues", async () => {
+  const { root, call, epic, one, two } = await projectWithIssues();
+  const [, , orphan] = await seedIssues(root, [
+    { title: "closed", status: "closed", parent: epic.id },
+    { title: "closed parent", kind: "epic", status: "closed" },
+    { title: "orphan", parent: "demo-5" },
+  ]);
   const result = call("tree").result;
   expect(result.items).toMatchObject([
     {
@@ -200,7 +222,7 @@ test("built CLI tree shows counts, nesting, parentless and closed-parent issues"
     },
   ]);
   expect(result.parentless).toEqual({ count: 2, ids: [epic.id, two.id] });
-  expect(result.closedParents).toEqual({ count: 1, ids: [orphan.id] });
+  expect(result.closedParents).toEqual({ count: 1, ids: [orphan!.id] });
   expect(call("tree", {}, 0, [epic.id]).result.items[0]!.item.id).toBe(epic.id);
 });
 test("built CLI lint reads required groups and default config stays silent", async () => {

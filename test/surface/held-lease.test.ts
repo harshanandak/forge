@@ -193,7 +193,7 @@ test("a held command on an unclaimed item still names the missing lease", async 
 }, 30_000);
 
 test("restricted MCP held writes find hidden lease reads without widening exposure or session authority", async () => {
-  await useFixture("fresh");
+  await useFixture("main");
   const id = await created();
   const mcp = (session: string) =>
     createMcpHandlers(
@@ -233,13 +233,14 @@ test("restricted MCP held writes find hidden lease reads without widening exposu
       input: { ...input, url: "https://example.com/refused" },
     }),
   ).toMatchObject({ ok: false, error: { code: "LEASE_NOT_HELD" } });
+  const stored = id.replace(/^.*-(\d+)$/, "work-$1");
   const links = await forge(["issue", "links", id]);
   expect(links).toMatchObject({
     ok: true,
     result: {
       records: [
-        { value: { ...input, id: "work-1" } },
-        { value: { ...linked, id: "work-1" } },
+        { value: { ...input, id: stored } },
+        { value: { ...linked, id: stored } },
       ],
     },
   });
