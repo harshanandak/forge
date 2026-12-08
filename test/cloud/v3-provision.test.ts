@@ -179,22 +179,81 @@ test(
   timeout,
 );
 
+const SUMMARY_KEYS = [
+  "counts",
+  "coveredHead",
+  "eventWatermark",
+  "format",
+  "generation",
+  "image",
+];
+
 const occupied = {
-  "a project holding v2 data": (f: Fixture) =>
-    f.db.run(
-      "CREATE TABLE state_records (id TEXT PRIMARY KEY, body TEXT NOT NULL)",
-    ),
-  "a project with a v3 restore stage": (f: Fixture) =>
-    f.db.run(
-      "CREATE TABLE cloud_v3_restore (id TEXT PRIMARY KEY, body TEXT NOT NULL, pin TEXT)",
-    ),
-  "a project with v3 tokens and no root": (f: Fixture) =>
-    f.db.run("CREATE TABLE cloud_v3_tokens (id TEXT PRIMARY KEY)"),
-  "a project with a v3 approvals table and no root": (f: Fixture) =>
-    f.db.run("CREATE TABLE cloud_v3_approvals (id TEXT PRIMARY KEY)"),
+  "a project holding v2 data": {
+    occupy: (f: Fixture) =>
+      f.db.run(
+        "CREATE TABLE state_records (id TEXT PRIMARY KEY, body TEXT NOT NULL)",
+      ),
+    status: 409,
+    code: "INPUT_CONFLICT",
+    message: "Cloud v3 requires a fresh project",
+  },
+  "a project with a v3 restore stage": {
+    occupy: (f: Fixture) =>
+      f.db.run(
+        "CREATE TABLE cloud_v3_restore (id TEXT PRIMARY KEY, body TEXT NOT NULL, pin TEXT)",
+      ),
+    status: 409,
+    code: "INPUT_CONFLICT",
+    message: "An admin restore is under way",
+  },
+  "a project with v3 tokens and no root": {
+    occupy: (f: Fixture) =>
+      f.db.run("CREATE TABLE cloud_v3_tokens (id TEXT PRIMARY KEY)"),
+    status: 503,
+    code: "UNAVAILABLE",
+    message: "Cloud v3 root is unavailable",
+  },
+  "a project with a v3 approvals table and no root": {
+    occupy: (f: Fixture) =>
+      f.db.run("CREATE TABLE cloud_v3_approvals (id TEXT PRIMARY KEY)"),
+    status: 503,
+    code: "UNAVAILABLE",
+    message: "Cloud v3 root is unavailable",
+  },
+  "a project with an approval browser and no root": {
+    occupy: (f: Fixture) =>
+      f.db.run("CREATE TABLE cloud_v3_approval_browser (id TEXT PRIMARY KEY)"),
+    status: 503,
+    code: "UNAVAILABLE",
+    message: "Cloud v3 root is unavailable",
+  },
+  "an orphan checkpoint stage table and no root": {
+    occupy: (f: Fixture) =>
+      f.db.run("CREATE TABLE cloud_v3_checkpoint (id TEXT PRIMARY KEY)"),
+    status: 503,
+    code: "UNAVAILABLE",
+    message: "Cloud v3 root is unavailable",
+  },
+  "an orphan checkpoint page table and no root": {
+    occupy: (f: Fixture) =>
+      f.db.run("CREATE TABLE cloud_v3_checkpoint_pages (id TEXT PRIMARY KEY)"),
+    status: 503,
+    code: "UNAVAILABLE",
+    message: "Cloud v3 root is unavailable",
+  },
+  "an orphan retired page table and no root": {
+    occupy: (f: Fixture) =>
+      f.db.run("CREATE TABLE cloud_v3_retired_pages (id TEXT PRIMARY KEY)"),
+    status: 503,
+    code: "UNAVAILABLE",
+    message: "Cloud v3 root is unavailable",
+  },
 } as const;
 
-for (const [label, occupy] of Object.entries(occupied))
+for (const [label, { occupy, status, code, message }] of Object.entries(
+  occupied,
+))
   test(
     `provision refuses ${label} and creates no v3 table`,
     async () => {
@@ -206,14 +265,10 @@ for (const [label, occupy] of Object.entries(occupied))
       const effects = f.observeEffects();
       const refused = await send(project, f, "provision", {});
       expect(refused).toEqual({
-        status: 409,
+        status,
         body: {
           ok: false,
-          error: {
-            code: "INPUT_CONFLICT",
-            message: "Cloud v3 provision needs an empty project",
-            retry: "never",
-          },
+          error: { code, message, retry: "never" },
         },
       });
       expect(effects()).toEqual(noWrites);
@@ -222,6 +277,75 @@ for (const [label, occupy] of Object.entries(occupied))
     },
     timeout,
   );
+
+test(
+  "a tampered root refuses provision as unavailable and writes nothing",
+  async () => {
+    const f = guardFixture(env);
+    using _db = f.db;
+    expect((await send(selectedProject(f), f, "provision", {})).status).toBe(
+      200,
+    );
+    f.db.run("UPDATE cloud_v3_root SET seal='forged'");
+    const effects = f.observeEffects();
+    const refused = await send(selectedProject(f), f, "provision", {});
+    expect(refused).toEqual({
+      status: 503,
+      body: {
+        ok: false,
+        error: {
+          code: "UNAVAILABLE",
+          message: "Cloud v3 root is unavailable",
+          retry: "never",
+        },
+      },
+    });
+    expect(effects()).toEqual(noWrites);
+  },
+  timeout,
+);
+
+test(
+  "a valid root with a leftover restore stage still returns the summary",
+  async () => {
+    const f = guardFixture(env);
+    using _db = f.db;
+    const first = await send(selectedProject(f), f, "provision", {});
+    expect(first.status).toBe(200);
+    f.db.run(
+      "CREATE TABLE cloud_v3_restore (id TEXT PRIMARY KEY, body TEXT NOT NULL, pin TEXT)",
+    );
+    const effects = f.observeEffects();
+    const again = await send(selectedProject(f), f, "provision", {});
+    expect(again.status).toBe(200);
+    expect(again.body).toEqual(first.body);
+    expect(effects()).toEqual(noWrites);
+  },
+  timeout,
+);
+
+test(
+  "the provision summary is exactly the allowlisted keys on both calls",
+  async () => {
+    const f = guardFixture(env);
+    using _db = f.db;
+    const first = await send(selectedProject(f), f, "provision", {});
+    const again = await send(selectedProject(f), f, "provision", {});
+    for (const reply of [first, again]) {
+      expect(reply.status).toBe(200);
+      const value = reply.body.value as Json;
+      expect(Object.keys(value).sort()).toEqual(SUMMARY_KEYS);
+      expect(Object.keys(value.image as Json).sort()).toEqual([
+        "eventWatermark",
+        "head",
+      ]);
+      expect(value).not.toHaveProperty("restoreEpoch");
+      expect(value).not.toHaveProperty("bytes");
+      expect(value).not.toHaveProperty("pages");
+    }
+  },
+  timeout,
+);
 
 test(
   "an unselected project is not provisioned",
@@ -260,6 +384,41 @@ test(
     });
     expect(effects()).toEqual(noWrites);
     expect(v3Tables(f)).toEqual([]);
+  },
+  timeout,
+);
+
+test(
+  "the stock worker hands a valid admin bearer to the selected project",
+  async () => {
+    const f = guardFixture(env);
+    using _db = f.db;
+    const project = selectedProject(f);
+    const reached: string[] = [];
+    const response = await createWorker().fetch(
+      new Request("https://fixture.example/p/a/provision", {
+        method: "POST",
+        headers: { authorization: "Bearer fixture-admin" },
+        body: "{}",
+      }),
+      {
+        FORGE_CLOUD_PROJECT: "a",
+        ADMIN_TOKEN: "fixture-admin",
+        PROJECTS: {
+          idFromName: (name: string) => name,
+          get: (id: unknown) => {
+            reached.push(String(id));
+            return { fetch: (request: Request) => project.fetch(request) };
+          },
+        },
+      },
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      ok: true,
+      value: { coveredHead: 0, image: { head: 0, eventWatermark: 0 } },
+    });
+    expect(reached).toEqual(["a"]);
   },
   timeout,
 );

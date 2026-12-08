@@ -438,14 +438,14 @@ function v3Status(db: SqlDatabase, seal: () => Seal, verify: () => void) {
     : { initialized: false, restore: staged };
 }
 
-const PROVISION_SUMMARY_OMITS = new Set(["incarnation", "activationDigest"]);
-
-const provisionSummary = (image: V3Image) =>
-  Object.fromEntries(
-    Object.entries(viewV3(image)).filter(
-      ([key]) => !PROVISION_SUMMARY_OMITS.has(key),
-    ),
-  );
+const provisionSummary = (root: V3Image["root"], image: V3Image) => ({
+  format: root.format,
+  generation: root.generation,
+  coveredHead: root.coveredHead,
+  eventWatermark: root.eventWatermark,
+  counts: root.counts,
+  image: { head: image.head, eventWatermark: image.eventWatermark },
+});
 
 interface ProjectNamespace {
   readonly idFromName: (
@@ -459,6 +459,18 @@ interface V3Selection {
 
 const V2_REFUSAL = "Cloud v3 projects cannot use v2 routes";
 const RESTORE_REFUSAL = "An admin restore is under way";
+const FRESH_PROJECT_REFUSAL = "Cloud v3 requires a fresh project";
+const V3_CHECKPOINT_TABLES = [
+  "cloud_v3_checkpoint",
+  "cloud_v3_checkpoint_pages",
+  "cloud_v3_retired_pages",
+];
+const V3_ROOTLESS_TABLES = [
+  V3_TOKENS,
+  V3_APPROVALS,
+  V3_APPROVAL_BROWSER,
+  ...V3_CHECKPOINT_TABLES,
+];
 const STOPPED_REFUSAL = "The restored project is stopped";
 const LOGIN_REFUSAL = "Login is not available for this project";
 const ADMIN_ROUTE =
@@ -1020,33 +1032,34 @@ export class Project {
         if (Object.keys(object(await bounded(request))).length !== 0)
           throw fail("INPUT_INVALID", "Expected an empty provision body");
         const db = writableStore(this.#storage);
+        const seal = this.#seal();
         if (this.#hasV3Root()) {
-          if (readV3Root(db, this.#seal()).activationDigest !== undefined)
+          const root = readV3Root(db, seal);
+          if (root.activationDigest !== undefined)
             throw fail("INPUT_CONFLICT", STOPPED_REFUSAL);
           return Response.json({
             ok: true,
-            value: provisionSummary(this.#image(db, this.#seal())),
+            value: provisionSummary(root, this.#image(db, seal)),
           });
         }
+        if (hasV3Restore(db)) throw fail("INPUT_CONFLICT", RESTORE_REFUSAL);
         if (
-          (await this.#v2Data(db)) ||
-          hasV3Restore(db) ||
-          [V3_TOKENS, V3_APPROVALS, V3_APPROVAL_BROWSER].some(
+          V3_ROOTLESS_TABLES.some(
             (table) => db.get(TABLE_PROBE, [table]) !== undefined,
           )
         )
-          throw fail(
-            "INPUT_CONFLICT",
-            "Cloud v3 provision needs an empty project",
-          );
+          throw unavailable();
+        if (await this.#v2Data(db))
+          throw fail("INPUT_CONFLICT", FRESH_PROJECT_REFUSAL);
         this.#presence.clear();
-        this.#v3Image = provisionV3(db, this.#seal(), false, ordinaryCheck(db));
+        const image = provisionV3(db, seal, false, ordinaryCheck(db));
+        this.#v3Image = image;
         this.#v3Root = true;
         this.#probe = undefined;
         await this.#armV3WriteMaintenance();
         return Response.json({
           ok: true,
-          value: provisionSummary(this.#v3Image),
+          value: provisionSummary(image.root, image),
         });
       }
       if (
