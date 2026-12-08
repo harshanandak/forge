@@ -1624,7 +1624,10 @@ if (phase === "main") {
       const probe = async (project: string, route = "test-v3") => {
         const response = await fetch(`${base}/p/${project}/${route}`, {
           method: "POST",
-          headers: { "x-conformance-v3": "1" },
+          headers: {
+            "x-conformance-project": project,
+            "x-conformance-v3": "1",
+          },
           body: "{}",
         });
         return {
