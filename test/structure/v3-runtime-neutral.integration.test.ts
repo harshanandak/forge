@@ -197,6 +197,16 @@ test("cloud v3 engine modules stay runtime-neutral through their transitive clos
   expect(format(findV3RuntimeNeutralViolations(files, roots))).toEqual([]);
 }, 30_000);
 
+test("the v3 engine reaches storage only through the structural DurableStorage port, whose module imports only src/ports types", () => {
+  const paths = listRepoFiles();
+  const files = readRepoFiles(paths.filter((path) => CODE_FILE.test(path)));
+  const roots = paths.filter((path) => V3_ROOT.test(path));
+  const closure = closureOf(files, roots);
+  expect(closure.chains.has("cloud/src/store.ts")).toBe(true);
+  const port = files.find((file) => file.path === "cloud/src/store.ts")!;
+  expect([...importsOf(port, () => {})]).toEqual(["../../src/ports/store.ts"]);
+}, 30_000);
+
 for (const [name, specifier] of [
   ["a cloudflare specifier", "cloudflare:workers"],
   ["a bare package specifier", "left-pad"],
