@@ -39,11 +39,16 @@ test("detach validates child issue lookup taking longer than five seconds", asyn
   const f = autoFixture("auto-clean"),
     probe = detachProbe(f),
     forge = join(f.root, "fake-forge.mjs"),
-    jobOwned = process.platform === "win32",
-    started = Date.now();
+    marker = join(f.root, "issue-started"),
+    finish = join(f.root, "finish-startup"),
+    jobOwned = process.platform === "win32";
   writeFileSync(
     forge,
-    `import {writeFileSync} from 'node:fs';writeFileSync(${JSON.stringify(join(f.root, "startup-pid"))},String(process.pid));await new Promise(done=>setTimeout(done,5500));${readFileSync(forge, "utf8")}`,
+    `import {existsSync,watch,writeFileSync} from 'node:fs';writeFileSync(${JSON.stringify(join(f.root, "startup-pid"))},String(process.pid));writeFileSync(${JSON.stringify(marker)},'started');await new Promise(stall=>{const watcher=watch(${JSON.stringify(f.root)},(_event,name)=>{if(name==="finish-startup"){watcher.close();stall();}});if(existsSync(${JSON.stringify(finish)})){watcher.close();stall();}});${readFileSync(forge, "utf8")}`,
+  );
+  writeFileSync(
+    probe.helper,
+    `import {existsSync,writeFileSync} from 'node:fs';const now=Date.now;Date.now=()=>{if(!existsSync(${JSON.stringify(marker)}))return now();if(!existsSync(${JSON.stringify(finish)}))writeFileSync(${JSON.stringify(finish)},'continue');return now()+6000;};${readFileSync(probe.helper, "utf8")}`,
   );
   try {
     const result = await f.launch(
@@ -57,7 +62,7 @@ test("detach validates child issue lookup taking longer than five seconds", asyn
       outcome: "detached",
       validated: true,
     });
-    expect(Date.now() - started).toBeGreaterThan(5_000);
+    expect(existsSync(finish)).toBe(true);
   } finally {
     if (!jobOwned) {
       const tree = [probe.pid()];
