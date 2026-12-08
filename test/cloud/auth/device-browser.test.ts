@@ -91,7 +91,7 @@ function fixture(
   extra: Record<string, unknown> = {},
   ingress?: ReturnType<typeof stockIngress>,
   ProjectType?: typeof DeployedProject,
-  directoryMode: "none" | "live" | "down" = "none",
+  directoryMode: "none" | "live" | "down" | "revoked-mid-poll" = "none",
 ) {
   let t = start;
   spyOn(Date, "now").mockImplementation(() => t);
@@ -156,6 +156,16 @@ function fixture(
   };
   const directoryStore = browserStorage(new Database(":memory:"));
   const directoryObject = new Directory({ storage: directoryStore.storage });
+  let memberReads = 0;
+  const revokedMidPoll = {
+    fetch: (request: Request) => {
+      if (new URL(request.url).pathname === "/member" && ++memberReads > 2)
+        return Promise.resolve(
+          Response.json({ ok: true, value: { active: false } }),
+        );
+      return directoryObject.fetch(request);
+    },
+  };
   const DIRECTORY =
     directoryMode === "none"
       ? undefined
@@ -164,7 +174,9 @@ function fixture(
           get: () =>
             directoryMode === "down"
               ? { fetch: () => Promise.reject(new Error("Directory is down")) }
-              : directoryObject,
+              : directoryMode === "revoked-mid-poll"
+                ? revokedMidPoll
+                : directoryObject,
         };
   const directory: DirectoryPort | undefined =
     DIRECTORY === undefined ? undefined : durableDirectory(DIRECTORY);
@@ -2165,6 +2177,31 @@ test("revoking a member everywhere revokes their devices and refuses a new appro
     const again = await f.through("approve", "member");
     expect([(await again.done()).status]).toEqual([403]);
     expect(f.tokens()).toBe(2);
+  } finally {
+    f.close();
+  }
+}, 30_000);
+
+test("a token minted as its member is revoked is revoked again after the insert", async () => {
+  const f = fixture(vars, {}, undefined, undefined, "revoked-mid-poll");
+  try {
+    expect((await f.provision()).status).toBe(200);
+    await f.admit();
+    const flow = await f.through("approve", "member");
+    expect((await flow.done()).status).toBe(200);
+    const polled = await f.poll(flow.login.device_code);
+    expect([polled.status, body(polled).error]).toEqual([
+      500,
+      "issuance_failed",
+    ]);
+    const minted = f.rows(
+      "SELECT revoked_at FROM domain_cloud_tokens WHERE device='laptop-1'",
+    );
+    expect(minted).toHaveLength(1);
+    expect(minted[0]!.revoked_at).toBe(start);
+    expect(f.tokens()).toBe(2);
+    const again = await f.through("approve", "member");
+    expect((await again.done()).status).toBe(403);
   } finally {
     f.close();
   }

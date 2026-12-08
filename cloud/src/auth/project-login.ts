@@ -5,7 +5,7 @@ import { ForgeFailure } from "../../../src/contract/failure.ts";
 import { isLoginSession } from "../../../src/contract/login-session.ts";
 import { storageFailure } from "../storage-failure.ts";
 import type { SqlDatabase } from "../../../src/ports/store.ts";
-import { approverOf, issueToken, sha256 } from "../tokens.ts";
+import { approverOf, issueToken, revokeToken, sha256 } from "../tokens.ts";
 import { directoryClient, memberAllowed } from "./directory.ts";
 import {
   createDeviceLogin,
@@ -264,12 +264,12 @@ export async function loginRoute(
     // Rechecked right before minting: only the configured owner, for the configured client, unexpired.
     issue: async (identity, device) => {
       const now = Date.now();
+      const member = identity.subject !== owner.subject;
       if (
         identity.issuer !== owner.issuer ||
         identity.audience !== owner.audience ||
         !(identity.expiresAt > now) ||
-        (identity.subject !== owner.subject &&
-          !(await memberAllowed(directory, project, identity)))
+        (member && !(await memberAllowed(directory, project, identity)))
       )
         throw new Error("Identity may not approve devices");
       const token = await issueToken(
@@ -284,6 +284,10 @@ export async function loginRoute(
         },
         now,
       );
+      if (member && !(await memberAllowed(directory, project, identity))) {
+        revokeToken(db, String(token.id), Date.now());
+        throw new Error("Identity may not approve devices");
+      }
       return JSON.stringify({
         format: "forge/device-credential/1",
         id: token.id,
