@@ -1771,6 +1771,7 @@ export function inboundRenewal(
     nowMs: now,
   });
   if (!decision.ok || current === undefined) return undefined;
+  if (canonicalJson(current.holder) !== canonicalJson(holder)) return undefined;
   const persisted = Date.parse(current.expiresAt);
   return now + ttlMs >= persisted && persisted - now >= ttlMs / 2
     ? current

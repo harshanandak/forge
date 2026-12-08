@@ -79,11 +79,12 @@ async function renew(
   requestId: string,
   ttl = leaseMs,
   generation = 1,
+  renewer: typeof holder = holder,
 ) {
   if (kind === "raw")
     return f.send(
       `${probe}/renew`,
-      { subject, holder, requestId, generation, ttlMs: ttl },
+      { subject, holder: renewer, requestId, generation, ttlMs: ttl },
       headers(),
     );
   return f.send(
@@ -92,7 +93,7 @@ async function renew(
       op: "issue.renew",
       requestId,
       input: { id: "forge-1", ttlSeconds: ttl / 1000 },
-      context: { ...holder, leaseGeneration: generation },
+      context: { ...renewer, leaseGeneration: generation },
     },
     headers(),
   );
@@ -275,6 +276,40 @@ test.each(["raw", "typed"] as const)(
     const replayed = await renew(kind, f, "renew-recorded");
     expect(replayed).toEqual(recorded);
     expect(replayEffects()).toEqual(noWrites);
+  },
+  timeout,
+);
+
+test.each(["raw", "typed"] as const)(
+  "a %s renew that changes the holder labels is a real append that stores them",
+  async (kind) => {
+    const f = guardFixture(env);
+    using _db = f.db;
+    await provision(f);
+    expect((await claim(kind, f)).status).toBe(200);
+    const frames = commitCount(f);
+    const at = t0 + leaseMs / 4;
+    setSystemTime(at);
+    const relabelled = {
+      actor,
+      session: { ...session, agent: "relabelled", harness: "other" },
+    };
+    const renewed = await renew(kind, f, "relabel", leaseMs, 1, relabelled);
+    expect(renewed.status).toBe(200);
+    expect(grantedExpiry(kind, renewed)).toBe(
+      new Date(at + leaseMs).toISOString(),
+    );
+    expect(commitCount(f)).toBe(frames + 1);
+    if (kind === "raw")
+      expect(renewed.body).toMatchObject({ value: { holder: relabelled } });
+    setSystemTime(at + 1);
+    const effects = f.observeEffects();
+    const again = await renew(kind, f, "relabel-again", leaseMs, 1, relabelled);
+    expect(again.status).toBe(200);
+    expect(grantedExpiry(kind, again)).toBe(
+      new Date(at + leaseMs).toISOString(),
+    );
+    expect(effects()).toEqual(noWrites);
   },
   timeout,
 );

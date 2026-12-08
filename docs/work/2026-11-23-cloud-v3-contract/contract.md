@@ -125,11 +125,11 @@ Slices: 19 (login issuer cap), 24 (admin issuer cap, incarnation binding).
 
 Rule: on a v3-selected project the four raw lease routes admit a v3 device token by `authorizeV3Token` before and after the bounded body, take device, session and expiry only from the second check, append with no await after it, scope request ids by the token principal, never open v2 lease storage, and treat body metadata as unproven.
 
-As an exception to the one-frame rule below, a renewal whose requested expiry is not a shortening and whose persisted bound still has at least half the requested ttl remaining answers the persisted lease with no frame or outcome; otherwise an accepted renewal appends its expiry before replying, so recovery never extends a lease it cannot prove was renewed (`docs/work/2026-12-06-agent-scale-cloud-and-memory/rfc.md:52-53`).
+As an exception to the one-frame rule below, a renewal on the raw `renew` route or the typed `issue.renew` from the same holder with unchanged labels, whose requested expiry is not a shortening and whose persisted bound still has at least half the requested ttl remaining, is an unrecorded success: it answers the persisted lease with no frame or outcome; otherwise an accepted renewal appends its expiry before replying, so recovery never extends a lease it cannot prove was renewed (`docs/work/2026-12-06-agent-scale-cloud-and-memory/rfc.md:52-53`).
 
 - Asset: who holds a lease.
 - Threat: a caller without a live token, or naming another device or session, takes or changes a lease; a v3 project reaches the v2 lease owner (today a forwarded owner header reaches `#holder`, `cloud/src/project.ts:886-901`, `935-937`).
-- Always holds (target, slice 8): the `/command` two-check order (`cloud/src/project.ts:1102-1115`); one frame per new lease command (`cloud/src/v3-store.ts:1170-1268`).
+- Always holds (target, slice 8): the `/command` two-check order (`cloud/src/project.ts:1102-1115`); one frame per new lease command except the in-bound renewal above (`cloud/src/v3-store.ts:1170-1268`).
 - Not claimed: anything beyond A2 and A4.
 
 | Entry point                                                                                            | Role             |
@@ -299,7 +299,7 @@ Defect today: a claim refusal returns once events are empty (`cloud/src/v3-store
 - Asset: the truth of recorded refusals and of replays that return them.
 - Threat: a key holder (including the signer of a backup accepted under the previous key) or a writer bug signs a refusal the prior state did not produce. An unkeyed storage writer is already stopped by the row, root and manifest MACs.
 - Always holds (after slice 2): every recorded state-stage refusal in a verified image is what the prior image produces for its basis at its time and expiry; every input-stage refusal is in its operation's list; no basis stores input that failed a check.
-- Not claimed: that the basis is what the client sent; that an input-stage refusal followed really invalid input (O7); a fabricated history that is consistent end to end; refusals that are returned but not recorded (UNKNOWN_COMMAND, parser and context errors, AUTH_*, request-id conflicts, `expiredReplay`, claim-witness and replay LEASE_STALE, stopped INPUT_CONFLICT, storage UNAVAILABLE, in-bound lease renewals, token issue and revoke input errors). No frames are added for those.
+- Not claimed: that the basis is what the client sent; that an input-stage refusal followed really invalid input (O7); a fabricated history that is consistent end to end; refusals that are returned but not recorded (UNKNOWN_COMMAND, parser and context errors, AUTH_*, request-id conflicts, `expiredReplay`, claim-witness and replay LEASE_STALE, stopped INPUT_CONFLICT, storage UNAVAILABLE, token issue and revoke input errors). No frames are added for those, nor for the in-bound lease renewals of A3, which are unrecorded successes.
 
 ### Basis grammar
 
