@@ -4,10 +4,25 @@
 import type { SqlDatabase, SqlRow, SqlValue } from "../../src/ports/store.ts";
 
 type Binding = string | number | null | ArrayBuffer;
+export interface DurableSocket {
+  readonly readyState: number;
+  send(message: string): void;
+  close(code?: number, reason?: string): void;
+  serializeAttachment(value: unknown): void;
+  deserializeAttachment(): unknown;
+}
+export interface DurableSockets {
+  accept(socket: DurableSocket, tags: readonly string[]): void;
+  open(tag?: string): readonly DurableSocket[];
+  autoResponse(request: string, response: string): void;
+}
 export interface DurableState {
   readonly storage: DurableStorage;
   readonly testV3?: boolean;
   readonly id?: { toString(): string };
+  readonly sockets?: DurableSockets;
+  readonly socketPair?: () => readonly [DurableSocket, DurableSocket];
+  readonly socketResponse?: (socket: DurableSocket) => Response;
 }
 export interface DurableStorage {
   readonly sql: {

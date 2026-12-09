@@ -32,7 +32,7 @@ interface Env extends LoginEnv {
 }
 
 const PATH = new RegExp(`^/p/(${PROJECT_NAME})/([a-z]+)(?:/([a-z]+))?$`);
-const LEASE_ROUTES = new Set(["claim", "renew", "release", "holder"]);
+const LEASE_ROUTES = new Set(["claim", "renew", "release", "holder", "sync"]);
 const NOT_ADMITTED: [string, string, number] = [
   "AUTH_FORBIDDEN",
   "Commands are for a device token on the admitted project",

@@ -264,6 +264,7 @@ export interface V3Image {
   tailBytes: number;
   stale: boolean;
   readonly staged: [sequence: number, body: string][];
+  readonly changed: Set<string>;
   readonly load: (collection: Collection, key: string) => unknown;
 }
 
@@ -593,6 +594,7 @@ function recoveryImage(
     tailBytes: 0,
     stale: false,
     staged: [],
+    changed: new Set(),
     load: (collection, key) => readV3Value(db, image, collection, key, pages),
   };
   inheritV3Work(image, db);
@@ -933,6 +935,7 @@ export function recoverV3(
     const { incarnation, restoreEpoch } = applyActivation(db, seal, image);
     if (incarnation !== root.incarnation || restoreEpoch !== root.restoreEpoch)
       throw unavailable();
+    image.changed.clear();
     return image;
   }
   const upper = through === undefined ? "" : " AND sequence<=?";
@@ -963,6 +966,7 @@ export function recoverV3(
         segmentEpoch !== root.restoreEpoch))
   )
     throw unavailable();
+  image.changed.clear();
   return image;
 }
 
@@ -1042,6 +1046,7 @@ export function foldTranscript(
     foldRow(image, index + 1, text, verify, db, rowMode);
   }
   if (fold.pending) throw unavailable();
+  image.changed.clear();
   return image;
 }
 
@@ -1768,6 +1773,12 @@ function apply(
   writes: readonly SlotWrite[],
 ) {
   for (const [collection, key, slot] of writes) {
+    if (
+      collection === "record" ||
+      collection === "lease" ||
+      collection === "comment"
+    )
+      image.changed.add(key);
     const replaced = collection === "outcome" && image.entries.outcome.has(key);
     if (slot === undefined) image.entries[collection].delete(key);
     else image.entries[collection].set(key, slot);
