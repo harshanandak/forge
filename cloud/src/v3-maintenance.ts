@@ -18,6 +18,7 @@ export const BACKOFF_CAP_MS = 3_600_000;
 export const CHECKPOINT_TAIL_ROWS = 256;
 export const CHECKPOINT_TAIL_BYTES = PAGE_BYTES;
 export const CHECKPOINT_TURN_ROWS = 12;
+export const V3_IDLE_CHECKPOINT_MS = 60_000;
 const CHECKPOINT = "checkpoint";
 const RETENTION = "retention";
 const RAW_TAIL_LIMIT = 1_024 * 1_024;
@@ -52,6 +53,7 @@ interface Snapshot {
   readonly activation: boolean;
   readonly tailRows: number;
   readonly tailBytes: number;
+  readonly newestAt: number | undefined;
   readonly usage: Record<string, readonly [number, number]>;
 }
 
@@ -149,10 +151,34 @@ const snapshotOf = (db: SqlDatabase, seal: Seal): Snapshot | undefined => {
     const tailBytes = Number(row?.bytes ?? 0);
     if (!Number.isSafeInteger(tailRows) || !Number.isSafeInteger(tailBytes))
       return undefined;
+    let newestAt: number | undefined;
+    if (tailRows > 0) {
+      const newest = db.get(
+        `SELECT body FROM ${COMMITS} WHERE sequence>? ORDER BY sequence DESC LIMIT 1`,
+        [root.coveredHead],
+      );
+      if (typeof newest?.body === "string") {
+        try {
+          const frame: unknown = JSON.parse(newest.body);
+          if (
+            typeof frame === "object" &&
+            frame !== null &&
+            "time" in frame &&
+            typeof frame.time === "number" &&
+            Number.isSafeInteger(frame.time) &&
+            frame.time >= 0
+          )
+            newestAt = frame.time;
+        } catch {
+          newestAt = undefined;
+        }
+      }
+    }
     return {
       activation: root.activationDigest !== undefined,
       tailRows,
       tailBytes,
+      newestAt,
       usage: {
         transcript: [root.bytes.transcript ?? 0, PAGE_BYTES],
         snapshot: [root.bytes.snapshot ?? 0, PAGE_BYTES],
@@ -166,13 +192,36 @@ const snapshotOf = (db: SqlDatabase, seal: Seal): Snapshot | undefined => {
   }
 };
 
+const checkpointThreshold = (snapshot: Snapshot): boolean =>
+  snapshot.tailRows >= CHECKPOINT_TAIL_ROWS ||
+  snapshot.tailBytes >= CHECKPOINT_TAIL_BYTES;
+
+const checkpointIdle = (context: DutyContext): boolean =>
+  context.snapshot !== undefined &&
+  !context.snapshot.activation &&
+  context.snapshot.tailRows > 0 &&
+  context.snapshot.newestAt !== undefined &&
+  context.now - context.snapshot.newestAt >= V3_IDLE_CHECKPOINT_MS;
+
 const checkpointDuty: Duty = {
   name: CHECKPOINT,
-  due: ({ snapshot }) =>
-    snapshot !== undefined &&
-    !snapshot.activation &&
-    (snapshot.tailRows >= CHECKPOINT_TAIL_ROWS ||
-      snapshot.tailBytes >= CHECKPOINT_TAIL_BYTES),
+  due: (context) =>
+    context.snapshot !== undefined &&
+    !context.snapshot.activation &&
+    (checkpointThreshold(context.snapshot) || checkpointIdle(context)),
+  nextAt: (context) => {
+    const { snapshot } = context;
+    if (
+      snapshot === undefined ||
+      snapshot.activation ||
+      snapshot.tailRows === 0 ||
+      snapshot.newestAt === undefined ||
+      checkpointThreshold(snapshot) ||
+      checkpointIdle(context)
+    )
+      return null;
+    return snapshot.newestAt + V3_IDLE_CHECKPOINT_MS;
+  },
   blocked: ({ storage }) => checkpointRunning(storage),
   run: async ({ checkpoint }) => (await checkpoint()).more === true,
 };
@@ -268,7 +317,7 @@ export async function maintainV3(input: MaintainV3Input): Promise<{
     next = next === null ? at : Math.min(next, at);
   };
   const reportFor = (duty: Duty, entry: DutyReport): DutyReport =>
-    duty.nextAt === undefined ? entry : { purged: NO_PURGE, ...entry };
+    duty.name === RETENTION ? { purged: NO_PURGE, ...entry } : entry;
   for (const duty of DUTIES) {
     const entry = state[duty.name];
     const context: DutyContext = { db, seal, storage, now, snapshot, state };
@@ -334,18 +383,18 @@ export async function maintainV3(input: MaintainV3Input): Promise<{
   return { next, report, state };
 }
 
-export async function checkpointDue(input: {
+export async function checkpointArmAt(input: {
   readonly db: SqlDatabase;
   readonly seal: Seal;
   readonly storage: DurableStorage;
   readonly now: number;
-}): Promise<boolean> {
+}): Promise<number | null> {
   const state = await readState(input.storage, input.now);
   const snapshot = snapshotOf(input.db, input.seal);
   const context: DutyContext = { ...input, snapshot, state };
+  const planned = checkpointDuty.nextAt?.(context) ?? null;
   const entry = state[CHECKPOINT];
-  if (entry !== undefined && entry.until > input.now) return false;
-  return (
-    checkpointDuty.due(context) && checkpointDuty.blocked?.(context) !== true
-  );
+  if (entry !== undefined && entry.until > input.now)
+    return checkpointDuty.due(context) ? entry.until : planned;
+  return checkpointDuty.due(context) ? input.now + V3_ARM_FLOOR_MS : planned;
 }

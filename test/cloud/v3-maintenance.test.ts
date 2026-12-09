@@ -12,6 +12,7 @@ import {
   CHECKPOINT_TURN_ROWS,
   MAINTENANCE_KEY,
   V3_ARM_FLOOR_MS,
+  V3_IDLE_CHECKPOINT_MS,
 } from "../../cloud/src/v3-maintenance.ts";
 import {
   guardFixture,
@@ -62,8 +63,14 @@ afterEach(() => {
 });
 
 const frame = () => ({ operation: "fixture.note", time: T0, events: [] });
-const putRecord = (key: string, revision: number, value: unknown) => ({
+const putRecord = (
+  key: string,
+  revision: number,
+  value: unknown,
+  time = T0,
+) => ({
   ...frame(),
+  time,
   operation: "fixture.put",
   events: [{ key, revision, value }],
   changes: [{ key, value: { revision, value } }],
@@ -144,7 +151,7 @@ const activated = async () => {
 };
 
 test(
-  "a v3 alarm drains the tail one checkpoint turn per second while more and then arms nothing",
+  "a v3 alarm drains the tail one checkpoint turn per second while more and then arms the idle window",
   async () => {
     const f = guardFixture(env);
     try {
@@ -153,7 +160,10 @@ test(
       const alarm = controlAlarm(f);
       await appendRows(f, 300, 1);
       expect(tailRows(f)).toBe(300);
-      expect(f.alarms).toEqual([T0 + V3_ARM_FLOOR_MS]);
+      expect(f.alarms).toEqual([
+        T0 + V3_IDLE_CHECKPOINT_MS,
+        T0 + V3_ARM_FLOOR_MS,
+      ]);
       let covered = root(f).coveredHead;
       let turns = 0;
       while (tailRows(f) >= 256) {
@@ -176,7 +186,7 @@ test(
       alarm.fire();
       await f.alarm();
       expect(root(f).coveredHead).toBe(covered);
-      expect(alarm.get()).toBeNull();
+      expect(alarm.get()).toBe(T0 + V3_IDLE_CHECKPOINT_MS);
     } finally {
       f.db.close();
     }
@@ -185,7 +195,7 @@ test(
 );
 
 test(
-  "a tail below the checkpoint threshold runs nothing and sets no alarm",
+  "a tail below the checkpoint threshold runs nothing before the idle window and arms the idle alarm",
   async () => {
     const f = guardFixture(env);
     try {
@@ -193,18 +203,118 @@ test(
       await provision(f);
       const alarm = controlAlarm(f);
       await appendRows(f, 5, 1);
-      expect(f.alarms).toEqual([]);
+      expect(f.alarms).toEqual([T0 + V3_IDLE_CHECKPOINT_MS]);
       const effects = f.observeEffects();
       alarm.fire();
       await f.alarm();
-      expect(effects()).toEqual(noWrites);
+      expect(effects()).toEqual({ ...noWrites, alarmWrites: 1 });
       expect(root(f).coveredHead).toBe(0);
-      expect(alarm.get()).toBeNull();
+      expect(alarm.get()).toBe(T0 + V3_IDLE_CHECKPOINT_MS);
       expect(stateOf(f)).toBeUndefined();
       expect(telemetry(logLines.at(-1)!).duties).toEqual({
         checkpoint: { ran: false },
         retention: idleRetention,
       });
+      expect(telemetry(logLines.at(-1)!).nextIn).toBe("<1h");
+    } finally {
+      f.db.close();
+    }
+  },
+  timeout,
+);
+
+test(
+  "a quiet v3 tail is checkpointed by alarm turns after the idle window with no probe call and admin export then succeeds",
+  async () => {
+    const f = guardFixture(env);
+    try {
+      setSystemTime(T0);
+      await provision(f);
+      const alarm = controlAlarm(f);
+      await appendRows(f, 10, 1);
+      expect(tailRows(f)).toBe(10);
+      const refused = await f.fetch(
+        new Request("https://fixture.example/p/a/export", { method: "POST" }),
+      );
+      expect(refused.status).toBe(409);
+      setSystemTime(T0 + V3_IDLE_CHECKPOINT_MS);
+      for (let turn = 0; turn < 3 && tailRows(f) > 0; turn++) {
+        alarm.fire();
+        await f.alarm();
+      }
+      expect(tailRows(f)).toBe(0);
+      expect(root(f).coveredHead).toBe(10);
+      const exported = await f.fetch(
+        new Request("https://fixture.example/p/a/export", { method: "POST" }),
+      );
+      expect(exported.status).toBe(200);
+      expect(await exported.json()).toMatchObject({ ok: true });
+    } finally {
+      f.db.close();
+    }
+  },
+  timeout,
+);
+
+test(
+  "a small tail is not checkpointed before the idle window and the alarm is armed at newest commit plus the idle window",
+  async () => {
+    const f = guardFixture(env);
+    try {
+      setSystemTime(T0);
+      await provision(f);
+      const alarm = controlAlarm(f);
+      await appendRows(f, 5, 1);
+      expect(alarm.get()).toBe(T0 + V3_IDLE_CHECKPOINT_MS);
+      setSystemTime(T0 + V3_ARM_FLOOR_MS);
+      alarm.fire();
+      await f.alarm();
+      expect(root(f).coveredHead).toBe(0);
+      expect(tailRows(f)).toBe(5);
+      expect(alarm.get()).toBe(T0 + V3_IDLE_CHECKPOINT_MS);
+      expect(telemetry(logLines.at(-1)!).duties).toEqual({
+        checkpoint: { ran: false },
+        retention: idleRetention,
+      });
+    } finally {
+      f.db.close();
+    }
+  },
+  timeout,
+);
+
+test(
+  "a tail that keeps growing inside the idle window re-arms instead of checkpointing each write",
+  async () => {
+    const f = guardFixture(env);
+    try {
+      setSystemTime(T0);
+      await provision(f);
+      const alarm = controlAlarm(f);
+      await append(
+        f,
+        [1, 2, 3].map((n) => putRecord(`r${n}`, 1, { n: 1 })),
+      );
+      expect(alarm.get()).toBe(T0 + V3_IDLE_CHECKPOINT_MS);
+      setSystemTime(T0 + 30_000);
+      await append(
+        f,
+        [4, 5, 6].map((n) => putRecord(`r${n}`, 1, { n: 1 }, T0 + 30_000)),
+      );
+      expect(root(f).coveredHead).toBe(0);
+      expect(tailRows(f)).toBe(6);
+      expect(alarm.get()).toBe(T0 + V3_IDLE_CHECKPOINT_MS);
+      setSystemTime(T0 + V3_IDLE_CHECKPOINT_MS);
+      alarm.fire();
+      await f.alarm();
+      expect(root(f).coveredHead).toBe(0);
+      expect(tailRows(f)).toBe(6);
+      expect(alarm.get()).toBe(T0 + 30_000 + V3_IDLE_CHECKPOINT_MS);
+      setSystemTime(T0 + 30_000 + V3_IDLE_CHECKPOINT_MS);
+      alarm.fire();
+      await f.alarm();
+      expect(tailRows(f)).toBe(0);
+      expect(root(f).coveredHead).toBe(6);
     } finally {
       f.db.close();
     }
@@ -434,7 +544,10 @@ test(
       await provision(f);
       const alarm = controlAlarm(f);
       await appendRows(f, 300, 1);
-      expect(f.alarms).toEqual([T0 + V3_ARM_FLOOR_MS]);
+      expect(f.alarms).toEqual([
+        T0 + V3_IDLE_CHECKPOINT_MS,
+        T0 + V3_ARM_FLOOR_MS,
+      ]);
       setSystemTime(T0 + 2 * V3_ARM_FLOOR_MS);
       const claim = await f.send(
         `${probe}/claim`,
@@ -450,7 +563,10 @@ test(
         },
       );
       expect(claim.status).toBe(200);
-      expect(f.alarms).toEqual([T0 + V3_ARM_FLOOR_MS]);
+      expect(f.alarms).toEqual([
+        T0 + V3_IDLE_CHECKPOINT_MS,
+        T0 + V3_ARM_FLOOR_MS,
+      ]);
       expect(alarm.get()).toBe(T0 + V3_ARM_FLOOR_MS);
       setSystemTime(T0);
       alarm.fire();

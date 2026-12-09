@@ -573,7 +573,7 @@ The steps below document the existing rehearsal deployment. Adapt them for the i
    curl -sS -i -X POST -H 'Content-Type: application/json' --data '{}' '<worker-origin>/p/<other-project>/command'
    ```
 
-   Expect 200 with `device_code`, `user_code`, `expires_in` and `verification_uri` (keep that file private; it counts toward the five starts per address per minute); then 200 HTML; then 401 `AUTH_REQUIRED`; then 403 `AUTH_FORBIDDEN`. The command handler's reads, `issue.create`, `issue.comment` and owner approval in the browser are not exercised here. Treat both as unverified unless you test them separately.
+   Expect 200 with `device_code`, `user_code`, `expires_in` and `verification_uri` (keep that file private; it counts toward the five starts per address per minute); then 200 HTML; then 401 `AUTH_REQUIRED`; then 403 `AUTH_FORBIDDEN`. The command handler's reads, `issue.create`, `issue.comment` and owner approval in the browser are not exercised here. Treat both as unverified unless you test them separately. For a selected v3 project, after the last write stop writing and wait about one idle window (60 s) plus a few alarm turns before admin `POST export`: the maintenance alarm checkpoints a quiet tail only once the newest commit is at least 60 s old, and export refuses while any commit follows the covered head.
 
    Register one public client using the real client's callback URI:
 

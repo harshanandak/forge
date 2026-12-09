@@ -11,6 +11,7 @@ import { prepareReceipt } from "../../cloud/src/command-write.ts";
 import { failed } from "../../cloud/src/issue-commands.ts";
 import { receiptScope } from "../../cloud/src/issue-request-id.ts";
 import { writableStore } from "../../cloud/src/store.ts";
+import { V3_IDLE_CHECKPOINT_MS } from "../../cloud/src/v3-maintenance.ts";
 import { append, readV3Value, viewV3 } from "../../cloud/src/v3-store.ts";
 import { canonicalJson, digestBytes } from "../../src/core/config/pointer.ts";
 import type { ForgeError } from "../../src/generated/types.ts";
@@ -529,13 +530,20 @@ async function lifecycle([
   await enroll(f, mode, who, own);
   await setup?.(f);
   const before = frames(f).length;
+  const priorAlarm = f.alarms.at(-1);
   const effects = f.observeEffects();
   const reply = await go(f);
   const seen = effects();
   const expected = typeof error === "function" ? error(f) : error;
   expect(reply).toEqual({ status, body: answer(mode, expected) });
   exited(reply, expected.code);
-  expect(seen).toMatchObject({ sqlWriteAttempts: 1, alarmWrites: 0 });
+  expect(seen).toMatchObject({
+    sqlWriteAttempts: 1,
+    alarmWrites:
+      priorAlarm !== undefined && priorAlarm <= time + V3_IDLE_CHECKPOINT_MS
+        ? 0
+        : 1,
+  });
   expect(frames(f)).toHaveLength(before + 1);
   expect(last(f).basis).toEqual(basis);
   const id = idOf(last(f));

@@ -258,7 +258,7 @@ test(
       commitRows: frames(f).length - before,
       sqlWriteAttempts,
       alarmWrites,
-    }).toEqual({ commitRows: 1, sqlWriteAttempts: 1, alarmWrites: 0 });
+    }).toEqual({ commitRows: 1, sqlWriteAttempts: 1, alarmWrites: 1 });
     expect(tokenRows(f)).toBe(rows);
     const principal = ["token", token.id, "laptop"] as const;
     expect(frames(f).at(-1)).toMatchObject({
@@ -1170,12 +1170,17 @@ const SCHEMA_PROBE =
   "SELECT 1 FROM (SELECT count(*) AS n, sum(name='mac') AS m FROM pragma_table_info('cloud_v3_commits')) WHERE n>0 AND m=0";
 const REARM_TAIL =
   "SELECT count(*) AS rows, total(length(CAST(body AS BLOB))) AS bytes FROM cloud_v3_commits WHERE sequence>?";
+const REARM_NEWEST =
+  "SELECT body FROM cloud_v3_commits WHERE sequence>? ORDER BY sequence DESC LIMIT 1";
 
 function withoutRearm(seen: string[]) {
   const probe = seen.lastIndexOf(SCHEMA_PROBE);
   expect(seen.filter((sql) => sql === SCHEMA_PROBE)).toHaveLength(2);
   expect(seen.filter((sql) => sql === REARM_TAIL)).toHaveLength(1);
-  return seen.filter((sql, at) => at !== probe && sql !== REARM_TAIL);
+  expect(seen.filter((sql) => sql === REARM_NEWEST)).toHaveLength(1);
+  return seen.filter(
+    (sql, at) => at !== probe && sql !== REARM_TAIL && sql !== REARM_NEWEST,
+  );
 }
 
 function expectNoImageRead(seen: string[]) {

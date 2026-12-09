@@ -13,6 +13,7 @@ import { exitCode } from "../../src/surface/result.ts";
 import { writableStore } from "../../cloud/src/store.ts";
 import { authorityFault } from "../../cloud/src/v3-authority.ts";
 import { signToken } from "../../cloud/src/v3-seal.ts";
+import { V3_IDLE_CHECKPOINT_MS } from "../../cloud/src/v3-maintenance.ts";
 import { readV3Value, recoverV3, viewV3 } from "../../cloud/src/v3-store.ts";
 import {
   changedCommandReply,
@@ -195,6 +196,7 @@ async function oneRow(
 ) {
   const before = frames(f).length;
   const rows = tokenRows(f);
+  const priorAlarm = f.alarms.at(-1);
   const effects = f.observeEffects();
   const response = await run();
   const { sqlWriteAttempts, alarmWrites } = effects();
@@ -211,7 +213,11 @@ async function oneRow(
     code: status === 200 ? null : "INPUT_INVALID",
     commitRows: 1,
     sqlWriteAttempts: 1,
-    alarmWrites: 0,
+    alarmWrites:
+      priorAlarm !== undefined &&
+      priorAlarm <= Date.now() + V3_IDLE_CHECKPOINT_MS
+        ? 0
+        : 1,
   });
   const reply = response.body as Json;
   if ("op" in reply || "error" in reply)
@@ -1077,13 +1083,21 @@ async function claimRefusal(
 ) {
   const before = frames(f).length;
   const rows = tokenRows(f);
+  const priorAlarm = f.alarms.at(-1);
   const effects = f.observeEffects();
   const reply = await send(f, body, owner, as);
   expect(tokenRows(f)).toBe(rows);
   refused(reply, status, code);
   expect(frames(f)).toHaveLength(before + 1);
   deadlines(f, before);
-  expect(effects()).toMatchObject({ sqlWriteAttempts: 1, alarmWrites: 0 });
+  expect(effects()).toMatchObject({
+    sqlWriteAttempts: 1,
+    alarmWrites:
+      priorAlarm !== undefined &&
+      priorAlarm <= Date.now() + V3_IDLE_CHECKPOINT_MS
+        ? 0
+        : 1,
+  });
   const frame = frames(f).at(-1)!;
   expect(frame).toMatchObject({
     operation: typedClaim.op,

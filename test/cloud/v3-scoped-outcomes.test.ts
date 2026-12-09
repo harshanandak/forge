@@ -116,15 +116,21 @@ async function scenario(steps: readonly Step[]) {
     steps.map((step) => step.expect),
   );
   const v3 = await run("v3", steps);
+  let armed = false;
   expect(v3).toEqual(
-    v2.map(({ status, body }, i) => ({
-      status,
-      body,
-      writes: steps[i]!.writes,
-      committed: steps[i]!.writes,
-      alarmWrites: 0,
-      kvIntact: true,
-    })),
+    v2.map(({ status, body }, i) => {
+      const writes = steps[i]!.writes;
+      const alarmWrites = writes > 0 && !armed ? 1 : 0;
+      if (writes > 0) armed = true;
+      return {
+        status,
+        body,
+        writes,
+        committed: writes,
+        alarmWrites,
+        kvIntact: true,
+      };
+    }),
   );
   return v3;
 }
