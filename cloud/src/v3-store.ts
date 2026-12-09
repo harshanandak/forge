@@ -671,8 +671,9 @@ function recoveryImage(
   pages?: Verification["pages"],
   transcriptPages = TRANSCRIPT_PAGES,
   bucketFillBytes = BUCKET_FILL_BYTES,
+  bucketCount?: number,
 ): V3Image {
-  const buckets = bucketCountOf(root);
+  const buckets = bucketCount ?? bucketCountOf(root);
   const image: V3Image = {
     root,
     entries: {
@@ -1158,7 +1159,15 @@ function recoverPortableV3(
     })
   )
     throw unavailable();
-  return foldTranscriptPages(db, bodies, "portable", admit);
+  return foldTranscriptPages(
+    db,
+    bodies,
+    "portable",
+    admit,
+    undefined,
+    undefined,
+    manifest.members.filter(({ id }) => id.startsWith("directory:")).length,
+  );
 }
 
 type FoldMode = "live" | "archived" | "portable";
@@ -1169,8 +1178,17 @@ function foldTranscriptIterable(
   mode: Exclude<FoldMode, "live">,
   admit: AdmitLeaseRequest,
   context?: { root: V3Image["root"]; boundary?: number },
+  bucketCount = 1,
 ): V3Image {
-  const image = recoveryImage(db, genesis("portable", "portable"), 0);
+  const image = recoveryImage(
+    db,
+    genesis("portable", "portable"),
+    0,
+    undefined,
+    undefined,
+    undefined,
+    bucketCount,
+  );
   const pass = beginWorkPass(image, mode);
   if (pass) transcriptModes.set(image, mode);
   const fold = image.fold!;
@@ -1237,6 +1255,7 @@ export function foldTranscriptPages(
   admit: AdmitLeaseRequest,
   context?: { root: V3Image["root"]; boundary?: number },
   inspect?: (body: string, frames: readonly unknown[]) => void,
+  bucketCount?: number,
 ): V3Image {
   const frames = function* () {
     for (const body of pages) {
@@ -1245,7 +1264,14 @@ export function foldTranscriptPages(
       yield* page;
     }
   };
-  return foldTranscriptIterable(db, frames(), mode, admit, context);
+  return foldTranscriptIterable(
+    db,
+    frames(),
+    mode,
+    admit,
+    context,
+    bucketCount,
+  );
 }
 
 export function transcriptDigestOf(bodies: readonly string[]): string {
@@ -2083,7 +2109,7 @@ function apply(
 ) {
   for (const [collection, key, slot] of writes) {
     image.touchedBuckets.add(
-      bucketOf(collection, key, bucketCountOf(image.root)),
+      bucketOf(collection, key, image.bucketUsage.length),
     );
     if (
       collection === "record" ||

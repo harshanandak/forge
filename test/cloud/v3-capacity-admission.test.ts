@@ -1561,7 +1561,12 @@ function fillMix(f: Fixture, image: Image, mix: CapacityMix) {
         return;
       }
       expect(error?.code).toBe(refusal ? "INPUT_INVALID" : undefined);
-      const { frame, body } = readMatrixFrame(f, head, step.operation);
+      const { frame, body } = readMatrixFrame(
+        f,
+        head,
+        step.operation,
+        undefined,
+      );
       if (next) {
         expect(Buffer.byteLength(body)).toBe(bytes(next));
         expect(bytes(archived(frame))).toBe(bytes(archived(next)));
@@ -1787,6 +1792,7 @@ test(
         beforeReserve,
         afterReserve,
         TEST_TRANSCRIPT_PAGES,
+        TEST_BUCKET_FILL_BYTES,
       );
     for (const dimension of dimensions) {
       const limit = Number.isFinite(hard[dimension]) ? hard[dimension] : 17;
@@ -1935,8 +1941,8 @@ function directoryFill(target: number) {
   }
   expect(left).toBe(0);
   const frames = [];
-  for (let index = 0; index < events.length; index += 1500)
-    frames.push(put(...events.slice(index, index + 1500)));
+  for (let index = 0; index < events.length; index += 500)
+    frames.push(put(...events.slice(index, index + 500)));
   return frames;
 }
 
@@ -1960,9 +1966,12 @@ for (const dimension of ["transcript", "snapshot", "directory"] as const) {
           const frames = directoryFill(
             cap.directory - ordinary.directory - 187,
           );
-          for (let index = 0; index < frames.length; index += 3) {
-            write(f, base, frames.slice(index, index + 3));
+          const batches = [2, 3, 5, 11, 16];
+          for (let index = 0, step = 0; index < frames.length; step++) {
+            const size = batches[step] ?? 16;
+            write(f, base, frames.slice(index, index + size));
             base = await drain(f);
+            index += size;
           }
           expect(store.bucketCountOf(base.root)).toBe(store.DIRECTORY_PAGES);
         }
@@ -2019,7 +2028,7 @@ test(
     expect(transcriptCount).toBeLessThanOrEqual(5);
     expect((await checkpoint(f)).status).toBe(200);
     expect(rowsOf(f)).toEqual([]);
-    assertUsage(f, current);
+    assertUsage(f, cold(f));
   },
   timeout,
 );
@@ -3641,10 +3650,11 @@ function readMatrixFrame(
   f: Fixture,
   head: number,
   operation: string,
+  result: unknown,
   time = now,
 ) {
   const rows = rowsOf(f, head);
-  expect(rows, operation).toHaveLength(1);
+  expect(rows, `${operation}: ${JSON.stringify(result)}`).toHaveLength(1);
   const { body, sequence } = rows[0]!;
   const frame = JSON.parse(body) as Body;
   expect(sequence).toBe(head + 1);
@@ -3664,8 +3674,14 @@ async function measureFrame(
   const before = projection(f, cold(f));
   const priorDirectory = packedDirectory(f);
   const time = Date.now();
-  await invoke();
-  const { body, frame } = readMatrixFrame(f, before.head, operation, time);
+  const result = await invoke();
+  const { body, frame } = readMatrixFrame(
+    f,
+    before.head,
+    operation,
+    result,
+    time,
+  );
   expect(frame.outcome?.status, kind).toBe(status);
   const expected = advance(before, frame);
   const image = await drain(f);
@@ -3879,6 +3895,7 @@ function assertActivatedProjection(
     target,
     before.head,
     "restore.activate",
+    undefined,
   );
   expect(frame.sequence).toBe(image.head);
   const slots = activatedItems([...before.items.values()], body);

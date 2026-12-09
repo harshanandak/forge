@@ -439,6 +439,7 @@ export function archivedCheck(
           boundary,
         },
         inspect,
+        bucketCountOf(root),
       );
       requireCheckpoint(position === root.coveredHead);
       const transcriptDigest =
