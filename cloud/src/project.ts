@@ -214,6 +214,7 @@ import {
   ROOT,
   ROSTER_PAGES,
   STAGED,
+  bucketFillBytesFrom,
   transcriptPagesFrom,
   type V3Image,
   unavailable,
@@ -466,11 +467,16 @@ export async function validateUpgrade(request: Request): Promise<void> {
     throw fail("INPUT_INVALID", "Upgrade body must be an empty JSON object");
 }
 
-const ordinaryCheck = (db: SqlDatabase, transcriptPages?: number) =>
+const ordinaryCheck = (
+  db: SqlDatabase,
+  transcriptPages?: number,
+  bucketFillBytes?: number,
+) =>
   archivedCheck(db, {
     admit: Project.admitLeaseRequest,
     failure: unavailable,
     transcriptPages,
+    bucketFillBytes,
   });
 
 const badRestoreStatus = () =>
@@ -495,33 +501,40 @@ function stagedStatus(db: SqlDatabase): StagedStatus | undefined {
     const value = Number(id.slice("transcript:".length));
     return Number.isSafeInteger(value) ? value : undefined;
   };
-  const transcripts = rows
-    .filter(({ id }) => ordinal(id) !== undefined)
-    .sort((a, b) => ordinal(a.id)! - ordinal(b.id)!);
-  const fixedRows = rows.filter(
-    ({ id }) => id === "directory:0" || id === "snapshot:0",
-  );
-  const directoryRows = rows.filter(({ id }) => id === "directory:0").length;
-  const snapshotRows = rows.filter(({ id }) => id === "snapshot:0").length;
+  const arrange = (kind: string) =>
+    rows
+      .filter(({ id }) => typeof id === "string" && id.startsWith(`${kind}:`))
+      .sort(
+        (a, b) =>
+          Number(String(a.id).split(":")[1]) -
+          Number(String(b.id).split(":")[1]),
+      );
+  const directories = arrange("directory");
+  const snapshots = arrange("snapshot");
+  const transcripts = arrange("transcript");
+  const contiguous = (kind: string, entries: typeof directories) =>
+    entries.length > 0 &&
+    entries.every((row, index) => row.id === `${kind}:${index}`);
+  const ordered = [...directories, ...snapshots, ...transcripts];
   const prefix =
     rows.length !== 0 &&
-    directoryRows === 1 &&
-    snapshotRows === Number(rows.length > 1) &&
-    transcripts.length === Math.max(0, rows.length - 2);
+    contiguous("directory", directories) &&
+    contiguous("snapshot", snapshots) &&
+    contiguous("transcript", transcripts) &&
+    directories.length <= 32 &&
+    (directories.length & (directories.length - 1)) === 0 &&
+    directories.length === snapshots.length &&
+    rows.length === ordered.length;
   const complete =
     rows.length >= 3 &&
     prefix &&
-    rows.length === fixedRows.length + transcripts.length &&
-    rows.every(
-      (row) =>
-        row.verified ===
-        Number(row.id === `transcript:${transcripts.length - 1}`),
+    ordered.every(
+      (row, index) => row.verified === Number(index === ordered.length - 1),
     );
   if (
     rows.length === 0 ||
     rows.length > ROSTER_PAGES ||
     !prefix ||
-    rows.length !== fixedRows.length + transcripts.length ||
     rows.some(
       (row) =>
         (row.pin !== pin && row.pin !== null) ||
@@ -669,6 +682,7 @@ export class Project {
   #maintenanceAt: number | undefined;
   readonly #limits: Limits;
   readonly #transcriptPages: number;
+  readonly #bucketFillBytes: number;
   readonly #env: LoginEnv;
   readonly #browser: DeviceBrowserOptions;
   readonly #testV3: boolean;
@@ -689,6 +703,7 @@ export class Project {
     this.#storage = ctx.storage;
     this.#limits = limitsFrom(env);
     this.#transcriptPages = transcriptPagesFrom(env);
+    this.#bucketFillBytes = bucketFillBytesFrom(env);
     this.#env = (env ?? {}) as LoginEnv;
     this.#browser = browser;
     this.#testV3 = ctx.testV3 === true;
@@ -753,6 +768,7 @@ export class Project {
         checkpoint: () => this.#checkpoint(),
         now: Date.now(),
         transcriptPages: this.#transcriptPages,
+        bucketFillBytes: this.#bucketFillBytes,
       });
       if (next !== null) await this.#armV3Maintenance(next);
     } catch {
@@ -825,6 +841,7 @@ export class Project {
         },
         Project.admitLeaseRequest,
         this.#transcriptPages,
+        this.#bucketFillBytes,
       ),
     );
   }
@@ -886,7 +903,7 @@ export class Project {
       this.#v3Image = recoverV3(
         db,
         seal,
-        ordinaryCheck(db, this.#transcriptPages),
+        ordinaryCheck(db, this.#transcriptPages, this.#bucketFillBytes),
       );
     return this.#v3Image;
   }
@@ -1469,7 +1486,7 @@ export class Project {
             db,
             seal,
             legacy || hasV3Restore(db),
-            ordinaryCheck(db, this.#transcriptPages),
+            ordinaryCheck(db, this.#transcriptPages, this.#bucketFillBytes),
           );
           this.#v3Root = true;
           this.#probe = undefined;
@@ -1524,7 +1541,7 @@ export class Project {
           db,
           seal,
           false,
-          ordinaryCheck(db, this.#transcriptPages),
+          ordinaryCheck(db, this.#transcriptPages, this.#bucketFillBytes),
         );
         this.#v3Image = image;
         this.#v3Root = true;

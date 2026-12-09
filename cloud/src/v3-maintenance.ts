@@ -11,6 +11,7 @@ import {
 import type { Seal } from "./v3-seal.ts";
 import {
   COMMITS,
+  DIRECTORY_BYTES,
   PAGE_BYTES,
   TAIL_ROWS,
   TRANSCRIPT_PAGES,
@@ -122,6 +123,7 @@ export interface MaintainV3Input {
   readonly checkpoint: () => Promise<{ more: boolean }>;
   readonly now: number;
   readonly transcriptPages?: number | undefined;
+  readonly bucketFillBytes?: number | undefined;
 }
 
 const readState = async (
@@ -196,8 +198,14 @@ const snapshotOf = (
           Math.ceil((root.bytes.transcript ?? 0) / PAGE_BYTES),
           transcriptPages,
         ],
-        snapshot: [root.bytes.snapshot ?? 0, PAGE_BYTES],
-        directory: [root.bytes.directory ?? 0, PAGE_BYTES],
+        snapshot: [
+          root.bytes.snapshot ?? 0,
+          Math.max(
+            1,
+            root.pages.filter(({ kind }) => kind === "snapshot").length,
+          ) * PAGE_BYTES,
+        ],
+        directory: [root.bytes.directory ?? 0, DIRECTORY_BYTES],
         rows: [tailRows, TAIL_ROWS],
         raw: [tailBytes, RAW_TAIL_LIMIT],
       },

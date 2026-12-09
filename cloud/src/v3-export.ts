@@ -42,13 +42,17 @@ export function exportV3(
     conflict("the root is an activated restore");
   if (hasV3Restore(db) && !hasRetainedV3Restore(db))
     conflict("an admin restore is under way");
+  const directories = root.pages.filter(({ kind }) => kind === "directory");
+  const snapshots = root.pages.filter(({ kind }) => kind === "snapshot");
   const transcripts = root.pages.filter(({ kind }) => kind === "transcript");
   if (
     root.pages.length < 3 ||
     root.pages.length > ROSTER_PAGES ||
-    root.pages[0]?.id !== "directory:0" ||
-    root.pages[1]?.id !== "snapshot:0" ||
-    transcripts.length !== root.pages.length - 2 ||
+    directories.length === 0 ||
+    directories.length !== snapshots.length ||
+    directories.length + snapshots.length + transcripts.length !==
+      root.pages.length ||
+    transcripts.length === 0 ||
     transcripts.some(({ ordinal }, index) => ordinal !== index)
   )
     conflict("the checkpoint roster is not portable");
@@ -97,8 +101,8 @@ export function exportV3(
       recordFloor: unsigned.recordFloor,
       publicDigest: unsigned.publicDigest,
       members,
-      transcript: members[2]!,
-      transcripts: members.slice(2),
+      transcript: members.find(({ id }) => id === "transcript:0")!,
+      transcripts: members.filter(({ id }) => id.startsWith("transcript:")),
     },
     admit,
     () => pages,

@@ -80,11 +80,12 @@ export function portableOf(source: ReturnType<typeof fixture>) {
     )
     .all()
     .sort((a, b) => {
-      const rank = (id: string) =>
-        id.startsWith("transcript:")
-          ? 2 + Number(id.slice("transcript:".length))
-          : { "directory:0": 0, "snapshot:0": 1 }[id];
-      return Number(rank(a.id)) - Number(rank(b.id));
+      const rank = (id: string) => {
+        const [kind, ordinal] = id.split(":");
+        const order = kind === "directory" ? 0 : kind === "snapshot" ? 1 : 2;
+        return order * 1000 + Number(ordinal);
+      };
+      return rank(a.id) - rank(b.id);
     });
   const publicDigest = root.publicDigest as string;
   const id = String(source.context.id);

@@ -191,20 +191,48 @@ export function authenticateManifest(
     };
     return Object.freeze({ id, bytes, hash });
   });
+  const ordinal = (id: string, kind: string) => {
+    const prefix = `${kind}:`;
+    if (!id.startsWith(prefix)) return undefined;
+    const suffix = id.slice(prefix.length);
+    if (!/^(0|[1-9][0-9]*)$/.test(suffix)) return undefined;
+    const value = Number(suffix);
+    return Number.isSafeInteger(value) ? value : undefined;
+  };
+  const ids = members.map(({ id }) => id);
+  const arrange = (kind: string) =>
+    ids
+      .map((id) => ordinal(id, kind))
+      .filter((value): value is number => value !== undefined)
+      .sort((a, b) => a - b);
+  const directories = arrange("directory");
+  const snapshots = arrange("snapshot");
+  const transcriptOrdinals = arrange("transcript");
   const transcripts = members.filter(({ id }) => id.startsWith("transcript:"));
+  const contiguous = (ordinals: readonly number[]) =>
+    ordinals.length > 0 && ordinals.every((value, index) => value === index);
   const expected = [
-    "directory:0",
-    "snapshot:0",
-    ...transcripts.map((_member, index) => `transcript:${index}`),
+    ...directories.map((value) => `directory:${value}`),
+    ...snapshots.map((value) => `snapshot:${value}`),
+    ...transcriptOrdinals.map((value) => `transcript:${value}`),
   ];
   const rows = members.map(({ id }) => id);
+  const buckets =
+    contiguous(directories) &&
+    directories.length <= 32 &&
+    (directories.length & (directories.length - 1)) === 0 &&
+    directories.join() === snapshots.join();
   const format =
     snapshot.format === "forge-cloud-portable/4"
-      ? rows.length === 3
-      : snapshot.format === "forge-cloud-portable/5" && transcripts.length > 0;
+      ? rows.join() === "directory:0,snapshot:0,transcript:0"
+      : snapshot.format === "forge-cloud-portable/5" &&
+        transcripts.length > 0 &&
+        contiguous(transcriptOrdinals) &&
+        buckets;
   if (
     !format ||
     members.length > ROSTER_PAGES ||
+    members.length !== expected.length ||
     rows.join() !== expected.join() ||
     members.some(({ bytes, hash }) => !isNat(bytes) || !isDigest(hash))
   )

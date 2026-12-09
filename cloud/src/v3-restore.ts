@@ -40,13 +40,16 @@ import {
   ROSTER_PAGES,
   TRANSCRIPT_PAGES,
   transcriptAdmissionBytes,
+  bucketAdmissionBytes,
+  BUCKET_FILL_BYTES,
+  DIRECTORY_BYTES,
   recoverPortableTranscript,
   recoverV3,
   rejectOldCommits,
 } from "./v3-store.ts";
 
 const STAGE = "cloud_v3_restore";
-const IDS = ["directory:0", "snapshot:0", "transcript:0"];
+const MIN_MEMBERS = 3;
 
 function check(value: unknown, code = "RESTORE_INVALID_ROW"): asserts value {
   if (!value)
@@ -86,22 +89,22 @@ function manifestOf(seal: Seal, value: unknown, pin: unknown) {
       value.source !== "" &&
       typeof value.mac === "string" &&
       Array.isArray(pages) &&
-      pages.length >= IDS.length &&
+      pages.length >= MIN_MEMBERS &&
       pages.length <= ROSTER_PAGES &&
-      (format !== "forge-cloud-portable/4" || pages.length === IDS.length),
+      (format !== "forge-cloud-portable/4" || pages.length === MIN_MEMBERS),
   );
-  const transcripts = pages.length - 2;
-  pages.forEach((member: unknown, i) =>
+  pages.forEach((member: unknown) =>
     check(
       isObject(member) &&
         Object.keys(member).length === 3 &&
-        member.id === (i < 2 ? IDS[i] : `transcript:${i - 2}`) &&
+        typeof member.id === "string" &&
+        /^(directory|snapshot|transcript):(0|[1-9][0-9]*)$/.test(member.id) &&
         isNat(member.bytes) &&
         member.bytes <= PAGE_BYTES &&
         isDigest(member.hash),
     ),
   );
-  check(format !== "forge-cloud-portable/4" || transcripts === 1);
+  check(format !== "forge-cloud-portable/4" || pages.length === MIN_MEMBERS);
   const verified = authenticateManifest(
     seal,
     value as unknown as Manifest,
@@ -130,24 +133,27 @@ export const hasRetainedV3Restore = (db: SqlDatabase) => {
     id: string;
     verified: number;
   }[];
-  const transcripts = rows
-    .filter(({ id }) => /^transcript:[0-9]+$/.test(id))
-    .sort((a, b) => Number(a.id.split(":")[1]) - Number(b.id.split(":")[1]));
-  const expected = [
-    "directory:0",
-    "snapshot:0",
-    ...transcripts.map((_row, index) => `transcript:${index}`),
-  ];
-  const ordered = [
-    rows.find(({ id }) => id === "directory:0"),
-    rows.find(({ id }) => id === "snapshot:0"),
-    ...transcripts,
-  ];
+  const arrange = (kind: string) =>
+    rows
+      .filter(({ id }) => new RegExp(`^${kind}:[0-9]+$`).test(id))
+      .sort((a, b) => Number(a.id.split(":")[1]) - Number(b.id.split(":")[1]));
+  const directories = arrange("directory");
+  const snapshots = arrange("snapshot");
+  const transcripts = arrange("transcript");
+  const contiguous = (kind: string, entries: typeof directories) =>
+    entries.length > 0 &&
+    entries.every((row, index) => row.id === `${kind}:${index}`);
+  const ordered = [...directories, ...snapshots, ...transcripts];
   return (
-    rows.length >= IDS.length &&
+    rows.length >= MIN_MEMBERS &&
     rows.length <= ROSTER_PAGES &&
-    rows.length === expected.length &&
-    ordered.every((row, index) => row?.id === expected[index]) &&
+    contiguous("directory", directories) &&
+    contiguous("snapshot", snapshots) &&
+    contiguous("transcript", transcripts) &&
+    directories.length <= 32 &&
+    (directories.length & (directories.length - 1)) === 0 &&
+    directories.length === snapshots.length &&
+    rows.length === ordered.length &&
     ordered.every(
       (row, index) => row!.verified === Number(index === ordered.length - 1),
     )
@@ -253,6 +259,7 @@ export function restoreV3Page(
   legacy: boolean,
   admit: AdmitLeaseRequest,
   transcriptPages = TRANSCRIPT_PAGES,
+  bucketFillBytes = BUCKET_FILL_BYTES,
 ) {
   const input = decode(text);
   check(isObject(input));
@@ -301,7 +308,7 @@ export function restoreV3Page(
         );
         checked = pages;
         if (!restored) {
-          if (manifest.members.length - 2 > transcriptPages)
+          if (manifest.transcripts.length > transcriptPages)
             throw (eligible = fail(
               "STORAGE_LIMIT_EXCEEDED",
               "The restored history is too large to activate",
@@ -334,13 +341,14 @@ export function restoreV3Page(
             failure: refused,
             pages: checked,
             transcriptPages,
+            bucketFillBytes,
           }),
         );
         if (
           !restored &&
           (usage.transcript > transcriptAdmissionBytes(transcriptPages) ||
-            usage.snapshot > PAGE_BYTES ||
-            usage.directory > PAGE_BYTES)
+            usage.snapshot > bucketAdmissionBytes(bucketFillBytes) ||
+            usage.directory > DIRECTORY_BYTES)
         )
           throw (eligible = fail(
             "STORAGE_LIMIT_EXCEEDED",
