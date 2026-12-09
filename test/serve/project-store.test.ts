@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { expect, test } from "bun:test";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import { ProjectStore } from "../../src/serve/project-store.ts";
@@ -247,7 +248,7 @@ test("open and pathFor refuse uppercase project ids so Proj and proj cannot shar
     }
     expect(pathCode).toBe("INPUT_INVALID");
   }
-  expect(projects.pathFor("proj")).toBe("/data/proj.sqlite");
+  expect(projects.pathFor("proj")).toBe(join("/data", "proj.sqlite"));
 }, 30_000);
 
 test("open rejects after closeAll has started", async () => {
