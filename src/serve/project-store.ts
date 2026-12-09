@@ -20,6 +20,7 @@ export class ProjectStore {
   readonly #closeDb: CloseProjectDatabase | undefined;
   readonly #dataDir: string;
   readonly #handles = new Map<string, Promise<ProjectHandle>>();
+  #closing = false;
 
   constructor(
     registry: Registry,
@@ -43,7 +44,16 @@ export class ProjectStore {
     return join(this.#dataDir, `${projectId}.sqlite`);
   }
 
+  async #closeDatabase(db: SqlDatabase): Promise<void> {
+    if (this.#closeDb !== undefined) {
+      await this.#closeDb(db);
+      return;
+    }
+    (db as unknown as { close?: () => void }).close?.();
+  }
+
   async open(projectId: string): Promise<ProjectHandle> {
+    if (this.#closing) throw fail("UNAVAILABLE", "Serve is shutting down");
     const cached = this.#handles.get(projectId);
     if (cached !== undefined) return cached;
     const record = this.#registry.project(projectId);
@@ -51,8 +61,17 @@ export class ProjectStore {
     const pending = (async (): Promise<ProjectHandle> => {
       const path = record.path === "" ? this.pathFor(projectId) : record.path;
       const db = await this.#open(path);
-      db.exec("PRAGMA journal_mode=WAL");
-      return { projectId, path, db, seal: this.#registry.sealFor(projectId) };
+      try {
+        db.exec("PRAGMA journal_mode=WAL");
+        return { projectId, path, db, seal: this.#registry.sealFor(projectId) };
+      } catch (error) {
+        try {
+          await this.#closeDatabase(db);
+        } catch (closeError) {
+          void closeError;
+        }
+        throw error;
+      }
     })();
     this.#handles.set(projectId, pending);
     try {
@@ -68,13 +87,26 @@ export class ProjectStore {
   }
 
   async closeAll(): Promise<void> {
+    this.#closing = true;
     const pending = [...this.#handles.values()];
     this.#handles.clear();
     const handles = await Promise.allSettled(pending);
+    const errors: unknown[] = [];
     for (const settled of handles) {
       if (settled.status !== "fulfilled") continue;
-      this.checkpoint(settled.value);
-      await this.#closeDb?.(settled.value.db);
+      try {
+        this.checkpoint(settled.value);
+      } catch (error) {
+        errors.push(error);
+      }
+      try {
+        await this.#closeDatabase(settled.value.db);
+      } catch (error) {
+        errors.push(error);
+      }
     }
+    if (errors.length === 1) throw errors[0];
+    if (errors.length > 1)
+      throw new AggregateError(errors, "Failed to close project databases");
   }
 }

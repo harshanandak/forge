@@ -5,7 +5,7 @@ import {
   localDeviceTokenIssuer,
   MAX_DEVICE_TTL_MS,
 } from "../../src/serve/tokens.ts";
-import { makeDatabase } from "./support.ts";
+import { makeDatabase, type TestDatabase } from "./support.ts";
 
 const codeOf = (body: () => unknown): string => {
   try {
@@ -113,4 +113,51 @@ test("device expiry and over-long ttl refuse with their own codes", async () => 
     caught = error instanceof ForgeFailure ? error.error.code : "other";
   }
   expect(caught).toBe("INPUT_INVALID");
+}, 30_000);
+
+test("init maps a concurrent unique constraint violation to INPUT_CONFLICT", () => {
+  const db = makeDatabase();
+  new Registry(db).init();
+  let hideAdminRow = true;
+  const hiding: TestDatabase = {
+    execLog: db.execLog,
+    exec: (sql) => db.exec(sql),
+    run: (sql, params) => db.run(sql, params),
+    get: (sql, params) => {
+      if (hideAdminRow && sql.includes("serve_meta")) return undefined;
+      return db.get(sql, params);
+    },
+    all: (sql, params) => db.all(sql, params),
+    transaction: (body) => db.transaction(body),
+    close: () => db.close(),
+  };
+  const racing = new Registry(hiding);
+  expect(codeOf(() => racing.init())).toBe("INPUT_CONFLICT");
+  hideAdminRow = false;
+}, 30_000);
+
+test("register maps a concurrent unique constraint violation to INPUT_CONFLICT", () => {
+  const db = makeDatabase();
+  const registry = new Registry(db);
+  registry.init();
+  registry.register("proj", "/data/proj.sqlite", 1);
+  let hideProjectRow = true;
+  const hiding: TestDatabase = {
+    execLog: db.execLog,
+    exec: (sql) => db.exec(sql),
+    run: (sql, params) => db.run(sql, params),
+    get: (sql, params) => {
+      if (hideProjectRow && sql.includes("FROM serve_projects"))
+        return undefined;
+      return db.get(sql, params);
+    },
+    all: (sql, params) => db.all(sql, params),
+    transaction: (body) => db.transaction(body),
+    close: () => db.close(),
+  };
+  const racing = new Registry(hiding);
+  expect(codeOf(() => racing.register("proj", "/data/proj.sqlite", 2))).toBe(
+    "INPUT_CONFLICT",
+  );
+  hideProjectRow = false;
 }, 30_000);

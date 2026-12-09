@@ -43,6 +43,7 @@ async function harness(options?: {
   handler?: ServeHandler;
   tokens?: DeviceTokenIssuer;
   testV3?: boolean;
+  closeRegistry?: () => Promise<void> | void;
 }): Promise<Harness> {
   const registry = new Registry(makeDatabase());
   const adminToken = registry.init();
@@ -59,7 +60,7 @@ async function harness(options?: {
     handler: options?.handler ?? echoHandler(calls),
     ...(options?.tokens === undefined ? {} : { tokens: options.tokens }),
     ...(options?.testV3 === undefined ? {} : { testV3: options.testV3 }),
-    closeRegistry: () => undefined,
+    closeRegistry: options?.closeRegistry ?? (() => undefined),
   });
   const { port } = await server.listen(0);
   const projectDb = (await projects.open("proj")).db;
@@ -381,4 +382,95 @@ test("shutdown checkpoints every open project database", async () => {
   expect(
     db?.execLog.some((sql) => sql.includes("journal_mode=WAL")),
   ).toBeTrue();
+}, 30_000);
+
+test("malformed bearer headers on command and state are forbidden not required", async () => {
+  const h = await harness();
+  try {
+    for (const path of ["/p/proj/command", "/p/proj/state/read"]) {
+      for (const authorization of ["Bearer", "Basic x", "Bearer a b"]) {
+        const response = await post(h.url, path, {
+          headers: { authorization },
+        });
+        expect(response.status).toBe(403);
+        expect(
+          ((await response.json()) as { error: { code: string } }).error.code,
+        ).toBe("AUTH_FORBIDDEN");
+      }
+    }
+    expect(h.calls).toHaveLength(0);
+  } finally {
+    await h.close();
+  }
+}, 30_000);
+
+test("a failed serve close can be retried until registry close succeeds", async () => {
+  let registryCloseCalls = 0;
+  const h = await harness({
+    closeRegistry: () => {
+      registryCloseCalls += 1;
+      if (registryCloseCalls === 1) throw new Error("registry close failed");
+    },
+  });
+  const response = await post(h.url, "/p/proj/command", {
+    token: h.deviceToken,
+  });
+  expect(response.status).toBe(200);
+  let caught: unknown;
+  try {
+    await h.close();
+  } catch (error) {
+    caught = error;
+  }
+  expect((caught as Error).message).toBe("registry close failed");
+  await h.close();
+  expect(registryCloseCalls).toBe(2);
+  const db = h.opener.byPath.get("/data/proj.sqlite");
+  expect(
+    db?.execLog.some((sql) => sql.includes("wal_checkpoint(TRUNCATE)")),
+  ).toBeTrue();
+}, 30_000);
+
+test("shutdown waits for a request still opening its project before closing databases", async () => {
+  const registry = new Registry(makeDatabase());
+  const adminToken = registry.init();
+  registry.register("proj", "/data/proj.sqlite", 1);
+  const opener = makeOpener();
+  let releaseOpen: (() => void) | undefined;
+  let signalOpened: (() => void) | undefined;
+  const opened = new Promise<void>((resolveOpened) => {
+    signalOpened = resolveOpened;
+  });
+  const gate = new Promise<void>((resolveGate) => {
+    releaseOpen = resolveGate;
+  });
+  const gatingOpen = (path: string) => {
+    signalOpened?.();
+    return gate.then(() => opener.open(path));
+  };
+  const events: string[] = [];
+  const projects = new ProjectStore(registry, "/data", gatingOpen, (db) => {
+    events.push("db:close");
+    (db as TestDatabase).close();
+  });
+  const handler: ServeHandler = async () => {
+    events.push("handler:end");
+    return { status: 200, body: { ok: true } };
+  };
+  const server = createServeServer({
+    registry,
+    projects,
+    handler,
+    closeRegistry: () => undefined,
+  });
+  const { port } = await server.listen(0);
+  const url = `http://127.0.0.1:${port}`;
+  const pending = post(url, "/p/proj/status", { token: adminToken });
+  await opened;
+  const closing = server.close();
+  releaseOpen?.();
+  const response = await pending;
+  expect(response.status).toBe(200);
+  await closing;
+  expect(events).toEqual(["handler:end", "db:close"]);
 }, 30_000);

@@ -135,6 +135,25 @@ type Execute = (
   signal?: AbortSignal,
 ) => Promise<object> | object;
 
+export async function waitForServeStop(signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return;
+  let stop: (() => void) | undefined;
+  try {
+    await new Promise<void>((resolveStop) => {
+      stop = (): void => resolveStop();
+      signal?.addEventListener("abort", stop, { once: true });
+      process.once("SIGINT", stop);
+      process.once("SIGTERM", stop);
+    });
+  } finally {
+    if (stop !== undefined) {
+      signal?.removeEventListener("abort", stop);
+      process.off("SIGINT", stop);
+      process.off("SIGTERM", stop);
+    }
+  }
+}
+
 const handler =
   (execute: Execute): ForegroundHandler =>
   async ({ op, input, context, dryRun }, target, _paths, signal) => {
@@ -242,14 +261,8 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
         testV3: args.testV3 === true,
       });
       const address = await server.listen(port, bind);
-      const stopped = new Promise<void>((resolveStop) => {
-        const stop = (): void => resolveStop();
-        signal?.addEventListener("abort", stop, { once: true });
-        process.once("SIGINT", stop);
-        process.once("SIGTERM", stop);
-      });
       try {
-        await stopped;
+        await waitForServeStop(signal);
       } finally {
         await server.close();
       }

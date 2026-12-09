@@ -15,6 +15,15 @@ export const hashEqual = (left: string, right: string): boolean => {
 export const randomToken = (prefix: string): string =>
   `${prefix}${randomBytes(32).toString("base64url")}`;
 
+const isConstraintError = (error: unknown): boolean => {
+  if (!(error instanceof Error)) return false;
+  const code = (error as { code?: unknown }).code;
+  return (
+    (typeof code === "string" && code.includes("SQLITE_CONSTRAINT")) ||
+    /unique constraint|constraint failed/i.test(error.message)
+  );
+};
+
 export interface ProjectRecord {
   readonly projectId: string;
   readonly path: string;
@@ -48,10 +57,16 @@ export class Registry {
     if (this.initialized)
       throw fail("INPUT_CONFLICT", "Serve registry is already initialized");
     const token = adminToken ?? randomToken("forge_admin_");
-    this.#db.run(
-      "INSERT INTO serve_meta (key, value) VALUES ('admin_hash', ?)",
-      [sha256Hex(token)],
-    );
+    try {
+      this.#db.run(
+        "INSERT INTO serve_meta (key, value) VALUES ('admin_hash', ?)",
+        [sha256Hex(token)],
+      );
+    } catch (error) {
+      if (isConstraintError(error))
+        throw fail("INPUT_CONFLICT", "Serve registry is already initialized");
+      throw error;
+    }
     return token;
   }
 
@@ -76,16 +91,22 @@ export class Registry {
     const existing = this.project(projectId);
     if (existing !== undefined)
       throw fail("INPUT_CONFLICT", "Project is already registered");
-    this.#db.transaction(() => {
-      this.#db.run(
-        "INSERT INTO serve_projects (project_id, path, created_at) VALUES (?, ?, ?)",
-        [projectId, path, now],
-      );
-      this.#db.run("INSERT INTO serve_seals (project_id, seal) VALUES (?, ?)", [
-        projectId,
-        randomBytes(32).toString("base64url"),
-      ]);
-    });
+    try {
+      this.#db.transaction(() => {
+        this.#db.run(
+          "INSERT INTO serve_projects (project_id, path, created_at) VALUES (?, ?, ?)",
+          [projectId, path, now],
+        );
+        this.#db.run(
+          "INSERT INTO serve_seals (project_id, seal) VALUES (?, ?)",
+          [projectId, randomBytes(32).toString("base64url")],
+        );
+      });
+    } catch (error) {
+      if (isConstraintError(error))
+        throw fail("INPUT_CONFLICT", "Project is already registered");
+      throw error;
+    }
     return { projectId, path, createdAt: now };
   }
 

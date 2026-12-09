@@ -54,11 +54,12 @@ export interface ServeServer {
   close(): Promise<void>;
 }
 
-const bearerOf = (request: IncomingMessage): string | undefined => {
+const bearerOf = (request: IncomingMessage): string | undefined | null => {
   const header: string | string[] | undefined = request.headers.authorization;
   const value: string | undefined =
     typeof header === "string" ? header : header?.[0];
-  return value === undefined ? undefined : /^Bearer (\S+)$/i.exec(value)?.[1];
+  if (value === undefined) return undefined;
+  return /^Bearer (\S+)$/i.exec(value)?.[1] ?? null;
 };
 
 async function readBounded(
@@ -95,16 +96,20 @@ export function createServeServer(options: ServeOptions): ServeServer {
   const queue = new ProjectQueue();
   const tokens = options.tokens ?? localDeviceTokenIssuer;
   const nowOf = options.now ?? Date.now;
-  let closing = false;
+  const inFlight = new Set<Promise<void>>();
+  let closePromise: Promise<void> | undefined;
+  let serverClosed: Promise<void> | undefined;
+  let projectsClosed = false;
+  let registryClosed = false;
 
   const authorize = (
     route: Extract<Route, { kind: "project" }>,
     handle: ProjectHandle,
-    presented: string | undefined,
+    presented: string | undefined | null,
     now: number,
   ): ServeAuth => {
     if (route.admin) {
-      if (presented === undefined)
+      if (presented === undefined || presented === null)
         throw fail("AUTH_REQUIRED", "A bearer token is required");
       if (!options.registry.isAdmin(presented))
         throw fail("AUTH_INVALID", "An admin token is required");
@@ -112,6 +117,8 @@ export function createServeServer(options: ServeOptions): ServeServer {
     }
     if (presented === undefined)
       throw fail("AUTH_REQUIRED", "A bearer token is required");
+    if (presented === null)
+      throw fail("AUTH_FORBIDDEN", "Commands need a device token");
     if (!wellFormedDeviceToken(presented))
       throw fail("AUTH_FORBIDDEN", "Commands need a device token");
     return {
@@ -141,7 +148,7 @@ export function createServeServer(options: ServeOptions): ServeServer {
         send(response, unknownCommand());
         return;
       }
-      if (presented === undefined) {
+      if (presented === undefined || presented === null) {
         send(response, refusal("AUTH_REQUIRED", "A bearer token is required"));
         return;
       }
@@ -203,10 +210,65 @@ export function createServeServer(options: ServeOptions): ServeServer {
   };
 
   const server = createServer((request, response) => {
-    void dispatch(request, response).catch(() => {
+    const dispatched = dispatch(request, response).catch(() => {
       send(response, refusal("INTERNAL", "Internal error"));
     });
+    inFlight.add(dispatched);
+    void dispatched.then(
+      () => {
+        inFlight.delete(dispatched);
+      },
+      () => {
+        inFlight.delete(dispatched);
+      },
+    );
   });
+
+  const drainRequests = async (): Promise<void> => {
+    await queue.drain();
+    while (inFlight.size > 0) {
+      await Promise.allSettled([...inFlight]);
+      await queue.drain();
+    }
+  };
+
+  const performClose = async (): Promise<void> => {
+    serverClosed ??= new Promise<void>((resolveClose) => {
+      server.close(() => resolveClose());
+    });
+    server.closeIdleConnections?.();
+    const errors: unknown[] = [];
+    try {
+      await drainRequests();
+    } catch (error) {
+      errors.push(error);
+    }
+    if (!projectsClosed) {
+      try {
+        await options.projects.closeAll();
+        projectsClosed = true;
+      } catch (error) {
+        errors.push(error);
+      }
+    }
+    if (!registryClosed) {
+      try {
+        await options.closeRegistry?.();
+        registryClosed = true;
+      } catch (error) {
+        errors.push(error);
+      }
+    }
+    server.closeIdleConnections?.();
+    try {
+      await serverClosed;
+    } catch (error) {
+      errors.push(error);
+    }
+    if (errors.length === 1) throw errors[0];
+    if (errors.length > 1)
+      throw new AggregateError(errors, "Failed to close serve server");
+  };
 
   return {
     listen(port, host = "127.0.0.1") {
@@ -223,18 +285,12 @@ export function createServeServer(options: ServeOptions): ServeServer {
         });
       });
     },
-    async close() {
-      if (closing) return;
-      closing = true;
-      const drained = new Promise<void>((resolve) => {
-        server.close(() => resolve());
+    close() {
+      closePromise ??= performClose().catch((error: unknown) => {
+        closePromise = undefined;
+        throw error;
       });
-      server.closeIdleConnections?.();
-      await queue.drain();
-      await options.projects.closeAll();
-      await options.closeRegistry?.();
-      server.closeIdleConnections?.();
-      await drained;
+      return closePromise;
     },
   };
 }
