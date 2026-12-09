@@ -326,33 +326,46 @@ export function archivedCheck(
       let position = 0;
       let boundary = current ? root.coveredHead + 1 : 0;
       const hashes: string[] = [];
-      for (const entry of transcriptEntries) {
-        const body = readPage(entry.id);
-        verifyBody(entry, body);
-        const frames = transcriptPageFrames(body);
-        requireCheckpoint(frames.length === entry.count);
-        for (const frame of frames) {
-          position++;
-          if (
-            !current &&
-            isObject(frame) &&
-            frame.operation === "restore.activate"
-          )
-            boundary = position;
+      if (!current)
+        for (const entry of transcriptEntries) {
+          const body = readPage(entry.id);
+          verifyBody(entry, body);
+          const frames = transcriptPageFrames(body);
+          requireCheckpoint(frames.length === entry.count);
+          for (const frame of frames) {
+            position++;
+            if (isObject(frame) && frame.operation === "restore.activate")
+              boundary = position;
+          }
+          hashes.push(digestBytes(body));
         }
-        hashes.push(digestBytes(body));
-      }
+      const inspect = current
+        ? (body: string, frames: readonly unknown[]) => {
+            const entry = transcriptEntries[hashes.length]!;
+            verifyBody(entry, body);
+            requireCheckpoint(frames.length === entry.count);
+            position += frames.length;
+            hashes.push(digestBytes(body));
+          }
+        : undefined;
+      const stream = function* () {
+        for (const entry of transcriptEntries) yield readPage(entry.id);
+      };
+      const folded = foldTranscriptPages(
+        db,
+        stream(),
+        "archived",
+        admit,
+        {
+          root,
+          boundary,
+        },
+        inspect,
+      );
       requireCheckpoint(position === root.coveredHead);
       const transcriptDigest =
         hashes.length === 1 ? hashes[0] : digestValue(hashes);
       requireCheckpoint(transcriptDigest === root.transcriptDigest);
-      const stream = function* () {
-        for (const entry of transcriptEntries) yield readPage(entry.id);
-      };
-      const folded = foldTranscriptPages(db, stream(), "archived", admit, {
-        root,
-        boundary,
-      });
       const expected = inventory(folded, new Map());
       if (root.generation !== 0) {
         const directoryBody = readPage("directory:0");

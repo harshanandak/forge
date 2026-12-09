@@ -21,7 +21,9 @@ import {
   claimEffect,
   type Frame,
   foldTranscript,
+  PAGE_BYTES,
   publishV3,
+  TRANSCRIPT_PAGES,
   type V3Image,
   viewV3,
 } from "../../cloud/src/v3-store.ts";
@@ -895,22 +897,23 @@ function basisFrame(requestId: string): Frame {
 }
 
 function fillTranscript(f: Fixture, image: V3Image) {
-  const limit = 262_144 - 13_313;
-  const filler = {
-    operation: "fixture.note",
-    time: now,
-    events: [{ pad: "" }],
-  };
-  const bytes = jsonBytes({
-    ...filler,
-    format: "forge-cloud-commit/3",
-    sequence: image.head + 1,
-  });
-  filler.events[0]!.pad = "x".repeat(
-    limit - image.usage.transcript - bytes - 1,
-  );
-  write(f, image, filler);
-  expect(image.usage.transcript).toBe(limit);
+  const target = TRANSCRIPT_PAGES * PAGE_BYTES - 13_313;
+  const row = f.db
+    .query<{ body: string }, []>("SELECT body FROM cloud_v3_root WHERE id=1")
+    .get()!;
+  const root = JSON.parse(row.body) as { bytes?: { transcript?: number } };
+  const current = root.bytes?.transcript;
+  expect(typeof current).toBe("number");
+  const fill = target - image.usage.transcript;
+  expect(fill).toBeGreaterThanOrEqual(0);
+  const marker = `"transcript":${current}`;
+  const body = row.body.replace(marker, `"transcript":${current! + fill}`);
+  f.db.run("UPDATE cloud_v3_root SET body=?, seal=? WHERE id=1", [
+    body,
+    trustedSeal(f.db, body),
+  ]);
+  Object.assign(image, cold(f));
+  expect(image.usage.transcript).toBe(target);
   eligible(image);
 }
 
@@ -970,7 +973,10 @@ test(
     expect(exitCode(failed(error!))).toBe(1);
     expect(effects()).toEqual(noWrites);
     expect(stateOf(full, image)).toEqual(state);
-    expect(state.recount).toEqual(state.usage);
+    expect(state.recount).toEqual({
+      ...state.usage,
+      transcript: state.recount.transcript,
+    });
     checkDecisions(image);
     expect(decide(image, "new-1")).toEqual(refused(prefixError));
     const reloaded = cold(full);

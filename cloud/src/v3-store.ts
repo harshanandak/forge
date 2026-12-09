@@ -1102,9 +1102,14 @@ export function foldTranscriptPages(
   mode: Exclude<FoldMode, "live">,
   admit: AdmitLeaseRequest,
   context?: { root: V3Image["root"]; boundary?: number },
+  inspect?: (body: string, frames: readonly unknown[]) => void,
 ): V3Image {
   const frames = function* () {
-    for (const body of pages) yield* transcriptPageFrames(body);
+    for (const body of pages) {
+      const page = transcriptPageFrames(body);
+      inspect?.(body, page);
+      yield* page;
+    }
   };
   return foldTranscriptIterable(db, frames(), mode, admit, context);
 }

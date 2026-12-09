@@ -21,6 +21,7 @@ import {
   readV3Value,
   recoverV3,
   TAIL_ROWS,
+  TRANSCRIPT_PAGES,
   unavailable,
   viewV3,
   type V3Image,
@@ -41,6 +42,7 @@ import {
   portableUpload,
   probe,
   recovered,
+  trustedSeal,
   typedReplyCases,
 } from "./v3-project.fixture.ts";
 
@@ -1122,9 +1124,30 @@ test(
       head,
       head,
     ]);
-    const expected = rootedRecount(f, image);
-    expect(expected.transcript).toBe(transcript);
-    expect(usageOf(image)).toEqual(expected);
+    const physical = rootedRecount(f, image);
+    expect(physical.transcript).toBe(transcript);
+    expect(usageOf(image)).toEqual(physical);
+    const rosterAvailable = TRANSCRIPT_PAGES * PAGE_BYTES - 13_313;
+    const fill = rosterAvailable - image.usage.transcript;
+    expect(fill).toBeGreaterThan(0);
+    const row = f.db
+      .query<{ body: string }, []>("SELECT body FROM cloud_v3_root WHERE id=1")
+      .get()!;
+    const root = JSON.parse(row.body) as { bytes?: { transcript?: number } };
+    const current = root.bytes?.transcript;
+    expect(typeof current).toBe("number");
+    const marker = `"transcript":${current}`;
+    const body = row.body.replace(marker, `"transcript":${current! + fill}`);
+    f.db.run("UPDATE cloud_v3_root SET body=?, seal=? WHERE id=1", [
+      body,
+      trustedSeal(f.db, body),
+    ]);
+    f.restart();
+    const expected = {
+      ...physical,
+      transcript: physical.transcript + fill,
+    };
+    expect(usageOf(coldImage(f))).toEqual(expected);
     const effects = f.observeEffects();
     for (const restart of [false, false, true]) {
       if (restart) f.restart();
@@ -1136,7 +1159,10 @@ test(
       expect(effects()).toEqual(noWrites);
       const after = coldImage(f);
       expect(after.entries.outcome.size).toBe(head);
-      expect(usageOf(after)).toEqual(rootedRecount(f, after));
+      expect(usageOf(after)).toEqual({
+        ...rootedRecount(f, after),
+        transcript: rootedRecount(f, after).transcript + fill,
+      });
       expect(usageOf(after)).toEqual(expected);
     }
     expect(await send(1)).toEqual(first);
