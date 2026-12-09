@@ -3,7 +3,11 @@ import { canonicalJson, digestBytes } from "../../src/core/config/pointer.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
 import type { AdmitLeaseRequest } from "./lease-command.ts";
 import { archivedCheck, storedPages } from "./v3-checkpoint.ts";
-import { hasV3Restore, verifyV3Portable } from "./v3-restore.ts";
+import {
+  hasRetainedV3Restore,
+  hasV3Restore,
+  verifyV3Portable,
+} from "./v3-restore.ts";
 import { signManifest, type Seal } from "./v3-seal.ts";
 import {
   COMMITS,
@@ -33,7 +37,8 @@ export function exportV3(
   const { root } = readSealedRoot(db, seal);
   if (root.activationDigest !== undefined)
     conflict("the root is an activated restore");
-  if (hasV3Restore(db)) conflict("an admin restore is under way");
+  if (hasV3Restore(db) && !hasRetainedV3Restore(db))
+    conflict("an admin restore is under way");
   if (
     root.pages.length !== IDS.length ||
     root.pages.some(({ id }, index) => id !== IDS[index])

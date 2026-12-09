@@ -171,7 +171,11 @@ import {
   retentionNextAt,
 } from "./v3-maintenance.ts";
 import { exportV3 } from "./v3-export.ts";
-import { hasV3Restore, restoreV3Page } from "./v3-restore.ts";
+import {
+  hasRetainedV3Restore,
+  hasV3Restore,
+  restoreV3Page,
+} from "./v3-restore.ts";
 import { type Seal, sealOf } from "./v3-seal.ts";
 import { parseV3Projects } from "./v3-selector.ts";
 import {
@@ -182,6 +186,7 @@ import {
   PROVISIONED,
   provisionV3,
   publishV3,
+  readV3GlobalControl,
   readV3Root,
   readV3Value,
   recoverV3,
@@ -468,18 +473,21 @@ function stagedStatus(db: SqlDatabase) {
   return { staged: rows.length, next: rows.length, pin };
 }
 
-function v3Status(db: SqlDatabase, seal: () => Seal, verify: () => void) {
+function v3Status(db: SqlDatabase, seal: () => Seal, image: () => V3Image) {
   if (hasV3Root(db)) {
     const root = readV3Root(db, seal());
     const staged = stagedStatus(db);
     const activated = root.activationDigest !== undefined;
-    if (staged !== undefined && !activated) throw badRestoreStatus();
     const v3 = { coveredHead: root.coveredHead, activated };
-    if (!activated) return { initialized: true, v3 };
-    if (staged === undefined || staged.staged !== STAGE_STATUS_IDS.length)
+    if (!activated && staged === undefined) return { initialized: true, v3 };
+    if (
+      staged === undefined ||
+      staged.staged !== STAGE_STATUS_IDS.length ||
+      !hasRetainedV3Restore(db)
+    )
       throw badRestoreStatus();
-    verify();
-    return { initialized: true, stopped: true, v3, restore: staged };
+    const stopped = readV3GlobalControl(db, image()).stopAll !== null;
+    return { initialized: true, stopped, v3, restore: staged };
   }
   const staged = stagedStatus(db);
   if (staged?.staged === STAGE_STATUS_IDS.length) throw badRestoreStatus();
@@ -1640,10 +1648,7 @@ export class Project {
         const v3 = v3Status(
           writableStore(this.#storage),
           () => this.#seal(),
-          () => {
-            const db = writableStore(this.#storage);
-            this.#image(db, this.#seal());
-          },
+          () => this.#image(writableStore(this.#storage), this.#seal()),
         );
         if (v3 !== undefined)
           return Response.json({

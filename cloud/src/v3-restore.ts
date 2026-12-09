@@ -114,6 +114,19 @@ const matches = (
 export const hasV3Restore = (db: SqlDatabase) =>
   db.get(TABLE_PROBE, [STAGE]) !== undefined;
 
+export const hasRetainedV3Restore = (db: SqlDatabase) => {
+  if (!hasV3Restore(db)) return false;
+  const rows = db.all(`SELECT id, verified FROM ${STAGE} ORDER BY id LIMIT 4`);
+  return (
+    rows.length === IDS.length &&
+    rows.every(
+      (row, index) =>
+        row.id === IDS[index] &&
+        row.verified === Number(index === IDS.length - 1),
+    )
+  );
+};
+
 function watch(db: SqlDatabase) {
   const watched: SqlDatabase & { called: boolean } = {
     called: false,
