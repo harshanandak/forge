@@ -14,13 +14,15 @@ import {
   COMMITS,
   countWork,
   entryDigest,
-  foldTranscript,
+  foldTranscriptPages,
   inheritV3Work,
   PAGE_BYTES,
   PAGES,
   PAGE_SCHEMA,
   readSealedRoot,
   recoverV3,
+  ROSTER_PAGES,
+  transcriptPageFrames,
   ROOT,
   TAIL_ROWS,
   type Discovery,
@@ -111,9 +113,9 @@ export function inventory(
 
 export function storedPages(db: SqlDatabase, table: string) {
   const rows = db.all(
-    `SELECT id, CASE WHEN length(CAST(body AS BLOB))<=${PAGE_BYTES} THEN body END AS body FROM ${table} ORDER BY id LIMIT 4`,
+    `SELECT id, CASE WHEN length(CAST(body AS BLOB))<=${PAGE_BYTES} THEN body END AS body FROM ${table} ORDER BY id LIMIT ${ROSTER_PAGES + 1}`,
   );
-  requireCheckpoint(rows.length <= 3);
+  requireCheckpoint(rows.length <= ROSTER_PAGES);
   return new Map(
     rows.map(({ id, body }) => {
       requireCheckpoint(typeof id === "string" && typeof body === "string");
@@ -122,7 +124,7 @@ export function storedPages(db: SqlDatabase, table: string) {
   );
 }
 
-function pack(items: readonly Item[], transcript: string) {
+function pack(items: readonly Item[]) {
   let offset = 0;
   const snapshot: string[] = [];
   const directory = items.map(
@@ -150,48 +152,93 @@ function pack(items: readonly Item[], transcript: string) {
   return new Map([
     ["directory:0", canonicalJson(directory)],
     [SNAPSHOT, snapshot.join("")],
-    ["transcript:0", transcript],
   ]);
+}
+
+type TranscriptMeta = {
+  id: string;
+  ordinal: number;
+  count: number;
+  bytes: number;
+  hash: string;
+};
+
+function transcriptMeta(body: string, ordinal: number): TranscriptMeta {
+  const frames = transcriptPageFrames(body);
+  return {
+    id: `transcript:${ordinal}`,
+    ordinal,
+    count: frames.length,
+    bytes: Buffer.byteLength(body),
+    hash: digestBytes(body),
+  };
+}
+
+function transcriptMetas(pages: ReadonlyMap<string, string>) {
+  const ids = [...pages.keys()].filter((id) => id.startsWith("transcript:"));
+  const metas = ids.map((id) => {
+    const ordinal = Number(id.slice("transcript:".length));
+    requireCheckpoint(Number.isSafeInteger(ordinal) && ordinal >= 0);
+    return transcriptMeta(pages.get(id)!, ordinal);
+  });
+  metas.sort((a, b) => a.ordinal - b.ordinal);
+  requireCheckpoint(metas.every((meta, index) => meta.ordinal === index));
+  return metas;
 }
 
 export function roster(
   pages: ReadonlyMap<string, string>,
   items: readonly Item[],
   cut: number,
+  transcripts = transcriptMetas(pages),
 ) {
+  let covered = 0;
+  const transcript = transcripts.map((meta) => {
+    const first = meta.count ? covered + 1 : null;
+    covered += meta.count;
+    const last = meta.count ? covered : null;
+    return { ...meta, kind: "transcript", first, last };
+  });
+  requireCheckpoint(covered === cut);
   const counts = {
     directory: items.length,
     snapshot: items.filter((item) => item[2] !== null).length,
-    transcript: cut,
+    transcript: covered,
   };
-  const spans: Record<string, readonly unknown[]> = {
-    directory: [
-      items[0]?.slice(0, 2) ?? null,
-      items.at(-1)?.slice(0, 2) ?? null,
-    ],
-    snapshot: [null, null],
-    transcript: cut ? [1, cut] : [null, null],
-  };
-  const listed = Object.entries(counts).map(([kind, count]) => {
-    const id = `${kind}:0`;
-    const body = pages.get(id);
-    requireCheckpoint(body !== undefined);
-    const [first, last] = spans[kind]!;
-    return {
-      id,
-      kind,
+  const directoryBody = pages.get("directory:0");
+  const snapshotBody = pages.get(SNAPSHOT);
+  requireCheckpoint(directoryBody !== undefined && snapshotBody !== undefined);
+  const listed = [
+    {
+      id: "directory:0",
+      kind: "directory",
       ordinal: 0,
-      count,
-      first,
-      last,
-      bytes: Buffer.byteLength(body),
-      hash: digestBytes(body),
-    };
-  });
+      count: counts.directory,
+      first: items[0]?.slice(0, 2) ?? null,
+      last: items.at(-1)?.slice(0, 2) ?? null,
+      bytes: Buffer.byteLength(directoryBody),
+      hash: digestBytes(directoryBody),
+    },
+    {
+      id: SNAPSHOT,
+      kind: "snapshot",
+      ordinal: 0,
+      count: counts.snapshot,
+      first: null,
+      last: null,
+      bytes: Buffer.byteLength(snapshotBody),
+      hash: digestBytes(snapshotBody),
+    },
+    ...transcript,
+  ];
   requireCheckpoint(listed.every(({ bytes }) => bytes <= PAGE_BYTES));
   return {
     counts,
-    bytes: Object.fromEntries(listed.map(({ kind, bytes }) => [kind, bytes])),
+    bytes: {
+      directory: listed[0]!.bytes,
+      snapshot: listed[1]!.bytes,
+      transcript: transcript.reduce((total, { bytes }) => total + bytes, 0),
+    },
     pages: listed,
   };
 }
@@ -199,16 +246,11 @@ export function roster(
 export function reconcile(
   pages: ReadonlyMap<string, string>,
   expected: readonly Item[],
-  transcript: string,
 ) {
   countWork(expected, "passes.reconcile");
   const body = pages.get("directory:0");
   const snapshot = pages.get(SNAPSHOT);
-  requireCheckpoint(
-    body !== undefined &&
-      snapshot !== undefined &&
-      pages.get("transcript:0") === transcript,
-  );
+  requireCheckpoint(body !== undefined && snapshot !== undefined);
   const bytes = Buffer.from(snapshot);
   let offset = 0;
   const entries = expected.map(
@@ -259,42 +301,69 @@ export function archivedCheck(
   const sealed = (image: V3Image, { current }: Discovery) => {
     const { root, recordFloor } = image;
     try {
-      const pages = options.pages ?? storedPages(db, PAGES);
-      const ids = root.generation === 0 ? "" : `,${SNAPSHOT}`;
-      requireCheckpoint(
-        root.pages.map(({ id }) => id).join() ===
-          `directory:0${ids},transcript:0` &&
-          pages.size === root.pages.length &&
-          root.pages.every(({ id, bytes, hash }) => {
-            const body = pages.get(id);
-            return (
-              body !== undefined &&
-              Buffer.byteLength(body) === bytes &&
-              digestBytes(body) === hash
-            );
-          }),
+      const readPage = (id: string) => {
+        const staged = options.pages?.get(id);
+        if (staged !== undefined) return staged;
+        const row = db.get(
+          `SELECT CASE WHEN length(CAST(body AS BLOB))<=${PAGE_BYTES} THEN body END AS body FROM ${PAGES} WHERE id=?`,
+          [id],
+        );
+        requireCheckpoint(typeof row?.body === "string");
+        return row.body as string;
+      };
+      const transcriptEntries = root.pages.filter(
+        ({ kind }) => kind === "transcript",
       );
-      const transcript = pages.get("transcript:0")!;
-      const frames = parse(transcript);
       requireCheckpoint(
-        Array.isArray(frames) &&
-          frames.length === root.coveredHead &&
-          digestBytes(transcript) === root.transcriptDigest &&
-          canonicalJson(frames) === transcript,
+        transcriptEntries.length > 0 &&
+          root.pages.length ===
+            transcriptEntries.length + (root.generation === 0 ? 1 : 2),
       );
-      const boundary = current
-        ? root.coveredHead + 1
-        : frames.findLastIndex(
-            (frame: unknown) =>
-              isObject(frame) && frame.operation === "restore.activate",
-          ) + 1;
-      const folded = foldTranscript(db, frames, "archived", admit, {
+      let position = 0;
+      let boundary = current ? root.coveredHead + 1 : 0;
+      const hashes: string[] = [];
+      let firstBody: string | undefined;
+      for (const entry of transcriptEntries) {
+        const body = readPage(entry.id);
+        firstBody ??= body;
+        requireCheckpoint(
+          Buffer.byteLength(body) === entry.bytes &&
+            digestBytes(body) === entry.hash,
+        );
+        const frames = transcriptPageFrames(body);
+        requireCheckpoint(frames.length === entry.count);
+        for (const frame of frames) {
+          position++;
+          if (
+            !current &&
+            isObject(frame) &&
+            frame.operation === "restore.activate"
+          )
+            boundary = position;
+        }
+        hashes.push(digestBytes(body));
+      }
+      requireCheckpoint(position === root.coveredHead);
+      const transcriptDigest =
+        transcriptEntries.length === 1
+          ? digestBytes(firstBody!)
+          : digestValue(hashes);
+      requireCheckpoint(transcriptDigest === root.transcriptDigest);
+      const stream = function* () {
+        for (const entry of transcriptEntries) yield readPage(entry.id);
+      };
+      const folded = foldTranscriptPages(db, stream(), "archived", admit, {
         root,
         boundary,
       });
-      const snapshot = pages.has(SNAPSHOT);
       const expected = inventory(folded, new Map());
-      if (snapshot) reconcile(pages, expected, transcript);
+      if (root.generation !== 0) {
+        const projection = new Map([
+          ["directory:0", readPage("directory:0")],
+          [SNAPSHOT, readPage(SNAPSHOT)],
+        ]);
+        reconcile(projection, expected);
+      }
       requireCheckpoint(
         digestProjection(expected) === root.publicDigest &&
           folded.head === root.coveredHead &&
@@ -307,6 +376,10 @@ export function archivedCheck(
     }
   };
   return { admit, sealed };
+}
+
+export function rootedCheck(admit: AdmitLeaseRequest) {
+  return { admit, sealed: () => {} };
 }
 
 function discardStage(db: SqlDatabase) {
@@ -364,7 +437,6 @@ async function checkpoint(
   const tail = commitHead(db, root.coveredHead) - root.coveredHead;
   requireCheckpoint(tail >= 0 && tail <= TAIL_ROWS);
   const candidateCount = Math.min(tail, TURN_TAIL_ROWS);
-  const prior = storedPages(db, PAGES);
   const candidates = db.all(
     `SELECT sequence, ${BOUNDED_MAC}, length(CAST(body AS BLOB)) AS bytes, CASE WHEN sum(length(CAST(body AS BLOB))) OVER (ORDER BY sequence)<=${TURN_TAIL_BYTES} THEN body END AS body FROM ${COMMITS} WHERE sequence>? AND sequence<=? ORDER BY sequence`,
     [root.coveredHead, root.coveredHead + candidateCount],
@@ -381,45 +453,85 @@ async function checkpoint(
       verifyRow(commitSeal, root.incarnation, sequence, body, mac),
     ),
   );
+  const transcriptEntries = root.pages.filter(
+    ({ kind }) => kind === "transcript",
+  );
+  requireCheckpoint(transcriptEntries.length > 0);
+  const openEntry = transcriptEntries.at(-1)!;
+  const openRow = db.get(
+    `SELECT CASE WHEN length(CAST(body AS BLOB))<=${PAGE_BYTES} THEN body END AS body FROM ${PAGES} WHERE id=?`,
+    [openEntry.id],
+  );
+  requireCheckpoint(typeof openRow?.body === "string");
+  const openBody = openRow.body as string;
   requireCheckpoint(
-    prior.size === root.pages.length &&
-      root.pages.every(({ id, hash }) => {
-        const body = prior.get(id);
-        return body !== undefined && digestBytes(body) === hash;
-      }),
+    Buffer.byteLength(openBody) === openEntry.bytes &&
+      digestBytes(openBody) === openEntry.hash,
   );
-  const archived = parse(prior.get("transcript:0") ?? "null");
-  requireCheckpoint(
-    Array.isArray(archived) &&
-      archived.length === root.coveredHead &&
-      "transcriptDigest" in root &&
-      digestBytes(prior.get("transcript:0")!) === root.transcriptDigest,
-  );
-  const history: readonly unknown[] = archived;
-  const previous = new Map(
-    [...prior].map(([id, body]) => [id, Buffer.from(body)]),
-  );
-  const check = (pages: ReadonlyMap<string, string>) =>
-    archivedCheck(db, { admit, failure: unverified, pages });
-  const image = recoverV3(
-    db,
-    commitSeal,
-    { ...check(prior), pages: previous },
-    { through: cut },
-  );
+  const openFrames = transcriptPageFrames(openBody);
+  requireCheckpoint(openFrames.length === openEntry.count);
+  const previous = new Map<string, Buffer>();
+  if (root.generation !== 0) {
+    const snapshotRow = db.get(
+      `SELECT CASE WHEN length(CAST(body AS BLOB))<=${PAGE_BYTES} THEN body END AS body FROM ${PAGES} WHERE id=?`,
+      [SNAPSHOT],
+    );
+    requireCheckpoint(typeof snapshotRow?.body === "string");
+    previous.set(SNAPSHOT, Buffer.from(snapshotRow.body as string));
+  }
+  const verification = rootedCheck(admit);
+  const image = recoverV3(db, commitSeal, verification, { through: cut });
   requireCheckpoint(image.head === cut);
   const expected = inventory(image, previous);
   const current =
     warm && !warm.stale && warm.head === cut
       ? inventory(warm, previous)
       : expected;
-  const transcript = canonicalJson([
-    ...history,
-    ...frames.map(({ body }) => archive(String(body))),
-  ]);
   const cutoff = Math.max(Number(image.root.receiptCutoff), Date.now());
-  const pages = pack(current, transcript);
-  const proposal = canonicalJson(roster(pages, current, cut));
+  const packed = pack(current);
+  let ordinal = openEntry.ordinal;
+  let currentFrames = [...openFrames];
+  const planned = transcriptEntries.slice(0, -1).map((entry) => ({
+    id: entry.id,
+    ordinal: entry.ordinal,
+    count: entry.count,
+    bytes: entry.bytes,
+    hash: entry.hash,
+  }));
+  const changedTranscript = new Map<string, string>();
+  const finish = () => {
+    const id = `transcript:${ordinal}`;
+    const body = canonicalJson(currentFrames);
+    requireCheckpoint(Buffer.byteLength(body) <= PAGE_BYTES);
+    const meta = {
+      id,
+      ordinal,
+      count: currentFrames.length,
+      bytes: Buffer.byteLength(body),
+      hash: digestBytes(body),
+    };
+    const existing = planned.findIndex((entry) => entry.ordinal === ordinal);
+    if (existing === -1) planned.push(meta);
+    else planned[existing] = meta;
+    if (id !== openEntry.id || body !== openBody)
+      changedTranscript.set(id, body);
+  };
+  for (const { body } of frames) {
+    const frame = archive(String(body));
+    currentFrames.push(frame);
+    if (Buffer.byteLength(canonicalJson(currentFrames)) > PAGE_BYTES) {
+      currentFrames.pop();
+      finish();
+      ordinal++;
+      currentFrames = [frame];
+      requireCheckpoint(
+        Buffer.byteLength(canonicalJson(currentFrames)) <= PAGE_BYTES,
+      );
+    }
+  }
+  finish();
+  for (const [id, body] of changedTranscript) packed.set(id, body);
+  const proposal = canonicalJson(roster(packed, current, cut, planned));
   requireCheckpoint(Buffer.byteLength(proposal) <= MANIFEST_BYTES);
   db.transaction(() => {
     discardStage(db);
@@ -433,11 +545,11 @@ async function checkpoint(
       cutoff,
       proposal,
     ]);
-    for (const [id, body] of pages)
+    for (const [id, body] of packed)
       db.run(`INSERT INTO ${STAGED} VALUES (?, ?)`, [id, body]);
   });
 
-  let switchStarted = false;
+  let published = false;
   try {
     await storage.sync?.();
     const staged = db.get(
@@ -447,10 +559,27 @@ async function checkpoint(
       staged?.source === seal && staged.cut === cut && staged.cutoff === cutoff,
     );
     const readback = storedPages(db, STAGED);
-    reconcile(readback, expected, transcript);
-    const verified = roster(readback, expected, cut);
+    reconcile(readback, expected);
+    const readbackTranscripts = planned.map((meta) => {
+      const body = changedTranscript.has(meta.id)
+        ? readback.get(meta.id)
+        : undefined;
+      if (body === undefined) return meta;
+      const actual = transcriptMeta(body, meta.ordinal);
+      requireCheckpoint(
+        actual.count === meta.count &&
+          actual.bytes === meta.bytes &&
+          actual.hash === meta.hash,
+      );
+      return actual;
+    });
+    const verified = roster(readback, expected, cut, readbackTranscripts);
     requireCheckpoint(canonicalJson(verified) === staged.proposal);
     const projectionDigest = digestProjection(expected);
+    const transcriptDigest =
+      planned.length === 1
+        ? digestBytes(changedTranscript.get(planned[0]!.id) ?? openBody)
+        : digestValue(planned.map(({ hash }) => hash));
     const manifest = canonicalJson({
       ...root,
       ...verified,
@@ -458,7 +587,7 @@ async function checkpoint(
       parentDigest: seal,
       coveredHead: cut,
       eventWatermark: image.eventWatermark,
-      transcriptDigest: digestBytes(transcript),
+      transcriptDigest,
       publicDigest: projectionDigest,
       privateDigest: digestValue([]),
     });
@@ -472,18 +601,19 @@ async function checkpoint(
       const head = commitHead(db, root.coveredHead);
       requireCheckpoint(head >= cut);
       replaceWarm(undefined);
-      switchStarted = true;
-      db.exec(`ALTER TABLE ${PAGES} RENAME TO ${RETIRED}`);
-      db.exec(`ALTER TABLE ${STAGED} RENAME TO ${PAGES}`);
+      for (const [id, body] of readback)
+        db.run(`INSERT OR REPLACE INTO ${PAGES} VALUES (?, ?)`, [id, body]);
+      db.run(`DELETE FROM ${COMMITS} WHERE sequence<=?`, [cut]);
       db.run(`UPDATE ${ROOT} SET body=?, seal=? WHERE id=1`, [
         manifest,
         signRoot(commitSeal, manifest),
       ]);
-      const verifiedRoot = recoverV3(db, commitSeal, check(readback), {
+      const verifiedRoot = recoverV3(db, commitSeal, verification, {
         through: cut,
       });
       return head === cut ? verifiedRoot : undefined;
     });
+    published = true;
     try {
       await storage.sync?.();
     } catch (error) {
@@ -500,6 +630,6 @@ async function checkpoint(
       projectionDigest,
     };
   } finally {
-    if (!switchStarted) db.transaction(() => discardStage(db));
+    if (!published) db.transaction(() => discardStage(db));
   }
 }

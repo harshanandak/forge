@@ -19,8 +19,19 @@ afterEach(() => setSystemTime());
 type Fixture = ReturnType<typeof guardFixture>;
 type Json = Record<string, unknown>;
 type Page = { id: string; body: string };
+type Member = { id: string; bytes: number; hash: string };
+type MemberList = Member[];
 type Exported = {
-  manifest: Json & { pages: { id: string; bytes: number; hash: string }[] };
+  manifest: {
+    format: string;
+    head: number;
+    eventWatermark: number;
+    recordFloor: number;
+    publicDigest: string;
+    pages: readonly Member[];
+    source: string;
+    mac: string;
+  };
   pin: string;
   pages: Page[];
 };
@@ -218,14 +229,14 @@ test(
 function resigned(
   target: Fixture,
   exported: Exported,
-  members: Exported["manifest"]["pages"],
+  members: MemberList,
   pages = exported.pages,
 ) {
   const { mac: _mac, ...unsigned } = exported.manifest;
   const manifest = trustedManifest(target.seal(), {
     ...unsigned,
     pages: members,
-  } as Parameters<typeof trustedManifest>[1]);
+  } as unknown as Parameters<typeof trustedManifest>[1]);
   return {
     exported: {
       manifest,
@@ -239,17 +250,14 @@ function resigned(
 async function expectManifestRefusal(
   source: Fixture,
   exported: Exported,
-  edit: (
-    members: Exported["manifest"]["pages"],
-    pages: Page[],
-  ) => [Exported["manifest"]["pages"], Page[]],
+  edit: (members: MemberList, pages: Page[]) => [MemberList, Page[]],
 ) {
   const target = guardFixture(env, {
     key: source.env.V3_SEAL_KEY as string,
   });
   using _target = target.db;
   const [members, mutated] = edit(
-    structuredClone(exported.manifest.pages),
+    structuredClone(exported.manifest.pages) as MemberList,
     structuredClone(exported.pages),
   );
   const bundle = resigned(target, exported, members, mutated).exported;

@@ -7,6 +7,7 @@ import {
   isObject,
 } from "../../src/core/config/pointer.ts";
 import { isDigest, isNat } from "./v3-authority.ts";
+import { ROSTER_PAGES } from "./v3-store.ts";
 
 export interface Key {
   readonly id: string;
@@ -141,6 +142,7 @@ export interface VerifiedManifest {
   readonly publicDigest: string;
   readonly members: readonly Member[];
   readonly transcript: Member;
+  readonly transcripts: readonly Member[];
 }
 const issued = new WeakSet<object>();
 
@@ -181,20 +183,41 @@ export function authenticateManifest(
     !verifyManifest(seal, snapshot as unknown as Manifest)
   )
     return undefined;
-  const members = snapshot.pages.map(({ id, bytes, hash }) =>
-    Object.freeze({ id, bytes, hash }),
-  );
-  const found = members.filter(({ id }) => id === "transcript:0");
-  if (found.length !== 1) return undefined;
-  const { bytes, hash } = found[0]!;
-  if (!isNat(bytes) || !isDigest(hash)) return undefined;
+  const members = snapshot.pages.map((member) => {
+    const { id, bytes, hash } = member as {
+      id: string;
+      bytes: number;
+      hash: string;
+    };
+    return Object.freeze({ id, bytes, hash });
+  });
+  const transcripts = members.filter(({ id }) => id.startsWith("transcript:"));
+  const expected = [
+    "directory:0",
+    "snapshot:0",
+    ...transcripts.map((_member, index) => `transcript:${index}`),
+  ];
+  const rows = members.map(({ id }) => id);
+  const format =
+    snapshot.format === "forge-cloud-portable/4"
+      ? rows.length === 3
+      : snapshot.format === "forge-cloud-portable/5";
+  if (
+    !format ||
+    members.length > ROSTER_PAGES ||
+    rows.join() !== expected.join() ||
+    members.some(({ bytes, hash }) => !isNat(bytes) || !isDigest(hash)) ||
+    digestValue(members.map(({ hash }) => hash)) !== snapshot.publicDigest
+  )
+    return undefined;
   const value = Object.freeze({
     head: snapshot.head,
     eventWatermark: snapshot.eventWatermark,
     recordFloor: snapshot.recordFloor,
     publicDigest: snapshot.publicDigest,
     members: Object.freeze(members),
-    transcript: found[0]!,
+    transcript: transcripts[0]!,
+    transcripts: Object.freeze(transcripts),
   }) as unknown as VerifiedManifest;
   issued.add(value);
   return value;

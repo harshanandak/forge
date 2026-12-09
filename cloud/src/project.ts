@@ -173,7 +173,7 @@ import {
   isPromoteRoute,
   promoteRoute,
 } from "./auth/promote-browser.ts";
-import { archivedCheck, checkpointV3 } from "./v3-checkpoint.ts";
+import { checkpointV3, rootedCheck } from "./v3-checkpoint.ts";
 import { commandV3, prepareCloseProof } from "./v3-commands.ts";
 import { composeGithub } from "./github-compose.ts";
 import {
@@ -464,30 +464,37 @@ export async function validateUpgrade(request: Request): Promise<void> {
     throw fail("INPUT_INVALID", "Upgrade body must be an empty JSON object");
 }
 
-const ordinaryCheck = (db: SqlDatabase) =>
-  archivedCheck(db, {
-    admit: Project.admitLeaseRequest,
-    failure: unavailable,
-  });
+const ordinaryCheck = (_db: SqlDatabase) =>
+  rootedCheck(Project.admitLeaseRequest);
 
-const STAGE_STATUS_IDS = ["directory:0", "snapshot:0", "transcript:0"];
-const STAGE_STATUS_READ =
-  "SELECT id, pin FROM cloud_v3_restore ORDER BY id LIMIT 4";
 const badRestoreStatus = () =>
   fail("UNAVAILABLE", "Cloud v3 restore status is unavailable");
 
 function stagedStatus(db: SqlDatabase) {
   if (!hasV3Restore(db)) return undefined;
-  const rows = db.all(STAGE_STATUS_READ);
+  const rows = db.all("SELECT id, pin FROM cloud_v3_restore") as {
+    id: string;
+    pin: string | null;
+  }[];
   const pin = rows[0]?.pin;
+  const transcripts = rows
+    .filter(({ id }) => id.startsWith("transcript:"))
+    .sort((a, b) => Number(a.id.split(":")[1]) - Number(b.id.split(":")[1]));
+  const expected = [
+    "directory:0",
+    "snapshot:0",
+    ...transcripts.map((_row, index) => `transcript:${index}`),
+  ];
+  const ordered = [
+    rows.find(({ id }) => id === "directory:0"),
+    rows.find(({ id }) => id === "snapshot:0"),
+    ...transcripts,
+  ];
   if (
     rows.length === 0 ||
-    rows.length > STAGE_STATUS_IDS.length ||
-    rows.some(
-      (row, index) =>
-        row.id !== STAGE_STATUS_IDS[index] ||
-        (row.pin !== pin && row.pin !== null),
-    ) ||
+    rows.length < 3 ||
+    ordered.some((row, index) => row?.id !== expected[index]) ||
+    rows.some((row) => row.pin !== pin && row.pin !== null) ||
     typeof pin !== "string"
   )
     throw badRestoreStatus();
@@ -501,17 +508,12 @@ function v3Status(db: SqlDatabase, seal: () => Seal, image: () => V3Image) {
     const activated = root.activationDigest !== undefined;
     const v3 = { coveredHead: root.coveredHead, activated };
     if (!activated && staged === undefined) return { initialized: true, v3 };
-    if (
-      staged === undefined ||
-      staged.staged !== STAGE_STATUS_IDS.length ||
-      !hasRetainedV3Restore(db)
-    )
+    if (staged === undefined || !hasRetainedV3Restore(db))
       throw badRestoreStatus();
     const stopped = readV3GlobalControl(db, image()).stopAll !== null;
     return { initialized: true, stopped, v3, restore: staged };
   }
   const staged = stagedStatus(db);
-  if (staged?.staged === STAGE_STATUS_IDS.length) throw badRestoreStatus();
   return staged === undefined
     ? undefined
     : { initialized: false, restore: staged };
