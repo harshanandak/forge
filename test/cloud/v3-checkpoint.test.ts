@@ -565,19 +565,23 @@ test(
   timeout,
 );
 
-test("v3 checkpoint roster refuses more transcript pages than the budget", () => {
-  const stagedPages = new Map<string, string>([
-    ["directory:0", "[]"],
-    ["snapshot:0", ""],
-    ["transcript:0", "[]"],
-    ["transcript:1", "[]"],
-    ["transcript:2", "[]"],
-    ["transcript:3", "[]"],
-  ]);
-  expect(() => roster(stagedPages, [], 0, undefined, 3)).toThrow(
-    "Cloud v3 checkpoint cannot be verified within one turn",
-  );
-});
+test(
+  "v3 checkpoint roster refuses more transcript pages than the budget",
+  () => {
+    const stagedPages = new Map<string, string>([
+      ["directory:0", "[]"],
+      ["snapshot:0", ""],
+      ["transcript:0", "[]"],
+      ["transcript:1", "[]"],
+      ["transcript:2", "[]"],
+      ["transcript:3", "[]"],
+    ]);
+    expect(() => roster(stagedPages, [], 0, undefined, 3)).toThrow(
+      "Cloud v3 checkpoint cannot be verified within one turn",
+    );
+  },
+  timeout,
+);
 
 for (const point of [
   "before sync",
