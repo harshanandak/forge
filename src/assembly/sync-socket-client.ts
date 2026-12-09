@@ -1,0 +1,451 @@
+import { parseUntrustedJson } from "../contract/untrusted.ts";
+import type {
+  SyncSocket,
+  SyncSocketClose,
+  SyncSocketFactoryPort,
+} from "../ports/sync-socket.ts";
+
+export interface SyncSocketChange {
+  readonly epoch: string;
+  readonly head: number;
+  readonly issues: readonly string[];
+}
+
+export type SyncSocketReloginCause =
+  "missing" | "revoked" | "expired" | "refused";
+export type SyncSocketClientBugCause =
+  "bad-frame" | "http-refusal" | "factory" | "seam" | "reselect" | "timer";
+export type SyncSocketStop =
+  | { readonly kind: "relogin"; readonly cause: SyncSocketReloginCause }
+  | { readonly kind: "client-bug"; readonly cause: SyncSocketClientBugCause }
+  | { readonly kind: "replaced" };
+
+export interface SyncSocketSubscription {
+  readonly origin: string;
+  readonly project: string;
+  readonly credential: () => string | undefined | Promise<string | undefined>;
+  readonly selected: () => boolean | Promise<boolean>;
+  readonly onChanged: (change: SyncSocketChange) => void;
+  readonly reselect: () => void | Promise<void>;
+  readonly onStop: (stop: SyncSocketStop) => void;
+}
+
+export interface SyncSocketClient {
+  dispose(): void;
+}
+
+export interface SyncSocketTimer {
+  cancel(): void;
+}
+export interface SyncSocketTimers {
+  set(callback: () => void, delayMs: number): SyncSocketTimer;
+}
+export interface SyncSocketClock {
+  now(): number;
+}
+export interface SyncSocketBackoffOptions {
+  readonly initialMs?: number;
+  readonly maxMs?: number;
+  readonly jitterRatio?: number;
+  readonly stableMs?: number;
+  readonly random?: () => number;
+}
+export interface SyncSocketHubOptions {
+  readonly socketFactory: SyncSocketFactoryPort;
+  readonly clock?: SyncSocketClock;
+  readonly timers?: SyncSocketTimers;
+  readonly backoff?: SyncSocketBackoffOptions;
+}
+export interface SyncSocketHub {
+  acquire(input: SyncSocketSubscription): SyncSocketClient;
+}
+
+interface Subscriber {
+  readonly input: SyncSocketSubscription;
+  disposed: boolean;
+}
+interface Attempt {
+  socket: SyncSocket | undefined;
+  open: boolean;
+  openedAt: number | undefined;
+  closed: boolean;
+}
+interface Entry {
+  readonly url: string;
+  readonly subscribers: Set<Subscriber>;
+  attempt: Attempt | undefined;
+  timer: SyncSocketTimer | undefined;
+  restoring: boolean;
+  failures: number;
+  terminal: SyncSocketStop | undefined;
+}
+interface Backoff {
+  readonly initialMs: number;
+  readonly maxMs: number;
+  readonly jitterRatio: number;
+  readonly stableMs: number;
+  readonly random: () => number;
+}
+
+const FRAME_BYTES = 4096;
+const hostTimers: SyncSocketTimers = {
+  set(callback, delayMs) {
+    const timer = setTimeout(callback, delayMs);
+    return { cancel: () => clearTimeout(timer) };
+  },
+};
+
+function endpoint(origin: string, project: string): string {
+  const url = new URL(`/p/${project}/sync`, origin);
+  url.protocol = "wss:";
+  return url.toString();
+}
+
+function backoff(input: SyncSocketBackoffOptions | undefined): Backoff {
+  return {
+    initialMs: input?.initialMs ?? 1000,
+    maxMs: input?.maxMs ?? 30_000,
+    jitterRatio: input?.jitterRatio ?? 0.2,
+    stableMs: input?.stableMs ?? input?.maxMs ?? 30_000,
+    random: input?.random ?? Math.random,
+  };
+}
+
+function backoffDelay(failure: number, options: Backoff): number {
+  const exponential =
+    options.initialMs * 2 ** Math.min(Math.max(0, failure - 1), 30);
+  const capped = Math.min(options.maxMs, exponential);
+  const spread = capped * options.jitterRatio;
+  const drawn = options.random();
+  const unit = Number.isFinite(drawn) ? Math.min(1, Math.max(0, drawn)) : 0.5;
+  return Math.max(1, Math.round(capped - spread + spread * unit));
+}
+
+const object = (value: unknown): Record<string, unknown> | undefined =>
+  typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+
+function frameText(data: unknown): string | undefined {
+  try {
+    if (typeof data === "string")
+      return new TextEncoder().encode(data).byteLength <= FRAME_BYTES
+        ? data
+        : undefined;
+    if (data instanceof ArrayBuffer) {
+      if (data.byteLength > FRAME_BYTES) return undefined;
+      return new TextDecoder("utf-8", { fatal: true }).decode(data);
+    }
+    if (ArrayBuffer.isView(data)) {
+      if (data.byteLength > FRAME_BYTES) return undefined;
+      const view = new Uint8Array(
+        data.buffer,
+        data.byteOffset,
+        data.byteLength,
+      );
+      const bytes = new Uint8Array(view.byteLength);
+      bytes.set(view);
+      return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+function changedFrame(data: unknown): SyncSocketChange | undefined {
+  const text = frameText(data);
+  if (text === undefined) return undefined;
+  const parsed = parseUntrustedJson(text, {
+    maxBytes: FRAME_BYTES,
+    maxDepth: 8,
+    maxNodes: 256,
+    maxStringLength: 1024,
+  });
+  if (!parsed.ok) return undefined;
+  const frame = object(parsed.value);
+  if (
+    frame?.type !== "changed" ||
+    typeof frame.epoch !== "string" ||
+    frame.epoch === "" ||
+    typeof frame.head !== "number" ||
+    !Number.isSafeInteger(frame.head) ||
+    frame.head < 0 ||
+    !Array.isArray(frame.issues)
+  )
+    return undefined;
+  const issues: string[] = [];
+  for (const issue of frame.issues) {
+    if (typeof issue !== "string" || issue === "") return undefined;
+    issues.push(issue);
+  }
+  return { epoch: frame.epoch, head: frame.head, issues };
+}
+
+function closeOutcome(
+  close: SyncSocketClose,
+): "reconnect" | "restored" | SyncSocketStop {
+  const refusal = close.refusal;
+  if (refusal !== undefined) {
+    if (
+      refusal.status === 401 ||
+      refusal.status === 403 ||
+      refusal.code?.startsWith("AUTH_") === true
+    )
+      return { kind: "relogin", cause: "refused" };
+    if (refusal.status === 409 || refusal.code === "INPUT_CONFLICT")
+      return "restored";
+    if (
+      refusal.status === 400 ||
+      refusal.status === 405 ||
+      refusal.code === "INPUT_INVALID"
+    )
+      return { kind: "client-bug", cause: "http-refusal" };
+    return "reconnect";
+  }
+  if (close.code === 4401) return { kind: "relogin", cause: "revoked" };
+  if (close.code === 4403) return { kind: "relogin", cause: "expired" };
+  if (close.code === 4409) return { kind: "replaced" };
+  if (close.code === 4410) return "restored";
+  if (close.code === 4400) return { kind: "client-bug", cause: "bad-frame" };
+  return "reconnect";
+}
+
+export function createSyncSocketHub(
+  options: SyncSocketHubOptions,
+): SyncSocketHub {
+  const timers = options.timers ?? hostTimers;
+  const clock = options.clock ?? { now: () => Date.now() };
+  const backoffOptions = backoff(options.backoff);
+  const entries = new Map<string, Entry>();
+  const primary = (entry: Entry): Subscriber | undefined =>
+    [...entry.subscribers].find((subscriber) => !subscriber.disposed);
+  const current = (entry: Entry, attempt: Attempt): boolean =>
+    entry.attempt === attempt &&
+    entry.terminal === undefined &&
+    entry.subscribers.size > 0;
+  const cancelTimer = (entry: Entry) => {
+    entry.timer?.cancel();
+    entry.timer = undefined;
+  };
+  const closeSocket = (socket: SyncSocket | undefined) => {
+    try {
+      socket?.close();
+    } catch {
+      return;
+    }
+  };
+  const finishAttempt = (entry: Entry, attempt: Attempt) => {
+    if (entry.attempt === attempt) entry.attempt = undefined;
+  };
+  const emitStop = (subscriber: Subscriber, stop: SyncSocketStop) => {
+    try {
+      subscriber.input.onStop(stop);
+    } catch {
+      return;
+    }
+  };
+  const stop = (entry: Entry, outcome: SyncSocketStop) => {
+    if (entry.terminal !== undefined) return;
+    entry.terminal = outcome;
+    entry.restoring = false;
+    cancelTimer(entry);
+    const attempt = entry.attempt;
+    entry.attempt = undefined;
+    if (attempt !== undefined && !attempt.closed) closeSocket(attempt.socket);
+    for (const subscriber of [...entry.subscribers])
+      if (!subscriber.disposed) emitStop(subscriber, outcome);
+  };
+  const schedule = (entry: Entry) => {
+    if (entry.terminal !== undefined || entry.subscribers.size === 0) return;
+    cancelTimer(entry);
+    entry.failures = Math.min(entry.failures + 1, 1024);
+    try {
+      const timer = timers.set(
+        () => {
+          if (entry.timer !== timer) return;
+          entry.timer = undefined;
+          connect(entry);
+        },
+        backoffDelay(entry.failures, backoffOptions),
+      );
+      entry.timer = timer;
+    } catch {
+      stop(entry, { kind: "client-bug", cause: "timer" });
+    }
+  };
+  const restore = (entry: Entry) => {
+    const subscriber = primary(entry);
+    if (subscriber === undefined || entry.terminal !== undefined) return;
+    entry.restoring = true;
+    void Promise.resolve()
+      .then(() => subscriber.input.reselect())
+      .then(
+        () => {
+          entry.restoring = false;
+          if (entry.terminal === undefined && entry.subscribers.size > 0)
+            schedule(entry);
+        },
+        () => {
+          entry.restoring = false;
+          if (entry.subscribers.size > 0)
+            stop(entry, { kind: "client-bug", cause: "reselect" });
+        },
+      );
+  };
+  const stableClose = (attempt: Attempt): boolean => {
+    if (attempt.openedAt === undefined) return false;
+    try {
+      return clock.now() - attempt.openedAt >= backoffOptions.stableMs;
+    } catch {
+      return false;
+    }
+  };
+  const closeAttempt = (
+    entry: Entry,
+    attempt: Attempt,
+    close: SyncSocketClose,
+  ) => {
+    if (!current(entry, attempt) || attempt.closed) return;
+    attempt.closed = true;
+    finishAttempt(entry, attempt);
+    const outcome = closeOutcome(close);
+    if (outcome === "restored") restore(entry);
+    else if (outcome === "reconnect") {
+      if (stableClose(attempt)) entry.failures = 0;
+      schedule(entry);
+    } else stop(entry, outcome);
+  };
+  const emitFrame = (entry: Entry, attempt: Attempt, data: unknown) => {
+    if (!current(entry, attempt) || attempt.closed || !attempt.open) return;
+    const change = changedFrame(data);
+    if (change === undefined) return;
+    for (const subscriber of [...entry.subscribers]) {
+      if (subscriber.disposed) continue;
+      try {
+        subscriber.input.onChanged(change);
+      } catch {
+        continue;
+      }
+    }
+  };
+  const connect = (entry: Entry) => {
+    if (
+      entry.terminal !== undefined ||
+      entry.restoring ||
+      entry.attempt !== undefined ||
+      entry.subscribers.size === 0
+    )
+      return;
+    const attempt: Attempt = {
+      socket: undefined,
+      open: false,
+      openedAt: undefined,
+      closed: false,
+    };
+    entry.attempt = attempt;
+    void connectAttempt(entry, attempt);
+  };
+
+  async function connectAttempt(entry: Entry, attempt: Attempt) {
+    const subscriber = primary(entry);
+    if (subscriber === undefined) {
+      finishAttempt(entry, attempt);
+      return;
+    }
+    let bearer: string;
+    try {
+      const selected = await subscriber.input.selected();
+      if (!current(entry, attempt)) return;
+      if (!selected) {
+        finishAttempt(entry, attempt);
+        return;
+      }
+      const credential = await subscriber.input.credential();
+      if (!current(entry, attempt)) return;
+      if (credential === undefined || credential === "") {
+        finishAttempt(entry, attempt);
+        stop(entry, { kind: "relogin", cause: "missing" });
+        return;
+      }
+      bearer = credential;
+    } catch {
+      if (current(entry, attempt)) {
+        finishAttempt(entry, attempt);
+        stop(entry, { kind: "client-bug", cause: "seam" });
+      }
+      return;
+    }
+    try {
+      const socket = options.socketFactory.open({
+        url: entry.url,
+        bearer,
+        events: {
+          open: () => {
+            if (!current(entry, attempt) || attempt.closed) return;
+            attempt.open = true;
+            try {
+              const now = clock.now();
+              attempt.openedAt = Number.isFinite(now) ? now : undefined;
+            } catch {
+              attempt.openedAt = undefined;
+            }
+          },
+          frame: (data) => emitFrame(entry, attempt, data),
+          close: (close) => closeAttempt(entry, attempt, close),
+        },
+      });
+      if (!current(entry, attempt)) {
+        closeSocket(socket);
+        return;
+      }
+      attempt.socket = socket;
+    } catch {
+      if (current(entry, attempt)) {
+        finishAttempt(entry, attempt);
+        stop(entry, { kind: "client-bug", cause: "factory" });
+      }
+    }
+  }
+
+  const shutdown = (entry: Entry) => {
+    cancelTimer(entry);
+    const attempt = entry.attempt;
+    entry.attempt = undefined;
+    entry.restoring = false;
+    if (attempt !== undefined) closeSocket(attempt.socket);
+  };
+
+  return {
+    acquire(input) {
+      const key = `${input.origin}\0${input.project}`;
+      let entry = entries.get(key);
+      if (entry === undefined) {
+        entry = {
+          url: endpoint(input.origin, input.project),
+          subscribers: new Set(),
+          attempt: undefined,
+          timer: undefined,
+          restoring: false,
+          failures: 0,
+          terminal: undefined,
+        };
+        entries.set(key, entry);
+      }
+      const subscriber: Subscriber = { input, disposed: false };
+      entry.subscribers.add(subscriber);
+      if (entry.terminal === undefined) connect(entry);
+      else emitStop(subscriber, entry.terminal);
+      return {
+        dispose() {
+          if (subscriber.disposed) return;
+          subscriber.disposed = true;
+          entry.subscribers.delete(subscriber);
+          if (entry.subscribers.size > 0) return;
+          entries.delete(key);
+          shutdown(entry);
+        },
+      };
+    },
+  };
+}
