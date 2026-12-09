@@ -1505,6 +1505,7 @@ export class Project {
           String(this.#id),
           Project.admitLeaseRequest,
           this.#transcriptPages,
+          this.#bucketFillBytes,
         );
         return Response.json({ ok: true, value });
       }

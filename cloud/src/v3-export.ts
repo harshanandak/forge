@@ -10,6 +10,7 @@ import {
 } from "./v3-restore.ts";
 import { signManifest, type Seal } from "./v3-seal.ts";
 import {
+  BUCKET_FILL_BYTES,
   COMMITS,
   PAGES,
   PAGE_BYTES,
@@ -36,6 +37,7 @@ export function exportV3(
   source: string,
   admit: AdmitLeaseRequest,
   transcriptPages = TRANSCRIPT_PAGES,
+  bucketFillBytes = BUCKET_FILL_BYTES,
 ) {
   const { root } = readSealedRoot(db, seal);
   if (root.activationDigest !== undefined)
@@ -69,6 +71,7 @@ export function exportV3(
       admit,
       failure: unavailable,
       transcriptPages,
+      bucketFillBytes,
     }),
   );
   const pages = storedPages(db, PAGES);

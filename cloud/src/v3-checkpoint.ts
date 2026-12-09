@@ -750,11 +750,9 @@ async function checkpoint(
       transcriptPages,
       bucketFillBytes,
     });
-    const publishPages = new Map(
-      [...readback]
-        .filter(([id]) => id.startsWith("snapshot:"))
-        .map(([id, body]) => [id, Buffer.from(body)]),
-    );
+    const publishPages = new Map(previous);
+    for (const [id, body] of readback)
+      if (id.startsWith("snapshot:")) publishPages.set(id, Buffer.from(body));
     const next = db.transaction(() => {
       const pinned = db.get(
         `SELECT 1 FROM ${ROOT} WHERE id=1 AND seal=? AND body=?`,

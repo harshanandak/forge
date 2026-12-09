@@ -1925,6 +1925,7 @@ function directoryFill(target: number) {
   const events: { key: string; revision: number; value: number }[] = [];
   let left = target - 2;
   for (let index = 1000; left >= 186; index++) {
+    if (index === 9999) continue;
     const key = "r" + index;
     const contribution = directory(
       ["record", key, "0", 1],
@@ -1948,10 +1949,14 @@ function directoryFill(target: number) {
 
 for (const dimension of ["transcript", "snapshot", "directory"] as const) {
   const name = { transcript: "B1", snapshot: "B2", directory: "B3" }[dimension];
-  test.each([-1, 0, 1])(
-    name + " " + dimension + " capacity at cap plus %i",
-    async (boundary) => {
-      for (const fromCold of [false, true]) {
+  for (const fromCold of [false, true])
+    test.each([-1, 0, 1])(
+      name +
+        " " +
+        dimension +
+        (fromCold ? " cold" : " warm") +
+        " capacity at cap plus %i",
+      async (boundary) => {
         const f = capacityFixture(
           dimension === "directory"
             ? { FORGE_CLOUD_V3_TRANSCRIPT_PAGES: "64" }
@@ -1991,10 +1996,9 @@ for (const dimension of ["transcript", "snapshot", "directory"] as const) {
           assertUsage(f, image);
           expect(viewImage(f)).toEqual(store.viewV3(image));
         }
-      }
-    },
-    timeout,
-  );
+      },
+      timeout,
+    );
 }
 
 test(
