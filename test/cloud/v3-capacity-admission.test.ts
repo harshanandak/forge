@@ -1925,7 +1925,6 @@ function directoryFill(target: number) {
   const events: { key: string; revision: number; value: number }[] = [];
   let left = target - 2;
   for (let index = 1000; left >= 186; index++) {
-    if (index === 9999) continue;
     const key = "r" + index;
     const contribution = directory(
       ["record", key, "0", 1],
@@ -1968,8 +1967,12 @@ for (const dimension of ["transcript", "snapshot", "directory"] as const) {
         if (dimension === "snapshot") cycles(f, warm);
         let base = warm;
         if (dimension === "directory") {
+          const boundaryKey = "r99999";
+          const margin =
+            directory(["record", boundaryKey, "0", 1], store.DIRECTORY_PAGES) +
+            1;
           const frames = directoryFill(
-            cap.directory - ordinary.directory - 187,
+            cap.directory - ordinary.directory - margin,
           );
           const batches = [2, 3, 5, 11, 16];
           for (let index = 0, step = 0; index < frames.length; step++) {
@@ -1988,7 +1991,7 @@ for (const dimension of ["transcript", "snapshot", "directory"] as const) {
             ? paddedNote(available + boundary - 1, image.head + 1)
             : dimension === "snapshot"
               ? record("x".repeat(available + boundary - bytes("")))
-              : record(0, "r9999", 10 ** (boundary + 1));
+              : record(0, "r99999", 10 ** (boundary + 1));
         assertBoundary(advance(state, candidate), dimension, 0 - boundary);
         if (boundary > 0) refuseFrames(f, image, [candidate]);
         else {
