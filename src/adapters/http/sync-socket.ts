@@ -53,12 +53,15 @@ const defaultCreateSocket: NodeSyncSocketCreate = (url, bearer) => {
 export function probeSyncRefusal(
   input: SyncSocketProbeInput,
   timeoutMs = 2000,
+  probeRequest: typeof request = request,
 ): Promise<SyncSocketRefusal | undefined> {
   return new Promise((resolve) => {
     let settled = false;
+    let deadline: ReturnType<typeof setTimeout> | undefined;
     const finish = (value: SyncSocketRefusal | undefined) => {
       if (settled) return;
       settled = true;
+      if (deadline !== undefined) clearTimeout(deadline);
       resolve(value);
     };
     let target: URL;
@@ -73,33 +76,43 @@ export function probeSyncRefusal(
       finish(undefined);
       return;
     }
-    const req = request(
-      target,
-      {
-        method: "GET",
-        agent: false,
-        signal: input.signal,
-        headers: {
-          authorization: `Bearer ${input.bearer}`,
-          connection: "upgrade",
-          upgrade: "websocket",
-          "sec-websocket-key": "AAAAAAAAAAAAAAAAAAAAAA==",
-          "sec-websocket-version": "13",
+    let req: ReturnType<typeof request> | undefined;
+    if (Number.isFinite(timeoutMs) && timeoutMs > 0)
+      deadline = setTimeout(() => {
+        finish(undefined);
+        req?.destroy();
+      }, timeoutMs);
+    try {
+      req = probeRequest(
+        target,
+        {
+          method: "GET",
+          agent: false,
+          signal: input.signal,
+          headers: {
+            authorization: `Bearer ${input.bearer}`,
+            connection: "upgrade",
+            upgrade: "websocket",
+            "sec-websocket-key": "AAAAAAAAAAAAAAAAAAAAAA==",
+            "sec-websocket-version": "13",
+          },
         },
-      },
-      (res) => {
-        const status = res.statusCode ?? 0;
-        res.resume();
-        finish({ status });
-      },
-    );
-    req.on("upgrade", (_response, socket) => {
-      socket.destroy();
+        (res) => {
+          const status = res.statusCode ?? 0;
+          finish({ status });
+          res.destroy();
+        },
+      );
+    } catch {
       finish(undefined);
+      return;
+    }
+    req.on("upgrade", (_response, socket) => {
+      finish(undefined);
+      socket.destroy();
     });
     req.on("error", () => finish(undefined));
-    if (Number.isFinite(timeoutMs) && timeoutMs > 0)
-      req.setTimeout(timeoutMs, () => req.destroy());
+    req.on("close", () => finish(undefined));
     req.end();
   });
 }
@@ -148,23 +161,27 @@ export function createNodeSyncSocketFactory(
         }
         const controller = new AbortController();
         probeController = controller;
-        void probe({
-          url: input.url,
-          bearer: input.bearer,
-          signal: controller.signal,
-        }).then(
-          (refusal) => {
-            probeController = undefined;
-            notify({
-              ...close,
-              ...(refusal === undefined ? {} : { refusal }),
-            });
-          },
-          () => {
-            probeController = undefined;
-            notify(close);
-          },
-        );
+        void Promise.resolve()
+          .then(() =>
+            probe({
+              url: input.url,
+              bearer: input.bearer,
+              signal: controller.signal,
+            }),
+          )
+          .then(
+            (refusal) => {
+              probeController = undefined;
+              notify({
+                ...close,
+                ...(refusal === undefined ? {} : { refusal }),
+              });
+            },
+            () => {
+              probeController = undefined;
+              notify(close);
+            },
+          );
       });
       return {
         get readyState() {

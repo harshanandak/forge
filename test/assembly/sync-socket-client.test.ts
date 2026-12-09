@@ -1,4 +1,4 @@
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import {
   createSyncSocketHub,
   type SyncSocketBackoffOptions,
@@ -19,6 +19,7 @@ setDefaultTimeout(30_000);
 const ORIGIN = "https://cloud.example.test";
 const PROJECT = "forge";
 const TOKEN = `fct_${"0".repeat(16)}.${"A".repeat(43)}`;
+const DEPARTED_TOKEN = `fct_${"1".repeat(16)}.${"B".repeat(43)}`;
 
 interface FakeSocket {
   readonly input: SyncSocketOpenInput;
@@ -175,6 +176,16 @@ const flush = () =>
     setImmediate(resolve);
   });
 
+function deferred<T>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise;
+    reject = rejectPromise;
+  });
+  return { promise, resolve, reject };
+}
+
 const changed = (head = 7): SyncSocketChange => ({
   epoch: "sha256:abc",
   head,
@@ -193,7 +204,7 @@ test("agents on one machine share one socket and only the last dispose closes it
   expect(socket.input.url).toBe(`wss://cloud.example.test/p/forge/sync`);
   socket.open();
   const frame = changed();
-  socket.frame(JSON.stringify(frame));
+  socket.frame(JSON.stringify({ type: "changed", ...frame }));
   expect(first.changes).toEqual([frame]);
   expect(second.changes).toEqual([frame]);
   firstClient.dispose();
@@ -231,8 +242,35 @@ test("malformed oversized unknown and binary frames are ignored and a later vali
   socket.frame(new ArrayBuffer(4097));
   expect(agent.changes).toEqual([]);
   const frame = changed(8);
-  socket.frame(JSON.stringify(frame));
+  const wire = JSON.stringify({ type: "changed", ...frame });
+  const binary = new TextEncoder().encode(wire);
+  socket.frame(binary);
+  socket.frame(
+    binary.buffer.slice(
+      binary.byteOffset,
+      binary.byteOffset + binary.byteLength,
+    ),
+  );
+  expect(agent.changes).toEqual([]);
+  socket.frame(wire);
   expect(agent.changes).toEqual([frame]);
+});
+
+test("a clearly oversized string is rejected before UTF-8 encoding", async () => {
+  const h = harness();
+  const agent = subscription();
+  h.hub.acquire(agent.input);
+  await flush();
+  const socket = h.sockets.created[0]!;
+  socket.open();
+  const encoder = spyOn(TextEncoder.prototype, "encode");
+  try {
+    socket.frame("x".repeat(4097));
+    expect(agent.changes).toEqual([]);
+    expect(encoder.mock.calls).toEqual([]);
+  } finally {
+    encoder.mockRestore();
+  }
 });
 
 for (const [code, cause] of [
@@ -294,6 +332,23 @@ test("close 4410 reselects before reconnecting through backoff", async () => {
   h.timers.next();
   await flush();
   expect(h.sockets.created).toHaveLength(2);
+});
+
+test("a queued 4410 reselection moves off a subscriber disposed before the microtask", async () => {
+  const h = harness();
+  const departed = subscription();
+  const departedClient = h.hub.acquire(departed.input);
+  await flush();
+  const surviving = subscription();
+  h.hub.acquire(surviving.input);
+  const socket = h.sockets.created[0]!;
+  socket.open();
+  socket.emitClose({ code: 4410 });
+  departedClient.dispose();
+  await flush();
+  expect(departed.reselects()).toBe(0);
+  expect(surviving.reselects()).toBe(1);
+  expect(h.timers.pending()).toHaveLength(1);
 });
 
 test("a pre-upgrade auth refusal stops with a re-login signal and no reconnect", async () => {
@@ -369,6 +424,136 @@ test("no socket opens when the project is not v3 selected", async () => {
   expect(agent.bugs).toEqual([]);
 });
 
+test("selection is read again after the credential lookup before opening", async () => {
+  const h = harness();
+  let selected = true;
+  const agent = subscription({
+    selected: () => selected,
+    credential: () => {
+      selected = false;
+      return TOKEN;
+    },
+  });
+  h.hub.acquire(agent.input);
+  await flush();
+  expect(h.sockets.created).toEqual([]);
+  expect(h.timers.pending()).toEqual([]);
+  expect(agent.relogins).toEqual([]);
+  expect(agent.bugs).toEqual([]);
+});
+
+test("a departed primary's late deselection does not strand surviving subscribers", async () => {
+  const h = harness();
+  const selection = deferred<boolean>();
+  const departed = subscription({ selected: () => selection.promise });
+  const departedClient = h.hub.acquire(departed.input);
+  const surviving = subscription();
+  h.hub.acquire(surviving.input);
+  departedClient.dispose();
+  selection.resolve(false);
+  await flush();
+  expect(h.sockets.created).toHaveLength(1);
+  expect(surviving.relogins).toEqual([]);
+  expect(surviving.bugs).toEqual([]);
+});
+
+test("a departed primary's late missing credential does not stop surviving subscribers", async () => {
+  const h = harness();
+  const credential = deferred<string | undefined>();
+  const departed = subscription({ credential: () => credential.promise });
+  const departedClient = h.hub.acquire(departed.input);
+  await flush();
+  const surviving = subscription();
+  h.hub.acquire(surviving.input);
+  departedClient.dispose();
+  credential.resolve(undefined);
+  await flush();
+  expect(h.sockets.created).toHaveLength(1);
+  expect(surviving.relogins).toEqual([]);
+  expect(surviving.bugs).toEqual([]);
+});
+
+test("a departed primary's late credential is never used for the shared socket", async () => {
+  const h = harness();
+  const credential = deferred<string | undefined>();
+  const departed = subscription({ credential: () => credential.promise });
+  const departedClient = h.hub.acquire(departed.input);
+  await flush();
+  const surviving = subscription();
+  h.hub.acquire(surviving.input);
+  departedClient.dispose();
+  credential.resolve(DEPARTED_TOKEN);
+  await flush();
+  expect(h.sockets.created).toHaveLength(1);
+  expect(h.sockets.created[0]!.input.bearer).toBe(TOKEN);
+  expect(h.sockets.created[0]!.input.bearer).not.toBe(DEPARTED_TOKEN);
+});
+
+test("a departed primary's late seam failure does not stop surviving subscribers", async () => {
+  const h = harness();
+  const credential = deferred<string | undefined>();
+  const departed = subscription({ credential: () => credential.promise });
+  const departedClient = h.hub.acquire(departed.input);
+  await flush();
+  const surviving = subscription();
+  h.hub.acquire(surviving.input);
+  departedClient.dispose();
+  credential.reject(new Error("departed seam"));
+  await flush();
+  expect(h.sockets.created).toHaveLength(1);
+  expect(surviving.relogins).toEqual([]);
+  expect(surviving.bugs).toEqual([]);
+});
+
+test("a departed primary's late reselect failure restarts restore with the survivor", async () => {
+  const h = harness();
+  const reselection = deferred<void>();
+  const departed = subscription({ reselect: () => reselection.promise });
+  const departedClient = h.hub.acquire(departed.input);
+  await flush();
+  const surviving = subscription();
+  h.hub.acquire(surviving.input);
+  const socket = h.sockets.created[0]!;
+  socket.open();
+  socket.emitClose({ code: 4410 });
+  await flush();
+  departedClient.dispose();
+  reselection.reject(new Error("departed reselect"));
+  await flush();
+  expect(surviving.reselects()).toBe(1);
+  expect(surviving.bugs).toEqual([]);
+  expect(h.timers.pending()).toHaveLength(1);
+  h.timers.next();
+  await flush();
+  expect(h.sockets.created).toHaveLength(2);
+});
+
+test("a joining subscriber waits for a pending reconnect backoff", async () => {
+  const h = harness();
+  const first = subscription();
+  h.hub.acquire(first.input);
+  await flush();
+  h.sockets.created[0]!.emitClose({ code: 1006 });
+  expect(h.timers.pending()).toHaveLength(1);
+  const joining = subscription();
+  h.hub.acquire(joining.input);
+  await flush();
+  expect(h.sockets.created).toHaveLength(1);
+  h.timers.next();
+  await flush();
+  expect(h.sockets.created).toHaveLength(2);
+});
+
+test("the project path segment is percent-encoded", async () => {
+  const h = harness();
+  const agent = subscription({ project: "forge/team alpha" });
+  h.hub.acquire(agent.input);
+  await flush();
+  expect(h.sockets.created[0]!.input.url).toBe(
+    "wss://cloud.example.test/p/forge%2Fteam%20alpha/sync",
+  );
+});
+
 test("reconnect backoff doubles then stays capped", async () => {
   const h = harness({ initialMs: 10, maxMs: 25, jitterRatio: 0, stableMs: 30 });
   const agent = subscription();
@@ -395,6 +580,23 @@ test("a live connection that was stable starts backoff again at the initial dela
   h.sockets.created[1]!.open();
   h.advance(31);
   h.sockets.created[1]!.emitClose({ code: 1006 });
+  expect(h.timers.pending().at(-1)?.delayMs).toBe(10);
+});
+
+test("a stable connection that closes 4410 starts backoff again at the initial delay", async () => {
+  const h = harness({ initialMs: 10, maxMs: 25, jitterRatio: 0, stableMs: 30 });
+  const agent = subscription();
+  h.hub.acquire(agent.input);
+  await flush();
+  h.sockets.created[0]!.emitClose({ code: 1006 });
+  expect(h.timers.pending().at(-1)?.delayMs).toBe(10);
+  h.timers.next();
+  await flush();
+  h.sockets.created[1]!.open();
+  h.advance(31);
+  h.sockets.created[1]!.emitClose({ code: 4410 });
+  await flush();
+  expect(agent.reselects()).toBe(1);
   expect(h.timers.pending().at(-1)?.delayMs).toBe(10);
 });
 

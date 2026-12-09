@@ -96,7 +96,7 @@ const hostTimers: SyncSocketTimers = {
 };
 
 function endpoint(origin: string, project: string): string {
-  const url = new URL(`/p/${project}/sync`, origin);
+  const url = new URL(`/p/${encodeURIComponent(project)}/sync`, origin);
   url.protocol = "wss:";
   return url.toString();
 }
@@ -127,30 +127,10 @@ const object = (value: unknown): Record<string, unknown> | undefined =>
     : undefined;
 
 function frameText(data: unknown): string | undefined {
-  try {
-    if (typeof data === "string")
-      return new TextEncoder().encode(data).byteLength <= FRAME_BYTES
-        ? data
-        : undefined;
-    if (data instanceof ArrayBuffer) {
-      if (data.byteLength > FRAME_BYTES) return undefined;
-      return new TextDecoder("utf-8", { fatal: true }).decode(data);
-    }
-    if (ArrayBuffer.isView(data)) {
-      if (data.byteLength > FRAME_BYTES) return undefined;
-      const view = new Uint8Array(
-        data.buffer,
-        data.byteOffset,
-        data.byteLength,
-      );
-      const bytes = new Uint8Array(view.byteLength);
-      bytes.set(view);
-      return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-    }
-  } catch {
-    return undefined;
-  }
-  return undefined;
+  if (typeof data !== "string" || data.length > FRAME_BYTES) return undefined;
+  return new TextEncoder().encode(data).byteLength <= FRAME_BYTES
+    ? data
+    : undefined;
 }
 
 function changedFrame(data: unknown): SyncSocketChange | undefined {
@@ -220,6 +200,8 @@ export function createSyncSocketHub(
   const entries = new Map<string, Entry>();
   const primary = (entry: Entry): Subscriber | undefined =>
     [...entry.subscribers].find((subscriber) => !subscriber.disposed);
+  const subscribed = (entry: Entry, subscriber: Subscriber): boolean =>
+    entry.subscribers.has(subscriber) && !subscriber.disposed;
   const current = (entry: Entry, attempt: Attempt): boolean =>
     entry.attempt === attempt &&
     entry.terminal === undefined &&
@@ -278,18 +260,39 @@ export function createSyncSocketHub(
     const subscriber = primary(entry);
     if (subscriber === undefined || entry.terminal !== undefined) return;
     entry.restoring = true;
+    let delegated = false;
     void Promise.resolve()
-      .then(() => subscriber.input.reselect())
+      .then(() => {
+        if (entry.terminal !== undefined) return undefined;
+        if (!subscribed(entry, subscriber)) {
+          delegated = true;
+          entry.restoring = false;
+          restore(entry);
+          return undefined;
+        }
+        return subscriber.input.reselect();
+      })
       .then(
         () => {
+          if (delegated) return;
           entry.restoring = false;
-          if (entry.terminal === undefined && entry.subscribers.size > 0)
+          if (entry.terminal === undefined && entry.subscribers.size > 0) {
+            if (!subscribed(entry, subscriber)) {
+              restore(entry);
+              return;
+            }
             schedule(entry);
+          }
         },
         () => {
           entry.restoring = false;
-          if (entry.subscribers.size > 0)
+          if (entry.terminal === undefined && entry.subscribers.size > 0) {
+            if (!subscribed(entry, subscriber)) {
+              restore(entry);
+              return;
+            }
             stop(entry, { kind: "client-bug", cause: "reselect" });
+          }
         },
       );
   };
@@ -310,10 +313,10 @@ export function createSyncSocketHub(
     attempt.closed = true;
     finishAttempt(entry, attempt);
     const outcome = closeOutcome(close);
-    if (outcome === "restored") restore(entry);
-    else if (outcome === "reconnect") {
+    if (outcome === "restored" || outcome === "reconnect") {
       if (stableClose(attempt)) entry.failures = 0;
-      schedule(entry);
+      if (outcome === "restored") restore(entry);
+      else schedule(entry);
     } else stop(entry, outcome);
   };
   const emitFrame = (entry: Entry, attempt: Attempt, data: unknown) => {
@@ -334,6 +337,7 @@ export function createSyncSocketHub(
       entry.terminal !== undefined ||
       entry.restoring ||
       entry.attempt !== undefined ||
+      entry.timer !== undefined ||
       entry.subscribers.size === 0
     )
       return;
@@ -357,12 +361,33 @@ export function createSyncSocketHub(
     try {
       const selected = await subscriber.input.selected();
       if (!current(entry, attempt)) return;
+      if (!subscribed(entry, subscriber)) {
+        finishAttempt(entry, attempt);
+        connect(entry);
+        return;
+      }
       if (!selected) {
         finishAttempt(entry, attempt);
         return;
       }
       const credential = await subscriber.input.credential();
       if (!current(entry, attempt)) return;
+      if (!subscribed(entry, subscriber)) {
+        finishAttempt(entry, attempt);
+        connect(entry);
+        return;
+      }
+      const stillSelected = await subscriber.input.selected();
+      if (!current(entry, attempt)) return;
+      if (!subscribed(entry, subscriber)) {
+        finishAttempt(entry, attempt);
+        connect(entry);
+        return;
+      }
+      if (!stillSelected) {
+        finishAttempt(entry, attempt);
+        return;
+      }
       if (credential === undefined || credential === "") {
         finishAttempt(entry, attempt);
         stop(entry, { kind: "relogin", cause: "missing" });
@@ -370,10 +395,11 @@ export function createSyncSocketHub(
       }
       bearer = credential;
     } catch {
-      if (current(entry, attempt)) {
-        finishAttempt(entry, attempt);
+      if (!current(entry, attempt)) return;
+      finishAttempt(entry, attempt);
+      if (subscribed(entry, subscriber))
         stop(entry, { kind: "client-bug", cause: "seam" });
-      }
+      else connect(entry);
       return;
     }
     try {
@@ -399,12 +425,19 @@ export function createSyncSocketHub(
         closeSocket(socket);
         return;
       }
+      if (!subscribed(entry, subscriber)) {
+        closeSocket(socket);
+        finishAttempt(entry, attempt);
+        connect(entry);
+        return;
+      }
       attempt.socket = socket;
     } catch {
-      if (current(entry, attempt)) {
-        finishAttempt(entry, attempt);
+      if (!current(entry, attempt)) return;
+      finishAttempt(entry, attempt);
+      if (subscribed(entry, subscriber))
         stop(entry, { kind: "client-bug", cause: "factory" });
-      }
+      else connect(entry);
     }
   }
 
