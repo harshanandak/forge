@@ -82,30 +82,50 @@ test("measurements: one hundred warm agent reads while the hidden refresher keep
   const f = await cloudRig(
     resolve(import.meta.dirname, "../../../dist/bin/forge.js"),
   );
-  let child: ReturnType<typeof spawn> | undefined;
+  const children: {
+    process: ReturnType<typeof spawn>;
+    started: Promise<void>;
+    exited: Promise<void>;
+    spawned: boolean;
+  }[] = [];
   try {
     const env = {
       ...f.env,
       FORGE_CLOUD_REPLY_REFRESH_DISABLE: "0",
     };
     const handoff: ProcessHandoffPort = {
-      start: (executable, argv, options) =>
-        new Promise<void>((resolveStart, reject) => {
-          const spawned = spawn(executable.path, [...argv], {
-            cwd: options.cwd,
-            env: { ...options.env },
-            detached: true,
-            stdio: "ignore",
-            shell: false,
-            windowsHide: true,
-          });
-          child = spawned;
-          spawned.once("error", reject);
-          spawned.once("spawn", () => {
-            spawned.unref();
-            resolveStart();
-          });
-        }),
+      start: (executable, argv, options) => {
+        let resolveStart!: () => void;
+        let rejectStart!: (reason?: unknown) => void;
+        const started = new Promise<void>((resolve, reject) => {
+          resolveStart = resolve;
+          rejectStart = reject;
+        });
+        const child = spawn(executable.path, [...argv], {
+          cwd: options.cwd,
+          env: { ...options.env },
+          detached: true,
+          stdio: "ignore",
+          shell: false,
+          windowsHide: true,
+        });
+        const entry = {
+          process: child,
+          started,
+          exited: new Promise<void>((resolve) =>
+            child.once("exit", () => resolve()),
+          ),
+          spawned: false,
+        };
+        children.push(entry);
+        child.once("error", rejectStart);
+        child.once("spawn", () => {
+          entry.spawned = true;
+          child.unref();
+          resolveStart();
+        });
+        return started;
+      },
     };
     const node = createProcessPort().resolve("node", env);
     if (node.kind !== "resolved") throw new Error("node is unavailable");
@@ -168,7 +188,7 @@ test("measurements: one hundred warm agent reads while the hidden refresher keep
     }
     const foregroundDuringWarmReads = f.requests.length - before;
     await wait(2_200);
-    const pid = child?.pid;
+    const pid = children.at(-1)?.process.pid;
     const stats =
       pid === undefined ? { rssBytes: -1, threads: -1 } : linuxStats(pid);
     const key = {
@@ -212,7 +232,14 @@ test("measurements: one hundred warm agent reads while the hidden refresher keep
     if (stats.rssBytes >= 0)
       expect(stats.rssBytes).toBeLessThan(100 * 1024 * 1024);
   } finally {
-    child?.kill();
+    await Promise.allSettled(children.map((entry) => entry.started));
+    await Promise.all(
+      children.map(async (entry) => {
+        if (!entry.spawned) return;
+        entry.process.kill();
+        await entry.exited;
+      }),
+    );
     await f.close();
   }
 }, 60_000);
