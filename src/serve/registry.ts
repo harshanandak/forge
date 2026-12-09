@@ -1,7 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type { SqlDatabase } from "../ports/store.ts";
 import { fail } from "./errors.ts";
-import { isProjectName } from "./router.ts";
+import { isServeProjectName } from "./project-name.ts";
 
 export const sha256Hex = (value: string): string =>
   createHash("sha256").update(value, "utf8").digest("hex");
@@ -81,7 +81,7 @@ export class Registry {
 
   register(projectId: string, path: string, now: number): ProjectRecord {
     if (
-      !isProjectName(projectId) ||
+      !isServeProjectName(projectId) ||
       projectId.includes("/") ||
       projectId.includes("..")
     )

@@ -1,6 +1,9 @@
 import { expect, test } from "bun:test";
 import {
-  isProjectName,
+  isServeProjectName,
+  SERVE_PROJECT_NAME,
+} from "../../src/serve/project-name.ts";
+import {
   MAX_COMMAND_BODY,
   MAX_LEASE_BODY,
   MAX_RESTORE_BODY,
@@ -82,7 +85,8 @@ test("unknown deep routes and malformed state routes are refused", () => {
   expect(parseRoute("GET", "/elsewhere").kind).toBe("unknown");
 }, 30_000);
 
-test("project ids refuse traversal, separators, leading punctuation and uppercase", () => {
+test("serve project ids refuse traversal, separators, leading punctuation and uppercase so Proj and proj cannot share a file", () => {
+  expect(SERVE_PROJECT_NAME).toBe("[a-z0-9][a-z0-9._-]{0,63}");
   for (const bad of [
     "..",
     "a..b",
@@ -97,9 +101,9 @@ test("project ids refuse traversal, separators, leading punctuation and uppercas
     "PROJ",
     "aB",
   ])
-    expect(isProjectName(bad)).toBeFalse();
+    expect(isServeProjectName(bad)).toBeFalse();
   for (const good of ["proj", "a-1_2.x", "a9"])
-    expect(isProjectName(good)).toBeTrue();
+    expect(isServeProjectName(good)).toBeTrue();
   expect(parseRoute("POST", "/p/a..b/command").kind).toBe("unknown");
   expect(parseRoute("POST", "/p/Proj/command").kind).toBe("unknown");
   expect(parseRoute("POST", "/p/PROJ/test-v3").kind).toBe("unknown");

@@ -2,7 +2,7 @@ import { join } from "node:path";
 import type { SqlDatabase } from "../ports/store.ts";
 import { fail } from "./errors.ts";
 import type { Registry } from "./registry.ts";
-import { isProjectName } from "./router.ts";
+import { isServeProjectName } from "./project-name.ts";
 
 export type OpenProjectDatabase = (path: string) => Promise<SqlDatabase>;
 export type CloseProjectDatabase = (db: SqlDatabase) => Promise<void> | void;
@@ -37,7 +37,7 @@ export class ProjectStore {
 
   pathFor(projectId: string): string {
     if (
-      !isProjectName(projectId) ||
+      !isServeProjectName(projectId) ||
       projectId.includes("/") ||
       projectId.includes("..")
     )
@@ -54,7 +54,7 @@ export class ProjectStore {
   }
 
   async open(projectId: string): Promise<ProjectHandle> {
-    if (!isProjectName(projectId))
+    if (!isServeProjectName(projectId))
       throw fail("INPUT_INVALID", "project must be a valid project name");
     if (this.#closing) throw fail("UNAVAILABLE", "Serve is shutting down");
     const cached = this.#handles.get(projectId);

@@ -12,7 +12,7 @@ import type { Warning } from "../../generated/types.ts";
 import type { SqlDatabase, SqlRow, SqlValue } from "../../ports/store.ts";
 import { ProjectStore } from "../../serve/project-store.ts";
 import { Registry } from "../../serve/registry.ts";
-import { isProjectName } from "../../serve/router.ts";
+import { isServeProjectName } from "../../serve/project-name.ts";
 import { createServeServer } from "../../serve/server.ts";
 import { localDeviceTokenIssuer } from "../../serve/tokens.ts";
 import type { ForegroundHandler } from "../first-party.ts";
@@ -125,7 +125,7 @@ function requireInitialized(meta: OpenMeta): void {
 }
 
 function requireProjectName(project: string): string {
-  if (!isProjectName(project))
+  if (!isServeProjectName(project))
     refuse("INPUT_INVALID", "project must be a valid project name");
   return project;
 }

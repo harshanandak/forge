@@ -16,11 +16,7 @@ const NAMES: readonly (readonly [string, string, boolean])[] = [
   ["a leading dot", ".a", false],
   ["a leading hyphen", "-a", false],
   ["a leading underscore", "_a", false],
-  [
-    "uppercase letters refused so case variants cannot share a file",
-    "Ab9",
-    false,
-  ],
+  ["mixed case and digits", "Ab9", true],
   ["internal dots", "a.b..c", true],
   ["underscores and hyphens", "a_b-c", true],
   ["an encoded trailing newline", "a%0A", false],

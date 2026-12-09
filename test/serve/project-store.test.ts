@@ -229,6 +229,27 @@ test("open closes the database when sealing the project fails", async () => {
   expect(closed).toEqual([db]);
 }, 30_000);
 
+test("open and pathFor refuse uppercase project ids so Proj and proj cannot share a file", async () => {
+  const { projects } = setup((db) => db.close());
+  for (const bad of ["Proj", "PROJ", "aB"]) {
+    let openCode = "";
+    try {
+      await projects.open(bad);
+    } catch (error) {
+      openCode = error instanceof ForgeFailure ? error.error.code : "other";
+    }
+    expect(openCode).toBe("INPUT_INVALID");
+    let pathCode = "";
+    try {
+      projects.pathFor(bad);
+    } catch (error) {
+      pathCode = error instanceof ForgeFailure ? error.error.code : "other";
+    }
+    expect(pathCode).toBe("INPUT_INVALID");
+  }
+  expect(projects.pathFor("proj")).toBe("/data/proj.sqlite");
+}, 30_000);
+
 test("open rejects after closeAll has started", async () => {
   const { projects } = setup((db) => db.close());
   await projects.open("proj");

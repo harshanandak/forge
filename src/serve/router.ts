@@ -1,14 +1,7 @@
-export const PROJECT_NAME: string = "[a-z0-9][a-z0-9._-]{0,63}";
-
-const PROJECT_WHOLE: RegExp = new RegExp(`^${PROJECT_NAME}$`);
-
-export const isProjectName = (value: unknown): value is string =>
-  typeof value === "string" &&
-  PROJECT_WHOLE.exec(value)?.[0] === value &&
-  !value.includes("..");
+import { isServeProjectName, SERVE_PROJECT_NAME } from "./project-name.ts";
 
 export const PATH: RegExp = new RegExp(
-  `^/p/(${PROJECT_NAME})/([a-z]+)(?:/([a-z]+))?$`,
+  `^/p/(${SERVE_PROJECT_NAME})/([a-z]+)(?:/([a-z]+))?$`,
 );
 
 export const ADMIN_ROUTES: ReadonlySet<string> = new Set([
@@ -79,11 +72,11 @@ export function parseRoute(method: string, pathname: string): Route {
   const state = /^\/p\/[^/]+\/state(?:\/|$)/.test(pathname);
   const probe = /^\/p\/([^/]+)\/test-v3(?:\/([a-z]+))?$/.exec(pathname);
   if (probe !== null)
-    return isProjectName(probe[1])
+    return isServeProjectName(probe[1])
       ? { kind: "test-v3", project: probe[1], route: probe[2] ?? "" }
       : { kind: "unknown", state };
   const match = PATH.exec(pathname);
-  if (match === null || !isProjectName(match[1]))
+  if (match === null || !isServeProjectName(match[1]))
     return { kind: "unknown", state };
   const route = match[3] === undefined ? match[2]! : `${match[2]}/${match[3]}`;
   if (BROWSER.has(match[2]!) || LOGIN.test(route))

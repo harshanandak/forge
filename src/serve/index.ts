@@ -20,17 +20,16 @@ export {
   sha256Hex,
   type ProjectRecord,
 } from "./registry.ts";
+export { isServeProjectName, SERVE_PROJECT_NAME } from "./project-name.ts";
 export {
   ADMIN_ROUTES,
   bodyLimitFor,
-  isProjectName,
   LEASE_ROUTES,
   MAX_COMMAND_BODY,
   MAX_LEASE_BODY,
   MAX_RESTORE_BODY,
   parseRoute,
   PATH,
-  PROJECT_NAME,
   type Route,
 } from "./router.ts";
 export {
