@@ -20,6 +20,10 @@ import {
   isDeviceRoute,
   type DeviceBrowserOptions,
 } from "../../auth/device-browser.ts";
+import {
+  isPromoteCallback,
+  isPromoteRoute,
+} from "../../auth/promote-browser.ts";
 import type { ClockPort } from "../../../../src/ports/clock.ts";
 import { OAuthConfigError, readOAuthConfig } from "./config.ts";
 import {
@@ -284,6 +288,8 @@ export function createConfiguredWorker(
         hasUnsupportedCallbackState(url) ||
         isDeviceRoute(request) ||
         isDeviceCallback(request) ||
+        isPromoteRoute(request, url) ||
+        isPromoteCallback(request) ||
         commandProject(request) !== undefined ||
         isStatePath(request) ||
         (!isOAuthRoute(request) &&

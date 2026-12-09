@@ -13,6 +13,7 @@ import {
   isDeviceCallback,
   isDeviceRoute,
 } from "./auth/device-browser.ts";
+import { isPromoteCallback, isPromoteRoute } from "./auth/promote-browser.ts";
 import { commandProject, failed } from "./issue-commands.ts";
 import { isStatePath, stateRoute } from "./state-access.ts";
 import { PROJECT_NAME } from "./project-name.ts";
@@ -164,6 +165,21 @@ const legacyWorker = {
         return storageResponse(error, false, "reconcile_first", STATUS)!;
       }
     }
+    if (isPromoteRoute(request, url) || isPromoteCallback(request)) {
+      const project = env.FORGE_CLOUD_PROJECT;
+      if (typeof project !== "string" || project === "")
+        return configUnavailable(
+          "FORGE_CLOUD_PROJECT",
+          "Promotion approval configuration unavailable",
+        );
+      try {
+        return await env.PROJECTS.get(
+          env.PROJECTS.idFromName(String(project)),
+        ).fetch(request);
+      } catch (error) {
+        return storageResponse(error, false, "reconcile_first", STATUS)!;
+      }
+    }
     if (isOAuthRoute(request))
       return auth?.route(request) ?? configUnavailable("OAUTH_COMPOSITION");
     const match = PATH.exec(url.pathname);
@@ -208,7 +224,10 @@ const legacyWorker = {
       }
     }
     const lease = LEASE_ROUTES.has(routeName);
-    if ((pilot || lease) && project !== env.FORGE_CLOUD_PROJECT)
+    if (
+      (pilot || lease || routeName === "promotion") &&
+      project !== env.FORGE_CLOUD_PROJECT
+    )
       return unauthorized(request, ...NOT_ADMITTED);
     const presented = bearer(request);
     if (presented === undefined)

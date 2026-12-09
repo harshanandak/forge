@@ -127,7 +127,11 @@ function stored(db: SqlDatabase, id: string) {
   return readStored(db, id, true);
 }
 
-function authentic(db: SqlDatabase, seal: Seal, id: string) {
+export function authenticV3Token(
+  db: SqlDatabase,
+  seal: Seal,
+  id: string,
+): TokenFields | undefined {
   const found = stored(db, id);
   if (found && !verifyToken(seal, found.fields, found.mac)) throw unavailable();
   return found?.fields;
@@ -227,7 +231,7 @@ export function authorizeV3Token(
 ) {
   let token: TokenFields | undefined;
   try {
-    token = authentic(db, seal, parts.id);
+    token = authenticV3Token(db, seal, parts.id);
   } catch (error) {
     if (error instanceof ForgeFailure && error.error.code === "UNAVAILABLE")
       audit({
@@ -335,7 +339,7 @@ export function revokeV3Token(
   let left: readonly [string, string] | undefined;
   const reply = db.transaction(() => {
     const { activationDigest } = readV3Root(db, seal);
-    let token = authentic(db, seal, id);
+    let token = authenticV3Token(db, seal, id);
     if (token === undefined)
       throw fail("INPUT_INVALID", "No such device token");
     const { device, session } = token;
@@ -390,7 +394,7 @@ export function revokeV3TokensByApprover(
     const targetIds = new Set(targets.map(({ fields }) => fields.id));
     const releasing = new Map<string, TokenFields>();
     for (const { fields: found } of targets) {
-      let token = authentic(db, seal, found.id);
+      let token = authenticV3Token(db, seal, found.id);
       if (token === undefined) throw unavailable();
       const { device, session } = token;
       const sibling = rows.some(({ fields: f }) => {
