@@ -41,9 +41,9 @@ test("the per-project seal is stable across registry reopen and differs per proj
   expect(seal.length).toBeGreaterThanOrEqual(32);
 }, 30_000);
 
-test("register refuses traversal names, separators and duplicates", () => {
+test("register refuses traversal names, separators, uppercase and duplicates", () => {
   const registry = new Registry(makeDatabase());
-  for (const bad of ["..", "a..b", "a/b", "", "-x"])
+  for (const bad of ["..", "a..b", "a/b", "", "-x", "Proj", "PROJ", "aB"])
     expect(codeOf(() => registry.register(bad, "/data/x.sqlite", 1))).toBe(
       "INPUT_INVALID",
     );
@@ -86,6 +86,32 @@ test("device tokens are stored as hashes only and revoke takes effect at once", 
       localDeviceTokenIssuer.authorize(db, "seal", issued.token, 4_000),
     ),
   ).toBe("AUTH_REVOKED");
+}, 30_000);
+
+test("a wrong secret for a real token id refuses as AUTH_INVALID", async () => {
+  const db = makeDatabase();
+  const issued = await localDeviceTokenIssuer.issue(
+    db,
+    "seal",
+    { device: "laptop", session: "s1", ttlMs: 60_000 },
+    1_000,
+  );
+  const secret = issued.token.split(".")[1]!;
+  const wrongSecret = `${secret.startsWith("A") ? "B" : "A"}${secret.slice(1)}`;
+  expect(wrongSecret).not.toBe(secret);
+  expect(
+    codeOf(() =>
+      localDeviceTokenIssuer.authorize(
+        db,
+        "seal",
+        `fct_${issued.id}.${wrongSecret}`,
+        2_000,
+      ),
+    ),
+  ).toBe("AUTH_INVALID");
+  expect(
+    localDeviceTokenIssuer.authorize(db, "seal", issued.token, 2_000).device,
+  ).toBe("laptop");
 }, 30_000);
 
 test("device expiry and over-long ttl refuse with their own codes", async () => {

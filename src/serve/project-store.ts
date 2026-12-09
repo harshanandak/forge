@@ -21,6 +21,7 @@ export class ProjectStore {
   readonly #dataDir: string;
   readonly #handles = new Map<string, Promise<ProjectHandle>>();
   #closing = false;
+  #closePromise: Promise<void> | undefined;
 
   constructor(
     registry: Registry,
@@ -53,6 +54,8 @@ export class ProjectStore {
   }
 
   async open(projectId: string): Promise<ProjectHandle> {
+    if (!isProjectName(projectId))
+      throw fail("INPUT_INVALID", "project must be a valid project name");
     if (this.#closing) throw fail("UNAVAILABLE", "Serve is shutting down");
     const cached = this.#handles.get(projectId);
     if (cached !== undefined) return cached;
@@ -86,24 +89,43 @@ export class ProjectStore {
     handle.db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
   }
 
-  async closeAll(): Promise<void> {
+  closeAll(): Promise<void> {
+    this.#closePromise ??= this.#closeAll().catch((error: unknown) => {
+      this.#closePromise = undefined;
+      throw error;
+    });
+    return this.#closePromise;
+  }
+
+  async #closeAll(): Promise<void> {
     this.#closing = true;
-    const pending = [...this.#handles.values()];
-    this.#handles.clear();
-    const handles = await Promise.allSettled(pending);
+    const pending = [...this.#handles.entries()];
+    const handles = await Promise.allSettled(
+      pending.map(([, promise]) => promise),
+    );
     const errors: unknown[] = [];
-    for (const settled of handles) {
-      if (settled.status !== "fulfilled") continue;
+    for (const [index, entry] of pending.entries()) {
+      const settled = handles[index]!;
+      if (settled.status !== "fulfilled") {
+        if (this.#handles.get(entry[0]) === entry[1])
+          this.#handles.delete(entry[0]);
+        continue;
+      }
+      let failed = false;
       try {
         this.checkpoint(settled.value);
       } catch (error) {
+        failed = true;
         errors.push(error);
       }
       try {
         await this.#closeDatabase(settled.value.db);
       } catch (error) {
+        failed = true;
         errors.push(error);
       }
+      if (!failed && this.#handles.get(entry[0]) === entry[1])
+        this.#handles.delete(entry[0]);
     }
     if (errors.length === 1) throw errors[0];
     if (errors.length > 1)

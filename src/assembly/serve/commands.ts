@@ -8,9 +8,11 @@ import { ForgeFailure } from "../../contract/failure.ts";
 import { validateWithSchema } from "../../contract/schema.ts";
 import { bindContext } from "../../contract/context.ts";
 import { refuse } from "../../core/trust/index.ts";
+import type { Warning } from "../../generated/types.ts";
 import type { SqlDatabase, SqlRow, SqlValue } from "../../ports/store.ts";
 import { ProjectStore } from "../../serve/project-store.ts";
 import { Registry } from "../../serve/registry.ts";
+import { isProjectName } from "../../serve/router.ts";
 import { createServeServer } from "../../serve/server.ts";
 import { localDeviceTokenIssuer } from "../../serve/tokens.ts";
 import type { ForegroundHandler } from "../first-party.ts";
@@ -122,6 +124,24 @@ function requireInitialized(meta: OpenMeta): void {
     refuse("INPUT_INVALID", "Run forge serve init first");
 }
 
+function requireProjectName(project: string): string {
+  if (!isProjectName(project))
+    refuse("INPUT_INVALID", "project must be a valid project name");
+  return project;
+}
+
+async function closeAsWarning(
+  close: () => Promise<void> | void,
+  warnings: Warning[],
+  message: string,
+): Promise<void> {
+  try {
+    await close();
+  } catch {
+    warnings.push({ code: "UNAVAILABLE", message });
+  }
+}
+
 function stringArg(args: Record<string, unknown>, key: string): string {
   const value = args[key];
   if (typeof value !== "string" || value === "")
@@ -132,7 +152,8 @@ function stringArg(args: Record<string, unknown>, key: string): string {
 type Execute = (
   meta: OpenMeta,
   args: Record<string, unknown>,
-  signal?: AbortSignal,
+  signal: AbortSignal | undefined,
+  warnings: Warning[],
 ) => Promise<object> | object;
 
 export async function waitForServeStop(signal?: AbortSignal): Promise<void> {
@@ -167,12 +188,30 @@ const handler =
       refuse("INPUT_INVALID", "Invalid serve arguments.");
     const args = input as Record<string, unknown>;
     const meta = await openMeta(args.dataDir);
+    const warnings: Warning[] = [];
+    let result: object | undefined;
+    let failure: unknown;
+    let failed = false;
     try {
-      const result = await execute(meta, args, signal);
-      return { ok: true, op, status: "OK", result, warnings: [] };
-    } finally {
-      meta.close();
+      result = await execute(meta, args, signal, warnings);
+    } catch (error) {
+      failed = true;
+      failure = error;
     }
+    if (failed) {
+      await closeAsWarning(
+        () => meta.close(),
+        [],
+        "Could not close the Serve registry.",
+      );
+      throw failure;
+    }
+    await closeAsWarning(
+      () => meta.close(),
+      warnings,
+      "Could not close the Serve registry.",
+    );
+    return { ok: true, op, status: "OK", result: result!, warnings };
   };
 
 export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
@@ -187,7 +226,7 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
     "serve.register",
     handler((meta, args) => {
       requireInitialized(meta);
-      const project = stringArg(args, "project");
+      const project = requireProjectName(stringArg(args, "project"));
       const path = join(meta.dataDir, `${project}.sqlite`);
       const record = meta.registry.register(project, path, Date.now());
       return { project: record.projectId, path: record.path };
@@ -195,12 +234,17 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
   ],
   [
     "serve.device-mint",
-    handler(async (meta, args) => {
+    handler(async (meta, args, _signal, warnings) => {
       requireInitialized(meta);
-      const project = stringArg(args, "project");
+      const project = requireProjectName(stringArg(args, "project"));
       if (meta.registry.project(project) === undefined)
         refuse("INPUT_INVALID", "Project is not registered");
       const stores = await projectStores(meta);
+      let result:
+        | { id: string; token: string; device: string; expiresAt: number }
+        | undefined;
+      let failure: unknown;
+      let failed = false;
       try {
         const handle = await stores.open(project);
         const issued = await localDeviceTokenIssuer.issue(
@@ -215,25 +259,36 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
           },
           Date.now(),
         );
-        return {
+        result = {
           id: issued.id,
           token: issued.token,
           device: issued.device,
           expiresAt: issued.expiresAt,
         };
-      } finally {
-        await stores.closeAll();
+      } catch (error) {
+        failed = true;
+        failure = error;
       }
+      await closeAsWarning(
+        () => stores.closeAll(),
+        failed ? [] : warnings,
+        "Could not close the project database.",
+      );
+      if (failed) throw failure;
+      return result!;
     }),
   ],
   [
     "serve.device-revoke",
-    handler(async (meta, args) => {
+    handler(async (meta, args, _signal, warnings) => {
       requireInitialized(meta);
-      const project = stringArg(args, "project");
+      const project = requireProjectName(stringArg(args, "project"));
       if (meta.registry.project(project) === undefined)
         refuse("INPUT_INVALID", "Project is not registered");
       const stores = await projectStores(meta);
+      let result: { revoked: string } | undefined;
+      let failure: unknown;
+      let failed = false;
       try {
         const handle = await stores.open(project);
         const revoked = localDeviceTokenIssuer.revoke(
@@ -242,10 +297,18 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
           stringArg(args, "id"),
           Date.now(),
         );
-        return { revoked: revoked.id };
-      } finally {
-        await stores.closeAll();
+        result = { revoked: revoked.id };
+      } catch (error) {
+        failed = true;
+        failure = error;
       }
+      await closeAsWarning(
+        () => stores.closeAll(),
+        failed ? [] : warnings,
+        "Could not close the project database.",
+      );
+      if (failed) throw failure;
+      return result!;
     }),
   ],
   [

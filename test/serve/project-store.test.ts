@@ -74,6 +74,105 @@ test("closeAll aggregates failures after attempting every handle", async () => {
   ]);
 }, 30_000);
 
+test("closeAll retry closes only the handles whose first close failed", async () => {
+  const closed: TestDatabase[] = [];
+  let failProjClose = true;
+  const { opener, projects } = setup((db) => {
+    closed.push(db);
+    if (failProjClose && opener.byPath.get("/data/proj.sqlite") === db)
+      throw new Error("close failed");
+    db.close();
+  });
+  await projects.open("proj");
+  await projects.open("other");
+  const projDb = opener.byPath.get("/data/proj.sqlite")!;
+  const otherDb = opener.byPath.get("/data/other.sqlite")!;
+  let caught: unknown;
+  try {
+    await projects.closeAll();
+  } catch (error) {
+    caught = error;
+  }
+  expect((caught as Error).message).toBe("close failed");
+  expect(closed).toContain(otherDb);
+  failProjClose = false;
+  await projects.closeAll();
+  expect(closed.filter((db) => db === otherDb)).toHaveLength(1);
+  expect(closed.filter((db) => db === projDb)).toHaveLength(2);
+  expect(
+    projDb.execLog.filter((sql) => sql.includes("wal_checkpoint(TRUNCATE)")),
+  ).toHaveLength(2);
+}, 30_000);
+
+test("closeAll retry re-checkpoints a handle whose checkpoint and close failed", async () => {
+  const closed: TestDatabase[] = [];
+  let failProjClose = true;
+  const { opener, projects } = setup((db) => {
+    closed.push(db);
+    if (failProjClose && opener.byPath.get("/data/proj.sqlite") === db)
+      throw new Error("close failed");
+    db.close();
+  });
+  await projects.open("proj");
+  await projects.open("other");
+  const projDb = opener.byPath.get("/data/proj.sqlite")!;
+  const otherDb = opener.byPath.get("/data/other.sqlite")!;
+  let failCheckpoint = true;
+  const originalExec = projDb.exec.bind(projDb);
+  projDb.exec = (sql: string) => {
+    if (failCheckpoint && sql.includes("wal_checkpoint"))
+      throw new Error("checkpoint failed");
+    originalExec(sql);
+  };
+  let caught: unknown;
+  try {
+    await projects.closeAll();
+  } catch (error) {
+    caught = error;
+  }
+  expect(caught).toBeInstanceOf(AggregateError);
+  failCheckpoint = false;
+  failProjClose = false;
+  await projects.closeAll();
+  expect(closed.filter((db) => db === otherDb)).toHaveLength(1);
+  expect(closed.filter((db) => db === projDb)).toHaveLength(2);
+  expect(
+    otherDb.execLog.filter((sql) => sql.includes("wal_checkpoint(TRUNCATE)")),
+  ).toHaveLength(1);
+}, 30_000);
+
+test("a concurrent second closeAll awaits the in-flight close", async () => {
+  const closed: TestDatabase[] = [];
+  let releaseClose: (() => void) | undefined;
+  const gate = new Promise<void>((resolveGate) => {
+    releaseClose = resolveGate;
+  });
+  const { projects } = setup((db) => {
+    closed.push(db);
+    return gate.then(() => db.close());
+  });
+  await projects.open("proj");
+  await projects.open("other");
+  const first = projects.closeAll();
+  const second = projects.closeAll();
+  expect(second).toBe(first);
+  releaseClose?.();
+  await Promise.all([first, second]);
+  expect(closed).toHaveLength(2);
+}, 30_000);
+
+test("closeAll after a successful closeAll does not close handles again", async () => {
+  const closed: TestDatabase[] = [];
+  const { projects } = setup((db) => {
+    closed.push(db);
+    db.close();
+  });
+  await projects.open("proj");
+  await projects.closeAll();
+  await projects.closeAll();
+  expect(closed).toHaveLength(1);
+}, 30_000);
+
 test("open closes the database when the WAL pragma fails", async () => {
   const closed: TestDatabase[] = [];
   const registry = new Registry(makeDatabase());

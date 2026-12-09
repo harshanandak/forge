@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { ProjectStore } from "../../src/serve/project-store.ts";
+import { ADMIN_ROUTES } from "../../src/serve/router.ts";
 import { Registry } from "../../src/serve/registry.ts";
 import {
   createServeServer,
@@ -175,6 +176,42 @@ test("admin routes require the admin bearer and reject device tokens as invalid"
     const admin = await post(h.url, "/p/proj/status", { token: h.adminToken });
     expect(admin.status).toBe(200);
     expect(h.calls[0]?.auth.kind).toBe("admin");
+  } finally {
+    await h.close();
+  }
+}, 30_000);
+
+test("every admin route rejects a device bearer as AUTH_INVALID", async () => {
+  const h = await harness();
+  try {
+    for (const route of ADMIN_ROUTES) {
+      const response = await post(h.url, `/p/proj/${route}`, {
+        token: h.deviceToken,
+      });
+      expect(response.status).toBe(401);
+      expect(
+        ((await response.json()) as { error: { code: string } }).error.code,
+      ).toBe("AUTH_INVALID");
+    }
+    expect(h.calls).toHaveLength(0);
+  } finally {
+    await h.close();
+  }
+}, 30_000);
+
+test("a wrong secret for a real device token id refuses as AUTH_INVALID", async () => {
+  const h = await harness();
+  try {
+    const [id, secret] = h.deviceToken.split(".") as [string, string];
+    const wrongSecret = `${secret.startsWith("A") ? "B" : "A"}${secret.slice(1)}`;
+    const response = await post(h.url, "/p/proj/command", {
+      token: `${id}.${wrongSecret}`,
+    });
+    expect(response.status).toBe(401);
+    expect(
+      ((await response.json()) as { error: { code: string } }).error.code,
+    ).toBe("AUTH_INVALID");
+    expect(h.calls).toHaveLength(0);
   } finally {
     await h.close();
   }

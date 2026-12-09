@@ -14,25 +14,27 @@ test("healthz is a bodyless GET route and other methods are unknown", () => {
 
 test("command, lease, restore and state routes carry their body bounds", () => {
   const command = parseRoute("POST", "/p/proj/command");
-  expect(command.kind).toBe("project");
-  if (command.kind === "project") {
-    expect(command.maxBody).toBe(MAX_COMMAND_BODY);
-    expect(command.admin).toBeFalse();
-    expect(command.state).toBeFalse();
-  }
+  if (command.kind !== "project") throw new Error("command route is missing");
+  expect(command.maxBody).toBe(MAX_COMMAND_BODY);
+  expect(command.admin).toBeFalse();
+  expect(command.state).toBeFalse();
   const claim = parseRoute("POST", "/p/proj/claim");
-  if (claim.kind === "project") expect(claim.maxBody).toBe(MAX_LEASE_BODY);
+  if (claim.kind !== "project") throw new Error("claim route is missing");
+  expect(claim.maxBody).toBe(MAX_LEASE_BODY);
+  expect(claim.route).toBe("claim");
+  expect(claim.admin).toBeFalse();
+  expect(claim.state).toBeFalse();
   const restore = parseRoute("POST", "/p/proj/restore");
-  if (restore.kind === "project") {
-    expect(restore.maxBody).toBe(MAX_RESTORE_BODY);
-    expect(restore.bodyCode).toBe("RESTORE_TOO_LARGE");
-    expect(restore.admin).toBeTrue();
-  }
+  if (restore.kind !== "project") throw new Error("restore route is missing");
+  expect(restore.maxBody).toBe(MAX_RESTORE_BODY);
+  expect(restore.bodyCode).toBe("RESTORE_TOO_LARGE");
+  expect(restore.admin).toBeTrue();
+  expect(restore.route).toBe("restore");
   const state = parseRoute("POST", "/p/proj/state/commit");
-  if (state.kind === "project") {
-    expect(state.state).toBeTrue();
-    expect(state.maxBody).toBe(MAX_COMMAND_BODY);
-  }
+  if (state.kind !== "project") throw new Error("state route is missing");
+  expect(state.state).toBeTrue();
+  expect(state.maxBody).toBe(MAX_COMMAND_BODY);
+  expect(state.route).toBe("state/commit");
 }, 30_000);
 
 test("admin routes and nested admin subroutes are admin-only shapes", () => {
@@ -42,8 +44,8 @@ test("admin routes and nested admin subroutes are admin-only shapes", () => {
     "/p/proj/invites/revoke",
   ]) {
     const route = parseRoute("POST", path);
-    expect(route.kind).toBe("project");
-    if (route.kind === "project") expect(route.admin).toBeTrue();
+    if (route.kind !== "project") throw new Error(`route is missing: ${path}`);
+    expect(route.admin).toBeTrue();
   }
 }, 30_000);
 
@@ -80,10 +82,25 @@ test("unknown deep routes and malformed state routes are refused", () => {
   expect(parseRoute("GET", "/elsewhere").kind).toBe("unknown");
 }, 30_000);
 
-test("project ids refuse traversal, separators and leading punctuation", () => {
-  for (const bad of ["..", "a..b", "a/b", "", "-lead", ".lead", "a b", "a%2fb"])
+test("project ids refuse traversal, separators, leading punctuation and uppercase", () => {
+  for (const bad of [
+    "..",
+    "a..b",
+    "a/b",
+    "",
+    "-lead",
+    ".lead",
+    "a b",
+    "a%2fb",
+    "A9",
+    "Proj",
+    "PROJ",
+    "aB",
+  ])
     expect(isProjectName(bad)).toBeFalse();
-  for (const good of ["proj", "a-1_2.x", "A9"])
+  for (const good of ["proj", "a-1_2.x", "a9"])
     expect(isProjectName(good)).toBeTrue();
   expect(parseRoute("POST", "/p/a..b/command").kind).toBe("unknown");
+  expect(parseRoute("POST", "/p/Proj/command").kind).toBe("unknown");
+  expect(parseRoute("POST", "/p/PROJ/test-v3").kind).toBe("unknown");
 }, 30_000);
