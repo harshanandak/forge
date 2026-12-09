@@ -2868,7 +2868,7 @@ test(
   timeout,
 );
 
-function portableArtifact(frames: readonly store.Frame[]) {
+function portableArtifact(frames: readonly store.Frame[], minimumBuckets = 1) {
   const items = new Map<string, Item>();
   const members = frames.map((frame, index) => {
     applyFrame(items, frame);
@@ -2879,7 +2879,7 @@ function portableArtifact(frames: readonly store.Frame[]) {
   const sorted = [...items.values()].sort(([a, k], [b, l]) =>
     a === b ? (k < l ? -1 : 1) : a < b ? -1 : 1,
   );
-  let buckets = 1;
+  let buckets = minimumBuckets;
   let projectionPages = pack(sorted, buckets);
   while (
     [...projectionPages.values()].some(
@@ -3138,7 +3138,10 @@ for (const kind of pageKinds) {
             ["control", "global", "{}", undefined],
             store.DIRECTORY_PAGES,
           );
-          artifact = portableArtifact(directoryFill(wanted - control));
+          artifact = portableArtifact(
+            directoryFill(wanted - control),
+            store.DIRECTORY_PAGES,
+          );
         }
         for (const { body } of artifact.backup.pages)
           expect(Buffer.byteLength(body)).toBeLessThanOrEqual(store.PAGE_BYTES);
