@@ -386,7 +386,7 @@ test(
     const replies = await upload(target, exported, exported.pages);
     expect(replies.at(-1)).toMatchObject({
       status: 503,
-      body: { ok: false, error: { code: "UNAVAILABLE" } },
+      body: { ok: false, error: { code: "STORAGE_LIMIT_EXCEEDED" } },
     });
     expect(
       target.db

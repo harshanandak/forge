@@ -85,8 +85,10 @@ const historyFull: ForgeError = {
   retry: "never",
 };
 const TEST_TRANSCRIPT_PAGES = 3;
+const TEST_BUCKET_FILL_BYTES = 8192;
 const capacityEnv = {
   FORGE_CLOUD_V3_TRANSCRIPT_PAGES: String(TEST_TRANSCRIPT_PAGES),
+  FORGE_CLOUD_V3_BUCKET_FILL_BYTES: String(TEST_BUCKET_FILL_BYTES),
 };
 const capacityFixture = (
   env?: unknown,
@@ -94,7 +96,7 @@ const capacityFixture = (
 ) => guardFixture({ ...capacityEnv, ...(env as object | undefined) }, setup);
 const cap = {
   transcript: store.transcriptAdmissionBytes(TEST_TRANSCRIPT_PAGES),
-  snapshot: store.bucketAdmissionBytes(),
+  snapshot: store.bucketAdmissionBytes(TEST_BUCKET_FILL_BYTES),
   directory: store.DIRECTORY_BYTES,
   rows: 1024,
   raw: 1_048_576,
@@ -1688,6 +1690,7 @@ type Admits = (
   beforeReserve: Measure,
   afterReserve: Measure,
   transcriptPages?: number,
+  bucketFillBytes?: number,
 ) => boolean;
 
 test(
@@ -1703,6 +1706,7 @@ test(
         beforeReserve,
         afterReserve,
         TEST_TRANSCRIPT_PAGES,
+        TEST_BUCKET_FILL_BYTES,
       );
     expect(ordinary).toEqual({
       transcript: 13_313,
