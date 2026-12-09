@@ -161,6 +161,7 @@ import {
 
 import { stateMigrations } from "../../src/core/state/migrations.ts";
 import { requestV3Approval } from "./v3-approvals.ts";
+import { promoteV3 } from "./v3-promote.ts";
 import {
   isPromoteCallback,
   isPromoteRoute,
@@ -180,7 +181,7 @@ import {
   hasV3Restore,
   restoreV3Page,
 } from "./v3-restore.ts";
-import { type Seal, sealOf } from "./v3-seal.ts";
+import { type Seal, approvalIdPattern, sealOf } from "./v3-seal.ts";
 import { parseV3Projects } from "./v3-selector.ts";
 import {
   appendV3Frames,
@@ -1320,6 +1321,14 @@ export class Project {
         return Response.json({ ok: true, value });
       }
       if (
+        this.#testV3 &&
+        request.method === "POST" &&
+        /^\/p\/[^/]+\/promote$/.test(url.pathname) &&
+        !url.search &&
+        this.#hasV3Root()
+      )
+        return await this.#promote(request, url.pathname.split("/")[2]!);
+      if (
         this.#selection.selected &&
         request.method === "POST" &&
         /^\/p\/[^/]+\/promotion$/.test(url.pathname) &&
@@ -1981,11 +1990,7 @@ export class Project {
     this.#presence.touch(token.device, token.session, now);
     if (Object.keys(object(body)).length)
       throw fail("INPUT_INVALID", "Expected an empty approval request body");
-    const policyIdentity = digestValue([
-      this.#env.CLERK_ISSUER,
-      this.#env.FORGE_OWNER_SUBJECT,
-      this.#env.CLERK_CLIENT_ID,
-    ]);
+    const policyIdentity = this.#ownerPolicyIdentity();
     const value = requestV3Approval(
       db,
       seal,
@@ -1995,6 +2000,59 @@ export class Project {
       now,
       () => this.#image(db, seal),
     );
+    await this.#armV3Retention();
+    return Response.json({ ok: true, value });
+  }
+
+  #ownerPolicyIdentity(): string {
+    return digestValue([
+      this.#env.CLERK_ISSUER,
+      this.#env.FORGE_OWNER_SUBJECT,
+      this.#env.CLERK_CLIENT_ID,
+    ]);
+  }
+
+  async #promote(request: Request, project: string): Promise<Response> {
+    if (
+      project !== this.#env.FORGE_CLOUD_PROJECT ||
+      request.headers.has("X-Forge-Owner") ||
+      request.headers.has("X-Forge-Owner-Expires")
+    )
+      throw fail(
+        "AUTH_FORBIDDEN",
+        "Promotion is for the admitted project and a device token",
+      );
+    const presented = bearer(request);
+    if (presented === undefined)
+      throw fail("AUTH_REQUIRED", "A device token is required");
+    if (!wellFormed(presented))
+      throw fail("AUTH_FORBIDDEN", "Promotion needs a device token");
+    const parts = await tokenParts(presented);
+    const seal = this.#seal();
+    const db = writableStore(this.#storage);
+    authorizeV3Token(db, seal, parts, Date.now());
+    const input = object(await bounded(request, 2048));
+    if (
+      Object.keys(input).length !== 1 ||
+      typeof input.approval !== "string" ||
+      !approvalIdPattern.test(input.approval)
+    )
+      throw fail("INPUT_INVALID", "Expected { approval: <approval id> }");
+    const now = Date.now();
+    const token = authorizeV3Token(db, seal, parts, now);
+    this.#presence.touch(token.device, token.session, now);
+    const value = promoteV3({
+      db,
+      seal,
+      image: this.#image(db, seal),
+      project,
+      token,
+      policyIdentity: this.#ownerPolicyIdentity(),
+      approval: input.approval,
+      admit: Project.admitLeaseRequest,
+      now,
+    });
+    await this.#armV3WriteMaintenance();
     await this.#armV3Retention();
     return Response.json({ ok: true, value });
   }
