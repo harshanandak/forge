@@ -1,0 +1,599 @@
+import { timingSafeEqual } from "node:crypto";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  expect,
+  setDefaultTimeout,
+  setSystemTime,
+  test,
+} from "bun:test";
+import { canonicalJson, digestValue } from "../../src/core/config/pointer.ts";
+import { newestDelivery } from "../../cloud/src/v3-reads.ts";
+import { writableStore } from "../../cloud/src/store.ts";
+import { readV3Value } from "../../cloud/src/v3-store.ts";
+import {
+  guardFixture,
+  newKey,
+  portableOf,
+  portableUpload,
+  probe,
+  recovered,
+} from "./v3-project.fixture.ts";
+import { at, head, merge, tip } from "./merge-evidence.fixture.ts";
+
+if (!("timingSafeEqual" in crypto.subtle))
+  Object.defineProperty(crypto.subtle, "timingSafeEqual", {
+    value: timingSafeEqual,
+  });
+
+setDefaultTimeout(30_000);
+
+const time = Date.parse("2026-11-20T12:00:00.000Z");
+const mergePolicy = {
+  project: "a",
+  repositoryId: 42,
+  baseBranch: "main",
+  version: "1",
+  producer: {
+    repositoryId: 42,
+    appId: 15368,
+    workflowId: 99,
+    workflowPath: ".github/workflows/ci.yml",
+    workflowDigest:
+      "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+  },
+  requiredChecks: ["CI Gate"],
+};
+let privateKey = "";
+const env = {
+  FORGE_CLOUD_PROJECT: "a",
+  FORGE_CLOUD_ID_PREFIX: "forge",
+  GITHUB_REPOSITORY: "acme/forge",
+  GITHUB_REPOSITORY_ID: "42",
+  GITHUB_APP_ID: "11",
+  GITHUB_APP_INSTALLATION_ID: "22",
+  GITHUB_MERGE_POLICY: JSON.stringify(mergePolicy),
+  ADMIN_TOKEN: newKey(),
+};
+const actor = { kind: "agent", id: "fixture" } as const;
+const session = { id: "fixture" } as const;
+const held = { actor, session, leaseGeneration: 1 } as const;
+const pullUrl = "https://github.com/acme/forge/pull/490";
+
+type Fixture = ReturnType<typeof guardFixture>;
+type Answer = { status: number; text: string };
+type Token = { id: string; token: string };
+type Json = Record<string, unknown>;
+type Backend = Awaited<ReturnType<typeof open>>;
+
+beforeAll(async () => {
+  const pair = await crypto.subtle.generateKey(
+    {
+      name: "RSASSA-PKCS1-v1_5",
+      modulusLength: 2048,
+      publicExponent: new Uint8Array([1, 0, 1]),
+      hash: "SHA-256",
+    },
+    true,
+    ["sign"],
+  );
+  const bytes = new Uint8Array(
+    await crypto.subtle.exportKey("pkcs8", pair.privateKey),
+  );
+  privateKey = `-----BEGIN PRIVATE KEY-----\n${btoa(String.fromCharCode(...bytes))}\n-----END PRIVATE KEY-----`;
+});
+beforeEach(() => setSystemTime(time));
+afterEach(() => setSystemTime());
+
+const bodyOf = (answer: Answer) => JSON.parse(answer.text) as Json;
+const errorOf = (answer: Answer) =>
+  bodyOf(answer).error as { code?: string; message?: string } | undefined;
+const resultOf = (answer: Answer) => bodyOf(answer).result as Json;
+const bearer = (token: Token) => ({ authorization: `Bearer ${token.token}` });
+
+async function issue(f: Fixture): Promise<Token> {
+  const reply = await f.send("devices", {
+    device: "laptop",
+    session: "fixture",
+    ttlMs: 3_600_000,
+  });
+  expect(reply.status).toBe(200);
+  return (reply.body as { value: Token }).value;
+}
+
+async function open(kind: "v2" | "v3" = "v3") {
+  const f = guardFixture({ ...env, GITHUB_APP_PRIVATE_KEY: privateKey });
+  if (kind === "v2") f.restart(false);
+  else expect((await f.send(probe, {})).status).toBe(200);
+  const token = await issue(f);
+  const run = (body: object): Promise<Answer> =>
+    f.sendText("command", body, bearer(token));
+  const restart = () => f.restart(kind === "v3");
+  return { kind, f, token, run, restart };
+}
+
+const create = {
+  op: "issue.create",
+  requestId: "create",
+  input: { title: "Before" },
+  context: { actor },
+};
+const claim = {
+  op: "issue.claim",
+  requestId: "claim",
+  input: { id: "forge-1", ttlSeconds: 60 },
+  context: { actor, session },
+};
+const link = (requestId: string, url = pullUrl) => ({
+  op: "issue.link",
+  requestId,
+  input: { id: "forge-1", relation: "delivers", url },
+  context: held,
+});
+const close = (
+  requestId: string,
+  input: object = { id: "forge-1", pr: 490 },
+) => ({
+  op: "issue.close",
+  requestId,
+  input,
+  context: held,
+});
+const show = (requestId = "show") => ({
+  op: "issue.show",
+  requestId,
+  input: { id: "forge-1" },
+  context: { actor },
+});
+
+const commitCount = ({ db }: Fixture) =>
+  db
+    .query<{ n: number }, []>("SELECT count(*) AS n FROM cloud_v3_commits")
+    .get()!.n;
+
+type GithubState = {
+  prState: "merged" | "open" | "closed";
+  pending: boolean;
+  failingCheck: boolean;
+  headMismatch: boolean;
+  behindTarget: boolean;
+  calls: string[];
+  prReads: number;
+  onFirstPull?: () => Promise<void> | void;
+};
+
+function github(state: Partial<GithubState> = {}) {
+  const current: GithubState = {
+    prState: "merged",
+    pending: false,
+    failingCheck: false,
+    headMismatch: false,
+    behindTarget: false,
+    calls: [],
+    prReads: 0,
+    ...state,
+  };
+  const original = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    current.calls.push(url);
+    const path = new URL(url).pathname;
+    const json = (value: unknown, status = 200) =>
+      new Response(JSON.stringify(value), {
+        status,
+        headers: { "Content-Type": "application/json" },
+      });
+    if (path.endsWith("/access_tokens"))
+      return json(
+        {
+          token: "fixture-token",
+          expires_at: new Date(time + 3_600_000).toISOString(),
+          permissions: {
+            actions: "read",
+            checks: "read",
+            contents: "read",
+            metadata: "read",
+            pull_requests: "read",
+          },
+          repository_selection: "selected",
+          repositories: [{ id: 42 }],
+        },
+        201,
+      );
+    if (path.endsWith("/pulls/490")) {
+      current.prReads++;
+      if (current.prReads === 1) await current.onFirstPull?.();
+      return json({
+        number: 490,
+        node_id: "PR_example",
+        head: { sha: head },
+        base: { repo: { id: 42 }, ref: "main" },
+        state: current.prState === "open" ? "open" : "closed",
+        merged: current.prState === "merged",
+        merged_at: current.prState === "merged" ? at : null,
+        merge_commit_sha: current.prState === "merged" ? merge : null,
+      });
+    }
+    if (path.endsWith("/git/ref/heads/main"))
+      return json({
+        ref: "refs/heads/main",
+        object: {
+          type: "commit",
+          sha: current.behindTarget ? tip : merge,
+        },
+      });
+    if (path.includes("/compare/"))
+      return json(
+        current.behindTarget
+          ? {
+              base_commit: { sha: merge },
+              merge_base_commit: { sha: tip },
+              status: "behind",
+              ahead_by: 0,
+              behind_by: 1,
+            }
+          : {
+              base_commit: { sha: merge },
+              merge_base_commit: { sha: merge },
+              status: "identical",
+              ahead_by: 0,
+              behind_by: 0,
+            },
+      );
+    if (path.endsWith("/contents/.github/workflows/ci.yml"))
+      return json({
+        type: "file",
+        path: ".github/workflows/ci.yml",
+        encoding: "base64",
+        content: "YWJj",
+        size: 3,
+      });
+    const runSha = current.headMismatch ? head : merge;
+    const status = current.pending ? "in_progress" : "completed";
+    const conclusion = current.pending
+      ? null
+      : current.failingCheck
+        ? "failure"
+        : "success";
+    const completedAt = current.pending ? null : at;
+    const outcome = {
+      head_sha: runSha,
+      name: "CI Gate",
+      status,
+      conclusion,
+      completed_at: completedAt,
+    };
+    if (path.endsWith("/check-suites/401"))
+      return json({
+        id: 401,
+        head_sha: runSha,
+        repository: { id: 42 },
+        app: { id: 15368 },
+      });
+    if (path.endsWith("/check-suites/401/check-runs"))
+      return json({
+        total_count: 1,
+        check_runs: [
+          {
+            ...outcome,
+            id: 301,
+            app: { id: 15368 },
+            check_suite: { id: 401 },
+          },
+        ],
+      });
+    if (path.endsWith("/jobs"))
+      return json({
+        total_count: 1,
+        jobs: [
+          {
+            ...outcome,
+            id: 501,
+            run_id: 201,
+            run_attempt: 1,
+            check_run_url:
+              "https://api.github.com/repos/acme/forge/check-runs/301",
+          },
+        ],
+      });
+    const run = {
+      id: 201,
+      run_number: 10,
+      run_attempt: 1,
+      workflow_id: 99,
+      path: ".github/workflows/ci.yml",
+      repository: { id: 42 },
+      head_sha: runSha,
+      check_suite_id: 401,
+      status,
+      conclusion,
+    };
+    if (path.endsWith("/actions/workflows/99/runs"))
+      return json({ total_count: 1, workflow_runs: [run] });
+    if (path.endsWith("/attempts/1")) return json(run);
+    throw new Error(`Unexpected GitHub path ${path}`);
+  }) as typeof fetch;
+  return {
+    state: current,
+    restore: () => {
+      globalThis.fetch = original;
+    },
+  };
+}
+
+async function ready(kind: "v2" | "v3" = "v3", links = 1) {
+  const backend = await open(kind);
+  expect((await backend.run(create)).status).toBe(200);
+  expect((await backend.run(claim)).status).toBe(200);
+  for (const n of Array.from({ length: links }, (_, n) => n + 1))
+    expect((await backend.run(link(`link-${n}`))).status).toBe(200);
+  return backend;
+}
+
+async function expectSameRefusal(name: string, state: Partial<GithubState>) {
+  const [v2, v3] = [await ready("v2"), await ready("v3")];
+  using _v2 = v2.f.db;
+  using _v3 = v3.f.db;
+  const double = github(state);
+  try {
+    const before = commitCount(v3.f);
+    const expected = await v2.run(close(`refusal-${name}`));
+    const actual = await v3.run(close(`refusal-${name}`));
+    expect([actual.status, errorOf(actual)]).toEqual([
+      expected.status,
+      errorOf(expected),
+    ]);
+    expect(commitCount(v3.f)).toBe(before);
+  } finally {
+    double.restore();
+  }
+}
+
+for (const [name, state] of [
+  ["not-merged", { behindTarget: true }],
+  ["pending", { pending: true }],
+  ["head-mismatch", { headMismatch: true }],
+  ["bad-evidence", { failingCheck: true }],
+] as const)
+  test(`v3 PR close matches the v2 refusal for ${name}`, async () => {
+    await expectSameRefusal(name, state);
+  });
+
+test("an unrecorded pending refusal leaves no frame and the same request id observes again", async () => {
+  const backend = await ready();
+  using _db = backend.f.db;
+  const double = github({ pending: true });
+  try {
+    const before = commitCount(backend.f);
+    const call = close("pending-close");
+    const refused = await backend.run(call);
+    expect([refused.status, errorOf(refused)?.code]).toEqual([
+      503,
+      "UNAVAILABLE",
+    ]);
+    expect(commitCount(backend.f)).toBe(before);
+    double.state.pending = false;
+    const closed = await backend.run(call);
+    expect(closed.status).toBe(200);
+    expect(commitCount(backend.f)).toBe(before + 1);
+  } finally {
+    double.restore();
+  }
+});
+
+test("a merged PR closes with a deterministic receipt id, the v2 show shape and byte-identical replay", async () => {
+  const backend = await ready();
+  using _db = backend.f.db;
+  const double = github();
+  try {
+    const call = close("merged-close");
+    const first = await backend.run(call);
+    expect(first.status).toBe(200);
+    const closed = resultOf(first);
+    expect(closed).toMatchObject({ id: "forge-1", status: "closed" });
+    expect(closed.receipt).toBeString();
+    expect(closed).not.toHaveProperty("withoutReceipt");
+    const frame = JSON.parse(
+      backend.f.db
+        .query<{ body: string }, []>(
+          "SELECT body FROM cloud_v3_commits ORDER BY sequence DESC LIMIT 1",
+        )
+        .get()!.body,
+    ) as Json;
+    const outcome = frame.outcome as Json;
+    expect(closed.receipt).toBe(
+      digestValue(["forge/v3/receipt/1", "forge", "work-1", outcome.id]),
+    );
+    const db = writableStore(backend.f.storage);
+    const image = recovered(db, backend.f.seal());
+    const evidence = readV3Value(db, image, "evidence", "work-1") as Json;
+    expect(evidence.id).toBe(closed.receipt);
+    expect(evidence.origin).toBe("verified");
+    expect((evidence.candidate as Json).binding).toMatchObject({
+      issueId: "work-1",
+      linkKey: "link:work-1:1",
+      linkRevision: 1,
+      prNumber: 490,
+    });
+    const shown = await backend.run(show());
+    expect(resultOf(shown).receipt).toBe(closed.receipt);
+    const calls = double.state.calls.length;
+    const before = commitCount(backend.f);
+    expect(await backend.run(call)).toEqual(first);
+    expect(commitCount(backend.f)).toBe(before);
+    expect(double.state.calls.length).toBe(calls);
+  } finally {
+    double.restore();
+  }
+});
+
+async function raceDuringFirstPull(
+  mutate: (backend: Backend) => Promise<void> | void,
+) {
+  const backend = await ready();
+  using _db = backend.f.db;
+  const double = github({
+    onFirstPull: () => mutate(backend),
+  });
+  try {
+    const before = commitCount(backend.f);
+    const reply = await backend.run(close("raced-close"));
+    return { backend, reply, before };
+  } finally {
+    double.restore();
+  }
+}
+
+test("a delivery link replaced during evidence verification is an unrecorded conflict", async () => {
+  const { backend, reply, before } = await raceDuringFirstPull((backend) =>
+    backend.run(link("replacement", "https://github.com/acme/forge/pull/491")),
+  );
+  expect([reply.status, errorOf(reply)?.code]).toEqual([409, "INPUT_CONFLICT"]);
+  expect(commitCount(backend.f)).toBe(before + 1);
+});
+
+test("a merge policy changed during evidence verification is an unrecorded conflict", async () => {
+  const { backend, reply, before } = await raceDuringFirstPull((backend) => {
+    backend.f.env.GITHUB_MERGE_POLICY = JSON.stringify({
+      ...mergePolicy,
+      version: "2",
+    });
+  });
+  expect([reply.status, errorOf(reply)?.code]).toEqual([409, "INPUT_CONFLICT"]);
+  expect(commitCount(backend.f)).toBe(before);
+});
+
+test("a token revoked during evidence verification is refused before the commit", async () => {
+  const { backend, reply, before } = await raceDuringFirstPull((backend) =>
+    backend.f.send("revoke", { id: backend.token.id }),
+  );
+  expect([reply.status, errorOf(reply)?.code]).toEqual([401, "AUTH_REVOKED"]);
+  const shown = await backend.run(show());
+  expect(resultOf(shown).status).toBe("open");
+  expect(commitCount(backend.f)).toBeLessThanOrEqual(before + 2);
+});
+
+async function drainCheckpoint(f: Fixture) {
+  let more = true;
+  while (more) {
+    const reply = await f.send(`${probe}/checkpoint`, {});
+    expect(reply.status).toBe(200);
+    more = (reply.body as { value: { more: boolean } }).value.more;
+  }
+}
+
+async function closeForRecovery(links = 2) {
+  const backend = await ready("v3", links);
+  const double = github();
+  try {
+    const call = close("recovery-close");
+    const first = await backend.run(call);
+    expect(first.status).toBe(200);
+    return { backend, call, first };
+  } finally {
+    double.restore();
+  }
+}
+
+test("the evidence frame survives fold, checkpoint, cold restart and portable restore", async () => {
+  const { backend, call, first } = await closeForRecovery(1);
+  using _source = backend.f.db;
+  await drainCheckpoint(backend.f);
+  backend.restart();
+  expect(await backend.run(call)).toEqual(first);
+  const portable = portableOf(backend.f);
+  const target = guardFixture({ ...env, GITHUB_APP_PRIVATE_KEY: privateKey });
+  using _target = target.db;
+  const upload = portableUpload(target, portable);
+  for (const page of portable.pages.keys())
+    expect((await upload(page)).status).toBe(200);
+  target.restart();
+  const db = writableStore(target.storage);
+  const image = recovered(db, target.seal());
+  expect(readV3Value(db, image, "record", "r1")).toMatchObject({
+    revision: 2,
+    value: expect.objectContaining({
+      status: "closed",
+      receipt: resultOf(first).receipt,
+    }),
+  });
+  expect(readV3Value(db, image, "evidence", "work-1")).toMatchObject({
+    id: resultOf(first).receipt,
+    origin: "verified",
+  });
+});
+
+function tamper(f: Fixture, sequence: number, edit: (frame: Json) => void) {
+  const row = f.db
+    .query<{ body: string }, [number]>(
+      "SELECT body FROM cloud_v3_commits WHERE sequence=?",
+    )
+    .get(sequence)!;
+  const frame = JSON.parse(row.body) as Json;
+  edit(frame);
+  const body = canonicalJson(frame);
+  f.db.run("UPDATE cloud_v3_commits SET body=?, mac=? WHERE sequence=?", [
+    body,
+    f.sign(sequence, body),
+    sequence,
+  ]);
+}
+
+for (const [name, edit] of [
+  [
+    "wrong receipt id",
+    (frame: Json) => {
+      (frame.evidence as Json).id = `sha256:${"0".repeat(64)}`;
+    },
+  ],
+  [
+    "binding for another issue",
+    (frame: Json) => {
+      const evidence = frame.evidence as Json;
+      const candidate = evidence.candidate as Json;
+      candidate.binding = {
+        ...(candidate.binding as Json),
+        issueId: "work-99",
+      };
+    },
+  ],
+  [
+    "an older delivery link",
+    (frame: Json) => {
+      const evidence = frame.evidence as Json;
+      const candidate = evidence.candidate as Json;
+      candidate.binding = {
+        ...(candidate.binding as Json),
+        linkKey: "link:work-1:1",
+      };
+    },
+  ],
+] as const)
+  test(`recovery refuses a re-signed evidence close with ${name}`, async () => {
+    const { backend } = await closeForRecovery(2);
+    using _db = backend.f.db;
+    tamper(backend.f, 6, edit);
+    backend.restart();
+    const reply = await backend.f.send(probe);
+    expect([
+      reply.status,
+      (reply.body as { error?: { code?: string } }).error?.code,
+    ]).toEqual([503, "UNAVAILABLE"]);
+  });
+
+test("newestDelivery asserts a stored id and PR close resolves the caller's forge id", async () => {
+  const backend = await ready();
+  using _db = backend.f.db;
+  const db = writableStore(backend.f.storage);
+  const image = recovered(db, backend.f.seal());
+  expect(newestDelivery(image, "work-1")?.key).toBe("link:work-1:1");
+  expect(() => newestDelivery(image, "forge-1")).toThrow();
+  const double = github();
+  try {
+    const reply = await backend.run(close("stored-id-close"));
+    expect(reply.status).toBe(200);
+  } finally {
+    double.restore();
+  }
+});
