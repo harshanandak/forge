@@ -234,7 +234,7 @@ test(
       expect(exported.status).toBe(200);
       expect(exported.body).toMatchObject({
         ok: true,
-        value: { manifest: { format: "forge-cloud-portable/4" } },
+        value: { manifest: { format: "forge-cloud-portable/5" } },
       });
     } finally {
       f.db.close();

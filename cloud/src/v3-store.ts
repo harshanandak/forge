@@ -1834,7 +1834,13 @@ function admitFrames(
   };
   for (const { body, frame, writes } of prepared) {
     const { time, lease } = frame;
-    countFrame(after, canonicalJson(archive(body)), writes, readSlot);
+    const archivedFrame = canonicalJson(archive(body));
+    if (Buffer.byteLength(archivedFrame) + emptyBytes > PAGE_BYTES)
+      throw fail(
+        "STORAGE_LIMIT_EXCEEDED",
+        "This write is too large to keep in the project's history",
+      );
+    countFrame(after, archivedFrame, writes, readSlot);
     after.rows++;
     after.raw += Buffer.byteLength(body);
     let retained: LeaseBudget | undefined;

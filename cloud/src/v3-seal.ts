@@ -206,8 +206,7 @@ export function authenticateManifest(
     !format ||
     members.length > ROSTER_PAGES ||
     rows.join() !== expected.join() ||
-    members.some(({ bytes, hash }) => !isNat(bytes) || !isDigest(hash)) ||
-    digestValue(members.map(({ hash }) => hash)) !== snapshot.publicDigest
+    members.some(({ bytes, hash }) => !isNat(bytes) || !isDigest(hash))
   )
     return undefined;
   const value = Object.freeze({

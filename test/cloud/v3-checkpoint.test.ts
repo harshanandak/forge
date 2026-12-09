@@ -570,6 +570,99 @@ test(
   timeout,
 );
 
+for (const point of [
+  "before sync",
+  "after sync before publish",
+  "inside publish",
+  "after publish before warm image replacement",
+  "during collection",
+]) {
+  test(
+    `v3 checkpoint recovers after a fault ${point}`,
+    () =>
+      withFixture(async (f) => {
+        await populate(f);
+        const before = await view(f);
+        const source = active(f);
+        const log = commits(f);
+        const tables = tableNames(f);
+        const schema = pageSchema(f);
+        const published =
+          point === "after publish before warm image replacement" ||
+          point === "during collection";
+        if (
+          point === "before sync" ||
+          point === "after publish before warm image replacement"
+        ) {
+          let calls = 0;
+          Object.assign(f.storage, {
+            sync: async () => {
+              calls++;
+              if (
+                (point === "before sync" && calls === 1) ||
+                (point === "after publish before warm image replacement" &&
+                  calls === 2)
+              )
+                crash();
+            },
+          });
+        } else {
+          const executeSql = f.storage.sql.exec.bind(f.storage.sql);
+          f.storage.sql.exec = (statement, ...bindings) => {
+            if (
+              (point === "after sync before publish" &&
+                /^SELECT source, cut, cutoff/i.test(statement)) ||
+              (point === "inside publish" &&
+                /^UPDATE cloud_v3_root SET body=/i.test(statement)) ||
+              (point === "during collection" &&
+                /^DROP TABLE IF EXISTS cloud_v3_checkpoint_pages/i.test(
+                  statement,
+                ))
+            ) {
+              f.storage.sql.exec = executeSql;
+              crash();
+            }
+            return executeSql(statement, ...bindings);
+          };
+        }
+        expect(await checkpoint(f)).toMatchObject({
+          ...refused,
+          body: {
+            ok: false,
+            error: {
+              code: "UNAVAILABLE",
+              message: "Injected checkpoint fault",
+            },
+          },
+        });
+        expect(pageSchema(f)).toEqual(schema);
+        if (published) {
+          expect(commits(f)).toEqual([]);
+          await expectCut(f, 1, 5, before.image);
+        } else {
+          expect(active(f)).toEqual(source);
+          expect(commits(f)).toEqual(log);
+          await expectCut(f, 0, 0, before.image);
+        }
+        f.restart();
+        await expectCut(f, published ? 1 : 0, published ? 5 : 0, before.image);
+        if (!published) {
+          expect(await checkpoint(f)).toMatchObject({ status: 200 });
+          expect(commits(f)).toEqual([]);
+          await expectWarmAndCold(f, before.image);
+        } else {
+          expect(stagingTables(f)).toHaveLength(2);
+          expect(await checkpoint(f)).toMatchObject({ status: 200 });
+          expect(stagingTables(f)).toEqual([]);
+          await expectWarmAndCold(f, before.image);
+        }
+        expect(tableNames(f)).toEqual(tables);
+        expect(pageSchema(f)).toEqual(schema);
+      }),
+    timeout,
+  );
+}
+
 function pageBody(f: Fixture, id: string) {
   return f.db
     .query<{ body: string }, [string]>(
@@ -995,7 +1088,7 @@ const frameWriters: Record<string, typeof appendFrameBatch> = {
 
 for (const [name, write] of Object.entries(frameWriters)) {
   test(
-    `${name} refuses a frame at the raw byte cap and admits one at the history limit`,
+    `${name} refuses a frame that cannot fit an empty transcript page`,
     () =>
       withFixture((f) => {
         const db = writableStore(f.storage);
@@ -1003,10 +1096,10 @@ for (const [name, write] of Object.entries(frameWriters)) {
         const image = recovered(db, seal);
         const effects = f.observeEffects();
         expect(() =>
-          write(db, seal, image, [paddedNote(PAGE_BYTES, 1)]),
+          write(db, seal, image, [paddedNote(PAGE_BYTES - 1, 1)]),
         ).toThrow(expect.objectContaining({ error: historyFull }));
         expect(effects()).toEqual(noWrites);
-        const room = PAGE_BYTES - 13_313 - 2;
+        const room = PAGE_BYTES - 2;
         expect(write(db, seal, image, [paddedNote(room, 1)])).toEqual({
           head: 1,
         });

@@ -1,12 +1,19 @@
 import { afterEach, beforeEach, expect, setSystemTime, test } from "bun:test";
 import { canonicalJson, digestBytes } from "../../src/core/config/pointer.ts";
-import { PAGE_BYTES } from "../../cloud/src/v3-store.ts";
+import {
+  appendV3Frames,
+  PAGE_BYTES,
+  publishV3,
+  type V3Image,
+} from "../../cloud/src/v3-store.ts";
+import { writableStore } from "../../cloud/src/store.ts";
 import {
   guardFixture,
   portableOf,
   portableUpload,
   probe,
   trustedManifest,
+  recovered,
 } from "./v3-project.fixture.ts";
 
 const timeout = 30_000;
@@ -41,8 +48,24 @@ const note = (pad = "") => ({
   time: Date.now(),
   events: pad ? [{ pad }] : [],
 });
+const portablePut = (revision: number, pad: string) => ({
+  operation: "fixture.put",
+  time: Date.now(),
+  events: [{ key: "r1", revision }],
+  changes: [{ key: "r1", value: { revision, value: { pad } } }],
+});
 const append = (f: Fixture, frames: readonly unknown[]) =>
   f.send(`${probe}/commits`, { frames: [...frames] });
+const appendPortable = (f: Fixture, image: V3Image, frame: unknown) => {
+  const result = appendV3Frames(
+    writableStore(f.storage),
+    f.seal(),
+    [frame],
+    () => image,
+  );
+  publishV3(image);
+  return result;
+};
 const rows = (f: Fixture) =>
   f.db
     .query<{ sequence: number; body: string }, []>(
@@ -115,10 +138,13 @@ async function upload(
 async function largeSource(size: number, padding: number) {
   const f = guardFixture(env);
   await provision(f);
+  const image = recovered(writableStore(f.storage), f.seal());
   for (let i = 0; i < size; i++)
     expect(
-      (await append(f, [note(`${i}:` + "x".repeat(padding))])).status,
-    ).toBe(200);
+      appendPortable(f, image, portablePut(i + 1, "x".repeat(padding))),
+    ).toEqual({
+      head: i + 1,
+    });
   await drain(f);
   return f;
 }
@@ -209,7 +235,12 @@ test(
     const source = guardFixture(env);
     using _source = source.db;
     await provision(source);
-    expect((await append(source, [note("portable four")])).status).toBe(200);
+    const image = recovered(writableStore(source.storage), source.seal());
+    expect(
+      appendPortable(source, image, portablePut(1, "portable four")),
+    ).toEqual({
+      head: 1,
+    });
     await drain(source);
     const target = guardFixture(env, {
       key: source.env.V3_SEAL_KEY as string,
@@ -250,6 +281,7 @@ function resigned(
 async function expectManifestRefusal(
   source: Fixture,
   exported: Exported,
+  exercise: number,
   edit: (members: MemberList, pages: Page[]) => [MemberList, Page[]],
 ) {
   const target = guardFixture(env, {
@@ -261,7 +293,10 @@ async function expectManifestRefusal(
     structuredClone(exported.pages),
   );
   const bundle = resigned(target, exported, members, mutated).exported;
-  const reply = (await upload(target, bundle, mutated)).at(-1)!;
+  const replies = await upload(target, bundle, mutated);
+  for (const reply of replies.slice(0, exercise))
+    expect(reply).toMatchObject({ status: 200 });
+  const reply = replies[exercise]!;
   expect(reply.status).toBe(400);
   expect(reply.body).toMatchObject({
     ok: false,
@@ -275,7 +310,7 @@ test(
     const source = await largeSource(5, 180_000);
     using _source = source.db;
     const exported = await exportBackup(source);
-    await expectManifestRefusal(source, exported, (members, mutated) => {
+    await expectManifestRefusal(source, exported, 0, (members, mutated) => {
       const missing = members.findIndex(({ id }) => id === "transcript:1");
       members.splice(missing, 1);
       return [members, mutated];
@@ -290,7 +325,7 @@ test(
     const source = await largeSource(5, 180_000);
     using _source = source.db;
     const exported = await exportBackup(source);
-    await expectManifestRefusal(source, exported, (members, mutated) => {
+    await expectManifestRefusal(source, exported, 0, (members, mutated) => {
       const first = members.findIndex(({ id }) => id === "transcript:0");
       const second = members.findIndex(({ id }) => id === "transcript:1");
       [members[first], members[second]] = [members[second]!, members[first]!];
@@ -306,7 +341,7 @@ test(
     const source = await largeSource(5, 180_000);
     using _source = source.db;
     const exported = await exportBackup(source);
-    await expectManifestRefusal(source, exported, (members, mutated) => {
+    await expectManifestRefusal(source, exported, 3, (members, mutated) => {
       const member = members.find(({ id }) => id === "transcript:1")!;
       member.hash = digestBytes("other");
       return [members, mutated];
@@ -321,16 +356,21 @@ test(
     const source = await largeSource(5, 180_000);
     using _source = source.db;
     const exported = await exportBackup(source);
-    await expectManifestRefusal(source, exported, (members, mutated) => {
-      const page = mutated.find(({ id }) => id === "transcript:1")!;
-      const frames = JSON.parse(page.body) as Json[];
-      frames[0]!.sequence = Number(frames[0]!.sequence) + 1;
-      page.body = canonicalJson(frames);
-      const member = members.find(({ id }) => id === page.id)!;
-      member.bytes = Buffer.byteLength(page.body);
-      member.hash = digestBytes(page.body);
-      return [members, mutated];
-    });
+    await expectManifestRefusal(
+      source,
+      exported,
+      exported.pages.length - 1,
+      (members, mutated) => {
+        const page = mutated.find(({ id }) => id === "transcript:1")!;
+        const frames = JSON.parse(page.body) as Json[];
+        frames[0]!.sequence = Number(frames[0]!.sequence) + 1;
+        page.body = canonicalJson(frames);
+        const member = members.find(({ id }) => id === page.id)!;
+        member.bytes = Buffer.byteLength(page.body);
+        member.hash = digestBytes(page.body);
+        return [members, mutated];
+      },
+    );
   },
   timeout,
 );
@@ -354,7 +394,7 @@ test(
     });
     const reply = await f.send(`${probe}/checkpoint`, {});
     expect(calls).toBe(1);
-    expect(reply.status).toBe(503);
+    expect(reply.status).toBe(500);
     expect(active(f)).toEqual(before);
   },
   timeout,

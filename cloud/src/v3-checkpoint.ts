@@ -72,14 +72,6 @@ type Item = readonly [
   string?,
 ];
 
-function parse(text: string): unknown {
-  try {
-    return JSON.parse(text) as unknown;
-  } catch {
-    requireCheckpoint(false);
-  }
-}
-
 export function inventory(
   image: V3Image,
   pages: ReadonlyMap<string, Buffer>,
@@ -309,27 +301,34 @@ export function archivedCheck(
           [id],
         );
         requireCheckpoint(typeof row?.body === "string");
-        return row.body as string;
+        return row.body;
       };
+      const directories = root.pages.filter(({ kind }) => kind === "directory");
+      const snapshots = root.pages.filter(({ kind }) => kind === "snapshot");
       const transcriptEntries = root.pages.filter(
         ({ kind }) => kind === "transcript",
       );
       requireCheckpoint(
-        transcriptEntries.length > 0 &&
+        directories.length === 1 &&
+          directories[0]!.id === "directory:0" &&
+          snapshots.length === (root.generation === 0 ? 0 : 1) &&
+          (snapshots.length === 0 || snapshots[0]!.id === SNAPSHOT) &&
+          transcriptEntries.length > 0 &&
           root.pages.length ===
-            transcriptEntries.length + (root.generation === 0 ? 1 : 2),
+            directories.length + snapshots.length + transcriptEntries.length,
       );
-      let position = 0;
-      let boundary = current ? root.coveredHead + 1 : 0;
-      const hashes: string[] = [];
-      let firstBody: string | undefined;
-      for (const entry of transcriptEntries) {
-        const body = readPage(entry.id);
-        firstBody ??= body;
+      const verifyBody = (entry: (typeof root.pages)[number], body: string) => {
         requireCheckpoint(
           Buffer.byteLength(body) === entry.bytes &&
             digestBytes(body) === entry.hash,
         );
+      };
+      let position = 0;
+      let boundary = current ? root.coveredHead + 1 : 0;
+      const hashes: string[] = [];
+      for (const entry of transcriptEntries) {
+        const body = readPage(entry.id);
+        verifyBody(entry, body);
         const frames = transcriptPageFrames(body);
         requireCheckpoint(frames.length === entry.count);
         for (const frame of frames) {
@@ -345,9 +344,7 @@ export function archivedCheck(
       }
       requireCheckpoint(position === root.coveredHead);
       const transcriptDigest =
-        transcriptEntries.length === 1
-          ? digestBytes(firstBody!)
-          : digestValue(hashes);
+        hashes.length === 1 ? hashes[0] : digestValue(hashes);
       requireCheckpoint(transcriptDigest === root.transcriptDigest);
       const stream = function* () {
         for (const entry of transcriptEntries) yield readPage(entry.id);
@@ -358,9 +355,13 @@ export function archivedCheck(
       });
       const expected = inventory(folded, new Map());
       if (root.generation !== 0) {
+        const directoryBody = readPage("directory:0");
+        const snapshotBody = readPage(SNAPSHOT);
+        verifyBody(directories[0]!, directoryBody);
+        verifyBody(snapshots[0]!, snapshotBody);
         const projection = new Map([
-          ["directory:0", readPage("directory:0")],
-          [SNAPSHOT, readPage(SNAPSHOT)],
+          ["directory:0", directoryBody],
+          [SNAPSHOT, snapshotBody],
         ]);
         reconcile(projection, expected);
       }
@@ -376,10 +377,6 @@ export function archivedCheck(
     }
   };
   return { admit, sealed };
-}
-
-export function rootedCheck(admit: AdmitLeaseRequest) {
-  return { admit, sealed: () => {} };
 }
 
 function discardStage(db: SqlDatabase) {
@@ -463,7 +460,7 @@ async function checkpoint(
     [openEntry.id],
   );
   requireCheckpoint(typeof openRow?.body === "string");
-  const openBody = openRow.body as string;
+  const openBody = openRow.body;
   requireCheckpoint(
     Buffer.byteLength(openBody) === openEntry.bytes &&
       digestBytes(openBody) === openEntry.hash,
@@ -477,10 +474,15 @@ async function checkpoint(
       [SNAPSHOT],
     );
     requireCheckpoint(typeof snapshotRow?.body === "string");
-    previous.set(SNAPSHOT, Buffer.from(snapshotRow.body as string));
+    previous.set(SNAPSHOT, Buffer.from(snapshotRow.body));
   }
-  const verification = rootedCheck(admit);
-  const image = recoverV3(db, commitSeal, verification, { through: cut });
+  const verification = archivedCheck(db, { admit, failure: unverified });
+  const image = recoverV3(
+    db,
+    commitSeal,
+    { ...verification, pages: previous },
+    { through: cut },
+  );
   requireCheckpoint(image.head === cut);
   const expected = inventory(image, previous);
   const current =
@@ -559,6 +561,10 @@ async function checkpoint(
       staged?.source === seal && staged.cut === cut && staged.cutoff === cutoff,
     );
     const readback = storedPages(db, STAGED);
+    requireCheckpoint(
+      readback.size === packed.size &&
+        [...packed].every(([id, body]) => readback.get(id) === body),
+    );
     reconcile(readback, expected);
     const readbackTranscripts = planned.map((meta) => {
       const body = changedTranscript.has(meta.id)
@@ -578,7 +584,7 @@ async function checkpoint(
     const projectionDigest = digestProjection(expected);
     const transcriptDigest =
       planned.length === 1
-        ? digestBytes(changedTranscript.get(planned[0]!.id) ?? openBody)
+        ? planned[0]!.hash
         : digestValue(planned.map(({ hash }) => hash));
     const manifest = canonicalJson({
       ...root,
@@ -592,6 +598,14 @@ async function checkpoint(
       privateDigest: digestValue([]),
     });
     requireCheckpoint(Buffer.byteLength(manifest) <= MANIFEST_BYTES);
+    const publishedSnapshot = readback.get(SNAPSHOT);
+    requireCheckpoint(publishedSnapshot !== undefined);
+    const publishCheck = archivedCheck(db, {
+      admit,
+      failure: unverified,
+      pages: readback,
+    });
+    const publishPages = new Map([[SNAPSHOT, Buffer.from(publishedSnapshot)]]);
     const next = db.transaction(() => {
       const pinned = db.get(
         `SELECT 1 FROM ${ROOT} WHERE id=1 AND seal=? AND body=?`,
@@ -608,9 +622,12 @@ async function checkpoint(
         manifest,
         signRoot(commitSeal, manifest),
       ]);
-      const verifiedRoot = recoverV3(db, commitSeal, verification, {
-        through: cut,
-      });
+      const verifiedRoot = recoverV3(
+        db,
+        commitSeal,
+        { ...publishCheck, pages: publishPages },
+        { through: cut },
+      );
       return head === cut ? verifiedRoot : undefined;
     });
     published = true;

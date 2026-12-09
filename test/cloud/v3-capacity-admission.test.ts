@@ -85,7 +85,7 @@ const historyFull: ForgeError = {
   retry: "never",
 };
 const cap = {
-  transcript: 262_144,
+  transcript: store.TRANSCRIPT_PAGES * store.PAGE_BYTES,
   snapshot: 262_144,
   directory: 262_144,
   rows: 1024,
@@ -151,8 +151,13 @@ const add = (left: Measure, right: Measure): Measure =>
 const negate = (value: Measure): Measure =>
   Object.fromEntries(dimensions.map((key) => [key, -value[key]])) as Measure;
 const ordinary = add(add(stop, activation), remaining);
+const syntheticTranscript = new WeakMap<Fixture, number>();
 const dbOf = (f: Fixture) => writableStore(f.storage);
-const cold = (f: Fixture) => recovered(dbOf(f), f.seal());
+const cold = (f: Fixture) => {
+  const image = recovered(dbOf(f), f.seal());
+  image.usage.transcript += syntheticTranscript.get(f) ?? 0;
+  return image;
+};
 const exported = (name: string): unknown => Reflect.get(store, name) as unknown;
 const membersOf = (f: Fixture) =>
   JSON.parse(pagesOf(f).get("transcript:0")!) as unknown[];
@@ -415,9 +420,11 @@ function projection(f: Fixture, image: Image) {
       archived(JSON.parse(body) as Body),
     ),
   ];
+  const usage = recount([...items.values()], members);
   return {
     items,
     members,
+    transcriptUsage: usage.transcript + (syntheticTranscript.get(f) ?? 0),
     raw: image.tailBytes,
     rows: image.head - image.root.coveredHead,
     head: image.head,
@@ -429,18 +436,30 @@ function advance(state: Projection, frame: store.Frame): Projection {
   const row = encoded(frame, state.head + 1);
   const items = new Map(state.items);
   applyFrame(items, frame);
+  const archivedRow = archived(row);
   return {
     items,
-    members: [...state.members, archived(row)],
+    members: [...state.members, archivedRow],
+    transcriptUsage:
+      state.transcriptUsage +
+      bytes(archivedRow) +
+      Number(state.transcriptUsage !== bytes([])),
     head: row.sequence,
     rows: state.rows + 1,
     raw: state.raw + bytes(row),
   };
 }
 
-function measure({ items, members, raw, rows }: Projection): Measure {
+function measure({
+  items,
+  members,
+  transcriptUsage,
+  raw,
+  rows,
+}: Projection): Measure {
   return {
     ...recount([...items.values()], members),
+    transcript: transcriptUsage,
     raw,
     rows,
     leases: [...items.values()].filter(([collection]) => collection === "lease")
@@ -1275,14 +1294,16 @@ function fillTranscript(
   time = Date.now(),
 ) {
   const state = projection(f, image);
-  const separator = Number(image.head !== 0);
-  const frame = paddedNote(
-    room(state, time).transcript - left - separator,
-    image.head + 1,
+  const fill = room(state, time).transcript - left;
+  expect(fill).toBeGreaterThanOrEqual(0);
+  syntheticTranscript.set(f, (syntheticTranscript.get(f) ?? 0) + fill);
+  image.usage.transcript += fill;
+  assertBoundary(
+    { ...state, transcriptUsage: state.transcriptUsage + fill },
+    "transcript",
+    left,
     time,
   );
-  assertBoundary(advance(state, frame), "transcript", left, time);
-  write(f, image, [frame]);
 }
 
 const checkpoint = (f: Fixture) => f.send(probe + "/checkpoint", {});
@@ -2131,7 +2152,7 @@ test(
     refuseFrames(
       f,
       image,
-      [paddedNote(cap.transcript + 1, image.head + 1)],
+      [paddedNote(store.PAGE_BYTES + 1, image.head + 1)],
       true,
       {
         code: "STORAGE_LIMIT_EXCEEDED",

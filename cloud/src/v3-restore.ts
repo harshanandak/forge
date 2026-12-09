@@ -123,12 +123,14 @@ export const hasV3Restore = (db: SqlDatabase) =>
 
 export const hasRetainedV3Restore = (db: SqlDatabase) => {
   if (!hasV3Restore(db)) return false;
-  const rows = db.all(`SELECT id, verified FROM ${STAGE}`) as {
+  const rows = db.all(
+    `SELECT id, verified FROM ${STAGE} ORDER BY id LIMIT ${ROSTER_PAGES + 1}`,
+  ) as {
     id: string;
     verified: number;
   }[];
   const transcripts = rows
-    .filter(({ id }) => id.startsWith("transcript:"))
+    .filter(({ id }) => /^transcript:[0-9]+$/.test(id))
     .sort((a, b) => Number(a.id.split(":")[1]) - Number(b.id.split(":")[1]));
   const expected = [
     "directory:0",
@@ -142,6 +144,7 @@ export const hasRetainedV3Restore = (db: SqlDatabase) => {
   ];
   return (
     rows.length >= IDS.length &&
+    rows.length <= ROSTER_PAGES &&
     rows.length === expected.length &&
     ordered.every((row, index) => row?.id === expected[index]) &&
     ordered.every(

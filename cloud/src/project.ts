@@ -173,7 +173,7 @@ import {
   isPromoteRoute,
   promoteRoute,
 } from "./auth/promote-browser.ts";
-import { checkpointV3, rootedCheck } from "./v3-checkpoint.ts";
+import { archivedCheck, checkpointV3 } from "./v3-checkpoint.ts";
 import { commandV3, prepareCloseProof } from "./v3-commands.ts";
 import { composeGithub } from "./github-compose.ts";
 import {
@@ -212,6 +212,7 @@ import {
   readV3Value,
   recoverV3,
   ROOT,
+  ROSTER_PAGES,
   STAGED,
   type V3Image,
   unavailable,
@@ -464,22 +465,37 @@ export async function validateUpgrade(request: Request): Promise<void> {
     throw fail("INPUT_INVALID", "Upgrade body must be an empty JSON object");
 }
 
-const ordinaryCheck = (_db: SqlDatabase) =>
-  rootedCheck(Project.admitLeaseRequest);
+const ordinaryCheck = (db: SqlDatabase) =>
+  archivedCheck(db, {
+    admit: Project.admitLeaseRequest,
+    failure: unavailable,
+  });
 
 const badRestoreStatus = () =>
   fail("UNAVAILABLE", "Cloud v3 restore status is unavailable");
 
-function stagedStatus(db: SqlDatabase) {
+type StagedStatus = {
+  readonly staged: number;
+  readonly next: number;
+  readonly pin: string;
+  readonly complete: boolean;
+};
+
+function stagedStatus(db: SqlDatabase): StagedStatus | undefined {
   if (!hasV3Restore(db)) return undefined;
-  const rows = db.all("SELECT id, pin FROM cloud_v3_restore") as {
-    id: string;
-    pin: string | null;
-  }[];
+  const rows = db.all(
+    `SELECT id, pin, verified FROM cloud_v3_restore ORDER BY id LIMIT ${ROSTER_PAGES + 1}`,
+  );
   const pin = rows[0]?.pin;
+  const ordinal = (id: unknown) => {
+    if (typeof id !== "string" || !/^transcript:[0-9]+$/.test(id))
+      return undefined;
+    const value = Number(id.slice("transcript:".length));
+    return Number.isSafeInteger(value) ? value : undefined;
+  };
   const transcripts = rows
-    .filter(({ id }) => id.startsWith("transcript:"))
-    .sort((a, b) => Number(a.id.split(":")[1]) - Number(b.id.split(":")[1]));
+    .filter(({ id }) => ordinal(id) !== undefined)
+    .sort((a, b) => ordinal(a.id)! - ordinal(b.id)!);
   const expected = [
     "directory:0",
     "snapshot:0",
@@ -492,14 +508,30 @@ function stagedStatus(db: SqlDatabase) {
   ];
   if (
     rows.length === 0 ||
-    rows.length < 3 ||
+    rows.length > ROSTER_PAGES ||
+    rows.length !== expected.length ||
     ordered.some((row, index) => row?.id !== expected[index]) ||
-    rows.some((row) => row.pin !== pin && row.pin !== null) ||
+    rows.some(
+      (row) =>
+        (row.pin !== pin && row.pin !== null) ||
+        (row.verified !== 0 && row.verified !== 1),
+    ) ||
     typeof pin !== "string"
   )
     throw badRestoreStatus();
-  return { staged: rows.length, next: rows.length, pin };
+  const complete =
+    rows.length >= 3 &&
+    ordered.every(
+      (row, index) => row!.verified === Number(index === ordered.length - 1),
+    );
+  return { staged: rows.length, next: rows.length, pin, complete };
 }
+
+const publicStagedStatus = ({ staged, next, pin }: StagedStatus) => ({
+  staged,
+  next,
+  pin,
+});
 
 function v3Status(db: SqlDatabase, seal: () => Seal, image: () => V3Image) {
   if (hasV3Root(db)) {
@@ -508,15 +540,21 @@ function v3Status(db: SqlDatabase, seal: () => Seal, image: () => V3Image) {
     const activated = root.activationDigest !== undefined;
     const v3 = { coveredHead: root.coveredHead, activated };
     if (!activated && staged === undefined) return { initialized: true, v3 };
-    if (staged === undefined || !hasRetainedV3Restore(db))
+    if (staged === undefined || !staged.complete || !hasRetainedV3Restore(db))
       throw badRestoreStatus();
     const stopped = readV3GlobalControl(db, image()).stopAll !== null;
-    return { initialized: true, stopped, v3, restore: staged };
+    return {
+      initialized: true,
+      stopped,
+      v3,
+      restore: publicStagedStatus(staged),
+    };
   }
   const staged = stagedStatus(db);
+  if (staged?.complete) throw badRestoreStatus();
   return staged === undefined
     ? undefined
-    : { initialized: false, restore: staged };
+    : { initialized: false, restore: publicStagedStatus(staged) };
 }
 
 const provisionSummary = (root: V3Image["root"], image: V3Image) => ({
