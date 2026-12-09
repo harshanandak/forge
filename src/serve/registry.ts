@@ -1,0 +1,152 @@
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import type { SqlDatabase } from "../ports/store.ts";
+import { fail } from "./errors.ts";
+import { isServeProjectName } from "./project-name.ts";
+
+export const sha256Hex = (value: string): string =>
+  createHash("sha256").update(value, "utf8").digest("hex");
+
+export const hashEqual = (left: string, right: string): boolean => {
+  const a = Buffer.from(left, "utf8");
+  const b = Buffer.from(right, "utf8");
+  return a.byteLength === b.byteLength && timingSafeEqual(a, b);
+};
+
+export const randomToken = (prefix: string): string =>
+  `${prefix}${randomBytes(32).toString("base64url")}`;
+
+const isConstraintError = (error: unknown): boolean => {
+  if (!(error instanceof Error)) return false;
+  const code = (error as { code?: unknown }).code;
+  return (
+    (typeof code === "string" && code.includes("SQLITE_CONSTRAINT")) ||
+    /unique constraint|constraint failed/i.test(error.message)
+  );
+};
+
+export interface ProjectRecord {
+  readonly projectId: string;
+  readonly path: string;
+  readonly createdAt: number;
+}
+
+export class Registry {
+  readonly #db: SqlDatabase;
+
+  constructor(db: SqlDatabase) {
+    this.#db = db;
+    db.exec(
+      "CREATE TABLE IF NOT EXISTS serve_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+    );
+    db.exec(
+      "CREATE TABLE IF NOT EXISTS serve_projects (project_id TEXT PRIMARY KEY, path TEXT NOT NULL, created_at INTEGER NOT NULL)",
+    );
+    db.exec(
+      "CREATE TABLE IF NOT EXISTS serve_seals (project_id TEXT PRIMARY KEY, seal TEXT NOT NULL)",
+    );
+  }
+
+  get initialized(): boolean {
+    return (
+      this.#db.get("SELECT value FROM serve_meta WHERE key='admin_hash'")
+        ?.value !== undefined
+    );
+  }
+
+  init(adminToken?: string): string {
+    if (this.initialized)
+      throw fail("INPUT_CONFLICT", "Serve registry is already initialized");
+    const token = adminToken ?? randomToken("forge_admin_");
+    try {
+      this.#db.run(
+        "INSERT INTO serve_meta (key, value) VALUES ('admin_hash', ?)",
+        [sha256Hex(token)],
+      );
+    } catch (error) {
+      if (isConstraintError(error))
+        throw fail("INPUT_CONFLICT", "Serve registry is already initialized");
+      throw error;
+    }
+    return token;
+  }
+
+  isAdmin(presented: string | undefined): boolean {
+    if (presented === undefined) return false;
+    const stored = this.#db.get(
+      "SELECT value FROM serve_meta WHERE key='admin_hash'",
+    )?.value;
+    if (typeof stored !== "string") return false;
+    return hashEqual(sha256Hex(presented), stored);
+  }
+
+  register(projectId: string, path: string, now: number): ProjectRecord {
+    if (
+      !isServeProjectName(projectId) ||
+      projectId.includes("/") ||
+      projectId.includes("..")
+    )
+      throw fail("INPUT_INVALID", "project must be a valid project name");
+    if (path === "" || path.includes("\0"))
+      throw fail("INPUT_INVALID", "path must be a non-empty string");
+    const existing = this.project(projectId);
+    if (existing !== undefined)
+      throw fail("INPUT_CONFLICT", "Project is already registered");
+    try {
+      this.#db.transaction(() => {
+        this.#db.run(
+          "INSERT INTO serve_projects (project_id, path, created_at) VALUES (?, ?, ?)",
+          [projectId, path, now],
+        );
+        this.#db.run(
+          "INSERT INTO serve_seals (project_id, seal) VALUES (?, ?)",
+          [projectId, randomBytes(32).toString("base64url")],
+        );
+      });
+    } catch (error) {
+      if (isConstraintError(error))
+        throw fail("INPUT_CONFLICT", "Project is already registered");
+      throw error;
+    }
+    return { projectId, path, createdAt: now };
+  }
+
+  project(projectId: string): ProjectRecord | undefined {
+    const row = this.#db.get(
+      "SELECT path, created_at FROM serve_projects WHERE project_id=?",
+      [projectId],
+    );
+    return row === undefined
+      ? undefined
+      : {
+          projectId,
+          path: String(row.path),
+          createdAt: Number(row.created_at),
+        };
+  }
+
+  projects(): readonly ProjectRecord[] {
+    return this.#db
+      .all(
+        "SELECT project_id, path, created_at FROM serve_projects ORDER BY project_id",
+      )
+      .map((row) => ({
+        projectId: String(row.project_id),
+        path: String(row.path),
+        createdAt: Number(row.created_at),
+      }));
+  }
+
+  sealFor(projectId: string): string {
+    const row = this.#db.get(
+      "SELECT seal FROM serve_seals WHERE project_id=?",
+      [projectId],
+    );
+    if (row !== undefined) return String(row.seal);
+    const seal = randomBytes(32).toString("base64url");
+    this.#db.run("INSERT INTO serve_seals (project_id, seal) VALUES (?, ?)", [
+      projectId,
+      seal,
+    ]);
+    return seal;
+  }
+}

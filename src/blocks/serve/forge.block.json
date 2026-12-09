@@ -1,0 +1,72 @@
+{
+  "schemaVersion": "forge.block/1",
+  "id": "forge/serve",
+  "version": "0.1.0",
+  "authorAbi": "forge.author/v2",
+  "profile": "trusted-action/v2",
+  "entry": "entry.cjs",
+  "requires": [],
+  "operations": {
+    "serve.init": {
+      "cli": "serve.init",
+      "input": "schemas/init-input.json",
+      "output": "schemas/init-output.json",
+      "context": "stateless",
+      "foregroundOnly": true,
+      "timeoutMs": 60000,
+      "effects": ["files:write"],
+      "idempotent": false,
+      "callers": ["human"],
+      "stability": "experimental"
+    },
+    "serve.register": {
+      "cli": "serve.register",
+      "input": "schemas/register-input.json",
+      "output": "schemas/register-output.json",
+      "context": "stateless",
+      "foregroundOnly": true,
+      "timeoutMs": 60000,
+      "effects": ["files:write"],
+      "idempotent": false,
+      "callers": ["human"],
+      "stability": "experimental"
+    },
+    "serve.device-mint": {
+      "cli": "serve.device.mint",
+      "input": "schemas/device-mint-input.json",
+      "output": "schemas/device-mint-output.json",
+      "context": "stateless",
+      "foregroundOnly": true,
+      "timeoutMs": 60000,
+      "effects": ["files:write"],
+      "idempotent": false,
+      "callers": ["human"],
+      "stability": "experimental"
+    },
+    "serve.device-revoke": {
+      "cli": "serve.device.revoke",
+      "input": "schemas/device-revoke-input.json",
+      "output": "schemas/device-revoke-output.json",
+      "context": "stateless",
+      "foregroundOnly": true,
+      "timeoutMs": 60000,
+      "effects": ["files:write"],
+      "idempotent": true,
+      "callers": ["human"],
+      "stability": "experimental"
+    },
+    "serve.start": {
+      "cli": "serve.start",
+      "input": "schemas/start-input.json",
+      "output": "schemas/start-output.json",
+      "context": "stateless",
+      "foregroundOnly": true,
+      "timeoutMs": 3700000,
+      "effects": ["external:network", "files:write"],
+      "idempotent": false,
+      "callers": ["human"],
+      "stability": "experimental"
+    }
+  },
+  "docs": "docs.json"
+}

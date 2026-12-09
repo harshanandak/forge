@@ -24,6 +24,14 @@ test("the guard rejects retired names in content", () => {
   }
 }, 30_000);
 
+test("the guard allows the self-hosted forge serve command", () => {
+  expect(
+    findRetiredNames([
+      { path: "docs/serve.md", text: "Run forge serve init first" },
+    ]),
+  ).toEqual([]);
+}, 30_000);
+
 test("the guard rejects retired paths and shapes", () => {
   const paths = [
     "lefthook.yml",

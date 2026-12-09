@@ -1,0 +1,266 @@
+import { join } from "node:path";
+import { expect, test } from "bun:test";
+import { ForgeFailure } from "../../src/contract/failure.ts";
+import { ProjectStore } from "../../src/serve/project-store.ts";
+import { Registry } from "../../src/serve/registry.ts";
+import { makeDatabase, makeOpener, type TestDatabase } from "./support.ts";
+
+const setup = (closeDb?: (db: TestDatabase) => Promise<void> | void) => {
+  const registry = new Registry(makeDatabase());
+  registry.init();
+  registry.register("proj", "/data/proj.sqlite", 1);
+  registry.register("other", "/data/other.sqlite", 1);
+  const opener = makeOpener();
+  const projects = new ProjectStore(registry, "/data", opener.open, (db) =>
+    closeDb?.(db as TestDatabase),
+  );
+  return { registry, opener, projects };
+};
+
+test("closeAll checkpoints and closes every handle when one checkpoint fails", async () => {
+  const closed: TestDatabase[] = [];
+  const { opener, projects } = setup((db) => {
+    closed.push(db);
+    db.close();
+  });
+  await projects.open("proj");
+  await projects.open("other");
+  const projDb = opener.byPath.get("/data/proj.sqlite")!;
+  const otherDb = opener.byPath.get("/data/other.sqlite")!;
+  const originalExec = projDb.exec.bind(projDb);
+  projDb.exec = (sql: string) => {
+    if (sql.includes("wal_checkpoint")) throw new Error("checkpoint failed");
+    originalExec(sql);
+  };
+  let caught: unknown;
+  try {
+    await projects.closeAll();
+  } catch (error) {
+    caught = error;
+  }
+  expect(caught).toBeInstanceOf(Error);
+  expect((caught as Error).message).toBe("checkpoint failed");
+  expect(closed).toContain(projDb);
+  expect(closed).toContain(otherDb);
+  expect(
+    otherDb.execLog.some((sql) => sql.includes("wal_checkpoint(TRUNCATE)")),
+  ).toBeTrue();
+}, 30_000);
+
+test("closeAll aggregates failures after attempting every handle", async () => {
+  const checkpointError = new Error("checkpoint failed");
+  const closeError = new Error("close failed");
+  const { opener, projects } = setup((db) => {
+    if (opener.byPath.get("/data/other.sqlite") === db) throw closeError;
+    db.close();
+  });
+  await projects.open("proj");
+  await projects.open("other");
+  const projDb = opener.byPath.get("/data/proj.sqlite")!;
+  const originalExec = projDb.exec.bind(projDb);
+  projDb.exec = (sql: string) => {
+    if (sql.includes("wal_checkpoint")) throw checkpointError;
+    originalExec(sql);
+  };
+  let caught: unknown;
+  try {
+    await projects.closeAll();
+  } catch (error) {
+    caught = error;
+  }
+  expect(caught).toBeInstanceOf(AggregateError);
+  expect((caught as AggregateError).errors).toEqual([
+    checkpointError,
+    closeError,
+  ]);
+}, 30_000);
+
+test("closeAll retry closes only the handles whose first close failed", async () => {
+  const closed: TestDatabase[] = [];
+  let failProjClose = true;
+  const { opener, projects } = setup((db) => {
+    closed.push(db);
+    if (failProjClose && opener.byPath.get("/data/proj.sqlite") === db)
+      throw new Error("close failed");
+    db.close();
+  });
+  await projects.open("proj");
+  await projects.open("other");
+  const projDb = opener.byPath.get("/data/proj.sqlite")!;
+  const otherDb = opener.byPath.get("/data/other.sqlite")!;
+  let caught: unknown;
+  try {
+    await projects.closeAll();
+  } catch (error) {
+    caught = error;
+  }
+  expect((caught as Error).message).toBe("close failed");
+  expect(closed).toContain(otherDb);
+  failProjClose = false;
+  await projects.closeAll();
+  expect(closed.filter((db) => db === otherDb)).toHaveLength(1);
+  expect(closed.filter((db) => db === projDb)).toHaveLength(2);
+  expect(
+    projDb.execLog.filter((sql) => sql.includes("wal_checkpoint(TRUNCATE)")),
+  ).toHaveLength(2);
+}, 30_000);
+
+test("closeAll retry re-checkpoints a handle whose checkpoint and close failed", async () => {
+  const closed: TestDatabase[] = [];
+  let failProjClose = true;
+  const { opener, projects } = setup((db) => {
+    closed.push(db);
+    if (failProjClose && opener.byPath.get("/data/proj.sqlite") === db)
+      throw new Error("close failed");
+    db.close();
+  });
+  await projects.open("proj");
+  await projects.open("other");
+  const projDb = opener.byPath.get("/data/proj.sqlite")!;
+  const otherDb = opener.byPath.get("/data/other.sqlite")!;
+  let failCheckpoint = true;
+  const originalExec = projDb.exec.bind(projDb);
+  projDb.exec = (sql: string) => {
+    if (failCheckpoint && sql.includes("wal_checkpoint"))
+      throw new Error("checkpoint failed");
+    originalExec(sql);
+  };
+  let caught: unknown;
+  try {
+    await projects.closeAll();
+  } catch (error) {
+    caught = error;
+  }
+  expect(caught).toBeInstanceOf(AggregateError);
+  failCheckpoint = false;
+  failProjClose = false;
+  await projects.closeAll();
+  expect(closed.filter((db) => db === otherDb)).toHaveLength(1);
+  expect(closed.filter((db) => db === projDb)).toHaveLength(2);
+  expect(
+    otherDb.execLog.filter((sql) => sql.includes("wal_checkpoint(TRUNCATE)")),
+  ).toHaveLength(1);
+}, 30_000);
+
+test("a concurrent second closeAll awaits the in-flight close", async () => {
+  const closed: TestDatabase[] = [];
+  let releaseClose: (() => void) | undefined;
+  const gate = new Promise<void>((resolveGate) => {
+    releaseClose = resolveGate;
+  });
+  const { projects } = setup((db) => {
+    closed.push(db);
+    return gate.then(() => db.close());
+  });
+  await projects.open("proj");
+  await projects.open("other");
+  const first = projects.closeAll();
+  const second = projects.closeAll();
+  expect(second).toBe(first);
+  releaseClose?.();
+  await Promise.all([first, second]);
+  expect(closed).toHaveLength(2);
+}, 30_000);
+
+test("closeAll after a successful closeAll does not close handles again", async () => {
+  const closed: TestDatabase[] = [];
+  const { projects } = setup((db) => {
+    closed.push(db);
+    db.close();
+  });
+  await projects.open("proj");
+  await projects.closeAll();
+  await projects.closeAll();
+  expect(closed).toHaveLength(1);
+}, 30_000);
+
+test("open closes the database when the WAL pragma fails", async () => {
+  const closed: TestDatabase[] = [];
+  const registry = new Registry(makeDatabase());
+  registry.init();
+  registry.register("proj", "/data/proj.sqlite", 1);
+  const db = makeDatabase();
+  const originalExec = db.exec.bind(db);
+  db.exec = (sql: string) => {
+    if (sql.includes("journal_mode=WAL")) throw new Error("wal failed");
+    originalExec(sql);
+  };
+  const projects = new ProjectStore(
+    registry,
+    "/data",
+    () => Promise.resolve(db),
+    (candidate) => {
+      closed.push(candidate as TestDatabase);
+    },
+  );
+  let caught: unknown;
+  try {
+    await projects.open("proj");
+  } catch (error) {
+    caught = error;
+  }
+  expect((caught as Error).message).toBe("wal failed");
+  expect(closed).toEqual([db]);
+}, 30_000);
+
+test("open closes the database when sealing the project fails", async () => {
+  const closed: TestDatabase[] = [];
+  const registry = new Registry(makeDatabase());
+  registry.init();
+  registry.register("proj", "/data/proj.sqlite", 1);
+  registry.sealFor = () => {
+    throw new Error("seal failed");
+  };
+  const db = makeDatabase();
+  const projects = new ProjectStore(
+    registry,
+    "/data",
+    () => Promise.resolve(db),
+    (candidate) => {
+      closed.push(candidate as TestDatabase);
+    },
+  );
+  let caught: unknown;
+  try {
+    await projects.open("proj");
+  } catch (error) {
+    caught = error;
+  }
+  expect((caught as Error).message).toBe("seal failed");
+  expect(closed).toEqual([db]);
+}, 30_000);
+
+test("open and pathFor refuse uppercase project ids so Proj and proj cannot share a file", async () => {
+  const { projects } = setup((db) => db.close());
+  for (const bad of ["Proj", "PROJ", "aB"]) {
+    let openCode = "";
+    try {
+      await projects.open(bad);
+    } catch (error) {
+      openCode = error instanceof ForgeFailure ? error.error.code : "other";
+    }
+    expect(openCode).toBe("INPUT_INVALID");
+    let pathCode = "";
+    try {
+      projects.pathFor(bad);
+    } catch (error) {
+      pathCode = error instanceof ForgeFailure ? error.error.code : "other";
+    }
+    expect(pathCode).toBe("INPUT_INVALID");
+  }
+  expect(projects.pathFor("proj")).toBe(join("/data", "proj.sqlite"));
+}, 30_000);
+
+test("open rejects after closeAll has started", async () => {
+  const { projects } = setup((db) => db.close());
+  await projects.open("proj");
+  await projects.closeAll();
+  let caught: unknown;
+  try {
+    await projects.open("other");
+  } catch (error) {
+    caught = error;
+  }
+  expect(caught).toBeInstanceOf(ForgeFailure);
+  expect((caught as ForgeFailure).error.code).toBe("UNAVAILABLE");
+}, 30_000);

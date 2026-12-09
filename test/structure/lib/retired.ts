@@ -41,7 +41,7 @@ export const RETIRED_CONTENT: readonly Pattern[] = [
   p("cockpit", /\bcockpit\b/i),
   p(
     "retired command",
-    /\bforge (?:serve|inbox|insights|recommend|sync|team|upgrade|init|orient|prime|status|patch|issues|adapter|dev)\b/i,
+    /\bforge (?:inbox|insights|recommend|sync|team|upgrade|init|orient|prime|status|patch|issues|adapter|dev)\b/i,
   ),
   p("forge release check", /\bforge release check\b/i),
   p("forge skill eval", /\bforge skill (?:eval|scores|coverage)\b/i),

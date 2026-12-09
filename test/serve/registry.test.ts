@@ -1,0 +1,189 @@
+import { expect, test } from "bun:test";
+import { ForgeFailure } from "../../src/contract/failure.ts";
+import { Registry, sha256Hex } from "../../src/serve/registry.ts";
+import {
+  localDeviceTokenIssuer,
+  MAX_DEVICE_TTL_MS,
+} from "../../src/serve/tokens.ts";
+import { makeDatabase, type TestDatabase } from "./support.ts";
+
+const codeOf = (body: () => unknown): string => {
+  try {
+    body();
+  } catch (error) {
+    if (error instanceof ForgeFailure) return error.error.code;
+    throw error;
+  }
+  throw new Error("expected a refusal");
+};
+
+test("init stores only the admin hash and later inits conflict", () => {
+  const db = makeDatabase();
+  const registry = new Registry(db);
+  const token = registry.init();
+  const row = db.get("SELECT value FROM serve_meta WHERE key='admin_hash'");
+  expect(String(row?.value)).toBe(sha256Hex(token));
+  expect(String(row?.value)).not.toBe(token);
+  expect(registry.isAdmin(token)).toBeTrue();
+  expect(registry.isAdmin(`${token}x`)).toBeFalse();
+  expect(registry.isAdmin(undefined)).toBeFalse();
+  expect(codeOf(() => registry.init())).toBe("INPUT_CONFLICT");
+}, 30_000);
+
+test("the per-project seal is stable across registry reopen and differs per project", () => {
+  const db = makeDatabase();
+  const registry = new Registry(db);
+  registry.register("alpha", "/data/alpha.sqlite", 100);
+  registry.register("beta", "/data/beta.sqlite", 100);
+  const seal = registry.sealFor("alpha");
+  expect(new Registry(db).sealFor("alpha")).toBe(seal);
+  expect(registry.sealFor("beta")).not.toBe(seal);
+  expect(seal.length).toBeGreaterThanOrEqual(32);
+}, 30_000);
+
+test("register refuses traversal names, separators, uppercase and duplicates", () => {
+  const registry = new Registry(makeDatabase());
+  for (const bad of ["..", "a..b", "a/b", "", "-x", "Proj", "PROJ", "aB"])
+    expect(codeOf(() => registry.register(bad, "/data/x.sqlite", 1))).toBe(
+      "INPUT_INVALID",
+    );
+  registry.register("proj", "/data/proj.sqlite", 1);
+  expect(codeOf(() => registry.register("proj", "/data/proj.sqlite", 2))).toBe(
+    "INPUT_CONFLICT",
+  );
+  expect(registry.project("proj")?.path).toBe("/data/proj.sqlite");
+  expect(registry.project("missing")).toBeUndefined();
+}, 30_000);
+
+test("device tokens are stored as hashes only and revoke takes effect at once", async () => {
+  const db = makeDatabase();
+  const issued = await localDeviceTokenIssuer.issue(
+    db,
+    "seal",
+    { device: "laptop", session: "s1", ttlMs: 60_000 },
+    1_000,
+  );
+  expect(issued.token).toMatch(/^fct_[0-9a-f]{16}\.[A-Za-z0-9_-]{43}$/);
+  const secret = issued.token.split(".")[1]!;
+  const lines = db
+    .all(
+      "SELECT id, hash, device, session, expires_at FROM domain_serve_tokens",
+    )
+    .map((row) => Object.values(row).join(":"));
+  expect(lines.join("\n")).not.toContain(secret);
+  expect(lines.join("\n")).not.toContain(issued.token);
+  expect(lines.join("\n")).toContain(sha256Hex(secret));
+  const identity = localDeviceTokenIssuer.authorize(
+    db,
+    "seal",
+    issued.token,
+    2_000,
+  );
+  expect(identity.device).toBe("laptop");
+  localDeviceTokenIssuer.revoke(db, "seal", issued.id, 3_000);
+  expect(
+    codeOf(() =>
+      localDeviceTokenIssuer.authorize(db, "seal", issued.token, 4_000),
+    ),
+  ).toBe("AUTH_REVOKED");
+}, 30_000);
+
+test("a wrong secret for a real token id refuses as AUTH_INVALID", async () => {
+  const db = makeDatabase();
+  const issued = await localDeviceTokenIssuer.issue(
+    db,
+    "seal",
+    { device: "laptop", session: "s1", ttlMs: 60_000 },
+    1_000,
+  );
+  const secret = issued.token.split(".")[1]!;
+  const wrongSecret = `${secret.startsWith("A") ? "B" : "A"}${secret.slice(1)}`;
+  expect(wrongSecret).not.toBe(secret);
+  expect(
+    codeOf(() =>
+      localDeviceTokenIssuer.authorize(
+        db,
+        "seal",
+        `fct_${issued.id}.${wrongSecret}`,
+        2_000,
+      ),
+    ),
+  ).toBe("AUTH_INVALID");
+  expect(
+    localDeviceTokenIssuer.authorize(db, "seal", issued.token, 2_000).device,
+  ).toBe("laptop");
+}, 30_000);
+
+test("device expiry and over-long ttl refuse with their own codes", async () => {
+  const db = makeDatabase();
+  const issued = await localDeviceTokenIssuer.issue(
+    db,
+    "seal",
+    { device: "laptop", session: "s1", ttlMs: 1_000 },
+    0,
+  );
+  expect(
+    codeOf(() =>
+      localDeviceTokenIssuer.authorize(db, "seal", issued.token, 2_000),
+    ),
+  ).toBe("AUTH_EXPIRED");
+  let caught = "";
+  try {
+    await localDeviceTokenIssuer.issue(
+      db,
+      "seal",
+      { device: "laptop", session: "s1", ttlMs: MAX_DEVICE_TTL_MS + 1 },
+      0,
+    );
+  } catch (error) {
+    caught = error instanceof ForgeFailure ? error.error.code : "other";
+  }
+  expect(caught).toBe("INPUT_INVALID");
+}, 30_000);
+
+test("init maps a concurrent unique constraint violation to INPUT_CONFLICT", () => {
+  const db = makeDatabase();
+  new Registry(db).init();
+  let hideAdminRow = true;
+  const hiding: TestDatabase = {
+    execLog: db.execLog,
+    exec: (sql) => db.exec(sql),
+    run: (sql, params) => db.run(sql, params),
+    get: (sql, params) => {
+      if (hideAdminRow && sql.includes("serve_meta")) return undefined;
+      return db.get(sql, params);
+    },
+    all: (sql, params) => db.all(sql, params),
+    transaction: (body) => db.transaction(body),
+    close: () => db.close(),
+  };
+  const racing = new Registry(hiding);
+  expect(codeOf(() => racing.init())).toBe("INPUT_CONFLICT");
+  hideAdminRow = false;
+}, 30_000);
+
+test("register maps a concurrent unique constraint violation to INPUT_CONFLICT", () => {
+  const db = makeDatabase();
+  const registry = new Registry(db);
+  registry.init();
+  registry.register("proj", "/data/proj.sqlite", 1);
+  let hideProjectRow = true;
+  const hiding: TestDatabase = {
+    execLog: db.execLog,
+    exec: (sql) => db.exec(sql),
+    run: (sql, params) => db.run(sql, params),
+    get: (sql, params) => {
+      if (hideProjectRow && sql.includes("FROM serve_projects"))
+        return undefined;
+      return db.get(sql, params);
+    },
+    all: (sql, params) => db.all(sql, params),
+    transaction: (body) => db.transaction(body),
+    close: () => db.close(),
+  };
+  const racing = new Registry(hiding);
+  expect(codeOf(() => racing.register("proj", "/data/proj.sqlite", 2))).toBe(
+    "INPUT_CONFLICT",
+  );
+  hideProjectRow = false;
+}, 30_000);

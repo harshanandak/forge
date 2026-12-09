@@ -1,0 +1,67 @@
+{
+  "operations": {
+    "serve.init": {
+      "title": "Initialize Forge serve",
+      "summary": "Create the serve registry in a data directory and print the admin token once; only its SHA-256 hash is stored.",
+      "examples": [
+        {
+          "input": {
+            "dataDir": "/tmp/forge-serve"
+          }
+        }
+      ]
+    },
+    "serve.register": {
+      "title": "Register a serve project",
+      "summary": "Register a project id and its SQLite path in the serve registry, creating its stable seal secret.",
+      "examples": [
+        {
+          "input": {
+            "dataDir": "/tmp/forge-serve",
+            "project": "my-project"
+          }
+        }
+      ]
+    },
+    "serve.device-mint": {
+      "title": "Mint a serve device token",
+      "summary": "Issue a device token for a registered project. The token text is shown once; only its SHA-256 hash is stored.",
+      "examples": [
+        {
+          "input": {
+            "dataDir": "/tmp/forge-serve",
+            "project": "my-project",
+            "device": "laptop",
+            "session": "main",
+            "ttlMs": 604800000
+          }
+        }
+      ]
+    },
+    "serve.device-revoke": {
+      "title": "Revoke a serve device token",
+      "summary": "Revoke a minted device token by id for a registered project.",
+      "examples": [
+        {
+          "input": {
+            "dataDir": "/tmp/forge-serve",
+            "project": "my-project",
+            "id": "0123456789abcdef"
+          }
+        }
+      ]
+    },
+    "serve.start": {
+      "title": "Start Forge serve",
+      "summary": "Run the Forge serve Node HTTP host in the foreground until interrupted. Shutdown drains project queues, checkpoints WAL files, then closes.",
+      "examples": [
+        {
+          "input": {
+            "dataDir": "/tmp/forge-serve",
+            "port": 0
+          }
+        }
+      ]
+    }
+  }
+}

@@ -959,6 +959,51 @@
         "testPaths": ["test/assembly/command-graph.integration.test.ts"],
         "supportLimitation": "Opt-in block. The command requires a human caller and is outside the supported release."
       }
+    },
+    {
+      "id": "forge.serve",
+      "title": "Serve foreground commands",
+      "summary": "Run the foreground Forge serve commands when the serve block is enabled.",
+      "status": "beta",
+      "docs": ["src/blocks/serve/README.md"],
+      "operations": [
+        {
+          "blockId": "forge/serve",
+          "declaredOp": "serve.init",
+          "cli": "forge serve init",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/serve",
+          "declaredOp": "serve.register",
+          "cli": "forge serve register",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/serve",
+          "declaredOp": "serve.device-mint",
+          "cli": "forge serve device mint",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/serve",
+          "declaredOp": "serve.device-revoke",
+          "cli": "forge serve device revoke",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/serve",
+          "declaredOp": "serve.start",
+          "cli": "forge serve start",
+          "mcp": { "exposure": "human-only" }
+        }
+      ],
+      "evidence": {
+        "commit": "2ff4bda11da3e301ef53d16358b14b3ea0a3f103",
+        "sourcePaths": ["src/blocks/serve/forge.block.json"],
+        "testPaths": ["test/serve/server.test.ts"],
+        "supportLimitation": "Opt-in block. The command requires a human caller and is outside the supported release."
+      }
     }
   ],
   "release": {
