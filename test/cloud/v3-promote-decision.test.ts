@@ -288,7 +288,7 @@ async function honestChoice(
   );
   expect(response.status).toBe(302);
   const jar = (response.headers.get("Set-Cookie") ?? "").split(";")[0]!;
-  const state = browser.begins.at(-1)![0]!;
+  const state = browser.begins.at(-1)![0];
   return { jar, state };
 }
 
@@ -586,7 +586,7 @@ decisionCase(
 
 decisionCase(
   "RED D8 routing is exclusive: each handler refuses the other prefix",
-  async (f, client, browser, approval) => {
+  async (f, client) => {
     const promoteState = `${promoteStatePrefix}${browserValue()}`;
     const deviceState = `${deviceStatePrefix}${browserValue()}`;
     expect(
@@ -641,7 +641,7 @@ test("RED D9 the worker forwards the promotion routes through the admitted-proje
     },
   };
   const call = async (request: Request) => {
-    const response = await createWorker().fetch(request, bindings as never);
+    const response = await createWorker().fetch(request, bindings);
     return { status: response.status, body: await response.json() };
   };
   const promotion = await call(
@@ -689,7 +689,7 @@ test("RED D9 the worker forwards the promotion routes through the admitted-proje
   );
   const page = await createWorker().fetch(
     new Request(`${origin}/promote-approval?id=${approval.id}`),
-    bindings as never,
+    bindings,
   );
   expect(page.status).toBe(200);
   expect(page.headers.get("Content-Type")).toContain("text/html");
