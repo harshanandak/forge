@@ -2415,12 +2415,10 @@ if (
         assert.equal(before.selected, true, JSON.stringify(before));
         assert.equal(before.stopped, true, JSON.stringify(before));
         assert.equal(before.v3?.activated, true, JSON.stringify(before));
-        assert.equal(
-          typeof before.v3?.coveredHead,
-          "number",
-          JSON.stringify(before),
-        );
-        const coveredHead = before.v3!.coveredHead;
+        const beforeCoveredHead = before.v3?.coveredHead;
+        if (typeof beforeCoveredHead !== "number")
+          assert.fail(JSON.stringify(before));
+        const coveredHead = beforeCoveredHead;
         const device = await issue(
           journeyRestoreProject,
           "journey-restored",
@@ -2440,6 +2438,42 @@ if (
           journeyShow(caller, id, journeyRestoreProject);
         const ids = (op: string): Promise<string[]> =>
           journeyIds(caller, op, journeyRestoreProject);
+        const list = async (): Promise<readonly Item[]> =>
+          (
+            await journeyRead<{ items: readonly Item[] }>(
+              caller,
+              "issue.list",
+              {},
+              journeyRestoreProject,
+            )
+          ).items;
+        const restoredItems = await list();
+        const restoredIds = restoredItems.map((item) => item.id).sort();
+        const restoredFields = new Map(
+          restoredItems.map((item) => [
+            item.id,
+            { title: item.title, status: item.status },
+          ]),
+        );
+        const numberOf = (id: string): number => {
+          const digits = /-(\d+)$/.exec(id)?.[1];
+          if (digits === undefined)
+            assert.fail(`issue id carries no number: ${id}`);
+          return Number(digits);
+        };
+        const provisionStatus = async () =>
+          okValue<{
+            readonly generation: number;
+            readonly image: { readonly head: number };
+          }>(
+            await journeyAdmin(
+              journeyRestoreProject,
+              "POST",
+              "provision",
+              "{}",
+            ),
+            "restored provision status",
+          );
         const promotion = await approvalRequest(caller);
         await approveOwner(promotion);
         const promoted = await lifecycleResult(
@@ -2453,11 +2487,19 @@ if (
         const stopped = await journeyStatus(journeyRestoreProject);
         assert.equal(stopped.stopped, true, JSON.stringify(stopped));
         assert.equal(stopped.v3?.activated, false, JSON.stringify(stopped));
-        const provisioned = okValue<{ readonly generation: number }>(
-          await journeyAdmin(journeyRestoreProject, "POST", "provision", "{}"),
-          "restored provision status",
-        );
+        const provisioned = await provisionStatus();
         assert.equal(provisioned.generation, 2);
+        assert.equal(provisioned.image.head, coveredHead + 2);
+        const idsBeforeStoppedWrite = (await list())
+          .map((item) => item.id)
+          .sort();
+        assert.deepEqual(idsBeforeStoppedWrite, restoredIds);
+        const stoppedBeforeWrite = await journeyStatus(journeyRestoreProject);
+        assert.equal(
+          stoppedBeforeWrite.v3?.coveredHead,
+          coveredHead,
+          JSON.stringify(stoppedBeforeWrite),
+        );
         const stoppedWrite = await restored({
           requestId: "journey-restored-stopped-create",
           op: "issue.create",
@@ -2469,6 +2511,20 @@ if (
           stoppedWrite.body.error?.message,
           "The project is stopped",
         );
+        assert.deepEqual(
+          (await list()).map((item) => item.id).sort(),
+          idsBeforeStoppedWrite,
+        );
+        const stoppedAfterWrite = await journeyStatus(journeyRestoreProject);
+        assert.equal(
+          stoppedAfterWrite.v3?.coveredHead,
+          stoppedBeforeWrite.v3?.coveredHead,
+          JSON.stringify(stoppedAfterWrite),
+        );
+        assert.equal(
+          (await provisionStatus()).image.head,
+          provisioned.image.head,
+        );
         const resumeApproval = await approvalRequest(caller);
         await approveOwner(resumeApproval);
         const resumed = await lifecycleResult(
@@ -2479,9 +2535,18 @@ if (
         assert.equal(resumed.state, "resumed");
         assert.equal(resumed.stopped, false);
         assert.equal(resumed.sequence, promoted.sequence + 1);
+        assert.equal(resumed.sequence, coveredHead + 3);
         const running = await journeyStatus(journeyRestoreProject);
         assert.equal(running.stopped, false, JSON.stringify(running));
         assert.equal(running.v3?.activated, false, JSON.stringify(running));
+        const runningCoveredHead = running.v3?.coveredHead;
+        if (typeof runningCoveredHead !== "number")
+          assert.fail(JSON.stringify(running));
+        assert.ok(
+          runningCoveredHead >= coveredHead,
+          `covered head went backwards: ${JSON.stringify(running)}`,
+        );
+        assert.equal((await provisionStatus()).image.head, coveredHead + 3);
         const created = typedOk<Item>(
           await restored({
             requestId: "journey-restored-create",
@@ -2491,7 +2556,25 @@ if (
           }),
         );
         assert.deepEqual(await show(created.id), created);
-        assert.ok((await ids("issue.list")).includes(created.id));
+        const afterCreate = await list();
+        const afterCreateFields = new Map(
+          afterCreate.map((item) => [
+            item.id,
+            { title: item.title, status: item.status },
+          ]),
+        );
+        for (const [id, fields] of restoredFields)
+          assert.deepEqual(afterCreateFields.get(id), fields);
+        assert.deepEqual(
+          afterCreate.map((item) => item.id).sort(),
+          [...restoredIds, created.id].sort(),
+        );
+        assert.ok(
+          restoredItems.every(
+            (item) => numberOf(item.id) !== numberOf(created.id),
+          ),
+          `new issue number collides with a restored issue: ${created.id}`,
+        );
         assert.ok((await ids("issue.ready")).includes(created.id));
         const grant = typedOk<Grant>(
           await restored(claimOf("journey-restored-claim", caller, created.id)),
