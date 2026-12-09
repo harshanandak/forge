@@ -214,11 +214,14 @@ test("block.check reads the committed trust verdict through the existing lock wi
         const exit = authority.enter(() => {});
         try {
           writer.exec("BEGIN IMMEDIATE");
-          writer
-            .prepare(
-              "UPDATE state_records SET body=json_set(body, '$.value.admitted', json('true')) WHERE namespace=? AND key=?",
-            )
-            .run("forge/core-trust", digest);
+          const update = writer.prepare(
+            "UPDATE state_records SET body=json_set(body, '$.value.admitted', json('true')) WHERE namespace=? AND key=?",
+          );
+          try {
+            update.run("forge/core-trust", digest);
+          } finally {
+            update.finalize?.();
+          }
           const blocked = await check();
           expect(blocked.ok ? blocked.result : blocked.error).toMatchObject({
             code: "UNAVAILABLE",
