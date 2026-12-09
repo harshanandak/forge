@@ -264,14 +264,14 @@ function github(state: Partial<GithubState> = {}) {
       conclusion,
       completed_at: completedAt,
     };
-    if (path.endsWith("/check-suites/401"))
+    if (path.endsWith("check-suites/401"))
       return json({
         id: 401,
         head_sha: runSha,
         repository: { id: 42 },
         app: { id: 15368 },
       });
-    if (path.endsWith("/check-suites/401/check-runs"))
+    if (path.endsWith("check-suites/401/check-runs"))
       return json({
         total_count: 1,
         check_runs: [
