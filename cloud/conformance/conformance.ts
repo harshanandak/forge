@@ -1689,7 +1689,11 @@ if (phase === "selector") {
   );
 }
 
-if (phase === "journey-v3" || phase === "journey-v3-restart") {
+if (
+  phase === "journey-v3" ||
+  phase === "journey-v3-restart" ||
+  phase === "journey-v3-resume"
+) {
   const journeyProject = "ci-v3-journey";
   const journeyRestoreProject = "ci-v3-journey-restore";
   const journeyStateFile = `${stateFile}.journey-v3`;
@@ -1775,27 +1779,41 @@ if (phase === "journey-v3" || phase === "journey-v3-restart") {
     who: Caller,
     call: Call,
     headers: Record<string, string> = {},
+    project = journeyProject,
   ): Promise<TypedReply> =>
-    typedCall(who, call, headers, journeyProject, noJourneySelectors);
+    typedCall(who, call, headers, project, noJourneySelectors);
   const journeyRead = async <T>(
     who: Caller,
     op: string,
     input: object,
+    project = journeyProject,
   ): Promise<T> =>
     typedOk<T>(
-      await journeyCall(who, {
-        requestId: `journey-read-${(reads += 1)}`,
-        op,
-        input,
-        context: asProject(who),
-      }),
+      await journeyCall(
+        who,
+        {
+          requestId: `journey-read-${(reads += 1)}`,
+          op,
+          input,
+          context: asProject(who),
+        },
+        {},
+        project,
+      ),
     );
-  const journeyShow = (who: Caller, id: string): Promise<Item> =>
-    journeyRead<Item>(who, "issue.show", { id });
-  const journeyIds = async (who: Caller, op: string): Promise<string[]> =>
-    (await journeyRead<{ items: readonly Item[] }>(who, op, {})).items.map(
-      (item) => item.id,
-    );
+  const journeyShow = (
+    who: Caller,
+    id: string,
+    project = journeyProject,
+  ): Promise<Item> => journeyRead<Item>(who, "issue.show", { id }, project);
+  const journeyIds = async (
+    who: Caller,
+    op: string,
+    project = journeyProject,
+  ): Promise<string[]> =>
+    (
+      await journeyRead<{ items: readonly Item[] }>(who, op, {}, project)
+    ).items.map((item) => item.id);
   const rawJourneyCall = async (
     who: Caller,
     call: Call,
@@ -1812,6 +1830,128 @@ if (phase === "journey-v3" || phase === "journey-v3-restart") {
       signal: AbortSignal.timeout(60_000),
     });
     return { status: response.status, text: await response.text() };
+  };
+  interface ApprovalRequest {
+    readonly approval: string;
+    readonly expiresAt: number;
+    readonly url: string;
+  }
+  interface LifecycleResult {
+    readonly state: string;
+    readonly stopped: boolean;
+    readonly sequence: number;
+  }
+  const deviceRoute = async (
+    route: "promotion" | "promote" | "resume",
+    who: Caller,
+    payload: object,
+  ): Promise<{ status: number; body: AdminBody }> => {
+    const response = await fetch(
+      `${base}/p/${journeyRestoreProject}/${route}`,
+      {
+        method: "POST",
+        headers: noJourneySelectors({
+          "content-type": "application/json",
+          authorization: `Bearer ${who.device.token}`,
+        }),
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(20_000),
+      },
+    );
+    return {
+      status: response.status,
+      body: (await response.json()) as AdminBody,
+    };
+  };
+  const approvalRequest = async (who: Caller): Promise<ApprovalRequest> => {
+    const value = okValue<ApprovalRequest>(
+      await deviceRoute("promotion", who, {}),
+      "journey approval request",
+    );
+    assert.equal(typeof value.approval, "string");
+    assert.equal(typeof value.expiresAt, "number");
+    assert.equal(value.url, `/promote-approval?id=${value.approval}`);
+    return value;
+  };
+  const lifecycleResult = async (
+    route: "promote" | "resume",
+    who: Caller,
+    approval: string,
+  ): Promise<LifecycleResult> => {
+    const value = okValue<LifecycleResult>(
+      await deviceRoute(route, who, { approval }),
+      `journey ${route}`,
+    );
+    assert.equal(typeof value.state, "string");
+    assert.equal(typeof value.stopped, "boolean");
+    assert.equal(typeof value.sequence, "number");
+    return value;
+  };
+  const approveOwner = async (approval: ApprovalRequest): Promise<void> => {
+    const origin = new URL(base).origin;
+    const call = async (
+      path: string,
+      form?: Record<string, string>,
+      cookie?: string,
+    ) => {
+      const response = await fetch(`${base}${path}`, {
+        method: form === undefined ? "GET" : "POST",
+        redirect: "manual",
+        headers: noJourneySelectors({
+          ...(form === undefined
+            ? {}
+            : { "content-type": "application/x-www-form-urlencoded", origin }),
+          ...(cookie === undefined ? {} : { cookie }),
+        }),
+        ...(form === undefined
+          ? {}
+          : { body: new URLSearchParams(form).toString() }),
+        signal: AbortSignal.timeout(20_000),
+      });
+      return {
+        status: response.status,
+        text: await response.text(),
+        headers: response.headers,
+      };
+    };
+    const page = await call(approval.url);
+    assert.equal(page.status, 200, page.text.slice(0, 200));
+    const csrf =
+      /^__Host-forge_promote=([^;]+)/.exec(
+        page.headers.get("set-cookie") ?? "",
+      )?.[1] ?? "";
+    assert.notEqual(csrf, "", "the approval page sets its cookie");
+    const cookie = `__Host-forge_promote=${csrf}`;
+    const preview = await call(
+      "/promote-approval",
+      { csrf, id: approval.approval },
+      cookie,
+    );
+    assert.equal(preview.status, 200, preview.text.slice(0, 200));
+    const ticket =
+      /action="\/promote-approval\/approve">[^]*?name="ticket" value="([^"]+)"/.exec(
+        preview.text,
+      )?.[1] ?? "";
+    assert.notEqual(ticket, "", "the approve form carries its ticket");
+    const decision = await call(
+      "/promote-approval/approve",
+      { csrf, ticket, confirm: "yes" },
+      cookie,
+    );
+    assert.equal(decision.status, 302, decision.text.slice(0, 200));
+    const location = decision.headers.get("location") ?? "";
+    assert.notEqual(location, "", "the owner sign-in redirects upstream");
+    const state = new URL(location).searchParams.get("s") ?? "";
+    assert.notEqual(state, "", "the owner sign-in carries its state");
+    const bind = (decision.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+    assert.ok(
+      bind.startsWith("__Host-forge_promote_"),
+      "the approval decision binds its browser",
+    );
+    const query = new URLSearchParams({ state, code: "owner" });
+    const callback = await call(`/callback?${query}`, undefined, bind);
+    assert.equal(callback.status, 200, callback.text.slice(0, 200));
+    assert.ok(callback.text.includes("approved"), callback.text.slice(0, 200));
   };
   let a: Caller | undefined;
   let b: Caller | undefined;
@@ -2074,7 +2214,7 @@ if (phase === "journey-v3" || phase === "journey-v3-restart") {
     };
     writeFileSync(journeyStateFile, JSON.stringify(saved));
     console.log(`INFO journey-v3: saved restart state for ${journeyProject}`);
-  } else {
+  } else if (phase === "journey-v3-restart") {
     const saved = JSON.parse(
       readFileSync(journeyStateFile, "utf8"),
     ) as JourneySaved;
@@ -2265,6 +2405,117 @@ if (phase === "journey-v3" || phase === "journey-v3-restart") {
     await skip(alarmSkipReason)(
       "journey-v3 7: alarm checkpoint past a 256-row tail, with no probe call",
       async () => {},
+    );
+  }
+  if (phase === "journey-v3-resume") {
+    await journey(
+      "journey-v3 11: the restored project is promoted and resumed by the owner, then the same device writes",
+      async () => {
+        const before = await journeyStatus(journeyRestoreProject);
+        assert.equal(before.selected, true, JSON.stringify(before));
+        assert.equal(before.stopped, true, JSON.stringify(before));
+        assert.equal(before.v3?.activated, true, JSON.stringify(before));
+        assert.equal(
+          typeof before.v3?.coveredHead,
+          "number",
+          JSON.stringify(before),
+        );
+        const coveredHead = before.v3!.coveredHead;
+        const device = await issue(
+          journeyRestoreProject,
+          "journey-restored",
+          undefined,
+          "s3",
+          noJourneySelectors,
+        );
+        assert.equal(device.session, "s3", JSON.stringify(device));
+        const caller: Caller = {
+          device,
+          actor: { kind: "agent", id: "agent-journey-restored" },
+          session: device.session,
+        };
+        const restored = (call: Call): Promise<TypedReply> =>
+          journeyCall(caller, call, {}, journeyRestoreProject);
+        const show = (id: string): Promise<Item> =>
+          journeyShow(caller, id, journeyRestoreProject);
+        const ids = (op: string): Promise<string[]> =>
+          journeyIds(caller, op, journeyRestoreProject);
+        const promotion = await approvalRequest(caller);
+        await approveOwner(promotion);
+        const promoted = await lifecycleResult(
+          "promote",
+          caller,
+          promotion.approval,
+        );
+        assert.equal(promoted.state, "promoted");
+        assert.equal(promoted.stopped, true);
+        assert.equal(promoted.sequence, coveredHead + 2);
+        const stopped = await journeyStatus(journeyRestoreProject);
+        assert.equal(stopped.stopped, true, JSON.stringify(stopped));
+        assert.equal(stopped.v3?.activated, false, JSON.stringify(stopped));
+        const provisioned = okValue<{ readonly generation: number }>(
+          await journeyAdmin(journeyRestoreProject, "POST", "provision", "{}"),
+          "restored provision status",
+        );
+        assert.equal(provisioned.generation, 2);
+        const stoppedWrite = await restored({
+          requestId: "journey-restored-stopped-create",
+          op: "issue.create",
+          input: { title: "Journey restored stopped write" },
+          context: asProject(caller),
+        });
+        typedFail(stoppedWrite, 409, "INPUT_CONFLICT");
+        assert.equal(
+          stoppedWrite.body.error?.message,
+          "The project is stopped",
+        );
+        const resumeApproval = await approvalRequest(caller);
+        await approveOwner(resumeApproval);
+        const resumed = await lifecycleResult(
+          "resume",
+          caller,
+          resumeApproval.approval,
+        );
+        assert.equal(resumed.state, "resumed");
+        assert.equal(resumed.stopped, false);
+        assert.equal(resumed.sequence, promoted.sequence + 1);
+        const running = await journeyStatus(journeyRestoreProject);
+        assert.equal(running.stopped, false, JSON.stringify(running));
+        assert.equal(running.v3?.activated, false, JSON.stringify(running));
+        const created = typedOk<Item>(
+          await restored({
+            requestId: "journey-restored-create",
+            op: "issue.create",
+            input: { title: "Journey restored write" },
+            context: asProject(caller),
+          }),
+        );
+        assert.deepEqual(await show(created.id), created);
+        assert.ok((await ids("issue.list")).includes(created.id));
+        assert.ok((await ids("issue.ready")).includes(created.id));
+        const grant = typedOk<Grant>(
+          await restored(claimOf("journey-restored-claim", caller, created.id)),
+        );
+        assert.equal(grant.generation, 1);
+        assert.equal((await show(created.id)).lease?.generation, 1);
+        assert.ok(!(await ids("issue.ready")).includes(created.id));
+        const closed = typedOk<Item>(
+          await restored({
+            requestId: "journey-restored-close",
+            op: "issue.close",
+            input: { id: created.id, withoutReceipt: "restored complete" },
+            context: asHolder(caller, grant.generation),
+          }),
+        );
+        assert.equal(closed.status, "closed");
+        const shown = await show(created.id);
+        assert.equal(shown.status, closed.status);
+        assert.equal(shown.revision, closed.revision);
+        assert.equal(shown.title, created.title);
+        assert.ok((await ids("issue.list")).includes(created.id));
+        assert.ok(!(await ids("issue.ready")).includes(created.id));
+      },
+      60_000,
     );
   }
 }
