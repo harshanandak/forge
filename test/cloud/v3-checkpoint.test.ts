@@ -6062,6 +6062,7 @@ test(
       const [first] = await promotionSource();
       const padded = (pad: number): Json => ({
         ...fixtureRow(2),
+        operation: "fixture.fill",
         events: [{ pad: "x".repeat(pad) }],
       });
       const coveredRows = (pad: number) => [first!, padded(pad)];
