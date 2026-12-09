@@ -14,7 +14,7 @@ import { ProjectStore } from "../../serve/project-store.ts";
 import { Registry } from "../../serve/registry.ts";
 import { isServeProjectName } from "../../serve/project-name.ts";
 import { createServeServer } from "../../serve/server.ts";
-import { localDeviceTokenIssuer } from "../../serve/tokens.ts";
+import { createServeV3Host } from "../../serve/v3-host.ts";
 import type { ForegroundHandler } from "../first-party.ts";
 
 type Connect = Awaited<ReturnType<typeof loadBinding>>;
@@ -247,7 +247,7 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
       let failed = false;
       try {
         const handle = await stores.open(project);
-        const issued = await localDeviceTokenIssuer.issue(
+        const issued = await createServeV3Host().tokens.issue(
           handle.db,
           handle.seal,
           {
@@ -291,7 +291,7 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
       let failed = false;
       try {
         const handle = await stores.open(project);
-        const revoked = localDeviceTokenIssuer.revoke(
+        const revoked = createServeV3Host().tokens.revoke(
           handle.db,
           handle.seal,
           stringArg(args, "id"),
@@ -318,16 +318,20 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
       const stores = await projectStores(meta);
       const port = typeof args.port === "number" ? args.port : 0;
       const bind = typeof args.bind === "string" ? args.bind : "127.0.0.1";
+      const host = createServeV3Host();
       const server = createServeServer({
         registry: meta.registry,
         projects: stores,
-        testV3: args.testV3 === true,
+        handler: host.handler,
+        tokens: host.tokens,
+        testV3: args.testV3 === true || process.env.FORGE_SERVE_TEST_V3 === "1",
       });
       const address = await server.listen(port, bind);
       try {
         await waitForServeStop(signal);
       } finally {
         await server.close();
+        await host.close();
       }
       return { host: address.host, port: address.port };
     }),

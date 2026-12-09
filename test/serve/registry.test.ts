@@ -17,6 +17,16 @@ const codeOf = (body: () => unknown): string => {
   throw new Error("expected a refusal");
 };
 
+const codeOfAsync = async (body: () => Promise<unknown>): Promise<string> => {
+  try {
+    await body();
+  } catch (error) {
+    if (error instanceof ForgeFailure) return error.error.code;
+    throw error;
+  }
+  throw new Error("expected a refusal");
+};
+
 test("init stores only the admin hash and later inits conflict", () => {
   const db = makeDatabase();
   const registry = new Registry(db);
@@ -73,7 +83,7 @@ test("device tokens are stored as hashes only and revoke takes effect at once", 
   expect(lines.join("\n")).not.toContain(secret);
   expect(lines.join("\n")).not.toContain(issued.token);
   expect(lines.join("\n")).toContain(sha256Hex(secret));
-  const identity = localDeviceTokenIssuer.authorize(
+  const identity = await localDeviceTokenIssuer.authorize(
     db,
     "seal",
     issued.token,
@@ -82,7 +92,7 @@ test("device tokens are stored as hashes only and revoke takes effect at once", 
   expect(identity.device).toBe("laptop");
   localDeviceTokenIssuer.revoke(db, "seal", issued.id, 3_000);
   expect(
-    codeOf(() =>
+    await codeOfAsync(() =>
       localDeviceTokenIssuer.authorize(db, "seal", issued.token, 4_000),
     ),
   ).toBe("AUTH_REVOKED");
@@ -100,7 +110,7 @@ test("a wrong secret for a real token id refuses as AUTH_INVALID", async () => {
   const wrongSecret = `${secret.startsWith("A") ? "B" : "A"}${secret.slice(1)}`;
   expect(wrongSecret).not.toBe(secret);
   expect(
-    codeOf(() =>
+    await codeOfAsync(() =>
       localDeviceTokenIssuer.authorize(
         db,
         "seal",
@@ -110,7 +120,8 @@ test("a wrong secret for a real token id refuses as AUTH_INVALID", async () => {
     ),
   ).toBe("AUTH_INVALID");
   expect(
-    localDeviceTokenIssuer.authorize(db, "seal", issued.token, 2_000).device,
+    (await localDeviceTokenIssuer.authorize(db, "seal", issued.token, 2_000))
+      .device,
   ).toBe("laptop");
 }, 30_000);
 
@@ -123,7 +134,7 @@ test("device expiry and over-long ttl refuse with their own codes", async () => 
     0,
   );
   expect(
-    codeOf(() =>
+    await codeOfAsync(() =>
       localDeviceTokenIssuer.authorize(db, "seal", issued.token, 2_000),
     ),
   ).toBe("AUTH_EXPIRED");

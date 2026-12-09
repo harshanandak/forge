@@ -293,9 +293,10 @@ test("a revoke between the two auth checks stops the handler", async () => {
       localDeviceTokenIssuer.issue(db, seal, input, now),
     revoke: (db, seal, id, now) =>
       localDeviceTokenIssuer.revoke(db, seal, id, now),
-    authorize(db, seal, presented, now) {
+    wellFormed: (presented) => localDeviceTokenIssuer.wellFormed(presented),
+    async authorize(db, seal, presented, now) {
       authorizeCalls += 1;
-      const identity = localDeviceTokenIssuer.authorize(
+      const identity = await localDeviceTokenIssuer.authorize(
         db,
         seal,
         presented,

@@ -49,7 +49,8 @@ export interface DeviceTokenIssuer {
     seal: string,
     presented: string,
     now: number,
-  ): DeviceIdentity;
+  ): Promise<DeviceIdentity>;
+  wellFormed(presented: string): boolean;
 }
 
 export const ensureTokenTable = (db: SqlDatabase): void => {
@@ -105,7 +106,10 @@ export const localDeviceTokenIssuer: DeviceTokenIssuer = {
     );
     return { id };
   },
-  authorize(db, _seal, presented, now) {
+  wellFormed(presented) {
+    return TOKEN.test(presented);
+  },
+  async authorize(db, _seal, presented, now) {
     const match = TOKEN.exec(presented);
     if (match === null) throw fail("AUTH_INVALID", "Token is not valid");
     ensureTokenTable(db);

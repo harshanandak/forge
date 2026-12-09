@@ -12,6 +12,6 @@ data directory. Enable the builtin `forge/serve` block, then:
   revokes one.
 - `forge serve start --data-dir <dir> --port <port>` serves until interrupted.
 
-The first slice is the skeleton host: health check, per-project queues,
-admin and device bearer auth, body bounds and graceful shutdown. The v3
-command mount lands in a follow-up slice.
+The host mounts the v3 engine: health check, per-project queues, admin
+and device bearer auth, body bounds, graceful shutdown, typed commands,
+raw leases and admin device management.

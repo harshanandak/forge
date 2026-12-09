@@ -226,6 +226,64 @@ for (const [name, text] of Object.entries(refusals)) {
   }, 30_000);
 }
 
+test("only src/serve/v3-host.ts may import the serve bridge alias", () => {
+  const allowed = [
+    {
+      path: "src/serve/v3-host.ts",
+      text: 'import { x } from "#serve-bridge";\n',
+    },
+  ];
+  const refused = [
+    {
+      path: "src/serve/other.ts",
+      text: 'import { x } from "#serve-bridge";\n',
+    },
+    {
+      path: "src/core/cloud.ts",
+      text: 'import { x } from "#serve-bridge";\n',
+    },
+    {
+      path: "src/serve/v3-host.ts",
+      text: 'import { x } from "../../cloud/src/project.ts";\n',
+    },
+  ];
+  expect(
+    findDependencyViolations(
+      [...allowed],
+      {
+        ...pkg,
+        imports: {
+          "#serve-bridge": {
+            types: "./cloud/src/serve-bridge.d.ts",
+            bun: "./cloud/src/serve-bridge.ts",
+            default: "./dist/cloud/src/serve-bridge.js",
+          },
+        },
+      },
+      [],
+    ),
+  ).toEqual([]);
+  const found = findDependencyViolations(
+    refused.map((file) => ({ ...file })),
+    {
+      ...pkg,
+      imports: {
+        "#serve-bridge": {
+          types: "./cloud/src/serve-bridge.d.ts",
+          bun: "./cloud/src/serve-bridge.ts",
+          default: "./dist/cloud/src/serve-bridge.js",
+        },
+      },
+    },
+    [],
+  );
+  expect(found.map((violation) => violation.file).sort()).toEqual([
+    "src/core/cloud.ts",
+    "src/serve/other.ts",
+    "src/serve/v3-host.ts",
+  ]);
+}, 30_000);
+
 test("the guard rejects a package imported outside its adapter, and allows it inside", () => {
   const outside = [
     { path: "src/core/config/a.ts", text: 'import YAML from "yaml";\n' },
