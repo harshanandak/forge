@@ -162,7 +162,7 @@ async function main(): Promise<void> {
   ]);
   const laptopToken = findString(minted, "token");
   assert.ok(laptopToken !== undefined, "device mint printed no token");
-  let createdId = "";
+  let createdId: string | undefined;
 
   let child = await start();
   try {
@@ -331,7 +331,7 @@ async function main(): Promise<void> {
     await stopOf(child);
   }
 
-  assert.match(createdId, /^ci-serve-\d+$/);
+  assert.match(createdId ?? "", /^ci-serve-\d+$/);
   child = await start();
   try {
     const again = await command(laptopToken, {

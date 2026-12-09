@@ -313,13 +313,14 @@ const prefixFor = (options: V3HostOptions, project: string): string => {
 
 async function freshToken(
   call: V3Call,
+  db: SqlDatabase,
   seal: Seal,
   now: number,
 ): Promise<LiveToken> {
   if (call.presented === undefined)
     throw fail("AUTH_FORBIDDEN", "Commands need a device token");
   const parts = await tokenParts(call.presented);
-  return authorizeV3Token(call.db, seal, parts, now);
+  return authorizeV3Token(db, seal, parts, now);
 }
 
 export function createV3Host(options: V3HostOptions = {}): V3Host {
@@ -372,7 +373,12 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
     },
     async authorize(db, sealText, presented, now) {
       const parts = await tokenParts(presented);
-      const token = authorizeV3Token(db, sealFor(sealText), parts, now);
+      const token = authorizeV3Token(
+        stateFor(db).db,
+        sealFor(sealText),
+        parts,
+        now,
+      );
       return {
         tokenId: token.id,
         device: token.device,
@@ -392,7 +398,7 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
     if (route === "sync")
       throw fail("INPUT_INVALID", "Sync requires a WebSocket upgrade");
     if (route === "command") {
-      const token = await freshToken(call, seal, now);
+      const token = await freshToken(call, db, seal, now);
       state.presence.touch(token.device, token.session, now);
       let image = imageFor(db, seal, state);
       let head = image.head;
@@ -416,7 +422,7 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
         let fresh: { now: number; expiresAt: number } | undefined;
         if (closeProof !== undefined) {
           const after = Date.now();
-          const renewed = await freshToken(call, seal, after);
+          const renewed = await freshToken(call, db, seal, after);
           fresh = { now: after, expiresAt: renewed.expiresAt };
           image = imageFor(db, seal, state);
           head = image.head;
@@ -433,7 +439,7 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
       }
     }
     if (route === "claim" || route === "renew" || route === "release") {
-      const token = await freshToken(call, seal, now);
+      const token = await freshToken(call, db, seal, now);
       state.presence.touch(token.device, token.session, now);
       const command = Project.admitLeaseRequest(
         route,
@@ -454,7 +460,7 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
       }
     }
     if (route === "holder") {
-      const token = await freshToken(call, seal, now);
+      const token = await freshToken(call, db, seal, now);
       state.presence.touch(token.device, token.session, now);
       const subject = new URLSearchParams(call.search).get("subject");
       if (subject === null || subject === "")
