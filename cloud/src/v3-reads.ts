@@ -221,6 +221,7 @@ export function newestDelivery(
   image: store.V3Image,
   issueId: string,
 ): { key: string; revision: number; value: unknown } | undefined {
+  if (!/^work-[1-9]\d*$/.test(issueId)) throw store.unavailable();
   const delivered = linkSlots(image, issueId).filter(
     ({ stored }) => stored.relation === "delivers",
   );

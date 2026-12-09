@@ -1,7 +1,7 @@
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import { SchemaRegistry } from "../../src/contract/schema.ts";
 import { parseUntrustedJson } from "../../src/contract/untrusted.ts";
-import { canonicalJson } from "../../src/core/config/pointer.ts";
+import { canonicalJson, digestValue } from "../../src/core/config/pointer.ts";
 import receiptSchema from "../../src/blocks/work/schemas/receipt.output.json" with { type: "json" };
 import { readGithubMergeEvidence } from "./github-evidence.ts";
 import {
@@ -182,16 +182,23 @@ export function decodeEvidence(text: string): EvidenceReceipt {
 export const evidenceEligible = (receipt: EvidenceReceipt): boolean =>
   receipt.origin === "verified";
 
+export const evidenceReceiptId = (
+  prefix: string,
+  issueId: string,
+  outcomeId: string,
+): string => digestValue(["forge/v3/receipt/1", prefix, issueId, outcomeId]);
+
 export function buildEvidenceReceipt(
   proof: ReceiptProof,
   actor: string,
   device: string,
   verifierVersion: string,
+  id: string = crypto.randomUUID(),
 ): EvidenceReceipt {
   return decodeEvidence(
     JSON.stringify({
       format: "forge.cloud-evidence-receipt/1",
-      id: crypto.randomUUID(),
+      id,
       origin: "verified",
       subjectKind: "merge-commit",
       candidate: proof.candidate,

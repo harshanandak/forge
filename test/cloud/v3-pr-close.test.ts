@@ -175,7 +175,7 @@ function github(state: Partial<GithubState> = {}) {
     ...state,
   };
   const original = globalThis.fetch;
-  globalThis.fetch = (async (input: RequestInfo | URL) => {
+  globalThis.fetch = (async (input: unknown) => {
     const url = String(input);
     current.calls.push(url);
     const path = new URL(url).pathname;
@@ -392,7 +392,7 @@ test("a merged PR closes with a deterministic receipt id, the v2 show shape and 
     expect(first.status).toBe(200);
     const closed = resultOf(first);
     expect(closed).toMatchObject({ id: "forge-1", status: "closed" });
-    expect(closed.receipt).toBeString();
+    expect(typeof closed.receipt).toBe("string");
     expect(closed).not.toHaveProperty("withoutReceipt");
     const frame = JSON.parse(
       backend.f.db
@@ -446,8 +446,12 @@ async function raceDuringFirstPull(
 }
 
 test("a delivery link replaced during evidence verification is an unrecorded conflict", async () => {
-  const { backend, reply, before } = await raceDuringFirstPull((backend) =>
-    backend.run(link("replacement", "https://github.com/acme/forge/pull/491")),
+  const { backend, reply, before } = await raceDuringFirstPull(
+    async (backend) => {
+      await backend.run(
+        link("replacement", "https://github.com/acme/forge/pull/491"),
+      );
+    },
   );
   expect([reply.status, errorOf(reply)?.code]).toEqual([409, "INPUT_CONFLICT"]);
   expect(commitCount(backend.f)).toBe(before + 1);
@@ -465,8 +469,10 @@ test("a merge policy changed during evidence verification is an unrecorded confl
 });
 
 test("a token revoked during evidence verification is refused before the commit", async () => {
-  const { backend, reply, before } = await raceDuringFirstPull((backend) =>
-    backend.f.send("revoke", { id: backend.token.id }),
+  const { backend, reply, before } = await raceDuringFirstPull(
+    async (backend) => {
+      await backend.f.send("revoke", { id: backend.token.id });
+    },
   );
   expect([reply.status, errorOf(reply)?.code]).toEqual([401, "AUTH_REVOKED"]);
   const shown = await backend.run(show());
@@ -512,11 +518,8 @@ test("the evidence frame survives fold, checkpoint, cold restart and portable re
   const db = writableStore(target.storage);
   const image = recovered(db, target.seal());
   expect(readV3Value(db, image, "record", "r1")).toMatchObject({
-    revision: 2,
-    value: expect.objectContaining({
-      status: "closed",
-      receipt: resultOf(first).receipt,
-    }),
+    status: "closed",
+    receipt: resultOf(first).receipt,
   });
   expect(readV3Value(db, image, "evidence", "work-1")).toMatchObject({
     id: resultOf(first).receipt,
@@ -573,7 +576,7 @@ for (const [name, edit] of [
   test(`recovery refuses a re-signed evidence close with ${name}`, async () => {
     const { backend } = await closeForRecovery(2);
     using _db = backend.f.db;
-    tamper(backend.f, 6, edit);
+    tamper(backend.f, 5, edit);
     backend.restart();
     const reply = await backend.f.send(probe);
     expect([

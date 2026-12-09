@@ -174,7 +174,8 @@ import {
   promoteRoute,
 } from "./auth/promote-browser.ts";
 import { archivedCheck, checkpointV3 } from "./v3-checkpoint.ts";
-import { commandV3 } from "./v3-commands.ts";
+import { commandV3, prepareCloseProof } from "./v3-commands.ts";
+import { composeGithub } from "./github-compose.ts";
 import {
   checkpointArmAt,
   guardedCheckpoint,
@@ -2432,16 +2433,28 @@ export class Project {
         const image = this.#image(db, seal);
         const head = image.head;
         try {
-          return commandV3(db, seal, image, body, {
+          const host = {
             project: commandProject(request)!,
             device: token.device,
             session: token.session,
-            principal: ["token", token.id, token.device],
+            principal: ["token", token.id, token.device] as ReceiptPrincipal,
             prefix: (this.#env as { FORGE_CLOUD_ID_PREFIX?: string })
               .FORGE_CLOUD_ID_PREFIX!,
             expiresAt: token.expiresAt,
             now,
             approvalConfig: this.#env,
+            evidence: {
+              ...composeGithub(this.#env),
+              signal: new AbortController().signal,
+              verifierVersion: "1",
+            },
+          };
+          const closeProof = await prepareCloseProof(db, image, body, host);
+          if (closeProof !== undefined)
+            authorizeV3Token(db, seal, parts, Date.now());
+          return commandV3(db, seal, image, body, {
+            ...host,
+            ...(closeProof === undefined ? {} : { closeProof }),
           });
         } finally {
           if (image.head !== head) await this.#afterCommit(image, head);
