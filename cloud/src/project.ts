@@ -214,6 +214,7 @@ import {
   ROOT,
   ROSTER_PAGES,
   STAGED,
+  transcriptPagesFrom,
   type V3Image,
   unavailable,
   V3_APPROVAL_BROWSER,
@@ -465,10 +466,11 @@ export async function validateUpgrade(request: Request): Promise<void> {
     throw fail("INPUT_INVALID", "Upgrade body must be an empty JSON object");
 }
 
-const ordinaryCheck = (db: SqlDatabase) =>
+const ordinaryCheck = (db: SqlDatabase, transcriptPages?: number) =>
   archivedCheck(db, {
     admit: Project.admitLeaseRequest,
     failure: unavailable,
+    transcriptPages,
   });
 
 const badRestoreStatus = () =>
@@ -666,6 +668,7 @@ export class Project {
   });
   #maintenanceAt: number | undefined;
   readonly #limits: Limits;
+  readonly #transcriptPages: number;
   readonly #env: LoginEnv;
   readonly #browser: DeviceBrowserOptions;
   readonly #testV3: boolean;
@@ -685,6 +688,7 @@ export class Project {
   ) {
     this.#storage = ctx.storage;
     this.#limits = limitsFrom(env);
+    this.#transcriptPages = transcriptPagesFrom(env);
     this.#env = (env ?? {}) as LoginEnv;
     this.#browser = browser;
     this.#testV3 = ctx.testV3 === true;
@@ -748,6 +752,7 @@ export class Project {
         storage: this.#storage,
         checkpoint: () => this.#checkpoint(),
         now: Date.now(),
+        transcriptPages: this.#transcriptPages,
       });
       if (next !== null) await this.#armV3Maintenance(next);
     } catch {
@@ -819,6 +824,7 @@ export class Project {
             this.#v3Image = image;
         },
         Project.admitLeaseRequest,
+        this.#transcriptPages,
       ),
     );
   }
@@ -877,7 +883,11 @@ export class Project {
 
   #image(db: SqlDatabase, seal: Seal): V3Image {
     if (this.#v3Image === undefined || this.#v3Image.stale)
-      this.#v3Image = recoverV3(db, seal, ordinaryCheck(db));
+      this.#v3Image = recoverV3(
+        db,
+        seal,
+        ordinaryCheck(db, this.#transcriptPages),
+      );
     return this.#v3Image;
   }
 
@@ -1459,7 +1469,7 @@ export class Project {
             db,
             seal,
             legacy || hasV3Restore(db),
-            ordinaryCheck(db),
+            ordinaryCheck(db, this.#transcriptPages),
           );
           this.#v3Root = true;
           this.#probe = undefined;
@@ -1478,6 +1488,7 @@ export class Project {
           this.#seal(),
           String(this.#id),
           Project.admitLeaseRequest,
+          this.#transcriptPages,
         );
         return Response.json({ ok: true, value });
       }
@@ -1509,7 +1520,12 @@ export class Project {
         if (await this.#v2Data(db))
           throw fail("INPUT_CONFLICT", FRESH_PROJECT_REFUSAL);
         this.#presence.clear();
-        const image = provisionV3(db, seal, false, ordinaryCheck(db));
+        const image = provisionV3(
+          db,
+          seal,
+          false,
+          ordinaryCheck(db, this.#transcriptPages),
+        );
         this.#v3Image = image;
         this.#v3Root = true;
         this.#probe = undefined;
@@ -1551,6 +1567,7 @@ export class Project {
           request.headers.get("X-Forge-Manifest-Digest"),
           legacy,
           Project.admitLeaseRequest,
+          this.#transcriptPages,
         );
         if (value.verified) this.#closeSockets("restored");
         return Response.json({ ok: true, value });

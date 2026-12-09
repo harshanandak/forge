@@ -22,6 +22,7 @@ import {
   readSealedRoot,
   recoverV3,
   ROSTER_PAGES,
+  TRANSCRIPT_PAGES,
   transcriptPageFrames,
   ROOT,
   TAIL_ROWS,
@@ -287,15 +288,22 @@ export function archivedCheck(
     admit: AdmitLeaseRequest;
     failure: () => Error;
     pages?: ReadonlyMap<string, string> | undefined;
+    transcriptPages?: number | undefined;
   },
 ) {
   const { admit, failure } = options;
-  const sealed = (image: V3Image, { current }: Discovery) => {
+  const sealed = (
+    image: V3Image,
+    { current }: Discovery,
+    verifiedPages?: ReadonlyMap<string, string>,
+  ) => {
     const { root, recordFloor } = image;
     try {
       const readPage = (id: string) => {
         const staged = options.pages?.get(id);
         if (staged !== undefined) return staged;
+        const verified = verifiedPages?.get(id);
+        if (verified !== undefined) return verified;
         const row = db.get(
           `SELECT CASE WHEN length(CAST(body AS BLOB))<=${PAGE_BYTES} THEN body END AS body FROM ${PAGES} WHERE id=?`,
           [id],
@@ -389,7 +397,7 @@ export function archivedCheck(
       throw failure();
     }
   };
-  return { admit, sealed };
+  return { admit, sealed, transcriptPages: options.transcriptPages };
 }
 
 function discardStage(db: SqlDatabase) {
@@ -421,11 +429,20 @@ export async function checkpointV3(
   warm: V3Image | undefined,
   replaceWarm: ReplaceWarm,
   admit: AdmitLeaseRequest,
+  transcriptPages = warm?.transcriptPages ?? TRANSCRIPT_PAGES,
 ) {
   requireCheckpoint(!activeStages.has(storage));
   activeStages.add(storage);
   try {
-    return await checkpoint(db, commitSeal, storage, warm, replaceWarm, admit);
+    return await checkpoint(
+      db,
+      commitSeal,
+      storage,
+      warm,
+      replaceWarm,
+      admit,
+      transcriptPages,
+    );
   } finally {
     activeStages.delete(storage);
   }
@@ -438,6 +455,7 @@ async function checkpoint(
   warm: V3Image | undefined,
   replaceWarm: ReplaceWarm,
   admit: AdmitLeaseRequest,
+  transcriptPages: number,
 ) {
   const { root, envelope } = readSealedRoot(db, commitSeal);
   requireCheckpoint(root.activationDigest === undefined);
@@ -489,7 +507,11 @@ async function checkpoint(
     requireCheckpoint(typeof snapshotRow?.body === "string");
     previous.set(SNAPSHOT, Buffer.from(snapshotRow.body));
   }
-  const verification = archivedCheck(db, { admit, failure: unverified });
+  const verification = archivedCheck(db, {
+    admit,
+    failure: unverified,
+    transcriptPages,
+  });
   const image = recoverV3(
     db,
     commitSeal,
@@ -617,6 +639,7 @@ async function checkpoint(
       admit,
       failure: unverified,
       pages: readback,
+      transcriptPages,
     });
     const publishPages = new Map([[SNAPSHOT, Buffer.from(publishedSnapshot)]]);
     const next = db.transaction(() => {

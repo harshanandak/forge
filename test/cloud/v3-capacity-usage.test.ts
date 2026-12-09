@@ -21,7 +21,6 @@ import {
   readV3Value,
   recoverV3,
   TAIL_ROWS,
-  TRANSCRIPT_PAGES,
   unavailable,
   viewV3,
   type V3Image,
@@ -42,7 +41,6 @@ import {
   portableUpload,
   probe,
   recovered,
-  trustedSeal,
   typedReplyCases,
 } from "./v3-project.fixture.ts";
 
@@ -66,7 +64,16 @@ const hour = 3_600_000;
 const expiry = now + 2 * hour;
 const owner = "owner-a";
 const principal = ["owner", owner, owner] as const;
-const typedEnv = { FORGE_CLOUD_PROJECT: "a", FORGE_CLOUD_ID_PREFIX: "forge" };
+const capacityEnv = { FORGE_CLOUD_V3_TRANSCRIPT_PAGES: "3" };
+const typedEnv = {
+  FORGE_CLOUD_PROJECT: "a",
+  FORGE_CLOUD_ID_PREFIX: "forge",
+  ...capacityEnv,
+};
+const capacityFixture = (
+  env?: unknown,
+  setup?: Parameters<typeof guardFixture>[1],
+) => guardFixture({ ...capacityEnv, ...(env as object | undefined) }, setup);
 const holder = {
   actor: { kind: "agent", id: "fixture" },
   session: { id: "fixture", device: owner },
@@ -84,7 +91,11 @@ afterEach(() => setSystemTime());
 
 type Fixture = ReturnType<typeof guardFixture>;
 const dbOf = (f: Fixture) => writableStore(f.storage);
-const coldImage = (f: Fixture) => recovered(dbOf(f), f.seal());
+const coldImage = (f: Fixture) => recovered(dbOf(f), f.seal(), storePages(f));
+const storePages = (f: Fixture) =>
+  f.env.FORGE_CLOUD_V3_TRANSCRIPT_PAGES === undefined
+    ? undefined
+    : Number(f.env.FORGE_CLOUD_V3_TRANSCRIPT_PAGES);
 
 async function provision(f: Fixture) {
   const reply = await f.send(probe, {});
@@ -121,6 +132,42 @@ function write(f: Fixture, image: V3Image, ...frames: object[]) {
   });
   publishV3(image);
   expect(image.head).toBe(head);
+}
+
+function writeTranscriptFill(f: Fixture, image: V3Image, fill: number) {
+  const firstSeparator = Number(image.usage.transcript !== jsonBytes([]));
+  const emptyFrame = (sequence: number) =>
+    jsonBytes({
+      operation: "fixture.note",
+      time: now,
+      events: [{ pad: "" }],
+      format: "forge-cloud-commit/3",
+      sequence,
+    });
+  let count = 1;
+  for (;;) {
+    const sizes = fill - firstSeparator - (count - 1);
+    if (
+      Math.ceil(sizes / count) <= PAGE_BYTES - 2 &&
+      sizes >= count * emptyFrame(image.head + count)
+    )
+      break;
+    count++;
+  }
+  const total = fill - firstSeparator - (count - 1);
+  const frames = Array.from({ length: count }, (_, index) => {
+    const frame = {
+      operation: "fixture.note",
+      time: now,
+      events: [{ pad: "" }],
+    };
+    const size = Math.floor(total / count) + Number(index < total % count);
+    const padding = size - emptyFrame(image.head + index + 1);
+    expect(padding).toBeGreaterThanOrEqual(0);
+    frame.events[0]!.pad = "x".repeat(padding);
+    return frame;
+  });
+  write(f, image, ...frames);
 }
 
 function refusal(run: () => unknown) {
@@ -267,7 +314,7 @@ function projection(f: Fixture, image: V3Image) {
 test(
   "U1 seeds an empty provisioned image",
   async () => {
-    const f = guardFixture();
+    const f = capacityFixture();
     using _db = f.db;
     const image = await provision(f);
     expect([
@@ -474,7 +521,7 @@ async function ordinaryScene(
 test(
   "U2/U3 recount warm frames, checkpoint replacement and subsequent pointer mutations",
   async () => {
-    const f = guardFixture(typedEnv);
+    const f = capacityFixture(typedEnv);
     using _db = f.db;
     const seen: Observation[] = [];
     const observe = (label: string, image: V3Image) => {
@@ -579,7 +626,7 @@ test(
 test(
   "U4 projects the same counters into each checkpoint's pages",
   async () => {
-    const f = guardFixture(typedEnv);
+    const f = capacityFixture(typedEnv);
     using _db = f.db;
     const seen: Observation[] = [];
     await ordinaryScene(
@@ -658,8 +705,8 @@ test.each([
 ] as const)(
   "U5 recounts an activated restore target with an %s transcript",
   async (_label, populated) => {
-    const source = guardFixture(typedEnv);
-    const target = guardFixture(typedEnv);
+    const source = capacityFixture(typedEnv);
+    const target = capacityFixture(typedEnv);
     using _source = source.db;
     using _target = target.db;
     const image = await provision(source);
@@ -744,9 +791,9 @@ test.each([
 test(
   "U5 subtracts all imported control pointers before installing the activated global",
   async () => {
-    const target = guardFixture();
+    const target = capacityFixture();
     using _target = target.db;
-    const source = guardFixture();
+    const source = capacityFixture();
     using _source = source.db;
     const image = await provision(source);
     const controls = [
@@ -827,7 +874,7 @@ test(
 test(
   "U6 counts an archived transcript and its reconstructed projection",
   async () => {
-    const f = guardFixture(typedEnv);
+    const f = capacityFixture(typedEnv);
     using _db = f.db;
     const image = await ordinaryScene(f, () => undefined);
     const drained = await drain(f, image);
@@ -850,7 +897,7 @@ test(
 test(
   "U6 counts portable stubs and archived outcomes by their source bytes",
   async () => {
-    const f = guardFixture(typedEnv);
+    const f = capacityFixture(typedEnv);
     using _db = f.db;
     const db = dbOf(f);
     const stub = { sequence: 1 };
@@ -905,7 +952,7 @@ test(
 test(
   "U7 M1 refuses a batch whose interior exceeds the snapshot limit",
   async () => {
-    const f = guardFixture();
+    const f = capacityFixture();
     using _db = f.db;
     const image = await provision(f);
     const largeHolder = {
@@ -953,7 +1000,7 @@ test(
       put({ key: "r1", revision: 1, value: "x".repeat(40_000) }),
       put({ key: "r1", revision: 2, value: "x" }),
     ];
-    const sibling = guardFixture();
+    const sibling = capacityFixture();
     using _sibling = sibling.db;
     await provision(sibling);
     const bodies = [
@@ -1020,7 +1067,7 @@ const headers = {
 test(
   "U7 M3 refuses a seventeenth lease subject",
   async () => {
-    const f = guardFixture();
+    const f = capacityFixture();
     using _db = f.db;
     await provision(f);
     for (let i = 1; i <= 16; i++) {
@@ -1083,7 +1130,7 @@ const capacityReply = {
 test(
   "U7 M2 and M4 refuse the next recorded command refusal and map it to exit 1",
   async () => {
-    const f = guardFixture(typedEnv);
+    const f = capacityFixture(typedEnv);
     using _db = f.db;
     await provision(f);
     const send = (sequence: number) =>
@@ -1127,25 +1174,17 @@ test(
     const physical = rootedRecount(f, image);
     expect(physical.transcript).toBe(transcript);
     expect(usageOf(image)).toEqual(physical);
-    const rosterAvailable = TRANSCRIPT_PAGES * PAGE_BYTES - 13_313;
+    const rosterAvailable = image.transcriptPages * PAGE_BYTES - 13_313;
     const fill = rosterAvailable - image.usage.transcript;
     expect(fill).toBeGreaterThan(0);
-    const row = f.db
-      .query<{ body: string }, []>("SELECT body FROM cloud_v3_root WHERE id=1")
-      .get()!;
-    const root = JSON.parse(row.body) as { bytes?: { transcript?: number } };
-    const current = root.bytes?.transcript;
-    expect(typeof current).toBe("number");
-    const marker = `"transcript":${current}`;
-    const body = row.body.replace(marker, `"transcript":${current! + fill}`);
-    f.db.run("UPDATE cloud_v3_root SET body=?, seal=? WHERE id=1", [
-      body,
-      trustedSeal(f.db, body),
-    ]);
+    const refusals = head;
+    writeTranscriptFill(f, image, fill);
+    head = image.head;
     f.restart();
+    const physicalFill = rootedRecount(f, coldImage(f));
     const expected = {
-      ...physical,
-      transcript: physical.transcript + fill,
+      ...physicalFill,
+      transcript: physicalFill.transcript,
     };
     expect(usageOf(coldImage(f))).toEqual(expected);
     const effects = f.observeEffects();
@@ -1158,10 +1197,10 @@ test(
       });
       expect(effects()).toEqual(noWrites);
       const after = coldImage(f);
-      expect(after.entries.outcome.size).toBe(head);
+      expect(after.entries.outcome.size).toBe(refusals);
       expect(usageOf(after)).toEqual({
         ...rootedRecount(f, after),
-        transcript: rootedRecount(f, after).transcript + fill,
+        transcript: rootedRecount(f, after).transcript,
       });
       expect(usageOf(after)).toEqual(expected);
     }
@@ -1174,7 +1213,7 @@ test(
 test(
   "U8 keeps probe reads, view and command replay unchanged and read-only",
   async () => {
-    const f = guardFixture(typedEnv);
+    const f = capacityFixture(typedEnv);
     using _db = f.db;
     const warm = await provision(f);
     write(f, warm, note());

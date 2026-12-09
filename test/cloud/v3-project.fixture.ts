@@ -111,13 +111,18 @@ export function portableUpload(
     );
 }
 
-export const recovered = (db: SqlDatabase, seal: Seal) =>
+export const recovered = (
+  db: SqlDatabase,
+  seal: Seal,
+  transcriptPages?: number,
+) =>
   recoverV3(
     db,
     seal,
     archivedCheck(db, {
       admit: Project.admitLeaseRequest,
       failure: unavailable,
+      transcriptPages,
     }),
   );
 

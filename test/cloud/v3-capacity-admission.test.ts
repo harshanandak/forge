@@ -46,7 +46,6 @@ import {
   probe,
   recovered,
   trustedManifest,
-  trustedSeal,
   typedReplyCases,
   type Portable,
 } from "./v3-project.fixture.ts";
@@ -85,8 +84,16 @@ const historyFull: ForgeError = {
     "This project's history is full. Ordinary writes are refused to keep room to release leases, stop lanes and restore.",
   retry: "never",
 };
+const TEST_TRANSCRIPT_PAGES = 3;
+const capacityEnv = {
+  FORGE_CLOUD_V3_TRANSCRIPT_PAGES: String(TEST_TRANSCRIPT_PAGES),
+};
+const capacityFixture = (
+  env?: unknown,
+  setup?: Parameters<typeof guardFixture>[1],
+) => guardFixture({ ...capacityEnv, ...(env as object | undefined) }, setup);
 const cap = {
-  transcript: store.TRANSCRIPT_PAGES * store.PAGE_BYTES,
+  transcript: TEST_TRANSCRIPT_PAGES * store.PAGE_BYTES,
   snapshot: 262_144,
   directory: 262_144,
   rows: 1024,
@@ -152,9 +159,9 @@ const add = (left: Measure, right: Measure): Measure =>
 const negate = (value: Measure): Measure =>
   Object.fromEntries(dimensions.map((key) => [key, -value[key]])) as Measure;
 const ordinary = add(add(stop, activation), remaining);
-const algebraicTranscript = new WeakMap<Fixture, number>();
 const dbOf = (f: Fixture) => writableStore(f.storage);
-const cold = (f: Fixture) => recovered(dbOf(f), f.seal());
+const cold = (f: Fixture) =>
+  recovered(dbOf(f), f.seal(), store.transcriptPagesFrom(f.env));
 const exported = (name: string): unknown => Reflect.get(store, name) as unknown;
 const membersOf = (f: Fixture) =>
   JSON.parse(pagesOf(f).get("transcript:0")!) as unknown[];
@@ -252,10 +259,7 @@ function assertUsage(f: Fixture, image: Image) {
   ).length;
   expect(image.usage).toEqual({
     ...actual,
-    transcript:
-      actual.transcript +
-      Math.max(0, transcriptPages - 1) +
-      (algebraicTranscript.get(f) ?? 0),
+    transcript: actual.transcript + Math.max(0, transcriptPages - 1),
   });
 }
 
@@ -791,11 +795,23 @@ function workFixture(row: string, f: Fixture) {
         db,
         seal,
         false,
-        archivedCheck(db, { admit, failure: store.unavailable }),
+        archivedCheck(db, {
+          admit,
+          failure: store.unavailable,
+          transcriptPages: store.transcriptPagesFrom(f.env),
+        }),
       ),
-    recover: () => recovered(db, seal),
+    recover: () => recovered(db, seal, store.transcriptPagesFrom(f.env)),
     checkpoint: (warm?: Image) =>
-      checkpointV3(db, seal, f.storage, warm, () => {}, admit),
+      checkpointV3(
+        db,
+        seal,
+        f.storage,
+        warm,
+        () => {},
+        admit,
+        store.transcriptPagesFrom(f.env),
+      ),
     async measure<T>(run: () => T | Promise<T>, label = row, input?: number) {
       const inputBytes = input ?? retainedBytes(f);
       observation.reset();
@@ -839,7 +855,7 @@ function workTest(
   test(
     row,
     async () => {
-      const f = guardFixture(typedEnv, { id: "a".repeat(64) });
+      const f = capacityFixture(typedEnv, { id: "a".repeat(64) });
       using _db = f.db;
       const work = workFixture(row, f);
       await run(f, work, work.provision());
@@ -998,6 +1014,7 @@ async function stageFinalPage(
           headers?.["X-Forge-Manifest-Digest"] ?? null,
           false,
           Project.admitLeaseRequest,
+          store.transcriptPagesFrom(target.env),
         );
         return Promise.resolve({ status: 200, body: { ok: true, value } });
       },
@@ -1016,10 +1033,10 @@ async function stageFinalPage(
 test.each(["P4", "P5"])(
   "%s measures an accepted final restore page and exact retry",
   async (row) => {
-    const target = guardFixture(typedEnv, { id: "b".repeat(64) });
+    const target = capacityFixture(typedEnv, { id: "b".repeat(64) });
     using _target = target.db;
     const work = workFixture(row, target);
-    const source = guardFixture(typedEnv, { id: "a".repeat(64) });
+    const source = capacityFixture(typedEnv, { id: "a".repeat(64) });
     using _source = source.db;
     seedWorkHistory(source, await provision(source));
     await drain(source);
@@ -1089,7 +1106,7 @@ workTest(
     expect(admission.counts["leases.admission"]).toBe(16);
     assertLoadBound(admission.counts);
     const root = await drain(f);
-    const target = guardFixture(typedEnv, { id: "b".repeat(64) });
+    const target = capacityFixture(typedEnv, { id: "b".repeat(64) });
     using _target = target.db;
     const targetWork = workFixture("L2 restore", target);
     const finish = await stageFinalPage(target, targetWork, portableOf(f));
@@ -1260,8 +1277,8 @@ test(
       key: Buffer.alloc(32, 5).toString("base64url"),
       id: "4".repeat(64),
     };
-    const plain = guardFixture(typedEnv, setup);
-    const measured = guardFixture(typedEnv, setup);
+    const plain = capacityFixture(typedEnv, setup);
+    const measured = capacityFixture(typedEnv, setup);
     using _plain = plain.db;
     using _measured = measured.db;
     const work = workFixture("neutrality", measured);
@@ -1296,22 +1313,26 @@ test(
 function inflateTranscript(f: Fixture, image: Image, fill: number) {
   expect(fill).toBeGreaterThanOrEqual(0);
   if (fill === 0) return;
-  const row = f.db
-    .query<{ body: string }, []>("SELECT body FROM cloud_v3_root WHERE id=1")
-    .get();
-  expect(row).toBeDefined();
-  const root = JSON.parse(row!.body) as { bytes?: { transcript?: number } };
-  const current = root.bytes?.transcript;
-  expect(typeof current).toBe("number");
-  const marker = `"transcript":${current}`;
-  expect(row!.body.split(marker)).toHaveLength(2);
-  const body = row!.body.replace(marker, `"transcript":${current! + fill}`);
-  f.db.run("UPDATE cloud_v3_root SET body=?, seal=? WHERE id=1", [
-    body,
-    trustedSeal(f.db, body),
-  ]);
-  algebraicTranscript.set(f, (algebraicTranscript.get(f) ?? 0) + fill);
-  f.restart();
+  const firstSeparator = Number(image.usage.transcript !== bytes([]));
+  const emptyFrame = (sequence: number) =>
+    bytes(encoded({ ...note(), events: [{ pad: "" }] }, sequence));
+  let count = 1;
+  for (;;) {
+    const sizes = fill - firstSeparator - (count - 1);
+    if (
+      Math.ceil(sizes / count) <= store.PAGE_BYTES - 2 &&
+      sizes >= count * emptyFrame(image.head + count)
+    )
+      break;
+    count++;
+  }
+  const total = fill - firstSeparator - (count - 1);
+  const frames = Array.from({ length: count }, (_, index) => {
+    const size = Math.floor(total / count) + Number(index < total % count);
+    expect(size).toBeGreaterThanOrEqual(emptyFrame(image.head + index + 1));
+    return paddedNote(size, image.head + index + 1);
+  });
+  write(f, image, frames);
   Object.assign(image, cold(f));
 }
 
@@ -1346,11 +1367,12 @@ async function drain(f: Fixture) {
 }
 
 async function restore(target: Fixture, backup: Portable) {
-  const upload = portableUpload(target, backup);
-  for (const page of [0, 1, 2])
+  const upload = portableUpload(target, backup, "forge-cloud-portable/5");
+  const finalPage = backup.pages.length - 1;
+  for (const page of backup.pages.keys())
     expect(await upload(page)).toEqual({
       status: 200,
-      body: { ok: true, value: { page, verified: page === 2 } },
+      body: { ok: true, value: { page, verified: page === finalPage } },
     });
   target.restart();
   expect((await target.send(probe)).status).toBe(200);
@@ -1736,7 +1758,7 @@ const holderProfiles = [
 test.each(holderProfiles)(
   "A3 release reserve dominates both encodings with %s",
   async (_label, leaseHolder) => {
-    const f = guardFixture();
+    const f = capacityFixture();
     using _db = f.db;
     const image = await provision(f);
     const lease = useLease(f, image, "claim", "work-1", "claim", leaseHolder);
@@ -1839,7 +1861,7 @@ for (const dimension of ["transcript", "snapshot", "directory"] as const) {
     name + " " + dimension + " capacity at cap plus %i",
     async (boundary) => {
       for (const fromCold of [false, true]) {
-        const f = guardFixture();
+        const f = capacityFixture();
         using _db = f.db;
         const warm = await provision(f);
         if (dimension === "transcript") fillTranscript(f, warm, 500);
@@ -1878,7 +1900,7 @@ test.each([
 ] as const)(
   "B4 row admission and checkpoint recovery with a guarded lease %s",
   async (_name, guardedLease) => {
-    const f = guardFixture();
+    const f = capacityFixture();
     using _db = f.db;
     const image = await provision(f);
     if (guardedLease) useLease(f, image, "claim", "work-1", "claim");
@@ -1910,7 +1932,7 @@ test.each([
 test.each(["raw", "typed"] as const)(
   "B5 refuses the seventeenth %s lease and can reuse a released subject",
   async (route) => {
-    const f = guardFixture(typedEnv);
+    const f = capacityFixture(typedEnv);
     using _db = f.db;
     await provision(f);
     expect((await typed(f, calls.create.call)).status).toBe(200);
@@ -2001,7 +2023,7 @@ function rawPlan(f: Fixture, image: Image, lease: LeaseRecord, limit: number) {
 test(
   "B6 a replaced lease refusal binds raw tail first and fits after checkpoint",
   async () => {
-    const f = guardFixture();
+    const f = capacityFixture();
     using _db = f.db;
     const image = await provision(f);
     const lease = useLease(f, image, "claim", "work-1", "live", largeHolder);
@@ -2062,7 +2084,7 @@ test(
 test(
   "B6 legacy raw tail admits a stored-holder release and refuses ordinary raw growth",
   async () => {
-    const f = guardFixture();
+    const f = capacityFixture();
     using _db = f.db;
     const image = await provision(f);
     const lease = useLease(f, image, "claim", "work-1", "live", largeHolder);
@@ -2119,8 +2141,8 @@ test(
 test(
   "P1 a stopped restored root refuses before ordinary capacity",
   async () => {
-    const source = guardFixture();
-    const target = guardFixture();
+    const source = capacityFixture();
+    const target = capacityFixture();
     using _source = source.db;
     using _target = target.db;
     const image = await provision(source);
@@ -2145,7 +2167,7 @@ test(
 test(
   "P2 a stale head wins before ordinary capacity",
   async () => {
-    const f = guardFixture();
+    const f = capacityFixture();
     using _db = f.db;
     const stale = await provision(f);
     const current = cold(f);
@@ -2171,7 +2193,7 @@ test(
 test(
   "P3 the per-frame size refusal wins before ordinary capacity",
   async () => {
-    const f = guardFixture();
+    const f = capacityFixture();
     using _db = f.db;
     const image = await provision(f);
     fillTranscript(f, image, 0);
@@ -2193,7 +2215,7 @@ test(
 test(
   "P4 whole-batch validation wins over an earlier over-capacity prefix",
   async () => {
-    const f = guardFixture();
+    const f = capacityFixture();
     using _db = f.db;
     const image = await provision(f);
     write(f, image, [record("present")]);
@@ -2216,7 +2238,7 @@ test(
 test(
   "P5 records no command refusal at zero room and replays the original responses byte for byte",
   async () => {
-    const f = guardFixture(typedEnv);
+    const f = capacityFixture(typedEnv);
     using _db = f.db;
     await provision(f);
     const send = (call: object) =>
@@ -2241,7 +2263,7 @@ test(
 test(
   "P6 records no wrong-session release refusal at zero room",
   async () => {
-    const f = guardFixture();
+    const f = capacityFixture();
     using _db = f.db;
     const image = await provision(f);
     useLease(f, image, "claim", "work-1", "claim");
@@ -2259,7 +2281,7 @@ test(
 test(
   "P7 a 1025-row probe batch uses the capacity failure code",
   async () => {
-    const f = guardFixture();
+    const f = capacityFixture();
     using _db = f.db;
     const image = await provision(f);
     refuseFrames(
@@ -2314,8 +2336,8 @@ const extraNote = (image: Image) => paddedNote(4096, image.head + 1);
 test(
   "R1 releases sixteen leases across four sessions at zero ordinary room and restores",
   async () => {
-    const source = guardFixture();
-    const target = guardFixture();
+    const source = capacityFixture();
+    const target = capacityFixture();
     using _source = source.db;
     using _target = target.db;
     const { image, leases } = await leaseSource(source);
@@ -2380,7 +2402,7 @@ const longer: LeaseHolder = {
 test.each([-1, 0])(
   "R2 renewal transcript room equals its full cost plus %i",
   async (delta) => {
-    const f = guardFixture();
+    const f = capacityFixture();
     using _db = f.db;
     const image = await provision(f);
     const prior = useLease(f, image, "claim", "work-1", "claim");
@@ -2439,7 +2461,7 @@ test.each([-1, 0])(
 test.each(["longer", "shorter", "full cost"] as const)(
   "R3 release with a different holder at %s",
   async (kind) => {
-    const f = guardFixture();
+    const f = capacityFixture();
     using _db = f.db;
     const image = await provision(f);
     const original = kind === "shorter" ? longer : holder;
@@ -2482,7 +2504,7 @@ test.each(["longer", "shorter", "full cost"] as const)(
 test(
   "R4 expiration frees reserve and an expired release still spends room to record",
   async () => {
-    const f = guardFixture();
+    const f = capacityFixture();
     using _db = f.db;
     const image = await provision(f);
     const prior = useLease(
@@ -2536,7 +2558,7 @@ test(
 test(
   "R5 claim refuses when the frame fits and its new release reserve does not",
   async () => {
-    const f = guardFixture();
+    const f = capacityFixture();
     using _db = f.db;
     const image = await provision(f);
     const candidate = leaseFrame(
@@ -2571,7 +2593,7 @@ test.each([
 ] as const)(
   "R6 atomic revoke-shaped batch with a changed final holder %s",
   async (_name, different) => {
-    const f = guardFixture();
+    const f = capacityFixture();
     using _db = f.db;
     const image = await provision(f);
     const initial = claimFrames(3);
@@ -2635,7 +2657,7 @@ function legacyTranscript(f: Fixture, image: Image, target: number) {
 test(
   "I1 ineligible history refuses growth and allows a fitting release and read-only replay",
   async () => {
-    const f = guardFixture(typedEnv);
+    const f = capacityFixture(typedEnv);
     using _db = f.db;
     await provision(f);
     const send = () =>
@@ -2667,7 +2689,7 @@ test(
 test(
   "I2 a legacy seventeenth lease may release but no eighteenth subject may be added",
   async () => {
-    const f = guardFixture();
+    const f = capacityFixture();
     using _db = f.db;
     await provision(f);
     const initial = claimFrames(17);
@@ -2696,7 +2718,7 @@ test(
 test(
   "I3 a same-holder release cannot cross the hard transcript bound",
   async () => {
-    const f = guardFixture();
+    const f = capacityFixture();
     using _db = f.db;
     const image = await provision(f);
     const lease = useLease(f, image, "claim", "work-1", "lease");
@@ -2946,9 +2968,9 @@ for (const kind of pageKinds) {
   test.each([-1, 0, 1])(
     "X1 " + kind + " activation at cap plus %i",
     async (delta) => {
-      const seed = guardFixture();
-      const component = guardFixture();
-      const target = guardFixture();
+      const seed = capacityFixture();
+      const component = capacityFixture();
+      const target = capacityFixture();
       using _seed = seed.db;
       using _component = component.db;
       using _target = target.db;
@@ -3034,7 +3056,7 @@ for (const kind of pageKinds) {
         } else {
           expect(last).toEqual({
             status: 200,
-            body: { ok: true, value: { page: 2, verified: true } },
+            body: { ok: true, value: { page: finalPage, verified: true } },
           });
           target.restart();
           expect(rowsOf(target)[0]!.body).toBe(candidate.body);
@@ -3054,7 +3076,7 @@ for (const kind of pageKinds) {
 test(
   "X1 more than sixteen imported leases keeps the existing restore refusal",
   async () => {
-    const target = guardFixture();
+    const target = capacityFixture();
     using _target = target.db;
     const tables = tableNames(target);
     const { kv } = target.snapshot();
@@ -3098,8 +3120,8 @@ function transcriptBoundary(activation: string, delta: number) {
 test.each(["different", "same"] as const)(
   "v3 restore retries the %s artifact after an over-capacity refusal",
   async (retry) => {
-    const seed = guardFixture();
-    const target = guardFixture();
+    const seed = capacityFixture();
+    const target = capacityFixture();
     using _seed = seed.db;
     using _target = target.db;
     const ids = [
@@ -3147,7 +3169,7 @@ test.each(["different", "same"] as const)(
         expect(tableNames(target)).not.toContain("cloud_v3_restore");
         expect(store.hasV3Root(dbOf(target))).toBe(false);
       } else {
-        const component = guardFixture();
+        const component = capacityFixture();
         using _component = component.db;
         const exact = transcriptBoundary(activation, 0);
         id = 0;
@@ -3180,8 +3202,8 @@ test.each(["different", "same"] as const)(
 test(
   "X2 a capacity-filled eligible source can restore with room for promotion and resume",
   async () => {
-    const source = guardFixture();
-    const target = guardFixture();
+    const source = capacityFixture();
+    const target = capacityFixture();
     using _source = source.db;
     using _target = target.db;
     const { image, leases } = await leaseSource(source);
@@ -3212,7 +3234,7 @@ for (const pageBacked of [false, true]) {
   test.each([0, 1])(
     "Overlay " + mode + " record replacement with second-prefix excess %i",
     async (delta) => {
-      const f = guardFixture();
+      const f = capacityFixture();
       using _db = f.db;
       let image = await provision(f);
       cycles(f, image);
@@ -3275,7 +3297,7 @@ for (const pageBacked of [false, true]) {
 test(
   "Overlay a renew and a release use the successive values of the same lease slot",
   async () => {
-    const f = guardFixture();
+    const f = capacityFixture();
     using _db = f.db;
     let image = await provision(f);
     const lease = useLease(f, image, "claim", "work-1", "claim");
@@ -3328,7 +3350,7 @@ test(
 test(
   "Clock reuse of expired reserve can later hit the hard bound after rollback",
   async () => {
-    const f = guardFixture();
+    const f = capacityFixture();
     using _db = f.db;
     const image = await provision(f);
     const claims = claimFrames(9, largeHolder);
@@ -3381,7 +3403,7 @@ test(
 test(
   "C1 probe read, view and byte-for-byte typed replay stay read-only at zero room",
   async () => {
-    const f = guardFixture(typedEnv);
+    const f = capacityFixture(typedEnv);
     using _db = f.db;
     await provision(f);
     const send = () =>
@@ -3414,7 +3436,7 @@ type MatrixCase = {
 };
 
 const matrixFixture = (id = "a") =>
-  guardFixture(typedEnv, { id: id.repeat(64) });
+  capacityFixture(typedEnv, { id: id.repeat(64) });
 const packedDirectory = (f: Fixture) =>
   Buffer.byteLength(pagesOf(f).get("directory:0") ?? "[]");
 

@@ -16,6 +16,7 @@ import {
   readSealedRoot,
   recoverV3,
   ROSTER_PAGES,
+  TRANSCRIPT_PAGES,
   unavailable,
 } from "./v3-store.ts";
 
@@ -34,6 +35,7 @@ export function exportV3(
   seal: Seal,
   source: string,
   admit: AdmitLeaseRequest,
+  transcriptPages = TRANSCRIPT_PAGES,
 ) {
   const { root } = readSealedRoot(db, seal);
   if (root.activationDigest !== undefined)
@@ -59,7 +61,11 @@ export function exportV3(
   const image = recoverV3(
     db,
     seal,
-    archivedCheck(db, { admit, failure: unavailable }),
+    archivedCheck(db, {
+      admit,
+      failure: unavailable,
+      transcriptPages,
+    }),
   );
   const pages = storedPages(db, PAGES);
   const members = root.pages.map(({ id, bytes, hash }) => {

@@ -83,6 +83,25 @@ const MiB = 1024 * 1024;
 const MANIFEST_BYTES = 128 * 1024;
 export const ROSTER_PAGES = 640;
 export const TRANSCRIPT_PAGES = ROSTER_PAGES - 2;
+
+export function transcriptPagesFrom(env: unknown): number {
+  const value = (env ?? {}) as Record<string, unknown>;
+  const raw = value.FORGE_CLOUD_V3_TRANSCRIPT_PAGES;
+  if (raw === undefined) return TRANSCRIPT_PAGES;
+  const pages =
+    typeof raw === "string" && /^[0-9]+$/.test(raw)
+      ? Number(raw)
+      : typeof raw === "number"
+        ? raw
+        : NaN;
+  if (!Number.isSafeInteger(pages) || pages < 1 || pages > TRANSCRIPT_PAGES)
+    throw fail(
+      "UNAVAILABLE",
+      "FORGE_CLOUD_V3_TRANSCRIPT_PAGES must be a positive integer no larger than " +
+        String(TRANSCRIPT_PAGES),
+    );
+  return pages;
+}
 const DIRECTORY_PAGES = 32;
 const DIRECTORY_BYTES = 4 * MiB;
 export const TAIL_ROWS = 1024;
@@ -263,6 +282,7 @@ export interface V3Image {
   aliasByKey?: Map<string, string>;
   touched?: Map<string, Touch>;
   readonly usage: Usage;
+  readonly transcriptPages: number;
   fold?: {
     context: "portable" | "rooted";
     segmentIncarnation?: string;
@@ -512,8 +532,13 @@ export type Discovery = { current: boolean };
 
 interface Verification {
   admit: AdmitLeaseRequest;
+  transcriptPages?: number | undefined;
   pages?: ReadonlyMap<string, Buffer>;
-  sealed: (image: V3Image, discovery: Discovery) => void;
+  sealed: (
+    image: V3Image,
+    discovery: Discovery,
+    verifiedPages?: ReadonlyMap<string, string>,
+  ) => void;
 }
 
 type WorkCounts = Record<string, number>;
@@ -580,6 +605,7 @@ function recoveryImage(
   root: V3Image["root"],
   eventWatermark: number,
   pages?: Verification["pages"],
+  transcriptPages = TRANSCRIPT_PAGES,
 ): V3Image {
   const image: V3Image = {
     root,
@@ -598,6 +624,7 @@ function recoveryImage(
       snapshot: 0,
       directory: emptyBytes,
     },
+    transcriptPages,
     fold: {
       context: "portable",
       incarnations: new Set(),
@@ -908,6 +935,7 @@ export function recoverV3(
     root,
     root.eventWatermark,
     verification.pages,
+    verification.transcriptPages,
   );
   image.fold!.context = "rooted";
   const bodies = new Map(
@@ -918,11 +946,13 @@ export function recoverV3(
       .map(({ id, body }) => [id, body]),
   );
   let prior = ["", ""] as [string, string];
+  const verifiedPages = new Map<string, string>();
   for (const page of root.pages) {
     if (page.kind !== "directory") continue;
     const body = bodies.get(page.id);
     if (typeof body !== "string" || digestBytes(body) !== page.hash)
       throw unavailable();
+    verifiedPages.set(page.id, body);
     const list = parse(body);
     if (!Array.isArray(list)) throw unavailable();
     const entries = list.map((entry) => directoryEntry(entry, byId));
@@ -965,9 +995,13 @@ export function recoverV3(
       throw unavailable();
   const first =
     root.generation === 2 && rows[0] ? parse(String(rows[0].body)) : undefined;
-  verification.sealed(image, {
-    current: isObject(first) && first.operation === "restore.activate",
-  });
+  verification.sealed(
+    image,
+    {
+      current: isObject(first) && first.operation === "restore.activate",
+    },
+    verifiedPages,
+  );
   const verify = (row: Frame) => verifyLeaseFrame(db, image, row, verification);
   const pass = beginWorkPass(image, "tail");
   for (const { sequence, body } of rows) {
@@ -1800,12 +1834,17 @@ export function admits(
   after: Measure,
   reserveBefore: Measure,
   reserveAfter: Measure,
+  transcriptPages = TRANSCRIPT_PAGES,
 ): boolean {
   return dimensions.every((key) => {
     const total = after[key] + reserveAfter[key];
+    const limit =
+      key === "transcript" ? transcriptPages * PAGE_BYTES : limits[key];
+    const hardLimit =
+      key === "transcript" ? transcriptPages * PAGE_BYTES : hard[key];
     return (
-      total <= limits[key] ||
-      (after[key] <= hard[key] && total <= before[key] + reserveBefore[key])
+      total <= limit ||
+      (after[key] <= hardLimit && total <= before[key] + reserveBefore[key])
     );
   });
 }
@@ -1873,7 +1912,9 @@ function admitFrames(
       retained ? [...budgets.values(), retained] : budgets.values(),
       time,
     );
-    if (!admits(before, after, reserveBefore, reserveAfter))
+    if (
+      !admits(before, after, reserveBefore, reserveAfter, image.transcriptPages)
+    )
       throw fail(
         "STORAGE_LIMIT_EXCEEDED",
         "This project's history is full. Ordinary writes are refused to keep room to release leases, stop lanes and restore.",

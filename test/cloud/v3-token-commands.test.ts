@@ -26,6 +26,7 @@ import {
   recoverV3,
   releaseBudget,
   TAIL_ROWS,
+  transcriptPagesFrom,
 } from "../../cloud/src/v3-store.ts";
 import { createWorker } from "../../cloud/src/worker.ts";
 import { canonicalJson } from "../../src/core/config/pointer.ts";
@@ -184,7 +185,12 @@ function unchanged(f: Fixture, expected: ReturnType<Fixture["snapshot"]>) {
 
 const lease = (f: Fixture) => {
   const db = writableStore(f.storage);
-  return readV3Value(db, recovered(db, f.seal()), "lease", "issue:work-1");
+  return readV3Value(
+    db,
+    recovered(db, f.seal(), transcriptPagesFrom(f.env)),
+    "lease",
+    "issue:work-1",
+  );
 };
 
 async function logged(run: () => Promise<unknown>) {
@@ -1006,7 +1012,10 @@ const namedClaim = (number: number, requestId = "claim-" + number) => ({
 });
 const rooted = (f: Fixture) => {
   const db = writableStore(f.storage);
-  return { db, image: recovered(db, f.seal()) };
+  return {
+    db,
+    image: recovered(db, f.seal(), transcriptPagesFrom(f.env)),
+  };
 };
 const heldLease = (f: Fixture, subject = firstSubject) => {
   const { db, image } = rooted(f);
@@ -1967,7 +1976,7 @@ async function fillOrdinaryHistory(
   const sequence = image.head + 1;
   const sizes = leases.map(releaseBudget);
   const transcriptRoom =
-    PAGE_BYTES -
+    image.transcriptPages * PAGE_BYTES -
     13_313 -
     image.usage.transcript -
     sizes.reduce((sum, budget) => sum + budget.transcript, 0);
@@ -1991,13 +2000,16 @@ async function fillOrdinaryHistory(
       full.usage.transcript +
         13_313 +
         sizes.reduce((sum, budget) => sum + budget.transcript, 0),
-    ).toBe(PAGE_BYTES);
+    ).toBe(image.transcriptPages * PAGE_BYTES);
 }
 
 test.each(["rows", "raw", "transcript"] as const)(
   "22 successive token revokes use their releases' reserved capacity at the %s boundary",
   async (boundary) => {
-    const f = guardFixture(env);
+    const f = guardFixture({
+      ...env,
+      FORGE_CLOUD_V3_TRANSCRIPT_PAGES: "1",
+    });
     using _db = f.db;
     await provision(f);
     const tokens = [];

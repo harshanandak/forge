@@ -23,7 +23,6 @@ import {
   foldTranscript,
   PAGE_BYTES,
   publishV3,
-  TRANSCRIPT_PAGES,
   type V3Image,
   viewV3,
 } from "../../cloud/src/v3-store.ts";
@@ -145,7 +144,14 @@ function observedFixture() {
 }
 
 const dbOf = (f: Fixture) => writableStore(f.storage);
-const cold = (f: Fixture) => recovered(dbOf(f), f.seal());
+const cold = (f: Fixture) =>
+  recovered(
+    dbOf(f),
+    f.seal(),
+    f.env.FORGE_CLOUD_V3_TRANSCRIPT_PAGES === undefined
+      ? undefined
+      : Number(f.env.FORGE_CLOUD_V3_TRANSCRIPT_PAGES),
+  );
 const aliasesOf = (image: V3Image): unknown => Reflect.get(image, "aliases");
 const aliasByKeyOf = (image: V3Image): unknown =>
   Reflect.get(image, "aliasByKey");
@@ -361,7 +367,9 @@ function checkUsage(f: Fixture, image: V3Image, label: string) {
 
 function eligible(image: V3Image) {
   expect(image.entries.lease.size).toBe(0);
-  expect(image.usage.transcript).toBeLessThanOrEqual(262_144 - 13_313);
+  expect(image.usage.transcript).toBeLessThanOrEqual(
+    image.transcriptPages * 262_144 - 13_313,
+  );
   expect(image.usage.snapshot).toBeLessThanOrEqual(262_144 - 10_928);
   expect(image.usage.directory).toBeLessThanOrEqual(262_144 - 1711);
   expect(image.head - image.root.coveredHead).toBeLessThanOrEqual(1024 - 4);
@@ -897,21 +905,46 @@ function basisFrame(requestId: string): Frame {
 }
 
 function fillTranscript(f: Fixture, image: V3Image) {
-  const target = TRANSCRIPT_PAGES * PAGE_BYTES - 13_313;
-  const row = f.db
-    .query<{ body: string }, []>("SELECT body FROM cloud_v3_root WHERE id=1")
-    .get()!;
-  const root = JSON.parse(row.body) as { bytes?: { transcript?: number } };
-  const current = root.bytes?.transcript;
-  expect(typeof current).toBe("number");
+  const target = image.transcriptPages * PAGE_BYTES - 13_313;
   const fill = target - image.usage.transcript;
   expect(fill).toBeGreaterThanOrEqual(0);
-  const marker = `"transcript":${current}`;
-  const body = row.body.replace(marker, `"transcript":${current! + fill}`);
-  f.db.run("UPDATE cloud_v3_root SET body=?, seal=? WHERE id=1", [
-    body,
-    trustedSeal(f.db, body),
-  ]);
+  if (fill === 0) {
+    eligible(image);
+    return;
+  }
+  const firstSeparator = Number(image.usage.transcript !== jsonBytes([]));
+  const emptyFrame = (sequence: number) =>
+    jsonBytes({
+      operation: "fixture.note",
+      time: now,
+      events: [{ pad: "" }],
+      format: "forge-cloud-commit/3",
+      sequence,
+    });
+  let count = 1;
+  for (;;) {
+    const sizes = fill - firstSeparator - (count - 1);
+    if (
+      Math.ceil(sizes / count) <= PAGE_BYTES - 2 &&
+      sizes >= count * emptyFrame(image.head + count)
+    )
+      break;
+    count++;
+  }
+  const total = fill - firstSeparator - (count - 1);
+  const frames = Array.from({ length: count }, (_, index) => {
+    const frame: Frame = {
+      operation: "fixture.note",
+      time: now,
+      events: [{ pad: "" }],
+    };
+    const size = Math.floor(total / count) + Number(index < total % count);
+    const padding = size - emptyFrame(image.head + index + 1);
+    expect(padding).toBeGreaterThanOrEqual(0);
+    (frame.events as { pad: string }[])[0]!.pad = "x".repeat(padding);
+    return frame;
+  });
+  write(f, image, ...frames);
   Object.assign(image, cold(f));
   expect(image.usage.transcript).toBe(target);
   eligible(image);
@@ -939,7 +972,10 @@ test(
   "Q9 verifies a basis refusal before the record change and preserves state on admission failure",
   async () => {
     const accepted = guardFixture(env);
-    const full = guardFixture(env);
+    const full = guardFixture({
+      ...env,
+      FORGE_CLOUD_V3_TRANSCRIPT_PAGES: "3",
+    });
     using _acceptedDb = accepted.db;
     using _fullDb = full.db;
     const rePrefix = put(item(1, 2, "new"));

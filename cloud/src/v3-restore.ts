@@ -251,6 +251,7 @@ export function restoreV3Page(
   pin: string | null,
   legacy: boolean,
   admit: AdmitLeaseRequest,
+  transcriptPages = TRANSCRIPT_PAGES,
 ) {
   const input = decode(text);
   check(isObject(input));
@@ -319,11 +320,12 @@ export function restoreV3Page(
             admit,
             failure: refused,
             pages: checked,
+            transcriptPages,
           }),
         );
         if (
           !restored &&
-          (usage.transcript > TRANSCRIPT_PAGES * PAGE_BYTES ||
+          (usage.transcript > transcriptPages * PAGE_BYTES ||
             usage.snapshot > PAGE_BYTES ||
             usage.directory > PAGE_BYTES)
         )
