@@ -604,14 +604,24 @@ test("a lease released during evidence verification refuses the close without a 
 });
 
 test("a lease expiring during evidence verification refuses the close without a frame", async () => {
-  const { backend, reply, before } = await raceDuringFirstPull(() => {
-    setSystemTime(time + 61_000);
-  });
+  const backend = await ready();
   using _db = backend.f.db;
-  expect([reply.status, errorOf(reply)?.code]).toEqual([409, "LEASE_STALE"]);
-  const shown = await backend.run(show());
-  expect(resultOf(shown).status).toBe("open");
-  expect(commitCount(backend.f)).toBe(before);
+  setSystemTime(time + 55_000);
+  const double = github({
+    onFirstPull: () => {
+      setSystemTime(time + 61_000);
+    },
+  });
+  try {
+    const before = commitCount(backend.f);
+    const reply = await backend.run(close("expiring-close"));
+    expect([reply.status, errorOf(reply)?.code]).toEqual([409, "LEASE_STALE"]);
+    const shown = await backend.run(show());
+    expect(resultOf(shown).status).toBe("open");
+    expect(commitCount(backend.f)).toBe(before);
+  } finally {
+    double.restore();
+  }
 });
 
 test("a token revoked during evidence verification is refused before the commit", async () => {
