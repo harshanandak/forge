@@ -1,5 +1,4 @@
 import { request } from "node:https";
-import { parseUntrustedJson } from "../../contract/untrusted.ts";
 import type {
   SyncSocketClose,
   SyncSocketFactoryPort,
@@ -43,9 +42,6 @@ export interface NodeSyncSocketFactoryOptions {
   readonly probeTimeoutMs?: number;
 }
 
-const REFUSAL_BYTES = 4096;
-const REFUSAL_CODE = /^[A-Z][A-Z0-9_]{0,63}$/;
-
 const defaultCreateSocket: NodeSyncSocketCreate = (url, bearer) => {
   const socket = new WebSocket(url, {
     headers: { authorization: `Bearer ${bearer}` },
@@ -53,25 +49,6 @@ const defaultCreateSocket: NodeSyncSocketCreate = (url, bearer) => {
   socket.binaryType = "arraybuffer";
   return socket;
 };
-
-const object = (value: unknown): Record<string, unknown> | undefined =>
-  typeof value === "object" && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined;
-
-function refusalCode(text: string): string | undefined {
-  const parsed = parseUntrustedJson(text, {
-    maxBytes: REFUSAL_BYTES,
-    maxDepth: 8,
-    maxNodes: 64,
-    maxStringLength: 256,
-  });
-  if (!parsed.ok) return undefined;
-  const body = object(parsed.value);
-  const error = body?.error;
-  const code = typeof error === "string" ? error : object(error)?.code;
-  return typeof code === "string" && REFUSAL_CODE.test(code) ? code : undefined;
-}
 
 export function probeSyncRefusal(
   input: SyncSocketProbeInput,
@@ -112,32 +89,8 @@ export function probeSyncRefusal(
       },
       (res) => {
         const status = res.statusCode ?? 0;
-        const chunks: Uint8Array[] = [];
-        let total = 0;
-        let oversized = false;
-        res.on("data", (chunk: Uint8Array) => {
-          if (oversized) return;
-          total += chunk.byteLength;
-          if (total > REFUSAL_BYTES) {
-            oversized = true;
-            res.destroy();
-            finish({ status });
-            return;
-          }
-          chunks.push(chunk);
-        });
-        res.on("end", () => {
-          if (oversized) return;
-          const bytes = new Uint8Array(total);
-          let offset = 0;
-          for (const chunk of chunks) {
-            bytes.set(chunk, offset);
-            offset += chunk.byteLength;
-          }
-          const code = refusalCode(new TextDecoder().decode(bytes));
-          finish({ status, ...(code === undefined ? {} : { code }) });
-        });
-        res.on("error", () => finish(undefined));
+        res.resume();
+        finish({ status });
       },
     );
     req.on("upgrade", (_response, socket) => {
