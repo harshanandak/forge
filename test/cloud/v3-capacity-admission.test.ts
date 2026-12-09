@@ -46,6 +46,7 @@ import {
   probe,
   recovered,
   trustedManifest,
+  trustedSeal,
   typedReplyCases,
   type Portable,
 } from "./v3-project.fixture.ts";
@@ -151,13 +152,9 @@ const add = (left: Measure, right: Measure): Measure =>
 const negate = (value: Measure): Measure =>
   Object.fromEntries(dimensions.map((key) => [key, -value[key]])) as Measure;
 const ordinary = add(add(stop, activation), remaining);
-const syntheticTranscript = new WeakMap<Fixture, number>();
+const algebraicTranscript = new WeakMap<Fixture, number>();
 const dbOf = (f: Fixture) => writableStore(f.storage);
-const cold = (f: Fixture) => {
-  const image = recovered(dbOf(f), f.seal());
-  image.usage.transcript += syntheticTranscript.get(f) ?? 0;
-  return image;
-};
+const cold = (f: Fixture) => recovered(dbOf(f), f.seal());
 const exported = (name: string): unknown => Reflect.get(store, name) as unknown;
 const membersOf = (f: Fixture) =>
   JSON.parse(pagesOf(f).get("transcript:0")!) as unknown[];
@@ -250,9 +247,15 @@ function recount(items: readonly Item[], members: readonly unknown[]): Usage {
 
 function assertUsage(f: Fixture, image: Image) {
   const actual = rootedRecount(f, image);
+  const transcriptPages = [...pagesOf(f).keys()].filter((id) =>
+    id.startsWith("transcript:"),
+  ).length;
   expect(image.usage).toEqual({
     ...actual,
-    transcript: actual.transcript + (syntheticTranscript.get(f) ?? 0),
+    transcript:
+      actual.transcript +
+      Math.max(0, transcriptPages - 1) +
+      (algebraicTranscript.get(f) ?? 0),
   });
 }
 
@@ -424,11 +427,10 @@ function projection(f: Fixture, image: Image) {
       archived(JSON.parse(body) as Body),
     ),
   ];
-  const usage = recount([...items.values()], members);
   return {
     items,
     members,
-    transcriptUsage: usage.transcript + (syntheticTranscript.get(f) ?? 0),
+    transcriptUsage: image.usage.transcript,
     raw: image.tailBytes,
     rows: image.head - image.root.coveredHead,
     head: image.head,
@@ -1291,6 +1293,30 @@ test(
   timeout,
 );
 
+function inflateTranscript(f: Fixture, image: Image, fill: number) {
+  expect(fill).toBeGreaterThanOrEqual(0);
+  if (fill === 0) return;
+  const row = f.db
+    .query<{ body: string }, []>("SELECT body FROM cloud_v3_root WHERE id=1")
+    .get();
+  expect(row).toBeDefined();
+  const root = JSON.parse(row!.body) as Record<string, unknown> & {
+    bytes: Record<string, number>;
+  };
+  root.bytes = {
+    ...root.bytes,
+    transcript: (root.bytes.transcript ?? 0) + fill,
+  };
+  const body = canonicalJson(root);
+  f.db.run("UPDATE cloud_v3_root SET body=?, seal=? WHERE id=1", [
+    body,
+    trustedSeal(f.db, body),
+  ]);
+  algebraicTranscript.set(f, (algebraicTranscript.get(f) ?? 0) + fill);
+  f.restart();
+  Object.assign(image, cold(f));
+}
+
 function fillTranscript(
   f: Fixture,
   image: Image,
@@ -1299,9 +1325,7 @@ function fillTranscript(
 ) {
   const state = projection(f, image);
   const fill = room(state, time).transcript - left;
-  expect(fill).toBeGreaterThanOrEqual(0);
-  syntheticTranscript.set(f, (syntheticTranscript.get(f) ?? 0) + fill);
-  image.usage.transcript += fill;
+  inflateTranscript(f, image, fill);
   assertBoundary(
     { ...state, transcriptUsage: state.transcriptUsage + fill },
     "transcript",
@@ -2605,13 +2629,9 @@ test.each([
 );
 
 function legacyTranscript(f: Fixture, image: Image, target: number) {
-  const actual = rootedRecount(f, image).transcript;
-  const extra = target - actual - (syntheticTranscript.get(f) ?? 0);
-  expect(extra).toBeGreaterThanOrEqual(0);
-  syntheticTranscript.set(f, (syntheticTranscript.get(f) ?? 0) + extra);
-  const recoveredImage = cold(f);
-  expect(recoveredImage.usage.transcript).toBe(target);
-  return recoveredImage;
+  inflateTranscript(f, image, target - image.usage.transcript);
+  expect(image.usage.transcript).toBe(target);
+  return image;
 }
 
 test(

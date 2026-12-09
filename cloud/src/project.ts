@@ -499,11 +499,17 @@ function stagedStatus(db: SqlDatabase): StagedStatus | undefined {
   const fixedRows = rows.filter(
     ({ id }) => id === "directory:0" || id === "snapshot:0",
   );
+  const directoryRows = rows.filter(({ id }) => id === "directory:0").length;
+  const snapshotRows = rows.filter(({ id }) => id === "snapshot:0").length;
+  const prefix =
+    rows.length !== 0 &&
+    directoryRows === 1 &&
+    snapshotRows === Number(rows.length > 1) &&
+    transcripts.length === Math.max(0, rows.length - 2);
   const complete =
     rows.length >= 3 &&
+    prefix &&
     rows.length === fixedRows.length + transcripts.length &&
-    fixedRows.length === 2 &&
-    transcripts.every((row, index) => ordinal(row.id) === index) &&
     rows.every(
       (row) =>
         row.verified ===
@@ -512,8 +518,8 @@ function stagedStatus(db: SqlDatabase): StagedStatus | undefined {
   if (
     rows.length === 0 ||
     rows.length > ROSTER_PAGES ||
+    !prefix ||
     rows.length !== fixedRows.length + transcripts.length ||
-    fixedRows.length > 2 ||
     rows.some(
       (row) =>
         (row.pin !== pin && row.pin !== null) ||

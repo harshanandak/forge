@@ -603,20 +603,25 @@ for (const point of [
           });
         } else {
           const executeSql = f.storage.sql.exec.bind(f.storage.sql);
+          let rootUpdated = false;
           f.storage.sql.exec = (statement, ...bindings) => {
+            const insidePublish = /^UPDATE cloud_v3_root SET body=/i.test(
+              statement,
+            );
             if (
               (point === "after sync before publish" &&
                 /^SELECT source, cut, cutoff/i.test(statement)) ||
-              (point === "inside publish" &&
-                /^UPDATE cloud_v3_root SET body=/i.test(statement)) ||
+              (point === "inside publish" && insidePublish) ||
               (point === "during collection" &&
-                /^DROP TABLE IF EXISTS cloud_v3_checkpoint_pages\b/i.test(
+                rootUpdated &&
+                /^DROP TABLE IF EXISTS cloud_v3_checkpoint_pages/i.test(
                   statement,
                 ))
             ) {
               f.storage.sql.exec = executeSql;
               crash();
             }
+            rootUpdated ||= insidePublish;
             return executeSql(statement, ...bindings);
           };
         }

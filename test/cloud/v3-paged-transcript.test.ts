@@ -138,13 +138,18 @@ async function upload(
 async function largeSource(size: number, padding: number) {
   const f = guardFixture(env);
   await provision(f);
-  const image = recovered(writableStore(f.storage), f.seal());
-  for (let i = 0; i < size; i++)
+  let image = recovered(writableStore(f.storage), f.seal());
+  for (let i = 0; i < size; i++) {
     expect(
       appendPortable(f, image, portablePut(i + 1, "x".repeat(padding))),
     ).toEqual({
       head: i + 1,
     });
+    if (i === 4 && size > 5) {
+      await drain(f);
+      image = recovered(writableStore(f.storage), f.seal());
+    }
+  }
   await drain(f);
   return f;
 }
