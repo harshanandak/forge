@@ -283,6 +283,7 @@ test(
         ok: true,
         value: {
           initialized: false,
+          selected: true,
           restore: { staged: 4, next: 4, pin: exported.pin },
         },
       },
