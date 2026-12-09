@@ -431,6 +431,11 @@ jobs:
             start journey-v3-restart
             bun conformance/conformance.ts journey-v3-restart
             stop
+            export FORGE_CLOUD_PROJECT=ci-v3-journey-restore
+            start journey-v3-resume
+            measured journey-v3-resume bun conformance/conformance.ts journey-v3-resume
+            stop
+            grep -q "^PASS journey-v3 11: the restored project is promoted and resumed by the owner, then the same device writes$" "$RUNNER_TEMP/journey-v3-resume.out" || { echo "::error::the v3 resume journey did not pass"; exit 1; }
           )
           # Number journey (forge-1306): comment and link numbers across deleted history, restore and concurrent adds. It has fresh
           # persistence and the default dump limits (the large config). The first Worker admits ci-numbers-a; the second starts on the
