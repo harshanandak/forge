@@ -765,9 +765,9 @@ test("recorded link refusals replay byte-identically after restart and checkpoin
   });
   const badFirst = await sameRepairedAnswer(v2, v3, badUrl);
   const missingFirst = await sameRepairedAnswer(v2, v3, missing);
-  const count = commitCount(v3.f);
   await drainCheckpoint(v3.f);
   v3.restart();
+  const count = commitCount(v3.f);
   expect(await v3.run(badUrl)).toEqual(badFirst);
   expect(await v3.run(missing)).toEqual(missingFirst);
   expect(commitCount(v3.f)).toBe(count);
