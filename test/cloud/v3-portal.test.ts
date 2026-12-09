@@ -326,7 +326,13 @@ test("a v3 portal never lists or revokes a device another approver or no approve
         await issueV3Token(
           writableStore(f.storage),
           f.seal(),
-          { device, session: null, agent: null, harness: null, ttlMs: 60_000 },
+          {
+            device,
+            session: `${device}-run`,
+            agent: null,
+            harness: null,
+            ttlMs: 60_000,
+          },
           Date.now(),
           approver,
         )
