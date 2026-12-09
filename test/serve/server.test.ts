@@ -453,9 +453,9 @@ test("shutdown waits for a request still opening its project before closing data
     events.push("db:close");
     (db as TestDatabase).close();
   });
-  const handler: ServeHandler = async () => {
+  const handler: ServeHandler = () => {
     events.push("handler:end");
-    return { status: 200, body: { ok: true } };
+    return Promise.resolve({ status: 200, body: { ok: true } });
   };
   const server = createServeServer({
     registry,

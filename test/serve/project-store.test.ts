@@ -26,7 +26,7 @@ test("closeAll checkpoints and closes every handle when one checkpoint fails", a
   await projects.open("other");
   const projDb = opener.byPath.get("/data/proj.sqlite")!;
   const otherDb = opener.byPath.get("/data/other.sqlite")!;
-  const originalExec = projDb.exec;
+  const originalExec = projDb.exec.bind(projDb);
   projDb.exec = (sql: string) => {
     if (sql.includes("wal_checkpoint")) throw new Error("checkpoint failed");
     originalExec(sql);
@@ -51,12 +51,12 @@ test("closeAll aggregates failures after attempting every handle", async () => {
   const closeError = new Error("close failed");
   const { opener, projects } = setup((db) => {
     if (opener.byPath.get("/data/other.sqlite") === db) throw closeError;
-    (db as TestDatabase).close();
+    db.close();
   });
   await projects.open("proj");
   await projects.open("other");
   const projDb = opener.byPath.get("/data/proj.sqlite")!;
-  const originalExec = projDb.exec;
+  const originalExec = projDb.exec.bind(projDb);
   projDb.exec = (sql: string) => {
     if (sql.includes("wal_checkpoint")) throw checkpointError;
     originalExec(sql);
@@ -80,7 +80,7 @@ test("open closes the database when the WAL pragma fails", async () => {
   registry.init();
   registry.register("proj", "/data/proj.sqlite", 1);
   const db = makeDatabase();
-  const originalExec = db.exec;
+  const originalExec = db.exec.bind(db);
   db.exec = (sql: string) => {
     if (sql.includes("journal_mode=WAL")) throw new Error("wal failed");
     originalExec(sql);
