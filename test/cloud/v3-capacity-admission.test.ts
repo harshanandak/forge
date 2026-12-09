@@ -94,8 +94,8 @@ const capacityFixture = (
 ) => guardFixture({ ...capacityEnv, ...(env as object | undefined) }, setup);
 const cap = {
   transcript: store.transcriptAdmissionBytes(TEST_TRANSCRIPT_PAGES),
-  snapshot: 262_144,
-  directory: 262_144,
+  snapshot: store.bucketAdmissionBytes(),
+  directory: store.DIRECTORY_BYTES,
   rows: 1024,
   raw: 1_048_576,
   leases: 16,
