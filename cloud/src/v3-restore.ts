@@ -155,7 +155,7 @@ export const hasRetainedV3Restore = (db: SqlDatabase) => {
     directories.length === snapshots.length &&
     rows.length === ordered.length &&
     ordered.every(
-      (row, index) => row!.verified === Number(index === ordered.length - 1),
+      (row, index) => row.verified === Number(index === ordered.length - 1),
     )
   );
 };

@@ -11,7 +11,6 @@ import {
 import { writableStore } from "../../cloud/src/store.ts";
 import {
   guardFixture,
-  portableUpload,
   probe,
   recovered,
   trustedManifest,
@@ -262,8 +261,11 @@ test(
     const execute = f.storage.sql.exec.bind(f.storage.sql);
     const written: string[] = [];
     f.storage.sql.exec = (statement, ...bindings) => {
-      if (statement.includes("INSERT OR REPLACE INTO cloud_v3_pages"))
-        written.push(String(bindings[0]));
+      if (
+        statement.includes("INSERT OR REPLACE INTO cloud_v3_pages") &&
+        typeof bindings[0] === "string"
+      )
+        written.push(bindings[0]);
       return execute(statement, ...bindings);
     };
     expect((await checkpoint(f)).value.more).toBe(false);
