@@ -225,8 +225,15 @@ test(
     source.restart();
     expect((await source.send(probe)).status).toBe(200);
     const exported = await exportBackup(source);
+    const storedOrder = (id: string) => {
+      const [kind, ordinal] = id.split(":");
+      const order = kind === "directory" ? 0 : kind === "snapshot" ? 1 : 2;
+      return order * 1000 + Number(ordinal);
+    };
     expect(exported.pages.map(({ id }) => id)).toEqual(
-      pages(source).map(({ id }) => id),
+      pages(source)
+        .map(({ id }) => id)
+        .sort((a, b) => storedOrder(a) - storedOrder(b)),
     );
     expect(exported.manifest.pages.map(({ id }) => id)).toEqual(
       exported.pages.map(({ id }) => id),

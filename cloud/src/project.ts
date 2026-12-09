@@ -492,44 +492,44 @@ type StagedStatus = {
 function stagedStatus(db: SqlDatabase): StagedStatus | undefined {
   if (!hasV3Restore(db)) return undefined;
   const rows = db.all(
-    `SELECT id, pin, verified FROM cloud_v3_restore ORDER BY id LIMIT ${ROSTER_PAGES + 1}`,
-  );
+    `SELECT id, pin, manifest, verified FROM cloud_v3_restore ORDER BY id LIMIT ${ROSTER_PAGES + 1}`,
+  ) as {
+    id: string;
+    pin: string | null;
+    manifest: string | null;
+    verified: number;
+  }[];
   const pin = rows[0]?.pin;
-  const ordinal = (id: unknown) => {
-    if (typeof id !== "string" || !/^transcript:[0-9]+$/.test(id))
-      return undefined;
-    const value = Number(id.slice("transcript:".length));
-    return Number.isSafeInteger(value) ? value : undefined;
-  };
-  const arrange = (kind: string) =>
-    rows
-      .filter(({ id }) => typeof id === "string" && id.startsWith(`${kind}:`))
-      .sort(
-        (a, b) =>
-          Number(String(a.id).split(":")[1]) -
-          Number(String(b.id).split(":")[1]),
+  let expected: string[] = [];
+  try {
+    const manifest: unknown = JSON.parse(rows[0]?.manifest ?? "");
+    if (
+      typeof manifest === "object" &&
+      manifest !== null &&
+      Array.isArray((manifest as { pages?: unknown }).pages)
+    )
+      expected = (manifest as { pages: unknown[] }).pages.map((member) =>
+        String((member as { id?: unknown }).id),
       );
-  const directories = arrange("directory");
-  const snapshots = arrange("snapshot");
-  const transcripts = arrange("transcript");
-  const contiguous = (kind: string, entries: typeof directories) =>
-    entries.length > 0 &&
-    entries.every((row, index) => row.id === `${kind}:${index}`);
-  const ordered = [...directories, ...snapshots, ...transcripts];
+  } catch {
+    expected = [];
+  }
+  const positions = new Map((expected ?? []).map((id, index) => [id, index]));
+  const indexes = rows
+    .map(({ id }) => positions.get(id))
+    .sort((a, b) => Number(a) - Number(b));
   const prefix =
     rows.length !== 0 &&
-    contiguous("directory", directories) &&
-    contiguous("snapshot", snapshots) &&
-    contiguous("transcript", transcripts) &&
-    directories.length <= 32 &&
-    (directories.length & (directories.length - 1)) === 0 &&
-    directories.length === snapshots.length &&
-    rows.length === ordered.length;
+    expected.length >= 3 &&
+    rows.length <= expected.length &&
+    indexes.every((index, ordinal) => index === ordinal);
   const complete =
     rows.length >= 3 &&
     prefix &&
-    ordered.every(
-      (row, index) => row.verified === Number(index === ordered.length - 1),
+    rows.length === expected.length &&
+    rows.every(
+      (row) =>
+        row.verified === Number(positions.get(row.id) === expected.length - 1),
     );
   if (
     rows.length === 0 ||
@@ -540,7 +540,6 @@ function stagedStatus(db: SqlDatabase): StagedStatus | undefined {
         (row.pin !== pin && row.pin !== null) ||
         (row.verified !== 0 && row.verified !== 1),
     ) ||
-    !transcripts.every((row, index) => ordinal(row.id) === index) ||
     typeof pin !== "string"
   )
     throw badRestoreStatus();
@@ -1585,6 +1584,7 @@ export class Project {
           legacy,
           Project.admitLeaseRequest,
           this.#transcriptPages,
+          this.#bucketFillBytes,
         );
         if (value.verified) this.#closeSockets("restored");
         return Response.json({ ok: true, value });

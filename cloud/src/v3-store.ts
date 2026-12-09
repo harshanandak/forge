@@ -688,7 +688,7 @@ function recoveryImage(
     usage: {
       transcript: root.bytes.transcript ?? emptyBytes,
       snapshot: 0,
-      directory: emptyBytes * buckets,
+      directory: emptyBytes,
     },
     bucketUsage: Array.from({ length: buckets }, () => ({
       snapshot: 0,
