@@ -1,0 +1,353 @@
+import { afterEach, beforeEach, expect, setSystemTime, test } from "bun:test";
+import { canonicalJson, digestBytes } from "../../src/core/config/pointer.ts";
+import { PAGE_BYTES } from "../../cloud/src/v3-store.ts";
+import {
+  guardFixture,
+  portableOf,
+  portableUpload,
+  probe,
+  trustedManifest,
+} from "./v3-project.fixture.ts";
+
+const timeout = 30_000;
+const time = Date.parse("2026-11-20T12:00:00.000Z");
+const env = { FORGE_CLOUD_PROJECT: "a", FORGE_CLOUD_ID_PREFIX: "forge" };
+
+beforeEach(() => setSystemTime(time));
+afterEach(() => setSystemTime());
+
+type Fixture = ReturnType<typeof guardFixture>;
+type Json = Record<string, unknown>;
+type Page = { id: string; body: string };
+type Exported = {
+  manifest: Json & { pages: { id: string; bytes: number; hash: string }[] };
+  pin: string;
+  pages: Page[];
+};
+
+const note = (pad = "") => ({
+  operation: "fixture.note",
+  time: Date.now(),
+  events: pad ? [{ pad }] : [],
+});
+const append = (f: Fixture, frames: readonly unknown[]) =>
+  f.send(`${probe}/commits`, { frames: [...frames] });
+const rows = (f: Fixture) =>
+  f.db
+    .query<{ sequence: number; body: string }, []>(
+      "SELECT sequence, body FROM cloud_v3_commits ORDER BY sequence",
+    )
+    .all();
+const pages = (f: Fixture) =>
+  f.db.query<Page, []>("SELECT id, body FROM cloud_v3_pages ORDER BY id").all();
+const transcriptPages = (f: Fixture) =>
+  pages(f)
+    .filter(({ id }) => id.startsWith("transcript:"))
+    .sort((a, b) => Number(a.id.split(":")[1]) - Number(b.id.split(":")[1]));
+const active = (f: Fixture) => ({
+  root: f.db
+    .query<{ body: string; seal: string }, []>(
+      "SELECT body, seal FROM cloud_v3_root WHERE id=1",
+    )
+    .get()!,
+  pages: pages(f),
+  commits: rows(f),
+});
+
+async function provision(f: Fixture) {
+  expect((await f.send(probe, {})).status).toBe(200);
+}
+
+async function drain(f: Fixture) {
+  for (let i = 0; i < 24; i++) {
+    const reply = await f.send(`${probe}/checkpoint`, {});
+    expect(reply.status).toBe(200);
+    if (!(reply.body as { value: { more: boolean } }).value.more) break;
+  }
+  expect(rows(f)).toEqual([]);
+}
+
+async function exportBackup(f: Fixture): Promise<Exported> {
+  const response = await f.fetch(
+    new Request("https://fixture.example/p/a/export", { method: "POST" }),
+  );
+  expect(response.status).toBe(200);
+  const body = (await response.json()) as { ok: boolean; value: Exported };
+  expect(body.ok).toBe(true);
+  expect(body.value.manifest.format).toBe("forge-cloud-portable/5");
+  expect(body.value.pin).toBe(digestBytes(canonicalJson(body.value.manifest)));
+  return body.value;
+}
+
+async function upload(
+  target: Fixture,
+  exported: Pick<Exported, "manifest" | "pin">,
+  uploaded: readonly Page[],
+) {
+  const replies = [];
+  for (const [page, member] of uploaded.entries()) {
+    const reply = await target.send(
+      "restore",
+      {
+        page,
+        id: member.id,
+        body: member.body,
+        ...(page === 0 ? { manifest: exported.manifest } : {}),
+      },
+      page === 0 ? { "X-Forge-Manifest-Digest": exported.pin } : {},
+    );
+    replies.push(reply);
+  }
+  return replies;
+}
+
+async function largeSource(size: number, padding: number) {
+  const f = guardFixture(env);
+  await provision(f);
+  for (let i = 0; i < size; i++)
+    expect(
+      (await append(f, [note(`${i}:` + "x".repeat(padding))])).status,
+    ).toBe(200);
+  await drain(f);
+  return f;
+}
+
+test(
+  "v3 paged transcript checkpoints cold-restarts exports and restores beyond three pages",
+  async () => {
+    const source = await largeSource(5, 180_000);
+    using _source = source.db;
+    const stored = transcriptPages(source);
+    expect(stored.length).toBeGreaterThanOrEqual(4);
+    expect(
+      stored.reduce((total, { body }) => total + Buffer.byteLength(body), 0),
+    ).toBeGreaterThan(3 * PAGE_BYTES);
+    for (const { body } of stored)
+      expect(Buffer.byteLength(body)).toBeLessThanOrEqual(PAGE_BYTES);
+    source.restart();
+    expect((await source.send(probe)).status).toBe(200);
+    const exported = await exportBackup(source);
+    expect(exported.pages.map(({ id }) => id)).toEqual(
+      pages(source).map(({ id }) => id),
+    );
+    expect(exported.manifest.pages.map(({ id }) => id)).toEqual(
+      exported.pages.map(({ id }) => id),
+    );
+    const target = guardFixture(env, {
+      key: source.env.V3_SEAL_KEY as string,
+    });
+    using _target = target.db;
+    const replies = await upload(target, exported, exported.pages);
+    for (const [page, reply] of replies.entries())
+      expect(reply).toMatchObject({
+        status: 200,
+        body: {
+          ok: true,
+          value: { page, verified: page === exported.pages.length - 1 },
+        },
+      });
+    target.restart();
+    expect(await target.send("status")).toMatchObject({
+      status: 200,
+      body: { value: { initialized: true, stopped: true } },
+    });
+  },
+  timeout,
+);
+
+test(
+  "v3 checkpoint page writes stay constant after transcript pages seal",
+  async () => {
+    const f = await largeSource(8, 100_000);
+    using _f = f.db;
+    expect(transcriptPages(f).length).toBeGreaterThanOrEqual(4);
+    const measure = async () => {
+      expect((await append(f, [note()])).status).toBe(200);
+      const effects = f.observeEffects();
+      expect((await f.send(`${probe}/checkpoint`, {})).status).toBe(200);
+      return effects().sqlWriteAttempts;
+    };
+    const first = await measure();
+    for (let i = 0; i < 3; i++) await drain(f);
+    const later = await measure();
+    expect(later).toBe(first);
+  },
+  timeout,
+);
+
+test(
+  "v3 checkpoint never rewrites a sealed transcript page",
+  async () => {
+    const f = await largeSource(5, 180_000);
+    using _f = f.db;
+    const sealed = transcriptPages(f)[0]!;
+    expect(sealed.id).toBe("transcript:0");
+    expect((await append(f, [note()])).status).toBe(200);
+    await drain(f);
+    expect(transcriptPages(f)[0]).toEqual(sealed);
+    expect((await append(f, [note()])).status).toBe(200);
+    await drain(f);
+    expect(transcriptPages(f)[0]).toEqual(sealed);
+  },
+  timeout,
+);
+
+test(
+  "v3 restore still accepts a portable/4 backup",
+  async () => {
+    const source = guardFixture(env);
+    using _source = source.db;
+    await provision(source);
+    expect((await append(source, [note("portable four")])).status).toBe(200);
+    await drain(source);
+    const target = guardFixture(env, {
+      key: source.env.V3_SEAL_KEY as string,
+    });
+    using _target = target.db;
+    const upload4 = portableUpload(target, portableOf(source));
+    const replies = [];
+    for (const page of [0, 1, 2]) replies.push(await upload4(page));
+    expect(replies.at(-1)).toMatchObject({
+      status: 200,
+      body: { ok: true, value: { page: 2, verified: true } },
+    });
+  },
+  timeout,
+);
+
+function resigned(
+  target: Fixture,
+  exported: Exported,
+  members: Exported["manifest"]["pages"],
+  pages = exported.pages,
+) {
+  const { mac: _mac, ...unsigned } = exported.manifest;
+  const manifest = trustedManifest(target.seal(), {
+    ...unsigned,
+    pages: members,
+  } as Parameters<typeof trustedManifest>[1]);
+  return {
+    exported: {
+      manifest,
+      pin: digestBytes(canonicalJson(manifest)),
+      pages,
+    },
+    manifest,
+  };
+}
+
+async function expectManifestRefusal(
+  source: Fixture,
+  exported: Exported,
+  edit: (
+    members: Exported["manifest"]["pages"],
+    pages: Page[],
+  ) => [Exported["manifest"]["pages"], Page[]],
+) {
+  const target = guardFixture(env, {
+    key: source.env.V3_SEAL_KEY as string,
+  });
+  using _target = target.db;
+  const [members, mutated] = edit(
+    structuredClone(exported.manifest.pages),
+    structuredClone(exported.pages),
+  );
+  const bundle = resigned(target, exported, members, mutated).exported;
+  const reply = (await upload(target, bundle, mutated)).at(-1)!;
+  expect(reply.status).toBe(400);
+  expect(reply.body).toMatchObject({
+    ok: false,
+    error: { code: "RESTORE_INVALID_ROW" },
+  });
+}
+
+test(
+  "v3 portable/5 restore refuses a missing middle transcript page",
+  async () => {
+    const source = await largeSource(5, 180_000);
+    using _source = source.db;
+    const exported = await exportBackup(source);
+    await expectManifestRefusal(source, exported, (members, mutated) => {
+      const missing = members.findIndex(({ id }) => id === "transcript:1");
+      members.splice(missing, 1);
+      return [members, mutated];
+    });
+  },
+  timeout,
+);
+
+test(
+  "v3 portable/5 restore refuses reordered transcript pages",
+  async () => {
+    const source = await largeSource(5, 180_000);
+    using _source = source.db;
+    const exported = await exportBackup(source);
+    await expectManifestRefusal(source, exported, (members, mutated) => {
+      const first = members.findIndex(({ id }) => id === "transcript:0");
+      const second = members.findIndex(({ id }) => id === "transcript:1");
+      [members[first], members[second]] = [members[second]!, members[first]!];
+      return [members, mutated];
+    });
+  },
+  timeout,
+);
+
+test(
+  "v3 portable/5 restore refuses a transcript page whose hash does not match",
+  async () => {
+    const source = await largeSource(5, 180_000);
+    using _source = source.db;
+    const exported = await exportBackup(source);
+    await expectManifestRefusal(source, exported, (members, mutated) => {
+      const member = members.find(({ id }) => id === "transcript:1")!;
+      member.hash = digestBytes("other");
+      return [members, mutated];
+    });
+  },
+  timeout,
+);
+
+test(
+  "v3 portable/5 restore refuses a transcript span gap",
+  async () => {
+    const source = await largeSource(5, 180_000);
+    using _source = source.db;
+    const exported = await exportBackup(source);
+    await expectManifestRefusal(source, exported, (members, mutated) => {
+      const page = mutated.find(({ id }) => id === "transcript:1")!;
+      const frames = JSON.parse(page.body) as Json[];
+      frames[0]!.sequence = Number(frames[0]!.sequence) + 1;
+      page.body = canonicalJson(frames);
+      const member = members.find(({ id }) => id === page.id)!;
+      member.bytes = Buffer.byteLength(page.body);
+      member.hash = digestBytes(page.body);
+      return [members, mutated];
+    });
+  },
+  timeout,
+);
+
+test(
+  "v3 checkpoint failure between staging and publication preserves the prior state",
+  async () => {
+    const f = guardFixture(env);
+    using _f = f.db;
+    await provision(f);
+    expect((await append(f, [note("before")])).status).toBe(200);
+    const before = active(f);
+    let calls = 0;
+    const sync = f.storage.sync?.bind(f.storage);
+    Object.assign(f.storage, {
+      sync: async () => {
+        calls++;
+        await sync?.();
+        throw new Error("injected staging failure");
+      },
+    });
+    const reply = await f.send(`${probe}/checkpoint`, {});
+    expect(calls).toBe(1);
+    expect(reply.status).toBe(503);
+    expect(active(f)).toEqual(before);
+  },
+  timeout,
+);

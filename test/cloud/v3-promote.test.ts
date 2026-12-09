@@ -747,7 +747,7 @@ test("status and export behave after a post promotion checkpoint", async () => {
       value: { manifest: { format: string; head: number }; pages: unknown[] };
     }
   ).value;
-  expect(value.manifest.format).toBe("forge-cloud-portable/4");
+  expect(value.manifest.format).toBe("forge-cloud-portable/5");
   expect(value.manifest.head).toBe(sequence);
   expect(value.pages).toHaveLength(3);
   const view = await f.send(probe);
