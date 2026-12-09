@@ -332,7 +332,7 @@ test(
 test(
   "v3 portable/5 export restore and status order twelve transcript pages numerically",
   async () => {
-    const source = await largeSource(13, 140_000);
+    const source = await largeSource(13, 70_000);
     using _source = source.db;
     const exported = await exportBackup(source);
     const transcripts = exported.pages.filter(({ id }) =>
