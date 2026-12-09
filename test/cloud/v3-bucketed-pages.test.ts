@@ -193,17 +193,21 @@ function resigned(
   };
 }
 
-test("v3 bucket fill uses a production parameter that can only lower the default", () => {
-  expect(bucketFillBytesFrom({})).toBe(BUCKET_FILL_BYTES);
-  expect(BUCKET_FILL_BYTES).toBe(PAGE_BYTES / 2);
-  expect(
-    bucketFillBytesFrom({ FORGE_CLOUD_V3_BUCKET_FILL_BYTES: "1024" }),
-  ).toBe(1024);
-  for (const value of ["0", "-1", "1.5", "x", String(BUCKET_FILL_BYTES + 1)])
-    expect(() =>
-      bucketFillBytesFrom({ FORGE_CLOUD_V3_BUCKET_FILL_BYTES: value }),
-    ).toThrow("FORGE_CLOUD_V3_BUCKET_FILL_BYTES");
-});
+test(
+  "v3 bucket fill uses a production parameter that can only lower the default",
+  () => {
+    expect(bucketFillBytesFrom({})).toBe(BUCKET_FILL_BYTES);
+    expect(BUCKET_FILL_BYTES).toBe(PAGE_BYTES / 2);
+    expect(
+      bucketFillBytesFrom({ FORGE_CLOUD_V3_BUCKET_FILL_BYTES: "1024" }),
+    ).toBe(1024);
+    for (const value of ["0", "-1", "1.5", "x", String(BUCKET_FILL_BYTES + 1)])
+      expect(() =>
+        bucketFillBytesFrom({ FORGE_CLOUD_V3_BUCKET_FILL_BYTES: value }),
+      ).toThrow("FORGE_CLOUD_V3_BUCKET_FILL_BYTES");
+  },
+  timeout,
+);
 
 test(
   "v3 bucketed pages double checkpoint cold-restart export and restore",
