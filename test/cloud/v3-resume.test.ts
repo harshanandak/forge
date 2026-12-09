@@ -724,10 +724,7 @@ test("a resumed project closes claims renews releases checkpoints exports and re
   const resumeFrame = transcript
     .filter((frame) => frame.operation === "lane.resume")
     .at(-1)!;
-  const folded = await outcomeOf(
-    third,
-    (resumeFrame.outcome as { id: string }).id,
-  );
+  const folded = outcomeOf(third, (resumeFrame.outcome as { id: string }).id);
   expect(folded).toBeDefined();
 });
 
