@@ -2430,8 +2430,8 @@ export class Project {
         const now = Date.now();
         const token = authorizeV3Token(db, seal, parts, now);
         this.#presence.touch(token.device, token.session, now);
-        const image = this.#image(db, seal);
-        const head = image.head;
+        let image = this.#image(db, seal);
+        let head = image.head;
         try {
           const host = {
             project: commandProject(request)!,
@@ -2450,8 +2450,11 @@ export class Project {
             },
           };
           const closeProof = await prepareCloseProof(db, image, body, host);
-          if (closeProof !== undefined)
+          if (closeProof !== undefined) {
             authorizeV3Token(db, seal, parts, Date.now());
+            image = this.#image(db, seal);
+            head = image.head;
+          }
           return commandV3(db, seal, image, body, {
             ...host,
             ...(closeProof === undefined ? {} : { closeProof }),
