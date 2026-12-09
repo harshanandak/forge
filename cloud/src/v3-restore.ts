@@ -281,6 +281,7 @@ export function restoreV3Page(
     const manifest = first
       ? manifestOf(seal, decode(first.manifest), first.pin)
       : manifestOf(seal, input.manifest, pin);
+    check(page === 0 || pin === null || pin === first?.pin);
     check(page < manifest.members.length && id === manifest.members[page]!.id);
     const prior = staged.find((row) => row.id === id);
     if (restored) check(staged.length === manifest.members.length);
@@ -300,6 +301,11 @@ export function restoreV3Page(
         );
         checked = pages;
         if (!restored) {
+          if (manifest.members.length - 2 > transcriptPages)
+            throw (eligible = fail(
+              "STORAGE_LIMIT_EXCEEDED",
+              "The restored history is too large to activate",
+            ));
           const projection = roster(
             pages,
             expected,

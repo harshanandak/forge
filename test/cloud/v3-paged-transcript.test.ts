@@ -446,6 +446,101 @@ async function expectManifestRefusal(
 }
 
 test(
+  "v3 portable/5 restore drops the stage when the transcript exceeds the target budget",
+  async () => {
+    const oversizedSource = await largeSource(2, 90_000);
+    using _oversizedSource = oversizedSource.db;
+    const fittingSource = await largeSource(1, 1_000);
+    using _fittingSource = fittingSource.db;
+    const target = guardFixture(
+      { ...env, FORGE_CLOUD_V3_TRANSCRIPT_PAGES: "1" },
+      {},
+    );
+    using _target = target.db;
+    const oversized = portableOf(oversizedSource);
+    expect(
+      oversized.pages.filter(({ id }) => id.startsWith("transcript:")),
+    ).toHaveLength(2);
+    const uploadOversized = portableUpload(
+      target,
+      oversized,
+      "forge-cloud-portable/5",
+    );
+    for (const page of [0, 1, 2])
+      expect(await uploadOversized(page)).toMatchObject({ status: 200 });
+    expect(await uploadOversized(3)).toMatchObject({
+      status: 503,
+      body: {
+        ok: false,
+        error: {
+          code: "STORAGE_LIMIT_EXCEEDED",
+          message: "The restored history is too large to activate",
+        },
+      },
+    });
+    expect(
+      target.db
+        .query<{ name: string }, []>(
+          "SELECT name FROM sqlite_schema WHERE name='cloud_v3_restore'",
+        )
+        .all(),
+    ).toEqual([]);
+    const uploadFitting = portableUpload(
+      target,
+      portableOf(fittingSource),
+      "forge-cloud-portable/5",
+    );
+    for (const page of [0, 1])
+      expect(await uploadFitting(page)).toMatchObject({ status: 200 });
+    expect(await uploadFitting(2)).toMatchObject({
+      status: 200,
+      body: { ok: true, value: { page: 2, verified: true } },
+    });
+  },
+  timeout,
+);
+
+test(
+  "v3 restore validates a manifest digest supplied after the first page",
+  async () => {
+    const source = await largeSource(1, 1_000);
+    using _source = source.db;
+    const exported = await exportBackup(source);
+    const target = guardFixture(env, {
+      key: source.env.V3_SEAL_KEY as string,
+    });
+    using _target = target.db;
+    expect(
+      await uploadOne(target, exported, 0, exported.pages[0]!),
+    ).toMatchObject({ status: 200 });
+    const before = restoreRows(target);
+    const wrong = await target.send(
+      "restore",
+      { page: 1, ...exported.pages[1]! },
+      { "X-Forge-Manifest-Digest": digestBytes("wrong manifest") },
+    );
+    expect(wrong).toMatchObject({
+      status: 400,
+      body: { ok: false, error: { code: "RESTORE_INVALID_ROW" } },
+    });
+    expect(restoreRows(target)).toEqual(before);
+    const right = await target.send(
+      "restore",
+      { page: 1, ...exported.pages[1]! },
+      { "X-Forge-Manifest-Digest": exported.pin },
+    );
+    expect(right).toMatchObject({ status: 200 });
+    expect(
+      await uploadOne(target, exported, 2, exported.pages[2]!),
+    ).toMatchObject({
+      status: 200,
+      body: { ok: true, value: { page: 2, verified: true } },
+    });
+  },
+  timeout,
+);
+
+test(
   "v3 portable/5 restore refuses a manifest without a transcript page",
   async () => {
     const source = await largeSource(2, 90_000);
