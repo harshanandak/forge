@@ -1981,6 +1981,43 @@ if (
       60_000,
     );
     await journey(
+      "journey-v3 1b: portal sign-in and invite pages answer on a selected v3 project",
+      async () => {
+        const page = async (path: string) => {
+          const response = await fetch(`${base}${path}`, {
+            redirect: "manual",
+            headers: noJourneySelectors({}),
+            signal: AbortSignal.timeout(20_000),
+          });
+          return {
+            status: response.status,
+            text: await response.text(),
+            headers: response.headers,
+          };
+        };
+        const portal = await page("/portal");
+        assert.notEqual(portal.status, 403, portal.text.slice(0, 200));
+        assert.equal(portal.status, 303, portal.text.slice(0, 200));
+        assert.equal(portal.headers.get("location"), "/login");
+        assert.equal(
+          portal.headers.get("content-type"),
+          "text/html; charset=utf-8",
+        );
+        const invite = await page("/invite");
+        assert.notEqual(invite.status, 403, invite.text.slice(0, 200));
+        assert.equal(invite.status, 200, invite.text.slice(0, 200));
+        assert.equal(
+          invite.headers.get("content-type"),
+          "text/html; charset=utf-8",
+        );
+        assert.ok(
+          invite.text.includes('name="secret"'),
+          invite.text.slice(0, 200),
+        );
+      },
+      60_000,
+    );
+    await journey(
       "journey-v3 2: admin devices issues two v3 tokens bound to sessions s1 and s2",
       async () => {
         const deviceA = await issue(
