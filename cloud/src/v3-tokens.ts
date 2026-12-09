@@ -228,18 +228,13 @@ export function liveV3Token(
   seal: Seal,
   id: string,
   now: number,
-  hash?: string,
-  auditLine = false,
+  hash: string,
 ) {
   let token: TokenFields | undefined;
   try {
     token = authenticV3Token(db, seal, id);
   } catch (error) {
-    if (
-      auditLine &&
-      error instanceof ForgeFailure &&
-      error.error.code === "UNAVAILABLE"
-    )
+    if (error instanceof ForgeFailure && error.error.code === "UNAVAILABLE")
       audit({
         auth: "refused",
         code: "UNAVAILABLE",
@@ -247,19 +242,19 @@ export function liveV3Token(
       });
     throw error;
   }
-  const match = same(hash ?? token?.hash ?? "", token?.hash ?? NO_ROW_HASH);
+  const match = same(hash, token?.hash ?? NO_ROW_HASH);
   if (token === undefined || !match) {
-    if (auditLine) audit({ auth: "refused", code: "AUTH_INVALID" });
+    audit({ auth: "refused", code: "AUTH_INVALID" });
     throw invalid();
   }
   const refuse = (code: string, message: string) => {
-    if (auditLine) audit({ auth: "refused", code, ...holder(token) });
+    audit({ auth: "refused", code, ...holder(token) });
     return fail(code, message);
   };
   if (token.revokedAt !== null)
     throw refuse("AUTH_REVOKED", "Token was revoked");
   if (token.expiresAt <= now) throw refuse("AUTH_EXPIRED", "Token expired");
-  if (auditLine) audit({ auth: "granted", ...holder(token) });
+  audit({ auth: "granted", ...holder(token) });
   return token;
 }
 
@@ -275,7 +270,6 @@ export function authorizeV3Token(
     parts.id,
     now,
     parts.hash,
-    true,
   );
   return { id, device, session, agent, harness, expiresAt };
 }

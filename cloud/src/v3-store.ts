@@ -935,6 +935,7 @@ export function recoverV3(
     const { incarnation, restoreEpoch } = applyActivation(db, seal, image);
     if (incarnation !== root.incarnation || restoreEpoch !== root.restoreEpoch)
       throw unavailable();
+    image.changed.clear();
     return image;
   }
   const upper = through === undefined ? "" : " AND sequence<=?";

@@ -7,15 +7,25 @@ import {
   setSystemTime,
   test,
 } from "bun:test";
+import { createDeviceLogin } from "../../cloud/src/auth/device-login.ts";
+import {
+  importLoginKey,
+  loginStore,
+} from "../../cloud/src/auth/project-login.ts";
 import { createWorker } from "../../cloud/src/worker.ts";
 import { writableStore } from "../../cloud/src/store.ts";
+import { type ApprovalFields, signApproval } from "../../cloud/src/v3-seal.ts";
 import { issueV3Token } from "../../cloud/src/v3-tokens.ts";
 import { digestBytes } from "../../src/core/config/pointer.ts";
+import { testIdentityVerifier } from "../contract/lib/identity-verifier.ts";
 import {
   fakeSyncSocket,
   type FakeSyncSocket,
   guardFixture,
+  portableOf,
   portableUpload,
+  probe,
+  recovered,
 } from "./v3-project.fixture.ts";
 
 if (!("timingSafeEqual" in crypto.subtle))
@@ -89,12 +99,40 @@ const changed = (socket: FakeSyncSocket) =>
   socket.sent
     .map(
       (text) =>
-        JSON.parse(text) as { type?: string; issues?: string[]; head?: number },
+        JSON.parse(text) as {
+          type?: string;
+          epoch?: string;
+          issues?: string[];
+          head?: number;
+        },
     )
     .filter((frame) => frame.type === "changed");
 
 const command = (f: Fixture, issued: Issued, body: object) =>
   f.send("command", body, { authorization: `Bearer ${issued.token}` });
+
+const failureCode = async (response: Response) =>
+  ((await response.json()) as { error?: { code?: string } }).error?.code;
+
+const put = (
+  events: readonly { key: string; revision: number; value: unknown }[],
+) => ({
+  operation: "fixture.put",
+  time,
+  events: [...events],
+  changes: events.map(({ key, revision, value }) => ({
+    key,
+    value: { revision, value },
+  })),
+});
+
+const ownerHeaders = {
+  "X-Forge-Owner": "laptop",
+  "X-Forge-Owner-Expires": String(time + ttlMs),
+};
+
+const typed = (f: Fixture, body: object) =>
+  f.send(`${probe}/command`, body, ownerHeaders);
 
 const create = {
   op: "issue.create",
@@ -399,4 +437,361 @@ test("sync closes sockets with 4410 on the next request after deselection", asyn
   f.restart(false);
   await f.fetch(f.request("status"));
   expect(socket.closes.at(-1)).toMatchObject({ code: 4410 });
+});
+
+test("sync refuses a wrong revoked or expired secret before a socket exists", async () => {
+  const { f, issued } = await ready();
+  const secret = issued.token.split(".")[1]!;
+  const wrong = `fct_${issued.id}.${secret[0] === "A" ? "B" : "A"}${secret.slice(1)}`;
+  const wrongReply = await connect(f, wrong);
+  expect(wrongReply.status).toBe(401);
+  expect(await failureCode(wrongReply)).toBe("AUTH_INVALID");
+
+  const revokedReply = await f.send("devices", {
+    device: "revoked-laptop",
+    session: "fixture",
+    ttlMs,
+  });
+  expect(revokedReply.status).toBe(200);
+  const revoked = (revokedReply.body as { value: Issued }).value;
+  expect((await f.send("revoke", { id: revoked.id })).status).toBe(200);
+  const revokedConnect = await connect(f, revoked.token);
+  expect(revokedConnect.status).toBe(401);
+  expect(await failureCode(revokedConnect)).toBe("AUTH_REVOKED");
+
+  const expiredReply = await f.send("devices", {
+    device: "expired-laptop",
+    session: "fixture",
+    ttlMs: 1,
+  });
+  expect(expiredReply.status).toBe(200);
+  const expired = (expiredReply.body as { value: Issued }).value;
+  setSystemTime(time + 2);
+  const expiredConnect = await connect(f, expired.token);
+  expect(expiredConnect.status).toBe(401);
+  expect(await failureCode(expiredConnect)).toBe("AUTH_EXPIRED");
+  expect(f.socketHub.open()).toEqual([]);
+});
+
+test("sync pushes one sorted deduplicated issue list for a multi-issue batch", async () => {
+  const { f, issued } = await ready();
+  const seed = await f.send(`${probe}/commits`, {
+    frames: [
+      put([
+        { key: "r2", revision: 1, value: { title: "Two" } },
+        { key: "r10", revision: 1, value: { title: "Ten" } },
+      ]),
+    ],
+  });
+  expect(seed.status).toBe(200);
+  const socket = await acceptedSocket(f, issued);
+  const reply = await f.send(`${probe}/commits`, {
+    frames: [
+      put([{ key: "r10", revision: 2, value: { title: "Ten again" } }]),
+      put([
+        { key: "r10", revision: 3, value: { title: "Ten final" } },
+        { key: "r2", revision: 2, value: { title: "Two again" } },
+      ]),
+    ],
+  });
+  expect(reply.status).toBe(200);
+  expect(changed(socket)).toHaveLength(1);
+  expect(changed(socket)[0]?.issues).toEqual(["forge-2", "forge-10"]);
+});
+
+test("sync push frames carry the exact project epoch digest and committed head", async () => {
+  const { f, issued } = await ready();
+  const socket = await acceptedSocket(f, issued);
+  const root = JSON.parse(
+    f.db
+      .query<{ body: string }, []>("SELECT body FROM cloud_v3_root WHERE id=1")
+      .get()!.body,
+  ) as { incarnation: string; restoreEpoch: string };
+  const reply = await f.send(`${probe}/commits`, {
+    frames: [put([{ key: "r1", revision: 1, value: { title: "One" } }])],
+  });
+  expect(reply.status).toBe(200);
+  const head = (reply.body as { value: { head: number } }).value.head;
+  const frame = changed(socket).at(-1);
+  expect(frame?.epoch).toBe(
+    digestBytes(`${root.incarnation}:${root.restoreEpoch}`),
+  );
+  expect(frame?.head).toBe(head);
+});
+
+test("sync isolates throwing and corrupt sockets from a later valid socket", async () => {
+  const { f, issued } = await ready();
+  const throwing = fakeSyncSocket();
+  throwing.serializeAttachment({
+    tokenId: "throwing",
+    expiresAt: time + ttlMs,
+    epoch: `sha256:${"0".repeat(64)}`,
+    helloed: false,
+  });
+  throwing.send = () => {
+    throw new Error("send failed");
+  };
+  f.socketHub.accept(throwing, []);
+  const missing = fakeSyncSocket();
+  f.socketHub.accept(missing, []);
+  const corrupt = fakeSyncSocket();
+  corrupt.serializeAttachment({ tokenId: 7, expiresAt: "soon" });
+  f.socketHub.accept(corrupt, []);
+  const valid = await acceptedSocket(f, issued);
+  expect((await command(f, issued, create)).status).toBe(200);
+  expect(changed(valid)).toHaveLength(1);
+  expect(changed(valid)[0]?.issues).toEqual(["forge-1"]);
+  expect(throwing.closes).toEqual([{ code: undefined, reason: undefined }]);
+  expect(missing.closes.at(-1)).toMatchObject({ code: 4400 });
+  expect(corrupt.closes.at(-1)).toMatchObject({ code: 4400 });
+});
+
+test("sync revoking one token closes only its socket while another token still receives pushes", async () => {
+  const { f, issued: first } = await ready();
+  const secondReply = await f.send("devices", {
+    device: "tablet",
+    session: "fixture",
+    ttlMs,
+  });
+  expect(secondReply.status).toBe(200);
+  const second = (secondReply.body as { value: Issued }).value;
+  const firstSocket = await acceptedSocket(f, first);
+  const secondSocket = await acceptedSocket(f, second);
+  expect((await f.send("revoke", { id: first.id })).status).toBe(200);
+  expect(firstSocket.closes.at(-1)).toMatchObject({ code: 4401 });
+  expect(secondSocket.closes).toEqual([]);
+  expect((await command(f, second, create)).status).toBe(200);
+  expect(changed(firstSocket)).toEqual([]);
+  expect(changed(secondSocket).at(-1)?.issues).toEqual(["forge-1"]);
+});
+
+const LOGIN_KEY = Buffer.alloc(32, 7).toString("base64url");
+const loginEnv = {
+  ...env,
+  DEVICE_LOGIN_HMAC_KEY: LOGIN_KEY,
+  CLERK_ISSUER: "https://clerk.example",
+  FORGE_OWNER_SUBJECT: "user_Owner1",
+  CLERK_CLIENT_ID: "client",
+};
+const memberSubject = "user_Member1";
+
+async function approveLogin(f: Fixture, userCode: string, subject: string) {
+  const now = Date.now();
+  const verified = await testIdentityVerifier(
+    new Map([
+      [
+        "member",
+        {
+          issuer: loginEnv.CLERK_ISSUER,
+          subject,
+          audience: loginEnv.CLERK_CLIENT_ID,
+          expiresAt: now + ttlMs,
+          authenticatedAt: now - 1_000,
+        },
+      ],
+    ]),
+  ).verify("member", loginEnv.CLERK_CLIENT_ID, now);
+  if (!verified.ok) throw new Error(verified.reason);
+  const engine = createDeviceLogin({
+    store: loginStore(writableStore(f.storage)),
+    userCodeKey: await importLoginKey(LOGIN_KEY),
+    now: () => Date.now(),
+    random: (length) => crypto.getRandomValues(new Uint8Array(length)),
+    issue: () => Promise.resolve("unused"),
+  });
+  return engine.approve(userCode, verified.identity);
+}
+
+test("sync closes a login-minted token socket when the minter revoke callback runs", async () => {
+  let f: Fixture | undefined;
+  let socket: FakeSyncSocket | undefined;
+  let memberChecks = 0;
+  const directory = {
+    idFromName: (name: string) => name,
+    get: () => ({
+      fetch: (request: Request) => {
+        if (new URL(request.url).pathname !== "/member")
+          return Promise.resolve(Response.json({ ok: false }, { status: 500 }));
+        memberChecks++;
+        if (memberChecks === 2) {
+          const project = f;
+          const row = project?.db
+            .query<{ id: string }, []>("SELECT id FROM cloud_v3_tokens")
+            .get();
+          if (project !== undefined && row) {
+            socket = fakeSyncSocket();
+            project.socketHub.accept(socket, [`token:${row.id}`]);
+          }
+        }
+        return Promise.resolve(
+          Response.json({
+            ok: true,
+            value: { active: memberChecks === 1 },
+          }),
+        );
+      },
+    }),
+  };
+  f = guardFixture({ ...loginEnv, DIRECTORY: directory });
+  expect((await f.send(probe, {})).status).toBe(200);
+  const started = await f.send(
+    "loginstart",
+    { device: "laptop", session: "run-1" },
+    { "CF-Connecting-IP": "203.0.113.1" },
+  );
+  expect(started.status).toBe(200);
+  const challenge = started.body as { device_code: string; user_code: string };
+  expect((await approveLogin(f, challenge.user_code, memberSubject)).ok).toBe(
+    true,
+  );
+  const polled = await f.send("loginpoll", {
+    device_code: challenge.device_code,
+  });
+  expect(polled.status).toBe(500);
+  expect(polled.body).toEqual({ ok: false, error: "issuance_failed" });
+  expect(memberChecks).toBe(2);
+  expect(socket?.closes.at(-1)).toMatchObject({ code: 4401 });
+});
+
+test("sync pushes the issue id for raw lease claim renew and release commits", async () => {
+  const { f, issued } = await ready();
+  const socket = await acceptedSocket(f, issued);
+  const holder = { actor, session };
+  const auth = { authorization: `Bearer ${issued.token}` };
+  const subject = "issue:work-1";
+  const calls: [string, object][] = [
+    ["claim", { requestId: "raw-claim", subject, holder, ttlMs: 60_000 }],
+    [
+      "renew",
+      {
+        requestId: "raw-renew",
+        subject,
+        holder,
+        generation: 1,
+        ttlMs: 60_000,
+      },
+    ],
+    ["release", { requestId: "raw-release", subject, holder, generation: 1 }],
+  ];
+  for (const [index, [route, body]] of calls.entries()) {
+    expect((await f.send(route, body, auth)).status).toBe(200);
+    expect(changed(socket)).toHaveLength(index + 1);
+    expect(changed(socket).at(-1)?.issues).toEqual(["forge-1"]);
+  }
+});
+
+async function checkpoint(f: Fixture) {
+  for (let index = 0; index < 8; index++) {
+    const reply = await f.send(`${probe}/checkpoint`, {});
+    expect(reply.status).toBe(200);
+    if (!(reply.body as { value: { more: boolean } }).value.more) break;
+  }
+}
+
+type ApprovalRow = Record<string, unknown> & { id: string };
+
+const fieldsOf = (row: ApprovalRow): ApprovalFields => ({
+  id: row.id,
+  project: row.project as string,
+  incarnation: row.incarnation as string,
+  restoreEpoch: row.restore_epoch as string,
+  activationDigest: row.activation_digest as string,
+  operation: row.operation as ApprovalFields["operation"],
+  operationDigest: row.operation_digest as string,
+  tokenId: row.token_id as string,
+  device: row.device as string,
+  session: row.session as string,
+  controlEpoch: row.control_epoch as 1,
+  policyIdentity: row.policy_identity as string,
+  status: row.status as ApprovalFields["status"],
+  requestedAt: row.requested_at as number,
+  expiresAt: row.expires_at as number,
+  decidedAt: row.decided_at as number | null,
+  deciderIssuer: row.decider_issuer as string | null,
+  deciderSubject: row.decider_subject as string | null,
+  spentAt: row.spent_at as number | null,
+});
+
+function approveRow(f: Fixture, id: string) {
+  const row = f.db
+    .query<ApprovalRow, [string]>("SELECT * FROM cloud_v3_approvals WHERE id=?")
+    .get(id);
+  if (!row) throw new Error("missing approval");
+  const approved: ApprovalFields = {
+    ...fieldsOf(row),
+    status: "approved",
+    decidedAt: Date.now(),
+    deciderIssuer: loginEnv.CLERK_ISSUER,
+    deciderSubject: loginEnv.FORGE_OWNER_SUBJECT,
+  };
+  f.db.run(
+    "UPDATE cloud_v3_approvals SET status='approved', decided_at=?, decider_issuer=?, decider_subject=?, mac=? WHERE id=?",
+    [
+      approved.decidedAt,
+      approved.deciderIssuer,
+      approved.deciderSubject,
+      signApproval(f.seal(), approved),
+      id,
+    ],
+  );
+}
+
+async function restoredWithLease() {
+  const source = guardFixture(env);
+  expect((await source.send(probe, {})).status).toBe(200);
+  expect((await typed(source, create)).status).toBe(200);
+  expect((await typed(source, claim)).status).toBe(200);
+  await checkpoint(source);
+  const portable = portableOf(source);
+  const target = guardFixture(loginEnv);
+  const upload = portableUpload(target, portable);
+  for (const page of portable.pages.keys())
+    expect((await upload(page)).status).toBe(200);
+  source.db.close();
+  return target;
+}
+
+async function promoteAndResume(f: Fixture, issued: Issued) {
+  const auth = { authorization: `Bearer ${issued.token}` };
+  const request = async (route: "promotion" | "promote" | "resume") => {
+    if (route === "promotion") {
+      const reply = await f.send(route, {}, auth);
+      expect(reply.status).toBe(200);
+      const approval = (reply.body as { value: { approval: string } }).value
+        .approval;
+      approveRow(f, approval);
+      return approval;
+    }
+    const approval = await request("promotion");
+    const reply = await f.send(route, { approval }, auth);
+    expect(reply.status).toBe(200);
+  };
+  await request("promote");
+  await request("resume");
+}
+
+test("sync recovery through activation drops restored lease writes before later pushes", async () => {
+  const target = await restoredWithLease();
+  const image = recovered(writableStore(target.storage), target.seal());
+  expect(image.root.activationDigest).toBeDefined();
+  expect([...image.changed]).toEqual([]);
+  const reply = await target.send("devices", {
+    device: "laptop",
+    session: "fixture",
+    ttlMs,
+  });
+  expect(reply.status).toBe(200);
+  const issued = (reply.body as { value: Issued }).value;
+  const socket = await acceptedSocket(target, issued);
+  await promoteAndResume(target, issued);
+  expect(
+    (
+      await command(target, issued, {
+        ...create,
+        requestId: "after-restore",
+        input: { title: "After restore" },
+      })
+    ).status,
+  ).toBe(200);
+  expect(changed(socket).map(({ issues }) => issues)).toEqual([["forge-2"]]);
 });
