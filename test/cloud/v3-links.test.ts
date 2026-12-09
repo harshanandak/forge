@@ -840,3 +840,22 @@ test("issue.links matches v2 for a missing issue, an issue without links and a m
     "INPUT_INVALID",
   ]);
 });
+
+test("a Unicode link URL within the v2 code-point budget is written and read back identically", async () => {
+  const { v2, v3 } = await pair();
+  using _v2 = v2.f.db;
+  using _v3 = v3.f.db;
+  await createAndClaimBoth({ v2, v3 });
+  const url = `https://x/${"😀".repeat(1000)}`;
+  expect([...url].length).toBe(1010);
+  expect(url.length).toBe(2010);
+  const written = await sameAnswer(
+    v2,
+    v3,
+    link("unicode-url", { id: "forge-1", relation: "delivers", url }),
+  );
+  expect(written.status).toBe(200);
+  const read = await sameAnswer(v2, v3, links("forge-1", "links-unicode"));
+  const records = resultOf(read).records as { value: { url: string } }[];
+  expect(records.map((record) => record.value.url)).toEqual([url]);
+});
