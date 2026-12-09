@@ -155,7 +155,7 @@ test("login and invite posts redirect to Clerk with bind cookies", async () => {
   try {
     expect((await f.provision()).status).toBe(200);
     const login = await f.send("/login", { form: {} });
-    expect(login.status).toBe(303);
+    expect(login.status).toBe(302);
     expect(login.headers.get("location")).toContain(
       "https://clerk.example/oauth/authorize",
     );
@@ -165,7 +165,7 @@ test("login and invite posts redirect to Clerk with bind cookies", async () => {
     const invite = await f.send("/invite", {
       form: { secret: "A".repeat(43) },
     });
-    expect(invite.status).toBe(303);
+    expect(invite.status).toBe(302);
     expect(invite.headers.get("location")).toContain(
       "https://clerk.example/oauth/authorize",
     );
