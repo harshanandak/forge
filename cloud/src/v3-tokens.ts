@@ -223,38 +223,60 @@ export function purgeExpiredTokens(
   });
 }
 
+export function liveV3Token(
+  db: SqlDatabase,
+  seal: Seal,
+  id: string,
+  now: number,
+  hash?: string,
+  auditLine = false,
+) {
+  let token: TokenFields | undefined;
+  try {
+    token = authenticV3Token(db, seal, id);
+  } catch (error) {
+    if (
+      auditLine &&
+      error instanceof ForgeFailure &&
+      error.error.code === "UNAVAILABLE"
+    )
+      audit({
+        auth: "refused",
+        code: "UNAVAILABLE",
+        ...(ID.test(id) ? { id } : {}),
+      });
+    throw error;
+  }
+  const match = same(hash ?? token?.hash ?? "", token?.hash ?? NO_ROW_HASH);
+  if (token === undefined || !match) {
+    if (auditLine) audit({ auth: "refused", code: "AUTH_INVALID" });
+    throw invalid();
+  }
+  const refuse = (code: string, message: string) => {
+    if (auditLine) audit({ auth: "refused", code, ...holder(token) });
+    return fail(code, message);
+  };
+  if (token.revokedAt !== null)
+    throw refuse("AUTH_REVOKED", "Token was revoked");
+  if (token.expiresAt <= now) throw refuse("AUTH_EXPIRED", "Token expired");
+  if (auditLine) audit({ auth: "granted", ...holder(token) });
+  return token;
+}
+
 export function authorizeV3Token(
   db: SqlDatabase,
   seal: Seal,
   parts: { id: string; hash: string },
   now: number,
 ) {
-  let token: TokenFields | undefined;
-  try {
-    token = authenticV3Token(db, seal, parts.id);
-  } catch (error) {
-    if (error instanceof ForgeFailure && error.error.code === "UNAVAILABLE")
-      audit({
-        auth: "refused",
-        code: "UNAVAILABLE",
-        ...(ID.test(parts.id) ? { id: parts.id } : {}),
-      });
-    throw error;
-  }
-  const match = same(parts.hash, token?.hash ?? NO_ROW_HASH);
-  if (token === undefined || !match) {
-    audit({ auth: "refused", code: "AUTH_INVALID" });
-    throw invalid();
-  }
-  const refuse = (code: string, message: string) => {
-    audit({ auth: "refused", code, ...holder(token) });
-    return fail(code, message);
-  };
-  if (token.revokedAt !== null)
-    throw refuse("AUTH_REVOKED", "Token was revoked");
-  if (token.expiresAt <= now) throw refuse("AUTH_EXPIRED", "Token expired");
-  audit({ auth: "granted", ...holder(token) });
-  const { id, device, session, agent, harness, expiresAt } = token;
+  const { id, device, session, agent, harness, expiresAt } = liveV3Token(
+    db,
+    seal,
+    parts.id,
+    now,
+    parts.hash,
+    true,
+  );
   return { id, device, session, agent, harness, expiresAt };
 }
 

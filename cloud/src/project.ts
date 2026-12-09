@@ -50,6 +50,8 @@ import {
   readOnlyStore,
   TABLE_PROBE,
   type DurableState,
+  type DurableSocket,
+  type DurableSockets,
   type DurableStorage,
 } from "./store.ts";
 import {
@@ -183,6 +185,15 @@ import {
 } from "./v3-restore.ts";
 import { type Seal, approvalIdPattern, sealOf } from "./v3-seal.ts";
 import { parseV3Projects } from "./v3-selector.ts";
+import {
+  changedIds,
+  closeSync,
+  parseSyncFrame,
+  readSyncAttachment,
+  SYNC_SOCKET_CAP,
+  syncEpoch,
+  type SocketHub,
+} from "./v3-push.ts";
 import {
   appendV3Frames,
   hasV2Data,
@@ -539,6 +550,33 @@ const LOGIN_REFUSAL = "Login is not available for this project";
 const ADMIN_ROUTE =
   /^(devices|revoke|status|dump|export|restore|upgrade|provision|invites(?:\/revoke)?|members(?:\/revoke)?)$/;
 
+type RuntimeSocketState = DurableState & {
+  acceptWebSocket?: (socket: DurableSocket, tags: readonly string[]) => void;
+  getWebSockets?: (tag?: string) => readonly DurableSocket[];
+  setWebSocketAutoResponse?: (pair: unknown) => void;
+};
+
+const runtimeSockets = (ctx: RuntimeSocketState): SocketHub => ({
+  accept(socket, tags) {
+    if (ctx.acceptWebSocket === undefined) throw unavailable();
+    ctx.acceptWebSocket(socket, tags);
+  },
+  open: (tag) => ctx.getWebSockets?.(tag) ?? [],
+  autoResponse(request, response) {
+    const Pair = (
+      globalThis as {
+        WebSocketRequestResponsePair?: new (
+          request: string,
+          response: string,
+        ) => unknown;
+      }
+    ).WebSocketRequestResponsePair;
+    if (ctx.setWebSocketAutoResponse === undefined || Pair === undefined)
+      throw unavailable();
+    ctx.setWebSocketAutoResponse(new Pair(request, response));
+  },
+});
+
 function v3SelectionOf(
   env: Readonly<Record<string, unknown>>,
   id: DurableState["id"],
@@ -585,6 +623,9 @@ export class Project {
   readonly #selection: V3Selection;
   #v3Rearm = false;
   #probe: { root: boolean; stage: boolean } | undefined;
+  readonly #sockets: SocketHub;
+  readonly #socketPair: () => readonly [DurableSocket, DurableSocket];
+  readonly #socketResponse: (socket: DurableSocket) => Response;
 
   // The existing parser resolves DUMP_PAGE_BYTES, DUMP_MAX_ROWS and DUMP_MAX_BYTES once.
   constructor(
@@ -599,6 +640,26 @@ export class Project {
     this.#testV3 = ctx.testV3 === true;
     this.#id = ctx.id;
     this.#selection = v3SelectionOf(this.#env, ctx.id);
+    this.#sockets = ctx.sockets ?? runtimeSockets(ctx);
+    this.#socketPair =
+      ctx.socketPair ??
+      (() => {
+        const Pair = (
+          globalThis as {
+            WebSocketPair?: new () => {
+              readonly 0: DurableSocket;
+              readonly 1: DurableSocket;
+            };
+          }
+        ).WebSocketPair;
+        if (Pair === undefined) throw unavailable();
+        const pair = new Pair();
+        return [pair[0], pair[1]];
+      });
+    this.#socketResponse =
+      ctx.socketResponse ??
+      ((socket) =>
+        new Response(null, { status: 101, webSocket: socket } as ResponseInit));
   }
 
   async alarm(): Promise<void> {
@@ -615,6 +676,7 @@ export class Project {
     this.#maintenanceAt = undefined;
     if (data.root) {
       if (this.#selection.selected) return await this.#alarmV3();
+      this.#closeSockets("restored");
       return;
     }
     if (data.stage) return;
@@ -876,6 +938,7 @@ export class Project {
             (goneDevice, goneSession) =>
               this.#presence.drop(goneDevice, goneSession),
           );
+          this.#closeSockets("revoked", `token:${String(token.id)}`);
           void this.#armV3Retention();
         },
       };
@@ -940,6 +1003,137 @@ export class Project {
       : new StateOwner(db, { now: () => Date.now() }).lease(NAMESPACE, subject);
   }
 
+  async #sync(request: Request, url: URL): Promise<Response> {
+    if (request.method !== "GET")
+      return Response.json(
+        {
+          ok: false,
+          error: {
+            code: "INPUT_INVALID",
+            message: "Sync requires GET",
+            retry: "never",
+          },
+        },
+        { status: 405, headers: { Allow: "GET" } },
+      );
+    if ((request.headers.get("upgrade") ?? "").toLowerCase() !== "websocket")
+      throw fail("INPUT_INVALID", "Sync requires a WebSocket upgrade");
+    if (url.search !== "")
+      throw fail("INPUT_INVALID", "Sync takes no query parameters");
+    if (
+      request.headers.has("origin") ||
+      request.headers.has("X-Forge-Owner") ||
+      request.headers.has("X-Forge-Owner-Expires")
+    )
+      throw fail("AUTH_FORBIDDEN", "Sync needs a device token");
+    if (!this.#selection.selected || !this.#hasV3Root())
+      throw fail("INPUT_CONFLICT", "Sync requires a selected v3 project");
+    const presented = bearer(request);
+    if (presented === undefined)
+      throw fail("AUTH_REQUIRED", "A device token is required");
+    if (!wellFormed(presented))
+      throw fail("AUTH_FORBIDDEN", "Sync needs a device token");
+    const parts = await tokenParts(presented);
+    const seal = this.#seal();
+    const db = writableStore(this.#storage);
+    const token = authorizeV3Token(db, seal, parts, Date.now());
+    const open = this.#sockets
+      .open()
+      .filter((socket) => socket.readyState === 1).length;
+    if (open >= SYNC_SOCKET_CAP)
+      return Response.json(
+        {
+          ok: false,
+          error: {
+            code: "STORAGE_LIMIT_EXCEEDED",
+            message: "This project has too many sync sockets",
+            retry: "never",
+          },
+        },
+        { status: 429 },
+      );
+    const tag = `token:${token.id}`;
+    for (const socket of this.#sockets.open(tag)) closeSync(socket, "replaced");
+    const [client, server] = this.#socketPair();
+    const image = this.#image(db, seal);
+    this.#sockets.autoResponse("ping", "pong");
+    this.#sockets.accept(server, [tag]);
+    server.serializeAttachment({
+      tokenId: token.id,
+      expiresAt: token.expiresAt,
+      epoch: syncEpoch(image.root),
+      helloed: false,
+    });
+    return this.#socketResponse(client);
+  }
+
+  #send(socket: DurableSocket, text: string): void {
+    try {
+      socket.send(text);
+    } catch {
+      try {
+        socket.close();
+      } catch {
+        return;
+      }
+    }
+  }
+
+  #closeSockets(reason: "restored" | "revoked", tag?: string): void {
+    for (const socket of this.#sockets.open(tag)) closeSync(socket, reason);
+  }
+
+  #pushChanged(image: V3Image): void {
+    const keys = [...image.changed];
+    image.changed.clear();
+    if (keys.length === 0) return;
+    const prefix =
+      (this.#env as { FORGE_CLOUD_ID_PREFIX?: string }).FORGE_CLOUD_ID_PREFIX ??
+      "work";
+    const epoch = syncEpoch(image.root);
+    const text = JSON.stringify({
+      type: "changed",
+      epoch,
+      head: image.head,
+      issues: changedIds(keys, prefix),
+    });
+    const now = Date.now();
+    for (const socket of this.#sockets.open()) {
+      if (socket.readyState !== 1) continue;
+      const state = readSyncAttachment(socket);
+      if (state === undefined) {
+        closeSync(socket, "badFrame");
+        continue;
+      }
+      if (state.expiresAt <= now) {
+        closeSync(socket, "expired");
+        continue;
+      }
+      this.#send(socket, text);
+    }
+  }
+
+  async #afterCommit(image: V3Image, head: number): Promise<void> {
+    this.#pushChanged(image);
+    if (image.head !== head) await this.#armV3WriteMaintenance();
+  }
+
+  webSocketMessage(socket: DurableSocket, message: unknown): void {
+    if (parseSyncFrame(message) === undefined) closeSync(socket, "badFrame");
+  }
+
+  webSocketClose(socket: DurableSocket): void {
+    try {
+      socket.close();
+    } catch {
+      return;
+    }
+  }
+
+  webSocketError(socket: DurableSocket): void {
+    this.webSocketClose(socket);
+  }
+
   async fetch(request: Request): Promise<Response> {
     this.#probe = undefined;
     try {
@@ -967,6 +1161,9 @@ export class Project {
       const subroute =
         segments[4] === undefined ? route : `${route}/${segments[4]}`;
       const data = this.#v3Data();
+      if ((data.root || data.stage) && !this.#selection.selected)
+        this.#closeSockets("restored");
+      if (route === "sync") return await this.#sync(request, url);
       if (data.root || data.stage) {
         if (!this.#selection.selected) {
           if (!(request.method === "GET" && route === "status")) {
@@ -1083,7 +1280,7 @@ export class Project {
                   now,
                 });
               } finally {
-                if (image.head !== head) await this.#armV3WriteMaintenance();
+                if (image.head !== head) await this.#afterCommit(image, head);
               }
             }
             const command = Project.admitLeaseRequest(
@@ -1101,16 +1298,21 @@ export class Project {
               const value = leaseV3(db, seal, image, command, expiresAt, now);
               return Response.json({ ok: true, value });
             } finally {
-              if (image.head !== head) await this.#armV3WriteMaintenance();
+              if (image.head !== head) await this.#afterCommit(image, head);
             }
           }
           const input = object(body);
           if (probe[1]) {
-            const value = appendV3Frames(db, seal, input.frames, () =>
-              this.#image(db, seal),
-            );
-            publishV3(this.#v3Image!);
-            await this.#armV3WriteMaintenance();
+            let image: V3Image | undefined;
+            let head = 0;
+            const value = appendV3Frames(db, seal, input.frames, () => {
+              image = this.#image(db, seal);
+              head = image.head;
+              return image;
+            });
+            if (image === undefined) throw unavailable();
+            publishV3(image);
+            await this.#afterCommit(image, head);
             return Response.json({ ok: true, value });
           }
           if (Object.keys(input).length)
@@ -1214,6 +1416,7 @@ export class Project {
           legacy,
           Project.admitLeaseRequest,
         );
+        if (value.verified) this.#closeSockets("restored");
         return Response.json({ ok: true, value });
       }
       if (
@@ -1304,11 +1507,15 @@ export class Project {
                     image,
                     gone,
                   );
+            if (typeof presented === "string")
+              for (const id of "revoked" in value ? value.revoked : [])
+                this.#closeSockets("revoked", `token:${id}`);
+            else this.#closeSockets("revoked", `token:${text(input, "id")}`);
             await this.#armV3Retention();
             return Response.json({ ok: true, value });
           } finally {
-            if (opened !== undefined && opened.head !== openedHead)
-              await this.#armV3WriteMaintenance();
+            if (opened !== undefined)
+              await this.#afterCommit(opened, openedHead);
           }
         }
         const value = await issueV3Token(
@@ -1773,7 +1980,7 @@ export class Project {
           );
           return Response.json({ ok: true, value: valueV3 });
         } finally {
-          if (imageV3.head !== headV3) await this.#armV3WriteMaintenance();
+          await this.#afterCommit(imageV3, headV3);
         }
       }
       // The device is checked before the body is read, and again right before the write: nothing
@@ -2050,12 +2257,14 @@ export class Project {
     const now = Date.now();
     const token = authorizeV3Token(db, seal, parts, now);
     this.#presence.touch(token.device, token.session, now);
+    const lifecycleImage = this.#image(db, seal);
+    const lifecycleHead = lifecycleImage.head;
     const value =
       route === "promote"
         ? promoteV3({
             db,
             seal,
-            image: this.#image(db, seal),
+            image: lifecycleImage,
             project,
             token,
             policyIdentity: this.#ownerPolicyIdentity(),
@@ -2066,7 +2275,7 @@ export class Project {
         : resumeV3({
             db,
             seal,
-            image: this.#image(db, seal),
+            image: lifecycleImage,
             project,
             token,
             policyIdentity: this.#ownerPolicyIdentity(),
@@ -2074,7 +2283,7 @@ export class Project {
             admit: Project.admitLeaseRequest,
             now,
           });
-    await this.#armV3WriteMaintenance();
+    await this.#afterCommit(this.#image(db, seal), lifecycleHead);
     await this.#armV3Retention();
     return Response.json({ ok: true, value });
   }
@@ -2127,7 +2336,7 @@ export class Project {
             now,
           });
         } finally {
-          if (image.head !== head) await this.#armV3WriteMaintenance();
+          if (image.head !== head) await this.#afterCommit(image, head);
         }
       }
       if (!(await this.#isProvisioned()))

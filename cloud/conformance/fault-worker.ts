@@ -20,7 +20,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { Project as Shipped, domain } from "../src/project.ts";
 import { Project as Deployed } from "../src/adapters/workers-oauth/compose.ts";
 import type { DeviceUpstream } from "../src/auth/device-browser.ts";
-import type { DurableState } from "../src/store.ts";
+import type { DurableSocket, DurableState } from "../src/store.ts";
 import { createOidcVerifier } from "../../src/assembly/oidc.ts";
 import { recordWrite, type StatementProfile } from "./write-profile.ts";
 import { populateCost, COST_CLOCK } from "./cost-fixture.ts";
@@ -230,8 +230,34 @@ export class Project extends Shipped {
       )
         throw new Error(fault.limit);
     };
+    const runtime = ctx as DurableState & {
+      acceptWebSocket?: (
+        socket: DurableSocket,
+        tags: readonly string[],
+      ) => void;
+      getWebSockets?: (tag?: string) => readonly DurableSocket[];
+      setWebSocketAutoResponse?: (pair: unknown) => void;
+    };
     const state: DurableState = {
       ...(ctx.id === undefined ? {} : { id: ctx.id }),
+      sockets: {
+        accept(socket, tags) {
+          runtime.acceptWebSocket?.(socket, tags);
+        },
+        open: (tag) => runtime.getWebSockets?.(tag) ?? [],
+        autoResponse(request, response) {
+          const Pair = (
+            globalThis as {
+              WebSocketRequestResponsePair?: new (
+                request: string,
+                response: string,
+              ) => unknown;
+            }
+          ).WebSocketRequestResponsePair;
+          if (Pair !== undefined)
+            runtime.setWebSocketAutoResponse?.(new Pair(request, response));
+        },
+      },
       storage: {
         sql: {
           exec: (statement, ...bindings) => {
@@ -350,11 +376,20 @@ export class Project extends Shipped {
   }
 
   #v3Project(): Shipped {
-    const sibling: DurableState =
-      this.#ctxId === undefined
-        ? { storage: this.#wrapped.storage, testV3: true }
-        : { storage: this.#wrapped.storage, testV3: true, id: this.#ctxId };
+    const sibling: DurableState = { ...this.#wrapped, testV3: true };
     return (this.#v3 ??= new Shipped(sibling, this.#outerEnv, this.#browser));
+  }
+
+  override webSocketMessage(socket: DurableSocket, message: unknown): void {
+    super.webSocketMessage(socket, message);
+  }
+
+  override webSocketClose(socket: DurableSocket): void {
+    super.webSocketClose(socket);
+  }
+
+  override webSocketError(socket: DurableSocket): void {
+    super.webSocketError(socket);
   }
 
   override fetch(request: Request): Promise<Response> {
@@ -417,6 +452,7 @@ export class Project extends Shipped {
           : target === undefined
             ? super.fetch(request)
             : target.fetch(request)));
+      if ("webSocket" in response) return response;
       if (kind === "drop-reply") {
         await response.text().catch(() => undefined);
         return new Response(null, { status: 500 });

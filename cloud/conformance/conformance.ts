@@ -1,11 +1,11 @@
 // Conformance checks for the claim server, run against `wrangler dev` (see .github/workflows/cloud.yml).
 // Phase "main" runs every check and saves what must survive a restart; phase "restart" reads it back.
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
-import { isIPv4 } from "node:net";
+import { connect, isIPv4 } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -1873,6 +1873,137 @@ if (phase === "journey-v3" || phase === "journey-v3-restart") {
       },
       60_000,
     );
+    await journey(
+      "journey-v3 sync socket: accept, a create push, and revoke closes with 4401",
+      async () => {
+        const device = await issue(
+          journeyProject,
+          "journey-sync",
+          undefined,
+          "sync",
+          noJourneySelectors,
+        );
+        const who: Caller = {
+          device,
+          actor: { kind: "agent", id: "agent-journey-sync" },
+          session: "sync",
+        };
+        interface WireFrame {
+          readonly op: number;
+          readonly payload: Buffer;
+        }
+        const socket = connect(8787, "127.0.0.1");
+        const key = randomBytes(16).toString("base64");
+        const buffered: WireFrame[] = [];
+        const waiting: {
+          op: number;
+          resolve: (frame: WireFrame) => void;
+        }[] = [];
+        const deliver = (frame: WireFrame) => {
+          const index = waiting.findIndex((entry) => entry.op === frame.op);
+          if (index < 0) buffered.push(frame);
+          else waiting.splice(index, 1)[0]!.resolve(frame);
+        };
+        const nextFrame = (op: number): Promise<WireFrame> => {
+          const index = buffered.findIndex((frame) => frame.op === op);
+          if (index >= 0) return Promise.resolve(buffered.splice(index, 1)[0]!);
+          return new Promise((resolve, reject) => {
+            const timer = setTimeout(
+              () =>
+                reject(new Error(`timed out waiting for socket frame ${op}`)),
+              5_000,
+            );
+            waiting.push({
+              op,
+              resolve: (frame) => {
+                clearTimeout(timer);
+                resolve(frame);
+              },
+            });
+          });
+        };
+        let input = Buffer.alloc(0);
+        let upgraded = false;
+        const upgrade = new Promise<void>((resolve, reject) => {
+          const timer = setTimeout(
+            () => reject(new Error("timed out waiting for socket upgrade")),
+            5_000,
+          );
+          socket.on("connect", () =>
+            socket.write(
+              `GET /p/${journeyProject}/sync HTTP/1.1\r\n` +
+                "Host: 127.0.0.1:8787\r\n" +
+                "Upgrade: websocket\r\n" +
+                "Connection: Upgrade\r\n" +
+                `Sec-WebSocket-Key: ${key}\r\n` +
+                "Sec-WebSocket-Version: 13\r\n" +
+                `Authorization: Bearer ${device.token}\r\n\r\n`,
+            ),
+          );
+          socket.on("data", (chunk: Buffer) => {
+            input = Buffer.concat([input, chunk]);
+            if (!upgraded) {
+              const end = input.indexOf("\r\n\r\n");
+              if (end < 0) return;
+              const head = input.subarray(0, end).toString();
+              assert.ok(head.startsWith("HTTP/1.1 101"), head);
+              input = input.subarray(end + 4);
+              upgraded = true;
+              clearTimeout(timer);
+              resolve();
+            }
+            while (input.length >= 2) {
+              const shortLength = input[1]! & 0x7f;
+              const offset =
+                shortLength < 126 ? 2 : shortLength === 126 ? 4 : 10;
+              if (input.length < offset) return;
+              const length =
+                shortLength < 126
+                  ? shortLength
+                  : shortLength === 126
+                    ? input.readUInt16BE(2)
+                    : Number(input.readBigUInt64BE(2));
+              if (input.length < offset + length) return;
+              deliver({
+                op: input[0]! & 0x0f,
+                payload: input.subarray(offset, offset + length),
+              });
+              input = input.subarray(offset + length);
+            }
+          });
+          socket.on("error", reject);
+        });
+        await upgrade;
+        const pushed = nextFrame(1);
+        const item = typedOk<Item>(
+          await journeyCall(who, {
+            requestId: "journey-sync-create",
+            op: "issue.create",
+            input: { title: "Sync pushed" },
+            context: asProject(who),
+          }),
+        );
+        const frame = JSON.parse((await pushed).payload.toString()) as {
+          type?: string;
+          issues?: string[];
+          epoch?: string;
+          head?: number;
+        };
+        assert.equal(frame.type, "changed");
+        assert.ok(frame.issues?.includes(item.id), JSON.stringify(frame));
+        assert.match(String(frame.epoch), /^sha256:/);
+        assert.equal(typeof frame.head, "number");
+        const closing = nextFrame(8);
+        const revoked = await admin(journeyProject, "revoke", {
+          id: device.id,
+        });
+        assert.equal(revoked.status, 200, JSON.stringify(revoked.body));
+        assert.equal((await closing).payload.readUInt16BE(0), 4401);
+        socket.end();
+      },
+      60_000,
+    );
+
     await journey(
       "journey-v3 3: lifecycle writes by A are read back by B at every step",
       async () => {

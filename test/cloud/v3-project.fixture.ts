@@ -118,6 +118,32 @@ export const recovered = (db: SqlDatabase, seal: Seal) =>
     }),
   );
 
+export function fakeSyncSocket() {
+  const socket = {
+    readyState: 1,
+    sent: [] as string[],
+    closes: [] as { code: number | undefined; reason: string | undefined }[],
+    tags: [] as string[],
+    attachment: undefined as unknown,
+    send(message: string) {
+      socket.sent.push(message);
+    },
+    close(code?: number, reason?: string) {
+      socket.readyState = 3;
+      socket.closes.push({ code, reason });
+    },
+    serializeAttachment(value: unknown) {
+      socket.attachment = structuredClone(value);
+    },
+    deserializeAttachment() {
+      return socket.attachment;
+    },
+  };
+  return socket;
+}
+
+export type FakeSyncSocket = ReturnType<typeof fakeSyncSocket>;
+
 export interface SealSetup {
   key?: string | null;
   previous?: string;
@@ -174,9 +200,29 @@ export function fixture(
     alarms.push(time);
     return Promise.resolve();
   };
+  const accepted: FakeSyncSocket[] = [];
+  const autoResponses: [string, string][] = [];
+  const socketHub = {
+    accept(socket: FakeSyncSocket, tags: readonly string[]) {
+      socket.tags = [...tags];
+      accepted.push(socket);
+    },
+    open(tag?: string) {
+      return accepted.filter(
+        (socket) => tag === undefined || socket.tags.includes(tag),
+      );
+    },
+    autoResponse(request: string, response: string) {
+      autoResponses.push([request, response]);
+    },
+  };
   const context: DurableState = {
     storage,
     testV3: true,
+    sockets: socketHub,
+    socketPair: () => [fakeSyncSocket(), fakeSyncSocket()],
+    socketResponse: (socket) =>
+      ({ status: 101, webSocket: socket }) as unknown as Response,
     ...(id === null ? {} : { id: { toString: () => id } }),
   };
   let project = new Project(context, sealed);
@@ -216,6 +262,9 @@ export function fixture(
     fetch: (incoming: Request) => project.fetch(incoming),
     env: sealed,
     context,
+    socketHub,
+    autoResponses,
+    project: () => project,
     seal,
     sign,
     restart: (selected = true) => {
