@@ -6056,6 +6056,75 @@ test.each([
 );
 
 test(
+  "v3 promotion checkpoint recovers when activation ends transcript zero",
+  async () =>
+    await withFixture(async (f) => {
+      const [first] = await promotionSource();
+      const padded = (pad: number): Json => ({
+        ...fixtureRow(2),
+        events: [{ pad: "x".repeat(pad) }],
+      });
+      const coveredRows = (pad: number) => [first!, padded(pad)];
+      const pair = promotionPair(2, 2);
+      const activation = archived(canonicalJson(pair.activation)) as Json;
+      const promote = archived(canonicalJson(pair.promote)) as Json;
+      const fits = (pad: number, extra: readonly Json[]) =>
+        jsonBytes([...archivedRows(coveredRows(pad)), ...extra]) <= PAGE_BYTES;
+      const limit = (extra: readonly Json[]) => {
+        let low = 0;
+        let high = PAGE_BYTES;
+        let best = -1;
+        while (low <= high) {
+          const middle = Math.floor((low + high) / 2);
+          if (fits(middle, extra)) {
+            best = middle;
+            low = middle + 1;
+          } else high = middle - 1;
+        }
+        return best;
+      };
+      const pad = limit([activation]);
+      expect(pad).toBeGreaterThanOrEqual(0);
+      expect(fits(pad, [activation])).toBe(true);
+      expect(fits(pad, [activation, promote])).toBe(false);
+      const covered = coveredRows(pad);
+      const artifact = promotionArtifact(covered);
+      installPromotionRoot(
+        f,
+        artifact,
+        activationIdentity(2),
+        2,
+        pairRows(pair),
+      );
+      const reply = await checkpoint(f);
+      expect(reply.status).toBe(200);
+      expect(reply.body).toMatchObject({
+        value: { coveredHead: 4, more: false },
+      });
+      const stored = pages(f);
+      const zero = stored.find(({ id }) => id === "transcript:0")!;
+      const one = stored.find(({ id }) => id === "transcript:1")!;
+      const zeroFrames = JSON.parse(zero.body) as Json[];
+      const oneFrames = JSON.parse(one.body) as Json[];
+      expect(zeroFrames.at(-1)).toMatchObject({
+        operation: "restore.activate",
+        sequence: 3,
+      });
+      expect(oneFrames[0]).toMatchObject({
+        operation: "restore.promote",
+        sequence: 4,
+      });
+      const warm = storedImage(f);
+      f.restart();
+      expect(await f.send(probe)).toMatchObject({ status: 200 });
+      const cold = storedImage(f);
+      expect(viewV3(cold)).toEqual(viewV3(warm));
+      expect([cold.head, cold.root.coveredHead]).toEqual([4, 4]);
+    }),
+  timeout,
+);
+
+test(
   "B5c v3 expands a covered stub and keeps a literal note after the activation",
   () =>
     withFixture(async (f) => {

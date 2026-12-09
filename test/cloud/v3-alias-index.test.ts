@@ -1009,10 +1009,7 @@ test(
     expect(exitCode(failed(error!))).toBe(1);
     expect(effects()).toEqual(noWrites);
     expect(stateOf(full, image)).toEqual(state);
-    expect(state.recount).toEqual({
-      ...state.usage,
-      transcript: state.recount.transcript,
-    });
+    expect(state.recount).toEqual(state.usage);
     checkDecisions(image);
     expect(decide(image, "new-1")).toEqual(refused(prefixError));
     const reloaded = cold(full);

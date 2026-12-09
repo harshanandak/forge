@@ -1181,10 +1181,9 @@ test(
     writeTranscriptFill(f, image, fill);
     head = image.head;
     f.restart();
-    const physicalFill = rootedRecount(f, coldImage(f));
     const expected = {
-      ...physicalFill,
-      transcript: physicalFill.transcript,
+      ...physical,
+      transcript: physical.transcript + fill,
     };
     expect(usageOf(coldImage(f))).toEqual(expected);
     const effects = f.observeEffects();
@@ -1200,7 +1199,7 @@ test(
       expect(after.entries.outcome.size).toBe(refusals);
       expect(usageOf(after)).toEqual({
         ...rootedRecount(f, after),
-        transcript: rootedRecount(f, after).transcript,
+        transcript: physical.transcript + fill,
       });
       expect(usageOf(after)).toEqual(expected);
     }
