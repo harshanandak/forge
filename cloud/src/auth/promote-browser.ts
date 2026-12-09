@@ -11,6 +11,7 @@ import {
   invalidBrowser,
   liveApproval,
 } from "../v3-approvals.ts";
+import { RESUME_OPERATION } from "../v3-authority.ts";
 import {
   approvalIdPattern,
   approvalPayloadDigest,
@@ -159,7 +160,10 @@ async function preview(
   const cookieHash = await sha256(cookie);
   const now = Date.now();
   const row = liveApproval(context, id, now);
-  const subject = row.operation === "lane.resume" ? "Control" : "Activation";
+  const resuming = row.operation === RESUME_OPERATION;
+  const subject = resuming ? "Control" : "Activation";
+  const heading = resuming ? "Resume approval" : "Promotion approval";
+  const confirmLabel = resuming ? "Confirm resume" : "Confirm promotion";
   const fields = {
     approvalId: row.id,
     cookieHash,
@@ -169,11 +173,11 @@ async function preview(
     project: row.project,
   };
   return page(
-    `<h1>Promotion approval</h1><dl><dt>Project</dt><dd>${esc(row.project)}</dd><dt>Operation</dt><dd>${esc(row.operation)}</dd><dt>${subject}</dt><dd>${esc(row.activationDigest.slice(7, 19))}</dd><dt>Device</dt><dd>${esc(row.device)}</dd><dt>Session</dt><dd>${esc(row.session)}</dd><dt>Expires</dt><dd>${new Date(row.expiresAt).toISOString()}</dd></dl>` +
+    `<h1>${heading}</h1><dl><dt>Project</dt><dd>${esc(row.project)}</dd><dt>Operation</dt><dd>${esc(row.operation)}</dd><dt>${subject}</dt><dd>${esc(row.activationDigest.slice(7, 19))}</dd><dt>Device</dt><dd>${esc(row.device)}</dd><dt>Session</dt><dd>${esc(row.session)}</dd><dt>Expires</dt><dd>${new Date(row.expiresAt).toISOString()}</dd></dl>` +
       (["approve", "deny"] as const)
         .map(
           (action) =>
-            `<form method="post" action="${PAGE_PATH}/${action}">${hidden("csrf", cookie)}${hidden("ticket", signTicket(context.seal, { ...fields, action, nonce: token() }))}${action === "approve" ? '<label><input type="checkbox" name="confirm" value="yes" required>Confirm promotion</label>' : ""}<button>${action}</button></form>`,
+            `<form method="post" action="${PAGE_PATH}/${action}">${hidden("csrf", cookie)}${hidden("ticket", signTicket(context.seal, { ...fields, action, nonce: token() }))}${action === "approve" ? `<label><input type="checkbox" name="confirm" value="yes" required>${confirmLabel}</label>` : ""}<button>${action}</button></form>`,
         )
         .join(""),
   );

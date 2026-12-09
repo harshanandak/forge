@@ -960,6 +960,54 @@ test("the worker gates the promote and resume routes on the admitted project", a
   );
 });
 
+test("promote and resume refuse a deselected project with an approved approval", async () => {
+  const ready = await resumable();
+  const { f, token, approval } = ready;
+  using _db = f.db;
+  const browser = ports();
+  const approved = await decideApproval(
+    clientOf(f, browser),
+    f,
+    approval,
+    browser,
+    "approve",
+  );
+  f.restart(false);
+  await expectRefusal(
+    f,
+    () => promote(f, token.token, approved.id),
+    404,
+    "UNKNOWN_COMMAND",
+  );
+  await expectRefusal(
+    f,
+    () => resume(f, token.token, approved.id),
+    404,
+    "UNKNOWN_COMMAND",
+  );
+});
+
+test("the resume approval preview names resume and not promotion", async () => {
+  const ready = await resumable();
+  const { f, approval } = ready;
+  using _db = f.db;
+  const cookie = browserValue();
+  const client = clientOf(f, ports());
+  const response = await client.fetch(
+    new Request(`${origin}/promote-approval`, {
+      method: "POST",
+      headers: { Origin: origin, Cookie: cookiePair(cookie) },
+      body: new URLSearchParams({ id: approval.id, csrf: cookie }),
+    }),
+  );
+  expect(response.status).toBe(200);
+  const html = await response.text();
+  expect(html).toContain("<h1>Resume approval</h1>");
+  expect(html).toContain("Confirm resume");
+  expect(html).not.toContain("Promotion approval");
+  expect(html).not.toContain("Confirm promotion");
+});
+
 test("resume works on a project served without testV3", async () => {
   const { f, token } = await resumable();
   using _db = f.db;

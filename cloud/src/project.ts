@@ -1325,6 +1325,7 @@ export class Project {
         (/^\/p\/[^/]+\/promote$/.test(url.pathname) ||
           /^\/p\/[^/]+\/resume$/.test(url.pathname)) &&
         !url.search &&
+        this.#selection.selected &&
         this.#hasV3Root()
       )
         return await this.#lifecycle(
