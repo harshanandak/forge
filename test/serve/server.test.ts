@@ -23,9 +23,9 @@ interface Harness {
 
 const echoHandler =
   (calls: ServeCall[]): ServeHandler =>
-  async (call) => {
+  (call) => {
     calls.push(call);
-    return {
+    return Promise.resolve({
       status: 200,
       body: {
         ok: true,
@@ -36,7 +36,7 @@ const echoHandler =
             : { device: call.auth.device, session: call.auth.session },
         seal: call.seal,
       },
-    };
+    });
   };
 
 async function harness(options?: {

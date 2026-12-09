@@ -1,5 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
-import type { SqlDatabase, SqlValue } from "../../src/ports/store.ts";
+import type { SqlDatabase, SqlRow, SqlValue } from "../../src/ports/store.ts";
 
 export interface TestDatabase extends SqlDatabase {
   readonly execLog: string[];
@@ -15,7 +15,7 @@ export function makeDatabase(): TestDatabase {
   ): { changes: number; lastInsertRowid: number | bigint } => {
     const statement = raw.prepare(sql);
     try {
-      const result = statement.run(...(params as never[])) as {
+      const result = statement.run(...params) as {
         changes: number | bigint;
         lastInsertRowid: number | bigint;
       };
@@ -37,7 +37,7 @@ export function makeDatabase(): TestDatabase {
     get(sql, params = []) {
       const statement = raw.prepare(sql);
       try {
-        return (statement.get(...(params as never[])) ?? undefined) as never;
+        return (statement.get(...params) ?? undefined) as SqlRow | undefined;
       } finally {
         (statement as unknown as { finalize?: () => void }).finalize?.();
       }
@@ -45,7 +45,7 @@ export function makeDatabase(): TestDatabase {
     all(sql, params = []) {
       const statement = raw.prepare(sql);
       try {
-        return statement.all(...(params as never[])) as never;
+        return statement.all(...params) as SqlRow[];
       } finally {
         (statement as unknown as { finalize?: () => void }).finalize?.();
       }
@@ -73,13 +73,13 @@ export function makeOpener() {
   return {
     byPath,
     opened,
-    open: async (path: string): Promise<TestDatabase> => {
+    open: (path: string): Promise<TestDatabase> => {
       opened.push(path);
       const existing = byPath.get(path);
-      if (existing !== undefined) return existing;
+      if (existing !== undefined) return Promise.resolve(existing);
       const db = makeDatabase();
       byPath.set(path, db);
-      return db;
+      return Promise.resolve(db);
     },
   };
 }

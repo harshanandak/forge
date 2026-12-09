@@ -100,7 +100,7 @@ async function openMeta(dataDirRaw: unknown): Promise<OpenMeta> {
 
 function projectStores(meta: OpenMeta): Promise<ProjectStore> {
   return loadBinding().then((connect) => {
-    const open = async (path: string): Promise<SqlDatabase> => {
+    const open = (path: string): Promise<SqlDatabase> => {
       ensurePrivateDirectory(dirname(path));
       try {
         reservePrivateFile(path);
@@ -109,7 +109,7 @@ function projectStores(meta: OpenMeta): Promise<ProjectStore> {
       }
       const binding = connect(path, false);
       binding.exec("PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON");
-      return wrapBinding(binding);
+      return Promise.resolve(wrapBinding(binding));
     };
     return new ProjectStore(meta.registry, meta.dataDir, open, (db) => {
       (db as unknown as { close(): void }).close();
@@ -133,7 +133,7 @@ type Execute = (
   meta: OpenMeta,
   args: Record<string, unknown>,
   signal?: AbortSignal,
-) => Promise<object>;
+) => Promise<object> | object;
 
 const handler =
   (execute: Execute): ForegroundHandler =>
@@ -159,14 +159,14 @@ const handler =
 export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
   [
     "serve.init",
-    handler(async (meta) => {
+    handler((meta) => {
       const adminToken = meta.registry.init();
       return { dataDir: meta.dataDir, adminToken };
     }),
   ],
   [
     "serve.register",
-    handler(async (meta, args) => {
+    handler((meta, args) => {
       requireInitialized(meta);
       const project = stringArg(args, "project");
       const path = join(meta.dataDir, `${project}.sqlite`);

@@ -94,7 +94,7 @@ export function parseRoute(method: string, pathname: string): Route {
     return { kind: "unknown", state };
   return {
     kind: "project",
-    project: match[1]!,
+    project: match[1],
     route,
     state,
     admin: ADMIN_ROUTES.has(route),

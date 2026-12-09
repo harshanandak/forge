@@ -61,7 +61,7 @@ export const ensureTokenTable = (db: SqlDatabase): void => {
 const hexId = (): string => randomBytes(8).toString("hex");
 
 export const localDeviceTokenIssuer: DeviceTokenIssuer = {
-  async issue(db, _seal, input, now) {
+  issue(db, _seal, input, now) {
     if (
       !Number.isSafeInteger(input.ttlMs) ||
       input.ttlMs <= 0 ||
@@ -86,14 +86,14 @@ export const localDeviceTokenIssuer: DeviceTokenIssuer = {
         expiresAt,
       ],
     );
-    return {
+    return Promise.resolve({
       id,
       token: `fct_${id}.${secret}`,
       tokenId: id,
       device: input.device,
       session: input.session,
       expiresAt,
-    };
+    });
   },
   revoke(db, _seal, id, now) {
     ensureTokenTable(db);
