@@ -66,7 +66,6 @@ export function readMergePolicyPreimage(
   }
 }
 
-/** The validated policy with its server-side digest. */
 export async function readMergePolicy(
   env: MergePolicyBindings,
 ): Promise<PolicyResult> {
