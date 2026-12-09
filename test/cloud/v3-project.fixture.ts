@@ -87,10 +87,13 @@ export function portableOf(source: ReturnType<typeof fixture>) {
 export function portableUpload(
   target: ReturnType<typeof fixture>,
   { pages, ...projection }: Portable,
+  format:
+    | "forge-cloud-portable/4"
+    | "forge-cloud-portable/5" = "forge-cloud-portable/4",
 ) {
   const manifest = trustedManifest(target.seal(), {
     ...projection,
-    format: "forge-cloud-portable/4",
+    format,
     pages: pages.map(({ id, body }) => ({
       id,
       bytes: Buffer.byteLength(body),

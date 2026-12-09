@@ -1300,14 +1300,12 @@ function inflateTranscript(f: Fixture, image: Image, fill: number) {
     .query<{ body: string }, []>("SELECT body FROM cloud_v3_root WHERE id=1")
     .get();
   expect(row).toBeDefined();
-  const root = JSON.parse(row!.body) as Record<string, unknown> & {
-    bytes: Record<string, number>;
-  };
-  root.bytes = {
-    ...root.bytes,
-    transcript: (root.bytes.transcript ?? 0) + fill,
-  };
-  const body = canonicalJson(root);
+  const root = JSON.parse(row!.body) as { bytes?: { transcript?: number } };
+  const current = root.bytes?.transcript;
+  expect(typeof current).toBe("number");
+  const marker = `"transcript":${current}`;
+  expect(row!.body.split(marker)).toHaveLength(2);
+  const body = row!.body.replace(marker, `"transcript":${current! + fill}`);
   f.db.run("UPDATE cloud_v3_root SET body=?, seal=? WHERE id=1", [
     body,
     trustedSeal(f.db, body),
@@ -2758,12 +2756,28 @@ function portableArtifact(frames: readonly store.Frame[]) {
       return entry;
     },
   );
+  const transcriptPages: string[] = [];
+  let currentMembers: unknown[] = [];
+  for (const member of members) {
+    const candidate = [...currentMembers, member];
+    if (
+      currentMembers.length !== 0 &&
+      Buffer.byteLength(canonicalJson(candidate)) > store.PAGE_BYTES
+    ) {
+      transcriptPages.push(canonicalJson(currentMembers));
+      currentMembers = [member];
+    } else currentMembers = candidate;
+  }
+  transcriptPages.push(canonicalJson(currentMembers));
   const head = frames.length;
   const backup: Portable = {
     pages: [
       { id: "directory:0", body: canonicalJson(directoryPage) },
       { id: "snapshot:0", body: snapshot.join("") },
-      { id: "transcript:0", body: canonicalJson(members) },
+      ...transcriptPages.map((body, index) => ({
+        id: `transcript:${index}`,
+        body,
+      })),
     ],
     head,
     eventWatermark: frames.reduce((sum, frame) => sum + frame.events.length, 0),
@@ -2786,7 +2800,7 @@ function activateComponent(f: Fixture, artifact: Artifact) {
   const stored = new Map(pages.map(({ id, body }) => [id, body]));
   const manifest = trustedManifest(f.seal(), {
     ...metadata,
-    format: "forge-cloud-portable/4",
+    format: "forge-cloud-portable/5",
     pages: pages.map(({ id, body }) => ({
       id,
       bytes: Buffer.byteLength(body),
@@ -2802,7 +2816,9 @@ function activateComponent(f: Fixture, artifact: Artifact) {
   const imported = store.recoverV3(db, f.seal(), {
     admit: Project.admitLeaseRequest,
     manifest: verified,
-    portableTranscript: stored.get("transcript:0")!,
+    portableTranscript: pages
+      .filter(({ id }) => id.startsWith("transcript:"))
+      .map(({ body }) => body),
   });
   expect(imported.usage).toEqual(artifact.usage);
   store.activateV3(
@@ -2845,10 +2861,66 @@ function activatedItems(source: readonly Item[], body: string) {
 }
 
 function activatedUsage(artifact: Artifact, body: string) {
-  return recount(activatedItems(artifact.sorted, body), [
+  const logical = recount(activatedItems(artifact.sorted, body), [
     ...artifact.members,
     JSON.parse(body),
   ]);
+  const transcriptPages = artifact.backup.pages.filter(({ id }) =>
+    id.startsWith("transcript:"),
+  ).length;
+  return {
+    ...logical,
+    transcript: logical.transcript + Math.max(0, transcriptPages - 1),
+  };
+}
+
+function validTranscriptFrames(target: number) {
+  const key = "r1";
+  const emptyCost = (sequence: number) =>
+    bytes(encoded(record("", key, sequence), sequence));
+  const logicalCost = (sequence: number, padding: number) =>
+    emptyCost(sequence) + 2 * padding + Number(sequence !== 1);
+  const maximumPadding = (sequence: number) =>
+    Math.floor((store.PAGE_BYTES - 2 - emptyCost(sequence)) / 2);
+  const estimate = Math.max(1, Math.floor(target / (store.PAGE_BYTES - 2)));
+  for (const compressedNote of [false, true]) {
+    for (
+      let fullCount = Math.max(0, estimate - 4);
+      fullCount <= estimate + 4;
+      fullCount++
+    ) {
+      const full = Array.from({ length: fullCount }, (_, index) => {
+        const sequence = index + 1;
+        return {
+          sequence,
+          padding: maximumPadding(sequence),
+        };
+      });
+      const variable = fullCount + 1;
+      const end = fullCount + 2;
+      const compressed = end + 1;
+      let total = 2 + logicalCost(end, 0) + logicalCost(variable, 0);
+      if (compressedNote) total += bytes({ sequence: compressed }) + 1;
+      for (const frame of full)
+        total += logicalCost(frame.sequence, frame.padding);
+      const extra = target - total;
+      if (
+        extra < 0 ||
+        extra % 2 !== 0 ||
+        emptyCost(variable) + extra > store.PAGE_BYTES - 2
+      )
+        continue;
+      return [
+        ...full.map(({ sequence, padding }) =>
+          record("x".repeat(padding), key, sequence),
+        ),
+        record("x".repeat(extra / 2), key, variable),
+        record("", key, end),
+        ...(compressedNote ? [note()] : []),
+      ];
+    }
+  }
+  throw new Error(`No valid transcript boundary for ${target}`);
 }
 
 const pageKinds = ["transcript", "snapshot", "directory"] as const;
@@ -2895,18 +2967,9 @@ for (const kind of pageKinds) {
         ).body;
         const wanted = cap[kind] + delta;
         let artifact: Artifact;
-        if (kind === "transcript") {
-          const base = Buffer.byteLength(seedActivation) + 1;
-          const minimal = portableArtifact([record("")]).usage.transcript;
-          const misaligned = (wanted - base - minimal) % 2 !== 0;
-          const padding =
-            wanted -
-            base -
-            portableArtifact(misaligned ? [record(""), note()] : [record("")])
-              .usage.transcript;
-          const fill = record("x".repeat(padding / 2));
-          artifact = portableArtifact(misaligned ? [fill, note()] : [fill]);
-        } else if (kind === "snapshot") {
+        if (kind === "transcript")
+          artifact = transcriptBoundary(seedActivation, delta);
+        else if (kind === "snapshot") {
           const claims = claimFrames(16, largeHolder);
           const base = portableArtifact([...claims, record("")]);
           const padding =
@@ -2917,7 +2980,7 @@ for (const kind of pageKinds) {
           artifact = portableArtifact([directoryFill(wanted - control)]);
         }
         for (const { body } of artifact.backup.pages)
-          expect(Buffer.byteLength(body)).toBeLessThanOrEqual(cap.transcript);
+          expect(Buffer.byteLength(body)).toBeLessThanOrEqual(store.PAGE_BYTES);
         const candidate = activateComponent(component, artifact);
         const expected = activatedUsage(artifact, candidate.body);
         expect(candidate.image.usage).toEqual(expected);
@@ -2927,15 +2990,20 @@ for (const kind of pageKinds) {
             expect(expected[other], other).toBeLessThanOrEqual(cap[other]);
 
         const tables = tableNames(target);
-        const upload = portableUpload(target, artifact.backup);
-        for (const page of [0, 1])
+        const upload = portableUpload(
+          target,
+          artifact.backup,
+          "forge-cloud-portable/5",
+        );
+        const finalPage = artifact.backup.pages.length - 1;
+        for (let page = 0; page < finalPage; page++)
           expect(await upload(page)).toEqual({
             status: 200,
             body: { ok: true, value: { page, verified: false } },
           });
         const { kv } = target.snapshot();
         const effects = target.observeEffects();
-        const last = await upload(2);
+        const last = await upload(finalPage);
         if (delta > 0) {
           expect(last).toEqual(wireError(503, activationError));
           expect(exited(last.body)).toBe(1);
@@ -2957,7 +3025,7 @@ for (const kind of pageKinds) {
           ).toEqual([]);
           target.restart();
           const retryEffects = target.observeEffects();
-          const retry = await upload(2);
+          const retry = await upload(finalPage);
           expect(retry).toEqual(invalidRestore);
           expect(exited(retry.body)).toBe(1);
           expect(retryEffects()).toEqual(noWrites);
@@ -3014,12 +3082,17 @@ test(
 function transcriptBoundary(activation: string, delta: number) {
   const wanted = cap.transcript + delta;
   const activationCost = Buffer.byteLength(activation) + 1;
-  const minimum = portableArtifact([record("")]).usage.transcript;
-  const needsNote = (wanted - activationCost - minimum) % 2 !== 0;
-  const tail = needsNote ? [note()] : [];
-  const overhead = portableArtifact([record(""), ...tail]).usage.transcript;
-  const padding = (wanted - activationCost - overhead) / 2;
-  return portableArtifact([record("x".repeat(padding)), ...tail]);
+  let pageOverhead = 0;
+  for (;;) {
+    const target = wanted - activationCost - pageOverhead;
+    const artifact = portableArtifact(validTranscriptFrames(target));
+    const pages = artifact.backup.pages.filter(({ id }) =>
+      id.startsWith("transcript:"),
+    ).length;
+    expect(artifact.usage.transcript).toBe(target);
+    if (pages - 1 === pageOverhead) return artifact;
+    pageOverhead = pages - 1;
+  }
 }
 
 test.each(["different", "same"] as const)(
@@ -3043,29 +3116,34 @@ test.each(["different", "same"] as const)(
       expect(activatedUsage(excess, activation).transcript).toBe(
         cap.transcript + 1,
       );
-      const upload = portableUpload(target, excess.backup);
+      const upload = portableUpload(
+        target,
+        excess.backup,
+        "forge-cloud-portable/5",
+      );
       const staged = (page: number) => ({
         status: 200,
         body: { ok: true, value: { page, verified: false } },
       });
-      expect(await upload(0)).toEqual(staged(0));
-      expect(await upload(1)).toEqual(staged(1));
+      const excessFinal = excess.backup.pages.length - 1;
+      for (let page = 0; page < excessFinal; page++)
+        expect(await upload(page)).toEqual(staged(page));
       id = 0;
-      const refusal = await upload(2);
+      const refusal = await upload(excessFinal);
       expect(refusal).toEqual(wireError(503, activationError));
       expect(exited(refusal.body)).toBe(1);
 
       if (retry === "same") {
         const effects = target.observeEffects();
-        const finalOnly = await upload(2);
+        const finalOnly = await upload(excessFinal);
         expect(finalOnly).toEqual(invalidRestore);
         expect(exited(finalOnly.body)).toBe(1);
         expect(effects()).toEqual(noWrites);
         expect(store.hasV3Root(dbOf(target))).toBe(false);
-        expect(await upload(0)).toEqual(staged(0));
-        expect(await upload(1)).toEqual(staged(1));
+        for (let page = 0; page < excessFinal; page++)
+          expect(await upload(page)).toEqual(staged(page));
         id = 0;
-        expect(await upload(2)).toEqual(refusal);
+        expect(await upload(excessFinal)).toEqual(refusal);
         expect(tableNames(target)).not.toContain("cloud_v3_restore");
         expect(store.hasV3Root(dbOf(target))).toBe(false);
       } else {
@@ -3075,13 +3153,18 @@ test.each(["different", "same"] as const)(
         id = 0;
         const candidate = activateComponent(component, exact).image;
         expect(candidate.usage.transcript).toBe(cap.transcript);
-        const replace = portableUpload(target, exact.backup);
-        expect(await replace(0)).toEqual(staged(0));
-        expect(await replace(1)).toEqual(staged(1));
+        const replace = portableUpload(
+          target,
+          exact.backup,
+          "forge-cloud-portable/5",
+        );
+        const exactFinal = exact.backup.pages.length - 1;
+        for (let page = 0; page < exactFinal; page++)
+          expect(await replace(page)).toEqual(staged(page));
         id = 0;
-        expect(await replace(2)).toEqual({
+        expect(await replace(exactFinal)).toEqual({
           status: 200,
-          body: { ok: true, value: { page: 2, verified: true } },
+          body: { ok: true, value: { page: exactFinal, verified: true } },
         });
         const { load: _load, ...image } = cold(target);
         const { load: _candidateLoad, ...expected } = candidate;
