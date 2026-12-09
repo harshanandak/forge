@@ -7,7 +7,7 @@ import { privateFileGuard } from "../adapters/store-sqlite/private-files.ts";
 import type { ReplyCache, ReplyCacheKey } from "../ports/reply-cache.ts";
 
 let guard: ReplyCacheSecurity | undefined;
-function windowsGuard(): ReplyCacheSecurity | undefined {
+export function cloudReplyCacheSecurity(): ReplyCacheSecurity | undefined {
   if (process.platform !== "win32") return undefined;
   guard ??= privateFileGuard(windowsPrivateFiles(), {
     requireOwner: true,
@@ -32,6 +32,8 @@ export interface ReplyCacheSession {
   ): void;
   invalidate(): void;
   invalidations(): number;
+  readMeta(name: string): number | undefined;
+  writeMeta(name: string, value: number): boolean;
   close(): void;
 }
 
@@ -56,7 +58,7 @@ export async function replyCacheSession(
       cache = await openReplyCache(
         home,
         key,
-        security ?? windowsGuard(),
+        security ?? cloudReplyCacheSecurity(),
         create,
       );
     } catch {
@@ -118,6 +120,25 @@ export async function replyCacheSession(
       } catch {
         unavailable();
         return -1;
+      }
+    },
+    readMeta(name) {
+      if (cache === undefined) return undefined;
+      try {
+        return cache.readMeta(name);
+      } catch {
+        unavailable();
+        return undefined;
+      }
+    },
+    writeMeta(name, value) {
+      if (cache === undefined) return false;
+      try {
+        cache.writeMeta(name, value);
+        return true;
+      } catch {
+        unavailable();
+        return false;
       }
     },
     close() {

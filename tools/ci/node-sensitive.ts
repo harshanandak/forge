@@ -63,6 +63,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Builds an older linked checkout with a live lease using the Node lane fixture.",
   "test/assembly/cloud-dist/cli.integration.test.ts":
     "Launches selected Node for built cloud-bound issue show, list and ready coverage.",
+  "test/assembly/cloud-dist/reply-refresher.integration.test.ts":
+    "Launches selected Node to measure the built hidden reply refresher.",
   "test/assembly/cloud-login.integration.test.ts":
     "Launches selected Node for installed cloud login coverage.",
   "test/assembly/command-graph.integration.test.ts":
