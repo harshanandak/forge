@@ -788,8 +788,7 @@ function foldResume(
     keysOf(approval) !== "approvedAt,approver,expiresAt,id,operationDigest"
   )
     throw unavailable();
-  const slot = image.entries.control.get("global");
-  const raw = slot !== undefined && "value" in slot ? slot.value : undefined;
+  const raw = image.load("control", "global");
   const stopped =
     raw === undefined || !readLaneControl(raw, undefined).ok
       ? undefined

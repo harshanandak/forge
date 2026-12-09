@@ -786,5 +786,7 @@ test("the promote and resume routes ship without testV3", async () => {
     ok: true,
     value: { state: "resumed", stopped: false, sequence: 4 },
   });
-  expect(approvalRows(f).at(-1)!.status).toBe("spent");
+  expect(approvalRows(f).find(({ id }) => id === decided.id)!.status).toBe(
+    "spent",
+  );
 });

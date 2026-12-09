@@ -540,26 +540,57 @@ test("an approved resume writes the pinned frame outcome and clears the stop", a
   });
 });
 
-test("resume refuses a pending approval a spent promote approval a stale epoch or another session", async () => {
+test("resume clears the stop after the promoted project is checkpointed", async () => {
+  const done = await promoted();
+  const { f, token } = done;
+  using _db = f.db;
+  await settleCheckpoint(f);
+  const approval = await requestedApproval(f, token.token);
+  expect(approval.operation).toBe("lane.resume");
+  const browser = ports();
+  const row = await decideApproval(
+    clientOf(f, browser),
+    f,
+    approval,
+    browser,
+    "approve",
+  );
+  const reply = await resume(f, token.token, row.id);
+  expect(reply.status).toBe(200);
+  expect(reply.body).toEqual({
+    ok: true,
+    value: {
+      state: "resumed",
+      stopped: false,
+      sequence: commitRows(f).at(-1)!.sequence,
+    },
+  });
+
+  const status = await f.send("status");
+  expect(status.status).toBe(200);
+  expect(status.body).toMatchObject({
+    ok: true,
+    value: { initialized: true, stopped: false },
+  });
+
+  const cold = recovered(writableStore(f.storage), f.seal());
+  const control = readV3GlobalControl(writableStore(f.storage), cold);
+  expect(control.stopAll).toBeNull();
+  expect(control.epoch).toBe(2);
+  const view = await f.send(probe);
+  expect(view.status).toBe(200);
+  expect(view.body).toEqual({ ok: true, value: viewV3(cold) });
+  f.restart();
+  const coldAfter = recovered(writableStore(f.storage), f.seal());
+  expect(viewV3(coldAfter)).toEqual(viewV3(cold));
+});
+
+test("resume refuses a pending approval a stale epoch or another session", async () => {
   const pending = await resumable();
   using _pending = pending.f.db;
   await expectRefusal(
     pending.f,
     () => resume(pending.f, pending.token.token, pending.approval.id),
-    409,
-    "APPROVAL_REQUIRED",
-  );
-
-  const promoteApproval = await promoted();
-  using _promoteApproval = promoteApproval.f.db;
-  await expectRefusal(
-    promoteApproval.f,
-    () =>
-      resume(
-        promoteApproval.f,
-        promoteApproval.token.token,
-        promoteApproval.approval.id,
-      ),
     409,
     "APPROVAL_REQUIRED",
   );
@@ -580,6 +611,63 @@ test("resume refuses a pending approval a spent promote approval a stale epoch o
   await expectRefusal(
     otherSession.f,
     () => resume(otherSession.f, other.token, otherSession.approval.id),
+    409,
+    "INPUT_CONFLICT",
+  );
+});
+
+test("resume refuses a still approved promote approval of the wrong operation", async () => {
+  const ready = await awaiting();
+  const { f, token } = ready;
+  using _db = f.db;
+  const second = await requestedApproval(f, token.token);
+  const firstBrowser = ports();
+  const first = await decideApproval(
+    clientOf(f, firstBrowser),
+    f,
+    ready.approval,
+    firstBrowser,
+    "approve",
+  );
+  const secondBrowser = ports();
+  const other = await decideApproval(
+    clientOf(f, secondBrowser),
+    f,
+    second,
+    secondBrowser,
+    "approve",
+  );
+  expect((await promote(f, token.token, first.id)).status).toBe(200);
+  await expectRefusal(
+    f,
+    () => resume(f, token.token, other.id),
+    409,
+    "INPUT_CONFLICT",
+  );
+});
+
+test("resume refuses an approved resume approval relabelled to the promote operation", async () => {
+  const ready = await resumable();
+  const { f, token } = ready;
+  using _db = f.db;
+  const browser = ports();
+  const row = await decideApproval(
+    clientOf(f, browser),
+    f,
+    ready.approval,
+    browser,
+    "approve",
+  );
+  replaceApproval(f, row, {
+    operation: "restore.promote",
+    operationDigest: digestValue([
+      "restore.promote",
+      row.activation_digest as string,
+    ]),
+  });
+  await expectRefusal(
+    f,
+    () => resume(f, token.token, row.id),
     409,
     "INPUT_CONFLICT",
   );
@@ -819,7 +907,7 @@ test("legacy promote approvals still read and decide after the approvals migrati
   );
 });
 
-test("the worker gates the resume route on the admitted project", async () => {
+test("the worker gates the promote and resume routes on the admitted project", async () => {
   const f = guardFixture(ownerEnv);
   using _db = f.db;
   await activated(f);
@@ -846,6 +934,17 @@ test("the worker gates the resume route on the admitted project", async () => {
   );
   expect(other.status).toBe(403);
   expect((other.body as { error: { code: string } }).error.code).toBe(
+    "AUTH_FORBIDDEN",
+  );
+  const otherPromote = await call(
+    new Request(`${origin}/p/b/promote`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token.token}` },
+      body: "{}",
+    }),
+  );
+  expect(otherPromote.status).toBe(403);
+  expect((otherPromote.body as { error: { code: string } }).error.code).toBe(
     "AUTH_FORBIDDEN",
   );
   const forwarded = await call(

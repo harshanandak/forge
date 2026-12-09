@@ -147,6 +147,7 @@ export function promoteV3(call: PromoteV3Call) {
       activatedAt(db, activationSequence),
     );
     if (
+      row.operation !== PROMOTE_OPERATION ||
       row.tokenId !== token.id ||
       row.device !== token.device ||
       row.session !== token.session
@@ -285,6 +286,7 @@ export function resumeV3(call: ResumeV3Call) {
     };
     const row = approvedApproval(context, call.approval, now, 0);
     if (
+      row.operation !== RESUME_OPERATION ||
       row.tokenId !== token.id ||
       row.device !== token.device ||
       row.session !== token.session
