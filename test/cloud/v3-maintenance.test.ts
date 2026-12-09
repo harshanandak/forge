@@ -234,7 +234,7 @@ test(
       expect(exported.status).toBe(200);
       expect(exported.body).toMatchObject({
         ok: true,
-        value: { manifest: { format: "forge-cloud-portable/4" } },
+        value: { manifest: { format: "forge-cloud-portable/5" } },
       });
     } finally {
       f.db.close();
@@ -642,7 +642,10 @@ test(
 test(
   "the maintenance telemetry line has exactly the allowed keys and no identifiers or absolute times",
   async () => {
-    const f = guardFixture(env);
+    const f = guardFixture({
+      ...env,
+      FORGE_CLOUD_V3_TRANSCRIPT_PAGES: "3",
+    });
     try {
       setSystemTime(T0);
       await provision(f);
@@ -656,6 +659,9 @@ test(
       expect(parsed.event).toBe("forge.v3.maintenance");
       expect(Object.keys(parsed.tail as object).sort()).toEqual(allowedTail);
       expect(Object.keys(parsed.usage as object).sort()).toEqual(allowedUsage);
+      expect((parsed.usage as Record<string, unknown>).transcript).toEqual([
+        1, 3,
+      ]);
       expect(Object.keys(parsed.duties as object)).toEqual([
         "checkpoint",
         "retention",

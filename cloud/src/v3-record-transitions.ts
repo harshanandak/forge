@@ -631,7 +631,8 @@ export function verifyRecordFrame(
     if (
       frame.changes !== undefined ||
       ((create || update) && frame.events.length !== 0) ||
-      (frame.operation !== "fixture.note" && !frame.outcome)
+      (!["fixture.fill", "fixture.note"].includes(frame.operation) &&
+        !frame.outcome)
     )
       throw refuse();
     return { floor, changes, comments, result: undefined };

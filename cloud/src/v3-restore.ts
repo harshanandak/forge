@@ -37,6 +37,9 @@ import {
   inheritV3Work,
   PAGES,
   readV3Root,
+  ROSTER_PAGES,
+  TRANSCRIPT_PAGES,
+  transcriptAdmissionBytes,
   recoverPortableTranscript,
   recoverV3,
   rejectOldCommits,
@@ -75,25 +78,30 @@ function manifestOf(seal: Seal, value: unknown, pin: unknown) {
     value;
   check(
     Object.keys(value).length === 8 &&
-      format === "forge-cloud-portable/4" &&
+      (format === "forge-cloud-portable/4" ||
+        format === "forge-cloud-portable/5") &&
       [head, eventWatermark, recordFloor].every(isNat) &&
       isDigest(publicDigest) &&
       typeof value.source === "string" &&
       value.source !== "" &&
       typeof value.mac === "string" &&
       Array.isArray(pages) &&
-      pages.length === IDS.length,
+      pages.length >= IDS.length &&
+      pages.length <= ROSTER_PAGES &&
+      (format !== "forge-cloud-portable/4" || pages.length === IDS.length),
   );
+  const transcripts = pages.length - 2;
   pages.forEach((member: unknown, i) =>
     check(
       isObject(member) &&
         Object.keys(member).length === 3 &&
-        member.id === IDS[i] &&
+        member.id === (i < 2 ? IDS[i] : `transcript:${i - 2}`) &&
         isNat(member.bytes) &&
         member.bytes <= PAGE_BYTES &&
         isDigest(member.hash),
     ),
   );
+  check(format !== "forge-cloud-portable/4" || transcripts === 1);
   const verified = authenticateManifest(
     seal,
     value as unknown as Manifest,
@@ -116,13 +124,32 @@ export const hasV3Restore = (db: SqlDatabase) =>
 
 export const hasRetainedV3Restore = (db: SqlDatabase) => {
   if (!hasV3Restore(db)) return false;
-  const rows = db.all(`SELECT id, verified FROM ${STAGE} ORDER BY id LIMIT 4`);
+  const rows = db.all(
+    `SELECT id, verified FROM ${STAGE} ORDER BY id LIMIT ${ROSTER_PAGES + 1}`,
+  ) as {
+    id: string;
+    verified: number;
+  }[];
+  const transcripts = rows
+    .filter(({ id }) => /^transcript:[0-9]+$/.test(id))
+    .sort((a, b) => Number(a.id.split(":")[1]) - Number(b.id.split(":")[1]));
+  const expected = [
+    "directory:0",
+    "snapshot:0",
+    ...transcripts.map((_row, index) => `transcript:${index}`),
+  ];
+  const ordered = [
+    rows.find(({ id }) => id === "directory:0"),
+    rows.find(({ id }) => id === "snapshot:0"),
+    ...transcripts,
+  ];
   return (
-    rows.length === IDS.length &&
-    rows.every(
-      (row, index) =>
-        row.id === IDS[index] &&
-        row.verified === Number(index === IDS.length - 1),
+    rows.length >= IDS.length &&
+    rows.length <= ROSTER_PAGES &&
+    rows.length === expected.length &&
+    ordered.every((row, index) => row?.id === expected[index]) &&
+    ordered.every(
+      (row, index) => row!.verified === Number(index === ordered.length - 1),
     )
   );
 };
@@ -151,6 +178,7 @@ export interface PortableVerification {
   readonly publicDigest: string;
   readonly members: readonly { id: string; bytes: number; hash: string }[];
   readonly transcript: { id: string; bytes: number; hash: string };
+  readonly transcripts?: readonly { id: string; bytes: number; hash: string }[];
 }
 
 export function verifyV3Portable(
@@ -165,15 +193,22 @@ export function verifyV3Portable(
   try {
     const pages = load();
     sql = watch(db);
-    check(pages.size === IDS.length);
+    check(pages.size === manifest.members.length);
     for (const member of manifest.members)
       check(matches(pages.get(member.id), member));
-    const portableTranscript = pages.get("transcript:0")!;
+    const transcriptMembers = manifest.transcripts ?? [manifest.transcript];
+    const portableTranscripts = transcriptMembers.map(({ id }) =>
+      pages.get(id)!,
+    );
     const image = isVerifiedManifest(manifest)
-      ? recoverV3(sql, seal, { admit, manifest, portableTranscript })
-      : recoverPortableTranscript(sql, portableTranscript, admit);
+      ? recoverV3(sql, seal, {
+          admit,
+          manifest,
+          portableTranscript: portableTranscripts,
+        })
+      : recoverPortableTranscript(sql, portableTranscripts, admit);
     const expected = inventory(image, new Map());
-    reconcile(pages, expected, portableTranscript);
+    reconcile(pages, expected);
     check(image.head === manifest.head);
     check(image.eventWatermark === manifest.eventWatermark);
     check(image.recordFloor === manifest.recordFloor);
@@ -217,11 +252,16 @@ export function restoreV3Page(
   pin: string | null,
   legacy: boolean,
   admit: AdmitLeaseRequest,
+  transcriptPages = TRANSCRIPT_PAGES,
 ) {
   const input = decode(text);
   check(isObject(input));
   const { page, id, body } = input;
-  check(isNat(page) && typeof id === "string" && id === IDS[page]);
+  check(
+    isNat(page) &&
+      typeof id === "string" &&
+      /^(directory|snapshot|transcript):[0-9]+$/.test(id),
+  );
   check(Object.keys(input).length === (page === 0 ? 4 : 3));
   const request = digestBytes(text);
   let eligible: unknown;
@@ -235,19 +275,19 @@ export function restoreV3Page(
     );
     const table = restored ? PAGES : STAGE;
     const staged = hasV3Restore(db)
-      ? db.all(
-          `SELECT id, request, manifest, pin, verified FROM ${STAGE} ORDER BY id LIMIT 4`,
-        )
+      ? db.all(`SELECT id, request, manifest, pin, verified FROM ${STAGE}`)
       : [];
-    const prior = staged[page];
-    if (restored) check(staged.length === IDS.length);
-    check(prior || (!restored && page === staged.length));
-    const first = staged[0];
+    const first = staged.find((row) => row.id === "directory:0");
     const manifest = first
       ? manifestOf(seal, decode(first.manifest), first.pin)
       : manifestOf(seal, input.manifest, pin);
+    check(page === 0 || pin === null || pin === first?.pin);
+    check(page < manifest.members.length && id === manifest.members[page]!.id);
+    const prior = staged.find((row) => row.id === id);
+    if (restored) check(staged.length === manifest.members.length);
+    check(prior || (!restored && page === staged.length));
     check(matches(body, manifest.members[page]!));
-    const verified = page === IDS.length - 1;
+    const verified = page === manifest.members.length - 1;
     const finish = () => {
       let checked: ReadonlyMap<string, string> | undefined;
       if (verified) {
@@ -261,7 +301,18 @@ export function restoreV3Page(
         );
         checked = pages;
         if (!restored) {
-          const projection = roster(pages, expected, image.head);
+          if (manifest.members.length - 2 > transcriptPages)
+            throw (eligible = fail(
+              "STORAGE_LIMIT_EXCEEDED",
+              "The restored history is too large to activate",
+            ));
+          const projection = roster(
+            pages,
+            expected,
+            image.head,
+            undefined,
+            transcriptPages,
+          );
           const sql = watch(db);
           const { publicDigest } = manifest;
           try {
@@ -282,11 +333,14 @@ export function restoreV3Page(
             admit,
             failure: refused,
             pages: checked,
+            transcriptPages,
           }),
         );
         if (
           !restored &&
-          Object.values(usage).some((bytes) => bytes > PAGE_BYTES)
+          (usage.transcript > transcriptAdmissionBytes(transcriptPages) ||
+            usage.snapshot > PAGE_BYTES ||
+            usage.directory > PAGE_BYTES)
         )
           throw (eligible = fail(
             "STORAGE_LIMIT_EXCEEDED",

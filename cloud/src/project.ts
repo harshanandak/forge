@@ -212,7 +212,9 @@ import {
   readV3Value,
   recoverV3,
   ROOT,
+  ROSTER_PAGES,
   STAGED,
+  transcriptPagesFrom,
   type V3Image,
   unavailable,
   V3_APPROVAL_BROWSER,
@@ -464,35 +466,79 @@ export async function validateUpgrade(request: Request): Promise<void> {
     throw fail("INPUT_INVALID", "Upgrade body must be an empty JSON object");
 }
 
-const ordinaryCheck = (db: SqlDatabase) =>
+const ordinaryCheck = (db: SqlDatabase, transcriptPages?: number) =>
   archivedCheck(db, {
     admit: Project.admitLeaseRequest,
     failure: unavailable,
+    transcriptPages,
   });
 
-const STAGE_STATUS_IDS = ["directory:0", "snapshot:0", "transcript:0"];
-const STAGE_STATUS_READ =
-  "SELECT id, pin FROM cloud_v3_restore ORDER BY id LIMIT 4";
 const badRestoreStatus = () =>
   fail("UNAVAILABLE", "Cloud v3 restore status is unavailable");
 
-function stagedStatus(db: SqlDatabase) {
+type StagedStatus = {
+  readonly staged: number;
+  readonly next: number;
+  readonly pin: string;
+  readonly complete: boolean;
+};
+
+function stagedStatus(db: SqlDatabase): StagedStatus | undefined {
   if (!hasV3Restore(db)) return undefined;
-  const rows = db.all(STAGE_STATUS_READ);
+  const rows = db.all(
+    `SELECT id, pin, verified FROM cloud_v3_restore ORDER BY id LIMIT ${ROSTER_PAGES + 1}`,
+  );
   const pin = rows[0]?.pin;
+  const ordinal = (id: unknown) => {
+    if (typeof id !== "string" || !/^transcript:[0-9]+$/.test(id))
+      return undefined;
+    const value = Number(id.slice("transcript:".length));
+    return Number.isSafeInteger(value) ? value : undefined;
+  };
+  const transcripts = rows
+    .filter(({ id }) => ordinal(id) !== undefined)
+    .sort((a, b) => ordinal(a.id)! - ordinal(b.id)!);
+  const fixedRows = rows.filter(
+    ({ id }) => id === "directory:0" || id === "snapshot:0",
+  );
+  const directoryRows = rows.filter(({ id }) => id === "directory:0").length;
+  const snapshotRows = rows.filter(({ id }) => id === "snapshot:0").length;
+  const prefix =
+    rows.length !== 0 &&
+    directoryRows === 1 &&
+    snapshotRows === Number(rows.length > 1) &&
+    transcripts.length === Math.max(0, rows.length - 2);
+  const complete =
+    rows.length >= 3 &&
+    prefix &&
+    rows.length === fixedRows.length + transcripts.length &&
+    rows.every(
+      (row) =>
+        row.verified ===
+        Number(row.id === `transcript:${transcripts.length - 1}`),
+    );
   if (
     rows.length === 0 ||
-    rows.length > STAGE_STATUS_IDS.length ||
+    rows.length > ROSTER_PAGES ||
+    !prefix ||
+    rows.length !== fixedRows.length + transcripts.length ||
     rows.some(
-      (row, index) =>
-        row.id !== STAGE_STATUS_IDS[index] ||
-        (row.pin !== pin && row.pin !== null),
+      (row) =>
+        (row.pin !== pin && row.pin !== null) ||
+        (row.verified !== 0 && row.verified !== 1),
     ) ||
+    !transcripts.every((row, index) => ordinal(row.id) === index) ||
     typeof pin !== "string"
   )
     throw badRestoreStatus();
-  return { staged: rows.length, next: rows.length, pin };
+  return { staged: rows.length, next: rows.length, pin, complete };
 }
+
+const publicStagedStatus = ({ staged, next, pin }: StagedStatus) => ({
+  staged,
+  next,
+  pin,
+});
 
 function v3Status(db: SqlDatabase, seal: () => Seal, image: () => V3Image) {
   if (hasV3Root(db)) {
@@ -501,20 +547,21 @@ function v3Status(db: SqlDatabase, seal: () => Seal, image: () => V3Image) {
     const activated = root.activationDigest !== undefined;
     const v3 = { coveredHead: root.coveredHead, activated };
     if (!activated && staged === undefined) return { initialized: true, v3 };
-    if (
-      staged === undefined ||
-      staged.staged !== STAGE_STATUS_IDS.length ||
-      !hasRetainedV3Restore(db)
-    )
+    if (staged === undefined || !staged.complete || !hasRetainedV3Restore(db))
       throw badRestoreStatus();
     const stopped = readV3GlobalControl(db, image()).stopAll !== null;
-    return { initialized: true, stopped, v3, restore: staged };
+    return {
+      initialized: true,
+      stopped,
+      v3,
+      restore: publicStagedStatus(staged),
+    };
   }
   const staged = stagedStatus(db);
-  if (staged?.staged === STAGE_STATUS_IDS.length) throw badRestoreStatus();
+  if (staged?.complete) throw badRestoreStatus();
   return staged === undefined
     ? undefined
-    : { initialized: false, restore: staged };
+    : { initialized: false, restore: publicStagedStatus(staged) };
 }
 
 const provisionSummary = (root: V3Image["root"], image: V3Image) => ({
@@ -621,6 +668,7 @@ export class Project {
   });
   #maintenanceAt: number | undefined;
   readonly #limits: Limits;
+  readonly #transcriptPages: number;
   readonly #env: LoginEnv;
   readonly #browser: DeviceBrowserOptions;
   readonly #testV3: boolean;
@@ -640,6 +688,7 @@ export class Project {
   ) {
     this.#storage = ctx.storage;
     this.#limits = limitsFrom(env);
+    this.#transcriptPages = transcriptPagesFrom(env);
     this.#env = (env ?? {}) as LoginEnv;
     this.#browser = browser;
     this.#testV3 = ctx.testV3 === true;
@@ -703,6 +752,7 @@ export class Project {
         storage: this.#storage,
         checkpoint: () => this.#checkpoint(),
         now: Date.now(),
+        transcriptPages: this.#transcriptPages,
       });
       if (next !== null) await this.#armV3Maintenance(next);
     } catch {
@@ -774,6 +824,7 @@ export class Project {
             this.#v3Image = image;
         },
         Project.admitLeaseRequest,
+        this.#transcriptPages,
       ),
     );
   }
@@ -832,7 +883,11 @@ export class Project {
 
   #image(db: SqlDatabase, seal: Seal): V3Image {
     if (this.#v3Image === undefined || this.#v3Image.stale)
-      this.#v3Image = recoverV3(db, seal, ordinaryCheck(db));
+      this.#v3Image = recoverV3(
+        db,
+        seal,
+        ordinaryCheck(db, this.#transcriptPages),
+      );
     return this.#v3Image;
   }
 
@@ -1414,7 +1469,7 @@ export class Project {
             db,
             seal,
             legacy || hasV3Restore(db),
-            ordinaryCheck(db),
+            ordinaryCheck(db, this.#transcriptPages),
           );
           this.#v3Root = true;
           this.#probe = undefined;
@@ -1433,6 +1488,7 @@ export class Project {
           this.#seal(),
           String(this.#id),
           Project.admitLeaseRequest,
+          this.#transcriptPages,
         );
         return Response.json({ ok: true, value });
       }
@@ -1464,7 +1520,12 @@ export class Project {
         if (await this.#v2Data(db))
           throw fail("INPUT_CONFLICT", FRESH_PROJECT_REFUSAL);
         this.#presence.clear();
-        const image = provisionV3(db, seal, false, ordinaryCheck(db));
+        const image = provisionV3(
+          db,
+          seal,
+          false,
+          ordinaryCheck(db, this.#transcriptPages),
+        );
         this.#v3Image = image;
         this.#v3Root = true;
         this.#probe = undefined;
@@ -1506,6 +1567,7 @@ export class Project {
           request.headers.get("X-Forge-Manifest-Digest"),
           legacy,
           Project.admitLeaseRequest,
+          this.#transcriptPages,
         );
         if (value.verified) this.#closeSockets("restored");
         return Response.json({ ok: true, value });

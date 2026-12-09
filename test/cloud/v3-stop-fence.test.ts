@@ -423,7 +423,7 @@ test("v3 export refuses while activated then succeeds after promotion and checkp
     manifest: { format: string; head: number };
     pages: unknown[];
   }>(reply);
-  expect(exported.manifest.format).toBe("forge-cloud-portable/4");
+  expect(exported.manifest.format).toBe("forge-cloud-portable/5");
   expect(exported.manifest.head).toBe(
     recovered(writableStore(f.storage), f.seal()).head,
   );

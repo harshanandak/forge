@@ -84,8 +84,16 @@ const historyFull: ForgeError = {
     "This project's history is full. Ordinary writes are refused to keep room to release leases, stop lanes and restore.",
   retry: "never",
 };
+const TEST_TRANSCRIPT_PAGES = 3;
+const capacityEnv = {
+  FORGE_CLOUD_V3_TRANSCRIPT_PAGES: String(TEST_TRANSCRIPT_PAGES),
+};
+const capacityFixture = (
+  env?: unknown,
+  setup?: Parameters<typeof guardFixture>[1],
+) => guardFixture({ ...capacityEnv, ...(env as object | undefined) }, setup);
 const cap = {
-  transcript: 262_144,
+  transcript: store.transcriptAdmissionBytes(TEST_TRANSCRIPT_PAGES),
   snapshot: 262_144,
   directory: 262_144,
   rows: 1024,
@@ -152,10 +160,14 @@ const negate = (value: Measure): Measure =>
   Object.fromEntries(dimensions.map((key) => [key, -value[key]])) as Measure;
 const ordinary = add(add(stop, activation), remaining);
 const dbOf = (f: Fixture) => writableStore(f.storage);
-const cold = (f: Fixture) => recovered(dbOf(f), f.seal());
+const cold = (f: Fixture) =>
+  recovered(dbOf(f), f.seal(), store.transcriptPagesFrom(f.env));
 const exported = (name: string): unknown => Reflect.get(store, name) as unknown;
 const membersOf = (f: Fixture) =>
-  JSON.parse(pagesOf(f).get("transcript:0")!) as unknown[];
+  [...pagesOf(f)]
+    .filter(([id]) => id.startsWith("transcript:"))
+    .sort(([a], [b]) => Number(a.split(":")[1]) - Number(b.split(":")[1]))
+    .flatMap(([, body]) => JSON.parse(body) as unknown[]);
 
 beforeEach(() => setSystemTime(now));
 afterEach(() => setSystemTime());
@@ -175,7 +187,11 @@ function paddedNote(
   sequence: number,
   time = Date.now(),
 ): store.Frame {
-  const frame = { ...note(time), events: [{ pad: "" }] };
+  const frame = {
+    ...note(time),
+    operation: "fixture.fill",
+    events: [{ pad: "" }],
+  };
   const padding = size - bytes(encoded(frame, sequence));
   frame.events[0]!.pad = "x".repeat(padding);
   return frame;
@@ -244,7 +260,14 @@ function recount(items: readonly Item[], members: readonly unknown[]): Usage {
 }
 
 function assertUsage(f: Fixture, image: Image) {
-  expect(image.usage).toEqual(rootedRecount(f, image));
+  const actual = rootedRecount(f, image);
+  const transcriptPages = [...pagesOf(f).keys()].filter((id) =>
+    id.startsWith("transcript:"),
+  ).length;
+  expect(image.usage).toEqual({
+    ...actual,
+    transcript: actual.transcript + Math.max(0, transcriptPages - 1),
+  });
 }
 
 const itemKey = (collection: string, key: string) => collection + ":" + key;
@@ -418,6 +441,7 @@ function projection(f: Fixture, image: Image) {
   return {
     items,
     members,
+    transcriptUsage: image.usage.transcript,
     raw: image.tailBytes,
     rows: image.head - image.root.coveredHead,
     head: image.head,
@@ -429,18 +453,30 @@ function advance(state: Projection, frame: store.Frame): Projection {
   const row = encoded(frame, state.head + 1);
   const items = new Map(state.items);
   applyFrame(items, frame);
+  const archivedRow = archived(row);
   return {
     items,
-    members: [...state.members, archived(row)],
+    members: [...state.members, archivedRow],
+    transcriptUsage:
+      state.transcriptUsage +
+      bytes(archivedRow) +
+      Number(state.transcriptUsage !== bytes([])),
     head: row.sequence,
     rows: state.rows + 1,
     raw: state.raw + bytes(row),
   };
 }
 
-function measure({ items, members, raw, rows }: Projection): Measure {
+function measure({
+  items,
+  members,
+  transcriptUsage,
+  raw,
+  rows,
+}: Projection): Measure {
   return {
     ...recount([...items.values()], members),
+    transcript: transcriptUsage,
     raw,
     rows,
     leases: [...items.values()].filter(([collection]) => collection === "lease")
@@ -766,11 +802,23 @@ function workFixture(row: string, f: Fixture) {
         db,
         seal,
         false,
-        archivedCheck(db, { admit, failure: store.unavailable }),
+        archivedCheck(db, {
+          admit,
+          failure: store.unavailable,
+          transcriptPages: store.transcriptPagesFrom(f.env),
+        }),
       ),
-    recover: () => recovered(db, seal),
+    recover: () => recovered(db, seal, store.transcriptPagesFrom(f.env)),
     checkpoint: (warm?: Image) =>
-      checkpointV3(db, seal, f.storage, warm, () => {}, admit),
+      checkpointV3(
+        db,
+        seal,
+        f.storage,
+        warm,
+        () => {},
+        admit,
+        store.transcriptPagesFrom(f.env),
+      ),
     async measure<T>(run: () => T | Promise<T>, label = row, input?: number) {
       const inputBytes = input ?? retainedBytes(f);
       observation.reset();
@@ -814,7 +862,7 @@ function workTest(
   test(
     row,
     async () => {
-      const f = guardFixture(typedEnv, { id: "a".repeat(64) });
+      const f = capacityFixture(typedEnv, { id: "a".repeat(64) });
       using _db = f.db;
       const work = workFixture(row, f);
       await run(f, work, work.provision());
@@ -973,14 +1021,19 @@ async function stageFinalPage(
           headers?.["X-Forge-Manifest-Digest"] ?? null,
           false,
           Project.admitLeaseRequest,
+          store.transcriptPagesFrom(target.env),
         );
         return Promise.resolve({ status: 200, body: { ok: true, value } });
       },
     },
     backup,
+    "forge-cloud-portable/5",
   );
-  for (const page of [0, 1]) expect((await upload(page)).status).toBe(200);
-  return Object.assign(() => upload(2), {
+  const finalPage = backup.pages.length - 1;
+  for (let page = 0; page < finalPage; page++)
+    expect((await upload(page)).status).toBe(200);
+  return Object.assign(() => upload(finalPage), {
+    finalPage,
     inputBytes: backup.pages.reduce(
       (total, page) => total + Buffer.byteLength(page.body),
       0,
@@ -991,10 +1044,10 @@ async function stageFinalPage(
 test.each(["P4", "P5"])(
   "%s measures an accepted final restore page and exact retry",
   async (row) => {
-    const target = guardFixture(typedEnv, { id: "b".repeat(64) });
+    const target = capacityFixture(typedEnv, { id: "b".repeat(64) });
     using _target = target.db;
     const work = workFixture(row, target);
-    const source = guardFixture(typedEnv, { id: "a".repeat(64) });
+    const source = capacityFixture(typedEnv, { id: "a".repeat(64) });
     using _source = source.db;
     seedWorkHistory(source, await provision(source));
     await drain(source);
@@ -1009,7 +1062,7 @@ test.each(["P4", "P5"])(
     );
     expect(result).toEqual({
       status: 200,
-      body: { ok: true, value: { page: 2, verified: true } },
+      body: { ok: true, value: { page: finish.finalPage, verified: true } },
     });
     for (const pass of ["portable", "archived"]) {
       assertPass(counts, pass, 2);
@@ -1023,7 +1076,11 @@ test.each(["P4", "P5"])(
     });
     assertLoadBound(counts);
     if (prior) {
-      const off = await portableUpload(target, backup)(2);
+      const off = await portableUpload(
+        target,
+        backup,
+        "forge-cloud-portable/5",
+      )(finish.finalPage);
       expect(JSON.stringify(result)).toBe(JSON.stringify(prior));
       expect(JSON.stringify(result)).toBe(JSON.stringify(off));
       expect(effects()).toEqual(noWrites);
@@ -1064,7 +1121,7 @@ workTest(
     expect(admission.counts["leases.admission"]).toBe(16);
     assertLoadBound(admission.counts);
     const root = await drain(f);
-    const target = guardFixture(typedEnv, { id: "b".repeat(64) });
+    const target = capacityFixture(typedEnv, { id: "b".repeat(64) });
     using _target = target.db;
     const targetWork = workFixture("L2 restore", target);
     const finish = await stageFinalPage(target, targetWork, portableOf(f));
@@ -1235,8 +1292,8 @@ test(
       key: Buffer.alloc(32, 5).toString("base64url"),
       id: "4".repeat(64),
     };
-    const plain = guardFixture(typedEnv, setup);
-    const measured = guardFixture(typedEnv, setup);
+    const plain = capacityFixture(typedEnv, setup);
+    const measured = capacityFixture(typedEnv, setup);
     using _plain = plain.db;
     using _measured = measured.db;
     const work = workFixture("neutrality", measured);
@@ -1268,6 +1325,44 @@ test(
   timeout,
 );
 
+function inflationFrames(image: Image, fill: number) {
+  expect(fill).toBeGreaterThan(0);
+  const firstSeparator = Number(image.usage.transcript !== bytes([]));
+  const emptyFrame = (sequence: number) =>
+    bytes(encoded({ ...note(), events: [{ pad: "" }] }, sequence));
+  let count = 1;
+  for (;;) {
+    const sizes = fill - firstSeparator - (count - 1);
+    if (
+      Math.ceil(sizes / count) <= store.PAGE_BYTES - 2 &&
+      sizes >= count * emptyFrame(image.head + count)
+    )
+      break;
+    count++;
+  }
+  const total = fill - firstSeparator - (count - 1);
+  return Array.from({ length: count }, (_, index) => {
+    const size = Math.floor(total / count) + Number(index < total % count);
+    expect(size).toBeGreaterThanOrEqual(emptyFrame(image.head + index + 1));
+    return paddedNote(size, image.head + index + 1);
+  });
+}
+
+function inflateTranscript(f: Fixture, image: Image, fill: number) {
+  expect(fill).toBeGreaterThanOrEqual(0);
+  if (fill === 0) return;
+  write(f, image, inflationFrames(image, fill));
+  Object.assign(image, cold(f));
+}
+
+function legacyInflateTranscript(f: Fixture, image: Image, fill: number) {
+  expect(fill).toBeGreaterThanOrEqual(0);
+  if (fill === 0) return;
+  legacyWrite(f, image.head, inflationFrames(image, fill));
+  f.restart();
+  Object.assign(image, cold(f));
+}
+
 function fillTranscript(
   f: Fixture,
   image: Image,
@@ -1275,14 +1370,14 @@ function fillTranscript(
   time = Date.now(),
 ) {
   const state = projection(f, image);
-  const separator = Number(image.head !== 0);
-  const frame = paddedNote(
-    room(state, time).transcript - left - separator,
-    image.head + 1,
+  const fill = room(state, time).transcript - left;
+  inflateTranscript(f, image, fill);
+  assertBoundary(
+    { ...state, transcriptUsage: state.transcriptUsage + fill },
+    "transcript",
+    left,
     time,
   );
-  assertBoundary(advance(state, frame), "transcript", left, time);
-  write(f, image, [frame]);
 }
 
 const checkpoint = (f: Fixture) => f.send(probe + "/checkpoint", {});
@@ -1299,11 +1394,12 @@ async function drain(f: Fixture) {
 }
 
 async function restore(target: Fixture, backup: Portable) {
-  const upload = portableUpload(target, backup);
-  for (const page of [0, 1, 2])
+  const upload = portableUpload(target, backup, "forge-cloud-portable/5");
+  const finalPage = backup.pages.length - 1;
+  for (const page of backup.pages.keys())
     expect(await upload(page)).toEqual({
       status: 200,
-      body: { ok: true, value: { page, verified: page === 2 } },
+      body: { ok: true, value: { page, verified: page === finalPage } },
     });
   target.restart();
   expect((await target.send(probe)).status).toBe(200);
@@ -1380,7 +1476,7 @@ function fillMix(f: Fixture, image: Image, mix: CapacityMix) {
   const start = image.head;
   const last = new Map<string, { frame: Body; number: number }>();
   const refusal = mix === "refusal-only" || mix === "unknown-prefix flood";
-  for (let complete = 0; complete < cap.rows; complete++) {
+  for (let complete = 0; complete <= cap.rows; complete++) {
     const number = complete + 1;
     const steps = mixSteps(f, image, mix, number);
     for (const step of steps) {
@@ -1520,7 +1616,7 @@ async function projectMix(
   );
   expect(restored.result).toEqual({
     status: 200,
-    body: { ok: true, value: { page: 2, verified: true } },
+    body: { ok: true, value: { page: finish.finalPage, verified: true } },
   });
   assertPass(restored.counts, "portable", covered.head);
   assertPass(restored.counts, "archived", covered.head);
@@ -1591,6 +1687,7 @@ type Admits = (
   after: Measure,
   beforeReserve: Measure,
   afterReserve: Measure,
+  transcriptPages?: number,
 ) => boolean;
 
 test(
@@ -1598,7 +1695,15 @@ test(
   () => {
     const candidate = exported("admits");
     expect(typeof candidate).toBe("function");
-    const admits = candidate as Admits;
+    const measured = candidate as Admits;
+    const admits: Admits = (before, after, beforeReserve, afterReserve) =>
+      measured(
+        before,
+        after,
+        beforeReserve,
+        afterReserve,
+        TEST_TRANSCRIPT_PAGES,
+      );
     expect(ordinary).toEqual({
       transcript: 13_313,
       snapshot: 10_928,
@@ -1639,7 +1744,15 @@ test(
   () => {
     const candidate = exported("admits");
     expect(typeof candidate).toBe("function");
-    const admits = candidate as Admits;
+    const measured = candidate as Admits;
+    const admits: Admits = (before, after, beforeReserve, afterReserve) =>
+      measured(
+        before,
+        after,
+        beforeReserve,
+        afterReserve,
+        TEST_TRANSCRIPT_PAGES,
+      );
     for (const dimension of dimensions) {
       const limit = Number.isFinite(hard[dimension]) ? hard[dimension] : 17;
       const before = { ...empty, [dimension]: limit };
@@ -1689,7 +1802,7 @@ const holderProfiles = [
 test.each(holderProfiles)(
   "A3 release reserve dominates both encodings with %s",
   async (_label, leaseHolder) => {
-    const f = guardFixture();
+    const f = capacityFixture();
     using _db = f.db;
     const image = await provision(f);
     const lease = useLease(f, image, "claim", "work-1", "claim", leaseHolder);
@@ -1792,7 +1905,7 @@ for (const dimension of ["transcript", "snapshot", "directory"] as const) {
     name + " " + dimension + " capacity at cap plus %i",
     async (boundary) => {
       for (const fromCold of [false, true]) {
-        const f = guardFixture();
+        const f = capacityFixture();
         using _db = f.db;
         const warm = await provision(f);
         if (dimension === "transcript") fillTranscript(f, warm, 500);
@@ -1823,6 +1936,42 @@ for (const dimension of ["transcript", "snapshot", "directory"] as const) {
   );
 }
 
+test(
+  "B6 fragmented transcript admission stops inside the page budget and checkpointing continues",
+  async () => {
+    const f = capacityFixture({ FORGE_CLOUD_V3_TRANSCRIPT_PAGES: "5" });
+    using _db = f.db;
+    const image = await provision(f);
+    useLease(f, image, "claim", "work-large", "claim-large");
+    let current = await drain(f);
+    const body = "x".repeat(64 * 1024);
+    const first = encoded(record(body, "r1", 1), current.head + 1);
+    expect(bytes(first)).toBeGreaterThan(store.PAGE_BYTES / 2);
+    let accepted = 0;
+    let refusal: ForgeError | undefined;
+    for (let revision = 1; revision <= 8; revision++) {
+      const frame = record(body, "r1", revision);
+      const error = caught(() => write(f, current, [frame]));
+      if (error) {
+        refusal = error;
+        break;
+      }
+      accepted++;
+      current = await drain(f);
+    }
+    expect(refusal).toEqual(historyFull);
+    expect(accepted).toBe(3);
+    const transcriptCount = [...pagesOf(f).keys()].filter((id) =>
+      id.startsWith("transcript:"),
+    ).length;
+    expect(transcriptCount).toBeLessThanOrEqual(5);
+    expect((await checkpoint(f)).status).toBe(200);
+    expect(rowsOf(f)).toEqual([]);
+    assertUsage(f, current);
+  },
+  timeout,
+);
+
 const viewImage = (f: Fixture) => store.viewV3(cold(f));
 
 test.each([
@@ -1831,7 +1980,7 @@ test.each([
 ] as const)(
   "B4 row admission and checkpoint recovery with a guarded lease %s",
   async (_name, guardedLease) => {
-    const f = guardFixture();
+    const f = capacityFixture();
     using _db = f.db;
     const image = await provision(f);
     if (guardedLease) useLease(f, image, "claim", "work-1", "claim");
@@ -1863,7 +2012,7 @@ test.each([
 test.each(["raw", "typed"] as const)(
   "B5 refuses the seventeenth %s lease and can reuse a released subject",
   async (route) => {
-    const f = guardFixture(typedEnv);
+    const f = capacityFixture(typedEnv);
     using _db = f.db;
     await provision(f);
     expect((await typed(f, calls.create.call)).status).toBe(200);
@@ -1954,7 +2103,7 @@ function rawPlan(f: Fixture, image: Image, lease: LeaseRecord, limit: number) {
 test(
   "B6 a replaced lease refusal binds raw tail first and fits after checkpoint",
   async () => {
-    const f = guardFixture();
+    const f = capacityFixture();
     using _db = f.db;
     const image = await provision(f);
     const lease = useLease(f, image, "claim", "work-1", "live", largeHolder);
@@ -2015,7 +2164,7 @@ test(
 test(
   "B6 legacy raw tail admits a stored-holder release and refuses ordinary raw growth",
   async () => {
-    const f = guardFixture();
+    const f = capacityFixture();
     using _db = f.db;
     const image = await provision(f);
     const lease = useLease(f, image, "claim", "work-1", "live", largeHolder);
@@ -2072,8 +2221,8 @@ test(
 test(
   "P1 a stopped restored root refuses before ordinary capacity",
   async () => {
-    const source = guardFixture();
-    const target = guardFixture();
+    const source = capacityFixture();
+    const target = capacityFixture();
     using _source = source.db;
     using _target = target.db;
     const image = await provision(source);
@@ -2098,7 +2247,7 @@ test(
 test(
   "P2 a stale head wins before ordinary capacity",
   async () => {
-    const f = guardFixture();
+    const f = capacityFixture();
     using _db = f.db;
     const stale = await provision(f);
     const current = cold(f);
@@ -2124,14 +2273,14 @@ test(
 test(
   "P3 the per-frame size refusal wins before ordinary capacity",
   async () => {
-    const f = guardFixture();
+    const f = capacityFixture();
     using _db = f.db;
     const image = await provision(f);
     fillTranscript(f, image, 0);
     refuseFrames(
       f,
       image,
-      [paddedNote(cap.transcript + 1, image.head + 1)],
+      [paddedNote(store.PAGE_BYTES + 1, image.head + 1)],
       true,
       {
         code: "STORAGE_LIMIT_EXCEEDED",
@@ -2146,7 +2295,7 @@ test(
 test(
   "P4 whole-batch validation wins over an earlier over-capacity prefix",
   async () => {
-    const f = guardFixture();
+    const f = capacityFixture();
     using _db = f.db;
     const image = await provision(f);
     write(f, image, [record("present")]);
@@ -2169,7 +2318,7 @@ test(
 test(
   "P5 records no command refusal at zero room and replays the original responses byte for byte",
   async () => {
-    const f = guardFixture(typedEnv);
+    const f = capacityFixture(typedEnv);
     using _db = f.db;
     await provision(f);
     const send = (call: object) =>
@@ -2194,7 +2343,7 @@ test(
 test(
   "P6 records no wrong-session release refusal at zero room",
   async () => {
-    const f = guardFixture();
+    const f = capacityFixture();
     using _db = f.db;
     const image = await provision(f);
     useLease(f, image, "claim", "work-1", "claim");
@@ -2212,7 +2361,7 @@ test(
 test(
   "P7 a 1025-row probe batch uses the capacity failure code",
   async () => {
-    const f = guardFixture();
+    const f = capacityFixture();
     using _db = f.db;
     const image = await provision(f);
     refuseFrames(
@@ -2251,14 +2400,7 @@ async function leaseSource(f: Fixture) {
   const image = await provision(f);
   const claims = claimFrames(16);
   write(f, image, claims, false);
-  const state = projection(f, image);
-  const available = room(state).transcript;
-  const minimal = bytes(encoded(record(""), image.head + 1)) + 1;
-  const padding = available - minimal;
-  const time = padding % 2 === 0 ? now : Math.floor(now / 10);
-  const filler = { ...record("x".repeat(Math.ceil(padding / 2))), time };
-  assertBoundary(advance(state, filler), "transcript", 0, time);
-  write(f, image, [filler]);
+  fillTranscript(f, image, 0);
   return { image, leases: claims.map(({ lease }) => lease!) };
 }
 
@@ -2267,8 +2409,8 @@ const extraNote = (image: Image) => paddedNote(4096, image.head + 1);
 test(
   "R1 releases sixteen leases across four sessions at zero ordinary room and restores",
   async () => {
-    const source = guardFixture();
-    const target = guardFixture();
+    const source = capacityFixture();
+    const target = capacityFixture();
     using _source = source.db;
     using _target = target.db;
     const { image, leases } = await leaseSource(source);
@@ -2333,7 +2475,7 @@ const longer: LeaseHolder = {
 test.each([-1, 0])(
   "R2 renewal transcript room equals its full cost plus %i",
   async (delta) => {
-    const f = guardFixture();
+    const f = capacityFixture();
     using _db = f.db;
     const image = await provision(f);
     const prior = useLease(f, image, "claim", "work-1", "claim");
@@ -2392,7 +2534,7 @@ test.each([-1, 0])(
 test.each(["longer", "shorter", "full cost"] as const)(
   "R3 release with a different holder at %s",
   async (kind) => {
-    const f = guardFixture();
+    const f = capacityFixture();
     using _db = f.db;
     const image = await provision(f);
     const original = kind === "shorter" ? longer : holder;
@@ -2435,7 +2577,7 @@ test.each(["longer", "shorter", "full cost"] as const)(
 test(
   "R4 expiration frees reserve and an expired release still spends room to record",
   async () => {
-    const f = guardFixture();
+    const f = capacityFixture();
     using _db = f.db;
     const image = await provision(f);
     const prior = useLease(
@@ -2489,7 +2631,7 @@ test(
 test(
   "R5 claim refuses when the frame fits and its new release reserve does not",
   async () => {
-    const f = guardFixture();
+    const f = capacityFixture();
     using _db = f.db;
     const image = await provision(f);
     const candidate = leaseFrame(
@@ -2524,7 +2666,7 @@ test.each([
 ] as const)(
   "R6 atomic revoke-shaped batch with a changed final holder %s",
   async (_name, different) => {
-    const f = guardFixture();
+    const f = capacityFixture();
     using _db = f.db;
     const image = await provision(f);
     const initial = claimFrames(3);
@@ -2580,19 +2722,15 @@ test.each([
 );
 
 function legacyTranscript(f: Fixture, image: Image, target: number) {
-  const size =
-    target - rootedRecount(f, image).transcript - Number(image.head !== 0);
-  legacyWrite(f, image.head, [paddedNote(size, image.head + 1)]);
-  f.restart();
-  const recoveredImage = cold(f);
-  expect(rootedRecount(f, recoveredImage).transcript).toBe(target);
-  return recoveredImage;
+  legacyInflateTranscript(f, image, target - image.usage.transcript);
+  expect(image.usage.transcript).toBe(target);
+  return image;
 }
 
 test(
   "I1 ineligible history refuses growth and allows a fitting release and read-only replay",
   async () => {
-    const f = guardFixture(typedEnv);
+    const f = capacityFixture(typedEnv);
     using _db = f.db;
     await provision(f);
     const send = () =>
@@ -2624,7 +2762,7 @@ test(
 test(
   "I2 a legacy seventeenth lease may release but no eighteenth subject may be added",
   async () => {
-    const f = guardFixture();
+    const f = capacityFixture();
     using _db = f.db;
     await provision(f);
     const initial = claimFrames(17);
@@ -2653,7 +2791,7 @@ test(
 test(
   "I3 a same-holder release cannot cross the hard transcript bound",
   async () => {
-    const f = guardFixture();
+    const f = capacityFixture();
     using _db = f.db;
     const image = await provision(f);
     const lease = useLease(f, image, "claim", "work-1", "lease");
@@ -2713,12 +2851,28 @@ function portableArtifact(frames: readonly store.Frame[]) {
       return entry;
     },
   );
+  const transcriptPages: string[] = [];
+  let currentMembers: unknown[] = [];
+  for (const member of members) {
+    const candidate = [...currentMembers, member];
+    if (
+      currentMembers.length !== 0 &&
+      Buffer.byteLength(canonicalJson(candidate)) > store.PAGE_BYTES
+    ) {
+      transcriptPages.push(canonicalJson(currentMembers));
+      currentMembers = [member];
+    } else currentMembers = candidate;
+  }
+  transcriptPages.push(canonicalJson(currentMembers));
   const head = frames.length;
   const backup: Portable = {
     pages: [
       { id: "directory:0", body: canonicalJson(directoryPage) },
       { id: "snapshot:0", body: snapshot.join("") },
-      { id: "transcript:0", body: canonicalJson(members) },
+      ...transcriptPages.map((body, index) => ({
+        id: `transcript:${index}`,
+        body,
+      })),
     ],
     head,
     eventWatermark: frames.reduce((sum, frame) => sum + frame.events.length, 0),
@@ -2741,7 +2895,7 @@ function activateComponent(f: Fixture, artifact: Artifact) {
   const stored = new Map(pages.map(({ id, body }) => [id, body]));
   const manifest = trustedManifest(f.seal(), {
     ...metadata,
-    format: "forge-cloud-portable/4",
+    format: "forge-cloud-portable/5",
     pages: pages.map(({ id, body }) => ({
       id,
       bytes: Buffer.byteLength(body),
@@ -2757,7 +2911,9 @@ function activateComponent(f: Fixture, artifact: Artifact) {
   const imported = store.recoverV3(db, f.seal(), {
     admit: Project.admitLeaseRequest,
     manifest: verified,
-    portableTranscript: stored.get("transcript:0")!,
+    portableTranscript: pages
+      .filter(({ id }) => id.startsWith("transcript:"))
+      .map(({ body }) => body),
   });
   expect(imported.usage).toEqual(artifact.usage);
   store.activateV3(
@@ -2800,10 +2956,66 @@ function activatedItems(source: readonly Item[], body: string) {
 }
 
 function activatedUsage(artifact: Artifact, body: string) {
-  return recount(activatedItems(artifact.sorted, body), [
+  const logical = recount(activatedItems(artifact.sorted, body), [
     ...artifact.members,
     JSON.parse(body),
   ]);
+  const transcriptPages = artifact.backup.pages.filter(({ id }) =>
+    id.startsWith("transcript:"),
+  ).length;
+  return {
+    ...logical,
+    transcript: logical.transcript + Math.max(0, transcriptPages - 1),
+  };
+}
+
+function validTranscriptFrames(target: number) {
+  const key = "r1";
+  const emptyCost = (sequence: number) =>
+    bytes(encoded(record("", key, sequence), sequence));
+  const logicalCost = (sequence: number, padding: number) =>
+    emptyCost(sequence) + 2 * padding + Number(sequence !== 1);
+  const maximumPadding = (sequence: number) =>
+    Math.floor((store.PAGE_BYTES - 2 - emptyCost(sequence)) / 2);
+  const estimate = Math.max(1, Math.floor(target / (store.PAGE_BYTES - 2)));
+  for (const compressedNote of [false, true]) {
+    for (
+      let fullCount = Math.max(0, estimate - 4);
+      fullCount <= estimate + 4;
+      fullCount++
+    ) {
+      const full = Array.from({ length: fullCount }, (_, index) => {
+        const sequence = index + 1;
+        return {
+          sequence,
+          padding: maximumPadding(sequence),
+        };
+      });
+      const variable = fullCount + 1;
+      const end = fullCount + 2;
+      const compressed = end + 1;
+      let total = 2 + logicalCost(end, 0) + logicalCost(variable, 0);
+      if (compressedNote) total += bytes({ sequence: compressed }) + 1;
+      for (const frame of full)
+        total += logicalCost(frame.sequence, frame.padding);
+      const extra = target - total;
+      if (
+        extra < 0 ||
+        extra % 2 !== 0 ||
+        emptyCost(variable) + extra > store.PAGE_BYTES - 2
+      )
+        continue;
+      return [
+        ...full.map(({ sequence, padding }) =>
+          record("x".repeat(padding), key, sequence),
+        ),
+        record("x".repeat(extra / 2), key, variable),
+        record("", key, end),
+        ...(compressedNote ? [note()] : []),
+      ];
+    }
+  }
+  throw new Error(`No valid transcript boundary for ${target}`);
 }
 
 const pageKinds = ["transcript", "snapshot", "directory"] as const;
@@ -2829,9 +3041,9 @@ for (const kind of pageKinds) {
   test.each([-1, 0, 1])(
     "X1 " + kind + " activation at cap plus %i",
     async (delta) => {
-      const seed = guardFixture();
-      const component = guardFixture();
-      const target = guardFixture();
+      const seed = capacityFixture();
+      const component = capacityFixture();
+      const target = capacityFixture();
       using _seed = seed.db;
       using _component = component.db;
       using _target = target.db;
@@ -2850,18 +3062,9 @@ for (const kind of pageKinds) {
         ).body;
         const wanted = cap[kind] + delta;
         let artifact: Artifact;
-        if (kind === "transcript") {
-          const base = Buffer.byteLength(seedActivation) + 1;
-          const minimal = portableArtifact([record("")]).usage.transcript;
-          const misaligned = (wanted - base - minimal) % 2 !== 0;
-          const padding =
-            wanted -
-            base -
-            portableArtifact(misaligned ? [record(""), note()] : [record("")])
-              .usage.transcript;
-          const fill = record("x".repeat(padding / 2));
-          artifact = portableArtifact(misaligned ? [fill, note()] : [fill]);
-        } else if (kind === "snapshot") {
+        if (kind === "transcript")
+          artifact = transcriptBoundary(seedActivation, delta);
+        else if (kind === "snapshot") {
           const claims = claimFrames(16, largeHolder);
           const base = portableArtifact([...claims, record("")]);
           const padding =
@@ -2872,7 +3075,7 @@ for (const kind of pageKinds) {
           artifact = portableArtifact([directoryFill(wanted - control)]);
         }
         for (const { body } of artifact.backup.pages)
-          expect(Buffer.byteLength(body)).toBeLessThanOrEqual(cap.transcript);
+          expect(Buffer.byteLength(body)).toBeLessThanOrEqual(store.PAGE_BYTES);
         const candidate = activateComponent(component, artifact);
         const expected = activatedUsage(artifact, candidate.body);
         expect(candidate.image.usage).toEqual(expected);
@@ -2882,15 +3085,20 @@ for (const kind of pageKinds) {
             expect(expected[other], other).toBeLessThanOrEqual(cap[other]);
 
         const tables = tableNames(target);
-        const upload = portableUpload(target, artifact.backup);
-        for (const page of [0, 1])
+        const upload = portableUpload(
+          target,
+          artifact.backup,
+          "forge-cloud-portable/5",
+        );
+        const finalPage = artifact.backup.pages.length - 1;
+        for (let page = 0; page < finalPage; page++)
           expect(await upload(page)).toEqual({
             status: 200,
             body: { ok: true, value: { page, verified: false } },
           });
         const { kv } = target.snapshot();
         const effects = target.observeEffects();
-        const last = await upload(2);
+        const last = await upload(finalPage);
         if (delta > 0) {
           expect(last).toEqual(wireError(503, activationError));
           expect(exited(last.body)).toBe(1);
@@ -2912,7 +3120,7 @@ for (const kind of pageKinds) {
           ).toEqual([]);
           target.restart();
           const retryEffects = target.observeEffects();
-          const retry = await upload(2);
+          const retry = await upload(finalPage);
           expect(retry).toEqual(invalidRestore);
           expect(exited(retry.body)).toBe(1);
           expect(retryEffects()).toEqual(noWrites);
@@ -2921,7 +3129,7 @@ for (const kind of pageKinds) {
         } else {
           expect(last).toEqual({
             status: 200,
-            body: { ok: true, value: { page: 2, verified: true } },
+            body: { ok: true, value: { page: finalPage, verified: true } },
           });
           target.restart();
           expect(rowsOf(target)[0]!.body).toBe(candidate.body);
@@ -2941,7 +3149,7 @@ for (const kind of pageKinds) {
 test(
   "X1 more than sixteen imported leases keeps the existing restore refusal",
   async () => {
-    const target = guardFixture();
+    const target = capacityFixture();
     using _target = target.db;
     const tables = tableNames(target);
     const { kv } = target.snapshot();
@@ -2969,19 +3177,24 @@ test(
 function transcriptBoundary(activation: string, delta: number) {
   const wanted = cap.transcript + delta;
   const activationCost = Buffer.byteLength(activation) + 1;
-  const minimum = portableArtifact([record("")]).usage.transcript;
-  const needsNote = (wanted - activationCost - minimum) % 2 !== 0;
-  const tail = needsNote ? [note()] : [];
-  const overhead = portableArtifact([record(""), ...tail]).usage.transcript;
-  const padding = (wanted - activationCost - overhead) / 2;
-  return portableArtifact([record("x".repeat(padding)), ...tail]);
+  let pageOverhead = 0;
+  for (;;) {
+    const target = wanted - activationCost - pageOverhead;
+    const artifact = portableArtifact(validTranscriptFrames(target));
+    const pages = artifact.backup.pages.filter(({ id }) =>
+      id.startsWith("transcript:"),
+    ).length;
+    expect(artifact.usage.transcript).toBe(target);
+    if (pages - 1 === pageOverhead) return artifact;
+    pageOverhead = pages - 1;
+  }
 }
 
 test.each(["different", "same"] as const)(
   "v3 restore retries the %s artifact after an over-capacity refusal",
   async (retry) => {
-    const seed = guardFixture();
-    const target = guardFixture();
+    const seed = capacityFixture();
+    const target = capacityFixture();
     using _seed = seed.db;
     using _target = target.db;
     const ids = [
@@ -2998,45 +3211,55 @@ test.each(["different", "same"] as const)(
       expect(activatedUsage(excess, activation).transcript).toBe(
         cap.transcript + 1,
       );
-      const upload = portableUpload(target, excess.backup);
+      const upload = portableUpload(
+        target,
+        excess.backup,
+        "forge-cloud-portable/5",
+      );
       const staged = (page: number) => ({
         status: 200,
         body: { ok: true, value: { page, verified: false } },
       });
-      expect(await upload(0)).toEqual(staged(0));
-      expect(await upload(1)).toEqual(staged(1));
+      const excessFinal = excess.backup.pages.length - 1;
+      for (let page = 0; page < excessFinal; page++)
+        expect(await upload(page)).toEqual(staged(page));
       id = 0;
-      const refusal = await upload(2);
+      const refusal = await upload(excessFinal);
       expect(refusal).toEqual(wireError(503, activationError));
       expect(exited(refusal.body)).toBe(1);
 
       if (retry === "same") {
         const effects = target.observeEffects();
-        const finalOnly = await upload(2);
+        const finalOnly = await upload(excessFinal);
         expect(finalOnly).toEqual(invalidRestore);
         expect(exited(finalOnly.body)).toBe(1);
         expect(effects()).toEqual(noWrites);
         expect(store.hasV3Root(dbOf(target))).toBe(false);
-        expect(await upload(0)).toEqual(staged(0));
-        expect(await upload(1)).toEqual(staged(1));
+        for (let page = 0; page < excessFinal; page++)
+          expect(await upload(page)).toEqual(staged(page));
         id = 0;
-        expect(await upload(2)).toEqual(refusal);
+        expect(await upload(excessFinal)).toEqual(refusal);
         expect(tableNames(target)).not.toContain("cloud_v3_restore");
         expect(store.hasV3Root(dbOf(target))).toBe(false);
       } else {
-        const component = guardFixture();
+        const component = capacityFixture();
         using _component = component.db;
         const exact = transcriptBoundary(activation, 0);
         id = 0;
         const candidate = activateComponent(component, exact).image;
         expect(candidate.usage.transcript).toBe(cap.transcript);
-        const replace = portableUpload(target, exact.backup);
-        expect(await replace(0)).toEqual(staged(0));
-        expect(await replace(1)).toEqual(staged(1));
+        const replace = portableUpload(
+          target,
+          exact.backup,
+          "forge-cloud-portable/5",
+        );
+        const exactFinal = exact.backup.pages.length - 1;
+        for (let page = 0; page < exactFinal; page++)
+          expect(await replace(page)).toEqual(staged(page));
         id = 0;
-        expect(await replace(2)).toEqual({
+        expect(await replace(exactFinal)).toEqual({
           status: 200,
-          body: { ok: true, value: { page: 2, verified: true } },
+          body: { ok: true, value: { page: exactFinal, verified: true } },
         });
         const { load: _load, ...image } = cold(target);
         const { load: _candidateLoad, ...expected } = candidate;
@@ -3052,8 +3275,8 @@ test.each(["different", "same"] as const)(
 test(
   "X2 a capacity-filled eligible source can restore with room for promotion and resume",
   async () => {
-    const source = guardFixture();
-    const target = guardFixture();
+    const source = capacityFixture();
+    const target = capacityFixture();
     using _source = source.db;
     using _target = target.db;
     const { image, leases } = await leaseSource(source);
@@ -3084,7 +3307,7 @@ for (const pageBacked of [false, true]) {
   test.each([0, 1])(
     "Overlay " + mode + " record replacement with second-prefix excess %i",
     async (delta) => {
-      const f = guardFixture();
+      const f = capacityFixture();
       using _db = f.db;
       let image = await provision(f);
       cycles(f, image);
@@ -3147,7 +3370,7 @@ for (const pageBacked of [false, true]) {
 test(
   "Overlay a renew and a release use the successive values of the same lease slot",
   async () => {
-    const f = guardFixture();
+    const f = capacityFixture();
     using _db = f.db;
     let image = await provision(f);
     const lease = useLease(f, image, "claim", "work-1", "claim");
@@ -3200,7 +3423,7 @@ test(
 test(
   "Clock reuse of expired reserve can later hit the hard bound after rollback",
   async () => {
-    const f = guardFixture();
+    const f = capacityFixture();
     using _db = f.db;
     const image = await provision(f);
     const claims = claimFrames(9, largeHolder);
@@ -3253,7 +3476,7 @@ test(
 test(
   "C1 probe read, view and byte-for-byte typed replay stay read-only at zero room",
   async () => {
-    const f = guardFixture(typedEnv);
+    const f = capacityFixture(typedEnv);
     using _db = f.db;
     await provision(f);
     const send = () =>
@@ -3286,7 +3509,7 @@ type MatrixCase = {
 };
 
 const matrixFixture = (id = "a") =>
-  guardFixture(typedEnv, { id: id.repeat(64) });
+  capacityFixture(typedEnv, { id: id.repeat(64) });
 const packedDirectory = (f: Fixture) =>
   Buffer.byteLength(pagesOf(f).get("directory:0") ?? "[]");
 
@@ -3578,7 +3801,14 @@ function assertActivatedProjection(
   );
   expect(frame.sequence).toBe(image.head);
   const slots = activatedItems([...before.items.values()], body);
-  const after = recount(slots, [...before.members, frame]);
+  const logical = recount(slots, [...before.members, frame]);
+  const transcriptPages = [...pagesOf(target).keys()].filter((id) =>
+    id.startsWith("transcript:"),
+  ).length;
+  const after = {
+    ...logical,
+    transcript: logical.transcript + Math.max(0, transcriptPages - 1),
+  };
   expect(image.usage).toEqual(after);
   const entries = slots.map<[string, Item]>((item) => [
     itemKey(item[0], item[1]),

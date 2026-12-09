@@ -36,6 +36,7 @@ import {
   archivedCheck,
   digestProjection,
   inventory,
+  roster,
 } from "../../cloud/src/v3-checkpoint.ts";
 import { signRow } from "../../cloud/src/v3-seal.ts";
 import {
@@ -155,12 +156,6 @@ const pageSchema = (f: Fixture) =>
   catalog(f)
     .filter(({ tbl_name }) => tbl_name === "cloud_v3_pages")
     .map(({ sql, ...row }) => ({ ...row, sql: sql?.replaceAll('"', "") }));
-const retired = ({ db }: Fixture) =>
-  db
-    .query<{ id: string; body: string }, []>(
-      "SELECT id, body FROM cloud_v3_retired_pages ORDER BY id",
-    )
-    .all();
 const tableNames = (f: Fixture) =>
   catalog(f)
     .filter(({ type }) => type === "table")
@@ -223,7 +218,7 @@ async function prefix(f: Fixture, previous: number, head: number) {
     fixedRows: reads - 2 * (coveredHead - previous),
     bytes: f.reads.bytes - bytes,
   });
-  expect(reads).toBeLessThanOrEqual(64);
+  expect(reads).toBeLessThanOrEqual(68);
   expect(f.reads.bytes - bytes).toBeLessThanOrEqual(4 * MiB);
   return coveredHead;
 }
@@ -570,12 +565,30 @@ test(
   timeout,
 );
 
+test(
+  "v3 checkpoint roster refuses more transcript pages than the budget",
+  () => {
+    const stagedPages = new Map<string, string>([
+      ["directory:0", "[]"],
+      ["snapshot:0", ""],
+      ["transcript:0", "[]"],
+      ["transcript:1", "[]"],
+      ["transcript:2", "[]"],
+      ["transcript:3", "[]"],
+    ]);
+    expect(() => roster(stagedPages, [], 0, undefined, 3)).toThrow(
+      "Cloud v3 checkpoint cannot be verified within one turn",
+    );
+  },
+  timeout,
+);
+
 for (const point of [
-  "before switch",
-  "between renames",
-  "before collection",
+  "before sync",
+  "after sync before publish",
+  "inside publish",
+  "after publish before warm image replacement",
   "during collection",
-  "after collection",
 ]) {
   test(
     `v3 checkpoint recovers after a fault ${point}`,
@@ -586,41 +599,50 @@ for (const point of [
         const source = active(f);
         const log = commits(f);
         const tables = tableNames(f);
-        const maintenance = ["cloud_v3_checkpoint", "cloud_v3_retired_pages"];
         const schema = pageSchema(f);
-        const collected = point === "after collection";
-        const switched =
-          collected ||
-          point === "before collection" ||
+        const published =
+          point === "after publish before warm image replacement" ||
           point === "during collection";
-        if (point === "between renames" || point === "during collection") {
+        if (
+          point === "before sync" ||
+          point === "after publish before warm image replacement"
+        ) {
+          let calls = 0;
+          Object.assign(f.storage, {
+            sync: async () => {
+              await Promise.resolve();
+              calls++;
+              if (
+                (point === "before sync" && calls === 1) ||
+                (point === "after publish before warm image replacement" &&
+                  calls === 2)
+              )
+                crash();
+            },
+          });
+        } else {
           const executeSql = f.storage.sql.exec.bind(f.storage.sql);
+          let rootUpdated = false;
           f.storage.sql.exec = (statement, ...bindings) => {
+            const insidePublish = /^UPDATE cloud_v3_root SET body=/i.test(
+              statement,
+            );
             if (
-              point === "between renames" &&
-              /^ALTER TABLE cloud_v3_checkpoint_pages RENAME/i.test(statement)
+              (point === "after sync before publish" &&
+                /^SELECT source, cut, cutoff/i.test(statement)) ||
+              (point === "inside publish" && insidePublish) ||
+              (point === "during collection" &&
+                rootUpdated &&
+                /^DROP TABLE IF EXISTS cloud_v3_checkpoint_pages/i.test(
+                  statement,
+                ))
             ) {
               f.storage.sql.exec = executeSql;
-              expect(tableNames(f)).not.toContain("cloud_v3_pages");
-              expect(retired(f)).toEqual(source.pages);
-              expect(root(f)).toEqual(source.root);
               crash();
             }
-            if (
-              point === "during collection" &&
-              /^DROP TABLE IF EXISTS cloud_v3_retired_pages\b/i.test(statement)
-            ) {
-              f.storage.sql.exec = executeSql;
-              expect(commits(f)).toEqual([]);
-              crash();
-            }
+            rootUpdated ||= insidePublish;
             return executeSql(statement, ...bindings);
           };
-        } else {
-          afterSync(f, collected ? 3 : switched ? 2 : 1, async () => {
-            if (switched) await expectCut(f, 1, 5, before.image);
-            crash();
-          });
         }
         expect(await checkpoint(f)).toMatchObject({
           ...refused,
@@ -632,83 +654,27 @@ for (const point of [
             },
           },
         });
-        expect(commits(f)).toEqual(collected ? [] : log);
         expect(pageSchema(f)).toEqual(schema);
-        if (collected) {
-          expect(tableNames(f)).toEqual(tables);
-        } else if (switched) {
-          expect(retired(f)).toEqual(source.pages);
-          expect(tableNames(f)).toEqual(tables.concat(maintenance).sort());
-        } else {
-          expect(active(f)).toEqual(source);
-          if (point === "between renames")
-            expect(stagingTables(f)).toHaveLength(2);
-        }
-        await expectCut(f, switched ? 1 : 0, switched ? 5 : 0, before.image);
-        await expectWarmAndCold(f, before.image);
-        if (point === "before collection") {
-          f.restart();
-          const { id, body } = pages(f)[0]!;
-          f.db.run(
-            "UPDATE cloud_v3_pages SET body='!' || substr(body, 2) WHERE id=?",
-            [id],
-          );
-          expect(await f.send(probe)).toMatchObject(refused);
-          f.db.run("UPDATE cloud_v3_pages SET body=? WHERE id=?", [body, id]);
-        }
-        f.restart();
-        await expectCut(f, switched ? 1 : 0, switched ? 5 : 0, before.image);
-        if (switched && !collected) {
-          expect(
-            f.db
-              .query(
-                "SELECT name FROM sqlite_schema WHERE type='table' AND (name GLOB 'state_*' OR name GLOB 'domain_cloud_*')",
-              )
-              .all(),
-          ).toEqual([]);
-          expect(await f.send("upgrade")).toMatchObject({ status: 409 });
-          expect(await f.send("restore", {})).toMatchObject({ status: 409 });
-          expect(tableNames(f)).toEqual(tables.concat(maintenance).sort());
-          expect(pages(f)).toHaveLength(3);
-          const tail = Array.from({ length: 13 }, frame);
-          expect((await append(f, ...tail)).status).toBe(200);
-          const appended = await view(f);
-          const suffix = commits(f).slice(log.length);
-          if (point === "before collection") {
-            const activePrefix = active(f);
-            const pendingTables = tableNames(f);
-            const runSql = f.storage.sql.exec.bind(f.storage.sql);
-            f.storage.sql.exec = (statement, ...bindings) => {
-              if (
-                /^DROP TABLE IF EXISTS cloud_v3_retired_pages\b/i.test(
-                  statement,
-                )
-              ) {
-                f.storage.sql.exec = runSql;
-                expect(commits(f)).toEqual(suffix);
-                crash();
-              }
-              return runSql(statement, ...bindings);
-            };
-            expect(await checkpoint(f)).toMatchObject({
-              status: 503,
-              body: { error: { message: "Injected checkpoint fault" } },
-            });
-            expect(active(f)).toEqual(activePrefix);
-            expect(tableNames(f)).toEqual(pendingTables);
-            expect(commits(f)).toEqual([...log, ...suffix]);
-            await expectWarmAndCold(f, appended.image);
-          }
-          afterSync(f, 1, () => {
-            expect(commits(f)).toEqual(suffix);
-            expect(tableNames(f)).not.toContain("cloud_v3_retired_pages");
-          });
-          await drain(f, 5, 18);
-          await expectWarmAndCold(f, appended.image);
-        } else if (!switched) {
-          expect((await checkpoint(f)).status).toBe(200);
+        if (published) {
           expect(commits(f)).toEqual([]);
           await expectCut(f, 1, 5, before.image);
+        } else {
+          expect(active(f)).toEqual(source);
+          expect(commits(f)).toEqual(log);
+          await expectCut(f, 0, 0, before.image);
+        }
+        f.restart();
+        await expectCut(f, published ? 1 : 0, published ? 5 : 0, before.image);
+        if (!published) {
+          expect(stagingTables(f)).toEqual([]);
+          expect(await checkpoint(f)).toMatchObject({ status: 200 });
+          expect(commits(f)).toEqual([]);
+          await expectWarmAndCold(f, before.image);
+        } else {
+          expect(stagingTables(f)).toHaveLength(2);
+          expect(await checkpoint(f)).toMatchObject({ status: 200 });
+          expect(stagingTables(f)).toEqual([]);
+          await expectWarmAndCold(f, before.image);
         }
         expect(tableNames(f)).toEqual(tables);
         expect(pageSchema(f)).toEqual(schema);
@@ -1142,7 +1108,7 @@ const frameWriters: Record<string, typeof appendFrameBatch> = {
 
 for (const [name, write] of Object.entries(frameWriters)) {
   test(
-    `${name} refuses a frame at the raw byte cap and admits one at the history limit`,
+    `${name} refuses a frame that cannot fit an empty transcript page`,
     () =>
       withFixture((f) => {
         const db = writableStore(f.storage);
@@ -1150,10 +1116,10 @@ for (const [name, write] of Object.entries(frameWriters)) {
         const image = recovered(db, seal);
         const effects = f.observeEffects();
         expect(() =>
-          write(db, seal, image, [paddedNote(PAGE_BYTES, 1)]),
-        ).toThrow(expect.objectContaining({ error: historyFull }));
+          write(db, seal, image, [paddedNote(PAGE_BYTES - 1, 1)]),
+        ).toThrow(expect.objectContaining({ error: oversizedWrite }));
         expect(effects()).toEqual(noWrites);
-        const room = PAGE_BYTES - 13_313 - 2;
+        const room = PAGE_BYTES - 2;
         expect(write(db, seal, image, [paddedNote(room, 1)])).toEqual({
           head: 1,
         });
@@ -6105,6 +6071,76 @@ test.each([
         expect(viewV3(cold)).toEqual(viewV3(warm));
         assertPromotionUsage(f, cold, [...covered, ...tail]);
       }
+    }),
+  timeout,
+);
+
+test(
+  "v3 promotion checkpoint recovers when activation ends transcript zero",
+  async () =>
+    await withFixture(async (f) => {
+      const [first] = await promotionSource();
+      const padded = (pad: number): Json => ({
+        ...fixtureRow(2),
+        operation: "fixture.fill",
+        events: [{ pad: "x".repeat(pad) }],
+      });
+      const coveredRows = (pad: number) => [first!, padded(pad)];
+      const pair = promotionPair(2, 2);
+      const activation = archived(canonicalJson(pair.activation)) as Json;
+      const promote = archived(canonicalJson(pair.promote)) as Json;
+      const fits = (pad: number, extra: readonly Json[]) =>
+        jsonBytes([...archivedRows(coveredRows(pad)), ...extra]) <= PAGE_BYTES;
+      const limit = (extra: readonly Json[]) => {
+        let low = 0;
+        let high = PAGE_BYTES;
+        let best = -1;
+        while (low <= high) {
+          const middle = Math.floor((low + high) / 2);
+          if (fits(middle, extra)) {
+            best = middle;
+            low = middle + 1;
+          } else high = middle - 1;
+        }
+        return best;
+      };
+      const pad = limit([activation]);
+      expect(pad).toBeGreaterThanOrEqual(0);
+      expect(fits(pad, [activation])).toBe(true);
+      expect(fits(pad, [activation, promote])).toBe(false);
+      const covered = coveredRows(pad);
+      const artifact = promotionArtifact(covered);
+      installPromotionRoot(
+        f,
+        artifact,
+        activationIdentity(2),
+        2,
+        pairRows(pair),
+      );
+      const reply = await checkpoint(f);
+      expect(reply.status).toBe(200);
+      expect(reply.body).toMatchObject({
+        value: { coveredHead: 4, more: false },
+      });
+      const stored = pages(f);
+      const zero = stored.find(({ id }) => id === "transcript:0")!;
+      const one = stored.find(({ id }) => id === "transcript:1")!;
+      const zeroFrames = JSON.parse(zero.body) as Json[];
+      const oneFrames = JSON.parse(one.body) as Json[];
+      expect(zeroFrames.at(-1)).toMatchObject({
+        operation: "restore.activate",
+        sequence: 3,
+      });
+      expect(oneFrames[0]).toMatchObject({
+        operation: "restore.promote",
+        sequence: 4,
+      });
+      const warm = storedImage(f);
+      f.restart();
+      expect(await f.send(probe)).toMatchObject({ status: 200 });
+      const cold = storedImage(f);
+      expect(viewV3(cold)).toEqual(viewV3(warm));
+      expect([cold.head, cold.root.coveredHead]).toEqual([4, 4]);
     }),
   timeout,
 );

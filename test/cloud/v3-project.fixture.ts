@@ -78,7 +78,14 @@ export function portableOf(source: ReturnType<typeof fixture>) {
     .query<{ id: string; body: string }, []>(
       "SELECT id, body FROM cloud_v3_pages ORDER BY id",
     )
-    .all();
+    .all()
+    .sort((a, b) => {
+      const rank = (id: string) =>
+        id.startsWith("transcript:")
+          ? 2 + Number(id.slice("transcript:".length))
+          : { "directory:0": 0, "snapshot:0": 1 }[id];
+      return Number(rank(a.id)) - Number(rank(b.id));
+    });
   const publicDigest = root.publicDigest as string;
   const id = String(source.context.id);
   return { pages, head, eventWatermark, recordFloor, publicDigest, source: id };
@@ -87,10 +94,13 @@ export function portableOf(source: ReturnType<typeof fixture>) {
 export function portableUpload(
   target: ReturnType<typeof fixture>,
   { pages, ...projection }: Portable,
+  format:
+    | "forge-cloud-portable/4"
+    | "forge-cloud-portable/5" = "forge-cloud-portable/4",
 ) {
   const manifest = trustedManifest(target.seal(), {
     ...projection,
-    format: "forge-cloud-portable/4",
+    format,
     pages: pages.map(({ id, body }) => ({
       id,
       bytes: Buffer.byteLength(body),
@@ -108,13 +118,18 @@ export function portableUpload(
     );
 }
 
-export const recovered = (db: SqlDatabase, seal: Seal) =>
+export const recovered = (
+  db: SqlDatabase,
+  seal: Seal,
+  transcriptPages?: number,
+) =>
   recoverV3(
     db,
     seal,
     archivedCheck(db, {
       admit: Project.admitLeaseRequest,
       failure: unavailable,
+      transcriptPages,
     }),
   );
 

@@ -9,7 +9,13 @@ import {
   purgeExpiredBrowserRows,
 } from "./v3-approvals.ts";
 import type { Seal } from "./v3-seal.ts";
-import { COMMITS, PAGE_BYTES, TAIL_ROWS, readSealedRoot } from "./v3-store.ts";
+import {
+  COMMITS,
+  PAGE_BYTES,
+  TAIL_ROWS,
+  TRANSCRIPT_PAGES,
+  readSealedRoot,
+} from "./v3-store.ts";
 import { purgeExpiredTokens, tokenRetentionPlan } from "./v3-tokens.ts";
 
 export const MAINTENANCE_KEY = "v3.maintenance";
@@ -115,6 +121,7 @@ export interface MaintainV3Input {
   readonly storage: DurableStorage;
   readonly checkpoint: () => Promise<{ more: boolean }>;
   readonly now: number;
+  readonly transcriptPages?: number | undefined;
 }
 
 const readState = async (
@@ -160,6 +167,7 @@ const snapshotOf = (
   db: SqlDatabase,
   seal: Seal,
   readCommitTime = true,
+  transcriptPages = TRANSCRIPT_PAGES,
 ): Snapshot | undefined => {
   try {
     const { root } = readSealedRoot(db, seal);
@@ -184,7 +192,10 @@ const snapshotOf = (
       tailBytes,
       newestCommitTime: commitTime(newest?.body),
       usage: {
-        transcript: [root.bytes.transcript ?? 0, PAGE_BYTES],
+        transcript: [
+          Math.ceil((root.bytes.transcript ?? 0) / PAGE_BYTES),
+          transcriptPages,
+        ],
         snapshot: [root.bytes.snapshot ?? 0, PAGE_BYTES],
         directory: [root.bytes.directory ?? 0, PAGE_BYTES],
         rows: [tailRows, TAIL_ROWS],
@@ -314,7 +325,7 @@ export async function maintainV3(input: MaintainV3Input): Promise<{
 }> {
   const { db, seal, storage, checkpoint, now } = input;
   const state = await readState(storage, now);
-  const snapshot = snapshotOf(db, seal);
+  const snapshot = snapshotOf(db, seal, true, input.transcriptPages);
   const duties: Record<string, DutyReport> = {};
   let next: number | null = null;
   let dirty = false;

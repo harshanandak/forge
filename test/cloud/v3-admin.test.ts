@@ -731,6 +731,9 @@ test(
     complete.db.exec(stageTable);
     for (const id of ["directory:0", "snapshot:0", "transcript:0"])
       stageRow(complete, id, digestBytes("manifest"));
+    complete.db.run(
+      "UPDATE cloud_v3_restore SET verified=1 WHERE id='transcript:0'",
+    );
     expect(await readOnly(complete, "status")).toMatchObject(unavailableReply);
     const mixed = guardFixture(env);
     using _mixed = mixed.db;
