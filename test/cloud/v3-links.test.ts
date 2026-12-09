@@ -109,12 +109,25 @@ const create = (requestId = "create", title = "Before") => ({
   input: { title },
   context: { actor },
 });
-const claim = {
+const claimOf = (id = "forge-1", requestId = "claim") => ({
   op: "issue.claim",
-  requestId: "claim",
-  input: { id: "forge-1", ttlSeconds: leaseMs / 1000 },
+  requestId,
+  input: { id, ttlSeconds: leaseMs / 1000 },
   context: { actor, session },
-};
+});
+const claim = claimOf();
+const release = (requestId: string, id = "forge-1") => ({
+  op: "issue.release",
+  requestId,
+  input: { id },
+  context: held,
+});
+const list = (requestId: string) => ({
+  op: "issue.list",
+  requestId,
+  input: {},
+  context: { actor },
+});
 const link = (
   requestId: string,
   input: object = { id: "forge-1", relation: "delivers", url: firstUrl },
@@ -376,8 +389,10 @@ test("a closed issue accepts a link exactly as v2 accepts it", async () => {
   const reply = await sameAnswer(v2, v3, link("link-closed"));
   expect(reply.status).toBe(200);
   expect(resultOf(reply).key).toBe("link:work-1:1");
-  const shown = await sameAnswer(v2, v3, show("forge-1", "show-closed"));
-  expect(resultOf(shown).status).toBe("closed");
+  const read = await sameAnswer(v2, v3, links("forge-1", "links-closed"));
+  expect(
+    (resultOf(read).records as { key: string }[]).map(({ key }) => key),
+  ).toEqual(["link:work-1:1"]);
 });
 
 test("link numbers and the floor survive restart, checkpoint and portable restore", async () => {
@@ -438,7 +453,7 @@ test("a link on a historical id carries the active prefix through checkpoint and
   const backend = await open("v3", "old");
   using _db = backend.f.db;
   expect((await backend.run(create())).status).toBe(200);
-  expect((await backend.run(claim)).status).toBe(200);
+  expect((await backend.run(claimOf("old-1"))).status).toBe(200);
   backend.reprefix("new");
   const call = link("prefix-link", {
     id: "old-1",
@@ -642,23 +657,186 @@ test("checkpoint history carries the internal link event and the link collection
       .get()!.body,
   ) as { collection: string }[];
   expect(directory.some((entry) => entry.collection === "link")).toBe(true);
-  const preLinkOperations = new Set([
-    "issue.create",
-    "issue.update",
-    "issue.claim",
-    "issue.renew",
-    "issue.release",
-    "issue.comment",
-    "issue.close",
+});
+
+test("a checkpointed successful link outcome replays after cold recovery and reads still answer", async () => {
+  const backend = await open("v3");
+  using _db = backend.f.db;
+  expect((await backend.run(create())).status).toBe(200);
+  expect((await backend.run(claim)).status).toBe(200);
+  const call = link("checkpointed-link");
+  const first = await backend.run(call);
+  expect(first.status).toBe(200);
+  await drainCheckpoint(backend.f);
+  backend.restart();
+  expect(await backend.run(call)).toEqual(first);
+  expect((await backend.run(show("forge-1", "show-checkpointed"))).status).toBe(
+    200,
+  );
+  expect((await backend.run(list("list-checkpointed"))).status).toBe(200);
+});
+
+test("a link replay after release or a later claim generation matches v2 lease-stale behavior", async () => {
+  const { v2, v3 } = await pair();
+  using _v2 = v2.f.db;
+  using _v3 = v3.f.db;
+  await createAndClaimBoth({ v2, v3 });
+  const call = link("lease-replay");
+  const first = await sameAnswer(v2, v3, call);
+  expect(first.status).toBe(200);
+  await sameAnswer(v2, v3, release("release-link"));
+  const released = await sameAnswer(v2, v3, call);
+  expect([released.status, errorOf(released)?.code]).toEqual([
+    409,
+    "LEASE_STALE",
   ]);
-  expect(preLinkOperations.has("issue.link")).toBe(false);
-  const preLinkCollections = new Set([
-    "comment",
-    "control",
-    "lease",
-    "outcome",
-    "record",
-    "witness",
+  expect(released.text).not.toContain("link:work-1:1");
+  await sameAnswer(v2, v3, claimOf("forge-1", "claim-again"));
+  const superseded = await sameAnswer(v2, v3, call);
+  expect([superseded.status, errorOf(superseded)?.code]).toEqual([
+    409,
+    "LEASE_STALE",
   ]);
-  expect(preLinkCollections.has("link")).toBe(false);
+  expect(superseded.text).not.toContain("link:work-1:1");
+  expect(await v3.run(call)).toEqual(await v2.run(call));
+});
+
+test("interleaved links on two issues keep independent floors, reads and newest deliveries", async () => {
+  const { v2, v3 } = await pair();
+  using _v2 = v2.f.db;
+  using _v3 = v3.f.db;
+  for (const backend of [v2, v3]) {
+    for (let n = 1; n <= 12; n++)
+      expect(
+        (await backend.run(create(`create-${n}`, `Issue ${n}`))).status,
+      ).toBe(200);
+    expect((await backend.run(claimOf("forge-1", "claim-1"))).status).toBe(200);
+    expect((await backend.run(claimOf("forge-12", "claim-12"))).status).toBe(
+      200,
+    );
+  }
+  const writes = [
+    ["one-first", "forge-1", "delivers", "https://example.com/one/1"],
+    ["twelve-first", "forge-12", "delivers", "https://example.com/twelve/1"],
+    ["one-reference", "forge-1", "references", "https://example.com/one/ref"],
+    ["twelve-second", "forge-12", "delivers", "https://example.com/twelve/2"],
+    ["one-second", "forge-1", "delivers", "https://example.com/one/2"],
+  ] as const;
+  for (const [requestId, id, relation, url] of writes) {
+    const reply = await sameAnswer(
+      v2,
+      v3,
+      link(requestId, { id, relation, url }),
+    );
+    expect(reply.status).toBe(200);
+  }
+  const readOne = await sameAnswer(v2, v3, links("forge-1", "links-one"));
+  expect(
+    (resultOf(readOne).records as { key: string }[]).map(({ key }) => key),
+  ).toEqual(["link:work-1:1", "link:work-1:2", "link:work-1:3"]);
+  const readTwelve = await sameAnswer(
+    v2,
+    v3,
+    links("forge-12", "links-twelve"),
+  );
+  expect(
+    (resultOf(readTwelve).records as { key: string }[]).map(({ key }) => key),
+  ).toEqual(["link:work-12:1", "link:work-12:2"]);
+  const db = writableStore(v3.f.storage);
+  const image = recovered(db, v3.f.seal());
+  expect(newestDelivery(image, "work-1")?.key).toBe("link:work-1:3");
+  expect(newestDelivery(image, "work-12")?.key).toBe("link:work-12:2");
+});
+
+test("recorded link refusals replay byte-identically after restart and checkpoint", async () => {
+  const { v2, v3 } = await pair();
+  using _v2 = v2.f.db;
+  using _v3 = v3.f.db;
+  await createAndClaimBoth({ v2, v3 });
+  const badUrl = link("cold-bad-url", {
+    id: "forge-1",
+    relation: "delivers",
+    url: "ftp://h",
+  });
+  const missing = link("cold-missing", {
+    id: "forge-99",
+    relation: "delivers",
+    url: firstUrl,
+  });
+  const badFirst = await sameRepairedAnswer(v2, v3, badUrl);
+  const missingFirst = await sameRepairedAnswer(v2, v3, missing);
+  const count = commitCount(v3.f);
+  await drainCheckpoint(v3.f);
+  v3.restart();
+  expect(await v3.run(badUrl)).toEqual(badFirst);
+  expect(await v3.run(missing)).toEqual(missingFirst);
+  expect(commitCount(v3.f)).toBe(count);
+});
+
+test("recovery refuses re-signed forged link frames with invalid fields or writes", async () => {
+  const overlong = `https://example.com/${"a".repeat(2000)}`;
+  const cases: [string, (frame: Json) => void][] = [
+    [
+      "bad relation",
+      (frame) => {
+        (frame.events as Json[])[0]!.relation = "BAD";
+      },
+    ],
+    [
+      "bad url",
+      (frame) => {
+        (frame.events as Json[])[0]!.url = "ftp://example.com";
+      },
+    ],
+    [
+      "overlong url",
+      (frame) => {
+        (frame.events as Json[])[0]!.url = overlong;
+      },
+    ],
+    [
+      "bad actor",
+      (frame) => {
+        (frame.events as Json[])[0]!.actor = { kind: "agent", id: "" };
+      },
+    ],
+    [
+      "nonexistent issue",
+      (frame) => {
+        (frame.events as Json[])[0]!.key = "link:work-99:1";
+        ((frame.outcome as Json).result as Json).key = "link:work-99:1";
+      },
+    ],
+    [
+      "non-empty changes",
+      (frame) => {
+        frame.changes = [
+          { key: "r1", value: { revision: 1, value: { id: "work-1" } } },
+        ];
+      },
+    ],
+  ];
+  for (const [, edit] of cases) {
+    const backend = await linked();
+    using _db = backend.f.db;
+    rewriteFrame(backend.f, 3, edit);
+    await unavailableAfterRestart(backend);
+  }
+});
+
+test("issue.links matches v2 for a missing issue, an issue without links and a malformed id", async () => {
+  const { v2, v3 } = await pair();
+  using _v2 = v2.f.db;
+  using _v3 = v3.f.db;
+  for (const backend of [v2, v3])
+    expect((await backend.run(create())).status).toBe(200);
+  const empty = await sameAnswer(v2, v3, links("forge-1", "links-empty"));
+  expect(resultOf(empty)).toEqual({ records: [] });
+  const missing = await sameAnswer(v2, v3, links("forge-99", "links-missing"));
+  expect([missing.status, errorOf(missing)?.code]).toEqual([404, "NOT_FOUND"]);
+  const malformed = await sameAnswer(v2, v3, links("bad", "links-malformed"));
+  expect([malformed.status, errorOf(malformed)?.code]).toEqual([
+    400,
+    "INPUT_INVALID",
+  ]);
 });
