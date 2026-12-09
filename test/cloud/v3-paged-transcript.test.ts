@@ -169,7 +169,7 @@ async function largeSource(size: number, padding: number) {
     ).toEqual({
       head: i + 1,
     });
-    if (i === 4 && size > 5) {
+    if ((i + 1) % 5 === 0 && i + 1 < size) {
       await drain(f);
       image = recovered(writableStore(f.storage), f.seal());
     }
