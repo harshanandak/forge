@@ -1,10 +1,12 @@
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import {
   TRANSCRIPT_PAGES,
   transcriptPagesFrom,
 } from "../../cloud/src/v3-store.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import { fixture } from "./v3-project.fixture.ts";
+
+setDefaultTimeout(1000);
 
 const refusal = (run: () => unknown) => {
   try {

@@ -192,7 +192,10 @@ const snapshotOf = (
       tailBytes,
       newestCommitTime: commitTime(newest?.body),
       usage: {
-        transcript: [root.bytes.transcript ?? 0, transcriptPages * PAGE_BYTES],
+        transcript: [
+          Math.ceil((root.bytes.transcript ?? 0) / PAGE_BYTES),
+          transcriptPages,
+        ],
         snapshot: [root.bytes.snapshot ?? 0, PAGE_BYTES],
         directory: [root.bytes.directory ?? 0, PAGE_BYTES],
         rows: [tailRows, TAIL_ROWS],

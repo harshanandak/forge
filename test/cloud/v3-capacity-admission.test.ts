@@ -1020,9 +1020,13 @@ async function stageFinalPage(
       },
     },
     backup,
+    "forge-cloud-portable/5",
   );
-  for (const page of [0, 1]) expect((await upload(page)).status).toBe(200);
-  return Object.assign(() => upload(2), {
+  const finalPage = backup.pages.length - 1;
+  for (let page = 0; page < finalPage; page++)
+    expect((await upload(page)).status).toBe(200);
+  return Object.assign(() => upload(finalPage), {
+    finalPage,
     inputBytes: backup.pages.reduce(
       (total, page) => total + Buffer.byteLength(page.body),
       0,
@@ -1051,7 +1055,7 @@ test.each(["P4", "P5"])(
     );
     expect(result).toEqual({
       status: 200,
-      body: { ok: true, value: { page: 2, verified: true } },
+      body: { ok: true, value: { page: finish.finalPage, verified: true } },
     });
     for (const pass of ["portable", "archived"]) {
       assertPass(counts, pass, 2);
@@ -1065,7 +1069,11 @@ test.each(["P4", "P5"])(
     });
     assertLoadBound(counts);
     if (prior) {
-      const off = await portableUpload(target, backup)(2);
+      const off = await portableUpload(
+        target,
+        backup,
+        "forge-cloud-portable/5",
+      )(finish.finalPage);
       expect(JSON.stringify(result)).toBe(JSON.stringify(prior));
       expect(JSON.stringify(result)).toBe(JSON.stringify(off));
       expect(effects()).toEqual(noWrites);
@@ -1310,9 +1318,8 @@ test(
   timeout,
 );
 
-function inflateTranscript(f: Fixture, image: Image, fill: number) {
-  expect(fill).toBeGreaterThanOrEqual(0);
-  if (fill === 0) return;
+function inflationFrames(image: Image, fill: number) {
+  expect(fill).toBeGreaterThan(0);
   const firstSeparator = Number(image.usage.transcript !== bytes([]));
   const emptyFrame = (sequence: number) =>
     bytes(encoded({ ...note(), events: [{ pad: "" }] }, sequence));
@@ -1327,12 +1334,25 @@ function inflateTranscript(f: Fixture, image: Image, fill: number) {
     count++;
   }
   const total = fill - firstSeparator - (count - 1);
-  const frames = Array.from({ length: count }, (_, index) => {
+  return Array.from({ length: count }, (_, index) => {
     const size = Math.floor(total / count) + Number(index < total % count);
     expect(size).toBeGreaterThanOrEqual(emptyFrame(image.head + index + 1));
     return paddedNote(size, image.head + index + 1);
   });
-  write(f, image, frames);
+}
+
+function inflateTranscript(f: Fixture, image: Image, fill: number) {
+  expect(fill).toBeGreaterThanOrEqual(0);
+  if (fill === 0) return;
+  write(f, image, inflationFrames(image, fill));
+  Object.assign(image, cold(f));
+}
+
+function legacyInflateTranscript(f: Fixture, image: Image, fill: number) {
+  expect(fill).toBeGreaterThanOrEqual(0);
+  if (fill === 0) return;
+  legacyWrite(f, image.head, inflationFrames(image, fill));
+  f.restart();
   Object.assign(image, cold(f));
 }
 
@@ -1589,7 +1609,7 @@ async function projectMix(
   );
   expect(restored.result).toEqual({
     status: 200,
-    body: { ok: true, value: { page: 2, verified: true } },
+    body: { ok: true, value: { page: finish.finalPage, verified: true } },
   });
   assertPass(restored.counts, "portable", covered.head);
   assertPass(restored.counts, "archived", covered.head);
@@ -1660,6 +1680,7 @@ type Admits = (
   after: Measure,
   beforeReserve: Measure,
   afterReserve: Measure,
+  transcriptPages?: number,
 ) => boolean;
 
 test(
@@ -1667,7 +1688,15 @@ test(
   () => {
     const candidate = exported("admits");
     expect(typeof candidate).toBe("function");
-    const admits = candidate as Admits;
+    const measured = candidate as Admits;
+    const admits: Admits = (before, after, beforeReserve, afterReserve) =>
+      measured(
+        before,
+        after,
+        beforeReserve,
+        afterReserve,
+        TEST_TRANSCRIPT_PAGES,
+      );
     expect(ordinary).toEqual({
       transcript: 13_313,
       snapshot: 10_928,
@@ -1708,7 +1737,15 @@ test(
   () => {
     const candidate = exported("admits");
     expect(typeof candidate).toBe("function");
-    const admits = candidate as Admits;
+    const measured = candidate as Admits;
+    const admits: Admits = (before, after, beforeReserve, afterReserve) =>
+      measured(
+        before,
+        after,
+        beforeReserve,
+        afterReserve,
+        TEST_TRANSCRIPT_PAGES,
+      );
     for (const dimension of dimensions) {
       const limit = Number.isFinite(hard[dimension]) ? hard[dimension] : 17;
       const before = { ...empty, [dimension]: limit };
@@ -2320,14 +2357,7 @@ async function leaseSource(f: Fixture) {
   const image = await provision(f);
   const claims = claimFrames(16);
   write(f, image, claims, false);
-  const state = projection(f, image);
-  const available = room(state).transcript;
-  const minimal = bytes(encoded(record(""), image.head + 1)) + 1;
-  const padding = available - minimal;
-  const time = padding % 2 === 0 ? now : Math.floor(now / 10);
-  const filler = { ...record("x".repeat(Math.ceil(padding / 2))), time };
-  assertBoundary(advance(state, filler), "transcript", 0, time);
-  write(f, image, [filler]);
+  fillTranscript(f, image, 0);
   return { image, leases: claims.map(({ lease }) => lease!) };
 }
 
@@ -2649,7 +2679,7 @@ test.each([
 );
 
 function legacyTranscript(f: Fixture, image: Image, target: number) {
-  inflateTranscript(f, image, target - image.usage.transcript);
+  legacyInflateTranscript(f, image, target - image.usage.transcript);
   expect(image.usage.transcript).toBe(target);
   return image;
 }
