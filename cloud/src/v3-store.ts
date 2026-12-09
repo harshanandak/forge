@@ -1288,6 +1288,14 @@ function append(
       image.stale = true;
       throw unavailable();
     }
+    if (
+      image.entries.control.has("global") &&
+      readV3GlobalControl(db, image).stopAll !== null &&
+      batch.some(
+        (frame) => !isObject(frame) || frame.operation !== "lease.release",
+      )
+    )
+      throw fail("INPUT_CONFLICT", "The project is stopped");
     if (bodies.some((body) => Buffer.byteLength(body) > PAGE_BYTES))
       throw fail(
         "STORAGE_LIMIT_EXCEEDED",
