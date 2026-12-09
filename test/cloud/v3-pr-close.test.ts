@@ -377,6 +377,28 @@ for (const [name, state] of [
     await expectSameRefusal(name, state);
   });
 
+test("a credential-carrying request id is refused like v2 before any GitHub read", async () => {
+  const [v2, v3] = [await ready("v2"), await ready("v3")];
+  using _v2 = v2.f.db;
+  using _v3 = v3.f.db;
+  const double = github();
+  try {
+    const before = commitCount(v3.f);
+    const expected = await v2.run(close("fct_leak"));
+    const calls = double.state.calls.length;
+    const actual = await v3.run(close("fct_leak"));
+    expect([actual.status, errorOf(actual)]).toEqual([
+      expected.status,
+      errorOf(expected),
+    ]);
+    expect(errorOf(actual)?.code).toBe("INPUT_INVALID");
+    expect(double.state.calls.length).toBe(calls);
+    expect(commitCount(v3.f)).toBe(before);
+  } finally {
+    double.restore();
+  }
+});
+
 test("an unrecorded pending refusal leaves no frame and the same request id observes again", async () => {
   const backend = await ready();
   using _db = backend.f.db;

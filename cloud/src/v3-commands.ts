@@ -805,7 +805,11 @@ export async function prepareCloseProof(
   } catch {
     return undefined;
   }
-  if (call.op !== "issue.close" || call.closeRevision === "replay")
+  if (
+    call.op !== "issue.close" ||
+    call.closeRevision === "replay" ||
+    carriesToken(call.requestId)
+  )
     return undefined;
   const input = call.input;
   if (typeof input !== "object" || input === null || !("pr" in input))
