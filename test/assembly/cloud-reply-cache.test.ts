@@ -31,6 +31,12 @@ import { loadBinding } from "../../src/adapters/store-sqlite/index.ts";
 import { windowsPrivateFiles } from "../../src/adapters/process/windows-acl.ts";
 import { privateFileGuard } from "../../src/adapters/store-sqlite/private-files.ts";
 import type { InvocationRequest } from "../../src/generated/types.ts";
+import type { ProcessHandoffPort } from "../../src/ports/process-handoff.ts";
+import {
+  CLOUD_REPLY_REFRESH_ENV,
+  CLOUD_REPLY_REFRESH_RESPAWN_MS,
+  type CloudReplyRefresherLaunchOptions,
+} from "../../src/assembly/cloud-refresher-launch.ts";
 import * as fx from "./cloud-fixture.ts";
 
 setDefaultTimeout(30_000);
@@ -106,6 +112,7 @@ async function rig(
     bind?: boolean;
     creds?: boolean;
     signal?: AbortSignal;
+    refresher?: false | CloudReplyRefresherLaunchOptions;
   } = {},
 ): Promise<Rig & { close(): void }> {
   const s = fx.sandbox();
@@ -122,6 +129,9 @@ async function rig(
     env: { HOME: s.home, FORGE_DEVICE_ID: "dev-1" },
     cloud: { fetch: net.fetch, now: time.now },
     ...(options.signal === undefined ? {} : { signal: options.signal }),
+    ...(options.refresher === undefined
+      ? {}
+      : { refresher: options.refresher }),
   };
   const cache = replyCachePath(s.home, KEY);
   return {
@@ -1231,5 +1241,67 @@ test("hot honours the op allowlist, the read-time floor, the newest-first order 
   } finally {
     cache.close();
     s.close();
+  }
+});
+
+test("a cached cloud read starts one hidden refresher without blocking the read or exposing the token", async () => {
+  const starts: Parameters<ProcessHandoffPort["start"]>[] = [];
+  const handoff: ProcessHandoffPort = {
+    start: (...args) => {
+      starts.push(args);
+      return Promise.resolve();
+    },
+  };
+  const r = await rig({ refresher: { handoff } });
+  try {
+    await r.select("issue.show", { id: "forge-1" });
+    expect(starts).toHaveLength(1);
+    const [executable, argv, options] = starts[0]!;
+    expect(executable.path).toBe(process.execPath);
+    expect(argv).toHaveLength(1);
+    expect(argv[0]).toMatch(/cloud-reply-refresher\.ts$/);
+    const encoded = options.env[CLOUD_REPLY_REFRESH_ENV];
+    expect(encoded).toBeDefined();
+    expect(encoded).not.toContain(TOKEN);
+    expect(JSON.parse(encoded!)).toMatchObject({
+      schema: 1,
+      origin: fx.ORIGIN,
+      identity: fx.PROJECT_ID,
+      project: fx.PROJECT,
+      home: r.s.home,
+      device: "dev-1",
+    });
+    await r.select("issue.show", { id: "forge-1" });
+    expect(starts).toHaveLength(1);
+    expect(r.net.calls).toHaveLength(1);
+  } finally {
+    r.close();
+  }
+});
+
+test("a failing refresher spawn is not retried until the respawn interval lapses", async () => {
+  let spawnNow = 10_000;
+  const starts: unknown[] = [];
+  const handoff: ProcessHandoffPort = {
+    start: () => {
+      starts.push(true);
+      return Promise.reject(new Error("spawn failed"));
+    },
+  };
+  const r = await rig({
+    refresher: { handoff, now: () => spawnNow },
+  });
+  try {
+    await r.select("issue.show", { id: "forge-1" });
+    expect(starts).toHaveLength(1);
+    spawnNow += CLOUD_REPLY_REFRESH_RESPAWN_MS - 1;
+    await r.select("issue.show", { id: "forge-1" });
+    expect(starts).toHaveLength(1);
+    spawnNow += 1;
+    await r.select("issue.show", { id: "forge-1" });
+    expect(starts).toHaveLength(2);
+    expect(r.net.calls).toHaveLength(1);
+  } finally {
+    r.close();
   }
 });

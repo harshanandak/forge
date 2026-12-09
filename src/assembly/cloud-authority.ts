@@ -25,19 +25,24 @@ import { credentialStore, openCloudFiles } from "./cloud-profile.ts";
 import { checkingAuthority } from "../adapters/store-sqlite/authority-lock.ts";
 import { lazy } from "./lazy.ts";
 import { wireDeviceId } from "./wire-device.ts";
+import {
+  CLOUD_REPLY_CACHED_READS,
+  CLOUD_REPLY_FRESH_MS,
+} from "./cloud-reply-reads.ts";
+import {
+  CLOUD_REPLY_REFRESH_DISABLE_ENV,
+  startCloudReplyRefresher,
+  type CloudReplyRefresherLaunchOptions,
+} from "./cloud-refresher-launch.ts";
+
+export { CLOUD_REPLY_FRESH_MS } from "./cloud-reply-reads.ts";
 
 // Only a routed call to a cloud-bound project reaches the network, so a local call never loads these.
 const loadHttp = lazy(() => import("../adapters/http/index.ts"));
 const loadLeaseClient = lazy(() => import("./cloud-state-client.ts"));
 const loadReplyCache = lazy(() => import("./cloud-replica.ts"));
 
-export const CLOUD_REPLY_FRESH_MS = 2000;
-const CACHED_READS: ReadonlySet<string> = new Set([
-  "issue.show",
-  "issue.list",
-  "issue.ready",
-  "issue.blocked",
-]);
+const CACHED_READS: ReadonlySet<string> = new Set(CLOUD_REPLY_CACHED_READS);
 const INVALIDATING_WRITES: ReadonlySet<string> = new Set([
   "issue.create",
   "issue.comment",
@@ -69,6 +74,7 @@ export interface CloudAuthorityDeps {
   /** Network, clock and private-file seams, the same ones cloud login takes. */
   readonly cloud?:
     Partial<Pick<CloudLoginDeps, "fetch" | "now" | "security">> | undefined;
+  readonly refresher?: false | CloudReplyRefresherLaunchOptions;
 }
 const fail = (code: string, message: string) =>
   new ForgeFailure({ code, message, retry: "never" });
@@ -77,6 +83,14 @@ const notServed = (declared: string) =>
     "INPUT_INVALID",
     `${declared} is not served by the cloud authority of a cloud-bound project yet.`,
   );
+
+function refresherOptions(
+  deps: CloudAuthorityDeps,
+): CloudReplyRefresherLaunchOptions | undefined {
+  if (deps.refresher === false) return undefined;
+  if (deps.refresher !== undefined) return deps.refresher;
+  return deps.cloud?.fetch === undefined ? {} : undefined;
+}
 
 /** Recheck authority for every writable owner, including an already cached owner. */
 export function refuseUnsupportedProjectWrite(
@@ -357,6 +371,26 @@ export async function selectCloud(
     const valid = (value: unknown) =>
       block.validate(operation.declaration.output, value);
     const credentials = credentialStore(openCloudFiles(home, security, {}));
+    const startRefresher = () => {
+      const launch = refresherOptions(deps);
+      if (
+        deps.env[CLOUD_REPLY_REFRESH_DISABLE_ENV] === "1" ||
+        !cacheable ||
+        session === undefined ||
+        home === undefined ||
+        launch === undefined
+      )
+        return;
+      startCloudReplyRefresher({
+        key: { origin, identity, project },
+        home,
+        device,
+        cwd: deps.root,
+        env: deps.env,
+        session,
+        ...launch,
+      });
+    };
     if (cacheable && session !== undefined) {
       const readAt = clockNow();
       const hit = session.hit(
@@ -372,6 +406,7 @@ export async function selectCloud(
           { origin, identity, project },
           clockNow(),
         );
+        startRefresher();
         return {
           ok: true,
           op: request.op,
@@ -413,7 +448,7 @@ export async function selectCloud(
       },
       valid,
     );
-    if (cacheable && session !== undefined)
+    if (cacheable && session !== undefined) {
       session.store(
         declared,
         canonicalJson(request.input),
@@ -422,6 +457,8 @@ export async function selectCloud(
         clockNow(),
         invalidations,
       );
+      startRefresher();
+    }
     return {
       ok: true,
       op: request.op,

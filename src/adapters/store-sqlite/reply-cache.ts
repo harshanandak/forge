@@ -31,6 +31,13 @@ export interface ReplyCacheSecurity {
   file(path: string): void;
 }
 
+export function replyCacheRefresherLockPath(
+  home: string,
+  key: ReplyCacheKey,
+): string {
+  return `${replyCachePath(home, key)}.refresher.lock`;
+}
+
 export function replyCachePath(home: string, key: ReplyCacheKey): string {
   const digest = createHash("sha256")
     .update(`${SCHEMA_VERSION}|${key.origin}|${key.identity}|${key.project}`)
@@ -90,6 +97,10 @@ function openWrapped(db: Binding): ReplyCache {
   );
   const readInvalidations = db.prepare(
     "SELECT value FROM meta WHERE name = 'invalidations'",
+  );
+  const readMetaStatement = db.prepare("SELECT value FROM meta WHERE name = ?");
+  const writeMetaStatement = db.prepare(
+    "INSERT INTO meta (name, value) VALUES (?, ?) ON CONFLICT (name) DO UPDATE SET value = excluded.value",
   );
   const markRead = (op: string, input: string, readAt: number): void => {
     try {
@@ -179,6 +190,17 @@ function openWrapped(db: Binding): ReplyCache {
         throw new Error("Reply cache counter is corrupt");
       return value;
     },
+    readMeta(name) {
+      open();
+      const row = readMetaStatement.get(name) as
+        { value?: unknown } | null | undefined;
+      const value = Number(row?.value);
+      return Number.isFinite(value) ? value : undefined;
+    },
+    writeMeta(name, value) {
+      open();
+      writeMetaStatement.run(name, value);
+    },
     close() {
       if (closed) return;
       closed = true;
@@ -190,6 +212,8 @@ function openWrapped(db: Binding): ReplyCache {
         dropOperation,
         bumpInvalidations,
         readInvalidations,
+        readMetaStatement,
+        writeMetaStatement,
       ])
         statement.finalize?.();
       db.close();

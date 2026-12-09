@@ -1,0 +1,121 @@
+import { fileURLToPath } from "node:url";
+import { createProcessHandoff } from "../adapters/process/handoff.ts";
+import type { ProcessHandoffPort } from "../ports/process-handoff.ts";
+import type { ReplyCacheKey } from "../ports/reply-cache.ts";
+import type { ReplyCacheSession } from "./cloud-replica.ts";
+
+export const CLOUD_REPLY_REFRESH_ENV = "FORGE_CLOUD_REPLY_REFRESH";
+export const CLOUD_REPLY_REFRESH_DISABLE_ENV =
+  "FORGE_CLOUD_REPLY_REFRESH_DISABLE";
+export const CLOUD_REPLY_REFRESH_RESPAWN_MS = 10_000;
+export const CLOUD_REPLY_REFRESH_SPAWN_META =
+  "cloud_reply_refresher_spawned_at";
+
+const recentSpawns = new Map<string, number>();
+
+const INHERITED_ENV = [
+  "PATH",
+  "PATHEXT",
+  "SystemRoot",
+  "WINDIR",
+  "ComSpec",
+  "TEMP",
+  "TMP",
+  "TMPDIR",
+  "HOME",
+  "USERPROFILE",
+  "APPDATA",
+  "LOCALAPPDATA",
+  "NODE_EXTRA_CA_CERTS",
+] as const;
+
+export interface CloudReplyRefresherConfig extends ReplyCacheKey {
+  readonly home: string;
+  readonly device: string;
+}
+
+export interface CloudReplyRefresherLaunchOptions {
+  readonly handoff?: ProcessHandoffPort;
+  readonly executable?: string;
+  readonly entrypoint?: string;
+  readonly now?: () => number;
+}
+
+export interface CloudReplyRefresherStartOptions extends CloudReplyRefresherLaunchOptions {
+  readonly key: ReplyCacheKey;
+  readonly home: string;
+  readonly device: string;
+  readonly cwd: string;
+  readonly env: Readonly<Record<string, string | undefined>>;
+  readonly session: Pick<ReplyCacheSession, "readMeta" | "writeMeta">;
+}
+
+export function cloudReplyRefresherEntrypoint(): string {
+  const extension = import.meta.url.endsWith(".ts") ? "ts" : "js";
+  return fileURLToPath(
+    new URL(`../../bin/cloud-reply-refresher.${extension}`, import.meta.url),
+  );
+}
+
+export function cloudReplyRefresherEnvironment(
+  config: CloudReplyRefresherConfig,
+  source: Readonly<Record<string, string | undefined>>,
+): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const name of INHERITED_ENV) {
+    const value = source[name];
+    if (value !== undefined) env[name] = value;
+  }
+  env[CLOUD_REPLY_REFRESH_ENV] = JSON.stringify({ schema: 1, ...config });
+  return env;
+}
+
+export function startCloudReplyRefresher(
+  options: CloudReplyRefresherStartOptions,
+): boolean {
+  const now = (options.now ?? Date.now)();
+  const memoryKey = [
+    options.home,
+    options.key.origin,
+    options.key.identity,
+    options.key.project,
+  ].join("\0");
+  const recent = recentSpawns.get(memoryKey);
+  if (recent !== undefined && now - recent < CLOUD_REPLY_REFRESH_RESPAWN_MS)
+    return false;
+  const previous = options.session.readMeta(CLOUD_REPLY_REFRESH_SPAWN_META);
+  if (
+    previous !== undefined &&
+    previous > 0 &&
+    now - previous < CLOUD_REPLY_REFRESH_RESPAWN_MS
+  )
+    return false;
+  if (!options.session.writeMeta(CLOUD_REPLY_REFRESH_SPAWN_META, now))
+    return false;
+  recentSpawns.set(memoryKey, now);
+  const executable = {
+    kind: "resolved" as const,
+    path: options.executable ?? process.execPath,
+  };
+  const handoff = options.handoff ?? createProcessHandoff();
+  const config = {
+    ...options.key,
+    home: options.home,
+    device: options.device,
+  };
+  try {
+    void handoff
+      .start(
+        executable,
+        [options.entrypoint ?? cloudReplyRefresherEntrypoint()],
+        {
+          cwd: options.cwd,
+          env: cloudReplyRefresherEnvironment(config, options.env),
+        },
+      )
+      .catch(() => {});
+  } catch {
+    return true;
+  }
+  return true;
+}

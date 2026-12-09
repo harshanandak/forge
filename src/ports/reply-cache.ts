@@ -32,5 +32,7 @@ export interface ReplyCache {
   invalidate(ops: readonly string[]): void;
   clear(): void;
   invalidations(): number;
+  readMeta(name: string): number | undefined;
+  writeMeta(name: string, value: number): void;
   close(): void;
 }

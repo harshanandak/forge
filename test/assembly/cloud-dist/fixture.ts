@@ -358,6 +358,7 @@ export async function cloudRig(
       FORGE_DEVICE_ID: identity?.device ?? "dev-1",
       FORGE_SESSION: identity?.session ?? "cloud-dist-test",
       FORGE_NO_BROWSER: "1",
+      FORGE_CLOUD_REPLY_REFRESH_DISABLE: "1",
       NODE_EXTRA_CA_CERTS: tls.file,
     };
     const stop = () =>
