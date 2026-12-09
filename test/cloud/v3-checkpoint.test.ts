@@ -963,11 +963,27 @@ test(
         expect(await prefix(sibling, 0, 2)).toBe(2);
         projected.push(...pages(sibling));
       });
-      expect(projected.map(({ id }) => id)).toEqual([
-        "directory:0",
-        "snapshot:0",
-        "transcript:0",
-      ]);
+      const ids = projected.map(({ id }) => id);
+      const ordered = (kind: string) =>
+        ids
+          .filter((id) => id.startsWith(`${kind}:`))
+          .sort(
+            (left, right) =>
+              Number(left.split(":")[1]) - Number(right.split(":")[1]),
+          );
+      const directories = ordered("directory");
+      const snapshots = ordered("snapshot");
+      const transcripts = ordered("transcript");
+      expect(directories).toEqual(
+        directories.map((_id, ordinal) => `directory:${ordinal}`),
+      );
+      expect(snapshots).toEqual(
+        snapshots.map((_id, ordinal) => `snapshot:${ordinal}`),
+      );
+      expect(snapshots).toHaveLength(directories.length);
+      expect(Math.log2(directories.length) % 1).toBe(0);
+      expect(transcripts).toEqual(["transcript:0"]);
+      expect(ids).toEqual([...directories, ...snapshots, ...transcripts]);
       for (const { body } of projected)
         expect(Buffer.byteLength(body)).toBeLessThanOrEqual(PAGE_BYTES);
 

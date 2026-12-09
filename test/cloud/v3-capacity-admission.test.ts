@@ -17,6 +17,7 @@ import {
   checkpointV3,
   digestProjection,
   inventory,
+  pack,
   roster,
 } from "../../cloud/src/v3-checkpoint.ts";
 import { commandV3 } from "../../cloud/src/v3-commands.ts";
@@ -163,7 +164,17 @@ const negate = (value: Measure): Measure =>
 const ordinary = add(add(stop, activation), remaining);
 const dbOf = (f: Fixture) => writableStore(f.storage);
 const cold = (f: Fixture) =>
-  recovered(dbOf(f), f.seal(), store.transcriptPagesFrom(f.env));
+  recovered(
+    dbOf(f),
+    f.seal(),
+    store.transcriptPagesFrom(f.env),
+    store.bucketFillBytesFrom(f.env),
+  );
+const fixtureCaps = (f: Fixture): Measure => ({
+  ...cap,
+  transcript: store.transcriptAdmissionBytes(store.transcriptPagesFrom(f.env)),
+  snapshot: store.bucketAdmissionBytes(store.bucketFillBytesFrom(f.env)),
+});
 const exported = (name: string): unknown => Reflect.get(store, name) as unknown;
 const membersOf = (f: Fixture) =>
   [...pagesOf(f)]
@@ -228,20 +239,24 @@ function archived(frame: Body): unknown {
   };
 }
 
-function directory([collection, key, body, revision, updatedAt]: Item) {
+function directory(
+  [collection, key, body, revision, updatedAt]: Item,
+  buckets = 1,
+) {
   const identity = {
     collection,
     key,
     ...(revision === undefined ? {} : { revision }),
     ...(updatedAt === undefined ? {} : { updatedAt }),
   };
+  const ordinal = bucketOrdinal(collection, key, buckets);
   return (
     bytes(
       body === null
         ? { ...identity, deleted: true }
         : {
             ...identity,
-            page: "snapshot:0",
+            page: `snapshot:${ordinal}`,
             offset: 999999,
             length: 999999,
             digest: "sha256:" + "0".repeat(64),
@@ -250,14 +265,26 @@ function directory([collection, key, body, revision, updatedAt]: Item) {
   );
 }
 
-function recount(items: readonly Item[], members: readonly unknown[]): Usage {
+const bucketOrdinal = (collection: string, key: string, buckets: number) =>
+  store.bucketOf(
+    collection as Parameters<typeof store.bucketOf>[0],
+    key,
+    buckets,
+  );
+
+function recount(
+  items: readonly Item[],
+  members: readonly unknown[],
+  buckets = 1,
+): Usage {
   return {
     transcript: bytes(members),
     snapshot: items.reduce(
       (sum, [, , body]) => sum + (body === null ? 0 : Buffer.byteLength(body)),
       0,
     ),
-    directory: 2 + items.reduce((sum, item) => sum + directory(item), 0),
+    directory:
+      2 + items.reduce((sum, item) => sum + directory(item, buckets), 0),
   };
 }
 
@@ -447,6 +474,8 @@ function projection(f: Fixture, image: Image) {
     raw: image.tailBytes,
     rows: image.head - image.root.coveredHead,
     head: image.head,
+    buckets: store.bucketCountOf(image.root),
+    limits: fixtureCaps(f),
   };
 }
 
@@ -457,6 +486,7 @@ function advance(state: Projection, frame: store.Frame): Projection {
   applyFrame(items, frame);
   const archivedRow = archived(row);
   return {
+    ...state,
     items,
     members: [...state.members, archivedRow],
     transcriptUsage:
@@ -475,9 +505,10 @@ function measure({
   transcriptUsage,
   raw,
   rows,
+  buckets,
 }: Projection): Measure {
   return {
-    ...recount([...items.values()], members),
+    ...recount([...items.values()], members, buckets),
     transcript: transcriptUsage,
     raw,
     rows,
@@ -488,7 +519,7 @@ function measure({
 
 function room(state: Projection, time = Date.now()): Measure {
   return add(
-    cap,
+    state.limits,
     negate(add(measure(state), reserve(state.items.values(), time))),
   );
 }
@@ -1889,7 +1920,10 @@ function directoryFill(target: number) {
   let left = target - 2;
   for (let index = 1000; left >= 186; index++) {
     const key = "r" + index;
-    const contribution = directory(["record", key, "0", 1]);
+    const contribution = directory(
+      ["record", key, "0", 1],
+      store.DIRECTORY_PAGES,
+    );
     left -= contribution;
     events.push({ key, revision: 1, value: 0 });
   }
@@ -1900,7 +1934,10 @@ function directoryFill(target: number) {
     left -= width;
   }
   expect(left).toBe(0);
-  return put(...events);
+  const frames = [];
+  for (let index = 0; index < events.length; index += 1500)
+    frames.push(put(...events.slice(index, index + 1500)));
+  return frames;
 }
 
 for (const dimension of ["transcript", "snapshot", "directory"] as const) {
@@ -1909,16 +1946,27 @@ for (const dimension of ["transcript", "snapshot", "directory"] as const) {
     name + " " + dimension + " capacity at cap plus %i",
     async (boundary) => {
       for (const fromCold of [false, true]) {
-        const f = capacityFixture();
+        const f = capacityFixture(
+          dimension === "directory"
+            ? { FORGE_CLOUD_V3_TRANSCRIPT_PAGES: "64" }
+            : undefined,
+        );
         using _db = f.db;
         const warm = await provision(f);
         if (dimension === "transcript") fillTranscript(f, warm, 500);
         if (dimension === "snapshot") cycles(f, warm);
-        if (dimension === "directory")
-          write(f, warm, [
-            directoryFill(cap.directory - ordinary.directory - 187),
-          ]);
-        const image = fromCold ? cold(f) : warm;
+        let base = warm;
+        if (dimension === "directory") {
+          const frames = directoryFill(
+            cap.directory - ordinary.directory - 187,
+          );
+          for (let index = 0; index < frames.length; index += 3) {
+            write(f, base, frames.slice(index, index + 3));
+            base = await drain(f);
+          }
+          expect(store.bucketCountOf(base.root)).toBe(store.DIRECTORY_PAGES);
+        }
+        const image = fromCold ? cold(f) : base;
         const state = projection(f, image);
         const available = room(state)[dimension];
         const candidate =
@@ -2831,30 +2879,18 @@ function portableArtifact(frames: readonly store.Frame[]) {
   const sorted = [...items.values()].sort(([a, k], [b, l]) =>
     a === b ? (k < l ? -1 : 1) : a < b ? -1 : 1,
   );
-  let offset = 0;
-  const snapshot: string[] = [];
-  const directoryPage = sorted.map(
-    ([collection, key, body, revision, updatedAt]) => {
-      const identity = {
-        collection,
-        key,
-        ...(revision === undefined ? {} : { revision }),
-        ...(updatedAt === undefined ? {} : { updatedAt }),
-      };
-      if (body === null) return { ...identity, deleted: true };
-      const length = Buffer.byteLength(body);
-      const entry = {
-        ...identity,
-        page: "snapshot:0",
-        offset,
-        length,
-        digest: digestBytes(body),
-      };
-      offset += length;
-      snapshot.push(body);
-      return entry;
-    },
-  );
+  let buckets = 1;
+  let projectionPages = pack(sorted, buckets);
+  while (
+    [...projectionPages.values()].some(
+      (body) => Buffer.byteLength(body) > store.PAGE_BYTES,
+    )
+  ) {
+    buckets *= 2;
+    if (buckets > store.DIRECTORY_PAGES)
+      throw new Error("Portable fixture cannot pack an item into one page");
+    projectionPages = pack(sorted, buckets);
+  }
   const transcriptPages: string[] = [];
   let currentMembers: unknown[] = [];
   for (const member of members) {
@@ -2869,15 +2905,22 @@ function portableArtifact(frames: readonly store.Frame[]) {
   }
   transcriptPages.push(canonicalJson(currentMembers));
   const head = frames.length;
+  const pages = [
+    ...Array.from({ length: buckets }, (_value, ordinal) => ({
+      id: `directory:${ordinal}`,
+      body: projectionPages.get(`directory:${ordinal}`)!,
+    })),
+    ...Array.from({ length: buckets }, (_value, ordinal) => ({
+      id: `snapshot:${ordinal}`,
+      body: projectionPages.get(`snapshot:${ordinal}`)!,
+    })),
+    ...transcriptPages.map((body, index) => ({
+      id: `transcript:${index}`,
+      body,
+    })),
+  ];
   const backup: Portable = {
-    pages: [
-      { id: "directory:0", body: canonicalJson(directoryPage) },
-      { id: "snapshot:0", body: snapshot.join("") },
-      ...transcriptPages.map((body, index) => ({
-        id: `transcript:${index}`,
-        body,
-      })),
-    ],
+    pages,
     head,
     eventWatermark: frames.reduce((sum, frame) => sum + frame.events.length, 0),
     recordFloor: Math.max(
@@ -2889,7 +2932,14 @@ function portableArtifact(frames: readonly store.Frame[]) {
     publicDigest: digestProjection(sorted),
     source: "capacity-fixture",
   };
-  return { backup, items, sorted, members, usage: recount(sorted, members) };
+  return {
+    backup,
+    items,
+    sorted,
+    members,
+    buckets,
+    usage: recount(sorted, members, buckets),
+  };
 }
 
 type Artifact = ReturnType<typeof portableArtifact>;
@@ -2960,10 +3010,11 @@ function activatedItems(source: readonly Item[], body: string) {
 }
 
 function activatedUsage(artifact: Artifact, body: string) {
-  const logical = recount(activatedItems(artifact.sorted, body), [
-    ...artifact.members,
-    JSON.parse(body),
-  ]);
+  const logical = recount(
+    activatedItems(artifact.sorted, body),
+    [...artifact.members, JSON.parse(body)],
+    artifact.buckets,
+  );
   const transcriptPages = artifact.backup.pages.filter(({ id }) =>
     id.startsWith("transcript:"),
   ).length;
@@ -3045,9 +3096,13 @@ for (const kind of pageKinds) {
   test.each([-1, 0, 1])(
     "X1 " + kind + " activation at cap plus %i",
     async (delta) => {
-      const seed = capacityFixture();
-      const component = capacityFixture();
-      const target = capacityFixture();
+      const activationEnv =
+        kind === "directory"
+          ? { FORGE_CLOUD_V3_TRANSCRIPT_PAGES: "64" }
+          : undefined;
+      const seed = capacityFixture(activationEnv);
+      const component = capacityFixture(activationEnv);
+      const target = capacityFixture(activationEnv);
       using _seed = seed.db;
       using _component = component.db;
       using _target = target.db;
@@ -3064,7 +3119,11 @@ for (const kind of pageKinds) {
           seed,
           portableArtifact([]),
         ).body;
-        const wanted = cap[kind] + delta;
+        const transcriptCap = store.transcriptAdmissionBytes(
+          store.transcriptPagesFrom(component.env),
+        );
+        const wanted =
+          (kind === "transcript" ? transcriptCap : cap[kind]) + delta;
         let artifact: Artifact;
         if (kind === "transcript")
           artifact = transcriptBoundary(seedActivation, delta);
@@ -3075,8 +3134,11 @@ for (const kind of pageKinds) {
             wanted - activatedUsage(base, seedActivation).snapshot;
           artifact = portableArtifact([...claims, record("x".repeat(padding))]);
         } else {
-          const control = directory(["control", "global", "{}", undefined]);
-          artifact = portableArtifact([directoryFill(wanted - control)]);
+          const control = directory(
+            ["control", "global", "{}", undefined],
+            store.DIRECTORY_PAGES,
+          );
+          artifact = portableArtifact(directoryFill(wanted - control));
         }
         for (const { body } of artifact.backup.pages)
           expect(Buffer.byteLength(body)).toBeLessThanOrEqual(store.PAGE_BYTES);
@@ -3086,7 +3148,9 @@ for (const kind of pageKinds) {
         expect(expected[kind]).toBe(wanted);
         for (const other of pageKinds)
           if (other !== kind)
-            expect(expected[other], other).toBeLessThanOrEqual(cap[other]);
+            expect(expected[other], other).toBeLessThanOrEqual(
+              other === "transcript" ? transcriptCap : cap[other],
+            );
 
         const tables = tableNames(target);
         const upload = portableUpload(
@@ -3323,7 +3387,14 @@ for (const pageBacked of [false, true]) {
       if (pageBacked) image = await drain(f);
       expect(image.entries.record.get("r1")).toMatchObject(
         pageBacked
-          ? { page: "snapshot:0", revision: 1 }
+          ? {
+              page: `snapshot:${bucketOrdinal(
+                "record",
+                "r1",
+                store.bucketCountOf(image.root),
+              )}`,
+              revision: 1,
+            }
           : { value: "old", revision: 1 },
       );
       expect(image.entries.record.get("r2")).toEqual({
@@ -3515,20 +3586,14 @@ type MatrixCase = {
 const matrixFixture = (id = "a") =>
   capacityFixture(typedEnv, { id: id.repeat(64) });
 const packedDirectory = (f: Fixture) =>
-  Buffer.byteLength(pagesOf(f).get("directory:0") ?? "[]");
+  [...pagesOf(f)]
+    .filter(([id]) => id.startsWith("directory:"))
+    .reduce((total, [, body]) => total + Buffer.byteLength(body), 0);
 
-function packedOverlayBytes(items: readonly Item[]) {
-  let offset = 0;
-  let size = 2 - Number(items.length > 0);
-  for (const item of items) {
-    size += directory(item);
-    if (item[2] === null) continue;
-    const length = Buffer.byteLength(item[2]);
-    const packedDecimalWidth = String(offset).length + String(length).length;
-    size += packedDecimalWidth - 2 * 6;
-    offset += length;
-  }
-  return size;
+function packedOverlayBytes(items: readonly Item[], buckets = 1) {
+  return [...pack(items, buckets)]
+    .filter(([id]) => id.startsWith("directory:"))
+    .reduce((total, [, body]) => total + Buffer.byteLength(body), 0);
 }
 
 function byteRow(
@@ -3603,14 +3668,23 @@ async function measureFrame(
   const image = await drain(f);
   const members = membersOf(f);
   expect(members).toEqual(expected.members);
-  const usage = recount([...expected.items.values()], members);
+  const usage = recount(
+    [...expected.items.values()],
+    members,
+    store.bucketCountOf(image.root),
+  );
   expect(image.usage).toEqual(usage);
   const packedItems = [...projection(f, image).items.values()];
   const directoryPage = packedDirectory(f);
-  expect(directoryPage, kind).toBe(packedOverlayBytes(packedItems));
-  expect(Buffer.byteLength(pagesOf(f).get("snapshot:0")!), kind).toBe(
-    usage.snapshot,
+  expect(directoryPage, kind).toBe(
+    packedOverlayBytes(packedItems, store.bucketCountOf(image.root)),
   );
+  expect(
+    [...pagesOf(f)]
+      .filter(([id]) => id.startsWith("snapshot:"))
+      .reduce((total, [, body]) => total + Buffer.byteLength(body), 0),
+    kind,
+  ).toBe(usage.snapshot);
   byteMatrix.push(
     byteRow(kind, profile, measure(before), usage, body, members.at(-1), {
       before: priorDirectory,
@@ -3805,7 +3879,11 @@ function assertActivatedProjection(
   );
   expect(frame.sequence).toBe(image.head);
   const slots = activatedItems([...before.items.values()], body);
-  const logical = recount(slots, [...before.members, frame]);
+  const logical = recount(
+    slots,
+    [...before.members, frame],
+    store.bucketCountOf(image.root),
+  );
   const transcriptPages = [...pagesOf(target).keys()].filter((id) =>
     id.startsWith("transcript:"),
   ).length;
@@ -3840,7 +3918,13 @@ function captureActivation(
   const count = info.sourceGuardedLeases;
   for (const [method, directoryPage] of [
     ["stored-pages", packedDirectory(target)],
-    ["overlay-pack", packedOverlayBytes(entries.map(([, item]) => item))],
+    [
+      "overlay-pack",
+      packedOverlayBytes(
+        entries.map(([, item]) => item),
+        store.bucketCountOf(image.root),
+      ),
+    ],
   ] as const)
     byteMatrix.push({
       ...byteRow(

@@ -391,7 +391,7 @@ test(
     expect(
       target.db
         .query<{ count: number }, []>(
-          "SELECT count(*) AS count FROM cloud_v3_restore",
+          "SELECT count(*) AS count FROM sqlite_schema WHERE name='cloud_v3_restore'",
         )
         .get()?.count,
     ).toBe(0);

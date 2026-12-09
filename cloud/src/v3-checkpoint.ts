@@ -164,7 +164,7 @@ function bucketCount(pages: ReadonlyMap<string, string>) {
   return directories.length;
 }
 
-function pack(items: readonly Item[], buckets = 1) {
+export function pack(items: readonly Item[], buckets = 1) {
   const packed = new Map<string, string>();
   for (const [ordinal, group] of grouped(items, buckets).entries()) {
     let offset = 0;

@@ -123,6 +123,7 @@ export const recovered = (
   db: SqlDatabase,
   seal: Seal,
   transcriptPages?: number,
+  bucketFillBytes?: number,
 ) =>
   recoverV3(
     db,
@@ -131,6 +132,7 @@ export const recovered = (
       admit: Project.admitLeaseRequest,
       failure: unavailable,
       transcriptPages,
+      bucketFillBytes,
     }),
   );
 
