@@ -1163,6 +1163,7 @@ test(
       "comment",
       "control",
       "eventWatermark",
+      "evidence",
       "head",
       "lease",
       "link",

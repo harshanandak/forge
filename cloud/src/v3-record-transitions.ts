@@ -7,6 +7,13 @@ import type { Actor } from "../../src/generated/types.ts";
 import * as validators from "../../src/generated/validators.ts";
 import { validateActor } from "../../src/generated/validators.ts";
 import { configured, shownId, shownItem } from "./issue-read.ts";
+import {
+  decodeEvidence,
+  deliveryMatches,
+  evidenceEligible,
+  evidenceReceiptId,
+  type EvidenceReceipt,
+} from "./v3-evidence.ts";
 import { checkedUpdateInput } from "./issue-update.ts";
 import { isNat, trackerValid } from "./v3-authority.ts";
 import type { Frame, V3Image } from "./v3-store.ts";
@@ -214,7 +221,8 @@ type Close = {
   key: string;
   prefix: string;
   revision: number;
-  withoutReceipt: string;
+  withoutReceipt?: string;
+  receipt?: string;
   reason?: string;
 };
 
@@ -224,7 +232,7 @@ export function closeEffect(
   time: number,
   lease: unknown,
 ) {
-  const { key, prefix, revision, withoutReceipt, reason } = event;
+  const { key, prefix, revision, withoutReceipt, receipt, reason } = event;
   const id = `work-${key.slice(1)}`;
   const {
     receipt: _receipt,
@@ -235,7 +243,7 @@ export function closeEffect(
   const value = {
     ...previous,
     status: "closed",
-    withoutReceipt,
+    ...(receipt === undefined ? { withoutReceipt } : { receipt }),
     ...(reason === undefined ? {} : { closeReason: reason }),
   };
   const record = {
@@ -277,6 +285,7 @@ export function verifyRecordFrame(
   changes: { key: string; value: RecordValue }[];
   comments: CommentWrite[];
   links?: LinkWrite[];
+  evidence?: { key: string; value: EvidenceReceipt }[];
   result?: unknown;
 } {
   const changes: { key: string; value: RecordValue }[] = [];
@@ -451,20 +460,25 @@ export function verifyRecordFrame(
     const event = frame.events[0];
     if (!isObject(event)) throw refuse();
     const keys = Object.keys(event).sort().join();
-    if (
-      keys !== "key,prefix,revision,withoutReceipt" &&
-      keys !== "key,prefix,reason,revision,withoutReceipt"
-    )
-      throw refuse();
-    const { key, prefix, revision, withoutReceipt, reason } = event;
+    const plain =
+      keys === "key,prefix,revision,withoutReceipt" ||
+      keys === "key,prefix,reason,revision,withoutReceipt";
+    const receipted =
+      keys === "key,prefix,receipt,revision" ||
+      keys === "key,prefix,reason,receipt,revision";
+    if (!plain && !receipted) throw refuse();
+    if (plain && frame.evidence !== undefined) throw refuse();
+    const { key, prefix, revision, withoutReceipt, receipt, reason } = event;
     if (
       typeof key !== "string" ||
       !recordNumber(key) ||
       typeof prefix !== "string" ||
       !isNat(revision) ||
-      typeof withoutReceipt !== "string" ||
-      [...withoutReceipt].length > 2000 ||
-      !/\S/.test(withoutReceipt) ||
+      (plain &&
+        (typeof withoutReceipt !== "string" ||
+          [...withoutReceipt].length > 2000 ||
+          !/\S/.test(withoutReceipt))) ||
+      (receipted && (typeof receipt !== "string" || receipt.length > 200)) ||
       (reason !== undefined &&
         (typeof reason !== "string" || [...reason].length > 2000))
     )
@@ -480,6 +494,42 @@ export function verifyRecordFrame(
     const id = `work-${key.slice(1)}`;
     const current = "value" in prior ? prior.value : load("record", key);
     if (!isObject(current)) throw refuse();
+    let decoded: EvidenceReceipt | undefined;
+    if (receipted) {
+      if (!isObject(frame.evidence) || typeof receipt !== "string")
+        throw refuse();
+      try {
+        decoded = decodeEvidence(canonicalJson(frame.evidence));
+      } catch {
+        throw refuse();
+      }
+      const binding = decoded.candidate.binding;
+      if (
+        !evidenceEligible(decoded) ||
+        decoded.id !== receipt ||
+        decoded.id !== evidenceReceiptId(prefix, id, frame.outcome.id) ||
+        binding.issueId !== id
+      )
+        throw refuse();
+      const number = key.slice(1);
+      const floorSlot = load("link", `l${number}`);
+      let newest: { key: string; revision: number; value: unknown } | undefined;
+      if (isObject(floorSlot) && isNat(floorSlot.floor))
+        for (let n = floorSlot.floor; n >= 1; n--) {
+          const slot = load("link", `l${number}.${n}`);
+          if (isObject(slot) && slot.relation === "delivers") {
+            newest = { key: `link:${id}:${n}`, revision: 1, value: slot };
+            break;
+          }
+        }
+      if (
+        newest === undefined ||
+        binding.linkKey !== newest.key ||
+        binding.linkRevision !== newest.revision ||
+        !deliveryMatches(newest, decoded.repository, binding.prNumber)
+      )
+        throw refuse();
+    }
     let effect: ReturnType<typeof closeEffect>;
     try {
       effect = closeEffect(
@@ -487,7 +537,8 @@ export function verifyRecordFrame(
           key,
           prefix,
           revision,
-          withoutReceipt,
+          ...(typeof withoutReceipt === "string" ? { withoutReceipt } : {}),
+          ...(typeof receipt === "string" ? { receipt } : {}),
           ...(typeof reason === "string" ? { reason } : {}),
         },
         current,
@@ -504,10 +555,22 @@ export function verifyRecordFrame(
       !trackerValid(effect.result)
     )
       throw refuse();
-    return { floor, changes: effect.changes, comments, result: effect.result };
+    return {
+      floor,
+      changes: effect.changes,
+      comments,
+      ...(decoded === undefined
+        ? {}
+        : { evidence: [{ key: id, value: decoded }] }),
+      result: effect.result,
+    };
   }
   if (frame.operation === "issue.close") {
-    if (frame.changes !== undefined || frame.events.length !== 0)
+    if (
+      frame.changes !== undefined ||
+      frame.events.length !== 0 ||
+      frame.evidence !== undefined
+    )
       throw refuse();
     return { floor, changes, comments, result: undefined };
   }

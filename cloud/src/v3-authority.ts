@@ -9,6 +9,7 @@ import { checkLeaseRecord } from "../../src/core/state/index.ts";
 import type { ForgeError, LeaseRecord } from "../../src/generated/types.ts";
 import * as validators from "../../src/generated/validators.ts";
 import { NAMESPACE, REFUSALS } from "./lease-command.ts";
+import { decodeEvidence, evidenceEligible } from "./v3-evidence.ts";
 
 export const isDigest = (value: unknown): value is string =>
   typeof value === "string" && /^sha256:[0-9a-f]{64}$/.test(value);
@@ -409,14 +410,36 @@ export function linkSlotValid(key: string, value: Record<string, unknown>) {
   );
 }
 
+export function evidenceSlotValid(key: string, value: Record<string, unknown>) {
+  if (!/^work-[1-9]\d*$/.test(key)) return false;
+  try {
+    const decoded = decodeEvidence(canonicalJson(value));
+    return (
+      evidenceEligible(decoded) &&
+      canonicalJson(decoded) === canonicalJson(value) &&
+      decoded.candidate.binding.issueId === key
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function sealedAuthorityValid(
-  collection: "control" | "comment" | "lease" | "link" | "outcome" | "witness",
+  collection:
+    | "control"
+    | "comment"
+    | "evidence"
+    | "lease"
+    | "link"
+    | "outcome"
+    | "witness",
   key: string,
   value: unknown,
 ): boolean {
   if (!isObject(value)) return false;
   if (collection === "control") return controlSlotValid(key, value);
   if (collection === "comment") return commentSlotValid(key, value);
+  if (collection === "evidence") return evidenceSlotValid(key, value);
   if (collection === "link") return linkSlotValid(key, value);
   if (collection === "lease") return value.subject === key && validLease(value);
   const { lease, outcome, time, witness } = value;
@@ -464,9 +487,17 @@ export function authorityFault(
     outcome,
     witness,
     basis,
+    evidence,
   }: Readonly<Record<string, unknown>>,
   replay = false,
 ): string | undefined {
+  if (
+    evidence !== undefined &&
+    (operation !== "issue.close" ||
+      !isObject(outcome) ||
+      outcome.status !== "ok")
+  )
+    return "evidence";
   if (lease !== undefined && !validLease(lease)) return "lease";
   if (
     isObject(lease) &&

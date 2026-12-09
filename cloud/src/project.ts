@@ -174,7 +174,8 @@ import {
   promoteRoute,
 } from "./auth/promote-browser.ts";
 import { archivedCheck, checkpointV3 } from "./v3-checkpoint.ts";
-import { commandV3 } from "./v3-commands.ts";
+import { commandV3, prepareCloseProof } from "./v3-commands.ts";
+import { composeGithub } from "./github-compose.ts";
 import {
   checkpointArmAt,
   guardedCheckpoint,
@@ -2429,19 +2430,38 @@ export class Project {
         const now = Date.now();
         const token = authorizeV3Token(db, seal, parts, now);
         this.#presence.touch(token.device, token.session, now);
-        const image = this.#image(db, seal);
-        const head = image.head;
+        let image = this.#image(db, seal);
+        let head = image.head;
         try {
-          return commandV3(db, seal, image, body, {
+          const host = {
             project: commandProject(request)!,
             device: token.device,
             session: token.session,
-            principal: ["token", token.id, token.device],
+            principal: ["token", token.id, token.device] as ReceiptPrincipal,
             prefix: (this.#env as { FORGE_CLOUD_ID_PREFIX?: string })
               .FORGE_CLOUD_ID_PREFIX!,
             expiresAt: token.expiresAt,
             now,
             approvalConfig: this.#env,
+            evidence: {
+              ...composeGithub(this.#env),
+              signal: new AbortController().signal,
+              verifierVersion: "1",
+            },
+          };
+          const closeProof = await prepareCloseProof(db, image, body, host);
+          let fresh: { now: number; expiresAt: number } | undefined;
+          if (closeProof !== undefined) {
+            const after = Date.now();
+            const token = authorizeV3Token(db, seal, parts, after);
+            fresh = { now: after, expiresAt: token.expiresAt };
+            image = this.#image(db, seal);
+            head = image.head;
+          }
+          return commandV3(db, seal, image, body, {
+            ...host,
+            ...(fresh === undefined ? {} : fresh),
+            ...(closeProof === undefined ? {} : { closeProof }),
           });
         } finally {
           if (image.head !== head) await this.#afterCommit(image, head);

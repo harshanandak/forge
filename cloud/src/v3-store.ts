@@ -95,6 +95,7 @@ const KINDS = ["directory", "snapshot", "transcript"];
 export const COLLECTIONS = [
   "comment",
   "control",
+  "evidence",
   "lease",
   "link",
   "outcome",
@@ -103,7 +104,7 @@ export const COLLECTIONS = [
 ] as const;
 const SYNTHETIC_KEYS = ["changes", "events", "operation", "time"];
 const FRAME_KEYS =
-  "basis,changes,events,format,lease,operation,outcome,sequence,time,witness".split(
+  "basis,changes,events,evidence,format,lease,operation,outcome,sequence,time,witness".split(
     ",",
   );
 const empty = "[]";
@@ -218,6 +219,7 @@ type SlotWrite = [collection: Collection, key: string, slot: Slot | undefined];
 
 interface Values {
   readonly control: LaneControlGlobal | LaneControlIssue;
+  readonly evidence: unknown;
   readonly comment:
     | {
         readonly id: string;
@@ -582,6 +584,7 @@ function recoveryImage(
     entries: {
       control: new Map(),
       comment: new Map(),
+      evidence: new Map(),
       lease: new Map(),
       link: new Map(),
       outcome: new Map(),
@@ -1144,6 +1147,7 @@ function foldRow(
     records.changes,
     records.comments,
     records.links,
+    records.evidence,
   );
   let archived = String(body);
   if (mode === "live") archived = canonicalJson(archive(archived));
@@ -1422,6 +1426,7 @@ function append(
     const pending = new Map<string, Slot>();
     const pendingComments = new Map<string, Slot>();
     const pendingLinks = new Map<string, Slot>();
+    const pendingEvidence = new Map<string, Slot>();
     let floor = image.recordFloor;
     const read = (key: string) =>
       pending.get(key) ?? image.entries.record.get(key);
@@ -1452,7 +1457,9 @@ function append(
             ? pendingComments.get(key)
             : collection === "link"
               ? pendingLinks.get(key)
-              : undefined;
+              : collection === "evidence"
+                ? pendingEvidence.get(key)
+                : undefined;
         return slot !== undefined && "value" in slot
           ? slot.value
           : image.load(collection, key);
@@ -1464,6 +1471,8 @@ function append(
         pendingComments.set(key, { value });
       for (const { key, value } of records.links ?? [])
         pendingLinks.set(key, { value });
+      for (const { key, value } of records.evidence ?? [])
+        pendingEvidence.set(key, { value });
       return {
         body,
         frame,
@@ -1472,6 +1481,7 @@ function append(
           records.changes,
           records.comments,
           records.links,
+          records.evidence,
         ),
       };
     });
@@ -1496,6 +1506,7 @@ export interface Frame {
   readonly basis?: unknown;
   readonly events: readonly unknown[];
   readonly changes?: readonly unknown[];
+  readonly evidence?: unknown;
   readonly lease?: LeaseRecord;
   readonly outcome?: {
     readonly id: string;
@@ -1619,6 +1630,7 @@ function ordinaryWrites(
   changes: ReturnType<typeof verifyRecordFrame>["changes"],
   comments: ReturnType<typeof verifyRecordFrame>["comments"] = [],
   links: NonNullable<ReturnType<typeof verifyRecordFrame>["links"]> = [],
+  evidence: NonNullable<ReturnType<typeof verifyRecordFrame>["evidence"]> = [],
 ) {
   const { time, lease, outcome, witness } = frame;
   const writes: SlotWrite[] = [];
@@ -1637,6 +1649,8 @@ function ordinaryWrites(
   for (const { key, value } of comments)
     writes.push(["comment", key, { value }]);
   for (const { key, value } of links) writes.push(["link", key, { value }]);
+  for (const { key, value } of evidence)
+    writes.push(["evidence", key, { value }]);
   return writes;
 }
 

@@ -2,7 +2,11 @@ import { checkedCloudRefusalReason } from "../../src/blocks/work/cloud-refusal.t
 import { isCloudDeliveryPolicy } from "../../src/blocks/work/cloud-delivery-policy.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import { decideLease } from "../../src/contract/lease.ts";
-import { canonicalJson, digestBytes } from "../../src/core/config/pointer.ts";
+import {
+  canonicalJson,
+  digestBytes,
+  isObject,
+} from "../../src/core/config/pointer.ts";
 import type {
   ForgeError,
   LeaseGrant,
@@ -50,10 +54,22 @@ import {
   CLOSE_REFUSALS,
 } from "./v3-authority.ts";
 import {
+  assertProofCurrent,
+  buildEvidenceReceipt,
+  deliveryMatches,
+  evidenceReceiptId,
+  prepareMergeProof,
+  type EvidencePorts,
+  type MergeProof,
+  type Repository,
+} from "./v3-evidence.ts";
+import type { readMergePolicy } from "./merge-policy.ts";
+import {
   blockedV3Issues,
   commentsV3,
   linksV3,
   listV3Issues,
+  newestDelivery,
   readyV3Issues,
   showV3Issue,
   staleV3Issues,
@@ -93,16 +109,29 @@ type CommandOptions = {
   now: number;
   principal: ReceiptPrincipal;
 };
+export type CloseProof = Readonly<{
+  proof: MergeProof;
+  p1: Awaited<ReturnType<typeof readMergePolicy>>;
+  repository: Repository;
+}>;
+
 type Host = api.CommandHost &
   CommandOptions & {
     approvalConfig?: Readonly<Record<string, unknown>>;
+    evidence?: EvidencePorts &
+      Readonly<{ repository: Repository; verifierVersion?: string }>;
+    closeProof?: CloseProof;
   };
 type Call = Host & {
   db: SqlDatabase;
   image: store.V3Image;
   call: api.PreparedCommand;
+  outcomeId: string;
 };
-type Effect = Pick<store.Frame, "changes" | "events" | "lease" | "witness"> & {
+type Effect = Pick<
+  store.Frame,
+  "changes" | "events" | "evidence" | "lease" | "witness"
+> & {
   result: unknown;
   inbound?: LeaseRecord;
 };
@@ -295,11 +324,50 @@ const commands: Readonly<Record<string, Command>> = {
       if (form === "pr") {
         if ((decided.current as { status?: unknown }).status === "closed")
           throw store.fail("INPUT_CONFLICT", "Issue is already closed");
-        throw new CommandRefusal(
-          store.fail("INPUT_INVALID", CLOSE_DELIVERY_INVALID).error,
-          basis,
-          false,
+        if (
+          typeof call.closeRevision === "number" &&
+          decided.expectRevision !== call.closeRevision
+        )
+          throw store.fail(
+            "REVISION_CONFLICT",
+            "Issue changed after the learned revision",
+          );
+        const prepared = state.closeProof;
+        if (prepared === undefined || state.evidence === undefined)
+          throw new CommandRefusal(
+            store.fail("INPUT_INVALID", CLOSE_DELIVERY_INVALID).error,
+            basis,
+            false,
+          );
+        const id = `work-${decided.key.slice(1)}`;
+        assertProofCurrent(
+          prepared.proof,
+          newestDelivery(image, id),
+          prepared.p1,
+          state.evidence.mergePolicyBinding(),
         );
+        const actor = "actor" in call.context ? call.context.actor : undefined;
+        if (actor === undefined) throw store.fail("INTERNAL", "Invalid issue");
+        const receipt = buildEvidenceReceipt(
+          { ...prepared.proof, repository: prepared.repository },
+          actor.id,
+          state.device,
+          state.evidence.verifierVersion ?? "1",
+          evidenceReceiptId(prefix, id, state.outcomeId),
+        );
+        const effect = closeEffect(
+          {
+            key: decided.key,
+            prefix,
+            revision: decided.expectRevision + 1,
+            receipt: receipt.id,
+            ...(fields.reason === undefined ? {} : { reason: fields.reason }),
+          },
+          decided.current,
+          now,
+          lease,
+        );
+        return { ...effect, evidence: receipt };
       }
       return closeEffect(
         {
@@ -656,7 +724,6 @@ export function commandV3(
   if (carriesToken(requestId))
     throw store.fail("INPUT_INVALID", "requestId must not carry a credential");
   configured(prefix);
-  const state = { ...host, db, image, call };
   const { requestId: id, fingerprint } = prepareReceipt(
     "command",
     principal,
@@ -671,6 +738,7 @@ export function commandV3(
         : {}),
     },
   );
+  const state = { ...host, db, image, call, outcomeId: id };
   const prior = store.readV3Value(db, image, "outcome", id);
   if (prior && now < prior.outcome.retryUntil) {
     const { result, status } = prior.outcome;
@@ -721,4 +789,84 @@ export function commandV3(
   store.publishV3(image);
   if (refusal) throw replyFailure(settled(refusal.error));
   return respond(result);
+}
+
+export async function prepareCloseProof(
+  db: SqlDatabase,
+  image: store.V3Image,
+  text: string,
+  host: Host,
+): Promise<CloseProof | undefined> {
+  const ports = host.evidence;
+  if (ports === undefined) return undefined;
+  let call: api.PreparedCommand;
+  try {
+    call = api.parseCommand(text, host);
+  } catch {
+    return undefined;
+  }
+  if (
+    call.op !== "issue.close" ||
+    call.closeRevision === "replay" ||
+    carriesToken(call.requestId)
+  )
+    return undefined;
+  const input = call.input;
+  if (typeof input !== "object" || input === null || !("pr" in input))
+    return undefined;
+  if (validateCloseInput(input).length > 0 || !(input as { pr?: unknown }).pr)
+    return undefined;
+  const fields = input as { id: string; pr: number };
+  if (!QUALIFIED.test(fields.id)) return undefined;
+  const { requestId: outcomeId } = prepareReceipt(
+    "command",
+    host.principal,
+    call.requestId,
+    {
+      op: call.op,
+      input,
+      context: call.context,
+      device: host.device,
+      ...(typeof call.closeRevision === "number"
+        ? { closeRevision: call.closeRevision }
+        : {}),
+    },
+  );
+  if (store.readV3Value(db, image, "outcome", outcomeId) !== undefined)
+    return undefined;
+  let id: string;
+  try {
+    id = storedId(fields.id, host.prefix, minted(image));
+  } catch {
+    return undefined;
+  }
+  const key = `r${id.slice(5)}`;
+  const current = image.load("record", key);
+  const revision = image.entries.record.get(key)?.revision;
+  if (
+    !isObject(current) ||
+    current.status === "closed" ||
+    revision === undefined ||
+    (typeof call.closeRevision === "number" && revision !== call.closeRevision)
+  )
+    return undefined;
+  try {
+    const held = fence(call.context, id, call.op);
+    const lease = store.readV3Value(db, image, "lease", held.subject);
+    if (!decideLease(lease, { ...held, mode: "held", nowMs: host.now }).ok)
+      return undefined;
+  } catch {
+    return undefined;
+  }
+  const link = newestDelivery(image, id);
+  if (!deliveryMatches(link, ports.repository, fields.pr)) return undefined;
+  const proof = await prepareMergeProof({
+    id,
+    pr: fields.pr,
+    link,
+    repository: ports.repository,
+    ports,
+  });
+  const p1 = await ports.mergePolicy();
+  return { proof, p1, repository: ports.repository };
 }
