@@ -315,6 +315,66 @@ test("a production-selected v3 portal lists and revokes the signed-in owner's de
   });
 });
 
+test("a v3 portal never lists or revokes a device another approver or no approver minted", async () => {
+  const f = guardFixture(env);
+  using _db = f.db;
+  const project = productionProject(f);
+  await provisionV3(project, f);
+  const mint = async (device: string, approver: string | null) =>
+    String(
+      (
+        await issueV3Token(
+          writableStore(f.storage),
+          f.seal(),
+          { device, session: null, agent: null, harness: null, ttlMs: 60_000 },
+          Date.now(),
+          approver,
+        )
+      ).id,
+    );
+  const own = await mint(
+    "owner-laptop",
+    await approverOf({
+      issuer: env.CLERK_ISSUER,
+      subject: env.FORGE_OWNER_SUBJECT,
+    }),
+  );
+  const foreign = await mint(
+    "foreign-laptop",
+    await approverOf({ issuer: env.CLERK_ISSUER, subject: "user_Other2" }),
+  );
+  const unowned = await mint("unowned-laptop", null);
+  const cookie = await signIn(project);
+  const revokedAt = (id: string) =>
+    f.db
+      .query<{ revoked_at: number | null }, [string]>(
+        "SELECT revoked_at FROM cloud_v3_tokens WHERE id=?",
+      )
+      .get(id)?.revoked_at;
+
+  const portal = await getPage(project, "/portal", cookie);
+  expect(portal.status).toBe(200);
+  expect(portal.text).toContain(own);
+  expect(portal.text).not.toContain(foreign);
+  expect(portal.text).not.toContain("foreign-laptop");
+  expect(portal.text).not.toContain(unowned);
+  expect(portal.text).not.toContain("unowned-laptop");
+
+  for (const id of [foreign, unowned]) {
+    const refused = await revokePortal(project, id, cookie);
+    expect(refused.status).toBe(400);
+    expect(refused.text).toContain("Device not revoked");
+    expect(revokedAt(id)).toBeNull();
+  }
+
+  expect((await revokePortal(project, own, cookie)).status).toBe(303);
+  const after = await getPage(project, "/portal", cookie);
+  expect(after.status).toBe(200);
+  expect(after.text).not.toContain(own);
+  expect(revokedAt(foreign)).toBeNull();
+  expect(revokedAt(unowned)).toBeNull();
+});
+
 test("a selected project without a v3 root keeps the portal and invite provision gate", async () => {
   const f = guardFixture(env);
   using _db = f.db;
