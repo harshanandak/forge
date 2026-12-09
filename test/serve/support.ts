@@ -1,5 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
-import type { SqlDatabase, SqlRow, SqlValue } from "../../src/ports/store.ts";
+import type { SqlDatabase, SqlValue } from "../../src/ports/store.ts";
 
 export interface TestDatabase extends SqlDatabase {
   readonly execLog: string[];
@@ -15,10 +15,7 @@ export function makeDatabase(): TestDatabase {
   ): { changes: number; lastInsertRowid: number | bigint } => {
     const statement = raw.prepare(sql);
     try {
-      const result = statement.run(...params) as {
-        changes: number | bigint;
-        lastInsertRowid: number | bigint;
-      };
+      const result = statement.run(...params);
       return {
         changes: Number(result.changes),
         lastInsertRowid: result.lastInsertRowid,
@@ -37,7 +34,7 @@ export function makeDatabase(): TestDatabase {
     get(sql, params = []) {
       const statement = raw.prepare(sql);
       try {
-        return (statement.get(...params) ?? undefined) as SqlRow | undefined;
+        return statement.get(...params) ?? undefined;
       } finally {
         (statement as unknown as { finalize?: () => void }).finalize?.();
       }
@@ -45,7 +42,7 @@ export function makeDatabase(): TestDatabase {
     all(sql, params = []) {
       const statement = raw.prepare(sql);
       try {
-        return statement.all(...params) as SqlRow[];
+        return statement.all(...params);
       } finally {
         (statement as unknown as { finalize?: () => void }).finalize?.();
       }
