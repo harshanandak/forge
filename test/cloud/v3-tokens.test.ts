@@ -2438,7 +2438,7 @@ async function askApproval(
   headers: Record<string, string> = {},
 ): Promise<Answer> {
   const request = new Request(
-    `https://fixture.example/p/${project}/promote/approval`,
+    `https://fixture.example/p/${project}/promotion`,
     {
       method: "POST",
       headers: { ...(t && { authorization: `Bearer ${t.token}` }), ...headers },
@@ -4667,19 +4667,19 @@ browserCase(
 );
 
 browserCase(
-  "CONTROL 17b-i callback is absent after an honest decision POST",
+  "CONTROL 17b-i an unverified callback after an honest decision POST writes nothing",
   async (f, t, _p, ports, client) => {
     const h = await requestedApproval(f, t);
     const context = await browserChoice(client, f, h);
     await beforeBrowserWrite(
       f,
       () => client.fetch(callbackFor(ports, context)),
-      [404, "UNKNOWN_COMMAND"],
+      [401, "AUTH_INVALID"],
     );
     expect(approvalRows(f)).toEqual([h]);
     expect(browserRows(f)).toEqual([context.row]);
     expect(context.row.used_at).toBeNull();
     expect(ports.verifies).toEqual([]);
-    expect(ports.claims).toEqual([]);
+    expect(ports.claims).toHaveLength(1);
   },
 );

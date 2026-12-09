@@ -1,9 +1,13 @@
 import { digestValue } from "../../../src/core/config/pointer.ts";
+import { ForgeFailure } from "../../../src/contract/failure.ts";
 import type { SqlDatabase } from "../../../src/ports/store.ts";
+import { isVerifiedIdentity } from "../../../src/ports/identity.ts";
 import { same, sha256 } from "../tokens.ts";
 import {
   type ApprovalContext,
   chooseV3Approval,
+  decideV3Approval,
+  findBrowserRow,
   invalidBrowser,
   liveApproval,
 } from "../v3-approvals.ts";
@@ -20,8 +24,10 @@ import { fail, readV3Root, type V3Image } from "../v3-store.ts";
 import type { DeviceBrowserOptions } from "./device-browser.ts";
 import type { LoginEnv } from "./project-login.ts";
 
-const PROMOTE_STATE_PREFIX = "forge-promote.";
+export const PROMOTE_STATE_PREFIX = "forge-promote.";
 const PAGE_PATH = "/promote-approval";
+const CALLBACK_PATH = "/callback";
+const UPSTREAM_CLAIM = "promote-upstream:";
 const COOKIE = "__Host-forge_promote";
 const COOKIE_FLAGS = "Path=/; Secure; HttpOnly; SameSite=Lax";
 const bindName = (hash: string) => `${COOKIE}_${hash.slice(0, 24)}`;
@@ -34,6 +40,17 @@ export const isPromoteRoute = (request: Request, url: URL) =>
   (request.method === "POST" &&
     (url.pathname === `${PAGE_PATH}/approve` ||
       url.pathname === `${PAGE_PATH}/deny`));
+
+export const isPromoteCallback = (request: Request): boolean => {
+  const url = new URL(request.url);
+  const states = url.searchParams.getAll("state");
+  return (
+    request.method === "GET" &&
+    url.pathname === CALLBACK_PATH &&
+    states.length === 1 &&
+    states[0]!.startsWith(PROMOTE_STATE_PREFIX)
+  );
+};
 
 const esc = (value: string) =>
   value
@@ -160,6 +177,91 @@ type PromotePorts = ReturnType<typeof promoteConfig>;
 const unavailable = () =>
   fail("UNAVAILABLE", "Promotion approval temporarily unavailable");
 
+const decidedPage = (status: string, again: boolean) =>
+  page(
+    `<h1>Promotion ${esc(status)}</h1><p>${again ? "This approval was already decided: " : "The owner's decision is recorded: "}<code>${esc(status)}</code>.</p><p>You can close this page and return to your terminal.</p>`,
+  );
+
+async function promoteCallback(
+  context: ApprovalContext,
+  env: LoginEnv,
+  ports: PromotePorts,
+  request: Request,
+  url: URL,
+): Promise<Response> {
+  const states = url.searchParams.getAll("state");
+  const state = states.length === 1 ? states[0]! : "";
+  if (!state.startsWith(PROMOTE_STATE_PREFIX)) throw invalidBrowser();
+  const stateHash = await sha256(state);
+  const bound = await sha256(cookieOf(request, bindName(stateHash)) ?? "");
+  const row = findBrowserRow(context.db, context.seal, stateHash);
+  if (row === undefined || !same(row.bindHash, bound)) throw invalidBrowser();
+  let decider:
+    { readonly issuer: string; readonly subject: string } | undefined;
+  if (row.usedAt === null) {
+    const callbackRejection = (error: unknown) => {
+      if (error instanceof ForgeFailure) throw error;
+      return undefined;
+    };
+    const claimed = await ports.redemption
+      .claimOnce(
+        await sha256(`${UPSTREAM_CLAIM}${row.verifier}`),
+        row.expiresAt,
+      )
+      .catch(callbackRejection);
+    if (claimed === undefined) throw unavailable();
+    if (!claimed)
+      throw fail(
+        "AUTH_INVALID",
+        "The promotion approval sign-in was already used",
+      );
+    const proof = await ports.upstream
+      .verify(request, Date.now(), row.verifier)
+      .catch(callbackRejection);
+    if (
+      !proof ||
+      (!proof.ok && proof.reason === "unavailable") ||
+      ("error" in proof &&
+        (proof.error === "unavailable" ||
+          proof.error === "timeout" ||
+          proof.error === "upstream_error"))
+    )
+      throw unavailable();
+    const at = Date.now();
+    if (
+      !proof.ok ||
+      !isVerifiedIdentity(proof.identity) ||
+      proof.identity.audience !== env.CLERK_CLIENT_ID ||
+      !(at < proof.identity.expiresAt) ||
+      at < proof.identity.authenticatedAt
+    )
+      throw fail(
+        "AUTH_INVALID",
+        "The promotion approval sign-in could not be verified",
+      );
+    if (
+      proof.identity.issuer !== env.CLERK_ISSUER ||
+      proof.identity.subject !== env.FORGE_OWNER_SUBJECT
+    )
+      throw fail(
+        "AUTH_FORBIDDEN",
+        "Only the project owner can decide a promotion",
+      );
+    decider = {
+      issuer: proof.identity.issuer,
+      subject: proof.identity.subject,
+    };
+  }
+  const outcome = decideV3Approval(
+    context,
+    stateHash,
+    bound,
+    decider,
+    Date.now(),
+  );
+  return decidedPage(outcome.status, outcome.replayed);
+}
+
 async function choose(
   context: ApprovalContext,
   upstream: PromotePorts["upstream"],
@@ -240,7 +342,10 @@ export async function promoteRoute(
         env.CLERK_CLIENT_ID,
       ]),
   };
-  if (request.method === "GET") return pageForm(request, url);
+  if (request.method === "GET")
+    return isPromoteCallback(request)
+      ? await promoteCallback(context, env, configured, request, url)
+      : pageForm(request, url);
   const { form, cookie } = checkedForm(request, url, await readBody());
   return url.pathname === PAGE_PATH
     ? await preview(context, form, cookie)

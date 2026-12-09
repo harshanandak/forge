@@ -2,7 +2,9 @@ import { digestValue } from "../../src/core/config/pointer.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
 import { storageFailure } from "./storage-failure.ts";
 import { TABLE_PROBE } from "./store.ts";
+import { same } from "./tokens.ts";
 import { isDigest } from "./v3-authority.ts";
+import { authenticV3Token } from "./v3-tokens.ts";
 import {
   type ApprovalFields,
   approvalHashPattern,
@@ -20,7 +22,6 @@ import {
   fail,
   readV3GlobalControl,
   readV3Root,
-  unavailable,
   V3_APPROVALS,
   V3_APPROVAL_BROWSER,
   type V3Image,
@@ -200,25 +201,16 @@ export function requestV3Approval(
 ) {
   return db.transaction(() => {
     const root = readV3Root(db, seal);
-    const current = image();
     const { activationDigest } = root;
     if (activationDigest === undefined)
       throw fail(
         "INPUT_CONFLICT",
         "The restored project is not awaiting promotion",
       );
-    const control = readV3GlobalControl(db, current);
-    if (control.incarnation !== root.incarnation || control.epoch !== 1)
-      throw unavailable();
-    const plan = approvalRetentionPlan(db, seal, now);
-    if (plan.live.length >= MAX_APPROVALS)
-      throw fail("INPUT_CONFLICT", "Too many open promotion requests");
-    purgeExpiredApprovals(db, seal, now);
-    db.exec(CREATE);
     const row: ApprovalFields = {
       id: crypto.randomUUID(),
       project,
-      incarnation: root.incarnation,
+      incarnation: root.incarnation as string,
       restoreEpoch: root.restoreEpoch as string,
       activationDigest,
       operation: OPERATION,
@@ -236,6 +228,16 @@ export function requestV3Approval(
       deciderSubject: null,
       spentAt: null,
     };
+    approvalBinding(
+      { db, seal, project, image, policyIdentity: () => policyIdentity },
+      row,
+      now,
+    );
+    const plan = approvalRetentionPlan(db, seal, now);
+    if (plan.live.length >= MAX_APPROVALS)
+      throw fail("INPUT_CONFLICT", "Too many open promotion requests");
+    purgeExpiredApprovals(db, seal, now);
+    db.exec(CREATE);
     const stored = { ...row, mac: signApproval(seal, row) };
     db.run(
       INSERT,
@@ -301,12 +303,43 @@ function selectedRows(
   return rows.length;
 }
 
+const BINDING_CHANGED = "Lane control or authorization binding changed";
+
+export function approvalBinding(
+  context: ApprovalContext,
+  row: ApprovalFields,
+  now: number,
+): void {
+  const { db, seal, project, image, policyIdentity } = context;
+  const root = readV3Root(db, seal);
+  const control = readV3GlobalControl(db, image());
+  const token = authenticV3Token(db, seal, row.tokenId);
+  if (
+    row.project !== project ||
+    row.incarnation !== root.incarnation ||
+    row.restoreEpoch !== root.restoreEpoch ||
+    row.activationDigest !== root.activationDigest ||
+    control.incarnation !== root.incarnation ||
+    control.epoch !== 1 ||
+    control.stopAll === null ||
+    row.controlEpoch !== 1 ||
+    row.policyIdentity !== policyIdentity() ||
+    token === undefined ||
+    token.revokedAt !== null ||
+    token.expiresAt <= now ||
+    token.device !== row.device ||
+    token.session !== row.session
+  )
+    throw fail("INPUT_CONFLICT", BINDING_CHANGED);
+}
+
 export function liveApproval(
-  { db, seal, project, image, policyIdentity }: ApprovalContext,
+  context: ApprovalContext,
   id: string,
   now: number,
   payloadDigest?: string,
 ): StoredApproval {
+  const { db, seal } = context;
   let row: StoredApproval;
   try {
     if (!selectedRows(db, V3_APPROVALS, "id", id)) throw approvalRequired();
@@ -316,23 +349,12 @@ export function liveApproval(
   }
   if (row.status !== "pending" || now >= row.expiresAt)
     throw approvalRequired();
-  const root = readV3Root(db, seal);
-  const control = readV3GlobalControl(db, image());
+  approvalBinding(context, row, now);
   if (
-    row.project !== project ||
-    row.incarnation !== root.incarnation ||
-    row.restoreEpoch !== root.restoreEpoch ||
-    row.activationDigest !== root.activationDigest ||
-    control.incarnation !== root.incarnation ||
-    control.epoch !== 1 ||
-    row.policyIdentity !== policyIdentity() ||
-    (payloadDigest !== undefined &&
-      payloadDigest !== approvalPayloadDigest(seal, row))
+    payloadDigest !== undefined &&
+    payloadDigest !== approvalPayloadDigest(seal, row)
   )
-    throw fail(
-      "INPUT_CONFLICT",
-      "Lane control or authorization binding changed",
-    );
+    throw fail("INPUT_CONFLICT", BINDING_CHANGED);
   return row;
 }
 
@@ -444,4 +466,92 @@ export function chooseV3Approval(context: ApprovalContext, row: BrowserFields) {
       BROWSER_COLUMNS.map(([field]) => signed[field]),
     );
   });
+}
+
+export function findBrowserRow(
+  db: SqlDatabase,
+  seal: Seal,
+  stateHash: string,
+): StoredBrowser | undefined {
+  if (!db.get(TABLE_PROBE, [V3_APPROVAL_BROWSER])) return undefined;
+  if (db.get(READ_BROWSER, [stateHash]) === undefined) return undefined;
+  return readBrowserRow(db, seal, stateHash);
+}
+
+export interface DecisionOutcome {
+  readonly status: ApprovalFields["status"];
+  readonly replayed: boolean;
+}
+
+export function decideV3Approval(
+  context: ApprovalContext,
+  stateHash: string,
+  bindHash: string,
+  decider: { readonly issuer: string; readonly subject: string } | undefined,
+  now: number,
+): DecisionOutcome {
+  const { db, seal } = context;
+  try {
+    return db.transaction(() => {
+      const row = findBrowserRow(db, seal, stateHash);
+      if (row === undefined || !same(row.bindHash, bindHash))
+        throw invalidBrowser();
+      const approval = readApproval(db, seal, row.approvalId);
+      approvalBinding(context, approval, now);
+      if (row.usedAt !== null)
+        return { status: approval.status, replayed: true };
+      if (now < approval.requestedAt || now >= approval.expiresAt)
+        throw approvalRequired();
+      if (
+        approval.status === "pending" &&
+        approvalPayloadDigest(seal, approval) !== row.payloadDigest
+      )
+        throw invalidBrowser();
+      if (decider === undefined) throw approvalUnavailable();
+      markBrowserRowUsed(db, seal, row, now);
+      const decided: ApprovalFields = {
+        ...approval,
+        status: row.action === "approve" ? "approved" : "denied",
+        decidedAt: now,
+        deciderIssuer: decider.issuer,
+        deciderSubject: decider.subject,
+        spentAt: null,
+      };
+      const { changes } = db.run(
+        `UPDATE ${V3_APPROVALS} SET status=?, decided_at=?, decider_issuer=?, decider_subject=?, spent_at=?, mac=? WHERE id=? AND status='pending' AND mac=?`,
+        [
+          decided.status,
+          now,
+          decider.issuer,
+          decider.subject,
+          null,
+          signApproval(seal, decided),
+          approval.id,
+          approval.mac,
+        ],
+      );
+      if (changes !== 1) {
+        const current = readApproval(db, seal, approval.id);
+        if (current.status === "pending") throw approvalUnavailable();
+        return { status: current.status, replayed: true };
+      }
+      return { status: decided.status, replayed: false };
+    });
+  } catch (error) {
+    throw storageFailure(error, true) ?? approvalUnavailable();
+  }
+}
+
+function markBrowserRowUsed(
+  db: SqlDatabase,
+  seal: Seal,
+  row: StoredBrowser,
+  now: number,
+): void {
+  const used: BrowserFields = { ...row, usedAt: now };
+  const { changes } = db.run(
+    `UPDATE ${V3_APPROVAL_BROWSER} SET used_at=?, mac=? WHERE state_hash=? AND used_at IS NULL AND mac=?`,
+    [now, signBrowserRow(seal, used), row.stateHash, row.mac],
+  );
+  if (changes !== 1) throw approvalUnavailable();
 }

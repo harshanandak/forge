@@ -161,7 +161,11 @@ import {
 
 import { stateMigrations } from "../../src/core/state/migrations.ts";
 import { requestV3Approval } from "./v3-approvals.ts";
-import { isPromoteRoute, promoteRoute } from "./auth/promote-browser.ts";
+import {
+  isPromoteCallback,
+  isPromoteRoute,
+  promoteRoute,
+} from "./auth/promote-browser.ts";
 import { archivedCheck, checkpointV3 } from "./v3-checkpoint.ts";
 import { commandV3 } from "./v3-commands.ts";
 import {
@@ -1318,7 +1322,7 @@ export class Project {
       if (
         this.#selection.selected &&
         request.method === "POST" &&
-        /^\/p\/[^/]+\/promote\/approval$/.test(url.pathname) &&
+        /^\/p\/[^/]+\/promotion$/.test(url.pathname) &&
         this.#hasV3Root()
       )
         return await this.#requestApproval(
@@ -1327,7 +1331,7 @@ export class Project {
         );
       if (
         this.#selection.selected &&
-        isPromoteRoute(request, url) &&
+        (isPromoteRoute(request, url) || isPromoteCallback(request)) &&
         this.#hasV3Root()
       ) {
         const db = writableStore(this.#storage);
