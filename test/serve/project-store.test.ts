@@ -4,7 +4,7 @@ import { ProjectStore } from "../../src/serve/project-store.ts";
 import { Registry } from "../../src/serve/registry.ts";
 import { makeDatabase, makeOpener, type TestDatabase } from "./support.ts";
 
-const setup = (closeDb?: (db: TestDatabase) => void) => {
+const setup = (closeDb?: (db: TestDatabase) => Promise<void> | void) => {
   const registry = new Registry(makeDatabase());
   registry.init();
   registry.register("proj", "/data/proj.sqlite", 1);
