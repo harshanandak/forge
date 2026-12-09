@@ -45,6 +45,35 @@ export const RELEASE_REFUSALS = RENEW_REFUSALS;
 export const trackerValid = (result: unknown) =>
   validators.validateTrackerItem(result).ok;
 
+function linkOutcomeValid(result: unknown): boolean {
+  if (!validators.validateStateRecord(result).ok || !isObject(result))
+    return false;
+  const match =
+    typeof result.key === "string"
+      ? /^link:work-([1-9]\d*):([1-9]\d*)$/.exec(result.key)
+      : null;
+  if (
+    match === null ||
+    result.namespace !== "forge/work" ||
+    result.revision !== 1 ||
+    !isNat(Number(match[1])) ||
+    !isNat(Number(match[2])) ||
+    !isObject(result.value) ||
+    keysOf(result.value) !== "id,relation,url"
+  )
+    return false;
+  const { id, relation, url } = result.value;
+  return (
+    id === `work-${match[1]}` &&
+    typeof relation === "string" &&
+    /^[a-z][a-z0-9-]{0,49}$/.test(relation) &&
+    typeof url === "string" &&
+    url.length > 0 &&
+    url.length <= 2000 &&
+    /^https?:\/\/[^\s/]+(?:\/[^\s]*)?$/.test(url)
+  );
+}
+
 function validLease(lease: unknown): boolean {
   try {
     checkLeaseRecord(lease as LeaseRecord);
@@ -410,19 +439,18 @@ export function sealedAuthorityValid(
       resumeOutcome(outcome, time) !== undefined
     );
   const released = isObject(lease) && lease.releasedAt !== undefined;
+  const operation = released
+    ? "issue.release"
+    : outcome.status === "ok" && linkOutcomeValid(outcome.result)
+      ? "issue.link"
+      : undefined;
   const grant =
     (lease !== undefined && !released) ||
     (typeof outcome.status === "string" &&
       CLAIM_REFUSALS.includes(outcome.status));
   return (
-    outcomeFault(
-      outcome,
-      undefined,
-      false,
-      grant,
-      false,
-      released ? "issue.release" : undefined,
-    ) === undefined &&
+    outcomeFault(outcome, undefined, false, grant, false, operation) ===
+      undefined &&
     (outcome.status === "ok" && (lease !== undefined || !("result" in outcome))
       ? validLease(lease)
       : lease === undefined)
