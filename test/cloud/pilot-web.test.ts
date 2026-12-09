@@ -47,6 +47,8 @@ interface Init {
 
 const errorCode = (reply: Reply) =>
   (JSON.parse(reply.text) as { error: { code: string } }).error.code;
+const outcome = (reply: Reply) =>
+  /<code[^>]*\bclass="result"[^>]*>([^<]+)<\/code>/.exec(reply.text)?.[1];
 
 function fixture() {
   const t = start;
@@ -172,6 +174,65 @@ test("login and invite posts redirect to Clerk with bind cookies", async () => {
     expect(invite.headers.get("set-cookie")).toMatch(
       /^__Host-forge_invite_[0-9a-f]{24}=[A-Za-z0-9_-]{43}; /,
     );
+  } finally {
+    f.close();
+  }
+});
+
+test("login and invite callbacks reach the project through the pilot", async () => {
+  const f = fixture();
+  try {
+    expect((await f.provision()).status).toBe(200);
+    const login = await f.send("/login", { form: {} });
+    const invite = await f.send("/invite", {
+      form: { secret: "A".repeat(43) },
+    });
+    for (const [posted, family] of [
+      [login, "login"],
+      [invite, "invite"],
+    ] as const) {
+      const query = new URLSearchParams({
+        state: `forge-${family}.unknown`,
+        code: "clerk-code",
+      });
+      const wrong = await f.send(`/callback?${query}`, {
+        headers: {
+          Cookie: (posted.headers.get("set-cookie") ?? "").split(";")[0]!,
+        },
+      });
+      expect([wrong.status, outcome(wrong)]).toEqual([400, "wrong_state"]);
+    }
+  } finally {
+    f.close();
+  }
+});
+
+test("OAuth protocol routes and the phone app stay closed on the pilot", async () => {
+  const f = fixture();
+  try {
+    for (const path of [
+      "/authorize",
+      "/oauth/token",
+      "/oauth/revoke",
+      "/register",
+      "/callback",
+      "/.well-known/oauth-protected-resource",
+    ]) {
+      const reply = await f.send(path);
+      expect([path, reply.status, errorCode(reply)]).toEqual([
+        path,
+        503,
+        "AUTH_CONFIG_UNAVAILABLE",
+      ]);
+    }
+    for (const path of ["/app/", "/app/sign-in", "/app/x"]) {
+      const reply = await f.send(path);
+      expect([path, reply.status, errorCode(reply)]).toEqual([
+        path,
+        404,
+        "UNKNOWN_COMMAND",
+      ]);
+    }
   } finally {
     f.close();
   }
