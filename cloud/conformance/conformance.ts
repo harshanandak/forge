@@ -2426,7 +2426,7 @@ if (
           "s3",
           noJourneySelectors,
         );
-        assert.equal(device.session, "s3", JSON.stringify(device));
+        assert.equal(device.session, "s3");
         const caller: Caller = {
           device,
           actor: { kind: "agent", id: "agent-journey-restored" },
