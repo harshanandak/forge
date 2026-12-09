@@ -68,8 +68,8 @@ function linkOutcomeValid(result: unknown): boolean {
     typeof relation === "string" &&
     /^[a-z][a-z0-9-]{0,49}$/.test(relation) &&
     typeof url === "string" &&
-    url.length > 0 &&
-    url.length <= 2000 &&
+    [...url].length > 0 &&
+    [...url].length <= 2000 &&
     /^https?:\/\/[^\s/]+(?:\/[^\s]*)?$/.test(url)
   );
 }
@@ -400,8 +400,8 @@ export function linkSlotValid(key: string, value: Record<string, unknown>) {
     typeof value.relation === "string" &&
     /^[a-z][a-z0-9-]{0,49}$/.test(value.relation) &&
     typeof value.url === "string" &&
-    value.url.length > 0 &&
-    value.url.length <= 2000 &&
+    [...value.url].length > 0 &&
+    [...value.url].length <= 2000 &&
     /^https?:\/\/[^\s/]+(?:\/[^\s]*)?$/.test(value.url) &&
     validators.validateTimestamp(value.updatedAt).ok &&
     (value.updatedBy === undefined ||

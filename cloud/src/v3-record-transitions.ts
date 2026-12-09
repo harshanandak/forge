@@ -391,8 +391,8 @@ export function verifyRecordFrame(
       typeof relation !== "string" ||
       !/^[a-z][a-z0-9-]{0,49}$/.test(relation) ||
       typeof url !== "string" ||
-      url.length === 0 ||
-      url.length > 2000 ||
+      [...url].length === 0 ||
+      [...url].length > 2000 ||
       !/^https?:\/\/[^\s/]+(?:\/[^\s]*)?$/.test(url)
     )
       throw refuse();
