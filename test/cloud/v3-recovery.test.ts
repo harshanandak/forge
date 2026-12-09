@@ -731,6 +731,7 @@ for (const at of ["tail", "directory"] as const) {
           control: {},
           comment: {},
           lease: {},
+          link: {},
           outcome: {},
           witness: {},
           record: {

@@ -290,6 +290,10 @@ test(
         "issue.close with a receipt is not supported in cloud yet",
         "Invalid issue id",
       ),
+      "issue.link": list(
+        "input must be { id, relation, url } with a valid issue id, relation and URL",
+        "Invalid issue id",
+      ),
     });
     expect(JSON.stringify(m.INPUT_REFUSALS)).not.toContain("Unknown issue id");
   },

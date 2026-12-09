@@ -2284,6 +2284,50 @@ if (
       60_000,
     );
     await journey(
+      "journey-v3 3b: a delivers link is written by A and read back by B",
+      async () => {
+        const callerA = a!;
+        const callerB = b!;
+        const created = typedOk<Item>(
+          await journeyCall(callerA, {
+            requestId: "journey-create-link",
+            op: "issue.create",
+            input: { title: "Journey linked" },
+            context: asProject(callerA),
+          }),
+        );
+        const grant = typedOk<Grant>(
+          await journeyCall(
+            callerA,
+            claimOf("journey-claim-link", callerA, created.id),
+          ),
+        );
+        const url = "https://github.com/acme/forge/pull/1";
+        const written = typedOk<{ key: string; value: { relation: string } }>(
+          await journeyCall(callerA, {
+            requestId: "journey-link-1",
+            op: "issue.link",
+            input: { id: created.id, relation: "delivers", url },
+            context: asHolder(callerA, grant.generation),
+          }),
+        );
+        assert.equal(written.key, "link:work-3:1");
+        assert.equal(written.value.relation, "delivers");
+        const read = await journeyRead<{
+          records: readonly {
+            key: string;
+            value: { relation: string; url: string };
+          }[];
+        }>(callerB, "issue.links", { id: created.id });
+        assert.deepEqual(
+          read.records.map((record) => [record.key, record.value]),
+          [[written.key, { id: "work-3", relation: "delivers", url }]],
+        );
+      },
+      60_000,
+    );
+
+    await journey(
       "journey-v3 4: a pr close answers INPUT_INVALID receipt.delivery_mismatch with the CLOSE_DELIVERY_INVALID message",
       async () => {
         const callerA = a!;
