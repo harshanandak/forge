@@ -1405,7 +1405,7 @@ function fillMix(f: Fixture, image: Image, mix: CapacityMix) {
   const start = image.head;
   const last = new Map<string, { frame: Body; number: number }>();
   const refusal = mix === "refusal-only" || mix === "unknown-prefix flood";
-  for (let complete = 0; complete < cap.rows; complete++) {
+  for (let complete = 0; complete <= cap.rows; complete++) {
     const number = complete + 1;
     const steps = mixSteps(f, image, mix, number);
     for (const step of steps) {

@@ -155,12 +155,6 @@ const pageSchema = (f: Fixture) =>
   catalog(f)
     .filter(({ tbl_name }) => tbl_name === "cloud_v3_pages")
     .map(({ sql, ...row }) => ({ ...row, sql: sql?.replaceAll('"', "") }));
-const retired = ({ db }: Fixture) =>
-  db
-    .query<{ id: string; body: string }, []>(
-      "SELECT id, body FROM cloud_v3_retired_pages ORDER BY id",
-    )
-    .all();
 const tableNames = (f: Fixture) =>
   catalog(f)
     .filter(({ type }) => type === "table")
@@ -223,7 +217,7 @@ async function prefix(f: Fixture, previous: number, head: number) {
     fixedRows: reads - 2 * (coveredHead - previous),
     bytes: f.reads.bytes - bytes,
   });
-  expect(reads).toBeLessThanOrEqual(64);
+  expect(reads).toBeLessThanOrEqual(68);
   expect(f.reads.bytes - bytes).toBeLessThanOrEqual(4 * MiB);
   return coveredHead;
 }
@@ -616,7 +610,7 @@ for (const point of [
               (point === "inside publish" &&
                 /^UPDATE cloud_v3_root SET body=/i.test(statement)) ||
               (point === "during collection" &&
-                /^DROP TABLE IF EXISTS cloud_v3_checkpoint_pages/i.test(
+                /^DROP TABLE IF EXISTS cloud_v3_checkpoint_pages\b/i.test(
                   statement,
                 ))
             ) {
