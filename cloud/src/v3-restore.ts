@@ -39,6 +39,7 @@ import {
   readV3Root,
   ROSTER_PAGES,
   TRANSCRIPT_PAGES,
+  transcriptAdmissionBytes,
   recoverPortableTranscript,
   recoverV3,
   rejectOldCommits,
@@ -331,7 +332,7 @@ export function restoreV3Page(
         );
         if (
           !restored &&
-          (usage.transcript > transcriptPages * PAGE_BYTES ||
+          (usage.transcript > transcriptAdmissionBytes(transcriptPages) ||
             usage.snapshot > PAGE_BYTES ||
             usage.directory > PAGE_BYTES)
         )
