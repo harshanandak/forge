@@ -76,7 +76,7 @@ export const PAGE_BYTES = 256 * 1024;
 export const PAGE_SCHEMA =
   "(id TEXT PRIMARY KEY, body TEXT NOT NULL) WITHOUT ROWID";
 export const COMMITS = "cloud_v3_commits";
-const COMMIT_FORMAT = "forge-cloud-commit/3";
+export const COMMIT_FORMAT = "forge-cloud-commit/3";
 const MiB = 1024 * 1024;
 const MANIFEST_BYTES = 128 * 1024;
 const ROSTER_PAGES = 640;

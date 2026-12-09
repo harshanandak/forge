@@ -46,7 +46,7 @@ const approvalTime = (name: string, optional = false) =>
     `(${optional ? `${name} IS NULL OR ` : ""}(typeof(${name})='integer' AND ${name} BETWEEN 0 AND ${LAST_TIME}))`,
   ] as const;
 
-type StoredApproval = ApprovalFields & { mac: string };
+export type StoredApproval = ApprovalFields & { mac: string };
 const SHAPES = {
   id: approvalText("id", 36, 36),
   project: approvalText("project"),
@@ -356,6 +356,60 @@ export function liveApproval(
   )
     throw fail("INPUT_CONFLICT", BINDING_CHANGED);
   return row;
+}
+
+const promotionRequired = () =>
+  fail("APPROVAL_REQUIRED", "An approved promotion is required");
+
+export function findApproval(
+  db: SqlDatabase,
+  seal: Seal,
+  id: string,
+): StoredApproval | undefined {
+  try {
+    if (!selectedRows(db, V3_APPROVALS, "id", id)) return undefined;
+    return readApproval(db, seal, id);
+  } catch (error) {
+    throw storageFailure(error, true) ?? approvalUnavailable();
+  }
+}
+
+export function approvedApproval(
+  context: ApprovalContext,
+  id: string,
+  now: number,
+  activatedAt: number,
+): StoredApproval {
+  const row = findApproval(context.db, context.seal, id);
+  if (row === undefined) throw promotionRequired();
+  const { decidedAt, deciderIssuer, deciderSubject, expiresAt, status } = row;
+  if (
+    status !== "approved" ||
+    decidedAt === null ||
+    deciderIssuer === null ||
+    deciderSubject === null ||
+    decidedAt < activatedAt ||
+    decidedAt > now ||
+    now >= expiresAt ||
+    expiresAt - decidedAt > LIFETIME
+  )
+    throw promotionRequired();
+  approvalBinding(context, row, now);
+  return row;
+}
+
+export function spendApproval(
+  db: SqlDatabase,
+  seal: Seal,
+  row: StoredApproval,
+  now: number,
+): void {
+  const spent: ApprovalFields = { ...row, status: "spent", spentAt: now };
+  const { changes } = db.run(
+    `UPDATE ${V3_APPROVALS} SET status=?, spent_at=?, mac=? WHERE id=? AND status='approved' AND mac=?`,
+    [spent.status, spent.spentAt, signApproval(seal, spent), row.id, row.mac],
+  );
+  if (changes !== 1) throw approvalUnavailable();
 }
 
 function coherentBrowserRow(row: BrowserFields): boolean {
