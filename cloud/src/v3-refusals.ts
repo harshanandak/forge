@@ -26,6 +26,7 @@ import {
   RENEW_REFUSALS,
   UPDATE_REFUSALS,
   COMMENT_REFUSALS,
+  LINK_REFUSALS,
   CLOSE_REFUSALS,
 } from "./v3-authority.ts";
 import type {
@@ -42,6 +43,9 @@ export const RENEW_INVALID =
 export const RELEASE_INVALID = "input must be { id } with a valid issue id";
 export const COMMENT_INVALID =
   "input must be { id, body } with a valid issue id and body";
+export const LINK_INVALID =
+  "input must be { id, relation, url } with a valid issue id, relation and URL";
+export const LINK_URL_INVALID = "Links require an http or https URL";
 export const CLOSE_PLAIN_INVALID =
   "input must be { id, reason?, withoutReceipt? } with a valid issue id";
 export const CLOSE_PR_INVALID = "input must be { id, pr }";
@@ -74,6 +78,7 @@ export const INPUT_REFUSALS = {
   "issue.renew": [RENEW_INVALID, INVALID_ID].map(refused),
   "issue.release": [RELEASE_INVALID, INVALID_ID].map(refused),
   "issue.comment": [COMMENT_INVALID, INVALID_ID].map(refused),
+  "issue.link": [LINK_INVALID, INVALID_ID].map(refused),
   "issue.close": [
     CLOSE_PLAIN_INVALID,
     CLOSE_PR_INVALID,
@@ -96,6 +101,7 @@ export type ClaimBasis = State & { ttlMs: number };
 export type RenewBasis = State & { generation: number; ttlMs: number };
 export type ReleaseBasis = State & { generation: number };
 export type CommentBasis = Omit<State, "holder">;
+export type LinkBasis = Omit<State, "holder"> & { urlValid: boolean };
 export type CloseBasis = Omit<State, "holder"> & {
   form: "plain" | "pr";
 };
@@ -105,6 +111,7 @@ const STATE_KEYS: Record<string, string> = {
   "issue.renew": "generation,holder,id,prefix,stage,ttlMs",
   "issue.release": "generation,holder,id,prefix,stage",
   "issue.comment": "id,prefix,stage",
+  "issue.link": "id,prefix,stage,urlValid",
   "issue.close": "form,id,prefix,stage",
 };
 const bytes = (value: unknown) =>
@@ -145,10 +152,13 @@ export function basisFault(
             ? ttl(ttlMs)
             : operation === "issue.close"
               ? basis.form === "plain" || basis.form === "pr"
-              : true;
+              : operation === "issue.link"
+                ? typeof basis.urlValid === "boolean"
+                : true;
   if (!numbers) return "numbers";
   if (
     operation !== "issue.comment" &&
+    operation !== "issue.link" &&
     operation !== "issue.close" &&
     (!validateLeaseHolder(holder).ok || bytes(holder) > 8192)
   )
@@ -231,6 +241,17 @@ export function commentDecision(image: V3Image, basis: CommentBasis) {
     const id = storedId(given, prefix, minted(image));
     if (image.load("record", `r${id.slice(5)}`) === undefined)
       throw fail("NOT_FOUND", "Issue was not found");
+    return {};
+  });
+}
+
+export function linkDecision(image: V3Image, basis: LinkBasis) {
+  const { id: given, prefix, urlValid } = basis;
+  return decided(LINK_REFUSALS, () => {
+    const id = storedId(given, prefix, minted(image));
+    if (image.load("record", `r${id.slice(5)}`) === undefined)
+      throw fail("NOT_FOUND", `Issue ${given} was not found`);
+    if (!urlValid) throw fail("INPUT_INVALID", LINK_URL_INVALID);
     return {};
   });
 }
@@ -348,6 +369,17 @@ export function refusalOf(
     const listed = INPUT_REFUSALS[operation as keyof typeof INPUT_REFUSALS];
     if (state && operation === "issue.close") {
       const found = closeDecision(image, basis as CloseBasis);
+      const rebuilt =
+        "refusal" in found && found.recorded ? found.refusal : undefined;
+      return rebuilt !== undefined &&
+        validateForgeError(rebuilt).ok &&
+        outcome.status === rebuilt.code &&
+        sameError(outcome, rebuilt)
+        ? rebuilt
+        : undefined;
+    }
+    if (state && operation === "issue.link") {
+      const found = linkDecision(image, basis as LinkBasis);
       const rebuilt =
         "refusal" in found && found.recorded ? found.refusal : undefined;
       return rebuilt !== undefined &&

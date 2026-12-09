@@ -96,6 +96,7 @@ export const COLLECTIONS = [
   "comment",
   "control",
   "lease",
+  "link",
   "outcome",
   "record",
   "witness",
@@ -221,6 +222,15 @@ interface Values {
     | {
         readonly id: string;
         readonly body: string;
+        readonly updatedAt: string;
+        readonly updatedBy?: unknown;
+      }
+    | { readonly floor: number };
+  readonly link:
+    | {
+        readonly id: string;
+        readonly relation: string;
+        readonly url: string;
         readonly updatedAt: string;
         readonly updatedBy?: unknown;
       }
@@ -573,6 +583,7 @@ function recoveryImage(
       control: new Map(),
       comment: new Map(),
       lease: new Map(),
+      link: new Map(),
       outcome: new Map(),
       record: new Map(),
       witness: new Map(),
@@ -1128,7 +1139,12 @@ function foldRow(
   }
   const canonical =
     done === frame ? done : (parse(storedCanonical(done)) as Frame);
-  const writes = ordinaryWrites(canonical, records.changes, records.comments);
+  const writes = ordinaryWrites(
+    canonical,
+    records.changes,
+    records.comments,
+    records.links,
+  );
   let archived = String(body);
   if (mode === "live") archived = canonicalJson(archive(archived));
   else if (mode === "portable" && frame.operation === "fixture.note")
@@ -1405,6 +1421,7 @@ function append(
       );
     const pending = new Map<string, Slot>();
     const pendingComments = new Map<string, Slot>();
+    const pendingLinks = new Map<string, Slot>();
     let floor = image.recordFloor;
     const read = (key: string) =>
       pending.get(key) ?? image.entries.record.get(key);
@@ -1431,7 +1448,11 @@ function append(
       if (frame.operation === "issue.release") verifyReleaseFrame(image, frame);
       const load = (collection: Collection, key: string) => {
         const slot =
-          collection === "comment" ? pendingComments.get(key) : undefined;
+          collection === "comment"
+            ? pendingComments.get(key)
+            : collection === "link"
+              ? pendingLinks.get(key)
+              : undefined;
         return slot !== undefined && "value" in slot
           ? slot.value
           : image.load(collection, key);
@@ -1441,10 +1462,17 @@ function append(
       for (const { key, value } of records.changes) pending.set(key, value);
       for (const { key, value } of records.comments)
         pendingComments.set(key, { value });
+      for (const { key, value } of records.links ?? [])
+        pendingLinks.set(key, { value });
       return {
         body,
         frame,
-        writes: ordinaryWrites(frame, records.changes, records.comments),
+        writes: ordinaryWrites(
+          frame,
+          records.changes,
+          records.comments,
+          records.links,
+        ),
       };
     });
     admitFrames(db, image, prepared);
@@ -1590,6 +1618,7 @@ function ordinaryWrites(
   frame: Frame,
   changes: ReturnType<typeof verifyRecordFrame>["changes"],
   comments: ReturnType<typeof verifyRecordFrame>["comments"] = [],
+  links: NonNullable<ReturnType<typeof verifyRecordFrame>["links"]> = [],
 ) {
   const { time, lease, outcome, witness } = frame;
   const writes: SlotWrite[] = [];
@@ -1607,6 +1636,7 @@ function ordinaryWrites(
   for (const { key, value } of changes) writes.push(["record", key, value]);
   for (const { key, value } of comments)
     writes.push(["comment", key, { value }]);
+  for (const { key, value } of links) writes.push(["link", key, { value }]);
   return writes;
 }
 
@@ -1776,7 +1806,8 @@ function apply(
     if (
       collection === "record" ||
       collection === "lease" ||
-      collection === "comment"
+      collection === "comment" ||
+      collection === "link"
     )
       image.changed.add(key);
     const replaced = collection === "outcome" && image.entries.outcome.has(key);

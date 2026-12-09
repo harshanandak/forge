@@ -21,9 +21,9 @@ export function mergePolicyBinding(env: MergePolicyBindings) {
 }
 
 /** Only Worker configuration supplies expectations; no request data or I/O. */
-export async function readMergePolicy(
+export function readMergePolicyPreimage(
   env: MergePolicyBindings,
-): Promise<PolicyResult> {
+): PolicyResult {
   const unavailable = {
     ok: false,
     code: "UNAVAILABLE",
@@ -60,6 +60,19 @@ export async function readMergePolicy(
       new Set(policy.requiredChecks).size !== policy.requiredChecks.length
     )
       return unavailable;
+    return { ok: true, policy };
+  } catch {
+    return unavailable;
+  }
+}
+
+export async function readMergePolicy(
+  env: MergePolicyBindings,
+): Promise<PolicyResult> {
+  const parsed = readMergePolicyPreimage(env);
+  if (!parsed.ok) return parsed;
+  try {
+    const { digest: _digest, ...value } = parsed.policy;
     const hash = new Uint8Array(
       await crypto.subtle.digest(
         "SHA-256",
@@ -69,14 +82,18 @@ export async function readMergePolicy(
     return {
       ok: true,
       policy: {
-        ...policy,
+        ...parsed.policy,
         digest: Array.from(hash, (byte) =>
           byte.toString(16).padStart(2, "0"),
         ).join(""),
       },
     };
   } catch {
-    return unavailable;
+    return {
+      ok: false,
+      code: "UNAVAILABLE",
+      reason: "Server merge policy is missing or invalid",
+    };
   }
 }
 

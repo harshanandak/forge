@@ -1165,6 +1165,7 @@ test(
       "eventWatermark",
       "head",
       "lease",
+      "link",
       "outcome",
       "record",
       "witness",

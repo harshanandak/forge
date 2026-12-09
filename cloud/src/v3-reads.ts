@@ -3,13 +3,14 @@ import { canonicalJson, isObject } from "../../src/core/config/pointer.ts";
 import type { Actor, TrackerItem } from "../../src/generated/types.ts";
 import * as validators from "../../src/generated/validators.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
-import { MAX_SCAN_BYTES } from "./issue-list.ts";
-import { commentSlotValid } from "./v3-authority.ts";
+import { MAX_SCAN_BYTES, MAX_SCAN_ROWS } from "./issue-list.ts";
+import { commentSlotValid, linkSlotValid } from "./v3-authority.ts";
 import {
   configured,
   fail,
   holdsLease,
   invalid,
+  MAX_SHOW_RESPONSE_BYTES,
   schemas,
   shownItem,
   storedId,
@@ -140,6 +141,97 @@ export function commentsV3(
       Number(String(b.key).split(":").at(-1)),
   );
   return { records };
+}
+
+type LinkSlot = {
+  id: string;
+  relation: string;
+  url: string;
+  updatedAt: string;
+  updatedBy?: Actor;
+};
+
+function linkSlot(key: string, value: unknown): LinkSlot {
+  if (!isObject(value) || !linkSlotValid(key, value)) throw store.unavailable();
+  return value as unknown as LinkSlot;
+}
+
+function linkSlots(image: store.V3Image, id: string) {
+  const number = id.slice(5);
+  const slotPrefix = `l${number}.`;
+  const rows: { n: number; stored: LinkSlot }[] = [];
+  for (const key of image.entries.link.keys()) {
+    if (!key.startsWith(slotPrefix)) continue;
+    const suffix = key.slice(slotPrefix.length);
+    const linkNumber = Number(suffix);
+    if (!/^[1-9]\d*$/.test(suffix) || !Number.isSafeInteger(linkNumber))
+      throw store.unavailable();
+    rows.push({
+      n: linkNumber,
+      stored: linkSlot(key, image.load("link", key)),
+    });
+  }
+  return rows.toSorted((a, b) => a.n - b.n);
+}
+
+export function linksV3(
+  _db: SqlDatabase,
+  image: store.V3Image,
+  input: unknown,
+  _now: number,
+  prefix: string,
+): { records: Record<string, unknown>[] } {
+  configured(prefix);
+  if (schemas().validate(ItemRef.$ref, input).length > 0)
+    throw fail("INPUT_INVALID", "input must be { id } with a valid issue id");
+  const given = (input as { id: string }).id;
+  const id = storedId(given, prefix, minted(image));
+  const number = id.slice(5);
+  if (image.load("record", `r${number}`) === undefined)
+    throw fail("NOT_FOUND", `Issue ${given} was not found`);
+  const slots = linkSlots(image, id);
+  if (slots.length > MAX_SCAN_ROWS)
+    throw fail("UNAVAILABLE", "Issue links are over their read budget");
+  const records: Record<string, unknown>[] = [];
+  for (const { n, stored } of slots) {
+    const record: Record<string, unknown> = {
+      namespace: "forge/work",
+      key: `link:${id}:${n}`,
+      revision: 1,
+      value: { id: stored.id, relation: stored.relation, url: stored.url },
+      updatedAt: stored.updatedAt,
+      ...(stored.updatedBy === undefined
+        ? {}
+        : { updatedBy: stored.updatedBy }),
+    };
+    if (!validators.validateStateRecord(record).ok) throw store.unavailable();
+    records.push(record);
+  }
+  const bytes = records.reduce(
+    (sum, record) =>
+      sum + new TextEncoder().encode(canonicalJson(record)).length,
+    0,
+  );
+  if (bytes > MAX_SHOW_RESPONSE_BYTES)
+    throw fail("UNAVAILABLE", "Issue links are over their read budget");
+  return { records };
+}
+
+export function newestDelivery(
+  image: store.V3Image,
+  issueId: string,
+): { key: string; revision: number; value: unknown } | undefined {
+  const delivered = linkSlots(image, issueId).filter(
+    ({ stored }) => stored.relation === "delivers",
+  );
+  const newest = delivered.at(-1);
+  if (newest === undefined) return undefined;
+  const { id, relation, url } = newest.stored;
+  return {
+    key: `link:${issueId}:${newest.n}`,
+    revision: 1,
+    value: { id, relation, url },
+  };
 }
 
 type Input = {

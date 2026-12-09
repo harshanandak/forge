@@ -4,6 +4,7 @@ import {
   isObject,
 } from "../../src/core/config/pointer.ts";
 import type { Actor } from "../../src/generated/types.ts";
+import * as validators from "../../src/generated/validators.ts";
 import { validateActor } from "../../src/generated/validators.ts";
 import { configured, shownId, shownItem } from "./issue-read.ts";
 import { checkedUpdateInput } from "./issue-update.ts";
@@ -116,6 +117,61 @@ export function commentEffect({
   };
 }
 
+type LinkValue = {
+  readonly id: string;
+  readonly relation: string;
+  readonly url: string;
+  readonly updatedAt: string;
+  readonly updatedBy?: Actor;
+};
+type LinkWrite = {
+  key: string;
+  value: LinkValue | { readonly floor: number };
+};
+
+export function linkEffect({
+  id,
+  relation,
+  url,
+  actor,
+  floor,
+  time,
+  prefix,
+}: {
+  id: string;
+  relation: string;
+  url: string;
+  actor: Actor;
+  floor: number;
+  time: number;
+  prefix: string;
+}): {
+  events: Record<string, unknown>[];
+  writes: LinkWrite[];
+  result: Record<string, unknown>;
+} {
+  const number = Number(id.slice(5));
+  const next = floor + 1;
+  const updatedAt = new Date(time).toJSON();
+  const linkKey = `link:${id}:${next}`;
+  const value = { id, relation, url, updatedAt, updatedBy: actor };
+  return {
+    events: [{ key: linkKey, prefix, relation, url, actor }],
+    writes: [
+      { key: `l${number}.${next}`, value },
+      { key: `l${number}`, value: { floor: next } },
+    ],
+    result: {
+      namespace: "forge/work",
+      key: linkKey,
+      revision: 1,
+      value: { id, relation, url },
+      updatedAt,
+      updatedBy: actor,
+    },
+  };
+}
+
 type Update = {
   key: string;
   prefix: string;
@@ -220,6 +276,7 @@ export function verifyRecordFrame(
   floor: number;
   changes: { key: string; value: RecordValue }[];
   comments: CommentWrite[];
+  links?: LinkWrite[];
   result?: unknown;
 } {
   const changes: { key: string; value: RecordValue }[] = [];
@@ -300,6 +357,93 @@ export function verifyRecordFrame(
     )
       throw refuse();
     return { floor, changes, comments: effect.writes, result: effect.result };
+  }
+
+  if (frame.operation === "issue.link") {
+    if (frame.outcome?.status !== "ok") {
+      if (frame.changes !== undefined || frame.events.length !== 0)
+        throw refuse();
+      return { floor, changes, comments, result: undefined };
+    }
+    if (
+      !frame.outcome ||
+      frame.changes !== undefined ||
+      frame.events.length !== 1
+    )
+      throw refuse();
+    const [written] = frame.events;
+    if (!isObject(written)) throw refuse();
+    if (Object.keys(written).sort().join() !== "actor,key,prefix,relation,url")
+      throw refuse();
+    const { actor, key, prefix, relation, url } = written;
+    const match =
+      typeof key === "string"
+        ? /^link:work-([1-9]\d*):([1-9]\d*)$/.exec(key)
+        : null;
+    if (match === null) throw refuse();
+    const number = Number(match[1]);
+    const next = Number(match[2]);
+    const id = `work-${number}`;
+    if (
+      !isNat(number) ||
+      !isNat(next) ||
+      typeof prefix !== "string" ||
+      typeof relation !== "string" ||
+      !/^[a-z][a-z0-9-]{0,49}$/.test(relation) ||
+      typeof url !== "string" ||
+      [...url].length === 0 ||
+      [...url].length > 2000 ||
+      !/^https?:\/\/[^\s/]+(?:\/[^\s]*)?$/.test(url)
+    )
+      throw refuse();
+    try {
+      configured(prefix);
+    } catch {
+      throw refuse();
+    }
+    const checkedActor = validateActor(actor);
+    if (!checkedActor.ok) throw refuse();
+    const floorKey = `l${number}`;
+    const storedFloor = load("link", floorKey);
+    let linkFloor = 0;
+    if (storedFloor !== undefined) {
+      if (
+        !isObject(storedFloor) ||
+        !isNat(storedFloor.floor) ||
+        keysOfCommentFloor(storedFloor) !== "floor"
+      )
+        throw refuse();
+      linkFloor = storedFloor.floor;
+    }
+    if (
+      next !== linkFloor + 1 ||
+      load("link", `l${number}.${next}`) !== undefined
+    )
+      throw refuse();
+    const issue = load("record", `r${number}`);
+    if (!isObject(issue)) throw refuse();
+    const effect = linkEffect({
+      id,
+      relation,
+      url,
+      actor: checkedActor.value,
+      floor: linkFloor,
+      time: frame.time,
+      prefix,
+    });
+    if (
+      canonicalJson(frame.events) !== canonicalJson(effect.events) ||
+      !resultMatches(frame.outcome, effect.result) ||
+      !validators.validateStateRecord(effect.result).ok
+    )
+      throw refuse();
+    return {
+      floor,
+      changes,
+      comments,
+      links: effect.writes,
+      result: effect.result,
+    };
   }
 
   if (frame.operation === "issue.close" && frame.outcome?.status === "ok") {
