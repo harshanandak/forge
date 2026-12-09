@@ -2311,7 +2311,8 @@ if (
             context: asHolder(callerA, grant.generation),
           }),
         );
-        assert.equal(written.key, "link:work-3:1");
+        const number = created.id.replace(/^.*-/, "");
+        assert.equal(written.key, `link:work-${number}:1`);
         assert.equal(written.value.relation, "delivers");
         const read = await journeyRead<{
           records: readonly {
@@ -2321,7 +2322,7 @@ if (
         }>(callerB, "issue.links", { id: created.id });
         assert.deepEqual(
           read.records.map((record) => [record.key, record.value]),
-          [[written.key, { id: "work-3", relation: "delivers", url }]],
+          [[written.key, { id: `work-${number}`, relation: "delivers", url }]],
         );
       },
       60_000,

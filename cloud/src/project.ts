@@ -1296,6 +1296,7 @@ export class Project {
                     .FORGE_CLOUD_ID_PREFIX!,
                   expiresAt,
                   now,
+                  approvalConfig: this.#env,
                 });
               } finally {
                 if (image.head !== head) await this.#afterCommit(image, head);
@@ -2367,6 +2368,7 @@ export class Project {
               .FORGE_CLOUD_ID_PREFIX!,
             expiresAt: token.expiresAt,
             now,
+            approvalConfig: this.#env,
           });
         } finally {
           if (image.head !== head) await this.#afterCommit(image, head);

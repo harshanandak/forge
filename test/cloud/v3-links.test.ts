@@ -265,9 +265,10 @@ test("issue.link returns the whole v2 record and issue.links reads links numeric
     await sameAnswer(v2, v3, link(`write-${index + 1}`, input));
   const read = await sameAnswer(v2, v3, links("forge-1"));
   const records = resultOf(read).records as {
+    namespace: string;
     key: string;
     revision: number;
-    value: { relation: string; url: string };
+    value: { id: string; relation: string; url: string };
     updatedAt: string;
     updatedBy: unknown;
   }[];

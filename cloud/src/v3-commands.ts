@@ -1,4 +1,5 @@
 import { checkedCloudRefusalReason } from "../../src/blocks/work/cloud-refusal.ts";
+import { isCloudDeliveryPolicy } from "../../src/blocks/work/cloud-delivery-policy.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import { decideLease } from "../../src/contract/lease.ts";
 import { canonicalJson, digestBytes } from "../../src/core/config/pointer.ts";
@@ -14,6 +15,8 @@ import {
   validateLeaseHolder,
 } from "../../src/generated/validators.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
+import LinkInput from "../../src/blocks/work/schemas/link.json" with { type: "json" };
+import { validateWithSchema } from "../../src/contract/schema.ts";
 import { prepareReceipt } from "./command-write.ts";
 import * as api from "./issue-commands.ts";
 import { checked } from "./issue-create.ts";
@@ -33,6 +36,7 @@ import { receiptScope, type ReceiptPrincipal } from "./issue-request-id.ts";
 import { checkedUpdateInput, fence } from "./issue-update.ts";
 import { checkFileDeclarationBudget } from "./issue-write.ts";
 import { NAMESPACE, requestConflict } from "./lease-command.ts";
+import { readMergePolicyPreimage } from "./merge-policy.ts";
 import { carriesToken } from "./tokens.ts";
 import {
   CLAIM_REFUSALS,
@@ -42,11 +46,13 @@ import {
   RENEW_REFUSALS,
   UPDATE_REFUSALS,
   COMMENT_REFUSALS,
+  LINK_REFUSALS,
   CLOSE_REFUSALS,
 } from "./v3-authority.ts";
 import {
   blockedV3Issues,
   commentsV3,
+  linksV3,
   listV3Issues,
   readyV3Issues,
   showV3Issue,
@@ -55,11 +61,14 @@ import {
 import {
   closeEffect,
   commentEffect,
+  linkEffect,
   updateEffect,
 } from "./v3-record-transitions.ts";
 import {
   CLAIM_INVALID,
   COMMENT_INVALID,
+  LINK_INVALID,
+  LINK_URL_INVALID,
   claimDecision,
   closeDecision,
   CLOSE_DELIVERY_INVALID,
@@ -84,7 +93,10 @@ type CommandOptions = {
   now: number;
   principal: ReceiptPrincipal;
 };
-type Host = api.CommandHost & CommandOptions;
+type Host = api.CommandHost &
+  CommandOptions & {
+    approvalConfig?: Readonly<Record<string, unknown>>;
+  };
 type Call = Host & {
   db: SqlDatabase;
   image: store.V3Image;
@@ -157,6 +169,75 @@ const commands: Readonly<Record<string, Command>> = {
         prefix,
       });
       return { events: effect.events, result: effect.result };
+    },
+  },
+  "issue.link": {
+    refusalCodes: LINK_REFUSALS,
+    write(state) {
+      const { image, call, prefix, now } = state;
+      store.countWork(image, "decisions.typed");
+      if (validateWithSchema(LinkInput, call.input).length > 0)
+        throw store.fail("INPUT_INVALID", LINK_INVALID);
+      const {
+        id: given,
+        relation,
+        url,
+      } = call.input as {
+        id: string;
+        relation: string;
+        url: string;
+      };
+      const urlValid = /^https?:\/\/[^\s/]+(?:\/[^\s]*)?$/.test(url);
+      const basis = {
+        stage: "state" as const,
+        id: given,
+        prefix,
+        urlValid,
+      };
+      let id: string;
+      try {
+        id = storedId(given, prefix, minted(image));
+      } catch (error) {
+        if (
+          error instanceof ForgeFailure &&
+          error.error.code === "INPUT_INVALID" &&
+          error.error.message === UNKNOWN_PREFIX
+        )
+          throw new CommandRefusal(error.error, basis);
+        throw error;
+      }
+      const number = id.slice(5);
+      if (image.load("record", `r${number}`) === undefined)
+        throw new CommandRefusal(
+          store.fail("NOT_FOUND", `Issue ${given} was not found`).error,
+          basis,
+        );
+      if (!urlValid)
+        throw new CommandRefusal(
+          store.fail("INPUT_INVALID", LINK_URL_INVALID).error,
+          basis,
+        );
+      updateLease(state, id);
+      const storedFloor = image.load("link", `l${number}`) as
+        { floor?: unknown } | undefined;
+      const floor =
+        typeof storedFloor?.floor === "number" ? storedFloor.floor : 0;
+      const actor = "actor" in call.context ? call.context.actor : undefined;
+      if (actor === undefined) throw store.fail("INPUT_INVALID", LINK_INVALID);
+      const effect = linkEffect({
+        id,
+        relation,
+        url,
+        actor,
+        floor,
+        time: now,
+        prefix,
+      });
+      return { events: effect.events, result: effect.result };
+    },
+    replay(state) {
+      const { id } = state.call.input as { id: string };
+      updateLease(state, `work-${id.replace(/^.*-/, "")}`, true);
     },
   },
   "issue.close": {
@@ -490,6 +571,7 @@ const reads: Readonly<
 > = {
   "issue.show": showV3Issue,
   "issue.comments": commentsV3,
+  "issue.links": linksV3,
   "issue.list": listV3Issues,
   "issue.ready": readyV3Issues,
   "issue.blocked": blockedV3Issues,
@@ -515,8 +597,8 @@ export function commandV3(
   const { op, requestId, input, context } = call;
   const { device, now, expiresAt, prefix, principal } = host;
   const settled = <T>(value: T): T => JSON.parse(canonicalJson(value)) as T;
-  const respond = (value: unknown) => {
-    const result = settled(value);
+  const respond = (value: unknown, ordered = false) => {
+    const result = ordered ? value : settled(value);
     const envelope = { ok: true, op, status: "OK", result, warnings: [] };
     if (
       new TextEncoder().encode(JSON.stringify(envelope)).length >
@@ -526,7 +608,38 @@ export function commandV3(
     return Response.json(envelope);
   };
   const read = Object.hasOwn(reads, op) ? reads[op] : undefined;
-  if (read) return respond(read(db, image, input, now, prefix));
+  if (read) {
+    const value = read(db, image, input, now, prefix);
+    if (op !== "issue.links" || call.includeDeliveryPolicy !== true)
+      return respond(value);
+    const base = settled(value) as Record<string, unknown>;
+    const env = host.approvalConfig ?? {};
+    const policy = readMergePolicyPreimage(env);
+    if (!policy.ok) throw store.fail(policy.code, policy.reason);
+    const repository = env.GITHUB_REPOSITORY;
+    const matched =
+      typeof repository === "string"
+        ? /^([^/]+)\/([^/]+)$/.exec(repository)
+        : null;
+    const deliveryPolicy =
+      matched === null
+        ? null
+        : {
+            repository: `${matched[1]}/${matched[2]}`,
+            repositoryId: policy.policy.repositoryId,
+            baseBranch: policy.policy.baseBranch,
+          };
+    if (
+      deliveryPolicy === null ||
+      policy.policy.project !== host.project ||
+      !isCloudDeliveryPolicy(deliveryPolicy)
+    )
+      throw store.fail(
+        "UNAVAILABLE",
+        "The admitted delivery policy is not available",
+      );
+    return respond({ ...base, deliveryPolicy }, true);
+  }
   const replyFailure = (error: ForgeError) =>
     new ForgeFailure(
       error,
