@@ -1,14 +1,7 @@
 import { ForgeFailure } from "../../../src/contract/failure.ts";
 import { isVerifiedIdentity } from "../../../src/ports/identity.ts";
 import type { SqlDatabase } from "../../../src/ports/store.ts";
-import {
-  approverOf,
-  ownedToken,
-  same,
-  sha256,
-  tokensByApprover,
-  type OwnedDevice,
-} from "../tokens.ts";
+import { approverOf, same, sha256, type OwnedDevice } from "../tokens.ts";
 import { escapeHtml, page } from "../web/shell.ts";
 import type { DeviceBrowserOptions } from "./device-browser.ts";
 import { memberAllowed } from "./directory.ts";
@@ -24,6 +17,15 @@ import {
   type LoginEnv,
   type LoginState,
 } from "./project-login.ts";
+export interface WebLoginDevices {
+  list(
+    approver: string,
+    now: number,
+  ): readonly OwnedDevice[] | Promise<readonly OwnedDevice[]>;
+  owned(id: string, approver: string): boolean | Promise<boolean>;
+  revoke(id: string): unknown;
+}
+
 export const WEB_LOGIN_STATE_PREFIX = "forge-login.";
 const STATE_TTL_MS = 600_000;
 const SESSION_TTL_MS = 28_800_000;
@@ -156,7 +158,7 @@ export async function webLoginRoute(
   request: Request,
   options: DeviceBrowserOptions,
   body: string,
-  revoke: (id: string) => unknown,
+  devices: WebLoginDevices,
 ): Promise<Response> {
   const url = new URL(request.url);
   const gap = inviteConfigGap(env);
@@ -280,15 +282,15 @@ export async function webLoginRoute(
       const id = form.get("id") ?? "";
       if (form.get("confirm") !== "yes" || !TOKEN_ID.test(id))
         return refusal(400, "invalid_request");
-      if (ownedToken(db, id, approver) === undefined)
+      if (!(await devices.owned(id, approver)))
         return deviceRefused(request.method);
-      revoke(id);
+      await devices.revoke(id);
       return redirect(303, "/portal");
     }
     return html(
       request.method,
       200,
-      portalHome(session.subject, tokensByApprover(db, approver, Date.now())),
+      portalHome(session.subject, await devices.list(approver, Date.now())),
     );
   }
   if (url.pathname === "/logout") {

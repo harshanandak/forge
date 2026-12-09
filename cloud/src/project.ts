@@ -144,8 +144,13 @@ import {
   tokenParts,
   bearer,
   wellFormed,
+  ownedToken,
+  tokensByApprover,
+  same,
+  type OwnedDevice,
 } from "./tokens.ts";
 import {
+  authenticV3Token,
   authorizeV3Token,
   issueV3Token,
   revokeV3Token,
@@ -959,6 +964,72 @@ export class Project {
     };
   }
 
+  #v2PortalDevices(db: SqlDatabase): webLogin.WebLoginDevices {
+    return {
+      list: (approver, now) => tokensByApprover(db, approver, now),
+      owned: (id, approver) => ownedToken(db, id, approver) !== undefined,
+      revoke: (id) => this.#revokeOwnedDevice(id),
+    };
+  }
+
+  #v3PortalDevices(db: SqlDatabase, seal: Seal): webLogin.WebLoginDevices {
+    let opened: V3Image | undefined;
+    let openedHead = 0;
+    const image = () => {
+      const loaded = this.#image(db, seal);
+      if (opened === undefined) {
+        opened = loaded;
+        openedHead = loaded.head;
+      }
+      return loaded;
+    };
+    return {
+      list: (approver, now) =>
+        tokenInventoryReadOnly(db, seal)
+          .filter(
+            ({ fields }) =>
+              fields.approver === approver &&
+              fields.revokedAt === null &&
+              fields.expiresAt > now,
+          )
+          .map(({ fields }) => {
+            const naming: [string, string][] = [];
+            for (const [name, value] of [
+              ["session", fields.session],
+              ["agent", fields.agent],
+              ["harness", fields.harness],
+            ] as const)
+              if (typeof value === "string") naming.push([name, value]);
+            return {
+              id: fields.id,
+              device: fields.device,
+              expiresAt: new Date(fields.expiresAt).toISOString(),
+              naming,
+            } satisfies OwnedDevice;
+          }),
+      owned: (id, approver) => {
+        const token = authenticV3Token(db, seal, id);
+        return (
+          token !== undefined &&
+          token.revokedAt === null &&
+          typeof token.approver === "string" &&
+          same(token.approver, approver)
+        );
+      },
+      revoke: async (id) => {
+        try {
+          revokeV3Token(db, seal, id, Date.now(), image, (device, session) =>
+            this.#presence.drop(device, session),
+          );
+          await this.#armV3Retention();
+        } finally {
+          this.#closeSockets("revoked", `token:${id}`);
+          if (opened !== undefined) await this.#afterCommit(opened, openedHead);
+        }
+      },
+    };
+  }
+
   #revokeOwnedDevice(id: string): Record<string, unknown> {
     const { db, owner } = this.#openWrite();
     return db.transaction(() => revokeV2Token(db, owner, id, Date.now()));
@@ -1661,7 +1732,7 @@ export class Project {
         (webLogin.isWebLoginRoute(request) ||
           webLogin.isWebLoginCallback(request))
       ) {
-        const v3 = this.#testV3 && this.#hasV3Root();
+        const v3 = this.#selection.selected && this.#hasV3Root();
         if (!v3 && !(await this.#isProvisioned()))
           throw fail(
             "AUTH_FORBIDDEN",
@@ -1676,14 +1747,16 @@ export class Project {
           request,
           this.#browser,
           request.method === "POST" ? await bounded(request, 2048) : "",
-          (id) => this.#revokeOwnedDevice(id),
+          v3
+            ? this.#v3PortalDevices(db, this.#seal())
+            : this.#v2PortalDevices(db),
         );
       }
       if (
         !hasUnsupportedCallbackState(url) &&
         (isInviteRoute(request) || isInviteCallback(request))
       ) {
-        const v3 = this.#testV3 && this.#hasV3Root();
+        const v3 = this.#selection.selected && this.#hasV3Root();
         if (!v3 && !(await this.#isProvisioned()))
           throw fail(
             "AUTH_FORBIDDEN",
