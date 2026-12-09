@@ -56,7 +56,8 @@ export interface ServeServer {
 
 const bearerOf = (request: IncomingMessage): string | undefined => {
   const header: string | string[] | undefined = request.headers.authorization;
-  const value: string | undefined = Array.isArray(header) ? header[0] : header;
+  const value: string | undefined =
+    typeof header === "string" ? header : header?.[0];
   return value === undefined ? undefined : /^Bearer (\S+)$/i.exec(value)?.[1];
 };
 
