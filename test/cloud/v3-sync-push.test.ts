@@ -603,7 +603,7 @@ async function approveLogin(f: Fixture, userCode: string, subject: string) {
 }
 
 test("sync closes a login-minted token socket when the minter revoke callback runs", async () => {
-  let f: Fixture | undefined;
+  const minted: { fixture?: Fixture } = {};
   let socket: FakeSyncSocket | undefined;
   let memberChecks = 0;
   const directory = {
@@ -614,7 +614,7 @@ test("sync closes a login-minted token socket when the minter revoke callback ru
           return Promise.resolve(Response.json({ ok: false }, { status: 500 }));
         memberChecks++;
         if (memberChecks === 2) {
-          const project = f;
+          const project = minted.fixture;
           const row = project?.db
             .query<{ id: string }, []>("SELECT id FROM cloud_v3_tokens")
             .get();
@@ -632,7 +632,8 @@ test("sync closes a login-minted token socket when the minter revoke callback ru
       },
     }),
   };
-  f = guardFixture({ ...loginEnv, DIRECTORY: directory });
+  const f = guardFixture({ ...loginEnv, DIRECTORY: directory });
+  minted.fixture = f;
   expect((await f.send(probe, {})).status).toBe(200);
   const started = await f.send(
     "loginstart",
