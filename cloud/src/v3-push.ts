@@ -75,7 +75,12 @@ export function closeSync(
 export function readSyncAttachment(
   socket: SyncSocket,
 ): SyncAttachment | undefined {
-  const value: unknown = socket.deserializeAttachment();
+  let value: unknown;
+  try {
+    value = socket.deserializeAttachment();
+  } catch {
+    return undefined;
+  }
   if (!isObject(value)) return undefined;
   const { tokenId, expiresAt, epoch, helloed } = value;
   return typeof tokenId === "string" &&

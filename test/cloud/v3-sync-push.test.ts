@@ -13,7 +13,9 @@ import {
   loginStore,
 } from "../../cloud/src/auth/project-login.ts";
 import { createWorker } from "../../cloud/src/worker.ts";
+import { Project } from "../../cloud/src/project.ts";
 import { writableStore } from "../../cloud/src/store.ts";
+import { leaseV3 } from "../../cloud/src/v3-store.ts";
 import { type ApprovalFields, signApproval } from "../../cloud/src/v3-seal.ts";
 import { issueV3Token } from "../../cloud/src/v3-tokens.ts";
 import { digestBytes } from "../../src/core/config/pointer.ts";
@@ -328,6 +330,30 @@ test("sync closes revoked token sockets on the approver revoke path", async () =
   expect(socket.closes.at(-1)).toMatchObject({ code: 4401 });
 });
 
+test("sync closes a token socket when releasing its leases throws during revoke", async () => {
+  const { f, issued } = await ready();
+  const socket = await acceptedSocket(f, issued);
+  expect(
+    (
+      await f.send(
+        "claim",
+        {
+          requestId: "revoke-claim",
+          subject: "issue:work-1",
+          holder: { actor, session },
+          ttlMs: 60_000,
+        },
+        { authorization: `Bearer ${issued.token}` },
+      )
+    ).status,
+  ).toBe(200);
+  await checkpoint(f);
+  f.db.run("UPDATE cloud_v3_pages SET body = zeroblob(length(body))");
+  const reply = await f.send("revoke", { id: issued.id });
+  expect(reply.status).toBe(503);
+  expect(socket.closes.at(-1)).toMatchObject({ code: 4401 });
+});
+
 test("sync closes an expired token at the next push", async () => {
   const { f, issued } = await ready();
   const socket = await acceptedSocket(f, issued);
@@ -368,7 +394,35 @@ test("sync counts only open sockets toward the 64 socket cap", async () => {
   expect(
     f.socketHub.open().filter((socket) => socket.readyState === 1),
   ).toHaveLength(64);
-  expect((await connect(f, issued.token)).status).toBe(429);
+  const distinctReply = await f.send("devices", {
+    device: "distinct",
+    session: "fixture",
+    ttlMs,
+  });
+  expect(distinctReply.status).toBe(200);
+  const distinct = (distinctReply.body as { value: Issued }).value;
+  expect((await connect(f, distinct.token)).status).toBe(429);
+});
+
+test("sync lets a token reconnect at the cap by replacing its own socket", async () => {
+  const { f, issued } = await ready();
+  const first = await acceptedSocket(f, issued);
+  for (let index = 0; index < 63; index++)
+    f.socketHub.accept(fakeSyncSocket(), [`token:fake-${index}`]);
+  expect(
+    f.socketHub.open().filter((socket) => socket.readyState === 1),
+  ).toHaveLength(64);
+  const second = await acceptedSocket(f, issued);
+  expect(first.closes.at(-1)).toMatchObject({ code: 4409 });
+  expect(second.closes).toEqual([]);
+  const distinctReply = await f.send("devices", {
+    device: "distinct",
+    session: "fixture",
+    ttlMs,
+  });
+  expect(distinctReply.status).toBe(200);
+  const distinct = (distinctReply.body as { value: Issued }).value;
+  expect((await connect(f, distinct.token)).status).toBe(429);
 });
 
 test("sync closes bad oversize repeated and post-hello non-ping frames with 4400", async () => {
@@ -546,6 +600,20 @@ test("sync isolates throwing and corrupt sockets from a later valid socket", asy
   expect(corrupt.closes.at(-1)).toMatchObject({ code: 4400 });
 });
 
+test("sync closes a socket whose attachment read throws and still pushes a later valid socket", async () => {
+  const { f, issued } = await ready();
+  const bad = fakeSyncSocket();
+  bad.deserializeAttachment = () => {
+    throw new Error("attachment failed");
+  };
+  f.socketHub.accept(bad, []);
+  const valid = await acceptedSocket(f, issued);
+  expect((await command(f, issued, create)).status).toBe(200);
+  expect(changed(valid)).toHaveLength(1);
+  expect(changed(valid)[0]?.issues).toEqual(["forge-1"]);
+  expect(bad.closes.at(-1)).toMatchObject({ code: 4400 });
+});
+
 test("sync revoking one token closes only its socket while another token still receives pushes", async () => {
   const { f, issued: first } = await ready();
   const secondReply = await f.send("devices", {
@@ -654,31 +722,138 @@ test("sync closes a login-minted token socket when the minter revoke callback ru
   expect(socket?.closes.at(-1)).toMatchObject({ code: 4401 });
 });
 
+test("sync pushes a lease release when the minter revoke callback runs", async () => {
+  let memberChecks = 0;
+  const directory = {
+    idFromName: (name: string) => name,
+    get: () => ({
+      fetch: (request: Request) => {
+        if (new URL(request.url).pathname !== "/member")
+          return Promise.resolve(Response.json({ ok: false }, { status: 500 }));
+        memberChecks++;
+        return Promise.resolve(
+          Response.json({
+            ok: true,
+            value: { active: memberChecks === 1 },
+          }),
+        );
+      },
+    }),
+  };
+  const f = guardFixture({ ...loginEnv, DIRECTORY: directory });
+  expect((await f.send(probe, {})).status).toBe(200);
+  const observerReply = await f.send("devices", {
+    device: "tablet",
+    session: "fixture",
+    ttlMs,
+  });
+  expect(observerReply.status).toBe(200);
+  const observer = (observerReply.body as { value: Issued }).value;
+  const image = recovered(writableStore(f.storage), f.seal());
+  const seeded = Project.admitLeaseRequest(
+    "claim",
+    JSON.stringify({
+      requestId: "seed-claim",
+      subject: "issue:work-1",
+      holder: { actor, session: { id: "run-1" } },
+      ttlMs: 60_000,
+    }),
+    "laptop",
+    "run-1",
+    ["token", "seed", "laptop"] as const,
+    time + ttlMs,
+    time,
+  );
+  leaseV3(
+    writableStore(f.storage),
+    f.seal(),
+    image,
+    seeded,
+    time + ttlMs,
+    time,
+  );
+  f.restart(true);
+  const socket = await acceptedSocket(f, observer);
+  const started = await f.send(
+    "loginstart",
+    { device: "laptop", session: "run-1" },
+    { "CF-Connecting-IP": "203.0.113.1" },
+  );
+  expect(started.status).toBe(200);
+  const challenge = started.body as { device_code: string; user_code: string };
+  expect((await approveLogin(f, challenge.user_code, memberSubject)).ok).toBe(
+    true,
+  );
+  const polled = await f.send("loginpoll", {
+    device_code: challenge.device_code,
+  });
+  expect(polled.status).toBe(500);
+  expect(changed(socket)).toHaveLength(1);
+  expect(changed(socket)[0]?.issues).toEqual(["forge-1"]);
+});
+
 test("sync pushes the issue id for raw lease claim renew and release commits", async () => {
   const { f, issued } = await ready();
   const socket = await acceptedSocket(f, issued);
   const holder = { actor, session };
   const auth = { authorization: `Bearer ${issued.token}` };
   const subject = "issue:work-1";
-  const calls: [string, object][] = [
-    ["claim", { requestId: "raw-claim", subject, holder, ttlMs: 60_000 }],
-    [
-      "renew",
-      {
-        requestId: "raw-renew",
-        subject,
-        holder,
-        generation: 1,
-        ttlMs: 60_000,
-      },
-    ],
-    ["release", { requestId: "raw-release", subject, holder, generation: 1 }],
-  ];
-  for (const [index, [route, body]] of calls.entries()) {
-    expect((await f.send(route, body, auth)).status).toBe(200);
-    expect(changed(socket)).toHaveLength(index + 1);
-    expect(changed(socket).at(-1)?.issues).toEqual(["forge-1"]);
-  }
+  expect(
+    (
+      await f.send(
+        "claim",
+        { requestId: "raw-claim", subject, holder, ttlMs: 60_000 },
+        auth,
+      )
+    ).status,
+  ).toBe(200);
+  expect(changed(socket)).toHaveLength(1);
+  expect(changed(socket).at(-1)?.issues).toEqual(["forge-1"]);
+  expect(
+    (
+      await f.send(
+        "renew",
+        {
+          requestId: "raw-renew-early",
+          subject,
+          holder,
+          generation: 1,
+          ttlMs: 60_000,
+        },
+        auth,
+      )
+    ).status,
+  ).toBe(200);
+  expect(changed(socket)).toHaveLength(1);
+  setSystemTime(time + 40_000);
+  expect(
+    (
+      await f.send(
+        "renew",
+        {
+          requestId: "raw-renew",
+          subject,
+          holder,
+          generation: 1,
+          ttlMs: 60_000,
+        },
+        auth,
+      )
+    ).status,
+  ).toBe(200);
+  expect(changed(socket)).toHaveLength(2);
+  expect(changed(socket).at(-1)?.issues).toEqual(["forge-1"]);
+  expect(
+    (
+      await f.send(
+        "release",
+        { requestId: "raw-release", subject, holder, generation: 1 },
+        auth,
+      )
+    ).status,
+  ).toBe(200);
+  expect(changed(socket)).toHaveLength(3);
+  expect(changed(socket).at(-1)?.issues).toEqual(["forge-1"]);
 });
 
 async function checkpoint(f: Fixture) {

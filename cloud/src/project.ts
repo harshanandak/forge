@@ -928,17 +928,32 @@ export class Project {
         device: String(token.device),
         expiresAt: String(token.expiresAt),
         revoke: () => {
-          revokeV3Token(
-            db,
-            seal,
-            String(token.id),
-            Date.now(),
-            () => this.#image(db, seal),
-            (goneDevice, goneSession) =>
-              this.#presence.drop(goneDevice, goneSession),
-          );
-          this.#closeSockets("revoked", `token:${String(token.id)}`);
-          void this.#armV3Retention();
+          let opened: V3Image | undefined;
+          let openedHead = 0;
+          const image = () => {
+            const loaded = this.#image(db, seal);
+            if (opened === undefined) {
+              opened = loaded;
+              openedHead = loaded.head;
+            }
+            return loaded;
+          };
+          try {
+            revokeV3Token(
+              db,
+              seal,
+              String(token.id),
+              Date.now(),
+              image,
+              (goneDevice, goneSession) =>
+                this.#presence.drop(goneDevice, goneSession),
+            );
+            void this.#armV3Retention();
+          } finally {
+            this.#closeSockets("revoked", `token:${String(token.id)}`);
+            if (opened !== undefined)
+              void this.#afterCommit(opened, openedHead);
+          }
         },
       };
     };
@@ -1036,9 +1051,13 @@ export class Project {
     const seal = this.#seal();
     const db = writableStore(this.#storage);
     const token = authorizeV3Token(db, seal, parts, Date.now());
-    const open = this.#sockets
-      .open()
+    const tag = `token:${token.id}`;
+    const own = this.#sockets
+      .open(tag)
       .filter((socket) => socket.readyState === 1).length;
+    const open =
+      this.#sockets.open().filter((socket) => socket.readyState === 1).length -
+      own;
     if (open >= SYNC_SOCKET_CAP)
       return Response.json(
         {
@@ -1051,18 +1070,18 @@ export class Project {
         },
         { status: 429 },
       );
-    const tag = `token:${token.id}`;
     for (const socket of this.#sockets.open(tag)) closeSync(socket, "replaced");
     const [client, server] = this.#socketPair();
     const image = this.#image(db, seal);
-    this.#sockets.autoResponse("ping", "pong");
-    this.#sockets.accept(server, [tag]);
-    server.serializeAttachment({
+    const attachment = {
       tokenId: token.id,
       expiresAt: token.expiresAt,
       epoch: syncEpoch(image.root),
       helloed: false,
-    });
+    };
+    this.#sockets.autoResponse("ping", "pong");
+    this.#sockets.accept(server, [tag]);
+    server.serializeAttachment(attachment);
     return this.#socketResponse(client);
   }
 
@@ -1485,8 +1504,12 @@ export class Project {
               "INPUT_INVALID",
               "approver must be 64 lowercase hex characters",
             );
+          let value:
+            | { revoked: string[] }
+            | ReturnType<typeof revokeV3Token>
+            | undefined;
           try {
-            const value =
+            value =
               typeof presented === "string"
                 ? {
                     revoked: revokeV3TokensByApprover(
@@ -1506,13 +1529,24 @@ export class Project {
                     image,
                     gone,
                   );
-            if (typeof presented === "string")
-              for (const id of "revoked" in value ? value.revoked : [])
-                this.#closeSockets("revoked", `token:${id}`);
-            else this.#closeSockets("revoked", `token:${text(input, "id")}`);
             await this.#armV3Retention();
             return Response.json({ ok: true, value });
           } finally {
+            if (typeof presented === "string") {
+              const ids =
+                value !== undefined && "revoked" in value
+                  ? value.revoked
+                  : tokenInventoryReadOnly(db, seal)
+                      .filter(
+                        ({ fields }) =>
+                          fields.approver === presented &&
+                          fields.revokedAt !== null,
+                      )
+                      .map(({ fields }) => fields.id);
+              for (const id of ids)
+                this.#closeSockets("revoked", `token:${id}`);
+            } else if (typeof input.id === "string")
+              this.#closeSockets("revoked", `token:${input.id}`);
             if (opened !== undefined)
               await this.#afterCommit(opened, openedHead);
           }
