@@ -93,7 +93,7 @@ const capacityFixture = (
   setup?: Parameters<typeof guardFixture>[1],
 ) => guardFixture({ ...capacityEnv, ...(env as object | undefined) }, setup);
 const cap = {
-  transcript: TEST_TRANSCRIPT_PAGES * store.PAGE_BYTES,
+  transcript: store.transcriptAdmissionBytes(TEST_TRANSCRIPT_PAGES),
   snapshot: 262_144,
   directory: 262_144,
   rows: 1024,
@@ -1935,6 +1935,42 @@ for (const dimension of ["transcript", "snapshot", "directory"] as const) {
     timeout,
   );
 }
+
+test(
+  "B6 fragmented transcript admission stops inside the page budget and checkpointing continues",
+  async () => {
+    const f = capacityFixture({ FORGE_CLOUD_V3_TRANSCRIPT_PAGES: "5" });
+    using _db = f.db;
+    const image = await provision(f);
+    useLease(f, image, "claim", "work-large", "claim-large");
+    let current = await drain(f);
+    const body = "x".repeat(64 * 1024);
+    const first = encoded(record(body, "r1", 1), current.head + 1);
+    expect(bytes(first)).toBeGreaterThan(store.PAGE_BYTES / 2);
+    let accepted = 0;
+    let refusal: ForgeError | undefined;
+    for (let revision = 1; revision <= 8; revision++) {
+      const frame = record(body, "r1", revision);
+      const error = caught(() => write(f, current, [frame]));
+      if (error) {
+        refusal = error;
+        break;
+      }
+      accepted++;
+      current = await drain(f);
+    }
+    expect(refusal).toEqual(historyFull);
+    expect(accepted).toBe(3);
+    const transcriptCount = [...pagesOf(f).keys()].filter((id) =>
+      id.startsWith("transcript:"),
+    ).length;
+    expect(transcriptCount).toBeLessThanOrEqual(5);
+    expect((await checkpoint(f)).status).toBe(200);
+    expect(rowsOf(f)).toEqual([]);
+    assertUsage(f, current);
+  },
+  timeout,
+);
 
 const viewImage = (f: Fixture) => store.viewV3(cold(f));
 

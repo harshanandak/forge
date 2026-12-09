@@ -24,6 +24,7 @@ import {
   PAGE_BYTES,
   publishV3,
   type V3Image,
+  transcriptAdmissionBytes,
   viewV3,
 } from "../../cloud/src/v3-store.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
@@ -368,7 +369,7 @@ function checkUsage(f: Fixture, image: V3Image, label: string) {
 function eligible(image: V3Image) {
   expect(image.entries.lease.size).toBe(0);
   expect(image.usage.transcript).toBeLessThanOrEqual(
-    image.transcriptPages * 262_144 - 13_313,
+    transcriptAdmissionBytes(image.transcriptPages) - 13_313,
   );
   expect(image.usage.snapshot).toBeLessThanOrEqual(262_144 - 10_928);
   expect(image.usage.directory).toBeLessThanOrEqual(262_144 - 1711);
@@ -905,7 +906,7 @@ function basisFrame(requestId: string): Frame {
 }
 
 function fillTranscript(f: Fixture, image: V3Image) {
-  const target = image.transcriptPages * PAGE_BYTES - 13_313;
+  const target = transcriptAdmissionBytes(image.transcriptPages) - 13_313;
   const fill = target - image.usage.transcript;
   expect(fill).toBeGreaterThanOrEqual(0);
   if (fill === 0) {

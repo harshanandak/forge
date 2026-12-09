@@ -201,7 +201,7 @@ export function authenticateManifest(
   const format =
     snapshot.format === "forge-cloud-portable/4"
       ? rows.length === 3
-      : snapshot.format === "forge-cloud-portable/5";
+      : snapshot.format === "forge-cloud-portable/5" && transcripts.length > 0;
   if (
     !format ||
     members.length > ROSTER_PAGES ||

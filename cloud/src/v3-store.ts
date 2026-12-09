@@ -84,6 +84,12 @@ const MANIFEST_BYTES = 128 * 1024;
 export const ROSTER_PAGES = 640;
 export const TRANSCRIPT_PAGES = ROSTER_PAGES - 2;
 
+export function transcriptAdmissionBytes(
+  transcriptPages = TRANSCRIPT_PAGES,
+): number {
+  return Math.max(1, Math.floor(transcriptPages / 2)) * PAGE_BYTES;
+}
+
 export function transcriptPagesFrom(env: unknown): number {
   const value = (env ?? {}) as Record<string, unknown>;
   const raw = value.FORGE_CLOUD_V3_TRANSCRIPT_PAGES;
@@ -1756,7 +1762,7 @@ const budget = (
 ): Measure => ({ transcript, snapshot, directory, rows, raw, leases: 0 });
 const limits = {
   ...budget(
-    TRANSCRIPT_PAGES * PAGE_BYTES,
+    transcriptAdmissionBytes(),
     PAGE_BYTES,
     PAGE_BYTES,
     TAIL_ROWS,
@@ -1836,12 +1842,11 @@ export function admits(
   reserveAfter: Measure,
   transcriptPages = TRANSCRIPT_PAGES,
 ): boolean {
+  const transcriptLimit = transcriptAdmissionBytes(transcriptPages);
   return dimensions.every((key) => {
     const total = after[key] + reserveAfter[key];
-    const limit =
-      key === "transcript" ? transcriptPages * PAGE_BYTES : limits[key];
-    const hardLimit =
-      key === "transcript" ? transcriptPages * PAGE_BYTES : hard[key];
+    const limit = key === "transcript" ? transcriptLimit : limits[key];
+    const hardLimit = key === "transcript" ? transcriptLimit : hard[key];
     return (
       total <= limit ||
       (after[key] <= hardLimit && total <= before[key] + reserveBefore[key])

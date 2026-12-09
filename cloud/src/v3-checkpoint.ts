@@ -184,6 +184,7 @@ export function roster(
   items: readonly Item[],
   cut: number,
   transcripts = transcriptMetas(pages),
+  transcriptPageBudget = TRANSCRIPT_PAGES,
 ) {
   let covered = 0;
   const transcript = transcripts.map((meta) => {
@@ -224,6 +225,7 @@ export function roster(
     },
     ...transcript,
   ];
+  requireCheckpoint(transcripts.length <= transcriptPageBudget);
   requireCheckpoint(listed.every(({ bytes }) => bytes <= PAGE_BYTES));
   return {
     counts,
@@ -568,7 +570,9 @@ async function checkpoint(
   }
   finish();
   for (const [id, body] of changedTranscript) packed.set(id, body);
-  const proposal = canonicalJson(roster(packed, current, cut, planned));
+  const proposal = canonicalJson(
+    roster(packed, current, cut, planned, transcriptPages),
+  );
   requireCheckpoint(Buffer.byteLength(proposal) <= MANIFEST_BYTES);
   db.transaction(() => {
     discardStage(db);
@@ -614,7 +618,13 @@ async function checkpoint(
       );
       return actual;
     });
-    const verified = roster(readback, expected, cut, readbackTranscripts);
+    const verified = roster(
+      readback,
+      expected,
+      cut,
+      readbackTranscripts,
+      transcriptPages,
+    );
     requireCheckpoint(canonicalJson(verified) === staged.proposal);
     const projectionDigest = digestProjection(expected);
     const transcriptDigest =

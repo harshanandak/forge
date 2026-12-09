@@ -21,6 +21,7 @@ import {
   readV3Value,
   recoverV3,
   TAIL_ROWS,
+  transcriptAdmissionBytes,
   unavailable,
   viewV3,
   type V3Image,
@@ -1174,7 +1175,8 @@ test(
     const physical = rootedRecount(f, image);
     expect(physical.transcript).toBe(transcript);
     expect(usageOf(image)).toEqual(physical);
-    const rosterAvailable = image.transcriptPages * PAGE_BYTES - 13_313;
+    const rosterAvailable =
+      transcriptAdmissionBytes(image.transcriptPages) - 13_313;
     const fill = rosterAvailable - image.usage.transcript;
     expect(fill).toBeGreaterThan(0);
     const refusals = head;

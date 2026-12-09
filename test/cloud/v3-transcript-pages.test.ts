@@ -1,6 +1,8 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import {
+  PAGE_BYTES,
   TRANSCRIPT_PAGES,
+  transcriptAdmissionBytes,
   transcriptPagesFrom,
 } from "../../cloud/src/v3-store.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
@@ -26,6 +28,14 @@ test("FORGE_CLOUD_V3_TRANSCRIPT_PAGES defaults to the roster-scale budget", () =
       FORGE_CLOUD_V3_TRANSCRIPT_PAGES: String(TRANSCRIPT_PAGES),
     }),
   ).toBe(TRANSCRIPT_PAGES);
+});
+
+test("transcript admission bytes use the conservative fragmentation bound", () => {
+  expect(transcriptAdmissionBytes(1)).toBe(PAGE_BYTES);
+  expect(transcriptAdmissionBytes(2)).toBe(PAGE_BYTES);
+  expect(transcriptAdmissionBytes(3)).toBe(PAGE_BYTES);
+  expect(transcriptAdmissionBytes(4)).toBe(2 * PAGE_BYTES);
+  expect(transcriptAdmissionBytes(638)).toBe(319 * PAGE_BYTES);
 });
 
 test.each(["", "0", "-1", "1.5", "3x", " 3", String(TRANSCRIPT_PAGES + 1)])(

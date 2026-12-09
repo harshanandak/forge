@@ -36,6 +36,7 @@ import {
   archivedCheck,
   digestProjection,
   inventory,
+  roster,
 } from "../../cloud/src/v3-checkpoint.ts";
 import { signRow } from "../../cloud/src/v3-seal.ts";
 import {
@@ -564,6 +565,20 @@ test(
   timeout,
 );
 
+test("v3 checkpoint roster refuses more transcript pages than the budget", () => {
+  const stagedPages = new Map<string, string>([
+    ["directory:0", "[]"],
+    ["snapshot:0", ""],
+    ["transcript:0", "[]"],
+    ["transcript:1", "[]"],
+    ["transcript:2", "[]"],
+    ["transcript:3", "[]"],
+  ]);
+  expect(() => roster(stagedPages, [], 0, undefined, 3)).toThrow(
+    "Cloud v3 checkpoint cannot be verified within one turn",
+  );
+});
+
 for (const point of [
   "before sync",
   "after sync before publish",
@@ -647,6 +662,7 @@ for (const point of [
         f.restart();
         await expectCut(f, published ? 1 : 0, published ? 5 : 0, before.image);
         if (!published) {
+          expect(stagingTables(f)).toEqual([]);
           expect(await checkpoint(f)).toMatchObject({ status: 200 });
           expect(commits(f)).toEqual([]);
           await expectWarmAndCold(f, before.image);

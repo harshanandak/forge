@@ -299,7 +299,13 @@ export function restoreV3Page(
         );
         checked = pages;
         if (!restored) {
-          const projection = roster(pages, expected, image.head);
+          const projection = roster(
+            pages,
+            expected,
+            image.head,
+            undefined,
+            transcriptPages,
+          );
           const sql = watch(db);
           const { publicDigest } = manifest;
           try {

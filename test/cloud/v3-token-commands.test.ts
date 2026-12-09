@@ -26,6 +26,7 @@ import {
   recoverV3,
   releaseBudget,
   TAIL_ROWS,
+  transcriptAdmissionBytes,
   transcriptPagesFrom,
 } from "../../cloud/src/v3-store.ts";
 import { createWorker } from "../../cloud/src/worker.ts";
@@ -1976,7 +1977,7 @@ async function fillOrdinaryHistory(
   const sequence = image.head + 1;
   const sizes = leases.map(releaseBudget);
   const transcriptRoom =
-    image.transcriptPages * PAGE_BYTES -
+    transcriptAdmissionBytes(image.transcriptPages) -
     13_313 -
     image.usage.transcript -
     sizes.reduce((sum, budget) => sum + budget.transcript, 0);
@@ -2000,7 +2001,7 @@ async function fillOrdinaryHistory(
       full.usage.transcript +
         13_313 +
         sizes.reduce((sum, budget) => sum + budget.transcript, 0),
-    ).toBe(image.transcriptPages * PAGE_BYTES);
+    ).toBe(transcriptAdmissionBytes(image.transcriptPages));
 }
 
 test.each(["rows", "raw", "transcript"] as const)(

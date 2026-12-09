@@ -347,6 +347,7 @@ test(
     ];
     expect(exported.pages.map(({ id }) => id)).toEqual(ordered);
     expect(exported.manifest.pages.map(({ id }) => id)).toEqual(ordered);
+    expect(portableOf(source).pages.map(({ id }) => id)).toEqual(ordered);
     const target = guardFixture(env, {
       key: source.env.V3_SEAL_KEY as string,
     });
@@ -443,6 +444,52 @@ async function expectManifestRefusal(
     error: { code: "RESTORE_INVALID_ROW" },
   });
 }
+
+test(
+  "v3 portable/5 restore refuses a manifest without a transcript page",
+  async () => {
+    const source = await largeSource(2, 90_000);
+    using _source = source.db;
+    const exported = await exportBackup(source);
+    await expectManifestRefusal(source, exported, 0, (members, mutated) => [
+      members.filter(({ id }) => !id.startsWith("transcript:")),
+      mutated.filter(({ id }) => !id.startsWith("transcript:")),
+    ]);
+  },
+  timeout,
+);
+
+test(
+  "v3 restore status refuses tampered verified flags on a multi-page stage",
+  async () => {
+    const source = await largeSource(5, 90_000);
+    using _source = source.db;
+    const exported = await exportBackup(source);
+    const last = exported.pages.at(-1)!.id;
+    for (const [id, verified] of [
+      ["transcript:0", 1],
+      [last, 0],
+    ] as const) {
+      const target = guardFixture(env, {
+        key: source.env.V3_SEAL_KEY as string,
+      });
+      using _target = target.db;
+      const replies = await upload(target, exported, exported.pages);
+      expect(replies.at(-1)).toMatchObject({ status: 200 });
+      expect(await target.send("status")).toMatchObject({ status: 200 });
+      target.db.run("UPDATE cloud_v3_restore SET verified=? WHERE id=?", [
+        verified,
+        id,
+      ]);
+      target.restart();
+      expect(await target.send("status")).toMatchObject({
+        status: 503,
+        body: { ok: false, error: { code: "UNAVAILABLE" } },
+      });
+    }
+  },
+  timeout,
+);
 
 test(
   "v3 portable/5 restore refuses a missing middle transcript page",
