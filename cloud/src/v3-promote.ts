@@ -1,6 +1,5 @@
 import {
   canonicalJson,
-  digestBytes,
   digestValue,
   isObject,
 } from "../../src/core/config/pointer.ts";
