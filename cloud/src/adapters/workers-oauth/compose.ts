@@ -186,6 +186,64 @@ export function composeOAuth(
   );
 }
 
+async function webPages(
+  request: Request,
+  env: Parameters<ReturnType<typeof createWorker>["fetch"]>[1],
+): Promise<Response | undefined> {
+  const site = siteResponse(request);
+  if (site) return site;
+  const url = new URL(request.url);
+  const path = url.pathname;
+  if (path === "/invite" && request.method !== "POST") {
+    const headers = new Headers(pageHeaders("no-store"));
+    headers.set("Content-Security-Policy", DEVICE_POLICY);
+    headers.set("Referrer-Policy", "no-referrer");
+    if (request.method === "GET" || request.method === "HEAD")
+      return new Response(request.method === "HEAD" ? null : inviteHome(), {
+        headers,
+      });
+    headers.set("Allow", "GET, HEAD, POST");
+    return new Response(uninvited("method_not_allowed"), {
+      status: 405,
+      headers,
+    });
+  }
+  if (path === "/login" && request.method !== "POST")
+    return webLogin.webLoginPage(request.method);
+  if (
+    webLogin.isWebLoginRoute(request) ||
+    webLogin.isWebLoginCallback(request) ||
+    isInviteRoute(request) ||
+    isInviteCallback(request)
+  ) {
+    const project = env.FORGE_CLOUD_PROJECT;
+    const gap =
+      typeof project === "string" && project !== ""
+        ? inviteConfigGap(env)
+        : "FORGE_CLOUD_PROJECT";
+    if (gap !== undefined) {
+      void request.body?.cancel().catch(() => undefined);
+      const login =
+        webLogin.isWebLoginRoute(request) ||
+        webLogin.isWebLoginCallback(request);
+      return configUnavailable(
+        gap,
+        login
+          ? "Sign-in configuration unavailable"
+          : "Invite configuration unavailable",
+      );
+    }
+    try {
+      return await env.PROJECTS.get(
+        env.PROJECTS.idFromName(String(project)),
+      ).fetch(request);
+    } catch (error) {
+      return storageResponse(error, false, "reconcile_first", STATUS)!;
+    }
+  }
+  return undefined;
+}
+
 export function createConfiguredWorker(
   protocol?: (request: Request) => Promise<Response>,
   input: WorkerDependencies = {},
@@ -198,8 +256,6 @@ export function createConfiguredWorker(
       env: Parameters<typeof worker.fetch>[1] &
         Readonly<Record<string, unknown>>,
     ) {
-      const site = siteResponse(request);
-      if (site) return site;
       const url = new URL(request.url);
       const app = await report(request, env, () => {
         const cfg = readOAuthConfig(env, url.origin);
@@ -220,54 +276,9 @@ export function createConfiguredWorker(
         };
       }).catch(appUnavailable);
       if (app) return app;
+      const web = await webPages(request, env);
+      if (web) return web;
       const path = url.pathname;
-      if (path === "/invite" && request.method !== "POST") {
-        const headers = new Headers(pageHeaders("no-store"));
-        headers.set("Content-Security-Policy", DEVICE_POLICY);
-        headers.set("Referrer-Policy", "no-referrer");
-        if (request.method === "GET" || request.method === "HEAD")
-          return new Response(request.method === "HEAD" ? null : inviteHome(), {
-            headers,
-          });
-        headers.set("Allow", "GET, HEAD, POST");
-        return new Response(uninvited("method_not_allowed"), {
-          status: 405,
-          headers,
-        });
-      }
-      if (path === "/login" && request.method !== "POST")
-        return webLogin.webLoginPage(request.method);
-      if (
-        webLogin.isWebLoginRoute(request) ||
-        webLogin.isWebLoginCallback(request) ||
-        isInviteRoute(request) ||
-        isInviteCallback(request)
-      ) {
-        const project = env.FORGE_CLOUD_PROJECT;
-        const gap =
-          typeof project === "string" && project !== ""
-            ? inviteConfigGap(env)
-            : "FORGE_CLOUD_PROJECT";
-        if (gap !== undefined) {
-          void request.body?.cancel().catch(() => undefined);
-          const login =
-            webLogin.isWebLoginRoute(request) ||
-            webLogin.isWebLoginCallback(request);
-          return configUnavailable(
-            gap,
-            login
-              ? "Sign-in configuration unavailable"
-              : "Invite configuration unavailable",
-          );
-        }
-        try {
-          return await env.PROJECTS.get(
-            env.PROJECTS.idFromName(String(project)),
-          ).fetch(request);
-        } catch (error) {
-          return storageResponse(error, false, "reconcile_first", STATUS)!;
-        }
-      }
       const token = bearer(request);
       if (
         hasUnsupportedCallbackState(url) ||
@@ -440,4 +451,14 @@ export function createConfiguredWorker(
   };
 }
 
-export { default } from "../../worker.ts";
+const pilotWorker = createWorker(undefined, undefined, true);
+export default {
+  async fetch(
+    request: Request,
+    env: Parameters<typeof pilotWorker.fetch>[1],
+  ): Promise<Response> {
+    const web = await webPages(request, env);
+    if (web) return web;
+    return pilotWorker.fetch(request, env);
+  },
+};
