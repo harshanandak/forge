@@ -1701,7 +1701,11 @@ if (
     "the export row fills the transcript page with its large bodies, so admission refuses ordinary writes after about fifty further commits and a 256-row tail cannot accumulate in this project under wrangler dev";
   const exportWaitMs = 120_000;
   interface JourneyExport {
-    readonly manifest: { readonly format: string; readonly head: number };
+    readonly manifest: {
+      readonly format: string;
+      readonly head: number;
+      readonly pages: readonly { readonly id: string }[];
+    };
     readonly pin: string;
     readonly pages: readonly { readonly id: string; readonly body: string }[];
   }
@@ -2483,8 +2487,21 @@ if (
           exported,
           `export completed a checkpoint within the wait; last reply ${lastExport?.status ?? "none"}: ${JSON.stringify(lastExport?.body)}`,
         );
-        assert.equal(exported.manifest.format, "forge-cloud-portable/4");
-        assert.equal(exported.pages.length, 3);
+        assert.equal(exported.manifest.format, "forge-cloud-portable/5");
+        assert.ok(exported.pages.length >= 3);
+        const roster = exported.pages.map(({ id }) => id);
+        assert.deepEqual(roster, [
+          "directory:0",
+          "snapshot:0",
+          ...Array.from(
+            { length: exported.pages.length - 2 },
+            (_value, index) => `transcript:${index}`,
+          ),
+        ]);
+        assert.deepEqual(
+          exported.manifest.pages.map(({ id }) => id),
+          roster,
+        );
         assert.equal(typeof exported.pin, "string");
         assert.equal(
           await initialized(journeyRestoreProject, noJourneySelectors),

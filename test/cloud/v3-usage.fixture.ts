@@ -83,7 +83,10 @@ export function recount(
 
 export function rootedRecount(f: Fixture, image: V3Image) {
   const stored = pages(f);
-  const covered = JSON.parse(stored.get("transcript:0")!) as unknown[];
+  const covered = [...stored]
+    .filter(([id]) => id.startsWith("transcript:"))
+    .sort(([a], [b]) => Number(a.split(":")[1]) - Number(b.split(":")[1]))
+    .flatMap(([, body]) => JSON.parse(body) as unknown[]);
   const rows = tail(f, image.root.coveredHead, image.head);
   expect(rows.map(({ sequence }) => sequence)).toEqual(
     Array.from(

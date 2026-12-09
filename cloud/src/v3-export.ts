@@ -12,13 +12,15 @@ import { signManifest, type Seal } from "./v3-seal.ts";
 import {
   COMMITS,
   PAGES,
+  PAGE_BYTES,
   readSealedRoot,
   recoverV3,
+  ROSTER_PAGES,
+  TRANSCRIPT_PAGES,
   unavailable,
 } from "./v3-store.ts";
 
-const IDS = ["directory:0", "snapshot:0", "transcript:0"];
-const EXPORT_BYTES = 1024 * 1024;
+const EXPORT_BYTES = 2 * ROSTER_PAGES * PAGE_BYTES;
 
 function conflict(reason: string): never {
   throw new ForgeFailure({
@@ -33,15 +35,21 @@ export function exportV3(
   seal: Seal,
   source: string,
   admit: AdmitLeaseRequest,
+  transcriptPages = TRANSCRIPT_PAGES,
 ) {
   const { root } = readSealedRoot(db, seal);
   if (root.activationDigest !== undefined)
     conflict("the root is an activated restore");
   if (hasV3Restore(db) && !hasRetainedV3Restore(db))
     conflict("an admin restore is under way");
+  const transcripts = root.pages.filter(({ kind }) => kind === "transcript");
   if (
-    root.pages.length !== IDS.length ||
-    root.pages.some(({ id }, index) => id !== IDS[index])
+    root.pages.length < 3 ||
+    root.pages.length > ROSTER_PAGES ||
+    root.pages[0]?.id !== "directory:0" ||
+    root.pages[1]?.id !== "snapshot:0" ||
+    transcripts.length !== root.pages.length - 2 ||
+    transcripts.some(({ ordinal }, index) => ordinal !== index)
   )
     conflict("the checkpoint roster is not portable");
   if (
@@ -50,20 +58,29 @@ export function exportV3(
     ])
   )
     conflict("commits follow the covered head");
-  const pages = storedPages(db, PAGES);
   const image = recoverV3(
     db,
     seal,
-    archivedCheck(db, { admit, failure: unavailable }),
+    archivedCheck(db, {
+      admit,
+      failure: unavailable,
+      transcriptPages,
+    }),
   );
-  const members = IDS.map((id) => {
+  const pages = storedPages(db, PAGES);
+  const members = root.pages.map(({ id, bytes, hash }) => {
     const body = pages.get(id);
-    if (body === undefined) throw unavailable();
-    return { id, bytes: Buffer.byteLength(body), hash: digestBytes(body) };
+    if (
+      body === undefined ||
+      Buffer.byteLength(body) !== bytes ||
+      digestBytes(body) !== hash
+    )
+      throw unavailable();
+    return { id, bytes, hash };
   });
   if (typeof root.publicDigest !== "string") throw unavailable();
   const unsigned = {
-    format: "forge-cloud-portable/4",
+    format: "forge-cloud-portable/5",
     head: image.head,
     eventWatermark: image.eventWatermark,
     recordFloor: image.recordFloor,
@@ -81,6 +98,7 @@ export function exportV3(
       publicDigest: unsigned.publicDigest,
       members,
       transcript: members[2]!,
+      transcripts: members.slice(2),
     },
     admit,
     () => pages,
@@ -89,7 +107,7 @@ export function exportV3(
   const exported = {
     manifest,
     pin: digestBytes(canonicalJson(manifest)),
-    pages: IDS.map((id) => ({ id, body: pages.get(id)! })),
+    pages: root.pages.map(({ id }) => ({ id, body: pages.get(id)! })),
   };
   if (Buffer.byteLength(canonicalJson(exported)) >= EXPORT_BYTES)
     throw unavailable();
