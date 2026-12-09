@@ -45,8 +45,11 @@ interface Init {
   headers?: Record<string, string>;
 }
 
+const errorCode = (reply: Reply) =>
+  (JSON.parse(reply.text) as { error: { code: string } }).error.code;
+
 function fixture() {
-  let t = start;
+  const t = start;
   const clock = spyOn(Date, "now").mockImplementation(() => t);
   const db = new Database(":memory:");
   const { storage } = browserStorage(db);
@@ -104,7 +107,7 @@ function fixture() {
         headers,
         ...(payload === undefined ? {} : { body: payload }),
       }),
-      bindings as never,
+      bindings,
     );
     return {
       status: response.status,
@@ -208,12 +211,12 @@ test("project admin routes still refuse callers without the admin token", async 
   try {
     const missing = await f.send("/p/p/status");
     expect(missing.status).toBe(401);
-    expect(JSON.parse(missing.text).error.code).toBe("AUTH_REQUIRED");
+    expect(errorCode(missing)).toBe("AUTH_REQUIRED");
     const wrong = await f.send("/p/p/status", {
       headers: { authorization: "Bearer not-the-admin" },
     });
     expect(wrong.status).toBe(401);
-    expect(JSON.parse(wrong.text).error.code).toBe("AUTH_INVALID");
+    expect(errorCode(wrong)).toBe("AUTH_INVALID");
   } finally {
     f.close();
   }
