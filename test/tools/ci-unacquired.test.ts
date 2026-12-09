@@ -269,6 +269,7 @@ const needed = [
   "Structure guards",
   "Lint and format",
   "Pack artifact",
+  "Serve conformance (packed)",
   "Comment guard (windows-latest, Node 24)",
   "Speed (${{ matrix.os }}, Node 24)",
   "Verify (${{ matrix.os }}, Node ${{ matrix.node }})",
@@ -379,6 +380,7 @@ const verifyPrNames = ["1/2", "2/2"].map(
 const complete = [
   ...created,
   named("Pack artifact"),
+  named("Serve conformance (packed)"),
   named("Comment guard (windows-latest, Node 24)"),
   named("Speed (ubuntu-latest, Node 24)"),
   ...[
@@ -431,6 +433,7 @@ test("reads the needed jobs from the CI Gate in ci.yml", () => {
     "Structure guards",
     "Lint and format",
     "Pack artifact",
+    "Serve conformance (packed)",
     "Comment guard (",
     "Speed (",
     "Speed main (",
@@ -539,6 +542,7 @@ test("does not rerun a red draft with GitHub's rewritten Verify name", () => {
       "Lint and format",
       "PR title",
       "Pack artifact",
+      "Serve conformance (packed)",
       "Verify Node 26 (${{ matrix.os }}, ${{ matrix.suite }}) ${{ matrix.shard }}",
       "Comment guard (windows-latest, Node 24)",
       "Verify (ubuntu-latest, Node 24${{ (((matrix.suite != 'all') && format(', {0}', matrix.suite)) || '') }}${{ ((matrix.shard && format(', shard {0}', matrix.shard)) || '') }})",

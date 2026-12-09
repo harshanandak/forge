@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -9,6 +9,12 @@ const port = Number(process.env.SERVE_CONFORMANCE_PORT ?? "18787");
 const base = `http://127.0.0.1:${port}`;
 const project = "ci-serve";
 const dataDir = mkdtempSync(join(tmpdir(), "forge-serve-conformance-"));
+const projectDir = mkdtempSync(join(tmpdir(), "forge-serve-project-"));
+mkdirSync(join(projectDir, ".forge"));
+writeFileSync(
+  join(projectDir, ".forge", "config.yaml"),
+  "schemaVersion: forge.config/1\nblocks:\n  serve:\n    source:\n      builtin: forge/serve\n",
+);
 
 function findString(value: unknown, key: string): string | undefined {
   if (typeof value !== "object" || value === null) return undefined;
@@ -23,6 +29,7 @@ function findString(value: unknown, key: string): string | undefined {
 
 function forge(args: string[]): Record<string, unknown> {
   const result = spawnSync(forgeBin, args, {
+    cwd: projectDir,
     encoding: "utf8",
     timeout: 60_000,
   });
@@ -80,6 +87,7 @@ async function start(): Promise<ChildProcess> {
     forgeBin,
     ["serve", "start", "--data-dir", dataDir, "--port", String(port)],
     {
+      cwd: projectDir,
       env: { ...process.env, FORGE_SERVE_TEST_V3: "1" },
       stdio: ["ignore", "pipe", "pipe"],
     },
@@ -323,6 +331,7 @@ async function main(): Promise<void> {
     await stopOf(child);
   }
 
+  assert.match(createdId, /^ci-serve-\d+$/);
   child = await start();
   try {
     const again = await command(laptopToken, {
@@ -349,3 +358,4 @@ await main().catch((error: unknown) => {
   process.exitCode = 1;
 });
 rmSync(dataDir, { recursive: true, force: true });
+rmSync(projectDir, { recursive: true, force: true });

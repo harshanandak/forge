@@ -343,6 +343,21 @@ test("test-v3 routes answer only with the flag and then provision, checkpoint an
       await command(on, device.token, createCall("v3-presence-1")),
     );
     expect(created.status).toBe(200);
+    const presence = await fetch(`${on.url}/p/proj/test-v3/presence`, {
+      headers: { authorization: `Bearer ${on.adminToken}` },
+    });
+    expect(presence.status).toBe(200);
+    const presenceBody = (await presence.json()) as {
+      value: { device: string; session: string; lastSeen: string }[];
+    };
+    expect(
+      presenceBody.value.some(
+        (entry) =>
+          entry.device === "laptop" &&
+          entry.session === "s1" &&
+          typeof entry.lastSeen === "string",
+      ),
+    ).toBeTrue();
     const provisioned = await post(on.url, "/p/proj/test-v3", {
       token: on.adminToken,
       body: {},
@@ -357,18 +372,6 @@ test("test-v3 routes answer only with the flag and then provision, checkpoint an
       value: { coveredHead: number };
     };
     expect(checkpointBody.value.coveredHead).toBeGreaterThanOrEqual(1);
-    const presence = await fetch(`${on.url}/p/proj/test-v3/presence`, {
-      headers: { authorization: `Bearer ${on.adminToken}` },
-    });
-    expect(presence.status).toBe(200);
-    const presenceBody = (await presence.json()) as {
-      value: { device: string; session: string; lastSeen: string }[];
-    };
-    expect(presenceBody.value).toContainEqual({
-      device: "laptop",
-      session: "s1",
-      lastSeen: expect.any(String),
-    });
   } finally {
     await on.close();
   }

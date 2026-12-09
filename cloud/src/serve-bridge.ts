@@ -1,4 +1,7 @@
-import { createHash } from "node:crypto";
+import {
+  createHash,
+  timingSafeEqual as timingSafeEqualBytes,
+} from "node:crypto";
 import type { SqlDatabase, SqlValue } from "../../src/ports/store.ts";
 import { fail, type ServeReply } from "../../src/serve/errors.ts";
 import type {
@@ -43,6 +46,19 @@ import {
   V3_MAX_TTL_MS,
 } from "./v3-tokens.ts";
 
+const subtle = globalThis.crypto.subtle as unknown as {
+  timingSafeEqual?: (a: ArrayBufferView, b: ArrayBufferView) => boolean;
+};
+if (typeof subtle.timingSafeEqual !== "function") {
+  subtle.timingSafeEqual = (a, b) => {
+    const left = Buffer.from(a.buffer, a.byteOffset, a.byteLength);
+    const right = Buffer.from(b.buffer, b.byteOffset, b.byteLength);
+    return (
+      left.byteLength === right.byteLength && timingSafeEqualBytes(left, right)
+    );
+  };
+}
+
 export type V3Auth =
   { readonly kind: "admin" } | ({ readonly kind: "device" } & DeviceIdentity);
 
@@ -76,6 +92,7 @@ interface HostState {
   image: V3Image | undefined;
   readonly presence: Presence;
   readonly storage: DurableStorage;
+  readonly db: SqlDatabase;
 }
 type LiveToken = ReturnType<typeof authorizeV3Token>;
 
@@ -86,29 +103,70 @@ function sealFor(seal: string): Seal {
   return sealOf({ V3_SEAL_KEY: seal }, { toString: () => scope });
 }
 
+const numericRow = (row: Record<string, SqlValue>): Record<string, SqlValue> =>
+  Object.fromEntries(
+    Object.entries(row).map(([key, value]) => [
+      key,
+      typeof value === "bigint" &&
+      value <= BigInt(Number.MAX_SAFE_INTEGER) &&
+      value >= BigInt(Number.MIN_SAFE_INTEGER)
+        ? Number(value)
+        : value,
+    ]),
+  );
+
+function joinTransactions(db: SqlDatabase): SqlDatabase {
+  let active = false;
+  const wrapped: SqlDatabase = {
+    exec: (sql) => db.exec(sql),
+    run: (sql, params) => db.run(sql, params),
+    get: (sql, params) => {
+      const row = db.get(sql, params);
+      return row === undefined ? undefined : numericRow(row);
+    },
+    all: (sql, params) => db.all(sql, params).map((row) => numericRow(row)),
+    transaction: (body) => {
+      if (active) return body();
+      active = true;
+      try {
+        return db.transaction(body);
+      } finally {
+        active = false;
+      }
+    },
+  };
+  return wrapped;
+}
+
 function stateFor(db: SqlDatabase): HostState {
   const found = states.get(db);
   if (found !== undefined) return found;
+  const joined = joinTransactions(db);
   const kv = new Map<string, unknown>();
   const storage: DurableStorage = {
     sql: {
       exec: (sql, ...bindings) => ({
         toArray: () =>
-          [...db.all(sql, bindings as SqlValue[])] as Record<string, unknown>[],
+          [...joined.all(sql, bindings as SqlValue[])] as Record<
+            string,
+            unknown
+          >[],
       }),
     },
-    transactionSync: (body) => db.transaction(body),
-    async get(key) {
-      return kv.get(key);
+    transactionSync: (body) => joined.transaction(body),
+    get(key) {
+      return Promise.resolve(kv.get(key));
     },
-    async put(key, value) {
+    put(key, value) {
       kv.set(key, value);
+      return Promise.resolve();
     },
-    async delete(key) {
+    delete(key) {
       kv.delete(key);
+      return Promise.resolve();
     },
-    async sync() {
-      return undefined;
+    sync() {
+      return Promise.resolve();
     },
   };
   const state: HostState = {
@@ -118,6 +176,7 @@ function stateFor(db: SqlDatabase): HostState {
       maxEntries: PRESENCE_MAX_ENTRIES,
     }),
     storage,
+    db: joined,
   };
   states.set(db, state);
   return state;
@@ -275,9 +334,9 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
         throw fail("INPUT_INVALID", "ttlMs must be within 7 days");
       const seal = sealFor(sealText);
       const state = stateFor(db);
-      ensureRoot(db, seal, state);
+      ensureRoot(state.db, seal, state);
       const issued = await issueV3Token(
-        db,
+        state.db,
         seal,
         {
           device: input.device,
@@ -302,11 +361,11 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
       const seal = sealFor(sealText);
       const state = stateFor(db);
       revokeV3Token(
-        db,
+        state.db,
         seal,
         id,
         now,
-        () => imageFor(db, seal, state),
+        () => imageFor(state.db, seal, state),
         (device, session) => state.presence.drop(device, session),
       );
       return { id };
@@ -324,9 +383,10 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
   };
 
   const handler = async (call: V3Call): Promise<ServeReply> => {
-    const { db, route, body, now } = call;
+    const { route, body, now } = call;
     const seal = sealFor(call.seal);
-    const state = stateFor(db);
+    const state = stateFor(call.db);
+    const db = state.db;
     if (call.state)
       throw fail("UNKNOWN_COMMAND", "Routes are /p/<projectId>/<route>");
     if (route === "sync")
@@ -528,10 +588,10 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
     checkpoint: async (db, sealText) => {
       const seal = sealFor(sealText);
       const state = stateFor(db);
-      const value = await checkpointDb(db, seal, state);
-      await maintain(db, seal, state, Date.now());
+      const value = await checkpointDb(state.db, seal, state);
+      await maintain(state.db, seal, state, Date.now());
       return value;
     },
-    close: async () => undefined,
+    close: () => Promise.resolve(),
   };
 }
