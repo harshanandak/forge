@@ -13,6 +13,11 @@ export const CLOUD_REPLY_REFRESH_SPAWN_META =
 
 const recentSpawns = new Map<string, number>();
 
+const withinRespawnInterval = (at: number, now: number): boolean => {
+  const elapsed = now - at;
+  return elapsed >= 0 && elapsed < CLOUD_REPLY_REFRESH_RESPAWN_MS;
+};
+
 const INHERITED_ENV = [
   "PATH",
   "PATHEXT",
@@ -81,13 +86,12 @@ export function startCloudReplyRefresher(
     options.key.project,
   ].join("\0");
   const recent = recentSpawns.get(memoryKey);
-  if (recent !== undefined && now - recent < CLOUD_REPLY_REFRESH_RESPAWN_MS)
-    return false;
+  if (recent !== undefined && withinRespawnInterval(recent, now)) return false;
   const previous = options.session.readMeta(CLOUD_REPLY_REFRESH_SPAWN_META);
   if (
     previous !== undefined &&
     previous > 0 &&
-    now - previous < CLOUD_REPLY_REFRESH_RESPAWN_MS
+    withinRespawnInterval(previous, now)
   )
     return false;
   if (!options.session.writeMeta(CLOUD_REPLY_REFRESH_SPAWN_META, now))

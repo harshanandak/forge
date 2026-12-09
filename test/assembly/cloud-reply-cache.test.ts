@@ -1305,3 +1305,27 @@ test("a failing refresher spawn is not retried until the respawn interval lapses
     r.close();
   }
 });
+
+test("a spawn timestamp ahead of the clock expires after a clock step-back", async () => {
+  let spawnNow = 20_000;
+  const starts: unknown[] = [];
+  const handoff: ProcessHandoffPort = {
+    start: () => {
+      starts.push(true);
+      return Promise.resolve();
+    },
+  };
+  const r = await rig({
+    refresher: { handoff, now: () => spawnNow },
+  });
+  try {
+    await r.select("issue.show", { id: "forge-1" });
+    expect(starts).toHaveLength(1);
+    spawnNow = 10_000;
+    await r.select("issue.show", { id: "forge-1" });
+    expect(starts).toHaveLength(2);
+    expect(r.net.calls).toHaveLength(1);
+  } finally {
+    r.close();
+  }
+});

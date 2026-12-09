@@ -115,7 +115,12 @@ export function createCloudReplyRefresher(options: {
   async function run(): Promise<void> {
     for (;;) {
       const lastRead = cache.lastRead();
-      if (lastRead === 0 || now() - lastRead >= CLOUD_REPLY_REFRESH_IDLE_MS)
+      const idleFor = now() - lastRead;
+      if (
+        lastRead === 0 ||
+        idleFor < 0 ||
+        idleFor >= CLOUD_REPLY_REFRESH_IDLE_MS
+      )
         return;
       try {
         await cycle();
