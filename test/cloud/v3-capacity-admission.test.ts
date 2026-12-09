@@ -164,7 +164,10 @@ const cold = (f: Fixture) =>
   recovered(dbOf(f), f.seal(), store.transcriptPagesFrom(f.env));
 const exported = (name: string): unknown => Reflect.get(store, name) as unknown;
 const membersOf = (f: Fixture) =>
-  JSON.parse(pagesOf(f).get("transcript:0")!) as unknown[];
+  [...pagesOf(f)]
+    .filter(([id]) => id.startsWith("transcript:"))
+    .sort(([a], [b]) => Number(a.split(":")[1]) - Number(b.split(":")[1]))
+    .flatMap(([, body]) => JSON.parse(body) as unknown[]);
 
 beforeEach(() => setSystemTime(now));
 afterEach(() => setSystemTime());
@@ -184,7 +187,11 @@ function paddedNote(
   sequence: number,
   time = Date.now(),
 ): store.Frame {
-  const frame = { ...note(time), events: [{ pad: "" }] };
+  const frame = {
+    ...note(time),
+    operation: "fixture.fill",
+    events: [{ pad: "" }],
+  };
   const padding = size - bytes(encoded(frame, sequence));
   frame.events[0]!.pad = "x".repeat(padding);
   return frame;
@@ -3758,7 +3765,14 @@ function assertActivatedProjection(
   );
   expect(frame.sequence).toBe(image.head);
   const slots = activatedItems([...before.items.values()], body);
-  const after = recount(slots, [...before.members, frame]);
+  const logical = recount(slots, [...before.members, frame]);
+  const transcriptPages = [...pagesOf(target).keys()].filter((id) =>
+    id.startsWith("transcript:"),
+  ).length;
+  const after = {
+    ...logical,
+    transcript: logical.transcript + Math.max(0, transcriptPages - 1),
+  };
   expect(image.usage).toEqual(after);
   const entries = slots.map<[string, Item]>((item) => [
     itemKey(item[0], item[1]),
