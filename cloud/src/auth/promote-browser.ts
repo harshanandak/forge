@@ -20,7 +20,12 @@ import {
   signTicket,
   type TicketFields,
 } from "../v3-seal.ts";
-import { fail, readV3Root, type V3Image } from "../v3-store.ts";
+import {
+  fail,
+  readV3GlobalControl,
+  readV3Root,
+  type V3Image,
+} from "../v3-store.ts";
 import type { DeviceBrowserOptions } from "./device-browser.ts";
 import type { LoginEnv } from "./project-login.ts";
 
@@ -154,6 +159,7 @@ async function preview(
   const cookieHash = await sha256(cookie);
   const now = Date.now();
   const row = liveApproval(context, id, now);
+  const subject = row.operation === "lane.resume" ? "Control" : "Activation";
   const fields = {
     approvalId: row.id,
     cookieHash,
@@ -163,7 +169,7 @@ async function preview(
     project: row.project,
   };
   return page(
-    `<h1>Promotion approval</h1><dl><dt>Project</dt><dd>${esc(row.project)}</dd><dt>Operation</dt><dd>restore.promote</dd><dt>Activation</dt><dd>${esc(row.activationDigest.slice(7, 19))}</dd><dt>Device</dt><dd>${esc(row.device)}</dd><dt>Session</dt><dd>${esc(row.session)}</dd><dt>Expires</dt><dd>${new Date(row.expiresAt).toISOString()}</dd></dl>` +
+    `<h1>Promotion approval</h1><dl><dt>Project</dt><dd>${esc(row.project)}</dd><dt>Operation</dt><dd>${esc(row.operation)}</dd><dt>${subject}</dt><dd>${esc(row.activationDigest.slice(7, 19))}</dd><dt>Device</dt><dd>${esc(row.device)}</dd><dt>Session</dt><dd>${esc(row.session)}</dd><dt>Expires</dt><dd>${new Date(row.expiresAt).toISOString()}</dd></dl>` +
       (["approve", "deny"] as const)
         .map(
           (action) =>
@@ -321,11 +327,14 @@ export async function promoteRoute(
   ports: DeviceBrowserOptions,
   readBody: () => Promise<string>,
 ) {
-  if (readV3Root(db, seal).activationDigest === undefined)
-    throw fail(
-      "INPUT_CONFLICT",
-      "The restored project is not awaiting promotion",
-    );
+  if (readV3Root(db, seal).activationDigest === undefined) {
+    const control = readV3GlobalControl(db, image());
+    if (control.stopAll === null)
+      throw fail(
+        "INPUT_CONFLICT",
+        "The restored project is not awaiting promotion",
+      );
+  }
   const configured = promoteConfig(env, url, ports);
   const context = {
     db,

@@ -12,6 +12,8 @@ import { NAMESPACE, REFUSALS } from "./lease-command.ts";
 
 export const isDigest = (value: unknown): value is string =>
   typeof value === "string" && /^sha256:[0-9a-f]{64}$/.test(value);
+export const PROMOTE_OPERATION = "restore.promote";
+export const RESUME_OPERATION = "lane.resume";
 export const isNat = (value: unknown): value is number =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 
@@ -67,6 +69,7 @@ function fingerprintTied(
     const input: unknown = JSON.parse(String(outcome.fingerprint));
     if (
       operation === "restore.promote" ||
+      operation === "lane.resume" ||
       String(operation).startsWith("issue.")
     ) {
       if (!isObject(input) || !isObject(outcome.scope)) return false;
@@ -98,7 +101,7 @@ function outcomeFault(
   typed?: boolean,
   replay = false,
   grant = false,
-  promote = false,
+  restore?: boolean | "resume",
   op?: string,
 ) {
   if (!isObject(outcome) || !isObject(outcome.scope)) return "outcome shape";
@@ -146,7 +149,14 @@ function outcomeFault(
   )
     return "command outcome";
   if (archived) return undefined;
-  if (promote) return isPromoteResult(result) ? undefined : "promote result";
+  if (restore)
+    return restore === true
+      ? isPromoteResult(result)
+        ? undefined
+        : "promote result"
+      : isResumedResult(result)
+        ? undefined
+        : "resume result";
   if (command && outcome.status === "ok") {
     if (op === "issue.release")
       return validators.validateItemRef(result).ok
@@ -184,31 +194,89 @@ export function isPromoteResult(
   );
 }
 
-export function promoteOutcome(
+export function isResumedResult(
+  result: unknown,
+): result is { sequence: number; state: "resumed"; stopped: false } {
+  return (
+    isObject(result) &&
+    keysOf(result) === "sequence,state,stopped" &&
+    result.state === "resumed" &&
+    result.stopped === false &&
+    isNat(result.sequence) &&
+    result.sequence > 0
+  );
+}
+
+function restoreOutcome(
+  operation: "restore.promote" | "lane.resume",
   outcome: unknown,
   time: number,
+  archivedResult: (sequence: number | undefined) => unknown,
+  validResult: (result: unknown) => boolean,
   sequence?: number,
   archived = false,
 ) {
   if (
     !isObject(outcome) ||
     outcome.status !== "ok" ||
-    outcomeFault(outcome, true, archived, false, true) !== undefined ||
+    outcomeFault(
+      outcome,
+      true,
+      archived,
+      false,
+      operation === "lane.resume" ? "resume" : true,
+    ) !== undefined ||
     Number(outcome.retryUntil) <= time ||
-    !fingerprintTied("restore.promote", undefined, outcome)
+    !fingerprintTied(operation, undefined, outcome)
   )
     return undefined;
   const { resultDigest, ...rest } = outcome;
-  const result = archived
-    ? { state: "promoted", stopped: true, sequence }
-    : rest.result;
+  const result = archived ? archivedResult(sequence) : rest.result;
+  const covered =
+    result === undefined || !isNat((result as { sequence: number }).sequence)
+      ? undefined
+      : (result as { sequence: number }).sequence;
   if (
-    !isPromoteResult(result) ||
-    (sequence !== undefined && sequence !== result.sequence) ||
-    (archived && digestValue(result) !== resultDigest)
+    !validResult(result) ||
+    (sequence !== undefined && sequence !== covered) ||
+    (archived && (result === undefined || digestValue(result) !== resultDigest))
   )
     return undefined;
   return { ...rest, id: String(outcome.id), result };
+}
+
+export function promoteOutcome(
+  outcome: unknown,
+  time: number,
+  sequence?: number,
+  archived = false,
+) {
+  return restoreOutcome(
+    "restore.promote",
+    outcome,
+    time,
+    (covered) => ({ state: "promoted", stopped: true, sequence: covered }),
+    isPromoteResult,
+    sequence,
+    archived,
+  );
+}
+
+export function resumeOutcome(
+  outcome: unknown,
+  time: number,
+  sequence?: number,
+  archived = false,
+) {
+  return restoreOutcome(
+    "lane.resume",
+    outcome,
+    time,
+    (covered) => ({ state: "resumed", stopped: false, sequence: covered }),
+    isResumedResult,
+    sequence,
+    archived,
+  );
 }
 
 function witnessMatches(
@@ -298,6 +366,11 @@ export function sealedAuthorityValid(
     return (
       keysOf(value) === "outcome,time" &&
       promoteOutcome(outcome, time) !== undefined
+    );
+  if (isResumedResult(outcome.result))
+    return (
+      keysOf(value) === "outcome,time" &&
+      resumeOutcome(outcome, time) !== undefined
     );
   const released = isObject(lease) && lease.releasedAt !== undefined;
   const grant =

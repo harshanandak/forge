@@ -44,6 +44,8 @@ import {
   isNat,
   keysOf,
   promoteOutcome,
+  RESUME_OPERATION,
+  resumeOutcome,
   sealedAuthorityValid,
 } from "./v3-authority.ts";
 import type { roster as checkpointRoster } from "./v3-checkpoint.ts";
@@ -764,6 +766,97 @@ function foldPromote(
   apply(image, { events }, sequence, writes);
 }
 
+function foldResume(
+  image: V3Image,
+  body: string,
+  frame: Record<string, unknown>,
+  mode: FoldMode,
+) {
+  countWork(image, "frames.resume");
+  const fold = image.fold!;
+  const { approval, controlEpoch, operation, sequence, time } = frame;
+  if (
+    fold.pending ||
+    sequence !== image.head + 1 ||
+    Buffer.byteLength(body) > 4096 ||
+    keysOf(frame) !==
+      "approval,controlEpoch,events,format,operation,outcome,sequence,time" ||
+    operation !== RESUME_OPERATION ||
+    !isNat(controlEpoch) ||
+    !restoreTime(time) ||
+    !isObject(approval) ||
+    keysOf(approval) !== "approvedAt,approver,expiresAt,id,operationDigest"
+  )
+    throw unavailable();
+  const slot = image.entries.control.get("global");
+  const raw = slot !== undefined && "value" in slot ? slot.value : undefined;
+  const stopped =
+    raw === undefined || !readLaneControl(raw, undefined).ok
+      ? undefined
+      : (raw as LaneControlGlobal);
+  if (
+    stopped === undefined ||
+    !sealedAuthorityValid("control", "global", stopped) ||
+    stopped.stopAll === null ||
+    stopped.epoch !== controlEpoch
+  )
+    throw unavailable();
+  const at = new Date(time).toISOString();
+  const { id, operationDigest, approver, approvedAt, expiresAt } = approval;
+  if (
+    typeof id !== "string" ||
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
+      id,
+    ) ||
+    operationDigest !== digestValue([RESUME_OPERATION, digestValue(stopped)]) ||
+    !isDigest(approver) ||
+    !restoreTime(approvedAt) ||
+    !restoreTime(expiresAt) ||
+    approvedAt < Date.parse(stopped.stopAll) ||
+    approvedAt > time ||
+    time >= expiresAt ||
+    expiresAt - approvedAt > 600_000 ||
+    fold.approvalIds.has(id)
+  )
+    throw unavailable();
+  const events = [{ type: RESUME_OPERATION, actor: "owner", at }];
+  const outcome = resumeOutcome(frame.outcome, time, sequence, mode !== "live");
+  if (
+    !outcome ||
+    image.entries.outcome.has(outcome.id) ||
+    storedCanonical(frame.events) !== canonicalJson(events)
+  )
+    throw unavailable();
+  const transition = transitionLaneControl(
+    stopped,
+    undefined,
+    { action: "resume", scope: { all: true } },
+    { project: stopped.incarnation, policyIdentity: approver, now: at },
+    {
+      status: "verified",
+      project: stopped.incarnation,
+      policyIdentity: approver,
+      scope: { all: true },
+      incarnation: stopped.incarnation,
+      epoch: stopped.epoch,
+      expiresAt: new Date(expiresAt).toISOString(),
+    },
+  );
+  if (!transition.ok) throw unavailable();
+  const resumed = transition.result.candidate.global;
+  if (!sealedAuthorityValid("control", "global", resumed)) throw unavailable();
+  const writes: SlotWrite[] = [
+    ["control", "global", { value: resumed }],
+    ["outcome", outcome.id, { value: { outcome, time } }],
+  ];
+  const transcript = mode !== "live" ? body : canonicalJson(archive(body));
+  countFrame(image.usage, transcript, writes, (collection, key) =>
+    image.entries[collection].get(key),
+  );
+  fold.approvalIds.add(id);
+  apply(image, { events }, sequence, writes);
+}
+
 export function recoverV3(
   db: SqlDatabase,
   seal: Seal,
@@ -986,6 +1079,11 @@ function foldRow(
     )
       foldActivation(db, image, body);
     else throw unavailable();
+    image.tailBytes += Buffer.byteLength(body);
+    return;
+  }
+  if (frame.operation === RESUME_OPERATION) {
+    foldResume(image, body, frame, mode);
     image.tailBytes += Buffer.byteLength(body);
     return;
   }
@@ -1425,7 +1523,10 @@ const restoreFrame = (frame: unknown) =>
   frame.operation.startsWith("restore.");
 
 const validAppendFrame = (frame: unknown) =>
-  !restoreFrame(frame) && validShape(frame) && withinDepth(frame);
+  !restoreFrame(frame) &&
+  (!isObject(frame) || frame.operation !== RESUME_OPERATION) &&
+  validShape(frame) &&
+  withinDepth(frame);
 
 export function archive(body: string): unknown {
   const frame = JSON.parse(body) as Record<string, unknown>;

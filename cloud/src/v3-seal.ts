@@ -241,12 +241,12 @@ export interface ApprovalFields {
   readonly incarnation: string;
   readonly restoreEpoch: string;
   readonly activationDigest: string;
-  readonly operation: "restore.promote";
+  readonly operation: "restore.promote" | "lane.resume";
   readonly operationDigest: string;
   readonly tokenId: string;
   readonly device: string;
   readonly session: string;
-  readonly controlEpoch: 1;
+  readonly controlEpoch: number;
   readonly policyIdentity: string;
   readonly status: "pending" | "approved" | "denied" | "spent";
   readonly requestedAt: number;

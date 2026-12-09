@@ -3,7 +3,11 @@ import type { SqlDatabase } from "../../src/ports/store.ts";
 import { storageFailure } from "./storage-failure.ts";
 import { TABLE_PROBE } from "./store.ts";
 import { same } from "./tokens.ts";
-import { isDigest } from "./v3-authority.ts";
+import {
+  isDigest,
+  PROMOTE_OPERATION,
+  RESUME_OPERATION,
+} from "./v3-authority.ts";
 import { authenticV3Token } from "./v3-tokens.ts";
 import {
   type ApprovalFields,
@@ -32,7 +36,7 @@ const MAX_APPROVALS = 8;
 const LAST_TIME = 8_640_000_000_000_000;
 const UUID =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-const OPERATION = "restore.promote";
+const OPERATIONS = [PROMOTE_OPERATION, RESUME_OPERATION] as const;
 const CREATE = `CREATE TABLE IF NOT EXISTS ${V3_APPROVALS} (id TEXT PRIMARY KEY, project TEXT NOT NULL, incarnation TEXT NOT NULL, restore_epoch TEXT NOT NULL, activation_digest TEXT NOT NULL, operation TEXT NOT NULL, operation_digest TEXT NOT NULL, token_id TEXT NOT NULL, device TEXT NOT NULL, session TEXT NOT NULL, control_epoch INTEGER NOT NULL, policy_identity TEXT NOT NULL, status TEXT NOT NULL, requested_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, decided_at INTEGER, decider_issuer TEXT, decider_subject TEXT, spent_at INTEGER, mac TEXT NOT NULL) WITHOUT ROWID`;
 
 const approvalText = (name: string, min = 1, max = 8192, optional = false) =>
@@ -118,14 +122,15 @@ function readApproval(db: SqlDatabase, seal: Seal, id: string): StoredApproval {
   if (row?.shape_ok !== 1 || row.id !== id || !UUID.test(id))
     throw approvalUnavailable();
   const approval = row as unknown as StoredApproval;
+  const resume = approval.operation === RESUME_OPERATION;
   if (
-    approval.operation !== OPERATION ||
-    approval.controlEpoch !== 1 ||
+    !OPERATIONS.includes(approval.operation) ||
     !isDigest(approval.activationDigest) ||
     !isDigest(approval.policyIdentity) ||
     !/^[0-9a-f]{16}$/.test(approval.tokenId) ||
+    (resume ? approval.controlEpoch < 1 : approval.controlEpoch !== 1) ||
     approval.operationDigest !==
-      digestValue([OPERATION, approval.activationDigest]) ||
+      digestValue([approval.operation, approval.activationDigest]) ||
     !coherentApproval(approval) ||
     !verifyApproval(seal, approval, approval.mac)
   )
@@ -201,24 +206,27 @@ export function requestV3Approval(
 ) {
   return db.transaction(() => {
     const root = readV3Root(db, seal);
-    const { activationDigest } = root;
-    if (activationDigest === undefined)
+    const control = readV3GlobalControl(db, image());
+    const resume = root.activationDigest === undefined;
+    if (resume && (root.generation < 2 || control.stopAll === null))
       throw fail(
         "INPUT_CONFLICT",
         "The restored project is not awaiting promotion",
       );
+    const boundDigest = resume ? digestValue(control) : root.activationDigest;
+    const operation = resume ? RESUME_OPERATION : PROMOTE_OPERATION;
     const row: ApprovalFields = {
       id: crypto.randomUUID(),
       project,
       incarnation: root.incarnation as string,
       restoreEpoch: root.restoreEpoch as string,
-      activationDigest,
-      operation: OPERATION,
-      operationDigest: digestValue([OPERATION, activationDigest]),
+      activationDigest: boundDigest,
+      operation,
+      operationDigest: digestValue([operation, boundDigest]),
       tokenId: token.id,
       device: token.device,
       session: token.session,
-      controlEpoch: 1,
+      controlEpoch: resume ? control.epoch : 1,
       policyIdentity,
       status: "pending",
       requestedAt: now,
@@ -314,15 +322,22 @@ export function approvalBinding(
   const root = readV3Root(db, seal);
   const control = readV3GlobalControl(db, image());
   const token = authenticV3Token(db, seal, row.tokenId);
+  const resume = row.operation === RESUME_OPERATION;
+  const bound = resume
+    ? root.activationDigest === undefined &&
+      root.generation >= 2 &&
+      digestValue(control) === row.activationDigest &&
+      control.epoch === row.controlEpoch
+    : row.activationDigest === root.activationDigest &&
+      row.controlEpoch === 1 &&
+      control.epoch === 1;
   if (
     row.project !== project ||
     row.incarnation !== root.incarnation ||
     row.restoreEpoch !== root.restoreEpoch ||
-    row.activationDigest !== root.activationDigest ||
+    !bound ||
     control.incarnation !== root.incarnation ||
-    control.epoch !== 1 ||
     control.stopAll === null ||
-    row.controlEpoch !== 1 ||
     row.policyIdentity !== policyIdentity() ||
     token === undefined ||
     token.revokedAt !== null ||

@@ -225,7 +225,7 @@ const legacyWorker = {
     }
     const lease = LEASE_ROUTES.has(routeName);
     if (
-      (pilot || lease || routeName === "promotion") &&
+      (pilot || lease || routeName === "promotion" || routeName === "resume") &&
       project !== env.FORGE_CLOUD_PROJECT
     )
       return unauthorized(request, ...NOT_ADMITTED);
