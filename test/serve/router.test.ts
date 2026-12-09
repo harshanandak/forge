@@ -1,0 +1,89 @@
+import { expect, test } from "bun:test";
+import {
+  isProjectName,
+  MAX_COMMAND_BODY,
+  MAX_LEASE_BODY,
+  MAX_RESTORE_BODY,
+  parseRoute,
+} from "../../src/serve/router.ts";
+
+test("healthz is a bodyless GET route and other methods are unknown", () => {
+  expect(parseRoute("GET", "/healthz")).toEqual({ kind: "healthz" });
+  expect(parseRoute("POST", "/healthz").kind).toBe("unknown");
+}, 30_000);
+
+test("command, lease, restore and state routes carry their body bounds", () => {
+  const command = parseRoute("POST", "/p/proj/command");
+  expect(command.kind).toBe("project");
+  if (command.kind === "project") {
+    expect(command.maxBody).toBe(MAX_COMMAND_BODY);
+    expect(command.admin).toBeFalse();
+    expect(command.state).toBeFalse();
+  }
+  const claim = parseRoute("POST", "/p/proj/claim");
+  if (claim.kind === "project") expect(claim.maxBody).toBe(MAX_LEASE_BODY);
+  const restore = parseRoute("POST", "/p/proj/restore");
+  if (restore.kind === "project") {
+    expect(restore.maxBody).toBe(MAX_RESTORE_BODY);
+    expect(restore.bodyCode).toBe("RESTORE_TOO_LARGE");
+    expect(restore.admin).toBeTrue();
+  }
+  const state = parseRoute("POST", "/p/proj/state/commit");
+  if (state.kind === "project") {
+    expect(state.state).toBeTrue();
+    expect(state.maxBody).toBe(MAX_COMMAND_BODY);
+  }
+}, 30_000);
+
+test("admin routes and nested admin subroutes are admin-only shapes", () => {
+  for (const path of [
+    "/p/proj/status",
+    "/p/proj/devices",
+    "/p/proj/invites/revoke",
+  ]) {
+    const route = parseRoute("POST", path);
+    expect(route.kind).toBe("project");
+    if (route.kind === "project") expect(route.admin).toBeTrue();
+  }
+}, 30_000);
+
+test("login, oauth and browser routes stay unknown on the node host", () => {
+  for (const path of [
+    "/p/proj/login",
+    "/p/proj/login/start",
+    "/p/proj/logout",
+    "/p/proj/oauth",
+    "/p/proj/promote",
+  ])
+    expect(parseRoute("POST", path).kind).toBe("unknown");
+}, 30_000);
+
+test("test-v3 probe shapes parse separately from project routes", () => {
+  expect(parseRoute("POST", "/p/proj/test-v3")).toEqual({
+    kind: "test-v3",
+    project: "proj",
+    route: "",
+  });
+  expect(parseRoute("POST", "/p/proj/test-v3/command")).toEqual({
+    kind: "test-v3",
+    project: "proj",
+    route: "command",
+  });
+}, 30_000);
+
+test("unknown deep routes and malformed state routes are refused", () => {
+  expect(parseRoute("GET", "/p/proj/command/extra").kind).toBe("unknown");
+  expect(parseRoute("POST", "/p/proj/state/bogus")).toEqual({
+    kind: "unknown",
+    state: true,
+  });
+  expect(parseRoute("GET", "/elsewhere").kind).toBe("unknown");
+}, 30_000);
+
+test("project ids refuse traversal, separators and leading punctuation", () => {
+  for (const bad of ["..", "a..b", "a/b", "", "-lead", ".lead", "a b", "a%2fb"])
+    expect(isProjectName(bad)).toBeFalse();
+  for (const good of ["proj", "a-1_2.x", "A9"])
+    expect(isProjectName(good)).toBeTrue();
+  expect(parseRoute("POST", "/p/a..b/command").kind).toBe("unknown");
+}, 30_000);

@@ -1,0 +1,259 @@
+import { dirname, join, resolve } from "node:path";
+import {
+  ensurePrivateDirectory,
+  reservePrivateFile,
+} from "../../adapters/store-sqlite/file-ops.ts";
+import { loadBinding } from "../../adapters/store-sqlite/index.ts";
+import { ForgeFailure } from "../../contract/failure.ts";
+import { validateWithSchema } from "../../contract/schema.ts";
+import { bindContext } from "../../contract/context.ts";
+import { refuse } from "../../core/trust/index.ts";
+import type { SqlDatabase, SqlRow, SqlValue } from "../../ports/store.ts";
+import { ProjectStore } from "../../serve/project-store.ts";
+import { Registry } from "../../serve/registry.ts";
+import { createServeServer } from "../../serve/server.ts";
+import { localDeviceTokenIssuer } from "../../serve/tokens.ts";
+import type { ForegroundHandler } from "../first-party.ts";
+
+type Connect = Awaited<ReturnType<typeof loadBinding>>;
+type Binding = ReturnType<Connect>;
+
+function wrapBinding(binding: Binding): SqlDatabase & { close(): void } {
+  const prepare = (sql: string): ReturnType<Binding["prepare"]> => {
+    const statement = binding.prepare(sql);
+    statement.setReadBigInts?.(true);
+    return statement;
+  };
+  return {
+    exec(sql) {
+      binding.exec(sql);
+    },
+    run(sql, params: readonly SqlValue[] = []) {
+      const statement = prepare(sql);
+      try {
+        const result = statement.run(...params);
+        return {
+          changes: Number(result.changes),
+          lastInsertRowid: result.lastInsertRowid,
+        };
+      } finally {
+        statement.finalize?.();
+      }
+    },
+    get(sql, params: readonly SqlValue[] = []) {
+      const statement = prepare(sql);
+      try {
+        return (statement.get(...params) ?? undefined) as SqlRow | undefined;
+      } finally {
+        statement.finalize?.();
+      }
+    },
+    all(sql, params: readonly SqlValue[] = []) {
+      const statement = prepare(sql);
+      try {
+        return statement.all(...params) as SqlRow[];
+      } finally {
+        statement.finalize?.();
+      }
+    },
+    transaction<T>(body: () => T): T {
+      binding.exec("BEGIN IMMEDIATE");
+      try {
+        const result = body();
+        binding.exec("COMMIT");
+        return result;
+      } catch (error) {
+        binding.exec("ROLLBACK");
+        throw error;
+      }
+    },
+    close() {
+      binding.close();
+    },
+  };
+}
+
+interface OpenMeta {
+  readonly registry: Registry;
+  readonly dataDir: string;
+  close(): void;
+}
+
+async function openMeta(dataDirRaw: unknown): Promise<OpenMeta> {
+  if (typeof dataDirRaw !== "string" || dataDirRaw === "")
+    refuse("INPUT_INVALID", "dataDir must be a non-empty string");
+  const dataDir = resolve(dataDirRaw);
+  ensurePrivateDirectory(dataDir);
+  const metaPath = join(dataDir, "serve-meta.sqlite");
+  try {
+    reservePrivateFile(metaPath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  }
+  const connect = await loadBinding();
+  const binding = connect(metaPath, false);
+  binding.exec("PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON");
+  const db = wrapBinding(binding);
+  db.exec("PRAGMA journal_mode=WAL");
+  return { registry: new Registry(db), dataDir, close: () => db.close() };
+}
+
+function projectStores(meta: OpenMeta): Promise<ProjectStore> {
+  return loadBinding().then((connect) => {
+    const open = async (path: string): Promise<SqlDatabase> => {
+      ensurePrivateDirectory(dirname(path));
+      try {
+        reservePrivateFile(path);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      }
+      const binding = connect(path, false);
+      binding.exec("PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON");
+      return wrapBinding(binding);
+    };
+    return new ProjectStore(meta.registry, meta.dataDir, open, (db) => {
+      (db as unknown as { close(): void }).close();
+    });
+  });
+}
+
+function requireInitialized(meta: OpenMeta): void {
+  if (!meta.registry.initialized)
+    refuse("INPUT_INVALID", "Run forge serve init first");
+}
+
+function stringArg(args: Record<string, unknown>, key: string): string {
+  const value = args[key];
+  if (typeof value !== "string" || value === "")
+    refuse("INPUT_INVALID", `${key} must be a non-empty string`);
+  return value;
+}
+
+type Execute = (
+  meta: OpenMeta,
+  args: Record<string, unknown>,
+  signal?: AbortSignal,
+) => Promise<object>;
+
+const handler =
+  (execute: Execute): ForegroundHandler =>
+  async ({ op, input, context, dryRun }, target, _paths, signal) => {
+    const bound = bindContext(target.declaration, context);
+    if (!bound.ok) throw new ForgeFailure(bound.error);
+    if (bound.context.variant !== "stateless")
+      refuse("INPUT_INVALID", "Serve commands are stateless.");
+    if (dryRun && target.declaration.effects.length)
+      refuse("UNAVAILABLE", "This operation has no dry-run contract");
+    if (validateWithSchema(target.inputSchema, input, "redacted").length)
+      refuse("INPUT_INVALID", "Invalid serve arguments.");
+    const args = input as Record<string, unknown>;
+    const meta = await openMeta(args.dataDir);
+    try {
+      const result = await execute(meta, args, signal);
+      return { ok: true, op, status: "OK", result, warnings: [] };
+    } finally {
+      meta.close();
+    }
+  };
+
+export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
+  [
+    "serve.init",
+    handler(async (meta) => {
+      const adminToken = meta.registry.init();
+      return { dataDir: meta.dataDir, adminToken };
+    }),
+  ],
+  [
+    "serve.register",
+    handler(async (meta, args) => {
+      requireInitialized(meta);
+      const project = stringArg(args, "project");
+      const path = join(meta.dataDir, `${project}.sqlite`);
+      const record = meta.registry.register(project, path, Date.now());
+      return { project: record.projectId, path: record.path };
+    }),
+  ],
+  [
+    "serve.device-mint",
+    handler(async (meta, args) => {
+      requireInitialized(meta);
+      const project = stringArg(args, "project");
+      if (meta.registry.project(project) === undefined)
+        refuse("INPUT_INVALID", "Project is not registered");
+      const stores = await projectStores(meta);
+      try {
+        const handle = await stores.open(project);
+        const issued = await localDeviceTokenIssuer.issue(
+          handle.db,
+          handle.seal,
+          {
+            device: stringArg(args, "device"),
+            session: stringArg(args, "session"),
+            agent: typeof args.agent === "string" ? args.agent : null,
+            harness: typeof args.harness === "string" ? args.harness : null,
+            ttlMs: Number(args.ttlMs),
+          },
+          Date.now(),
+        );
+        return {
+          id: issued.id,
+          token: issued.token,
+          device: issued.device,
+          expiresAt: issued.expiresAt,
+        };
+      } finally {
+        await stores.closeAll();
+      }
+    }),
+  ],
+  [
+    "serve.device-revoke",
+    handler(async (meta, args) => {
+      requireInitialized(meta);
+      const project = stringArg(args, "project");
+      if (meta.registry.project(project) === undefined)
+        refuse("INPUT_INVALID", "Project is not registered");
+      const stores = await projectStores(meta);
+      try {
+        const handle = await stores.open(project);
+        const revoked = localDeviceTokenIssuer.revoke(
+          handle.db,
+          handle.seal,
+          stringArg(args, "id"),
+          Date.now(),
+        );
+        return { revoked: revoked.id };
+      } finally {
+        await stores.closeAll();
+      }
+    }),
+  ],
+  [
+    "serve.start",
+    handler(async (meta, args, signal) => {
+      requireInitialized(meta);
+      const stores = await projectStores(meta);
+      const port = typeof args.port === "number" ? args.port : 0;
+      const bind = typeof args.bind === "string" ? args.bind : "127.0.0.1";
+      const server = createServeServer({
+        registry: meta.registry,
+        projects: stores,
+        testV3: args.testV3 === true,
+      });
+      const address = await server.listen(port, bind);
+      const stopped = new Promise<void>((resolveStop) => {
+        const stop = (): void => resolveStop();
+        signal?.addEventListener("abort", stop, { once: true });
+        process.once("SIGINT", stop);
+        process.once("SIGTERM", stop);
+      });
+      try {
+        await stopped;
+      } finally {
+        await server.close();
+      }
+      return { host: address.host, port: address.port };
+    }),
+  ],
+]);

@@ -1,0 +1,34 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "dataDir": {
+      "type": "string",
+      "minLength": 1
+    },
+    "project": {
+      "type": "string",
+      "minLength": 1
+    },
+    "device": {
+      "type": "string",
+      "minLength": 1
+    },
+    "session": {
+      "type": "string",
+      "minLength": 1
+    },
+    "agent": {
+      "type": "string"
+    },
+    "harness": {
+      "type": "string"
+    },
+    "ttlMs": {
+      "type": "integer",
+      "minimum": 1
+    }
+  },
+  "required": ["dataDir", "project", "device", "session", "ttlMs"]
+}
