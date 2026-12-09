@@ -161,7 +161,7 @@ import {
 
 import { stateMigrations } from "../../src/core/state/migrations.ts";
 import { requestV3Approval } from "./v3-approvals.ts";
-import { promoteV3 } from "./v3-promote.ts";
+import { promoteV3, resumeV3 } from "./v3-promote.ts";
 import {
   isPromoteCallback,
   isPromoteRoute,
@@ -1321,13 +1321,18 @@ export class Project {
         return Response.json({ ok: true, value });
       }
       if (
-        this.#testV3 &&
         request.method === "POST" &&
-        /^\/p\/[^/]+\/promote$/.test(url.pathname) &&
+        (/^\/p\/[^/]+\/promote$/.test(url.pathname) ||
+          /^\/p\/[^/]+\/resume$/.test(url.pathname)) &&
         !url.search &&
+        this.#selection.selected &&
         this.#hasV3Root()
       )
-        return await this.#promote(request, url.pathname.split("/")[2]!);
+        return await this.#lifecycle(
+          request,
+          url.pathname.split("/")[2]!,
+          url.pathname.endsWith("promote") ? "promote" : "resume",
+        );
       if (
         this.#selection.selected &&
         request.method === "POST" &&
@@ -2012,7 +2017,11 @@ export class Project {
     ]);
   }
 
-  async #promote(request: Request, project: string): Promise<Response> {
+  async #lifecycle(
+    request: Request,
+    project: string,
+    route: "promote" | "resume",
+  ): Promise<Response> {
     if (
       project !== this.#env.FORGE_CLOUD_PROJECT ||
       request.headers.has("X-Forge-Owner") ||
@@ -2041,17 +2050,30 @@ export class Project {
     const now = Date.now();
     const token = authorizeV3Token(db, seal, parts, now);
     this.#presence.touch(token.device, token.session, now);
-    const value = promoteV3({
-      db,
-      seal,
-      image: this.#image(db, seal),
-      project,
-      token,
-      policyIdentity: this.#ownerPolicyIdentity(),
-      approval: input.approval,
-      admit: Project.admitLeaseRequest,
-      now,
-    });
+    const value =
+      route === "promote"
+        ? promoteV3({
+            db,
+            seal,
+            image: this.#image(db, seal),
+            project,
+            token,
+            policyIdentity: this.#ownerPolicyIdentity(),
+            approval: input.approval,
+            admit: Project.admitLeaseRequest,
+            now,
+          })
+        : resumeV3({
+            db,
+            seal,
+            image: this.#image(db, seal),
+            project,
+            token,
+            policyIdentity: this.#ownerPolicyIdentity(),
+            approval: input.approval,
+            admit: Project.admitLeaseRequest,
+            now,
+          });
     await this.#armV3WriteMaintenance();
     await this.#armV3Retention();
     return Response.json({ ok: true, value });

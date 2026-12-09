@@ -37,6 +37,7 @@ import { carriesToken } from "./tokens.ts";
 import {
   CLAIM_REFUSALS,
   isPromoteResult,
+  isResumedResult,
   RELEASE_REFUSALS,
   RENEW_REFUSALS,
   UPDATE_REFUSALS,
@@ -563,7 +564,8 @@ export function commandV3(
     if (now >= prior.time + RETENTION_MS) expiredReplay(status !== "ok");
     if (prior.outcome.fingerprint !== fingerprint) throw requestConflict();
     if (status !== "ok") throw replyFailure(settled(result as ForgeError));
-    if (isPromoteResult(result)) throw requestConflict();
+    if (isPromoteResult(result) || isResumedResult(result))
+      throw requestConflict();
     command.replay?.(state, result);
     return respond(result);
   }

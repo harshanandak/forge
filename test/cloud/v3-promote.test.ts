@@ -343,6 +343,12 @@ const promoteRequest = (token: string, approval: string) =>
     headers: { authorization: `Bearer ${token}` },
     body: JSON.stringify({ approval }),
   });
+const resumeRequest = (token: string, approval: string) =>
+  new Request(`${origin}/p/a/resume`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}` },
+    body: JSON.stringify({ approval }),
+  });
 
 async function promote(
   f: Fixture,
@@ -749,17 +755,38 @@ test("status and export behave after a post promotion checkpoint", async () => {
   expect(view.body).toEqual({ ok: true, value: viewV3(cold) });
 });
 
-test("the promote route is refused without testV3", async () => {
+test("the promote and resume routes ship without testV3", async () => {
   const { f, token, approval } = await approved();
   using _db = f.db;
   const production = new Project({ ...f.context, testV3: false }, f.env);
-  const response = await production.fetch(
+  const promoted = await production.fetch(
     promoteRequest(token.token, approval.id),
   );
-  expect(response.status).toBe(404);
-  const payload = (await response.json()) as { error?: { code: string } };
-  expect(payload.error).toMatchObject({ code: "UNKNOWN_COMMAND" });
-  expect(commitRows(f)).toHaveLength(1);
-  expect(approvalRows(f)[0]!.status).toBe("approved");
-  expect(rootOf(f).generation).toBe(1);
+  expect(promoted.status).toBe(200);
+  expect(await promoted.json()).toEqual({
+    ok: true,
+    value: { state: "promoted", stopped: true, sequence: 3 },
+  });
+  expect(commitRows(f)).toHaveLength(2);
+  expect(rootOf(f).generation).toBe(2);
+  const resumeApproval = await requestedApproval(f, token.token);
+  const browser = ports();
+  const decided = await decideApproval(
+    clientOf(f, browser),
+    f,
+    resumeApproval,
+    browser,
+    "approve",
+  );
+  const resumed = await production.fetch(
+    resumeRequest(token.token, decided.id),
+  );
+  expect(resumed.status).toBe(200);
+  expect(await resumed.json()).toEqual({
+    ok: true,
+    value: { state: "resumed", stopped: false, sequence: 4 },
+  });
+  expect(approvalRows(f).find(({ id }) => id === decided.id)!.status).toBe(
+    "spent",
+  );
 });

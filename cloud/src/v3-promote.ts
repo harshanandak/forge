@@ -19,7 +19,13 @@ import {
   type StoredApproval,
   spendApproval,
 } from "./v3-approvals.ts";
-import { isNat, isPromoteResult } from "./v3-authority.ts";
+import {
+  isNat,
+  isPromoteResult,
+  isResumedResult,
+  PROMOTE_OPERATION,
+  RESUME_OPERATION,
+} from "./v3-authority.ts";
 import { archivedCheck } from "./v3-checkpoint.ts";
 import {
   COMMIT_FORMAT,
@@ -35,8 +41,8 @@ import {
 } from "./v3-store.ts";
 import { type Seal, signRoot, signRow, type TokenFields } from "./v3-seal.ts";
 
-const OPERATION = "restore.promote";
 const PROMOTION_INPUT = "promotion";
+const RESUME_INPUT = "resume";
 
 export interface PromoteV3Call {
   readonly db: SqlDatabase;
@@ -57,8 +63,12 @@ const anotherSession = () =>
     "INPUT_CONFLICT",
     "The promotion approval belongs to another device session",
   );
+const notPromoted = () =>
+  fail("INPUT_CONFLICT", "The project is still awaiting promotion");
+const notStopped = () =>
+  fail("INPUT_CONFLICT", "The project is not stopped awaiting resume");
 
-function promotionApproval(row: StoredApproval) {
+function approvalReceipt(row: StoredApproval) {
   return {
     id: row.id,
     operationDigest: row.operationDigest,
@@ -103,7 +113,7 @@ export function promoteV3(call: PromoteV3Call) {
         row.deciderIssuer === null ||
         row.deciderSubject === null
           ? undefined
-          : promotionApproval(row);
+          : approvalReceipt(row);
       if (
         approval === undefined ||
         prepareReceipt("command", principal, PROMOTION_INPUT, approval)
@@ -137,12 +147,13 @@ export function promoteV3(call: PromoteV3Call) {
       activatedAt(db, activationSequence),
     );
     if (
+      row.operation !== PROMOTE_OPERATION ||
       row.tokenId !== token.id ||
       row.device !== token.device ||
       row.session !== token.session
     )
       throw anotherSession();
-    const approval = promotionApproval(row);
+    const approval = approvalReceipt(row);
     const receipt = prepareReceipt(
       "command",
       principal,
@@ -162,10 +173,14 @@ export function promoteV3(call: PromoteV3Call) {
       activationDigest,
       approval,
       events: [
-        { type: OPERATION, actor: "owner", at: new Date(now).toISOString() },
+        {
+          type: PROMOTE_OPERATION,
+          actor: "owner",
+          at: new Date(now).toISOString(),
+        },
       ],
       format: COMMIT_FORMAT,
-      operation: OPERATION,
+      operation: PROMOTE_OPERATION,
       outcome,
       sequence,
       time: now,
@@ -203,6 +218,134 @@ export function promoteV3(call: PromoteV3Call) {
       verified.head !== sequence ||
       verified.eventWatermark !== image.eventWatermark + 1 ||
       readV3GlobalControl(db, verified).stopAll === null
+    )
+      throw unavailable();
+    return outcome.result;
+  });
+}
+
+export interface ResumeV3Call {
+  readonly db: SqlDatabase;
+  readonly seal: Seal;
+  readonly image: V3Image;
+  readonly project: string;
+  readonly token: Pick<TokenFields, "id" | "device" | "session" | "expiresAt">;
+  readonly policyIdentity: string;
+  readonly approval: string;
+  readonly admit: AdmitLeaseRequest;
+  readonly now: number;
+}
+
+export function resumeV3(call: ResumeV3Call) {
+  const { db, seal, image, token, now } = call;
+  const principal: ReceiptPrincipal = ["token", token.id, token.device];
+  return db.transaction(() => {
+    const prior = readV3Value(
+      db,
+      image,
+      "outcome",
+      scopeRequestId("command", principal, RESUME_INPUT),
+    );
+    if (prior !== undefined && prior.outcome.retryUntil > now) {
+      if (now >= prior.time + RETENTION_MS)
+        expiredReplay(prior.outcome.status !== "ok");
+      const row = findApproval(db, seal, call.approval);
+      const approval =
+        row === undefined ||
+        row.decidedAt === null ||
+        row.deciderIssuer === null ||
+        row.deciderSubject === null
+          ? undefined
+          : approvalReceipt(row);
+      if (
+        approval === undefined ||
+        prepareReceipt("command", principal, RESUME_INPUT, approval)
+          .fingerprint !== prior.outcome.fingerprint ||
+        prior.outcome.status !== "ok" ||
+        !isResumedResult(prior.outcome.result)
+      )
+        throw requestConflict();
+      return prior.outcome.result;
+    }
+    const { root, envelope } = readSealedRoot(db, seal);
+    if (root.activationDigest !== undefined) throw notPromoted();
+    const control = readV3GlobalControl(db, image);
+    if (root.generation < 2 || control.stopAll === null) throw notStopped();
+    const last = db.get(
+      `SELECT sequence FROM ${COMMITS} ORDER BY sequence DESC LIMIT 1`,
+    );
+    const sequence =
+      Math.max(root.coveredHead, Number(last?.sequence ?? 0)) + 1;
+    if (sequence !== image.head + 1) throw unavailable();
+    const context: ApprovalContext = {
+      db,
+      seal,
+      project: call.project,
+      image: () => image,
+      policyIdentity: () => call.policyIdentity,
+    };
+    const row = approvedApproval(context, call.approval, now, 0);
+    if (
+      row.operation !== RESUME_OPERATION ||
+      row.tokenId !== token.id ||
+      row.device !== token.device ||
+      row.session !== token.session
+    )
+      throw anotherSession();
+    const approval = approvalReceipt(row);
+    const receipt = prepareReceipt(
+      "command",
+      principal,
+      RESUME_INPUT,
+      approval,
+    );
+    const outcome = {
+      id: receipt.requestId,
+      fingerprint: receipt.fingerprint,
+      scope: { family: "command", ...receiptScope(principal) },
+      status: "ok",
+      result: { state: "resumed", stopped: false, sequence },
+      retryUntil: token.expiresAt,
+    };
+    const body = canonicalJson({
+      approval,
+      controlEpoch: control.epoch,
+      events: [
+        {
+          type: RESUME_OPERATION,
+          actor: "owner",
+          at: new Date(now).toISOString(),
+        },
+      ],
+      format: COMMIT_FORMAT,
+      operation: RESUME_OPERATION,
+      outcome,
+      sequence,
+      time: now,
+    });
+    db.run(`INSERT INTO ${COMMITS} VALUES (?, ?, ?)`, [
+      sequence,
+      body,
+      signRow(seal, root.incarnation, sequence, body),
+    ]);
+    image.stale = true;
+    if (
+      db.get(`SELECT 1 FROM ${ROOT} WHERE id=1 AND seal=? AND body=?`, [
+        envelope,
+        canonicalJson(root),
+      ]) === undefined
+    )
+      throw unavailable();
+    spendApproval(db, seal, row, now);
+    const verified = recoverV3(
+      db,
+      seal,
+      archivedCheck(db, { admit: call.admit, failure: unavailable }),
+    );
+    if (
+      verified.head !== sequence ||
+      verified.eventWatermark !== image.eventWatermark + 1 ||
+      readV3GlobalControl(db, verified).stopAll !== null
     )
       throw unavailable();
     return outcome.result;
