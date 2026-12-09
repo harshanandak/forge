@@ -3,6 +3,11 @@ import { expect, setDefaultTimeout, test } from "bun:test";
 import type { DeviceBrowserOptions } from "../../cloud/src/auth/device-browser.ts";
 import type { DirectoryPort } from "../../cloud/src/auth/directory.ts";
 import { Project } from "../../cloud/src/project.ts";
+import { writableStore } from "../../cloud/src/store.ts";
+import { approverOf } from "../../cloud/src/tokens.ts";
+import { issueV3Token } from "../../cloud/src/v3-tokens.ts";
+import type { IdentityClaims } from "../../src/ports/identity.ts";
+import { testIdentityVerifier } from "../contract/lib/identity-verifier.ts";
 import { guardFixture } from "./v3-project.fixture.ts";
 
 if (!("timingSafeEqual" in crypto.subtle))
@@ -35,11 +40,31 @@ const directory: DirectoryPort = {
   listMembers: unusedDirectory,
   revokeMember: unusedDirectory,
 };
+const ownerClaims = (now: number) => ({
+  issuer: env.CLERK_ISSUER,
+  subject: env.FORGE_OWNER_SUBJECT,
+  audience: env.CLERK_CLIENT_ID,
+  expiresAt: now + 3_600_000,
+  authenticatedAt: now - 1_000,
+});
 const browser: DeviceBrowserOptions = {
   upstream: {
     begin: (state) =>
       Promise.resolve(`https://clerk.example/oauth/authorize?s=${state}`),
-    verify: () => Promise.resolve({ ok: false, reason: "invalid_proof" }),
+    verify: async (request, now) => {
+      const proof = new URL(request.url).searchParams.get("proof") ?? "";
+      const known: [string, IdentityClaims][] =
+        proof === "owner" ? [[proof, ownerClaims(now)]] : [];
+      const result = await testIdentityVerifier(new Map(known)).verify(
+        proof,
+        env.CLERK_CLIENT_ID,
+        now,
+      );
+      return {
+        ...result,
+        ...(result.ok ? { verifiedAudience: result.identity.audience } : {}),
+      };
+    },
   },
   redemption: {
     claimOnce: () => Promise.resolve(true),
@@ -69,8 +94,52 @@ const replyOf = async (response: Response): Promise<Reply> => ({
   headers: response.headers,
 });
 
-const getPage = (project: Project, path: string) =>
-  project.fetch(new Request(`${ORIGIN}${path}`)).then(replyOf);
+const getPage = (project: Project, path: string, cookie?: string) =>
+  project
+    .fetch(
+      new Request(`${ORIGIN}${path}`, {
+        ...(cookie === undefined ? {} : { headers: { cookie } }),
+      }),
+    )
+    .then(replyOf);
+
+const signIn = async (project: Project) => {
+  const started = await project.fetch(
+    new Request(`${ORIGIN}/login`, {
+      method: "POST",
+      headers: { origin: ORIGIN, "cf-connecting-ip": "203.0.113.1" },
+      body: "",
+    }),
+  );
+  expect(started.status).toBe(302);
+  const state = new URL(started.headers.get("location")!).searchParams.get(
+    "s",
+  )!;
+  const bind = started.headers.get("set-cookie")!.split(";")[0]!;
+  const callback = await project.fetch(
+    new Request(
+      `${ORIGIN}/callback?${new URLSearchParams({ state, code: "clerk-code", proof: "owner" })}`,
+      { headers: { cookie: bind } },
+    ),
+  );
+  expect(callback.status).toBe(303);
+  return callback.headers.get("set-cookie")!.split(";")[0]!;
+};
+
+const revokePortal = (project: Project, id: string, cookie: string) =>
+  project
+    .fetch(
+      new Request(`${ORIGIN}/portal/revoke`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/x-www-form-urlencoded",
+          origin: ORIGIN,
+          cookie,
+        },
+        body: new URLSearchParams({ id, confirm: "yes" }).toString(),
+      }),
+    )
+    .then(replyOf);
 
 const postInvite = (project: Project) =>
   project
@@ -183,4 +252,103 @@ test("a deselected v3 project still refuses portal and invite routes", async () 
     ok: false,
     error: { code: "AUTH_FORBIDDEN" },
   });
+});
+
+test("a production-selected v3 portal lists and revokes the signed-in owner's devices", async () => {
+  const f = guardFixture(env);
+  using _db = f.db;
+  const project = productionProject(f);
+  await provisionV3(project, f);
+  const identity = {
+    issuer: env.CLERK_ISSUER,
+    subject: env.FORGE_OWNER_SUBJECT,
+  };
+  const approver = await approverOf(identity);
+  const minted = await issueV3Token(
+    writableStore(f.storage),
+    f.seal(),
+    {
+      device: "portal-laptop",
+      session: "run-1",
+      agent: null,
+      harness: null,
+      ttlMs: 60_000,
+    },
+    Date.now(),
+    approver,
+  );
+  const id = String(minted.id);
+  const token = String(minted.token);
+  const cookie = await signIn(project);
+
+  const portal = await getPage(project, "/portal", cookie);
+  expect(portal.status).toBe(200);
+  expect(portal.text).toContain("portal-laptop");
+  expect(portal.text).toContain(id);
+
+  const revoked = await revokePortal(project, id, cookie);
+  expect(revoked.status).toBe(303);
+  expect(revoked.headers.get("location")).toBe("/portal");
+  const row = f.db
+    .query<{ revoked_at: number | null }, [string]>(
+      "SELECT revoked_at FROM cloud_v3_tokens WHERE id=?",
+    )
+    .get(id);
+  expect(typeof row?.revoked_at).toBe("number");
+
+  const command = await project.fetch(
+    f.request(
+      "command",
+      {
+        op: "issue.create",
+        requestId: "portal-create",
+        input: { title: "Portal" },
+        context: { actor: { kind: "agent", id: "fixture" } },
+      },
+      { authorization: `Bearer ${token}` },
+    ),
+  );
+  expect(command.status).toBe(401);
+  expect(await command.json()).toMatchObject({
+    ok: false,
+    error: { code: "AUTH_REVOKED" },
+  });
+});
+
+test("a selected project without a v3 root keeps the portal and invite provision gate", async () => {
+  const f = guardFixture(env);
+  using _db = f.db;
+  const project = productionProject(f);
+  for (const path of ["/portal", "/invite"] as const) {
+    const response = await project.fetch(new Request(`${ORIGIN}${path}`));
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({
+      ok: false,
+      error: { code: "AUTH_FORBIDDEN" },
+    });
+  }
+});
+
+test("a cold production-selected project still answers the portal after restart", async () => {
+  const f = guardFixture(env);
+  using _db = f.db;
+  await provisionV3(productionProject(f), f);
+  const cold = productionProject(f);
+  const portal = await getPage(cold, "/portal");
+  expect(portal.status).toBe(303);
+  expect(portal.headers.get("location")).toBe("/login");
+});
+
+test("v3 web-login and invite callbacks reach their handlers", async () => {
+  const f = guardFixture(env);
+  using _db = f.db;
+  const project = productionProject(f);
+  await provisionV3(project, f);
+  for (const prefix of ["forge-login", "forge-invite"] as const) {
+    const response = await project.fetch(
+      new Request(`${ORIGIN}/callback?state=${prefix}.${"x".repeat(43)}`),
+    );
+    expect(response.status).toBe(400);
+    expect(outcome(await response.text())).toBe("wrong_state");
+  }
 });
