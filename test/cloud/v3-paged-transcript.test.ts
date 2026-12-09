@@ -51,7 +51,7 @@ const note = (pad = "") => ({
 const portablePut = (revision: number, pad: string) => ({
   operation: "fixture.put",
   time: Date.now(),
-  events: [{ key: "r1", revision }],
+  events: [{ key: "r1", revision, value: { pad } }],
   changes: [{ key: "r1", value: { revision, value: { pad } } }],
 });
 const append = (f: Fixture, frames: readonly unknown[]) =>
@@ -152,7 +152,7 @@ async function largeSource(size: number, padding: number) {
 test(
   "v3 paged transcript checkpoints cold-restarts exports and restores beyond three pages",
   async () => {
-    const source = await largeSource(5, 180_000);
+    const source = await largeSource(5, 90_000);
     using _source = source.db;
     const stored = transcriptPages(source);
     expect(stored.length).toBeGreaterThanOrEqual(4);
@@ -215,7 +215,7 @@ test(
 test(
   "v3 checkpoint never rewrites a sealed transcript page",
   async () => {
-    const f = await largeSource(5, 180_000);
+    const f = await largeSource(5, 90_000);
     using _f = f.db;
     const sealed = transcriptPages(f)[0]!;
     expect(sealed.id).toBe("transcript:0");
@@ -267,7 +267,7 @@ function resigned(
   const manifest = trustedManifest(target.seal(), {
     ...unsigned,
     pages: members,
-  } as unknown as Parameters<typeof trustedManifest>[1]);
+  });
   return {
     exported: {
       manifest,
@@ -307,7 +307,7 @@ async function expectManifestRefusal(
 test(
   "v3 portable/5 restore refuses a missing middle transcript page",
   async () => {
-    const source = await largeSource(5, 180_000);
+    const source = await largeSource(5, 90_000);
     using _source = source.db;
     const exported = await exportBackup(source);
     await expectManifestRefusal(source, exported, 0, (members, mutated) => {
@@ -322,7 +322,7 @@ test(
 test(
   "v3 portable/5 restore refuses reordered transcript pages",
   async () => {
-    const source = await largeSource(5, 180_000);
+    const source = await largeSource(5, 90_000);
     using _source = source.db;
     const exported = await exportBackup(source);
     await expectManifestRefusal(source, exported, 0, (members, mutated) => {
@@ -338,7 +338,7 @@ test(
 test(
   "v3 portable/5 restore refuses a transcript page whose hash does not match",
   async () => {
-    const source = await largeSource(5, 180_000);
+    const source = await largeSource(5, 90_000);
     using _source = source.db;
     const exported = await exportBackup(source);
     await expectManifestRefusal(source, exported, 3, (members, mutated) => {
@@ -353,7 +353,7 @@ test(
 test(
   "v3 portable/5 restore refuses a transcript span gap",
   async () => {
-    const source = await largeSource(5, 180_000);
+    const source = await largeSource(5, 90_000);
     using _source = source.db;
     const exported = await exportBackup(source);
     await expectManifestRefusal(

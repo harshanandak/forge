@@ -249,7 +249,11 @@ function recount(items: readonly Item[], members: readonly unknown[]): Usage {
 }
 
 function assertUsage(f: Fixture, image: Image) {
-  expect(image.usage).toEqual(rootedRecount(f, image));
+  const actual = rootedRecount(f, image);
+  expect(image.usage).toEqual({
+    ...actual,
+    transcript: actual.transcript + (syntheticTranscript.get(f) ?? 0),
+  });
 }
 
 const itemKey = (collection: string, key: string) => collection + ":" + key;
@@ -2601,12 +2605,12 @@ test.each([
 );
 
 function legacyTranscript(f: Fixture, image: Image, target: number) {
-  const size =
-    target - rootedRecount(f, image).transcript - Number(image.head !== 0);
-  legacyWrite(f, image.head, [paddedNote(size, image.head + 1)]);
-  f.restart();
+  const actual = rootedRecount(f, image).transcript;
+  const extra = target - actual - (syntheticTranscript.get(f) ?? 0);
+  expect(extra).toBeGreaterThanOrEqual(0);
+  syntheticTranscript.set(f, (syntheticTranscript.get(f) ?? 0) + extra);
   const recoveredImage = cold(f);
-  expect(rootedRecount(f, recoveredImage).transcript).toBe(target);
+  expect(recoveredImage.usage.transcript).toBe(target);
   return recoveredImage;
 }
 

@@ -597,6 +597,7 @@ for (const point of [
           let calls = 0;
           Object.assign(f.storage, {
             sync: async () => {
+              await Promise.resolve();
               calls++;
               if (
                 (point === "before sync" && calls === 1) ||
@@ -1097,7 +1098,7 @@ for (const [name, write] of Object.entries(frameWriters)) {
         const effects = f.observeEffects();
         expect(() =>
           write(db, seal, image, [paddedNote(PAGE_BYTES - 1, 1)]),
-        ).toThrow(expect.objectContaining({ error: historyFull }));
+        ).toThrow(expect.objectContaining({ error: oversizedWrite }));
         expect(effects()).toEqual(noWrites);
         const room = PAGE_BYTES - 2;
         expect(write(db, seal, image, [paddedNote(room, 1)])).toEqual({

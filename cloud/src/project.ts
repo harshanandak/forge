@@ -496,34 +496,33 @@ function stagedStatus(db: SqlDatabase): StagedStatus | undefined {
   const transcripts = rows
     .filter(({ id }) => ordinal(id) !== undefined)
     .sort((a, b) => ordinal(a.id)! - ordinal(b.id)!);
-  const expected = [
-    "directory:0",
-    "snapshot:0",
-    ...transcripts.map((_row, index) => `transcript:${index}`),
-  ];
-  const ordered = [
-    rows.find(({ id }) => id === "directory:0"),
-    rows.find(({ id }) => id === "snapshot:0"),
-    ...transcripts,
-  ];
+  const fixedRows = rows.filter(
+    ({ id }) => id === "directory:0" || id === "snapshot:0",
+  );
+  const complete =
+    rows.length >= 3 &&
+    rows.length === fixedRows.length + transcripts.length &&
+    fixedRows.length === 2 &&
+    transcripts.every((row, index) => ordinal(row.id) === index) &&
+    rows.every(
+      (row) =>
+        row.verified ===
+        Number(row.id === `transcript:${transcripts.length - 1}`),
+    );
   if (
     rows.length === 0 ||
     rows.length > ROSTER_PAGES ||
-    rows.length !== expected.length ||
-    ordered.some((row, index) => row?.id !== expected[index]) ||
+    rows.length !== fixedRows.length + transcripts.length ||
+    fixedRows.length > 2 ||
     rows.some(
       (row) =>
         (row.pin !== pin && row.pin !== null) ||
         (row.verified !== 0 && row.verified !== 1),
     ) ||
+    !transcripts.every((row, index) => ordinal(row.id) === index) ||
     typeof pin !== "string"
   )
     throw badRestoreStatus();
-  const complete =
-    rows.length >= 3 &&
-    ordered.every(
-      (row, index) => row!.verified === Number(index === ordered.length - 1),
-    );
   return { staged: rows.length, next: rows.length, pin, complete };
 }
 
