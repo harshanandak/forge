@@ -64,7 +64,7 @@ function connect(f: Fixture, token?: string, headers?: Record<string, string>) {
 }
 
 function accepted(f: Fixture): FakeSyncSocket {
-  const socket = f.socketHub.open().at(-1) as FakeSyncSocket | undefined;
+  const socket = f.socketHub.open().at(-1);
   expect(socket).toBeDefined();
   return socket!;
 }
@@ -276,7 +276,7 @@ test("sync closes a revoked token socket on the id revoke path", async () => {
 });
 
 test("sync closes revoked token sockets on the approver revoke path", async () => {
-  const { f, issued } = await ready();
+  const { f } = await ready();
   const approver = "a".repeat(64);
   const other = (await issueV3Token(
     writableStore(f.storage),

@@ -211,7 +211,6 @@ export class Project extends Shipped {
   readonly #seed: (records: number) => void;
   readonly #cold: () => Shipped;
   readonly #wrapped: DurableState;
-  readonly #ctxId: DurableState["id"];
   readonly #outerEnv: unknown;
   readonly #browser: ConstructorParameters<typeof Shipped>[2];
   #v3: Shipped | undefined;
@@ -317,7 +316,6 @@ export class Project extends Shipped {
     super(state, env, browser);
     this.#cold = () => new Deployed(state, env);
     this.#wrapped = state;
-    this.#ctxId = ctx.id;
     this.#outerEnv = env;
     this.#browser = browser;
     this.#boot = boot;
@@ -452,7 +450,7 @@ export class Project extends Shipped {
           : target === undefined
             ? super.fetch(request)
             : target.fetch(request)));
-      if ("webSocket" in response) return response;
+      if (response.status === 101) return response;
       if (kind === "drop-reply") {
         await response.text().catch(() => undefined);
         return new Response(null, { status: 500 });

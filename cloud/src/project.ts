@@ -51,7 +51,6 @@ import {
   TABLE_PROBE,
   type DurableState,
   type DurableSocket,
-  type DurableSockets,
   type DurableStorage,
 } from "./store.ts";
 import {
