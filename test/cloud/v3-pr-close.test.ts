@@ -371,6 +371,7 @@ for (const [name, state] of [
   ["pending", { pending: true }],
   ["head-mismatch", { headMismatch: true }],
   ["bad-evidence", { failingCheck: true }],
+  ["open-pr", { prState: "open" }],
 ] as const)
   test(`v3 PR close matches the v2 refusal for ${name}`, async () => {
     await expectSameRefusal(name, state);
@@ -426,7 +427,7 @@ test("a newest delivery for another PR refuses delivery mismatch before any GitH
   }
 });
 
-test("an open unmerged PR refuses PR_NOT_MERGED unrecorded and a retry after merge succeeds", async () => {
+test("an open unmerged PR refuses UNAVAILABLE unrecorded like v2 and a retry after merge succeeds", async () => {
   const backend = await ready();
   using _db = backend.f.db;
   const double = github({ prState: "open" });
@@ -435,8 +436,8 @@ test("an open unmerged PR refuses PR_NOT_MERGED unrecorded and a retry after mer
     const call = close("open-close");
     const refused = await backend.run(call);
     expect([refused.status, errorOf(refused)?.code]).toEqual([
-      409,
-      "PR_NOT_MERGED",
+      503,
+      "UNAVAILABLE",
     ]);
     expect(commitCount(backend.f)).toBe(before);
     double.state.prState = "merged";
