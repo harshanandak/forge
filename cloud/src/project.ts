@@ -1661,7 +1661,7 @@ export class Project {
         (webLogin.isWebLoginRoute(request) ||
           webLogin.isWebLoginCallback(request))
       ) {
-        const v3 = this.#testV3 && this.#hasV3Root();
+        const v3 = this.#selection.selected && this.#hasV3Root();
         if (!v3 && !(await this.#isProvisioned()))
           throw fail(
             "AUTH_FORBIDDEN",
@@ -1683,7 +1683,7 @@ export class Project {
         !hasUnsupportedCallbackState(url) &&
         (isInviteRoute(request) || isInviteCallback(request))
       ) {
-        const v3 = this.#testV3 && this.#hasV3Root();
+        const v3 = this.#selection.selected && this.#hasV3Root();
         if (!v3 && !(await this.#isProvisioned()))
           throw fail(
             "AUTH_FORBIDDEN",
