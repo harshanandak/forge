@@ -92,10 +92,14 @@ const errorOf = (answer: Answer) =>
 const resultOf = (answer: Answer) => bodyOf(answer).result as Json;
 const bearer = (token: Token) => ({ authorization: `Bearer ${token.token}` });
 
-async function issue(f: Fixture): Promise<Token> {
+async function issue(
+  f: Fixture,
+  device = "laptop",
+  session = "fixture",
+): Promise<Token> {
   const reply = await f.send("devices", {
-    device: "laptop",
-    session: "fixture",
+    device,
+    session,
     ttlMs: 3_600_000,
   });
   expect(reply.status).toBe(200);
@@ -129,6 +133,18 @@ const link = (requestId: string, url = pullUrl) => ({
   op: "issue.link",
   requestId,
   input: { id: "forge-1", relation: "delivers", url },
+  context: held,
+});
+const update = (requestId: string) => ({
+  op: "issue.update",
+  requestId,
+  input: { id: "forge-1", expectRevision: 1, title: "After" },
+  context: held,
+});
+const release = (requestId: string) => ({
+  op: "issue.release",
+  requestId,
+  input: { id: "forge-1" },
   context: held,
 });
 const close = (
@@ -382,6 +398,56 @@ test("an unrecorded pending refusal leaves no frame and the same request id obse
   }
 });
 
+test("a newest delivery for another PR refuses delivery mismatch before any GitHub read", async () => {
+  const backend = await ready();
+  using _db = backend.f.db;
+  expect(
+    (
+      await backend.run(
+        link("link-491", "https://github.com/acme/forge/pull/491"),
+      )
+    ).status,
+  ).toBe(200);
+  const double = github();
+  try {
+    const before = commitCount(backend.f);
+    const reply = await backend.run(close("delivery-mismatch"));
+    expect(reply.status).toBe(400);
+    expect(errorOf(reply) as Json).toEqual({
+      code: "INPUT_INVALID",
+      message: "Newest delivery must name the admitted repository and PR",
+      retry: "never",
+      reasonId: "receipt.delivery_mismatch",
+    });
+    expect(double.state.calls).toHaveLength(0);
+    expect(commitCount(backend.f)).toBe(before);
+  } finally {
+    double.restore();
+  }
+});
+
+test("an open unmerged PR refuses PR_NOT_MERGED unrecorded and a retry after merge succeeds", async () => {
+  const backend = await ready();
+  using _db = backend.f.db;
+  const double = github({ prState: "open" });
+  try {
+    const before = commitCount(backend.f);
+    const call = close("open-close");
+    const refused = await backend.run(call);
+    expect([refused.status, errorOf(refused)?.code]).toEqual([
+      409,
+      "PR_NOT_MERGED",
+    ]);
+    expect(commitCount(backend.f)).toBe(before);
+    double.state.prState = "merged";
+    const closed = await backend.run(call);
+    expect(closed.status).toBe(200);
+    expect(commitCount(backend.f)).toBe(before + 1);
+  } finally {
+    double.restore();
+  }
+});
+
 test("a merged PR closes with a deterministic receipt id, the v2 show shape and byte-identical replay", async () => {
   const backend = await ready();
   using _db = backend.f.db;
@@ -402,8 +468,14 @@ test("a merged PR closes with a deterministic receipt id, the v2 show shape and 
         .get()!.body,
     ) as Json;
     const outcome = frame.outcome as Json;
+    const receiptDigest = digestValue([
+      "forge/v3/receipt/1",
+      "forge",
+      "work-1",
+      outcome.id,
+    ]).slice(7, 39);
     expect(closed.receipt).toBe(
-      digestValue(["forge/v3/receipt/1", "forge", "work-1", outcome.id]),
+      `${receiptDigest.slice(0, 8)}-${receiptDigest.slice(8, 12)}-${receiptDigest.slice(12, 16)}-${receiptDigest.slice(16, 20)}-${receiptDigest.slice(20)}`,
     );
     const db = writableStore(backend.f.storage);
     const image = recovered(db, backend.f.seal());
@@ -428,11 +500,31 @@ test("a merged PR closes with a deterministic receipt id, the v2 show shape and 
   }
 });
 
+test("a recorded close refusal replays without a GitHub read", async () => {
+  const backend = await open();
+  using _db = backend.f.db;
+  const call = close("recorded-refusal");
+  const first = await backend.run(call);
+  expect([first.status, errorOf(first)?.code]).toEqual([404, "NOT_FOUND"]);
+  expect((await backend.run(create)).status).toBe(200);
+  expect((await backend.run(claim)).status).toBe(200);
+  expect((await backend.run(link("link-1"))).status).toBe(200);
+  const before = commitCount(backend.f);
+  const double = github();
+  try {
+    const replayed = await backend.run(call);
+    expect(replayed).toEqual(first);
+    expect(double.state.calls).toHaveLength(0);
+    expect(commitCount(backend.f)).toBe(before);
+  } finally {
+    double.restore();
+  }
+});
+
 async function raceDuringFirstPull(
   mutate: (backend: Backend) => Promise<void> | void,
 ) {
   const backend = await ready();
-  using _db = backend.f.db;
   const double = github({
     onFirstPull: () => mutate(backend),
   });
@@ -453,6 +545,7 @@ test("a delivery link replaced during evidence verification is an unrecorded con
       );
     },
   );
+  using _db = backend.f.db;
   expect([reply.status, errorOf(reply)?.code]).toEqual([409, "INPUT_CONFLICT"]);
   expect(commitCount(backend.f)).toBe(before + 1);
 });
@@ -464,7 +557,59 @@ test("a merge policy changed during evidence verification is an unrecorded confl
       version: "2",
     });
   });
+  using _db = backend.f.db;
   expect([reply.status, errorOf(reply)?.code]).toEqual([409, "INPUT_CONFLICT"]);
+  expect(commitCount(backend.f)).toBe(before);
+});
+
+test("a stale closeRevision refuses REVISION_CONFLICT without a frame", async () => {
+  const backend = await ready();
+  using _db = backend.f.db;
+  expect((await backend.run(update("update-before-close"))).status).toBe(200);
+  const before = commitCount(backend.f);
+  const reply = await backend.run({
+    ...close("stale-close"),
+    closeRevision: 1,
+  });
+  expect([reply.status, errorOf(reply)?.code]).toEqual([
+    409,
+    "REVISION_CONFLICT",
+  ]);
+  expect(commitCount(backend.f)).toBe(before);
+});
+
+test("a lease released during evidence verification refuses the close without a close frame", async () => {
+  let releaseStatus = 0;
+  const { backend, reply, before } = await raceDuringFirstPull(
+    async (backend) => {
+      releaseStatus = (await backend.run(release("release-during-close")))
+        .status;
+    },
+  );
+  using _db = backend.f.db;
+  expect(releaseStatus).toBe(200);
+  expect([reply.status, errorOf(reply)?.code]).toEqual([409, "LEASE_STALE"]);
+  const shown = await backend.run(show());
+  expect(resultOf(shown).status).toBe("open");
+  expect(commitCount(backend.f)).toBe(before + 1);
+  const frame = JSON.parse(
+    backend.f.db
+      .query<{ body: string }, []>(
+        "SELECT body FROM cloud_v3_commits ORDER BY sequence DESC LIMIT 1",
+      )
+      .get()!.body,
+  ) as Json;
+  expect(frame.operation).toBe("issue.release");
+});
+
+test("a lease expiring during evidence verification refuses the close without a frame", async () => {
+  const { backend, reply, before } = await raceDuringFirstPull(() => {
+    setSystemTime(time + 61_000);
+  });
+  using _db = backend.f.db;
+  expect([reply.status, errorOf(reply)?.code]).toEqual([409, "LEASE_STALE"]);
+  const shown = await backend.run(show());
+  expect(resultOf(shown).status).toBe("open");
   expect(commitCount(backend.f)).toBe(before);
 });
 
@@ -474,10 +619,20 @@ test("a token revoked during evidence verification is refused before the commit"
       await backend.f.send("revoke", { id: backend.token.id });
     },
   );
+  using _db = backend.f.db;
   expect([reply.status, errorOf(reply)?.code]).toEqual([401, "AUTH_REVOKED"]);
-  const shown = await backend.run(show());
+  const observer = await issue(backend.f, "observer", "observer");
+  const shown = await backend.f.sendText("command", show(), bearer(observer));
   expect(resultOf(shown).status).toBe("open");
-  expect(commitCount(backend.f)).toBeLessThanOrEqual(before + 2);
+  expect(commitCount(backend.f)).toBe(before + 1);
+  const frame = JSON.parse(
+    backend.f.db
+      .query<{ body: string }, []>(
+        "SELECT body FROM cloud_v3_commits ORDER BY sequence DESC LIMIT 1",
+      )
+      .get()!.body,
+  ) as Json;
+  expect(frame.operation).toBe("lease.release");
 });
 
 async function drainCheckpoint(f: Fixture) {
@@ -527,6 +682,37 @@ test("the evidence frame survives fold, checkpoint, cold restart and portable re
   });
 });
 
+test("a merged close reason survives checkpoint, restart and byte-identical replay", async () => {
+  const backend = await ready();
+  using _db = backend.f.db;
+  const double = github();
+  try {
+    const call = close("reason-close", {
+      id: "forge-1",
+      pr: 490,
+      reason: "done",
+    });
+    const first = await backend.run(call);
+    expect(first.status).toBe(200);
+    await drainCheckpoint(backend.f);
+    backend.restart();
+    expect(await backend.run(call)).toEqual(first);
+    const db = writableStore(backend.f.storage);
+    const image = recovered(db, backend.f.seal());
+    expect(readV3Value(db, image, "record", "r1")).toMatchObject({
+      status: "closed",
+      closeReason: "done",
+    });
+    const shown = await backend.run(show("show-reason"));
+    expect(resultOf(shown)).toMatchObject({
+      id: "forge-1",
+      status: "closed",
+    });
+  } finally {
+    double.restore();
+  }
+});
+
 function tamper(f: Fixture, sequence: number, edit: (frame: Json) => void) {
   const row = f.db
     .query<{ body: string }, [number]>(
@@ -547,7 +733,7 @@ for (const [name, edit] of [
   [
     "wrong receipt id",
     (frame: Json) => {
-      (frame.evidence as Json).id = `sha256:${"0".repeat(64)}`;
+      (frame.evidence as Json).id = "00000000-0000-0000-0000-000000000000";
     },
   ],
   [
@@ -572,6 +758,38 @@ for (const [name, edit] of [
       };
     },
   ],
+  [
+    "imported origin",
+    (frame: Json) => {
+      (frame.evidence as Json).origin = "imported";
+    },
+  ],
+  [
+    "a future delivery link revision",
+    (frame: Json) => {
+      const evidence = frame.evidence as Json;
+      const candidate = evidence.candidate as Json;
+      candidate.binding = {
+        ...(candidate.binding as Json),
+        linkRevision: 99,
+      };
+    },
+  ],
+  [
+    "a PR number the newest delivery does not name",
+    (frame: Json) => {
+      const evidence = frame.evidence as Json;
+      const candidate = evidence.candidate as Json;
+      candidate.binding = {
+        ...(candidate.binding as Json),
+        prNumber: 491,
+      };
+      candidate.finalPr = {
+        ...(candidate.finalPr as Json),
+        number: 491,
+      };
+    },
+  ],
 ] as const)
   test(`recovery refuses a re-signed evidence close with ${name}`, async () => {
     const { backend } = await closeForRecovery(2);
@@ -584,6 +802,30 @@ for (const [name, edit] of [
       (reply.body as { error?: { code?: string } }).error?.code,
     ]).toEqual([503, "UNAVAILABLE"]);
   });
+
+test("recovery refuses a plain close re-signed with an added evidence member", async () => {
+  const backend = await ready("v3", 0);
+  using _db = backend.f.db;
+  expect(
+    (
+      await backend.run(
+        close("plain-recovery-close", {
+          id: "forge-1",
+          withoutReceipt: "manual close",
+        }),
+      )
+    ).status,
+  ).toBe(200);
+  tamper(backend.f, 3, (frame) => {
+    frame.evidence = {};
+  });
+  backend.restart();
+  const reply = await backend.f.send(probe);
+  expect([
+    reply.status,
+    (reply.body as { error?: { code?: string } }).error?.code,
+  ]).toEqual([503, "UNAVAILABLE"]);
+});
 
 test("newestDelivery asserts a stored id and PR close resolves the caller's forge id", async () => {
   const backend = await ready();

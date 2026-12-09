@@ -814,6 +814,22 @@ export async function prepareCloseProof(
     return undefined;
   const fields = input as { id: string; pr: number };
   if (!QUALIFIED.test(fields.id)) return undefined;
+  const { requestId: outcomeId } = prepareReceipt(
+    "command",
+    host.principal,
+    call.requestId,
+    {
+      op: call.op,
+      input,
+      context: call.context,
+      device: host.device,
+      ...(typeof call.closeRevision === "number"
+        ? { closeRevision: call.closeRevision }
+        : {}),
+    },
+  );
+  if (store.readV3Value(db, image, "outcome", outcomeId) !== undefined)
+    return undefined;
   let id: string;
   try {
     id = storedId(fields.id, host.prefix, minted(image));

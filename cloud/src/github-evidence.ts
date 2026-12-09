@@ -143,7 +143,6 @@ export async function withGithubPrEvidence<T>(
     const result = await withGithubHttp(l, ports, async (session) => {
       const path = ["pulls", String(binding.prNumber)],
         initialPr = pr(await session.get(path), true);
-      if (initialPr.mergeSha === null) fail("UNAVAILABLE");
       const branch = object(
           await session.get(["git", "ref", "heads", policy.baseBranch]),
         ),
@@ -154,39 +153,43 @@ export async function withGithubPrEvidence<T>(
         !matches(target.sha, sha)
       )
         fail();
-      const targetTip = target.sha,
-        mergeSha = initialPr.mergeSha;
-      const comparison = object(
-        await session.get(["compare", `${mergeSha}...${targetTip}`]),
-      );
-      const base = object(comparison.base_commit),
-        common = object(comparison.merge_base_commit);
-      const ahead = comparison.ahead_by,
-        behind = comparison.behind_by;
-      if (
-        base.sha !== mergeSha ||
-        !matches(common.sha, sha) ||
-        !(ahead === 0 || positive(ahead)) ||
-        !(behind === 0 || positive(behind))
-      )
-        fail();
-      if (!matches(comparison.status, /^(ahead|behind|identical|diverged)$/))
-        fail("UNAVAILABLE");
-      const ancestor = common.sha === mergeSha;
-      if (
-        comparison.status === "identical"
-          ? targetTip !== mergeSha || !ancestor || ahead !== 0 || behind !== 0
-          : targetTip === mergeSha ||
-            (comparison.status === "ahead"
-              ? !ancestor || ahead === 0 || behind !== 0
-              : comparison.status === "behind"
-                ? common.sha !== targetTip || ahead !== 0 || behind === 0
-                : ancestor ||
-                  common.sha === targetTip ||
-                  ahead === 0 ||
-                  behind === 0)
-      )
-        fail();
+      const targetTip = target.sha;
+      let ancestry: "ancestor" | "not-ancestor" = "not-ancestor";
+      if (initialPr.mergeSha !== null) {
+        const mergeSha = initialPr.mergeSha;
+        const comparison = object(
+          await session.get(["compare", `${mergeSha}...${targetTip}`]),
+        );
+        const base = object(comparison.base_commit),
+          common = object(comparison.merge_base_commit);
+        const ahead = comparison.ahead_by,
+          behind = comparison.behind_by;
+        if (
+          base.sha !== mergeSha ||
+          !matches(common.sha, sha) ||
+          !(ahead === 0 || positive(ahead)) ||
+          !(behind === 0 || positive(behind))
+        )
+          fail();
+        if (!matches(comparison.status, /^(ahead|behind|identical|diverged)$/))
+          fail("UNAVAILABLE");
+        const ancestor = common.sha === mergeSha;
+        if (
+          comparison.status === "identical"
+            ? targetTip !== mergeSha || !ancestor || ahead !== 0 || behind !== 0
+            : targetTip === mergeSha ||
+              (comparison.status === "ahead"
+                ? !ancestor || ahead === 0 || behind !== 0
+                : comparison.status === "behind"
+                  ? common.sha !== targetTip || ahead !== 0 || behind === 0
+                  : ancestor ||
+                    common.sha === targetTip ||
+                    ahead === 0 ||
+                    behind === 0)
+        )
+          fail();
+        ancestry = ancestor ? "ancestor" : "not-ancestor";
+      }
       const evidence = await read(session, Object.freeze({ ...initialPr }));
       const finalPr = pr(await session.get(path));
       if (JSON.stringify(initialPr) !== JSON.stringify(finalPr)) fail();
@@ -195,7 +198,7 @@ export async function withGithubPrEvidence<T>(
         initialPr,
         finalPr,
         targetTip,
-        ancestry: ancestor ? ("ancestor" as const) : ("not-ancestor" as const),
+        ancestry,
         evidence,
       };
     });
@@ -245,6 +248,7 @@ export async function readGithubMergeEvidence(
       snapshot,
       ports,
       async (session, pr) => {
+        if (pr.mergeSha === null) return { ok: true as const, value: [] };
         const workflow = await readGithubWorkflowEvidence(
           session,
           pr,

@@ -2450,13 +2450,17 @@ export class Project {
             },
           };
           const closeProof = await prepareCloseProof(db, image, body, host);
+          let fresh: { now: number; expiresAt: number } | undefined;
           if (closeProof !== undefined) {
-            authorizeV3Token(db, seal, parts, Date.now());
+            const after = Date.now();
+            const token = authorizeV3Token(db, seal, parts, after);
+            fresh = { now: after, expiresAt: token.expiresAt };
             image = this.#image(db, seal);
             head = image.head;
           }
           return commandV3(db, seal, image, body, {
             ...host,
+            ...(fresh === undefined ? {} : fresh),
             ...(closeProof === undefined ? {} : { closeProof }),
           });
         } finally {

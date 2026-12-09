@@ -9,6 +9,7 @@ import { validateActor } from "../../src/generated/validators.ts";
 import { configured, shownId, shownItem } from "./issue-read.ts";
 import {
   decodeEvidence,
+  deliveryMatches,
   evidenceEligible,
   evidenceReceiptId,
   type EvidenceReceipt,
@@ -512,19 +513,20 @@ export function verifyRecordFrame(
         throw refuse();
       const number = key.slice(1);
       const floorSlot = load("link", `l${number}`);
-      let newest: { key: string; revision: number } | undefined;
+      let newest: { key: string; revision: number; value: unknown } | undefined;
       if (isObject(floorSlot) && isNat(floorSlot.floor))
         for (let n = floorSlot.floor; n >= 1; n--) {
           const slot = load("link", `l${number}.${n}`);
           if (isObject(slot) && slot.relation === "delivers") {
-            newest = { key: `link:${id}:${n}`, revision: 1 };
+            newest = { key: `link:${id}:${n}`, revision: 1, value: slot };
             break;
           }
         }
       if (
         newest === undefined ||
         binding.linkKey !== newest.key ||
-        binding.linkRevision !== newest.revision
+        binding.linkRevision !== newest.revision ||
+        !deliveryMatches(newest, decoded.repository, binding.prNumber)
       )
         throw refuse();
     }
