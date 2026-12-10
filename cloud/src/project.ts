@@ -6,9 +6,14 @@
 // Request ids: one registry for all routes; a retry never returns a stale lease (see #write).
 // The object handles one request at a time and every write below runs without an await, so a
 // claim race is decided in arrival order and exactly one caller wins.
+import { AsyncLocalStorage } from "node:async_hooks";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import { storageFailure } from "./storage-failure.ts";
-import { canonicalJson, digestValue } from "../../src/core/config/pointer.ts";
+import {
+  canonicalJson,
+  digestBytes,
+  digestValue,
+} from "../../src/core/config/pointer.ts";
 import {
   StateOwner,
   WATERMARK_INDEX_PROBE,
@@ -186,8 +191,13 @@ import { exportV3 } from "./v3-export.ts";
 import {
   hasRetainedV3Restore,
   hasV3Restore,
+  OBJECT_KEY,
   restoreV3Page,
+  encodePortable,
+  readPortableObject,
+  restoreV3Object,
 } from "./v3-restore.ts";
+import { isDigest } from "./v3-authority.ts";
 import { type Seal, approvalIdPattern, sealOf } from "./v3-seal.ts";
 import { parseV3Projects } from "./v3-selector.ts";
 import {
@@ -216,6 +226,10 @@ import {
   STAGED,
   bucketFillBytesFrom,
   transcriptPagesFrom,
+  readPortableBacking,
+  BACKING,
+  type PortableBackingPages,
+  type PortableObjectStore,
   type V3Image,
   unavailable,
   V3_APPROVAL_BROWSER,
@@ -225,6 +239,16 @@ import {
   viewV3,
   withinDepth,
 } from "./v3-store.ts";
+import { portableObjectStore } from "./portable-object-store.ts";
+
+const portableContext = new AsyncLocalStorage<
+  PortableBackingPages | undefined
+>();
+const portableUnavailable = () =>
+  fail(
+    "PORTABLE_OBJECT_UNAVAILABLE",
+    "Cloud v3 portable object storage is unavailable",
+  );
 
 const REQUESTS = "domain_cloud_requests";
 const MAX_BODY = 8192;
@@ -305,6 +329,7 @@ export const STATUS: Record<string, number> = {
   RESTORE_INVALID_ROW: 400,
   RESTORE_TARGET_NOT_EMPTY: 409,
   RESTORE_TOO_LARGE: 413,
+  PORTABLE_OBJECT_UNAVAILABLE: 503,
   AUTH_REQUIRED: 401,
   AUTH_INVALID: 401,
   AUTH_REVOKED: 401,
@@ -477,6 +502,7 @@ const ordinaryCheck = (
     failure: unavailable,
     transcriptPages,
     bucketFillBytes,
+    backing: portableContext.getStore(),
   });
 
 const badRestoreStatus = () =>
@@ -552,13 +578,34 @@ const publicStagedStatus = ({ staged, next, pin }: StagedStatus) => ({
   pin,
 });
 
-function v3Status(db: SqlDatabase, seal: () => Seal, image: () => V3Image) {
+function v3Status(
+  db: SqlDatabase,
+  seal: () => Seal,
+  image: () => V3Image,
+  selected: boolean,
+) {
   if (hasV3Root(db)) {
     const root = readV3Root(db, seal());
     const staged = stagedStatus(db);
     const activated = root.activationDigest !== undefined;
     const v3 = { coveredHead: root.coveredHead, activated };
     if (!activated && staged === undefined) return { initialized: true, v3 };
+    const backing = readPortableBacking(db);
+    if (activated && backing?.source === "r2") {
+      if (!selected)
+        return {
+          initialized: true,
+          v3,
+          restore: { staged: 0, next: 0, pin: backing.manifestHash },
+        };
+      const stopped = readV3GlobalControl(db, image()).stopAll !== null;
+      return {
+        initialized: true,
+        stopped,
+        v3,
+        restore: { staged: 0, next: 0, pin: backing.manifestHash },
+      };
+    }
     if (staged === undefined || !staged.complete || !hasRetainedV3Restore(db))
       throw badRestoreStatus();
     const stopped = readV3GlobalControl(db, image()).stopAll !== null;
@@ -608,6 +655,7 @@ const V3_ROOTLESS_TABLES = [
   V3_APPROVALS,
   V3_APPROVAL_BROWSER,
   ...V3_CHECKPOINT_TABLES,
+  BACKING,
 ];
 const STOPPED_REFUSAL = "The restored project is stopped";
 const LOGIN_REFUSAL = "Login is not available for this project";
@@ -688,8 +736,9 @@ export class Project {
   readonly #id: DurableState["id"];
   readonly #selection: V3Selection;
   #v3Rearm = false;
-  #probe: { root: boolean; stage: boolean } | undefined;
+  #probe: { root: boolean; stage: boolean; backing: boolean } | undefined;
   readonly #sockets: SocketHub;
+  readonly #objects: PortableObjectStore | undefined;
   readonly #socketPair: () => readonly [DurableSocket, DurableSocket];
   readonly #socketResponse: (socket: DurableSocket) => Response;
 
@@ -704,6 +753,7 @@ export class Project {
     this.#transcriptPages = transcriptPagesFrom(env);
     this.#bucketFillBytes = bucketFillBytesFrom(env);
     this.#env = (env ?? {}) as LoginEnv;
+    this.#objects = portableObjectStore(env);
     this.#browser = browser;
     this.#testV3 = ctx.testV3 === true;
     this.#id = ctx.id;
@@ -764,7 +814,10 @@ export class Project {
         db: writableStore(this.#storage),
         seal: this.#seal(),
         storage: this.#storage,
-        checkpoint: () => this.#checkpoint(),
+        checkpoint: async () => {
+          const backing = await this.#backingPages();
+          return portableContext.run(backing, () => this.#checkpoint());
+        },
         now: Date.now(),
         transcriptPages: this.#transcriptPages,
         bucketFillBytes: this.#bucketFillBytes,
@@ -841,6 +894,7 @@ export class Project {
         Project.admitLeaseRequest,
         this.#transcriptPages,
         this.#bucketFillBytes,
+        portableContext.getStore(),
       ),
     );
   }
@@ -877,7 +931,7 @@ export class Project {
     return fail("INPUT_CONFLICT", V2_REFUSAL);
   }
 
-  #v3Data(): { root: boolean; stage: boolean } {
+  #v3Data(): { root: boolean; stage: boolean; backing: boolean } {
     if (this.#probe !== undefined) return this.#probe;
     const names = writableStore(this.#storage).all(V3_DATA_PROBE);
     const root = names.some((row) => row.name === ROOT);
@@ -885,6 +939,7 @@ export class Project {
     this.#probe = {
       root,
       stage: names.some((row) => row.name === "cloud_v3_restore"),
+      backing: names.some((row) => row.name === BACKING),
     };
     return this.#probe;
   }
@@ -1295,20 +1350,62 @@ export class Project {
     this.webSocketClose(socket);
   }
 
+  async #backingPages(): Promise<PortableBackingPages | undefined> {
+    if (!this.#selection.selected) return undefined;
+    const data = this.#v3Data();
+    if (!data.root || !data.backing) return undefined;
+    const db = writableStore(this.#storage);
+    const stored = readPortableBacking(db);
+    if (stored === undefined || stored.source !== "r2") return undefined;
+    const seal = this.#seal();
+    if (stored.rootHash !== digestValue(readV3Root(db, seal)))
+      throw portableUnavailable();
+    if (this.#objects === undefined) throw portableUnavailable();
+    const bytes = await this.#objects.get(stored.r2Key);
+    if (bytes === null) throw portableUnavailable();
+    try {
+      const portable = readPortableObject(seal, stored.r2Key, bytes);
+      if (
+        portable.pin !== stored.manifestHash ||
+        portable.pins.size !== stored.pins.size ||
+        [...portable.pins].some(([id, hash]) => stored.pins.get(id) !== hash)
+      )
+        throw portableUnavailable();
+      return portable;
+    } catch {
+      throw portableUnavailable();
+    }
+  }
+
   async fetch(request: Request): Promise<Response> {
     this.#probe = undefined;
     try {
-      const response = await this.#serve(request);
-      if (
-        response.status < 400 &&
-        !this.#v3Rearm &&
-        new URL(request.url).pathname.split("/")[3] !== "test-v3" &&
-        this.#v3Data().root
-      ) {
-        this.#v3Rearm = true;
-        await this.#armV3WriteMaintenance();
+      let backing: PortableBackingPages | undefined;
+      const routeName = new URL(request.url).pathname.split("/")[3] ?? "";
+      const sqlOnly = request.method === "GET" && routeName === "devices";
+      try {
+        backing = sqlOnly ? undefined : await this.#backingPages();
+      } catch (caught) {
+        const error = storageFailure(caught) ?? caught;
+        if (!(error instanceof ForgeFailure)) throw error;
+        await discard(request);
+        return Response.json(failed(error.error, error.reasonId), {
+          status: STATUS[error.error.code] ?? 500,
+        });
       }
-      return response;
+      return await portableContext.run(backing, async () => {
+        const response = await this.#serve(request);
+        if (
+          response.status < 400 &&
+          !this.#v3Rearm &&
+          new URL(request.url).pathname.split("/")[3] !== "test-v3" &&
+          this.#v3Data().root
+        ) {
+          this.#v3Rearm = true;
+          await this.#armV3WriteMaintenance();
+        }
+        return response;
+      });
     } finally {
       this.#probe = undefined;
     }
@@ -1499,15 +1596,43 @@ export class Project {
         this.#hasV3Root()
       ) {
         await bounded(request, 0, "INPUT_INVALID", true);
-        const value = exportV3(
+        const exported = exportV3(
           writableStore(this.#storage),
           this.#seal(),
           String(this.#id),
           Project.admitLeaseRequest,
           this.#transcriptPages,
           this.#bucketFillBytes,
+          portableContext.getStore(),
         );
-        return Response.json({ ok: true, value });
+        const { rootHash: _rootHash, ...backup } = exported;
+        if (this.#objects === undefined)
+          return Response.json({ ok: true, value: backup });
+        const bytes = encodePortable(backup.manifest, backup.pages, backup.pin);
+        const key = `portable/5/${digestBytes(bytes).slice("sha256:".length)}`;
+        let stored = await this.#objects.get(key);
+        if (stored === null) {
+          await this.#objects.put(key, bytes);
+          stored = await this.#objects.get(key);
+        }
+        if (stored === null || digestBytes(stored) !== digestBytes(bytes))
+          throw portableUnavailable();
+        let portable: ReturnType<typeof readPortableObject>;
+        try {
+          portable = readPortableObject(this.#seal(), key, stored);
+        } catch {
+          throw portableUnavailable();
+        }
+        if (
+          portable.pin !== backup.pin ||
+          portable.manifest.head !== backup.manifest.head ||
+          portable.manifest.eventWatermark !== backup.manifest.eventWatermark ||
+          portable.manifest.recordFloor !== backup.manifest.recordFloor ||
+          portable.manifest.publicDigest !== backup.manifest.publicDigest ||
+          portable.manifest.members.length !== backup.manifest.pages.length
+        )
+          throw portableUnavailable();
+        return Response.json({ ok: true, value: { ...backup, r2Key: key } });
       }
       if (
         route === "provision" &&
@@ -1577,16 +1702,69 @@ export class Project {
         this.#v3Root = this.#v3Image = undefined;
         this.#probe = undefined;
         this.#presence.clear();
-        const value = restoreV3Page(
-          db,
-          seal,
-          body,
-          request.headers.get("X-Forge-Manifest-Digest"),
-          legacy,
-          Project.admitLeaseRequest,
-          this.#transcriptPages,
-          this.#bucketFillBytes,
-        );
+        let reference:
+          { readonly pin: string; readonly r2Key: string } | undefined;
+        try {
+          const parsed = JSON.parse(body) as unknown;
+          if (
+            typeof parsed === "object" &&
+            parsed !== null &&
+            !Array.isArray(parsed) &&
+            (parsed as { format?: unknown }).format ===
+              "forge-cloud-portable-r2/1"
+          ) {
+            const input = parsed as { pin?: unknown; r2Key?: unknown };
+            if (
+              Object.keys(parsed).length !== 3 ||
+              typeof input.pin !== "string" ||
+              !isDigest(input.pin) ||
+              typeof input.r2Key !== "string" ||
+              !OBJECT_KEY.test(input.r2Key)
+            )
+              throw fail(
+                "RESTORE_INVALID_ROW",
+                "Cloud v3 portable restore could not be verified",
+              );
+            reference = { pin: input.pin, r2Key: input.r2Key };
+          }
+        } catch (error) {
+          if (error instanceof ForgeFailure) throw error;
+        }
+        const value =
+          reference === undefined
+            ? restoreV3Page(
+                db,
+                seal,
+                body,
+                request.headers.get("X-Forge-Manifest-Digest"),
+                legacy,
+                Project.admitLeaseRequest,
+                this.#transcriptPages,
+                this.#bucketFillBytes,
+              )
+            : await (async () => {
+                if (this.#objects === undefined) throw portableUnavailable();
+                const bytes = await this.#objects.get(reference.r2Key);
+                if (bytes === null) throw portableUnavailable();
+                const portable = readPortableObject(
+                  seal,
+                  reference.r2Key,
+                  bytes,
+                );
+                if (portable.pin !== reference.pin)
+                  throw fail(
+                    "RESTORE_INVALID_ROW",
+                    "Cloud v3 portable restore could not be verified",
+                  );
+                return restoreV3Object(
+                  db,
+                  seal,
+                  portable,
+                  Project.admitLeaseRequest,
+                  this.#transcriptPages,
+                  this.#bucketFillBytes,
+                );
+              })();
         if (value.verified) this.#closeSockets("restored");
         return Response.json({ ok: true, value });
       }
@@ -2062,6 +2240,7 @@ export class Project {
           writableStore(this.#storage),
           () => this.#seal(),
           () => this.#image(writableStore(this.#storage), this.#seal()),
+          this.#selection.selected,
         );
         if (v3 !== undefined)
           return Response.json({
@@ -2459,6 +2638,7 @@ export class Project {
             approval: input.approval,
             admit: Project.admitLeaseRequest,
             now,
+            backing: portableContext.getStore(),
           })
         : resumeV3({
             db,
@@ -2470,6 +2650,7 @@ export class Project {
             approval: input.approval,
             admit: Project.admitLeaseRequest,
             now,
+            backing: portableContext.getStore(),
           });
     await this.#afterCommit(this.#image(db, seal), lifecycleHead);
     await this.#armV3Retention();

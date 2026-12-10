@@ -27,6 +27,7 @@ import {
   RESUME_OPERATION,
 } from "./v3-authority.ts";
 import { archivedCheck } from "./v3-checkpoint.ts";
+import { advancePortableBacking } from "./v3-store.ts";
 import {
   COMMIT_FORMAT,
   COMMITS,
@@ -38,6 +39,7 @@ import {
   ROOT,
   unavailable,
   type V3Image,
+  type PortableBackingPages,
 } from "./v3-store.ts";
 import { type Seal, signRoot, signRow, type TokenFields } from "./v3-seal.ts";
 
@@ -54,6 +56,7 @@ export interface PromoteV3Call {
   readonly approval: string;
   readonly admit: AdmitLeaseRequest;
   readonly now: number;
+  readonly backing?: PortableBackingPages | undefined;
 }
 
 const awaitingPromotion = () =>
@@ -208,11 +211,16 @@ export function promoteV3(call: PromoteV3Call) {
       manifest,
       signRoot(seal, manifest),
     ]);
+    advancePortableBacking(db, manifest);
     spendApproval(db, seal, row, now);
     const verified = recoverV3(
       db,
       seal,
-      archivedCheck(db, { admit: call.admit, failure: unavailable }),
+      archivedCheck(db, {
+        admit: call.admit,
+        failure: unavailable,
+        backing: call.backing,
+      }),
     );
     if (
       verified.head !== sequence ||
@@ -234,6 +242,7 @@ export interface ResumeV3Call {
   readonly approval: string;
   readonly admit: AdmitLeaseRequest;
   readonly now: number;
+  readonly backing?: PortableBackingPages | undefined;
 }
 
 export function resumeV3(call: ResumeV3Call) {
@@ -340,7 +349,11 @@ export function resumeV3(call: ResumeV3Call) {
     const verified = recoverV3(
       db,
       seal,
-      archivedCheck(db, { admit: call.admit, failure: unavailable }),
+      archivedCheck(db, {
+        admit: call.admit,
+        failure: unavailable,
+        backing: call.backing,
+      }),
     );
     if (
       verified.head !== sequence ||

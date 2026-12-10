@@ -37,6 +37,10 @@
     // Optional FORGE_OAUTH_REDIRECTS: comma-separated https redirect URLs that may register besides loopback.
   },
   // Secrets, set with `wrangler secret put` and never written here: DEVICE_LOGIN_HMAC_KEY, ADMIN_TOKEN, GITHUB_APP_PRIVATE_KEY (PKCS#8 PEM).
+  // Optional: omit r2_buckets to keep SQL staging. To enable R2-backed v3 backups, run `wrangler r2 bucket create <name>` and set bucket_name; preflight accepts the config with or without this binding and any valid bucket name.
+  "r2_buckets": [
+    { "binding": "FORGE_V3_PORTABLE_R2", "bucket_name": "forge-v3-portable" },
+  ],
   "durable_objects": {
     "bindings": [
       { "name": "PROJECTS", "class_name": "Project" },

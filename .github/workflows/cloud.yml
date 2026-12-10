@@ -401,6 +401,7 @@ jobs:
             )
           done
           bun conformance/command-cost.ts report
+          # workerd_rss reads a high-water mark: the R2 operations restart the Worker on the same persistence so each phase is held to its own 512 MiB budget (forge-1552).
           v3_seal_key="$(head -c 32 /dev/urandom | base64 | tr "+/" "-_" | tr -d "=")"
           for size in 1000 8000; do
             (
@@ -408,8 +409,12 @@ jobs:
               vars="--var V3_SEAL_KEY:$v3_seal_key --var FORGE_V3_PROJECTS:ci-v3-cost-$size"
               persist="$RUNNER_TEMP/wrangler-v3-cost-$size"
               start "v3-cost-$size"
-              measured "v3-cost-$size" bun conformance/v3-cost.ts "$size"
+              measured "v3-cost-$size" bun conformance/v3-cost.ts "$size" sql
               workerd_rss "v3-cost-$size"
+              stop
+              start "v3-cost-$size-r2"
+              measured "v3-cost-$size-r2" bun conformance/v3-cost.ts "$size" r2
+              workerd_rss "v3-cost-$size-r2"
               stop
             )
           done

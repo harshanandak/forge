@@ -46,6 +46,8 @@ import {
   recoverPortableTranscript,
   recoverV3,
   rejectOldCommits,
+  readPortableBacking,
+  type PortableBackingPages,
 } from "./v3-store.ts";
 
 const STAGE = "cloud_v3_restore";
@@ -249,6 +251,191 @@ function verify(
     () => storedPages(db, table),
     note,
   );
+}
+
+export interface PortablePage {
+  readonly id: string;
+  readonly body: string;
+}
+
+export function* portablePieces(
+  manifest: unknown,
+  pages: readonly PortablePage[],
+  pin: string,
+): Generator<string> {
+  yield `{"manifest":${canonicalJson(manifest)},"pages":[`;
+  for (const [index, { id, body }] of pages.entries())
+    yield `${index === 0 ? "" : ","}{"body":${JSON.stringify(body)},"id":${JSON.stringify(id)}}`;
+  yield `],"pin":${JSON.stringify(pin)}}`;
+}
+
+export function portableBytes(
+  manifest: unknown,
+  pages: readonly PortablePage[],
+  pin: string,
+): number {
+  let total = 0;
+  for (const piece of portablePieces(manifest, pages, pin))
+    total += Buffer.byteLength(piece);
+  return total;
+}
+
+export function encodePortable(
+  manifest: unknown,
+  pages: readonly PortablePage[],
+  pin: string,
+): Uint8Array {
+  const bytes = new Uint8Array(portableBytes(manifest, pages, pin));
+  const encoder = new TextEncoder();
+  let at = 0;
+  for (const piece of portablePieces(manifest, pages, pin))
+    at += encoder.encodeInto(piece, bytes.subarray(at)).written;
+  return bytes;
+}
+
+export const OBJECT_KEY = /^portable\/5\/[0-9a-f]{64}$/;
+
+export function readPortableObject(
+  seal: Seal,
+  r2Key: string,
+  bytes: Uint8Array,
+): PortableBackingPages & {
+  readonly manifest: VerifiedManifest;
+  readonly pin: string;
+} {
+  check(OBJECT_KEY.test(r2Key));
+  check(bytes.length <= 2 * ROSTER_PAGES * PAGE_BYTES);
+  check(digestBytes(bytes) === `sha256:${r2Key.slice("portable/5/".length)}`);
+  let text: string;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    check(false);
+  }
+  const input = parse(text!);
+  check(isObject(input) && Object.keys(input).length === 3);
+  const { manifest: manifestValue, pin, pages: pageValues } = input;
+  check(typeof pin === "string" && Array.isArray(pageValues));
+  const manifest = manifestOf(seal, manifestValue, pin);
+  check(pageValues.length === manifest.members.length);
+  const pages = new Map<string, string>();
+  const entries: PortablePage[] = [];
+  for (const [index, value] of pageValues.entries()) {
+    check(
+      isObject(value) &&
+        Object.keys(value).length === 2 &&
+        typeof value.id === "string" &&
+        typeof value.body === "string",
+    );
+    const member = manifest.members[index]!;
+    check(value.id === member.id && matches(value.body, member));
+    entries.push({ id: value.id, body: value.body });
+    pages.set(value.id, value.body);
+  }
+  let offset = 0;
+  for (const piece of portablePieces(manifestValue, entries, pin)) {
+    check(text!.startsWith(piece, offset));
+    offset += piece.length;
+  }
+  check(offset === text!.length);
+  check(pages.size === manifest.members.length);
+  return {
+    r2Key,
+    manifestHash: pin,
+    pages,
+    pins: new Map(manifest.members.map(({ id, hash }) => [id, hash])),
+    manifest,
+    pin,
+  };
+}
+
+export function restoreV3Object(
+  db: SqlDatabase,
+  seal: Seal,
+  portable: ReturnType<typeof readPortableObject>,
+  admit: AdmitLeaseRequest,
+  transcriptPages = TRANSCRIPT_PAGES,
+  bucketFillBytes = BUCKET_FILL_BYTES,
+) {
+  const existing = readPortableBacking(db);
+  if (
+    hasV3Root(db) &&
+    readV3Root(db, seal).activationDigest !== undefined &&
+    existing?.r2Key === portable.r2Key &&
+    existing.manifestHash === portable.manifestHash
+  )
+    return { page: 0, verified: true };
+  return db.transaction(() => {
+    rejectOldCommits(db);
+    check(!hasV3Restore(db), "RESTORE_TARGET_NOT_EMPTY");
+    check(!hasPriorV3RestoreState(db), "RESTORE_TARGET_NOT_EMPTY");
+    const { pages, expected, image } = verifyV3Portable(
+      db,
+      seal,
+      portable.manifest,
+      admit,
+      () => portable.pages,
+    );
+    if (portable.manifest.transcripts.length > transcriptPages)
+      throw fail(
+        "STORAGE_LIMIT_EXCEEDED",
+        "The restored history is too large to activate",
+      );
+    const projection = roster(
+      pages,
+      expected,
+      image.head,
+      undefined,
+      transcriptPages,
+    );
+    const sql = watch(db);
+    try {
+      activateV3(
+        sql,
+        seal,
+        image,
+        projection,
+        pages,
+        portable.manifest.publicDigest,
+        true,
+        {
+          r2Key: portable.r2Key,
+          manifestHash: portable.manifestHash,
+          pins: portable.pins,
+        },
+      );
+    } catch (error) {
+      if (!sql.called && error instanceof ForgeFailure) throw error;
+      throw error;
+    }
+    const backing = {
+      r2Key: portable.r2Key,
+      manifestHash: portable.manifestHash,
+      pages: portable.pages,
+      pins: portable.pins,
+    };
+    const { usage } = recoverV3(
+      db,
+      seal,
+      archivedCheck(db, {
+        admit,
+        failure: refused,
+        backing,
+        transcriptPages,
+        bucketFillBytes,
+      }),
+    );
+    if (
+      usage.transcript > transcriptAdmissionBytes(transcriptPages) ||
+      usage.snapshot > bucketAdmissionBytes(bucketFillBytes) ||
+      usage.directory > DIRECTORY_BYTES
+    )
+      throw fail(
+        "STORAGE_LIMIT_EXCEEDED",
+        "The restored history is too large to activate",
+      );
+    return { page: 0, verified: true };
+  });
 }
 
 export function restoreV3Page(

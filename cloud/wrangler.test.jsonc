@@ -7,6 +7,12 @@
   "compatibility_flags": ["nodejs_compat"],
   "workers_dev": false,
   "preview_urls": false,
+  "r2_buckets": [
+    {
+      "binding": "FORGE_V3_PORTABLE_R2",
+      "bucket_name": "forge-v3-portable-conformance",
+    },
+  ],
   "durable_objects": {
     "bindings": [
       { "name": "PROJECTS", "class_name": "Project" },
