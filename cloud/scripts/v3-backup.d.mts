@@ -2,6 +2,7 @@ export type BackupPage = { readonly id: string; readonly body: string };
 export type Backup = {
   readonly manifest: Readonly<Record<string, unknown>>;
   readonly pin: string;
+  readonly r2Key?: string;
   readonly pages: readonly BackupPage[];
 };
 export type BackupRequestInit = {

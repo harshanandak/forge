@@ -24,8 +24,9 @@ function checkedBackup(backup) {
     !isObject(backup) ||
     !isObject(backup.manifest) ||
     typeof backup.pin !== "string" ||
+    (backup.r2Key !== undefined && typeof backup.r2Key !== "string") ||
     !Array.isArray(backup.pages) ||
-    backup.pages.length !== 3 ||
+    backup.pages.length < 3 ||
     !backup.pages.every(page)
   )
     throw invalid("backup");
@@ -100,16 +101,30 @@ export async function uploadBackup(send, backup) {
     if (first.stopped !== true) throw invalid("status");
     return { done: true };
   }
-  const next = restore === undefined ? 0 : restore.next;
-  if (
-    (restore !== undefined &&
-      (restore.pin !== pin || !Number.isSafeInteger(next))) ||
-    next < 0 ||
-    next > checked.pages.length
-  )
-    throw invalid("restore status");
-  for (let page = next; page < checked.pages.length; page++)
-    valueOf(await sendPage(send, checked, page), "restore");
+  if (typeof checked.r2Key === "string") {
+    valueOf(
+      await send("restore", {
+        method: "POST",
+        body: canonicalJson({
+          format: "forge-cloud-portable-r2/1",
+          pin,
+          r2Key: checked.r2Key,
+        }),
+      }),
+      "restore",
+    );
+  } else {
+    const next = restore === undefined ? 0 : restore.next;
+    if (
+      (restore !== undefined &&
+        (restore.pin !== pin || !Number.isSafeInteger(next))) ||
+      next < 0 ||
+      next > checked.pages.length
+    )
+      throw invalid("restore status");
+    for (let page = next; page < checked.pages.length; page++)
+      valueOf(await sendPage(send, checked, page), "restore");
+  }
   const done = statusOf(await send("status", { method: "GET" }));
   const finished = isObject(done.restore) ? done.restore : undefined;
   if (

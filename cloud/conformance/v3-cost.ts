@@ -9,6 +9,8 @@ interface V3Measurement {
   kvWrites: number;
   reads: number;
   kvGets: number;
+  r2Gets: number;
+  r2Puts: number;
   wallMs: number;
 }
 interface V3Reply {
@@ -79,13 +81,14 @@ if (process.argv[2] === "report") {
     route: string,
     body: unknown,
     extra: Record<string, string> = {},
+    project = v3Project,
   ) {
     const started = performance.now();
-    const response = await fetch(`${v3Base}/p/${v3Project}/${route}`, {
+    const response = await fetch(`${v3Base}/p/${project}/${route}`, {
       method: "POST",
       headers: {
         "content-type": "application/json",
-        "x-conformance-project": v3Project,
+        "x-conformance-project": project,
         "x-conformance-v3": "1",
         ...extra,
       },
@@ -120,6 +123,8 @@ if (process.argv[2] === "report") {
       kvWrites: metric("kv-writes"),
       reads: metric("sql-reads"),
       kvGets: metric("kv-gets"),
+      r2Gets: metric("r2-gets"),
+      r2Puts: metric("r2-puts"),
       wallMs,
     };
     for (const value of [
@@ -140,9 +145,93 @@ if (process.argv[2] === "report") {
     route: string,
     body: unknown,
     extra: Record<string, string> = {},
+    project = v3Project,
   ): Promise<unknown> {
-    const { response, reply, wallMs } = await call(route, body, extra);
+    const { response, reply, wallMs } = await call(route, body, extra, project);
     return record(operation, response, reply, wallMs);
+  }
+
+  async function postEmpty(
+    project: string,
+    route: string,
+    extra: Record<string, string> = {},
+  ) {
+    const started = performance.now();
+    const response = await fetch(`${v3Base}/p/${project}/${route}`, {
+      method: "POST",
+      headers: {
+        "x-conformance-project": project,
+        "x-conformance-v3": "1",
+        ...extra,
+      },
+      signal: AbortSignal.timeout(120_000),
+    });
+    const wallMs = Math.round(performance.now() - started);
+    const reply = (await response.json()) as V3Reply;
+    return { response, reply, wallMs };
+  }
+  async function ownerCall(
+    path: string,
+    form?: Record<string, string>,
+    cookie?: string,
+  ) {
+    const origin = new URL(v3Base).origin;
+    const response = await fetch(`${v3Base}${path}`, {
+      method: form === undefined ? "GET" : "POST",
+      redirect: "manual",
+      headers: {
+        ...(form === undefined
+          ? {}
+          : { "content-type": "application/x-www-form-urlencoded", origin }),
+        ...(cookie === undefined ? {} : { cookie }),
+      },
+      ...(form === undefined
+        ? {}
+        : { body: new URLSearchParams(form).toString() }),
+      signal: AbortSignal.timeout(20_000),
+    });
+    return {
+      status: response.status,
+      text: await response.text(),
+      headers: response.headers,
+    };
+  }
+  async function approveOwner(approval: { approval: string; url: string }) {
+    const page = await ownerCall(approval.url);
+    assert.equal(page.status, 200, page.text.slice(0, 200));
+    const csrf = /^__Host-forge_promote=([^;]+)/.exec(
+      page.headers.get("set-cookie") ?? "",
+    )?.[1];
+    assert.equal(typeof csrf, "string");
+    const cookie = `__Host-forge_promote=${csrf}`;
+    const preview = await ownerCall(
+      "/promote-approval",
+      { csrf: csrf!, id: approval.approval },
+      cookie,
+    );
+    assert.equal(preview.status, 200, preview.text.slice(0, 200));
+    const ticket =
+      /action="\/promote-approval\/approve">[^]*?name="ticket" value="([^"]+)"/.exec(
+        preview.text,
+      )?.[1];
+    assert.equal(typeof ticket, "string");
+    const decision = await ownerCall(
+      "/promote-approval/approve",
+      { csrf: csrf!, ticket: ticket!, confirm: "yes" },
+      cookie,
+    );
+    assert.equal(decision.status, 302, decision.text.slice(0, 200));
+    const location = decision.headers.get("location") ?? "";
+    const state = new URL(location).searchParams.get("s") ?? "";
+    assert.notEqual(state, "");
+    const bind = (decision.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+    assert.ok(bind.startsWith("__Host-forge_promote_"));
+    const callback = await ownerCall(
+      `/callback?${new URLSearchParams({ state, code: "owner" })}`,
+      undefined,
+      bind,
+    );
+    assert.equal(callback.status, 200, callback.text.slice(0, 200));
   }
 
   const seeded = await call("test-v3/seed", { size });
@@ -288,6 +377,143 @@ if (process.argv[2] === "report") {
     owner,
   );
   await measure("checkpoint.ordinary", "test-v3/checkpoint", {});
+  const exportReply = await postEmpty(v3Project, "export");
+  const exported = record(
+    "export.r2",
+    exportReply.response,
+    exportReply.reply,
+    exportReply.wallMs,
+  ) as {
+    pin: string;
+    r2Key?: string;
+    manifest: { pages: readonly unknown[] };
+  };
+  assert.equal(typeof exported.pin, "string");
+  assert.equal(typeof exported.r2Key, "string");
+  assert.ok(
+    exported.manifest.pages.length > 10,
+    `cost backup pages ${exported.manifest.pages.length}`,
+  );
+  assert.equal(exportReply.response.headers.get("x-cloud-r2-puts"), "1");
+  assert.ok(
+    Number(exportReply.response.headers.get("x-cloud-sql-writes")) < 10,
+  );
+
+  const target = `v3-cost-restore-${size}`;
+  const reference = {
+    format: "forge-cloud-portable-r2/1",
+    pin: exported.pin,
+    r2Key: exported.r2Key,
+  };
+  const restored = (await measure(
+    "restore.r2",
+    "restore",
+    reference,
+    {},
+    target,
+  )) as {
+    verified: boolean;
+  };
+  assert.equal(restored.verified, true);
+  const restoreRow = results.at(-1)!;
+  assert.equal(restoreRow.r2Puts, 0);
+  assert.ok(
+    restoreRow.sqlWrites + restoreRow.kvWrites < 10,
+    `restore wrote ${restoreRow.sqlWrites}+${restoreRow.kvWrites}`,
+  );
+  const duplicate = (await measure(
+    "restore.r2.retry",
+    "restore",
+    reference,
+    {},
+    target,
+  )) as { verified: boolean };
+  assert.equal(duplicate.verified, true);
+  assert.equal(results.at(-1)!.sqlWrites + results.at(-1)!.kvWrites, 0);
+
+  const missing = await fetch(`${v3Base}/p/${target}/status`, {
+    headers: {
+      "x-conformance-project": target,
+      "x-conformance-v3": "1",
+      "x-cloud-fault": "portable-missing",
+    },
+    signal: AbortSignal.timeout(20_000),
+  });
+  assert.equal(missing.status, 503);
+  assert.equal(
+    ((await missing.json()) as { error?: { code?: string } }).error?.code,
+    "PORTABLE_OBJECT_UNAVAILABLE",
+  );
+
+  const tamperedTarget = `${target}-tampered`;
+  const tampered = await call(
+    "restore",
+    reference,
+    { "x-cloud-fault": "portable-tamper" },
+    tamperedTarget,
+  );
+  assert.equal(tampered.response.status, 400);
+  assert.equal(tampered.reply.error?.code, "RESTORE_INVALID_ROW");
+  assert.equal(tampered.response.headers.get("x-cloud-sql-writes"), "0");
+
+  const issuedTarget = await call(
+    "devices",
+    { device, session: "v3-cost-restored", ttlMs: 3_600_000 },
+    {},
+    target,
+  );
+  assert.equal(issuedTarget.response.status, 200);
+  const targetToken = (issuedTarget.reply.value as { token: string }).token;
+  const targetBearer = { authorization: `Bearer ${targetToken}` };
+  const approvalReply = await call("promotion", {}, targetBearer, target);
+  assert.equal(approvalReply.response.status, 200);
+  const approval = approvalReply.reply.value as {
+    approval: string;
+    url: string;
+  };
+  await approveOwner(approval);
+  const promoted = (await measure(
+    "promote.r2",
+    "promote",
+    { approval: approval.approval },
+    targetBearer,
+    target,
+  )) as { state: string };
+  assert.equal(promoted.state, "promoted");
+  const promoteRow = results.at(-1)!;
+  assert.ok(
+    promoteRow.sqlWrites + promoteRow.kvWrites < 10,
+    `promotion wrote ${promoteRow.sqlWrites}+${promoteRow.kvWrites}`,
+  );
+  const resumeApprovalReply = await call("promotion", {}, targetBearer, target);
+  assert.equal(resumeApprovalReply.response.status, 200);
+  const resumeApproval = resumeApprovalReply.reply.value as {
+    approval: string;
+    url: string;
+  };
+  await approveOwner(resumeApproval);
+  const resumed = (await measure(
+    "resume.r2",
+    "resume",
+    { approval: resumeApproval.approval },
+    targetBearer,
+    target,
+  )) as { state: string };
+  assert.equal(resumed.state, "resumed");
+  const shown = (await measure(
+    "read.r2",
+    "command",
+    {
+      requestId: `cost-${++sequence}`,
+      op: "issue.show",
+      input: { id: created[0] },
+      context: { actor },
+    },
+    targetBearer,
+    target,
+  )) as { id: string };
+  assert.equal(shown.id, created[0]);
+
   console.log(
     `PASS v3 cost: ${size} source issues, ${results.length} measured operations`,
   );

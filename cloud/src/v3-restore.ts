@@ -46,6 +46,8 @@ import {
   recoverPortableTranscript,
   recoverV3,
   rejectOldCommits,
+  readPortableBacking,
+  type PortableBackingPages,
 } from "./v3-store.ts";
 
 const STAGE = "cloud_v3_restore";
@@ -249,6 +251,138 @@ function verify(
     () => storedPages(db, table),
     note,
   );
+}
+
+const OBJECT_KEY = /^portable\/5\/[0-9a-f]{64}$/;
+
+export function readPortableObject(
+  seal: Seal,
+  r2Key: string,
+  bytes: Uint8Array,
+): PortableBackingPages & {
+  readonly manifest: VerifiedManifest;
+  readonly pin: string;
+} {
+  check(OBJECT_KEY.test(r2Key));
+  check(digestBytes(bytes) === `sha256:${r2Key.slice("portable/5/".length)}`);
+  let text: string;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    check(false);
+  }
+  const input = parse(text!);
+  check(isObject(input) && Object.keys(input).length === 3);
+  check(canonicalJson(input) === text);
+  const { manifest: manifestValue, pin, pages: pageValues } = input;
+  check(typeof pin === "string" && Array.isArray(pageValues));
+  const manifest = manifestOf(seal, manifestValue, pin);
+  check(pageValues.length === manifest.members.length);
+  const pages = new Map<string, string>();
+  for (const [index, value] of pageValues.entries()) {
+    check(
+      isObject(value) &&
+        Object.keys(value).length === 2 &&
+        typeof value.id === "string" &&
+        typeof value.body === "string",
+    );
+    const member = manifest.members[index]!;
+    check(value.id === member.id && matches(value.body, member));
+    pages.set(value.id, value.body);
+  }
+  check(pages.size === manifest.members.length);
+  return {
+    r2Key,
+    manifestHash: pin,
+    pages,
+    pins: new Map(manifest.members.map(({ id, hash }) => [id, hash])),
+    manifest,
+    pin,
+  };
+}
+
+export function restoreV3Object(
+  db: SqlDatabase,
+  seal: Seal,
+  portable: ReturnType<typeof readPortableObject>,
+  admit: AdmitLeaseRequest,
+  transcriptPages = TRANSCRIPT_PAGES,
+  bucketFillBytes = BUCKET_FILL_BYTES,
+) {
+  const existing = readPortableBacking(db);
+  if (
+    hasV3Root(db) &&
+    readV3Root(db, seal).activationDigest !== undefined &&
+    existing?.r2Key === portable.r2Key &&
+    existing.manifestHash === portable.manifestHash
+  )
+    return { page: 0, verified: true };
+  return db.transaction(() => {
+    rejectOldCommits(db);
+    check(!hasPriorV3RestoreState(db), "RESTORE_TARGET_NOT_EMPTY");
+    const { pages, expected, image } = verifyV3Portable(
+      db,
+      seal,
+      portable.manifest,
+      admit,
+      () => portable.pages,
+    );
+    if (portable.manifest.transcripts.length > transcriptPages)
+      throw fail(
+        "STORAGE_LIMIT_EXCEEDED",
+        "The restored history is too large to activate",
+      );
+    const projection = roster(
+      pages,
+      expected,
+      image.head,
+      undefined,
+      transcriptPages,
+    );
+    const sql = watch(db);
+    try {
+      activateV3(
+        sql,
+        seal,
+        image,
+        projection,
+        pages,
+        portable.manifest.publicDigest,
+        true,
+        { r2Key: portable.r2Key, manifestHash: portable.manifestHash },
+      );
+    } catch (error) {
+      if (!sql.called && error instanceof ForgeFailure) throw error;
+      throw error;
+    }
+    const backing = {
+      r2Key: portable.r2Key,
+      manifestHash: portable.manifestHash,
+      pages: portable.pages,
+      pins: portable.pins,
+    };
+    const { usage } = recoverV3(
+      db,
+      seal,
+      archivedCheck(db, {
+        admit,
+        failure: refused,
+        backing,
+        transcriptPages,
+        bucketFillBytes,
+      }),
+    );
+    if (
+      usage.transcript > transcriptAdmissionBytes(transcriptPages) ||
+      usage.snapshot > bucketAdmissionBytes(bucketFillBytes) ||
+      usage.directory > DIRECTORY_BYTES
+    )
+      throw fail(
+        "STORAGE_LIMIT_EXCEEDED",
+        "The restored history is too large to activate",
+      );
+    return { page: 0, verified: true };
+  });
 }
 
 export function restoreV3Page(

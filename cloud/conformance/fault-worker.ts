@@ -84,6 +84,10 @@ interface Fault {
   kv: number;
   reads: number;
   kvGets: number;
+  r2Gets: number;
+  r2Puts: number;
+  readonly portableMissing: boolean;
+  readonly portableTamper: boolean;
   readonly profile: Map<string, StatementProfile> | undefined;
 }
 const current = new AsyncLocalStorage<Fault>();
@@ -208,8 +212,52 @@ export function clerk(env: unknown, identityTtl = 3600): DeviceUpstream {
   };
 }
 
+function countedPortableEnv(env: unknown): unknown {
+  const vars = (env ?? {}) as Record<string, unknown>;
+  const bucket = vars.FORGE_V3_PORTABLE_R2 as
+    | {
+        put(key: string, bytes: Uint8Array): Promise<unknown>;
+        get(key: string): Promise<unknown>;
+      }
+    | undefined;
+  if (
+    bucket === undefined ||
+    typeof bucket.put !== "function" ||
+    typeof bucket.get !== "function"
+  )
+    return env;
+  return {
+    ...vars,
+    FORGE_V3_PORTABLE_R2: {
+      async put(key: string, bytes: Uint8Array) {
+        (current.getStore() ?? { r2Puts: 0 }).r2Puts++;
+        return bucket.put(key, bytes);
+      },
+      async get(key: string) {
+        const fault = current.getStore();
+        if (fault !== undefined) fault.r2Gets++;
+        if (fault?.portableMissing === true) return null;
+        const object = (await bucket.get(key)) as {
+          arrayBuffer(): Promise<ArrayBuffer>;
+        } | null;
+        if (object === null || fault?.portableTamper !== true) return object;
+        const bytes = new Uint8Array(await object.arrayBuffer());
+        bytes[0] = bytes[0] === 123 ? 125 : 123;
+        return { arrayBuffer: () => Promise.resolve(bytes.buffer) };
+      },
+    },
+  };
+}
+
 export class Project extends Shipped {
-  readonly #boot: { sql: number; kv: number; reads: number; kvGets: number };
+  readonly #boot: {
+    sql: number;
+    kv: number;
+    reads: number;
+    kvGets: number;
+    r2Gets: number;
+    r2Puts: number;
+  };
   readonly #seed: (records: number) => void;
   readonly #cold: () => Shipped;
   readonly #wrapped: DurableState;
@@ -220,7 +268,8 @@ export class Project extends Shipped {
   readonly #converging = new Map<string, { seen: number; gate: Gate }>();
 
   constructor(ctx: DurableState, env?: unknown) {
-    const boot = { sql: 0, kv: 0, reads: 0, kvGets: 0 };
+    env = countedPortableEnv(env);
+    const boot = { sql: 0, kv: 0, reads: 0, kvGets: 0, r2Gets: 0, r2Puts: 0 };
     const inject = (kv = false, statement = "") => {
       const fault = current.getStore();
       if (
@@ -446,12 +495,17 @@ export class Project extends Shipped {
       kv: this.#boot.kv,
       reads: this.#boot.reads,
       kvGets: this.#boot.kvGets,
+      r2Gets: this.#boot.r2Gets,
+      r2Puts: this.#boot.r2Puts,
+      portableMissing: kind === "portable-missing",
+      portableTamper: kind === "portable-tamper",
       profile: request.headers.has("x-cloud-write-profile")
         ? new Map()
         : undefined,
     };
     this.#boot.sql = this.#boot.kv = 0;
     this.#boot.reads = this.#boot.kvGets = 0;
+    this.#boot.r2Gets = this.#boot.r2Puts = 0;
     const ip = request.headers.get("x-cloud-ip");
     if (ip !== null) {
       const headers = new Headers(request.headers);
@@ -503,6 +557,8 @@ export class Project extends Shipped {
       headers.set("x-cloud-kv-writes", String(fault.kv));
       headers.set("x-cloud-sql-reads", String(fault.reads));
       headers.set("x-cloud-kv-gets", String(fault.kvGets));
+      headers.set("x-cloud-r2-gets", String(fault.r2Gets));
+      headers.set("x-cloud-r2-puts", String(fault.r2Puts));
       if (fault.profile)
         return Response.json(
           {

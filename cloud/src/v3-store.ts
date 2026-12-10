@@ -74,6 +74,8 @@ import {
 export { unavailable, withinDepth };
 export const ROOT = "cloud_v3_root";
 export const PAGES = "cloud_v3_pages";
+export const BACKING = "cloud_v3_backing";
+export const PORTABLE_OBJECTS = "cloud_v3_portable_objects";
 export const PAGE_BYTES = 256 * 1024;
 export const PAGE_SCHEMA =
   "(id TEXT PRIMARY KEY, body TEXT NOT NULL) WITHOUT ROWID";
@@ -135,6 +137,27 @@ export function transcriptPagesFrom(env: unknown): number {
     );
   return pages;
 }
+export interface PortableObjectStore {
+  put(key: string, bytes: Uint8Array): Promise<void>;
+  get(key: string): Promise<Uint8Array | null>;
+}
+
+export interface PortableBackingPages {
+  readonly r2Key: string;
+  readonly manifestHash: string;
+  readonly pages: ReadonlyMap<string, string>;
+  readonly pins: ReadonlyMap<string, string>;
+}
+
+interface StoredPortableBacking {
+  readonly source: "r2" | "sql";
+  readonly r2Key: string;
+  readonly manifestHash: string;
+  readonly rootHash: string;
+  readonly rosterPinsBlob: string;
+  readonly version: number;
+}
+
 export const DIRECTORY_BYTES = 4 * MiB;
 export const TAIL_ROWS = 1024;
 const TAIL_BYTES = 16 * MiB;
@@ -206,11 +229,149 @@ export const hasV3Root = (db: SqlDatabase): boolean => hasTable(db, ROOT);
 export const V3_TOKENS = "cloud_v3_tokens";
 export const V3_APPROVALS = "cloud_v3_approvals";
 export const V3_APPROVAL_BROWSER = "cloud_v3_approval_browser";
-const priorV3Tables = [...tables, V3_TOKENS, V3_APPROVALS, V3_APPROVAL_BROWSER];
+const priorV3Tables = [
+  ...tables,
+  V3_TOKENS,
+  V3_APPROVALS,
+  V3_APPROVAL_BROWSER,
+  BACKING,
+];
 
 export const hasPriorV3RestoreState = (db: SqlDatabase): boolean =>
   db.get(legacyTables) !== undefined ||
   priorV3Tables.some((table) => hasTable(db, table));
+
+const backingBody = (backing: StoredPortableBacking) => canonicalJson(backing);
+
+export function portableRosterPins(root: V3Image["root"]): string {
+  return canonicalJson(root.pages.map(({ id, hash }) => [id, hash]));
+}
+
+function parseBackingPins(
+  backing: StoredPortableBacking,
+): ReadonlyMap<string, string> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(backing.rosterPinsBlob);
+  } catch {
+    throw unavailable();
+  }
+  if (
+    !Array.isArray(parsed) ||
+    !parsed.every(
+      (entry) =>
+        Array.isArray(entry) &&
+        entry.length === 2 &&
+        typeof entry[0] === "string" &&
+        isDigest(entry[1]),
+    )
+  )
+    throw unavailable();
+  return new Map(parsed as [string, string][]);
+}
+
+export function readPortableBacking(
+  db: SqlDatabase,
+):
+  | (StoredPortableBacking & { readonly pins: ReadonlyMap<string, string> })
+  | undefined {
+  if (!hasTable(db, BACKING)) return undefined;
+  const row = db.get(`SELECT body, version FROM ${BACKING} WHERE id=1`);
+  if (typeof row?.body !== "string" || !isNat(row.version)) throw unavailable();
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(row.body);
+  } catch {
+    throw unavailable();
+  }
+  if (!isObject(parsed)) throw unavailable();
+  const backing = parsed as unknown as StoredPortableBacking;
+  if (
+    (backing.source !== "r2" && backing.source !== "sql") ||
+    typeof backing.r2Key !== "string" ||
+    !isDigest(backing.manifestHash) ||
+    !isDigest(backing.rootHash) ||
+    typeof backing.rosterPinsBlob !== "string" ||
+    backing.version !== row.version ||
+    !isNat(backing.version) ||
+    canonicalJson(backing) !== row.body
+  )
+    throw unavailable();
+  return { ...backing, pins: parseBackingPins(backing) };
+}
+
+function writePortableBacking(
+  db: SqlDatabase,
+  backing: StoredPortableBacking,
+  expectedVersion?: number,
+): void {
+  db.exec(
+    `CREATE TABLE IF NOT EXISTS ${BACKING} (id INTEGER PRIMARY KEY CHECK(id=1), body TEXT NOT NULL, version INTEGER NOT NULL)`,
+  );
+  const body = backingBody(backing);
+  if (expectedVersion === undefined) {
+    db.run(`INSERT INTO ${BACKING} VALUES (1, ?, ?)`, [body, backing.version]);
+    return;
+  }
+  const { changes } = db.run(
+    `UPDATE ${BACKING} SET body=?, version=? WHERE id=1 AND version=?`,
+    [body, backing.version, expectedVersion],
+  );
+  if (changes !== 1) throw unavailable();
+}
+
+export function recordPortableObject(
+  db: SqlDatabase,
+  control: {
+    readonly r2Key: string;
+    readonly manifestHash: string;
+    readonly rootHash: string;
+    readonly rosterPinsBlob: string;
+  },
+): void {
+  db.exec(
+    `CREATE TABLE IF NOT EXISTS ${PORTABLE_OBJECTS} (manifest_hash TEXT PRIMARY KEY, body TEXT NOT NULL) WITHOUT ROWID`,
+  );
+  db.run(`INSERT OR REPLACE INTO ${PORTABLE_OBJECTS} VALUES (?, ?)`, [
+    control.manifestHash,
+    canonicalJson({ source: "r2", ...control, version: 1 }),
+  ]);
+}
+
+export function publishPortableBacking(
+  db: SqlDatabase,
+  rootBody: string,
+  r2Key: string,
+  manifestHash: string,
+  rosterPinsBlob: string,
+): void {
+  writePortableBacking(db, {
+    source: "r2",
+    r2Key,
+    manifestHash,
+    rootHash: digestBytes(rootBody),
+    rosterPinsBlob,
+    version: 1,
+  });
+}
+
+export function advancePortableBacking(
+  db: SqlDatabase,
+  rootBody: string,
+): void {
+  const backing = readPortableBacking(db);
+  if (backing === undefined) return;
+  const { pins: _pins, ...stored } = backing;
+  writePortableBacking(
+    db,
+    {
+      ...stored,
+      rootHash: digestBytes(rootBody),
+      version: backing.version + 1,
+    },
+    backing.version,
+  );
+}
 
 function genesis(incarnation: string, restoreEpoch: string) {
   return {
@@ -583,6 +744,7 @@ interface Verification {
   transcriptPages?: number | undefined;
   bucketFillBytes?: number | undefined;
   pages?: ReadonlyMap<string, Buffer>;
+  backing?: PortableBackingPages | undefined;
   sealed: (
     image: V3Image,
     discovery: Discovery,
@@ -1021,30 +1183,52 @@ export function recoverV3(
     return recoverPortableV3(db, verification);
   const root = readV3Root(db, seal);
   const byId = new Map(root.pages.map((page) => [page.id, page]));
-  const headers = db.all(
-    `SELECT id, length(CAST(body AS BLOB)) AS bytes FROM ${PAGES} LIMIT ${ROSTER_PAGES + 1}`,
+  const backing = verification.backing;
+  const backed = (page: Page) => backing?.pins.get(page.id) === page.hash;
+  const headers = new Map(
+    db
+      .all(
+        `SELECT id, length(CAST(body AS BLOB)) AS bytes FROM ${PAGES} LIMIT ${ROSTER_PAGES + 1}`,
+      )
+      .map(({ id, bytes }) => [String(id), Number(bytes)]),
   );
-  if (
-    headers.length !== byId.size ||
-    headers.some(({ id, bytes }) => byId.get(String(id))?.bytes !== bytes)
-  )
-    throw unavailable();
+  let sqlPages = 0;
+  for (const page of root.pages) {
+    if (backed(page)) {
+      const body = backing!.pages.get(page.id);
+      if (body === undefined || Buffer.byteLength(body) !== page.bytes)
+        throw unavailable();
+    } else {
+      sqlPages++;
+      if (headers.get(page.id) !== page.bytes) throw unavailable();
+    }
+  }
+  if (headers.size !== sqlPages) throw unavailable();
+  const pageBuffers = new Map<string, Buffer>();
+  if (backing !== undefined)
+    for (const page of root.pages)
+      if (page.kind === "snapshot" && backed(page))
+        pageBuffers.set(page.id, Buffer.from(backing.pages.get(page.id)!));
+  for (const [id, body] of verification.pages ?? []) pageBuffers.set(id, body);
   const image = recoveryImage(
     db,
     root,
     root.eventWatermark,
-    verification.pages,
+    pageBuffers,
     verification.transcriptPages,
     verification.bucketFillBytes,
   );
   image.fold!.context = "rooted";
-  const bodies = new Map(
-    db
-      .all(
-        `SELECT id, body FROM ${PAGES} WHERE id>='directory:' AND id<'directory;' LIMIT ${DIRECTORY_PAGES + 1}`,
-      )
-      .map(({ id, body }) => [id, body]),
-  );
+  const bodies = new Map<string, unknown>();
+  for (const page of root.pages) {
+    if (page.kind !== "directory") continue;
+    if (backed(page)) bodies.set(page.id, backing!.pages.get(page.id));
+    else
+      bodies.set(
+        page.id,
+        db.get(`SELECT body FROM ${PAGES} WHERE id=?`, [page.id])?.body,
+      );
+  }
   const buckets = bucketCountOf(root);
   const verifiedPages = new Map<string, string>();
   for (const page of root.pages) {
@@ -1436,6 +1620,7 @@ export function activateV3(
   published: ReadonlyMap<string, string>,
   publicDigest: string,
   validateBucketPages = false,
+  portable?: { readonly r2Key: string; readonly manifestHash: string },
 ) {
   if (imported.entries.lease.size > RESTORE_LEASES)
     throw fail("RESTORE_TOO_LARGE", "Too many imported leases for activation");
@@ -1495,8 +1680,17 @@ export function activateV3(
   });
   for (const [table, definition] of Object.entries(schema))
     db.exec(`CREATE TABLE ${table} ${definition}`);
-  for (const [id, page] of published)
-    db.run(`INSERT INTO ${PAGES} VALUES (?, ?)`, [id, page]);
+  if (portable === undefined)
+    for (const [id, page] of published)
+      db.run(`INSERT INTO ${PAGES} VALUES (?, ?)`, [id, page]);
+  else
+    publishPortableBacking(
+      db,
+      body,
+      portable.r2Key,
+      portable.manifestHash,
+      portableRosterPins(root),
+    );
   db.run(`INSERT INTO ${ROOT} VALUES (1, ?, ?)`, [body, signRoot(seal, body)]);
   const sequence = imported.head + 1;
   db.run(`INSERT INTO ${COMMITS} VALUES (?, ?, ?)`, [

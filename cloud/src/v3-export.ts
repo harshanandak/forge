@@ -19,6 +19,7 @@ import {
   ROSTER_PAGES,
   TRANSCRIPT_PAGES,
   unavailable,
+  type PortableBackingPages,
 } from "./v3-store.ts";
 
 const EXPORT_BYTES = 2 * ROSTER_PAGES * PAGE_BYTES;
@@ -38,6 +39,7 @@ export function exportV3(
   admit: AdmitLeaseRequest,
   transcriptPages = TRANSCRIPT_PAGES,
   bucketFillBytes = BUCKET_FILL_BYTES,
+  backing?: PortableBackingPages,
 ) {
   const { root } = readSealedRoot(db, seal);
   if (root.activationDigest !== undefined)
@@ -72,9 +74,17 @@ export function exportV3(
       failure: unavailable,
       transcriptPages,
       bucketFillBytes,
+      backing,
     }),
   );
   const pages = storedPages(db, PAGES);
+  if (backing !== undefined)
+    for (const page of root.pages)
+      if (backing.pins.get(page.id) === page.hash) {
+        const body = backing.pages.get(page.id);
+        if (body === undefined) throw unavailable();
+        pages.set(page.id, body);
+      }
   const members = root.pages.map(({ id, bytes, hash }) => {
     const body = pages.get(id);
     if (
@@ -118,5 +128,5 @@ export function exportV3(
   };
   if (Buffer.byteLength(canonicalJson(exported)) >= EXPORT_BYTES)
     throw unavailable();
-  return exported;
+  return { ...exported, rootHash: digestBytes(canonicalJson(root)) };
 }

@@ -37,6 +37,7 @@
     // Optional FORGE_OAUTH_REDIRECTS: comma-separated https redirect URLs that may register besides loopback.
   },
   // Secrets, set with `wrangler secret put` and never written here: DEVICE_LOGIN_HMAC_KEY, ADMIN_TOKEN, GITHUB_APP_PRIVATE_KEY (PKCS#8 PEM).
+  "r2_buckets": [{ "binding": "FORGE_V3_PORTABLE_R2", "bucket_name": "<r2-bucket-name>" }],
   "durable_objects": {
     "bindings": [
       { "name": "PROJECTS", "class_name": "Project" },
