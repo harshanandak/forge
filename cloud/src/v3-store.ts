@@ -760,6 +760,38 @@ function applyActivation(db: SqlDatabase, seal: Seal, image: V3Image) {
   return identity;
 }
 
+function activationWrites(
+  db: SqlDatabase,
+  image: V3Image,
+  control: unknown,
+  time: number,
+  meter: boolean,
+): SlotWrite[] {
+  const leases = withLeaseReadPhase(image, "activation", () =>
+    [...image.entries.lease.keys()].map((subject) => {
+      if (meter) countWork(image, "leases.activation");
+      const lease = readV3Value(db, image, "lease", subject);
+      if (!lease) throw unavailable();
+      return [subject, lease] as const;
+    }),
+  );
+  const writes: SlotWrite[] = [];
+  for (const [subject, lease] of leases) {
+    if (lease.releasedAt === undefined)
+      writes.push([
+        "lease",
+        subject,
+        {
+          value: { ...lease, releasedAt: new Date(time).toISOString() },
+        },
+      ]);
+  }
+  for (const key of image.entries.control.keys())
+    if (key !== "global") writes.push(["control", key, undefined]);
+  writes.push(["control", "global", { value: control }]);
+  return writes;
+}
+
 function foldActivation(db: SqlDatabase, image: V3Image, body: string) {
   countWork(image, "frames.activation");
   if (Buffer.byteLength(body) > ACTIVATION_BYTES) throw unavailable();
@@ -786,28 +818,7 @@ function foldActivation(db: SqlDatabase, image: V3Image, body: string) {
     fold.restoreEpochs.has(restoreEpoch)
   )
     throw unavailable();
-  const leases = withLeaseReadPhase(image, "activation", () =>
-    [...image.entries.lease.keys()].map((subject) => {
-      countWork(image, "leases.activation");
-      const lease = readV3Value(db, image, "lease", subject);
-      if (!lease) throw unavailable();
-      return [subject, lease] as const;
-    }),
-  );
-  const writes: SlotWrite[] = [];
-  for (const [subject, lease] of leases) {
-    if (lease.releasedAt === undefined)
-      writes.push([
-        "lease",
-        subject,
-        {
-          value: { ...lease, releasedAt: new Date(time).toISOString() },
-        },
-      ]);
-  }
-  for (const key of image.entries.control.keys())
-    if (key !== "global") writes.push(["control", key, undefined]);
-  writes.push(["control", "global", { value: control }]);
+  const writes = activationWrites(db, image, control, time, true);
   countFrame(
     image.usage,
     body,
@@ -1447,6 +1458,26 @@ export function activateV3(
     root.coveredHead,
     Date.now(),
   );
+  const frame = parse(activation);
+  if (!isObject(frame) || !isNat(frame.time)) throw unavailable();
+  const usage = { ...imported.usage };
+  const bucketUsage = imported.bucketUsage.map((bucket) => ({ ...bucket }));
+  countFrame(
+    usage,
+    activation,
+    activationWrites(db, imported, frame.control, frame.time, false),
+    (collection, key) => imported.entries[collection].get(key),
+    bucketUsage,
+  );
+  if (
+    bucketUsage.some(
+      (bucket) => bucket.snapshot > PAGE_BYTES || bucket.directory > PAGE_BYTES,
+    )
+  )
+    throw fail(
+      "RESTORE_TOO_LARGE",
+      "The restored history is too large to activate",
+    );
   const body = canonicalJson({
     ...root,
     activationDigest: digestBytes(activation),
@@ -1979,6 +2010,48 @@ function reserveOf(
   return reserve;
 }
 
+type BucketReserve = { snapshot: number; directory: number };
+
+function leaseBucketReserves(
+  budgets: Iterable<LeaseBudget>,
+  time: number,
+  bucketCount: number,
+): BucketReserve[] {
+  const reserves = Array.from({ length: bucketCount }, () => ({
+    snapshot: 0,
+    directory: 0,
+  }));
+  for (const { lease } of budgets) {
+    if (Date.parse(lease.expiresAt) <= time) continue;
+    const released = {
+      ...lease,
+      releasedAt: new Date(8.64e15).toISOString(),
+    };
+    reserves[bucketOf("lease", lease.subject, bucketCount)]!.snapshot +=
+      Buffer.byteLength(canonicalJson(released)) -
+      Buffer.byteLength(canonicalJson(lease));
+  }
+  return reserves;
+}
+
+function admitBuckets(
+  before: readonly BucketUsage[],
+  after: readonly BucketUsage[],
+  reserveBefore: readonly BucketReserve[],
+  reserveAfter: readonly BucketReserve[],
+): boolean {
+  return after.every((bucket, ordinal) =>
+    (["snapshot", "directory"] as const).every((key) => {
+      const total = bucket[key] + reserveAfter[ordinal]![key];
+      return (
+        total <= PAGE_BYTES ||
+        (bucket[key] <= PAGE_BYTES &&
+          total <= before[ordinal]![key] + reserveBefore[ordinal]![key])
+      );
+    }),
+  );
+}
+
 export function admits(
   before: Measure,
   after: Measure,
@@ -2022,6 +2095,7 @@ function admitFrames(
     leases: image.entries.lease.size,
   };
   const after = { ...before };
+  const beforeBuckets = image.bucketUsage.map((bucket) => ({ ...bucket }));
   const afterBuckets = image.bucketUsage.map((bucket) => ({ ...bucket }));
   const initial = new Map<string, LeaseBudget>();
   withLeaseReadPhase(image, "admission", () => {
@@ -2047,16 +2121,6 @@ function admitFrames(
         "This write is too large to keep in the project's history",
       );
     countFrame(after, archivedFrame, writes, readSlot, afterBuckets);
-    if (
-      afterBuckets.some(
-        (bucket) =>
-          bucket.snapshot > PAGE_BYTES || bucket.directory > PAGE_BYTES,
-      )
-    )
-      throw fail(
-        "STORAGE_LIMIT_EXCEEDED",
-        "This project's history is full. Ordinary writes are refused to keep room to release leases, stop lanes and restore.",
-      );
     after.rows++;
     after.raw += Buffer.byteLength(body);
     let retained: LeaseBudget | undefined;
@@ -2080,9 +2144,19 @@ function admitFrames(
     if (observedWork.has(image))
       for (const key of dimensions)
         countWork(image, `reserve.before.${key}`, reserveBefore[key]);
-    const reserveAfter = reserveOf(
+    const active = retained
+      ? [...budgets.values(), retained]
+      : budgets.values();
+    const reserveAfter = reserveOf(active, time);
+    const bucketReserveBefore = leaseBucketReserves(
+      initial.values(),
+      time,
+      afterBuckets.length,
+    );
+    const bucketReserveAfter = leaseBucketReserves(
       retained ? [...budgets.values(), retained] : budgets.values(),
       time,
+      afterBuckets.length,
     );
     if (
       !admits(
@@ -2092,6 +2166,12 @@ function admitFrames(
         reserveAfter,
         image.transcriptPages,
         image.bucketFillBytes,
+      ) ||
+      !admitBuckets(
+        beforeBuckets,
+        afterBuckets,
+        bucketReserveBefore,
+        bucketReserveAfter,
       )
     )
       throw fail(

@@ -12,7 +12,7 @@ import type { Seal } from "./v3-seal.ts";
 import {
   BUCKET_FILL_BYTES,
   COMMITS,
-  DIRECTORY_PAGES,
+  DIRECTORY_BYTES,
   PAGE_BYTES,
   SNAPSHOT_BUCKETS,
   TAIL_ROWS,
@@ -207,7 +207,7 @@ const snapshotOf = (
         ],
         directory: [
           Math.ceil((root.bytes.directory ?? 0) / PAGE_BYTES),
-          DIRECTORY_PAGES,
+          DIRECTORY_BYTES / PAGE_BYTES,
         ],
         rows: [tailRows, TAIL_ROWS],
         raw: [tailBytes, RAW_TAIL_LIMIT],

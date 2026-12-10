@@ -3234,6 +3234,77 @@ for (const kind of pageKinds) {
 }
 
 test(
+  "X1 restore refuses activation that would overflow one snapshot bucket",
+  async () => {
+    const target = capacityFixture();
+    using _target = target.db;
+    const controlBucket = store.bucketOf(
+      "control",
+      "global",
+      store.DIRECTORY_PAGES,
+    );
+    const keys = [];
+    for (let index = 1; keys.length < 4; index++) {
+      const key = "r" + index;
+      if (
+        store.bucketOf("record", key, store.DIRECTORY_PAGES) === controlBucket
+      )
+        keys.push(key);
+    }
+    const records = keys.map((key) => ({
+      key,
+      revision: 1,
+      value: { pad: "x".repeat(65_500) },
+    }));
+    const artifact = portableArtifact(
+      [
+        {
+          operation: "fixture.put",
+          time: now,
+          events: records,
+          changes: records.map(({ key, revision, value }) => ({
+            key,
+            value: { revision, value },
+          })),
+        },
+      ],
+      store.DIRECTORY_PAGES,
+    );
+    const concentrated = artifact.backup.pages.find(
+      ({ id }) => id === `snapshot:${controlBucket}`,
+    )!;
+    expect(Buffer.byteLength(concentrated.body)).toBeLessThanOrEqual(
+      store.PAGE_BYTES,
+    );
+    expect(artifact.usage.snapshot).toBeLessThanOrEqual(cap.snapshot);
+    const tables = tableNames(target);
+    const { kv } = target.snapshot();
+    const upload = portableUpload(
+      target,
+      artifact.backup,
+      "forge-cloud-portable/5",
+    );
+    const finalPage = artifact.backup.pages.length - 1;
+    for (let page = 0; page < finalPage; page++)
+      expect((await upload(page)).status).toBe(200);
+    const reply = await upload(finalPage);
+    expect(reply).toEqual(
+      wireError(413, {
+        code: "RESTORE_TOO_LARGE",
+        message: "The restored history is too large to activate",
+        retry: "never",
+      }),
+    );
+    expect(exited(reply.body)).toBe(1);
+    expect(tableNames(target)).not.toContain("cloud_v3_restore");
+    expect(tableNames(target)).toEqual(tables);
+    expect(target.snapshot().kv).toEqual(kv);
+    expect(store.hasV3Root(dbOf(target))).toBe(false);
+  },
+  timeout,
+);
+
+test(
   "X1 more than sixteen imported leases keeps the existing restore refusal",
   async () => {
     const target = capacityFixture();
