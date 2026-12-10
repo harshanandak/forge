@@ -150,6 +150,7 @@ test("pushed issue hints select matching show rows and every hot list row", () =
   const targets = cloudReplyChangedTargets(
     [
       row(),
+      row({ input: '{"id":"work-1"}' }),
       row({ input: '{"id":"forge-2"}' }),
       row({ op: "issue.list", input: "{}" }),
       row({ op: "issue.ready", input: '{"status":"open"}' }),
@@ -160,6 +161,7 @@ test("pushed issue hints select matching show rows and every hot list row", () =
   );
   expect(targets).toEqual([
     { op: "issue.show", input: INPUT },
+    { op: "issue.show", input: '{"id":"work-1"}' },
     { op: "issue.list", input: "{}" },
     { op: "issue.ready", input: '{"status":"open"}' },
     { op: "issue.blocked", input: '{"label":["a"]}' },

@@ -53,12 +53,19 @@ export function validCloudReplyResult(op: string, value: unknown): boolean {
   return false;
 }
 
+const issueNumber = (id: string): string | undefined =>
+  /^(?:[a-z0-9]+-)*(\d+)$/i.exec(id)?.[1];
+
 export function cloudReplyChangedTargets(
   rows: readonly ReplyCacheRow[],
   issues: readonly string[],
 ): CloudReplyRefreshTarget[] {
-  if (issues.length === 0) return [];
-  const changed = new Set(issues);
+  const changed = new Set(
+    issues
+      .map((issue) => issueNumber(issue))
+      .filter((number) => number !== undefined),
+  );
+  if (changed.size === 0) return [];
   const targets: CloudReplyRefreshTarget[] = [];
   const seen = new Set<string>();
   const push = (row: ReplyCacheRow) => {
@@ -82,7 +89,8 @@ export function cloudReplyChangedTargets(
     if (typeof input !== "object" || input === null || Array.isArray(input))
       continue;
     const id = (input as { readonly id?: unknown }).id;
-    if (typeof id === "string" && changed.has(id)) push(row);
+    const number = typeof id === "string" ? issueNumber(id) : undefined;
+    if (number !== undefined && changed.has(number)) push(row);
   }
   return targets;
 }
