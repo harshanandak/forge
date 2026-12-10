@@ -4,8 +4,10 @@ import {
   appendV3Frames,
   BUCKET_FILL_BYTES,
   bucketFillBytesFrom,
+  bucketOf,
   PAGE_BYTES,
   publishV3,
+  readV3Value,
   type V3Image,
 } from "../../cloud/src/v3-store.ts";
 import { writableStore } from "../../cloud/src/store.ts";
@@ -116,7 +118,7 @@ async function rebalance(f: Fixture) {
     if (next === count) return next;
     count = next;
   }
-  return count;
+  throw new Error("bucket rebalancing did not converge");
 }
 
 async function exportBackup(f: Fixture): Promise<Exported> {
@@ -201,7 +203,14 @@ test(
     expect(
       bucketFillBytesFrom({ FORGE_CLOUD_V3_BUCKET_FILL_BYTES: "1024" }),
     ).toBe(1024);
+    expect(
+      bucketFillBytesFrom({ FORGE_CLOUD_V3_BUCKET_FILL_BYTES: 1024 }),
+    ).toBe(1024);
     for (const value of ["0", "-1", "1.5", "x", String(BUCKET_FILL_BYTES + 1)])
+      expect(() =>
+        bucketFillBytesFrom({ FORGE_CLOUD_V3_BUCKET_FILL_BYTES: value }),
+      ).toThrow("FORGE_CLOUD_V3_BUCKET_FILL_BYTES");
+    for (const value of [0, -1, 1.5, BUCKET_FILL_BYTES + 1])
       expect(() =>
         bucketFillBytesFrom({ FORGE_CLOUD_V3_BUCKET_FILL_BYTES: value }),
       ).toThrow("FORGE_CLOUD_V3_BUCKET_FILL_BYTES");
@@ -288,6 +297,15 @@ test(
       bucketWrites[1]?.split(":")[0],
     );
     expect(bucketWrites[0]?.split(":")[1]).toBe(bucketWrites[1]?.split(":")[1]);
+    expect(bucketWrites[0]?.split(":")[1]).toBe(
+      String(bucketOf("record", "r1", buckets)),
+    );
+    f.restart();
+    expect((await f.send(probe)).status).toBe(200);
+    const reread = recovered(writableStore(f.storage), f.seal());
+    expect(
+      readV3Value(writableStore(f.storage), reread, "record", "r1"),
+    ).toEqual({ pad: "x".repeat(20) });
   },
   timeout,
 );
@@ -368,6 +386,52 @@ test(
       const replies = await upload(target, bundle, uploaded);
       expect(replies.some(({ status }) => status !== 200)).toBe(true);
     }
+  },
+  timeout,
+);
+
+test(
+  "v3 restore drops a hash-matched backup with swapped snapshot buckets",
+  async () => {
+    const { f: source, buckets } = await bucketedSource(30, 180);
+    using _source = source.db;
+    expect(buckets).toBeGreaterThan(1);
+    const exported = await exportBackup(source);
+    const first = exported.pages.find(({ id }) => id === "snapshot:0")!;
+    const second = exported.pages.find(({ id }) => id === "snapshot:1")!;
+    expect(first.body).not.toBe(second.body);
+    const uploaded = exported.pages.map((page) =>
+      page.id === "snapshot:0"
+        ? { ...page, body: second.body }
+        : page.id === "snapshot:1"
+          ? { ...page, body: first.body }
+          : page,
+    );
+    const members = exported.manifest.pages.map((member) => {
+      const page = uploaded.find(({ id }) => id === member.id)!;
+      return {
+        ...member,
+        bytes: Buffer.byteLength(page.body),
+        hash: digestBytes(page.body),
+      };
+    });
+    const target = guardFixture(env, {
+      key: source.env.V3_SEAL_KEY as string,
+    });
+    using _target = target.db;
+    const bundle = resigned(target, exported, members, uploaded);
+    const replies = await upload(target, bundle, uploaded);
+    expect(replies.at(-1)).toMatchObject({
+      status: 400,
+      body: { ok: false, error: { code: "RESTORE_INVALID_ROW" } },
+    });
+    expect(
+      target.db
+        .query<{ count: number }, []>(
+          "SELECT count(*) AS count FROM sqlite_schema WHERE name='cloud_v3_restore'",
+        )
+        .get()?.count,
+    ).toBe(0);
   },
   timeout,
 );

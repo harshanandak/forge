@@ -1840,6 +1840,40 @@ const holderProfiles = [
   ],
 ] as const;
 
+test("A3 release succeeds when its bucket is full of ordinary data", async () => {
+  const f = capacityFixture({ FORGE_CLOUD_V3_TRANSCRIPT_PAGES: "16" });
+  using _db = f.db;
+  const image = await provision(f);
+  const lease = useLease(f, image, "claim", "work-full", "claim-full");
+  expect(image.bucketUsage).toHaveLength(1);
+  const tryWrite = (frame: store.Frame) => {
+    const error = caught(() =>
+      store.appendV3Frames(dbOf(f), f.seal(), [frame], () => image),
+    );
+    if (error) return error;
+    store.publishV3(image);
+    f.restart();
+    return undefined;
+  };
+  let accepted = 0;
+  let failure: ForgeError | undefined;
+  let keyNumber = 1000;
+  for (const pad of [8192, 1024]) {
+    for (let i = 0; i < 48; i++) {
+      const frame = record({ pad: "x".repeat(pad) }, `r${keyNumber++}`, 1);
+      failure = tryWrite(frame);
+      if (failure) break;
+      accepted++;
+    }
+    if (!failure) break;
+  }
+  expect(accepted).toBeGreaterThan(0);
+  expect(failure).toEqual(historyFull);
+  expect(
+    useLease(f, image, "release", lease.subject, "release-full").releasedAt,
+  ).toBe(new Date(now).toISOString());
+});
+
 test.each(holderProfiles)(
   "A3 release reserve dominates both encodings with %s",
   async (_label, leaseHolder) => {

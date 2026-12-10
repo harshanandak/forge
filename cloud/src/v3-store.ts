@@ -82,7 +82,8 @@ export const COMMIT_FORMAT = "forge-cloud-commit/3";
 const MiB = 1024 * 1024;
 const MANIFEST_BYTES = 128 * 1024;
 export const ROSTER_PAGES = 640;
-export const TRANSCRIPT_PAGES = ROSTER_PAGES - 2;
+export const DIRECTORY_PAGES = 32;
+export const TRANSCRIPT_PAGES = ROSTER_PAGES - 2 * DIRECTORY_PAGES;
 export const BUCKET_FILL_BYTES = PAGE_BYTES / 2;
 export const SNAPSHOT_BUCKETS = 32;
 
@@ -133,7 +134,6 @@ export function transcriptPagesFrom(env: unknown): number {
     );
   return pages;
 }
-export const DIRECTORY_PAGES = 32;
 export const DIRECTORY_BYTES = 4 * MiB;
 export const TAIL_ROWS = 1024;
 const TAIL_BYTES = 16 * MiB;
@@ -1969,7 +1969,7 @@ const activationReserve = budget(
 );
 const remainingReserve = budget(7168, 4096, 1024, 2, 7168);
 
-export function releaseBudget(lease: LeaseRecord): Measure {
+function releaseCost(lease: LeaseRecord, bucketCount = 1) {
   const { subject, holder, generation } = lease;
   const time = 8.64e15;
   const hex = "0".repeat(64);
@@ -1998,10 +1998,22 @@ export function releaseBudget(lease: LeaseRecord): Measure {
   };
   const body = canonicalJson(frame);
   const cost = budget(0, 0, 0, 1, Buffer.byteLength(body));
-  countFrame(cost, body, ordinaryWrites(frame, []), (collection) =>
-    collection === "lease" ? { value: lease } : undefined,
+  const buckets = Array.from({ length: bucketCount }, () => ({
+    snapshot: 0,
+    directory: 0,
+  }));
+  countFrame(
+    cost,
+    body,
+    ordinaryWrites(frame, []),
+    (collection) => (collection === "lease" ? { value: lease } : undefined),
+    buckets,
   );
-  return cost;
+  return { cost, buckets };
+}
+
+export function releaseBudget(lease: LeaseRecord): Measure {
+  return releaseCost(lease).cost;
 }
 
 function reserveOf(
@@ -2033,13 +2045,11 @@ function leaseBucketReserves(
   }));
   for (const { lease } of budgets) {
     if (Date.parse(lease.expiresAt) <= time) continue;
-    const released = {
-      ...lease,
-      releasedAt: new Date(8.64e15).toISOString(),
-    };
-    reserves[bucketOf("lease", lease.subject, bucketCount)]!.snapshot +=
-      Buffer.byteLength(canonicalJson(released)) -
-      Buffer.byteLength(canonicalJson(lease));
+    const { buckets } = releaseCost(lease, bucketCount);
+    for (const [ordinal, cost] of buckets.entries()) {
+      reserves[ordinal]!.snapshot += cost.snapshot;
+      reserves[ordinal]!.directory += cost.directory;
+    }
   }
   return reserves;
 }
