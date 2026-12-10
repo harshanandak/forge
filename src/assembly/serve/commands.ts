@@ -334,9 +334,14 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
     handler((meta, args) => {
       requireInitialized(meta);
       const project = requireProjectName(stringArg(args, "project"));
-      const path = join(meta.dataDir, `${project}.sqlite`);
-      const record = meta.registry.register(project, path, Date.now());
-      return { project: record.projectId, path: record.path };
+      const lock = acquireServeDataLock(meta.dataDir);
+      try {
+        const path = join(meta.dataDir, `${project}.sqlite`);
+        const record = meta.registry.register(project, path, Date.now());
+        return { project: record.projectId, path: record.path };
+      } finally {
+        lock.release();
+      }
     }),
   ],
   [
@@ -346,45 +351,50 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
       const project = requireProjectName(stringArg(args, "project"));
       if (meta.registry.project(project) === undefined)
         refuse("INPUT_INVALID", "Project is not registered");
-      const stores = await projectStores(meta);
-      let result:
-        | { id: string; token: string; device: string; expiresAt: number }
-        | undefined;
-      let failure: unknown;
-      let failed = false;
+      const lock = acquireServeDataLock(meta.dataDir);
       try {
-        const handle = await stores.open(project);
-        const issued = await (
-          await createServeV3Host()
-        ).tokens.issue(
-          handle.db,
-          handle.seal,
-          {
-            device: stringArg(args, "device"),
-            session: stringArg(args, "session"),
-            agent: typeof args.agent === "string" ? args.agent : null,
-            harness: typeof args.harness === "string" ? args.harness : null,
-            ttlMs: Number(args.ttlMs),
-          },
-          Date.now(),
+        const stores = await projectStores(meta);
+        let result:
+          | { id: string; token: string; device: string; expiresAt: number }
+          | undefined;
+        let failure: unknown;
+        let failed = false;
+        try {
+          const handle = await stores.open(project);
+          const issued = await (
+            await createServeV3Host()
+          ).tokens.issue(
+            handle.db,
+            handle.seal,
+            {
+              device: stringArg(args, "device"),
+              session: stringArg(args, "session"),
+              agent: typeof args.agent === "string" ? args.agent : null,
+              harness: typeof args.harness === "string" ? args.harness : null,
+              ttlMs: Number(args.ttlMs),
+            },
+            Date.now(),
+          );
+          result = {
+            id: issued.id,
+            token: issued.token,
+            device: issued.device,
+            expiresAt: issued.expiresAt,
+          };
+        } catch (error) {
+          failed = true;
+          failure = error;
+        }
+        await closeAsWarning(
+          () => stores.closeAll(),
+          failed ? [] : warnings,
+          "Could not close the project database.",
         );
-        result = {
-          id: issued.id,
-          token: issued.token,
-          device: issued.device,
-          expiresAt: issued.expiresAt,
-        };
-      } catch (error) {
-        failed = true;
-        failure = error;
+        if (failed) throw failure;
+        return result!;
+      } finally {
+        lock.release();
       }
-      await closeAsWarning(
-        () => stores.closeAll(),
-        failed ? [] : warnings,
-        "Could not close the project database.",
-      );
-      if (failed) throw failure;
-      return result!;
     }),
   ],
   [
@@ -394,30 +404,35 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
       const project = requireProjectName(stringArg(args, "project"));
       if (meta.registry.project(project) === undefined)
         refuse("INPUT_INVALID", "Project is not registered");
-      const stores = await projectStores(meta);
-      let result: { revoked: string } | undefined;
-      let failure: unknown;
-      let failed = false;
+      const lock = acquireServeDataLock(meta.dataDir);
       try {
-        const handle = await stores.open(project);
-        const revoked = (await createServeV3Host()).tokens.revoke(
-          handle.db,
-          handle.seal,
-          stringArg(args, "id"),
-          Date.now(),
+        const stores = await projectStores(meta);
+        let result: { revoked: string } | undefined;
+        let failure: unknown;
+        let failed = false;
+        try {
+          const handle = await stores.open(project);
+          const revoked = (await createServeV3Host()).tokens.revoke(
+            handle.db,
+            handle.seal,
+            stringArg(args, "id"),
+            Date.now(),
+          );
+          result = { revoked: revoked.id };
+        } catch (error) {
+          failed = true;
+          failure = error;
+        }
+        await closeAsWarning(
+          () => stores.closeAll(),
+          failed ? [] : warnings,
+          "Could not close the project database.",
         );
-        result = { revoked: revoked.id };
-      } catch (error) {
-        failed = true;
-        failure = error;
+        if (failed) throw failure;
+        return result!;
+      } finally {
+        lock.release();
       }
-      await closeAsWarning(
-        () => stores.closeAll(),
-        failed ? [] : warnings,
-        "Could not close the project database.",
-      );
-      if (failed) throw failure;
-      return result!;
     }),
   ],
   [

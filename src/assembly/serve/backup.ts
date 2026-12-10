@@ -10,9 +10,11 @@ import {
 } from "node:path";
 import {
   adoptPrivateFile,
+  canonicalPath,
   copyPrivateFile,
   directoryEntries,
   ensurePrivateDirectory,
+  linkDurable,
   makePrivateTempDirectory,
   pathExists,
   pathIsDirectory,
@@ -75,9 +77,28 @@ function pidAlive(pid: number): boolean {
 
 const heldDataLocks = new Set<string>();
 
-export function acquireServeDataLock(dataDir: string): { release(): void } {
+export interface ServeDataLockHooks {
+  readonly beforeStaleTakeover?: (lockPath: string) => void;
+}
+
+function readLockText(lockPath: string): string | undefined {
+  try {
+    return readFileBytes(lockPath).toString("utf8");
+  } catch {
+    return undefined;
+  }
+}
+
+export function acquireServeDataLock(
+  dataDir: string,
+  hooks: ServeDataLockHooks = {},
+): { release(): void } {
   ensurePrivateDirectory(dataDir);
-  const lockPath = join(resolve(dataDir), LOCK_FILE);
+  const canonicalDir = canonicalPath(dataDir);
+  const lockPath = join(
+    process.platform === "win32" ? canonicalDir.toLowerCase() : canonicalDir,
+    LOCK_FILE,
+  );
   if (heldDataLocks.has(lockPath))
     throw fail(
       "INPUT_CONFLICT",
@@ -102,30 +123,39 @@ export function acquireServeDataLock(dataDir: string): { release(): void } {
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
     }
-    let holder: number;
-    try {
-      holder = Number(
-        readFileBytes(lockPath).toString("utf8").split(":", 1)[0],
-      );
-    } catch {
-      holder = Number.NaN;
-    }
+    const observed = readLockText(lockPath);
+    const holder =
+      observed === undefined ? Number.NaN : Number(observed.split(":", 1)[0]);
     if (
       Number.isSafeInteger(holder) &&
-      holder !== process.pid &&
-      pidAlive(holder)
+      (holder === process.pid || pidAlive(holder))
     )
       throw fail(
         "INPUT_CONFLICT",
         "Serve data directory is in use by a running server",
       );
+    if (observed === undefined) continue;
+    hooks.beforeStaleTakeover?.(lockPath);
+    if (readLockText(lockPath) !== observed) continue;
     const stale = `${lockPath}.stale-${randomBytes(6).toString("hex")}`;
     try {
       renameDurable(lockPath, stale);
-      removeDurable(stale, { force: true });
     } catch {
       continue;
     }
+    if (readLockText(stale) !== observed) {
+      try {
+        linkDurable(stale, lockPath);
+        removeDurable(stale, { force: true });
+      } catch {
+        continue;
+      }
+      throw fail(
+        "INPUT_CONFLICT",
+        "Serve data directory is in use by a running server",
+      );
+    }
+    removeDurable(stale, { force: true });
   }
   throw fail("INPUT_CONFLICT", "Serve data directory is in use");
 }

@@ -303,6 +303,10 @@ export function readFileBytes(path: string): Buffer {
   return readFileSync(path);
 }
 
+export function canonicalPath(path: string): string {
+  return realpathSync.native(resolve(path));
+}
+
 export function directoryEntries(path: string): string[] {
   return readdirSync(path);
 }
