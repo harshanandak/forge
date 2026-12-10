@@ -77,7 +77,18 @@ export function exportV3(
       backing,
     }),
   );
-  const pages = storedPages(db, PAGES);
+  let pages: ReturnType<typeof storedPages>;
+  try {
+    pages = storedPages(db, PAGES);
+  } catch (error) {
+    if (
+      backing === undefined ||
+      !(error instanceof Error) ||
+      !/no such table/i.test(error.message)
+    )
+      throw error;
+    pages = new Map();
+  }
   if (backing !== undefined)
     for (const page of root.pages)
       if (backing.pins.get(page.id) === page.hash) {

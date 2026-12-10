@@ -388,10 +388,19 @@ export function archivedCheck(
           requireCheckpoint(body !== undefined);
           return body;
         }
-        const row = db.get(
-          `SELECT CASE WHEN length(CAST(body AS BLOB))<=${PAGE_BYTES} THEN body END AS body FROM ${PAGES} WHERE id=?`,
-          [id],
-        );
+        let row: { body?: unknown } | undefined;
+        try {
+          row = db.get(
+            `SELECT CASE WHEN length(CAST(body AS BLOB))<=${PAGE_BYTES} THEN body END AS body FROM ${PAGES} WHERE id=?`,
+            [id],
+          );
+        } catch (error) {
+          if (
+            !(error instanceof Error) ||
+            !/no such table/i.test(error.message)
+          )
+            throw error;
+        }
         requireCheckpoint(typeof row?.body === "string");
         return row.body;
       };
@@ -785,6 +794,7 @@ async function checkpoint(
       const head = commitHead(db, root.coveredHead);
       requireCheckpoint(head >= cut);
       replaceWarm(undefined);
+      db.exec(`CREATE TABLE IF NOT EXISTS ${PAGES} ${PAGE_SCHEMA}`);
       for (const [id, body] of readback) {
         if (backing?.pins.get(id) === digestBytes(body))
           db.run(`DELETE FROM ${PAGES} WHERE id=?`, [id]);

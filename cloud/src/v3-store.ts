@@ -1168,12 +1168,22 @@ export function recoverV3(
   const byId = new Map(root.pages.map((page) => [page.id, page]));
   const backing = verification.backing;
   const backed = (page: Page) => backing?.pins.get(page.id) === page.hash;
+  let headerRows: ReturnType<SqlDatabase["all"]>;
+  try {
+    headerRows = db.all(
+      `SELECT id, length(CAST(body AS BLOB)) AS bytes FROM ${PAGES} LIMIT ${ROSTER_PAGES + 1}`,
+    );
+  } catch (error) {
+    if (
+      backing === undefined ||
+      !(error instanceof Error) ||
+      !/no such table/i.test(error.message)
+    )
+      throw error;
+    headerRows = [];
+  }
   const headers = new Map(
-    db
-      .all(
-        `SELECT id, length(CAST(body AS BLOB)) AS bytes FROM ${PAGES} LIMIT ${ROSTER_PAGES + 1}`,
-      )
-      .map(({ id, bytes }) => [String(id), Number(bytes)]),
+    headerRows.map(({ id, bytes }) => [String(id), Number(bytes)]),
   );
   for (const page of root.pages) {
     if (backed(page)) {
@@ -1207,12 +1217,22 @@ export function recoverV3(
     verification.bucketFillBytes,
   );
   image.fold!.context = "rooted";
+  let directoryRows: ReturnType<SqlDatabase["all"]>;
+  try {
+    directoryRows = db.all(
+      `SELECT id, body FROM ${PAGES} WHERE id>='directory:' AND id<'directory;' LIMIT ${DIRECTORY_PAGES + 1}`,
+    );
+  } catch (error) {
+    if (
+      backing === undefined ||
+      !(error instanceof Error) ||
+      !/no such table/i.test(error.message)
+    )
+      throw error;
+    directoryRows = [];
+  }
   const bodies = new Map<string, unknown>(
-    db
-      .all(
-        `SELECT id, body FROM ${PAGES} WHERE id>='directory:' AND id<'directory;' LIMIT ${DIRECTORY_PAGES + 1}`,
-      )
-      .map(({ id, body }) => [String(id), body]),
+    directoryRows.map(({ id, body }) => [String(id), body]),
   );
   if (backing !== undefined)
     for (const page of root.pages)
@@ -1672,7 +1692,8 @@ export function activateV3(
     activationDigest: digestBytes(activation),
   });
   for (const [table, definition] of Object.entries(schema))
-    db.exec(`CREATE TABLE ${table} ${definition}`);
+    if (portable === undefined || table !== PAGES)
+      db.exec(`CREATE TABLE ${table} ${definition}`);
   if (portable === undefined)
     for (const [id, page] of published)
       db.run(`INSERT INTO ${PAGES} VALUES (?, ?)`, [id, page]);
@@ -1688,9 +1709,12 @@ export function activateV3(
           .map(({ id, hash }) => [id, hash]),
       ),
     );
-    for (const [id, page] of published)
-      if (portable.pins.get(id) !== digestBytes(page))
-        db.run(`INSERT INTO ${PAGES} VALUES (?, ?)`, [id, page]);
+    const overlay = [...published].filter(
+      ([id, page]) => portable.pins.get(id) !== digestBytes(page),
+    );
+    if (overlay.length > 0) db.exec(`CREATE TABLE ${PAGES} ${PAGE_SCHEMA}`);
+    for (const [id, page] of overlay)
+      db.run(`INSERT INTO ${PAGES} VALUES (?, ?)`, [id, page]);
   }
   db.run(`INSERT INTO ${ROOT} VALUES (1, ?, ?)`, [body, signRoot(seal, body)]);
   const sequence = imported.head + 1;
@@ -1784,11 +1808,18 @@ export function readV3Value<C extends Collection>(
   const buffered = bufferedPages
     ?.get(slot.page)
     ?.subarray(slot.offset, slot.offset + slot.length);
-  const sqlBytes = () =>
-    db.get(
-      `SELECT substr(CAST(body AS BLOB), ?, ?) AS value FROM ${PAGES} WHERE id=?`,
-      [slot.offset + 1, slot.length, slot.page],
-    )?.value;
+  const sqlBytes = () => {
+    try {
+      return db.get(
+        `SELECT substr(CAST(body AS BLOB), ?, ?) AS value FROM ${PAGES} WHERE id=?`,
+        [slot.offset + 1, slot.length, slot.page],
+      )?.value;
+    } catch (error) {
+      if (error instanceof Error && /no such table/i.test(error.message))
+        return undefined;
+      throw error;
+    }
+  };
   const bytes =
     pages !== undefined ? (buffered ?? sqlBytes()) : (sqlBytes() ?? buffered);
   if (
