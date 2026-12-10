@@ -545,6 +545,10 @@ test(
 
 const actor = { kind: "agent", id: "fixture" } as const;
 const session = { id: "fixture" };
+const typed = (op: string, id: string, input: object, lease = false) => {
+  const context = lease ? { actor, session } : { actor };
+  return { op, requestId: id, input, context };
+};
 
 const seededValue = (n: number) => ({
   id: `work-${n}`,
@@ -572,7 +576,7 @@ const seededFrame = (start: number, count: number) => {
 };
 
 async function seedProject(f: Fixture, count: number) {
-  expect((await f.send(probe)).status).toBe(200);
+  expect((await f.send(probe, {})).status).toBe(200);
   const db = writableStore(f.storage);
   const image = recovered(db, f.seal());
   const frames = [];
@@ -606,53 +610,34 @@ test(
       const f = guardFixture(env);
       using _db = f.db;
       await seedProject(f, size);
-      const list = {
-        op: "issue.list",
-        requestId: `list-${size}`,
-        input: {},
-        context: { actor },
-      };
-      const show = {
-        op: "issue.show",
-        requestId: `show-${size}`,
-        input: { id: `forge-${size}` },
-        context: { actor },
-      };
-      const firstListRows = await commandRows(f, list);
-      const secondListRows = await commandRows(f, list);
-      const firstShowRows = await commandRows(f, show);
-      const secondShowRows = await commandRows(f, show);
-      const createRows = await commandRows(f, {
-        op: "issue.create",
-        requestId: `create-${size}`,
-        input: { title: "t" },
-        context: { actor },
+      const list = typed("issue.list", `list-${size}`, {});
+      const show = typed("issue.show", `show-${size}`, {
+        id: `forge-${size}`,
       });
-      const claimRows = await commandRows(f, {
-        op: "issue.claim",
-        requestId: `claim-${size}`,
-        input: { id: `forge-${size + 1}`, ttlSeconds: 60 },
-        context: { actor, session },
-      });
-      measurements.push({
-        size,
-        firstListRows,
-        secondListRows,
-        firstShowRows,
-        secondShowRows,
-        createRows,
-        claimRows,
-      });
+      const list1 = await commandRows(f, list);
+      const list2 = await commandRows(f, list);
+      const show1 = await commandRows(f, show);
+      const show2 = await commandRows(f, show);
+      const created = await commandRows(
+        f,
+        typed("issue.create", `create-${size}`, { title: "t" }),
+      );
+      const claimInput = { id: `forge-${size + 1}`, ttlSeconds: 60 };
+      const claimed = await commandRows(
+        f,
+        typed("issue.claim", `claim-${size}`, claimInput, true),
+      );
+      measurements.push({ size, list1, list2, show1, show2, created, claimed });
     }
     console.log("v3 warm verified-value rows", measurements);
     for (const measurement of measurements) {
-      expect(measurement.secondListRows).toBe(0);
-      expect(measurement.secondShowRows).toBe(0);
-      expect(measurement.createRows).toBeLessThanOrEqual(5);
-      expect(measurement.claimRows).toBeLessThanOrEqual(5);
+      expect(measurement.list2).toBe(0);
+      expect(measurement.show2).toBe(0);
+      expect(measurement.created).toBeLessThanOrEqual(5);
+      expect(measurement.claimed).toBeLessThanOrEqual(5);
     }
-    expect(measurements[1]!.createRows).toBe(measurements[0]!.createRows);
-    expect(measurements[1]!.claimRows).toBe(measurements[0]!.claimRows);
+    expect(measurements[1]!.created).toBe(measurements[0]!.created);
+    expect(measurements[1]!.claimed).toBe(measurements[0]!.claimed);
   },
   timeout,
 );
