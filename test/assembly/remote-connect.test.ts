@@ -1420,6 +1420,12 @@ test("reconnecting an SSH tunnel on a new local port replaces the binding and le
     expect(r.killed).toContain(SUPERVISOR_PID);
     expect(r.alive.has(SUPERVISOR_PID + 1)).toBe(true);
     expect(readTunnelState(r.sb.home)?.pid).toBe(SUPERVISOR_PID + 1);
+    const third = await service.remoteConnect({
+      url: "ssh://user@serve.example.test",
+      tokenStdin: true,
+    });
+    expect(third.supervisorPid).toBe(SUPERVISOR_PID + 1);
+    expect(handoff.calls).toHaveLength(2);
     const binding = JSON.parse(readFileSync(r.sb.binding, "utf8")) as Record<
       string,
       unknown

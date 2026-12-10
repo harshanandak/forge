@@ -1454,7 +1454,7 @@ export function createRemote(deps: RemoteDeps): RemoteService {
             priorTunnel.transport === "ssh" &&
             resolved.tunnel.transport === "ssh" &&
             priorTunnel.localPort === resolved.tunnel.localPort &&
-            (deps.processAlive ?? defaultProcessAlive)(priorTunnel.pid)
+            liveVerifiedTunnel(priorTunnel, deps)
           )
             throw failed(
               "UNAVAILABLE",
