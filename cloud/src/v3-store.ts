@@ -1757,7 +1757,7 @@ export function readV3Value<C extends Collection>(
         ? "tombstone"
         : "value" in slot
           ? "memory"
-          : bufferedPages?.get(slot.page) !== undefined
+          : pages?.get(slot.page) !== undefined
             ? "buffer"
             : "sql";
     incrementWork(counts, "reads");
@@ -1781,14 +1781,16 @@ export function readV3Value<C extends Collection>(
       throw unavailable();
     return slot.value as Values[C];
   }
-  const buffered = bufferedPages?.get(slot.page);
+  const buffered = bufferedPages
+    ?.get(slot.page)
+    ?.subarray(slot.offset, slot.offset + slot.length);
+  const sqlBytes = () =>
+    db.get(
+      `SELECT substr(CAST(body AS BLOB), ?, ?) AS value FROM ${PAGES} WHERE id=?`,
+      [slot.offset + 1, slot.length, slot.page],
+    )?.value;
   const bytes =
-    buffered !== undefined
-      ? buffered.subarray(slot.offset, slot.offset + slot.length)
-      : db.get(
-          `SELECT substr(CAST(body AS BLOB), ?, ?) AS value FROM ${PAGES} WHERE id=?`,
-          [slot.offset + 1, slot.length, slot.page],
-        )?.value;
+    pages !== undefined ? (buffered ?? sqlBytes()) : (sqlBytes() ?? buffered);
   if (
     !(bytes instanceof Uint8Array) ||
     bytes.byteLength !== slot.length ||

@@ -453,6 +453,28 @@ if (process.argv[2] === "report") {
     verified: boolean;
   };
   assert.equal(restored.verified, true);
+  const profileRestore = await fetch(
+    `${v3Base}/p/v3-cost-profile-${size}/restore`,
+    {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-conformance-project": `v3-cost-profile-${size}`,
+        "x-conformance-v3": "1",
+        "x-cloud-write-profile": "1",
+      },
+      body: JSON.stringify(reference),
+      signal: AbortSignal.timeout(120_000),
+    },
+  );
+  const profileBody = (await profileRestore.json()) as {
+    response: { ok: boolean; value?: { verified: boolean } };
+    profile: { statement: string; rows: number }[];
+  };
+  console.log(
+    `RESTORE_PROFILE ${JSON.stringify(profileBody.profile.filter((entry) => entry.rows > 0))}`,
+  );
+  assert.equal(profileBody.response.value?.verified, true);
   const restoreRow = results.at(-1)!;
   assert.equal(restoreRow.r2Puts, 0);
   assert.equal(restoreRow.r2Gets, 1);
