@@ -132,12 +132,51 @@ function disabledPolicyValue(value: unknown): Record<string, unknown> {
   return { ...rest, enabled: false };
 }
 
+function policyPostdatesMarker(owner: StateOwner, revision: number): boolean {
+  const updated = `${SHARING_NAMESPACE}:record.updated@1`;
+  const events = owner.events(SHARING_NAMESPACE);
+  const index = (key: string, eventRevision: number) =>
+    events.findIndex(
+      (event) =>
+        event.type === updated &&
+        event.key === key &&
+        event.revision === eventRevision,
+    );
+  const marker = index(LEGACY_MARKER_KEY, 1);
+  return marker !== -1 && index("policy", revision) > marker;
+}
+
+function trustedReenable(owner: StateOwner, revision: number): boolean {
+  const pending = owner.getPrivate(SHARING_NAMESPACE, "pending");
+  return (
+    currentSharing(owner).enabled &&
+    (pending === undefined || pending.epoch === revision) &&
+    policyPostdatesMarker(owner, revision)
+  );
+}
+
 function invalidateConsent(owner: StateOwner, wasEnabled: boolean): boolean {
   const marker = owner.get(SHARING_NAMESPACE, LEGACY_MARKER_KEY);
-  if (marker)
+  if (marker) {
+    const parsed =
+      marker.revision === 1 ? parseLegacyMarker(marker.value) : undefined;
+    if (!parsed || parsed.wasEnabled !== wasEnabled) return false;
+    const policy = owner.get(SHARING_NAMESPACE, "policy");
+    const privateCleared =
+      owner.getPrivate(SHARING_NAMESPACE, "identity") === undefined &&
+      owner.getPrivate(SHARING_NAMESPACE, "pending") === undefined;
+    if (!policy) return parsed.reconfirmRevision === 0 && privateCleared;
+    if (
+      record(policy.value)?.enabled === false &&
+      policy.revision === parsed.reconfirmRevision &&
+      privateCleared
+    )
+      return true;
     return (
-      marker.revision === 1 && parseLegacyMarker(marker.value) !== undefined
+      policy.revision > parsed.reconfirmRevision &&
+      trustedReenable(owner, policy.revision)
     );
+  }
   const policy = owner.get(SHARING_NAMESPACE, "policy");
   const expectRevision = policy?.revision ?? 0;
   const disabledRevision = expectRevision + 1;
