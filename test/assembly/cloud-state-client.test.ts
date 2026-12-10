@@ -499,15 +499,17 @@ const refusedWith = (code: string, more: object) =>
 const commandFailure = (answer: LeaseResult) =>
   failureOf(() => rig({ answer }).client.command(cmd, () => true));
 
-test("a refused command's LEASE_HELD names the holder device and session and keeps the generation and expiry", async () => {
+test("a refused command's LEASE_HELD has fixed text and keeps the holder, generation and expiry", async () => {
   const answer = refusedWith("LEASE_HELD", { lease: conflictOf(OWNED) });
   const { client, calls } = rig({ answer });
   const failed = await failureOf(() => client.command(cmd, () => true));
   expect(exit(failed)).toBe(4);
   expect(failed.error.retry).toBe("reconcile_first");
-  expect(failed.error).toEqual(localError(OWNED, "acquire"));
-  expect(failed.error.message).toContain("dev-9");
-  expect(failed.error.message).toContain("s9");
+  expect(failed.error).toEqual({
+    ...localError(OWNED, "acquire"),
+    message:
+      "Another holder has the lease. Read the lease state to reconcile before retrying.",
+  });
   expect(calls).toHaveLength(1);
 }, 10_000);
 

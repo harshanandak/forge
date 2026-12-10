@@ -12,7 +12,6 @@ import {
 } from "../adapters/http/index.ts";
 import { isCloudDeliveryPolicy } from "../blocks/work/cloud-delivery-policy.ts";
 import { ForgeFailure } from "../contract/failure.ts";
-import { leaseHeldMessage } from "../contract/lease.ts";
 import { storageRefusal } from "../adapters/http/storage-refusal.ts";
 import {
   isCloudRefusalReasonId,
@@ -174,21 +173,11 @@ function cloudExchange(
     const storage = storageRefusal(bad.code);
     if (storage) throw new Refusal(storage);
     const { code, reasonId } = bad;
-    const fixed = isCloudRefusalReasonId(reasonId)
+    const message = isCloudRefusalReasonId(reasonId)
       ? reasonMessages[reasonId]
       : Object.hasOwn(refusalMessages, code)
         ? refusalMessages[code as keyof typeof refusalMessages]
         : "The Forge cloud refused the request.";
-    const message =
-      code === "LEASE_HELD" &&
-      bad.lease?.holder !== undefined &&
-      bad.lease.expiresAt !== undefined
-        ? leaseHeldMessage(
-            bad.lease.subject,
-            bad.lease.holder,
-            bad.lease.expiresAt,
-          )
-        : fixed;
     throw new Refusal({
       code,
       message,
