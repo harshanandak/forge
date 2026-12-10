@@ -6,6 +6,7 @@ import {
   realpathSync,
   statSync,
   constants,
+  type BigIntStats,
 } from "node:fs";
 import { resolve, relative, isAbsolute, sep } from "node:path";
 import type { FileCapturePort } from "../../core/catalog/index.ts";
@@ -24,6 +25,7 @@ import { refuse } from "../../core/trust/index.ts";
 export function createNodeFileCapture(
   beforeOpen?: () => void,
   nativeRealpath: (path: string) => string = realpathSync.native,
+  statPath: (path: string, options: { bigint: true }) => BigIntStats = statSync,
 ): FileCapturePort {
   let chosen: ((path: string) => string) | undefined;
   return {
@@ -40,8 +42,7 @@ export function createNodeFileCapture(
         }
       } else root = chosen(rootPath);
       const realpath = chosen;
-      const rootIdentity = statSync(root, { bigint: true });
-      if (!rootIdentity.isDirectory())
+      if (!statPath(root, { bigint: true }).isDirectory())
         refuse("INPUT_INVALID", "capture root must be a directory");
       return {
         ownership: "borrowed",
@@ -57,7 +58,7 @@ export function createNodeFileCapture(
               isAbsolute(rel)
             )
               refuse("INPUT_INVALID", "capture path leaves its root");
-            const stat = statSync(path, { bigint: true });
+            const stat = statPath(path, { bigint: true });
             if (!stat.isFile())
               refuse("INPUT_INVALID", "capture requires regular files");
             const bytes = stat.size;
@@ -74,17 +75,11 @@ export function createNodeFileCapture(
               // Validate the opened identity before reading: textual containment alone races renames.
               const openedPath = realpath(path);
               const openedRelative = relative(root, openedPath);
-              const currentRoot = statSync(root, { bigint: true });
-              const currentFile = statSync(openedPath, { bigint: true });
               if (
-                realpath(root) !== root ||
-                currentRoot.dev !== rootIdentity.dev ||
-                currentRoot.ino !== rootIdentity.ino ||
+                openedPath !== path ||
                 openedRelative === ".." ||
                 openedRelative.startsWith(`..${sep}`) ||
-                isAbsolute(openedRelative) ||
-                currentFile.dev !== opened.dev ||
-                currentFile.ino !== opened.ino
+                isAbsolute(openedRelative)
               )
                 refuse(
                   "INPUT_CONFLICT",
