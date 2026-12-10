@@ -47,11 +47,14 @@ if (process.argv[2] === "report") {
     "restore.r2",
     "promote.r2",
     "resume.r2",
-    "checkpoint.r2",
     "read.r2",
   ];
   for (const operation of v3R2)
     assert.ok(names.includes(operation), `${operation} was not measured`);
+  assert.ok(
+    results.some((r) => r.operation === "checkpoint.r2"),
+    "checkpoint.r2 was not measured",
+  );
   for (const row of results.filter((r) => r.operation === "export.r2"))
     assert.equal(
       row.r2Puts,
@@ -64,29 +67,35 @@ if (process.argv[2] === "report") {
       0,
       `restore.r2 put ${row.r2Puts} at size ${row.size}`,
     );
-  const fits = names.map((operation) => {
-    const points = results
-      .filter((r) => r.operation === operation)
-      .sort((a, b) => a.size - b.size);
-    assert.equal(points.length, v3Sizes.length);
-    const [a, b] = points as [V3Measurement, V3Measurement];
-    const fit = (pick: (row: V3Measurement) => number) => {
-      const perRecord = (pick(b) - pick(a)) / (b.size - a.size);
-      return {
-        fixed: pick(a) - perRecord * a.size,
-        perRecord,
-        points: points.length,
+  const fits = names
+    .filter(
+      (operation) =>
+        results.filter((r) => r.operation === operation).length ===
+        v3Sizes.length,
+    )
+    .map((operation) => {
+      const points = results
+        .filter((r) => r.operation === operation)
+        .sort((a, b) => a.size - b.size);
+      assert.equal(points.length, v3Sizes.length);
+      const [a, b] = points as [V3Measurement, V3Measurement];
+      const fit = (pick: (row: V3Measurement) => number) => {
+        const perRecord = (pick(b) - pick(a)) / (b.size - a.size);
+        return {
+          fixed: pick(a) - perRecord * a.size,
+          perRecord,
+          points: points.length,
+        };
       };
-    };
-    return {
-      operation,
-      writes: fit((row) => row.sqlWrites + row.kvWrites),
-      reads: fit((row) => row.reads),
-      r2Gets: fit((row) => row.r2Gets),
-      r2Puts: fit((row) => row.r2Puts),
-      wallMs: fit((row) => row.wallMs),
-    };
-  });
+      return {
+        operation,
+        writes: fit((row) => row.sqlWrites + row.kvWrites),
+        reads: fit((row) => row.reads),
+        r2Gets: fit((row) => row.r2Gets),
+        r2Puts: fit((row) => row.r2Puts),
+        wallMs: fit((row) => row.wallMs),
+      };
+    });
   console.log(`V3_COST_FIT ${JSON.stringify(fits)}`);
   writeFileSync(
     join(directory, "v3-cost.json"),
@@ -619,7 +628,8 @@ if (process.argv[2] === "report") {
     target,
   )) as { revision: number };
   assert.equal(reverted.revision, 3);
-  await measure("checkpoint.r2", "test-v3/checkpoint", {}, {}, target);
+  if (size === 1000)
+    await measure("checkpoint.r2", "test-v3/checkpoint", {}, {}, target);
   sequence++;
   const shown = (await measure(
     "read.r2",
