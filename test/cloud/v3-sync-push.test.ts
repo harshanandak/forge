@@ -546,13 +546,15 @@ test("sync hello catch-up over the frame cap answers resync instead of a changed
   expect((await command(f, issued, create)).status).toBe(200);
   const seen = changed(first).at(-1)!;
   first.close();
-  const events = Array.from({ length: 300 }, (_unused, index) => ({
-    key: `r${index + 2}`,
-    revision: 1,
-    value: { title: `Seed ${index + 2}` },
-  }));
-  const seed = await f.send(`${probe}/commits`, { frames: [put(events)] });
-  expect(seed.status).toBe(200);
+  for (let offset = 0; offset < 600; offset += 50) {
+    const events = Array.from({ length: 50 }, (_unused, index) => ({
+      key: `r${offset + index + 2}`,
+      revision: 1,
+      value: { title: `Seed ${offset + index + 2}` },
+    }));
+    const seed = await f.send(`${probe}/commits`, { frames: [put(events)] });
+    expect(seed.status).toBe(200);
+  }
   const second = await acceptedSocket(f, issued);
   sayHello(f, second, seen.epoch!, seen.head!);
   expect(second.closes).toEqual([]);
