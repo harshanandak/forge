@@ -64,6 +64,8 @@ export async function replyCacheSession(
     } catch {
       unavailable();
     }
+  } else if (create) {
+    unavailable();
   }
   return {
     hit(op, inputKey, valid, readAt) {

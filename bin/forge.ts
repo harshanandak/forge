@@ -39,9 +39,9 @@ async function main(): Promise<void> {
     withLocalCommandAssembly(true, (assembly) =>
       dispatchLocalCommand(argv, assembly, {
         ...assembly.catalog,
-        invoke(request, signal) {
+        invoke(request, signal, invoked) {
           directRequests.add(request);
-          return assembly.catalog.invoke(request, signal);
+          return assembly.catalog.invoke(request, signal, invoked);
         },
       }),
     ),
