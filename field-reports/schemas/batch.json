@@ -63,7 +63,8 @@
           "minProperties": 1,
           "maxProperties": 64,
           "propertyNames": {
-            "pattern": "^(other|[a-z0-9][a-z0-9_.-]{0,63})$"
+            "maxLength": 43,
+            "pattern": "^(other|[a-z][a-z0-9]*(?:-[a-z0-9]+)*\\.[a-z][a-z0-9]*(?:-[a-z0-9]+)*)$"
           },
           "additionalProperties": {
             "type": "integer",

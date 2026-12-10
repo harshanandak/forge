@@ -457,16 +457,31 @@ test("limits each candidate page to 100 and resumes after the last returned fing
 });
 
 test("rolls usage up per day and op ranked by distinct installs then summed count without install ids", async () => {
-  await send(1, [1], DAY, 1, { "issue.show": 5, other: 1000 });
-  await send(2, [1], DAY, 1, { "issue.show": 7, "memory.search": 2 });
-  await send(3, [1], DAY, 1, { "issue.show": 1, "memory.search": 3 });
+  await send(1, [1], DAY, 1, {
+    "issue.show": 5,
+    "memory.search": 1,
+    other: 1000,
+  });
+  await send(2, [1], DAY, 1, {
+    "issue.show": 7,
+    "memory.search": 2,
+    other: 1,
+  });
+  await send(3, [1], DAY, 1, {
+    "issue.show": 1,
+    "memory.search": 3,
+    other: 1,
+  });
+  await send(4, [1], DAY, 1, { "issue.show": 2, "memory.search": 4 });
   await send(1, [1], "2026-11-29", 1, { other: 9 });
+  await send(2, [1], "2026-11-29", 1, { other: 8 });
+  await send(3, [1], "2026-11-29", 1, { other: 7 });
   const rollup = await usageRollup(db, NOW);
   expect(rollup).toEqual([
-    { day: "2026-11-29", op: "other", installs: 1, total: 9 },
-    { day: DAY, op: "issue.show", installs: 3, total: 13 },
-    { day: DAY, op: "memory.search", installs: 2, total: 5 },
-    { day: DAY, op: "other", installs: 1, total: 1000 },
+    { day: "2026-11-29", op: "other", installs: 3, total: 24 },
+    { day: DAY, op: "issue.show", installs: 4, total: 15 },
+    { day: DAY, op: "memory.search", installs: 4, total: 10 },
+    { day: DAY, op: "other", installs: 3, total: 1002 },
   ]);
   expect(JSON.stringify(rollup)).not.toContain(id(1));
   expect(JSON.stringify(rollup)).not.toContain("install_tag");

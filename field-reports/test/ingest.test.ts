@@ -195,7 +195,7 @@ test("a changed usage payload conflicts and leaves accepted usage counts unchang
 test("accepts usage at the key-count and count bounds", async () => {
   const opCounts = Object.fromEntries(
     Array.from({ length: MAX_USAGE_KEYS }, (_, i) => [
-      "op" + i,
+      "aa.op" + i,
       i === 0 ? MAX_USAGE_COUNT : 0,
     ]),
   );
@@ -429,8 +429,14 @@ test.each([
     { ...wire, usage: { day: DAY, opCounts: { ".issue": 1 } } },
   ],
   [
-    "usage op over 64 characters",
-    { ...wire, usage: { day: DAY, opCounts: { ["a".repeat(65)]: 1 } } },
+    "usage op over 43 characters",
+    {
+      ...wire,
+      usage: {
+        day: DAY,
+        opCounts: { [`${"a".repeat(21)}.${"b".repeat(22)}`]: 1 },
+      },
+    },
   ],
   [
     "usage keys over the bound",
@@ -439,7 +445,10 @@ test.each([
       usage: {
         day: DAY,
         opCounts: Object.fromEntries(
-          Array.from({ length: MAX_USAGE_KEYS + 1 }, (_, i) => ["op" + i, 1]),
+          Array.from({ length: MAX_USAGE_KEYS + 1 }, (_, i) => [
+            "aa.op" + i,
+            1,
+          ]),
         ),
       },
     },

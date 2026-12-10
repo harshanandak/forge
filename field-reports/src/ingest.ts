@@ -50,14 +50,11 @@ const INSERT_REPORTS = `INSERT INTO report_days
   WHERE EXISTS (SELECT 1 FROM ingest_batches WHERE day = ?1 AND install_tag = ?2)
     AND NOT EXISTS (SELECT 1 FROM report_days WHERE day = ?1 AND install_tag = ?2)`;
 
-const CLEAR_USAGE = `DELETE FROM usage_daily WHERE day = ?1 AND install_tag = ?2
-  AND EXISTS (SELECT 1 FROM ingest_batches
-    WHERE day = ?1 AND install_tag = ?2 AND digest = ?3)`;
 const INSERT_USAGE = `INSERT INTO usage_daily (day, install_tag, op, count)
   SELECT ?1, ?2, value ->> 'op', value ->> 'count' FROM json_each(?4)
   WHERE EXISTS (SELECT 1 FROM ingest_batches
     WHERE day = ?1 AND install_tag = ?2 AND digest = ?3)
-  ON CONFLICT (day, install_tag, op) DO UPDATE SET count = excluded.count`;
+  ON CONFLICT (day, install_tag, op) DO NOTHING`;
 
 const RECEIPT =
   "SELECT digest FROM ingest_batches WHERE day = ? AND install_tag = ?";
@@ -200,7 +197,6 @@ export async function ingest(
         count,
       }));
       statements.push(
-        db.prepare(CLEAR_USAGE).bind(day, install, digest),
         db
           .prepare(INSERT_USAGE)
           .bind(day, install, digest, JSON.stringify(entries)),

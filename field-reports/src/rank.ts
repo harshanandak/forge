@@ -58,8 +58,11 @@ const EXPIRE_USAGE = `DELETE FROM usage_daily WHERE rowid IN (
 
 const USAGE_ROLLUP = `SELECT day, op, COUNT(DISTINCT install_tag) AS installs,
     SUM(count) AS total FROM usage_daily
-  WHERE day >= date(?1, '-30 days') AND day < ?1
-  GROUP BY day, op ORDER BY day, installs DESC, total DESC, op`;
+  WHERE day >= date(?1, '-30 days') AND day < ?1 AND count > 0
+  GROUP BY day, op
+  HAVING COUNT(DISTINCT install_tag) >= ?2
+  ORDER BY day, installs DESC, total DESC, op
+  LIMIT ?3`;
 
 export async function rankDaily(db: Database, now: number): Promise<void> {
   const today = utcDay(now);
@@ -100,7 +103,7 @@ export async function usageRollup(
   now: number,
 ): Promise<UsageRollupRow[]> {
   const [page] = await db.batch<UsageRollupRow>([
-    db.prepare(USAGE_ROLLUP).bind(utcDay(now)),
+    db.prepare(USAGE_ROLLUP).bind(utcDay(now), DISTINCT_MINIMUM, PAGE_SIZE),
   ]);
   return page?.results ?? [];
 }

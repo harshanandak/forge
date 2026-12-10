@@ -15,4 +15,4 @@ The byte limits are 48 KiB for the incoming body and canonical batch, 768 bytes 
 
 ## Daily op usage counts
 
-The batch may carry one optional `usage` object, `{day, opCounts}`, whose day equals the batch day. Op keys match the bounded op-name pattern (64 characters maximum) or are exactly `other` for non-built-in operations; at most 64 keys are accepted and each count is an integer from 0 to 100000. Counts are canonicalized in ascending op order, so key order does not change the digest. The Worker stores one `usage_daily` row per install tag, day and op, and replaying a batch replaces that install's counts for the day without double counting.
+The batch may carry one optional `usage` object, `{day, opCounts}`, whose day equals the batch day. Op keys are operation names in `<noun>.<verb>` form within 43 characters, or exactly `other` for non-built-in operations; at most 64 keys are accepted and each count is an integer from 0 to 100000. Counts are canonicalized in ascending op order, so key order does not change the digest. The Worker stores one `usage_daily` row per install tag, day and op, and replaying a batch leaves those rows unchanged.

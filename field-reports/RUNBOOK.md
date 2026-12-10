@@ -22,6 +22,6 @@ Set the Worker secret `ADMIN_TOKEN` and the promotion runner's matching credenti
 
 ## Usage counts
 
-Apply migration `0003.sql` with the others before serving traffic that sends usage. `usage_daily` rows expire at the same 30-day cutoff as reports in the same chunked retention job. `usageRollup(db, now)` in `src/rank.ts` returns per-day, per-op distinct-install counts and summed counts for the retained closed days, ranked by distinct installs then summed count; it never returns install tags or identifiers.
+Apply migration `0003.sql` with the others before serving traffic that sends usage. `usage_daily` rows expire at the same 30-day cutoff as reports in the same chunked retention job. `usageRollup(db, now)` in `src/rank.ts` returns up to 100 per-day, per-op distinct-install counts and summed positive counts for retained closed days at or above the distinct-install floor, ranked by distinct installs then summed count; it never returns install tags or identifiers.
 
 When restoring a prior Worker, disable both Cron Triggers along with ingress. Keep the pre-migration export for the lead's recovery.
