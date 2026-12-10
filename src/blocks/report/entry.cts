@@ -17,7 +17,10 @@ module.exports = {
   "report.create": (call: { input: ReportInput; services: ReportServices }) => {
     if (!call.input.message.isWellFormed())
       fail("INPUT_INVALID", "Could not file a device report.");
-    const result = recordOccurrence(call.input, call.services);
+    const result = recordOccurrence(
+      { ...call.input, op: "report.create" },
+      call.services,
+    );
     call.services.state.host.observe?.(
       result.fingerprint,
       call.input.kind ?? "bug",

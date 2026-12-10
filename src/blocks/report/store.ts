@@ -1,3 +1,5 @@
+import errorSchema from "../../../schemas/error.json" with { type: "json" };
+import { parseOperationName } from "../../contract/naming.ts";
 import type { BatchEntry } from "../../ports/state.ts";
 import { FINGERPRINT_VERSION, reportFingerprint } from "./fingerprint.ts";
 import { redactReport } from "./redact.ts";
@@ -9,6 +11,7 @@ const VERSION = /^\d{1,6}\.\d{1,6}\.\d{1,6}$/;
 const OS = /^(linux|darwin|win32|freebsd|aix|openbsd|sunos|android)$/;
 const HARNESS = /^(cli|mcp)$/;
 const TIMESTAMP = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/;
+const CODES = new Set<string>(errorSchema.$defs.CoreErrorCode.enum);
 
 function validTimestamp(value: unknown): value is string {
   if (typeof value !== "string" || !TIMESTAMP.test(value)) return false;
@@ -60,10 +63,14 @@ function prepareOccurrence(
   const { labels, context } = state.host;
   const { forgeVersion = "", os = "", harness = "" } = context;
   const kind = input.kind ?? "bug";
+  const op =
+    input.op !== undefined && parseOperationName(input.op) ? input.op : UNKNOWN;
+  const code =
+    input.code !== undefined && CODES.has(input.code) ? input.code : UNKNOWN;
   const redacted = redactReport(input.message, labels);
   const fingerprint = reportFingerprint(
     (value) => crypto.sha256(value),
-    [UNKNOWN, UNKNOWN, kind],
+    [op, code, kind],
     redacted,
   );
   const at = new Date(state.host.now()).toISOString();
@@ -78,8 +85,8 @@ function prepareOccurrence(
       fingerprintVersion: FINGERPRINT_VERSION,
       fingerprint,
       kind,
-      op: UNKNOWN,
-      code: UNKNOWN,
+      op,
+      code,
       summary: Array.from(redacted).slice(0, SUMMARY_LIMIT).join(""),
       context: {
         forgeVersion: VERSION.test(forgeVersion) ? forgeVersion : UNKNOWN,
