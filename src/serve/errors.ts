@@ -62,5 +62,12 @@ export function refusal(
 export const unknownCommand = (state = false): ServeReply =>
   refusal("UNKNOWN_COMMAND", "Routes are /p/<projectId>/<route>", state);
 
-export const fromFailure = (error: ForgeFailure, state = false): ServeReply =>
-  refusal(error.error.code, error.error.message, state);
+export const fromFailure = (
+  error: ForgeFailure,
+  state = false,
+): ServeReply => ({
+  status: statusOf(error.error.code),
+  body: state
+    ? { ok: false, status: "FAIL", error: error.error, warnings: [] }
+    : { ok: false, error: error.error },
+});

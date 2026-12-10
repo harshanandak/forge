@@ -433,11 +433,13 @@ function decodeCommand(
   const linked =
     code === "APPROVAL_REQUIRED" &&
     keys === "error,ok,op,result,status,warnings";
+  const bare = keys === "error,ok";
   if (
     body.ok !== false ||
-    (keys !== "error,ok,status,warnings" && !linked) ||
-    body.status !== "FAIL" ||
-    !Array.isArray(body.warnings) ||
+    (!bare &&
+      ((keys !== "error,ok,status,warnings" && !linked) ||
+        body.status !== "FAIL" ||
+        !Array.isArray(body.warnings))) ||
     typeof code !== "string" ||
     !Object.hasOwn(COMMAND_STATUS, code) ||
     COMMAND_STATUS[code] !== status

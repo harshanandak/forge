@@ -12,6 +12,7 @@ import {
 } from "../adapters/http/index.ts";
 import { isCloudDeliveryPolicy } from "../blocks/work/cloud-delivery-policy.ts";
 import { ForgeFailure } from "../contract/failure.ts";
+import { leaseHeldMessage } from "../contract/lease.ts";
 import { storageRefusal } from "../adapters/http/storage-refusal.ts";
 import {
   isCloudRefusalReasonId,
@@ -93,10 +94,11 @@ const refusalMessages = Object.freeze({
   UNAVAILABLE: "The Forge cloud is unavailable.",
   AUTH_REQUIRED: "The Forge cloud requires a device credential.",
   AUTH_INVALID: "The cloud credential is invalid.",
-  AUTH_REVOKED: "The cloud credential was revoked.",
+  AUTH_REVOKED:
+    "The cloud credential was revoked. Mint a replacement device credential and reconnect this checkout.",
   AUTH_EXPIRED: "The cloud credential has expired.",
   AUTH_DEVICE_MISMATCH:
-    "The cloud credential does not match the device or session.",
+    "The cloud credential does not match the device or session. Check FORGE_DEVICE_ID and FORGE_SESSION against the minted credential, then reconnect.",
   AUTH_FORBIDDEN: "The request is forbidden in the Forge cloud.",
 } satisfies Record<
   Exclude<CommandRefusalCode, "QUOTA_EXHAUSTED" | "STORAGE_LIMIT_EXCEEDED">,
@@ -172,11 +174,21 @@ function cloudExchange(
     const storage = storageRefusal(bad.code);
     if (storage) throw new Refusal(storage);
     const { code, reasonId } = bad;
-    const message = isCloudRefusalReasonId(reasonId)
+    const fixed = isCloudRefusalReasonId(reasonId)
       ? reasonMessages[reasonId]
       : Object.hasOwn(refusalMessages, code)
         ? refusalMessages[code as keyof typeof refusalMessages]
         : "The Forge cloud refused the request.";
+    const message =
+      code === "LEASE_HELD" &&
+      bad.lease?.holder !== undefined &&
+      bad.lease.expiresAt !== undefined
+        ? leaseHeldMessage(
+            bad.lease.subject,
+            bad.lease.holder,
+            bad.lease.expiresAt,
+          )
+        : fixed;
     throw new Refusal({
       code,
       message,

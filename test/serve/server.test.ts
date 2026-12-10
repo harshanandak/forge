@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { ForgeFailure } from "../../src/contract/failure.ts";
 import { ProjectStore } from "../../src/serve/project-store.ts";
 import { ADMIN_ROUTES } from "../../src/serve/router.ts";
 import { Registry } from "../../src/serve/registry.ts";
@@ -262,6 +263,42 @@ test("state refusals use the state failure envelope", async () => {
     expect(
       ((await bogus.json()) as { error: { code: string } }).error.code,
     ).toBe("UNKNOWN_COMMAND");
+  } finally {
+    await h.close();
+  }
+}, 30_000);
+
+test("a handler failure keeps lease details in the refusal envelope", async () => {
+  const lease = {
+    subject: "issue:work-1",
+    holder: {
+      actor: { kind: "agent" as const, id: "agent-1" },
+      session: { id: "s9", device: "laptop" },
+    },
+    generation: 4,
+    expiresAt: "2026-11-11T12:00:00.000Z",
+  };
+  const handler: ServeHandler = () =>
+    Promise.reject(
+      new ForgeFailure({
+        code: "LEASE_HELD",
+        message: "lease held",
+        retry: "reconcile_first",
+        lease,
+      }),
+    );
+  const h = await harness({ handler });
+  try {
+    const response = await post(h.url, "/p/proj/command", {
+      token: h.deviceToken,
+    });
+    expect(response.status).toBe(409);
+    const body = (await response.json()) as {
+      error: { code: string; retry: string; lease?: unknown };
+    };
+    expect(body.error.code).toBe("LEASE_HELD");
+    expect(body.error.retry).toBe("reconcile_first");
+    expect(body.error.lease).toEqual(lease);
   } finally {
     await h.close();
   }

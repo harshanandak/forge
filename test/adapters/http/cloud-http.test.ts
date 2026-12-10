@@ -753,6 +753,18 @@ const badCommands: [string, () => Response][] = [
     () => json({ ...refusalBody("NOT_FOUND"), extra: 1 }, 404),
   ],
   [
+    "a bare refusal with an extra key",
+    () =>
+      json(
+        {
+          ok: false,
+          error: { code: "AUTH_REVOKED", message: SECRET, retry: "never" },
+          extra: 1,
+        },
+        401,
+      ),
+  ],
+  [
     "a refusal whose status says OK",
     () => json({ ...refusalBody("NOT_FOUND"), status: "OK" }, 404),
   ],
@@ -861,6 +873,49 @@ for (const id of ["forge-0007", "work-0007", "FORGE-0007", "legacy-0007"])
     } as never);
     expect(JSON.stringify(result)).not.toContain(SECRET);
   }, 10_000);
+
+const bareRefusal = (code: string, status: number, more = {}) =>
+  json(
+    {
+      ok: false,
+      error: { code, message: SECRET, retry: "never", ...more },
+    },
+    status,
+  );
+
+test("a bare serve refusal maps LEASE_HELD with holder details", async () => {
+  const result = await ask(
+    bareRefusal("LEASE_HELD", 409, {
+      retry: "reconcile_first",
+      lease: HELD,
+    }),
+    claimWire(),
+  );
+  expect(result).toStrictEqual({
+    kind: "refused",
+    code: "LEASE_HELD",
+    lease: HELD,
+  } as never);
+  expect(JSON.stringify(result)).not.toContain(SECRET);
+}, 10_000);
+
+test("a bare serve refusal maps AUTH_REVOKED", async () => {
+  const result = await ask(bareRefusal("AUTH_REVOKED", 401), wire);
+  expect(result).toStrictEqual({
+    kind: "refused",
+    code: "AUTH_REVOKED",
+  } as never);
+  expect(JSON.stringify(result)).not.toContain(SECRET);
+}, 10_000);
+
+test("a bare serve refusal maps AUTH_DEVICE_MISMATCH", async () => {
+  const result = await ask(bareRefusal("AUTH_DEVICE_MISMATCH", 403), wire);
+  expect(result).toStrictEqual({
+    kind: "refused",
+    code: "AUTH_DEVICE_MISMATCH",
+  } as never);
+  expect(JSON.stringify(result)).not.toContain(SECRET);
+}, 10_000);
 
 for (const code of ["LEASE_STALE", "LEASE_NOT_HELD", "LEASE_EXPIRED"])
   for (const lease of [
