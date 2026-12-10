@@ -95,6 +95,8 @@ interface FakeSocket {
   readonly input: SyncSocketOpenInput;
   readyState: number;
   closeCalls: number;
+  readonly sent: string[];
+  send(data: string): void;
   open(): void;
   frame(data: unknown): void;
   emitClose(close: { readonly code: number; readonly reason?: string }): void;
@@ -113,6 +115,10 @@ function fakeSockets() {
         input,
         readyState: 0,
         closeCalls: 0,
+        sent: [],
+        send(data) {
+          socket.sent.push(data);
+        },
         open() {
           socket.readyState = 1;
           input.events.open();
@@ -254,6 +260,44 @@ test("a pushed change refreshes the matching hot cached row and shutdown release
     expect(net.calls).toHaveLength(1);
     expect((net.calls[0]!.body as { op: string }).op).toBe("issue.show");
     expect(socket.closeCalls).toBe(1);
+  } finally {
+    s.close();
+  }
+});
+
+test("a resync frame refreshes the hot cached row and hello is sent on open", async () => {
+  const s = fx.sandbox();
+  try {
+    await seeded(s, NOW);
+    let seenRefresh!: () => void;
+    const refreshRequested = new Promise<void>((resolve) => {
+      seenRefresh = resolve;
+    });
+    const net = fx.network(() => {
+      seenRefresh();
+      return answer();
+    });
+    const clock = controlledClock(NOW);
+    const sockets = fakeSockets();
+    const running = runCloudReplyRefresherProcess(configEnv(s), {
+      now: clock.now,
+      wait: clock.wait,
+      fetch: net.fetch,
+      socketFactory: sockets.factory,
+    });
+    const socket = await sockets.first;
+    socket.open();
+    expect(socket.sent).toEqual([
+      JSON.stringify({ type: "hello", epoch: "", head: 0 }),
+    ]);
+    socket.frame(
+      JSON.stringify({ type: "resync", epoch: "sha256:abc", head: 8 }),
+    );
+    await refreshRequested;
+    clock.finish();
+    await expect(running).resolves.toBe("idle");
+    expect(net.calls).toHaveLength(1);
+    expect((net.calls[0]!.body as { op: string }).op).toBe("issue.show");
   } finally {
     s.close();
   }

@@ -25,6 +25,8 @@ interface FakeSocket {
   readonly input: SyncSocketOpenInput;
   readyState: number;
   closeCalls: number;
+  readonly sent: string[];
+  send(data: string): void;
   open(): void;
   frame(data: unknown): void;
   emitClose(close: {
@@ -50,6 +52,10 @@ function fakeSockets() {
         input,
         readyState: 0,
         closeCalls: 0,
+        sent: [],
+        send(data) {
+          socket.sent.push(data);
+        },
         open() {
           socket.readyState = 1;
           input.events.open();
@@ -141,6 +147,7 @@ function subscription(overrides: Partial<SyncSocketSubscription> = {}) {
   const changes: SyncSocketChange[] = [];
   const relogins: SyncSocketReloginCause[] = [];
   const bugs: SyncSocketClientBugCause[] = [];
+  const resyncs: string[] = [];
   let reselects = 0;
   let replaced = 0;
   const input: SyncSocketSubscription = {
@@ -150,6 +157,9 @@ function subscription(overrides: Partial<SyncSocketSubscription> = {}) {
     selected: () => true,
     onChanged: (change: SyncSocketChange) => {
       changes.push(change);
+    },
+    onResync: () => {
+      resyncs.push("resync");
     },
     reselect: () => {
       reselects += 1;
@@ -166,6 +176,7 @@ function subscription(overrides: Partial<SyncSocketSubscription> = {}) {
     changes,
     relogins,
     bugs,
+    resyncs,
     reselects: () => reselects,
     replaced: () => replaced,
   };
@@ -692,4 +703,301 @@ test("subscribers with equivalent normalized endpoint URLs share one socket", as
   expect(h.sockets.created[0]!.input.url).toBe(
     "wss://cloud.example.test/p/forge/sync",
   );
+});
+
+const sentFrames = (socket: FakeSocket) =>
+  socket.sent.map((text) => JSON.parse(text) as Record<string, unknown>);
+
+test("hello is sent on open and reconnect hello carries the last applied position", async () => {
+  const h = harness();
+  const agent = subscription();
+  h.hub.acquire(agent.input);
+  await flush();
+  const first = h.sockets.created[0]!;
+  first.open();
+  expect(sentFrames(first)).toEqual([{ type: "hello", epoch: "", head: 0 }]);
+  first.frame(JSON.stringify({ type: "ok", epoch: "sha256:abc", head: 7 }));
+  expect(agent.changes).toEqual([]);
+  expect(agent.resyncs).toEqual([]);
+  first.emitClose({ code: 1006 });
+  h.timers.next();
+  await flush();
+  const second = h.sockets.created.at(-1)!;
+  second.open();
+  expect(sentFrames(second)).toEqual([
+    { type: "hello", epoch: "sha256:abc", head: 7 },
+  ]);
+});
+
+test("a subscriber hello hook overrides the tracked position on open", async () => {
+  const h = harness();
+  const agent = subscription({
+    hello: () => ({ epoch: "sha256:replica", head: 3 }),
+  });
+  h.hub.acquire(agent.input);
+  await flush();
+  const socket = h.sockets.created[0]!;
+  socket.open();
+  expect(sentFrames(socket)).toEqual([
+    { type: "hello", epoch: "sha256:replica", head: 3 },
+  ]);
+});
+
+test("duplicate stale and out-of-order changed frames are applied only once", async () => {
+  const h = harness();
+  const agent = subscription();
+  h.hub.acquire(agent.input);
+  await flush();
+  const socket = h.sockets.created[0]!;
+  socket.open();
+  const frame = (head: number, issues: string[]) =>
+    JSON.stringify({ type: "changed", epoch: "sha256:abc", head, issues });
+  socket.frame(frame(7, ["forge-1"]));
+  socket.frame(frame(7, ["forge-1"]));
+  socket.frame(frame(5, ["forge-9"]));
+  socket.frame(
+    JSON.stringify({
+      type: "changed",
+      epoch: "sha256:other",
+      head: 99,
+      issues: ["forge-2"],
+    }),
+  );
+  expect(agent.changes).toEqual([
+    { epoch: "sha256:abc", head: 7, issues: ["forge-1"] },
+  ]);
+  socket.frame(frame(9, ["forge-2"]));
+  socket.frame(frame(8, ["forge-3"]));
+  expect(agent.changes).toEqual([
+    { epoch: "sha256:abc", head: 7, issues: ["forge-1"] },
+    { epoch: "sha256:abc", head: 9, issues: ["forge-2"] },
+  ]);
+});
+
+test("resync fires once per advance and a duplicate resync is ignored", async () => {
+  const h = harness();
+  const agent = subscription();
+  h.hub.acquire(agent.input);
+  await flush();
+  const socket = h.sockets.created[0]!;
+  socket.open();
+  const resync = JSON.stringify({
+    type: "resync",
+    epoch: "sha256:abc",
+    head: 20,
+  });
+  socket.frame(resync);
+  socket.frame(resync);
+  socket.frame(
+    JSON.stringify({ type: "resync", epoch: "sha256:abc", head: 10 }),
+  );
+  expect(agent.resyncs).toEqual(["resync"]);
+  expect(agent.changes).toEqual([]);
+  socket.frame(
+    JSON.stringify({
+      type: "changed",
+      epoch: "sha256:abc",
+      head: 21,
+      issues: ["forge-4"],
+    }),
+  );
+  expect(agent.changes).toEqual([
+    { epoch: "sha256:abc", head: 21, issues: ["forge-4"] },
+  ]);
+});
+
+test("close 4410 clears the tracked position so the next hello starts empty", async () => {
+  const h = harness();
+  const agent = subscription();
+  h.hub.acquire(agent.input);
+  await flush();
+  const first = h.sockets.created[0]!;
+  first.open();
+  first.frame(
+    JSON.stringify({
+      type: "changed",
+      epoch: "sha256:abc",
+      head: 7,
+      issues: ["forge-1"],
+    }),
+  );
+  first.emitClose({ code: 4410 });
+  await flush();
+  expect(agent.reselects()).toBe(1);
+  h.timers.next();
+  await flush();
+  const second = h.sockets.created.at(-1)!;
+  second.open();
+  expect(sentFrames(second)).toEqual([{ type: "hello", epoch: "", head: 0 }]);
+});
+
+test("a live push ahead of the hello reply does not stale-drop the catch-up for the skipped range", async () => {
+  const h = harness();
+  const agent = subscription();
+  h.hub.acquire(agent.input);
+  await flush();
+  const frame = (head: number, issues: string[]) =>
+    JSON.stringify({ type: "changed", epoch: "sha256:abc", head, issues });
+  const first = h.sockets.created[0]!;
+  first.open();
+  first.frame(frame(5, ["forge-5"]));
+  first.emitClose({ code: 1006 });
+  h.timers.next();
+  await flush();
+  const second = h.sockets.created.at(-1)!;
+  second.open();
+  expect(sentFrames(second)).toEqual([
+    { type: "hello", epoch: "sha256:abc", head: 5 },
+  ]);
+  second.frame(frame(11, ["forge-11"]));
+  second.frame(
+    frame(11, [
+      "forge-6",
+      "forge-7",
+      "forge-8",
+      "forge-9",
+      "forge-10",
+      "forge-11",
+    ]),
+  );
+  second.frame(frame(12, ["forge-12"]));
+  second.frame(frame(11, ["forge-11"]));
+  expect(agent.changes).toEqual([
+    { epoch: "sha256:abc", head: 5, issues: ["forge-5"] },
+    { epoch: "sha256:abc", head: 11, issues: ["forge-11"] },
+    {
+      epoch: "sha256:abc",
+      head: 11,
+      issues: [
+        "forge-6",
+        "forge-7",
+        "forge-8",
+        "forge-9",
+        "forge-10",
+        "forge-11",
+      ],
+    },
+    { epoch: "sha256:abc", head: 12, issues: ["forge-12"] },
+  ]);
+});
+
+test("a hello hook position behind the tracked position still applies the catch-up reply at the tracked head", async () => {
+  const h = harness();
+  const hook: { value: { epoch: string; head: number } | undefined } = {
+    value: undefined,
+  };
+  const agent = subscription({ hello: () => hook.value });
+  h.hub.acquire(agent.input);
+  await flush();
+  const first = h.sockets.created[0]!;
+  first.open();
+  first.frame(
+    JSON.stringify({
+      type: "changed",
+      epoch: "sha256:abc",
+      head: 7,
+      issues: ["forge-7"],
+    }),
+  );
+  first.emitClose({ code: 1006 });
+  h.timers.next();
+  await flush();
+  hook.value = { epoch: "sha256:abc", head: 3 };
+  const second = h.sockets.created.at(-1)!;
+  second.open();
+  expect(sentFrames(second)).toEqual([
+    { type: "hello", epoch: "sha256:abc", head: 3 },
+  ]);
+  second.frame(
+    JSON.stringify({
+      type: "changed",
+      epoch: "sha256:abc",
+      head: 7,
+      issues: ["forge-4", "forge-5", "forge-6", "forge-7"],
+    }),
+  );
+  second.frame(
+    JSON.stringify({
+      type: "changed",
+      epoch: "sha256:abc",
+      head: 8,
+      issues: ["forge-8"],
+    }),
+  );
+  expect(agent.changes).toEqual([
+    { epoch: "sha256:abc", head: 7, issues: ["forge-7"] },
+    {
+      epoch: "sha256:abc",
+      head: 7,
+      issues: ["forge-4", "forge-5", "forge-6", "forge-7"],
+    },
+    { epoch: "sha256:abc", head: 8, issues: ["forge-8"] },
+  ]);
+});
+
+test("a hello hook with an empty epoch and a nonzero head is sent as the empty hello", async () => {
+  const h = harness();
+  const agent = subscription({ hello: () => ({ epoch: "", head: 5 }) });
+  h.hub.acquire(agent.input);
+  await flush();
+  const socket = h.sockets.created[0]!;
+  socket.open();
+  expect(sentFrames(socket)).toEqual([{ type: "hello", epoch: "", head: 0 }]);
+});
+
+test("a hello send that throws closes the socket and schedules a reconnect", async () => {
+  const h = harness();
+  const agent = subscription();
+  h.hub.acquire(agent.input);
+  await flush();
+  const socket = h.sockets.created[0]!;
+  socket.send = () => {
+    throw new Error("send failed");
+  };
+  socket.open();
+  expect(socket.closeCalls).toBe(1);
+  expect(h.timers.pending()).toHaveLength(1);
+  expect(agent.bugs).toEqual([]);
+  expect(agent.relogins).toEqual([]);
+  h.timers.next();
+  await flush();
+  expect(h.sockets.created).toHaveLength(2);
+});
+
+test("an empty hello still applies its resync reply after a live push advances the position", async () => {
+  const h = harness();
+  const agent = subscription();
+  h.hub.acquire(agent.input);
+  await flush();
+  const socket = h.sockets.created[0]!;
+  socket.open();
+  expect(sentFrames(socket)).toEqual([{ type: "hello", epoch: "", head: 0 }]);
+  socket.frame(
+    JSON.stringify({
+      type: "changed",
+      epoch: "sha256:abc",
+      head: 11,
+      issues: ["forge-11"],
+    }),
+  );
+  const resync = JSON.stringify({
+    type: "resync",
+    epoch: "sha256:abc",
+    head: 11,
+  });
+  socket.frame(resync);
+  socket.frame(resync);
+  socket.frame(
+    JSON.stringify({
+      type: "changed",
+      epoch: "sha256:abc",
+      head: 12,
+      issues: ["forge-12"],
+    }),
+  );
+  expect(agent.resyncs).toEqual(["resync"]);
+  expect(agent.changes).toEqual([
+    { epoch: "sha256:abc", head: 11, issues: ["forge-11"] },
+    { epoch: "sha256:abc", head: 12, issues: ["forge-12"] },
+  ]);
 });

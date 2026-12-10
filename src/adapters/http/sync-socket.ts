@@ -15,6 +15,7 @@ export interface NodeSyncSocketEvent {
 export interface NodeSyncSocketLike {
   binaryType: string;
   readonly readyState: number;
+  send(data: string): void;
   close(code?: number, reason?: string): void;
   addEventListener(
     type: "open" | "message" | "close" | "error",
@@ -193,6 +194,14 @@ export function createNodeSyncSocketFactory(
       return {
         get readyState() {
           return socket.readyState;
+        },
+        send(data) {
+          if (disposed || nativeClosed) return;
+          try {
+            socket.send(data);
+          } catch {
+            return;
+          }
         },
         close() {
           disposed = true;

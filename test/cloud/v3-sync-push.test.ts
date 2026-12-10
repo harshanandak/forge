@@ -425,7 +425,28 @@ test("sync lets a token reconnect at the cap by replacing its own socket", async
   expect((await connect(f, distinct.token)).status).toBe(429);
 });
 
-test("sync closes bad oversize repeated and post-hello non-ping frames with 4400", async () => {
+const sayHello = (
+  f: Fixture,
+  socket: FakeSyncSocket,
+  epoch: string,
+  head: number,
+) =>
+  f
+    .project()
+    .webSocketMessage(socket, JSON.stringify({ type: "hello", epoch, head }));
+
+const parsedFrames = (socket: FakeSyncSocket) =>
+  socket.sent.map(
+    (text) =>
+      JSON.parse(text) as {
+        type?: string;
+        epoch?: string;
+        issues?: string[];
+        head?: number;
+      },
+  );
+
+test("sync closes bad oversize malformed-shape and double hello frames with 4400 while ping stays open", async () => {
   const { f, issued } = await ready();
   const oversized = await acceptedSocket(f, issued);
   f.project().webSocketMessage(
@@ -434,27 +455,145 @@ test("sync closes bad oversize repeated and post-hello non-ping frames with 4400
   );
   expect(oversized.closes.at(-1)).toMatchObject({ code: 4400 });
   const repeated = await acceptedSocket(f, issued);
-  f.project().webSocketMessage(
-    repeated,
-    JSON.stringify({
-      type: "hello",
-      epoch: attachment(repeated).epoch,
-      head: 0,
-    }),
-  );
+  sayHello(f, repeated, attachment(repeated).epoch, 0);
+  expect(repeated.closes).toEqual([]);
+  expect(attachment(repeated).helloed).toBe(true);
+  sayHello(f, repeated, attachment(repeated).epoch, 0);
   expect(repeated.closes.at(-1)).toMatchObject({ code: 4400 });
-  const other = await acceptedSocket(f, issued);
-  f.project().webSocketMessage(
-    other,
-    JSON.stringify({ type: "hello", epoch: attachment(other).epoch, head: 0 }),
-  );
-  expect(other.closes.at(-1)).toMatchObject({ code: 4400 });
   const malformed = await acceptedSocket(f, issued);
   f.project().webSocketMessage(malformed, "not-json");
   expect(malformed.closes.at(-1)).toMatchObject({ code: 4400 });
+  for (const bad of [
+    JSON.stringify({ type: "hello", epoch: "e", head: -1 }),
+    JSON.stringify({ type: "hello", epoch: "e", head: 1.5 }),
+    JSON.stringify({ type: "hello", epoch: 7, head: 0 }),
+    JSON.stringify({ type: "hello", epoch: "e", head: 0, extra: true }),
+    JSON.stringify({ type: "changed", epoch: "e", head: 0, issues: [] }),
+  ]) {
+    const socket = await acceptedSocket(f, issued);
+    f.project().webSocketMessage(socket, bad);
+    expect(socket.closes.at(-1)).toMatchObject({ code: 4400 });
+    expect(socket.sent).toEqual([]);
+  }
   const pinging = await acceptedSocket(f, issued);
   f.project().webSocketMessage(pinging, "ping");
   expect(pinging.closes).toEqual([]);
+});
+
+test("sync hello catch-up returns the missed range and ok at the current head", async () => {
+  const { f, issued } = await ready();
+  const first = await acceptedSocket(f, issued);
+  expect((await command(f, issued, create)).status).toBe(200);
+  const seen = changed(first).at(-1)!;
+  const epoch = seen.epoch!;
+  const head = seen.head!;
+  first.close();
+  expect(
+    (
+      await command(f, issued, {
+        ...create,
+        requestId: "create-second",
+        input: { title: "Second" },
+      })
+    ).status,
+  ).toBe(200);
+  const second = await acceptedSocket(f, issued);
+  sayHello(f, second, epoch, head);
+  expect(second.closes).toEqual([]);
+  expect(changed(second)).toHaveLength(1);
+  expect(changed(second)[0]?.issues).toEqual(["forge-2"]);
+  expect(changed(second)[0]?.head).toBeGreaterThan(head);
+  const currentHead = changed(second)[0]!.head!;
+  const third = await acceptedSocket(f, issued);
+  sayHello(f, third, epoch, currentHead);
+  expect(parsedFrames(third)).toEqual([
+    { type: "ok", epoch, head: currentHead },
+  ]);
+});
+
+test("sync hello with a changed epoch closes 4410 and a future head closes 4400", async () => {
+  const { f, issued } = await ready();
+  const socket = await acceptedSocket(f, issued);
+  expect((await command(f, issued, create)).status).toBe(200);
+  const seen = changed(socket).at(-1)!;
+  const wrongEpoch = await acceptedSocket(f, issued);
+  sayHello(f, wrongEpoch, `sha256:${"0".repeat(64)}`, seen.head!);
+  expect(wrongEpoch.closes.at(-1)).toMatchObject({ code: 4410 });
+  expect(wrongEpoch.sent).toEqual([]);
+  const future = await acceptedSocket(f, issued);
+  sayHello(f, future, seen.epoch!, seen.head! + 5);
+  expect(future.closes.at(-1)).toMatchObject({ code: 4400 });
+  expect(future.sent).toEqual([]);
+});
+
+test("sync hello older than the retained tail after a restart answers resync", async () => {
+  const { f, issued } = await ready();
+  const socket = await acceptedSocket(f, issued);
+  expect((await command(f, issued, create)).status).toBe(200);
+  const seen = changed(socket).at(-1)!;
+  f.restart(true);
+  const reconnected = await acceptedSocket(f, issued);
+  sayHello(f, reconnected, seen.epoch!, 0);
+  expect(reconnected.closes).toEqual([]);
+  expect(parsedFrames(reconnected)).toEqual([
+    { type: "resync", epoch: seen.epoch!, head: seen.head! },
+  ]);
+});
+
+test("sync hello catch-up over the frame cap answers resync instead of a changed frame", async () => {
+  const { f, issued } = await ready();
+  const first = await acceptedSocket(f, issued);
+  expect((await command(f, issued, create)).status).toBe(200);
+  const seen = changed(first).at(-1)!;
+  first.close();
+  for (let offset = 0; offset < 600; offset += 50) {
+    const events = Array.from({ length: 50 }, (_unused, index) => ({
+      key: `r${offset + index + 2}`,
+      revision: 1,
+      value: { title: `Seed ${offset + index + 2}` },
+    }));
+    const seed = await f.send(`${probe}/commits`, { frames: [put(events)] });
+    expect(seed.status).toBe(200);
+  }
+  const second = await acceptedSocket(f, issued);
+  sayHello(f, second, seen.epoch!, seen.head!);
+  expect(second.closes).toEqual([]);
+  const frames = parsedFrames(second);
+  expect(frames).toHaveLength(1);
+  expect(frames[0]?.type).toBe("resync");
+  expect(frames[0]?.head).toBeGreaterThan(seen.head!);
+  for (const text of second.sent)
+    expect(new TextEncoder().encode(text).byteLength).toBeLessThanOrEqual(4096);
+});
+
+test("sync rechecks token liveness on every inbound frame after revoke and expiry", async () => {
+  const { f, issued } = await ready();
+  const socket = await acceptedSocket(f, issued);
+  expect((await f.send("revoke", { id: issued.id })).status).toBe(200);
+  expect(socket.closes.at(-1)).toMatchObject({ code: 4401 });
+  socket.closes.length = 0;
+  f.project().webSocketMessage(socket, "ping");
+  expect(socket.closes).toEqual([{ code: 4401, reason: "token revoked" }]);
+  const second = await ready();
+  const expiring = await acceptedSocket(second.f, second.issued);
+  setSystemTime(time + ttlMs);
+  second.f.project().webSocketMessage(expiring, "ping");
+  expect(expiring.closes.at(-1)).toMatchObject({ code: 4403 });
+});
+
+test("sync closes a hello on a socket without an authenticated attachment", async () => {
+  const { f, issued } = await ready();
+  void issued;
+  const stranger = fakeSyncSocket();
+  f.socketHub.accept(stranger, []);
+  sayHello(f, stranger, `sha256:${"a".repeat(64)}`, 0);
+  expect(stranger.closes.at(-1)).toMatchObject({ code: 4400 });
+  expect(stranger.sent).toEqual([]);
+  const corrupt = fakeSyncSocket();
+  corrupt.serializeAttachment({ tokenId: 7, expiresAt: "soon" });
+  f.socketHub.accept(corrupt, []);
+  f.project().webSocketMessage(corrupt, "ping");
+  expect(corrupt.closes.at(-1)).toMatchObject({ code: 4400 });
 });
 
 test("sync closes sockets with 4410 when restore activation finishes", async () => {
@@ -970,4 +1109,49 @@ test("sync recovery through activation drops restored lease writes before later 
     ).status,
   ).toBe(200);
   expect(changed(socket).map(({ issues }) => issues)).toEqual([["forge-2"]]);
+});
+
+test("sync hello after reprovision answers resync instead of replaying pre-reprovision issues", async () => {
+  const { f, issued } = await ready();
+  const socket = await acceptedSocket(f, issued);
+  const seed = await f.send(`${probe}/commits`, {
+    frames: [put([{ key: "r1", revision: 1, value: { title: "One" } }])],
+  });
+  expect(seed.status).toBe(200);
+  const seen = changed(socket).at(-1)!;
+  expect(seen.issues).toEqual(["forge-1"]);
+  expect((await f.send(probe, {})).status).toBe(200);
+  const reconnected = await acceptedSocket(f, issued);
+  const epoch = attachment(reconnected).epoch;
+  sayHello(f, reconnected, "", 0);
+  expect(reconnected.closes).toEqual([]);
+  expect(parsedFrames(reconnected)).toEqual([
+    { type: "resync", epoch, head: seen.head! },
+  ]);
+});
+
+test("sync hello catch-up for about 300 missed issues answers resync above the client node budget", async () => {
+  const { f, issued } = await ready();
+  const first = await acceptedSocket(f, issued);
+  expect((await command(f, issued, create)).status).toBe(200);
+  const seen = changed(first).at(-1)!;
+  first.close();
+  for (let offset = 0; offset < 300; offset += 50) {
+    const events = Array.from({ length: 50 }, (_unused, index) => ({
+      key: `r${offset + index + 2}`,
+      revision: 1,
+      value: { title: `Seed ${offset + index + 2}` },
+    }));
+    const seed = await f.send(`${probe}/commits`, { frames: [put(events)] });
+    expect(seed.status).toBe(200);
+  }
+  const second = await acceptedSocket(f, issued);
+  sayHello(f, second, seen.epoch!, seen.head!);
+  expect(second.closes).toEqual([]);
+  const frames = parsedFrames(second);
+  expect(frames).toHaveLength(1);
+  expect(frames[0]?.type).toBe("resync");
+  expect(frames[0]?.head).toBeGreaterThan(seen.head!);
+  for (const text of second.sent)
+    expect(new TextEncoder().encode(text).byteLength).toBeLessThanOrEqual(4096);
 });

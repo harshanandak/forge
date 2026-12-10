@@ -201,12 +201,15 @@ import { isDigest } from "./v3-authority.ts";
 import { type Seal, approvalIdPattern, sealOf } from "./v3-seal.ts";
 import { parseV3Projects } from "./v3-selector.ts";
 import {
+  changedFrameText,
   changedIds,
   closeSync,
   parseSyncFrame,
   readSyncAttachment,
+  SYNC_HISTORY_CAP,
   SYNC_SOCKET_CAP,
   syncEpoch,
+  syncPositionFrame,
   type SocketHub,
 } from "./v3-push.ts";
 import {
@@ -738,6 +741,8 @@ export class Project {
   #v3Rearm = false;
   #probe: { root: boolean; stage: boolean; backing: boolean } | undefined;
   readonly #sockets: SocketHub;
+  readonly #syncHistory: { head: number; issues: readonly string[] }[] = [];
+  #syncHistoryFloor: number | undefined;
   readonly #objects: PortableObjectStore | undefined;
   readonly #socketPair: () => readonly [DurableSocket, DurableSocket];
   readonly #socketResponse: (socket: DurableSocket) => Response;
@@ -1299,7 +1304,12 @@ export class Project {
     for (const socket of this.#sockets.open(tag)) closeSync(socket, reason);
   }
 
-  #pushChanged(image: V3Image): void {
+  #clearSyncHistory(): void {
+    this.#syncHistory.length = 0;
+    this.#syncHistoryFloor = undefined;
+  }
+
+  #pushChanged(image: V3Image, headBefore?: number): void {
     const keys = [...image.changed];
     image.changed.clear();
     if (keys.length === 0) return;
@@ -1307,12 +1317,19 @@ export class Project {
       (this.#env as { FORGE_CLOUD_ID_PREFIX?: string }).FORGE_CLOUD_ID_PREFIX ??
       "work";
     const epoch = syncEpoch(image.root);
-    const text = JSON.stringify({
-      type: "changed",
-      epoch,
-      head: image.head,
-      issues: changedIds(keys, prefix),
-    });
+    const issues = changedIds(keys, prefix);
+    if (issues.length > 0) {
+      if (this.#syncHistoryFloor === undefined)
+        this.#syncHistoryFloor = headBefore ?? image.head;
+      this.#syncHistory.push({ head: image.head, issues });
+      while (this.#syncHistory.length > SYNC_HISTORY_CAP) {
+        const evicted = this.#syncHistory.shift();
+        if (evicted !== undefined) this.#syncHistoryFloor = evicted.head;
+      }
+    }
+    const text =
+      changedFrameText(epoch, image.head, issues) ??
+      syncPositionFrame("resync", epoch, image.head);
     const now = Date.now();
     for (const socket of this.#sockets.open()) {
       if (socket.readyState !== 1) continue;
@@ -1330,12 +1347,87 @@ export class Project {
   }
 
   async #afterCommit(image: V3Image, head: number): Promise<void> {
-    this.#pushChanged(image);
+    this.#pushChanged(image, head);
     if (image.head !== head) await this.#armV3WriteMaintenance();
   }
 
   webSocketMessage(socket: DurableSocket, message: unknown): void {
-    if (parseSyncFrame(message) === undefined) closeSync(socket, "badFrame");
+    const attachment = readSyncAttachment(socket);
+    if (attachment === undefined) {
+      closeSync(socket, "badFrame");
+      return;
+    }
+    const db = writableStore(this.#storage);
+    let token: ReturnType<typeof authenticV3Token>;
+    try {
+      token = authenticV3Token(db, this.#seal(), attachment.tokenId);
+    } catch {
+      closeSync(socket, "badFrame");
+      return;
+    }
+    const now = Date.now();
+    if (token === undefined || token.revokedAt !== null) {
+      closeSync(socket, "revoked");
+      return;
+    }
+    if (token.expiresAt <= now || attachment.expiresAt <= now) {
+      closeSync(socket, "expired");
+      return;
+    }
+    const frame = parseSyncFrame(message);
+    if (frame === undefined) {
+      closeSync(socket, "badFrame");
+      return;
+    }
+    if (frame === "ping") return;
+    if (attachment.helloed) {
+      closeSync(socket, "badFrame");
+      return;
+    }
+    try {
+      socket.serializeAttachment({ ...attachment, helloed: true });
+    } catch {
+      closeSync(socket, "badFrame");
+      return;
+    }
+    let epoch: string;
+    let head: number;
+    try {
+      const image = this.#image(db, this.#seal());
+      epoch = syncEpoch(image.root);
+      head = image.head;
+    } catch {
+      closeSync(socket, "restored");
+      return;
+    }
+    if (frame.epoch !== "" && frame.epoch !== epoch) {
+      closeSync(socket, "restored");
+      return;
+    }
+    if (frame.head > head) {
+      closeSync(socket, "badFrame");
+      return;
+    }
+    if (frame.head === head) {
+      this.#send(socket, syncPositionFrame("ok", epoch, head));
+      return;
+    }
+    if ((this.#syncHistoryFloor ?? head) > frame.head) {
+      this.#send(socket, syncPositionFrame("resync", epoch, head));
+      return;
+    }
+    const missed = new Set<string>();
+    for (const event of this.#syncHistory)
+      if (event.head > frame.head)
+        for (const issue of event.issues) missed.add(issue);
+    const issues = [...missed].sort(
+      (a, b) => Number(a.split("-").at(-1)) - Number(b.split("-").at(-1)),
+    );
+    this.#send(
+      socket,
+      changedFrameText(epoch, head, issues) ??
+        syncPositionFrame("resync", epoch, head),
+    );
   }
 
   webSocketClose(socket: DurableSocket): void {
@@ -1584,6 +1676,7 @@ export class Project {
             legacy || hasV3Restore(db),
             ordinaryCheck(db, this.#transcriptPages, this.#bucketFillBytes),
           );
+          this.#clearSyncHistory();
           this.#v3Root = true;
           this.#probe = undefined;
           return Response.json({ ok: true, value: viewV3(this.#v3Image) });
@@ -1668,6 +1761,7 @@ export class Project {
           false,
           ordinaryCheck(db, this.#transcriptPages, this.#bucketFillBytes),
         );
+        this.#clearSyncHistory();
         this.#v3Image = image;
         this.#v3Root = true;
         this.#probe = undefined;
@@ -1702,6 +1796,7 @@ export class Project {
         this.#v3Root = this.#v3Image = undefined;
         this.#probe = undefined;
         this.#presence.clear();
+
         let reference:
           { readonly pin: string; readonly r2Key: string } | undefined;
         try {
@@ -1765,7 +1860,10 @@ export class Project {
                   this.#bucketFillBytes,
                 );
               })();
-        if (value.verified) this.#closeSockets("restored");
+        if (value.verified) {
+          this.#clearSyncHistory();
+          this.#closeSockets("restored");
+        }
         return Response.json({ ok: true, value });
       }
       if (

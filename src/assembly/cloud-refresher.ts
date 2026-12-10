@@ -95,6 +95,21 @@ export function cloudReplyChangedTargets(
   return targets;
 }
 
+export function cloudReplyResyncTargets(
+  rows: readonly ReplyCacheRow[],
+): CloudReplyRefreshTarget[] {
+  const targets: CloudReplyRefreshTarget[] = [];
+  const seen = new Set<string>();
+  for (const row of rows) {
+    if (!CLOUD_REPLY_CACHED_READS.includes(row.op)) continue;
+    const key = `${row.op}\0${row.input}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    targets.push({ op: row.op, input: row.input });
+  }
+  return targets;
+}
+
 export function createCloudReplyRefresher(options: {
   readonly cache: RefreshCache;
   readonly fetch: CloudReplyRefreshFetch;
