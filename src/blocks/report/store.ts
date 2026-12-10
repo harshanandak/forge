@@ -9,6 +9,39 @@ const VERSION = /^\d{1,6}\.\d{1,6}\.\d{1,6}$/;
 const OS = /^(linux|darwin|win32|freebsd|aix|openbsd|sunos|android)$/;
 const HARNESS = /^(cli|mcp)$/;
 const TIMESTAMP = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/;
+const OPERATION_NAME_LIMIT = 43;
+const OPERATION_NAME =
+  /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*\.[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
+const CORE_ERROR_CODES: ReadonlySet<string> = new Set([
+  "INPUT_INVALID",
+  "INPUT_CONFLICT",
+  "OUTPUT_INVALID",
+  "UNKNOWN_COMMAND",
+  "CONTEXT_MISSING",
+  "REVISION_CONFLICT",
+  "LEASE_HELD",
+  "LEASE_STALE",
+  "LEASE_NOT_HELD",
+  "LEASE_EXPIRED",
+  "ADMISSION_REQUIRED",
+  "GRANT_REQUIRED",
+  "NOUN_COLLISION",
+  "NAME_RESERVED",
+  "PROVIDER_MISSING",
+  "BINDING_AMBIGUOUS",
+  "INTERFACE_INCOMPATIBLE",
+  "BLOCK_EXECUTION_FAILED",
+  "INVOCATION_TIMEOUT",
+  "INVOCATION_CANCELLED",
+  "SERVICE_EXPIRED",
+  "PROCESS_CLEANUP_FAILED",
+  "CONTAINMENT_UNAVAILABLE",
+  "PROCESS_LIMIT_EXCEEDED",
+  "EFFECT_UNCERTAIN",
+  "LIMIT_EXCEEDED",
+  "UNAVAILABLE",
+  "INTERNAL",
+]);
 
 function validTimestamp(value: unknown): value is string {
   if (typeof value !== "string" || !TIMESTAMP.test(value)) return false;
@@ -46,8 +79,8 @@ export interface PreparedOccurrence extends BatchEntry {
     fingerprintVersion: typeof FINGERPRINT_VERSION;
     fingerprint: string;
     kind: NonNullable<ReportInput["kind"]>;
-    op: typeof UNKNOWN;
-    code: typeof UNKNOWN;
+    op: string;
+    code: string;
     summary: string;
     context: Record<"forgeVersion" | "os" | "harness", string>;
   };
@@ -60,10 +93,20 @@ function prepareOccurrence(
   const { labels, context } = state.host;
   const { forgeVersion = "", os = "", harness = "" } = context;
   const kind = input.kind ?? "bug";
+  const op =
+    input.op !== undefined &&
+    input.op.length <= OPERATION_NAME_LIMIT &&
+    OPERATION_NAME.test(input.op)
+      ? input.op
+      : UNKNOWN;
+  const code =
+    input.code !== undefined && CORE_ERROR_CODES.has(input.code)
+      ? input.code
+      : UNKNOWN;
   const redacted = redactReport(input.message, labels);
   const fingerprint = reportFingerprint(
     (value) => crypto.sha256(value),
-    [UNKNOWN, UNKNOWN, kind],
+    [op, code, kind],
     redacted,
   );
   const at = new Date(state.host.now()).toISOString();
@@ -78,8 +121,8 @@ function prepareOccurrence(
       fingerprintVersion: FINGERPRINT_VERSION,
       fingerprint,
       kind,
-      op: UNKNOWN,
-      code: UNKNOWN,
+      op,
+      code,
       summary: Array.from(redacted).slice(0, SUMMARY_LIMIT).join(""),
       context: {
         forgeVersion: VERSION.test(forgeVersion) ? forgeVersion : UNKNOWN,
