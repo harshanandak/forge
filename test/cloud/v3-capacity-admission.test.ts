@@ -10,6 +10,7 @@ import {
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CREATE_SCHEMA } from "../../cloud/src/issue-create.ts";
+import { scopeRequestId } from "../../cloud/src/issue-request-id.ts";
 import { Project } from "../../cloud/src/project.ts";
 import { writableStore } from "../../cloud/src/store.ts";
 import {
@@ -1841,12 +1842,20 @@ const holderProfiles = [
 ] as const;
 
 test(
-  "A3 release succeeds when its bucket is full of ordinary data",
+  "A3 maximum release succeeds in a headroom-only full bucket",
   async () => {
     const f = capacityFixture({ FORGE_CLOUD_V3_TRANSCRIPT_PAGES: "16" });
     using _db = f.db;
     const image = await provision(f);
-    const lease = useLease(f, image, "claim", "work-full", "claim-full");
+    const leaseHolder = holderProfiles.at(-1)![1];
+    const lease = useLease(
+      f,
+      image,
+      "claim",
+      "work-full",
+      "claim-full",
+      leaseHolder,
+    );
     expect(image.bucketUsage).toHaveLength(1);
     const tryWrite = (frame: store.Frame) => {
       const error = caught(() =>
@@ -1871,9 +1880,86 @@ test(
     }
     expect(accepted).toBeGreaterThan(0);
     expect(failure).toEqual(historyFull);
+    const ordinaryLimit = store.PAGE_BYTES - store.RELEASE_BUCKET_HEADROOM;
+    expect(image.bucketUsage[0]!.snapshot).toBeLessThanOrEqual(ordinaryLimit);
+    expect(image.bucketUsage[0]!.snapshot).toBeGreaterThan(
+      ordinaryLimit - 4096,
+    );
     expect(
-      useLease(f, image, "release", lease.subject, "release-full").releasedAt,
+      useLease(f, image, "release", lease.subject, "release-full", leaseHolder)
+        .releasedAt,
     ).toBe(new Date(now).toISOString());
+  },
+  timeout,
+);
+
+test(
+  "A3 deterministic revoke succeeds in its full outcome bucket at 32 buckets",
+  async () => {
+    const f = capacityFixture({ FORGE_CLOUD_V3_TRANSCRIPT_PAGES: "16" });
+    using _db = f.db;
+    let image = await provision(f);
+    const lease = useLease(f, image, "claim", "work-revoke", "claim-revoke");
+    write(
+      f,
+      image,
+      Array.from({ length: 24 }, (_value, index) =>
+        record({ pad: "x".repeat(1024) }, `r${index + 1}`, 1),
+      ),
+    );
+    image = await drain(f);
+    expect(store.bucketCountOf(image.root)).toBe(store.DIRECTORY_PAGES);
+    const principal = ["owner", owner, owner] as const;
+    const rawId = `revoke/fixture/${lease.subject}`;
+    const requestId = scopeRequestId("lease", principal, rawId);
+    const outcomeBucket = store.bucketOf(
+      "outcome",
+      requestId,
+      store.DIRECTORY_PAGES,
+    );
+    const keys = [];
+    for (let index = 1000; keys.length < 40; index++) {
+      const key = `r${index}`;
+      if (
+        store.bucketOf("record", key, store.DIRECTORY_PAGES) === outcomeBucket
+      )
+        keys.push(key);
+    }
+    let failure: ForgeError | undefined;
+    let used = 0;
+    for (const key of keys) {
+      const frame = record({ pad: "x".repeat(8192) }, key, 1);
+      failure = caught(() =>
+        store.appendV3Frames(dbOf(f), f.seal(), [frame], () => image),
+      );
+      if (failure) break;
+      store.publishV3(image);
+      used++;
+    }
+    expect(used).toBeGreaterThan(0);
+    expect(failure).toEqual(historyFull);
+    expect(
+      store.revokeV3Leases(
+        dbOf(f),
+        f.seal(),
+        image,
+        {
+          id: "fixture",
+          hash: "",
+          device: owner,
+          session: holder.session.id,
+          agent: null,
+          harness: null,
+          expiresAt: expiry,
+          revokedAt: null,
+          approver: null,
+        },
+        now,
+      ),
+    ).toEqual([lease.subject]);
+    store.publishV3(image);
+    image = await drain(f);
+    expect(store.bucketCountOf(image.root)).toBe(store.DIRECTORY_PAGES);
   },
   timeout,
 );

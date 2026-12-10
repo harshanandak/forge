@@ -86,6 +86,7 @@ export const DIRECTORY_PAGES = 32;
 export const TRANSCRIPT_PAGES = ROSTER_PAGES - 2 * DIRECTORY_PAGES;
 export const BUCKET_FILL_BYTES = PAGE_BYTES / 2;
 export const SNAPSHOT_BUCKETS = 32;
+export const RELEASE_BUCKET_HEADROOM = 16 * 1024;
 
 export function transcriptAdmissionBytes(
   transcriptPages = TRANSCRIPT_PAGES,
@@ -267,11 +268,7 @@ type Slot = (
 type Usage = { transcript: number; snapshot: number; directory: number };
 type BucketUsage = { snapshot: number; directory: number };
 type Measure = Usage & { rows: number; raw: number; leases: number };
-type LeaseBudget = {
-  lease: LeaseRecord;
-  cost: Measure;
-  buckets: readonly BucketUsage[];
-};
+type LeaseBudget = { lease: LeaseRecord; cost: Measure };
 type SlotWrite = [collection: Collection, key: string, slot: Slot | undefined];
 
 interface Values {
@@ -1482,6 +1479,11 @@ export function activateV3(
       if (counted) observedWork.set(imported, counted);
     }
     if (
+      imported.bucketUsage.some(
+        (bucket) =>
+          bucket.snapshot > PAGE_BYTES - RELEASE_BUCKET_HEADROOM ||
+          bucket.directory > PAGE_BYTES - RELEASE_BUCKET_HEADROOM,
+      ) ||
       bucketUsage.some(
         (bucket) =>
           bucket.snapshot > PAGE_BYTES || bucket.directory > PAGE_BYTES,
@@ -2021,8 +2023,7 @@ export function releaseBudget(lease: LeaseRecord): Measure {
 }
 
 function leaseBudget(lease: LeaseRecord, bucketCount: number): LeaseBudget {
-  const { cost, buckets } = releaseCost(lease, bucketCount);
-  return { lease, cost, buckets };
+  return { lease, cost: releaseCost(lease, bucketCount).cost };
 }
 
 function reserveOf(
@@ -2041,42 +2042,13 @@ function reserveOf(
   return reserve;
 }
 
-type BucketReserve = { snapshot: number; directory: number };
-
-function leaseBucketReserves(
-  budgets: Iterable<LeaseBudget>,
-  time: number,
-  bucketCount: number,
-): BucketReserve[] {
-  const reserves = Array.from({ length: bucketCount }, () => ({
-    snapshot: 0,
-    directory: 0,
-  }));
-  for (const { lease, buckets } of budgets) {
-    if (Date.parse(lease.expiresAt) <= time) continue;
-    for (const [ordinal, cost] of buckets.entries()) {
-      reserves[ordinal]!.snapshot += cost.snapshot;
-      reserves[ordinal]!.directory += cost.directory;
-    }
-  }
-  return reserves;
-}
-
 function admitBuckets(
-  before: readonly BucketUsage[],
   after: readonly BucketUsage[],
-  reserveBefore: readonly BucketReserve[],
-  reserveAfter: readonly BucketReserve[],
+  releasable: boolean,
 ): boolean {
-  return after.every((bucket, ordinal) =>
-    (["snapshot", "directory"] as const).every((key) => {
-      const total = bucket[key] + reserveAfter[ordinal]![key];
-      return (
-        total <= PAGE_BYTES ||
-        (bucket[key] <= PAGE_BYTES &&
-          total <= before[ordinal]![key] + reserveBefore[ordinal]![key])
-      );
-    }),
+  const limit = releasable ? PAGE_BYTES : PAGE_BYTES - RELEASE_BUCKET_HEADROOM;
+  return after.every((bucket) =>
+    (["snapshot", "directory"] as const).every((key) => bucket[key] <= limit),
   );
 }
 
@@ -2123,7 +2095,6 @@ function admitFrames(
     leases: image.entries.lease.size,
   };
   const after = { ...before };
-  const beforeBuckets = image.bucketUsage.map((bucket) => ({ ...bucket }));
   const afterBuckets = image.bucketUsage.map((bucket) => ({ ...bucket }));
   const initial = new Map<string, LeaseBudget>();
   withLeaseReadPhase(image, "admission", () => {
@@ -2176,16 +2147,6 @@ function admitFrames(
       ? [...budgets.values(), retained]
       : budgets.values();
     const reserveAfter = reserveOf(active, time);
-    const bucketReserveBefore = leaseBucketReserves(
-      initial.values(),
-      time,
-      afterBuckets.length,
-    );
-    const bucketReserveAfter = leaseBucketReserves(
-      retained ? [...budgets.values(), retained] : budgets.values(),
-      time,
-      afterBuckets.length,
-    );
     if (
       !admits(
         before,
@@ -2195,12 +2156,7 @@ function admitFrames(
         image.transcriptPages,
         image.bucketFillBytes,
       ) ||
-      !admitBuckets(
-        beforeBuckets,
-        afterBuckets,
-        bucketReserveBefore,
-        bucketReserveAfter,
-      )
+      !admitBuckets(afterBuckets, frame.lease?.releasedAt !== undefined)
     )
       throw fail(
         "STORAGE_LIMIT_EXCEEDED",

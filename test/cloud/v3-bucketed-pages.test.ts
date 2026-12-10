@@ -384,7 +384,17 @@ test(
       }
       const bundle = resigned(target, exported, members, uploaded);
       const replies = await upload(target, bundle, uploaded);
-      expect(replies.some(({ status }) => status !== 200)).toBe(true);
+      expect(replies.at(-1)).toMatchObject({
+        status: 400,
+        body: { ok: false, error: { code: "RESTORE_INVALID_ROW" } },
+      });
+      expect(
+        target.db
+          .query<{ count: number }, []>(
+            "SELECT count(*) AS count FROM sqlite_schema WHERE name='cloud_v3_restore'",
+          )
+          .get()?.count,
+      ).toBe(0);
     }
   },
   timeout,
