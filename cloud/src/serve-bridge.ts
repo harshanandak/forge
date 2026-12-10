@@ -294,7 +294,9 @@ function stateFor(db: SqlDatabase): HostState {
             [key, jsonText(value)],
           );
       } catch (error) {
-        return Promise.reject(error);
+        return Promise.reject(
+          error instanceof Error ? error : new Error(String(error)),
+        );
       }
       return Promise.resolve();
     },
