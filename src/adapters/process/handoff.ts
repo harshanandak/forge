@@ -34,6 +34,8 @@ export function createProcessHandoff(
         });
         child.once("error", reject);
         child.once("spawn", () => {
+          if ("pid" in child && typeof child.pid === "number")
+            options.onStarted?.(child.pid);
           child.unref();
           resolve();
         });

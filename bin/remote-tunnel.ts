@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { runRemoteTunnelProcess } from "../src/assembly/remote-connect.ts";
 
 async function main(): Promise<void> {
@@ -16,4 +18,9 @@ async function main(): Promise<void> {
   }
 }
 
-if (import.meta.main) void main();
+const entrypoint = process.argv[1];
+if (
+  entrypoint !== undefined &&
+  resolve(entrypoint) === resolve(fileURLToPath(import.meta.url))
+)
+  void main();

@@ -1,6 +1,6 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { createCloudHttp } from "../../src/adapters/http/index.ts";
 import { validateRemoteOrigin } from "../../src/adapters/http/origin.ts";
 import {
@@ -16,8 +16,10 @@ import {
   cloudflaredTunnelArgs,
   readTunnelState,
   resolveRemote,
+  runRemoteTunnelProcess,
   runTunnelSupervisor,
   sshTunnelArgs,
+  tunnelEnvironment,
   writeTunnelStateFile,
   REMOTE_TUNNEL_ENV,
   type TunnelConfig,
@@ -107,6 +109,7 @@ interface FakeHandoff {
       readonly cwd: string;
       readonly env: Readonly<Record<string, string>>;
       readonly signal?: AbortSignal;
+      readonly onStarted?: (pid: number) => void;
     },
   ): Promise<void>;
 }
@@ -126,6 +129,7 @@ function fakeHandoff(
     calls,
     start: (_executable, argv, options2) => {
       calls.push({ argv: [...argv], env: options2.env });
+      options2.onStarted?.(options.pid ?? SUPERVISOR_PID);
       if (options.writeState === false) return Promise.resolve();
       options.alive?.add(options.pid ?? SUPERVISOR_PID);
       const config = JSON.parse(options2.env[REMOTE_TUNNEL_ENV] ?? "{}") as {
@@ -1449,6 +1453,209 @@ test("disconnect aborts when the binding changes while the tunnel stops", async 
         r.clk.now(),
       )?.token,
     ).toBe(TOKEN);
+  } finally {
+    r.sb.close();
+  }
+}, 10_000);
+
+test("tunnelEnvironment reads Windows Path case-insensitively on win32 only", () => {
+  const config: TunnelConfig = {
+    transport: "ssh",
+    destination: "user@serve.example.test",
+    sshPort: 22,
+    localPort: 18787,
+    servePort: 8787,
+    home: "/fake/home",
+    cwd: "/fake/root",
+  };
+  const env = tunnelEnvironment(
+    config,
+    {
+      Path: "C:\\Windows\\System32",
+      pathext: ".EXE",
+      systemroot: "C:\\Windows",
+    },
+    "win32",
+  );
+  expect(env.PATH).toBe("C:\\Windows\\System32");
+  expect(env.PATHEXT).toBe(".EXE");
+  expect(env.SystemRoot).toBe("C:\\Windows");
+  expect(
+    tunnelEnvironment(config, { Path: "/usr/bin" }, "linux").PATH,
+  ).toBeUndefined();
+  expect(tunnelEnvironment(config, { PATH: "/usr/bin" }, "linux").PATH).toBe(
+    "/usr/bin",
+  );
+}, 10_000);
+
+test("an SSH url with an IPv6 host keeps single brackets in the tunnel destination", async () => {
+  const { rig: r } = rig();
+  try {
+    const deps = {
+      root: r.sb.root,
+      home: r.sb.home,
+      deviceRoot: r.sb.deviceRoot,
+      env: {},
+      signal: new AbortController().signal,
+    };
+    const resolved = await resolveRemote(
+      "ssh://user@[fd00::1]:2222",
+      { localPort: 18787 },
+      deps,
+    );
+    expect(resolved.tunnel?.destination).toBe("user@[fd00::1]");
+    expect(resolved.tunnel?.sshPort).toBe(2222);
+  } finally {
+    r.sb.close();
+  }
+}, 10_000);
+
+test("the tunnel supervisor does not mark ready when the child exits while a squatter answers the health check", async () => {
+  const controller = new AbortController();
+  const states: string[] = [];
+  let virtualNow = 0;
+  const port: ProcessPort = {
+    capability: "forge.process/v1",
+    resolve: () => ({ kind: "resolved", path: "/fake/bin/ssh" }),
+    run: () => Promise.resolve(result("", 1)),
+  };
+  await runTunnelSupervisor(
+    {
+      transport: "ssh",
+      destination: "user@serve.example.test",
+      sshPort: 22,
+      localPort: 18787,
+      servePort: 8787,
+      home: "/fake/home",
+      cwd: "/fake/root",
+    },
+    {
+      process: port,
+      env: {},
+      cwd: "/fake/root",
+      healthCheck: () => Promise.resolve(true),
+      wait: (ms) => {
+        virtualNow += ms;
+        controller.abort();
+        return Promise.resolve();
+      },
+      now: () => virtualNow,
+      writeState: (state) => states.push(state.state),
+      signal: controller.signal,
+    },
+  );
+  expect(states).toEqual(["starting", "backoff", "stopped"]);
+}, 10_000);
+
+test("an SSH connect whose supervisor never writes state still kills the launched pid on timeout", async () => {
+  const proc = fakeProcess();
+  const probe = rig({ process: proc.port });
+  const r = probe.rig;
+  const handoff = fakeHandoff(r.sb, { writeState: false, alive: r.alive });
+  const service = createCloudLogin({
+    root: r.sb.root,
+    home: r.sb.home,
+    deviceRoot: r.sb.deviceRoot,
+    env: { FORGE_DEVICE_ID: "dev-1", FORGE_NO_BROWSER: "1" },
+    signal: new AbortController().signal,
+    now: r.clk.now,
+    wait: (ms) => {
+      r.clk.advance(ms);
+      return Promise.resolve();
+    },
+    readStdin: () => Promise.resolve(`${TOKEN}\n`),
+    readTokenFile: () => TOKEN,
+    healthCheck: () => Promise.resolve(true),
+    pickPort: () => Promise.resolve(18787),
+    processAlive: (pid) => r.alive.has(pid),
+    processIdentity: () => ({
+      startedAt: FAKE_STARTED_AT,
+      command: FAKE_COMMAND,
+    }),
+    killProcess: (pid) => {
+      r.killed.push(pid);
+      r.alive.delete(pid);
+    },
+    process: proc.port,
+    handoff,
+    readyTimeoutMs: 2_000,
+  });
+  try {
+    const failed = await failure(() =>
+      service.remoteConnect({
+        url: "ssh://user@serve.example.test",
+        project: PROJECT,
+        tokenStdin: true,
+      }),
+    );
+    expect(failed.error.code).toBe("UNAVAILABLE");
+    expect(handoff.calls).toHaveLength(1);
+    expect(r.killed).toEqual([SUPERVISOR_PID]);
+    expect(r.alive.has(SUPERVISOR_PID)).toBe(false);
+    expect(existsSync(r.sb.binding)).toBe(false);
+    expect(existsSync(r.sb.credentials)).toBe(false);
+  } finally {
+    r.sb.close();
+  }
+}, 10_000);
+
+test("the tunnel process refuses to run invisibly when its first state write fails", async () => {
+  const { rig: r } = rig();
+  try {
+    const homeFile = join(r.sb.root, "home-is-a-file");
+    writeFileSync(homeFile, "not a directory");
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), 750);
+    const env = {
+      [REMOTE_TUNNEL_ENV]: JSON.stringify({
+        schema: 1,
+        transport: "ssh",
+        destination: "user@127.0.0.1",
+        sshPort: 22,
+        localPort: 18787,
+        servePort: 8787,
+        home: homeFile,
+        cwd: r.sb.root,
+      }),
+    };
+    await expect(
+      runRemoteTunnelProcess(env, controller.signal),
+    ).rejects.toThrow();
+  } finally {
+    r.sb.close();
+  }
+}, 10_000);
+
+test("a token in a wrong-typed connect field is never quoted and the block schema carries no types", async () => {
+  const { rig: r, service } = rig();
+  try {
+    const schema = JSON.parse(
+      readFileSync(
+        resolve(
+          import.meta.dirname,
+          "../../src/blocks/cloud/schemas/remote-connect-input.json",
+        ),
+        "utf8",
+      ),
+    ) as { properties: Record<string, Record<string, unknown>> };
+    for (const property of Object.values(schema.properties))
+      expect(Object.hasOwn(property, "type")).toBe(false);
+    const input: unknown = {
+      url: LAN_ORIGIN,
+      project: PROJECT,
+      tokenStdin: true,
+      servePort: TOKEN,
+    };
+    const failed = await failure(() => service.remoteConnect(input));
+    expect(failed.error.code).toBe("INPUT_INVALID");
+    expectNoToken(JSON.stringify(failed.error));
+    const coerced = await service.remoteConnect({
+      url: LAN_ORIGIN,
+      project: PROJECT,
+      tokenStdin: true,
+      servePort: "8787",
+    });
+    expect(coerced.origin).toBe(LAN_ORIGIN);
   } finally {
     r.sb.close();
   }

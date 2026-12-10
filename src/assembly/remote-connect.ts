@@ -3,6 +3,7 @@ import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { nodeDeviceIdentity } from "../adapters/fs/device-identity.ts";
 import { removeDurable } from "../adapters/fs/durable-io.ts";
+import { envValue } from "../adapters/process/env.ts";
 import {
   createProcessPort,
   processCommandLine,
@@ -249,10 +250,16 @@ const TUNNEL_INHERITED_ENV = [
 export function tunnelEnvironment(
   config: TunnelConfig,
   source: Readonly<Record<string, string | undefined>>,
+  platform: NodeJS.Platform = process.platform,
 ): Record<string, string> {
+  const defined = Object.fromEntries(
+    Object.entries(source).filter(
+      (entry): entry is [string, string] => entry[1] !== undefined,
+    ),
+  );
   const env: Record<string, string> = {};
   for (const name of TUNNEL_INHERITED_ENV) {
-    const value = source[name];
+    const value = envValue(defined, name, platform);
     if (value !== undefined) env[name] = value;
   }
   env[REMOTE_TUNNEL_ENV] = JSON.stringify({ schema: 1, ...config });
@@ -509,6 +516,7 @@ export async function runTunnelSupervisor(
         origin !== undefined &&
         (await deps.healthCheck(origin, attempt.signal).catch(() => false))
       ) {
+        if (exited && !attempt.signal.aborted) break;
         ready = true;
         write("ready");
         backoff = backoffBase;
@@ -547,6 +555,7 @@ export async function runRemoteTunnelProcess(
       (e): e is [string, string] => e[1] !== undefined,
     ),
   );
+  let wroteState = false;
   await runTunnelSupervisor(config, {
     process: createProcessPort(),
     env: cleanEnv,
@@ -556,8 +565,9 @@ export async function runRemoteTunnelProcess(
     writeState: (state) => {
       try {
         writeTunnelStateFile(config.home, state);
-      } catch {
-        return;
+        wroteState = true;
+      } catch (error) {
+        if (!wroteState) throw error;
       }
     },
     commandLine: process.argv.join(" "),
@@ -622,7 +632,11 @@ export async function resolveRemote(
     const user = decodeURIComponent(url.username);
     if (user !== "" && !/^[A-Za-z0-9._-]+$/.test(user))
       throw invalidInput("ssh url user name is not valid");
-    const destinationHost = host.includes(":") ? `[${host}]` : host;
+    const destinationHost = host.startsWith("[")
+      ? host
+      : host.includes(":")
+        ? `[${host}]`
+        : host;
     const destination =
       user === "" ? destinationHost : `${user}@${destinationHost}`;
     const localPort =
@@ -923,6 +937,13 @@ async function stopTunnel(
   return { stopped, pid: state.pid };
 }
 
+function pidIsTunnelSupervisor(deps: RemoteDeps, pid: number): boolean {
+  const current = (deps.processIdentity ?? defaultProcessIdentity)(pid);
+  if (current.command !== undefined)
+    return current.command.includes("remote-tunnel");
+  return current.startedAt !== undefined && current.startedAt !== "";
+}
+
 async function stopLaunchedSupervisor(
   deps: RemoteDeps,
   pid: number,
@@ -933,8 +954,11 @@ async function stopLaunchedSupervisor(
     await stopTunnel(deps);
     return;
   }
-  if (observed === undefined || observed.pid !== pid) return;
-  if (!supervisorIdentityVerified(observed, deps)) return;
+  if (observed !== undefined && observed.pid === pid) {
+    if (!supervisorIdentityVerified(observed, deps)) return;
+  } else if (!pidIsTunnelSupervisor(deps, pid)) {
+    return;
+  }
   const alive = deps.processAlive ?? defaultProcessAlive;
   if (!alive(pid)) return;
   try {
@@ -951,6 +975,7 @@ async function waitForTunnel(
   config: TunnelConfig,
   snapshot?: TunnelState,
   onLaunched?: (state: TunnelState) => void,
+  onLaunchedPid?: (pid: number) => void,
 ): Promise<{ origin: string; pid: number }> {
   if (deps.handoff === undefined)
     throw failed(
@@ -964,6 +989,7 @@ async function waitForTunnel(
       cwd: deps.root,
       env: tunnelEnvironment(config, deps.env),
       signal: deps.signal,
+      onStarted: (pid) => onLaunchedPid?.(pid),
     },
   );
   const expectedSshOrigin =
@@ -1010,6 +1036,18 @@ async function waitForTunnel(
   }
 }
 
+function normalizePortFields(input: unknown): unknown {
+  if (typeof input !== "object" || input === null || Array.isArray(input))
+    return input;
+  const fields = { ...(input as Record<string, unknown>) };
+  for (const key of ["servePort", "localPort"]) {
+    const value = fields[key];
+    if (typeof value === "string" && /^-?\d+$/.test(value.trim()))
+      fields[key] = Number(value.trim());
+  }
+  return fields;
+}
+
 interface RemoteService {
   connect(input: unknown): Promise<RemoteConnectResult>;
   status(input: unknown): Promise<RemoteStatusResult>;
@@ -1021,14 +1059,15 @@ export function createRemote(deps: RemoteDeps): RemoteService {
   const healthCheck = deps.healthCheck ?? defaultRemoteHealthCheck;
 
   async function connect(input: unknown): Promise<RemoteConnectResult> {
-    if (validateWithSchema(CONNECT_SCHEMA, input).length > 0)
+    const normalized = normalizePortFields(input);
+    if (validateWithSchema(CONNECT_SCHEMA, normalized).length > 0)
       throw new ForgeFailure({
         code: "INPUT_INVALID",
         message:
           "Invalid input for remote.connect: expected a url plus --token-stdin or --token-file, and optional --project, --insecure, --serve-port and --local-port",
         retry: "never",
       });
-    const given = input as {
+    const given = normalized as {
       url: string;
       project?: string;
       tokenStdin?: boolean;
@@ -1133,6 +1172,7 @@ export function createRemote(deps: RemoteDeps): RemoteService {
     }
     const expiresAt = new Date(now() + 90 * DAY_MS).toISOString();
     let launchedState: TunnelState | undefined;
+    let launchedPid: number | undefined;
     let bound = false;
     try {
       let origin = resolved.origin;
@@ -1157,6 +1197,9 @@ export function createRemote(deps: RemoteDeps): RemoteService {
           snapshot,
           (state) => {
             launchedState = state;
+          },
+          (pid) => {
+            launchedPid = pid;
           },
         );
         origin = ready.origin;
@@ -1238,6 +1281,8 @@ export function createRemote(deps: RemoteDeps): RemoteService {
           launchedState.pid,
           launchedState,
         ).catch(() => undefined);
+      else if (!bound && launchedPid !== undefined)
+        await stopLaunchedSupervisor(deps, launchedPid).catch(() => undefined);
     }
   }
 
