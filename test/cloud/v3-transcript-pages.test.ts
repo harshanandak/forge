@@ -8,6 +8,8 @@ import {
   transcriptAdmissionBytes,
   transcriptPagesFrom,
 } from "../../cloud/src/v3-store.ts";
+import { roster } from "../../cloud/src/v3-checkpoint.ts";
+import { canonicalJson } from "../../src/core/config/pointer.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import { fixture } from "./v3-project.fixture.ts";
 
@@ -48,8 +50,19 @@ test("half-page frames that would overflow the widest roster fail admission", ()
     leases: 0,
   };
   const frames = TRANSCRIPT_PAGES + 1;
-  const transcript = frames * (PAGE_BYTES / 2 + 1);
+  const body = canonicalJson([{ pad: "x".repeat(PAGE_BYTES / 2) }]);
+  expect(Buffer.byteLength(body)).toBeGreaterThan(PAGE_BYTES / 2);
+  expect(Buffer.byteLength(body)).toBeLessThanOrEqual(PAGE_BYTES);
+  const pages = new Map<string, string>();
+  for (let ordinal = 0; ordinal < DIRECTORY_PAGES; ordinal++) {
+    pages.set(`directory:${ordinal}`, "[]");
+    pages.set(`snapshot:${ordinal}`, "");
+  }
+  for (let ordinal = 0; ordinal < frames; ordinal++)
+    pages.set(`transcript:${ordinal}`, body);
   expect(frames + 2 * DIRECTORY_PAGES).toBeGreaterThan(ROSTER_PAGES);
+  expect(() => roster(pages, [], frames)).toThrow();
+  const transcript = frames * Buffer.byteLength(body);
   expect(transcript).toBeGreaterThan(transcriptAdmissionBytes());
   expect(transcript).toBeLessThan(transcriptAdmissionBytes(638));
   expect(admits(zero, { ...zero, transcript }, zero, zero, 638)).toBe(true);
