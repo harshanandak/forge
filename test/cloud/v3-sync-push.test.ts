@@ -348,9 +348,30 @@ test("sync closes a token socket when releasing its leases throws during revoke"
     ).status,
   ).toBe(200);
   await checkpoint(f);
-  f.db.run("UPDATE cloud_v3_pages SET body = zeroblob(length(body))");
+  const tail = f.db
+    .query<{ n: number }, []>("SELECT COUNT(*) AS n FROM cloud_v3_commits")
+    .get()!.n;
+  expect(tail).toBe(0);
+  f.restart();
+  expect((await f.send(probe)).status).toBe(200);
+  const corrupt = f.db.run(
+    "UPDATE cloud_v3_pages SET body = zeroblob(length(body)) WHERE id LIKE 'snapshot:%'",
+  );
+  expect(corrupt.changes).toBeGreaterThan(0);
+  const valuePages: string[] = [];
+  const runStatement = f.storage.sql.exec.bind(f.storage.sql);
+  f.storage.sql.exec = (statement, ...bindings) => {
+    const page = bindings[2];
+    if (
+      statement.includes("substr(CAST(body AS BLOB), ?, ?)") &&
+      typeof page === "string"
+    )
+      valuePages.push(page);
+    return runStatement(statement, ...bindings);
+  };
   const reply = await f.send("revoke", { id: issued.id });
   expect(reply.status).toBe(503);
+  expect(valuePages.some((page) => page.startsWith("snapshot:"))).toBe(true);
   expect(socket.closes.at(-1)).toMatchObject({ code: 4401 });
 });
 

@@ -1260,7 +1260,7 @@ workTest(
       "A activation reader loads":
         activation.counts["reads.activation.sql.lease"],
       "L revoke admission reader loads":
-        revoked.counts["reads.admission.sql.lease"],
+        revoked.counts["reads.admission.memory.lease"],
     }).toEqual({
       "L warm admission reader loads": 16,
       "A activation reader loads": 16,

@@ -2,13 +2,17 @@ import { timingSafeEqual } from "node:crypto";
 import { expect, test } from "bun:test";
 import { Project } from "../../cloud/src/project.ts";
 import { REPORT_UNTIL } from "../../cloud/src/report-app.ts";
+import { writableStore } from "../../cloud/src/store.ts";
 import { sealKeys, verifyRoot } from "../../cloud/src/v3-seal.ts";
+import { commandV3 } from "../../cloud/src/v3-commands.ts";
+import { appendV3Frames, publishV3 } from "../../cloud/src/v3-store.ts";
 import { canonicalJson, digestBytes } from "../../src/core/config/pointer.ts";
 import {
   guardFixture,
   newKey,
   noWrites,
   probe,
+  recovered,
   type SealSetup,
   trustedManifest,
   trustedSeal,
@@ -534,6 +538,165 @@ test(
     expect(effects()).toEqual(noWrites);
     expect(namesMac(statements)).toEqual([]);
     f.restart();
+    expect(await f.send(probe)).toMatchObject(refused);
+    expect(effects()).toEqual(noWrites);
+  },
+  timeout,
+);
+
+const actor = { kind: "agent", id: "fixture" } as const;
+const session = { id: "fixture" };
+const commandNow = Date.now();
+const commandHost = {
+  project: "a",
+  device: "laptop",
+  principal: ["owner", "laptop", "laptop"] as const,
+  prefix: "forge",
+  expiresAt: commandNow + 3_600_000,
+  now: commandNow,
+};
+const typed = (op: string, id: string, input: object, lease = false) => {
+  const context = lease ? { actor, session } : { actor };
+  return { op, requestId: id, input, context };
+};
+
+const seededValue = (n: number) => ({
+  id: `work-${n}`,
+  title: "t",
+  status: "open",
+  labels: [],
+  dependsOn: [],
+  createdAt: "1970-01-01T00:00:00.000Z",
+});
+
+const seededFrame = (start: number, count: number) => {
+  const events = Array.from({ length: count }, (_, index) => ({
+    key: `r${start + index}`,
+    revision: 1,
+    value: seededValue(start + index),
+  }));
+  const changes = events.map(({ key, value }) => ({
+    key,
+    value: { revision: 1, value },
+  }));
+  return { operation: "fixture.put", time: 1, events, changes };
+};
+
+async function seedProject(f: Fixture, count: number) {
+  expect((await f.send(probe, {})).status).toBe(200);
+  const db = writableStore(f.storage);
+  for (let first = 1; first <= count; first += 1000) {
+    const image = recovered(db, f.seal());
+    const frames = [];
+    const last = Math.min(count, first + 999);
+    for (let start = first; start <= last; start += 250)
+      frames.push(seededFrame(start, Math.min(250, last - start + 1)));
+    appendV3Frames(db, f.seal(), frames, () => image);
+    publishV3(image);
+    await checkpointProject(f);
+  }
+}
+
+async function checkpointProject(f: Fixture) {
+  f.restart();
+  for (;;) {
+    const reply = await f.send(`${probe}/checkpoint`, {});
+    expect(reply.status).toBe(200);
+    if (!(reply.body as { value: { more: boolean } }).value.more) break;
+  }
+  f.restart();
+}
+
+type Image = ReturnType<typeof recovered>;
+
+async function commandRows(f: Fixture, image: Image, call: object) {
+  const before = f.reads.rows;
+  const db = writableStore(f.storage);
+  const host = commandHost;
+  const reply = commandV3(db, f.seal(), image, canonicalJson(call), host);
+  expect(reply.status).toBe(200);
+  const body = (await reply.json()) as { result: unknown };
+  return { rows: f.reads.rows - before, result: body.result };
+}
+
+test(
+  "v3 verified values stay in memory on warm reads at 200 and 2000 issues, while create and claim row counts stay constant",
+  async () => {
+    const measurements = [];
+    for (const size of [200, 2000]) {
+      const f = guardFixture(env);
+      using _db = f.db;
+      await seedProject(f, size);
+      const db = writableStore(f.storage);
+      const hold = typed("issue.claim", `h-${size}`, { id: "forge-1" }, true);
+      await commandRows(f, recovered(db, f.seal()), hold);
+      await checkpointProject(f);
+      let image = recovered(db, f.seal());
+      const list = typed("issue.list", `list-${size}`, {});
+      const show = typed("issue.show", `show-${size}`, { id: "forge-1" });
+      const showCold = await commandRows(f, image, show);
+      image = recovered(db, f.seal());
+      const firstList = await commandRows(f, image, list);
+      const secondList = await commandRows(f, image, list);
+      const secondShow = await commandRows(f, image, show);
+      const add = typed("issue.create", `create-${size}`, { title: "t" });
+      const created = await commandRows(f, image, add);
+      await checkpointProject(f);
+      image = recovered(db, f.seal());
+      await commandRows(f, image, list);
+      const claimInput = { id: `forge-${size + 1}` };
+      const claim = typed("issue.claim", `claim-${size}`, claimInput, true);
+      const claimed = await commandRows(f, image, claim);
+      const listed = firstList.result as {
+        items: unknown[];
+        truncated: boolean;
+      };
+      expect(listed.items).toHaveLength(Math.min(size, 1000));
+      expect(listed.truncated).toBe(size > 1000);
+      expect((showCold.result as { id: string }).id).toBe("forge-1");
+      expect((created.result as { id: string }).id).toBe(claimInput.id);
+      expect(claimed.result).toMatchObject({
+        id: claimInput.id,
+        generation: 1,
+        expiresAt: new Date(commandHost.now + 3_600_000).toISOString(),
+      });
+      measurements.push({
+        size,
+        list1: firstList.rows,
+        list2: secondList.rows,
+        show1: showCold.rows,
+        show2: secondShow.rows,
+        created: created.rows,
+        claimed: claimed.rows,
+      });
+    }
+    console.log("v3 warm verified-value rows", measurements);
+    for (const m of measurements) {
+      expect(m.list1).toBeGreaterThan(0);
+      expect(m.show1).toBeGreaterThan(0);
+      expect(Math.max(m.list2, m.show2)).toBe(0);
+      expect(Math.max(m.created, m.claimed)).toBeLessThanOrEqual(5);
+    }
+    expect(measurements[1]!.created).toBe(measurements[0]!.created);
+    expect(measurements[1]!.claimed).toBe(measurements[0]!.claimed);
+  },
+  timeout,
+);
+
+test(
+  "v3 cold recovery still refuses a tampered snapshot value",
+  async () => {
+    const f = guardFixture(env);
+    using _db = f.db;
+    await seedProject(f, 1);
+    const snapshot = f.db
+      .query("SELECT body FROM cloud_v3_pages WHERE id='snapshot:0'")
+      .get() as { body: string };
+    const edited = snapshot.body.replace('"title":"t"', '"title":"u"');
+    expect(edited).not.toBe(snapshot.body);
+    const update = "UPDATE cloud_v3_pages SET body=? WHERE id='snapshot:0'";
+    expect(f.db.run(update, [edited]).changes).toBe(1);
+    const effects = f.observeEffects();
     expect(await f.send(probe)).toMatchObject(refused);
     expect(effects()).toEqual(noWrites);
   },
