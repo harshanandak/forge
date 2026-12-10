@@ -294,13 +294,18 @@ function approverField(input: Record<string, unknown>): {
   readonly approver?: string;
 } {
   if (input.approver === undefined || input.approver === null) return {};
-  return { approver: text(input, "approver") };
+  const approver = text(input, "approver");
+  if (!/^[0-9a-f]{64}$/.test(approver))
+    throw fail("INPUT_INVALID", "approver must be 64 lowercase hex characters");
+  return { approver };
 }
 
 function deviceFields(input: Record<string, unknown>): CloudDeviceInput {
   const ttlMs = input.ttlMs;
   if (typeof ttlMs !== "number" || !Number.isSafeInteger(ttlMs) || ttlMs <= 0)
     throw fail("INPUT_INVALID", "ttlMs must be a positive safe integer");
+  if (ttlMs > V3_MAX_TTL_MS)
+    throw fail("INPUT_INVALID", "ttlMs must be within 7 days");
   return {
     device: text(input, "device"),
     session: text(input, "session"),
@@ -514,8 +519,8 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
       }
       if (call.method !== "POST")
         throw fail("UNKNOWN_COMMAND", `No route for ${call.method} /${route}`);
-      ensureRoot(db, seal, state);
       const fields = deviceFields(object(body));
+      ensureRoot(db, seal, state);
       const value = await issueV3Token(
         db,
         seal,

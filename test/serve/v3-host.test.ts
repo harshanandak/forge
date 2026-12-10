@@ -514,6 +514,43 @@ test("explicit null agent and harness are treated as absent when issuing a devic
   }
 }, 30_000);
 
+test("admin device issuance rejects a ttlMs over 7 days and a malformed approver", async () => {
+  const h = await harness();
+  try {
+    const overLong = await post(h.url, "/p/proj/devices", {
+      token: h.adminToken,
+      body: {
+        device: "laptop",
+        session: "s1",
+        ttlMs: 7 * 24 * 60 * 60 * 1000 + 1,
+      },
+    });
+    expect(overLong.status).toBe(400);
+    const overLongBody = (await overLong.json()) as {
+      error: { code: string; message: string };
+    };
+    expect(overLongBody.error.code).toBe("INPUT_INVALID");
+    expect(overLongBody.error.message).toContain("ttlMs");
+    const badApprover = await post(h.url, "/p/proj/devices", {
+      token: h.adminToken,
+      body: {
+        device: "laptop",
+        session: "s1",
+        ttlMs: 3_600_000,
+        approver: "not-64-lowercase-hex",
+      },
+    });
+    expect(badApprover.status).toBe(400);
+    const badApproverBody = (await badApprover.json()) as {
+      error: { code: string; message: string };
+    };
+    expect(badApproverBody.error.code).toBe("INPUT_INVALID");
+    expect(badApproverBody.error.message).toContain("approver");
+  } finally {
+    await h.close();
+  }
+}, 30_000);
+
 test("a token revoked between close-proof preparation and close execution is refused", async () => {
   const pair = await crypto.subtle.generateKey(
     {
