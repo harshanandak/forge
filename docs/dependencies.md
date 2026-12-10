@@ -165,3 +165,14 @@ Each one gets an entry here and an adapter in the same pull request.
 - **Licence:** MIT OR Apache-2.0, as declared by the pinned registry package and upstream repository.
 - **Trust:** official Cloudflare tool, with exact version and integrity recorded in `cloud/bun.lock`. This change adds no package and executes no install scripts.
 - **Swap proof:** replacing the cloud bundling/deployment tool changes cloud tooling and configuration; the published CLI does not depend on Wrangler. Live deployment interoperability is not verified by these structure checks.
+
+### @clerk/backend
+
+- **Saves:** Clerk OAuth access-token verification with audience checking (`authenticateRequest` with `acceptsToken: 'oauth_token'`), JWK resolution and opaque-token verification. Hand-rolling JWT verification and Clerk's verification endpoint is security-critical code we would otherwise maintain.
+- **Maintenance:** Clerk's official backend SDK, maintained in the clerk/javascript repository; exact 3.37.0 is the npm `latest` release (2026-12-08) and satisfies the >= 3.19.0 minimum the Clerk MCP guide requires for audience checks.
+- **Transitive packages:** direct dependencies `@clerk/shared` ^4.53.0 (resolved 4.53.0) and `standardwebhooks` ^1.0.0 (resolved 1.4.2), recorded with integrity hashes in `cloud/bun.lock`; `@clerk/shared` brings `@tanstack/query-core`, `dequal`, `glob-to-regexp` and `js-cookie`.
+- **Fit:** the package maps its `#crypto` import to a browser/worker build under the `worker` condition, so it runs in workerd; its tests run under edge-runtime. It declares no install scripts. Used only in the Cloudflare Worker, never in the published Node CLI package.
+- **Licence:** MIT, declared by the pinned package.
+- **Trust:** official Clerk scoped package; exact 3.37.0 pinned in `cloud/package.json` with integrity in `cloud/bun.lock`.
+- **Swap proof:** only `cloud/src/adapters/clerk-mcp/` imports `@clerk/backend`, behind the `ClerkMcpPort` declared in `cloud/src/clerk-mcp.ts`. Route tests mock that port and the adapter maps injected authenticate results without network calls, so another verifier replaces only that folder.
+- **Adapter:** `cloud/src/adapters/clerk-mcp/` (`ClerkMcpPort`).

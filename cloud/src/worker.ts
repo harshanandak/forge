@@ -22,6 +22,7 @@ import {
   loginConfigGap,
   type LoginEnv,
 } from "./auth/project-login.ts";
+import { clerkMcpRoute, type ClerkMcpPort } from "./clerk-mcp.ts";
 
 interface Env extends LoginEnv {
   readonly ADMIN_TOKEN?: string;
@@ -93,7 +94,12 @@ const legacyWorker = {
     auth?: AuthComposition,
     forward?: ProjectForward,
     pilot = false,
+    clerkMcp?: (
+      env: Readonly<Record<string, unknown>>,
+    ) => ClerkMcpPort | undefined,
   ): Promise<Response> {
+    const mcp = await clerkMcpRoute(request, env, clerkMcp?.(env));
+    if (mcp) return mcp;
     // Commands are for a device token on the one admitted project. Refuse everything else first:
     // before owner headers are stripped, before OAuth is read and before any object is looked up.
     const state = isStatePath(request);
@@ -295,10 +301,13 @@ export function createWorker(
   auth?: AuthComposition,
   forward?: ProjectForward,
   pilot = false,
+  clerkMcp?: (
+    env: Readonly<Record<string, unknown>>,
+  ) => ClerkMcpPort | undefined,
 ) {
   return {
     fetch: (request: Request, env: Env) =>
-      legacyWorker.fetch(request, env, auth, forward, pilot),
+      legacyWorker.fetch(request, env, auth, forward, pilot, clerkMcp),
   };
 }
 export default createWorker(undefined, undefined, true);
