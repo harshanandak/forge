@@ -9,7 +9,7 @@ import {
   transcriptPagesFrom,
 } from "../../cloud/src/v3-store.ts";
 import { roster } from "../../cloud/src/v3-checkpoint.ts";
-import { canonicalJson } from "../../src/core/config/pointer.ts";
+import { canonicalJson, digestBytes } from "../../src/core/config/pointer.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import { fixture } from "./v3-project.fixture.ts";
 
@@ -58,10 +58,19 @@ test("half-page frames that would overflow the widest roster fail admission", ()
     pages.set(`directory:${ordinal}`, "[]");
     pages.set(`snapshot:${ordinal}`, "");
   }
+  const bytes = Buffer.byteLength(body);
+  const hash = digestBytes(body);
+  const transcripts = Array.from({ length: frames }, (_value, ordinal) => ({
+    id: `transcript:${ordinal}`,
+    ordinal,
+    count: 1,
+    bytes,
+    hash,
+  }));
   for (let ordinal = 0; ordinal < frames; ordinal++)
     pages.set(`transcript:${ordinal}`, body);
   expect(frames + 2 * DIRECTORY_PAGES).toBeGreaterThan(ROSTER_PAGES);
-  expect(() => roster(pages, [], frames)).toThrow();
+  expect(() => roster(pages, [], frames, transcripts)).toThrow();
   const transcript = frames * Buffer.byteLength(body);
   expect(transcript).toBeGreaterThan(transcriptAdmissionBytes());
   expect(transcript).toBeLessThan(transcriptAdmissionBytes(638));
