@@ -1693,6 +1693,10 @@ export function createRemote(deps: RemoteDeps): RemoteService {
     let launchAttempted = false;
     const authority = await openAuthority(deps.root);
     let exit: ReturnType<AuthorityLock["enter"]> | undefined;
+    let outcome!: RemoteConnectResult;
+    let failure: unknown;
+    let failedConnect = false;
+    let cleanupFailure: ForgeFailure | undefined;
     try {
       exit = authority.enter(() => {
         if (deps.signal.aborted) throw cancelled();
@@ -1838,7 +1842,7 @@ export function createRemote(deps: RemoteDeps): RemoteService {
           }),
       );
       committed = true;
-      return {
+      outcome = {
         origin: target.origin,
         project: target.project,
         device: wireDeviceId(local),
@@ -1854,8 +1858,10 @@ export function createRemote(deps: RemoteDeps): RemoteService {
           ? {}
           : { tailscaleAddress: resolved.tailscaleAddress }),
       };
+    } catch (error) {
+      failedConnect = true;
+      failure = error;
     } finally {
-      let cleanupFailure: ForgeFailure | undefined;
       if (!committed) {
         const cleanupDeps = {
           ...deps,
@@ -1891,8 +1897,10 @@ export function createRemote(deps: RemoteDeps): RemoteService {
       }
       exit?.();
       authority.close();
-      if (cleanupFailure !== undefined) throw cleanupFailure;
     }
+    if (cleanupFailure !== undefined) throw cleanupFailure;
+    if (failedConnect) throw failure;
+    return outcome;
   }
 
   async function status(input: unknown): Promise<RemoteStatusResult> {
