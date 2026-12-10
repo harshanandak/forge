@@ -20,7 +20,6 @@ import {
   removeDurable,
   removeEmptyDirectory,
   renameDurable,
-  writePrivateFile,
   writePrivateFolder,
 } from "../../adapters/store-sqlite/file-ops.ts";
 import { acquireSqliteLock } from "../../adapters/store-sqlite/index.ts";

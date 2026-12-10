@@ -123,6 +123,13 @@ export async function acquireSqliteLock(
     }
     throw error;
   }
+  const closeQuietly = (): void => {
+    try {
+      binding.close();
+    } catch {
+      return;
+    }
+  };
   return {
     release: (): void => {
       if (released) return;
@@ -130,14 +137,10 @@ export async function acquireSqliteLock(
       try {
         binding.exec("ROLLBACK");
       } catch {
+        closeQuietly();
         return;
-      } finally {
-        try {
-          binding.close();
-        } catch {
-          return;
-        }
       }
+      closeQuietly();
     },
   };
 }

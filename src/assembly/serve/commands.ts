@@ -472,27 +472,31 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
         await host.close().catch(() => undefined);
         throw error;
       }
+      let failure: unknown;
+      let failed = false;
       try {
         await waitForServeStop(signal);
-      } finally {
-        let failure: unknown;
-        let failed = false;
-        try {
-          await server.close();
-        } catch (error) {
+      } catch (error) {
+        failed = true;
+        failure = error;
+      }
+      try {
+        await server.close();
+      } catch (error) {
+        if (!failed) {
           failed = true;
           failure = error;
         }
-        try {
-          await host.close();
-        } catch (error) {
-          if (!failed) {
-            failed = true;
-            failure = error;
-          }
-        }
-        if (failed) throw failure;
       }
+      try {
+        await host.close();
+      } catch (error) {
+        if (!failed) {
+          failed = true;
+          failure = error;
+        }
+      }
+      if (failed) throw failure;
       return { host: address.host, port: address.port };
     }),
   ],
