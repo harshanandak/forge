@@ -435,8 +435,11 @@ export class Project extends Shipped {
     const projects = vars.PROJECTS as
       { idFromName?(name: string): unknown } | undefined;
     const objectId = this.#wrapped.id?.toString();
+    const costRun = String(vars.FORGE_V3_PROJECTS ?? "").startsWith(
+      "ci-v3-cost-",
+    );
     const env =
-      objectId === undefined
+      objectId === undefined || !costRun
         ? this.#outerEnv
         : {
             ...vars,
