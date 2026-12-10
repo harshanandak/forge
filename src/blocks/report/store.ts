@@ -5,6 +5,7 @@ import type { ReportInput, ReportServices } from "./types.ts";
 
 const SUMMARY_LIMIT = 300;
 const UNKNOWN = "unknown";
+const AUTO_RATE_CAP_MS = 60_000;
 const VERSION = /^\d{1,6}\.\d{1,6}\.\d{1,6}$/;
 const OS = /^(linux|darwin|win32|freebsd|aix|openbsd|sunos|android)$/;
 const HARNESS = /^(cli|mcp)$/;
@@ -86,10 +87,12 @@ export interface PreparedOccurrence extends BatchEntry {
   };
 }
 
+type PreparedCapture = PreparedOccurrence & { readonly capped: boolean };
+
 function prepareOccurrence(
   input: ReportInput,
   { state, crypto }: ReportServices,
-): PreparedOccurrence {
+): PreparedCapture {
   const { labels, context } = state.host;
   const { forgeVersion = "", os = "", harness = "" } = context;
   const kind = input.kind ?? "bug";
@@ -109,11 +112,16 @@ function prepareOccurrence(
     [op, code, kind],
     redacted,
   );
-  const at = new Date(state.host.now()).toISOString();
+  const now = state.host.now();
+  const at = new Date(now).toISOString();
   if (!TIMESTAMP.test(at)) throw new Error("Report timestamp is invalid");
   const previous = state.get(fingerprint);
   const validated = previous && previousOccurrence(previous.value);
-  const count = (validated?.count ?? 0) + 1;
+  const capped =
+    input.auto === true &&
+    validated !== undefined &&
+    now - Date.parse(validated.lastSeen) < AUTO_RATE_CAP_MS;
+  const count = (validated?.count ?? 0) + (capped ? 0 : 1);
   return {
     key: fingerprint,
     value: {
@@ -134,6 +142,7 @@ function prepareOccurrence(
       lastSeen: validated && validated.lastSeen > at ? validated.lastSeen : at,
     },
     expectRevision: previous?.revision ?? 0,
+    capped,
   };
 }
 
@@ -141,9 +150,11 @@ export function recordOccurrence(
   input: ReportInput,
   services: ReportServices,
 ): { fingerprint: string; count: number; promotion: "unpromoted" } {
-  const occurrence = prepareOccurrence(input, services);
+  const { capped, ...occurrence } = prepareOccurrence(input, services);
   const { key, value, expectRevision } = occurrence;
-  if (!services.state.host.saveDebug?.(occurrence))
-    services.state.put(key, value, { expectRevision });
+  if (!capped) {
+    if (!services.state.host.saveDebug?.(occurrence))
+      services.state.put(key, value, { expectRevision });
+  }
   return { fingerprint: key, count: value.count, promotion: "unpromoted" };
 }

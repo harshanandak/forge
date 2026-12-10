@@ -110,6 +110,7 @@ import {
   reportSharingOperation,
 } from "./reports.ts";
 import { prepareReportSharing, type ShareInput } from "./report-sharing.ts";
+import { createReportCapture, type ReportCapture } from "./report-capture.ts";
 import { sharingObserver } from "./report-sharing-observations.ts";
 import { readSharing } from "./report-sharing-preview.ts";
 import {
@@ -348,6 +349,7 @@ export interface Assembly {
   readonly mcpSkills: SkillResourceProvider;
   readonly root: string;
   readonly deviceRoot: string;
+  readonly reportCapture: ReportCapture;
   readonly exposure: McpExposure;
   /** Stateful discovery consumers load admission; plain help stays store-free. */
   prepareTrust(): Promise<void>;
@@ -436,6 +438,12 @@ async function assemble(
   const observations = reportObservations(deviceRoot, root);
   const env = options.providers?.env ?? process.env;
   const home = env.HOME ?? env.USERPROFILE;
+  const reportCapture = createReportCapture({
+    deviceRoot,
+    manifestRoot,
+    scopeRoot,
+    home,
+  });
   if (tracker && stateRoot !== root)
     refuse("INPUT_CONFLICT", "Report tracker store changed");
   const beforeProjectWrite =
@@ -3652,6 +3660,7 @@ async function assemble(
     },
     root,
     deviceRoot,
+    reportCapture,
     get exposure() {
       return composition(mcpConfig(callScope())).mcp ?? {};
     },
@@ -3659,6 +3668,7 @@ async function assemble(
       await trustState.open(false);
     },
     async close() {
+      await reportCapture.close().catch(() => undefined);
       try {
         await projectState.close();
       } finally {
@@ -3876,6 +3886,8 @@ export function localCall(
         return Promise.resolve(false);
       return typedConfirmation(op);
     },
+    onReportFailure: (failure) =>
+      assembly.reportCapture.capture(failure, "cli"),
     context: localContext(
       assembly,
       { kind: "human", id: "local-cli" },

@@ -1,0 +1,76 @@
+import { createHash } from "node:crypto";
+import { recordOccurrence } from "../blocks/report/store.ts";
+import type { ReportFailure } from "../surface/dispatch.ts";
+import { REPORT_ACTOR, reportHost } from "./reports.ts";
+import { LocalState } from "./state.ts";
+
+const REPORTS = "~builtin/forge-report-v1";
+
+export interface ReportCapture {
+  capture(failure: ReportFailure, harness: "cli" | "mcp"): void;
+  close(): Promise<void>;
+}
+
+export function createReportCapture(options: {
+  readonly deviceRoot: string;
+  readonly manifestRoot: string;
+  readonly scopeRoot: string | undefined;
+  readonly home: string | undefined;
+}): ReportCapture {
+  const state = LocalState.deviceRecords(options.deviceRoot);
+  let queue: Promise<void> = Promise.resolve();
+  let closed = false;
+  let capturing = false;
+
+  async function write(
+    failure: ReportFailure,
+    harness: "cli" | "mcp",
+  ): Promise<void> {
+    try {
+      const owner = await state.open(true);
+      if (owner === undefined) return;
+      const client = owner.client(REPORTS, REPORT_ACTOR);
+      capturing = true;
+      try {
+        recordOccurrence(
+          { ...failure, auto: true },
+          {
+            state: {
+              get: client.get,
+              put: client.put,
+              host: reportHost(
+                options.manifestRoot,
+                options.scopeRoot,
+                options.home,
+                harness === "mcp",
+              ),
+            },
+            crypto: {
+              sha256: (text) => createHash("sha256").update(text).digest("hex"),
+            },
+          },
+        );
+      } finally {
+        capturing = false;
+      }
+    } catch {
+      return;
+    }
+  }
+
+  return {
+    capture(failure, harness) {
+      if (closed || capturing) return;
+      queue = queue.then(() => write(failure, harness));
+    },
+    async close() {
+      closed = true;
+      await queue.catch(() => undefined);
+      try {
+        await state.close();
+      } catch {
+        return;
+      }
+    },
+  };
+}

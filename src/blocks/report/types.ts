@@ -7,6 +7,7 @@ export interface ReportInput {
   readonly kind?: ReportKind;
   readonly op?: string;
   readonly code?: string;
+  readonly auto?: boolean;
 }
 
 export interface ReportConfigureHost {

@@ -242,10 +242,9 @@ try {
 }
 `,
   );
-  const node = Bun.which("node");
-  if (node === null) throw new Error("Node runtime required");
+  const runtime = process.execPath;
   for (let run = 0; run < 2; run += 1) {
-    const result = spawnSync(node, [child, f.root, f.device, f.home], {
+    const result = spawnSync(runtime, [child, f.root, f.device, f.home], {
       encoding: "utf8",
     });
     expect(result.error).toBeUndefined();
