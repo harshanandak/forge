@@ -526,7 +526,6 @@ export function createServeServer(options: ServeOptions): ServeServer {
       if (other.tokenId === record.tokenId)
         closeSyncSocket(other.socket, "replaced");
     records.add(record);
-    if (!touchSync(record, nowOf())) return;
     args.socket.onMessage((data, isBinary) =>
       handleSyncFrame(record, data, isBinary),
     );
@@ -547,6 +546,7 @@ export function createServeServer(options: ServeOptions): ServeServer {
         return;
       }
     });
+    touchSync(record, nowOf());
   };
 
   const handleUpgrade = async (
