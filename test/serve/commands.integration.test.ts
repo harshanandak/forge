@@ -2,8 +2,6 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { foreground } from "../../src/assembly/serve/commands.ts";
-import { ForgeFailure } from "../../src/contract/failure.ts";
 import type { McpCandidate } from "../../src/contract/mcp.ts";
 import type { SchemaObject } from "../../src/contract/schema.ts";
 import type {
@@ -17,6 +15,13 @@ import registerInput from "../../src/blocks/serve/schemas/register-input.json" w
 import mintInput from "../../src/blocks/serve/schemas/device-mint-input.json" with { type: "json" };
 import revokeInput from "../../src/blocks/serve/schemas/device-revoke-input.json" with { type: "json" };
 import startInput from "../../src/blocks/serve/schemas/start-input.json" with { type: "json" };
+
+const { foreground } = (await import(
+  new URL("../../dist/src/assembly/serve/commands.js", import.meta.url).href
+)) as typeof import("../../src/assembly/serve/commands.ts");
+const { ForgeFailure } = (await import(
+  new URL("../../dist/src/contract/failure.js", import.meta.url).href
+)) as typeof import("../../src/contract/failure.ts");
 
 const schemas: Readonly<Record<string, unknown>> = {
   "serve.init": initInput,

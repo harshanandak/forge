@@ -13,16 +13,20 @@ import type { SqlDatabase, SqlRow, SqlValue } from "../../ports/store.ts";
 import { ProjectStore } from "../../serve/project-store.ts";
 import { Registry } from "../../serve/registry.ts";
 import { isServeProjectName } from "../../serve/project-name.ts";
-import { createV3Host, type V3Host } from "#serve-bridge";
+import type { V3Host } from "#serve-bridge";
 import { createServeServer } from "../../serve/server.ts";
 
 export type { V3Call, V3Host, V3HostOptions } from "#serve-bridge";
 
-export function createServeV3Host(options?: {
+let bridgePromise: Promise<typeof import("#serve-bridge")> | undefined;
+
+export async function createServeV3Host(options?: {
   readonly prefix?: string;
   readonly env?: unknown;
-}): V3Host {
-  return createV3Host(options ?? {});
+}): Promise<V3Host> {
+  bridgePromise ??= import("#serve-bridge");
+  const bridge = await bridgePromise;
+  return bridge.createV3Host(options ?? {});
 }
 import type { ForegroundHandler } from "../first-party.ts";
 
@@ -282,7 +286,9 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
       let failed = false;
       try {
         const handle = await stores.open(project);
-        const issued = await createServeV3Host().tokens.issue(
+        const issued = await (
+          await createServeV3Host()
+        ).tokens.issue(
           handle.db,
           handle.seal,
           {
@@ -326,7 +332,7 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
       let failed = false;
       try {
         const handle = await stores.open(project);
-        const revoked = createServeV3Host().tokens.revoke(
+        const revoked = (await createServeV3Host()).tokens.revoke(
           handle.db,
           handle.seal,
           stringArg(args, "id"),
@@ -353,7 +359,7 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
       const stores = await projectStores(meta);
       const port = typeof args.port === "number" ? args.port : 0;
       const bind = typeof args.bind === "string" ? args.bind : "127.0.0.1";
-      const host = createServeV3Host();
+      const host = await createServeV3Host();
       const server = createServeServer({
         registry: meta.registry,
         projects: stores,

@@ -1,6 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { expect, test } from "bun:test";
-import type { SqlDatabase, SqlValue } from "../../src/ports/store.ts";
+import type { SqlDatabase } from "../../src/ports/store.ts";
 import type { DeviceTokenIssuer } from "../../src/serve/tokens.ts";
 import { head, merge } from "../cloud/merge-evidence.fixture.ts";
 import { makeDatabase, makeOpener, type TestDatabase } from "./support.ts";
@@ -41,7 +41,7 @@ async function harness(options?: {
   const projects = new ProjectStore(registry, "/data", opener.open, (db) =>
     (db as TestDatabase).close(),
   );
-  const host = createServeV3Host(
+  const host = await createServeV3Host(
     options?.env === undefined ? {} : { env: options.env },
   );
   let calls = 0;
@@ -174,7 +174,7 @@ test("v3 command journey creates, shows and claims an issue for a bridge device 
 }, 30_000);
 
 test("a revoke between the two auth checks stops the v3 handler", async () => {
-  const host = createServeV3Host();
+  const host = await createServeV3Host();
   let authorizeCalls = 0;
   const tokens: DeviceTokenIssuer = {
     issue: (db, seal, input, now) => host.tokens.issue(db, seal, input, now),
@@ -240,7 +240,7 @@ test("revoked, expired, wrong-secret and malformed bridge tokens keep cloud pari
 
 test("an expired bridge token refuses with AUTH_EXPIRED at the issuer", async () => {
   const db = makeDatabase();
-  const tokens = createServeV3Host().tokens;
+  const tokens = (await createServeV3Host()).tokens;
   const seal = "A".repeat(43);
   const issued = await tokens.issue(
     db,
@@ -602,7 +602,7 @@ test("a token revoked between close-proof preparation and close execution is ref
     GITHUB_APP_PRIVATE_KEY: privateKey,
     GITHUB_MERGE_POLICY: JSON.stringify(mergePolicy),
   };
-  const wrapperHost = createServeV3Host({ env });
+  const wrapperHost = await createServeV3Host({ env });
   let capturedDb: SqlDatabase | undefined;
   let capturedSeal = "";
   const tokens: DeviceTokenIssuer = {
@@ -948,7 +948,7 @@ test("bridge issuance and authorization convert bigint reads and reject unsafe i
     all: (sql, params = []) => {
       const statement = prepare(sql);
       try {
-        return statement.all(...params) as Record<string, SqlValue>[];
+        return statement.all(...params);
       } finally {
         (statement as unknown as { finalize?: () => void }).finalize?.();
       }
@@ -966,7 +966,7 @@ test("bridge issuance and authorization convert bigint reads and reject unsafe i
     },
   };
   try {
-    const tokens = createServeV3Host().tokens;
+    const tokens = (await createServeV3Host()).tokens;
     const seal = "B".repeat(43);
     const issued = await tokens.issue(
       db,
