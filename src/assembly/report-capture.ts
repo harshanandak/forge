@@ -36,8 +36,9 @@ export function createReportCapture(options: {
           { ...failure, auto: true },
           {
             state: {
-              get: client.get,
-              put: client.put,
+              get: (key) => client.get(key),
+              put: (key, value, putOptions) =>
+                client.put(key, value, putOptions),
               host: reportHost(
                 options.manifestRoot,
                 options.scopeRoot,
