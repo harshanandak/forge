@@ -1,6 +1,8 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import {
   CLOUD_REPLY_REFRESH_AFTER_MS,
+  CLOUD_REPLY_REFRESH_CYCLE_MS,
+  cloudReplyChangedTargets,
   createCloudReplyRefresher,
 } from "../../src/assembly/cloud-refresher.ts";
 import type { ReplyCacheRow } from "../../src/ports/reply-cache.ts";
@@ -20,6 +22,10 @@ const ISSUE = {
 };
 const INPUT = '{"id":"forge-1"}';
 const keyOf = (op: string, input: string) => `${op}\0${input}`;
+const flush = () =>
+  new Promise<void>((resolve) => {
+    setImmediate(resolve);
+  });
 
 function memoryCache(rows: readonly ReplyCacheRow[]) {
   const stored = new Map(
@@ -138,6 +144,170 @@ test("refreshNow forces a fresh row and rejects an operation outside the cached-
     { op: "issue.claim", input: INPUT },
   ]);
   expect(asked).toEqual(["issue.show"]);
+});
+
+test("pushed issue hints select matching show rows and every hot list row", () => {
+  const targets = cloudReplyChangedTargets(
+    [
+      row(),
+      row({ input: '{"id":"work-1"}' }),
+      row({ input: '{"id":"forge-2"}' }),
+      row({ op: "issue.list", input: "{}" }),
+      row({ op: "issue.ready", input: '{"status":"open"}' }),
+      row({ op: "issue.blocked", input: '{"label":["a"]}' }),
+      row({ input: "not-json" }),
+    ],
+    ["forge-1"],
+  );
+  expect(targets).toEqual([
+    { op: "issue.show", input: INPUT },
+    { op: "issue.show", input: '{"id":"work-1"}' },
+    { op: "issue.list", input: "{}" },
+    { op: "issue.ready", input: '{"status":"open"}' },
+    { op: "issue.blocked", input: '{"label":["a"]}' },
+  ]);
+  expect(
+    cloudReplyChangedTargets([row({ op: "issue.list", input: "{}" })], []),
+  ).toEqual([]);
+});
+
+test("refreshNow coalesces duplicate forced targets and keeps distinct targets one per cycle", async () => {
+  const cache = memoryCache([]);
+  const secondInput = '{"id":"forge-2"}';
+  const waits: { ms: number; resolve: () => void }[] = [];
+  const fetched: string[] = [];
+  let releaseFirst!: () => void;
+  const firstReply = new Promise<void>((resolve) => {
+    releaseFirst = resolve;
+  });
+  const refresher = createCloudReplyRefresher({
+    cache,
+    now: () => NOW,
+    wait: (ms) =>
+      new Promise<void>((resolve) => {
+        waits.push({ ms, resolve });
+      }),
+    fetch: (refreshRow) => {
+      fetched.push(refreshRow.input);
+      return fetched.length === 1
+        ? firstReply.then(() => ISSUE)
+        : Promise.resolve(ISSUE);
+    },
+  });
+  const draining = refresher.refreshNow([{ op: "issue.show", input: INPUT }]);
+  void refresher.refreshNow([{ op: "issue.show", input: INPUT }]);
+  void refresher.refreshNow([{ op: "issue.show", input: secondInput }]);
+  await flush();
+  expect(fetched).toEqual([INPUT]);
+  releaseFirst();
+  await flush();
+  expect(waits.map(({ ms }) => ms)).toEqual([CLOUD_REPLY_REFRESH_CYCLE_MS]);
+  waits[0]!.resolve();
+  await flush();
+  expect(fetched).toEqual([INPUT, secondInput]);
+  await expect(draining).resolves.toBeUndefined();
+});
+
+test("refreshNow paces forced refreshes from their serialized starts", async () => {
+  const secondInput = '{"id":"forge-2"}';
+  let time = NOW;
+  const cache = memoryCache([
+    row({ fetchedAt: NOW - CLOUD_REPLY_REFRESH_AFTER_MS }),
+  ]);
+  const waits: { ms: number; resolve: () => void }[] = [];
+  const fetched: string[] = [];
+  let releasePolling!: () => void;
+  const pollingReply = new Promise<void>((resolve) => {
+    releasePolling = resolve;
+  });
+  const refresher = createCloudReplyRefresher({
+    cache,
+    now: () => time,
+    wait: (ms) =>
+      new Promise<void>((resolve) => {
+        waits.push({ ms, resolve });
+      }),
+    fetch: (refreshRow) => {
+      fetched.push(refreshRow.input);
+      return fetched.length === 1
+        ? pollingReply.then(() => ISSUE)
+        : Promise.resolve(ISSUE);
+    },
+  });
+  const polling = refresher.cycle();
+  await flush();
+  expect(fetched).toEqual([INPUT]);
+  const draining = refresher.refreshNow([
+    { op: "issue.show", input: INPUT },
+    { op: "issue.show", input: secondInput },
+  ]);
+  await flush();
+  time += CLOUD_REPLY_REFRESH_AFTER_MS;
+  releasePolling();
+  await flush();
+  expect(fetched).toEqual([INPUT, INPUT]);
+  expect(waits.map(({ ms }) => ms)).toEqual([CLOUD_REPLY_REFRESH_CYCLE_MS]);
+  waits[0]!.resolve();
+  await flush();
+  expect(fetched).toEqual([INPUT, INPUT, secondInput]);
+  await expect(draining).resolves.toBeUndefined();
+  await expect(polling).resolves.toBeUndefined();
+});
+
+test("refreshNow requeues a target hinted again while its refresh is in flight", async () => {
+  const cache = memoryCache([]);
+  const waits: { ms: number; resolve: () => void }[] = [];
+  const fetched: string[] = [];
+  let releaseFirst!: () => void;
+  const firstReply = new Promise<void>((resolve) => {
+    releaseFirst = resolve;
+  });
+  const refresher = createCloudReplyRefresher({
+    cache,
+    now: () => NOW,
+    wait: (ms) =>
+      new Promise<void>((resolve) => {
+        waits.push({ ms, resolve });
+      }),
+    fetch: (refreshRow) => {
+      fetched.push(refreshRow.input);
+      return fetched.length === 1
+        ? firstReply.then(() => ISSUE)
+        : Promise.resolve(ISSUE);
+    },
+  });
+  const draining = refresher.refreshNow([{ op: "issue.show", input: INPUT }]);
+  await flush();
+  expect(fetched).toEqual([INPUT]);
+  void refresher.refreshNow([{ op: "issue.show", input: INPUT }]);
+  releaseFirst();
+  await flush();
+  expect(waits.map(({ ms }) => ms)).toEqual([CLOUD_REPLY_REFRESH_CYCLE_MS]);
+  waits[0]!.resolve();
+  await flush();
+  expect(fetched).toEqual([INPUT, INPUT]);
+  await expect(draining).resolves.toBeUndefined();
+});
+
+test("refreshNow caps a burst of distinct forced targets at the hot working-set size", async () => {
+  const cache = memoryCache([]);
+  const fetched: string[] = [];
+  const refresher = createCloudReplyRefresher({
+    cache,
+    now: () => NOW,
+    wait: () => Promise.resolve(),
+    fetch: (refreshRow) => {
+      fetched.push(refreshRow.input);
+      return Promise.resolve(ISSUE);
+    },
+  });
+  await refresher.refreshNow(
+    [0, 1, 2, 3, 4, 5].map((n) => ({
+      op: "issue.show",
+      input: `{"id":"forge-${n}"}`,
+    })),
+  );
+  expect(fetched).toEqual([0, 1, 2, 3].map((n) => `{"id":"forge-${n}"}`));
 });
 
 test("the loop backs off after a failed refresh and exits when the cache goes idle", async () => {
