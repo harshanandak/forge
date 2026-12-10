@@ -3187,7 +3187,14 @@ for (const kind of pageKinds) {
         const effects = target.observeEffects();
         const last = await upload(finalPage);
         if (delta > 0) {
-          expect(last).toEqual(wireError(503, activationError));
+          expect(last).toEqual(
+            kind === "snapshot"
+              ? wireError(413, {
+                  ...activationError,
+                  code: "RESTORE_TOO_LARGE",
+                })
+              : wireError(503, activationError),
+          );
           expect(exited(last.body)).toBe(1);
           expect(tableNames(target)).not.toContain("cloud_v3_restore");
           expect(effects()).toMatchObject({
@@ -3254,7 +3261,7 @@ test(
     const records = keys.map((key) => ({
       key,
       revision: 1,
-      value: { pad: "x".repeat(21_824) },
+      value: { pad: "x".repeat(21_825) },
     }));
     const artifact = portableArtifact(
       [0, 4, 8].map((first) => {
