@@ -152,20 +152,25 @@ async function runWsServerPortContract(
   const serverClosed = new Promise<void>((resolveClosed) => {
     resolveServerClosed = resolveClosed;
   });
-  const client = await transport.connect((wsSocket) => {
-    wsSocket.onMessage((data) => {
-      serverMessages.push(String(data));
-      wsSocket.send(`echo:${String(data)}`);
-      wsSocket.ping();
-    });
-    wsSocket.onPong(() => {
-      resolvePong();
-    });
-    wsSocket.onClose(() => {
-      resolveServerClosed();
-    });
+  let resolveSecondClosed: () => void = () => undefined;
+  const secondClosed = new Promise<void>((resolveClosed) => {
+    resolveSecondClosed = resolveClosed;
   });
+  let secondConnected = false;
   try {
+    const client = await transport.connect((wsSocket) => {
+      wsSocket.onMessage((data) => {
+        serverMessages.push(String(data));
+        wsSocket.send(`echo:${String(data)}`);
+        wsSocket.ping();
+      });
+      wsSocket.onPong(() => {
+        resolvePong();
+      });
+      wsSocket.onClose(() => {
+        resolveServerClosed();
+      });
+    });
     client.send("hello-contract");
     await client.waitForText("echo:hello-contract");
     expect(serverMessages).toEqual(["hello-contract"]);
@@ -173,9 +178,17 @@ async function runWsServerPortContract(
     await withDeadline(pongSeen, "pong");
     client.close();
     await withDeadline(serverClosed, "server close");
+    await transport.connect((wsSocket) => {
+      wsSocket.onClose(() => {
+        resolveSecondClosed();
+      });
+    });
+    secondConnected = true;
   } finally {
     await transport.close();
   }
+  if (secondConnected)
+    await withDeadline(secondClosed, "teardown close notification");
 }
 
 function realWsContractTransport(): WsContractTransport {
@@ -183,16 +196,21 @@ function realWsContractTransport(): WsContractTransport {
   const server = createServer();
   let onSocketHandler: ((socket: WsServerSocket) => void) | undefined;
   server.on("upgrade", (request, socket, head) => {
+    let socketCalled = false;
     port.handleUpgrade({ request, socket, head }, (wsSocket) => {
+      socketCalled = true;
       onSocketHandler?.(wsSocket);
     });
+    expect(socketCalled).toBeTrue();
   });
+  let listenPromise: Promise<void> | undefined;
   return {
     async connect(onSocket) {
       onSocketHandler = onSocket;
-      await new Promise<void>((resolveListen) => {
+      listenPromise ??= new Promise<void>((resolveListen) => {
         server.listen(0, "127.0.0.1", () => resolveListen());
       });
+      await listenPromise;
       const address = server.address();
       if (address === null || typeof address === "string")
         throw new Error("adapter test server has no port");
@@ -328,14 +346,22 @@ function fakeWsContractTransport(): WsContractTransport {
         onError: () => undefined,
       });
     },
-    close: () => Promise.resolve(),
+    close: () => {
+      serverSocket?.emitClose(1006);
+      return Promise.resolve();
+    },
   };
   return {
     connect(onSocket) {
+      let socketCalled = false;
       port.handleUpgrade(
         { request: undefined, socket: undefined, head: undefined },
-        onSocket,
+        (socket) => {
+          socketCalled = true;
+          onSocket(socket);
+        },
       );
+      expect(socketCalled).toBeTrue();
       const peer = client;
       const peerSocket = serverSocket;
       if (peer === undefined || peerSocket === undefined)
@@ -360,7 +386,9 @@ function fakeWsContractTransport(): WsContractTransport {
         },
       });
     },
-    close: () => Promise.resolve(),
+    close: async () => {
+      await port.close();
+    },
   };
 }
 
@@ -547,9 +575,13 @@ test("closing a v3 host unsubscribes its push and revoke listeners", async () =>
 
 test("a failed push parse retains changed keys so a later write pushes the missed issue", () => {
   const db = makeDatabase();
+  db.exec(
+    "CREATE TABLE IF NOT EXISTS forge_serve_kv (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+  );
   const state = {
     history: [],
     historyFloor: 1,
+    db,
   } as unknown as Parameters<typeof recordPush>[0];
   const changed = new Set<string>(["r7"]);
   const root: Record<string, unknown> = {
@@ -700,5 +732,207 @@ test("rotating the sync epoch separates a restored timeline and persists across 
   } finally {
     await host.close();
     db.close();
+  }
+}, 30_000);
+
+test("changed frames refuse an oversize singleton issue and an oversize envelope", () => {
+  expect(() => changedFrames("e", 1, ["x".repeat(4_096)])).toThrow();
+  expect(() => changedFrames("e".repeat(4_096), 1, ["proj-1"])).toThrow();
+  expect(() => changedFrames("e".repeat(4_096), 1, [])).toThrow();
+  expect(changedFrames("e", 1, ["proj-1"])).toHaveLength(1);
+}, 30_000);
+
+test("a malformed sync epoch salt is never reported as the original epoch", async () => {
+  const host = createV3Host();
+  const db = makeDatabase();
+  const seal = "E".repeat(43);
+  try {
+    await host.tokens.issue(
+      db,
+      seal,
+      { device: "laptop", session: "s1", ttlMs: 60_000 },
+      1_000,
+    );
+    host.sync.rotateEpoch(db);
+    const rotated = host.sync.info(db, seal);
+    expect(rotated).toBeDefined();
+    db.run("UPDATE forge_serve_kv SET value='42' WHERE key='sync_epoch_salt'");
+    expect(host.sync.info(db, seal)).toBeUndefined();
+    expect(
+      host.sync.catchUp(db, seal, "proj", {
+        epoch: rotated?.epoch ?? "",
+        head: rotated?.head ?? 0,
+      }),
+    ).toEqual({ kind: "restored" });
+  } finally {
+    await host.close();
+    db.close();
+  }
+}, 30_000);
+
+test("direct token revoke records the released lease in pushes and catch-up history", async () => {
+  const host = createV3Host();
+  const db = makeDatabase();
+  const seal = "F".repeat(43);
+  const issuedAt = Date.now();
+  const pushes: SyncPush[] = [];
+  host.sync.onPush((push) => {
+    pushes.push(push);
+  });
+  const call = async (
+    token: Awaited<ReturnType<typeof host.tokens.issue>>,
+    body: Record<string, unknown>,
+    requestId: string,
+  ): Promise<string> =>
+    (
+      await host.handler({
+        project: "proj",
+        route: "command",
+        state: false,
+        body: JSON.stringify({
+          requestId,
+          ...body,
+        }),
+        db,
+        seal,
+        auth: {
+          kind: "device",
+          tokenId: token.tokenId,
+          device: token.device,
+          session: token.session,
+          expiresAt: token.expiresAt,
+        },
+        now: issuedAt + 1_000,
+        method: "POST",
+        search: "",
+        presented: token.token,
+      })
+    ).status === 200
+      ? ""
+      : "failed";
+  try {
+    const keeper = await host.tokens.issue(
+      db,
+      seal,
+      { device: "laptop", session: "s1", ttlMs: 3_600_000 },
+      issuedAt,
+    );
+    const releaser = await host.tokens.issue(
+      db,
+      seal,
+      { device: "phone", session: "sp1", ttlMs: 3_600_000 },
+      issuedAt,
+    );
+    expect(
+      await call(
+        keeper,
+        {
+          op: "issue.create",
+          input: { title: "Revoke push" },
+          context: { actor: { kind: "agent", id: "agent-1" } },
+        },
+        "revoke-push-create",
+      ),
+    ).toBe("");
+    const baseline = host.sync.info(db, seal);
+    expect(baseline).toBeDefined();
+    expect(
+      await call(
+        releaser,
+        {
+          op: "issue.claim",
+          input: { id: "proj-1", ttlSeconds: 600 },
+          context: {
+            actor: { kind: "agent", id: "agent-1" },
+            session: { id: "sp1", device: "phone" },
+          },
+        },
+        "revoke-push-claim",
+      ),
+    ).toBe("");
+    const beforeRevoke = host.sync.info(db, seal);
+    pushes.length = 0;
+    host.tokens.revoke(db, seal, releaser.id, issuedAt + 2_000);
+    expect(pushes.some((push) => push.issues.includes("proj-1"))).toBeTrue();
+    const caught = host.sync.catchUp(db, seal, "proj", {
+      epoch: beforeRevoke?.epoch ?? "",
+      head: beforeRevoke?.head ?? 0,
+    });
+    expect(caught.kind).toBe("changed");
+    if (caught.kind === "changed") expect(caught.issues).toContain("proj-1");
+    expect(baseline?.head).toBeLessThan(beforeRevoke?.head ?? 0);
+  } finally {
+    await host.close();
+    db.close();
+  }
+}, 30_000);
+
+test("checkpointing an external commit invalidates retained catch-up history", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "forge-sync-checkpoint-"));
+  const path = join(dir, "proj.sqlite");
+  const seal = "G".repeat(43);
+  const warm = createV3Host();
+  const external = createV3Host();
+  const warmDb = makeDatabase(path);
+  const externalDb = makeDatabase(path);
+  const issuedAt = Date.now();
+  const createThrough = async (
+    host: ReturnType<typeof createV3Host>,
+    db: ReturnType<typeof makeDatabase>,
+    requestId: string,
+    title: string,
+  ): Promise<void> => {
+    const issued = await host.tokens.issue(
+      db,
+      seal,
+      { device: "laptop", session: "s1", ttlMs: 3_600_000 },
+      issuedAt,
+    );
+    const reply = await host.handler({
+      project: "proj",
+      route: "command",
+      state: false,
+      body: JSON.stringify({
+        requestId,
+        op: "issue.create",
+        input: { title },
+        context: { actor: { kind: "agent", id: "agent-1" } },
+      }),
+      db,
+      seal,
+      auth: {
+        kind: "device",
+        tokenId: issued.tokenId,
+        device: issued.device,
+        session: issued.session,
+        expiresAt: issued.expiresAt,
+      },
+      now: issuedAt + 1_000,
+      method: "POST",
+      search: "",
+      presented: issued.token,
+    });
+    expect(reply.status).toBe(200);
+  };
+  try {
+    await createThrough(warm, warmDb, "checkpoint-first", "Warm first");
+    const baseline = warm.sync.info(warmDb, seal);
+    expect(baseline).toBeDefined();
+    const epoch = baseline?.epoch ?? "";
+    const head = baseline?.head ?? 0;
+    await createThrough(external, externalDb, "checkpoint-second", "External");
+    await warm.checkpoint(warmDb, seal);
+    const caught = warm.sync.catchUp(warmDb, seal, "proj", { epoch, head });
+    expect(caught.kind).toBe("changed");
+    if (caught.kind === "changed") {
+      expect(caught.head).toBeGreaterThan(head);
+      expect(caught.issues).toContain("proj-2");
+    }
+  } finally {
+    await warm.close();
+    await external.close();
+    warmDb.close();
+    externalDb.close();
+    rmSync(dir, { recursive: true, force: true });
   }
 }, 30_000);

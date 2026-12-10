@@ -983,3 +983,254 @@ test("a presence touch failure on a sync frame terminates only that socket", asy
     await server.close().catch(() => undefined);
   }
 }, 30_000);
+
+test("a clock failure on a sync frame terminates only that socket", async () => {
+  const registry = new Registry(makeDatabase());
+  registry.init();
+  registry.register("proj", "/data/proj.sqlite", 1);
+  const opener = makeOpener();
+  const projects = new ProjectStore(registry, "/data", opener.open);
+  let failNow = false;
+  type FakeSync = Awaited<ReturnType<typeof createServeV3Host>>["sync"];
+  const sync: FakeSync = {
+    info: () => ({ epoch: `sha256:${"a".repeat(64)}`, head: 0 }),
+    catchUp: () => ({
+      kind: "current",
+      epoch: `sha256:${"a".repeat(64)}`,
+      head: 0,
+    }),
+    tokenState: () => "live",
+    touch: () => undefined,
+    sweep: () => 0,
+    rotateEpoch: () => undefined,
+    onPush: () => () => undefined,
+    onRevoke: () => () => undefined,
+  };
+  const tokens: DeviceTokenIssuer = {
+    wellFormed: () => true,
+    issue: () => Promise.reject(new Error("unused")),
+    revoke: () => ({ id: "t1" }),
+    authorize: () =>
+      Promise.resolve({
+        tokenId: "t1",
+        device: "laptop",
+        session: "s1",
+        expiresAt: Date.now() + 3_600_000,
+      }),
+  };
+  let messageListener: ((data: unknown, isBinary: boolean) => void) | undefined;
+  let closeListener: ((code: number, reason: string) => void) | undefined;
+  let resolveRegistered: () => void = () => undefined;
+  const registered = new Promise<void>((resolveRegister) => {
+    resolveRegistered = resolveRegister;
+  });
+  let terminated = false;
+  const fakeSocket: WsServerSocket = {
+    readyState: 1,
+    send: () => undefined,
+    close: (code, reason) => {
+      closeListener?.(code ?? 1000, reason ?? "");
+    },
+    terminate: () => {
+      terminated = true;
+      closeListener?.(1006, "");
+    },
+    ping: () => undefined,
+    onMessage: (listener) => {
+      messageListener = listener;
+    },
+    onPong: () => undefined,
+    onClose: (listener) => {
+      closeListener = listener;
+    },
+    onError: () => undefined,
+  };
+  const sockets: WsServerPort = {
+    handleUpgrade: (upgrade, onSocket) => {
+      onSocket(fakeSocket);
+      resolveRegistered();
+      (upgrade.socket as { destroy?: () => void }).destroy?.();
+    },
+    close: () => Promise.resolve(),
+  };
+  const server = createServeServer({
+    registry,
+    projects,
+    tokens,
+    sync,
+    sockets,
+    now: () => {
+      if (failNow) throw new Error("clock unavailable");
+      return Date.now();
+    },
+    closeRegistry: () => undefined,
+  });
+  const { port } = await server.listen(0);
+  const probe = request(
+    new URL(`http://127.0.0.1:${port}/p/proj/sync`),
+    {
+      method: "GET",
+      headers: {
+        connection: "upgrade",
+        upgrade: "websocket",
+        "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==",
+        "sec-websocket-version": "13",
+        authorization: "Bearer probe-token",
+      },
+    },
+    (response) => {
+      response.resume();
+    },
+  );
+  probe.on("error", () => undefined);
+  probe.end();
+  try {
+    await Promise.race([
+      registered,
+      sleep(5_000).then(() => {
+        throw new Error("socket was not registered");
+      }),
+    ]);
+    failNow = true;
+    expect(() => messageListener?.("ping", false)).not.toThrow();
+    expect(terminated).toBeTrue();
+  } finally {
+    probe.destroy();
+    await server.close().catch(() => undefined);
+  }
+}, 30_000);
+
+test("a replacement socket stays registered when the old socket closes inline", async () => {
+  const registry = new Registry(makeDatabase());
+  registry.init();
+  registry.register("proj", "/data/proj.sqlite", 1);
+  const opener = makeOpener();
+  const projects = new ProjectStore(registry, "/data", opener.open);
+  type FakeSync = Awaited<ReturnType<typeof createServeV3Host>>["sync"];
+  type PushListener = Parameters<FakeSync["onPush"]>[0];
+  let pushListener: PushListener | undefined;
+  const sync: FakeSync = {
+    info: () => ({ epoch: `sha256:${"a".repeat(64)}`, head: 0 }),
+    catchUp: () => ({
+      kind: "current",
+      epoch: `sha256:${"a".repeat(64)}`,
+      head: 0,
+    }),
+    tokenState: () => "live",
+    touch: () => undefined,
+    sweep: () => 0,
+    rotateEpoch: () => undefined,
+    onPush: (listener) => {
+      pushListener = listener;
+      return () => undefined;
+    },
+    onRevoke: () => () => undefined,
+  };
+  const tokens: DeviceTokenIssuer = {
+    wellFormed: () => true,
+    issue: () => Promise.reject(new Error("unused")),
+    revoke: () => ({ id: "t1" }),
+    authorize: () =>
+      Promise.resolve({
+        tokenId: "t1",
+        device: "laptop",
+        session: "s1",
+        expiresAt: Date.now() + 3_600_000,
+      }),
+  };
+  interface FakePeer {
+    readonly sent: string[];
+    closeListener?: (code: number, reason: string) => void;
+  }
+  const peers: FakePeer[] = [];
+  const registeredResolvers: (() => void)[] = [];
+  const sockets: WsServerPort = {
+    handleUpgrade: (upgrade, onSocket) => {
+      const peer: FakePeer = { sent: [] };
+      peers.push(peer);
+      const socket: WsServerSocket = {
+        readyState: 1,
+        send: (data) => {
+          peer.sent.push(String(data));
+        },
+        close: (code, reason) => {
+          peer.closeListener?.(code ?? 1000, reason ?? "");
+        },
+        terminate: () => {
+          peer.closeListener?.(1006, "");
+        },
+        ping: () => undefined,
+        onMessage: () => undefined,
+        onPong: () => undefined,
+        onClose: (listener) => {
+          peer.closeListener = listener;
+        },
+        onError: () => undefined,
+      };
+      onSocket(socket);
+      registeredResolvers.shift()?.();
+      (upgrade.socket as { destroy?: () => void }).destroy?.();
+    },
+    close: () => Promise.resolve(),
+  };
+  const server = createServeServer({
+    registry,
+    projects,
+    tokens,
+    sync,
+    sockets,
+    closeRegistry: () => undefined,
+  });
+  const { port } = await server.listen(0);
+  const probes: ReturnType<typeof request>[] = [];
+  const connect = async (): Promise<void> => {
+    const registered = new Promise<void>((resolveRegister) => {
+      registeredResolvers.push(resolveRegister);
+    });
+    const probe = request(
+      new URL(`http://127.0.0.1:${port}/p/proj/sync`),
+      {
+        method: "GET",
+        headers: {
+          connection: "upgrade",
+          upgrade: "websocket",
+          "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==",
+          "sec-websocket-version": "13",
+          authorization: "Bearer probe-token",
+        },
+      },
+      (response) => {
+        response.resume();
+      },
+    );
+    probe.on("error", () => undefined);
+    probe.end();
+    probes.push(probe);
+    await Promise.race([
+      registered,
+      sleep(5_000).then(() => {
+        throw new Error("socket was not registered");
+      }),
+    ]);
+  };
+  try {
+    await connect();
+    await connect();
+    expect(peers).toHaveLength(2);
+    const handle = await projects.open("proj");
+    expect(pushListener).toBeDefined();
+    pushListener?.({
+      project: "proj",
+      db: handle.db,
+      epoch: `sha256:${"a".repeat(64)}`,
+      head: 1,
+      issues: ["proj-1"],
+    });
+    expect(
+      peers[1]?.sent.some((text) => text.includes('"changed"')),
+    ).toBeTrue();
+  } finally {
+    for (const probe of probes) probe.destroy();
+    await server.close().catch(() => undefined);
+  }
+}, 30_000);
