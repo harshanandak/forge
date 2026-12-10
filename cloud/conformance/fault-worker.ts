@@ -29,7 +29,7 @@ import { durableStore, writableStore } from "../src/store.ts";
 import { createWorker } from "../src/worker.ts";
 import { PROJECT_NAME, isProjectName } from "../src/project-name.ts";
 import { sealOf } from "../src/v3-seal.ts";
-import { isAdmitted, parseV3Projects } from "../src/v3-selector.ts";
+import { parseV3Projects } from "../src/v3-selector.ts";
 import { writeV3CostSeed } from "./v3-cost-seed.ts";
 
 const worker = createWorker();
@@ -39,28 +39,31 @@ const selector = "x-conformance-project";
 const v3Selector = "x-conformance-v3";
 const v3Selected = "1";
 
-function withCloudProjectInSelector<T>(env: T): T {
+function envForObject(env: unknown, id: unknown): unknown {
   const vars = (env ?? {}) as Record<string, unknown>;
-  const selectorValue = vars.FORGE_V3_PROJECTS;
-  const cloud = vars.FORGE_CLOUD_PROJECT;
-  if (
-    typeof selectorValue !== "string" ||
-    parseV3Projects(selectorValue).names.length === 0 ||
-    typeof cloud !== "string" ||
-    isAdmitted(vars, cloud)
-  )
-    return env;
-  return {
-    ...vars,
-    FORGE_V3_PROJECTS: `${selectorValue},${cloud}`,
-  } as T;
+  const parsed = parseV3Projects(vars.FORGE_V3_PROJECTS);
+  if (parsed.reason !== undefined || parsed.names.length === 0) return env;
+  const objectId = (
+    id as { toString?: () => string } | undefined
+  )?.toString?.();
+  if (objectId === undefined) return { ...vars, FORGE_V3_PROJECTS: "" };
+  const projects = vars.PROJECTS as
+    { idFromName?(name: string): unknown } | undefined;
+  let selected = false;
+  try {
+    selected = parsed.names.some(
+      (name) => projects?.idFromName?.(name)?.toString() === objectId,
+    );
+  } catch {
+    selected = false;
+  }
+  return selected ? env : { ...vars, FORGE_V3_PROJECTS: "" };
 }
 
 export default {
   fetch(request: Request, env: Parameters<typeof worker.fetch>[1]) {
     const project = request.headers.get(selector);
-    if (project === null)
-      return worker.fetch(request, withCloudProjectInSelector(env));
+    if (project === null) return worker.fetch(request, env);
     if (!isProjectName(project)) return new Response(null, { status: 400 });
     const headers = new Headers(request.headers);
     headers.delete(selector);
@@ -68,13 +71,19 @@ export default {
       return env.PROJECTS.get(env.PROJECTS.idFromName(project)).fetch(
         new Request(request, { headers }),
       );
-    const selected = raw.test(new URL(request.url).pathname)
-      ? { ...env, FORGE_CLOUD_PROJECT: project }
-      : env;
-    return worker.fetch(
-      new Request(request, { headers }),
-      withCloudProjectInSelector(selected),
+    const listed = parseV3Projects(env.FORGE_V3_PROJECTS).names.includes(
+      project,
     );
+    const selected = raw.test(new URL(request.url).pathname)
+      ? {
+          ...env,
+          FORGE_CLOUD_PROJECT: project,
+          ...(listed ? {} : { FORGE_V3_PROJECTS: "" }),
+        }
+      : listed
+        ? env
+        : { ...env, FORGE_V3_PROJECTS: "" };
+    return worker.fetch(new Request(request, { headers }), selected);
   },
 };
 
@@ -296,7 +305,7 @@ export class Project extends Shipped {
 
   constructor(ctx: DurableState, env?: unknown) {
     const boot = { sql: 0, kv: 0, reads: 0, kvGets: 0, r2Gets: 0, r2Puts: 0 };
-    env = withCloudProjectInSelector(countedPortableEnv(env, boot));
+    env = envForObject(countedPortableEnv(env, boot), ctx.id);
     const inject = (kv = false, statement = "") => {
       const fault = current.getStore();
       if (
@@ -466,7 +475,10 @@ export class Project extends Shipped {
         : {
             ...vars,
             ...(name === undefined ? {} : { FORGE_CLOUD_PROJECT: name }),
-            FORGE_V3_PROJECTS: "ci-v3-cost",
+            FORGE_V3_PROJECTS:
+              name === undefined || name === "ci-v3-cost"
+                ? "ci-v3-cost"
+                : `ci-v3-cost,${name}`,
             PROJECTS: {
               idFromName: (name: string) =>
                 name === "ci-v3-cost"
@@ -474,11 +486,7 @@ export class Project extends Shipped {
                   : projects?.idFromName?.(name),
             },
           };
-    return (this.#v3 ??= new Shipped(
-      sibling,
-      withCloudProjectInSelector(env),
-      this.#browser,
-    ));
+    return (this.#v3 ??= new Shipped(sibling, env, this.#browser));
   }
 
   async #seedV3Cost(request: Request): Promise<Response> {

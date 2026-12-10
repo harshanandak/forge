@@ -15,7 +15,8 @@ function fixture(selector: string) {
         return name;
       },
       get: (id: unknown) => ({
-        fetch: async () => Response.json({ ok: true, value: { project: id } }),
+        fetch: () =>
+          Promise.resolve(Response.json({ ok: true, value: { project: id } })),
       }),
     },
   } as never;
