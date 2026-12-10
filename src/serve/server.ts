@@ -222,8 +222,13 @@ export function createServeServer(options: ServeOptions): ServeServer {
     head: number,
     issues: readonly string[],
   ): void => {
-    for (const text of changedFrames(epoch, head, issues))
-      sendText(record, text);
+    let frames: readonly string[];
+    try {
+      frames = changedFrames(epoch, head, issues);
+    } catch {
+      return;
+    }
+    for (const text of frames) sendText(record, text);
   };
 
   const allSyncRecords = (): SyncRecord[] => [
@@ -393,9 +398,10 @@ export function createServeServer(options: ServeOptions): ServeServer {
     };
   };
 
-  const touchSync = (record: SyncRecord, now: number): boolean => {
+  const touchSync = (record: SyncRecord, nowValue?: number): boolean => {
     if (options.sync === undefined) return true;
     try {
+      const now = nowValue ?? nowOf();
       options.sync.touch(
         record.db,
         record.seal,
@@ -423,9 +429,10 @@ export function createServeServer(options: ServeOptions): ServeServer {
       closeSyncSocket(record.socket, "badFrame");
       return;
     }
-    const now = nowOf();
+    let now: number;
     let state: string;
     try {
+      now = nowOf();
       state = tokenStateOf(record, now);
     } catch {
       try {
@@ -522,10 +529,10 @@ export function createServeServer(options: ServeOptions): ServeServer {
       records = new Set();
       syncRecords.set(args.project, records);
     }
-    for (const other of [...records])
-      if (other.tokenId === record.tokenId)
-        closeSyncSocket(other.socket, "replaced");
     records.add(record);
+    for (const other of [...records])
+      if (other !== record && other.tokenId === record.tokenId)
+        closeSyncSocket(other.socket, "replaced");
     args.socket.onMessage((data, isBinary) =>
       handleSyncFrame(record, data, isBinary),
     );
@@ -546,7 +553,7 @@ export function createServeServer(options: ServeOptions): ServeServer {
         return;
       }
     });
-    touchSync(record, nowOf());
+    touchSync(record);
   };
 
   const handleUpgrade = async (
