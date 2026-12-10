@@ -15,6 +15,12 @@ import { Registry } from "../../serve/registry.ts";
 import { isServeProjectName } from "../../serve/project-name.ts";
 import type { V3Host } from "#serve-bridge";
 import { createServeServer } from "../../serve/server.ts";
+import {
+  acquireServeDataLock,
+  backupServeData,
+  restoreServeData,
+  type OpenServeDatabase,
+} from "./backup.ts";
 
 export type { V3Call, V3Host, V3HostOptions } from "#serve-bridge";
 
@@ -169,6 +175,13 @@ function requireProjectName(project: string): string {
   return project;
 }
 
+const openDatabaseAt: OpenServeDatabase = async (path) => {
+  const connect = await loadBinding();
+  const binding = connect(path, false);
+  binding.exec("PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON");
+  return wrapBinding(binding);
+};
+
 async function closeAsWarning(
   close: () => Promise<void> | void,
   warnings: Warning[],
@@ -251,6 +264,27 @@ const handler =
       "Could not close the Serve registry.",
     );
     return { ok: true, op, status: "OK", result: result!, warnings };
+  };
+
+const offlineHandler =
+  (
+    execute: (
+      args: Record<string, unknown>,
+      warnings: Warning[],
+    ) => Promise<object> | object,
+  ): ForegroundHandler =>
+  async ({ op, input, context, dryRun }, target, _paths, _signal) => {
+    const bound = bindContext(target.declaration, context);
+    if (!bound.ok) throw new ForgeFailure(bound.error);
+    if (bound.context.variant !== "stateless")
+      refuse("INPUT_INVALID", "Serve commands are stateless.");
+    if (dryRun && target.declaration.effects.length)
+      refuse("UNAVAILABLE", "This operation has no dry-run contract");
+    if (validateWithSchema(target.inputSchema, input, "redacted").length)
+      refuse("INPUT_INVALID", "Invalid serve arguments.");
+    const warnings: Warning[] = [];
+    const result = await execute(input as Record<string, unknown>, warnings);
+    return { ok: true, op, status: "OK", result, warnings };
   };
 
 export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
@@ -359,22 +393,66 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
       const stores = await projectStores(meta);
       const port = typeof args.port === "number" ? args.port : 0;
       const bind = typeof args.bind === "string" ? args.bind : "127.0.0.1";
-      const host = await createServeV3Host();
-      const server = createServeServer({
-        registry: meta.registry,
-        projects: stores,
-        handler: host.handler,
-        tokens: host.tokens,
-        testV3: args.testV3 === true || process.env.FORGE_SERVE_TEST_V3 === "1",
-      });
-      const address = await server.listen(port, bind);
+      const lock = acquireServeDataLock(meta.dataDir);
+      let host: V3Host;
+      let server: ReturnType<typeof createServeServer>;
+      try {
+        host = await createServeV3Host({ env: process.env });
+        server = createServeServer({
+          registry: meta.registry,
+          projects: stores,
+          handler: host.handler,
+          tokens: host.tokens,
+          testV3:
+            args.testV3 === true || process.env.FORGE_SERVE_TEST_V3 === "1",
+        });
+      } catch (error) {
+        lock.release();
+        throw error;
+      }
+      let address: Awaited<ReturnType<typeof server.listen>>;
+      try {
+        address = await server.listen(port, bind);
+      } catch (error) {
+        try {
+          await server.close();
+        } catch {
+          await host.close();
+          lock.release();
+          throw error;
+        }
+        await host.close();
+        lock.release();
+        throw error;
+      }
       try {
         await waitForServeStop(signal);
       } finally {
         await server.close();
         await host.close();
+        lock.release();
       }
       return { host: address.host, port: address.port };
     }),
+  ],
+  [
+    "serve.backup",
+    offlineHandler((args) =>
+      backupServeData({
+        dataDir: stringArg(args, "dataDir"),
+        outDir: stringArg(args, "out"),
+        openDatabase: openDatabaseAt,
+      }),
+    ),
+  ],
+  [
+    "serve.restore",
+    offlineHandler((args) =>
+      restoreServeData({
+        fromDir: stringArg(args, "from"),
+        dataDir: stringArg(args, "dataDir"),
+        openDatabase: openDatabaseAt,
+      }),
+    ),
   ],
 ]);

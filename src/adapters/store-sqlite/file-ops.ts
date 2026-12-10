@@ -11,6 +11,7 @@ import {
   mkdirSync,
   openSync,
   readdirSync,
+  readFileSync,
   readSync,
   realpathSync,
   renameSync,
@@ -296,6 +297,23 @@ export function removeDurable(
       configurable: true,
     });
   }
+}
+
+export function readFileBytes(path: string): Buffer {
+  return readFileSync(path);
+}
+
+export function directoryEntries(path: string): string[] {
+  return readdirSync(path);
+}
+
+export function pathIsDirectory(path: string): boolean {
+  const entry = lstatSync(path, { throwIfNoEntry: false });
+  return entry?.isDirectory() ?? false;
+}
+
+export function pathExists(path: string): boolean {
+  return lstatSync(path, { throwIfNoEntry: false }) !== undefined;
 }
 
 export function makePrivateTempDirectory(

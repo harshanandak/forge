@@ -9,6 +9,8 @@ import type {
   OperationDeclaration,
   ResultEnvelope,
 } from "../../src/generated/types.ts";
+import { head, merge } from "../cloud/merge-evidence.fixture.ts";
+import { freePort } from "./support.ts";
 import manifest from "../../src/blocks/serve/forge.block.json" with { type: "json" };
 import initInput from "../../src/blocks/serve/schemas/init-input.json" with { type: "json" };
 import registerInput from "../../src/blocks/serve/schemas/register-input.json" with { type: "json" };
@@ -183,4 +185,279 @@ test("device-mint and device-revoke refuse an unregistered project", async () =>
       ),
     ).toBe("INPUT_INVALID");
   });
+}, 30_000);
+
+test("serve.start passes the process environment to evidence-verified issue close", async () => {
+  const pair = await crypto.subtle.generateKey(
+    {
+      name: "RSASSA-PKCS1-v1_5",
+      modulusLength: 2048,
+      publicExponent: new Uint8Array([1, 0, 1]),
+      hash: "SHA-256",
+    },
+    true,
+    ["sign"],
+  );
+  const keyBytes = new Uint8Array(
+    await crypto.subtle.exportKey("pkcs8", pair.privateKey),
+  );
+  const privateKey = `-----BEGIN PRIVATE KEY-----\n${btoa(String.fromCharCode(...keyBytes))}\n-----END PRIVATE KEY-----`;
+  const mergePolicy = {
+    project: "proj",
+    repositoryId: 42,
+    baseBranch: "main",
+    version: "1",
+    producer: {
+      repositoryId: 42,
+      appId: 15368,
+      workflowId: 99,
+      workflowPath: ".github/workflows/ci.yml",
+      workflowDigest:
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+    },
+    requiredChecks: ["CI Gate"],
+  };
+  const env: Record<string, string> = {
+    FORGE_CLOUD_PROJECT: "proj",
+    GITHUB_REPOSITORY: "acme/forge",
+    GITHUB_REPOSITORY_ID: "42",
+    GITHUB_APP_ID: "11",
+    GITHUB_APP_INSTALLATION_ID: "22",
+    GITHUB_APP_PRIVATE_KEY: privateKey,
+    GITHUB_MERGE_POLICY: JSON.stringify(mergePolicy),
+  };
+  const savedEnv = new Map(
+    Object.keys(env).map((key) => [key, process.env[key]]),
+  );
+  const originalFetch = globalThis.fetch;
+  const stamp = new Date(Date.now() - 60_000).toISOString();
+  globalThis.fetch = (async (...args: Parameters<typeof fetch>) => {
+    const first = args[0];
+    const url =
+      typeof first === "string"
+        ? first
+        : first instanceof URL
+          ? first.href
+          : first.url;
+    if (!url.includes("api.github.com")) return await originalFetch(...args);
+    const path = new URL(url).pathname;
+    const json = (value: unknown, status = 200) =>
+      new Response(JSON.stringify(value), {
+        status,
+        headers: { "content-type": "application/json" },
+      });
+    if (path.endsWith("/access_tokens"))
+      return json(
+        {
+          token: "fixture-token",
+          expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+          permissions: {
+            actions: "read",
+            checks: "read",
+            contents: "read",
+            metadata: "read",
+            pull_requests: "read",
+          },
+          repository_selection: "selected",
+          repositories: [{ id: 42 }],
+        },
+        201,
+      );
+    if (path.endsWith("/pulls/490"))
+      return json({
+        number: 490,
+        node_id: "PR_example",
+        head: { sha: head },
+        base: { repo: { id: 42 }, ref: "main" },
+        state: "closed",
+        merged: true,
+        merged_at: stamp,
+        merge_commit_sha: merge,
+      });
+    if (path.endsWith("/git/ref/heads/main"))
+      return json({
+        ref: "refs/heads/main",
+        object: { type: "commit", sha: merge },
+      });
+    if (path.includes("/compare/"))
+      return json({
+        base_commit: { sha: merge },
+        merge_base_commit: { sha: merge },
+        status: "identical",
+        ahead_by: 0,
+        behind_by: 0,
+      });
+    if (path.endsWith("/contents/.github/workflows/ci.yml"))
+      return json({
+        type: "file",
+        path: ".github/workflows/ci.yml",
+        encoding: "base64",
+        content: "YWJj",
+        size: 3,
+      });
+    const outcome = {
+      head_sha: merge,
+      name: "CI Gate",
+      status: "completed",
+      conclusion: "success",
+      completed_at: stamp,
+    };
+    if (path.endsWith("check-suites/401"))
+      return json({
+        id: 401,
+        head_sha: merge,
+        repository: { id: 42 },
+        app: { id: 15368 },
+      });
+    if (path.endsWith("check-suites/401/check-runs"))
+      return json({
+        total_count: 1,
+        check_runs: [
+          {
+            ...outcome,
+            id: 301,
+            app: { id: 15368 },
+            check_suite: { id: 401 },
+          },
+        ],
+      });
+    if (path.endsWith("/jobs"))
+      return json({
+        total_count: 1,
+        jobs: [
+          {
+            ...outcome,
+            id: 501,
+            run_id: 201,
+            run_attempt: 1,
+            check_run_url:
+              "https://api.github.com/repos/acme/forge/check-runs/301",
+          },
+        ],
+      });
+    const run = {
+      id: 201,
+      run_number: 10,
+      run_attempt: 1,
+      workflow_id: 99,
+      path: ".github/workflows/ci.yml",
+      repository: { id: 42 },
+      head_sha: merge,
+      check_suite_id: 401,
+      status: "completed",
+      conclusion: "success",
+    };
+    if (path.endsWith("/actions/workflows/99/runs"))
+      return json({ total_count: 1, workflow_runs: [run] });
+    if (path.endsWith("/attempts/1")) return json(run);
+    throw new Error(`Unexpected GitHub path ${path}`);
+  }) as typeof fetch;
+  const controller = new AbortController();
+  let started: Promise<ResultEnvelope> | undefined;
+  try {
+    Object.assign(process.env, env);
+    await withTempDir(async (root) => {
+      const dataDir = join(root, "data");
+      await invoke("serve.init", { dataDir });
+      await invoke("serve.register", { dataDir, project: "proj" });
+      const minted = await invoke("serve.device-mint", {
+        dataDir,
+        project: "proj",
+        device: "laptop",
+        session: "s1",
+        ttlMs: 3_600_000,
+      });
+      const token = String(resultOf(minted).token);
+      const port = await freePort();
+      const base = `http://127.0.0.1:${port}`;
+      started = invoke(
+        "serve.start",
+        { dataDir, port },
+        { signal: controller.signal },
+      );
+      let healthy = false;
+      for (let attempt = 0; attempt < 60 && !healthy; attempt += 1) {
+        healthy = await originalFetch(`${base}/healthz`, {
+          signal: AbortSignal.timeout(2_000),
+        })
+          .then((response) => response.status === 200)
+          .catch(() => false);
+        if (!healthy)
+          await new Promise((resolveWait) => setTimeout(resolveWait, 250));
+      }
+      expect(healthy).toBeTrue();
+      const postCommand = async (
+        body: Record<string, unknown>,
+      ): Promise<{ status: number; body: Record<string, unknown> }> => {
+        const response = await originalFetch(`${base}/p/proj/command`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify(body),
+          signal: AbortSignal.timeout(10_000),
+        });
+        return {
+          status: response.status,
+          body: (await response.json()) as Record<string, unknown>,
+        };
+      };
+      const actor = { kind: "agent", id: "agent-1" };
+      const created = await postCommand({
+        requestId: "dispose-create-1",
+        op: "issue.create",
+        input: { title: "Dispose journey" },
+        context: { actor },
+      });
+      expect(created.status).toBe(200);
+      const issueId = (created.body.result as { id: string }).id;
+      const heldContext = {
+        actor,
+        session: { id: "s1" },
+        leaseGeneration: 1,
+      };
+      const claimed = await postCommand({
+        requestId: "dispose-claim-1",
+        op: "issue.claim",
+        input: { id: issueId, ttlSeconds: 600 },
+        context: { actor, session: { id: "s1" } },
+      });
+      expect(claimed.status).toBe(200);
+      const linked = await postCommand({
+        requestId: "dispose-link-1",
+        op: "issue.link",
+        input: {
+          id: issueId,
+          relation: "delivers",
+          url: "https://github.com/acme/forge/pull/490",
+        },
+        context: heldContext,
+      });
+      expect(linked.status).toBe(200);
+      const closed = await postCommand({
+        requestId: "dispose-close-1",
+        op: "issue.close",
+        input: { id: issueId, pr: 490 },
+        context: heldContext,
+      });
+      expect(closed.status).toBe(200);
+      const shown = await postCommand({
+        requestId: "dispose-show-1",
+        op: "issue.show",
+        input: { id: issueId },
+        context: { actor },
+      });
+      expect(shown.status).toBe(200);
+      expect((shown.body.result as { status: string }).status).toBe("closed");
+    });
+  } finally {
+    controller.abort();
+    await started?.catch(() => undefined);
+    globalThis.fetch = originalFetch;
+    for (const [key, value] of savedEnv) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
 }, 30_000);

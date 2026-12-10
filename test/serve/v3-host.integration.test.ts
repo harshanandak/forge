@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, test } from "bun:test";
 import type { SqlDatabase } from "../../src/ports/store.ts";
@@ -20,6 +23,9 @@ const { createServeServer } = (await import(
 const { createServeV3Host } = (await import(
   new URL("../../dist/src/assembly/serve/commands.js", import.meta.url).href
 )) as typeof import("../../src/assembly/serve/commands.ts");
+const { serveStorageFor } = (await import(
+  new URL("../../dist/cloud/src/serve-bridge.js", import.meta.url).href
+)) as typeof import("../../cloud/src/serve-bridge.ts");
 
 interface Harness {
   readonly url: string;
@@ -986,5 +992,100 @@ test("bridge issuance and authorization convert bigint reads and reject unsafe i
     expect(code).toBe("UNAVAILABLE");
   } finally {
     raw.close();
+  }
+}, 30_000);
+
+const fileDatabase = (
+  path: string,
+): { readonly db: SqlDatabase; close(): void } => {
+  const raw = new DatabaseSync(path);
+  const prepare = (sql: string) => {
+    const statement = raw.prepare(sql);
+    (
+      statement as unknown as {
+        setReadBigInts?: (value: boolean) => void;
+      }
+    ).setReadBigInts?.(true);
+    return statement;
+  };
+  const db: SqlDatabase = {
+    exec: (sql) => raw.exec(sql),
+    run: (sql, params = []) => {
+      const statement = prepare(sql);
+      try {
+        const result = statement.run(...params);
+        return {
+          changes: Number(result.changes),
+          lastInsertRowid: result.lastInsertRowid,
+        };
+      } finally {
+        (statement as unknown as { finalize?: () => void }).finalize?.();
+      }
+    },
+    get: (sql, params = []) => {
+      const statement = prepare(sql);
+      try {
+        return statement.get(...params) ?? undefined;
+      } finally {
+        (statement as unknown as { finalize?: () => void }).finalize?.();
+      }
+    },
+    all: (sql, params = []) => {
+      const statement = prepare(sql);
+      try {
+        return statement.all(...params);
+      } finally {
+        (statement as unknown as { finalize?: () => void }).finalize?.();
+      }
+    },
+    transaction: (body) => {
+      raw.exec("BEGIN IMMEDIATE");
+      try {
+        const result = body();
+        raw.exec("COMMIT");
+        return result;
+      } catch (error) {
+        raw.exec("ROLLBACK");
+        throw error;
+      }
+    },
+  };
+  return { db, close: () => raw.close() };
+};
+
+test("serve storage exec writes without toArray, kv survives restart and rolls back with its transaction", async () => {
+  const root = mkdtempSync(join(tmpdir(), "forge-serve-storage-"));
+  const path = join(root, "proj.sqlite");
+  try {
+    const first = fileDatabase(path);
+    const storage = serveStorageFor(first.db);
+    storage.sql.exec("CREATE TABLE probe (v TEXT)");
+    storage.sql.exec("INSERT INTO probe VALUES (?)", "kept");
+    expect(first.db.all("SELECT v FROM probe")).toEqual([{ v: "kept" }]);
+    await storage.put("maintenance", { attempts: 2 });
+    expect(await storage.get("maintenance")).toEqual({ attempts: 2 });
+    expect(() =>
+      first.db.transaction(() => {
+        storage.sql.exec("INSERT INTO probe VALUES ('lost')");
+        void storage.put("maintenance", { attempts: 99 });
+        void storage.put("rolled-back", { attempts: 1 });
+        throw new Error("storage boom");
+      }),
+    ).toThrow("storage boom");
+    expect(
+      first.db.all("SELECT v FROM probe ORDER BY rowid").map((row) => row.v),
+    ).toEqual(["kept"]);
+    expect(await storage.get("maintenance")).toEqual({ attempts: 2 });
+    expect(await storage.get("rolled-back")).toBeUndefined();
+    first.close();
+    const second = fileDatabase(path);
+    const restarted = serveStorageFor(second.db);
+    expect(await restarted.get("maintenance")).toEqual({ attempts: 2 });
+    expect(
+      second.db.all("SELECT v FROM probe ORDER BY rowid").map((row) => row.v),
+    ).toEqual(["kept"]);
+    second.close();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 }, 30_000);

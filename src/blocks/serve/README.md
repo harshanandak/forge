@@ -11,6 +11,10 @@ data directory. Enable the builtin `forge/serve` block, then:
 - `forge serve device revoke --data-dir <dir> --project <id> --id <token-id>`
   revokes one.
 - `forge serve start --data-dir <dir> --port <port>` serves until interrupted.
+- `forge serve backup --data-dir <dir> --out <dir>` snapshots the registry and
+  project databases with a SHA-256 manifest; offline only.
+- `forge serve restore --from <dir> --data-dir <dir>` restores a verified
+  backup into an empty data directory; offline only.
 
 The host mounts the v3 engine: health check, per-project queues, admin
 and device bearer auth, body bounds, graceful shutdown, typed commands,

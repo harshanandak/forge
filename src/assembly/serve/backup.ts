@@ -1,0 +1,399 @@
+import { createHash, randomBytes } from "node:crypto";
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  relative,
+  resolve,
+  sep,
+} from "node:path";
+import {
+  adoptPrivateFile,
+  copyPrivateFile,
+  directoryEntries,
+  ensurePrivateDirectory,
+  makePrivateTempDirectory,
+  pathExists,
+  pathIsDirectory,
+  readFileBytes,
+  removeDurable,
+  renameDurable,
+  writePrivateFile,
+  writePrivateFolder,
+} from "../../adapters/store-sqlite/file-ops.ts";
+import type { SqlDatabase } from "../../ports/store.ts";
+import { fail } from "../../serve/errors.ts";
+import { isServeProjectName } from "../../serve/project-name.ts";
+import { Registry } from "../../serve/registry.ts";
+
+export type OpenServeDatabase = (
+  path: string,
+) => Promise<SqlDatabase & { close(): void }>;
+
+export interface ServeBackupResult {
+  readonly outDir: string;
+  readonly files: readonly string[];
+  readonly projects: readonly string[];
+}
+
+export interface ServeRestoreResult {
+  readonly dataDir: string;
+  readonly files: readonly string[];
+  readonly projects: readonly string[];
+}
+
+interface ManifestEntry {
+  readonly name: string;
+  readonly sha256: string;
+  readonly bytes: number;
+}
+
+const REGISTRY_FILE = "serve-meta.sqlite";
+const LOCK_FILE = "serve.lock";
+const PROJECT_FILE = /^([a-z0-9][a-z0-9._-]{0,63})\.sqlite$/;
+
+const sha256Of = (bytes: Buffer): string =>
+  createHash("sha256").update(bytes).digest("hex");
+
+const insidePath = (parent: string, child: string): boolean => {
+  const offset = relative(parent, child);
+  return (
+    offset === "" ||
+    (!offset.startsWith(".." + sep) && offset !== ".." && !isAbsolute(offset))
+  );
+};
+
+function pidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+const heldDataLocks = new Set<string>();
+
+export function acquireServeDataLock(dataDir: string): { release(): void } {
+  ensurePrivateDirectory(dataDir);
+  const lockPath = join(resolve(dataDir), LOCK_FILE);
+  if (heldDataLocks.has(lockPath))
+    throw fail(
+      "INPUT_CONFLICT",
+      "Serve data directory is in use by a running server",
+    );
+  const token = `${process.pid}:${randomBytes(8).toString("hex")}\n`;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      writePrivateFile(lockPath, Buffer.from(token, "utf8"));
+      heldDataLocks.add(lockPath);
+      return {
+        release: (): void => {
+          heldDataLocks.delete(lockPath);
+          try {
+            if (readFileBytes(lockPath).toString("utf8") === token)
+              removeDurable(lockPath, { force: true });
+          } catch {
+            return;
+          }
+        },
+      };
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    }
+    let holder = Number.NaN;
+    try {
+      holder = Number(
+        readFileBytes(lockPath).toString("utf8").split(":", 1)[0],
+      );
+    } catch {
+      holder = Number.NaN;
+    }
+    if (
+      Number.isSafeInteger(holder) &&
+      holder !== process.pid &&
+      pidAlive(holder)
+    )
+      throw fail(
+        "INPUT_CONFLICT",
+        "Serve data directory is in use by a running server",
+      );
+    const stale = `${lockPath}.stale-${randomBytes(6).toString("hex")}`;
+    try {
+      renameDurable(lockPath, stale);
+      removeDurable(stale, { force: true });
+    } catch {
+      continue;
+    }
+  }
+  throw fail("INPUT_CONFLICT", "Serve data directory is in use");
+}
+
+const closeHandles = async (
+  handles: readonly { close(): void }[],
+): Promise<void> => {
+  for (const handle of [...handles].reverse()) {
+    try {
+      handle.close();
+    } catch {
+      continue;
+    }
+  }
+};
+
+const snapshot = (db: SqlDatabase, staging: string, name: string): void => {
+  db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+  const target = join(staging, name);
+  db.exec(`VACUUM INTO '${target.replaceAll("'", "''")}'`);
+  adoptPrivateFile(target);
+};
+
+function manifestFileProject(name: string): string | undefined {
+  if (name === REGISTRY_FILE) return undefined;
+  const match = PROJECT_FILE.exec(name)?.[1];
+  return match !== undefined && isServeProjectName(match) ? match : undefined;
+}
+
+function parseManifest(raw: unknown): readonly ManifestEntry[] {
+  function invalid(): never {
+    throw fail("INPUT_INVALID", "Backup manifest is invalid");
+  }
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) invalid();
+  const record = raw as Record<string, unknown>;
+  if (record.version !== 1 || !Array.isArray(record.files)) invalid();
+  const files: ManifestEntry[] = [];
+  const names = new Set<string>();
+  for (const entry of record.files as unknown[]) {
+    if (typeof entry !== "object" || entry === null || Array.isArray(entry))
+      invalid();
+    const { name, sha256, bytes } = entry as Record<string, unknown>;
+    if (typeof name !== "string") invalid();
+    if (typeof sha256 !== "string" || !/^[0-9a-f]{64}$/.test(sha256)) invalid();
+    if (typeof bytes !== "number" || !Number.isSafeInteger(bytes) || bytes < 0)
+      invalid();
+    if (
+      basename(name) !== name ||
+      name.includes("/") ||
+      name.includes("\\") ||
+      name.includes("..") ||
+      names.has(name) ||
+      (name !== REGISTRY_FILE && manifestFileProject(name) === undefined)
+    )
+      invalid();
+    names.add(name);
+    files.push({ name, sha256, bytes });
+  }
+  if (files.length === 0 || !names.has(REGISTRY_FILE)) invalid();
+  return files;
+}
+
+export async function backupServeData(input: {
+  readonly dataDir: string;
+  readonly outDir: string;
+  readonly now?: number;
+  readonly openDatabase: OpenServeDatabase;
+}): Promise<ServeBackupResult> {
+  const dataDir = resolve(input.dataDir);
+  const outDir = resolve(input.outDir);
+  if (insidePath(dataDir, outDir) || insidePath(outDir, dataDir))
+    throw fail(
+      "INPUT_INVALID",
+      "Backup output must be outside the data directory",
+    );
+  if (!pathIsDirectory(dataDir))
+    throw fail("INPUT_INVALID", "Serve data directory does not exist");
+  const registryPath = join(dataDir, REGISTRY_FILE);
+  if (!pathExists(registryPath))
+    throw fail("INPUT_INVALID", "Serve data directory is not initialized");
+  const lock = acquireServeDataLock(dataDir);
+  let staging: string | undefined;
+  const handles: { close(): void }[] = [];
+  try {
+    const parent = dirname(outDir);
+    ensurePrivateDirectory(parent);
+    if (pathExists(outDir)) {
+      if (!pathIsDirectory(outDir) || directoryEntries(outDir).length > 0)
+        throw fail(
+          "INPUT_CONFLICT",
+          "Backup output already exists and is not empty",
+        );
+    }
+    staging = makePrivateTempDirectory(join(parent, ".serve-backup-"));
+    const registryHandle = await input.openDatabase(registryPath);
+    handles.push(registryHandle);
+    const registry = new Registry(registryHandle);
+    if (!registry.initialized)
+      throw fail("INPUT_INVALID", "Serve data directory is not initialized");
+    const projects = registry.projects();
+    const projectIds: string[] = [];
+    const projectFiles: string[] = [];
+    for (const project of projects) {
+      if (!isServeProjectName(project.projectId))
+        throw fail("INPUT_INVALID", "Registered project id is invalid");
+      projectIds.push(project.projectId);
+      const name = `${project.projectId}.sqlite`;
+      const source = join(dataDir, name);
+      if (!pathExists(source)) continue;
+      const handle = await input.openDatabase(source);
+      handles.push(handle);
+      snapshot(handle, staging, name);
+      projectFiles.push(name);
+    }
+    snapshot(registryHandle, staging, REGISTRY_FILE);
+    const names = [REGISTRY_FILE, ...projectFiles];
+    const files = names.map((name): ManifestEntry => {
+      const bytes = readFileBytes(join(staging!, name));
+      return { name, sha256: sha256Of(bytes), bytes: bytes.length };
+    });
+    const manifest = {
+      version: 1,
+      createdAt: input.now ?? Date.now(),
+      files,
+    };
+    writePrivateFolder(staging, {
+      "manifest.json": Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`),
+    });
+    if (pathExists(outDir)) removeDurable(outDir);
+    renameDurable(staging, outDir);
+    staging = undefined;
+    return { outDir, files: names, projects: projectIds };
+  } finally {
+    await closeHandles(handles);
+    if (staging !== undefined) {
+      try {
+        removeDurable(staging, { recursive: true, force: true });
+      } catch {
+        staging = undefined;
+      }
+    }
+    lock.release();
+  }
+}
+
+export async function restoreServeData(input: {
+  readonly fromDir: string;
+  readonly dataDir: string;
+  readonly openDatabase: OpenServeDatabase;
+}): Promise<ServeRestoreResult> {
+  const fromDir = resolve(input.fromDir);
+  const dataDir = resolve(input.dataDir);
+  if (insidePath(fromDir, dataDir) || insidePath(dataDir, fromDir))
+    throw fail(
+      "INPUT_INVALID",
+      "Restore destination must be outside the backup directory",
+    );
+  if (!pathIsDirectory(fromDir))
+    throw fail("INPUT_INVALID", "Backup directory does not exist");
+  let files: readonly ManifestEntry[];
+  try {
+    files = parseManifest(
+      JSON.parse(
+        readFileBytes(join(fromDir, "manifest.json")).toString("utf8"),
+      ) as unknown,
+    );
+  } catch (error) {
+    if ((error as { code?: unknown }).code === "INPUT_INVALID") throw error;
+    throw fail("INPUT_INVALID", "Backup manifest is invalid");
+  }
+  if (pathExists(dataDir)) {
+    if (!pathIsDirectory(dataDir))
+      throw fail("INPUT_CONFLICT", "Restore data directory must be empty");
+    if (directoryEntries(dataDir).length > 0)
+      throw fail("INPUT_CONFLICT", "Restore data directory must be empty");
+  }
+  ensurePrivateDirectory(dataDir);
+  const lock = acquireServeDataLock(dataDir);
+  let staging: string | undefined;
+  const moved: string[] = [];
+  const handles: { close(): void }[] = [];
+  try {
+    staging = makePrivateTempDirectory(join(dataDir, ".serve-restore-"));
+    for (const entry of files) {
+      try {
+        copyPrivateFile(join(fromDir, entry.name), join(staging, entry.name));
+      } catch {
+        throw fail("INPUT_INVALID", `Backup file is missing: ${entry.name}`);
+      }
+      const bytes = readFileBytes(join(staging, entry.name));
+      if (bytes.length !== entry.bytes || sha256Of(bytes) !== entry.sha256)
+        throw fail(
+          "INPUT_INVALID",
+          `Backup file failed verification: ${entry.name}`,
+        );
+    }
+    for (const entry of files) {
+      const handle = await input.openDatabase(join(staging, entry.name));
+      handles.push(handle);
+      const rows = handle.all("PRAGMA integrity_check");
+      if (rows.length !== 1 || String(rows[0]?.integrity_check) !== "ok")
+        throw fail(
+          "INPUT_INVALID",
+          `Backup database is corrupt: ${entry.name}`,
+        );
+      handle.close();
+      handles.pop();
+    }
+    const registryHandle = await input.openDatabase(
+      join(staging, REGISTRY_FILE),
+    );
+    handles.push(registryHandle);
+    const registry = new Registry(registryHandle);
+    if (!registry.initialized)
+      throw fail("INPUT_INVALID", "Backup registry is not initialized");
+    const projects = registry.projects();
+    const projectIds: string[] = [];
+    for (const project of projects) {
+      if (!isServeProjectName(project.projectId))
+        throw fail("INPUT_INVALID", "Registered project id is invalid");
+      projectIds.push(project.projectId);
+    }
+    for (const entry of files) {
+      const project = manifestFileProject(entry.name);
+      if (project !== undefined && !projectIds.includes(project))
+        throw fail(
+          "INPUT_INVALID",
+          "Backup contains an unregistered project database",
+        );
+    }
+    for (const project of projects) {
+      registryHandle.run(
+        "UPDATE serve_projects SET path=? WHERE project_id=?",
+        [join(dataDir, `${project.projectId}.sqlite`), project.projectId],
+      );
+    }
+    registryHandle.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    registryHandle.close();
+    handles.pop();
+    for (const entry of files) {
+      renameDurable(join(staging, entry.name), join(dataDir, entry.name));
+      moved.push(entry.name);
+    }
+    removeDurable(staging, { recursive: true, force: true });
+    staging = undefined;
+    return {
+      dataDir,
+      files: files.map((entry) => entry.name),
+      projects: projectIds,
+    };
+  } catch (error) {
+    await closeHandles(handles);
+    for (const name of moved) {
+      try {
+        removeDurable(join(dataDir, name), { force: true });
+      } catch {
+        continue;
+      }
+    }
+    throw error;
+  } finally {
+    if (staging !== undefined) {
+      try {
+        removeDurable(staging, { recursive: true, force: true });
+      } catch {
+        staging = undefined;
+      }
+    }
+    lock.release();
+  }
+}

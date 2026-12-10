@@ -167,32 +167,76 @@ function savepointTransactions(db: SqlDatabase): SqlDatabase {
   return wrapped;
 }
 
+const KV_TABLE = "forge_serve_kv";
+const ROW_STATEMENT = /^\W*(SELECT|PRAGMA|WITH|VALUES|EXPLAIN)\b/i;
+const RETURNING = /\bRETURNING\b/i;
+const MULTI_STATEMENT = /;\s*\S/;
+
+function storageBinding(
+  binding: string | number | null | ArrayBuffer,
+): SqlValue {
+  return binding instanceof ArrayBuffer ? new Uint8Array(binding) : binding;
+}
+
+function eagerExec(
+  db: SqlDatabase,
+  sql: string,
+  bindings: readonly (string | number | null | ArrayBuffer)[],
+): Record<string, unknown>[] {
+  const params = bindings.map(storageBinding);
+  const single = !MULTI_STATEMENT.test(sql.trim().replace(/;$/, ""));
+  let rows: readonly Record<string, SqlValue>[];
+  if (single && (ROW_STATEMENT.test(sql) || RETURNING.test(sql))) {
+    rows = db.all(sql, params);
+  } else if (params.length > 0) {
+    db.run(sql, params);
+    rows = [];
+  } else {
+    db.exec(sql);
+    rows = [];
+  }
+  return rows.map((row) => ({ ...row }));
+}
+
+export function serveStorageFor(db: SqlDatabase): DurableStorage {
+  return stateFor(db).storage;
+}
+
 function stateFor(db: SqlDatabase): HostState {
   const found = states.get(db);
   if (found !== undefined) return found;
   const wrapped = savepointTransactions(db);
-  const kv = new Map<string, unknown>();
+  wrapped.exec(
+    `CREATE TABLE IF NOT EXISTS ${KV_TABLE} (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
+  );
   const storage: DurableStorage = {
     sql: {
-      exec: (sql, ...bindings) => ({
-        toArray: () =>
-          [...wrapped.all(sql, bindings as SqlValue[])] as Record<
-            string,
-            unknown
-          >[],
-      }),
+      exec: (sql, ...bindings) => {
+        const rows = eagerExec(wrapped, sql, bindings);
+        return { toArray: () => rows.map((row) => ({ ...row })) };
+      },
     },
     transactionSync: (body) => wrapped.transaction(body),
     get(key) {
-      return Promise.resolve(kv.get(key));
+      const row = wrapped.get(`SELECT value FROM ${KV_TABLE} WHERE key=?`, [
+        key,
+      ]);
+      if (row === undefined) return Promise.resolve(undefined);
+      return Promise.resolve(JSON.parse(String(row.value)) as unknown);
     },
     put(key, value) {
-      kv.set(key, value);
+      if (value === undefined)
+        wrapped.run(`DELETE FROM ${KV_TABLE} WHERE key=?`, [key]);
+      else
+        wrapped.run(
+          `INSERT OR REPLACE INTO ${KV_TABLE} (key, value) VALUES (?, ?)`,
+          [key, JSON.stringify(value)],
+        );
       return Promise.resolve();
     },
     delete(key) {
-      kv.delete(key);
-      return Promise.resolve();
+      const result = wrapped.run(`DELETE FROM ${KV_TABLE} WHERE key=?`, [key]);
+      return Promise.resolve(result.changes > 0);
     },
     sync() {
       return Promise.resolve();

@@ -31,4 +31,20 @@ export interface V3Host {
   readonly close: () => Promise<void>;
 }
 
+export interface ServeStorage {
+  readonly sql: {
+    exec(
+      statement: string,
+      ...bindings: (string | number | null | ArrayBuffer)[]
+    ): { toArray(): Record<string, unknown>[] };
+  };
+  transactionSync<T>(body: () => T): T;
+  sync?(): Promise<void>;
+  get(key: string): Promise<unknown>;
+  put(key: string, value: unknown): Promise<void>;
+  delete(key: string): Promise<unknown>;
+}
+
 export declare function createV3Host(options?: V3HostOptions): V3Host;
+
+export declare function serveStorageFor(db: SqlDatabase): ServeStorage;
