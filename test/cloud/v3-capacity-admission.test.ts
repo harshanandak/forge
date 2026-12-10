@@ -3254,7 +3254,7 @@ test(
     const records = keys.map((key) => ({
       key,
       revision: 1,
-      value: { pad: "x".repeat(21_823) },
+      value: { pad: "x".repeat(21_824) },
     }));
     const artifact = portableArtifact(
       [0, 4, 8].map((first) => {
