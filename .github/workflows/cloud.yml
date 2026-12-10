@@ -402,7 +402,7 @@ jobs:
           done
           bun conformance/command-cost.ts report
           v3_seal_key="$(head -c 32 /dev/urandom | base64 | tr "+/" "-_" | tr -d "=")"
-          for size in 50 200; do
+          for size in 1000 8000; do
             (
               export config=wrangler.large.jsonc FORGE_CLOUD_PROJECT="ci-v3-cost-$size" FORGE_CLOUD_ID_PREFIX=work
               vars="--var V3_SEAL_KEY:$v3_seal_key --var FORGE_V3_PROJECTS:ci-v3-cost-$size"

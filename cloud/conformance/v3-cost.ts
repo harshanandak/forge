@@ -23,13 +23,14 @@ const directory = process.env.RUNNER_TEMP!;
 const output = (size: number) => join(directory, `v3-cost-${size}.json`);
 const v3Base = process.env.CLOUD_BASE!;
 const v3Project = process.env.FORGE_CLOUD_PROJECT!;
-const v3Sizes = [50, 200];
+const v3Sizes = [1000, 8000];
 const v3Core = [
   "issue.create",
   "issue.update",
   "issue.claim",
   "issue.claim.replay",
-  "checkpoint",
+  "checkpoint.bucket-doubling",
+  "checkpoint.ordinary",
 ];
 
 if (process.argv[2] === "report") {
@@ -144,9 +145,12 @@ if (process.argv[2] === "report") {
     return record(operation, response, reply, wallMs);
   }
 
-  const provisioned = await call("test-v3", {});
-  assert.equal(provisioned.response.status, 200);
-  assert.equal(provisioned.reply.ok, true);
+  const seeded = await call("test-v3/seed", { size });
+  assert.equal(seeded.response.status, 200);
+  assert.equal(seeded.reply.ok, true);
+  console.log(
+    `V3_COST_SEED ${JSON.stringify({ size, ...(seeded.reply.value as object) })}`,
+  );
   const issued = await call("devices", {
     device,
     session: "v3-cost-session",
@@ -157,24 +161,12 @@ if (process.argv[2] === "report") {
   const token = (issued.reply.value as { token: string }).token;
   assert.equal(typeof token, "string");
   const bearer = { authorization: `Bearer ${token}` };
-  const created: string[] = [];
-  for (let index = 0; index < size; index++) {
-    const seeded = await call(
-      "command",
-      {
-        requestId: `seed-${index + 1}`,
-        op: "issue.create",
-        input: { title: `v3 cost seed ${index + 1}` },
-        context: { actor },
-      },
-      bearer,
-    );
-    assert.equal(seeded.response.status, 200);
-    assert.equal(seeded.reply.ok, true);
-    created.push((seeded.reply.result as { id: string }).id);
-  }
-  assert.equal(created.length, size);
+  const created = Array.from(
+    { length: size },
+    (_value, index) => `work-${index + 1}`,
+  );
 
+  await measure("checkpoint.bucket-doubling", "test-v3/checkpoint", {});
   const made = (await measure(
     "issue.create",
     "command",
@@ -295,7 +287,7 @@ if (process.argv[2] === "report") {
     },
     owner,
   );
-  await measure("checkpoint", "test-v3/checkpoint", {});
+  await measure("checkpoint.ordinary", "test-v3/checkpoint", {});
   console.log(
     `PASS v3 cost: ${size} source issues, ${results.length} measured operations`,
   );
