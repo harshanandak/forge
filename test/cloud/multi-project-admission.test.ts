@@ -1,5 +1,11 @@
+import { timingSafeEqual } from "node:crypto";
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { createWorker } from "../../cloud/src/worker.ts";
+
+if (!("timingSafeEqual" in crypto.subtle))
+  Object.defineProperty(crypto.subtle, "timingSafeEqual", {
+    value: timingSafeEqual,
+  });
 
 setDefaultTimeout(5_000);
 

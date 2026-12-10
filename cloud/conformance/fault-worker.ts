@@ -49,7 +49,7 @@ function envForObject(env: unknown, id: unknown): unknown {
   if (objectId === undefined) return { ...vars, FORGE_V3_PROJECTS: "" };
   const projects = vars.PROJECTS as
     { idFromName?(name: string): unknown } | undefined;
-  let selected = false;
+  let selected: boolean;
   try {
     selected = parsed.names.some(
       (name) => projects?.idFromName?.(name)?.toString() === objectId,
@@ -311,7 +311,8 @@ export class Project extends Shipped {
 
   constructor(ctx: DurableState, env?: unknown) {
     const boot = { sql: 0, kv: 0, reads: 0, kvGets: 0, r2Gets: 0, r2Puts: 0 };
-    env = envForObject(countedPortableEnv(env, boot), ctx.id);
+    env = countedPortableEnv(env, boot);
+    const derived = envForObject(env, ctx.id);
     const inject = (kv = false, statement = "") => {
       const fault = current.getStore();
       if (
@@ -406,8 +407,8 @@ export class Project extends Shipped {
       },
     };
     const browser = { upstream: clerk(env), redemption };
-    super(state, env, browser);
-    this.#cold = () => new Deployed(state, env);
+    super(state, derived, browser);
+    this.#cold = () => new Deployed(state, derived);
     this.#wrapped = state;
     this.#outerEnv = env;
     this.#browser = browser;
