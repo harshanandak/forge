@@ -22,7 +22,9 @@ interface V3Reply {
   error?: { code?: string };
 }
 const directory = process.env.RUNNER_TEMP!;
-const output = (size: number) => join(directory, `v3-cost-${size}.json`);
+const v3Phases = ["sql", "r2"] as const;
+const output = (size: number, phase: string) =>
+  join(directory, `v3-cost-${size}-${phase}.json`);
 const v3Base = process.env.CLOUD_BASE!;
 const v3Project = process.env.FORGE_CLOUD_PROJECT!;
 const v3Sizes = [1000, 8000];
@@ -36,8 +38,13 @@ const v3Core = [
 ];
 
 if (process.argv[2] === "report") {
-  const results = v3Sizes.flatMap(
-    (size) => JSON.parse(readFileSync(output(size), "utf8")) as V3Measurement[],
+  const results = v3Sizes.flatMap((size) =>
+    v3Phases.flatMap(
+      (phase) =>
+        JSON.parse(
+          readFileSync(output(size, phase), "utf8"),
+        ) as V3Measurement[],
+    ),
   );
   const names = [...new Set(results.map((r) => r.operation))];
   for (const operation of v3Core)
@@ -47,14 +54,11 @@ if (process.argv[2] === "report") {
     "restore.r2",
     "promote.r2",
     "resume.r2",
+    "checkpoint.r2",
     "read.r2",
   ];
   for (const operation of v3R2)
     assert.ok(names.includes(operation), `${operation} was not measured`);
-  assert.ok(
-    results.some((r) => r.operation === "checkpoint.r2"),
-    "checkpoint.r2 was not measured",
-  );
   for (const row of results.filter((r) => r.operation === "export.r2"))
     assert.equal(
       row.r2Puts,
@@ -67,35 +71,29 @@ if (process.argv[2] === "report") {
       0,
       `restore.r2 put ${row.r2Puts} at size ${row.size}`,
     );
-  const fits = names
-    .filter(
-      (operation) =>
-        results.filter((r) => r.operation === operation).length ===
-        v3Sizes.length,
-    )
-    .map((operation) => {
-      const points = results
-        .filter((r) => r.operation === operation)
-        .sort((a, b) => a.size - b.size);
-      assert.equal(points.length, v3Sizes.length);
-      const [a, b] = points as [V3Measurement, V3Measurement];
-      const fit = (pick: (row: V3Measurement) => number) => {
-        const perRecord = (pick(b) - pick(a)) / (b.size - a.size);
-        return {
-          fixed: pick(a) - perRecord * a.size,
-          perRecord,
-          points: points.length,
-        };
-      };
+  const fits = names.map((operation) => {
+    const points = results
+      .filter((r) => r.operation === operation)
+      .sort((a, b) => a.size - b.size);
+    assert.equal(points.length, v3Sizes.length);
+    const [a, b] = points as [V3Measurement, V3Measurement];
+    const fit = (pick: (row: V3Measurement) => number) => {
+      const perRecord = (pick(b) - pick(a)) / (b.size - a.size);
       return {
-        operation,
-        writes: fit((row) => row.sqlWrites + row.kvWrites),
-        reads: fit((row) => row.reads),
-        r2Gets: fit((row) => row.r2Gets),
-        r2Puts: fit((row) => row.r2Puts),
-        wallMs: fit((row) => row.wallMs),
+        fixed: pick(a) - perRecord * a.size,
+        perRecord,
+        points: points.length,
       };
-    });
+    };
+    return {
+      operation,
+      writes: fit((row) => row.sqlWrites + row.kvWrites),
+      reads: fit((row) => row.reads),
+      r2Gets: fit((row) => row.r2Gets),
+      r2Puts: fit((row) => row.r2Puts),
+      wallMs: fit((row) => row.wallMs),
+    };
+  });
   console.log(`V3_COST_FIT ${JSON.stringify(fits)}`);
   writeFileSync(
     join(directory, "v3-cost.json"),
@@ -104,6 +102,8 @@ if (process.argv[2] === "report") {
 } else {
   const size = Number(process.argv[2]);
   assert.ok(v3Sizes.includes(size));
+  const phase = process.argv[3] as (typeof v3Phases)[number];
+  assert.ok(v3Phases.includes(phase), "phase must be sql or r2");
   assert.match(v3Base, /^http:\/\/127\.0\.0\.1:\d+$/);
   const actor = { kind: "agent", id: "v3-cost" };
   const device = "v3-cost-device";
@@ -174,7 +174,7 @@ if (process.argv[2] === "report") {
       assert.ok(Number.isSafeInteger(value) && value >= 0);
     results.push(row);
     console.log(`V3_COST ${JSON.stringify(row)}`);
-    writeFileSync(output(size), JSON.stringify(results, null, 2));
+    writeFileSync(output(size, phase), JSON.stringify(results, null, 2));
     return reply.result ?? reply.value;
   }
   async function measure(
@@ -284,368 +284,383 @@ if (process.argv[2] === "report") {
     assert.equal(callback.status, 200, callback.text.slice(0, 200));
   }
 
-  const seeded = await call("test-v3/seed", { size });
-  assert.equal(seeded.response.status, 200);
-  assert.equal(seeded.reply.ok, true);
-  console.log(
-    `V3_COST_SEED ${JSON.stringify({ size, ...(seeded.reply.value as object) })}`,
-  );
-  const issued = await call("devices", {
-    device,
-    session: "v3-cost-session",
-    ttlMs: 3_600_000,
-  });
-  assert.equal(issued.response.status, 200);
-  assert.equal(issued.reply.ok, true);
-  const token = (issued.reply.value as { token: string }).token;
-  assert.equal(typeof token, "string");
-  const bearer = { authorization: `Bearer ${token}` };
   const created = Array.from(
     { length: size },
     (_value, index) => `work-${index + 1}`,
   );
+  if (phase === "sql") {
+    const seeded = await call("test-v3/seed", { size });
+    assert.equal(seeded.response.status, 200);
+    assert.equal(seeded.reply.ok, true);
+    console.log(
+      `V3_COST_SEED ${JSON.stringify({ size, ...(seeded.reply.value as object) })}`,
+    );
+    const issued = await call("devices", {
+      device,
+      session: "v3-cost-session",
+      ttlMs: 3_600_000,
+    });
+    assert.equal(issued.response.status, 200);
+    assert.equal(issued.reply.ok, true);
+    const token = (issued.reply.value as { token: string }).token;
+    assert.equal(typeof token, "string");
+    const bearer = { authorization: `Bearer ${token}` };
 
-  await measure("checkpoint.bucket-doubling", "test-v3/checkpoint", {});
-  const made = (await measure(
-    "issue.create",
-    "command",
-    {
-      requestId: `cost-${++sequence}`,
-      op: "issue.create",
-      input: { title: "Measured create" },
-      context: { actor },
-    },
-    bearer,
-  )) as { id: string };
-  assert.equal(typeof made.id, "string");
-  const setup = await call(
-    "command",
-    {
-      requestId: `cost-${++sequence}`,
-      op: "issue.claim",
-      input: { id: created[0], ttlSeconds: 600 },
-      context: { actor, session: { id: "v3-cost-session" } },
-    },
-    bearer,
-  );
-  assert.equal(setup.response.status, 200);
-  assert.equal(setup.reply.ok, true);
-  const held = setup.reply.result as { generation: number };
-  const revised = (await measure(
-    "issue.update",
-    "command",
-    {
-      requestId: `cost-${++sequence}`,
-      op: "issue.update",
-      input: { id: created[0], expectRevision: 1, title: "Measured update" },
-      context: {
-        actor,
-        session: { id: "v3-cost-session" },
-        leaseGeneration: held.generation,
+    await measure("checkpoint.bucket-doubling", "test-v3/checkpoint", {});
+    const made = (await measure(
+      "issue.create",
+      "command",
+      {
+        requestId: `cost-${++sequence}`,
+        op: "issue.create",
+        input: { title: "Measured create" },
+        context: { actor },
       },
-    },
-    bearer,
-  )) as { revision: number };
-  assert.equal(revised.revision, 2);
-  const granted = (await measure(
-    "issue.claim",
-    "command",
-    {
-      requestId: `cost-${++sequence}`,
-      op: "issue.claim",
-      input: { id: created[1], ttlSeconds: 600 },
-      context: { actor, session: { id: "v3-cost-session" } },
-    },
-    bearer,
-  )) as { generation: number };
-  assert.equal(granted.generation, 1);
-  const replayed = await call(
-    "command",
-    {
-      requestId: `cost-${sequence}`,
-      op: "issue.claim",
-      input: { id: created[1], ttlSeconds: 600 },
-      context: { actor, session: { id: "v3-cost-session" } },
-    },
-    bearer,
-  );
-  assert.equal(replayed.response.status, 200);
-  assert.equal(replayed.reply.ok, true);
-  assert.deepEqual(replayed.reply.result, granted);
-  record(
-    "issue.claim.replay",
-    replayed.response,
-    replayed.reply,
-    replayed.wallMs,
-  );
-
-  const owner = {
-    "X-Forge-Owner": device,
-    "X-Forge-Owner-Expires": String(Date.now() + 3_600_000),
-  };
-  const holder = { actor, session: { id: "v3-cost-raw" } };
-  const subject = `v3-cost-raw-${size}`;
-  const rawClaim = await call(
-    "test-v3/claim",
-    {
-      subject,
-      holder,
-      ttlMs: 600_000,
-      requestId: `cost-${++sequence}`,
-    },
-    owner,
-  );
-  const lease = record(
-    "claim",
-    rawClaim.response,
-    rawClaim.reply,
-    rawClaim.wallMs,
-  ) as { generation: number };
-  assert.ok(Number.isSafeInteger(lease.generation));
-  const renewed = (await measure(
-    "renew",
-    "test-v3/renew",
-    {
-      subject,
-      holder,
-      generation: lease.generation,
-      ttlMs: 1_500_000,
-      requestId: `cost-${++sequence}`,
-    },
-    owner,
-  )) as { generation: number };
-  assert.ok(Number.isSafeInteger(renewed.generation));
-  await measure(
-    "release",
-    "test-v3/release",
-    {
-      subject,
-      holder,
-      generation: renewed.generation,
-      requestId: `cost-${sequence + 1}`,
-    },
-    owner,
-  );
-  await measure("checkpoint.ordinary", "test-v3/checkpoint", {});
-  const exportReply = await postEmpty(v3Project, "export");
-  const exported = record(
-    "export.r2",
-    exportReply.response,
-    exportReply.reply,
-    exportReply.wallMs,
-  ) as {
-    pin: string;
-    r2Key?: string;
-    manifest: { pages: readonly unknown[] };
-  };
-  assert.equal(typeof exported.pin, "string");
-  assert.equal(typeof exported.r2Key, "string");
-  assert.ok(
-    exported.manifest.pages.length > 10,
-    `cost backup pages ${exported.manifest.pages.length}`,
-  );
-  assert.equal(exportReply.response.headers.get("x-cloud-r2-puts"), "1");
-  assert.equal(exportReply.response.headers.get("x-cloud-r2-gets"), "2");
-  assert.ok(
-    Number(exportReply.response.headers.get("x-cloud-sql-writes")) < 10,
-  );
-
-  const target = `v3-cost-restore-${size}`;
-  const reference = {
-    format: "forge-cloud-portable-r2/1",
-    pin: exported.pin,
-    r2Key: exported.r2Key,
-  };
-  const restored = (await measure(
-    "restore.r2",
-    "restore",
-    reference,
-    {},
-    target,
-  )) as {
-    verified: boolean;
-  };
-  assert.equal(restored.verified, true);
-  const restoreRow = results.at(-1)!;
-  assert.equal(restoreRow.r2Puts, 0);
-  assert.equal(restoreRow.r2Gets, 1);
-  assert.ok(
-    restoreRow.sqlWrites + restoreRow.kvWrites < 10,
-    `restore wrote ${restoreRow.sqlWrites}+${restoreRow.kvWrites}`,
-  );
-  const duplicate = (await measure(
-    "restore.r2.retry",
-    "restore",
-    reference,
-    {},
-    target,
-  )) as { verified: boolean };
-  assert.equal(duplicate.verified, true);
-  assert.equal(results.at(-1)!.sqlWrites + results.at(-1)!.kvWrites, 0);
-  assert.equal(results.at(-1)!.r2Gets, 2);
-
-  const missing = await fetch(`${v3Base}/p/${target}/status`, {
-    headers: {
-      "x-conformance-project": target,
-      "x-conformance-v3": "1",
-      "x-cloud-fault": "portable-missing",
-    },
-    signal: AbortSignal.timeout(20_000),
-  });
-  assert.equal(missing.status, 503);
-  assert.equal(
-    ((await missing.json()) as { error?: { code?: string } }).error?.code,
-    "PORTABLE_OBJECT_UNAVAILABLE",
-  );
-
-  const tamperedTarget = `${target}-tampered`;
-  const tampered = await call(
-    "restore",
-    reference,
-    { "x-cloud-fault": "portable-tamper" },
-    tamperedTarget,
-  );
-  assert.equal(tampered.response.status, 400);
-  assert.equal(tampered.reply.error?.code, "RESTORE_INVALID_ROW");
-  assert.equal(tampered.response.headers.get("x-cloud-sql-writes"), "0");
-
-  const missingRestore = await call(
-    "restore",
-    reference,
-    { "x-cloud-fault": "portable-missing" },
-    `${target}-missing`,
-  );
-  assert.equal(missingRestore.response.status, 503);
-  assert.equal(missingRestore.reply.error?.code, "PORTABLE_OBJECT_UNAVAILABLE");
-  assert.equal(missingRestore.response.headers.get("x-cloud-sql-writes"), "0");
-
-  const tamperedRead = await fetch(`${v3Base}/p/${target}/status`, {
-    headers: {
-      "x-conformance-project": target,
-      "x-conformance-v3": "1",
-      "x-cloud-fault": "portable-tamper",
-    },
-    signal: AbortSignal.timeout(20_000),
-  });
-  assert.equal(tamperedRead.status, 503);
-  assert.equal(
-    ((await tamperedRead.json()) as { error?: { code?: string } }).error?.code,
-    "PORTABLE_OBJECT_UNAVAILABLE",
-  );
-
-  const issuedTarget = await call(
-    "devices",
-    { device, session: "v3-cost-restored", ttlMs: 3_600_000 },
-    {},
-    target,
-  );
-  assert.equal(issuedTarget.response.status, 200);
-  const targetToken = (issuedTarget.reply.value as { token: string }).token;
-  const targetBearer = { authorization: `Bearer ${targetToken}` };
-  const approvalReply = await call("promotion", {}, targetBearer, target);
-  assert.equal(approvalReply.response.status, 200);
-  const approval = approvalReply.reply.value as {
-    approval: string;
-    url: string;
-  };
-  await approveOwner(approval, target);
-  const promoted = (await measure(
-    "promote.r2",
-    "promote",
-    { approval: approval.approval },
-    targetBearer,
-    target,
-  )) as { state: string };
-  assert.equal(promoted.state, "promoted");
-  const promoteRow = results.at(-1)!;
-  assert.ok(
-    promoteRow.sqlWrites + promoteRow.kvWrites < 10,
-    `promotion wrote ${promoteRow.sqlWrites}+${promoteRow.kvWrites}`,
-  );
-  const resumeApprovalReply = await call("promotion", {}, targetBearer, target);
-  assert.equal(resumeApprovalReply.response.status, 200);
-  const resumeApproval = resumeApprovalReply.reply.value as {
-    approval: string;
-    url: string;
-  };
-  await approveOwner(resumeApproval, target);
-  const resumed = (await measure(
-    "resume.r2",
-    "resume",
-    { approval: resumeApproval.approval },
-    targetBearer,
-    target,
-  )) as { state: string };
-  assert.equal(resumed.state, "resumed");
-  const targetClaim = (await measure(
-    "claim.r2",
-    "command",
-    {
-      requestId: `cost-${++sequence}`,
-      op: "issue.claim",
-      input: { id: created[2], ttlSeconds: 600 },
-      context: { actor, session: { id: "v3-cost-restored" } },
-    },
-    targetBearer,
-    target,
-  )) as { generation: number };
-  assert.ok(Number.isSafeInteger(targetClaim.generation));
-  const changed = (await measure(
-    "update.r2",
-    "command",
-    {
-      requestId: `cost-${++sequence}`,
-      op: "issue.update",
-      input: { id: created[2], expectRevision: 1, title: "Changed title" },
-      context: {
-        actor,
-        session: { id: "v3-cost-restored" },
-        leaseGeneration: targetClaim.generation,
+      bearer,
+    )) as { id: string };
+    assert.equal(typeof made.id, "string");
+    const setup = await call(
+      "command",
+      {
+        requestId: `cost-${++sequence}`,
+        op: "issue.claim",
+        input: { id: created[0], ttlSeconds: 600 },
+        context: { actor, session: { id: "v3-cost-session" } },
       },
-    },
-    targetBearer,
-    target,
-  )) as { revision: number };
-  assert.equal(changed.revision, 2);
-  const reverted = (await measure(
-    "update.r2.revert",
-    "command",
-    {
-      requestId: `cost-${++sequence}`,
-      op: "issue.update",
-      input: {
-        id: created[2],
-        expectRevision: 2,
-        title: "v3 cost seed 3",
+      bearer,
+    );
+    assert.equal(setup.response.status, 200);
+    assert.equal(setup.reply.ok, true);
+    const held = setup.reply.result as { generation: number };
+    const revised = (await measure(
+      "issue.update",
+      "command",
+      {
+        requestId: `cost-${++sequence}`,
+        op: "issue.update",
+        input: { id: created[0], expectRevision: 1, title: "Measured update" },
+        context: {
+          actor,
+          session: { id: "v3-cost-session" },
+          leaseGeneration: held.generation,
+        },
       },
-      context: {
-        actor,
-        session: { id: "v3-cost-restored" },
-        leaseGeneration: targetClaim.generation,
+      bearer,
+    )) as { revision: number };
+    assert.equal(revised.revision, 2);
+    const granted = (await measure(
+      "issue.claim",
+      "command",
+      {
+        requestId: `cost-${++sequence}`,
+        op: "issue.claim",
+        input: { id: created[1], ttlSeconds: 600 },
+        context: { actor, session: { id: "v3-cost-session" } },
       },
-    },
-    targetBearer,
-    target,
-  )) as { revision: number };
-  assert.equal(reverted.revision, 3);
-  if (size === 1000)
+      bearer,
+    )) as { generation: number };
+    assert.equal(granted.generation, 1);
+    const replayed = await call(
+      "command",
+      {
+        requestId: `cost-${sequence}`,
+        op: "issue.claim",
+        input: { id: created[1], ttlSeconds: 600 },
+        context: { actor, session: { id: "v3-cost-session" } },
+      },
+      bearer,
+    );
+    assert.equal(replayed.response.status, 200);
+    assert.equal(replayed.reply.ok, true);
+    assert.deepEqual(replayed.reply.result, granted);
+    record(
+      "issue.claim.replay",
+      replayed.response,
+      replayed.reply,
+      replayed.wallMs,
+    );
+
+    const owner = {
+      "X-Forge-Owner": device,
+      "X-Forge-Owner-Expires": String(Date.now() + 3_600_000),
+    };
+    const holder = { actor, session: { id: "v3-cost-raw" } };
+    const subject = `v3-cost-raw-${size}`;
+    const rawClaim = await call(
+      "test-v3/claim",
+      {
+        subject,
+        holder,
+        ttlMs: 600_000,
+        requestId: `cost-${++sequence}`,
+      },
+      owner,
+    );
+    const lease = record(
+      "claim",
+      rawClaim.response,
+      rawClaim.reply,
+      rawClaim.wallMs,
+    ) as { generation: number };
+    assert.ok(Number.isSafeInteger(lease.generation));
+    const renewed = (await measure(
+      "renew",
+      "test-v3/renew",
+      {
+        subject,
+        holder,
+        generation: lease.generation,
+        ttlMs: 1_500_000,
+        requestId: `cost-${++sequence}`,
+      },
+      owner,
+    )) as { generation: number };
+    assert.ok(Number.isSafeInteger(renewed.generation));
+    await measure(
+      "release",
+      "test-v3/release",
+      {
+        subject,
+        holder,
+        generation: renewed.generation,
+        requestId: `cost-${sequence + 1}`,
+      },
+      owner,
+    );
+    await measure("checkpoint.ordinary", "test-v3/checkpoint", {});
+  }
+  if (phase === "r2") {
+    const exportReply = await postEmpty(v3Project, "export");
+    const exported = record(
+      "export.r2",
+      exportReply.response,
+      exportReply.reply,
+      exportReply.wallMs,
+    ) as {
+      pin: string;
+      r2Key?: string;
+      manifest: { pages: readonly unknown[] };
+    };
+    assert.equal(typeof exported.pin, "string");
+    assert.equal(typeof exported.r2Key, "string");
+    assert.ok(
+      exported.manifest.pages.length > 10,
+      `cost backup pages ${exported.manifest.pages.length}`,
+    );
+    assert.equal(exportReply.response.headers.get("x-cloud-r2-puts"), "1");
+    assert.equal(exportReply.response.headers.get("x-cloud-r2-gets"), "2");
+    assert.ok(
+      Number(exportReply.response.headers.get("x-cloud-sql-writes")) < 10,
+    );
+
+    const target = `v3-cost-restore-${size}`;
+    const reference = {
+      format: "forge-cloud-portable-r2/1",
+      pin: exported.pin,
+      r2Key: exported.r2Key,
+    };
+    const restored = (await measure(
+      "restore.r2",
+      "restore",
+      reference,
+      {},
+      target,
+    )) as {
+      verified: boolean;
+    };
+    assert.equal(restored.verified, true);
+    const restoreRow = results.at(-1)!;
+    assert.equal(restoreRow.r2Puts, 0);
+    assert.equal(restoreRow.r2Gets, 1);
+    assert.ok(
+      restoreRow.sqlWrites + restoreRow.kvWrites < 10,
+      `restore wrote ${restoreRow.sqlWrites}+${restoreRow.kvWrites}`,
+    );
+    const duplicate = (await measure(
+      "restore.r2.retry",
+      "restore",
+      reference,
+      {},
+      target,
+    )) as { verified: boolean };
+    assert.equal(duplicate.verified, true);
+    assert.equal(results.at(-1)!.sqlWrites + results.at(-1)!.kvWrites, 0);
+    assert.equal(results.at(-1)!.r2Gets, 2);
+
+    const missing = await fetch(`${v3Base}/p/${target}/status`, {
+      headers: {
+        "x-conformance-project": target,
+        "x-conformance-v3": "1",
+        "x-cloud-fault": "portable-missing",
+      },
+      signal: AbortSignal.timeout(20_000),
+    });
+    assert.equal(missing.status, 503);
+    assert.equal(
+      ((await missing.json()) as { error?: { code?: string } }).error?.code,
+      "PORTABLE_OBJECT_UNAVAILABLE",
+    );
+
+    const tamperedTarget = `${target}-tampered`;
+    const tampered = await call(
+      "restore",
+      reference,
+      { "x-cloud-fault": "portable-tamper" },
+      tamperedTarget,
+    );
+    assert.equal(tampered.response.status, 400);
+    assert.equal(tampered.reply.error?.code, "RESTORE_INVALID_ROW");
+    assert.equal(tampered.response.headers.get("x-cloud-sql-writes"), "0");
+
+    const missingRestore = await call(
+      "restore",
+      reference,
+      { "x-cloud-fault": "portable-missing" },
+      `${target}-missing`,
+    );
+    assert.equal(missingRestore.response.status, 503);
+    assert.equal(
+      missingRestore.reply.error?.code,
+      "PORTABLE_OBJECT_UNAVAILABLE",
+    );
+    assert.equal(
+      missingRestore.response.headers.get("x-cloud-sql-writes"),
+      "0",
+    );
+
+    const tamperedRead = await fetch(`${v3Base}/p/${target}/status`, {
+      headers: {
+        "x-conformance-project": target,
+        "x-conformance-v3": "1",
+        "x-cloud-fault": "portable-tamper",
+      },
+      signal: AbortSignal.timeout(20_000),
+    });
+    assert.equal(tamperedRead.status, 503);
+    assert.equal(
+      ((await tamperedRead.json()) as { error?: { code?: string } }).error
+        ?.code,
+      "PORTABLE_OBJECT_UNAVAILABLE",
+    );
+
+    const issuedTarget = await call(
+      "devices",
+      { device, session: "v3-cost-restored", ttlMs: 3_600_000 },
+      {},
+      target,
+    );
+    assert.equal(issuedTarget.response.status, 200);
+    const targetToken = (issuedTarget.reply.value as { token: string }).token;
+    const targetBearer = { authorization: `Bearer ${targetToken}` };
+    const approvalReply = await call("promotion", {}, targetBearer, target);
+    assert.equal(approvalReply.response.status, 200);
+    const approval = approvalReply.reply.value as {
+      approval: string;
+      url: string;
+    };
+    await approveOwner(approval, target);
+    const promoted = (await measure(
+      "promote.r2",
+      "promote",
+      { approval: approval.approval },
+      targetBearer,
+      target,
+    )) as { state: string };
+    assert.equal(promoted.state, "promoted");
+    const promoteRow = results.at(-1)!;
+    assert.ok(
+      promoteRow.sqlWrites + promoteRow.kvWrites < 10,
+      `promotion wrote ${promoteRow.sqlWrites}+${promoteRow.kvWrites}`,
+    );
+    const resumeApprovalReply = await call(
+      "promotion",
+      {},
+      targetBearer,
+      target,
+    );
+    assert.equal(resumeApprovalReply.response.status, 200);
+    const resumeApproval = resumeApprovalReply.reply.value as {
+      approval: string;
+      url: string;
+    };
+    await approveOwner(resumeApproval, target);
+    const resumed = (await measure(
+      "resume.r2",
+      "resume",
+      { approval: resumeApproval.approval },
+      targetBearer,
+      target,
+    )) as { state: string };
+    assert.equal(resumed.state, "resumed");
+    const targetClaim = (await measure(
+      "claim.r2",
+      "command",
+      {
+        requestId: `cost-${++sequence}`,
+        op: "issue.claim",
+        input: { id: created[2], ttlSeconds: 600 },
+        context: { actor, session: { id: "v3-cost-restored" } },
+      },
+      targetBearer,
+      target,
+    )) as { generation: number };
+    assert.ok(Number.isSafeInteger(targetClaim.generation));
+    const changed = (await measure(
+      "update.r2",
+      "command",
+      {
+        requestId: `cost-${++sequence}`,
+        op: "issue.update",
+        input: { id: created[2], expectRevision: 1, title: "Changed title" },
+        context: {
+          actor,
+          session: { id: "v3-cost-restored" },
+          leaseGeneration: targetClaim.generation,
+        },
+      },
+      targetBearer,
+      target,
+    )) as { revision: number };
+    assert.equal(changed.revision, 2);
+    const reverted = (await measure(
+      "update.r2.revert",
+      "command",
+      {
+        requestId: `cost-${++sequence}`,
+        op: "issue.update",
+        input: {
+          id: created[2],
+          expectRevision: 2,
+          title: "v3 cost seed 3",
+        },
+        context: {
+          actor,
+          session: { id: "v3-cost-restored" },
+          leaseGeneration: targetClaim.generation,
+        },
+      },
+      targetBearer,
+      target,
+    )) as { revision: number };
+    assert.equal(reverted.revision, 3);
     await measure("checkpoint.r2", "test-v3/checkpoint", {}, {}, target);
-  sequence++;
-  const shown = (await measure(
-    "read.r2",
-    "command",
-    {
-      requestId: `cost-${sequence}`,
-      op: "issue.show",
-      input: { id: created[2] },
-      context: { actor },
-    },
-    targetBearer,
-    target,
-  )) as { id: string; title: string };
-  assert.equal(shown.id, created[2]);
-  assert.equal(shown.title, "v3 cost seed 3");
-  assert.equal(results.at(-1)!.r2Gets, 1);
+    sequence++;
+    const shown = (await measure(
+      "read.r2",
+      "command",
+      {
+        requestId: `cost-${sequence}`,
+        op: "issue.show",
+        input: { id: created[2] },
+        context: { actor },
+      },
+      targetBearer,
+      target,
+    )) as { id: string; title: string };
+    assert.equal(shown.id, created[2]);
+    assert.equal(shown.title, "v3 cost seed 3");
+    assert.equal(results.at(-1)!.r2Gets, 1);
+  }
 
   console.log(
     `PASS v3 cost: ${size} source issues, ${results.length} measured operations`,

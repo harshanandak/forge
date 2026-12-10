@@ -253,6 +253,46 @@ function verify(
   );
 }
 
+export interface PortablePage {
+  readonly id: string;
+  readonly body: string;
+}
+
+export function* portablePieces(
+  manifest: unknown,
+  pages: readonly PortablePage[],
+  pin: string,
+): Generator<string> {
+  yield `{"manifest":${canonicalJson(manifest)},"pages":[`;
+  for (const [index, { id, body }] of pages.entries())
+    yield `${index === 0 ? "" : ","}{"body":${JSON.stringify(body)},"id":${JSON.stringify(id)}}`;
+  yield `],"pin":${JSON.stringify(pin)}}`;
+}
+
+export function portableBytes(
+  manifest: unknown,
+  pages: readonly PortablePage[],
+  pin: string,
+): number {
+  let total = 0;
+  for (const piece of portablePieces(manifest, pages, pin))
+    total += Buffer.byteLength(piece);
+  return total;
+}
+
+export function encodePortable(
+  manifest: unknown,
+  pages: readonly PortablePage[],
+  pin: string,
+): Uint8Array {
+  const bytes = new Uint8Array(portableBytes(manifest, pages, pin));
+  const encoder = new TextEncoder();
+  let at = 0;
+  for (const piece of portablePieces(manifest, pages, pin))
+    at += encoder.encodeInto(piece, bytes.subarray(at)).written;
+  return bytes;
+}
+
 export const OBJECT_KEY = /^portable\/5\/[0-9a-f]{64}$/;
 
 export function readPortableObject(
@@ -274,12 +314,12 @@ export function readPortableObject(
   }
   const input = parse(text!);
   check(isObject(input) && Object.keys(input).length === 3);
-  check(canonicalJson(input) === text);
   const { manifest: manifestValue, pin, pages: pageValues } = input;
   check(typeof pin === "string" && Array.isArray(pageValues));
   const manifest = manifestOf(seal, manifestValue, pin);
   check(pageValues.length === manifest.members.length);
   const pages = new Map<string, string>();
+  const entries: PortablePage[] = [];
   for (const [index, value] of pageValues.entries()) {
     check(
       isObject(value) &&
@@ -289,8 +329,15 @@ export function readPortableObject(
     );
     const member = manifest.members[index]!;
     check(value.id === member.id && matches(value.body, member));
+    entries.push({ id: value.id, body: value.body });
     pages.set(value.id, value.body);
   }
+  let offset = 0;
+  for (const piece of portablePieces(manifestValue, entries, pin)) {
+    check(text!.startsWith(piece, offset));
+    offset += piece.length;
+  }
+  check(offset === text!.length);
   check(pages.size === manifest.members.length);
   return {
     r2Key,

@@ -193,6 +193,7 @@ import {
   hasV3Restore,
   OBJECT_KEY,
   restoreV3Page,
+  encodePortable,
   readPortableObject,
   restoreV3Object,
 } from "./v3-restore.ts";
@@ -1607,8 +1608,7 @@ export class Project {
         const { rootHash: _rootHash, ...backup } = exported;
         if (this.#objects === undefined)
           return Response.json({ ok: true, value: backup });
-        const payload = canonicalJson(backup);
-        const bytes = new TextEncoder().encode(payload);
+        const bytes = encodePortable(backup.manifest, backup.pages, backup.pin);
         const key = `portable/5/${digestBytes(bytes).slice("sha256:".length)}`;
         let stored = await this.#objects.get(key);
         if (stored === null) {

@@ -6,6 +6,7 @@ import { archivedCheck, storedPages } from "./v3-checkpoint.ts";
 import {
   hasRetainedV3Restore,
   hasV3Restore,
+  portableBytes,
   verifyV3Portable,
 } from "./v3-restore.ts";
 import { signManifest, type Seal } from "./v3-seal.ts";
@@ -137,7 +138,10 @@ export function exportV3(
     pin: digestBytes(canonicalJson(manifest)),
     pages: root.pages.map(({ id }) => ({ id, body: pages.get(id)! })),
   };
-  if (Buffer.byteLength(canonicalJson(exported)) >= EXPORT_BYTES)
+  if (
+    portableBytes(exported.manifest, exported.pages, exported.pin) >=
+    EXPORT_BYTES
+  )
     throw unavailable();
   return { ...exported, rootHash: digestBytes(canonicalJson(root)) };
 }
