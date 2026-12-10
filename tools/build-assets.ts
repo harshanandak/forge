@@ -27,6 +27,7 @@ const git = (args: string[]): string =>
   }).trim();
 const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as {
   version: string;
+  imports?: Record<string, unknown>;
 };
 function isSourceCheckout(root: string): boolean {
   return existsSync(join(root, ".git"));
@@ -61,5 +62,20 @@ if (import.meta.main) {
       ...buildIdentity(root, git),
       runId: process.env.GITHUB_RUN_ID ?? null,
     }) + "\n",
+  );
+  const distImports: Record<string, { default: string }> = {};
+  for (const [alias, value] of Object.entries(pkg.imports ?? {})) {
+    const fallback =
+      typeof value === "object" && value !== null
+        ? (value as { default?: unknown }).default
+        : value;
+    if (typeof fallback === "string" && fallback.startsWith("./dist/"))
+      distImports[alias] = {
+        default: `./${fallback.slice("./dist/".length)}`,
+      };
+  }
+  writeGenerated(
+    join(root, "dist/package.json"),
+    JSON.stringify({ type: "module", imports: distImports }, null, 2) + "\n",
   );
 }

@@ -1,0 +1,660 @@
+import {
+  createHash,
+  timingSafeEqual as timingSafeEqualBytes,
+} from "node:crypto";
+import type { SqlDatabase, SqlValue } from "../../src/ports/store.ts";
+import { fail, type ServeReply } from "../../src/serve/errors.ts";
+import type {
+  DeviceIdentity,
+  DeviceTokenIssuer,
+  IssuedDeviceToken,
+} from "../../src/serve/tokens.ts";
+import { composeGithub } from "./github-compose.ts";
+import type { ReceiptPrincipal } from "./issue-request-id.ts";
+import { Project } from "./project.ts";
+import type { DurableStorage } from "./store.ts";
+import {
+  tokenParts,
+  wellFormed,
+  type DeviceInput as CloudDeviceInput,
+} from "./tokens.ts";
+import { archivedCheck, checkpointV3 } from "./v3-checkpoint.ts";
+import { commandV3, prepareCloseProof } from "./v3-commands.ts";
+import { guardedCheckpoint, maintainV3 } from "./v3-maintenance.ts";
+import {
+  createPresence,
+  PRESENCE_MAX_ENTRIES,
+  PRESENCE_TTL_MS,
+} from "./v3-presence.ts";
+import { sealOf, type Seal } from "./v3-seal.ts";
+import {
+  hasV3Root,
+  leaseV3,
+  provisionV3,
+  readV3Value,
+  recoverV3,
+  unavailable,
+  viewV3,
+  type V3Image,
+} from "./v3-store.ts";
+import {
+  authorizeV3Token,
+  issueV3Token,
+  revokeV3Token,
+  revokeV3TokensByApprover,
+  tokenInventoryReadOnly,
+  V3_MAX_TTL_MS,
+} from "./v3-tokens.ts";
+
+const subtle = globalThis.crypto.subtle as unknown as {
+  timingSafeEqual?: (a: ArrayBufferView, b: ArrayBufferView) => boolean;
+};
+
+function installSubtleTimingSafeEqual(): void {
+  if (typeof subtle.timingSafeEqual === "function") return;
+  subtle.timingSafeEqual = (a, b) => {
+    const left = Buffer.from(a.buffer, a.byteOffset, a.byteLength);
+    const right = Buffer.from(b.buffer, b.byteOffset, b.byteLength);
+    return (
+      left.byteLength === right.byteLength && timingSafeEqualBytes(left, right)
+    );
+  };
+}
+
+installSubtleTimingSafeEqual();
+
+export type V3Auth =
+  { readonly kind: "admin" } | ({ readonly kind: "device" } & DeviceIdentity);
+
+export interface V3Call {
+  readonly project: string;
+  readonly route: string;
+  readonly state: boolean;
+  readonly body: string;
+  readonly db: SqlDatabase;
+  readonly seal: string;
+  readonly auth: V3Auth;
+  readonly now: number;
+  readonly method: string;
+  readonly search: string;
+  readonly presented: string | undefined;
+}
+
+export interface V3HostOptions {
+  readonly prefix?: string;
+  readonly env?: unknown;
+}
+
+export interface V3Host {
+  readonly handler: (call: V3Call) => Promise<ServeReply>;
+  readonly tokens: DeviceTokenIssuer;
+  readonly checkpoint: (db: SqlDatabase, seal: string) => Promise<unknown>;
+  readonly close: () => Promise<void>;
+}
+
+type Presence = ReturnType<typeof createPresence>;
+interface HostState {
+  image: V3Image | undefined;
+  readonly presence: Presence;
+  readonly storage: DurableStorage;
+  readonly db: SqlDatabase;
+}
+type LiveToken = ReturnType<typeof authorizeV3Token>;
+
+const states = new WeakMap<SqlDatabase, HostState>();
+
+function sealFor(seal: string): Seal {
+  const scope = createHash("sha256").update(seal, "utf8").digest("hex");
+  return sealOf({ V3_SEAL_KEY: seal }, { toString: () => scope });
+}
+
+const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
+const MIN_SAFE_BIGINT = BigInt(Number.MIN_SAFE_INTEGER);
+
+function numericValue(value: SqlValue): SqlValue {
+  if (typeof value !== "bigint") return value;
+  if (value > MAX_SAFE_BIGINT || value < MIN_SAFE_BIGINT)
+    throw fail("UNAVAILABLE", "Stored integer is outside the safe range");
+  return Number(value);
+}
+
+const numericRow = (row: Record<string, SqlValue>): Record<string, SqlValue> =>
+  Object.fromEntries(
+    Object.entries(row).map(([key, value]) => [key, numericValue(value)]),
+  );
+
+function savepointTransactions(db: SqlDatabase): SqlDatabase {
+  let depth = 0;
+  let counter = 0;
+  const wrapped: SqlDatabase = {
+    exec: (sql) => db.exec(sql),
+    run: (sql, params) => db.run(sql, params),
+    get: (sql, params) => {
+      const row = db.get(sql, params);
+      return row === undefined ? undefined : numericRow(row);
+    },
+    all: (sql, params) => db.all(sql, params).map((row) => numericRow(row)),
+    transaction: (body) => {
+      if (depth === 0) {
+        depth = 1;
+        try {
+          return db.transaction(body);
+        } finally {
+          depth = 0;
+        }
+      }
+      counter += 1;
+      const name = `forge_serve_sp_${counter}`;
+      db.exec(`SAVEPOINT ${name}`);
+      depth += 1;
+      try {
+        const result = body();
+        db.exec(`RELEASE ${name}`);
+        return result;
+      } catch (error) {
+        try {
+          db.exec(`ROLLBACK TO ${name}`);
+          db.exec(`RELEASE ${name}`);
+        } catch {
+          throw error;
+        }
+        throw error;
+      } finally {
+        depth -= 1;
+      }
+    },
+  };
+  return wrapped;
+}
+
+function stateFor(db: SqlDatabase): HostState {
+  const found = states.get(db);
+  if (found !== undefined) return found;
+  const wrapped = savepointTransactions(db);
+  const kv = new Map<string, unknown>();
+  const storage: DurableStorage = {
+    sql: {
+      exec: (sql, ...bindings) => ({
+        toArray: () =>
+          [...wrapped.all(sql, bindings as SqlValue[])] as Record<
+            string,
+            unknown
+          >[],
+      }),
+    },
+    transactionSync: (body) => wrapped.transaction(body),
+    get(key) {
+      return Promise.resolve(kv.get(key));
+    },
+    put(key, value) {
+      kv.set(key, value);
+      return Promise.resolve();
+    },
+    delete(key) {
+      kv.delete(key);
+      return Promise.resolve();
+    },
+    sync() {
+      return Promise.resolve();
+    },
+  };
+  const state: HostState = {
+    image: undefined,
+    presence: createPresence({
+      ttlMs: PRESENCE_TTL_MS,
+      maxEntries: PRESENCE_MAX_ENTRIES,
+    }),
+    storage,
+    db: wrapped,
+  };
+  states.set(db, state);
+  return state;
+}
+
+const checkFor = (db: SqlDatabase) =>
+  archivedCheck(db, {
+    admit: Project.admitLeaseRequest,
+    failure: unavailable,
+  });
+
+function imageFor(db: SqlDatabase, seal: Seal, state: HostState): V3Image {
+  if (state.image === undefined || state.image.stale)
+    state.image = recoverV3(db, seal, checkFor(db));
+  return state.image;
+}
+
+function ensureRoot(db: SqlDatabase, seal: Seal, state: HostState): V3Image {
+  if (hasV3Root(db)) return imageFor(db, seal, state);
+  state.presence.clear();
+  state.image = provisionV3(db, seal, false, checkFor(db));
+  return state.image;
+}
+
+const summaryOf = (image: V3Image): Record<string, unknown> => ({
+  format: image.root.format,
+  generation: image.root.generation,
+  coveredHead: image.root.coveredHead,
+  eventWatermark: image.root.eventWatermark,
+  counts: image.root.counts,
+  image: { head: image.head, eventWatermark: image.eventWatermark },
+});
+
+async function checkpointDb(
+  db: SqlDatabase,
+  seal: Seal,
+  state: HostState,
+): Promise<unknown> {
+  return guardedCheckpoint(state.storage, () =>
+    checkpointV3(
+      db,
+      seal,
+      state.storage,
+      state.image,
+      (image) => {
+        state.image = image;
+      },
+      Project.admitLeaseRequest,
+    ),
+  );
+}
+
+async function maintain(
+  db: SqlDatabase,
+  seal: Seal,
+  state: HostState,
+  now: number,
+): Promise<void> {
+  if (!hasV3Root(db)) return;
+  try {
+    await maintainV3({
+      db,
+      seal,
+      storage: state.storage,
+      checkpoint: async () => {
+        await checkpointDb(db, seal, state);
+        return { more: false };
+      },
+      now,
+    });
+  } catch {
+    return;
+  }
+}
+
+async function afterWrite(
+  db: SqlDatabase,
+  seal: Seal,
+  state: HostState,
+  image: V3Image | undefined,
+  head: number,
+  now: number,
+): Promise<void> {
+  if (image !== undefined && image.head !== head)
+    await maintain(db, seal, state, now);
+}
+
+function object(body: string): Record<string, unknown> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    throw fail("INPUT_INVALID", "body must be JSON");
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed))
+    throw fail("INPUT_INVALID", "body must be a JSON object");
+  return parsed as Record<string, unknown>;
+}
+
+function text(input: Record<string, unknown>, key: string): string {
+  const value = input[key];
+  if (typeof value !== "string" || value === "")
+    throw fail("INPUT_INVALID", `${key} must be a non-empty string`);
+  return value;
+}
+
+function optional(input: Record<string, unknown>, key: string): string | null {
+  return input[key] === undefined || input[key] === null
+    ? null
+    : text(input, key);
+}
+
+function approverField(input: Record<string, unknown>): {
+  readonly approver?: string;
+} {
+  if (input.approver === undefined || input.approver === null) return {};
+  const approver = text(input, "approver");
+  if (!/^[0-9a-f]{64}$/.test(approver))
+    throw fail("INPUT_INVALID", "approver must be 64 lowercase hex characters");
+  return { approver };
+}
+
+function deviceFields(input: Record<string, unknown>): CloudDeviceInput {
+  const ttlMs = input.ttlMs;
+  if (typeof ttlMs !== "number" || !Number.isSafeInteger(ttlMs) || ttlMs <= 0)
+    throw fail("INPUT_INVALID", "ttlMs must be a positive safe integer");
+  if (ttlMs > V3_MAX_TTL_MS)
+    throw fail("INPUT_INVALID", "ttlMs must be within 7 days");
+  return {
+    device: text(input, "device"),
+    session: text(input, "session"),
+    agent: optional(input, "agent"),
+    harness: optional(input, "harness"),
+    ttlMs,
+    ...approverField(input),
+  };
+}
+
+const prefixFor = (options: V3HostOptions, project: string): string => {
+  if (options.prefix !== undefined) return options.prefix;
+  const derived = project
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 32)
+    .replace(/-+$/g, "");
+  return derived === "" ? "work" : derived;
+};
+
+async function freshToken(
+  call: V3Call,
+  db: SqlDatabase,
+  seal: Seal,
+  now: number,
+): Promise<LiveToken> {
+  if (call.presented === undefined)
+    throw fail("AUTH_FORBIDDEN", "Commands need a device token");
+  const parts = await tokenParts(call.presented);
+  return authorizeV3Token(db, seal, parts, now);
+}
+
+export function createV3Host(options: V3HostOptions = {}): V3Host {
+  installSubtleTimingSafeEqual();
+  const tokens: DeviceTokenIssuer = {
+    wellFormed: (presented) => wellFormed(presented),
+    async issue(db, sealText, input, now) {
+      if (
+        !Number.isSafeInteger(input.ttlMs) ||
+        input.ttlMs <= 0 ||
+        input.ttlMs > V3_MAX_TTL_MS
+      )
+        throw fail("INPUT_INVALID", "ttlMs must be within 7 days");
+      const seal = sealFor(sealText);
+      const state = stateFor(db);
+      ensureRoot(state.db, seal, state);
+      const issued = await issueV3Token(
+        state.db,
+        seal,
+        {
+          device: input.device,
+          session: input.session,
+          agent: input.agent ?? null,
+          harness: input.harness ?? null,
+          ttlMs: input.ttlMs,
+        },
+        now,
+      );
+      return {
+        id: String(issued.id),
+        token: String(issued.token),
+        tokenId: String(issued.id),
+        device: String(issued.device),
+        session: input.session,
+        expiresAt: now + input.ttlMs,
+      } satisfies IssuedDeviceToken;
+    },
+    revoke(db, sealText, id, now) {
+      if (!hasV3Root(db)) throw fail("INPUT_INVALID", "No such device token");
+      const seal = sealFor(sealText);
+      const state = stateFor(db);
+      revokeV3Token(
+        state.db,
+        seal,
+        id,
+        now,
+        () => imageFor(state.db, seal, state),
+        (device, session) => state.presence.drop(device, session),
+      );
+      return { id };
+    },
+    async authorize(db, sealText, presented, now) {
+      const parts = await tokenParts(presented);
+      const token = authorizeV3Token(
+        stateFor(db).db,
+        sealFor(sealText),
+        parts,
+        now,
+      );
+      return {
+        tokenId: token.id,
+        device: token.device,
+        session: token.session,
+        expiresAt: token.expiresAt,
+      };
+    },
+  };
+
+  const handler = async (call: V3Call): Promise<ServeReply> => {
+    const { route, body, now } = call;
+    const seal = sealFor(call.seal);
+    const state = stateFor(call.db);
+    const db = state.db;
+    if (call.state)
+      throw fail("UNKNOWN_COMMAND", "Routes are /p/<projectId>/<route>");
+    if (route === "sync")
+      throw fail("INPUT_INVALID", "Sync requires a WebSocket upgrade");
+    if (route === "command") {
+      const token = await freshToken(call, db, seal, now);
+      state.presence.touch(token.device, token.session, now);
+      let image = imageFor(db, seal, state);
+      let head = image.head;
+      try {
+        const host = {
+          project: call.project,
+          device: token.device,
+          session: token.session,
+          principal: ["token", token.id, token.device] as ReceiptPrincipal,
+          prefix: prefixFor(options, call.project),
+          expiresAt: token.expiresAt,
+          now,
+          approvalConfig: {},
+          evidence: {
+            ...composeGithub(options.env ?? {}),
+            signal: new AbortController().signal,
+            verifierVersion: "1",
+          },
+        };
+        const closeProof = await prepareCloseProof(db, image, body, host);
+        let fresh: { now: number; expiresAt: number } | undefined;
+        if (closeProof !== undefined) {
+          const after = Date.now();
+          const renewed = await freshToken(call, db, seal, after);
+          fresh = { now: after, expiresAt: renewed.expiresAt };
+          image = imageFor(db, seal, state);
+          head = image.head;
+        }
+        const response = commandV3(db, seal, image, body, {
+          ...host,
+          ...(fresh === undefined ? {} : fresh),
+          ...(closeProof === undefined ? {} : { closeProof }),
+        });
+        const replyBody: unknown = await response.json();
+        return { status: response.status, body: replyBody };
+      } finally {
+        await afterWrite(db, seal, state, image, head, Date.now());
+      }
+    }
+    if (route === "claim" || route === "renew" || route === "release") {
+      const token = await freshToken(call, db, seal, now);
+      state.presence.touch(token.device, token.session, now);
+      const command = Project.admitLeaseRequest(
+        route,
+        body,
+        token.device,
+        token.session,
+        ["token", token.id, token.device],
+        token.expiresAt,
+        now,
+      );
+      const image = imageFor(db, seal, state);
+      const head = image.head;
+      try {
+        const value = leaseV3(db, seal, image, command, token.expiresAt, now);
+        return { status: 200, body: { ok: true, value } };
+      } finally {
+        await afterWrite(db, seal, state, image, head, Date.now());
+      }
+    }
+    if (route === "holder") {
+      const token = await freshToken(call, db, seal, now);
+      state.presence.touch(token.device, token.session, now);
+      const subject = new URLSearchParams(call.search).get("subject");
+      if (subject === null || subject === "")
+        throw fail("INPUT_INVALID", "subject is required");
+      const value =
+        readV3Value(db, imageFor(db, seal, state), "lease", subject) ?? null;
+      return { status: 200, body: { ok: true, value } };
+    }
+    if (route === "provision") {
+      if (call.method !== "POST")
+        throw fail("UNKNOWN_COMMAND", `No route for ${call.method} /${route}`);
+      if (Object.keys(object(body)).length !== 0)
+        throw fail("INPUT_INVALID", "Expected an empty provision body");
+      return {
+        status: 200,
+        body: { ok: true, value: summaryOf(ensureRoot(db, seal, state)) },
+      };
+    }
+    if (route === "devices") {
+      if (call.method === "GET") {
+        const rows = hasV3Root(db) ? tokenInventoryReadOnly(db, seal) : [];
+        return {
+          status: 200,
+          body: {
+            ok: true,
+            value: {
+              tokens: rows.map(({ fields }) => ({
+                id: fields.id,
+                device: fields.device,
+                session: fields.session,
+                agent: fields.agent,
+                harness: fields.harness,
+                approver: fields.approver,
+                expiresAt: fields.expiresAt,
+                revokedAt: fields.revokedAt,
+              })),
+            },
+          },
+        };
+      }
+      if (call.method !== "POST")
+        throw fail("UNKNOWN_COMMAND", `No route for ${call.method} /${route}`);
+      const fields = deviceFields(object(body));
+      ensureRoot(db, seal, state);
+      const value = await issueV3Token(
+        db,
+        seal,
+        fields,
+        now,
+        fields.approver ?? null,
+      );
+      return { status: 200, body: { ok: true, value } };
+    }
+    if (route === "revoke") {
+      const input = object(body);
+      const hasId = input.id !== undefined;
+      const hasApprover = input.approver !== undefined;
+      if (hasId === hasApprover)
+        throw fail(
+          "INPUT_INVALID",
+          "Exactly one of id or approver is required",
+        );
+      const presentedApprover = input.approver;
+      if (
+        hasApprover &&
+        (typeof presentedApprover !== "string" ||
+          !/^[0-9a-f]{64}$/.test(presentedApprover))
+      )
+        throw fail(
+          "INPUT_INVALID",
+          "approver must be 64 lowercase hex characters",
+        );
+      let opened: V3Image | undefined;
+      let openedHead = 0;
+      const loadImage = (): V3Image => {
+        const loaded = imageFor(db, seal, state);
+        if (opened === undefined) {
+          opened = loaded;
+          openedHead = loaded.head;
+        }
+        return loaded;
+      };
+      const gone = (device: string, session: string): void => {
+        state.presence.drop(device, session);
+      };
+      try {
+        const value =
+          typeof input.approver === "string"
+            ? {
+                revoked: revokeV3TokensByApprover(
+                  db,
+                  seal,
+                  input.approver,
+                  now,
+                  loadImage,
+                  gone,
+                ),
+              }
+            : revokeV3Token(db, seal, text(input, "id"), now, loadImage, gone);
+        return { status: 200, body: { ok: true, value } };
+      } finally {
+        await afterWrite(db, seal, state, opened, openedHead, Date.now());
+      }
+    }
+    if (route === "test-v3") {
+      if (call.method === "GET")
+        return {
+          status: 200,
+          body: { ok: true, value: viewV3(imageFor(db, seal, state)) },
+        };
+      if (Object.keys(object(body)).length)
+        throw fail("INPUT_INVALID", "Expected an empty provision body");
+      state.presence.clear();
+      return {
+        status: 200,
+        body: { ok: true, value: viewV3(ensureRoot(db, seal, state)) },
+      };
+    }
+    if (route === "test-v3/presence") {
+      if (call.method !== "GET")
+        throw fail("UNKNOWN_COMMAND", `No route for ${call.method} /${route}`);
+      return {
+        status: 200,
+        body: { ok: true, value: state.presence.list(now) },
+      };
+    }
+    if (route === "test-v3/checkpoint") {
+      if (call.method !== "POST" || Object.keys(object(body)).length)
+        throw fail("INPUT_INVALID", "Expected an empty checkpoint body");
+      const value = await checkpointDb(db, seal, state);
+      await maintain(db, seal, state, Date.now());
+      return { status: 200, body: { ok: true, value } };
+    }
+    throw fail(
+      "UNKNOWN_COMMAND",
+      `No route for ${call.method} /${route.replace(/^test-v3\/?/, "")}`,
+    );
+  };
+
+  return {
+    handler,
+    tokens,
+    checkpoint: async (db, sealText) => {
+      const seal = sealFor(sealText);
+      const state = stateFor(db);
+      const value = await checkpointDb(state.db, seal, state);
+      await maintain(state.db, seal, state, Date.now());
+      return value;
+    },
+    close: () => Promise.resolve(),
+  };
+}

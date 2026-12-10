@@ -18,7 +18,6 @@ import type { Registry } from "./registry.ts";
 import { parseRoute, type Route } from "./router.ts";
 import {
   localDeviceTokenIssuer,
-  wellFormedDeviceToken,
   type DeviceIdentity,
   type DeviceTokenIssuer,
 } from "./tokens.ts";
@@ -35,6 +34,9 @@ export interface ServeCall {
   readonly seal: string;
   readonly auth: ServeAuth;
   readonly now: number;
+  readonly method: string;
+  readonly search: string;
+  readonly presented: string | undefined;
 }
 
 export type ServeHandler = (call: ServeCall) => Promise<ServeReply>;
@@ -102,12 +104,12 @@ export function createServeServer(options: ServeOptions): ServeServer {
   let projectsClosed = false;
   let registryClosed = false;
 
-  const authorize = (
+  const authorize = async (
     route: Extract<Route, { kind: "project" }>,
     handle: ProjectHandle,
     presented: string | undefined | null,
     now: number,
-  ): ServeAuth => {
+  ): Promise<ServeAuth> => {
     if (route.admin) {
       if (presented === undefined || presented === null)
         throw fail("AUTH_REQUIRED", "A bearer token is required");
@@ -119,11 +121,11 @@ export function createServeServer(options: ServeOptions): ServeServer {
       throw fail("AUTH_REQUIRED", "A bearer token is required");
     if (presented === null)
       throw fail("AUTH_FORBIDDEN", "Commands need a device token");
-    if (!wellFormedDeviceToken(presented))
+    if (!tokens.wellFormed(presented))
       throw fail("AUTH_FORBIDDEN", "Commands need a device token");
     return {
       kind: "device",
-      ...tokens.authorize(handle.db, handle.seal, presented, now),
+      ...(await tokens.authorize(handle.db, handle.seal, presented, now)),
     };
   };
 
@@ -131,7 +133,10 @@ export function createServeServer(options: ServeOptions): ServeServer {
     request: IncomingMessage,
     response: ServerResponse,
   ): Promise<void> => {
-    const pathname = (request.url ?? "").split("?", 1)[0] ?? "";
+    const rawUrl = request.url ?? "";
+    const pathname = rawUrl.split("?", 1)[0] ?? "";
+    const queryAt = rawUrl.indexOf("?");
+    const search = queryAt >= 0 ? rawUrl.slice(queryAt) : "";
     const route = parseRoute(request.method ?? "", pathname);
     if (route.kind === "healthz") {
       send(response, { status: 200, body: { ok: true } });
@@ -176,14 +181,17 @@ export function createServeServer(options: ServeOptions): ServeServer {
             seal: handle.seal,
             auth,
             now: nowOf(),
+            method: request.method ?? "",
+            search,
+            presented: presented ?? undefined,
           });
         }
-        const first = authorize(route, handle, presented, nowOf());
+        const first = await authorize(route, handle, presented, nowOf());
         const body =
           request.method === "POST"
             ? await readBounded(request, route.maxBody, route.bodyCode)
             : "";
-        const auth = authorize(route, handle, presented, nowOf());
+        const auth = await authorize(route, handle, presented, nowOf());
         if (auth.kind !== first.kind)
           throw fail("AUTH_INVALID", "Token is not valid");
         if (options.handler === undefined) return unknownCommand(route.state);
@@ -196,6 +204,9 @@ export function createServeServer(options: ServeOptions): ServeServer {
           seal: handle.seal,
           auth,
           now: nowOf(),
+          method: request.method ?? "",
+          search,
+          presented: presented ?? undefined,
         });
       });
       send(response, reply);

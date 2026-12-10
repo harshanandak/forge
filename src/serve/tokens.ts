@@ -49,7 +49,8 @@ export interface DeviceTokenIssuer {
     seal: string,
     presented: string,
     now: number,
-  ): DeviceIdentity;
+  ): Promise<DeviceIdentity>;
+  wellFormed(presented: string): boolean;
 }
 
 export const ensureTokenTable = (db: SqlDatabase): void => {
@@ -105,6 +106,9 @@ export const localDeviceTokenIssuer: DeviceTokenIssuer = {
     );
     return { id };
   },
+  wellFormed(presented) {
+    return TOKEN.test(presented);
+  },
   authorize(db, _seal, presented, now) {
     const match = TOKEN.exec(presented);
     if (match === null) throw fail("AUTH_INVALID", "Token is not valid");
@@ -120,11 +124,11 @@ export const localDeviceTokenIssuer: DeviceTokenIssuer = {
       throw fail("AUTH_REVOKED", "Token was revoked");
     if (Number(row.expires_at) <= now)
       throw fail("AUTH_EXPIRED", "Token expired");
-    return {
+    return Promise.resolve({
       tokenId: String(row.id),
       device: String(row.device),
       session: typeof row.session === "string" ? row.session : null,
       expiresAt: Number(row.expires_at),
-    };
+    });
   },
 };

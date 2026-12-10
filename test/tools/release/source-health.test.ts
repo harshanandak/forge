@@ -32,6 +32,7 @@ const names = [
   "Verify Node 26 (windows-latest, pack)",
   "Verify Node 26 (macos-latest, pack)",
   "Pack artifact",
+  "Serve conformance (packed)",
   "CI Gate",
   "Structure guards",
   "Lint and format",

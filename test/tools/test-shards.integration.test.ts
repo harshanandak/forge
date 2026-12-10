@@ -1344,6 +1344,7 @@ test.each(
         CLOUD_CHANGED: subsystemChanged,
         TEAM_CHANGED: subsystemChanged,
         PACK: pack,
+        SERVE_CONFORMANCE: pack,
         SPEED: speed,
         SPEED_WINDOWS: speedWindows,
         COMMENT_GUARD: commentGuard,

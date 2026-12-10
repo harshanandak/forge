@@ -547,6 +547,7 @@ test("Heavy jobs wait for Changes and skip Quick", () => {
     "pr-title": "github.event_name == 'pull_request'",
     static: undefined,
     pack: `(${fullScope} || ${mainJobsSelected})`,
+    "serve-conformance": `(${fullScope} || ${mainJobsSelected})`,
     speed: fullScope,
     "comment-guard": "needs.changes.outputs.comment_guard == 'true'",
     verify: `github.event_name != 'pull_request' && ${fullScope}`,
@@ -555,7 +556,9 @@ test("Heavy jobs wait for Changes and skip Quick", () => {
   })) {
     assert.deepEqual(
       jobs[id]?.needs,
-      id === "verify" ? ["changes", "pack"] : "changes",
+      id === "verify" || id === "serve-conformance"
+        ? ["changes", "pack"]
+        : "changes",
       id,
     );
     assert.equal(
@@ -687,7 +690,7 @@ test("CI pins the exact verification matrices and their event policy", () => {
 const draftMessage =
   "Draft PR: the quick tier ran. Mark the PR ready for review to run the merge tier.";
 const resultKeys =
-  "CHANGES PR_TITLE STRUCTURE STATIC PACK SPEED SPEED_WINDOWS VERIFY VERIFY_PR VERIFY_WINDOWS VERIFY_MAIN VERIFY_NODE26 COMMENT_GUARD";
+  "CHANGES PR_TITLE STRUCTURE STATIC PACK SERVE_CONFORMANCE SPEED SPEED_WINDOWS VERIFY VERIFY_PR VERIFY_WINDOWS VERIFY_MAIN VERIFY_NODE26 COMMENT_GUARD";
 const subsystemFlags = ["CLOUD_CHANGED", "TEAM_CHANGED"] as const;
 const skippedSubsystems = {
   CLOUD_CHANGED: "false",
@@ -706,7 +709,7 @@ const fixture = {
   STARTED: "",
 };
 const docs = "CHANGES PR_TITLE STRUCTURE STATIC";
-const ready = `${docs} PACK SPEED VERIFY_PR`;
+const ready = `${docs} PACK SERVE_CONFORMANCE SPEED VERIFY_PR`;
 const draft = { DRAFT: "true", TIER: "quick" };
 const windows = { WINDOWS_CHANGED: "true" };
 const comment = { ...windows, GUARD_CHANGED: "true" };
@@ -714,9 +717,10 @@ const allRisks = { ...windows, GUARD_CHANGED: "true" };
 const full = { ...allRisks, DRAFT: "", TIER: "full", MAIN_JOBS: "true" };
 const mainJobs = "SPEED_WINDOWS VERIFY_MAIN VERIFY_NODE26";
 const fullJobs =
-  "CHANGES STRUCTURE STATIC PACK SPEED SPEED_WINDOWS VERIFY VERIFY_WINDOWS VERIFY_MAIN VERIFY_NODE26 COMMENT_GUARD";
+  "CHANGES STRUCTURE STATIC PACK SERVE_CONFORMANCE SPEED SPEED_WINDOWS VERIFY VERIFY_WINDOWS VERIFY_MAIN VERIFY_NODE26 COMMENT_GUARD";
 const mergeGroup = { EVENT: "merge_group", DRAFT: "" };
-const mergeJobs = "CHANGES STRUCTURE STATIC PACK SPEED VERIFY";
+const mergeJobs =
+  "CHANGES STRUCTURE STATIC PACK SERVE_CONFORMANCE SPEED VERIFY";
 
 function evaluateGate(passedJobs: string, overrides: NodeJS.ProcessEnv) {
   const passed = passedJobs.split(" ");
@@ -762,7 +766,7 @@ const expectedJobs: [string, string, Record<string, string>][] = [
   ["ready code PR", ready, {}],
   [
     "ready docs PR with main jobs",
-    `${docs} PACK ${mainJobs}`,
+    `${docs} PACK SERVE_CONFORMANCE ${mainJobs}`,
     { ...skippedSubsystems, SCOPE: "docs", MAIN_JOBS: "true" },
   ],
   [

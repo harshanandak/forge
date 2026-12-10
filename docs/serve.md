@@ -45,9 +45,19 @@ restarts.
   checkpoints each WAL file with `PRAGMA wal_checkpoint(TRUNCATE)`, then
   closes the databases.
 
-## Scope of the first slice
+## Scope
 
-This slice is the skeleton: registry and seals, routing and auth, queues,
-health, shutdown and the CLI commands above. The v3 command mount through
-the token issuer port lands in the next slice; `serve backup` lands with
-it.
+The host mounts the v3 engine from `cloud/src/serve-bridge.ts`, reached
+from `src/` only through `src/serve/v3-host.ts`. Device tokens, commands,
+raw leases, holder reads, admin device issue/list/revoke, admin provision
+and the `test-v3` probes run the same v3 code as the Worker. There is no
+WebSocket sync route yet; maintenance runs after writes and on checkpoint
+instead of alarms. The `state/*` routes are the Worker's v2 API and are
+not mounted. Admin `status`, `dump`, `export` and `restore`, and
+`serve backup`, land in a follow-up slice.
+
+`forge serve start` enables the `test-v3` probes with `--test-v3` or
+`FORGE_SERVE_TEST_V3=1`; they still require the admin bearer. The packed
+conformance job (`cloud/conformance/serve.ts`) starts the published
+`forge serve` and drives the command, lease, checkpoint, presence and
+restart journeys over HTTP with real device tokens.

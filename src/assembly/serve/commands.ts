@@ -13,14 +13,29 @@ import type { SqlDatabase, SqlRow, SqlValue } from "../../ports/store.ts";
 import { ProjectStore } from "../../serve/project-store.ts";
 import { Registry } from "../../serve/registry.ts";
 import { isServeProjectName } from "../../serve/project-name.ts";
+import type { V3Host } from "#serve-bridge";
 import { createServeServer } from "../../serve/server.ts";
-import { localDeviceTokenIssuer } from "../../serve/tokens.ts";
+
+export type { V3Call, V3Host, V3HostOptions } from "#serve-bridge";
+
+let bridgePromise: Promise<typeof import("#serve-bridge")> | undefined;
+
+export async function createServeV3Host(options?: {
+  readonly prefix?: string;
+  readonly env?: unknown;
+}): Promise<V3Host> {
+  bridgePromise ??= import("#serve-bridge");
+  const bridge = await bridgePromise;
+  return bridge.createV3Host(options ?? {});
+}
 import type { ForegroundHandler } from "../first-party.ts";
 
 type Connect = Awaited<ReturnType<typeof loadBinding>>;
 type Binding = ReturnType<Connect>;
 
 function wrapBinding(binding: Binding): SqlDatabase & { close(): void } {
+  let depth = 0;
+  let counter = 0;
   const prepare = (sql: string): ReturnType<Binding["prepare"]> => {
     const statement = binding.prepare(sql);
     statement.setReadBigInts?.(true);
@@ -59,7 +74,29 @@ function wrapBinding(binding: Binding): SqlDatabase & { close(): void } {
       }
     },
     transaction<T>(body: () => T): T {
+      if (depth > 0) {
+        counter += 1;
+        const name = `forge_serve_sp_${counter}`;
+        binding.exec(`SAVEPOINT ${name}`);
+        depth += 1;
+        try {
+          const result = body();
+          binding.exec(`RELEASE ${name}`);
+          return result;
+        } catch (error) {
+          try {
+            binding.exec(`ROLLBACK TO ${name}`);
+            binding.exec(`RELEASE ${name}`);
+          } catch {
+            throw error;
+          }
+          throw error;
+        } finally {
+          depth -= 1;
+        }
+      }
       binding.exec("BEGIN IMMEDIATE");
+      depth = 1;
       try {
         const result = body();
         binding.exec("COMMIT");
@@ -67,6 +104,8 @@ function wrapBinding(binding: Binding): SqlDatabase & { close(): void } {
       } catch (error) {
         binding.exec("ROLLBACK");
         throw error;
+      } finally {
+        depth = 0;
       }
     },
     close() {
@@ -247,7 +286,9 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
       let failed = false;
       try {
         const handle = await stores.open(project);
-        const issued = await localDeviceTokenIssuer.issue(
+        const issued = await (
+          await createServeV3Host()
+        ).tokens.issue(
           handle.db,
           handle.seal,
           {
@@ -291,7 +332,7 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
       let failed = false;
       try {
         const handle = await stores.open(project);
-        const revoked = localDeviceTokenIssuer.revoke(
+        const revoked = (await createServeV3Host()).tokens.revoke(
           handle.db,
           handle.seal,
           stringArg(args, "id"),
@@ -318,16 +359,20 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
       const stores = await projectStores(meta);
       const port = typeof args.port === "number" ? args.port : 0;
       const bind = typeof args.bind === "string" ? args.bind : "127.0.0.1";
+      const host = await createServeV3Host();
       const server = createServeServer({
         registry: meta.registry,
         projects: stores,
-        testV3: args.testV3 === true,
+        handler: host.handler,
+        tokens: host.tokens,
+        testV3: args.testV3 === true || process.env.FORGE_SERVE_TEST_V3 === "1",
       });
       const address = await server.listen(port, bind);
       try {
         await waitForServeStop(signal);
       } finally {
         await server.close();
+        await host.close();
       }
       return { host: address.host, port: address.port };
     }),

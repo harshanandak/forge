@@ -16,6 +16,10 @@
     "forge": "dist/bin/forge.js"
   },
   "imports": {
+    "#serve-bridge": {
+      "types": "./src/serve/serve-bridge.d.ts",
+      "default": "./dist/cloud/src/serve-bridge.js"
+    },
     "#built-assembly": {
       "types": "./src/assembly/index.ts",
       "default": "./dist/src/assembly/index.js"
@@ -92,7 +96,7 @@
     "precheck": "bun run gen",
     "prelint": "bun run gen",
     "prebuild": "bun run gen",
-    "build": "tsc -p tsconfig.build.json",
+    "build": "tsc -p tsconfig.build.json && tsc -p tsconfig.serve-bridge.json",
     "build:team": "tsc -p tsconfig.team.json",
     "postbuild": "bun tools/bundle-work-primitives.ts && bun tools/build-assets.ts && bun tools/bundle-yaml.ts"
   },

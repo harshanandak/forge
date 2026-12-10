@@ -226,6 +226,58 @@ for (const [name, text] of Object.entries(refusals)) {
   }, 30_000);
 }
 
+test("the serve bridge alias resolves outside cloud source and direct cloud imports stay refused", () => {
+  const builtTargets = {
+    ...pkg,
+    imports: {
+      "#serve-bridge": {
+        types: "./src/serve/serve-bridge.d.ts",
+        default: "./dist/cloud/src/serve-bridge.js",
+      },
+    },
+  };
+  const cloudTargets = {
+    ...pkg,
+    imports: {
+      "#serve-bridge": {
+        types: "./cloud/src/serve-bridge.d.ts",
+        bun: "./cloud/src/serve-bridge.ts",
+        default: "./dist/cloud/src/serve-bridge.js",
+      },
+    },
+  };
+  expect(
+    findDependencyViolations(
+      [
+        {
+          path: "src/assembly/serve/commands.ts",
+          text: 'import { x } from "#serve-bridge";\n',
+        },
+      ],
+      builtTargets,
+      [],
+    ),
+  ).toEqual([]);
+  const found = findDependencyViolations(
+    [
+      {
+        path: "src/core/cloud.ts",
+        text: 'import { x } from "#serve-bridge";\n',
+      },
+      {
+        path: "src/serve/other.ts",
+        text: 'import { x } from "../../cloud/src/project.ts";\n',
+      },
+    ],
+    cloudTargets,
+    [],
+  );
+  expect(found.map((violation) => violation.file).sort()).toEqual([
+    "src/core/cloud.ts",
+    "src/serve/other.ts",
+  ]);
+}, 30_000);
+
 test("the guard rejects a package imported outside its adapter, and allows it inside", () => {
   const outside = [
     { path: "src/core/config/a.ts", text: 'import YAML from "yaml";\n' },

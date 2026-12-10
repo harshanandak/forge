@@ -9,6 +9,8 @@ export interface TestDatabase extends SqlDatabase {
 export function makeDatabase(): TestDatabase {
   const raw = new DatabaseSync(":memory:");
   const execLog: string[] = [];
+  let depth = 0;
+  let counter = 0;
   const run = (
     sql: string,
     params: readonly SqlValue[] = [],
@@ -48,7 +50,29 @@ export function makeDatabase(): TestDatabase {
       }
     },
     transaction<T>(body: () => T): T {
+      if (depth > 0) {
+        counter += 1;
+        const name = `forge_serve_sp_${counter}`;
+        raw.exec(`SAVEPOINT ${name}`);
+        depth += 1;
+        try {
+          const result = body();
+          raw.exec(`RELEASE ${name}`);
+          return result;
+        } catch (error) {
+          try {
+            raw.exec(`ROLLBACK TO ${name}`);
+            raw.exec(`RELEASE ${name}`);
+          } catch {
+            throw error;
+          }
+          throw error;
+        } finally {
+          depth -= 1;
+        }
+      }
       raw.exec("BEGIN IMMEDIATE");
+      depth = 1;
       try {
         const result = body();
         raw.exec("COMMIT");
@@ -56,6 +80,8 @@ export function makeDatabase(): TestDatabase {
       } catch (error) {
         raw.exec("ROLLBACK");
         throw error;
+      } finally {
+        depth = 0;
       }
     },
     close() {
