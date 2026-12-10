@@ -602,7 +602,13 @@ test("GET /device serves a page and a csrf cookie", async () => {
   expect(jar.page.status).toBe(200);
   expect(jar.csrf).toMatch(secret);
   const cookie = jar.page.headers.get("set-cookie")!;
-  for (const part of ["Secure", "HttpOnly", "SameSite=Lax", "Path=/"])
+  for (const part of [
+    "Secure",
+    "HttpOnly",
+    "SameSite=Lax",
+    "Path=/",
+    "Max-Age=900",
+  ])
     expect(cookie).toContain(part);
   expect(cookie).not.toContain("Domain");
   const headers = jar.page.headers;
@@ -1132,7 +1138,13 @@ test("a stolen or planted page cookie cannot finish a redirect for another brows
   expect(decision.status).toBe(302);
   const set = decision.headers.get("set-cookie")!;
   expect(set.startsWith("__Host-forge_device_")).toBe(true);
-  for (const part of ["Secure", "HttpOnly", "SameSite=Lax", "Path=/"])
+  for (const part of [
+    "Secure",
+    "HttpOnly",
+    "SameSite=Lax",
+    "Path=/",
+    "Max-Age=900",
+  ])
     expect(set).toContain(part);
   expect((await f.submit("approve", ticket, owner)).status).toBe(400);
   // The owner's browser follows the Clerk link with only the page cookie it already had. Six attempts
