@@ -66,11 +66,11 @@ export default {
     if (headerProject !== null && !isProjectName(headerProject))
       return new Response(null, { status: 400 });
     const headers = new Headers(request.headers);
-    headers.delete(selector);
     if (headerProject !== null && headers.get(v3Selector) === v3Selected)
       return env.PROJECTS.get(env.PROJECTS.idFromName(project)).fetch(
         new Request(request, { headers }),
       );
+    headers.delete(selector);
     const listed = parseV3Projects(env.FORGE_V3_PROJECTS).names.includes(
       project,
     );
@@ -594,9 +594,11 @@ export class Project extends Shipped {
       const unmet =
         (await this.#rendezvous(request)) ?? (await this.#converge(request));
       const v3 = request.headers.get(v3Selector);
+      const conformanceProject = request.headers.get(selector);
       if (v3 !== null) {
         const headers = new Headers(request.headers);
         headers.delete(v3Selector);
+        headers.delete(selector);
         request = new Request(request, { headers });
       }
       const seeded =
@@ -606,7 +608,11 @@ export class Project extends Shipped {
           : undefined;
       const target =
         v3 === v3Selected
-          ? this.#v3Project(new URL(request.url).pathname.split("/")[2])
+          ? this.#v3Project(
+              conformanceProject !== null && isProjectName(conformanceProject)
+                ? conformanceProject
+                : new URL(request.url).pathname.split("/")[2],
+            )
           : undefined;
       const response =
         unmet ??
