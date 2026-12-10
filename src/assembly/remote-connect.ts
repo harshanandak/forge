@@ -48,6 +48,12 @@ export const TAILSCALE_BIND_GUIDANCE =
 export const CLOUD_HOSTED_ORIGIN_HINT =
   "Use an https:// origin for a public host, a private or loopback http:// origin for LAN and tailnet hosts, ssh://user@host for an SSH tunnel, cloudflared://<serve-port> for a Cloudflare quick tunnel, or tailscale://<machine> for a tailnet name.";
 
+const TUNNEL_SUPERVISION = {
+  cleanupTimeoutMs: 5000,
+  pollIntervalMs: 25,
+  drainTimeoutMs: 250,
+  maxConcurrent: 1,
+};
 const TOKEN = /^fct_([0-9a-f]{16})\.[A-Za-z0-9_-]{43}$/;
 const DAY_MS = 86_400_000;
 const DEFAULT_SERVE_PORT = 8787;
@@ -557,7 +563,7 @@ export async function runRemoteTunnelProcess(
   );
   let wroteState = false;
   await runTunnelSupervisor(config, {
-    process: createProcessPort(),
+    process: createProcessPort({ supervision: TUNNEL_SUPERVISION }),
     env: cleanEnv,
     cwd: config.cwd,
     healthCheck: defaultRemoteHealthCheck,
