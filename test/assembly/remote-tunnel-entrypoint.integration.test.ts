@@ -68,11 +68,10 @@ test.skipIf(process.platform === "win32")(
     const sb = sandbox();
     const fakeBin = join(sb.dir, "fake-bin");
     mkdirSync(fakeBin);
-    const fakeSsh = join(fakeBin, "ssh");
+    const fakeScript = join(fakeBin, "fake-ssh.mjs");
     writeFileSync(
-      fakeSsh,
+      fakeScript,
       [
-        "#!/usr/bin/env node",
         'import { createServer } from "node:http";',
         'const at = process.argv.indexOf("-L");',
         'const port = Number(String(process.argv[at + 1]).split(":")[1]);',
@@ -82,6 +81,13 @@ test.skipIf(process.platform === "win32")(
         '}).listen(port, "127.0.0.1");',
         "",
       ].join("\n"),
+    );
+    const fakeSsh = join(fakeBin, "ssh");
+    writeFileSync(
+      fakeSsh,
+      ["#!/bin/sh", `exec '${process.execPath}' '${fakeScript}' "$@"`, ""].join(
+        "\n",
+      ),
     );
     chmodSync(fakeSsh, 0o755);
     const child = spawn(process.execPath, [bin], {
