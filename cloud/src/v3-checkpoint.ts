@@ -30,7 +30,9 @@ import {
   transcriptPageFrames,
   ROOT,
   TAIL_ROWS,
+  advancePortableBacking,
   type Discovery,
+  type PortableBackingPages,
   type V3Image,
 } from "./v3-store.ts";
 import { BOUNDED_MAC, type Seal, signRoot, verifyRow } from "./v3-seal.ts";
@@ -358,6 +360,7 @@ export function archivedCheck(
     admit: AdmitLeaseRequest;
     failure: () => Error;
     pages?: ReadonlyMap<string, string> | undefined;
+    backing?: PortableBackingPages | undefined;
     transcriptPages?: number | undefined;
     bucketFillBytes?: number | undefined;
   },
@@ -370,15 +373,34 @@ export function archivedCheck(
   ) => {
     const { root, recordFloor } = image;
     try {
-      const readPage = (id: string) => {
+      const readPage = (id: string, entry?: (typeof root.pages)[number]) => {
         const staged = options.pages?.get(id);
         if (staged !== undefined) return staged;
         const verified = verifiedPages?.get(id);
         if (verified !== undefined) return verified;
-        const row = db.get(
-          `SELECT CASE WHEN length(CAST(body AS BLOB))<=${PAGE_BYTES} THEN body END AS body FROM ${PAGES} WHERE id=?`,
-          [id],
-        );
+        const backing = options.backing;
+        if (
+          backing !== undefined &&
+          entry !== undefined &&
+          backing.pins.get(id) === entry.hash
+        ) {
+          const body = backing.pages.get(id);
+          requireCheckpoint(body !== undefined);
+          return body;
+        }
+        let row: { body?: unknown } | undefined;
+        try {
+          row = db.get(
+            `SELECT CASE WHEN length(CAST(body AS BLOB))<=${PAGE_BYTES} THEN body END AS body FROM ${PAGES} WHERE id=?`,
+            [id],
+          );
+        } catch (error) {
+          if (
+            !(error instanceof Error) ||
+            !/no such table/i.test(error.message)
+          )
+            throw error;
+        }
         requireCheckpoint(typeof row?.body === "string");
         return row.body;
       };
@@ -406,7 +428,7 @@ export function archivedCheck(
       const hashes: string[] = [];
       if (!current)
         for (const entry of transcriptEntries) {
-          const body = readPage(entry.id);
+          const body = readPage(entry.id, entry);
           verifyBody(entry, body);
           const frames = transcriptPageFrames(body);
           requireCheckpoint(frames.length === entry.count);
@@ -427,7 +449,7 @@ export function archivedCheck(
           }
         : undefined;
       const stream = function* () {
-        for (const entry of transcriptEntries) yield readPage(entry.id);
+        for (const entry of transcriptEntries) yield readPage(entry.id, entry);
       };
       const folded = foldTranscriptPages(
         db,
@@ -449,7 +471,7 @@ export function archivedCheck(
       if (root.generation !== 0) {
         const projection = new Map<string, string>();
         for (const entry of [...directories, ...snapshots]) {
-          const body = readPage(entry.id);
+          const body = readPage(entry.id, entry);
           verifyBody(entry, body);
           projection.set(entry.id, body);
         }
@@ -471,6 +493,7 @@ export function archivedCheck(
     sealed,
     transcriptPages: options.transcriptPages,
     bucketFillBytes: options.bucketFillBytes,
+    backing: options.backing,
   };
 }
 
@@ -505,6 +528,7 @@ export async function checkpointV3(
   admit: AdmitLeaseRequest,
   transcriptPages = warm?.transcriptPages ?? TRANSCRIPT_PAGES,
   bucketFillBytes = warm?.bucketFillBytes ?? BUCKET_FILL_BYTES,
+  backing?: PortableBackingPages,
 ) {
   requireCheckpoint(!activeStages.has(storage));
   activeStages.add(storage);
@@ -518,6 +542,7 @@ export async function checkpointV3(
       admit,
       transcriptPages,
       bucketFillBytes,
+      backing,
     );
   } finally {
     activeStages.delete(storage);
@@ -533,6 +558,7 @@ async function checkpoint(
   admit: AdmitLeaseRequest,
   transcriptPages: number,
   bucketFillBytes: number,
+  backing: PortableBackingPages | undefined,
 ) {
   const { root, envelope } = readSealedRoot(db, commitSeal);
   requireCheckpoint(root.activationDigest === undefined);
@@ -563,12 +589,20 @@ async function checkpoint(
   );
   requireCheckpoint(transcriptEntries.length > 0);
   const openEntry = transcriptEntries.at(-1)!;
-  const openRow = db.get(
-    `SELECT CASE WHEN length(CAST(body AS BLOB))<=${PAGE_BYTES} THEN body END AS body FROM ${PAGES} WHERE id=?`,
-    [openEntry.id],
-  );
-  requireCheckpoint(typeof openRow?.body === "string");
-  const openBody = openRow.body;
+  const readCurrentPage = (entry: (typeof root.pages)[number]) => {
+    if (backing?.pins.get(entry.id) === entry.hash) {
+      const body = backing.pages.get(entry.id);
+      requireCheckpoint(body !== undefined);
+      return body;
+    }
+    const row = db.get(
+      `SELECT CASE WHEN length(CAST(body AS BLOB))<=${PAGE_BYTES} THEN body END AS body FROM ${PAGES} WHERE id=?`,
+      [entry.id],
+    );
+    requireCheckpoint(typeof row?.body === "string");
+    return row.body;
+  };
+  const openBody = readCurrentPage(openEntry);
   requireCheckpoint(
     Buffer.byteLength(openBody) === openEntry.bytes &&
       digestBytes(openBody) === openEntry.hash,
@@ -577,22 +611,19 @@ async function checkpoint(
   requireCheckpoint(openFrames.length === openEntry.count);
   const previous = new Map<string, Buffer>();
   for (const entry of root.pages.filter(({ kind }) => kind === "snapshot")) {
-    const snapshotRow = db.get(
-      `SELECT CASE WHEN length(CAST(body AS BLOB))<=${PAGE_BYTES} THEN body END AS body FROM ${PAGES} WHERE id=?`,
-      [entry.id],
-    );
-    requireCheckpoint(typeof snapshotRow?.body === "string");
+    const body = readCurrentPage(entry);
     requireCheckpoint(
-      Buffer.byteLength(snapshotRow.body) === entry.bytes &&
-        digestBytes(snapshotRow.body) === entry.hash,
+      Buffer.byteLength(body) === entry.bytes &&
+        digestBytes(body) === entry.hash,
     );
-    previous.set(entry.id, Buffer.from(snapshotRow.body));
+    previous.set(entry.id, Buffer.from(body));
   }
   const verification = archivedCheck(db, {
     admit,
     failure: unverified,
     transcriptPages,
     bucketFillBytes,
+    backing,
   });
   const image = recoverV3(
     db,
@@ -749,6 +780,7 @@ async function checkpoint(
       pages: readback,
       transcriptPages,
       bucketFillBytes,
+      backing,
     });
     const publishPages = new Map(previous);
     for (const [id, body] of readback)
@@ -762,13 +794,19 @@ async function checkpoint(
       const head = commitHead(db, root.coveredHead);
       requireCheckpoint(head >= cut);
       replaceWarm(undefined);
-      for (const [id, body] of readback)
-        db.run(`INSERT OR REPLACE INTO ${PAGES} VALUES (?, ?)`, [id, body]);
+      db.exec(`CREATE TABLE IF NOT EXISTS ${PAGES} ${PAGE_SCHEMA}`);
+      for (const [id, body] of readback) {
+        if (backing?.pins.get(id) === digestBytes(body))
+          db.run(`DELETE FROM ${PAGES} WHERE id=?`, [id]);
+        else
+          db.run(`INSERT OR REPLACE INTO ${PAGES} VALUES (?, ?)`, [id, body]);
+      }
       db.run(`DELETE FROM ${COMMITS} WHERE sequence<=?`, [cut]);
       db.run(`UPDATE ${ROOT} SET body=?, seal=? WHERE id=1`, [
         manifest,
         signRoot(commitSeal, manifest),
       ]);
+      advancePortableBacking(db, manifest);
       const verifiedRoot = recoverV3(
         db,
         commitSeal,
