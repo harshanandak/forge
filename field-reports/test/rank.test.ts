@@ -472,6 +472,28 @@ test("rolls usage up per day and op ranked by distinct installs then summed coun
   expect(JSON.stringify(rollup)).not.toContain("install_tag");
 });
 
+test("usage_rollup_hides_installs_below_floor_and_zero_counts", async () => {
+  await send(1, [1], DAY, 1, {
+    "catalog.describe": 2,
+    "issue.show": 5,
+    "memory.search": 0,
+    other: 3,
+  });
+  await send(2, [1], DAY, 1, {
+    "catalog.describe": 3,
+    "issue.show": 7,
+    "memory.search": 0,
+  });
+  await send(3, [1], DAY, 1, {
+    "catalog.describe": 4,
+    "issue.show": 0,
+    other: 4,
+  });
+  expect(await usageRollup(db, NOW)).toEqual([
+    { day: DAY, op: "catalog.describe", installs: 3, total: 9 },
+  ]);
+});
+
 test("expires usage rows older than the 30-day report cutoff and keeps the boundary day", async () => {
   db.sqlite.run(`INSERT INTO usage_daily (day, install_tag, op, count) VALUES
     ('2026-10-31', printf('%064x', 1), 'other', 1),

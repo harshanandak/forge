@@ -129,6 +129,52 @@ test("stores one content-free usage row per op under the install tag and replays
   ]);
 });
 
+test("usage_single_segment_op_is_rejected_not_503", async () => {
+  const invalid = await send(
+    request(JSON.stringify(payload(1, [1], DAY, 1, { aa: 1 }))),
+  );
+  expect(invalid.status).toBe(400);
+  expect(await invalid.json()).toEqual({ error: "invalid_batch" });
+  expect(db.bindings).toEqual([]);
+  const valid = await send(
+    request(JSON.stringify(payload(2, [1], DAY, 1, { "aa.bb": 1 }))),
+  );
+  expect(valid.status).toBe(200);
+  expect(db.sqlite.query("SELECT op, count FROM usage_daily").all()).toEqual([
+    { op: "aa.bb", count: 1 },
+  ]);
+});
+
+test("usage_replay_writes_no_rows", async () => {
+  const body = JSON.stringify(
+    payload(1, [1], DAY, 1, { "aa.bb": 3, other: 2 }),
+  );
+  expect((await send(request(body))).status).toBe(200);
+  const writes = () =>
+    (
+      db.sqlite.query("SELECT total_changes() AS writes").get() as {
+        writes: number;
+      }
+    ).writes;
+  const before = writes();
+  const rows = db.sqlite.query("SELECT op, count FROM usage_daily").all();
+  const replay = await send(request(body));
+  expect(replay.status).toBe(200);
+  expect(db.sqlite.query("SELECT op, count FROM usage_daily").all()).toEqual(
+    rows,
+  );
+  expect(writes()).toBe(before);
+});
+
+test("usage_free_text_key_is_rejected", async () => {
+  const result = await send(
+    request(JSON.stringify(payload(1, [1], DAY, 1, { free_text_key: 1 }))),
+  );
+  expect(result.status).toBe(400);
+  expect(await result.json()).toEqual({ error: "invalid_batch" });
+  expect(db.bindings).toEqual([]);
+});
+
 test("a changed usage payload conflicts and leaves accepted usage counts unchanged", async () => {
   expect(
     (
