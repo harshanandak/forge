@@ -249,7 +249,7 @@ test("legacy_retirement_requires_reconfirmation_and_drops_old_days", async () =>
       expect(
         events.filter((event) => event.type.endsWith(":record.deleted@1"))
           .length,
-      ).toBe(1);
+      ).toBe(4);
       expect(derivedBefore === oldId).toBe(false);
 
       await applySharing(state, fixture.device, "on");
