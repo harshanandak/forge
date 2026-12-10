@@ -575,3 +575,71 @@ test("legacy_no_history_and_repeated_retirement_add_no_migration_writes", async 
     await live.close();
   }
 });
+
+test("stale_enabled_policy_with_old_marker_is_not_sendable", async () => {
+  const store = await memoryFixture();
+  store.owner.initialize();
+  try {
+    const owner = store.owner;
+    seedLegacy(owner, []);
+    seedV2Consent(owner);
+    owner.putMany(
+      SHARING_NAMESPACE,
+      [
+        {
+          key: "legacy-marker",
+          expectRevision: 0,
+          value: { version: 1, wasEnabled: false, reconfirmRevision: 0 },
+        },
+      ],
+      storeActor,
+    );
+    expect(retireLegacySharing(owner).status).toBe("unavailable");
+    expect(owner.namespaceRetirement(legacy).status).toBe("live");
+    expect(sharingSendable(owner)).toBe(false);
+    expect(owner.get(SHARING_NAMESPACE, "policy")?.revision).toBe(1);
+    expect(currentSharing(owner).enabled).toBe(true);
+  } finally {
+    await store.close();
+  }
+});
+
+test("post_marker_reenable_stays_sendable_when_retirement_retries", async () => {
+  using fixture = reportFixture();
+  const clock = spyOn(Date, "now").mockReturnValue(start);
+  try {
+    await withDeviceReportState(fixture.device, async (state) => {
+      const owner = (await state.open(true))!;
+      seedLegacy(owner, []);
+      await applySharing(state, fixture.device, "on");
+      const crash = spyOn(owner, "retireNamespace").mockImplementationOnce(
+        () => {
+          throw new Error("crash after marker commit");
+        },
+      );
+      try {
+        expect(retireLegacySharing(owner).status).toBe("unavailable");
+      } finally {
+        crash.mockRestore();
+      }
+      expect(owner.get(SHARING_NAMESPACE, "legacy-marker")).toMatchObject({
+        revision: 1,
+        value: { version: 1, wasEnabled: true, reconfirmRevision: 2 },
+      });
+      await applySharing(state, fixture.device, "on");
+      expect(currentSharing(owner)).toMatchObject({
+        enabled: true,
+        revision: 3,
+      });
+      expect(sharingSendable(owner)).toBe(false);
+      expect(retireLegacySharing(owner).status).toBe("retired");
+      expect(currentSharing(owner)).toMatchObject({
+        enabled: true,
+        revision: 3,
+      });
+      expect(sharingSendable(owner)).toBe(true);
+    });
+  } finally {
+    clock.mockRestore();
+  }
+});
