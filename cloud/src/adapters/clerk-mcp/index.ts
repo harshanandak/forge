@@ -34,6 +34,12 @@ const UNAVAILABLE_REASONS = new Set([
 ]);
 const NETWORK_FAILURES = ["ECONNREFUSED", "ECONNRESET", "ETIMEDOUT"] as const;
 const NETWORK_FAILURE_CODES: ReadonlySet<string> = new Set(NETWORK_FAILURES);
+const MACHINE_ERROR_CODES: ReadonlySet<string> = new Set([
+  "token-invalid",
+  "secret-key-invalid",
+  "unexpected-error",
+  "token-verification-failed",
+]);
 const UNAVAILABLE_MESSAGE_PREFIXES = [
   "Failed to load JWKS",
   "Failed to resolve JWK",
@@ -112,10 +118,18 @@ export function createClerkMcpPort(
           ? unavailable
           : invalidToken;
       } catch (error) {
-        const reason =
-          stringProperty(error, "reason") ?? stringProperty(error, "code");
+        const message = stringProperty(error, "message");
+        const reason = stringProperty(error, "reason");
         if (reason !== undefined)
-          return isUnavailableFailure(reason, stringProperty(error, "message"))
+          return isUnavailableFailure(reason, message)
+            ? unavailable
+            : invalidToken;
+        const code = stringProperty(error, "code");
+        if (
+          code !== undefined &&
+          (NETWORK_FAILURE_CODES.has(code) || MACHINE_ERROR_CODES.has(code))
+        )
+          return isUnavailableFailure(code, message)
             ? unavailable
             : invalidToken;
         const status = statusOf(error);
