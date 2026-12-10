@@ -212,12 +212,7 @@ function directoryChain(root: string): string[] {
   return directories.reverse();
 }
 
-function deviceRecordPath(
-  path: string,
-  readOnly: boolean,
-  strictRead: boolean,
-  root = realStorePath(dirname(path)),
-): string | undefined {
+function prepareDeviceDirectories(root: string, readOnly: boolean): void {
   const posixUid = process.geteuid?.();
   for (const directory of directoryChain(root)) {
     if (posixUid !== undefined) {
@@ -245,6 +240,15 @@ function deviceRecordPath(
     if (posixUid !== undefined && !readOnly && dirname(directory) !== directory)
       syncParentDirectory(directory);
   }
+}
+
+function deviceRecordPath(
+  path: string,
+  readOnly: boolean,
+  strictRead: boolean,
+  root = realStorePath(dirname(path)),
+): string | undefined {
+  prepareDeviceDirectories(root, readOnly);
   const records = join(root, basename(path));
   const existing = deviceRecordEntry(records);
   if (readOnly && !existing) return;
@@ -260,11 +264,11 @@ function deviceRecordPath(
 }
 
 function assertDeviceRecordIdentity(
-  path: string,
+  directoryPath: string,
   file: BigIntStats | undefined,
   expectedDirectory?: BigIntStats,
 ): BigIntStats {
-  const directory = lstatSync(dirname(path), { bigint: true });
+  const directory = lstatSync(directoryPath, { bigint: true });
   const uid = process.geteuid?.();
   if (
     !directory.isDirectory() ||
@@ -280,6 +284,50 @@ function assertDeviceRecordIdentity(
   )
     throw new Error(deviceRecordOpenFailure);
   return directory;
+}
+
+export interface PrivateDeviceRoot {
+  readonly root: string;
+  close(): void;
+}
+
+export function holdPrivateDeviceRoot(
+  path: string,
+  security: PrivateFileGuard | undefined,
+): PrivateDeviceRoot {
+  if (!isAbsolute(path)) throw new Error(deviceRecordOpenFailure);
+  const root = resolve(path);
+  if (process.platform === "win32") {
+    if (!security) throw new Error(deviceRecordOpenFailure);
+    const location = prepareWindowsDevicePath(root, security, true);
+    try {
+      if (location.missing) throw new Error(deviceRecordOpenFailure);
+      prepareDeviceDirectories(location.root, true);
+      security.directory(location.root);
+      return location;
+    } catch (error) {
+      location.close();
+      throw error;
+    }
+  }
+  if (process.geteuid?.() === undefined || realpathSync.native(root) !== root)
+    throw new Error(deviceRecordOpenFailure);
+  prepareDeviceDirectories(root, true);
+  const fd = openSync(
+    root,
+    constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW,
+  );
+  try {
+    assertDeviceRecordIdentity(
+      root,
+      undefined,
+      fstatSync(fd, { bigint: true }),
+    );
+    return { root, close: () => closeSync(fd) };
+  } catch (error) {
+    closeSync(fd);
+    throw error;
+  }
 }
 
 export async function openDeviceRecordStore(
@@ -767,7 +815,7 @@ export function createSqliteStore(
                 ? statSync(path, { bigint: true })
                 : undefined;
         const directory = deviceRecords
-          ? assertDeviceRecordIdentity(path, expectedIdentity)
+          ? assertDeviceRecordIdentity(dirname(path), expectedIdentity)
           : undefined;
         if (deviceRecords) {
           if (options.readOnly) hooks.security?.directory(dirname(path));
@@ -798,7 +846,7 @@ export function createSqliteStore(
         const connect = await loadBinding();
         if (deviceRecords)
           assertDeviceRecordIdentity(
-            path,
+            dirname(path),
             lstatSync(path, { bigint: true }),
             directory,
           );
@@ -896,7 +944,8 @@ export function createSqliteStore(
         const current =
           path === ":memory:" ? undefined : statStore(path, { bigint: true });
         assertUnfenced();
-        if (deviceRecords) assertDeviceRecordIdentity(path, current, directory);
+        if (deviceRecords)
+          assertDeviceRecordIdentity(dirname(path), current, directory);
         assertSingleLink(path, identity);
         assertSingleLink(path, current);
         if (

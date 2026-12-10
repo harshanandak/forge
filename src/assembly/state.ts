@@ -4,7 +4,9 @@ import { StateOwner } from "../core/state/index.ts";
 import { assertStoreSchema } from "../core/state/migrations.ts";
 import {
   createSqliteStore,
+  holdPrivateDeviceRoot,
   openDeviceRecordStore,
+  type PrivateDeviceRoot,
 } from "../adapters/store-sqlite/index.ts";
 import {
   openAuthorityLock,
@@ -63,6 +65,9 @@ export function warmFileSecurity(): boolean {
   } catch {
     return false;
   }
+}
+export function openPrivateDeviceRoot(path: string): PrivateDeviceRoot {
+  return holdPrivateDeviceRoot(path, deviceStoreSecurity(true));
 }
 const sqliteStore: StorePort = {
   open(options) {
