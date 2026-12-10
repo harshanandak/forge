@@ -59,7 +59,13 @@ rejects manifest entries that are not the registry file or a valid
 `<project>.sqlite` name, so a crafted entry cannot escape the data
 directory. Project paths recorded in the registry are rewritten to
 the new data directory, which keeps seals and therefore already
-minted device tokens valid.
+minted device tokens valid. Restore also rotates each restored
+project's sync epoch (a salt stored in the project database, read on
+every restart), so a restored timeline never shares an epoch with the
+original it was copied from: a client reconnecting with its
+pre-restore epoch closes `4410` and resyncs, instead of matching an
+unrelated restored head and skipping divergent appends. An ordinary
+restart keeps the epoch.
 
 ## HTTP shape
 
@@ -81,6 +87,42 @@ minted device tokens valid.
 - Shutdown stops accepting connections, drains queued project work,
   checkpoints each WAL file with `PRAGMA wal_checkpoint(TRUNCATE)`, then
   closes the databases.
+
+## Sync socket
+
+- `GET /p/<projectId>/sync` is a WebSocket upgrade route, mirroring the
+  Worker: no query string, no `Origin` or `X-Forge-Owner*` headers, and a
+  bearer device token checked before the upgrade (missing `401`, malformed
+  `403`, invalid/revoked/expired `401`) and re-checked on every inbound
+  frame and on the heartbeat tick. A project without a v3 root refuses
+  `409 INPUT_CONFLICT`; a project with 64 open sockets refuses `429`. A
+  reconnect with the same token replaces its older socket (`4409`).
+- Frames are at most 4096 bytes and rate bounded (60 per 10 seconds per
+  socket); the socket layer also rejects payloads over 64 KiB outright.
+  Oversize, malformed, repeated-hello and out-of-order frames close with
+  `4400`. The text frame `ping` answers `pong`. There are no writes over
+  the socket.
+- After each committed append the host pushes one hint per connected
+  machine: `{ type: "changed", epoch, head, issues }` with the changed
+  issue ids, the epoch digest and the committed head. Pushes are hints;
+  clients re-read the listed issues.
+- On (re)connect a client may send one hello frame,
+  `{ type: "hello", epoch, head }`, naming the last epoch and head it
+  saw. The host replies with a catch-up `changed` frame covering the
+  missed range (or every current issue when the range is no longer
+  remembered), closes `4410` when the epoch has moved on (a restore), and
+  closes `4400` when the claimed head is ahead of the host. When the
+  hello head already equals the current head the host sends no frame;
+  the client is already current and simply continues with live pushes.
+  A client that sends no hello receives only live pushes, as on the
+  Worker.
+- Revoking a token closes its sockets `4401` (expiry `4403`), whether the
+  revoke arrives over the admin route, the device-revoke command, or is
+  only seen on the next frame or heartbeat tick. One unref'd interval per
+  server process pings sockets (a socket that misses its pong is
+  terminated), re-checks tokens and sweeps presence; idle sockets own no
+  timers of their own. Shutdown closes sync sockets (`1001`) before the
+  project databases close.
 
 ## Connect a client machine
 
@@ -150,14 +192,14 @@ the token on the server.
 The host mounts the v3 engine from `cloud/src/serve-bridge.ts`, reached
 from `src/` only through `src/serve/v3-host.ts`. Device tokens, commands,
 raw leases, holder reads, admin device issue/list/revoke, admin provision
-and the `test-v3` probes run the same v3 code as the Worker. There is no
-WebSocket sync route yet; maintenance runs after writes and on checkpoint
-instead of alarms. The `state/*` routes are the Worker's v2 API and are
-not mounted. Admin `status`, `dump`, `export` and `restore` land in a
-follow-up slice.
+and the `test-v3` probes run the same v3 code as the Worker. Maintenance
+runs after writes and on checkpoint instead of alarms. The `state/*`
+routes are the Worker's v2 API and are not mounted. Admin `status`,
+`dump`, `export` and `restore` land in a follow-up slice.
 
 `forge serve start` enables the `test-v3` probes with `--test-v3` or
 `FORGE_SERVE_TEST_V3=1`; they still require the admin bearer. The packed
 conformance job (`cloud/conformance/serve.ts`) starts the published
-`forge serve` and drives the command, lease, checkpoint, presence and
-restart journeys over HTTP with real device tokens.
+`forge serve` and drives the command, lease, checkpoint, presence, sync
+socket and restart journeys over HTTP and WebSocket with real device
+tokens.

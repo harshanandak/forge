@@ -24,9 +24,66 @@ export interface V3HostOptions {
   readonly env?: unknown;
 }
 
+export interface SyncPush {
+  readonly project: string;
+  readonly db: SqlDatabase;
+  readonly epoch: string;
+  readonly head: number;
+  readonly issues: readonly string[];
+}
+
+export interface SyncRevoke {
+  readonly project: string | undefined;
+  readonly db: SqlDatabase;
+  readonly tokenIds: readonly string[];
+}
+
+export type SyncCatchUp =
+  | { readonly kind: "current"; readonly epoch: string; readonly head: number }
+  | {
+      readonly kind: "changed";
+      readonly epoch: string;
+      readonly head: number;
+      readonly issues: readonly string[];
+    }
+  | { readonly kind: "restored" }
+  | { readonly kind: "bad-frame" };
+
+export type SyncTokenState = "live" | "revoked" | "expired" | "missing";
+
+export interface V3Sync {
+  info(
+    db: SqlDatabase,
+    seal: string,
+  ): { readonly epoch: string; readonly head: number } | undefined;
+  catchUp(
+    db: SqlDatabase,
+    seal: string,
+    project: string,
+    hello: { readonly epoch: string; readonly head: number },
+  ): SyncCatchUp;
+  tokenState(
+    db: SqlDatabase,
+    seal: string,
+    tokenId: string,
+    now: number,
+  ): SyncTokenState;
+  touch(
+    db: SqlDatabase,
+    seal: string,
+    identity: { readonly device: string; readonly session: string | null },
+    now: number,
+  ): void;
+  sweep(db: SqlDatabase, seal: string, now: number): number;
+  rotateEpoch(db: SqlDatabase): void;
+  onPush(listener: (push: SyncPush) => void): () => void;
+  onRevoke(listener: (revoke: SyncRevoke) => void): () => void;
+}
+
 export interface V3Host {
   readonly handler: (call: V3Call) => Promise<ServeReply>;
   readonly tokens: DeviceTokenIssuer;
+  readonly sync: V3Sync;
   readonly checkpoint: (db: SqlDatabase, seal: string) => Promise<unknown>;
   readonly close: () => Promise<void>;
 }

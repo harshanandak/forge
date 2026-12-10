@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { request as httpRequest } from "node:http";
 import {
   existsSync,
   mkdirSync,
@@ -118,6 +119,195 @@ const command = (token: string, body: Record<string, unknown>) =>
   request("command", { token, body });
 
 const actor = { kind: "agent", id: "agent-ci" };
+
+interface WsClientLike {
+  close(): void;
+  send(data: string): void;
+  addEventListener(
+    type: "open" | "message" | "close" | "error",
+    listener: (event: { data?: unknown; code?: number }) => void,
+  ): void;
+}
+
+interface WsProbeClient {
+  readonly messages: string[];
+  readonly opened: Promise<void>;
+  readonly closed: Promise<{ readonly code: number }>;
+  send(data: string): void;
+  close(): void;
+}
+
+function connectWs(url: string, token: string): WsProbeClient {
+  const Ctor = globalThis.WebSocket as unknown as new (
+    target: string,
+    options?: { headers?: Record<string, string> },
+  ) => WsClientLike;
+  const socket = new Ctor(url, {
+    headers: { authorization: `Bearer ${token}` },
+  });
+  const messages: string[] = [];
+  let openedSettled = false;
+  let resolveOpened: () => void = () => undefined;
+  let rejectOpened: (error: Error) => void = () => undefined;
+  const opened = new Promise<void>((resolveOpen, rejectOpen) => {
+    resolveOpened = resolveOpen;
+    rejectOpened = rejectOpen;
+  });
+  const openedDeadline = setTimeout(() => {
+    if (openedSettled) return;
+    openedSettled = true;
+    rejectOpened(new Error("timed out waiting for websocket open"));
+  }, 10_000);
+  let closedSettled = false;
+  let resolveClosed: (value: { code: number }) => void = () => undefined;
+  const closed = new Promise<{ code: number }>((resolveClose) => {
+    resolveClosed = resolveClose;
+  });
+  socket.addEventListener("open", () => {
+    if (openedSettled) return;
+    openedSettled = true;
+    clearTimeout(openedDeadline);
+    resolveOpened();
+  });
+  socket.addEventListener("message", (event) => {
+    messages.push(String(event.data));
+  });
+  socket.addEventListener("close", (event) => {
+    if (!openedSettled) {
+      openedSettled = true;
+      clearTimeout(openedDeadline);
+      rejectOpened(new Error("websocket closed before opening"));
+    }
+    if (closedSettled) return;
+    closedSettled = true;
+    resolveClosed({ code: event.code ?? 1006 });
+  });
+  socket.addEventListener("error", () => {
+    if (openedSettled) return;
+    openedSettled = true;
+    clearTimeout(openedDeadline);
+    rejectOpened(new Error("websocket error before opening"));
+  });
+  return {
+    messages,
+    opened,
+    closed,
+    send(data) {
+      socket.send(data);
+    },
+    close() {
+      try {
+        socket.close();
+      } catch {
+        return;
+      }
+    },
+  };
+}
+
+async function waitForWsClose(
+  client: WsProbeClient,
+): Promise<{ readonly code: number }> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_resolveDeadline, rejectDeadline) => {
+    timer = setTimeout(() => {
+      rejectDeadline(new Error("timed out waiting for websocket close"));
+    }, 10_000);
+  });
+  try {
+    return await Promise.race([client.closed, deadline]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+async function waitForWsFrame(
+  client: WsProbeClient,
+  predicate: (frame: Record<string, unknown>) => boolean,
+  label: string,
+): Promise<Record<string, unknown>> {
+  const deadline = Date.now() + 10_000;
+  while (Date.now() < deadline) {
+    for (const text of client.messages) {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        continue;
+      }
+      if (
+        typeof parsed === "object" &&
+        parsed !== null &&
+        predicate(parsed as Record<string, unknown>)
+      )
+        return parsed as Record<string, unknown>;
+    }
+    await new Promise((resolveWait) => setTimeout(resolveWait, 25));
+  }
+  throw new Error(
+    `timed out waiting for ${label}; messages=${JSON.stringify(client.messages)}`,
+  );
+}
+
+async function waitForWsText(
+  client: WsProbeClient,
+  expected: string,
+): Promise<void> {
+  const deadline = Date.now() + 10_000;
+  while (Date.now() < deadline) {
+    if (client.messages.includes(expected)) return;
+    await new Promise((resolveWait) => setTimeout(resolveWait, 25));
+  }
+  throw new Error(
+    `timed out waiting for ${expected}; messages=${JSON.stringify(client.messages)}`,
+  );
+}
+
+function upgradeStatus(
+  url: string,
+  headers: Record<string, string>,
+): Promise<number> {
+  return new Promise((resolveProbe, rejectProbe) => {
+    let settled = false;
+    const settle = (finish: () => void): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(deadline);
+      finish();
+    };
+    const deadline = setTimeout(() => {
+      settle(() => {
+        probe.destroy();
+        rejectProbe(new Error("timed out waiting for upgrade status"));
+      });
+    }, 10_000);
+    const target = new URL(url);
+    target.protocol = "http:";
+    const probe = httpRequest(
+      target,
+      {
+        method: "GET",
+        headers: {
+          connection: "upgrade",
+          upgrade: "websocket",
+          "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==",
+          "sec-websocket-version": "13",
+          ...headers,
+        },
+      },
+      (response) => {
+        response.resume();
+        settle(() => resolveProbe(response.statusCode ?? 0));
+      },
+    );
+    probe.on("upgrade", () => {
+      settle(() => resolveProbe(101));
+      probe.destroy();
+    });
+    probe.on("error", (error) => settle(() => rejectProbe(error)));
+    probe.end();
+  });
+}
 
 async function start(
   argv: readonly string[] = [forgeBin],
@@ -491,6 +681,82 @@ async function main(): Promise<void> {
       JSON.stringify(entries),
     );
     assert.ok(!entries.some((entry) => entry.device === "forged"));
+
+    const syncUrl = `${base.replace("http:", "ws:")}/p/${project}/sync`;
+    assert.equal(await upgradeStatus(syncUrl, {}), 401);
+    assert.equal(
+      await upgradeStatus(syncUrl, { authorization: "Bearer junk" }),
+      403,
+    );
+    const wsClients: WsProbeClient[] = [];
+    const openWs = async (token: string): Promise<WsProbeClient> => {
+      const client = connectWs(syncUrl, token);
+      wsClients.push(client);
+      await client.opened;
+      return client;
+    };
+    try {
+      const laptopWs = await openWs(laptopToken);
+      laptopWs.send("ping");
+      await waitForWsText(laptopWs, "pong");
+      const wsCreated = await command(laptopToken, {
+        requestId: "serve-ws-create-1",
+        op: "issue.create",
+        input: { title: "Serve conformance ws" },
+        context: { actor },
+      });
+      assert.equal(wsCreated.status, 200, JSON.stringify(wsCreated.body));
+      const wsCreatedId = (wsCreated.body.result as { id: string }).id;
+      const push = await waitForWsFrame(
+        laptopWs,
+        (frame) =>
+          frame.type === "changed" &&
+          Array.isArray(frame.issues) &&
+          frame.issues.includes(wsCreatedId),
+        "ws changed push",
+      );
+      const epoch = String(push.epoch);
+      const head = push.head as number;
+      assert.match(epoch, /^sha256:[0-9a-f]{64}$/);
+      laptopWs.close();
+      await waitForWsClose(laptopWs);
+      const wsSecond = await command(laptopToken, {
+        requestId: "serve-ws-create-2",
+        op: "issue.create",
+        input: { title: "Serve conformance ws missed" },
+        context: { actor },
+      });
+      assert.equal(wsSecond.status, 200, JSON.stringify(wsSecond.body));
+      const wsSecondId = (wsSecond.body.result as { id: string }).id;
+      const reconnected = await openWs(laptopToken);
+      reconnected.send(JSON.stringify({ type: "hello", epoch, head }));
+      const catchup = await waitForWsFrame(
+        reconnected,
+        (frame) => frame.type === "changed" && (frame.head as number) > head,
+        "ws hello catch-up",
+      );
+      assert.ok(
+        (catchup.issues as string[]).includes(wsSecondId),
+        JSON.stringify(catchup),
+      );
+      const wsPhone = valueOf(
+        await request("devices", {
+          token: adminToken,
+          body: { device: "ws-phone", session: "wsp1", ttlMs: 3_600_000 },
+        }),
+      );
+      const revokedWs = await openWs(String(wsPhone.token));
+      revokedWs.send("ping");
+      await waitForWsText(revokedWs, "pong");
+      const wsRevoked = await request("revoke", {
+        token: adminToken,
+        body: { id: String(wsPhone.id) },
+      });
+      assert.equal(wsRevoked.status, 200, JSON.stringify(wsRevoked.body));
+      assert.equal((await waitForWsClose(revokedWs)).code, 4401);
+    } finally {
+      for (const client of wsClients) client.close();
+    }
   } finally {
     await stopOf(child);
   }
@@ -531,7 +797,7 @@ async function main(): Promise<void> {
     await stopOf(child);
   }
   console.log(
-    "PASS serve conformance: packed forge serve command, lease and restart journeys",
+    "PASS serve conformance: packed forge serve command, lease, WebSocket sync and restart journeys",
   );
 }
 

@@ -7,8 +7,8 @@ export interface TestDatabase extends SqlDatabase {
   close(): void;
 }
 
-export function makeDatabase(): TestDatabase {
-  const raw = new DatabaseSync(":memory:");
+export function makeDatabase(path = ":memory:"): TestDatabase {
+  const raw = new DatabaseSync(path);
   const execLog: string[] = [];
   let depth = 0;
   let counter = 0;

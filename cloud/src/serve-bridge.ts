@@ -28,6 +28,7 @@ import {
 } from "./v3-presence.ts";
 import { sealOf, type Seal } from "./v3-seal.ts";
 import {
+  COMMITS,
   hasV3Root,
   leaseV3,
   provisionV3,
@@ -37,7 +38,9 @@ import {
   viewV3,
   type V3Image,
 } from "./v3-store.ts";
+import { changedIds, syncEpoch } from "./v3-push.ts";
 import {
+  authenticV3Token,
   authorizeV3Token,
   issueV3Token,
   revokeV3Token,
@@ -85,20 +88,89 @@ export interface V3HostOptions {
   readonly env?: unknown;
 }
 
+export interface SyncPush {
+  readonly project: string;
+  readonly db: SqlDatabase;
+  readonly epoch: string;
+  readonly head: number;
+  readonly issues: readonly string[];
+}
+
+export interface SyncRevoke {
+  readonly project: string | undefined;
+  readonly db: SqlDatabase;
+  readonly tokenIds: readonly string[];
+}
+
+export type SyncCatchUp =
+  | { readonly kind: "current"; readonly epoch: string; readonly head: number }
+  | {
+      readonly kind: "changed";
+      readonly epoch: string;
+      readonly head: number;
+      readonly issues: readonly string[];
+    }
+  | { readonly kind: "restored" }
+  | { readonly kind: "bad-frame" };
+
+export type SyncTokenState = "live" | "revoked" | "expired" | "missing";
+
+export interface V3Sync {
+  info(
+    db: SqlDatabase,
+    seal: string,
+  ): { readonly epoch: string; readonly head: number } | undefined;
+  catchUp(
+    db: SqlDatabase,
+    seal: string,
+    project: string,
+    hello: { readonly epoch: string; readonly head: number },
+  ): SyncCatchUp;
+  tokenState(
+    db: SqlDatabase,
+    seal: string,
+    tokenId: string,
+    now: number,
+  ): SyncTokenState;
+  touch(
+    db: SqlDatabase,
+    seal: string,
+    identity: { readonly device: string; readonly session: string | null },
+    now: number,
+  ): void;
+  sweep(db: SqlDatabase, seal: string, now: number): number;
+  rotateEpoch(db: SqlDatabase): void;
+  onPush(listener: (push: SyncPush) => void): () => void;
+  onRevoke(listener: (revoke: SyncRevoke) => void): () => void;
+}
+
 export interface V3Host {
   readonly handler: (call: V3Call) => Promise<ServeReply>;
   readonly tokens: DeviceTokenIssuer;
+  readonly sync: V3Sync;
   readonly checkpoint: (db: SqlDatabase, seal: string) => Promise<unknown>;
   readonly close: () => Promise<void>;
 }
 
 type Presence = ReturnType<typeof createPresence>;
+
+interface SyncHistoryEvent {
+  readonly head: number;
+  readonly issues: readonly string[];
+}
+
 interface HostState {
   image: V3Image | undefined;
   readonly presence: Presence;
   readonly storage: DurableStorage;
   readonly db: SqlDatabase;
+  readonly history: SyncHistoryEvent[];
+  historyFloor: number | undefined;
+  project: string | undefined;
+  clearedHead: number | undefined;
 }
+
+const SYNC_HISTORY_CAP = 512;
 type LiveToken = ReturnType<typeof authorizeV3Token>;
 
 const states = new WeakMap<SqlDatabase, HostState>();
@@ -182,6 +254,45 @@ function savepointTransactions(db: SqlDatabase): SqlDatabase {
 }
 
 const KV_TABLE = "forge_serve_kv";
+const SYNC_EPOCH_SALT_KEY = "sync_epoch_salt";
+
+function epochFor(state: HostState, image: V3Image): string {
+  const base = syncEpoch(image.root);
+  const row = state.db.get(`SELECT value FROM ${KV_TABLE} WHERE key=?`, [
+    SYNC_EPOCH_SALT_KEY,
+  ]);
+  if (row === undefined) return base;
+  const salt = JSON.parse(String(row.value)) as unknown;
+  if (typeof salt !== "string" || salt === "")
+    throw fail("UNAVAILABLE", "Sync epoch salt is malformed");
+  return `sha256:${createHash("sha256").update(`${base}:${salt}`, "utf8").digest("hex")}`;
+}
+
+function durableHeadOf(db: SqlDatabase, image: V3Image): number | undefined {
+  try {
+    const row = db.get(
+      `SELECT sequence FROM ${COMMITS} ORDER BY sequence DESC LIMIT 1`,
+    );
+    return Math.max(image.root.coveredHead, Number(row?.sequence ?? 0));
+  } catch {
+    return undefined;
+  }
+}
+
+function changedIssueIds(
+  keys: Iterable<string>,
+  prefix: string,
+): readonly string[] {
+  const ids = new Set<string>(changedIds(keys, prefix));
+  for (const key of keys)
+    if (key.startsWith("issue:")) {
+      const id = key.slice("issue:".length);
+      if (id.startsWith(`${prefix}-`)) ids.add(id);
+    }
+  return [...ids].sort(
+    (a, b) => Number(a.split("-").at(-1)) - Number(b.split("-").at(-1)),
+  );
+}
 
 function storageBinding(
   binding: string | number | null | ArrayBuffer,
@@ -384,6 +495,10 @@ function stateFor(db: SqlDatabase): HostState {
     }),
     storage,
     db: wrapped,
+    history: [],
+    historyFloor: undefined,
+    project: undefined,
+    clearedHead: undefined,
   };
   states.set(db, state);
   return state;
@@ -395,9 +510,30 @@ const checkFor = (db: SqlDatabase) =>
     failure: unavailable,
   });
 
+function adoptRecoveredImage(
+  state: HostState,
+  image: V3Image,
+  previousHeadOverride?: number,
+): V3Image {
+  const previousHead =
+    state.image?.head ?? state.clearedHead ?? previousHeadOverride;
+  if (
+    previousHead !== undefined &&
+    image.head > previousHead &&
+    !state.history.some((event) => event.head === image.head)
+  ) {
+    state.history.length = 0;
+    state.historyFloor = image.head;
+  }
+  state.image = image;
+  state.clearedHead = undefined;
+  if (state.historyFloor === undefined) state.historyFloor = image.head;
+  return image;
+}
+
 function imageFor(db: SqlDatabase, seal: Seal, state: HostState): V3Image {
   if (state.image === undefined || state.image.stale)
-    state.image = recoverV3(db, seal, checkFor(db));
+    return adoptRecoveredImage(state, recoverV3(db, seal, checkFor(db)));
   return state.image;
 }
 
@@ -405,6 +541,7 @@ function ensureRoot(db: SqlDatabase, seal: Seal, state: HostState): V3Image {
   if (hasV3Root(db)) return imageFor(db, seal, state);
   state.presence.clear();
   state.image = provisionV3(db, seal, false, checkFor(db));
+  if (state.historyFloor === undefined) state.historyFloor = state.image.head;
   return state.image;
 }
 
@@ -422,6 +559,7 @@ async function checkpointDb(
   seal: Seal,
   state: HostState,
 ): Promise<unknown> {
+  const beforeHead = state.image?.head;
   return guardedCheckpoint(state.storage, () =>
     checkpointV3(
       db,
@@ -429,7 +567,12 @@ async function checkpointDb(
       state.storage,
       state.image,
       (image) => {
-        state.image = image;
+        if (image === undefined) {
+          state.clearedHead = state.image?.head ?? beforeHead;
+          state.image = undefined;
+          return;
+        }
+        adoptRecoveredImage(state, image, beforeHead);
       },
       Project.admitLeaseRequest,
     ),
@@ -459,6 +602,45 @@ async function maintain(
   }
 }
 
+export function recordPush(
+  state: HostState,
+  image: V3Image,
+  head: number,
+  context: {
+    readonly project: string;
+    readonly prefix: string;
+    readonly db: SqlDatabase;
+  },
+  emitPush: (push: SyncPush) => void,
+): void {
+  try {
+    if (image.changed.size === 0) return;
+    const keys = [...image.changed];
+    const issues = changedIssueIds(keys, context.prefix);
+    const epoch = epochFor(state, image);
+    if (issues.length === 0) {
+      for (const key of keys) image.changed.delete(key);
+      return;
+    }
+    if (state.historyFloor === undefined) state.historyFloor = head;
+    state.history.push({ head: image.head, issues });
+    while (state.history.length > SYNC_HISTORY_CAP) {
+      const evicted = state.history.shift();
+      if (evicted !== undefined) state.historyFloor = evicted.head;
+    }
+    for (const key of keys) image.changed.delete(key);
+    emitPush({
+      project: context.project,
+      db: context.db,
+      epoch,
+      head: image.head,
+      issues,
+    });
+  } catch {
+    return;
+  }
+}
+
 async function afterWrite(
   db: SqlDatabase,
   seal: Seal,
@@ -466,7 +648,17 @@ async function afterWrite(
   image: V3Image | undefined,
   head: number,
   now: number,
+  context:
+    | {
+        readonly project: string;
+        readonly prefix: string;
+        readonly db: SqlDatabase;
+      }
+    | undefined,
+  emitPush: (push: SyncPush) => void,
 ): Promise<void> {
+  if (image !== undefined && context !== undefined)
+    recordPush(state, image, head, context, emitPush);
   if (image !== undefined && image.head !== head)
     await maintain(db, seal, state, now);
 }
@@ -547,6 +739,29 @@ async function freshToken(
 
 export function createV3Host(options: V3HostOptions = {}): V3Host {
   installSubtleTimingSafeEqual();
+  const pushListeners = new Set<(push: SyncPush) => void>();
+  const revokeListeners = new Set<(revoke: SyncRevoke) => void>();
+  let hostClosed = false;
+  const emitPush = (push: SyncPush): void => {
+    if (hostClosed) return;
+    for (const listener of pushListeners) {
+      try {
+        listener(push);
+      } catch {
+        continue;
+      }
+    }
+  };
+  const emitRevoke = (revoke: SyncRevoke): void => {
+    if (hostClosed) return;
+    for (const listener of revokeListeners) {
+      try {
+        listener(revoke);
+      } catch {
+        continue;
+      }
+    }
+  };
   const tokens: DeviceTokenIssuer = {
     wellFormed: (presented) => wellFormed(presented),
     async issue(db, sealText, input, now) {
@@ -592,6 +807,21 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
         () => imageFor(state.db, seal, state),
         (device, session) => state.presence.drop(device, session),
       );
+      emitRevoke({ project: undefined, db, tokenIds: [id] });
+      if (state.project !== undefined) {
+        const image = imageFor(state.db, seal, state);
+        recordPush(
+          state,
+          image,
+          image.head,
+          {
+            project: state.project,
+            prefix: prefixFor(options, state.project),
+            db,
+          },
+          emitPush,
+        );
+      }
       return { id };
     },
     async authorize(db, sealText, presented, now) {
@@ -611,10 +841,131 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
     },
   };
 
+  const sync: V3Sync = {
+    info(db, sealText) {
+      if (!hasV3Root(db)) return undefined;
+      const seal = sealFor(sealText);
+      const state = stateFor(db);
+      const image = imageFor(state.db, seal, state);
+      try {
+        return { epoch: epochFor(state, image), head: image.head };
+      } catch {
+        return undefined;
+      }
+    },
+    catchUp(db, sealText, project, hello) {
+      if (!hasV3Root(db)) return { kind: "restored" };
+      const seal = sealFor(sealText);
+      const state = stateFor(db);
+      state.project = project;
+      let image = imageFor(state.db, seal, state);
+      let epoch: string;
+      try {
+        epoch = epochFor(state, image);
+      } catch {
+        return { kind: "restored" };
+      }
+      const durableHead = durableHeadOf(state.db, image);
+      if (durableHead === undefined || durableHead !== image.head) {
+        let durable: V3Image;
+        try {
+          durable = recoverV3(state.db, seal, checkFor(state.db));
+        } catch {
+          return { kind: "restored" };
+        }
+        if (durable.head !== image.head) {
+          image = adoptRecoveredImage(state, durable);
+          try {
+            epoch = epochFor(state, image);
+          } catch {
+            return { kind: "restored" };
+          }
+        }
+      }
+      if (hello.epoch !== "" && hello.epoch !== epoch)
+        return { kind: "restored" };
+      if (hello.head > image.head) return { kind: "bad-frame" };
+      if (hello.head === image.head)
+        return { kind: "current", epoch, head: image.head };
+      const floor = state.historyFloor ?? image.head;
+      if (floor <= hello.head) {
+        const missed = new Set<string>();
+        for (const event of state.history)
+          if (event.head > hello.head)
+            for (const issue of event.issues) missed.add(issue);
+        return {
+          kind: "changed",
+          epoch,
+          head: image.head,
+          issues: [...missed].sort(
+            (a, b) => Number(a.split("-").at(-1)) - Number(b.split("-").at(-1)),
+          ),
+        };
+      }
+      return {
+        kind: "changed",
+        epoch,
+        head: image.head,
+        issues: changedIssueIds(
+          [
+            ...image.entries.record.keys(),
+            ...image.entries.lease.keys(),
+            ...image.entries.comment.keys(),
+            ...image.entries.link.keys(),
+          ],
+          prefixFor(options, project),
+        ),
+      };
+    },
+    tokenState(db, sealText, tokenId, now) {
+      if (!hasV3Root(db)) return "missing";
+      const token = authenticV3Token(
+        stateFor(db).db,
+        sealFor(sealText),
+        tokenId,
+      );
+      if (token === undefined) return "missing";
+      if (token.revokedAt !== null) return "revoked";
+      if (token.expiresAt <= now) return "expired";
+      return "live";
+    },
+    touch(db, _sealText, identity, now) {
+      if (identity.session === null || identity.session === "") return;
+      if (!hasV3Root(db)) return;
+      stateFor(db).presence.touch(identity.device, identity.session, now);
+    },
+    sweep(db, _sealText, now) {
+      if (!hasV3Root(db)) return 0;
+      return stateFor(db).presence.sweep(now);
+    },
+    rotateEpoch(db) {
+      if (!hasV3Root(db)) return;
+      stateFor(db).db.run(
+        `INSERT OR REPLACE INTO ${KV_TABLE} (key, value) VALUES (?, ?)`,
+        [SYNC_EPOCH_SALT_KEY, JSON.stringify(globalThis.crypto.randomUUID())],
+      );
+    },
+    onPush(listener) {
+      if (hostClosed) return () => undefined;
+      pushListeners.add(listener);
+      return () => {
+        pushListeners.delete(listener);
+      };
+    },
+    onRevoke(listener) {
+      if (hostClosed) return () => undefined;
+      revokeListeners.add(listener);
+      return () => {
+        revokeListeners.delete(listener);
+      };
+    },
+  };
+
   const handler = async (call: V3Call): Promise<ServeReply> => {
     const { route, body, now } = call;
     const seal = sealFor(call.seal);
     const state = stateFor(call.db);
+    state.project = call.project;
     const db = state.db;
     if (call.state)
       throw fail("UNKNOWN_COMMAND", "Routes are /p/<projectId>/<route>");
@@ -658,7 +1009,20 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
         const replyBody: unknown = await response.json();
         return { status: response.status, body: replyBody };
       } finally {
-        await afterWrite(db, seal, state, image, head, Date.now());
+        await afterWrite(
+          db,
+          seal,
+          state,
+          image,
+          head,
+          Date.now(),
+          {
+            project: call.project,
+            prefix: prefixFor(options, call.project),
+            db: call.db,
+          },
+          emitPush,
+        );
       }
     }
     if (route === "claim" || route === "renew" || route === "release") {
@@ -679,7 +1043,20 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
         const value = leaseV3(db, seal, image, command, token.expiresAt, now);
         return { status: 200, body: { ok: true, value } };
       } finally {
-        await afterWrite(db, seal, state, image, head, Date.now());
+        await afterWrite(
+          db,
+          seal,
+          state,
+          image,
+          head,
+          Date.now(),
+          {
+            project: call.project,
+            prefix: prefixFor(options, call.project),
+            db: call.db,
+          },
+          emitPush,
+        );
       }
     }
     if (route === "holder") {
@@ -783,9 +1160,30 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
                 ),
               }
             : revokeV3Token(db, seal, text(input, "id"), now, loadImage, gone);
+        emitRevoke({
+          project: call.project,
+          db: call.db,
+          tokenIds:
+            typeof input.approver === "string"
+              ? (value as { revoked: readonly string[] }).revoked
+              : [text(input, "id")],
+        });
         return { status: 200, body: { ok: true, value } };
       } finally {
-        await afterWrite(db, seal, state, opened, openedHead, Date.now());
+        await afterWrite(
+          db,
+          seal,
+          state,
+          opened,
+          openedHead,
+          Date.now(),
+          {
+            project: call.project,
+            prefix: prefixFor(options, call.project),
+            db: call.db,
+          },
+          emitPush,
+        );
       }
     }
     if (route === "test-v3") {
@@ -826,6 +1224,7 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
   return {
     handler,
     tokens,
+    sync,
     checkpoint: async (db, sealText) => {
       const seal = sealFor(sealText);
       const state = stateFor(db);
@@ -833,6 +1232,11 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
       await maintain(state.db, seal, state, Date.now());
       return value;
     },
-    close: () => Promise.resolve(),
+    close: () => {
+      hostClosed = true;
+      pushListeners.clear();
+      revokeListeners.clear();
+      return Promise.resolve();
+    },
   };
 }
