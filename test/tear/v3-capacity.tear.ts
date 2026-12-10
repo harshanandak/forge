@@ -114,7 +114,7 @@ export default test<Act, { upTo: number }, { capacity: typeof capacity }>({
     w.hosts.capacity.send(a);
   },
   reply(w, sent, raw) {
-    const a = sent.action as Act;
+    const a = sent.action;
     const r = raw as Reply;
     if (a.op === "claim" && r.status === 200)
       w.state.upTo = Math.max(w.state.upTo, a.n);

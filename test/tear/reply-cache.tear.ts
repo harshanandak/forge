@@ -120,7 +120,7 @@ function call(app: App, op: string, input: object) {
     input,
     caller: "agent",
     context: {},
-  } as InvocationRequest;
+  };
   return selectCloud(
     app.deps,
     runtime as never,
@@ -200,7 +200,7 @@ const replies = host<
     app.cache = (await openReplyCache(home, KEY, cloudReplyCacheSecurity()))!;
     app.refresher = createCloudReplyRefresher({
       cache: app.cache,
-      fetch: async () => item(app.rev),
+      fetch: () => Promise.resolve(item(app.rev)),
       now: () => app.now,
       wait: async () => {},
     });
@@ -293,7 +293,7 @@ export default test<Act, State, { replies: typeof replies }>({
   hosts: { replies },
   allowPending: true,
   state: () => ({ floor: 0, local: 0 }),
-  choices(w): Choice<Act>[] {
+  choices(): Choice<Act>[] {
     return [
       choice<Act>({ op: "read" }, 3),
       choice<Act>({ op: "deliver", which: "oldest" }, 2),
@@ -309,7 +309,7 @@ export default test<Act, State, { replies: typeof replies }>({
   },
   reply(w, sent, raw) {
     const r = raw as Reply;
-    if (r.kind === "wrote" && (sent.action as Act).op === "localWrite") {
+    if (r.kind === "wrote" && sent.action.op === "localWrite") {
       w.state.local = Math.max(w.state.local, r.rev);
       w.state.floor = Math.max(w.state.floor, r.rev);
     }

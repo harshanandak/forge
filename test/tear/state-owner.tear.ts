@@ -9,7 +9,6 @@ import {
 } from "@anomaly/tear/mbt";
 import { createSqliteStore } from "../../src/adapters/store-sqlite/index.ts";
 import { StateOwner } from "../../src/core/state/index.ts";
-import type { SqlDatabase } from "../../src/ports/store.ts";
 
 const NS = "forge/test";
 const actor = { kind: "agent" as const, id: "tear" };
@@ -54,7 +53,7 @@ async function freshOwner(app: { now: number }) {
     readOnly: false,
   });
   if (!opened.ok) throw new Error(opened.unavailable.reason);
-  const owner = new StateOwner(opened.handle.value as SqlDatabase, {
+  const owner = new StateOwner(opened.handle.value, {
     now: () => app.now,
   });
   owner.initialize();
@@ -189,7 +188,7 @@ export default test<Act, State, { store: typeof store }>({
     w.hosts.store.send(a);
   },
   reply(w, sent, raw) {
-    const a = sent.action as Act;
+    const a = sent.action;
     const r = raw as Reply;
     if (!r.ok) {
       assert(

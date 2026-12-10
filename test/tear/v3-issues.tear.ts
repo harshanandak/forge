@@ -224,7 +224,7 @@ export default test<Act, State, { issues: typeof issues }>({
     w.hosts.issues.send(a);
   },
   reply(w, sent, raw) {
-    const a = sent.action as Act;
+    const a = sent.action;
     const reply = raw as Reply;
     if (a.op === "claim" && reply.status === 200) {
       const r = reply.body.result as {

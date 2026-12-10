@@ -171,7 +171,7 @@ export default test<Act, undefined, { serve: typeof serve }>({
     w.hosts.serve.send(a);
   },
   reply(_w, sent, raw) {
-    const a = sent.action as Act;
+    const a = sent.action;
     const r = raw as Reply;
     if (r.skip) return;
     assert(r.status < 500, "no-5xx", `${a.op}: ${r.status} ${r.code}`);

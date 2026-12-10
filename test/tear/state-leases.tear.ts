@@ -2,7 +2,6 @@ import { tmpdir } from "node:os";
 import { assert, choice, host, test, type Choice } from "@anomaly/tear/mbt";
 import { createSqliteStore } from "../../src/adapters/store-sqlite/index.ts";
 import { StateOwner } from "../../src/core/state/index.ts";
-import type { SqlDatabase } from "../../src/ports/store.ts";
 
 const NS = "forge/test";
 const SUBJECT = "lease:s";
@@ -49,7 +48,7 @@ async function freshOwner(app: { now: number }) {
     readOnly: false,
   });
   if (!opened.ok) throw new Error(opened.unavailable.reason);
-  const owner = new StateOwner(opened.handle.value as SqlDatabase, {
+  const owner = new StateOwner(opened.handle.value, {
     now: () => app.now,
   });
   owner.initialize();
@@ -64,7 +63,12 @@ const fenceFor = (app: App, who: Who) => ({
   generation: leaseNow(app)?.generation ?? 1,
 });
 
-const leases = host<App, Act, Reply, { lease?: Lease | undefined; now: number }>({
+const leases = host<
+  App,
+  Act,
+  Reply,
+  { lease?: Lease | undefined; now: number }
+>({
   async open() {
     const app = { now: Date.UTC(2026, 0, 1), seq: 0 } as App;
     app.owner = await freshOwner(app);
@@ -196,7 +200,7 @@ export default test<Act, undefined, { leases: typeof leases }>({
     w.hosts.leases.send(a);
   },
   reply(_w, sent, raw) {
-    const a = sent.action as Act;
+    const a = sent.action;
     const r = raw as Reply;
     if (!r.ok) {
       assert(

@@ -211,7 +211,7 @@ export default test<Act, State, { issues: typeof issues }>({
     w.hosts.issues.send(a);
   },
   reply(w, sent, raw) {
-    const a = sent.action as Act;
+    const a = sent.action;
     const r = raw as Out;
     assert(r.status < 500, "no-5xx", `${a.op} -> ${r.status} ${canon(r.body)}`);
     if (a.op === "restart")
