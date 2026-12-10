@@ -119,6 +119,16 @@ Each one gets an entry here and an adapter in the same pull request.
 - **Trust:** DefinitelyTyped publish pipeline; exact version and registry integrity pinned in `bun.lock`.
 - **Swap proof:** types only; removing it only affects the type check of `src/adapters/ws-server/`, and the compiled output is identical without it.
 
+### @anomaly/tear
+
+- **Saves:** a model-based test runner: random action sequences across concurrent hosts, shrinking to a minimal failing sequence, replay tokens and known-bug masks. Writing and keeping our own shrinker and scheduler would be a project of its own.
+- **Maintenance:** maintained at [anomalyco/tear](https://github.com/anomalyco/tear); 0.3.0 published 2026-12-07, first release 2026-12-01 (verified from npm registry metadata). Young 0.x line, so upgrades need review.
+- **Transitive packages:** 0 ordinary dependencies; 6 optional platform binaries (`@anomaly/tear-cli-<os>-<cpu>`), one installed per machine. Its peer dependencies (jest, vitest, effect, typescript) are all optional and not installed.
+- **Fit:** declares Node >=18; the CLI runs each `*.tear.ts` host as a Bun process. Used only by `test/tear/` and the `test:tear` script, absent from the runtime dependency graph, no install scripts.
+- **Licence:** MIT OR Apache-2.0.
+- **Trust:** single maintainer on npm; about 2.5 MB unpacked plus one platform binary. Exact version and registry integrity pinned in `bun.lock`.
+- **Swap proof:** only `test/tear/*.tear.ts` import `@anomaly/tear/mbt`, and `test/tear/tear-models.integration.test.ts` is the only invocation. Removing it deletes that folder and the script; product code is unaffected.
+
 ## Platform adapters
 
 #### Node filesystem capture
