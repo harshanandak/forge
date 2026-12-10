@@ -181,12 +181,15 @@ export function createCloudReplyRefresher(options: {
   function queueForced(target: CloudReplyRefreshTarget): void {
     if (!CLOUD_REPLY_CACHED_READS.includes(target.op)) return;
     const key = keyOf(target.op, target.input);
-    if (forcedActive.has(key)) return;
     if (forced.has(key)) {
       forced.set(key, target);
       return;
     }
-    if (forced.size + forcedActive.size >= CLOUD_REPLY_REFRESH_HOT_LIMIT)
+    const queuedOrActive = new Set([...forced.keys(), ...forcedActive.keys()]);
+    if (
+      !queuedOrActive.has(key) &&
+      queuedOrActive.size >= CLOUD_REPLY_REFRESH_HOT_LIMIT
+    )
       return;
     forced.set(key, target);
   }

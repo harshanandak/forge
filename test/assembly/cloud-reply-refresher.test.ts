@@ -208,6 +208,41 @@ test("refreshNow coalesces duplicate forced targets and keeps distinct targets o
   await expect(draining).resolves.toBeUndefined();
 });
 
+test("refreshNow requeues a target hinted again while its refresh is in flight", async () => {
+  const cache = memoryCache([]);
+  const waits: { ms: number; resolve: () => void }[] = [];
+  const fetched: string[] = [];
+  let releaseFirst!: () => void;
+  const firstReply = new Promise<void>((resolve) => {
+    releaseFirst = resolve;
+  });
+  const refresher = createCloudReplyRefresher({
+    cache,
+    now: () => NOW,
+    wait: (ms) =>
+      new Promise<void>((resolve) => {
+        waits.push({ ms, resolve });
+      }),
+    fetch: (refreshRow) => {
+      fetched.push(refreshRow.input);
+      return fetched.length === 1
+        ? firstReply.then(() => ISSUE)
+        : Promise.resolve(ISSUE);
+    },
+  });
+  const draining = refresher.refreshNow([{ op: "issue.show", input: INPUT }]);
+  await flush();
+  expect(fetched).toEqual([INPUT]);
+  void refresher.refreshNow([{ op: "issue.show", input: INPUT }]);
+  releaseFirst();
+  await flush();
+  expect(waits.map(({ ms }) => ms)).toEqual([CLOUD_REPLY_REFRESH_CYCLE_MS]);
+  waits[0]!.resolve();
+  await flush();
+  expect(fetched).toEqual([INPUT, INPUT]);
+  await expect(draining).resolves.toBeUndefined();
+});
+
 test("refreshNow caps a burst of distinct forced targets at the hot working-set size", async () => {
   const cache = memoryCache([]);
   const fetched: string[] = [];
