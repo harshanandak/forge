@@ -745,6 +745,9 @@ export function createServeServer(options: ServeOptions): ServeServer {
   server.on("upgrade", (request, socket, head) => {
     const swallowSocketError = (): void => undefined;
     socket.on("error", swallowSocketError);
+    socket.once("close", () => {
+      socket.off("error", swallowSocketError);
+    });
     const pending = handleUpgrade(request, socket, head).catch(
       (error: unknown) => {
         if (socket.destroyed) return;
@@ -763,11 +766,9 @@ export function createServeServer(options: ServeOptions): ServeServer {
     inFlight.add(pending);
     void pending.then(
       () => {
-        socket.off("error", swallowSocketError);
         inFlight.delete(pending);
       },
       () => {
-        socket.off("error", swallowSocketError);
         inFlight.delete(pending);
       },
     );

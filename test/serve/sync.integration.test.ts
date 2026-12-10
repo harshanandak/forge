@@ -869,13 +869,20 @@ test("sync upgrade without a token on a project without a v3 root is 401", async
 
 test("a client reset during a refused sync upgrade write does not crash the server and healthz still answers", async () => {
   const h = await harness();
-  const originalWrite = Socket.prototype.write;
+  const originalWrite: typeof Socket.prototype.write = Reflect.get(
+    Socket.prototype,
+    "write",
+  );
   let capturedSocket: Socket | undefined;
   let releaseHeldWrite: () => void = () => undefined;
   let resolveCaptured: () => void = () => undefined;
   const captured = new Promise<void>((resolveCapturedPromise) => {
     resolveCaptured = resolveCapturedPromise;
   });
+  const captureSocket = (socket: Socket): void => {
+    capturedSocket = socket;
+    resolveCaptured();
+  };
   const held = new Promise<void>((resolveHeld) => {
     releaseHeldWrite = resolveHeld;
   });
@@ -900,8 +907,7 @@ test("a client reset during a refused sync upgrade write does not crash the serv
       typeof data === "string" ? data : Buffer.from(data).toString("utf8");
     if (!armed || !text.startsWith("HTTP/1.1 401")) return passThrough();
     armed = false;
-    capturedSocket = this;
-    resolveCaptured();
+    captureSocket(this);
     void held.then(passThrough);
     return true;
   };
