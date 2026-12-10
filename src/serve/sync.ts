@@ -101,7 +101,13 @@ export function changedFrames(
     frames.push(text(batch));
     batch = [];
   };
+  const byteLength = (value: string): number =>
+    new TextEncoder().encode(value).byteLength;
+  if (byteLength(text([])) > SYNC_FRAME_BYTES)
+    throw new Error("changed frame envelope exceeds the frame byte bound");
   for (const issue of issues) {
+    if (batch.length === 0 && byteLength(text([issue])) > SYNC_FRAME_BYTES)
+      throw new Error("changed issue exceeds the frame byte bound");
     const candidate = [...batch, issue];
     if (
       batch.length > 0 &&
