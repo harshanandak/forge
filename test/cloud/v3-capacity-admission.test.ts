@@ -1915,27 +1915,36 @@ test(
     const f = capacityFixture({ FORGE_CLOUD_V3_TRANSCRIPT_PAGES: "16" });
     using _db = f.db;
     const image = await provision(f);
-    const leaseHolder = holderProfiles.at(-1)![1];
+    const leaseHolder = holderProfiles.at(-2)![1];
     const lease = useLease(
       f,
       image,
       "claim",
       "work-full",
       "claim-full",
-      holder,
+      leaseHolder,
     );
     expect(image.bucketUsage).toHaveLength(1);
-    const probe = record({ pad: "" }, "r1000", 1);
-    const padding =
-      writeRoom(advance(projection(f, image), probe), probe, "snapshot") - 1;
-    expect(padding).toBeGreaterThan(0);
-    write(f, image, [record({ pad: "x".repeat(padding) }, "r1000", 1)]);
+    let keyNumber = 1000;
+    for (;;) {
+      const key = `r${keyNumber++}`;
+      const probe = record({ pad: "" }, key, 1);
+      const slack = writeRoom(
+        advance(projection(f, image), probe),
+        probe,
+        "snapshot",
+      );
+      expect(slack).toBeGreaterThan(1);
+      const padding = Math.min(8192, slack - 1);
+      write(f, image, [record({ pad: "x".repeat(padding) }, key, 1)]);
+      if (padding === slack - 1) break;
+    }
     expect(
       caught(() =>
         store.appendV3Frames(
           dbOf(f),
           f.seal(),
-          [record("", "r1001", 1)],
+          [record("", `r${keyNumber}`, 1)],
           () => image,
         ),
       ),
@@ -2115,6 +2124,23 @@ function cycles(f: Fixture, image: Image, count = 12) {
   return frames;
 }
 
+function directoryDelta(frame: store.Frame, buckets: number) {
+  const delta = Array.from({ length: buckets }, () => 0);
+  for (const change of (frame.changes ?? []) as {
+    key: string;
+    value: { revision: number; value?: unknown; deleted?: true };
+  }[]) {
+    const body =
+      "value" in change.value ? canonicalJson(change.value.value) : null;
+    const ordinal = bucketOrdinal("record", change.key, buckets);
+    delta[ordinal]! += directory(
+      ["record", change.key, body, change.value.revision],
+      buckets,
+    );
+  }
+  return delta;
+}
+
 function directoryFill(
   target: number,
   keyOf = (index: number) => "r" + (1000 + index),
@@ -2164,20 +2190,42 @@ for (const dimension of ["transcript", "snapshot", "directory"] as const) {
         if (dimension === "transcript") fillTranscript(f, warm, 500);
         if (dimension === "snapshot") cycles(f, warm);
         let base = warm;
-        const boundaryKey = "r99999";
+        const boundaryKey = "r1000000";
         if (dimension === "directory") {
           const baseCandidate = record(0, boundaryKey, 10);
           const margin = directory(
             ["record", boundaryKey, "0", 10],
             store.DIRECTORY_PAGES,
           );
-          legacyWrite(
-            f,
-            0,
-            directoryFill(cap.directory - ordinary.directory - margin - 65536),
+          const frames = directoryFill(
+            cap.directory - ordinary.directory - margin - 65536,
           );
-          f.restart();
-          base = await rebalance(f);
+          for (let index = 0; index < frames.length;) {
+            const buckets = store.bucketCountOf(base.root);
+            const usage = base.bucketUsage.map(({ directory }) => directory);
+            let size = 0;
+            while (index + size < frames.length) {
+              const delta = directoryDelta(frames[index + size]!, buckets);
+              if (
+                usage.some(
+                  (used, ordinal) =>
+                    used + delta[ordinal]! > ordinaryBucketBytes,
+                )
+              )
+                break;
+              for (const [ordinal, added] of delta.entries())
+                usage[ordinal]! += added;
+              size++;
+            }
+            if (size === 0) {
+              expect(buckets).toBeLessThan(store.DIRECTORY_PAGES);
+              base = await drain(f);
+              continue;
+            }
+            write(f, base, frames.slice(index, index + size));
+            base = await drain(f);
+            index += size;
+          }
           expect(store.bucketCountOf(base.root)).toBe(store.DIRECTORY_PAGES);
           let cursor = 200000;
           const keyInBucket = () => {
@@ -3366,15 +3414,114 @@ for (const kind of pageKinds) {
         if (kind === "transcript")
           artifact = transcriptBoundary(seedActivation, delta);
         else if (kind === "snapshot") {
-          const claims = claimFrames(16, largeHolder);
+          const hotBucket = 0;
+          const claims: store.Frame[] = [];
+          for (let subjectIndex = 1; claims.length < 16; subjectIndex++) {
+            const subject = `work-${subjectIndex}`;
+            if (
+              bucketOrdinal("lease", subject, store.DIRECTORY_PAGES) !==
+              hotBucket
+            )
+              continue;
+            const sessionHolder = {
+              ...largeHolder,
+              session: {
+                ...largeHolder.session,
+                id: largeHolder.session.id + Math.floor((subjectIndex - 1) / 4),
+              },
+            };
+            const device = sessionHolder.session.device!;
+            for (let suffix = 0; ; suffix++) {
+              const rawId = `claim-${subject}-${suffix}`;
+              const receipt = leaseId(device, rawId);
+              if (
+                bucketOrdinal("outcome", receipt, store.DIRECTORY_PAGES) ===
+                  hotBucket &&
+                bucketOrdinal("witness", receipt, store.DIRECTORY_PAGES) ===
+                  hotBucket
+              ) {
+                claims.push(
+                  leaseFrame(
+                    "claim",
+                    subject,
+                    sessionHolder,
+                    rawId,
+                    now,
+                    expiry,
+                    1,
+                    hour,
+                  ),
+                );
+                break;
+              }
+            }
+          }
+          let hotKey = "";
+          for (let index = 1000; ; index++) {
+            const key = `r${index}`;
+            if (
+              bucketOrdinal("record", key, store.DIRECTORY_PAGES) === hotBucket
+            ) {
+              hotKey = key;
+              break;
+            }
+          }
+          const hotKeys = [hotKey];
+          const coldKeys: string[] = [];
+          for (
+            let index = 1001;
+            hotKeys.length < 4 || coldKeys.length < 7;
+            index++
+          ) {
+            const key = `r${index}`;
+            const bucket = bucketOrdinal("record", key, store.DIRECTORY_PAGES);
+            if (bucket === hotBucket) {
+              if (key !== hotKey && hotKeys.length < 4) hotKeys.push(key);
+            } else if (
+              coldKeys.length < 7 &&
+              coldKeys.every(
+                (existing) =>
+                  bucketOrdinal("record", existing, store.DIRECTORY_PAGES) !==
+                  bucket,
+              )
+            )
+              coldKeys.push(key);
+          }
+          const recordKeys = [...hotKeys, ...coldKeys].sort(
+            (left, right) => Number(left.slice(1)) - Number(right.slice(1)),
+          );
           const base = portableArtifact(
-            [...claims, record("")],
+            [...claims, ...recordKeys.map((key) => record("", key))],
             store.DIRECTORY_PAGES,
           );
+          const buckets = measureBuckets(base.sorted, store.DIRECTORY_PAGES);
           const padding =
             wanted - activatedUsage(base, seedActivation).snapshot;
+          const hotPadding =
+            ordinaryBucketBytes + delta - buckets[hotBucket]!.snapshot;
+          const coldPadding = padding - hotPadding;
+          expect(hotPadding).toBeGreaterThanOrEqual(0);
+          expect(coldPadding).toBeGreaterThanOrEqual(0);
+          const paddingOf = new Map<string, number>();
+          for (const [index, key] of hotKeys.entries())
+            paddingOf.set(
+              key,
+              Math.floor(hotPadding / hotKeys.length) +
+                Number(index < hotPadding % hotKeys.length),
+            );
+          for (const [index, key] of coldKeys.entries())
+            paddingOf.set(
+              key,
+              Math.floor(coldPadding / coldKeys.length) +
+                Number(index < coldPadding % coldKeys.length),
+            );
           artifact = portableArtifact(
-            [...claims, record("x".repeat(padding))],
+            [
+              ...claims,
+              ...recordKeys.map((key) =>
+                record("x".repeat(paddingOf.get(key)!), key),
+              ),
+            ],
             store.DIRECTORY_PAGES,
           );
         } else {
