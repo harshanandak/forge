@@ -688,6 +688,10 @@ test("a cloudflared connect records the quick-tunnel URL the supervisor reports"
     },
     pickPort: () => Promise.resolve(18787),
     processAlive: (pid) => r.alive.has(pid),
+    processIdentity: () => ({
+      startedAt: FAKE_STARTED_AT,
+      command: FAKE_COMMAND,
+    }),
     killProcess: (pid) => {
       r.killed.push(pid);
       r.alive.delete(pid);

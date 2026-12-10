@@ -583,6 +583,9 @@ export async function runRemoteTunnelProcess(
     wait: abortableSleep,
     writeState: (state) => {
       try {
+        const current = readTunnelState(config.home);
+        if (wroteState && current !== undefined && current.pid !== state.pid)
+          return;
         writeTunnelStateFile(config.home, state);
         wroteState = true;
       } catch (error) {
