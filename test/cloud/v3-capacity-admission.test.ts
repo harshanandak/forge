@@ -2040,18 +2040,13 @@ test(
     expect(image.bucketUsage[outcomeBucket]!.snapshot).toBeGreaterThan(
       ordinaryLimit,
     );
-    let ordinaryKey = "";
-    for (let index = 10000; ; index++) {
-      const candidate = `r${index}`;
-      if (
-        store.bucketOf("record", candidate, store.DIRECTORY_PAGES) !==
-        outcomeBucket
-      ) {
-        ordinaryKey = candidate;
-        break;
-      }
-    }
-    write(f, image, [record("", ordinaryKey, 1)]);
+    let index = 10000;
+    while (
+      store.bucketOf("record", `r${index}`, store.DIRECTORY_PAGES) ===
+      outcomeBucket
+    )
+      index++;
+    write(f, image, [record("", `r${index}`, 1)]);
     image = await drain(f);
     expect(store.bucketCountOf(image.root)).toBe(store.DIRECTORY_PAGES);
     expect(image.bucketUsage[outcomeBucket]!.snapshot).toBeGreaterThan(
