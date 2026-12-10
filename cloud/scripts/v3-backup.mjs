@@ -24,7 +24,8 @@ function checkedBackup(backup) {
     !isObject(backup) ||
     !isObject(backup.manifest) ||
     typeof backup.pin !== "string" ||
-    (backup.r2Key !== undefined && typeof backup.r2Key !== "string") ||
+    (backup.r2Key !== undefined &&
+      (typeof backup.r2Key !== "string" || backup.r2Key === "")) ||
     !Array.isArray(backup.pages) ||
     backup.pages.length < 3 ||
     !backup.pages.every(page)
@@ -87,7 +88,7 @@ async function sendPage(send, backup, page) {
     return await send("restore", post(backup, page));
   }
 }
-export async function uploadBackup(send, backup) {
+export async function uploadBackup(send, backup, options = {}) {
   const checked = checkedBackup(backup);
   const first = statusOf(await send("status", { method: "GET" }));
   const restore = isObject(first.restore) ? first.restore : undefined;
@@ -101,19 +102,7 @@ export async function uploadBackup(send, backup) {
     if (first.stopped !== true) throw invalid("status");
     return { done: true };
   }
-  if (typeof checked.r2Key === "string") {
-    valueOf(
-      await send("restore", {
-        method: "POST",
-        body: canonicalJson({
-          format: "forge-cloud-portable-r2/1",
-          pin,
-          r2Key: checked.r2Key,
-        }),
-      }),
-      "restore",
-    );
-  } else {
+  const uploadPages = async () => {
     const next = restore === undefined ? 0 : restore.next;
     if (
       (restore !== undefined &&
@@ -124,6 +113,31 @@ export async function uploadBackup(send, backup) {
       throw invalid("restore status");
     for (let page = next; page < checked.pages.length; page++)
       valueOf(await sendPage(send, checked, page), "restore");
+  };
+  const staged = restore?.next;
+  const useReference =
+    typeof checked.r2Key === "string" &&
+    options.mode !== "pages" &&
+    !(Number.isSafeInteger(staged) && staged > 0);
+  if (!useReference) {
+    await uploadPages();
+  } else {
+    try {
+      valueOf(
+        await send("restore", {
+          method: "POST",
+          body: canonicalJson({
+            format: "forge-cloud-portable-r2/1",
+            pin,
+            r2Key: checked.r2Key,
+          }),
+        }),
+        "restore",
+      );
+    } catch (error) {
+      if (error?.code !== "PORTABLE_OBJECT_UNAVAILABLE") throw error;
+      await uploadPages();
+    }
   }
   const done = statusOf(await send("status", { method: "GET" }));
   const finished = isObject(done.restore) ? done.restore : undefined;
@@ -154,7 +168,14 @@ function argumentsOf(argv) {
     [project, file, url, tokenFile].some((value) => !value)
   )
     throw new Error(usage);
-  return { command, project, file, url, tokenFile };
+  return {
+    command,
+    project,
+    file,
+    url,
+    tokenFile,
+    mode: "--pages" in flags ? "pages" : undefined,
+  };
 }
 let secret = "";
 const printable = (error) =>
@@ -162,7 +183,7 @@ const printable = (error) =>
     ? error.message
     : "backup failed";
 async function main() {
-  const { command, project, file, url, tokenFile } = argumentsOf(
+  const { command, project, file, url, tokenFile, mode } = argumentsOf(
     process.argv.slice(2),
   );
   const token = readFileSync(tokenFile, "utf8").trim();
@@ -205,7 +226,7 @@ async function main() {
     console.log("exported");
     return;
   }
-  await uploadBackup(send, JSON.parse(readFileSync(file, "utf8")));
+  await uploadBackup(send, JSON.parse(readFileSync(file, "utf8")), { mode });
   console.log("done");
 }
 if (

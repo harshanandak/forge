@@ -212,16 +212,21 @@ export function clerk(env: unknown, identityTtl = 3600): DeviceUpstream {
   };
 }
 
-function countedPortableEnv(env: unknown): unknown {
+function countedPortableEnv(
+  env: unknown,
+  boot: { r2Gets: number; r2Puts: number },
+): unknown {
   const vars = (env ?? {}) as Record<string, unknown>;
   const bucket = vars.FORGE_V3_PORTABLE_R2 as
     | {
         put(key: string, bytes: Uint8Array): Promise<unknown>;
         get(key: string): Promise<unknown>;
       }
+    | null
     | undefined;
   if (
     bucket === undefined ||
+    bucket === null ||
     typeof bucket.put !== "function" ||
     typeof bucket.get !== "function"
   )
@@ -230,12 +235,12 @@ function countedPortableEnv(env: unknown): unknown {
     ...vars,
     FORGE_V3_PORTABLE_R2: {
       async put(key: string, bytes: Uint8Array) {
-        (current.getStore() ?? { r2Puts: 0 }).r2Puts++;
+        (current.getStore() ?? boot).r2Puts++;
         return bucket.put(key, bytes);
       },
       async get(key: string) {
         const fault = current.getStore();
-        if (fault !== undefined) fault.r2Gets++;
+        (fault ?? boot).r2Gets++;
         if (fault?.portableMissing === true) return null;
         const object = (await bucket.get(key)) as {
           arrayBuffer(): Promise<ArrayBuffer>;
@@ -268,8 +273,8 @@ export class Project extends Shipped {
   readonly #converging = new Map<string, { seen: number; gate: Gate }>();
 
   constructor(ctx: DurableState, env?: unknown) {
-    env = countedPortableEnv(env);
     const boot = { sql: 0, kv: 0, reads: 0, kvGets: 0, r2Gets: 0, r2Puts: 0 };
+    env = countedPortableEnv(env, boot);
     const inject = (kv = false, statement = "") => {
       const fault = current.getStore();
       if (
@@ -424,7 +429,7 @@ export class Project extends Shipped {
       : barrierTimeout(`fewer than ${count} requests reached "${key}"`);
   }
 
-  #v3Project(): Shipped {
+  #v3Project(name?: string): Shipped {
     const sibling: DurableState = { ...this.#wrapped, testV3: true };
     const vars = (this.#outerEnv ?? {}) as Record<string, unknown>;
     const projects = vars.PROJECTS as
@@ -435,6 +440,7 @@ export class Project extends Shipped {
         ? this.#outerEnv
         : {
             ...vars,
+            ...(name === undefined ? {} : { FORGE_CLOUD_PROJECT: name }),
             FORGE_V3_PROJECTS: "ci-v3-cost",
             PROJECTS: {
               idFromName: (name: string) =>
@@ -555,7 +561,10 @@ export class Project extends Shipped {
         new URL(request.url).pathname.endsWith("/test-v3/seed")
           ? await this.#seedV3Cost(request)
           : undefined;
-      const target = v3 === v3Selected ? this.#v3Project() : undefined;
+      const target =
+        v3 === v3Selected
+          ? this.#v3Project(new URL(request.url).pathname.split("/")[2])
+          : undefined;
       const response =
         unmet ??
         seeded ??

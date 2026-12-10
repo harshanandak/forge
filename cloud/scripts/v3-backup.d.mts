@@ -20,4 +20,5 @@ export declare function exportBackup(send: BackupSend): Promise<Backup>;
 export declare function uploadBackup(
   send: BackupSend,
   backup: Backup,
+  options?: { readonly mode?: string },
 ): Promise<{ readonly done: true }>;

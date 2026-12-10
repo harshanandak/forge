@@ -785,8 +785,12 @@ async function checkpoint(
       const head = commitHead(db, root.coveredHead);
       requireCheckpoint(head >= cut);
       replaceWarm(undefined);
-      for (const [id, body] of readback)
-        db.run(`INSERT OR REPLACE INTO ${PAGES} VALUES (?, ?)`, [id, body]);
+      for (const [id, body] of readback) {
+        if (backing?.pins.get(id) === digestBytes(body))
+          db.run(`DELETE FROM ${PAGES} WHERE id=?`, [id]);
+        else
+          db.run(`INSERT OR REPLACE INTO ${PAGES} VALUES (?, ?)`, [id, body]);
+      }
       db.run(`DELETE FROM ${COMMITS} WHERE sequence<=?`, [cut]);
       db.run(`UPDATE ${ROOT} SET body=?, seal=? WHERE id=1`, [
         manifest,

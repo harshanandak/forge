@@ -191,10 +191,12 @@ import { exportV3 } from "./v3-export.ts";
 import {
   hasRetainedV3Restore,
   hasV3Restore,
+  OBJECT_KEY,
   restoreV3Page,
   readPortableObject,
   restoreV3Object,
 } from "./v3-restore.ts";
+import { isDigest } from "./v3-authority.ts";
 import { type Seal, approvalIdPattern, sealOf } from "./v3-seal.ts";
 import { parseV3Projects } from "./v3-selector.ts";
 import {
@@ -224,7 +226,6 @@ import {
   bucketFillBytesFrom,
   transcriptPagesFrom,
   readPortableBacking,
-  recordPortableObject,
   BACKING,
   type PortableBackingPages,
   type PortableObjectStore,
@@ -576,7 +577,12 @@ const publicStagedStatus = ({ staged, next, pin }: StagedStatus) => ({
   pin,
 });
 
-function v3Status(db: SqlDatabase, seal: () => Seal, image: () => V3Image) {
+function v3Status(
+  db: SqlDatabase,
+  seal: () => Seal,
+  image: () => V3Image,
+  selected: boolean,
+) {
   if (hasV3Root(db)) {
     const root = readV3Root(db, seal());
     const staged = stagedStatus(db);
@@ -585,6 +591,12 @@ function v3Status(db: SqlDatabase, seal: () => Seal, image: () => V3Image) {
     if (!activated && staged === undefined) return { initialized: true, v3 };
     const backing = readPortableBacking(db);
     if (activated && backing?.source === "r2") {
+      if (!selected)
+        return {
+          initialized: true,
+          v3,
+          restore: { staged: 0, next: 0, pin: backing.manifestHash },
+        };
       const stopped = readV3GlobalControl(db, image()).stopAll !== null;
       return {
         initialized: true,
@@ -796,23 +808,23 @@ export class Project {
   async #alarmV3(): Promise<void> {
     if (!this.#selection.selected) return;
     this.#maintenanceAt = undefined;
-    const backing = await this.#backingPages();
-    await portableContext.run(backing, async () => {
-      try {
-        const { next } = await maintainV3({
-          db: writableStore(this.#storage),
-          seal: this.#seal(),
-          storage: this.#storage,
-          checkpoint: () => this.#checkpoint(),
-          now: Date.now(),
-          transcriptPages: this.#transcriptPages,
-          bucketFillBytes: this.#bucketFillBytes,
-        });
-        if (next !== null) await this.#armV3Maintenance(next);
-      } catch {
-        return;
-      }
-    });
+    try {
+      const { next } = await maintainV3({
+        db: writableStore(this.#storage),
+        seal: this.#seal(),
+        storage: this.#storage,
+        checkpoint: async () => {
+          const backing = await this.#backingPages();
+          return portableContext.run(backing, () => this.#checkpoint());
+        },
+        now: Date.now(),
+        transcriptPages: this.#transcriptPages,
+        bucketFillBytes: this.#bucketFillBytes,
+      });
+      if (next !== null) await this.#armV3Maintenance(next);
+    } catch {
+      return;
+    }
   }
 
   async #armV3Maintenance(time: number): Promise<void> {
@@ -1346,7 +1358,7 @@ export class Project {
     if (stored === undefined || stored.source !== "r2") return undefined;
     const seal = this.#seal();
     if (stored.rootHash !== digestValue(readV3Root(db, seal)))
-      throw unavailable();
+      throw portableUnavailable();
     if (this.#objects === undefined) throw portableUnavailable();
     const bytes = await this.#objects.get(stored.r2Key);
     if (bytes === null) throw portableUnavailable();
@@ -1359,8 +1371,7 @@ export class Project {
       )
         throw portableUnavailable();
       return portable;
-    } catch (error) {
-      if (error instanceof ForgeFailure) throw error;
+    } catch {
       throw portableUnavailable();
     }
   }
@@ -1369,8 +1380,12 @@ export class Project {
     this.#probe = undefined;
     try {
       let backing: PortableBackingPages | undefined;
+      const routeName = new URL(request.url).pathname.split("/")[3] ?? "";
+      const sqlOnly =
+        (request.method === "GET" && routeName === "devices") ||
+        (request.method === "POST" && routeName === "promotion");
       try {
-        backing = await this.#backingPages();
+        backing = sqlOnly ? undefined : await this.#backingPages();
       } catch (caught) {
         const error = storageFailure(caught) ?? caught;
         if (!(error instanceof ForgeFailure)) throw error;
@@ -1619,14 +1634,6 @@ export class Project {
           portable.manifest.members.length !== backup.manifest.pages.length
         )
           throw portableUnavailable();
-        recordPortableObject(writableStore(this.#storage), {
-          r2Key: key,
-          manifestHash: backup.pin,
-          rootHash: exported.rootHash,
-          rosterPinsBlob: canonicalJson(
-            backup.manifest.pages.map(({ id, hash }) => [id, hash]),
-          ),
-        });
         return Response.json({ ok: true, value: { ...backup, r2Key: key } });
       }
       if (
@@ -1712,7 +1719,9 @@ export class Project {
             if (
               Object.keys(parsed).length !== 3 ||
               typeof input.pin !== "string" ||
-              typeof input.r2Key !== "string"
+              !isDigest(input.pin) ||
+              typeof input.r2Key !== "string" ||
+              !OBJECT_KEY.test(input.r2Key)
             )
               throw fail(
                 "RESTORE_INVALID_ROW",
@@ -2233,6 +2242,7 @@ export class Project {
           writableStore(this.#storage),
           () => this.#seal(),
           () => this.#image(writableStore(this.#storage), this.#seal()),
+          this.#selection.selected,
         );
         if (v3 !== undefined)
           return Response.json({

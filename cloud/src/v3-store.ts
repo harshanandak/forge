@@ -75,7 +75,6 @@ export { unavailable, withinDepth };
 export const ROOT = "cloud_v3_root";
 export const PAGES = "cloud_v3_pages";
 export const BACKING = "cloud_v3_backing";
-export const PORTABLE_OBJECTS = "cloud_v3_portable_objects";
 export const PAGE_BYTES = 256 * 1024;
 export const PAGE_SCHEMA =
   "(id TEXT PRIMARY KEY, body TEXT NOT NULL) WITHOUT ROWID";
@@ -318,24 +317,6 @@ function writePortableBacking(
     [body, backing.version, expectedVersion],
   );
   if (changes !== 1) throw unavailable();
-}
-
-export function recordPortableObject(
-  db: SqlDatabase,
-  control: {
-    readonly r2Key: string;
-    readonly manifestHash: string;
-    readonly rootHash: string;
-    readonly rosterPinsBlob: string;
-  },
-): void {
-  db.exec(
-    `CREATE TABLE IF NOT EXISTS ${PORTABLE_OBJECTS} (manifest_hash TEXT PRIMARY KEY, body TEXT NOT NULL) WITHOUT ROWID`,
-  );
-  db.run(`INSERT OR REPLACE INTO ${PORTABLE_OBJECTS} VALUES (?, ?)`, [
-    control.manifestHash,
-    canonicalJson({ source: "r2", ...control, version: 1 }),
-  ]);
 }
 
 export function publishPortableBacking(
@@ -756,6 +737,7 @@ type WorkCounts = Record<string, number>;
 type TranscriptMode = "archived" | "portable";
 type LeaseReadPhase = "activation" | "admission";
 const observedWork = new WeakMap<object, WorkCounts>();
+const imageBuffers = new WeakMap<V3Image, ReadonlyMap<string, Buffer>>();
 const transcriptModes = new WeakMap<V3Image, TranscriptMode>();
 const leaseReadPhases = new WeakMap<V3Image, LeaseReadPhase>();
 
@@ -876,6 +858,7 @@ function recoveryImage(
     changed: new Set(),
     load: (collection, key) => readV3Value(db, image, collection, key, pages),
   };
+  if (pages !== undefined) imageBuffers.set(image, pages);
   inheritV3Work(image, db);
   return image;
 }
@@ -1192,18 +1175,17 @@ export function recoverV3(
       )
       .map(({ id, bytes }) => [String(id), Number(bytes)]),
   );
-  let sqlPages = 0;
   for (const page of root.pages) {
     if (backed(page)) {
       const body = backing!.pages.get(page.id);
       if (body === undefined || Buffer.byteLength(body) !== page.bytes)
         throw unavailable();
-    } else {
-      sqlPages++;
-      if (headers.get(page.id) !== page.bytes) throw unavailable();
-    }
+      const sqlBytes = headers.get(page.id);
+      if (sqlBytes !== undefined && sqlBytes !== page.bytes)
+        throw unavailable();
+    } else if (headers.get(page.id) !== page.bytes) throw unavailable();
   }
-  if (headers.size !== sqlPages) throw unavailable();
+  for (const id of headers.keys()) if (!byId.has(id)) throw unavailable();
   const pageBuffers =
     backing === undefined && verification.pages === undefined
       ? undefined
@@ -1627,7 +1609,11 @@ export function activateV3(
   published: ReadonlyMap<string, string>,
   publicDigest: string,
   validateBucketPages = false,
-  portable?: { readonly r2Key: string; readonly manifestHash: string },
+  portable?: {
+    readonly r2Key: string;
+    readonly manifestHash: string;
+    readonly pins: ReadonlyMap<string, string>;
+  },
 ) {
   if (imported.entries.lease.size > RESTORE_LEASES)
     throw fail("RESTORE_TOO_LARGE", "Too many imported leases for activation");
@@ -1690,14 +1676,22 @@ export function activateV3(
   if (portable === undefined)
     for (const [id, page] of published)
       db.run(`INSERT INTO ${PAGES} VALUES (?, ?)`, [id, page]);
-  else
+  else {
     publishPortableBacking(
       db,
       body,
       portable.r2Key,
       portable.manifestHash,
-      portableRosterPins(root),
+      canonicalJson(
+        root.pages
+          .filter((page) => portable.pins.get(page.id) === page.hash)
+          .map(({ id, hash }) => [id, hash]),
+      ),
     );
+    for (const [id, page] of published)
+      if (portable.pins.get(id) !== digestBytes(page))
+        db.run(`INSERT INTO ${PAGES} VALUES (?, ?)`, [id, page]);
+  }
   db.run(`INSERT INTO ${ROOT} VALUES (1, ?, ?)`, [body, signRoot(seal, body)]);
   const sequence = imported.head + 1;
   db.run(`INSERT INTO ${COMMITS} VALUES (?, ?, ?)`, [
@@ -1754,6 +1748,7 @@ export function readV3Value<C extends Collection>(
   pages?: ReadonlyMap<string, Buffer>,
 ): Values[C] | undefined {
   const slot = image.entries[collection].get(key);
+  const bufferedPages = pages ?? imageBuffers.get(image);
   const counts = observedWork.get(image);
   if (counts) {
     const backing = !slot
@@ -1762,7 +1757,7 @@ export function readV3Value<C extends Collection>(
         ? "tombstone"
         : "value" in slot
           ? "memory"
-          : pages?.get(slot.page) !== undefined
+          : bufferedPages?.get(slot.page) !== undefined
             ? "buffer"
             : "sql";
     incrementWork(counts, "reads");
@@ -1786,7 +1781,7 @@ export function readV3Value<C extends Collection>(
       throw unavailable();
     return slot.value as Values[C];
   }
-  const buffered = pages?.get(slot.page);
+  const buffered = bufferedPages?.get(slot.page);
   const bytes =
     buffered !== undefined
       ? buffered.subarray(slot.offset, slot.offset + slot.length)

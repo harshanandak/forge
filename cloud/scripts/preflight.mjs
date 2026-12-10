@@ -31,6 +31,10 @@ const sorted = (_key, v) =>
     ? Object.fromEntries(Object.entries(v).sort(([x], [y]) => (x < y ? -1 : 1)))
     : v;
 const kvs = (c) => (Array.isArray(c.kv_namespaces) ? c.kv_namespaces : []);
+const r2s = (c) =>
+  (Array.isArray(c.r2_buckets) ? c.r2_buckets : []).filter(
+    (b) => b?.binding !== "FORGE_V3_PORTABLE_R2",
+  );
 const fixed = (c) =>
   JSON.stringify(
     {
@@ -38,6 +42,7 @@ const fixed = (c) =>
       account_id: 0,
       name: 0,
       vars: 0,
+      r2_buckets: r2s(c),
       kv_namespaces: kvs(c).map((n) => ({ ...n, id: 0 })),
     },
     sorted,
@@ -103,6 +108,14 @@ if (config) {
   const kv = kvs(config).find((n) => n?.binding === "OAUTH_KV");
   if (!real(kv?.id, HEX32))
     bad("OAUTH_KV needs the id of an existing namespace");
+  const portableBucket = (
+    Array.isArray(config.r2_buckets) ? config.r2_buckets : []
+  ).find((b) => b?.binding === "FORGE_V3_PORTABLE_R2");
+  if (
+    portableBucket !== undefined &&
+    !real(portableBucket.bucket_name, /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/)
+  )
+    bad("FORGE_V3_PORTABLE_R2 needs a valid bucket name");
   const vars =
     config.vars &&
     typeof config.vars === "object" &&

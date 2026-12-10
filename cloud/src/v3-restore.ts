@@ -253,7 +253,7 @@ function verify(
   );
 }
 
-const OBJECT_KEY = /^portable\/5\/[0-9a-f]{64}$/;
+export const OBJECT_KEY = /^portable\/5\/[0-9a-f]{64}$/;
 
 export function readPortableObject(
   seal: Seal,
@@ -264,6 +264,7 @@ export function readPortableObject(
   readonly pin: string;
 } {
   check(OBJECT_KEY.test(r2Key));
+  check(bytes.length <= 2 * ROSTER_PAGES * PAGE_BYTES);
   check(digestBytes(bytes) === `sha256:${r2Key.slice("portable/5/".length)}`);
   let text: string;
   try {
@@ -319,6 +320,7 @@ export function restoreV3Object(
     return { page: 0, verified: true };
   return db.transaction(() => {
     rejectOldCommits(db);
+    check(!hasV3Restore(db), "RESTORE_TARGET_NOT_EMPTY");
     check(!hasPriorV3RestoreState(db), "RESTORE_TARGET_NOT_EMPTY");
     const { pages, expected, image } = verifyV3Portable(
       db,
@@ -349,7 +351,11 @@ export function restoreV3Object(
         pages,
         portable.manifest.publicDigest,
         true,
-        { r2Key: portable.r2Key, manifestHash: portable.manifestHash },
+        {
+          r2Key: portable.r2Key,
+          manifestHash: portable.manifestHash,
+          pins: portable.pins,
+        },
       );
     } catch (error) {
       if (!sql.called && error instanceof ForgeFailure) throw error;
