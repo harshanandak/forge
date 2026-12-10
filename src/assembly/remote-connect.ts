@@ -1,4 +1,3 @@
-import { readFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -6,6 +5,7 @@ import { nodeDeviceIdentity } from "../adapters/fs/device-identity.ts";
 import { removeDurable } from "../adapters/fs/durable-io.ts";
 import {
   createProcessPort,
+  processCommandLine,
   processStartTime,
 } from "../adapters/process/index.ts";
 import {
@@ -858,21 +858,9 @@ export function tunnelEntrypoint(): string {
   );
 }
 
-function defaultProcessCommand(pid: number): string | undefined {
-  if (process.platform !== "linux") return undefined;
-  try {
-    const text = readFileSync(`/proc/${pid}/cmdline`, "utf8")
-      .replaceAll("\0", " ")
-      .trim();
-    return text === "" ? undefined : text;
-  } catch {
-    return undefined;
-  }
-}
-
 function defaultProcessIdentity(pid: number): ProcessIdentity {
   const startedAt = processStartTime(pid);
-  const command = defaultProcessCommand(pid);
+  const command = processCommandLine(pid);
   return {
     ...(startedAt === undefined ? {} : { startedAt }),
     ...(command === undefined ? {} : { command }),
