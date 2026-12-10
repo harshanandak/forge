@@ -25,7 +25,7 @@ key verification. Per the task fallback, machine B was therefore the
 separate OS user `user` on this box, with its own HOME
 (`/home/user`), checkout, device root, credential store, SSH keypair and
 installed packed forge. Users, homes and credential stores are genuinely
-separate; the kernel and the loopback/tailnet-IP network paths are this
+separate; the host itself and the loopback/tailnet-IP network paths are this
 host's. SSH transport was exercised client-side as user `user` →
 `boxes@127.0.0.1` (key auth, `BatchMode=yes` supervisor args), and the
 tailscale transport over this host's tailnet address
@@ -77,19 +77,19 @@ CLI results where the CLI masks server error codes (see Failures).
 
 ## Results per scenario × transport
 
-| Scenario | Direct loopback | SSH via `forge remote connect` | SSH manual tunnel* | `tailscale://` name | Tailscale IP |
-|---|---|---|---|---|---|
-| B connect `--token-stdin` | PASS | **FAIL** | PASS | **FAIL** | PASS |
-| A create → B show | PASS | blocked | PASS | blocked | PASS |
-| B comment → A comments | PASS | blocked | PASS | blocked | PASS |
-| Claim race, A first (exactly one wins) | PASS | blocked | PASS | blocked | PASS |
-| Claim race, B first (exactly one wins) | PASS | blocked | PASS | blocked | PASS |
-| Memory project add/search sync | FAIL | FAIL | FAIL | FAIL | FAIL |
-| Memory device add/search cross-machine | FAIL† | FAIL† | FAIL† | FAIL† | FAIL† |
-| WS live push to B after A write | PASS | blocked | PASS | blocked | PASS |
-| WS idle 45 s, no leak | PASS | — | — | — | — |
-| WS reconnect hello catch-up | PASS | blocked | PASS | blocked | PASS |
-| Revoke B → socket 4401, B refused, A works | PASS | blocked | PASS | blocked | PASS |
+| Scenario                                   | Direct loopback | SSH via `forge remote connect` | SSH manual tunnel* | `tailscale://` name | Tailscale IP |
+| ------------------------------------------ | --------------- | ------------------------------ | ------------------ | ------------------- | ------------ |
+| B connect `--token-stdin`                  | PASS            | **FAIL**                       | PASS               | **FAIL**            | PASS         |
+| A create → B show                          | PASS            | blocked                        | PASS               | blocked             | PASS         |
+| B comment → A comments                     | PASS            | blocked                        | PASS               | blocked             | PASS         |
+| Claim race, A first (exactly one wins)     | PASS            | blocked                        | PASS               | blocked             | PASS         |
+| Claim race, B first (exactly one wins)     | PASS            | blocked                        | PASS               | blocked             | PASS         |
+| Memory project add/search sync             | FAIL            | FAIL                           | FAIL               | FAIL                | FAIL         |
+| Memory device add/search cross-machine     | FAIL†           | FAIL†                          | FAIL†              | FAIL†               | FAIL†        |
+| WS live push to B after A write            | PASS            | blocked                        | PASS               | blocked             | PASS         |
+| WS idle 45 s, no leak                      | PASS            | —                              | —                  | —                   | —            |
+| WS reconnect hello catch-up                | PASS            | blocked                        | PASS               | blocked             | PASS         |
+| Revoke B → socket 4401, B refused, A works | PASS            | blocked                        | PASS               | blocked             | PASS         |
 
 \* Manual `ssh -N` with the supervisor's identical arguments, then B
 connects to the forwarded loopback port. This isolates the supervisor
@@ -101,11 +101,11 @@ machine (A finds its own note); the note does not cross to B
 
 Transport-independent scenarios, run once on the same server data:
 
-| Scenario | Result |
-|---|---|
-| `kill -9` serve → restart → state intact | PASS |
-| `serve backup` → `serve restore` to fresh dir → pre-backup token works | PASS |
-| Final `ps`: no leaked serve/tunnel/ssh test processes | PASS |
+| Scenario                                                               | Result |
+| ---------------------------------------------------------------------- | ------ |
+| `kill -9` serve → restart → state intact                               | PASS   |
+| `serve backup` → `serve restore` to fresh dir → pre-backup token works | PASS   |
+| Final `ps`: no leaked serve/tunnel/ssh test processes                  | PASS   |
 
 ## Observed evidence
 
@@ -125,7 +125,7 @@ Transport-independent scenarios, run once on the same server data:
 - WS push latency (B socket, A CLI write): socket open 12–16 ms;
   spawn→`changed` frame 460 ms (direct), 490 ms (SSH-manual), 546 ms
   (tailscale-IP), of which the A CLI itself took 479/519/572 ms — the
-  frame arrived 19–29 ms *before* the CLI exit event each time, i.e.
+  frame arrived 19–29 ms _before_ the CLI exit event each time, i.e.
   the server pushes at commit, before the writing CLI finishes
   printing. Frames matched the new issue id with the expected
   `sha256:` epoch and head.
@@ -179,10 +179,10 @@ Transport-independent scenarios, run once on the same server data:
    SSH column belongs after #1231 merges.
 2. **`tailscale://<name>` connect fails on this host's DNS config.**
    Exit 1: `UNAVAILABLE / The remote server did not answer its health
-   check`. Diagnosis: this box runs with Tailscale DNS disabled
+check`. Diagnosis: this box runs with Tailscale DNS disabled
    (`tailscale dns status`: "Use Tailscale DNS: disabled";
    `/etc/resolv.conf` is only `8.8.8.8`; `getent hosts
-   boxes-forge-new.tail02ec01.ts.net` fails for both users), so the
+boxes-forge-new.tail02ec01.ts.net` fails for both users), so the
    DNS-name origin the transport builds cannot resolve here. The
    tailscale-IP form works fully (column above). On a client with
    MagicDNS/`accept-dns` enabled the name form should resolve; either
