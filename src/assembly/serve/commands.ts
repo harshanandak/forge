@@ -13,14 +13,25 @@ import type { SqlDatabase, SqlRow, SqlValue } from "../../ports/store.ts";
 import { ProjectStore } from "../../serve/project-store.ts";
 import { Registry } from "../../serve/registry.ts";
 import { isServeProjectName } from "../../serve/project-name.ts";
+import { createV3Host, type V3Host } from "#serve-bridge";
 import { createServeServer } from "../../serve/server.ts";
-import { createServeV3Host } from "../../serve/v3-host.ts";
+
+export type { V3Call, V3Host, V3HostOptions } from "#serve-bridge";
+
+export function createServeV3Host(options?: {
+  readonly prefix?: string;
+  readonly env?: unknown;
+}): V3Host {
+  return createV3Host(options ?? {});
+}
 import type { ForegroundHandler } from "../first-party.ts";
 
 type Connect = Awaited<ReturnType<typeof loadBinding>>;
 type Binding = ReturnType<Connect>;
 
 function wrapBinding(binding: Binding): SqlDatabase & { close(): void } {
+  let depth = 0;
+  let counter = 0;
   const prepare = (sql: string): ReturnType<Binding["prepare"]> => {
     const statement = binding.prepare(sql);
     statement.setReadBigInts?.(true);
@@ -59,7 +70,29 @@ function wrapBinding(binding: Binding): SqlDatabase & { close(): void } {
       }
     },
     transaction<T>(body: () => T): T {
+      if (depth > 0) {
+        counter += 1;
+        const name = `forge_serve_sp_${counter}`;
+        binding.exec(`SAVEPOINT ${name}`);
+        depth += 1;
+        try {
+          const result = body();
+          binding.exec(`RELEASE ${name}`);
+          return result;
+        } catch (error) {
+          try {
+            binding.exec(`ROLLBACK TO ${name}`);
+            binding.exec(`RELEASE ${name}`);
+          } catch {
+            throw error;
+          }
+          throw error;
+        } finally {
+          depth -= 1;
+        }
+      }
       binding.exec("BEGIN IMMEDIATE");
+      depth = 1;
       try {
         const result = body();
         binding.exec("COMMIT");
@@ -67,6 +100,8 @@ function wrapBinding(binding: Binding): SqlDatabase & { close(): void } {
       } catch (error) {
         binding.exec("ROLLBACK");
         throw error;
+      } finally {
+        depth = 0;
       }
     },
     close() {

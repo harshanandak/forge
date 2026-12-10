@@ -49,7 +49,9 @@ import {
 const subtle = globalThis.crypto.subtle as unknown as {
   timingSafeEqual?: (a: ArrayBufferView, b: ArrayBufferView) => boolean;
 };
-if (typeof subtle.timingSafeEqual !== "function") {
+
+function installSubtleTimingSafeEqual(): void {
+  if (typeof subtle.timingSafeEqual === "function") return;
   subtle.timingSafeEqual = (a, b) => {
     const left = Buffer.from(a.buffer, a.byteOffset, a.byteLength);
     const right = Buffer.from(b.buffer, b.byteOffset, b.byteLength);
@@ -58,6 +60,8 @@ if (typeof subtle.timingSafeEqual !== "function") {
     );
   };
 }
+
+installSubtleTimingSafeEqual();
 
 export type V3Auth =
   { readonly kind: "admin" } | ({ readonly kind: "device" } & DeviceIdentity);
@@ -104,20 +108,24 @@ function sealFor(seal: string): Seal {
   return sealOf({ V3_SEAL_KEY: seal }, { toString: () => scope });
 }
 
+const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
+const MIN_SAFE_BIGINT = BigInt(Number.MIN_SAFE_INTEGER);
+
+function numericValue(value: SqlValue): SqlValue {
+  if (typeof value !== "bigint") return value;
+  if (value > MAX_SAFE_BIGINT || value < MIN_SAFE_BIGINT)
+    throw fail("UNAVAILABLE", "Stored integer is outside the safe range");
+  return Number(value);
+}
+
 const numericRow = (row: Record<string, SqlValue>): Record<string, SqlValue> =>
   Object.fromEntries(
-    Object.entries(row).map(([key, value]) => [
-      key,
-      typeof value === "bigint" &&
-      value <= BigInt(Number.MAX_SAFE_INTEGER) &&
-      value >= BigInt(Number.MIN_SAFE_INTEGER)
-        ? Number(value)
-        : value,
-    ]),
+    Object.entries(row).map(([key, value]) => [key, numericValue(value)]),
   );
 
-function joinTransactions(db: SqlDatabase): SqlDatabase {
-  let active = false;
+function savepointTransactions(db: SqlDatabase): SqlDatabase {
+  let depth = 0;
+  let counter = 0;
   const wrapped: SqlDatabase = {
     exec: (sql) => db.exec(sql),
     run: (sql, params) => db.run(sql, params),
@@ -127,12 +135,32 @@ function joinTransactions(db: SqlDatabase): SqlDatabase {
     },
     all: (sql, params) => db.all(sql, params).map((row) => numericRow(row)),
     transaction: (body) => {
-      if (active) return body();
-      active = true;
+      if (depth === 0) {
+        depth = 1;
+        try {
+          return db.transaction(body);
+        } finally {
+          depth = 0;
+        }
+      }
+      counter += 1;
+      const name = `forge_serve_sp_${counter}`;
+      db.exec(`SAVEPOINT ${name}`);
+      depth += 1;
       try {
-        return db.transaction(body);
+        const result = body();
+        db.exec(`RELEASE ${name}`);
+        return result;
+      } catch (error) {
+        try {
+          db.exec(`ROLLBACK TO ${name}`);
+          db.exec(`RELEASE ${name}`);
+        } catch {
+          throw error;
+        }
+        throw error;
       } finally {
-        active = false;
+        depth -= 1;
       }
     },
   };
@@ -142,19 +170,19 @@ function joinTransactions(db: SqlDatabase): SqlDatabase {
 function stateFor(db: SqlDatabase): HostState {
   const found = states.get(db);
   if (found !== undefined) return found;
-  const joined = joinTransactions(db);
+  const wrapped = savepointTransactions(db);
   const kv = new Map<string, unknown>();
   const storage: DurableStorage = {
     sql: {
       exec: (sql, ...bindings) => ({
         toArray: () =>
-          [...joined.all(sql, bindings as SqlValue[])] as Record<
+          [...wrapped.all(sql, bindings as SqlValue[])] as Record<
             string,
             unknown
           >[],
       }),
     },
-    transactionSync: (body) => joined.transaction(body),
+    transactionSync: (body) => wrapped.transaction(body),
     get(key) {
       return Promise.resolve(kv.get(key));
     },
@@ -177,7 +205,7 @@ function stateFor(db: SqlDatabase): HostState {
       maxEntries: PRESENCE_MAX_ENTRIES,
     }),
     storage,
-    db: joined,
+    db: wrapped,
   };
   states.set(db, state);
   return state;
@@ -340,6 +368,7 @@ async function freshToken(
 }
 
 export function createV3Host(options: V3HostOptions = {}): V3Host {
+  installSubtleTimingSafeEqual();
   const tokens: DeviceTokenIssuer = {
     wellFormed: (presented) => wellFormed(presented),
     async issue(db, sealText, input, now) {

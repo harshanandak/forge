@@ -1,11 +1,12 @@
+import { DatabaseSync } from "node:sqlite";
 import { expect, test } from "bun:test";
-import { ForgeFailure } from "../../src/contract/failure.ts";
-import type { SqlDatabase } from "../../src/ports/store.ts";
-import { ProjectStore } from "../../src/serve/project-store.ts";
-import { Registry } from "../../src/serve/registry.ts";
-import { createServeServer } from "../../src/serve/server.ts";
+import { ForgeFailure } from "../../dist/src/contract/failure.js";
+import type { SqlDatabase, SqlValue } from "../../src/ports/store.ts";
+import { ProjectStore } from "../../dist/src/serve/project-store.js";
+import { Registry } from "../../dist/src/serve/registry.js";
+import { createServeServer } from "../../dist/src/serve/server.js";
 import type { DeviceTokenIssuer } from "../../src/serve/tokens.ts";
-import { createServeV3Host } from "../../src/serve/v3-host.ts";
+import { createServeV3Host } from "../../dist/src/assembly/serve/commands.js";
 import { head, merge } from "../cloud/merge-evidence.fixture.ts";
 import { makeDatabase, makeOpener, type TestDatabase } from "./support.ts";
 
@@ -803,5 +804,177 @@ test("a token revoked between close-proof preparation and close execution is ref
   } finally {
     globalThis.fetch = originalFetch;
     await h.close();
+  }
+}, 30_000);
+
+test("nested serve transactions roll back to a savepoint when the inner body throws", () => {
+  const db = makeDatabase();
+  try {
+    db.exec("CREATE TABLE nested_probe (v TEXT)");
+    db.run("INSERT INTO nested_probe VALUES ('before')");
+    db.transaction(() => {
+      db.run("INSERT INTO nested_probe VALUES ('outer')");
+      expect(() =>
+        db.transaction(() => {
+          db.run("INSERT INTO nested_probe VALUES ('inner')");
+          throw new Error("inner boom");
+        }),
+      ).toThrow("inner boom");
+      db.run("INSERT INTO nested_probe VALUES ('after')");
+    });
+    expect(
+      db.all("SELECT v FROM nested_probe ORDER BY rowid").map((row) => row.v),
+    ).toEqual(["before", "outer", "after"]);
+  } finally {
+    db.close();
+  }
+}, 30_000);
+
+test("issuance, raw lease claim and revoke of the lease holder run their nested transactions", async () => {
+  const h = await harness();
+  try {
+    const first = await adminDevice(h, "laptop", "s1");
+    const second = await adminDevice(h, "tablet", "s2");
+    const holder = {
+      actor: { kind: "agent", id: "agent-1" },
+      session: { id: "s2", device: "tablet" },
+    };
+    const claimed = await post(h.url, "/p/proj/claim", {
+      token: second.token,
+      body: {
+        subject: "nested-revoke-1",
+        holder,
+        ttlMs: 600_000,
+        requestId: "nested-claim-1",
+      },
+    });
+    expect(claimed.status).toBe(200);
+    const revoked = await post(h.url, "/p/proj/revoke", {
+      token: h.adminToken,
+      body: { id: second.id },
+    });
+    expect(revoked.status).toBe(200);
+    const held = await fetch(`${h.url}/p/proj/holder?subject=nested-revoke-1`, {
+      headers: { authorization: `Bearer ${first.token}` },
+    });
+    expect(held.status).toBe(200);
+    const heldBody = (await held.json()) as {
+      value: { releasedAt?: unknown } | null;
+    };
+    expect(
+      heldBody.value === null || typeof heldBody.value.releasedAt === "string",
+    ).toBeTrue();
+    const afterRevoke = await command(
+      h,
+      second.token,
+      createCall("v3-nested-revoked-1"),
+    );
+    expect(afterRevoke.status).toBe(401);
+  } finally {
+    await h.close();
+  }
+}, 30_000);
+
+test("an unknown well-formed token is AUTH_INVALID when the host installs the subtle compare itself", async () => {
+  const subtle = crypto.subtle as unknown as {
+    timingSafeEqual?: (a: ArrayBufferView, b: ArrayBufferView) => boolean;
+  };
+  const saved = subtle.timingSafeEqual;
+  delete subtle.timingSafeEqual;
+  let h: Awaited<ReturnType<typeof harness>> | undefined;
+  try {
+    h = await harness();
+    const unknown = `fct_${"0".repeat(16)}.${"A".repeat(43)}`;
+    const refused = await command(h, unknown, createCall("v3-unknown-1"));
+    expect(refused.status).toBe(401);
+    expect(
+      ((await refused.json()) as { error: { code: string } }).error.code,
+    ).toBe("AUTH_INVALID");
+    const device = await adminDevice(h);
+    const created = await resultOf(
+      await command(h, device.token, createCall("v3-unknown-2")),
+    );
+    expect(created.status).toBe(200);
+  } finally {
+    if (saved !== undefined) subtle.timingSafeEqual = saved;
+    await h?.close();
+  }
+}, 30_000);
+
+test("bridge issuance and authorization convert bigint reads and reject unsafe integers", async () => {
+  const raw = new DatabaseSync(":memory:");
+  const prepare = (sql: string) => {
+    const statement = raw.prepare(sql);
+    (
+      statement as unknown as {
+        setReadBigInts?: (value: boolean) => void;
+      }
+    ).setReadBigInts?.(true);
+    return statement;
+  };
+  const db: SqlDatabase = {
+    exec: (sql) => raw.exec(sql),
+    run: (sql, params = []) => {
+      const statement = prepare(sql);
+      try {
+        const result = statement.run(...params);
+        return {
+          changes: Number(result.changes),
+          lastInsertRowid: result.lastInsertRowid,
+        };
+      } finally {
+        (statement as unknown as { finalize?: () => void }).finalize?.();
+      }
+    },
+    get: (sql, params = []) => {
+      const statement = prepare(sql);
+      try {
+        return (statement.get(...params) ?? undefined) as
+          Record<string, SqlValue> | undefined;
+      } finally {
+        (statement as unknown as { finalize?: () => void }).finalize?.();
+      }
+    },
+    all: (sql, params = []) => {
+      const statement = prepare(sql);
+      try {
+        return statement.all(...params) as Record<string, SqlValue>[];
+      } finally {
+        (statement as unknown as { finalize?: () => void }).finalize?.();
+      }
+    },
+    transaction: (body) => {
+      raw.exec("BEGIN IMMEDIATE");
+      try {
+        const result = body();
+        raw.exec("COMMIT");
+        return result;
+      } catch (error) {
+        raw.exec("ROLLBACK");
+        throw error;
+      }
+    },
+  };
+  try {
+    const tokens = createServeV3Host().tokens;
+    const seal = "B".repeat(43);
+    const issued = await tokens.issue(
+      db,
+      seal,
+      { device: "laptop", session: "s1", ttlMs: 3_600_000 },
+      1_000,
+    );
+    const identity = await tokens.authorize(db, seal, issued.token, 2_000);
+    expect(identity.device).toBe("laptop");
+    raw.exec("UPDATE cloud_v3_tokens SET expires_at=9223372036854775807");
+    let code = "";
+    try {
+      await tokens.authorize(db, seal, issued.token, 2_000);
+    } catch (error) {
+      code = error instanceof ForgeFailure ? error.error.code : "other";
+    }
+    expect(code).toBe("UNAVAILABLE");
+  } finally {
+    raw.close();
   }
 }, 30_000);

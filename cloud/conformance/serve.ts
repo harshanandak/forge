@@ -404,6 +404,67 @@ async function main(): Promise<void> {
       (malformed.body.error as { code: string }).code,
       "AUTH_FORBIDDEN",
     );
+    const unknown = await command(`fct_${"0".repeat(16)}.${"A".repeat(43)}`, {
+      requestId: "serve-unknown-1",
+      op: "issue.show",
+      input: { id: createdResult.id },
+      context: { actor },
+    });
+    assert.equal(unknown.status, 401, JSON.stringify(unknown.body));
+    assert.equal((unknown.body.error as { code: string }).code, "AUTH_INVALID");
+
+    const tablet = valueOf(
+      await request("devices", {
+        token: adminToken,
+        body: { device: "tablet", session: "st1", ttlMs: 3_600_000 },
+      }),
+    );
+    const tabletToken = String(tablet.token);
+    const tabletClaim = await request("claim", {
+      token: tabletToken,
+      body: {
+        subject: "ci-revoke-lease-1",
+        holder: {
+          actor,
+          session: { id: "st1", device: "tablet" },
+        },
+        ttlMs: 600_000,
+        requestId: "serve-revoke-lease-1",
+      },
+    });
+    assert.equal(tabletClaim.status, 200, JSON.stringify(tabletClaim.body));
+    const tabletRevoked = await request("revoke", {
+      token: adminToken,
+      body: { id: String(tablet.id) },
+    });
+    assert.equal(tabletRevoked.status, 200, JSON.stringify(tabletRevoked.body));
+    const releasedByRevoke = await request("holder?subject=ci-revoke-lease-1", {
+      token: laptopToken,
+      method: "GET",
+    });
+    assert.equal(
+      releasedByRevoke.status,
+      200,
+      JSON.stringify(releasedByRevoke.body),
+    );
+    const releasedLease = valueOf(releasedByRevoke) as unknown as {
+      releasedAt?: unknown;
+    } | null;
+    assert.ok(
+      releasedLease === null || typeof releasedLease.releasedAt === "string",
+      JSON.stringify(releasedByRevoke.body),
+    );
+    const tabletAfterRevoke = await command(tabletToken, {
+      requestId: "serve-revoked-lease-1",
+      op: "issue.show",
+      input: { id: createdResult.id },
+      context: { actor },
+    });
+    assert.equal(
+      tabletAfterRevoke.status,
+      401,
+      JSON.stringify(tabletAfterRevoke.body),
+    );
 
     const checkpoint = await request("test-v3/checkpoint", {
       token: adminToken,
@@ -447,6 +508,24 @@ async function main(): Promise<void> {
     assert.equal(
       (again.body.result as { title: string }).title,
       "Serve conformance",
+    );
+    const unknownAfterRestart = await command(
+      `fct_${"1".repeat(16)}.${"B".repeat(43)}`,
+      {
+        requestId: "serve-unknown-2",
+        op: "issue.show",
+        input: { id: createdId },
+        context: { actor },
+      },
+    );
+    assert.equal(
+      unknownAfterRestart.status,
+      401,
+      JSON.stringify(unknownAfterRestart.body),
+    );
+    assert.equal(
+      (unknownAfterRestart.body.error as { code: string }).code,
+      "AUTH_INVALID",
     );
   } finally {
     await stopOf(child);
