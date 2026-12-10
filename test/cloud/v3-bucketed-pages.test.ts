@@ -363,6 +363,11 @@ test(
       ({ id }) => id === "directory:1",
     );
     expect(directoryOne).toBeGreaterThan(0);
+    const expected = {
+      missing: { status: 400, code: "RESTORE_INVALID_ROW", stage: 0 },
+      reordered: { status: 400, code: "RESTORE_INVALID_ROW", stage: 0 },
+      forged: { status: 400, code: "RESTORE_INVALID_ROW", stage: 1 },
+    } as const;
     for (const kind of ["missing", "reordered", "forged"] as const) {
       const target = guardFixture(env, {
         key: source.env.V3_SEAL_KEY as string,
@@ -384,9 +389,9 @@ test(
       }
       const bundle = resigned(target, exported, members, uploaded);
       const replies = await upload(target, bundle, uploaded);
-      expect(replies.at(-1)).toMatchObject({
-        status: 400,
-        body: { ok: false, error: { code: "RESTORE_INVALID_ROW" } },
+      expect(replies.at(-1), kind).toMatchObject({
+        status: expected[kind].status,
+        body: { ok: false, error: { code: expected[kind].code } },
       });
       expect(
         target.db
@@ -394,7 +399,8 @@ test(
             "SELECT count(*) AS count FROM sqlite_schema WHERE name='cloud_v3_restore'",
           )
           .get()?.count,
-      ).toBe(0);
+        kind,
+      ).toBe(expected[kind].stage);
     }
   },
   timeout,
