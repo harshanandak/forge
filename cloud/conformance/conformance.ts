@@ -2018,7 +2018,7 @@ if (
       60_000,
     );
     await journey(
-      "journey-v3 sync socket: accept, a create push, and revoke closes with 4401",
+      "journey-v3 sync socket: accept, a create push, hello ok, and revoke closes with 4401",
       async () => {
         const device = await issue(
           journeyProject,
@@ -2147,6 +2147,31 @@ if (
           assert.ok(frame.issues?.includes(item.id), JSON.stringify(frame));
           assert.match(String(frame.epoch), /^sha256:/);
           assert.equal(typeof frame.head, "number");
+          const helloReply = nextFrame(1);
+          const helloPayload = Buffer.from(
+            JSON.stringify({
+              type: "hello",
+              epoch: frame.epoch,
+              head: frame.head,
+            }),
+          );
+          const maskKey = randomBytes(4);
+          const masked = Buffer.from(
+            helloPayload.map((byte, index) => byte ^ maskKey[index % 4]!),
+          );
+          socket.write(
+            Buffer.concat([
+              Buffer.from([0x81, 0x80 | helloPayload.length]),
+              maskKey,
+              masked,
+            ]),
+          );
+          const helloFrame = JSON.parse(
+            (await helloReply).payload.toString(),
+          ) as { type?: string; epoch?: string; head?: number };
+          assert.equal(helloFrame.type, "ok");
+          assert.equal(helloFrame.epoch, frame.epoch);
+          assert.equal(helloFrame.head, frame.head);
           const closing = nextFrame(8);
           const revoked = await admin(journeyProject, "revoke", {
             id: device.id,

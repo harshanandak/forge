@@ -6,6 +6,8 @@ export type SocketHub = DurableSockets;
 
 export const SYNC_FRAME_BYTES = 4096;
 export const SYNC_SOCKET_CAP = 64;
+export const SYNC_HISTORY_CAP = 512;
+const SYNC_EPOCH_MAX_CHARS = 256;
 export const SYNC_CLOSE = {
   badFrame: [4400, "bad frame"],
   revoked: [4401, "token revoked"],
@@ -46,8 +48,14 @@ export function changedIds(
   );
 }
 
-export function parseSyncFrame(message: unknown): "ping" | undefined {
+export type SyncInboundFrame =
+  | "ping"
+  | { readonly kind: "hello"; readonly epoch: string; readonly head: number };
+
+export function parseSyncFrame(message: unknown): SyncInboundFrame | undefined {
   if (typeof message !== "string" && !(message instanceof ArrayBuffer))
+    return undefined;
+  if (typeof message === "string" && message.length > SYNC_FRAME_BYTES)
     return undefined;
   const text =
     typeof message === "string"
@@ -55,10 +63,50 @@ export function parseSyncFrame(message: unknown): "ping" | undefined {
       : message.byteLength <= SYNC_FRAME_BYTES
         ? new TextDecoder().decode(message)
         : "";
-  return new TextEncoder().encode(text).byteLength <= SYNC_FRAME_BYTES &&
-    text === "ping"
-    ? "ping"
-    : undefined;
+  if (new TextEncoder().encode(text).byteLength > SYNC_FRAME_BYTES)
+    return undefined;
+  if (text === "ping") return "ping";
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  if (!isObject(value)) return undefined;
+  if (Object.keys(value).sort().join(",") !== "epoch,head,type")
+    return undefined;
+  const { epoch, head, type } = value;
+  if (
+    type !== "hello" ||
+    typeof epoch !== "string" ||
+    epoch.length > SYNC_EPOCH_MAX_CHARS ||
+    typeof head !== "number" ||
+    !Number.isSafeInteger(head) ||
+    head < 0
+  )
+    return undefined;
+  return { kind: "hello", epoch, head };
+}
+
+export function syncFrameWithinCap(text: string): boolean {
+  return new TextEncoder().encode(text).byteLength <= SYNC_FRAME_BYTES;
+}
+
+export function changedFrameText(
+  epoch: string,
+  head: number,
+  issues: readonly string[],
+): string | undefined {
+  const text = JSON.stringify({ type: "changed", epoch, head, issues });
+  return syncFrameWithinCap(text) ? text : undefined;
+}
+
+export function syncPositionFrame(
+  type: "ok" | "resync",
+  epoch: string,
+  head: number,
+): string {
+  return JSON.stringify({ type, epoch, head });
 }
 
 export function closeSync(
