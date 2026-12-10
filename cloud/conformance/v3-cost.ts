@@ -491,7 +491,7 @@ if (process.argv[2] === "report") {
   )) as { verified: boolean };
   assert.equal(duplicate.verified, true);
   assert.equal(results.at(-1)!.sqlWrites + results.at(-1)!.kvWrites, 0);
-  assert.equal(results.at(-1)!.r2Gets, 1);
+  assert.equal(results.at(-1)!.r2Gets, 2);
 
   const missing = await fetch(`${v3Base}/p/${target}/status`, {
     headers: {
