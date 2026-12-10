@@ -103,7 +103,7 @@
   "dependencies": {
     "@modelcontextprotocol/server": "2.4.0",
     "koffi": "3.3.3",
-    "ws": "8.21.0",
+    "ws": "8.23.2",
     "yaml": "2.9.1"
   },
   "devDependencies": {

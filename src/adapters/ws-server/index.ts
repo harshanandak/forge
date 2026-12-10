@@ -25,7 +25,7 @@ function socketPort(socket: WebSocket): WsServerSocket {
       socket.ping();
     },
     onMessage(listener) {
-      socket.on("message", (data) => listener(data));
+      socket.on("message", (data, isBinary) => listener(data, isBinary));
     },
     onPong(listener) {
       socket.on("pong", () => listener());

@@ -1,6 +1,7 @@
 import { request } from "node:http";
 import { expect, test } from "bun:test";
 import type { ProjectHandle } from "../../src/serve/project-store.ts";
+import type { DeviceTokenIssuer } from "../../src/serve/tokens.ts";
 import type { ServeTimers } from "../../src/serve/server.ts";
 import type {
   WsServerPort,
@@ -32,7 +33,7 @@ interface ClientEvent {
 
 interface ClientSocket {
   readonly readyState: number;
-  send(data: string): void;
+  send(data: string | ArrayBuffer): void;
   close(code?: number, reason?: string): void;
   addEventListener(
     type: "open" | "message" | "close" | "error",
@@ -44,7 +45,7 @@ interface WsClient {
   readonly messages: string[];
   readonly opened: Promise<void>;
   readonly closed: Promise<{ readonly code: number; readonly reason: string }>;
-  send(data: string): void;
+  send(data: string | ArrayBuffer): void;
   close(): void;
   waitFor(predicate: (text: string) => boolean, label: string): Promise<string>;
   waitForFrame(
@@ -135,7 +136,7 @@ function connectClient(url: string, token?: string): WsClient {
     messages,
     opened: openedPromise,
     closed,
-    send(data) {
+    send(data: string | ArrayBuffer) {
       if (!opened) throw new Error("client socket is not open yet");
       socket.send(data);
     },
@@ -202,6 +203,7 @@ async function harness(options?: {
   events?: string[];
   timers?: ServeTimers;
   syncHeartbeatMs?: number;
+  syncSocketCap?: number;
   testV3?: boolean;
 }): Promise<Harness> {
   const registry = new Registry(makeDatabase());
@@ -258,6 +260,9 @@ async function harness(options?: {
     ...(options?.syncHeartbeatMs === undefined
       ? {}
       : { syncHeartbeatMs: options.syncHeartbeatMs }),
+    ...(options?.syncSocketCap === undefined
+      ? {}
+      : { syncSocketCap: options.syncSocketCap }),
     ...(options?.testV3 === undefined ? {} : { testV3: options.testV3 }),
     closeRegistry: () => undefined,
   });
@@ -647,7 +652,7 @@ test("idle sync sockets own no timers beyond the single sweep interval", async (
       const client = connectClient(h.wsUrl, device.token);
       clients.push(client);
     }
-    await sleep(200);
+    for (const client of clients) await client.opened;
     expect(intervals).toBe(1);
     expect(unrefs).toBe(1);
     for (const client of clients) client.send("ping");
@@ -670,7 +675,7 @@ test("sync presence lists the connected device and the sweep drops expired entri
     const device = await adminDevice(h, "laptop", "s1");
     const client = connectClient(h.wsUrl, device.token);
     clients.push(client);
-    await sleep(200);
+    await client.opened;
     const presenceResponse = await fetch(`${h.url}/p/proj/test-v3/presence`, {
       headers: { authorization: `Bearer ${h.adminToken}` },
     });
@@ -804,5 +809,177 @@ test("two servers with the same project name do not cross-deliver sync pushes", 
     for (const client of clients) client.close();
     await first.close().catch(() => undefined);
     await second.close().catch(() => undefined);
+  }
+}, 30_000);
+
+test("sync rejects a binary ping frame with 4400 instead of answering pong", async () => {
+  const h = await harness();
+  const clients: WsClient[] = [];
+  try {
+    await post(h.url, "/p/proj/provision", { token: h.adminToken, body: {} });
+    const device = await adminDevice(h);
+    const client = connectClient(h.wsUrl, device.token);
+    clients.push(client);
+    await client.opened;
+    client.send(new TextEncoder().encode("ping").buffer);
+    const closed = await Promise.race([
+      client.closed,
+      sleep(2_000).then(() => undefined),
+    ]);
+    expect(closed).toMatchObject({ code: 4400 });
+    expect(client.messages).toEqual([]);
+  } finally {
+    for (const client of clients) client.close();
+    await h.close().catch(() => undefined);
+  }
+}, 30_000);
+
+test("sync socket cap refusal on upgrade is 429", async () => {
+  const h = await harness({ syncSocketCap: 1 });
+  const clients: WsClient[] = [];
+  try {
+    await post(h.url, "/p/proj/provision", { token: h.adminToken, body: {} });
+    const first = await adminDevice(h, "laptop", "s1");
+    const second = await adminDevice(h, "tablet", "s2");
+    const client = connectClient(h.wsUrl, first.token);
+    clients.push(client);
+    await client.opened;
+    const httpUrl = h.wsUrl.replace("ws:", "http:");
+    expect(
+      await upgradeStatus(httpUrl, {
+        authorization: `Bearer ${second.token}`,
+      }),
+    ).toBe(429);
+  } finally {
+    for (const client of clients) client.close();
+    await h.close().catch(() => undefined);
+  }
+}, 30_000);
+
+test("sync upgrade without a token on a project without a v3 root is 401", async () => {
+  const h = await harness();
+  try {
+    const httpUrl = h.wsUrl2.replace("ws:", "http:");
+    expect(await upgradeStatus(httpUrl, {})).toBe(401);
+  } finally {
+    await h.close().catch(() => undefined);
+  }
+}, 30_000);
+
+test("a presence touch failure on a sync frame terminates only that socket", async () => {
+  const registry = new Registry(makeDatabase());
+  registry.init();
+  registry.register("proj", "/data/proj.sqlite", 1);
+  const opener = makeOpener();
+  const projects = new ProjectStore(registry, "/data", opener.open);
+  let failTouch = false;
+  type FakeSync = Awaited<ReturnType<typeof createServeV3Host>>["sync"];
+  const sync: FakeSync = {
+    info: () => ({ epoch: `sha256:${"a".repeat(64)}`, head: 0 }),
+    catchUp: () => ({
+      kind: "current",
+      epoch: `sha256:${"a".repeat(64)}`,
+      head: 0,
+    }),
+    tokenState: () => "live",
+    touch: () => {
+      if (failTouch) throw new Error("presence store unavailable");
+    },
+    sweep: () => 0,
+    onPush: () => () => undefined,
+    onRevoke: () => () => undefined,
+  };
+  const tokens: DeviceTokenIssuer = {
+    wellFormed: () => true,
+    issue: async () => {
+      throw new Error("unused");
+    },
+    revoke: () => ({ id: "t1" }),
+    authorize: async () => ({
+      tokenId: "t1",
+      device: "laptop",
+      session: "s1",
+      expiresAt: Date.now() + 3_600_000,
+    }),
+  };
+  let messageListener: ((data: unknown, isBinary: boolean) => void) | undefined;
+  let closeListener: ((code: number, reason: string) => void) | undefined;
+  let resolveRegistered: () => void = () => undefined;
+  const registered = new Promise<void>((resolveRegister) => {
+    resolveRegistered = resolveRegister;
+  });
+  const sent: string[] = [];
+  let terminated = false;
+  const fakeSocket: WsServerSocket = {
+    readyState: 1,
+    send: (data) => {
+      sent.push(String(data));
+    },
+    close: (code, reason) => {
+      closeListener?.(code ?? 1000, reason ?? "");
+    },
+    terminate: () => {
+      terminated = true;
+      closeListener?.(1006, "");
+    },
+    ping: () => undefined,
+    onMessage: (listener) => {
+      messageListener = listener as (data: unknown, isBinary: boolean) => void;
+    },
+    onPong: () => undefined,
+    onClose: (listener) => {
+      closeListener = listener;
+    },
+    onError: () => undefined,
+  };
+  const sockets: WsServerPort = {
+    handleUpgrade: (upgrade, onSocket) => {
+      onSocket(fakeSocket);
+      resolveRegistered();
+      (upgrade.socket as { destroy?: () => void }).destroy?.();
+    },
+    close: () => Promise.resolve(),
+  };
+  const server = createServeServer({
+    registry,
+    projects,
+    tokens,
+    sync,
+    sockets,
+    closeRegistry: () => undefined,
+  });
+  const { port } = await server.listen(0);
+  const probe = request(
+    new URL(`http://127.0.0.1:${port}/p/proj/sync`),
+    {
+      method: "GET",
+      headers: {
+        connection: "upgrade",
+        upgrade: "websocket",
+        "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==",
+        "sec-websocket-version": "13",
+        authorization: "Bearer probe-token",
+      },
+    },
+    (response) => {
+      response.resume();
+    },
+  );
+  probe.on("error", () => undefined);
+  probe.end();
+  try {
+    await Promise.race([
+      registered,
+      sleep(5_000).then(() => {
+        throw new Error("socket was not registered");
+      }),
+    ]);
+    failTouch = true;
+    expect(() => messageListener?.("ping", false)).not.toThrow();
+    expect(terminated).toBeTrue();
+    expect(sent).toContain("pong");
+  } finally {
+    probe.destroy();
+    await server.close().catch(() => undefined);
   }
 }, 30_000);

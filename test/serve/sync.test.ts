@@ -1,4 +1,7 @@
+import { mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { expect, test } from "bun:test";
 import {
   createV3Host,
@@ -7,12 +10,19 @@ import {
   type SyncRevoke,
 } from "../../cloud/src/serve-bridge.ts";
 import { createWsServerPort } from "../../src/adapters/ws-server/index.ts";
+import type {
+  WsServerPort,
+  WsServerSocket,
+} from "../../src/ports/ws-server.ts";
 import {
   changedFrames,
   parseSyncFrame,
   SYNC_FRAME_BYTES,
 } from "../../src/serve/sync.ts";
 import { makeDatabase } from "./support.ts";
+
+const sleep = (ms: number): Promise<void> =>
+  new Promise((resolveSleep) => setTimeout(resolveSleep, ms));
 
 test("sync frame parser accepts ping text and hello frames in string, buffer and arraybuffer forms", () => {
   expect(parseSyncFrame("ping")).toEqual({ kind: "ping" });
@@ -97,72 +107,266 @@ test("changed frames stay within the frame byte bound and carry every issue once
     };
     expect(parsed.type).toBe("changed");
     expect(parsed.head).toBe(42);
+    expect(parsed.issues.length).toBeLessThanOrEqual(251);
     seen.push(...parsed.issues);
   }
   expect(seen).toEqual(issues);
   expect(changedFrames("e", 0, [])).toHaveLength(1);
 }, 30_000);
 
-test("the ws server adapter upgrades, echoes messages, pings and closes through the port", async () => {
-  const port = createWsServerPort({ maxPayload: 64 * 1024 });
-  const server = createServer();
-  const sockets: string[] = [];
-  let pongSeen = false;
-  server.on("upgrade", (request, socket, head) => {
-    port.handleUpgrade({ request, socket, head }, (wsSocket) => {
-      wsSocket.onMessage((data) => {
-        sockets.push(String(data));
-        wsSocket.send(`echo:${String(data)}`);
-        wsSocket.ping();
-      });
-      wsSocket.onPong(() => {
-        pongSeen = true;
-      });
+interface WsContractClient {
+  readonly messages: string[];
+  send(data: string): void;
+  close(): void;
+  waitForText(text: string): Promise<void>;
+}
+
+interface WsContractTransport {
+  connect(
+    onSocket: (socket: WsServerSocket) => void,
+  ): Promise<WsContractClient>;
+  close(): Promise<void>;
+}
+
+const withDeadline = async (
+  pending: Promise<void>,
+  label: string,
+): Promise<void> => {
+  await Promise.race([
+    pending,
+    sleep(5_000).then(() => {
+      throw new Error(`timed out waiting for ${label}`);
+    }),
+  ]);
+};
+
+async function runWsServerPortContract(
+  transport: WsContractTransport,
+): Promise<void> {
+  const serverMessages: string[] = [];
+  let resolvePong: () => void = () => undefined;
+  const pongSeen = new Promise<void>((resolvePongSeen) => {
+    resolvePong = resolvePongSeen;
+  });
+  let resolveServerClosed: () => void = () => undefined;
+  const serverClosed = new Promise<void>((resolveClosed) => {
+    resolveServerClosed = resolveClosed;
+  });
+  const client = await transport.connect((wsSocket) => {
+    wsSocket.onMessage((data) => {
+      serverMessages.push(String(data));
+      wsSocket.send(`echo:${String(data)}`);
+      wsSocket.ping();
     });
-  });
-  await new Promise<void>((resolveListen) => {
-    server.listen(0, "127.0.0.1", () => resolveListen());
-  });
-  const address = server.address();
-  if (address === null || typeof address === "string")
-    throw new Error("adapter test server has no port");
-  const Ctor = globalThis.WebSocket as unknown as new (
-    target: string,
-    options?: { headers?: Record<string, string> },
-  ) => {
-    close(): void;
-    send(data: string): void;
-    addEventListener(
-      type: "open" | "message" | "close" | "error",
-      listener: (event: { data?: unknown; code?: number }) => void,
-    ): void;
-  };
-  const client = new Ctor(`ws://127.0.0.1:${address.port}/anything`, {
-    headers: { authorization: "Bearer probe" },
+    wsSocket.onPong(() => {
+      resolvePong();
+    });
+    wsSocket.onClose(() => {
+      resolveServerClosed();
+    });
   });
   try {
-    const echoed = new Promise<string>((resolveEcho, rejectEcho) => {
-      const timer = setTimeout(() => {
-        rejectEcho(new Error("timed out waiting for adapter echo"));
-      }, 5_000);
-      client.addEventListener("message", (event) => {
-        clearTimeout(timer);
-        resolveEcho(String(event.data));
-      });
-      client.addEventListener("open", () => client.send("hello-adapter"));
-    });
-    expect(await echoed).toBe("echo:hello-adapter");
-    for (let attempt = 0; attempt < 50 && !pongSeen; attempt += 1)
-      await new Promise((resolveWait) => setTimeout(resolveWait, 20));
-    expect(pongSeen).toBeTrue();
-    expect(sockets).toEqual(["hello-adapter"]);
-  } finally {
+    client.send("hello-contract");
+    await client.waitForText("echo:hello-contract");
+    expect(serverMessages).toEqual(["hello-contract"]);
+    expect(client.messages).toContain("echo:hello-contract");
+    await withDeadline(pongSeen, "pong");
     client.close();
-    await port.close();
-    await new Promise<void>((resolveClose) => {
-      server.close(() => resolveClose());
-    });
+    await withDeadline(serverClosed, "server close");
+  } finally {
+    await transport.close();
   }
+}
+
+function realWsContractTransport(): WsContractTransport {
+  const port = createWsServerPort({ maxPayload: 64 * 1024 });
+  const server = createServer();
+  let onSocketHandler: ((socket: WsServerSocket) => void) | undefined;
+  server.on("upgrade", (request, socket, head) => {
+    port.handleUpgrade({ request, socket, head }, (wsSocket) => {
+      onSocketHandler?.(wsSocket);
+    });
+  });
+  return {
+    async connect(onSocket) {
+      onSocketHandler = onSocket;
+      await new Promise<void>((resolveListen) => {
+        server.listen(0, "127.0.0.1", () => resolveListen());
+      });
+      const address = server.address();
+      if (address === null || typeof address === "string")
+        throw new Error("adapter test server has no port");
+      const Ctor = globalThis.WebSocket as unknown as new (
+        target: string,
+        options?: { headers?: Record<string, string> },
+      ) => {
+        close(): void;
+        send(data: string): void;
+        addEventListener(
+          type: "open" | "message" | "close" | "error",
+          listener: (event: { data?: unknown; code?: number }) => void,
+        ): void;
+      };
+      const socket = new Ctor(`ws://127.0.0.1:${address.port}/anything`, {
+        headers: { authorization: "Bearer probe" },
+      });
+      const messages: string[] = [];
+      const waiters: {
+        text: string;
+        resolveWait: () => void;
+      }[] = [];
+      let resolveOpened: () => void = () => undefined;
+      const opened = new Promise<void>((resolveOpen) => {
+        resolveOpened = resolveOpen;
+      });
+      socket.addEventListener("open", () => resolveOpened());
+      socket.addEventListener("message", (event) => {
+        const text = String(event.data);
+        messages.push(text);
+        for (let index = waiters.length - 1; index >= 0; index -= 1) {
+          if (waiters[index]!.text === text) {
+            waiters[index]!.resolveWait();
+            waiters.splice(index, 1);
+          }
+        }
+      });
+      socket.addEventListener("error", () => undefined);
+      await withDeadline(opened, "open");
+      return {
+        messages,
+        send(data) {
+          socket.send(data);
+        },
+        close() {
+          try {
+            socket.close();
+          } catch {
+            return;
+          }
+        },
+        async waitForText(text) {
+          if (messages.includes(text)) return;
+          await withDeadline(
+            new Promise<void>((resolveWait) => {
+              waiters.push({ text, resolveWait });
+            }),
+            text,
+          );
+        },
+      };
+    },
+    async close() {
+      await port.close();
+      await new Promise<void>((resolveClose) => {
+        server.close(() => resolveClose());
+      });
+    },
+  };
+}
+
+function fakeWsContractTransport(): WsContractTransport {
+  let client:
+    | {
+        messages: string[];
+        deliver(data: string): void;
+      }
+    | undefined;
+  let serverSocket:
+    | {
+        emitMessage(data: string): void;
+        emitPong(): void;
+        emitClose(code: number): void;
+      }
+    | undefined;
+  const port: WsServerPort = {
+    handleUpgrade(_upgrade, onSocket) {
+      const messages: string[] = [];
+      let messageListener:
+        ((data: unknown, isBinary: boolean) => void) | undefined;
+      let pongListener: (() => void) | undefined;
+      let closeListener: ((code: number, reason: string) => void) | undefined;
+      client = {
+        messages,
+        deliver(data) {
+          messages.push(data);
+        },
+      };
+      serverSocket = {
+        emitMessage(data) {
+          messageListener?.(data, false);
+        },
+        emitPong() {
+          pongListener?.();
+        },
+        emitClose(code) {
+          closeListener?.(code, "");
+        },
+      };
+      onSocket({
+        readyState: 1,
+        send: (data) => {
+          client?.deliver(String(data));
+        },
+        close: (code, reason) => {
+          closeListener?.(code ?? 1000, reason ?? "");
+        },
+        terminate: () => {
+          closeListener?.(1006, "");
+        },
+        ping: () => {
+          serverSocket?.emitPong();
+        },
+        onMessage: (listener) => {
+          messageListener = listener;
+        },
+        onPong: (listener) => {
+          pongListener = listener;
+        },
+        onClose: (listener) => {
+          closeListener = listener;
+        },
+        onError: () => undefined,
+      });
+    },
+    close: () => Promise.resolve(),
+  };
+  return {
+    async connect(onSocket) {
+      port.handleUpgrade(
+        { request: undefined, socket: undefined, head: undefined },
+        onSocket,
+      );
+      const peer = client;
+      const peerSocket = serverSocket;
+      if (peer === undefined || peerSocket === undefined)
+        throw new Error("fake ws transport did not create a socket pair");
+      let closed = false;
+      return {
+        messages: peer.messages,
+        send(data) {
+          peerSocket.emitMessage(data);
+        },
+        close() {
+          if (closed) return;
+          closed = true;
+          peerSocket.emitClose(1000);
+        },
+        async waitForText(text) {
+          if (!peer.messages.includes(text))
+            throw new Error(`fake client never received ${text}`);
+        },
+      };
+    },
+    close: () => Promise.resolve(),
+  };
+}
+
+test("the ws server adapter upgrades, echoes messages, pings and closes through the port", async () => {
+  await runWsServerPortContract(realWsContractTransport());
+}, 30_000);
+
+test("an in-memory fake ws server port passes the same port contract", async () => {
+  await runWsServerPortContract(fakeWsContractTransport());
 }, 30_000);
 
 test("bridge sync info, catch-up states, token states and presence sweep follow the v3 root", async () => {
@@ -373,5 +577,84 @@ test("a failed push parse retains changed keys so a later write pushes the misse
     expect(state.history).toHaveLength(1);
   } finally {
     db.close();
+  }
+}, 30_000);
+
+test("catch-up invalidates retained history when a separate handle committed externally", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "forge-sync-external-"));
+  const path = join(dir, "proj.sqlite");
+  const seal = "C".repeat(43);
+  const warm = createV3Host();
+  const external = createV3Host();
+  const warmDb = makeDatabase(path);
+  const externalDb = makeDatabase(path);
+  const issuedAt = Date.now();
+  const createThrough = async (
+    host: ReturnType<typeof createV3Host>,
+    db: ReturnType<typeof makeDatabase>,
+    requestId: string,
+    title: string,
+  ): Promise<void> => {
+    const issued = await host.tokens.issue(
+      db,
+      seal,
+      { device: "laptop", session: "s1", ttlMs: 3_600_000 },
+      issuedAt,
+    );
+    const reply = await host.handler({
+      project: "proj",
+      route: "command",
+      state: false,
+      body: JSON.stringify({
+        requestId,
+        op: "issue.create",
+        input: { title },
+        context: { actor: { kind: "agent", id: "agent-1" } },
+      }),
+      db,
+      seal,
+      auth: {
+        kind: "device",
+        tokenId: issued.tokenId,
+        device: issued.device,
+        session: issued.session,
+        expiresAt: issued.expiresAt,
+      },
+      now: issuedAt + 1_000,
+      method: "POST",
+      search: "",
+      presented: issued.token,
+    });
+    expect(reply.status).toBe(200);
+  };
+  try {
+    await createThrough(warm, warmDb, "warm-first", "Warm first");
+    const baseline = warm.sync.info(warmDb, seal);
+    expect(baseline).toBeDefined();
+    const epoch = baseline?.epoch ?? "";
+    const head = baseline?.head ?? 0;
+    await createThrough(external, externalDb, "external-second", "External");
+    const afterExternal = warm.sync.catchUp(warmDb, seal, "proj", {
+      epoch,
+      head,
+    });
+    expect(afterExternal.kind).toBe("changed");
+    if (afterExternal.kind === "changed") {
+      expect(afterExternal.head).toBeGreaterThan(head);
+      expect(afterExternal.issues).toContain("proj-2");
+    }
+    await createThrough(warm, warmDb, "warm-third", "Warm third");
+    const afterWarm = warm.sync.catchUp(warmDb, seal, "proj", { epoch, head });
+    expect(afterWarm.kind).toBe("changed");
+    if (afterWarm.kind === "changed") {
+      expect(afterWarm.issues).toContain("proj-2");
+      expect(afterWarm.issues).toContain("proj-3");
+    }
+  } finally {
+    await warm.close();
+    await external.close();
+    warmDb.close();
+    externalDb.close();
+    rmSync(dir, { recursive: true, force: true });
   }
 }, 30_000);

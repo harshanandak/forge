@@ -146,22 +146,56 @@ function connectWs(url: string, token: string): WsProbeClient {
     headers: { authorization: `Bearer ${token}` },
   });
   const messages: string[] = [];
+  let openedSettled = false;
   let resolveOpened: () => void = () => undefined;
-  const opened = new Promise<void>((resolveOpen) => {
+  let rejectOpened: (error: Error) => void = () => undefined;
+  const opened = new Promise<void>((resolveOpen, rejectOpen) => {
     resolveOpened = resolveOpen;
+    rejectOpened = rejectOpen;
   });
+  const openedDeadline = setTimeout(() => {
+    if (openedSettled) return;
+    openedSettled = true;
+    rejectOpened(new Error("timed out waiting for websocket open"));
+  }, 10_000);
+  let closedSettled = false;
   let resolveClosed: (value: { code: number }) => void = () => undefined;
-  const closed = new Promise<{ code: number }>((resolveClose) => {
+  let rejectClosed: (error: Error) => void = () => undefined;
+  const closed = new Promise<{ code: number }>((resolveClose, rejectClose) => {
     resolveClosed = resolveClose;
+    rejectClosed = rejectClose;
   });
-  socket.addEventListener("open", () => resolveOpened());
+  const closedDeadline = setTimeout(() => {
+    if (closedSettled) return;
+    closedSettled = true;
+    rejectClosed(new Error("timed out waiting for websocket close"));
+  }, 10_000);
+  socket.addEventListener("open", () => {
+    if (openedSettled) return;
+    openedSettled = true;
+    clearTimeout(openedDeadline);
+    resolveOpened();
+  });
   socket.addEventListener("message", (event) => {
     messages.push(String(event.data));
   });
   socket.addEventListener("close", (event) => {
+    if (!openedSettled) {
+      openedSettled = true;
+      clearTimeout(openedDeadline);
+      rejectOpened(new Error("websocket closed before opening"));
+    }
+    if (closedSettled) return;
+    closedSettled = true;
+    clearTimeout(closedDeadline);
     resolveClosed({ code: event.code ?? 1006 });
   });
-  socket.addEventListener("error", () => undefined);
+  socket.addEventListener("error", () => {
+    if (openedSettled) return;
+    openedSettled = true;
+    clearTimeout(openedDeadline);
+    rejectOpened(new Error("websocket error before opening"));
+  });
   return {
     messages,
     opened,
@@ -226,6 +260,19 @@ function upgradeStatus(
   headers: Record<string, string>,
 ): Promise<number> {
   return new Promise((resolveProbe, rejectProbe) => {
+    let settled = false;
+    const settle = (finish: () => void): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(deadline);
+      finish();
+    };
+    const deadline = setTimeout(() => {
+      settle(() => {
+        probe.destroy();
+        rejectProbe(new Error("timed out waiting for upgrade status"));
+      });
+    }, 10_000);
     const target = new URL(url);
     target.protocol = "http:";
     const probe = httpRequest(
@@ -242,14 +289,14 @@ function upgradeStatus(
       },
       (response) => {
         response.resume();
-        resolveProbe(response.statusCode ?? 0);
+        settle(() => resolveProbe(response.statusCode ?? 0));
       },
     );
     probe.on("upgrade", () => {
-      resolveProbe(101);
+      settle(() => resolveProbe(101));
       probe.destroy();
     });
-    probe.on("error", rejectProbe);
+    probe.on("error", (error) => settle(() => rejectProbe(error)));
     probe.end();
   });
 }

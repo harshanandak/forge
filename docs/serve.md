@@ -59,7 +59,13 @@ rejects manifest entries that are not the registry file or a valid
 `<project>.sqlite` name, so a crafted entry cannot escape the data
 directory. Project paths recorded in the registry are rewritten to
 the new data directory, which keeps seals and therefore already
-minted device tokens valid.
+minted device tokens valid. Offline restore copies the project
+databases without changing their v3 incarnation, so a restored
+timeline keeps the original sync epoch. Sync clients must discard
+their remembered epoch/head cursors before reconnecting to a restored
+server (restart the client or clear its sync state); a cursor carried
+across an offline restore can match an unrelated restored head and
+skip the catch-up hint for divergent appends.
 
 ## HTTP shape
 
@@ -105,8 +111,11 @@ minted device tokens valid.
   saw. The host replies with a catch-up `changed` frame covering the
   missed range (or every current issue when the range is no longer
   remembered), closes `4410` when the epoch has moved on (a restore), and
-  closes `4400` when the claimed head is ahead of the host. A client that
-  sends no hello receives only live pushes, as on the Worker.
+  closes `4400` when the claimed head is ahead of the host. When the
+  hello head already equals the current head the host sends no frame;
+  the client is already current and simply continues with live pushes.
+  A client that sends no hello receives only live pushes, as on the
+  Worker.
 - Revoking a token closes its sockets `4401` (expiry `4403`), whether the
   revoke arrives over the admin route, the device-revoke command, or is
   only seen on the next frame or heartbeat tick. One unref'd interval per

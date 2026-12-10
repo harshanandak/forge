@@ -49,7 +49,7 @@ Each one gets an entry here and an adapter in the same pull request.
 ### ws
 
 - **Saves:** a WebSocket server for `forge serve`: the RFC 6455 handshake, framing, masking, fragmentation, ping/pong and the close handshake, plus turning HTTP upgrades into framed sockets. Node ships a WebSocket client only; a correct server implementation is a large, subtle piece of protocol code we would otherwise write and keep up.
-- **Maintenance:** maintained at [websockets/ws](https://github.com/websockets/ws); exact 8.21.0 published 2026-05-22 (verified from npm registry metadata). The 8.x line is the long-lived stable series.
+- **Maintenance:** maintained at [websockets/ws](https://github.com/websockets/ws); exact 8.23.2 published 2026-12-09 (verified from npm registry metadata). The 8.x line is the long-lived stable series.
 - **Transitive packages:** 0 runtime dependencies; the optional peers `bufferutil` and `utf-8-validate` are not installed, so frame handling stays in pure JavaScript.
 - **Fit:** pure JavaScript with no install scripts; `engines` `node >=10.0.0`, covering the supported Node 24/26 floor. Used only behind the serve adapter on Node; not loaded by the Worker.
 - **Licence:** MIT.

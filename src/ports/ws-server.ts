@@ -4,7 +4,7 @@ export interface WsServerSocket {
   close(code?: number, reason?: string): void;
   terminate(): void;
   ping(): void;
-  onMessage(listener: (data: unknown) => void): void;
+  onMessage(listener: (data: unknown, isBinary: boolean) => void): void;
   onPong(listener: () => void): void;
   onClose(listener: (code: number, reason: string) => void): void;
   onError(listener: () => void): void;

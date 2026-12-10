@@ -465,10 +465,24 @@ const checkFor = (db: SqlDatabase) =>
     failure: unavailable,
   });
 
+function adoptRecoveredImage(state: HostState, image: V3Image): V3Image {
+  const previous = state.image;
+  if (
+    previous !== undefined &&
+    image.head > previous.head &&
+    !state.history.some((event) => event.head === image.head)
+  ) {
+    state.history.length = 0;
+    state.historyFloor = image.head;
+  }
+  state.image = image;
+  if (state.historyFloor === undefined) state.historyFloor = image.head;
+  return image;
+}
+
 function imageFor(db: SqlDatabase, seal: Seal, state: HostState): V3Image {
   if (state.image === undefined || state.image.stale)
-    state.image = recoverV3(db, seal, checkFor(db));
-  if (state.historyFloor === undefined) state.historyFloor = state.image.head;
+    return adoptRecoveredImage(state, recoverV3(db, seal, checkFor(db)));
   return state.image;
 }
 
@@ -772,12 +786,26 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
       if (!hasV3Root(db)) return { kind: "restored" };
       const seal = sealFor(sealText);
       const state = stateFor(db);
-      const image = imageFor(state.db, seal, state);
+      let image = imageFor(state.db, seal, state);
       let epoch: string;
       try {
         epoch = syncEpoch(image.root);
       } catch {
         return { kind: "restored" };
+      }
+      let durable: V3Image;
+      try {
+        durable = recoverV3(state.db, seal, checkFor(state.db));
+      } catch {
+        return { kind: "restored" };
+      }
+      if (durable.head !== image.head) {
+        image = adoptRecoveredImage(state, durable);
+        try {
+          epoch = syncEpoch(image.root);
+        } catch {
+          return { kind: "restored" };
+        }
       }
       if (hello.epoch !== "" && hello.epoch !== epoch)
         return { kind: "restored" };

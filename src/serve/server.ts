@@ -393,8 +393,36 @@ export function createServeServer(options: ServeOptions): ServeServer {
     };
   };
 
-  const handleSyncFrame = (record: SyncRecord, data: unknown): void => {
+  const touchSync = (record: SyncRecord, now: number): boolean => {
+    if (options.sync === undefined) return true;
+    try {
+      options.sync.touch(
+        record.db,
+        record.seal,
+        { device: record.device, session: record.session },
+        now,
+      );
+      return true;
+    } catch {
+      try {
+        record.socket.terminate();
+      } catch {
+        return false;
+      }
+      return false;
+    }
+  };
+
+  const handleSyncFrame = (
+    record: SyncRecord,
+    data: unknown,
+    isBinary: boolean,
+  ): void => {
     if (record.closed) return;
+    if (isBinary) {
+      closeSyncSocket(record.socket, "badFrame");
+      return;
+    }
     const now = nowOf();
     let state: string;
     try {
@@ -428,12 +456,7 @@ export function createServeServer(options: ServeOptions): ServeServer {
     }
     if (frame.kind === "ping") {
       sendText(record, "pong");
-      options.sync?.touch(
-        record.db,
-        record.seal,
-        { device: record.device, session: record.session },
-        now,
-      );
+      touchSync(record, now);
       return;
     }
     if (record.helloed || options.sync === undefined) {
@@ -441,12 +464,7 @@ export function createServeServer(options: ServeOptions): ServeServer {
       return;
     }
     record.helloed = true;
-    options.sync.touch(
-      record.db,
-      record.seal,
-      { device: record.device, session: record.session },
-      now,
-    );
+    if (!touchSync(record, now)) return;
     let result: ReturnType<V3Sync["catchUp"]>;
     try {
       result = options.sync.catchUp(record.db, record.seal, record.project, {
@@ -508,13 +526,10 @@ export function createServeServer(options: ServeOptions): ServeServer {
       if (other.tokenId === record.tokenId)
         closeSyncSocket(other.socket, "replaced");
     records.add(record);
-    options.sync?.touch(
-      record.db,
-      record.seal,
-      { device: record.device, session: record.session },
-      nowOf(),
+    if (!touchSync(record, nowOf())) return;
+    args.socket.onMessage((data, isBinary) =>
+      handleSyncFrame(record, data, isBinary),
     );
-    args.socket.onMessage((data) => handleSyncFrame(record, data));
     args.socket.onPong(() => {
       record.alive = true;
     });
@@ -582,11 +597,11 @@ export function createServeServer(options: ServeOptions): ServeServer {
     const syncService = options.sync;
     const socketsPort = options.sockets;
     await queue.run(projectId, async () => {
-      if (syncService.info(handle.db, handle.seal) === undefined)
-        throw fail("INPUT_CONFLICT", "Sync requires a selected v3 project");
       const auth = await authorize(route, handle, presented, nowOf());
       if (auth.kind !== "device")
         throw fail("AUTH_FORBIDDEN", "Sync needs a device token");
+      if (syncService.info(handle.db, handle.seal) === undefined)
+        throw fail("INPUT_CONFLICT", "Sync requires a selected v3 project");
       const existing = syncRecords.get(projectId);
       const openRecords =
         existing === undefined
@@ -721,13 +736,17 @@ export function createServeServer(options: ServeOptions): ServeServer {
   });
 
   server.on("upgrade", (request, socket, head) => {
+    const swallowSocketError = (): void => undefined;
+    socket.on("error", swallowSocketError);
     const pending = handleUpgrade(request, socket, head).catch(
       (error: unknown) => {
         if (socket.destroyed) return;
         if (error instanceof ForgeFailure)
           refuseUpgrade(
             socket,
-            statusOf(error.error.code),
+            error.error.code === "STORAGE_LIMIT_EXCEEDED"
+              ? 429
+              : statusOf(error.error.code),
             error.error.code,
             error.error.message,
           );
@@ -737,9 +756,11 @@ export function createServeServer(options: ServeOptions): ServeServer {
     inFlight.add(pending);
     void pending.then(
       () => {
+        socket.off("error", swallowSocketError);
         inFlight.delete(pending);
       },
       () => {
+        socket.off("error", swallowSocketError);
         inFlight.delete(pending);
       },
     );

@@ -85,6 +85,8 @@ export function parseSyncFrame(data: unknown): SyncFrame {
   return { kind: "hello", epoch, head };
 }
 
+const CHANGED_MAX_ISSUES_PER_FRAME = 251;
+
 export function changedFrames(
   epoch: string,
   head: number,
@@ -103,7 +105,8 @@ export function changedFrames(
     const candidate = [...batch, issue];
     if (
       batch.length > 0 &&
-      new TextEncoder().encode(text(candidate)).byteLength > SYNC_FRAME_BYTES
+      (batch.length >= CHANGED_MAX_ISSUES_PER_FRAME ||
+        new TextEncoder().encode(text(candidate)).byteLength > SYNC_FRAME_BYTES)
     )
       flush();
     batch.push(issue);
