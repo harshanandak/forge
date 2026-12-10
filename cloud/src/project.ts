@@ -1249,6 +1249,11 @@ export class Project {
     for (const socket of this.#sockets.open(tag)) closeSync(socket, reason);
   }
 
+  #clearSyncHistory(): void {
+    this.#syncHistory.length = 0;
+    this.#syncHistoryFloor = undefined;
+  }
+
   #pushChanged(image: V3Image, headBefore?: number): void {
     const keys = [...image.changed];
     image.changed.clear();
@@ -1574,6 +1579,7 @@ export class Project {
             legacy || hasV3Restore(db),
             ordinaryCheck(db, this.#transcriptPages, this.#bucketFillBytes),
           );
+          this.#clearSyncHistory();
           this.#v3Root = true;
           this.#probe = undefined;
           return Response.json({ ok: true, value: viewV3(this.#v3Image) });
@@ -1630,6 +1636,7 @@ export class Project {
           false,
           ordinaryCheck(db, this.#transcriptPages, this.#bucketFillBytes),
         );
+        this.#clearSyncHistory();
         this.#v3Image = image;
         this.#v3Root = true;
         this.#probe = undefined;
@@ -1674,7 +1681,10 @@ export class Project {
           this.#transcriptPages,
           this.#bucketFillBytes,
         );
-        if (value.verified) this.#closeSockets("restored");
+        if (value.verified) {
+          this.#clearSyncHistory();
+          this.#closeSockets("restored");
+        }
         return Response.json({ ok: true, value });
       }
       if (

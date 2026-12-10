@@ -7,6 +7,7 @@ export type SocketHub = DurableSockets;
 export const SYNC_FRAME_BYTES = 4096;
 export const SYNC_SOCKET_CAP = 64;
 export const SYNC_HISTORY_CAP = 512;
+export const SYNC_CHANGED_MAX_ISSUES = 251;
 const SYNC_EPOCH_MAX_CHARS = 256;
 export const SYNC_CLOSE = {
   badFrame: [4400, "bad frame"],
@@ -97,6 +98,7 @@ export function changedFrameText(
   head: number,
   issues: readonly string[],
 ): string | undefined {
+  if (issues.length > SYNC_CHANGED_MAX_ISSUES) return undefined;
   const text = JSON.stringify({ type: "changed", epoch, head, issues });
   return syncFrameWithinCap(text) ? text : undefined;
 }

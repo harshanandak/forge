@@ -1110,3 +1110,56 @@ test("sync recovery through activation drops restored lease writes before later 
   ).toBe(200);
   expect(changed(socket).map(({ issues }) => issues)).toEqual([["forge-2"]]);
 });
+
+test("sync hello after reprovision answers resync instead of replaying pre-reprovision issues", async () => {
+  const target = await restoredWithLease();
+  const reply = await target.send("devices", {
+    device: "laptop",
+    session: "fixture",
+    ttlMs,
+  });
+  expect(reply.status).toBe(200);
+  const issued = (reply.body as { value: Issued }).value;
+  const socket = await acceptedSocket(target, issued);
+  await promoteAndResume(target, issued);
+  const seed = await target.send(`${probe}/commits`, {
+    frames: [put([{ key: "r3", revision: 1, value: { title: "Three" } }])],
+  });
+  expect(seed.status).toBe(200);
+  const seen = changed(socket).at(-1)!;
+  expect(seen.issues).toEqual(["forge-3"]);
+  expect((await target.send(probe, {})).status).toBe(200);
+  const reconnected = await acceptedSocket(target, issued);
+  const epoch = attachment(reconnected).epoch;
+  sayHello(target, reconnected, epoch, seen.head! - 1);
+  expect(reconnected.closes).toEqual([]);
+  expect(parsedFrames(reconnected)).toEqual([
+    { type: "resync", epoch, head: seen.head! },
+  ]);
+});
+
+test("sync hello catch-up for about 300 missed issues answers resync above the client node budget", async () => {
+  const { f, issued } = await ready();
+  const first = await acceptedSocket(f, issued);
+  expect((await command(f, issued, create)).status).toBe(200);
+  const seen = changed(first).at(-1)!;
+  first.close();
+  for (let offset = 0; offset < 300; offset += 50) {
+    const events = Array.from({ length: 50 }, (_unused, index) => ({
+      key: `r${offset + index + 2}`,
+      revision: 1,
+      value: { title: `Seed ${offset + index + 2}` },
+    }));
+    const seed = await f.send(`${probe}/commits`, { frames: [put(events)] });
+    expect(seed.status).toBe(200);
+  }
+  const second = await acceptedSocket(f, issued);
+  sayHello(f, second, seen.epoch!, seen.head!);
+  expect(second.closes).toEqual([]);
+  const frames = parsedFrames(second);
+  expect(frames).toHaveLength(1);
+  expect(frames[0]?.type).toBe("resync");
+  expect(frames[0]?.head).toBeGreaterThan(seen.head!);
+  for (const text of second.sent)
+    expect(new TextEncoder().encode(text).byteLength).toBeLessThanOrEqual(4096);
+});

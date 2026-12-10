@@ -830,3 +830,134 @@ test("close 4410 clears the tracked position so the next hello starts empty", as
   second.open();
   expect(sentFrames(second)).toEqual([{ type: "hello", epoch: "", head: 0 }]);
 });
+
+test("a live push ahead of the hello reply does not stale-drop the catch-up for the skipped range", async () => {
+  const h = harness();
+  const agent = subscription();
+  h.hub.acquire(agent.input);
+  await flush();
+  const frame = (head: number, issues: string[]) =>
+    JSON.stringify({ type: "changed", epoch: "sha256:abc", head, issues });
+  const first = h.sockets.created[0]!;
+  first.open();
+  first.frame(frame(5, ["forge-5"]));
+  first.emitClose({ code: 1006 });
+  h.timers.next();
+  await flush();
+  const second = h.sockets.created.at(-1)!;
+  second.open();
+  expect(sentFrames(second)).toEqual([
+    { type: "hello", epoch: "sha256:abc", head: 5 },
+  ]);
+  second.frame(frame(11, ["forge-11"]));
+  second.frame(
+    frame(11, [
+      "forge-6",
+      "forge-7",
+      "forge-8",
+      "forge-9",
+      "forge-10",
+      "forge-11",
+    ]),
+  );
+  second.frame(frame(12, ["forge-12"]));
+  second.frame(frame(11, ["forge-11"]));
+  expect(agent.changes).toEqual([
+    { epoch: "sha256:abc", head: 5, issues: ["forge-5"] },
+    { epoch: "sha256:abc", head: 11, issues: ["forge-11"] },
+    {
+      epoch: "sha256:abc",
+      head: 11,
+      issues: [
+        "forge-6",
+        "forge-7",
+        "forge-8",
+        "forge-9",
+        "forge-10",
+        "forge-11",
+      ],
+    },
+    { epoch: "sha256:abc", head: 12, issues: ["forge-12"] },
+  ]);
+});
+
+test("a hello hook position behind the tracked position still applies the catch-up reply at the tracked head", async () => {
+  const h = harness();
+  let hook: { epoch: string; head: number } | undefined;
+  const agent = subscription({ hello: () => hook });
+  h.hub.acquire(agent.input);
+  await flush();
+  const first = h.sockets.created[0]!;
+  first.open();
+  first.frame(
+    JSON.stringify({
+      type: "changed",
+      epoch: "sha256:abc",
+      head: 7,
+      issues: ["forge-7"],
+    }),
+  );
+  first.emitClose({ code: 1006 });
+  h.timers.next();
+  await flush();
+  hook = { epoch: "sha256:abc", head: 3 };
+  const second = h.sockets.created.at(-1)!;
+  second.open();
+  expect(sentFrames(second)).toEqual([
+    { type: "hello", epoch: "sha256:abc", head: 3 },
+  ]);
+  second.frame(
+    JSON.stringify({
+      type: "changed",
+      epoch: "sha256:abc",
+      head: 7,
+      issues: ["forge-4", "forge-5", "forge-6", "forge-7"],
+    }),
+  );
+  second.frame(
+    JSON.stringify({
+      type: "changed",
+      epoch: "sha256:abc",
+      head: 8,
+      issues: ["forge-8"],
+    }),
+  );
+  expect(agent.changes).toEqual([
+    { epoch: "sha256:abc", head: 7, issues: ["forge-7"] },
+    {
+      epoch: "sha256:abc",
+      head: 7,
+      issues: ["forge-4", "forge-5", "forge-6", "forge-7"],
+    },
+    { epoch: "sha256:abc", head: 8, issues: ["forge-8"] },
+  ]);
+});
+
+test("a hello hook with an empty epoch and a nonzero head is sent as the empty hello", async () => {
+  const h = harness();
+  const agent = subscription({ hello: () => ({ epoch: "", head: 5 }) });
+  h.hub.acquire(agent.input);
+  await flush();
+  const socket = h.sockets.created[0]!;
+  socket.open();
+  expect(sentFrames(socket)).toEqual([{ type: "hello", epoch: "", head: 0 }]);
+});
+
+test("a hello send that throws closes the socket and schedules a reconnect", async () => {
+  const h = harness();
+  const agent = subscription();
+  h.hub.acquire(agent.input);
+  await flush();
+  const socket = h.sockets.created[0]!;
+  socket.send = () => {
+    throw new Error("send failed");
+  };
+  socket.open();
+  expect(socket.closeCalls).toBe(1);
+  expect(h.timers.pending()).toHaveLength(1);
+  expect(agent.bugs).toEqual([]);
+  expect(agent.relogins).toEqual([]);
+  h.timers.next();
+  await flush();
+  expect(h.sockets.created).toHaveLength(2);
+});
