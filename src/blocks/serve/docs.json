@@ -51,6 +51,30 @@
         }
       ]
     },
+    "serve.backup": {
+      "title": "Back up Forge serve data",
+      "summary": "Snapshot the serve registry and each project database into an output directory with a SHA-256 manifest. Offline only: refuses while a server holds the data directory.",
+      "examples": [
+        {
+          "input": {
+            "dataDir": "/tmp/forge-serve",
+            "out": "/tmp/forge-serve-backup"
+          }
+        }
+      ]
+    },
+    "serve.restore": {
+      "title": "Restore Forge serve data",
+      "summary": "Restore a verified serve backup into an empty data directory, rewriting project paths to the new location. Offline only.",
+      "examples": [
+        {
+          "input": {
+            "from": "/tmp/forge-serve-backup",
+            "dataDir": "/tmp/forge-serve-restored"
+          }
+        }
+      ]
+    },
     "serve.start": {
       "title": "Start Forge serve",
       "summary": "Run the Forge serve Node HTTP host in the foreground until interrupted. Shutdown drains project queues, checkpoints WAL files, then closes.",

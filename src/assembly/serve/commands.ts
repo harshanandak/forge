@@ -3,7 +3,10 @@ import {
   ensurePrivateDirectory,
   reservePrivateFile,
 } from "../../adapters/store-sqlite/file-ops.ts";
-import { loadBinding } from "../../adapters/store-sqlite/index.ts";
+import {
+  loadBinding,
+  statementColumnCount,
+} from "../../adapters/store-sqlite/index.ts";
 import { ForgeFailure } from "../../contract/failure.ts";
 import { validateWithSchema } from "../../contract/schema.ts";
 import { bindContext } from "../../contract/context.ts";
@@ -15,6 +18,12 @@ import { Registry } from "../../serve/registry.ts";
 import { isServeProjectName } from "../../serve/project-name.ts";
 import type { V3Host } from "#serve-bridge";
 import { createServeServer } from "../../serve/server.ts";
+import {
+  acquireServeSharedLock,
+  backupServeData,
+  restoreServeData,
+  type OpenServeDatabase,
+} from "./backup.ts";
 
 export type { V3Call, V3Host, V3HostOptions } from "#serve-bridge";
 
@@ -36,7 +45,7 @@ type Binding = ReturnType<Connect>;
 function wrapBinding(binding: Binding): SqlDatabase & { close(): void } {
   let depth = 0;
   let counter = 0;
-  const prepare = (sql: string): ReturnType<Binding["prepare"]> => {
+  const prepareStatement = (sql: string): ReturnType<Binding["prepare"]> => {
     const statement = binding.prepare(sql);
     statement.setReadBigInts?.(true);
     return statement;
@@ -46,7 +55,7 @@ function wrapBinding(binding: Binding): SqlDatabase & { close(): void } {
       binding.exec(sql);
     },
     run(sql, params: readonly SqlValue[] = []) {
-      const statement = prepare(sql);
+      const statement = prepareStatement(sql);
       try {
         const result = statement.run(...params);
         return {
@@ -58,7 +67,7 @@ function wrapBinding(binding: Binding): SqlDatabase & { close(): void } {
       }
     },
     get(sql, params: readonly SqlValue[] = []) {
-      const statement = prepare(sql);
+      const statement = prepareStatement(sql);
       try {
         return (statement.get(...params) ?? undefined) as SqlRow | undefined;
       } finally {
@@ -66,12 +75,43 @@ function wrapBinding(binding: Binding): SqlDatabase & { close(): void } {
       }
     },
     all(sql, params: readonly SqlValue[] = []) {
-      const statement = prepare(sql);
+      const statement = prepareStatement(sql);
       try {
         return statement.all(...params) as SqlRow[];
       } finally {
         statement.finalize?.();
       }
+    },
+    prepare(sql: string, params: readonly SqlValue[] = []) {
+      const statement = prepareStatement(sql);
+      const columnCount = statementColumnCount(statement);
+      let finished = false;
+      const finish = (): void => {
+        if (finished) return;
+        finished = true;
+        statement.finalize?.();
+      };
+      return {
+        columnCount,
+        all: () => {
+          try {
+            return statement.all(...params) as SqlRow[];
+          } finally {
+            finish();
+          }
+        },
+        run: () => {
+          try {
+            const result = statement.run(...params);
+            return {
+              changes: Number(result.changes),
+              lastInsertRowid: result.lastInsertRowid,
+            };
+          } finally {
+            finish();
+          }
+        },
+      };
     },
     transaction<T>(body: () => T): T {
       if (depth > 0) {
@@ -120,10 +160,14 @@ interface OpenMeta {
   close(): void;
 }
 
-async function openMeta(dataDirRaw: unknown): Promise<OpenMeta> {
-  if (typeof dataDirRaw !== "string" || dataDirRaw === "")
+function serveDataDir(args: Record<string, unknown>): string {
+  const dataDir = args.dataDir;
+  if (typeof dataDir !== "string" || dataDir === "")
     refuse("INPUT_INVALID", "dataDir must be a non-empty string");
-  const dataDir = resolve(dataDirRaw);
+  return resolve(dataDir);
+}
+
+async function openMeta(dataDir: string): Promise<OpenMeta> {
   ensurePrivateDirectory(dataDir);
   const metaPath = join(dataDir, "serve-meta.sqlite");
   try {
@@ -168,6 +212,13 @@ function requireProjectName(project: string): string {
     refuse("INPUT_INVALID", "project must be a valid project name");
   return project;
 }
+
+const openDatabaseAt: OpenServeDatabase = async (path) => {
+  const connect = await loadBinding();
+  const binding = connect(path, false);
+  binding.exec("PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON");
+  return wrapBinding(binding);
+};
 
 async function closeAsWarning(
   close: () => Promise<void> | void,
@@ -226,31 +277,64 @@ const handler =
     if (validateWithSchema(target.inputSchema, input, "redacted").length)
       refuse("INPUT_INVALID", "Invalid serve arguments.");
     const args = input as Record<string, unknown>;
-    const meta = await openMeta(args.dataDir);
-    const warnings: Warning[] = [];
-    let result: object | undefined;
-    let failure: unknown;
-    let failed = false;
+    const dataDir = serveDataDir(args);
+    const lock = await acquireServeSharedLock(dataDir);
+    let meta: OpenMeta;
     try {
-      result = await execute(meta, args, signal, warnings);
+      meta = await openMeta(dataDir);
     } catch (error) {
-      failed = true;
-      failure = error;
+      lock.release();
+      throw error;
     }
-    if (failed) {
+    try {
+      const warnings: Warning[] = [];
+      let result: object | undefined;
+      let failure: unknown;
+      let failed = false;
+      try {
+        result = await execute(meta, args, signal, warnings);
+      } catch (error) {
+        failed = true;
+        failure = error;
+      }
+      if (failed) {
+        await closeAsWarning(
+          () => meta.close(),
+          [],
+          "Could not close the Serve registry.",
+        );
+        throw failure;
+      }
       await closeAsWarning(
         () => meta.close(),
-        [],
+        warnings,
         "Could not close the Serve registry.",
       );
-      throw failure;
+      return { ok: true, op, status: "OK", result: result!, warnings };
+    } finally {
+      lock.release();
     }
-    await closeAsWarning(
-      () => meta.close(),
-      warnings,
-      "Could not close the Serve registry.",
-    );
-    return { ok: true, op, status: "OK", result: result!, warnings };
+  };
+
+const offlineHandler =
+  (
+    execute: (
+      args: Record<string, unknown>,
+      warnings: Warning[],
+    ) => Promise<object> | object,
+  ): ForegroundHandler =>
+  async ({ op, input, context, dryRun }, target, _paths, _signal) => {
+    const bound = bindContext(target.declaration, context);
+    if (!bound.ok) throw new ForgeFailure(bound.error);
+    if (bound.context.variant !== "stateless")
+      refuse("INPUT_INVALID", "Serve commands are stateless.");
+    if (dryRun && target.declaration.effects.length)
+      refuse("UNAVAILABLE", "This operation has no dry-run contract");
+    if (validateWithSchema(target.inputSchema, input, "redacted").length)
+      refuse("INPUT_INVALID", "Invalid serve arguments.");
+    const warnings: Warning[] = [];
+    const result = await execute(input as Record<string, unknown>, warnings);
+    return { ok: true, op, status: "OK", result, warnings };
   };
 
 export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
@@ -359,22 +443,81 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
       const stores = await projectStores(meta);
       const port = typeof args.port === "number" ? args.port : 0;
       const bind = typeof args.bind === "string" ? args.bind : "127.0.0.1";
-      const host = await createServeV3Host();
-      const server = createServeServer({
-        registry: meta.registry,
-        projects: stores,
-        handler: host.handler,
-        tokens: host.tokens,
-        testV3: args.testV3 === true || process.env.FORGE_SERVE_TEST_V3 === "1",
-      });
-      const address = await server.listen(port, bind);
+      let host: V3Host;
+      let server: ReturnType<typeof createServeServer>;
+      try {
+        host = await createServeV3Host({ env: process.env });
+        server = createServeServer({
+          registry: meta.registry,
+          projects: stores,
+          handler: host.handler,
+          tokens: host.tokens,
+          testV3:
+            args.testV3 === true || process.env.FORGE_SERVE_TEST_V3 === "1",
+        });
+      } catch (error) {
+        await stores.closeAll().catch(() => undefined);
+        throw error;
+      }
+      let address: Awaited<ReturnType<typeof server.listen>>;
+      try {
+        address = await server.listen(port, bind);
+      } catch (error) {
+        try {
+          await server.close();
+        } catch {
+          await host.close().catch(() => undefined);
+          throw error;
+        }
+        await host.close().catch(() => undefined);
+        throw error;
+      }
+      let failure: unknown;
+      let failed = false;
       try {
         await waitForServeStop(signal);
-      } finally {
-        await server.close();
-        await host.close();
+      } catch (error) {
+        failed = true;
+        failure = error;
       }
+      try {
+        await server.close();
+      } catch (error) {
+        if (!failed) {
+          failed = true;
+          failure = error;
+        }
+      }
+      try {
+        await host.close();
+      } catch (error) {
+        if (!failed) {
+          failed = true;
+          failure = error;
+        }
+      }
+      if (failed) throw failure;
       return { host: address.host, port: address.port };
     }),
+  ],
+  [
+    "serve.backup",
+    offlineHandler((args) =>
+      backupServeData({
+        dataDir: stringArg(args, "dataDir"),
+        outDir: stringArg(args, "out"),
+        openDatabase: openDatabaseAt,
+      }),
+    ),
+  ],
+  [
+    "serve.restore",
+    offlineHandler((args) =>
+      restoreServeData({
+        fromDir: stringArg(args, "from"),
+        dataDir: stringArg(args, "dataDir"),
+        openDatabase: openDatabaseAt,
+      }),
+    ),
   ],
 ]);

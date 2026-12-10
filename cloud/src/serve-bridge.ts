@@ -134,6 +134,20 @@ function savepointTransactions(db: SqlDatabase): SqlDatabase {
       return row === undefined ? undefined : numericRow(row);
     },
     all: (sql, params) => db.all(sql, params).map((row) => numericRow(row)),
+    ...(db.prepare === undefined
+      ? {}
+      : {
+          prepare: (sql: string, params: readonly SqlValue[] = []) => {
+            const prepared = db.prepare?.(sql, params);
+            if (prepared === undefined)
+              throw new Error("Prepared statements are unavailable");
+            return {
+              columnCount: prepared.columnCount,
+              all: () => prepared.all().map((row) => numericRow(row)),
+              run: () => prepared.run(),
+            };
+          },
+        }),
     transaction: (body) => {
       if (depth === 0) {
         depth = 1;
@@ -167,32 +181,196 @@ function savepointTransactions(db: SqlDatabase): SqlDatabase {
   return wrapped;
 }
 
+const KV_TABLE = "forge_serve_kv";
+
+function storageBinding(
+  binding: string | number | null | ArrayBuffer,
+): SqlValue {
+  return binding instanceof ArrayBuffer ? new Uint8Array(binding) : binding;
+}
+
+let eagerExecSavepointCounter = 0;
+
+function isMultiStatement(sql: string): boolean {
+  let mode:
+    | "code"
+    | "single"
+    | "double"
+    | "backtick"
+    | "bracket"
+    | "lineComment"
+    | "blockComment" = "code";
+  let sawSeparator = false;
+  for (let index = 0; index < sql.length; index += 1) {
+    const char = sql[index]!;
+    const next = sql[index + 1];
+    if (mode === "single") {
+      if (char === "'" && next === "'") index += 1;
+      else if (char === "'") mode = "code";
+      continue;
+    }
+    if (mode === "double") {
+      if (char === '"' && next === '"') index += 1;
+      else if (char === '"') mode = "code";
+      continue;
+    }
+    if (mode === "backtick") {
+      if (char === "`" && next === "`") index += 1;
+      else if (char === "`") mode = "code";
+      continue;
+    }
+    if (mode === "bracket") {
+      if (char === "]") mode = "code";
+      continue;
+    }
+    if (mode === "lineComment") {
+      if (char === "\n") mode = "code";
+      continue;
+    }
+    if (mode === "blockComment") {
+      if (char === "*" && next === "/") {
+        mode = "code";
+        index += 1;
+      }
+      continue;
+    }
+    if (char === "-" && next === "-") {
+      mode = "lineComment";
+      index += 1;
+    } else if (char === "/" && next === "*") {
+      mode = "blockComment";
+      index += 1;
+    } else if (char === ";") {
+      sawSeparator = true;
+    } else if (sawSeparator && /\s/.test(char) === false) {
+      return true;
+    } else if (char === "'") {
+      mode = "single";
+    } else if (char === '"') {
+      mode = "double";
+    } else if (char === "`") {
+      mode = "backtick";
+    } else if (char === "[") {
+      mode = "bracket";
+    }
+  }
+  return false;
+}
+
+function eagerExec(
+  db: SqlDatabase,
+  sql: string,
+  bindings: readonly (string | number | null | ArrayBuffer)[],
+): Record<string, unknown>[] {
+  const params = bindings.map(storageBinding);
+  if (params.length === 0 && isMultiStatement(sql)) {
+    eagerExecSavepointCounter += 1;
+    const name = `forge_serve_exec_sp_${eagerExecSavepointCounter}`;
+    db.exec(`SAVEPOINT ${name}`);
+    try {
+      db.exec(sql);
+      db.exec(`RELEASE ${name}`);
+    } catch (error) {
+      try {
+        db.exec(`ROLLBACK TO ${name}`);
+        db.exec(`RELEASE ${name}`);
+      } catch {
+        throw error;
+      }
+      throw error;
+    }
+    return [];
+  }
+  if (db.prepare !== undefined) {
+    const prepared = db.prepare(sql, params);
+    if (prepared.columnCount > 0)
+      return prepared.all().map((row) => ({ ...row }));
+    prepared.run();
+    return [];
+  }
+  return db.all(sql, params).map((row) => ({ ...row }));
+}
+
+function jsonText(value: unknown): string {
+  const seen = new Set<object>();
+  const visit = (item: unknown): void => {
+    if (item === null || typeof item === "string" || typeof item === "boolean")
+      return;
+    if (typeof item === "number") {
+      if (!Number.isFinite(item))
+        throw new TypeError("value must be a JSON value");
+      return;
+    }
+    if (Array.isArray(item)) {
+      if (seen.has(item)) throw new TypeError("value must be a JSON value");
+      seen.add(item);
+      for (const entry of item) visit(entry);
+      seen.delete(item);
+      return;
+    }
+    if (typeof item === "object") {
+      const prototype: unknown = Object.getPrototypeOf(item);
+      if (
+        (prototype !== Object.prototype && prototype !== null) ||
+        seen.has(item)
+      )
+        throw new TypeError("value must be a JSON value");
+      seen.add(item);
+      for (const entry of Object.values(item)) visit(entry);
+      seen.delete(item);
+      return;
+    }
+    throw new TypeError("value must be a JSON value");
+  };
+  visit(value);
+  return JSON.stringify(value);
+}
+
+export function serveStorageFor(db: SqlDatabase): DurableStorage {
+  return stateFor(db).storage;
+}
+
 function stateFor(db: SqlDatabase): HostState {
   const found = states.get(db);
   if (found !== undefined) return found;
   const wrapped = savepointTransactions(db);
-  const kv = new Map<string, unknown>();
+  wrapped.exec(
+    `CREATE TABLE IF NOT EXISTS ${KV_TABLE} (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
+  );
   const storage: DurableStorage = {
     sql: {
-      exec: (sql, ...bindings) => ({
-        toArray: () =>
-          [...wrapped.all(sql, bindings as SqlValue[])] as Record<
-            string,
-            unknown
-          >[],
-      }),
+      exec: (sql, ...bindings) => {
+        const rows = eagerExec(wrapped, sql, bindings);
+        return { toArray: () => rows.map((row) => ({ ...row })) };
+      },
     },
     transactionSync: (body) => wrapped.transaction(body),
     get(key) {
-      return Promise.resolve(kv.get(key));
+      const row = wrapped.get(`SELECT value FROM ${KV_TABLE} WHERE key=?`, [
+        key,
+      ]);
+      if (row === undefined) return Promise.resolve(undefined);
+      return Promise.resolve(JSON.parse(String(row.value)) as unknown);
     },
     put(key, value) {
-      kv.set(key, value);
+      try {
+        if (value === undefined)
+          wrapped.run(`DELETE FROM ${KV_TABLE} WHERE key=?`, [key]);
+        else
+          wrapped.run(
+            `INSERT OR REPLACE INTO ${KV_TABLE} (key, value) VALUES (?, ?)`,
+            [key, jsonText(value)],
+          );
+      } catch (error) {
+        return Promise.reject(
+          error instanceof Error ? error : new Error(String(error)),
+        );
+      }
       return Promise.resolve();
     },
     delete(key) {
-      kv.delete(key);
-      return Promise.resolve();
+      const result = wrapped.run(`DELETE FROM ${KV_TABLE} WHERE key=?`, [key]);
+      return Promise.resolve(result.changes > 0);
     },
     sync() {
       return Promise.resolve();

@@ -1,3 +1,4 @@
+import { createServer } from "node:net";
 import { DatabaseSync } from "node:sqlite";
 import type { SqlDatabase, SqlValue } from "../../src/ports/store.ts";
 
@@ -88,6 +89,21 @@ export function makeDatabase(): TestDatabase {
       raw.close();
     },
   };
+}
+
+export async function freePort(): Promise<number> {
+  const server = createServer();
+  await new Promise<void>((resolveListen) => {
+    server.listen(0, "127.0.0.1", resolveListen);
+  });
+  const address = server.address();
+  if (address === null || typeof address === "string")
+    throw new Error("free port lookup failed");
+  const port = address.port;
+  await new Promise<void>((resolveClose) => {
+    server.close(() => resolveClose());
+  });
+  return port;
 }
 
 export function makeOpener() {

@@ -10,11 +10,18 @@ export interface SqlRunResult {
   readonly lastInsertRowid: number | bigint;
 }
 
+export interface SqlPrepared {
+  readonly columnCount: number;
+  all(): readonly SqlRow[];
+  run(): SqlRunResult;
+}
+
 export interface SqlDatabase {
   exec(sql: string): void;
   run(sql: string, params?: readonly SqlValue[]): SqlRunResult;
   get(sql: string, params?: readonly SqlValue[]): SqlRow | undefined;
   all(sql: string, params?: readonly SqlValue[]): readonly SqlRow[];
+  prepare?(sql: string, params?: readonly SqlValue[]): SqlPrepared;
   /** Runs `body` in one immediate transaction; a throw rolls everything back. */
   transaction<T>(body: () => T): T;
   withoutBusyWait?<T>(body: () => T): T;

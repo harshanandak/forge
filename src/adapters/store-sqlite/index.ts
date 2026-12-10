@@ -30,9 +30,11 @@ import {
   adoptPrivateFile,
   copyPrivateFile,
   createPrivateFile,
+  ensurePrivateDirectory,
   makePrivateTempDirectory,
   openStoreFile,
   removeDurable,
+  reservePrivateFile,
   renameDurable,
   writePrivateFile,
   securedFileOps,
@@ -58,6 +60,8 @@ interface Binding {
   prepare(sql: string): {
     setReadBigInts?(enabled: boolean): void;
     finalize?(): void;
+    columns?: () => readonly { readonly name: string }[];
+    columnNames?: readonly string[];
     run(...params: SqlValue[]): {
       changes: number | bigint;
       lastInsertRowid: number | bigint;
@@ -66,6 +70,79 @@ interface Binding {
     all(...params: SqlValue[]): unknown[];
   };
   close(): void;
+}
+
+export function statementColumnCount(statement: {
+  columns?: () => readonly unknown[];
+  columnNames?: readonly string[];
+}): number {
+  return statement.columns?.().length ?? statement.columnNames?.length ?? 0;
+}
+
+export interface SqliteLockHandle {
+  release(): void;
+}
+
+export async function acquireSqliteLock(
+  path: string,
+  mode: "shared" | "exclusive",
+): Promise<SqliteLockHandle> {
+  ensurePrivateDirectory(dirname(path));
+  try {
+    reservePrivateFile(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  }
+  const connect = await loadBinding();
+  const binding = connect(path, false);
+  let released = false;
+  try {
+    binding.exec("PRAGMA busy_timeout=0");
+    const journal = binding.prepare("PRAGMA journal_mode=DELETE");
+    try {
+      const row = journal.get() as SqlRow | undefined;
+      if (String(row?.journal_mode).toLowerCase() !== "delete")
+        throw new Error("Lock journal mode is not DELETE");
+    } finally {
+      journal.finalize?.();
+    }
+    binding.exec(mode === "exclusive" ? "BEGIN EXCLUSIVE" : "BEGIN");
+    if (mode === "shared") {
+      const probe = binding.prepare("PRAGMA schema_version");
+      try {
+        probe.get();
+      } finally {
+        probe.finalize?.();
+      }
+    }
+  } catch (error) {
+    try {
+      binding.close();
+    } catch {
+      throw error;
+    }
+    throw error;
+  }
+  const closeQuietly = (): void => {
+    try {
+      binding.close();
+    } catch {
+      return;
+    }
+  };
+  return {
+    release: (): void => {
+      if (released) return;
+      released = true;
+      try {
+        binding.exec("ROLLBACK");
+      } catch {
+        closeQuietly();
+        return;
+      }
+      closeQuietly();
+    },
+  };
 }
 
 function realStorePath(path: string): string {
@@ -440,6 +517,38 @@ function wrap(raw: Binding): SqlDatabase {
       } finally {
         statement.finalize?.();
       }
+    },
+    prepare(sql, params = []) {
+      const statement = raw.prepare(sql);
+      statement.setReadBigInts?.(true);
+      const columnCount = statementColumnCount(statement);
+      let finished = false;
+      const finish = (): void => {
+        if (finished) return;
+        finished = true;
+        statement.finalize?.();
+      };
+      return {
+        columnCount,
+        all: () => {
+          try {
+            return statement.all(...params) as SqlRow[];
+          } finally {
+            finish();
+          }
+        },
+        run: () => {
+          try {
+            const result = statement.run(...params);
+            return {
+              changes: Number(result.changes),
+              lastInsertRowid: result.lastInsertRowid,
+            };
+          } finally {
+            finish();
+          }
+        },
+      };
     },
     transaction(body) {
       raw.exec("BEGIN IMMEDIATE");
@@ -1210,6 +1319,39 @@ export function createSqliteStore(
                 statement.finalize?.();
               }
             });
+          },
+          prepare(sql, params = []) {
+            const statement = prepare(sql);
+            const columnCount = statementColumnCount(statement);
+            let finished = false;
+            const finish = (): void => {
+              if (finished) return;
+              finished = true;
+              statement.finalize?.();
+            };
+            return {
+              columnCount,
+              all: () =>
+                execute(() => {
+                  try {
+                    return statement.all(...params) as SqlRow[];
+                  } finally {
+                    finish();
+                  }
+                }),
+              run: () =>
+                execute(() => {
+                  try {
+                    const result = statement.run(...params);
+                    return {
+                      changes: Number(result.changes),
+                      lastInsertRowid: result.lastInsertRowid,
+                    };
+                  } finally {
+                    finish();
+                  }
+                }),
+            };
           },
           transaction(body) {
             return storeCall(() => transact(body));

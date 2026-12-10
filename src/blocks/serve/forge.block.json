@@ -55,6 +55,30 @@
       "callers": ["human"],
       "stability": "experimental"
     },
+    "serve.backup": {
+      "cli": "serve.backup",
+      "input": "schemas/backup-input.json",
+      "output": "schemas/backup-output.json",
+      "context": "stateless",
+      "foregroundOnly": true,
+      "timeoutMs": 300000,
+      "effects": ["files:write"],
+      "idempotent": false,
+      "callers": ["human"],
+      "stability": "experimental"
+    },
+    "serve.restore": {
+      "cli": "serve.restore",
+      "input": "schemas/restore-input.json",
+      "output": "schemas/restore-output.json",
+      "context": "stateless",
+      "foregroundOnly": true,
+      "timeoutMs": 300000,
+      "effects": ["files:write"],
+      "idempotent": false,
+      "callers": ["human"],
+      "stability": "experimental"
+    },
     "serve.start": {
       "cli": "serve.start",
       "input": "schemas/start-input.json",

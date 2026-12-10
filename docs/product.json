@@ -996,6 +996,18 @@
           "declaredOp": "serve.start",
           "cli": "forge serve start",
           "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/serve",
+          "declaredOp": "serve.backup",
+          "cli": "forge serve backup",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/serve",
+          "declaredOp": "serve.restore",
+          "cli": "forge serve restore",
+          "mcp": { "exposure": "human-only" }
         }
       ],
       "evidence": {

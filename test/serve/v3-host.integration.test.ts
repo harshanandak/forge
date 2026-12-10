@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, test } from "bun:test";
 import type { SqlDatabase } from "../../src/ports/store.ts";
@@ -20,6 +23,9 @@ const { createServeServer } = (await import(
 const { createServeV3Host } = (await import(
   new URL("../../dist/src/assembly/serve/commands.js", import.meta.url).href
 )) as typeof import("../../src/assembly/serve/commands.ts");
+const { serveStorageFor } = (await import(
+  new URL("../../dist/cloud/src/serve-bridge.js", import.meta.url).href
+)) as typeof import("../../cloud/src/serve-bridge.ts");
 
 interface Harness {
   readonly url: string;
@@ -986,5 +992,284 @@ test("bridge issuance and authorization convert bigint reads and reject unsafe i
     expect(code).toBe("UNAVAILABLE");
   } finally {
     raw.close();
+  }
+}, 30_000);
+
+const fileDatabase = (
+  path: string,
+): { readonly db: SqlDatabase; close(): void } => {
+  const raw = new DatabaseSync(path);
+  const prepare = (sql: string) => {
+    const statement = raw.prepare(sql);
+    (
+      statement as unknown as {
+        setReadBigInts?: (value: boolean) => void;
+      }
+    ).setReadBigInts?.(true);
+    return statement;
+  };
+  const db: SqlDatabase = {
+    exec: (sql) => raw.exec(sql),
+    run: (sql, params = []) => {
+      const statement = prepare(sql);
+      try {
+        const result = statement.run(...params);
+        return {
+          changes: Number(result.changes),
+          lastInsertRowid: result.lastInsertRowid,
+        };
+      } finally {
+        (statement as unknown as { finalize?: () => void }).finalize?.();
+      }
+    },
+    get: (sql, params = []) => {
+      const statement = prepare(sql);
+      try {
+        return statement.get(...params) ?? undefined;
+      } finally {
+        (statement as unknown as { finalize?: () => void }).finalize?.();
+      }
+    },
+    all: (sql, params = []) => {
+      const statement = prepare(sql);
+      try {
+        return statement.all(...params);
+      } finally {
+        (statement as unknown as { finalize?: () => void }).finalize?.();
+      }
+    },
+    prepare: (sql, params = []) => {
+      const statement = prepare(sql);
+      const columnCount =
+        (
+          statement as unknown as {
+            columns?: () => readonly unknown[];
+            columnNames?: readonly string[];
+          }
+        ).columns?.().length ??
+        (statement as unknown as { columnNames?: readonly string[] })
+          .columnNames?.length ??
+        0;
+      let finished = false;
+      const finish = (): void => {
+        if (finished) return;
+        finished = true;
+        (statement as unknown as { finalize?: () => void }).finalize?.();
+      };
+      return {
+        columnCount,
+        all: () => {
+          try {
+            return statement.all(...params);
+          } finally {
+            finish();
+          }
+        },
+        run: () => {
+          try {
+            const result = statement.run(...params);
+            return {
+              changes: Number(result.changes),
+              lastInsertRowid: result.lastInsertRowid,
+            };
+          } finally {
+            finish();
+          }
+        },
+      };
+    },
+    transaction: (body) => {
+      raw.exec("BEGIN IMMEDIATE");
+      try {
+        const result = body();
+        raw.exec("COMMIT");
+        return result;
+      } catch (error) {
+        raw.exec("ROLLBACK");
+        throw error;
+      }
+    },
+  };
+  return { db, close: () => raw.close() };
+};
+
+test("serve storage exec writes without toArray, kv survives restart and rolls back with its transaction", async () => {
+  const root = mkdtempSync(join(tmpdir(), "forge-serve-storage-"));
+  const path = join(root, "proj.sqlite");
+  try {
+    const first = fileDatabase(path);
+    const storage = serveStorageFor(first.db);
+    storage.sql.exec("CREATE TABLE probe (v TEXT)");
+    storage.sql.exec("INSERT INTO probe VALUES (?)", "kept");
+    expect(first.db.all("SELECT v FROM probe")).toEqual([{ v: "kept" }]);
+    await storage.put("maintenance", { attempts: 2 });
+    expect(await storage.get("maintenance")).toEqual({ attempts: 2 });
+    expect(() =>
+      first.db.transaction(() => {
+        storage.sql.exec("INSERT INTO probe VALUES ('lost')");
+        void storage.put("maintenance", { attempts: 99 });
+        void storage.put("rolled-back", { attempts: 1 });
+        throw new Error("storage boom");
+      }),
+    ).toThrow("storage boom");
+    expect(
+      first.db.all("SELECT v FROM probe ORDER BY rowid").map((row) => row.v),
+    ).toEqual(["kept"]);
+    expect(await storage.get("maintenance")).toEqual({ attempts: 2 });
+    expect(await storage.get("rolled-back")).toBeUndefined();
+    first.close();
+    const second = fileDatabase(path);
+    const restarted = serveStorageFor(second.db);
+    expect(await restarted.get("maintenance")).toEqual({ attempts: 2 });
+    expect(
+      second.db.all("SELECT v FROM probe ORDER BY rowid").map((row) => row.v),
+    ).toEqual(["kept"]);
+    second.close();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 30_000);
+
+test("serve storage exec collects rows by column count for semicolon strings, leading comments and returning", () => {
+  const root = mkdtempSync(join(tmpdir(), "forge-serve-storage-rows-"));
+  const path = join(root, "proj.sqlite");
+  try {
+    const opened = fileDatabase(path);
+    const storage = serveStorageFor(opened.db);
+    storage.sql.exec("CREATE TABLE probe (v TEXT)");
+    storage.sql.exec("INSERT INTO probe VALUES (?)", "a; b");
+    storage.sql.exec("INSERT INTO probe VALUES (?)", "plain");
+    expect(
+      storage.sql
+        .exec("SELECT v FROM probe WHERE v='a; b'")
+        .toArray()
+        .map((row) => row.v),
+    ).toEqual(["a; b"]);
+    expect(
+      storage.sql
+        .exec("-- probe rows\nSELECT v FROM probe ORDER BY rowid")
+        .toArray()
+        .map((row) => row.v),
+    ).toEqual(["a; b", "plain"]);
+    expect(
+      storage.sql
+        .exec("INSERT INTO probe VALUES ('c; d') RETURNING v")
+        .toArray()
+        .map((row) => row.v),
+    ).toEqual(["c; d"]);
+    expect(
+      storage.sql
+        .exec("SELECT v FROM probe WHERE v=?", "a; b")
+        .toArray()
+        .map((row) => row.v),
+    ).toEqual(["a; b"]);
+    expect(storage.sql.exec("SELECT v FROM probe WHERE 0").toArray()).toEqual(
+      [],
+    );
+    opened.close();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 30_000);
+
+test("serve storage exec runs a multi-statement string atomically in a savepoint", () => {
+  const root = mkdtempSync(join(tmpdir(), "forge-serve-storage-multi-"));
+  const path = join(root, "proj.sqlite");
+  try {
+    const opened = fileDatabase(path);
+    const storage = serveStorageFor(opened.db);
+    storage.sql.exec("CREATE TABLE probe (v TEXT)");
+    expect(() =>
+      storage.sql.exec(
+        "INSERT INTO probe VALUES ('one'); INSERT INTO missing VALUES ('two')",
+      ),
+    ).toThrow();
+    expect(opened.db.all("SELECT v FROM probe")).toEqual([]);
+    storage.sql.exec(
+      "INSERT INTO probe VALUES ('a'); INSERT INTO probe VALUES ('b');",
+    );
+    expect(
+      opened.db.all("SELECT v FROM probe ORDER BY rowid").map((row) => row.v),
+    ).toEqual(["a", "b"]);
+    opened.close();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 30_000);
+
+test("serve storage exec rethrows a failed prepare instead of retrying the statement", () => {
+  const root = mkdtempSync(join(tmpdir(), "forge-serve-storage-prepare-"));
+  const path = join(root, "proj.sqlite");
+  try {
+    const opened = fileDatabase(path);
+    opened.db.exec("CREATE TABLE probe (v TEXT)");
+    const failing: SqlDatabase = {
+      ...opened.db,
+      prepare: () => {
+        throw new Error("prepare boom");
+      },
+    };
+    const storage = serveStorageFor(failing);
+    expect(() =>
+      storage.sql.exec("INSERT INTO probe VALUES ('kept-out')"),
+    ).toThrow("prepare boom");
+    expect(opened.db.all("SELECT v FROM probe")).toEqual([]);
+    opened.close();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 30_000);
+
+test("serve storage put rejects non-JSON values without a synchronous throw and keeps JSON round trips", async () => {
+  const root = mkdtempSync(join(tmpdir(), "forge-serve-storage-json-"));
+  const path = join(root, "proj.sqlite");
+  try {
+    const opened = fileDatabase(path);
+    const storage = serveStorageFor(opened.db);
+    await storage.put("kept", { attempts: 2 });
+    const circular: Record<string, unknown> = {};
+    circular.self = circular;
+    const unsupported: unknown[] = [
+      1n,
+      circular,
+      new Date(),
+      new Uint8Array([1]),
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      () => 1,
+      Symbol("value"),
+      { nested: 1n },
+      [undefined],
+    ];
+    for (const value of unsupported) {
+      let pending: Promise<void> | undefined;
+      let threwSynchronously = false;
+      try {
+        pending = storage.put("kept", value);
+      } catch {
+        threwSynchronously = true;
+      }
+      expect(threwSynchronously).toBeFalse();
+      if (pending === undefined) throw new Error("put returned no promise");
+      const settled = await pending.then(
+        () => "resolved",
+        () => "rejected",
+      );
+      expect(settled).toBe("rejected");
+    }
+    expect(await storage.get("kept")).toEqual({ attempts: 2 });
+    await storage.put("json", {
+      list: [1, "x", null, true],
+      nested: { count: 2 },
+    });
+    expect(await storage.get("json")).toEqual({
+      list: [1, "x", null, true],
+      nested: { count: 2 },
+    });
+    await storage.put("json", undefined);
+    expect(await storage.get("json")).toBeUndefined();
+    opened.close();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 }, 30_000);

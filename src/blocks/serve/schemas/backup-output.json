@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "outDir": {
+      "type": "string"
+    },
+    "files": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "projects": {
+      "type": "array",
+      "items": { "type": "string" }
+    }
+  },
+  "required": ["outDir", "files", "projects"]
+}
