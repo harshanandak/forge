@@ -28,12 +28,14 @@ const envFor = (project: string) => ({
 });
 
 const audiencePort = (seen: string[]): ClerkMcpPort => ({
-  verify: async (request, resourceUrl) => {
+  verify: (request, resourceUrl) => {
     seen.push(resourceUrl);
     const token = request.headers.get("authorization")?.slice(7) ?? "";
-    return token === `aud:${resourceUrl}`
-      ? { kind: "verified" }
-      : { kind: "invalid_token" };
+    return Promise.resolve(
+      token === `aud:${resourceUrl}`
+        ? { kind: "verified" }
+        : { kind: "invalid_token" },
+    );
   },
 });
 
@@ -130,7 +132,7 @@ test("a rejected token is a 401 with invalid_token", async () => {
 
 test("Clerk unavailable is a 500 server_error without a challenge", async () => {
   const port: ClerkMcpPort = {
-    verify: async () => ({ kind: "unavailable" }),
+    verify: () => Promise.resolve({ kind: "unavailable" }),
   };
   const response = await clerkMcpRoute(
     post("a", "some-token"),
@@ -224,11 +226,12 @@ test("the adapter maps authenticate results without network calls", async () => 
     createClerkMcpPort(
       publishableKey("clerk.example.com"),
       "fixture-secret",
-      async (_request, options) => {
+      (_request, options) => {
         calls.push({ resourceUrl: options.audience });
         expect(options.acceptsToken).toBe("oauth_token");
-        if (result instanceof Error) throw result;
-        return result;
+        return result instanceof Error
+          ? Promise.reject(result)
+          : Promise.resolve(result);
       },
     );
   const request = post("a", "tok");
