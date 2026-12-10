@@ -610,7 +610,13 @@ test("a token revoked between close-proof preparation and close execution is ref
     const stamp = new Date(Date.now() - 60_000).toISOString();
     let prReads = 0;
     globalThis.fetch = (async (...args: Parameters<typeof fetch>) => {
-      const url = String(args[0]);
+      const first = args[0];
+      const url =
+        typeof first === "string"
+          ? first
+          : first instanceof URL
+            ? first.href
+            : first.url;
       if (!url.includes("api.github.com")) return await originalFetch(...args);
       const path = new URL(url).pathname;
       const json = (value: unknown, status = 200) =>
