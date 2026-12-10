@@ -129,7 +129,11 @@ if (process.argv[2] === "report") {
     reply: V3Reply,
     wallMs: number,
   ): unknown {
-    assert.equal(response.status, 200, `${operation} HTTP ${response.status}`);
+    assert.equal(
+      response.status,
+      200,
+      `${operation} HTTP ${response.status} ${JSON.stringify(reply.error ?? { ok: reply.ok })}`,
+    );
     assert.equal(
       reply.ok,
       true,
