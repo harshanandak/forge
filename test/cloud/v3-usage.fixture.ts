@@ -1,6 +1,10 @@
 import { expect } from "bun:test";
 import { inventory } from "../../cloud/src/v3-checkpoint.ts";
-import type { V3Image } from "../../cloud/src/v3-store.ts";
+import {
+  bucketCountOf,
+  bucketOf,
+  type V3Image,
+} from "../../cloud/src/v3-store.ts";
 import {
   canonicalJson,
   digestValue,
@@ -55,6 +59,7 @@ export function recount(
 ): Usage {
   let snapshot = 0;
   let directory = 2;
+  const buckets = bucketCountOf(image.root);
   for (const [collection, key, body, revision, updatedAt] of inventory(
     image,
     buffers(stored),
@@ -71,7 +76,11 @@ export function recount(
         ? { ...identity, deleted: true }
         : {
             ...identity,
-            page: "snapshot:0",
+            page: `snapshot:${bucketOf(
+              collection as Parameters<typeof bucketOf>[0],
+              key,
+              buckets,
+            )}`,
             offset: 999999,
             length: 999999,
             digest: "sha256:" + "0".repeat(64),

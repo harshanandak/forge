@@ -10,8 +10,11 @@ import {
 } from "./v3-approvals.ts";
 import type { Seal } from "./v3-seal.ts";
 import {
+  BUCKET_FILL_BYTES,
   COMMITS,
+  DIRECTORY_BYTES,
   PAGE_BYTES,
+  SNAPSHOT_BUCKETS,
   TAIL_ROWS,
   TRANSCRIPT_PAGES,
   readSealedRoot,
@@ -122,6 +125,7 @@ export interface MaintainV3Input {
   readonly checkpoint: () => Promise<{ more: boolean }>;
   readonly now: number;
   readonly transcriptPages?: number | undefined;
+  readonly bucketFillBytes?: number | undefined;
 }
 
 const readState = async (
@@ -168,6 +172,7 @@ const snapshotOf = (
   seal: Seal,
   readCommitTime = true,
   transcriptPages = TRANSCRIPT_PAGES,
+  bucketFillBytes = BUCKET_FILL_BYTES,
 ): Snapshot | undefined => {
   try {
     const { root } = readSealedRoot(db, seal);
@@ -196,8 +201,14 @@ const snapshotOf = (
           Math.ceil((root.bytes.transcript ?? 0) / PAGE_BYTES),
           transcriptPages,
         ],
-        snapshot: [root.bytes.snapshot ?? 0, PAGE_BYTES],
-        directory: [root.bytes.directory ?? 0, PAGE_BYTES],
+        snapshot: [
+          Math.ceil((root.bytes.snapshot ?? 0) / bucketFillBytes),
+          SNAPSHOT_BUCKETS,
+        ],
+        directory: [
+          Math.ceil((root.bytes.directory ?? 0) / PAGE_BYTES),
+          DIRECTORY_BYTES / PAGE_BYTES,
+        ],
         rows: [tailRows, TAIL_ROWS],
         raw: [tailBytes, RAW_TAIL_LIMIT],
       },
@@ -325,7 +336,13 @@ export async function maintainV3(input: MaintainV3Input): Promise<{
 }> {
   const { db, seal, storage, checkpoint, now } = input;
   const state = await readState(storage, now);
-  const snapshot = snapshotOf(db, seal, true, input.transcriptPages);
+  const snapshot = snapshotOf(
+    db,
+    seal,
+    true,
+    input.transcriptPages,
+    input.bucketFillBytes,
+  );
   const duties: Record<string, DutyReport> = {};
   let next: number | null = null;
   let dirty = false;

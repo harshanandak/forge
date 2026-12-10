@@ -214,6 +214,7 @@ import {
   ROOT,
   ROSTER_PAGES,
   STAGED,
+  bucketFillBytesFrom,
   transcriptPagesFrom,
   type V3Image,
   unavailable,
@@ -466,11 +467,16 @@ export async function validateUpgrade(request: Request): Promise<void> {
     throw fail("INPUT_INVALID", "Upgrade body must be an empty JSON object");
 }
 
-const ordinaryCheck = (db: SqlDatabase, transcriptPages?: number) =>
+const ordinaryCheck = (
+  db: SqlDatabase,
+  transcriptPages?: number,
+  bucketFillBytes?: number,
+) =>
   archivedCheck(db, {
     admit: Project.admitLeaseRequest,
     failure: unavailable,
     transcriptPages,
+    bucketFillBytes,
   });
 
 const badRestoreStatus = () =>
@@ -486,48 +492,54 @@ type StagedStatus = {
 function stagedStatus(db: SqlDatabase): StagedStatus | undefined {
   if (!hasV3Restore(db)) return undefined;
   const rows = db.all(
-    `SELECT id, pin, verified FROM cloud_v3_restore ORDER BY id LIMIT ${ROSTER_PAGES + 1}`,
-  );
+    `SELECT id, pin, manifest, verified FROM cloud_v3_restore ORDER BY id LIMIT ${ROSTER_PAGES + 1}`,
+  ) as {
+    id: string;
+    pin: string | null;
+    manifest: string | null;
+    verified: number;
+  }[];
   const pin = rows[0]?.pin;
-  const ordinal = (id: unknown) => {
-    if (typeof id !== "string" || !/^transcript:[0-9]+$/.test(id))
-      return undefined;
-    const value = Number(id.slice("transcript:".length));
-    return Number.isSafeInteger(value) ? value : undefined;
-  };
-  const transcripts = rows
-    .filter(({ id }) => ordinal(id) !== undefined)
-    .sort((a, b) => ordinal(a.id)! - ordinal(b.id)!);
-  const fixedRows = rows.filter(
-    ({ id }) => id === "directory:0" || id === "snapshot:0",
-  );
-  const directoryRows = rows.filter(({ id }) => id === "directory:0").length;
-  const snapshotRows = rows.filter(({ id }) => id === "snapshot:0").length;
+  let expected: string[] = [];
+  try {
+    const manifest: unknown = JSON.parse(rows[0]?.manifest ?? "");
+    if (
+      typeof manifest === "object" &&
+      manifest !== null &&
+      Array.isArray((manifest as { pages?: unknown }).pages)
+    )
+      expected = (manifest as { pages: unknown[] }).pages.map((member) =>
+        String((member as { id?: unknown }).id),
+      );
+  } catch {
+    expected = [];
+  }
+  const positions = new Map((expected ?? []).map((id, index) => [id, index]));
+  const indexes = rows
+    .map(({ id }) => positions.get(id))
+    .sort((a, b) => Number(a) - Number(b));
   const prefix =
     rows.length !== 0 &&
-    directoryRows === 1 &&
-    snapshotRows === Number(rows.length > 1) &&
-    transcripts.length === Math.max(0, rows.length - 2);
+    expected.length >= 3 &&
+    rows.length <= expected.length &&
+    indexes.every((index, ordinal) => index === ordinal);
   const complete =
     rows.length >= 3 &&
     prefix &&
-    rows.length === fixedRows.length + transcripts.length &&
+    rows.length === expected.length &&
     rows.every(
       (row) =>
-        row.verified ===
-        Number(row.id === `transcript:${transcripts.length - 1}`),
+        row.verified === Number(positions.get(row.id) === expected.length - 1),
     );
   if (
     rows.length === 0 ||
     rows.length > ROSTER_PAGES ||
     !prefix ||
-    rows.length !== fixedRows.length + transcripts.length ||
     rows.some(
       (row) =>
         (row.pin !== pin && row.pin !== null) ||
         (row.verified !== 0 && row.verified !== 1),
     ) ||
-    !transcripts.every((row, index) => ordinal(row.id) === index) ||
     typeof pin !== "string"
   )
     throw badRestoreStatus();
@@ -669,6 +681,7 @@ export class Project {
   #maintenanceAt: number | undefined;
   readonly #limits: Limits;
   readonly #transcriptPages: number;
+  readonly #bucketFillBytes: number;
   readonly #env: LoginEnv;
   readonly #browser: DeviceBrowserOptions;
   readonly #testV3: boolean;
@@ -689,6 +702,7 @@ export class Project {
     this.#storage = ctx.storage;
     this.#limits = limitsFrom(env);
     this.#transcriptPages = transcriptPagesFrom(env);
+    this.#bucketFillBytes = bucketFillBytesFrom(env);
     this.#env = (env ?? {}) as LoginEnv;
     this.#browser = browser;
     this.#testV3 = ctx.testV3 === true;
@@ -753,6 +767,7 @@ export class Project {
         checkpoint: () => this.#checkpoint(),
         now: Date.now(),
         transcriptPages: this.#transcriptPages,
+        bucketFillBytes: this.#bucketFillBytes,
       });
       if (next !== null) await this.#armV3Maintenance(next);
     } catch {
@@ -825,6 +840,7 @@ export class Project {
         },
         Project.admitLeaseRequest,
         this.#transcriptPages,
+        this.#bucketFillBytes,
       ),
     );
   }
@@ -886,7 +902,7 @@ export class Project {
       this.#v3Image = recoverV3(
         db,
         seal,
-        ordinaryCheck(db, this.#transcriptPages),
+        ordinaryCheck(db, this.#transcriptPages, this.#bucketFillBytes),
       );
     return this.#v3Image;
   }
@@ -1469,7 +1485,7 @@ export class Project {
             db,
             seal,
             legacy || hasV3Restore(db),
-            ordinaryCheck(db, this.#transcriptPages),
+            ordinaryCheck(db, this.#transcriptPages, this.#bucketFillBytes),
           );
           this.#v3Root = true;
           this.#probe = undefined;
@@ -1489,6 +1505,7 @@ export class Project {
           String(this.#id),
           Project.admitLeaseRequest,
           this.#transcriptPages,
+          this.#bucketFillBytes,
         );
         return Response.json({ ok: true, value });
       }
@@ -1524,7 +1541,7 @@ export class Project {
           db,
           seal,
           false,
-          ordinaryCheck(db, this.#transcriptPages),
+          ordinaryCheck(db, this.#transcriptPages, this.#bucketFillBytes),
         );
         this.#v3Image = image;
         this.#v3Root = true;
@@ -1568,6 +1585,7 @@ export class Project {
           legacy,
           Project.admitLeaseRequest,
           this.#transcriptPages,
+          this.#bucketFillBytes,
         );
         if (value.verified) this.#closeSockets("restored");
         return Response.json({ ok: true, value });
