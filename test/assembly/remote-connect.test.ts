@@ -1836,6 +1836,7 @@ test("status marks the tunnel degraded when the supervisor reports a rotated ori
       updatedAt: new Date().toISOString(),
       startedAt: FAKE_STARTED_AT,
       command: FAKE_COMMAND,
+      owner: ownerFor(r.sb),
     });
     const status = await svc.remoteStatus({});
     expect(status).toMatchObject({
@@ -2004,7 +2005,7 @@ test("disconnect removes a credential left without a binding", async () => {
 }, 10_000);
 
 test("disconnect without an identity never opens the credential store", async () => {
-  const sb = sandbox();
+  const sb = sandbox({ manifest: false });
   try {
     const service = createCloudLogin({
       root: sb.root,

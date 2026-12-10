@@ -1,5 +1,4 @@
 import { lookup } from "node:dns/promises";
-import { realpathSync } from "node:fs";
 import { createServer, isIP } from "node:net";
 import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -319,12 +318,7 @@ export function tunnelOwner(
   identity: string,
   project: string,
 ): TunnelOwner {
-  let canonical = resolve(root);
-  try {
-    canonical = realpathSync.native(root);
-  } catch {
-    canonical = resolve(root);
-  }
+  const canonical = resolve(root);
   const normalized =
     process.platform === "win32" ? canonical.toLowerCase() : canonical;
   return {
