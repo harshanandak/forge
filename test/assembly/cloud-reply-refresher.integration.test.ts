@@ -19,6 +19,10 @@ import {
   openReplyCache,
   replyCacheRefresherLockPath,
 } from "../../src/adapters/store-sqlite/reply-cache.ts";
+import type {
+  SyncSocketFactoryPort,
+  SyncSocketOpenInput,
+} from "../../src/ports/sync-socket.ts";
 import * as fx from "./cloud-fixture.ts";
 
 setDefaultTimeout(30_000);
@@ -87,6 +91,93 @@ function refresherClock(start: number, net: ReturnType<typeof fx.network>) {
   };
 }
 
+interface FakeSocket {
+  readonly input: SyncSocketOpenInput;
+  readyState: number;
+  closeCalls: number;
+  open(): void;
+  frame(data: unknown): void;
+  emitClose(close: { readonly code: number; readonly reason?: string }): void;
+  close(): void;
+}
+
+function fakeSockets() {
+  const created: FakeSocket[] = [];
+  let opened!: (socket: FakeSocket) => void;
+  const first = new Promise<FakeSocket>((resolve) => {
+    opened = resolve;
+  });
+  const factory: SyncSocketFactoryPort = {
+    open(input) {
+      const socket: FakeSocket = {
+        input,
+        readyState: 0,
+        closeCalls: 0,
+        open() {
+          socket.readyState = 1;
+          input.events.open();
+        },
+        frame(data) {
+          input.events.frame(data);
+        },
+        emitClose(close) {
+          socket.readyState = 3;
+          input.events.close({
+            code: close.code,
+            reason: close.reason ?? "",
+          });
+        },
+        close() {
+          socket.closeCalls += 1;
+          socket.readyState = 3;
+        },
+      };
+      created.push(socket);
+      opened(socket);
+      return socket;
+    },
+  };
+  return { created, factory, first };
+}
+
+function controlledClock(start: number) {
+  let time = start;
+  let finished = false;
+  const waits: (() => void)[] = [];
+  return {
+    now: () => time,
+    wait: (_ms: number) => {
+      if (finished) return Promise.resolve();
+      return new Promise<void>((resolve) => {
+        waits.push(() => resolve());
+      });
+    },
+    finish() {
+      time += CLOUD_REPLY_REFRESH_IDLE_MS;
+      finished = true;
+      for (const resolve of waits.splice(0)) resolve();
+    },
+  };
+}
+
+function recordingSyncTimers() {
+  const delays: number[] = [];
+  return {
+    delays,
+    timers: {
+      set(_callback: () => void, delayMs: number) {
+        delays.push(delayMs);
+        return { cancel: () => {} };
+      },
+    },
+  };
+}
+
+const flush = () =>
+  new Promise<void>((resolve) => {
+    setImmediate(resolve);
+  });
+
 test("the process refreshes through the bound origin and exits idle without touching write authority", async () => {
   const s = fx.sandbox();
   try {
@@ -98,6 +189,7 @@ test("the process refreshes through the bound origin and exits idle without touc
       now: clock.now,
       wait: clock.wait,
       fetch: net.fetch,
+      socketFactory: fakeSockets().factory,
     });
     expect(result).toBe("idle");
     expect(net.calls.length).toBe(1);
@@ -111,6 +203,81 @@ test("the process refreshes through the bound origin and exits idle without touc
     } finally {
       cache!.close();
     }
+  } finally {
+    s.close();
+  }
+});
+
+test("a pushed change refreshes the matching hot cached row and shutdown releases the socket", async () => {
+  const s = fx.sandbox();
+  try {
+    await seeded(s, NOW);
+    let seenRefresh!: () => void;
+    const refreshRequested = new Promise<void>((resolve) => {
+      seenRefresh = resolve;
+    });
+    const net = fx.network(() => {
+      seenRefresh();
+      return answer();
+    });
+    const clock = controlledClock(NOW);
+    const sockets = fakeSockets();
+    const running = runCloudReplyRefresherProcess(configEnv(s), {
+      now: clock.now,
+      wait: clock.wait,
+      fetch: net.fetch,
+      socketFactory: sockets.factory,
+    });
+    const socket = await sockets.first;
+    expect(sockets.created).toHaveLength(1);
+    expect(socket.input.url).toBe("wss://forge.example.test/p/proj/sync");
+    expect(socket.input.bearer).toBe(fx.entry(NOW).token);
+    socket.open();
+    socket.frame(
+      JSON.stringify({
+        type: "changed",
+        epoch: "sha256:abc",
+        head: 8,
+        issues: ["forge-1"],
+      }),
+    );
+    await refreshRequested;
+    clock.finish();
+    await expect(running).resolves.toBe("idle");
+    expect(net.calls).toHaveLength(1);
+    expect((net.calls[0]!.body as { op: string }).op).toBe("issue.show");
+    expect(socket.closeCalls).toBe(1);
+  } finally {
+    s.close();
+  }
+});
+
+test("a terminal sync close does not spin reconnect timers while polling continues", async () => {
+  const s = fx.sandbox();
+  try {
+    const readAt = NOW + CLOUD_REPLY_REFRESH_AFTER_MS;
+    await seeded(s, readAt);
+    const net = fx.network(() => answer());
+    const clock = controlledClock(readAt);
+    const sockets = fakeSockets();
+    const syncTimers = recordingSyncTimers();
+    const running = runCloudReplyRefresherProcess(configEnv(s), {
+      now: clock.now,
+      wait: clock.wait,
+      fetch: net.fetch,
+      socketFactory: sockets.factory,
+      syncTimers: syncTimers.timers,
+    });
+    const socket = await sockets.first;
+    expect(sockets.created).toHaveLength(1);
+    socket.open();
+    socket.emitClose({ code: 4401, reason: "token revoked" });
+    await flush();
+    expect(sockets.created).toHaveLength(1);
+    expect(syncTimers.delays).toEqual([]);
+    clock.finish();
+    await expect(running).resolves.toBe("idle");
+    expect(net.calls).toHaveLength(1);
   } finally {
     s.close();
   }
@@ -158,6 +325,7 @@ test("a stale lock left by a dead process is recovered", async () => {
         now: clock.now,
         wait: clock.wait,
         fetch: net.fetch,
+        socketFactory: fakeSockets().factory,
       }),
     ).resolves.toBe("idle");
     expect(net.calls.length).toBe(1);

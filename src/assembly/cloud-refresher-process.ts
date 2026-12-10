@@ -2,23 +2,33 @@ import { randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
 import { createCloudHttp, type CloudFetch } from "../adapters/http/index.ts";
 import { validateOrigin, validateProject } from "../adapters/http/origin.ts";
+import { createNodeSyncSocketFactory } from "../adapters/http/sync-socket.ts";
 import { lockDirectory } from "../adapters/fs/clone-files.ts";
 import {
   openReplyCache,
   replyCacheRefresherLockPath,
 } from "../adapters/store-sqlite/reply-cache.ts";
 import { ForgeFailure } from "../contract/failure.ts";
+import type { SyncSocketFactoryPort } from "../ports/sync-socket.ts";
 import { credentialStore, openCloudFiles } from "./cloud-profile.ts";
 import {
   createCloudLeaseClient,
   requireCredential,
 } from "./cloud-state-client.ts";
 import { cloudReplyCacheSecurity } from "./cloud-replica.ts";
+import { CLOUD_REPLY_CACHED_READS } from "./cloud-reply-reads.ts";
 import {
   CLOUD_REPLY_REFRESH_ACTOR,
+  CLOUD_REPLY_REFRESH_HOT_LIMIT,
+  CLOUD_REPLY_REFRESH_HOT_WINDOW_MS,
+  cloudReplyChangedTargets,
   createCloudReplyRefresher,
   validCloudReplyResult,
 } from "./cloud-refresher.ts";
+import {
+  createSyncSocketHub,
+  type SyncSocketTimers,
+} from "./sync-socket-client.ts";
 import {
   CLOUD_REPLY_REFRESH_ENV,
   type CloudReplyRefresherConfig,
@@ -95,6 +105,8 @@ export async function runCloudReplyRefresherProcess(
     readonly now?: () => number;
     readonly wait?: (ms: number) => Promise<void>;
     readonly fetch?: CloudFetch;
+    readonly socketFactory?: SyncSocketFactoryPort;
+    readonly syncTimers?: SyncSocketTimers;
   } = {},
 ): Promise<CloudReplyRefresherProcessResult> {
   const config = readCloudReplyRefresherConfig(env);
@@ -163,7 +175,38 @@ export async function runCloudReplyRefresherProcess(
           (value) => validCloudReplyResult(row.op, value),
         ),
     });
-    await refresher.run();
+    const hub = createSyncSocketHub({
+      socketFactory: options.socketFactory ?? createNodeSyncSocketFactory(),
+      clock: { now },
+      ...(options.syncTimers === undefined
+        ? {}
+        : { timers: options.syncTimers }),
+    });
+    const sync = hub.acquire({
+      origin: config.origin,
+      project: config.project,
+      credential: () => credentials.lookup(key, now())?.token,
+      selected: () => true,
+      onChanged: (change) => {
+        const targets = cloudReplyChangedTargets(
+          cache.hot(
+            now() - CLOUD_REPLY_REFRESH_HOT_WINDOW_MS,
+            CLOUD_REPLY_REFRESH_HOT_LIMIT,
+            CLOUD_REPLY_CACHED_READS,
+          ),
+          change.issues,
+        );
+        void refresher.refreshNow(targets).catch(swallow);
+      },
+      reselect: swallow,
+      onStop: swallow,
+    });
+    try {
+      await refresher.run();
+    } finally {
+      sync.dispose();
+      await refresher.settle();
+    }
     return "idle";
   } catch (error) {
     return authRefresherFailure(error) ? "credentials" : "failed";
