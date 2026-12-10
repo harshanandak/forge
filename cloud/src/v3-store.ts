@@ -222,7 +222,7 @@ export const hasV2Data = (
 const hasTable = (db: SqlDatabase, name: string): boolean =>
   db.get(TABLE_PROBE, [name]) !== undefined;
 
-export const V3_DATA_PROBE = `SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('${ROOT}','cloud_v3_restore')`;
+export const V3_DATA_PROBE = `SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('${ROOT}','cloud_v3_restore','${BACKING}')`;
 
 export const hasV3Root = (db: SqlDatabase): boolean => hasTable(db, ROOT);
 
@@ -1204,12 +1204,18 @@ export function recoverV3(
     }
   }
   if (headers.size !== sqlPages) throw unavailable();
-  const pageBuffers = new Map<string, Buffer>();
-  if (backing !== undefined)
-    for (const page of root.pages)
-      if (page.kind === "snapshot" && backed(page))
-        pageBuffers.set(page.id, Buffer.from(backing.pages.get(page.id)!));
-  for (const [id, body] of verification.pages ?? []) pageBuffers.set(id, body);
+  const pageBuffers =
+    backing === undefined && verification.pages === undefined
+      ? undefined
+      : new Map<string, Buffer>();
+  if (pageBuffers !== undefined) {
+    if (backing !== undefined)
+      for (const page of root.pages)
+        if (page.kind === "snapshot" && backed(page))
+          pageBuffers.set(page.id, Buffer.from(backing.pages.get(page.id)!));
+    for (const [id, body] of verification.pages ?? [])
+      pageBuffers.set(id, body);
+  }
   const image = recoveryImage(
     db,
     root,
@@ -1219,16 +1225,17 @@ export function recoverV3(
     verification.bucketFillBytes,
   );
   image.fold!.context = "rooted";
-  const bodies = new Map<string, unknown>();
-  for (const page of root.pages) {
-    if (page.kind !== "directory") continue;
-    if (backed(page)) bodies.set(page.id, backing!.pages.get(page.id));
-    else
-      bodies.set(
-        page.id,
-        db.get(`SELECT body FROM ${PAGES} WHERE id=?`, [page.id])?.body,
-      );
-  }
+  const bodies = new Map<string, unknown>(
+    db
+      .all(
+        `SELECT id, body FROM ${PAGES} WHERE id>='directory:' AND id<'directory;' LIMIT ${DIRECTORY_PAGES + 1}`,
+      )
+      .map(({ id, body }) => [String(id), body]),
+  );
+  if (backing !== undefined)
+    for (const page of root.pages)
+      if (page.kind === "directory" && backed(page))
+        bodies.set(page.id, backing.pages.get(page.id));
   const buckets = bucketCountOf(root);
   const verifiedPages = new Map<string, string>();
   for (const page of root.pages) {
@@ -1755,7 +1762,7 @@ export function readV3Value<C extends Collection>(
         ? "tombstone"
         : "value" in slot
           ? "memory"
-          : pages
+          : pages?.get(slot.page) !== undefined
             ? "buffer"
             : "sql";
     incrementWork(counts, "reads");
@@ -1779,12 +1786,14 @@ export function readV3Value<C extends Collection>(
       throw unavailable();
     return slot.value as Values[C];
   }
-  const bytes = pages
-    ? pages.get(slot.page)?.subarray(slot.offset, slot.offset + slot.length)
-    : db.get(
-        `SELECT substr(CAST(body AS BLOB), ?, ?) AS value FROM ${PAGES} WHERE id=?`,
-        [slot.offset + 1, slot.length, slot.page],
-      )?.value;
+  const buffered = pages?.get(slot.page);
+  const bytes =
+    buffered !== undefined
+      ? buffered.subarray(slot.offset, slot.offset + slot.length)
+      : db.get(
+          `SELECT substr(CAST(body AS BLOB), ?, ?) AS value FROM ${PAGES} WHERE id=?`,
+          [slot.offset + 1, slot.length, slot.page],
+        )?.value;
   if (
     !(bytes instanceof Uint8Array) ||
     bytes.byteLength !== slot.length ||

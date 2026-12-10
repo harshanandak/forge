@@ -2055,7 +2055,7 @@ const fakeToken = `fct_0123456789abcdef.${"A".repeat(43)}`;
 const oauthToken = "eyJhbGciOi.e30.sig";
 const TOKEN_PROBE = [TOKENS];
 const V3_ROOT_OR_STAGE_PROBE =
-  "SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('cloud_v3_root','cloud_v3_restore')";
+  "SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('cloud_v3_root','cloud_v3_restore','cloud_v3_backing')";
 // A show read adds only the two work-table probes and readIssue's own fixed statements.
 const readCalls = (touched: string[]) =>
   strayCalls(touched).filter(

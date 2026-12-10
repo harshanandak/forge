@@ -723,7 +723,7 @@ export class Project {
   readonly #id: DurableState["id"];
   readonly #selection: V3Selection;
   #v3Rearm = false;
-  #probe: { root: boolean; stage: boolean } | undefined;
+  #probe: { root: boolean; stage: boolean; backing: boolean } | undefined;
   readonly #sockets: SocketHub;
   readonly #objects: PortableObjectStore | undefined;
   readonly #socketPair: () => readonly [DurableSocket, DurableSocket];
@@ -744,10 +744,7 @@ export class Project {
     this.#browser = browser;
     this.#testV3 = ctx.testV3 === true;
     this.#id = ctx.id;
-    this.#selection =
-      ctx.testV3 === true
-        ? { selected: true }
-        : v3SelectionOf(this.#env, ctx.id);
+    this.#selection = v3SelectionOf(this.#env, ctx.id);
     this.#sockets = ctx.sockets ?? runtimeSockets(ctx);
     this.#socketPair =
       ctx.socketPair ??
@@ -921,7 +918,7 @@ export class Project {
     return fail("INPUT_CONFLICT", V2_REFUSAL);
   }
 
-  #v3Data(): { root: boolean; stage: boolean } {
+  #v3Data(): { root: boolean; stage: boolean; backing: boolean } {
     if (this.#probe !== undefined) return this.#probe;
     const names = writableStore(this.#storage).all(V3_DATA_PROBE);
     const root = names.some((row) => row.name === ROOT);
@@ -929,6 +926,7 @@ export class Project {
     this.#probe = {
       root,
       stage: names.some((row) => row.name === "cloud_v3_restore"),
+      backing: names.some((row) => row.name === BACKING),
     };
     return this.#probe;
   }
@@ -1340,8 +1338,10 @@ export class Project {
   }
 
   async #backingPages(): Promise<PortableBackingPages | undefined> {
+    if (!this.#selection.selected) return undefined;
+    const data = this.#v3Data();
+    if (!data.root || !data.backing) return undefined;
     const db = writableStore(this.#storage);
-    if (!hasV3Root(db)) return undefined;
     const stored = readPortableBacking(db);
     if (stored === undefined || stored.source !== "r2") return undefined;
     const seal = this.#seal();

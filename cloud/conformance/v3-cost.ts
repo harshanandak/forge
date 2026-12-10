@@ -500,11 +500,12 @@ if (process.argv[2] === "report") {
     target,
   )) as { state: string };
   assert.equal(resumed.state, "resumed");
+  sequence++;
   const shown = (await measure(
     "read.r2",
     "command",
     {
-      requestId: `cost-${++sequence}`,
+      requestId: `cost-${sequence}`,
       op: "issue.show",
       input: { id: created[0] },
       context: { actor },

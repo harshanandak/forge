@@ -426,7 +426,24 @@ export class Project extends Shipped {
 
   #v3Project(): Shipped {
     const sibling: DurableState = { ...this.#wrapped, testV3: true };
-    return (this.#v3 ??= new Shipped(sibling, this.#outerEnv, this.#browser));
+    const vars = (this.#outerEnv ?? {}) as Record<string, unknown>;
+    const projects = vars.PROJECTS as
+      { idFromName?(name: string): unknown } | undefined;
+    const objectId = this.#wrapped.id?.toString();
+    const env =
+      objectId === undefined
+        ? this.#outerEnv
+        : {
+            ...vars,
+            FORGE_V3_PROJECTS: "ci-v3-cost",
+            PROJECTS: {
+              idFromName: (name: string) =>
+                name === "ci-v3-cost"
+                  ? { toString: () => objectId }
+                  : projects?.idFromName?.(name),
+            },
+          };
+    return (this.#v3 ??= new Shipped(sibling, env, this.#browser));
   }
 
   async #seedV3Cost(request: Request): Promise<Response> {
