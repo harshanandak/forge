@@ -82,9 +82,7 @@ export function probeSyncRefusal(
     }
     const requester =
       probeRequest ??
-      (target.protocol === "https:"
-        ? secureRequest
-        : (plainRequest as unknown as ProbeRequest));
+      (target.protocol === "https:" ? secureRequest : plainRequest);
     let req: ReturnType<ProbeRequest> | undefined;
     if (Number.isFinite(timeoutMs) && timeoutMs > 0)
       deadline = setTimeout(() => {
