@@ -59,6 +59,7 @@ const TOKEN = /^fct_([0-9a-f]{16})\.[A-Za-z0-9_-]{43}$/;
 const DAY_MS = 86_400_000;
 const DEFAULT_SERVE_PORT = 8787;
 const QUICK_TUNNEL_URL = /https:\/\/[a-z0-9][a-z0-9-]*\.trycloudflare\.com/;
+export const TAILSCALE_DNS_TIMEOUT_MS = 1500;
 
 const CONNECT_SCHEMA = {
   type: "object",
@@ -133,6 +134,7 @@ export interface RemoteDeps {
   ) => Promise<boolean>;
   readonly readTailscaleStatus?: () => Promise<string>;
   readonly hostnameResolvable?: (hostname: string) => Promise<boolean>;
+  readonly tailscaleDnsTimeoutMs?: number;
   readonly pickPort?: () => Promise<number>;
   readonly killProcess?: (pid: number) => void;
   readonly processAlive?: (pid: number) => boolean;
@@ -766,6 +768,39 @@ async function defaultHostnameResolvable(hostname: string): Promise<boolean> {
   }
 }
 
+async function boundedHostnameResolvable(
+  hostname: string,
+  resolver: (hostname: string) => Promise<boolean>,
+  deps: RemoteDeps,
+): Promise<boolean> {
+  if (deps.signal.aborted) throw cancelled();
+  const timeoutMs = deps.tailscaleDnsTimeoutMs ?? TAILSCALE_DNS_TIMEOUT_MS;
+  return new Promise<boolean>((resolve, reject) => {
+    let settled = false;
+    const settle = (action: () => void): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      deps.signal.removeEventListener("abort", onAbort);
+      action();
+    };
+    const onAbort = (): void => settle(() => reject(cancelled()));
+    const timer = setTimeout(() => settle(() => resolve(false)), timeoutMs);
+    deps.signal.addEventListener("abort", onAbort, { once: true });
+    let attempt: Promise<boolean>;
+    try {
+      attempt = resolver(hostname);
+    } catch {
+      settle(() => resolve(false));
+      return;
+    }
+    attempt.then(
+      (value) => settle(() => resolve(value)),
+      () => settle(() => resolve(false)),
+    );
+  });
+}
+
 async function readTailscaleStatus(deps: RemoteDeps): Promise<string> {
   if (deps.process === undefined)
     throw failed(
@@ -853,7 +888,7 @@ async function resolveTailscaleAddress(
     deps.hostnameResolvable ?? defaultHostnameResolvable;
   const dnsResolves =
     match.dns !== "" &&
-    (await hostnameResolvable(match.dns).catch(() => false));
+    (await boundedHostnameResolvable(match.dns, hostnameResolvable, deps));
   if (dnsResolves) return { address: match.dns };
   const ip =
     match.ips.find((candidate) => isIP(candidate) === 4) ??
