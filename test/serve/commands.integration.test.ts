@@ -375,81 +375,87 @@ test("serve.start passes the process environment to evidence-verified issue clos
         { dataDir, port },
         { signal: controller.signal },
       );
-      let healthy = false;
-      for (let attempt = 0; attempt < 60 && !healthy; attempt += 1) {
-        healthy = await originalFetch(`${base}/healthz`, {
-          signal: AbortSignal.timeout(2_000),
-        })
-          .then((response) => response.status === 200)
-          .catch(() => false);
-        if (!healthy)
-          await new Promise((resolveWait) => setTimeout(resolveWait, 250));
-      }
-      expect(healthy).toBeTrue();
-      const postCommand = async (
-        body: Record<string, unknown>,
-      ): Promise<{ status: number; body: Record<string, unknown> }> => {
-        const response = await originalFetch(`${base}/p/proj/command`, {
-          method: "POST",
-          headers: {
-            "content-type": "application/json",
-            authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify(body),
-          signal: AbortSignal.timeout(10_000),
-        });
-        return {
-          status: response.status,
-          body: (await response.json()) as Record<string, unknown>,
+      try {
+        let healthy = false;
+        for (let attempt = 0; attempt < 60 && !healthy; attempt += 1) {
+          healthy = await originalFetch(`${base}/healthz`, {
+            signal: AbortSignal.timeout(2_000),
+          })
+            .then((response) => response.status === 200)
+            .catch(() => false);
+          if (!healthy)
+            await new Promise((resolveWait) => setTimeout(resolveWait, 250));
+        }
+        expect(healthy).toBeTrue();
+        const postCommand = async (
+          body: Record<string, unknown>,
+        ): Promise<{ status: number; body: Record<string, unknown> }> => {
+          const response = await originalFetch(`${base}/p/proj/command`, {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify(body),
+            signal: AbortSignal.timeout(10_000),
+          });
+          return {
+            status: response.status,
+            body: (await response.json()) as Record<string, unknown>,
+          };
         };
-      };
-      const actor = { kind: "agent", id: "agent-1" };
-      const created = await postCommand({
-        requestId: "dispose-create-1",
-        op: "issue.create",
-        input: { title: "Dispose journey" },
-        context: { actor },
-      });
-      expect(created.status).toBe(200);
-      const issueId = (created.body.result as { id: string }).id;
-      const heldContext = {
-        actor,
-        session: { id: "s1" },
-        leaseGeneration: 1,
-      };
-      const claimed = await postCommand({
-        requestId: "dispose-claim-1",
-        op: "issue.claim",
-        input: { id: issueId, ttlSeconds: 600 },
-        context: { actor, session: { id: "s1" } },
-      });
-      expect(claimed.status).toBe(200);
-      const linked = await postCommand({
-        requestId: "dispose-link-1",
-        op: "issue.link",
-        input: {
-          id: issueId,
-          relation: "delivers",
-          url: "https://github.com/acme/forge/pull/490",
-        },
-        context: heldContext,
-      });
-      expect(linked.status).toBe(200);
-      const closed = await postCommand({
-        requestId: "dispose-close-1",
-        op: "issue.close",
-        input: { id: issueId, pr: 490 },
-        context: heldContext,
-      });
-      expect(closed.status).toBe(200);
-      const shown = await postCommand({
-        requestId: "dispose-show-1",
-        op: "issue.show",
-        input: { id: issueId },
-        context: { actor },
-      });
-      expect(shown.status).toBe(200);
-      expect((shown.body.result as { status: string }).status).toBe("closed");
+        const actor = { kind: "agent", id: "agent-1" };
+        const created = await postCommand({
+          requestId: "dispose-create-1",
+          op: "issue.create",
+          input: { title: "Dispose journey" },
+          context: { actor },
+        });
+        expect(created.status).toBe(200);
+        const issueId = (created.body.result as { id: string }).id;
+        const heldContext = {
+          actor,
+          session: { id: "s1" },
+          leaseGeneration: 1,
+        };
+        const claimed = await postCommand({
+          requestId: "dispose-claim-1",
+          op: "issue.claim",
+          input: { id: issueId, ttlSeconds: 600 },
+          context: { actor, session: { id: "s1" } },
+        });
+        expect(claimed.status).toBe(200);
+        const linked = await postCommand({
+          requestId: "dispose-link-1",
+          op: "issue.link",
+          input: {
+            id: issueId,
+            relation: "delivers",
+            url: "https://github.com/acme/forge/pull/490",
+          },
+          context: heldContext,
+        });
+        expect(linked.status).toBe(200);
+        const closed = await postCommand({
+          requestId: "dispose-close-1",
+          op: "issue.close",
+          input: { id: issueId, pr: 490 },
+          context: heldContext,
+        });
+        expect(closed.status).toBe(200);
+        const shown = await postCommand({
+          requestId: "dispose-show-1",
+          op: "issue.show",
+          input: { id: issueId },
+          context: { actor },
+        });
+        expect(shown.status).toBe(200);
+        expect((shown.body.result as { status: string }).status).toBe("closed");
+      } finally {
+        controller.abort();
+        await started?.catch(() => undefined);
+        started = undefined;
+      }
     });
   } finally {
     controller.abort();
