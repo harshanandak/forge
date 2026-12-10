@@ -5,7 +5,10 @@
 // locked only to merge one verified entry, and the project binding is written last, after the
 // credential has read back. Nothing here sends a bearer token, and nothing routes any other command
 // to the cloud. The forge/cloud block declares the operation; this is the service it calls.
-import { openAuthorityLock } from "../adapters/store-sqlite/authority-lock.ts";
+import {
+  openAuthorityLock,
+  type AuthorityLock,
+} from "../adapters/store-sqlite/authority-lock.ts";
 import { nodeDeviceIdentity } from "../adapters/fs/device-identity.ts";
 import {
   createCloudHttp,
@@ -85,6 +88,7 @@ export interface CloudLoginDeps {
   readonly processAlive?: (pid: number) => boolean;
   readonly processIdentity?: (pid: number) => ProcessIdentity;
   readonly readyTimeoutMs?: number;
+  readonly openAuthority?: (root: string) => Promise<AuthorityLock>;
 }
 
 /** What the operation accepts. The block's own schema is loose on purpose: the shared validator quotes a rejected value, and this input can hold a token pasted into the wrong place. */

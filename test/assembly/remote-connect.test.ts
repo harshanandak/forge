@@ -172,6 +172,8 @@ function fakeHandoff(
         transport?: string;
         localPort?: number;
         servePort?: number;
+        destination?: string;
+        sshPort?: number;
       };
       writeTunnelStateFile(sb.home, {
         schema: 1,
@@ -187,6 +189,10 @@ function fakeHandoff(
         ...(config.transport === "ssh" && config.localPort !== undefined
           ? { localPort: config.localPort }
           : {}),
+        ...(config.destination === undefined
+          ? {}
+          : { destination: config.destination }),
+        ...(config.sshPort === undefined ? {} : { sshPort: config.sshPort }),
         updatedAt: new Date().toISOString(),
         startedAt: options.startedAt ?? FAKE_STARTED_AT,
         command: FAKE_COMMAND,
@@ -577,13 +583,13 @@ test("tunnel start and stop run inside the project write-authority lock", async 
       enter(check: () => void) {
         depth += 1;
         const exit = inner.enter(check);
-        return Object.assign(
-          () => {
-            depth -= 1;
-            exit();
-          },
-          { verify: exit.verify },
-        );
+        const wrapped = () => {
+          depth -= 1;
+          exit();
+        };
+        return exit.verify === undefined
+          ? wrapped
+          : Object.assign(wrapped, { verify: exit.verify });
       },
       close() {
         inner.close();
@@ -1581,6 +1587,7 @@ test("reconnecting a cloudflared tunnel records the rotated quick-tunnel URL in 
     expect(first.origin).toBe("https://first-unit.trycloudflare.com");
     rotated = "https://second-unit.trycloudflare.com";
     const rotatingHandoff = fakeHandoff(r.sb, {
+      pid: SUPERVISOR_PID + 1,
       cloudflaredOrigin: rotated,
       alive: r.alive,
     });

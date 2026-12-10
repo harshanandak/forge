@@ -16,7 +16,10 @@ import {
   validateRemoteOrigin,
   validateStoredOrigin,
 } from "../adapters/http/origin.ts";
-import { openAuthorityLock } from "../adapters/store-sqlite/authority-lock.ts";
+import {
+  openAuthorityLock,
+  type AuthorityLock,
+} from "../adapters/store-sqlite/authority-lock.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import { validateWithSchema } from "../contract/schema.ts";
 import type {
@@ -102,6 +105,7 @@ export interface TunnelState {
   readonly origin?: string;
   readonly localPort?: number;
   readonly destination?: string;
+  readonly sshPort?: number;
   readonly updatedAt: string;
   readonly startedAt?: string;
   readonly command?: string;
@@ -140,6 +144,7 @@ export interface RemoteDeps {
   readonly processAlive?: (pid: number) => boolean;
   readonly processIdentity?: (pid: number) => ProcessIdentity;
   readonly readyTimeoutMs?: number;
+  readonly openAuthority?: (root: string) => Promise<AuthorityLock>;
 }
 
 export interface ResolvedRemote {
@@ -372,6 +377,7 @@ export function readTunnelState(
       ...(typeof f.destination === "string"
         ? { destination: f.destination }
         : {}),
+      ...(typeof f.sshPort === "number" ? { sshPort: f.sshPort } : {}),
       updatedAt: typeof f.updatedAt === "string" ? f.updatedAt : "",
       ...(typeof f.startedAt === "string" && f.startedAt !== ""
         ? { startedAt: f.startedAt }
@@ -466,6 +472,7 @@ export async function runTunnelSupervisor(
       ...(config.destination === undefined
         ? {}
         : { destination: config.destination }),
+      ...(config.sshPort === undefined ? {} : { sshPort: config.sshPort }),
       updatedAt: new Date(now()).toISOString(),
       ...(startedAt === undefined ? {} : { startedAt }),
       ...(deps.commandLine === undefined || deps.commandLine === ""
@@ -1020,6 +1027,92 @@ function supervisorIdentityVerified(
   return true;
 }
 
+function liveVerifiedTunnel(state: TunnelState, deps: RemoteDeps): boolean {
+  return (
+    (deps.processAlive ?? defaultProcessAlive)(state.pid) &&
+    supervisorIdentityVerified(state, deps)
+  );
+}
+
+function sameTunnelInstance(
+  expected: TunnelState,
+  current: TunnelState,
+): boolean {
+  if (expected.pid !== current.pid) return false;
+  if (expected.startedAt !== undefined || current.startedAt !== undefined)
+    return (
+      expected.startedAt !== undefined &&
+      expected.startedAt === current.startedAt
+    );
+  if (expected.command !== undefined || current.command !== undefined)
+    return (
+      expected.command !== undefined && expected.command === current.command
+    );
+  return expected.updatedAt === current.updatedAt;
+}
+
+function removeTunnelStateFileIfCurrent(
+  home: string | undefined,
+  expected: TunnelState,
+): boolean {
+  const current = readTunnelState(home);
+  if (current === undefined || !sameTunnelInstance(expected, current))
+    return false;
+  removeTunnelStateFile(home);
+  return true;
+}
+
+async function waitForProcessExit(
+  deps: RemoteDeps,
+  pid: number,
+  timeoutMs: number,
+): Promise<boolean> {
+  const alive = deps.processAlive ?? defaultProcessAlive;
+  if (!alive(pid)) return true;
+  const wait = deps.wait ?? abortableSleep;
+  const now = deps.now ?? Date.now;
+  const deadline = now() + timeoutMs;
+  while (now() < deadline && alive(pid)) {
+    try {
+      await wait(50, deps.signal);
+    } catch {
+      break;
+    }
+  }
+  return !alive(pid);
+}
+
+async function stopVerifiedTunnelProcess(
+  deps: RemoteDeps,
+  state: TunnelState,
+  timeoutMs: number,
+): Promise<boolean> {
+  try {
+    (deps.killProcess ?? ((pid: number) => process.kill(pid, "SIGTERM")))(
+      state.pid,
+    );
+  } catch {
+    return false;
+  }
+  const stopped = await waitForProcessExit(deps, state.pid, timeoutMs);
+  if (stopped) removeTunnelStateFileIfCurrent(deps.home, state);
+  return stopped;
+}
+
+async function stopTunnelInstance(
+  deps: RemoteDeps,
+  state: TunnelState,
+  timeoutMs = 5_000,
+): Promise<boolean> {
+  const alive = deps.processAlive ?? defaultProcessAlive;
+  if (!alive(state.pid)) {
+    removeTunnelStateFileIfCurrent(deps.home, state);
+    return true;
+  }
+  if (!supervisorIdentityVerified(state, deps)) return false;
+  return stopVerifiedTunnelProcess(deps, state, timeoutMs);
+}
+
 async function stopTunnel(
   deps: RemoteDeps,
   timeoutMs = 5_000,
@@ -1028,72 +1121,51 @@ async function stopTunnel(
   if (state === undefined) return { stopped: false };
   const alive = deps.processAlive ?? defaultProcessAlive;
   if (!alive(state.pid)) {
-    removeTunnelStateFile(deps.home);
+    removeTunnelStateFileIfCurrent(deps.home, state);
     return { stopped: false, pid: state.pid };
   }
   if (!supervisorIdentityVerified(state, deps)) {
-    removeTunnelStateFile(deps.home);
+    removeTunnelStateFileIfCurrent(deps.home, state);
     return { stopped: false, pid: state.pid, stale: true };
   }
-  try {
-    (deps.killProcess ?? ((pid: number) => process.kill(pid, "SIGTERM")))(
-      state.pid,
-    );
-  } catch {
-    return { stopped: false, pid: state.pid };
-  }
-  const wait = deps.wait ?? abortableSleep;
-  const now = deps.now ?? Date.now;
-  const deadline = now() + timeoutMs;
-  while (now() < deadline && alive(state.pid)) {
-    try {
-      await wait(50, deps.signal);
-    } catch {
-      break;
-    }
-  }
-  const stopped = !alive(state.pid);
-  if (stopped) removeTunnelStateFile(deps.home);
+  const stopped = await stopVerifiedTunnelProcess(deps, state, timeoutMs);
   return { stopped, pid: state.pid };
 }
 
 function pidIsTunnelSupervisor(deps: RemoteDeps, pid: number): boolean {
   const current = (deps.processIdentity ?? defaultProcessIdentity)(pid);
-  if (current.command !== undefined)
-    return current.command.includes("remote-tunnel");
-  return current.startedAt !== undefined && current.startedAt !== "";
+  return current.command?.includes("remote-tunnel") === true;
 }
 
 async function stopLaunchedSupervisor(
   deps: RemoteDeps,
   pid: number,
   observed?: TunnelState,
-): Promise<void> {
-  const state = readTunnelState(deps.home);
-  if (state !== undefined && state.pid === pid) {
-    await stopTunnel(deps);
-    return;
-  }
-  if (observed !== undefined && observed.pid === pid) {
-    if (!supervisorIdentityVerified(observed, deps)) return;
-  } else if (!pidIsTunnelSupervisor(deps, pid)) {
-    return;
-  }
+): Promise<boolean> {
+  const recorded = readTunnelState(deps.home);
+  const instance =
+    recorded !== undefined && recorded.pid === pid
+      ? recorded
+      : observed !== undefined && observed.pid === pid
+        ? observed
+        : undefined;
+  if (instance !== undefined) return stopTunnelInstance(deps, instance);
   const alive = deps.processAlive ?? defaultProcessAlive;
-  if (!alive(pid)) return;
+  if (!alive(pid)) return true;
+  if (!pidIsTunnelSupervisor(deps, pid)) return false;
   try {
     (deps.killProcess ?? ((victim: number) => process.kill(victim, "SIGTERM")))(
       pid,
     );
   } catch {
-    return;
+    return false;
   }
+  return waitForProcessExit(deps, pid, 5_000);
 }
 
 async function waitForTunnel(
   deps: RemoteDeps,
   config: TunnelConfig,
-  snapshot?: TunnelState,
   onLaunched?: (state: TunnelState) => void,
   onLaunchedPid?: (pid: number) => void,
 ): Promise<{ origin: string; pid: number }> {
@@ -1102,6 +1174,7 @@ async function waitForTunnel(
       "UNAVAILABLE",
       "Remote tunnel launch needs the process service",
     );
+  let launchedPid: number | undefined;
   await deps.handoff.start(
     { kind: "resolved", path: process.execPath },
     [tunnelEntrypoint()],
@@ -1109,18 +1182,21 @@ async function waitForTunnel(
       cwd: deps.root,
       env: tunnelEnvironment(config, deps.env),
       signal: deps.signal,
-      onStarted: (pid) => onLaunchedPid?.(pid),
+      onStarted: (pid) => {
+        launchedPid = pid;
+        onLaunchedPid?.(pid);
+      },
     },
   );
+  if (launchedPid === undefined)
+    throw failed(
+      "UNAVAILABLE",
+      "The tunnel supervisor did not report its process id",
+    );
   const expectedSshOrigin =
     config.transport === "ssh"
       ? `http://127.0.0.1:${config.localPort ?? 0}`
       : undefined;
-  const isNewState = (state: TunnelState): boolean =>
-    snapshot === undefined ||
-    state.pid !== snapshot.pid ||
-    state.updatedAt !== snapshot.updatedAt ||
-    state.origin !== snapshot.origin;
   const matchesConfig = (state: TunnelState): boolean =>
     state.transport === config.transport &&
     state.servePort === config.servePort &&
@@ -1133,7 +1209,12 @@ async function waitForTunnel(
   for (;;) {
     if (deps.signal.aborted) throw cancelled();
     const state = readTunnelState(deps.home);
-    if (state !== undefined && matchesConfig(state) && isNewState(state)) {
+    if (
+      state !== undefined &&
+      state.pid === launchedPid &&
+      matchesConfig(state) &&
+      liveVerifiedTunnel(state, deps)
+    ) {
       if (reportedPid !== state.pid) {
         reportedPid = state.pid;
         onLaunched?.(state);
@@ -1168,6 +1249,49 @@ function normalizePortFields(input: unknown): unknown {
   return fields;
 }
 
+function reusableSshTunnel(
+  config: TunnelConfig,
+  state: TunnelState,
+  deps: RemoteDeps,
+): boolean {
+  if (config.transport !== "ssh" || state.transport !== "ssh") return false;
+  const sshPort = config.sshPort ?? 22;
+  const portMatches =
+    state.sshPort === undefined ? sshPort === 22 : state.sshPort === sshPort;
+  return (
+    state.state === "ready" &&
+    state.servePort === config.servePort &&
+    state.localPort === config.localPort &&
+    state.destination === config.destination &&
+    portMatches &&
+    state.origin === `http://127.0.0.1:${config.localPort ?? 0}` &&
+    liveVerifiedTunnel(state, deps)
+  );
+}
+
+function restoreTunnelStateAfterFailure(
+  deps: RemoteDeps,
+  prior: TunnelState | undefined,
+  launchedPid: number | undefined,
+): void {
+  if (deps.home === undefined || deps.home === "") return;
+  if (prior !== undefined) {
+    try {
+      writeTunnelStateFile(deps.home, prior);
+    } catch {
+      return;
+    }
+    return;
+  }
+  const current = readTunnelState(deps.home);
+  if (
+    current !== undefined &&
+    launchedPid !== undefined &&
+    current.pid === launchedPid
+  )
+    removeTunnelStateFileIfCurrent(deps.home, current);
+}
+
 interface RemoteService {
   connect(input: unknown): Promise<RemoteConnectResult>;
   status(input: unknown): Promise<RemoteStatusResult>;
@@ -1177,6 +1301,7 @@ interface RemoteService {
 export function createRemote(deps: RemoteDeps): RemoteService {
   const now = deps.now ?? Date.now;
   const healthCheck = deps.healthCheck ?? defaultRemoteHealthCheck;
+  const openAuthority = deps.openAuthority ?? openAuthorityLock;
 
   async function connect(input: unknown): Promise<RemoteConnectResult> {
     const normalized = normalizePortFields(input);
@@ -1293,37 +1418,60 @@ export function createRemote(deps: RemoteDeps): RemoteService {
     const expiresAt = new Date(now() + 90 * DAY_MS).toISOString();
     let launchedState: TunnelState | undefined;
     let launchedPid: number | undefined;
-    let bound = false;
+    let priorTunnel: TunnelState | undefined;
+    let committed = false;
+    let launchAttempted = false;
+    const authority = await openAuthority(deps.root);
+    let exit: ReturnType<AuthorityLock["enter"]> | undefined;
     try {
+      exit = authority.enter(() => {
+        if (deps.signal.aborted) throw cancelled();
+        if (readProjectManifest(deps.root)?.id !== manifest.id)
+          throw failed(
+            "INPUT_CONFLICT",
+            "The project identity changed during remote connect.",
+          );
+      });
+      priorTunnel = readTunnelState(deps.home);
       let origin = resolved.origin;
       let supervisorPid: number | undefined;
       if (resolved.tunnel !== undefined) {
-        const snapshot = readTunnelState(deps.home);
-        const previous = await stopTunnel(deps);
-        const alive = deps.processAlive ?? defaultProcessAlive;
-        if (
-          previous.pid !== undefined &&
-          previous.stale !== true &&
-          alive(previous.pid)
-        )
-          throw failed(
-            "UNAVAILABLE",
-            "The previous tunnel supervisor could not be stopped",
-            "Stop the tunnel supervisor, then connect again.",
+        const reuse =
+          priorTunnel !== undefined &&
+          reusableSshTunnel(resolved.tunnel, priorTunnel, deps);
+        if (reuse && priorTunnel !== undefined) {
+          origin = validateStoredOrigin(
+            priorTunnel.origin ??
+              `http://127.0.0.1:${resolved.tunnel.localPort ?? 0}`,
           );
-        const ready = await waitForTunnel(
-          deps,
-          resolved.tunnel,
-          snapshot,
-          (state) => {
-            launchedState = state;
-          },
-          (pid) => {
-            launchedPid = pid;
-          },
-        );
-        origin = ready.origin;
-        supervisorPid = ready.pid;
+          supervisorPid = priorTunnel.pid;
+        } else {
+          if (
+            priorTunnel !== undefined &&
+            priorTunnel.transport === "ssh" &&
+            resolved.tunnel.transport === "ssh" &&
+            priorTunnel.localPort === resolved.tunnel.localPort &&
+            (deps.processAlive ?? defaultProcessAlive)(priorTunnel.pid)
+          )
+            throw failed(
+              "UNAVAILABLE",
+              "The previous tunnel supervisor already uses the requested local port",
+              "Choose a different --local-port, or run forge remote disconnect first.",
+            );
+          launchAttempted = true;
+          const ready = await waitForTunnel(
+            deps,
+            resolved.tunnel,
+            (state) => {
+              launchedState = state;
+            },
+            (pid) => {
+              launchedPid = pid;
+            },
+          );
+          origin = ready.origin;
+          supervisorPid = ready.pid;
+        }
       }
       if (origin === undefined)
         throw failed("UNAVAILABLE", "The remote target gave no origin");
@@ -1347,40 +1495,36 @@ export function createRemote(deps: RemoteDeps): RemoteService {
         readBinding(deps.root),
         store.associations(manifest.id),
       );
-      const authority = await openAuthorityLock(deps.root);
-      let saved: "created" | "unchanged";
-      try {
-        saved = await store.save(
-          {
-            ...target,
+      const saved = await store.save(
+        {
+          ...target,
+          identity: manifest.id,
+          localDevice: local,
+          id: tokenId,
+          token,
+          device: wireDeviceId(local),
+          expiresAt,
+        },
+        () =>
+          writeTunnelBinding(deps.root, {
+            schema: 1,
             identity: manifest.id,
-            localDevice: local,
-            id: tokenId,
-            token,
-            device: wireDeviceId(local),
-            expiresAt,
-          },
-          () =>
-            writeTunnelBinding(deps.root, {
-              schema: 1,
-              identity: manifest.id,
-              ...target,
-            }),
-          () =>
-            authority.enter(() => {
-              if (deps.signal.aborted) throw cancelled();
-              if (readProjectManifest(deps.root)?.id !== manifest.id)
-                throw failed(
-                  "INPUT_CONFLICT",
-                  "The project identity changed during remote connect.",
-                );
-              resolveTarget(target, manifest.id, readBinding(deps.root), []);
-            }),
-        );
-      } finally {
-        authority.close();
-      }
-      bound = true;
+            ...target,
+          }),
+        () =>
+          authority.enter(() => {
+            if (deps.signal.aborted) throw cancelled();
+            if (readProjectManifest(deps.root)?.id !== manifest.id)
+              throw failed(
+                "INPUT_CONFLICT",
+                "The project identity changed during remote connect.",
+              );
+            resolveTarget(target, manifest.id, readBinding(deps.root), []);
+          }),
+      );
+      committed = true;
+      if (priorTunnel !== undefined && supervisorPid !== priorTunnel.pid)
+        await stopTunnelInstance(deps, priorTunnel).catch(() => false);
       return {
         origin: target.origin,
         project: target.project,
@@ -1398,14 +1542,23 @@ export function createRemote(deps: RemoteDeps): RemoteService {
           : { tailscaleAddress: resolved.tailscaleAddress }),
       };
     } finally {
-      if (!bound && launchedState !== undefined)
-        await stopLaunchedSupervisor(
-          deps,
-          launchedState.pid,
-          launchedState,
-        ).catch(() => undefined);
-      else if (!bound && launchedPid !== undefined)
-        await stopLaunchedSupervisor(deps, launchedPid).catch(() => undefined);
+      if (!committed) {
+        let cleaned = true;
+        if (launchedState !== undefined)
+          cleaned = await stopLaunchedSupervisor(
+            deps,
+            launchedState.pid,
+            launchedState,
+          ).catch(() => false);
+        else if (launchedPid !== undefined)
+          cleaned = await stopLaunchedSupervisor(deps, launchedPid).catch(
+            () => false,
+          );
+        if (launchAttempted && cleaned)
+          restoreTunnelStateAfterFailure(deps, priorTunnel, launchedPid);
+      }
+      exit?.();
+      authority.close();
     }
   }
 
@@ -1486,12 +1639,8 @@ export function createRemote(deps: RemoteDeps): RemoteService {
         "INPUT_CONFLICT",
         ".forge/cloud.json belongs to a different project identity",
       );
-    if (snapshot === undefined && manifest === undefined) {
-      const { stopped: tunnelStopped } = await stopTunnel(deps);
-      return { status: "not-connected", tunnelStopped };
-    }
-    const identity = manifest?.id ?? snapshot!.binding.identity;
-    const authority = await openAuthorityLock(deps.root);
+    const identity = manifest?.id ?? snapshot?.binding.identity;
+    const authority = await openAuthority(deps.root);
     try {
       const exit = authority.enter(() => {
         if (deps.signal.aborted) throw cancelled();
@@ -1519,7 +1668,10 @@ export function createRemote(deps: RemoteDeps): RemoteService {
           checkBindingBytes(deps.root, snapshot.bytes);
         const store = credentialStore(openCloudFiles(deps.home, deps.security));
         if (snapshot === undefined) {
-          const tokenId = await store.removeByIdentity(identity);
+          const tokenId =
+            identity === undefined
+              ? undefined
+              : await store.removeByIdentity(identity);
           return {
             status: "not-connected",
             tunnelStopped,
