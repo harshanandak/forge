@@ -513,6 +513,28 @@ test("a refused command's LEASE_HELD has fixed text and keeps the holder, genera
   expect(calls).toHaveLength(1);
 }, 10_000);
 
+test("a refused command's AUTH_REVOKED tells the caller to mint a replacement credential and reconnect", async () => {
+  const failed = await commandFailure(refusedWith("AUTH_REVOKED", {}));
+  expect(failed.error).toEqual({
+    code: "AUTH_REVOKED",
+    message:
+      "The cloud credential was revoked. Mint a replacement device credential and reconnect this checkout.",
+    retry: "never",
+  });
+  expect(exit(failed)).toBe(1);
+}, 10_000);
+
+test("a refused command's AUTH_DEVICE_MISMATCH keeps the server code and names the session check", async () => {
+  const failed = await commandFailure(refusedWith("AUTH_DEVICE_MISMATCH", {}));
+  expect(failed.error).toEqual({
+    code: "AUTH_DEVICE_MISMATCH",
+    message:
+      "The cloud credential does not match the device or session. Check FORGE_DEVICE_ID and FORGE_SESSION against the minted credential, then reconnect.",
+    retry: "never",
+  });
+  expect(exit(failed)).toBe(1);
+}, 10_000);
+
 const lapsed = { ...OWNED, expiresAt: "2026-11-10T00:00:00.000Z" };
 const others: [string, LeaseRecord | undefined, "held", number][] = [
   ["LEASE_STALE", OWNED, "held", 3],
@@ -1235,6 +1257,28 @@ test("record fixture refuses a commit carrying a read query", async () => {
   expect(failed.error.code).toBe("UNAVAILABLE");
   expect(r.calls).toHaveLength(0);
 });
+
+test("a bare serve refusal maps STORAGE_LIMIT_EXCEEDED through a command", async () => {
+  const { client, bodies } = wired(
+    JSON.stringify({
+      ok: false,
+      error: {
+        code: "STORAGE_LIMIT_EXCEEDED",
+        message: "SERVER-WORDS",
+        retry: "never",
+      },
+    }),
+    503,
+  );
+  const failed = await failureOf(() => client.command(cmd, () => true));
+  expect(failed.error).toEqual({
+    code: "STORAGE_LIMIT_EXCEEDED",
+    message: "Project storage limit exceeded",
+    retry: "never",
+  });
+  expect(exit(failed)).toBe(1);
+  expect(bodies).toHaveLength(1);
+}, 10_000);
 
 for (const [code, retry, message] of [
   [

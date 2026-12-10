@@ -93,10 +93,11 @@ const refusalMessages = Object.freeze({
   UNAVAILABLE: "The Forge cloud is unavailable.",
   AUTH_REQUIRED: "The Forge cloud requires a device credential.",
   AUTH_INVALID: "The cloud credential is invalid.",
-  AUTH_REVOKED: "The cloud credential was revoked.",
+  AUTH_REVOKED:
+    "The cloud credential was revoked. Mint a replacement device credential and reconnect this checkout.",
   AUTH_EXPIRED: "The cloud credential has expired.",
   AUTH_DEVICE_MISMATCH:
-    "The cloud credential does not match the device or session.",
+    "The cloud credential does not match the device or session. Check FORGE_DEVICE_ID and FORGE_SESSION against the minted credential, then reconnect.",
   AUTH_FORBIDDEN: "The request is forbidden in the Forge cloud.",
 } satisfies Record<
   Exclude<CommandRefusalCode, "QUOTA_EXHAUSTED" | "STORAGE_LIMIT_EXCEEDED">,
