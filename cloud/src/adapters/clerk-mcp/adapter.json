@@ -1,0 +1,4 @@
+{
+  "package": "@clerk/backend",
+  "port": "cloud/src/clerk-mcp.ts#ClerkMcpPort"
+}

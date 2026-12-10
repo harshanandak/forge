@@ -8,7 +8,12 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-const SECRETS = ["DEVICE_LOGIN_HMAC_KEY", "ADMIN_TOKEN", "V3_SEAL_KEY"];
+const SECRETS = [
+  "DEVICE_LOGIN_HMAC_KEY",
+  "ADMIN_TOKEN",
+  "V3_SEAL_KEY",
+  "CLERK_SECRET_KEY",
+];
 const FAKE =
   /[<>]|example|replace|placeholder|public-client-id|worker\.workers\.dev|your-/i;
 const HEX32 = /^(?!(.)\1*$)[0-9a-f]{32}$/;
@@ -61,7 +66,7 @@ const problems = [];
 const bad = (message) => problems.push(message);
 let rules;
 try {
-  const [oauth, name, selector, schema, work] = await Promise.all([
+  const [oauth, name, selector, schema, work, clerkMcp] = await Promise.all([
     import("../src/adapters/workers-oauth/config.ts"),
     import("../src/project-name.ts"),
     import("../src/v3-selector.ts"),
@@ -69,12 +74,14 @@ try {
     import("../../src/blocks/work/schemas/config.json", {
       with: { type: "json" },
     }),
+    import("../src/clerk-mcp.ts"),
   ]);
   rules = {
     ...oauth,
     ...name,
     ...selector,
     ...schema,
+    ...clerkMcp,
     idPrefix: work.default.properties.idPrefix,
   };
 } catch {
@@ -146,6 +153,10 @@ if (config) {
   };
   unless("FORGE_CLOUD_PROJECT", (v) => rules.isProjectName(v));
   unless(
+    "CLERK_PUBLISHABLE_KEY",
+    (v) => v === undefined || rules.isClerkPublishableKey(v),
+  );
+  unless(
     "FORGE_CLOUD_ID_PREFIX",
     (v) => rules.validateWithSchema(rules.idPrefix, v).length === 0,
   );
@@ -191,12 +202,18 @@ if (config) {
       }
     };
     const names = ask("secret", "list", "--format", "json").map((s) => s?.name);
-    const required =
-      v3.names.length > 0
-        ? SECRETS
-        : SECRETS.filter((name) => name !== "V3_SEAL_KEY");
+    const required = SECRETS.filter(
+      (name) =>
+        name !== "CLERK_SECRET_KEY" &&
+        (v3.names.length > 0 || name !== "V3_SEAL_KEY"),
+    );
     for (const name of required)
       if (!names.includes(name)) bad(`secret ${name} is not set on the Worker`);
+    if (
+      names.includes("CLERK_SECRET_KEY") !==
+      (vars.CLERK_PUBLISHABLE_KEY !== undefined)
+    )
+      bad("CLERK_PUBLISHABLE_KEY and CLERK_SECRET_KEY must be set together");
     if (!ask("kv", "namespace", "list").some((n) => n?.id === kv.id))
       bad("OAUTH_KV id is not an existing namespace");
   }

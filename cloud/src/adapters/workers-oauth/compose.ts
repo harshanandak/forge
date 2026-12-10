@@ -62,6 +62,7 @@ import { appUnavailable } from "../../report-http.ts";
 import { reportRequest } from "../../report-app.ts";
 import { directoryClient } from "../../auth/directory.ts";
 import { siteResponse } from "../../web/site.ts";
+import { clerkMcpRoute, type ClerkMcpPort } from "../../clerk-mcp.ts";
 export { GrantState } from "./grant-state.ts";
 export { CodeRedemption } from "./redemption.ts";
 export { RegistrationLimiter } from "./registration.ts";
@@ -105,6 +106,9 @@ export interface WorkerDependencies {
   clock?: ClockPort;
   policy?: AuthorizationPort;
   forward?: ProjectForward;
+  clerkMcp?: (
+    env: Readonly<Record<string, unknown>>,
+  ) => ClerkMcpPort | undefined;
 }
 
 export function composeOAuth(
@@ -261,6 +265,12 @@ export function createConfiguredWorker(
         Readonly<Record<string, unknown>>,
     ) {
       const url = new URL(request.url);
+      const mcp = await clerkMcpRoute(
+        request,
+        env,
+        dependencies.clerkMcp?.(env),
+      );
+      if (mcp) return mcp;
       const app = await report(request, env, () => {
         const cfg = readOAuthConfig(env, url.origin);
         const ns = env.CODE_REDEMPTION as RedemptionNamespace | undefined;
@@ -368,10 +378,12 @@ export function createConfiguredWorker(
               new Request(request, { headers }),
             );
           };
-          return createWorker(auth, dependencies.forward ?? forward).fetch(
-            request,
-            env,
-          );
+          return createWorker(
+            auth,
+            dependencies.forward ?? forward,
+            false,
+            dependencies.clerkMcp,
+          ).fetch(request, env);
         }
         if (path === "/authorize" && request.method === "GET") {
           const refusal = await guardAuthorizationStart(
@@ -457,14 +469,21 @@ export function createConfiguredWorker(
   };
 }
 
-const pilotWorker = createWorker(undefined, undefined, true);
-export default {
-  async fetch(
-    request: Request,
-    env: Parameters<typeof pilotWorker.fetch>[1],
-  ): Promise<Response> {
-    const web = await webPages(request, env);
-    if (web) return web;
-    return pilotWorker.fetch(request, env);
-  },
-};
+export function createDefaultWorker(
+  clerkMcp?: (
+    env: Readonly<Record<string, unknown>>,
+  ) => ClerkMcpPort | undefined,
+) {
+  const pilotWorker = createWorker(undefined, undefined, true, clerkMcp);
+  return {
+    async fetch(
+      request: Request,
+      env: Parameters<typeof pilotWorker.fetch>[1],
+    ): Promise<Response> {
+      const web = await webPages(request, env);
+      if (web) return web;
+      return pilotWorker.fetch(request, env);
+    },
+  };
+}
+export default createDefaultWorker();

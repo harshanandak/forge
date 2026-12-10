@@ -4,7 +4,7 @@
   // run scripts/preflight.mjs, and pass --config wrangler.local.jsonc to every wrangler command.
   "name": "<worker-name>",
   "account_id": "<account-id>",
-  "main": "src/adapters/workers-oauth/compose.ts",
+  "main": "entry.ts",
   "compatibility_date": "2026-10-01",
   "compatibility_flags": ["nodejs_compat"],
   "workers_dev": true,
@@ -22,6 +22,8 @@
     "OAUTH_TIMEOUT_MS": "5000",
     "FORGE_OWNER_SUBJECT": "<owner-subject>",
     "FORGE_CLOUD_PROJECT": "<project-name>",
+    // Optional Clerk MCP: set CLERK_PUBLISHABLE_KEY (pk_test_ or pk_live_) together with the CLERK_SECRET_KEY secret, or neither.
+    // "CLERK_PUBLISHABLE_KEY": "<clerk-publishable-key>",
     // Exact namespace IDs only. Missing/malformed config refuses state access; [] admits none.
     "FORGE_STATE_NAMESPACES": ["forge/memory"],
     // Issue reads (command issue.show) need FORGE_CLOUD_ID_PREFIX, the issue id prefix as in <prefix>-<n>:
@@ -36,7 +38,7 @@
     "GITHUB_MERGE_POLICY": "{\"project\":\"<project-name>\",\"repositoryId\":<admitted-repository-id>,\"baseBranch\":\"<base-branch>\",\"version\":\"<policy-version>\",\"producer\":{\"repositoryId\":<admitted-repository-id>,\"appId\":<producer-app-id>,\"workflowId\":<workflow-id>,\"workflowPath\":\".github/workflows/<workflow-file>.yml\",\"workflowDigest\":\"<workflow-sha256>\"},\"requiredChecks\":[\"<required-check-name>\"]}",
     // Optional FORGE_OAUTH_REDIRECTS: comma-separated https redirect URLs that may register besides loopback.
   },
-  // Secrets, set with `wrangler secret put` and never written here: DEVICE_LOGIN_HMAC_KEY, ADMIN_TOKEN, GITHUB_APP_PRIVATE_KEY (PKCS#8 PEM).
+  // Secrets, set with `wrangler secret put` and never written here: DEVICE_LOGIN_HMAC_KEY, ADMIN_TOKEN, GITHUB_APP_PRIVATE_KEY (PKCS#8 PEM), and CLERK_SECRET_KEY only together with CLERK_PUBLISHABLE_KEY.
   // Optional: omit r2_buckets to keep SQL staging. To enable R2-backed v3 backups, run `wrangler r2 bucket create <name>` and set bucket_name; preflight accepts the config with or without this binding and any valid bucket name.
   "r2_buckets": [
     { "binding": "FORGE_V3_PORTABLE_R2", "bucket_name": "forge-v3-portable" },
