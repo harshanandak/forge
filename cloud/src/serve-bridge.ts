@@ -130,7 +130,6 @@ const numericRow = (row: Record<string, SqlValue>): Record<string, SqlValue> =>
 function savepointTransactions(db: SqlDatabase): SqlDatabase {
   let depth = 0;
   let counter = 0;
-  const boundPrepare = db.prepare;
   const wrapped: SqlDatabase = {
     exec: (sql) => db.exec(sql),
     run: (sql, params) => db.run(sql, params),
@@ -139,11 +138,13 @@ function savepointTransactions(db: SqlDatabase): SqlDatabase {
       return row === undefined ? undefined : numericRow(row);
     },
     all: (sql, params) => db.all(sql, params).map((row) => numericRow(row)),
-    ...(boundPrepare === undefined
+    ...(db.prepare === undefined
       ? {}
       : {
           prepare: (sql: string, params: readonly SqlValue[] = []) => {
-            const prepared = boundPrepare.call(db, sql, params);
+            const prepared = db.prepare?.(sql, params);
+            if (prepared === undefined)
+              throw new Error("Prepared statements are unavailable");
             return {
               columnCount: prepared.columnCount,
               all: () => prepared.all().map((row) => numericRow(row)),
@@ -283,14 +284,19 @@ function stateFor(db: SqlDatabase): HostState {
       if (row === undefined) return Promise.resolve(undefined);
       return Promise.resolve(JSON.parse(String(row.value)) as unknown);
     },
-    async put(key, value) {
-      if (value === undefined)
-        wrapped.run(`DELETE FROM ${KV_TABLE} WHERE key=?`, [key]);
-      else
-        wrapped.run(
-          `INSERT OR REPLACE INTO ${KV_TABLE} (key, value) VALUES (?, ?)`,
-          [key, jsonText(value)],
-        );
+    put(key, value) {
+      try {
+        if (value === undefined)
+          wrapped.run(`DELETE FROM ${KV_TABLE} WHERE key=?`, [key]);
+        else
+          wrapped.run(
+            `INSERT OR REPLACE INTO ${KV_TABLE} (key, value) VALUES (?, ?)`,
+            [key, jsonText(value)],
+          );
+      } catch (error) {
+        return Promise.reject(error);
+      }
+      return Promise.resolve();
     },
     delete(key) {
       const result = wrapped.run(`DELETE FROM ${KV_TABLE} WHERE key=?`, [key]);

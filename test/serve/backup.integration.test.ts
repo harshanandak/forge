@@ -91,6 +91,12 @@ const codeOf = async (run: () => Promise<unknown>): Promise<string> => {
   throw new Error("expected a refusal");
 };
 
+const syncCodeOf = (run: () => unknown): Promise<string> =>
+  codeOf(() => {
+    run();
+    return Promise.resolve();
+  });
+
 const resultOf = (envelope: ResultEnvelope): Record<string, unknown> =>
   envelope.result as Record<string, unknown>;
 
@@ -288,20 +294,20 @@ test("data lock refuses a foreign same-pid token and a symlinked alias of a held
     const lockPath = join(dataDir, "serve.lock");
     const foreign = `${process.pid}:${"0".repeat(16)}\n`;
     writeFileSync(lockPath, foreign);
-    expect(await codeOf(async () => acquireServeDataLock(dataDir))).toBe(
+    expect(await syncCodeOf(() => acquireServeDataLock(dataDir))).toBe(
       "INPUT_CONFLICT",
     );
     expect(readFileSync(lockPath, "utf8")).toBe(foreign);
     rmSync(lockPath, { force: true });
     const held = acquireServeDataLock(dataDir);
     try {
-      expect(await codeOf(async () => acquireServeDataLock(dataDir))).toBe(
+      expect(await syncCodeOf(() => acquireServeDataLock(dataDir))).toBe(
         "INPUT_CONFLICT",
       );
       if (process.platform !== "win32") {
         const alias = join(root, "alias");
         symlinkSync(dataDir, alias, "dir");
-        expect(await codeOf(async () => acquireServeDataLock(alias))).toBe(
+        expect(await syncCodeOf(() => acquireServeDataLock(alias))).toBe(
           "INPUT_CONFLICT",
         );
       }
@@ -328,7 +334,7 @@ test("data lock refuses stale takeover when a contender installs a live lock aft
       if (contender.pid === undefined) throw new Error("contender has no pid");
       const live = `${contender.pid}:${"b".repeat(16)}\n`;
       expect(
-        await codeOf(async () =>
+        await syncCodeOf(() =>
           acquireServeDataLock(dataDir, {
             beforeStaleTakeover: (path) => {
               writeFileSync(path, live);

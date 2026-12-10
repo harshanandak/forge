@@ -1130,12 +1130,12 @@ test("serve storage exec writes without toArray, kv survives restart and rolls b
   }
 }, 30_000);
 
-test("serve storage exec collects rows by column count for semicolon strings, leading comments and returning", async () => {
+test("serve storage exec collects rows by column count for semicolon strings, leading comments and returning", () => {
   const root = mkdtempSync(join(tmpdir(), "forge-serve-storage-rows-"));
   const path = join(root, "proj.sqlite");
   try {
-    const { db, close } = fileDatabase(path);
-    const storage = serveStorageFor(db);
+    const opened = fileDatabase(path);
+    const storage = serveStorageFor(opened.db);
     storage.sql.exec("CREATE TABLE probe (v TEXT)");
     storage.sql.exec("INSERT INTO probe VALUES (?)", "a; b");
     storage.sql.exec("INSERT INTO probe VALUES (?)", "plain");
@@ -1166,7 +1166,7 @@ test("serve storage exec collects rows by column count for semicolon strings, le
     expect(storage.sql.exec("SELECT v FROM probe WHERE 0").toArray()).toEqual(
       [],
     );
-    close();
+    opened.close();
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -1176,8 +1176,8 @@ test("serve storage put rejects non-JSON values without a synchronous throw and 
   const root = mkdtempSync(join(tmpdir(), "forge-serve-storage-json-"));
   const path = join(root, "proj.sqlite");
   try {
-    const { db, close } = fileDatabase(path);
-    const storage = serveStorageFor(db);
+    const opened = fileDatabase(path);
+    const storage = serveStorageFor(opened.db);
     await storage.put("kept", { attempts: 2 });
     const circular: Record<string, unknown> = {};
     circular.self = circular;
@@ -1220,7 +1220,7 @@ test("serve storage put rejects non-JSON values without a synchronous throw and 
     });
     await storage.put("json", undefined);
     expect(await storage.get("json")).toBeUndefined();
-    close();
+    opened.close();
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
