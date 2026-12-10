@@ -97,6 +97,34 @@ function fakeProcess(
   return { port, runs, resolves };
 }
 
+const TAILSCALE_STATUS = JSON.stringify({
+  Self: {
+    DNSName: "client.tailnet.ts.net.",
+    HostName: "client",
+    TailscaleIPs: ["100.64.1.1"],
+  },
+  Peer: {
+    peer1: {
+      DNSName: "servebox.tailnet.ts.net.",
+      HostName: "ServeBox-Host",
+      TailscaleIPs: ["fd7a:115c:a1e0::2", "100.64.1.2"],
+    },
+  },
+});
+
+function tailscaleService(status: string, resolvable: boolean) {
+  const resolvedNames: string[] = [];
+  const deps = {
+    readTailscaleStatus: () => Promise.resolve(status),
+    hostnameResolvable: (hostname: string) => {
+      resolvedNames.push(hostname);
+      return Promise.resolve(resolvable);
+    },
+  };
+  const made = rig(deps);
+  return { resolvedNames, rig: made.rig, service: made.service };
+}
+
 interface FakeHandoff {
   readonly calls: {
     readonly argv: readonly string[];
@@ -601,15 +629,12 @@ test("a cloudflared connect records the quick-tunnel URL the supervisor reports"
   }
 }, 10_000);
 
-test("a tailscale connect resolves the tailnet DNS name through the fake tailscale CLI", async () => {
-  const tailscale = JSON.stringify({
-    Self: { DNSName: "client.tailnet.ts.net.", HostName: "client" },
-    Peer: {
-      peer1: { DNSName: "servebox.tailnet.ts.net.", HostName: "servebox" },
-    },
-  });
-  const proc = fakeProcess({ tailscale });
-  const { rig: r, service } = rig({ process: proc.port });
+test("a tailscale connect reports the DNS address when the tailnet name resolves", async () => {
+  const {
+    resolvedNames,
+    rig: r,
+    service,
+  } = tailscaleService(TAILSCALE_STATUS, true);
   try {
     const connected = await service.remoteConnect({
       url: "tailscale://servebox",
@@ -619,10 +644,173 @@ test("a tailscale connect resolves the tailnet DNS name through the fake tailsca
     expect(connected).toMatchObject({
       origin: "http://servebox.tailnet.ts.net:8787",
       transport: "tailscale",
+      tailscaleAddress: "servebox.tailnet.ts.net",
     });
     expect(connected.guidance).toContain("first-boot");
+    expect(resolvedNames).toEqual(["servebox.tailnet.ts.net"]);
+    expectNoToken(JSON.stringify(connected));
+  } finally {
+    r.sb.close();
+  }
+}, 10_000);
+
+test("the default tailscale status reader runs tailscale status --json", async () => {
+  const proc = fakeProcess({ tailscale: TAILSCALE_STATUS });
+  const deps = {
+    process: proc.port,
+    hostnameResolvable: () => Promise.resolve(true),
+  };
+  const { rig: r, service } = rig(deps);
+  try {
+    await service.remoteConnect({
+      url: "tailscale://servebox",
+      project: PROJECT,
+      tokenFile: "device-token.txt",
+    });
     expect(proc.runs[0]?.args).toEqual(["status", "--json"]);
-    expectNoToken(JSON.stringify(connected) + JSON.stringify(proc.runs));
+  } finally {
+    r.sb.close();
+  }
+}, 10_000);
+
+test("a tailscale connect falls back to the peer IPv4 address when its DNS name does not resolve", async () => {
+  const {
+    resolvedNames,
+    rig: r,
+    service,
+  } = tailscaleService(TAILSCALE_STATUS, false);
+  try {
+    const connected = await service.remoteConnect({
+      url: "tailscale://servebox",
+      project: PROJECT,
+      tokenFile: "device-token.txt",
+    });
+    expect(connected).toMatchObject({
+      origin: "http://100.64.1.2:8787",
+      transport: "tailscale",
+      tailscaleAddress: "100.64.1.2",
+    });
+    expect(resolvedNames).toEqual(["servebox.tailnet.ts.net"]);
+    expect(r.healthCalls).toEqual(["http://100.64.1.2:8787"]);
+    expectNoToken(JSON.stringify(connected));
+  } finally {
+    r.sb.close();
+  }
+}, 10_000);
+
+test("a tailscale connect falls back to IPv6 only when the peer has no IPv4 address", async () => {
+  const status = JSON.stringify({
+    Self: { DNSName: "client.tailnet.ts.net.", HostName: "client" },
+    Peer: {
+      peer1: {
+        DNSName: "servebox.tailnet.ts.net.",
+        HostName: "servebox",
+        TailscaleIPs: ["fd7a:115c:a1e0::2"],
+      },
+    },
+  });
+  const { rig: r, service } = tailscaleService(status, false);
+  try {
+    const connected = await service.remoteConnect({
+      url: "tailscale://servebox",
+      project: PROJECT,
+      tokenFile: "device-token.txt",
+    });
+    expect(connected).toMatchObject({
+      origin: "http://[fd7a:115c:a1e0::2]:8787",
+      tailscaleAddress: "fd7a:115c:a1e0::2",
+    });
+  } finally {
+    r.sb.close();
+  }
+}, 10_000);
+
+test("tailscale machine matching accepts the host name, first DNS label and full MagicDNS name case-insensitively", async () => {
+  const { rig: r } = rig();
+  const resolvedNames: string[] = [];
+  const deps = {
+    root: r.sb.root,
+    home: r.sb.home,
+    deviceRoot: r.sb.deviceRoot,
+    env: {},
+    signal: new AbortController().signal,
+    readTailscaleStatus: () => Promise.resolve(TAILSCALE_STATUS),
+    hostnameResolvable: (hostname: string) => {
+      resolvedNames.push(hostname);
+      return Promise.resolve(true);
+    },
+  };
+  try {
+    for (const url of [
+      "tailscale://servebox",
+      "tailscale://SERVEBOX-host",
+      "tailscale://servebox.tailnet.ts.net",
+    ]) {
+      await expect(resolveRemote(url, {}, deps)).resolves.toMatchObject({
+        origin: "http://servebox.tailnet.ts.net:8787",
+        tailscaleAddress: "servebox.tailnet.ts.net",
+      });
+    }
+    expect(resolvedNames).toEqual([
+      "servebox.tailnet.ts.net",
+      "servebox.tailnet.ts.net",
+      "servebox.tailnet.ts.net",
+    ]);
+  } finally {
+    r.sb.close();
+  }
+}, 10_000);
+
+test("a tailscale connect without a matching peer names the status lookup that was tried", async () => {
+  const status = JSON.stringify({
+    Self: { DNSName: "client.tailnet.ts.net.", HostName: "client" },
+    Peer: {},
+  });
+  const { rig: r, service } = tailscaleService(status, false);
+  try {
+    const failed = await failure(() =>
+      service.remoteConnect({
+        url: "tailscale://missingbox",
+        project: PROJECT,
+        tokenStdin: true,
+      }),
+    );
+    expect(failed.error.code).toBe("INPUT_INVALID");
+    expect(failed.error.message).toContain("tailscale status --json");
+    expect(failed.error.message).toContain("missingbox");
+    expect(failed.error.message).not.toContain("health check");
+    expect(r.healthCalls).toEqual([]);
+    expect(existsSync(r.sb.credentials)).toBe(false);
+  } finally {
+    r.sb.close();
+  }
+}, 10_000);
+
+test("a tailscale connect with an unresolvable name and no peer IP names both facts", async () => {
+  const status = JSON.stringify({
+    Self: { DNSName: "client.tailnet.ts.net.", HostName: "client" },
+    Peer: {
+      peer1: {
+        DNSName: "servebox.tailnet.ts.net.",
+        HostName: "servebox",
+        TailscaleIPs: [],
+      },
+    },
+  });
+  const { rig: r, service } = tailscaleService(status, false);
+  try {
+    const failed = await failure(() =>
+      service.remoteConnect({
+        url: "tailscale://servebox",
+        project: PROJECT,
+        tokenStdin: true,
+      }),
+    );
+    expect(failed.error.code).toBe("UNAVAILABLE");
+    expect(failed.error.message).toContain("servebox.tailnet.ts.net");
+    expect(failed.error.message).toContain("TailscaleIPs");
+    expect(failed.error.message).not.toContain("health check");
+    expect(r.healthCalls).toEqual([]);
   } finally {
     r.sb.close();
   }
@@ -640,6 +828,9 @@ test("a tailscale connect without the tailscale CLI is unavailable and stores no
       }),
     );
     expect(failed.error.code).toBe("UNAVAILABLE");
+    expect(failed.error.message).toContain("tailscale status --json");
+    expect(failed.error.message).not.toContain("health check");
+    expect(r.healthCalls).toEqual([]);
     expect(existsSync(r.sb.credentials)).toBe(false);
   } finally {
     r.sb.close();

@@ -170,10 +170,13 @@ Transports:
   `forge serve` from its first-boot network configuration (for example a
   systemd unit or cloud-init that sets `--bind` to the tailnet address):
   no network bind is baked into Forge images. `tailscale://<machine>`
-  resolves the machine's DNS name through `tailscale status --json`.
-  Custom Headscale DNS suffixes that are neither `.ts.net` nor private
-  names need an HTTPS front for serve, because a public-looking plain
-  HTTP origin cannot be stored in the project binding.
+  resolves the machine's DNS name through `tailscale status --json`; when
+  the host resolver cannot resolve that name, connect falls back to the
+  peer's Tailscale IPv4 address from the same status output (IPv6 only when
+  no IPv4 is present) and reports the chosen name or IP as
+  `tailscaleAddress`. Custom Headscale DNS suffixes that are neither
+  `.ts.net` nor private names need an HTTPS front for serve, because a
+  public-looking plain HTTP origin cannot be stored in the project binding.
 - **Cloudflare Tunnel.** With `forge serve` running on the client machine
   itself, `cloudflared://<serve-port>` runs and supervises
   `cloudflared tunnel --url http://127.0.0.1:<serve-port>` (a quick

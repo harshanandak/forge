@@ -1,4 +1,5 @@
-import { createServer } from "node:net";
+import { lookup } from "node:dns/promises";
+import { createServer, isIP } from "node:net";
 import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { nodeDeviceIdentity } from "../adapters/fs/device-identity.ts";
@@ -130,6 +131,8 @@ export interface RemoteDeps {
     origin: string,
     signal: AbortSignal,
   ) => Promise<boolean>;
+  readonly readTailscaleStatus?: () => Promise<string>;
+  readonly hostnameResolvable?: (hostname: string) => Promise<boolean>;
   readonly pickPort?: () => Promise<number>;
   readonly killProcess?: (pid: number) => void;
   readonly processAlive?: (pid: number) => boolean;
@@ -142,6 +145,7 @@ export interface ResolvedRemote {
   readonly origin?: string;
   readonly tunnel?: TunnelConfig;
   readonly guidance?: string;
+  readonly tailscaleAddress?: string;
 }
 
 const failed = (code: string, message: string, repair?: string): ForgeFailure =>
@@ -695,14 +699,15 @@ export async function resolveRemote(
     const servePort = portOf(
       options.servePort ?? (url.port === "" ? undefined : Number(url.port)),
     );
-    const dns = await resolveTailscaleName(requested, deps);
+    const resolution = await resolveTailscaleAddress(requested, deps);
     return {
       transport: "tailscale",
       origin: validateRemoteOrigin(
-        `http://${dns}:${servePort}`,
+        `http://${originHost(resolution.address)}:${servePort}`,
         options.insecure ?? false,
       ),
       guidance: TAILSCALE_BIND_GUIDANCE,
+      tailscaleAddress: resolution.address,
     };
   }
   throw invalidInput(
@@ -710,14 +715,62 @@ export async function resolveRemote(
   );
 }
 
-async function resolveTailscaleName(
-  requested: string,
-  deps: RemoteDeps,
-): Promise<string> {
+interface TailscaleMachine {
+  readonly dns: string;
+  readonly host: string;
+  readonly ips: readonly string[];
+}
+
+function recordOf(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+function tailscaleMachine(value: unknown): TailscaleMachine | undefined {
+  const record = recordOf(value);
+  if (record === undefined) return undefined;
+  const dns = record.DNSName;
+  const host = record.HostName;
+  const ips = record.TailscaleIPs;
+  return {
+    dns: typeof dns === "string" ? dns.replace(/\.$/, "") : "",
+    host: typeof host === "string" ? host : "",
+    ips: Array.isArray(ips)
+      ? ips.filter(
+          (ip): ip is string => typeof ip === "string" && isIP(ip) !== 0,
+        )
+      : [],
+  };
+}
+
+function tailscaleMachineMatches(
+  machine: TailscaleMachine,
+  wanted: string,
+): boolean {
+  const dns = machine.dns.toLowerCase();
+  const firstLabel = dns.split(".")[0] ?? "";
+  return (
+    dns === wanted ||
+    machine.host.toLowerCase() === wanted ||
+    (firstLabel !== "" && firstLabel === wanted)
+  );
+}
+
+async function defaultHostnameResolvable(hostname: string): Promise<boolean> {
+  try {
+    await lookup(hostname);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function readTailscaleStatus(deps: RemoteDeps): Promise<string> {
   if (deps.process === undefined)
     throw failed(
       "UNAVAILABLE",
-      "Tailscale resolution needs the process service",
+      "tailscale status --json was tried, but the process service is unavailable",
     );
   const env = Object.fromEntries(
     Object.entries(deps.env).filter(
@@ -728,8 +781,8 @@ async function resolveTailscaleName(
   if (resolved.kind !== "resolved")
     throw failed(
       "UNAVAILABLE",
-      "The tailscale command is unavailable on this machine",
-      "Install Tailscale or Headscale client tools, or connect with the machine's full ts.net URL directly.",
+      "tailscale status --json was tried, but the tailscale command is unavailable on this machine",
+      "Install Tailscale or Headscale client tools, or connect with the machine's Tailscale IP directly.",
     );
   const result = await deps.process.run(resolved, ["status", "--json"], {
     cwd: deps.root,
@@ -741,53 +794,79 @@ async function resolveTailscaleName(
   if (result.exitCode !== 0)
     throw failed(
       "UNAVAILABLE",
-      "tailscale status did not answer",
+      `tailscale status --json was tried, but the tailscale command exited ${result.exitCode ?? "without an exit code"}`,
       "Check tailscale is running and signed in on this machine.",
     );
+  return result.stdout;
+}
+
+function originHost(address: string): string {
+  return isIP(address) === 6 ? `[${address}]` : address;
+}
+
+async function resolveTailscaleAddress(
+  requested: string,
+  deps: RemoteDeps,
+): Promise<{ address: string }> {
+  const status = await (
+    deps.readTailscaleStatus ?? (() => readTailscaleStatus(deps))
+  )();
   let value: unknown;
   try {
-    value = JSON.parse(result.stdout);
+    value = JSON.parse(status);
   } catch {
-    throw failed("UNAVAILABLE", "tailscale status gave no usable answer");
-  }
-  const record = (v: unknown): Record<string, unknown> | undefined =>
-    typeof v === "object" && v !== null && !Array.isArray(v)
-      ? (v as Record<string, unknown>)
-      : undefined;
-  const root = record(value);
-  const machines: { dns: string; host: string }[] = [];
-  const add = (v: unknown): void => {
-    const r = record(v);
-    const dns = r?.DNSName;
-    if (typeof dns !== "string" || dns === "") return;
-    const host = r?.HostName;
-    machines.push({
-      dns: dns.replace(/\.$/, ""),
-      host: typeof host === "string" ? host : "",
-    });
-  };
-  add(root?.Self);
-  const peer = record(root?.Peer);
-  if (peer !== undefined) for (const v of Object.values(peer)) add(v);
-  if (requested === "") {
-    const self = record(root?.Self)?.DNSName;
-    if (typeof self === "string" && self !== "") return self.replace(/\.$/, "");
     throw failed(
       "UNAVAILABLE",
-      "tailscale status named no local machine",
-      "Name the serve machine, for example tailscale://servebox.",
+      "tailscale status --json was tried, but it gave no usable JSON answer",
     );
   }
-  const wanted = requested.toLowerCase();
-  const match = machines.find(
-    (m) =>
-      m.dns.toLowerCase() === wanted ||
-      m.dns.toLowerCase().startsWith(`${wanted}.`) ||
-      m.host.toLowerCase() === wanted,
-  );
-  if (match !== undefined) return match.dns;
-  throw invalidInput(
-    "tailscale url names a machine that tailscale status does not know",
+  const root = recordOf(value);
+  const self = tailscaleMachine(root?.Self);
+  const machines: TailscaleMachine[] = [];
+  if (self !== undefined) machines.push(self);
+  const peers = recordOf(root?.Peer);
+  if (peers !== undefined)
+    for (const peer of Object.values(peers)) {
+      const machine = tailscaleMachine(peer);
+      if (machine !== undefined) machines.push(machine);
+    }
+  let match: TailscaleMachine | undefined;
+  if (requested === "") {
+    match = self;
+    if (match === undefined)
+      throw failed(
+        "UNAVAILABLE",
+        "tailscale status --json was tried, but it named no local machine",
+        "Name the serve machine, for example tailscale://servebox.",
+      );
+  } else {
+    const wanted = requested.toLowerCase();
+    match = machines.find((machine) =>
+      tailscaleMachineMatches(machine, wanted),
+    );
+    if (match === undefined)
+      throw invalidInput(
+        `tailscale status --json was tried for "${requested}", but no peer matched HostName, the first DNSName label, or the full MagicDNS name`,
+      );
+  }
+  const hostnameResolvable =
+    deps.hostnameResolvable ?? defaultHostnameResolvable;
+  const dnsResolves =
+    match.dns !== "" &&
+    (await hostnameResolvable(match.dns).catch(() => false));
+  if (dnsResolves) return { address: match.dns };
+  const ip =
+    match.ips.find((candidate) => isIP(candidate) === 4) ??
+    match.ips.find((candidate) => isIP(candidate) === 6);
+  if (ip !== undefined) return { address: ip };
+  const dnsFact =
+    match.dns === ""
+      ? "the peer has no DNSName"
+      : `"${match.dns}" did not resolve`;
+  throw failed(
+    "UNAVAILABLE",
+    `tailscale status --json matched the requested machine, but ${dnsFact} and TailscaleIPs held no usable IPv4 or IPv6 address`,
+    "Check the peer is online in tailscale status, or connect with a direct URL.",
   );
 }
 
@@ -1279,6 +1358,9 @@ export function createRemote(deps: RemoteDeps): RemoteService {
         ...(resolved.guidance === undefined
           ? {}
           : { guidance: resolved.guidance }),
+        ...(resolved.tailscaleAddress === undefined
+          ? {}
+          : { tailscaleAddress: resolved.tailscaleAddress }),
       };
     } finally {
       if (!bound && launchedState !== undefined)

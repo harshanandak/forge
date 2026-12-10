@@ -78,6 +78,8 @@ export interface CloudLoginDeps {
     origin: string,
     signal: AbortSignal,
   ) => Promise<boolean>;
+  readonly readTailscaleStatus?: () => Promise<string>;
+  readonly hostnameResolvable?: (hostname: string) => Promise<boolean>;
   readonly pickPort?: () => Promise<number>;
   readonly killProcess?: (pid: number) => void;
   readonly processAlive?: (pid: number) => boolean;
