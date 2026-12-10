@@ -160,6 +160,28 @@ test("register refuses an uppercase project id", async () => {
   });
 }, 30_000);
 
+test("register refuses the reserved serve-meta and serve.lock project names", async () => {
+  await withTempDir(async (root) => {
+    const dataDir = join(root, "data");
+    await invoke("serve.init", { dataDir });
+    expect(
+      await codeOf(() =>
+        invoke("serve.register", { dataDir, project: "serve-meta" }),
+      ),
+    ).toBe("INPUT_INVALID");
+    expect(
+      await codeOf(() =>
+        invoke("serve.register", { dataDir, project: "serve.lock" }),
+      ),
+    ).toBe("INPUT_INVALID");
+    const registered = await invoke("serve.register", {
+      dataDir,
+      project: "proj",
+    });
+    expect(resultOf(registered).project).toBe("proj");
+  });
+}, 30_000);
+
 test("device-mint and device-revoke refuse an unregistered project", async () => {
   await withTempDir(async (root) => {
     const dataDir = join(root, "data");

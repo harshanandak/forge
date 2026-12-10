@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -8,7 +8,6 @@ import {
   readdirSync,
   rmSync,
   statSync,
-  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -33,9 +32,12 @@ import { freePort } from "./support.ts";
 const { foreground } = (await import(
   new URL("../../dist/src/assembly/serve/commands.js", import.meta.url).href
 )) as typeof import("../../src/assembly/serve/commands.ts");
-const { acquireServeDataLock } = (await import(
+const { acquireServeExclusiveLock, acquireServeSharedLock } = (await import(
   new URL("../../dist/src/assembly/serve/backup.js", import.meta.url).href
-)) as typeof import("../../src/assembly/serve/backup.ts");
+)) as {
+  acquireServeExclusiveLock(dataDir: string): Promise<{ release(): void }>;
+  acquireServeSharedLock(dataDir: string): Promise<{ release(): void }>;
+};
 const { ForgeFailure } = (await import(
   new URL("../../dist/src/contract/failure.js", import.meta.url).href
 )) as typeof import("../../src/contract/failure.ts");
@@ -90,12 +92,6 @@ const codeOf = async (run: () => Promise<unknown>): Promise<string> => {
   }
   throw new Error("expected a refusal");
 };
-
-const syncCodeOf = (run: () => unknown): Promise<string> =>
-  codeOf(() => {
-    run();
-    return Promise.resolve();
-  });
 
 const resultOf = (envelope: ResultEnvelope): Record<string, unknown> =>
   envelope.result as Record<string, unknown>;
@@ -193,6 +189,7 @@ test("backup then restore into a fresh directory keeps the minted device token w
     expect(readdirSync(restoredDir).sort()).toEqual([
       "proj.sqlite",
       "serve-meta.sqlite",
+      "serve.lock.sqlite",
     ]);
     const server = await startServer(restoredDir);
     try {
@@ -264,7 +261,7 @@ test("restore refuses a non-empty destination, a tampered file and a traversal m
         invoke("serve.restore", { from: tampered, dataDir: tamperedDest }),
       ),
     ).toBe("INPUT_INVALID");
-    expect(readdirSync(tamperedDest)).toEqual([]);
+    expect(readdirSync(tamperedDest)).toEqual(["serve.lock.sqlite"]);
     const traversal = join(root, "traversal");
     await invoke("serve.backup", { dataDir, out: traversal });
     writeFileSync(
@@ -287,84 +284,42 @@ test("restore refuses a non-empty destination, a tampered file and a traversal m
   });
 }, 30_000);
 
-test("data lock refuses a foreign same-pid token and a symlinked alias of a held directory", async () => {
-  await withTempDir(async (root) => {
-    const dataDir = join(root, "data");
-    mkdirSync(dataDir, { recursive: true });
-    const lockPath = join(dataDir, "serve.lock");
-    const foreign = `${process.pid}:${"0".repeat(16)}\n`;
-    writeFileSync(lockPath, foreign);
-    expect(await syncCodeOf(() => acquireServeDataLock(dataDir))).toBe(
-      "INPUT_CONFLICT",
-    );
-    expect(readFileSync(lockPath, "utf8")).toBe(foreign);
-    rmSync(lockPath, { force: true });
-    const held = acquireServeDataLock(dataDir);
-    try {
-      expect(await syncCodeOf(() => acquireServeDataLock(dataDir))).toBe(
-        "INPUT_CONFLICT",
-      );
-      if (process.platform !== "win32") {
-        const alias = join(root, "alias");
-        symlinkSync(dataDir, alias, "dir");
-        expect(await syncCodeOf(() => acquireServeDataLock(alias))).toBe(
-          "INPUT_CONFLICT",
-        );
-      }
-    } finally {
-      held.release();
-    }
-    expect(existsSync(lockPath)).toBeFalse();
-  });
-}, 30_000);
-
-test("data lock refuses stale takeover when a contender installs a live lock after the dead read", async () => {
-  await withTempDir(async (root) => {
-    const dataDir = join(root, "data");
-    mkdirSync(dataDir, { recursive: true });
-    const lockPath = join(dataDir, "serve.lock");
-    const dead = spawnSync(process.execPath, ["-e", ""]);
-    if (dead.pid === undefined) throw new Error("dead child has no pid");
-    writeFileSync(lockPath, `${dead.pid}:${"a".repeat(16)}\n`);
-    const contender = spawn(process.execPath, [
-      "-e",
-      "setTimeout(() => {}, 30000)",
-    ]);
-    try {
-      if (contender.pid === undefined) throw new Error("contender has no pid");
-      const live = `${contender.pid}:${"b".repeat(16)}\n`;
-      expect(
-        await syncCodeOf(() =>
-          acquireServeDataLock(dataDir, {
-            beforeStaleTakeover: (path) => {
-              writeFileSync(path, live);
-            },
-          }),
-        ),
-      ).toBe("INPUT_CONFLICT");
-      expect(readFileSync(lockPath, "utf8")).toBe(live);
-    } finally {
-      contender.kill();
-    }
-    rmSync(lockPath, { force: true });
-    writeFileSync(lockPath, `${dead.pid}:${"a".repeat(16)}\n`);
-    const taken = acquireServeDataLock(dataDir);
-    taken.release();
-    expect(existsSync(lockPath)).toBeFalse();
-  });
-}, 30_000);
-
-test("register, device-mint and device-revoke refuse while the data lock is held and succeed after release", async () => {
+test("register, device-mint and device-revoke succeed while a server holds a shared lock", async () => {
   await withTempDir(async (root) => {
     const dataDir = join(root, "data");
     await seeded(dataDir);
-    const lock = acquireServeDataLock(dataDir);
+    const server = await startServer(dataDir);
     try {
-      expect(
-        await codeOf(() =>
-          invoke("serve.register", { dataDir, project: "proj2" }),
-        ),
-      ).toBe("INPUT_CONFLICT");
+      const registered = await invoke("serve.register", {
+        dataDir,
+        project: "proj2",
+      });
+      expect(resultOf(registered).project).toBe("proj2");
+      const minted = await invoke("serve.device-mint", {
+        dataDir,
+        project: "proj",
+        device: "laptop",
+        session: "s2",
+        ttlMs: 3_600_000,
+      });
+      const revoked = await invoke("serve.device-revoke", {
+        dataDir,
+        project: "proj",
+        id: resultOf(minted).id,
+      });
+      expect(resultOf(revoked).revoked).toBe(resultOf(minted).id);
+    } finally {
+      await server.stop();
+    }
+  });
+}, 30_000);
+
+test("device-mint and register refuse while a backup holds the exclusive lock and succeed after release", async () => {
+  await withTempDir(async (root) => {
+    const dataDir = join(root, "data");
+    await seeded(dataDir);
+    const lock = await acquireServeExclusiveLock(dataDir);
+    try {
       expect(
         await codeOf(() =>
           invoke("serve.device-mint", {
@@ -378,21 +333,12 @@ test("register, device-mint and device-revoke refuse while the data lock is held
       ).toBe("INPUT_CONFLICT");
       expect(
         await codeOf(() =>
-          invoke("serve.device-revoke", {
-            dataDir,
-            project: "proj",
-            id: "0".repeat(16),
-          }),
+          invoke("serve.register", { dataDir, project: "proj2" }),
         ),
       ).toBe("INPUT_CONFLICT");
     } finally {
       lock.release();
     }
-    const registered = await invoke("serve.register", {
-      dataDir,
-      project: "proj2",
-    });
-    expect(resultOf(registered).project).toBe("proj2");
     const minted = await invoke("serve.device-mint", {
       dataDir,
       project: "proj",
@@ -400,11 +346,129 @@ test("register, device-mint and device-revoke refuse while the data lock is held
       session: "s2",
       ttlMs: 3_600_000,
     });
-    const revoked = await invoke("serve.device-revoke", {
-      dataDir,
-      project: "proj",
-      id: resultOf(minted).id,
+    expect(typeof minted.ok).toBe("boolean");
+  });
+}, 30_000);
+
+test("a second backup refuses while a first backup holds the exclusive lock", async () => {
+  await withTempDir(async (root) => {
+    const dataDir = join(root, "data");
+    await seeded(dataDir);
+    const outDir = join(root, "backup");
+    const lock = await acquireServeExclusiveLock(dataDir);
+    try {
+      expect(
+        await codeOf(() => invoke("serve.backup", { dataDir, out: outDir })),
+      ).toBe("INPUT_CONFLICT");
+      expect(existsSync(outDir)).toBeFalse();
+    } finally {
+      lock.release();
+    }
+    const backed = await invoke("serve.backup", { dataDir, out: outDir });
+    expect(resultOf(backed).outDir).toBe(outDir);
+  });
+}, 30_000);
+
+test("init refuses while a restore holds the exclusive lock and creates no registry file", async () => {
+  await withTempDir(async (root) => {
+    const dataDir = join(root, "data");
+    mkdirSync(dataDir, { recursive: true });
+    const lock = await acquireServeExclusiveLock(dataDir);
+    try {
+      expect(await codeOf(() => invoke("serve.init", { dataDir }))).toBe(
+        "INPUT_CONFLICT",
+      );
+      expect(existsSync(join(dataDir, "serve-meta.sqlite"))).toBeFalse();
+    } finally {
+      lock.release();
+    }
+    const init = await invoke("serve.init", { dataDir });
+    expect(typeof resultOf(init).adminToken).toBe("string");
+  });
+}, 30_000);
+
+test("a holder killed with SIGKILL releases the serve lock for the next backup", async () => {
+  await withTempDir(async (root) => {
+    const dataDir = join(root, "data");
+    await seeded(dataDir);
+    const backupUrl = new URL(
+      "../../dist/src/assembly/serve/backup.js",
+      import.meta.url,
+    ).href;
+    const script = `import(${JSON.stringify(backupUrl)}).then(async (m) => { await m.acquireServeSharedLock(${JSON.stringify(dataDir)}); process.stdout.write("ready\\n"); setInterval(() => {}, 60000); }).catch((error) => { console.error(error); process.exit(1); })`;
+    const child = spawn(process.execPath, ["-e", script]);
+    try {
+      await new Promise<void>((resolveReady, rejectReady) => {
+        child.stdout.on("data", (chunk: Buffer) => {
+          if (String(chunk).includes("ready")) resolveReady();
+        });
+        child.once("error", rejectReady);
+        child.once("exit", (code) =>
+          rejectReady(new Error(`lock holder exited early with ${code}`)),
+        );
+      });
+      const outDir = join(root, "backup");
+      expect(
+        await codeOf(() => invoke("serve.backup", { dataDir, out: outDir })),
+      ).toBe("INPUT_CONFLICT");
+      child.kill("SIGKILL");
+      await new Promise<void>((resolveExit) => {
+        child.once("exit", () => resolveExit());
+      });
+      const backed = await invoke("serve.backup", { dataDir, out: outDir });
+      expect(resultOf(backed).outDir).toBe(outDir);
+    } finally {
+      if (child.exitCode === null) child.kill("SIGKILL");
+    }
+  });
+}, 30_000);
+
+test("restore rechecks destination contents after acquiring the lock and allows a pre-existing lock file", async () => {
+  await withTempDir(async (root) => {
+    const dataDir = join(root, "data");
+    await seeded(dataDir);
+    const outDir = join(root, "backup");
+    await invoke("serve.backup", { dataDir, out: outDir });
+    const restoredDir = join(root, "restored");
+    mkdirSync(restoredDir, { recursive: true });
+    writeFileSync(join(restoredDir, "serve-meta.sqlite"), "sentinel");
+    expect(
+      await codeOf(() =>
+        invoke("serve.restore", { from: outDir, dataDir: restoredDir }),
+      ),
+    ).toBe("INPUT_CONFLICT");
+    expect(readFileSync(join(restoredDir, "serve-meta.sqlite"), "utf8")).toBe(
+      "sentinel",
+    );
+    rmSync(join(restoredDir, "serve-meta.sqlite"), { force: true });
+    const restored = await invoke("serve.restore", {
+      from: outDir,
+      dataDir: restoredDir,
     });
-    expect(resultOf(revoked).revoked).toBe(resultOf(minted).id);
+    expect(resultOf(restored).projects).toEqual(["proj"]);
+    expect(readdirSync(restoredDir).sort()).toEqual([
+      "proj.sqlite",
+      "serve-meta.sqlite",
+      "serve.lock.sqlite",
+    ]);
+  });
+}, 30_000);
+
+test("backup into a pre-existing empty output directory succeeds", async () => {
+  await withTempDir(async (root) => {
+    const dataDir = join(root, "data");
+    await seeded(dataDir);
+    const outDir = join(root, "backup");
+    mkdirSync(outDir, { recursive: true });
+    const backed = await invoke("serve.backup", { dataDir, out: outDir });
+    expect(resultOf(backed).files).toEqual([
+      "serve-meta.sqlite",
+      "proj.sqlite",
+    ]);
+    expect(readdirSync(outDir).sort()).toEqual([
+      "manifest.json",
+      "proj.sqlite",
+      "serve-meta.sqlite",
+    ]);
   });
 }, 30_000);

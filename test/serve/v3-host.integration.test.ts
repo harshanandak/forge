@@ -1172,6 +1172,54 @@ test("serve storage exec collects rows by column count for semicolon strings, le
   }
 }, 30_000);
 
+test("serve storage exec runs a multi-statement string atomically in a savepoint", () => {
+  const root = mkdtempSync(join(tmpdir(), "forge-serve-storage-multi-"));
+  const path = join(root, "proj.sqlite");
+  try {
+    const opened = fileDatabase(path);
+    const storage = serveStorageFor(opened.db);
+    storage.sql.exec("CREATE TABLE probe (v TEXT)");
+    expect(() =>
+      storage.sql.exec(
+        "INSERT INTO probe VALUES ('one'); INSERT INTO missing VALUES ('two')",
+      ),
+    ).toThrow();
+    expect(opened.db.all("SELECT v FROM probe")).toEqual([]);
+    storage.sql.exec(
+      "INSERT INTO probe VALUES ('a'); INSERT INTO probe VALUES ('b');",
+    );
+    expect(
+      opened.db.all("SELECT v FROM probe ORDER BY rowid").map((row) => row.v),
+    ).toEqual(["a", "b"]);
+    opened.close();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 30_000);
+
+test("serve storage exec rethrows a failed prepare instead of retrying the statement", () => {
+  const root = mkdtempSync(join(tmpdir(), "forge-serve-storage-prepare-"));
+  const path = join(root, "proj.sqlite");
+  try {
+    const opened = fileDatabase(path);
+    opened.db.exec("CREATE TABLE probe (v TEXT)");
+    const failing: SqlDatabase = {
+      ...opened.db,
+      prepare: () => {
+        throw new Error("prepare boom");
+      },
+    };
+    const storage = serveStorageFor(failing);
+    expect(() =>
+      storage.sql.exec("INSERT INTO probe VALUES ('kept-out')"),
+    ).toThrow("prepare boom");
+    expect(opened.db.all("SELECT v FROM probe")).toEqual([]);
+    opened.close();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 30_000);
+
 test("serve storage put rejects non-JSON values without a synchronous throw and keeps JSON round trips", async () => {
   const root = mkdtempSync(join(tmpdir(), "forge-serve-storage-json-"));
   const path = join(root, "proj.sqlite");
