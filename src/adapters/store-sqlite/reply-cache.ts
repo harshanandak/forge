@@ -38,6 +38,23 @@ export function replyCacheRefresherLockPath(
   return `${replyCachePath(home, key)}.refresher.lock`;
 }
 
+export function replyCacheOriginRefresherLockPath(
+  home: string,
+  origin: string,
+): string {
+  const digest = createHash("sha256")
+    .update(`${SCHEMA_VERSION}|${origin}`)
+    .digest("hex")
+    .slice(0, 32);
+  return join(
+    home,
+    ".forge",
+    "cache",
+    "cloud",
+    `${digest}.sqlite.origin.refresher.lock`,
+  );
+}
+
 export function replyCachePath(home: string, key: ReplyCacheKey): string {
   const digest = createHash("sha256")
     .update(`${SCHEMA_VERSION}|${key.origin}|${key.identity}|${key.project}`)

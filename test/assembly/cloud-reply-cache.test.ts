@@ -1325,16 +1325,43 @@ test("a cached cloud read starts one hidden refresher without blocking the read 
     expect(encoded).toBeDefined();
     expect(encoded).not.toContain(TOKEN);
     expect(JSON.parse(encoded!)).toMatchObject({
-      schema: 1,
+      schema: 2,
       origin: fx.ORIGIN,
-      identity: fx.PROJECT_ID,
-      project: fx.PROJECT,
       home: r.s.home,
       device: "dev-1",
+      projects: [{ identity: fx.PROJECT_ID, project: fx.PROJECT }],
     });
     await r.select("issue.show", { id: "forge-1" });
     expect(starts).toHaveLength(1);
     expect(r.net.calls).toHaveLength(1);
+  } finally {
+    r.close();
+  }
+});
+
+test("a cached read spawns the refresher with every bound project for the origin on this device", async () => {
+  const starts: Parameters<ProcessHandoffPort["start"]>[] = [];
+  const handoff: ProcessHandoffPort = {
+    start: (...args) => {
+      starts.push(args);
+      return Promise.resolve();
+    },
+  };
+  const r = await rig({ refresher: { handoff } });
+  try {
+    await credentialStore(openCloudFiles(r.s.home)).save(
+      fx.entry(NOW, {
+        identity: fx.OTHER_PROJECT_ID,
+        project: "proj2",
+      }),
+    );
+    await r.select("issue.show", { id: "forge-1" });
+    expect(starts).toHaveLength(1);
+    const encoded = starts[0]![2].env[CLOUD_REPLY_REFRESH_ENV];
+    expect(JSON.parse(encoded!).projects).toEqual([
+      { identity: fx.PROJECT_ID, project: fx.PROJECT },
+      { identity: fx.OTHER_PROJECT_ID, project: "proj2" },
+    ]);
   } finally {
     r.close();
   }

@@ -52,6 +52,7 @@ type BindingWrite = () => "created" | "unchanged";
 export interface CredentialStore {
   lookup(key: CredentialKey, nowMs: number): DeviceCredential | undefined;
   associations(identity: string): readonly CredentialKey[];
+  boundForOrigin(origin: string): readonly CredentialKey[];
   save(entry: CredentialEntry): Promise<void>;
   save(
     entry: CredentialEntry,
@@ -372,6 +373,11 @@ export function credentialStore(
       return Object.values(load())
         .filter((entry) => entry.identity === identity)
         .map(({ origin, project }) => ({ origin, identity, project }));
+    },
+    boundForOrigin(origin) {
+      return Object.values(load())
+        .filter((entry) => entry.origin === origin)
+        .map(({ identity, project }) => ({ origin, identity, project }));
     },
     save,
     async remove(key, removal) {

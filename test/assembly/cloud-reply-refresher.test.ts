@@ -4,6 +4,7 @@ import {
   CLOUD_REPLY_REFRESH_CYCLE_MS,
   CLOUD_REPLY_REFRESH_IDLE_MS,
   cloudReplyChangedTargets,
+  createCloudReplyRefreshCapacity,
   createCloudReplyRefresher,
 } from "../../src/assembly/cloud-refresher.ts";
 import type { ReplyCacheRow } from "../../src/ports/reply-cache.ts";
@@ -315,6 +316,35 @@ test("refreshNow caps a burst of distinct forced targets at the hot working-set 
     })),
   );
   expect(fetched).toEqual([0, 1, 2, 3].map((n) => `{"id":"forge-${n}"}`));
+});
+
+test("two engines sharing one capacity cap their combined forced targets at the hot limit", async () => {
+  const capacity = createCloudReplyRefreshCapacity();
+  const fetchedA: string[] = [];
+  const fetchedB: string[] = [];
+  const make = (fetched: string[]) =>
+    createCloudReplyRefresher({
+      cache: memoryCache([]),
+      now: () => NOW,
+      wait: () => Promise.resolve(),
+      capacity,
+      fetch: (refreshRow) => {
+        fetched.push(refreshRow.input);
+        return Promise.resolve(ISSUE);
+      },
+    });
+  const targets = (prefix: string) =>
+    [0, 1, 2].map((n) => ({
+      op: "issue.show",
+      input: `{"id":"${prefix}-${n}"}`,
+    }));
+  await Promise.all([
+    make(fetchedA).refreshNow(targets("a")),
+    make(fetchedB).refreshNow(targets("b")),
+  ]);
+  expect(fetchedA).toHaveLength(3);
+  expect(fetchedB).toHaveLength(1);
+  expect(fetchedA.length + fetchedB.length).toBe(4);
 });
 
 test("the loop backs off after a failed refresh and exits when the cache goes idle", async () => {

@@ -11,12 +11,17 @@ import {
   CLOUD_REPLY_REFRESH_AFTER_MS,
   CLOUD_REPLY_REFRESH_IDLE_MS,
 } from "../../src/assembly/cloud-refresher.ts";
-import { CLOUD_REPLY_REFRESH_ENV } from "../../src/assembly/cloud-refresher-launch.ts";
+import {
+  CLOUD_REPLY_REFRESH_ENV,
+  startCloudReplyRefresher,
+} from "../../src/assembly/cloud-refresher-launch.ts";
 import { runCloudReplyRefresherProcess } from "../../src/assembly/cloud-refresher-process.ts";
 import { cloudReplyCacheSecurity } from "../../src/assembly/cloud-replica.ts";
 import { lockDirectory } from "../../src/adapters/fs/clone-files.ts";
+import type { ProcessHandoffPort } from "../../src/ports/process-handoff.ts";
 import {
   openReplyCache,
+  replyCacheOriginRefresherLockPath,
   replyCacheRefresherLockPath,
 } from "../../src/adapters/store-sqlite/reply-cache.ts";
 import type {
@@ -32,6 +37,11 @@ const KEY = {
   origin: fx.ORIGIN,
   identity: fx.PROJECT_ID,
   project: fx.PROJECT,
+};
+const KEY_B = {
+  origin: fx.ORIGIN,
+  identity: fx.OTHER_PROJECT_ID,
+  project: "proj2",
 };
 const ISSUE = {
   id: "forge-1",
@@ -53,6 +63,18 @@ const configEnv = (s: fx.Sandbox) => ({
     device: "dev-1",
   }),
 });
+const configEnv2 = (
+  s: fx.Sandbox,
+  keys: readonly { identity: string; project: string }[] = [KEY, KEY_B],
+) => ({
+  [CLOUD_REPLY_REFRESH_ENV]: JSON.stringify({
+    schema: 2,
+    origin: fx.ORIGIN,
+    home: s.home,
+    device: "dev-1",
+    projects: keys.map(({ identity, project }) => ({ identity, project })),
+  }),
+});
 const answer = () =>
   fx.json({
     ok: true,
@@ -62,9 +84,19 @@ const answer = () =>
     warnings: [],
   });
 
-async function seeded(s: fx.Sandbox, readAt: number): Promise<void> {
-  await credentialStore(openCloudFiles(s.home)).save(fx.entry(NOW));
-  const cache = await openReplyCache(s.home, KEY, cloudReplyCacheSecurity());
+async function seeded(
+  s: fx.Sandbox,
+  readAt: number,
+  key: { identity: string; project: string } = KEY,
+): Promise<void> {
+  await credentialStore(openCloudFiles(s.home)).save(
+    fx.entry(NOW, { identity: key.identity, project: key.project }),
+  );
+  const cache = await openReplyCache(
+    s.home,
+    { origin: fx.ORIGIN, ...key },
+    cloudReplyCacheSecurity(),
+  );
   if (cache === undefined) throw new Error("reply cache did not open");
   try {
     cache.write(
@@ -405,6 +437,255 @@ test("a stale lock left by a dead process is recovered", async () => {
       }),
     ).resolves.toBe("idle");
     expect(net.calls.length).toBe(1);
+  } finally {
+    s.close();
+  }
+});
+
+async function cachedEntry(s: fx.Sandbox, key: typeof KEY | typeof KEY_B) {
+  const cache = await openReplyCache(s.home, key, cloudReplyCacheSecurity());
+  try {
+    return cache?.read("issue.show", INPUT, NOW);
+  } finally {
+    cache?.close();
+  }
+}
+
+test("two bound projects on one origin spawn once with the union under one origin lock key", async () => {
+  const s = fx.sandbox();
+  try {
+    const starts: Parameters<ProcessHandoffPort["start"]>[] = [];
+    const handoff: ProcessHandoffPort = {
+      start: (...args) => {
+        starts.push(args);
+        return Promise.resolve();
+      },
+    };
+    const session = {
+      readMeta: () => undefined,
+      writeMeta: () => true,
+    };
+    const first = startCloudReplyRefresher({
+      key: KEY,
+      projects: [KEY, KEY_B],
+      home: s.home,
+      device: "dev-1",
+      cwd: s.root,
+      env: {},
+      session,
+      handoff,
+      now: () => NOW,
+    });
+    const second = startCloudReplyRefresher({
+      key: KEY_B,
+      projects: [KEY, KEY_B],
+      home: s.home,
+      device: "dev-1",
+      cwd: s.root,
+      env: {},
+      session,
+      handoff,
+      now: () => NOW + 1_000,
+    });
+    expect(first).toBe(true);
+    expect(second).toBe(false);
+    expect(starts).toHaveLength(1);
+    const encoded = starts[0]![2].env[CLOUD_REPLY_REFRESH_ENV];
+    expect(JSON.parse(encoded!)).toEqual({
+      schema: 2,
+      origin: fx.ORIGIN,
+      home: s.home,
+      device: "dev-1",
+      projects: [
+        { identity: KEY.identity, project: KEY.project },
+        { identity: KEY_B.identity, project: KEY_B.project },
+      ],
+    });
+    expect(replyCacheOriginRefresherLockPath(s.home, fx.ORIGIN)).not.toBe(
+      replyCacheOriginRefresherLockPath(s.home, fx.OTHER_ORIGIN),
+    );
+  } finally {
+    s.close();
+  }
+});
+
+test("a second schema 2 process attaches on the one origin lock without a cloud request", async () => {
+  const s = fx.sandbox();
+  try {
+    await seeded(s, NOW, KEY);
+    await seeded(s, NOW, KEY_B);
+    const held = lockDirectory(
+      replyCacheOriginRefresherLockPath(s.home, fx.ORIGIN),
+    );
+    const net = fx.network(() => answer());
+    try {
+      await expect(
+        runCloudReplyRefresherProcess(configEnv2(s), { fetch: net.fetch }),
+      ).resolves.toBe("attached");
+    } finally {
+      held.release();
+    }
+    expect(net.calls).toHaveLength(0);
+  } finally {
+    s.close();
+  }
+});
+
+test("a pushed change in project A refreshes only A and a pushed change in project B refreshes only B for the same op input and issue", async () => {
+  const s = fx.sandbox();
+  try {
+    await seeded(s, NOW, KEY);
+    await seeded(s, NOW, KEY_B);
+    let seenRefresh!: () => void;
+    const refreshRequested = new Promise<void>((resolve) => {
+      seenRefresh = resolve;
+    });
+    const updated = { ...ISSUE, title: "Renamed", revision: 4 };
+    const net = fx.network(() => {
+      seenRefresh();
+      return fx.json({
+        ok: true,
+        op: "issue.show",
+        status: "OK",
+        result: updated,
+        warnings: [],
+      });
+    });
+    const clock = controlledClock(NOW);
+    const sockets = fakeSockets();
+    const running = runCloudReplyRefresherProcess(configEnv2(s), {
+      now: clock.now,
+      wait: clock.wait,
+      fetch: net.fetch,
+      socketFactory: sockets.factory,
+    });
+    try {
+      await sockets.first;
+      for (
+        let attempt = 0;
+        attempt < 100 && sockets.created.length < 2;
+        attempt++
+      )
+        await flush();
+      expect(sockets.created).toHaveLength(2);
+      const socketA = sockets.created.find((socket) =>
+        socket.input.url.endsWith("/p/proj/sync"),
+      )!;
+      const socketB = sockets.created.find((socket) =>
+        socket.input.url.endsWith("/p/proj2/sync"),
+      )!;
+      socketA.open();
+      socketB.open();
+      socketA.frame(
+        JSON.stringify({
+          type: "changed",
+          epoch: "sha256:abc",
+          head: 8,
+          issues: ["forge-1"],
+        }),
+      );
+      await refreshRequested;
+      await flush();
+      expect(net.calls.map((call) => call.url)).toEqual([
+        `${fx.ORIGIN}/p/proj/command`,
+      ]);
+      expect((await cachedEntry(s, KEY))?.result).toContain('"revision":4');
+      expect(await cachedEntry(s, KEY_B)).toEqual({
+        result: JSON.stringify(ISSUE),
+        fetchedAt: NOW,
+      });
+      socketB.frame(
+        JSON.stringify({
+          type: "changed",
+          epoch: "sha256:def",
+          head: 9,
+          issues: ["forge-1"],
+        }),
+      );
+      clock.advance(250);
+      for (let attempt = 0; attempt < 100 && net.calls.length < 2; attempt++)
+        await flush();
+      expect(net.calls.map((call) => call.url)).toEqual([
+        `${fx.ORIGIN}/p/proj/command`,
+        `${fx.ORIGIN}/p/proj2/command`,
+      ]);
+      expect((await cachedEntry(s, KEY_B))?.result).toContain('"revision":4');
+      expect((await cachedEntry(s, KEY))?.result).toContain('"revision":4');
+      clock.finish();
+      await expect(running).resolves.toBe("idle");
+    } finally {
+      clock.finish();
+      await running.catch(() => undefined);
+    }
+  } finally {
+    s.close();
+  }
+});
+
+test("the schema 2 daemon stays alive while one project is active and exits when every project is idle", async () => {
+  const s = fx.sandbox();
+  try {
+    await seeded(s, NOW, KEY);
+    await seeded(s, NOW - CLOUD_REPLY_REFRESH_IDLE_MS, KEY_B);
+    const clock = controlledClock(NOW);
+    const sockets = fakeSockets();
+    const net = fx.network(() => answer());
+    let settled = false;
+    const running = runCloudReplyRefresherProcess(configEnv2(s), {
+      now: clock.now,
+      wait: clock.wait,
+      fetch: net.fetch,
+      socketFactory: sockets.factory,
+    }).then((value) => {
+      settled = true;
+      return value;
+    });
+    try {
+      await sockets.first;
+      for (let attempt = 0; attempt < 20; attempt++) await flush();
+      expect(sockets.created).toHaveLength(2);
+      expect(settled).toBe(false);
+      clock.finish();
+      await expect(running).resolves.toBe("idle");
+      expect(settled).toBe(true);
+    } finally {
+      clock.finish();
+      await running.catch(() => undefined);
+    }
+  } finally {
+    s.close();
+  }
+});
+
+test("a legacy per-project lock held by a live process skips that project and serves the other", async () => {
+  const s = fx.sandbox();
+  try {
+    const readAt = NOW + CLOUD_REPLY_REFRESH_AFTER_MS;
+    await seeded(s, readAt, KEY);
+    await seeded(s, readAt, KEY_B);
+    const held = lockDirectory(replyCacheRefresherLockPath(s.home, KEY));
+    const net = fx.network(() => answer());
+    const clock = refresherClock(readAt, net);
+    try {
+      await expect(
+        runCloudReplyRefresherProcess(configEnv2(s), {
+          now: clock.now,
+          wait: clock.wait,
+          fetch: net.fetch,
+          socketFactory: fakeSockets().factory,
+        }),
+      ).resolves.toBe("idle");
+    } finally {
+      held.release();
+    }
+    expect(net.calls.map((call) => call.url)).toEqual([
+      `${fx.ORIGIN}/p/proj2/command`,
+    ]);
+    expect(await cachedEntry(s, KEY)).toEqual({
+      result: JSON.stringify(ISSUE),
+      fetchedAt: NOW,
+    });
+    expect((await cachedEntry(s, KEY_B))?.fetchedAt).toBe(readAt);
   } finally {
     s.close();
   }
