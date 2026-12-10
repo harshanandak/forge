@@ -171,23 +171,20 @@ export function writableStore(storage: DurableStorage): SqlDatabase {
         cached ??= cursor.toArray().map(mapRow);
         return cached;
       };
+      const materialized = materialize();
+      const changeRow = rows(
+        "SELECT changes() AS changes, last_insert_rowid() AS id",
+      )[0]!;
+      const runResult = {
+        changes: Number(changeRow.changes),
+        lastInsertRowid: Number(changeRow.id),
+      };
       return {
         columnCount:
           cursor.columnNames?.length ??
-          (materialize().length > 0
-            ? Object.keys(materialize()[0]!).length
-            : 0),
-        all: () => materialize(),
-        run: () => {
-          materialize();
-          const row = rows(
-            "SELECT changes() AS changes, last_insert_rowid() AS id",
-          )[0]!;
-          return {
-            changes: Number(row.changes),
-            lastInsertRowid: Number(row.id),
-          };
-        },
+          (materialized.length > 0 ? Object.keys(materialized[0]!).length : 0),
+        all: () => materialized,
+        run: () => runResult,
       };
     },
     transaction<T>(body: () => T): T {

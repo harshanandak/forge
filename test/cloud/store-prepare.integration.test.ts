@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { DatabaseSync } from "node:sqlite";
 import { writableStore, type DurableStorage } from "../../cloud/src/store.ts";
 
-function fakeStorage(): { storage: DurableStorage; close(): void } {
+function fakeStorage(): { storage: DurableStorage; close: () => void } {
   const raw = new DatabaseSync(":memory:");
   const storage: DurableStorage = {
     sql: {
@@ -19,17 +19,13 @@ function fakeStorage(): { storage: DurableStorage; close(): void } {
         const names = prepared.columns().map((column) => column.name);
         let materialized = false;
         let executed = false;
-        return {
-          get columnNames() {
-            return materialized ? names : undefined;
-          },
+        const cursor = {
           toArray() {
             materialized = true;
             if (executed) return [];
             executed = true;
             let rows: Record<string, unknown>[] = [];
-            if (names.length > 0)
-              rows = prepared.all(...params) as Record<string, unknown>[];
+            if (names.length > 0) rows = prepared.all(...params);
             else prepared.run(...params);
             return rows.map((row) =>
               Object.fromEntries(
@@ -41,6 +37,11 @@ function fakeStorage(): { storage: DurableStorage; close(): void } {
             );
           },
         };
+        Object.defineProperty(cursor, "columnNames", {
+          enumerable: true,
+          get: () => (materialized ? names : undefined),
+        });
+        return cursor;
       },
     },
     transactionSync<T>(body: () => T): T {
