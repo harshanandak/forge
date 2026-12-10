@@ -206,9 +206,9 @@ test("legacy_retirement_requires_reconfirmation_and_drops_old_days", async () =>
       const derivedBefore = wireInstallId(before.install!, startDay);
       let networkCalls = 0;
       const originalFetch = globalThis.fetch;
-      globalThis.fetch = (async () => {
+      globalThis.fetch = (() => {
         networkCalls++;
-        throw new Error("network forbidden");
+        return Promise.reject(new Error("network forbidden"));
       }) as unknown as typeof fetch;
       let outcome: ReturnType<typeof retireLegacySharing>;
       try {

@@ -10,6 +10,32 @@ import type { LocalState } from "./state.ts";
 export const SHARING_NAMESPACE = "~builtin/forge-report-sharing-v2";
 const ORIGIN = "https://field-reports.invalid";
 export const SHARING_POLICY_VERSION = 2;
+export const LEGACY_MARKER_KEY = "legacy-marker";
+
+export interface LegacyMarker {
+  version: 1;
+  wasEnabled: boolean;
+  reconfirmRevision: number;
+}
+
+export function parseLegacyMarker(value: unknown): LegacyMarker | undefined {
+  const fields = record(value);
+  if (
+    !fields ||
+    Object.keys(fields).length !== 3 ||
+    fields.version !== 1 ||
+    typeof fields.wasEnabled !== "boolean" ||
+    typeof fields.reconfirmRevision !== "number" ||
+    !Number.isSafeInteger(fields.reconfirmRevision) ||
+    fields.reconfirmRevision < 0
+  )
+    return undefined;
+  return {
+    version: 1,
+    wasEnabled: fields.wasEnabled,
+    reconfirmRevision: fields.reconfirmRevision,
+  };
+}
 const DAY_MS = 86_400_000;
 const INSTALL_ID_DOMAIN = "forge.field-reports.install/1";
 const FINGERPRINT_KEY_DOMAIN = "forge.field-reports.fingerprint/1";
@@ -64,14 +90,22 @@ export function currentSharing(owner: StateOwner | undefined): SharingState {
     typeof fields.consentDigest === "string" &&
     /^sha256:[a-f0-9]{64}$/u.test(fields.consentDigest) &&
     Object.keys(fields).length === 6;
-  const slot = enabled
-    ? owner?.getPrivate(SHARING_NAMESPACE, "identity")
-    : undefined;
+  const marker = owner?.get(SHARING_NAMESPACE, LEGACY_MARKER_KEY);
+  const parsedMarker =
+    marker === undefined ? undefined : parseLegacyMarker(marker.value);
+  const markerBlocks =
+    marker !== undefined &&
+    (parsedMarker === undefined || revision <= parsedMarker.reconfirmRevision);
+  const slot =
+    enabled && !markerBlocks
+      ? owner?.getPrivate(SHARING_NAMESPACE, "identity")
+      : undefined;
   const identity = record(slot?.value);
   const secret = identity?.secret;
   const startDay = identity?.startDay;
   if (
     enabled &&
+    !markerBlocks &&
     slot?.epoch === revision &&
     typeof secret === "string" &&
     secret.length === 43 &&
