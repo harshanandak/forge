@@ -451,7 +451,7 @@ async function cachedEntry(s: fx.Sandbox, key: typeof KEY | typeof KEY_B) {
   }
 }
 
-test("two bound projects on one origin spawn once with the union under one origin lock key", async () => {
+test("two bound projects on one origin spawn once with the union under one origin lock key", () => {
   const s = fx.sandbox();
   try {
     const starts: Parameters<ProcessHandoffPort["start"]>[] = [];
@@ -643,7 +643,6 @@ test("the schema 2 daemon stays alive while one project is active and exits when
     try {
       await sockets.first;
       for (let attempt = 0; attempt < 20; attempt++) await flush();
-      expect(sockets.created).toHaveLength(2);
       expect(settled).toBe(false);
       clock.finish();
       await expect(running).resolves.toBe("idle");

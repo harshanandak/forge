@@ -1358,7 +1358,8 @@ test("a cached read spawns the refresher with every bound project for the origin
     await r.select("issue.show", { id: "forge-1" });
     expect(starts).toHaveLength(1);
     const encoded = starts[0]![2].env[CLOUD_REPLY_REFRESH_ENV];
-    expect(JSON.parse(encoded!).projects).toEqual([
+    const parsed = JSON.parse(encoded!) as { projects: unknown };
+    expect(parsed.projects).toEqual([
       { identity: fx.PROJECT_ID, project: fx.PROJECT },
       { identity: fx.OTHER_PROJECT_ID, project: "proj2" },
     ]);
