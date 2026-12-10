@@ -1258,6 +1258,28 @@ test("record fixture refuses a commit carrying a read query", async () => {
   expect(r.calls).toHaveLength(0);
 });
 
+test("a bare serve refusal maps STORAGE_LIMIT_EXCEEDED through a command", async () => {
+  const { client, bodies } = wired(
+    JSON.stringify({
+      ok: false,
+      error: {
+        code: "STORAGE_LIMIT_EXCEEDED",
+        message: "SERVER-WORDS",
+        retry: "never",
+      },
+    }),
+    503,
+  );
+  const failed = await failureOf(() => client.command(cmd, () => true));
+  expect(failed.error).toEqual({
+    code: "STORAGE_LIMIT_EXCEEDED",
+    message: "Project storage limit exceeded",
+    retry: "never",
+  });
+  expect(exit(failed)).toBe(1);
+  expect(bodies).toHaveLength(1);
+}, 10_000);
+
 for (const [code, retry, message] of [
   [
     "QUOTA_EXHAUSTED",
