@@ -602,7 +602,13 @@ test("GET /device serves a page and a csrf cookie", async () => {
   expect(jar.page.status).toBe(200);
   expect(jar.csrf).toMatch(secret);
   const cookie = jar.page.headers.get("set-cookie")!;
-  for (const part of ["Secure", "HttpOnly", "SameSite=Lax", "Path=/"])
+  for (const part of [
+    "Secure",
+    "HttpOnly",
+    "SameSite=Lax",
+    "Path=/",
+    "Max-Age=900",
+  ])
     expect(cookie).toContain(part);
   expect(cookie).not.toContain("Domain");
   const headers = jar.page.headers;
@@ -1022,10 +1028,10 @@ test("a callback state is used once, only by its own browser, before its deadlin
   expect(refused(await lost.done())).toEqual([400, "access_denied"]);
   expect(f.seen.verified).toHaveLength(2);
   const late = await f.through("approve", "owner");
-  f.advance(599_999);
+  f.advance(899_999);
   expect((await late.done()).status).toBe(200);
   const expired = await f.through("approve", "owner");
-  f.advance(600_000);
+  f.advance(900_000);
   expect(refused(await expired.done())).toEqual([400, "access_denied"]);
   expect(f.seen.verified).toHaveLength(3);
 }, 30_000);
@@ -1042,7 +1048,7 @@ test("the sixth failed decision by the owner within a minute is rate limited", a
   const states: Reply[] = [];
   for (const [n, login] of logins.entries())
     states.push(await f.decide("approve", login.user_code, jar, ip(n)));
-  f.advance(596_000);
+  f.advance(896_000);
   await f.begin("laptop-2", ip(9));
   const results: Reply[] = [];
   for (const [n, decision] of states.entries())
@@ -1085,7 +1091,7 @@ test("a device state never reaches the OAuth callback, and an OAuth state never 
   expect((await replayed.done()).status).toBe(200);
   expect(refused(await replayed.done())).toEqual([400, "access_denied"]);
   const expired = await f.through("approve", "owner");
-  f.advance(600_000);
+  f.advance(900_000);
   expect(refused(await expired.done())).toEqual([400, "access_denied"]);
   expect(kv.get).not.toHaveBeenCalled();
   const verified = f.seen.verified.length;
@@ -1132,7 +1138,13 @@ test("a stolen or planted page cookie cannot finish a redirect for another brows
   expect(decision.status).toBe(302);
   const set = decision.headers.get("set-cookie")!;
   expect(set.startsWith("__Host-forge_device_")).toBe(true);
-  for (const part of ["Secure", "HttpOnly", "SameSite=Lax", "Path=/"])
+  for (const part of [
+    "Secure",
+    "HttpOnly",
+    "SameSite=Lax",
+    "Path=/",
+    "Max-Age=900",
+  ])
     expect(set).toContain(part);
   expect((await f.submit("approve", ticket, owner)).status).toBe(400);
   // The owner's browser follows the Clerk link with only the page cookie it already had. Six attempts
@@ -1343,7 +1355,7 @@ test("a full challenge is separate from a new challenge and its rows expire", as
   const b = body(await f.begin("other", f.fresh()));
   expect((await f.preview(b.user_code, await f.open())).status).toBe(200);
   expect(browserState(f).browser.slice(0, 3)).toEqual(first);
-  f.advance(600_001);
+  f.advance(900_001);
   const c = body(await f.begin("next", f.fresh()));
   expect(browserState(f).browser.slice(0, 3)).toEqual(first);
   const shown = await f.preview(c.user_code, await f.open());
@@ -1423,7 +1435,7 @@ test("a wrong ticket or selector writes nothing and leaves the right ones usable
     await previewed(f);
     f.advance(300_000);
     const [p, other] = [await previewed(f), await previewed(f)];
-    f.advance(300_001);
+    f.advance(600_001);
     const before = f.frozen();
     const swap = action === "approve" ? "deny" : "approve";
     for (const o of [
@@ -1481,7 +1493,7 @@ test("a wrong browser cannot burn a callback state, and a refused callback write
     pair(await f.callback(flow.state, "owner", flow.bind, f.fresh())),
   ).toEqual([200, "approved"]);
   const late = await f.through("approve", "owner");
-  f.advance(600_000);
+  f.advance(900_000);
   const expired = f.frozen();
   for (const state of [flow.state, "forge-device.unknown", late.state]) {
     expect(
@@ -1840,7 +1852,7 @@ const incompleteCallback: Record<
       f.callback("forge-device.unknown", "owner", flow.bind, ip),
   },
   "expired state": {
-    prepare: (f) => f.advance(600_000),
+    prepare: (f) => f.advance(900_000),
     attempt: (f, flow, ip) => f.callback(flow.state, "owner", flow.bind, ip),
   },
   "replayed state": {

@@ -87,7 +87,7 @@ export class DeviceLoginFailure extends Error {
   }
 }
 const ALPHABET = "BCDFGHJKLMNPQRSTVWXYZ";
-const LIFETIME = 600;
+const LIFETIME = 900;
 const INTERVAL = 5;
 const ATTEMPTS = 5;
 const WINDOW_MS = 60_000;

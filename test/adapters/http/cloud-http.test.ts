@@ -20,7 +20,7 @@ const started = {
   ok: true,
   device_code: DEVICE_CODE,
   user_code: "BCDF-GHJK",
-  expires_in: 600,
+  expires_in: 900,
   interval: 5,
   verification_uri: "/device",
   project: "proj",
@@ -131,7 +131,7 @@ test("start posts the device to the project route with no bearer, no cookie and 
     challenge: {
       deviceCode: DEVICE_CODE,
       userCode: "BCDF-GHJK",
-      expiresIn: 600,
+      expiresIn: 900,
       interval: 5,
       device: "dev-1",
     },
