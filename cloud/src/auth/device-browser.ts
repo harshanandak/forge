@@ -32,7 +32,7 @@ import {
 /** Every state this handler issues starts with this; no other OAuth state can (they are base64url). */
 export const DEVICE_STATE_PREFIX = "forge-device.";
 const COOKIE = "__Host-forge_device";
-const STATE_TTL_MS = 600_000;
+const STATE_TTL_MS = 900_000;
 const MAX_PENDING_STATES = 256;
 const PER_CHALLENGE = 3;
 const bindName = (stateHash: string) =>
@@ -473,7 +473,7 @@ export async function deviceRoute(
       headers: {
         Location: location,
         "Cache-Control": "no-store",
-        "Set-Cookie": `${bindName(stateHash)}=${bind}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=600`,
+        "Set-Cookie": `${bindName(stateHash)}=${bind}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=900`,
       },
     });
   }

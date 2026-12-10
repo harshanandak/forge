@@ -179,7 +179,7 @@ test("loginstart returns a challenge and stores only hashes", async () => {
   expect([status, cache]).toEqual([200, "no-store"]);
   expect(body).toMatchObject({
     ok: true,
-    expires_in: 600,
+    expires_in: 900,
     interval: 5,
     verification_uri: "/device",
     project: "p",
@@ -354,7 +354,7 @@ test("a full pending store refuses a new start with capacity_exceeded", async ()
     deviceHash: `d${n}`,
     userHash: `u${n}`,
     deviceInfo: { label: "x" },
-    expiresAt: start + 600_000,
+    expiresAt: start + 900_000,
     interval: 5,
     nextPoll: start,
     status: "pending",

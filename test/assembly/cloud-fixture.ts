@@ -407,7 +407,7 @@ export const startBody = (change: Record<string, unknown> = {}) => ({
   ok: true,
   device_code: DEVICE_CODE,
   user_code: USER_CODE,
-  expires_in: 600,
+  expires_in: 900,
   interval: 5,
   verification_uri: "/device",
   project: PROJECT,
