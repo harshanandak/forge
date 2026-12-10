@@ -2,11 +2,7 @@ import {
   createHash,
   timingSafeEqual as timingSafeEqualBytes,
 } from "node:crypto";
-import type {
-  SqlDatabase,
-  SqlPrepared,
-  SqlValue,
-} from "../../src/ports/store.ts";
+import type { SqlDatabase, SqlValue } from "../../src/ports/store.ts";
 import { fail, type ServeReply } from "../../src/serve/errors.ts";
 import type {
   DeviceIdentity,
@@ -193,34 +189,106 @@ function storageBinding(
   return binding instanceof ArrayBuffer ? new Uint8Array(binding) : binding;
 }
 
+let eagerExecSavepointCounter = 0;
+
+function isMultiStatement(sql: string): boolean {
+  let mode:
+    | "code"
+    | "single"
+    | "double"
+    | "backtick"
+    | "bracket"
+    | "lineComment"
+    | "blockComment" = "code";
+  let sawSeparator = false;
+  for (let index = 0; index < sql.length; index += 1) {
+    const char = sql[index]!;
+    const next = sql[index + 1];
+    if (mode === "single") {
+      if (char === "'" && next === "'") index += 1;
+      else if (char === "'") mode = "code";
+      continue;
+    }
+    if (mode === "double") {
+      if (char === '"' && next === '"') index += 1;
+      else if (char === '"') mode = "code";
+      continue;
+    }
+    if (mode === "backtick") {
+      if (char === "`" && next === "`") index += 1;
+      else if (char === "`") mode = "code";
+      continue;
+    }
+    if (mode === "bracket") {
+      if (char === "]") mode = "code";
+      continue;
+    }
+    if (mode === "lineComment") {
+      if (char === "\n") mode = "code";
+      continue;
+    }
+    if (mode === "blockComment") {
+      if (char === "*" && next === "/") {
+        mode = "code";
+        index += 1;
+      }
+      continue;
+    }
+    if (char === "-" && next === "-") {
+      mode = "lineComment";
+      index += 1;
+    } else if (char === "/" && next === "*") {
+      mode = "blockComment";
+      index += 1;
+    } else if (char === ";") {
+      sawSeparator = true;
+    } else if (sawSeparator && /\s/.test(char) === false) {
+      return true;
+    } else if (char === "'") {
+      mode = "single";
+    } else if (char === '"') {
+      mode = "double";
+    } else if (char === "`") {
+      mode = "backtick";
+    } else if (char === "[") {
+      mode = "bracket";
+    }
+  }
+  return false;
+}
+
 function eagerExec(
   db: SqlDatabase,
   sql: string,
   bindings: readonly (string | number | null | ArrayBuffer)[],
 ): Record<string, unknown>[] {
   const params = bindings.map(storageBinding);
-  let prepared: SqlPrepared | undefined;
-  let prepareFailed = false;
-  if (db.prepare !== undefined) {
+  if (params.length === 0 && isMultiStatement(sql)) {
+    eagerExecSavepointCounter += 1;
+    const name = `forge_serve_exec_sp_${eagerExecSavepointCounter}`;
+    db.exec(`SAVEPOINT ${name}`);
     try {
-      prepared = db.prepare(sql, params);
-    } catch {
-      prepareFailed = true;
+      db.exec(sql);
+      db.exec(`RELEASE ${name}`);
+    } catch (error) {
+      try {
+        db.exec(`ROLLBACK TO ${name}`);
+        db.exec(`RELEASE ${name}`);
+      } catch {
+        throw error;
+      }
+      throw error;
     }
+    return [];
   }
-  if (prepared !== undefined) {
+  if (db.prepare !== undefined) {
+    const prepared = db.prepare(sql, params);
     if (prepared.columnCount > 0)
       return prepared.all().map((row) => ({ ...row }));
     prepared.run();
     return [];
   }
-  if (!prepareFailed) return db.all(sql, params).map((row) => ({ ...row }));
-  if (params.length > 0) {
-    db.run(sql, params);
-    return [];
-  }
-  db.exec(sql);
-  return [];
+  return db.all(sql, params).map((row) => ({ ...row }));
 }
 
 function jsonText(value: unknown): string {
