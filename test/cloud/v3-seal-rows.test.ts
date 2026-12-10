@@ -648,10 +648,9 @@ test(
       measurements.push({ size, list1, list2, show1, show2, created, claimed });
     }
     console.log("v3 warm verified-value rows", measurements);
-    for (const measurement of measurements) {
-      expect(Math.max(measurement.list2, measurement.show2)).toBe(0);
-      expect(measurement.created).toBeLessThanOrEqual(5);
-      expect(measurement.claimed).toBeLessThanOrEqual(5);
+    for (const m of measurements) {
+      expect(Math.max(m.list2, m.show2)).toBe(0);
+      expect(Math.max(m.created, m.claimed)).toBeLessThanOrEqual(5);
     }
     expect(measurements[1]!.created).toBe(measurements[0]!.created);
     expect(measurements[1]!.claimed).toBe(measurements[0]!.claimed);
@@ -670,11 +669,8 @@ test(
       .get() as { body: string };
     const edited = snapshot.body.replace('"title":"t"', '"title":"u"');
     expect(edited).not.toBe(snapshot.body);
-    expect(
-      f.db.run("UPDATE cloud_v3_pages SET body=? WHERE id='snapshot:0'", [
-        edited,
-      ]).changes,
-    ).toBe(1);
+    const update = "UPDATE cloud_v3_pages SET body=? WHERE id='snapshot:0'";
+    expect(f.db.run(update, [edited]).changes).toBe(1);
     const effects = f.observeEffects();
     expect(await f.send(probe)).toMatchObject(refused);
     expect(effects()).toEqual(noWrites);

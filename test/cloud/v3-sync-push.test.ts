@@ -349,6 +349,7 @@ test("sync closes a token socket when releasing its leases throws during revoke"
   ).toBe(200);
   await checkpoint(f);
   f.db.run("UPDATE cloud_v3_pages SET body = zeroblob(length(body))");
+  f.restart();
   const reply = await f.send("revoke", { id: issued.id });
   expect(reply.status).toBe(503);
   expect(socket.closes.at(-1)).toMatchObject({ code: 4401 });
