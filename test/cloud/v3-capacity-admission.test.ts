@@ -1922,7 +1922,7 @@ test(
       "claim",
       "work-full",
       "claim-full",
-      leaseHolder,
+      holder,
     );
     expect(image.bucketUsage).toHaveLength(1);
     const probe = record({ pad: "" }, "r1000", 1);
