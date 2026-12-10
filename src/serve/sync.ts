@@ -10,6 +10,7 @@ export const SYNC_CLOSE: {
   readonly expired: readonly [number, string];
   readonly replaced: readonly [number, string];
   readonly restored: readonly [number, string];
+  readonly internalError: readonly [number, string];
   readonly shuttingDown: readonly [number, string];
 } = {
   badFrame: [4400, "bad frame"],
@@ -17,6 +18,7 @@ export const SYNC_CLOSE: {
   expired: [4403, "token expired"],
   replaced: [4409, "replaced"],
   restored: [4410, "project restored"],
+  internalError: [4411, "internal error"],
   shuttingDown: [1001, "server shutting down"],
 };
 

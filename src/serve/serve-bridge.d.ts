@@ -26,6 +26,7 @@ export interface V3HostOptions {
 
 export interface SyncPush {
   readonly project: string;
+  readonly db: SqlDatabase;
   readonly epoch: string;
   readonly head: number;
   readonly issues: readonly string[];

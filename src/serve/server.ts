@@ -237,13 +237,41 @@ export function createServeServer(options: ServeOptions): ServeServer {
   };
 
   const tick = (): void => {
+    let now: number;
     try {
-      const now = nowOf();
-      if (options.sync !== undefined)
-        for (const handle of knownHandles.values())
-          options.sync.sweep(handle.db, handle.seal, now);
-      for (const record of allSyncRecords()) {
-        if (record.closed) continue;
+      now = nowOf();
+    } catch {
+      return;
+    }
+    if (options.sync !== undefined) {
+      const syncService = options.sync;
+      for (const [projectId, handle] of [...knownHandles]) {
+        try {
+          syncService.sweep(handle.db, handle.seal, now);
+        } catch (error) {
+          console.error(
+            JSON.stringify({
+              event: "sync sweep failed",
+              project: projectId,
+              error: error instanceof Error ? error.message : "unknown error",
+            }),
+          );
+          knownHandles.delete(projectId);
+          const records = syncRecords.get(projectId);
+          if (records !== undefined)
+            for (const record of [...records]) {
+              try {
+                closeSyncSocket(record.socket, "internalError");
+              } catch {
+                continue;
+              }
+            }
+        }
+      }
+    }
+    for (const record of allSyncRecords()) {
+      if (record.closed) continue;
+      try {
         let state: string;
         try {
           state = tokenStateOf(record, now);
@@ -273,9 +301,13 @@ export function createServeServer(options: ServeOptions): ServeServer {
             continue;
           }
         }
+      } catch {
+        try {
+          closeSyncSocket(record.socket, "internalError");
+        } catch {
+          continue;
+        }
       }
-    } catch {
-      return;
     }
   };
 
@@ -292,6 +324,7 @@ export function createServeServer(options: ServeOptions): ServeServer {
       const now = nowOf();
       for (const record of [...records]) {
         if (record.closed || record.socket.readyState !== 1) continue;
+        if (push.db !== record.db) continue;
         if (record.expiresAt <= now) {
           closeSyncSocket(record.socket, "expired");
           continue;
@@ -302,9 +335,9 @@ export function createServeServer(options: ServeOptions): ServeServer {
     unsubscribeRevoke = syncService.onRevoke((revoke) => {
       for (const record of allSyncRecords()) {
         if (!revoke.tokenIds.includes(record.tokenId)) continue;
+        if (revoke.db !== record.db) continue;
         if (revoke.project !== undefined && revoke.project !== record.project)
           continue;
-        if (revoke.project === undefined && revoke.db !== record.db) continue;
         closeSyncSocket(record.socket, "revoked");
       }
     });
@@ -760,6 +793,7 @@ export function createServeServer(options: ServeOptions): ServeServer {
       } catch (error) {
         errors.push(error);
       }
+      knownHandles.clear();
     }
     if (!registryClosed) {
       try {

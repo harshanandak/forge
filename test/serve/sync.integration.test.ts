@@ -56,10 +56,12 @@ interface WsClient {
 interface Harness {
   readonly url: string;
   readonly wsUrl: string;
+  readonly wsUrl2: string;
   readonly adminToken: string;
   readonly sync: Awaited<ReturnType<typeof createServeV3Host>>["sync"];
   projectHandle(): Promise<ProjectHandle>;
   handlerCalls(): number;
+  closeDatabase(path: string): void;
   close(): Promise<void>;
 }
 
@@ -205,6 +207,7 @@ async function harness(options?: {
   const registry = new Registry(makeDatabase());
   const adminToken = registry.init();
   registry.register("proj", "/data/proj.sqlite", 1);
+  registry.register("proj2", "/data/proj2.sqlite", 1);
   const opener = makeOpener();
   const events = options?.events ?? [];
   const projects = new ProjectStore(registry, "/data", opener.open, (db) => {
@@ -223,7 +226,10 @@ async function harness(options?: {
           send: (data) => socket.send(data),
           close: (code, reason) => socket.close(code, reason),
           terminate: () => socket.terminate(),
-          ping: () => socket.ping(),
+          ping: () => {
+            events.push("socket:ping");
+            socket.ping();
+          },
           onMessage: (listener) => socket.onMessage(listener),
           onPong: (listener) => socket.onPong(listener),
           onClose: (listener) =>
@@ -259,10 +265,15 @@ async function harness(options?: {
   return {
     url: `http://127.0.0.1:${port}`,
     wsUrl: `ws://127.0.0.1:${port}/p/proj/sync`,
+    wsUrl2: `ws://127.0.0.1:${port}/p/proj2/sync`,
     adminToken,
     sync: host.sync,
     projectHandle: () => projects.open("proj"),
     handlerCalls: () => calls,
+    closeDatabase: (path) => {
+      const database = opener.byPath.get(path);
+      if (database !== undefined) database.close();
+    },
     close: () => server.close(),
   };
 }
@@ -289,8 +300,9 @@ const adminDevice = async (
   h: Harness,
   device = "laptop",
   session = "s1",
+  project = "proj",
 ): Promise<{ id: string; token: string }> => {
-  const response = await post(h.url, "/p/proj/devices", {
+  const response = await post(h.url, `/p/${project}/devices`, {
     token: h.adminToken,
     body: { device, session, ttlMs: 3_600_000 },
   });
@@ -690,5 +702,107 @@ test("sync presence lists the connected device and the sweep drops expired entri
   } finally {
     for (const client of clients) client.close();
     await h.close();
+  }
+}, 30_000);
+
+test("a throwing heartbeat sweep closes only its project sockets and still pings other projects", async () => {
+  let tick: (() => void) | undefined;
+  const timers: ServeTimers = {
+    setInterval(callback) {
+      tick = callback;
+      return { cancel: () => undefined, unref: () => undefined };
+    },
+    clearInterval() {
+      return;
+    },
+  };
+  const events: string[] = [];
+  const h = await harness({ events, timers, syncHeartbeatMs: 60_000 });
+  const clients: WsClient[] = [];
+  try {
+    expect(
+      (
+        await post(h.url, "/p/proj/provision", {
+          token: h.adminToken,
+          body: {},
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await post(h.url, "/p/proj2/provision", {
+          token: h.adminToken,
+          body: {},
+        })
+      ).status,
+    ).toBe(200);
+    const badDevice = await adminDevice(h, "laptop", "s1", "proj");
+    const goodDevice = await adminDevice(h, "tablet", "s2", "proj2");
+    const bad = connectClient(h.wsUrl, badDevice.token);
+    const good = connectClient(h.wsUrl2, goodDevice.token);
+    clients.push(bad, good);
+    await bad.opened;
+    await good.opened;
+    bad.send("ping");
+    good.send("ping");
+    await bad.waitFor((text) => text === "pong", "bad pong");
+    await good.waitFor((text) => text === "pong", "good pong");
+    h.closeDatabase("/data/proj.sqlite");
+    expect(tick).toBeDefined();
+    tick?.();
+    const badClosed = await Promise.race([
+      bad.closed,
+      sleep(2_000).then(() => undefined),
+    ]);
+    expect(badClosed).toMatchObject({ code: 4411 });
+    await sleep(150);
+    expect(events).toContain("socket:ping");
+    expect(good.messages.filter((text) => text === "pong")).toHaveLength(1);
+  } finally {
+    for (const client of clients) client.close();
+    await h.close().catch(() => undefined);
+  }
+}, 30_000);
+
+test("two servers with the same project name do not cross-deliver sync pushes", async () => {
+  const first = await harness();
+  const second = await harness();
+  const clients: WsClient[] = [];
+  try {
+    for (const h of [first, second]) {
+      expect(
+        (
+          await post(h.url, "/p/proj/provision", {
+            token: h.adminToken,
+            body: {},
+          })
+        ).status,
+      ).toBe(200);
+    }
+    const firstDevice = await adminDevice(first);
+    const secondDevice = await adminDevice(second, "tablet", "s2");
+    const firstClient = connectClient(first.wsUrl, firstDevice.token);
+    const secondClient = connectClient(second.wsUrl, secondDevice.token);
+    clients.push(firstClient, secondClient);
+    await firstClient.opened;
+    await secondClient.opened;
+    const issueId = await createIssue(
+      first,
+      firstDevice.token,
+      "cross-server-1",
+    );
+    const frame = await firstClient.waitForFrame(
+      (candidate) => candidate.type === "changed",
+      "first server changed frame",
+    );
+    expect(frame.issues).toEqual([issueId]);
+    await sleep(200);
+    expect(
+      secondClient.messages.filter((text) => text.includes('"changed"')),
+    ).toEqual([]);
+  } finally {
+    for (const client of clients) client.close();
+    await first.close().catch(() => undefined);
+    await second.close().catch(() => undefined);
   }
 }, 30_000);

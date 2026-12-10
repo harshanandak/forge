@@ -89,6 +89,7 @@ export interface V3HostOptions {
 
 export interface SyncPush {
   readonly project: string;
+  readonly db: SqlDatabase;
   readonly epoch: string;
   readonly head: number;
   readonly issues: readonly string[];
@@ -166,28 +167,6 @@ interface HostState {
 }
 
 const SYNC_HISTORY_CAP = 512;
-const pushListeners = new Set<(push: SyncPush) => void>();
-const revokeListeners = new Set<(revoke: SyncRevoke) => void>();
-
-function emitPush(push: SyncPush): void {
-  for (const listener of pushListeners) {
-    try {
-      listener(push);
-    } catch {
-      continue;
-    }
-  }
-}
-
-function emitRevoke(revoke: SyncRevoke): void {
-  for (const listener of revokeListeners) {
-    try {
-      listener(revoke);
-    } catch {
-      continue;
-    }
-  }
-}
 type LiveToken = ReturnType<typeof authorizeV3Token>;
 
 const states = new WeakMap<SqlDatabase, HostState>();
@@ -552,27 +531,37 @@ async function maintain(
   }
 }
 
-function recordPush(
+export function recordPush(
   state: HostState,
   image: V3Image,
   head: number,
-  context: { readonly project: string; readonly prefix: string },
+  context: {
+    readonly project: string;
+    readonly prefix: string;
+    readonly db: SqlDatabase;
+  },
+  emitPush: (push: SyncPush) => void,
 ): void {
   try {
+    if (image.changed.size === 0) return;
     const keys = [...image.changed];
-    image.changed.clear();
-    if (keys.length === 0) return;
     const issues = changedIds(keys, context.prefix);
-    if (issues.length === 0) return;
+    const epoch = syncEpoch(image.root);
+    if (issues.length === 0) {
+      for (const key of keys) image.changed.delete(key);
+      return;
+    }
     if (state.historyFloor === undefined) state.historyFloor = head;
     state.history.push({ head: image.head, issues });
     while (state.history.length > SYNC_HISTORY_CAP) {
       const evicted = state.history.shift();
       if (evicted !== undefined) state.historyFloor = evicted.head;
     }
+    for (const key of keys) image.changed.delete(key);
     emitPush({
       project: context.project,
-      epoch: syncEpoch(image.root),
+      db: context.db,
+      epoch,
       head: image.head,
       issues,
     });
@@ -588,10 +577,17 @@ async function afterWrite(
   image: V3Image | undefined,
   head: number,
   now: number,
-  context?: { readonly project: string; readonly prefix: string },
+  context:
+    | {
+        readonly project: string;
+        readonly prefix: string;
+        readonly db: SqlDatabase;
+      }
+    | undefined,
+  emitPush: (push: SyncPush) => void,
 ): Promise<void> {
   if (image !== undefined && context !== undefined)
-    recordPush(state, image, head, context);
+    recordPush(state, image, head, context, emitPush);
   if (image !== undefined && image.head !== head)
     await maintain(db, seal, state, now);
 }
@@ -672,6 +668,29 @@ async function freshToken(
 
 export function createV3Host(options: V3HostOptions = {}): V3Host {
   installSubtleTimingSafeEqual();
+  const pushListeners = new Set<(push: SyncPush) => void>();
+  const revokeListeners = new Set<(revoke: SyncRevoke) => void>();
+  let hostClosed = false;
+  const emitPush = (push: SyncPush): void => {
+    if (hostClosed) return;
+    for (const listener of pushListeners) {
+      try {
+        listener(push);
+      } catch {
+        continue;
+      }
+    }
+  };
+  const emitRevoke = (revoke: SyncRevoke): void => {
+    if (hostClosed) return;
+    for (const listener of revokeListeners) {
+      try {
+        listener(revoke);
+      } catch {
+        continue;
+      }
+    }
+  };
   const tokens: DeviceTokenIssuer = {
     wellFormed: (presented) => wellFormed(presented),
     async issue(db, sealText, input, now) {
@@ -817,12 +836,14 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
       return stateFor(db).presence.sweep(now);
     },
     onPush(listener) {
+      if (hostClosed) return () => undefined;
       pushListeners.add(listener);
       return () => {
         pushListeners.delete(listener);
       };
     },
     onRevoke(listener) {
+      if (hostClosed) return () => undefined;
       revokeListeners.add(listener);
       return () => {
         revokeListeners.delete(listener);
@@ -877,10 +898,20 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
         const replyBody: unknown = await response.json();
         return { status: response.status, body: replyBody };
       } finally {
-        await afterWrite(db, seal, state, image, head, Date.now(), {
-          project: call.project,
-          prefix: prefixFor(options, call.project),
-        });
+        await afterWrite(
+          db,
+          seal,
+          state,
+          image,
+          head,
+          Date.now(),
+          {
+            project: call.project,
+            prefix: prefixFor(options, call.project),
+            db: call.db,
+          },
+          emitPush,
+        );
       }
     }
     if (route === "claim" || route === "renew" || route === "release") {
@@ -901,10 +932,20 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
         const value = leaseV3(db, seal, image, command, token.expiresAt, now);
         return { status: 200, body: { ok: true, value } };
       } finally {
-        await afterWrite(db, seal, state, image, head, Date.now(), {
-          project: call.project,
-          prefix: prefixFor(options, call.project),
-        });
+        await afterWrite(
+          db,
+          seal,
+          state,
+          image,
+          head,
+          Date.now(),
+          {
+            project: call.project,
+            prefix: prefixFor(options, call.project),
+            db: call.db,
+          },
+          emitPush,
+        );
       }
     }
     if (route === "holder") {
@@ -1018,10 +1059,20 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
         });
         return { status: 200, body: { ok: true, value } };
       } finally {
-        await afterWrite(db, seal, state, opened, openedHead, Date.now(), {
-          project: call.project,
-          prefix: prefixFor(options, call.project),
-        });
+        await afterWrite(
+          db,
+          seal,
+          state,
+          opened,
+          openedHead,
+          Date.now(),
+          {
+            project: call.project,
+            prefix: prefixFor(options, call.project),
+            db: call.db,
+          },
+          emitPush,
+        );
       }
     }
     if (route === "test-v3") {
@@ -1070,6 +1121,11 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
       await maintain(state.db, seal, state, Date.now());
       return value;
     },
-    close: () => Promise.resolve(),
+    close: () => {
+      hostClosed = true;
+      pushListeners.clear();
+      revokeListeners.clear();
+      return Promise.resolve();
+    },
   };
 }

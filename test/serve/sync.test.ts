@@ -1,6 +1,11 @@
 import { createServer } from "node:http";
 import { expect, test } from "bun:test";
-import { createV3Host } from "../../cloud/src/serve-bridge.ts";
+import {
+  createV3Host,
+  recordPush,
+  type SyncPush,
+  type SyncRevoke,
+} from "../../cloud/src/serve-bridge.ts";
 import { createWsServerPort } from "../../src/adapters/ws-server/index.ts";
 import {
   changedFrames,
@@ -203,6 +208,170 @@ test("bridge sync info, catch-up states, token states and presence sweep follow 
     expect(host.sync.sweep(db, seal, 10_000 + 121_000)).toBe(0);
   } finally {
     await host.close();
+    db.close();
+  }
+}, 30_000);
+
+test("two v3 hosts with the same project name do not cross-deliver pushes or revokes", async () => {
+  const issuedAt = Date.now();
+  const seal = "A".repeat(43);
+  const hostA = createV3Host();
+  const hostB = createV3Host();
+  const dbA = makeDatabase();
+  const dbB = makeDatabase();
+  const pushesA: SyncPush[] = [];
+  const pushesB: SyncPush[] = [];
+  const revokesA: SyncRevoke[] = [];
+  const revokesB: SyncRevoke[] = [];
+  hostA.sync.onPush((push) => pushesA.push(push));
+  hostB.sync.onPush((push) => pushesB.push(push));
+  hostA.sync.onRevoke((revoke) => revokesA.push(revoke));
+  hostB.sync.onRevoke((revoke) => revokesB.push(revoke));
+  const createThrough = async (
+    host: ReturnType<typeof createV3Host>,
+    db: ReturnType<typeof makeDatabase>,
+    requestId: string,
+  ): Promise<string> => {
+    const issued = await host.tokens.issue(
+      db,
+      seal,
+      { device: "laptop", session: "s1", ttlMs: 3_600_000 },
+      issuedAt,
+    );
+    const reply = await host.handler({
+      project: "proj",
+      route: "command",
+      state: false,
+      body: JSON.stringify({
+        requestId,
+        op: "issue.create",
+        input: { title: "Host isolation" },
+        context: { actor: { kind: "agent", id: "agent-1" } },
+      }),
+      db,
+      seal,
+      auth: {
+        kind: "device",
+        tokenId: issued.tokenId,
+        device: issued.device,
+        session: issued.session,
+        expiresAt: issued.expiresAt,
+      },
+      now: issuedAt + 1_000,
+      method: "POST",
+      search: "",
+      presented: issued.token,
+    });
+    expect(reply.status).toBe(200);
+    return issued.id;
+  };
+  try {
+    const tokenA = await createThrough(hostA, dbA, "host-a-create");
+    expect(pushesA).toHaveLength(1);
+    expect(pushesA[0]?.project).toBe("proj");
+    expect(pushesA[0]?.db).toBe(dbA);
+    expect(pushesB).toEqual([]);
+    await createThrough(hostB, dbB, "host-b-create");
+    expect(pushesB).toHaveLength(1);
+    expect(pushesB[0]?.db).toBe(dbB);
+    expect(pushesA).toHaveLength(1);
+    hostA.tokens.revoke(dbA, seal, tokenA, issuedAt + 2_000);
+    expect(revokesA).toHaveLength(1);
+    expect(revokesA[0]?.db).toBe(dbA);
+    expect(revokesB).toEqual([]);
+  } finally {
+    await hostA.close();
+    await hostB.close();
+    dbA.close();
+    dbB.close();
+  }
+}, 30_000);
+
+test("closing a v3 host unsubscribes its push and revoke listeners", async () => {
+  const issuedAt = Date.now();
+  const host = createV3Host();
+  const db = makeDatabase();
+  const seal = "B".repeat(43);
+  const pushes: SyncPush[] = [];
+  const revokes: SyncRevoke[] = [];
+  host.sync.onPush((push) => pushes.push(push));
+  host.sync.onRevoke((revoke) => revokes.push(revoke));
+  const issued = await host.tokens.issue(
+    db,
+    seal,
+    { device: "laptop", session: "s1", ttlMs: 3_600_000 },
+    issuedAt,
+  );
+  try {
+    await host.close();
+    const reply = await host.handler({
+      project: "proj",
+      route: "command",
+      state: false,
+      body: JSON.stringify({
+        requestId: "after-close-create",
+        op: "issue.create",
+        input: { title: "After close" },
+        context: { actor: { kind: "agent", id: "agent-1" } },
+      }),
+      db,
+      seal,
+      auth: {
+        kind: "device",
+        tokenId: issued.tokenId,
+        device: issued.device,
+        session: issued.session,
+        expiresAt: issued.expiresAt,
+      },
+      now: issuedAt + 1_000,
+      method: "POST",
+      search: "",
+      presented: issued.token,
+    });
+    expect(reply.status).toBe(200);
+    host.tokens.revoke(db, seal, issued.id, issuedAt + 2_000);
+    expect(pushes).toEqual([]);
+    expect(revokes).toEqual([]);
+  } finally {
+    await host.close();
+    db.close();
+  }
+}, 30_000);
+
+test("a failed push parse retains changed keys so a later write pushes the missed issue", () => {
+  const db = makeDatabase();
+  const state = {
+    history: [],
+    historyFloor: 1,
+  } as unknown as Parameters<typeof recordPush>[0];
+  const changed = new Set<string>(["r7"]);
+  const root: Record<string, unknown> = {
+    incarnation: 7,
+    restoreEpoch: "epoch-0",
+  };
+  const image = {
+    changed,
+    head: 9,
+    root,
+  } as unknown as Parameters<typeof recordPush>[1];
+  const pushes: SyncPush[] = [];
+  const emit = (push: SyncPush): void => {
+    pushes.push(push);
+  };
+  const context = { project: "proj", prefix: "proj", db };
+  try {
+    recordPush(state, image, 9, context, emit);
+    expect([...changed]).toEqual(["r7"]);
+    expect(pushes).toEqual([]);
+    expect(state.history).toEqual([]);
+    root.incarnation = "incarnation-0";
+    recordPush(state, image, 9, context, emit);
+    expect([...changed]).toEqual([]);
+    expect(pushes).toHaveLength(1);
+    expect(pushes[0]?.issues).toEqual(["proj-7"]);
+    expect(pushes[0]?.db).toBe(db);
+    expect(state.history).toHaveLength(1);
+  } finally {
     db.close();
   }
 }, 30_000);
