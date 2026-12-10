@@ -1,10 +1,12 @@
 import { expect, mock, setDefaultTimeout, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { recordOccurrence } from "../../../src/blocks/report/store.ts";
+import { showReport } from "../../../src/blocks/report/show.ts";
 import type {
   ReportInput,
   ReportServices,
 } from "../../../src/blocks/report/types.ts";
+import type { StateOwner } from "../../../src/core/state/index.ts";
 
 setDefaultTimeout(30_000);
 
@@ -33,11 +35,16 @@ function file(
   return { fingerprint, value };
 }
 
-function expectedFingerprint(safe: string, kind = "bug") {
+function expectedFingerprint(
+  safe: string,
+  kind = "bug",
+  op = "unknown",
+  code = "unknown",
+) {
   return (
     "fp1:" +
     createHash("sha256")
-      .update(JSON.stringify(["fp1", "unknown", "unknown", kind, safe]))
+      .update(JSON.stringify(["fp1", op, code, kind, safe]))
       .digest("hex")
   );
 }
@@ -85,4 +92,82 @@ test("hashes the whole redacted line with kind and clips by codepoint", () => {
       count: 1,
     });
   }
+});
+
+test("fingerprint_separates_op_and_code", () => {
+  const message = "Missing title";
+  const byOpAndCode = file({
+    message,
+    op: "check.run",
+    code: "INPUT_INVALID",
+  });
+  const otherCode = file({
+    message,
+    op: "check.run",
+    code: "OUTPUT_INVALID",
+  });
+  const otherOp = file({ message, op: "issue.list", code: "INPUT_INVALID" });
+  expect(byOpAndCode.fingerprint).toBe(
+    expectedFingerprint(message, "bug", "check.run", "INPUT_INVALID"),
+  );
+  expect(
+    new Set([
+      byOpAndCode.fingerprint,
+      otherCode.fingerprint,
+      otherOp.fingerprint,
+    ]).size,
+  ).toBe(3);
+});
+
+test("stored_op_and_code_are_persisted_not_unknown", () => {
+  const { value } = file({
+    message: "Missing title",
+    op: "check.run",
+    code: "INTERNAL",
+  });
+  expect(value).toMatchObject({ op: "check.run", code: "INTERNAL" });
+});
+
+test("invalid_op_or_code_falls_back_to_unknown", () => {
+  const message = "Missing title";
+  for (const [input, op, code] of [
+    [{ message, op: "BAD OP", code: "INTERNAL" }, "unknown", "INTERNAL"],
+    [{ message, op: "check.run", code: "MADE_UP" }, "check.run", "unknown"],
+    [{ message, op: "check", code: "internal" }, "unknown", "unknown"],
+    [{ message, op: "", code: "" }, "unknown", "unknown"],
+  ] as const) {
+    const { fingerprint, value } = file(input);
+    expect(value).toMatchObject({ op, code });
+    expect(fingerprint).toBe(expectedFingerprint(message, "bug", op, code));
+  }
+});
+
+test("legacy_unknown_row_still_readable", () => {
+  const fingerprint = expectedFingerprint("Legacy summary");
+  const legacy = {
+    v: 1,
+    fingerprintVersion: "fp1",
+    fingerprint,
+    kind: "bug",
+    op: "unknown",
+    code: "unknown",
+    summary: "Legacy summary",
+    context: { forgeVersion: "1.2.3", os: "linux", harness: "cli" },
+    count: 2,
+    firstSeen: at,
+    lastSeen: at,
+  };
+  const owner = {
+    getBounded: () => [{ value: legacy, revision: 1 }],
+  } as unknown as StateOwner;
+  expect(
+    showReport(owner, "forge/report", { fingerprint }, [], () => undefined),
+  ).toMatchObject({
+    report: {
+      fingerprint,
+      count: 2,
+      kind: "bug",
+      summary: "Legacy summary",
+    },
+  });
 });

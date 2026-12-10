@@ -27,7 +27,7 @@ const sha256 = (text: string) =>
   createHash("sha256").update(text).digest("hex");
 const fingerprint =
   "fp1:" +
-  sha256(JSON.stringify(["fp1", "unknown", "unknown", "bug", message]));
+  sha256(JSON.stringify(["fp1", "report.create", "unknown", "bug", message]));
 
 function invoke(
   device: string,
@@ -109,7 +109,7 @@ test("report.create persists the exact fingerprint row after the runtime closes"
     fingerprintVersion: "fp1",
     fingerprint,
     kind: "bug",
-    op: "unknown",
+    op: "report.create",
     code: "unknown",
     summary: message,
     context,
@@ -208,7 +208,7 @@ test.each(["--password ,", "--password ;", "password=,", "password=;"])(
     expect(rows).toHaveLength(1);
     expect(events).toMatchObject([{ key, data: { summary } }]);
     const expected = sha256(
-      JSON.stringify(["fp1", "unknown", "unknown", "bug", summary]),
+      JSON.stringify(["fp1", "report.create", "unknown", "bug", summary]),
     );
     expect(key).toBe("fp1:" + expected);
   },

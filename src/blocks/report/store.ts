@@ -46,8 +46,8 @@ export interface PreparedOccurrence extends BatchEntry {
     fingerprintVersion: typeof FINGERPRINT_VERSION;
     fingerprint: string;
     kind: NonNullable<ReportInput["kind"]>;
-    op: typeof UNKNOWN;
-    code: typeof UNKNOWN;
+    op: string;
+    code: string;
     summary: string;
     context: Record<"forgeVersion" | "os" | "harness", string>;
   };

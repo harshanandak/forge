@@ -5,6 +5,8 @@ import type { PreparedOccurrence } from "./store.ts";
 export interface ReportInput {
   readonly message: string;
   readonly kind?: ReportKind;
+  readonly op?: string;
+  readonly code?: string;
 }
 
 export interface ReportConfigureHost {

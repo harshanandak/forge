@@ -12,7 +12,7 @@ export const summary = "Show a short confirmation";
 export const keyFor = (text: string) =>
   "fp1:" +
   createHash("sha256")
-    .update(JSON.stringify(["fp1", "unknown", "unknown", "bug", text]))
+    .update(JSON.stringify(["fp1", "report.create", "unknown", "bug", text]))
     .digest("hex");
 export const fingerprint = keyFor(summary);
 export const start = () => new Date().toISOString();
@@ -56,7 +56,7 @@ export async function filed(
     fingerprintVersion: "fp1",
     fingerprint,
     kind: "bug",
-    op: "unknown",
+    op: "report.create",
     code: "unknown",
     summary,
     context: { forgeVersion: version, os: process.platform, harness },
