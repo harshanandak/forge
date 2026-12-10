@@ -10,6 +10,7 @@ import {
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CREATE_SCHEMA } from "../../cloud/src/issue-create.ts";
+import { scopeRequestId } from "../../cloud/src/issue-request-id.ts";
 import { Project } from "../../cloud/src/project.ts";
 import { writableStore } from "../../cloud/src/store.ts";
 import {
@@ -17,6 +18,7 @@ import {
   checkpointV3,
   digestProjection,
   inventory,
+  pack,
   roster,
 } from "../../cloud/src/v3-checkpoint.ts";
 import { commandV3 } from "../../cloud/src/v3-commands.ts";
@@ -85,8 +87,10 @@ const historyFull: ForgeError = {
   retry: "never",
 };
 const TEST_TRANSCRIPT_PAGES = 3;
+const TEST_BUCKET_FILL_BYTES = 8192;
 const capacityEnv = {
   FORGE_CLOUD_V3_TRANSCRIPT_PAGES: String(TEST_TRANSCRIPT_PAGES),
+  FORGE_CLOUD_V3_BUCKET_FILL_BYTES: String(TEST_BUCKET_FILL_BYTES),
 };
 const capacityFixture = (
   env?: unknown,
@@ -94,8 +98,8 @@ const capacityFixture = (
 ) => guardFixture({ ...capacityEnv, ...(env as object | undefined) }, setup);
 const cap = {
   transcript: store.transcriptAdmissionBytes(TEST_TRANSCRIPT_PAGES),
-  snapshot: 262_144,
-  directory: 262_144,
+  snapshot: store.bucketAdmissionBytes(TEST_BUCKET_FILL_BYTES),
+  directory: store.DIRECTORY_BYTES,
   rows: 1024,
   raw: 1_048_576,
   leases: 16,
@@ -161,7 +165,17 @@ const negate = (value: Measure): Measure =>
 const ordinary = add(add(stop, activation), remaining);
 const dbOf = (f: Fixture) => writableStore(f.storage);
 const cold = (f: Fixture) =>
-  recovered(dbOf(f), f.seal(), store.transcriptPagesFrom(f.env));
+  recovered(
+    dbOf(f),
+    f.seal(),
+    store.transcriptPagesFrom(f.env),
+    store.bucketFillBytesFrom(f.env),
+  );
+const fixtureCaps = (f: Fixture): Measure => ({
+  ...cap,
+  transcript: store.transcriptAdmissionBytes(store.transcriptPagesFrom(f.env)),
+  snapshot: store.bucketAdmissionBytes(store.bucketFillBytesFrom(f.env)),
+});
 const exported = (name: string): unknown => Reflect.get(store, name) as unknown;
 const membersOf = (f: Fixture) =>
   [...pagesOf(f)]
@@ -226,20 +240,24 @@ function archived(frame: Body): unknown {
   };
 }
 
-function directory([collection, key, body, revision, updatedAt]: Item) {
+function directory(
+  [collection, key, body, revision, updatedAt]: Item,
+  buckets = 1,
+) {
   const identity = {
     collection,
     key,
     ...(revision === undefined ? {} : { revision }),
     ...(updatedAt === undefined ? {} : { updatedAt }),
   };
+  const ordinal = bucketOrdinal(collection, key, buckets);
   return (
     bytes(
       body === null
         ? { ...identity, deleted: true }
         : {
             ...identity,
-            page: "snapshot:0",
+            page: `snapshot:${ordinal}`,
             offset: 999999,
             length: 999999,
             digest: "sha256:" + "0".repeat(64),
@@ -248,14 +266,26 @@ function directory([collection, key, body, revision, updatedAt]: Item) {
   );
 }
 
-function recount(items: readonly Item[], members: readonly unknown[]): Usage {
+const bucketOrdinal = (collection: string, key: string, buckets: number) =>
+  store.bucketOf(
+    collection as Parameters<typeof store.bucketOf>[0],
+    key,
+    buckets,
+  );
+
+function recount(
+  items: readonly Item[],
+  members: readonly unknown[],
+  buckets = 1,
+): Usage {
   return {
     transcript: bytes(members),
     snapshot: items.reduce(
       (sum, [, , body]) => sum + (body === null ? 0 : Buffer.byteLength(body)),
       0,
     ),
-    directory: 2 + items.reduce((sum, item) => sum + directory(item), 0),
+    directory:
+      2 + items.reduce((sum, item) => sum + directory(item, buckets), 0),
   };
 }
 
@@ -445,6 +475,8 @@ function projection(f: Fixture, image: Image) {
     raw: image.tailBytes,
     rows: image.head - image.root.coveredHead,
     head: image.head,
+    buckets: store.bucketCountOf(image.root),
+    limits: fixtureCaps(f),
   };
 }
 
@@ -455,6 +487,7 @@ function advance(state: Projection, frame: store.Frame): Projection {
   applyFrame(items, frame);
   const archivedRow = archived(row);
   return {
+    ...state,
     items,
     members: [...state.members, archivedRow],
     transcriptUsage:
@@ -473,9 +506,10 @@ function measure({
   transcriptUsage,
   raw,
   rows,
+  buckets,
 }: Projection): Measure {
   return {
-    ...recount([...items.values()], members),
+    ...recount([...items.values()], members, buckets),
     transcript: transcriptUsage,
     raw,
     rows,
@@ -484,11 +518,68 @@ function measure({
   };
 }
 
+const ordinaryBucketBytes = store.PAGE_BYTES - store.RELEASE_BUCKET_HEADROOM;
+
+function measureBuckets(items: readonly Item[], buckets: number) {
+  const usage = Array.from({ length: buckets }, () => ({
+    snapshot: 0,
+    directory: bytes([]),
+  }));
+  for (const item of items) {
+    const ordinal = bucketOrdinal(item[0], item[1], buckets);
+    usage[ordinal]!.snapshot +=
+      item[2] === null ? 0 : Buffer.byteLength(item[2]);
+    usage[ordinal]!.directory += directory(item, buckets);
+  }
+  return usage;
+}
+
+function frameTouches(
+  frame: store.Frame,
+): readonly (readonly [collection: string, key: string])[] {
+  const touches: [string, string][] = [];
+  if (frame.lease) touches.push(["lease", frame.lease.subject]);
+  if (frame.outcome) touches.push(["outcome", frame.outcome.id]);
+  if (frame.witness) touches.push(["witness", frame.witness.id]);
+  for (const { key } of (frame.changes ?? []) as { key: string }[])
+    touches.push(["record", key]);
+  return touches;
+}
+
+function writeRoom(
+  state: Projection,
+  frame: store.Frame,
+  binding: "snapshot" | "directory",
+  time = Date.now(),
+) {
+  const buckets = measureBuckets([...state.items.values()], state.buckets);
+  return Math.min(
+    room(state, time)[binding],
+    ...frameTouches(frame).map(([collection, key]) => {
+      const ordinal = bucketOrdinal(collection, key, state.buckets);
+      return ordinaryBucketBytes - buckets[ordinal]![binding];
+    }),
+  );
+}
+
 function room(state: Projection, time = Date.now()): Measure {
   return add(
-    cap,
+    state.limits,
     negate(add(measure(state), reserve(state.items.values(), time))),
   );
+}
+
+function assertWriteBoundary(
+  state: Projection,
+  frame: store.Frame,
+  binding: "snapshot" | "directory",
+  slack: number,
+  time = Date.now(),
+) {
+  expect(writeRoom(state, frame, binding, time)).toBe(slack);
+  const left = room(state, time);
+  for (const dim of dimensions)
+    if (dim !== binding) expect(left[dim], dim).toBeGreaterThanOrEqual(0);
 }
 
 function assertBoundary(
@@ -1393,6 +1484,17 @@ async function drain(f: Fixture) {
   return image;
 }
 
+async function rebalance(f: Fixture) {
+  let count = 0;
+  for (let index = 0; index < 8; index++) {
+    const image = await drain(f);
+    const next = store.bucketCountOf(image.root);
+    if (next === count) return image;
+    count = next;
+  }
+  throw new Error("bucket rebalancing did not converge");
+}
+
 async function restore(target: Fixture, backup: Portable) {
   const upload = portableUpload(target, backup, "forge-cloud-portable/5");
   const finalPage = backup.pages.length - 1;
@@ -1528,7 +1630,12 @@ function fillMix(f: Fixture, image: Image, mix: CapacityMix) {
         return;
       }
       expect(error?.code).toBe(refusal ? "INPUT_INVALID" : undefined);
-      const { frame, body } = readMatrixFrame(f, head, step.operation);
+      const { frame, body } = readMatrixFrame(
+        f,
+        head,
+        step.operation,
+        undefined,
+      );
       if (next) {
         expect(Buffer.byteLength(body)).toBe(bytes(next));
         expect(bytes(archived(frame))).toBe(bytes(archived(next)));
@@ -1688,6 +1795,7 @@ type Admits = (
   beforeReserve: Measure,
   afterReserve: Measure,
   transcriptPages?: number,
+  bucketFillBytes?: number,
 ) => boolean;
 
 test(
@@ -1703,6 +1811,7 @@ test(
         beforeReserve,
         afterReserve,
         TEST_TRANSCRIPT_PAGES,
+        TEST_BUCKET_FILL_BYTES,
       );
     expect(ordinary).toEqual({
       transcript: 13_313,
@@ -1752,6 +1861,7 @@ test(
         beforeReserve,
         afterReserve,
         TEST_TRANSCRIPT_PAGES,
+        TEST_BUCKET_FILL_BYTES,
       );
     for (const dimension of dimensions) {
       const limit = Number.isFinite(hard[dimension]) ? hard[dimension] : 17;
@@ -1798,6 +1908,159 @@ const holderProfiles = [
     },
   ],
 ] as const;
+
+test(
+  "A3 maximum release succeeds in a headroom-only full bucket",
+  async () => {
+    const f = capacityFixture({ FORGE_CLOUD_V3_TRANSCRIPT_PAGES: "16" });
+    using _db = f.db;
+    const image = await provision(f);
+    const leaseHolder = holderProfiles.at(-2)![1];
+    const lease = useLease(
+      f,
+      image,
+      "claim",
+      "work-full",
+      "claim-full",
+      leaseHolder,
+    );
+    expect(image.bucketUsage).toHaveLength(1);
+    let keyNumber = 1000;
+    for (;;) {
+      const key = `r${keyNumber++}`;
+      const probe = record({ pad: "" }, key, 1);
+      const slack = writeRoom(
+        advance(projection(f, image), probe),
+        probe,
+        "snapshot",
+      );
+      expect(slack).toBeGreaterThan(1);
+      const padding = Math.min(8192, slack - 1);
+      write(f, image, [record({ pad: "x".repeat(padding) }, key, 1)]);
+      if (padding === slack - 1) break;
+    }
+    expect(
+      caught(() =>
+        store.appendV3Frames(
+          dbOf(f),
+          f.seal(),
+          [record("", `r${keyNumber}`, 1)],
+          () => image,
+        ),
+      ),
+    ).toEqual(historyFull);
+    const ordinaryLimit = store.PAGE_BYTES - store.RELEASE_BUCKET_HEADROOM;
+    expect(image.bucketUsage[0]!.snapshot).toBe(ordinaryLimit - 1);
+    expect(
+      useLease(f, image, "release", lease.subject, "release-full", leaseHolder)
+        .releasedAt,
+    ).toBe(new Date(now).toISOString());
+  },
+  timeout,
+);
+
+test(
+  "A3 deterministic revoke succeeds in its full outcome bucket at 32 buckets",
+  async () => {
+    const f = capacityFixture({ FORGE_CLOUD_V3_TRANSCRIPT_PAGES: "16" });
+    using _db = f.db;
+    let image = await provision(f);
+    const lease = useLease(f, image, "claim", "work-revoke", "claim-revoke");
+    const seedKeys = [];
+    for (let index = 1; seedKeys.length < 4; index++) {
+      const key = `r${index}`;
+      if (store.bucketOf("record", key, store.DIRECTORY_PAGES) === 0)
+        seedKeys.push(key);
+    }
+    write(
+      f,
+      image,
+      seedKeys.map((key) => record({ pad: "x".repeat(8192) }, key, 1)),
+    );
+    image = await rebalance(f);
+    expect(store.bucketCountOf(image.root)).toBe(store.DIRECTORY_PAGES);
+    const principal = ["owner", owner, owner] as const;
+    const rawId = `revoke/fixture/${lease.subject}`;
+    const requestId = scopeRequestId("lease", principal, rawId);
+    const outcomeBucket = store.bucketOf(
+      "outcome",
+      requestId,
+      store.DIRECTORY_PAGES,
+    );
+    const keys = [];
+    for (let index = 1000; keys.length < 40; index++) {
+      const key = `r${index}`;
+      if (
+        store.bucketOf("record", key, store.DIRECTORY_PAGES) === outcomeBucket
+      )
+        keys.push(key);
+    }
+    let failure: ForgeError | undefined;
+    let used = 0;
+    let key = keys[0]!;
+    for (const candidate of keys) {
+      key = candidate;
+      const frame = record({ pad: "x".repeat(8192) }, key, 1);
+      failure = caught(() =>
+        store.appendV3Frames(dbOf(f), f.seal(), [frame], () => image),
+      );
+      if (failure) break;
+      store.publishV3(image);
+      used++;
+    }
+    expect(used).toBeGreaterThan(0);
+    expect(failure).toEqual(historyFull);
+    const probe = record({ pad: "" }, key, 1);
+    const padding =
+      writeRoom(advance(projection(f, image), probe), probe, "snapshot") - 1;
+    expect(padding).toBeGreaterThan(0);
+    write(f, image, [record({ pad: "x".repeat(padding) }, key, 1)]);
+    const ordinaryLimit = store.PAGE_BYTES - store.RELEASE_BUCKET_HEADROOM;
+    expect(image.bucketUsage[outcomeBucket]!.snapshot).toBe(ordinaryLimit - 1);
+    expect(
+      store.revokeV3Leases(
+        dbOf(f),
+        f.seal(),
+        image,
+        {
+          id: "fixture",
+          hash: "",
+          device: owner,
+          session: holder.session.id,
+          agent: null,
+          harness: null,
+          expiresAt: expiry,
+          revokedAt: null,
+          approver: null,
+        },
+        now,
+      ),
+    ).toEqual([lease.subject]);
+    store.publishV3(image);
+    expect(image.bucketUsage[outcomeBucket]!.snapshot).toBeGreaterThan(
+      ordinaryLimit,
+    );
+    let index = 10000;
+    while (
+      store.bucketOf("record", `r${index}`, store.DIRECTORY_PAGES) ===
+      outcomeBucket
+    )
+      index++;
+    write(f, image, [record("", `r${index}`, 1)]);
+    image = await drain(f);
+    expect(store.bucketCountOf(image.root)).toBe(store.DIRECTORY_PAGES);
+    expect(image.bucketUsage[outcomeBucket]!.snapshot).toBeGreaterThan(
+      ordinaryLimit,
+    );
+    const target = capacityFixture({ FORGE_CLOUD_V3_TRANSCRIPT_PAGES: "16" });
+    using _target = target.db;
+    const restored = await restore(target, portableOf(f));
+    expect(restored.bucketUsage[outcomeBucket]!.snapshot).toBe(
+      image.bucketUsage[outcomeBucket]!.snapshot,
+    );
+  },
+  timeout,
+);
 
 test.each(holderProfiles)(
   "A3 release reserve dominates both encodings with %s",
@@ -1880,12 +2143,36 @@ function cycles(f: Fixture, image: Image, count = 12) {
   return frames;
 }
 
-function directoryFill(target: number) {
+function directoryDelta(frame: store.Frame, buckets: number) {
+  const delta = Array.from({ length: buckets }, () => 0);
+  for (const change of (frame.changes ?? []) as {
+    key: string;
+    value: { revision: number; value?: unknown; deleted?: true };
+  }[]) {
+    const body =
+      "value" in change.value ? canonicalJson(change.value.value) : null;
+    const ordinal = bucketOrdinal("record", change.key, buckets);
+    delta[ordinal]! += directory(
+      ["record", change.key, body, change.value.revision],
+      buckets,
+    );
+  }
+  return delta;
+}
+
+function directoryFill(
+  target: number,
+  keyOf = (index: number) => "r" + (1000 + index),
+  base = 2,
+) {
   const events: { key: string; revision: number; value: number }[] = [];
-  let left = target - 2;
-  for (let index = 1000; left >= 186; index++) {
-    const key = "r" + index;
-    const contribution = directory(["record", key, "0", 1]);
+  let left = target - base;
+  for (let index = 0; left >= 186; index++) {
+    const key = keyOf(index);
+    const contribution = directory(
+      ["record", key, "0", 1],
+      store.DIRECTORY_PAGES,
+    );
     left -= contribution;
     events.push({ key, revision: 1, value: 0 });
   }
@@ -1896,44 +2183,114 @@ function directoryFill(target: number) {
     left -= width;
   }
   expect(left).toBe(0);
-  return put(...events);
+  const frames = [];
+  for (let index = 0; index < events.length; index += 500)
+    frames.push(put(...events.slice(index, index + 500)));
+  return frames;
 }
 
 for (const dimension of ["transcript", "snapshot", "directory"] as const) {
   const name = { transcript: "B1", snapshot: "B2", directory: "B3" }[dimension];
-  test.each([-1, 0, 1])(
-    name + " " + dimension + " capacity at cap plus %i",
-    async (boundary) => {
-      for (const fromCold of [false, true]) {
-        const f = capacityFixture();
+  for (const fromCold of [false, true])
+    test.each([-1, 0, 1])(
+      name +
+        " " +
+        dimension +
+        (fromCold ? " cold" : " warm") +
+        " capacity at cap plus %i",
+      async (boundary) => {
+        const f = capacityFixture(
+          dimension === "directory"
+            ? { FORGE_CLOUD_V3_TRANSCRIPT_PAGES: "64" }
+            : undefined,
+        );
         using _db = f.db;
         const warm = await provision(f);
         if (dimension === "transcript") fillTranscript(f, warm, 500);
         if (dimension === "snapshot") cycles(f, warm);
-        if (dimension === "directory")
-          write(f, warm, [
-            directoryFill(cap.directory - ordinary.directory - 187),
-          ]);
-        const image = fromCold ? cold(f) : warm;
+        let base = warm;
+        const boundaryKey = "r1000000";
+        if (dimension === "directory") {
+          const baseCandidate = record(0, boundaryKey, 10);
+          const margin = directory(
+            ["record", boundaryKey, "0", 10],
+            store.DIRECTORY_PAGES,
+          );
+          const frames = directoryFill(
+            cap.directory - ordinary.directory - margin - 65536,
+          );
+          for (let index = 0; index < frames.length;) {
+            const buckets = store.bucketCountOf(base.root);
+            const usage = base.bucketUsage.map(({ directory }) => directory);
+            let size = 0;
+            while (index + size < frames.length) {
+              const delta = directoryDelta(frames[index + size]!, buckets);
+              if (
+                usage.some(
+                  (used, ordinal) =>
+                    used + delta[ordinal]! > ordinaryBucketBytes,
+                )
+              )
+                break;
+              for (const [ordinal, added] of delta.entries())
+                usage[ordinal]! += added;
+              size++;
+            }
+            if (size === 0) {
+              expect(buckets).toBeLessThan(store.DIRECTORY_PAGES);
+              base = await drain(f);
+              continue;
+            }
+            write(f, base, frames.slice(index, index + size));
+            base = await drain(f);
+            index += size;
+          }
+          expect(store.bucketCountOf(base.root)).toBe(store.DIRECTORY_PAGES);
+          let cursor = 200000;
+          const keyInBucket = () => {
+            for (;;) {
+              const key = "r" + cursor++;
+              if (
+                bucketOrdinal("record", key, store.DIRECTORY_PAGES) ===
+                bucketOrdinal("record", boundaryKey, store.DIRECTORY_PAGES)
+              )
+                return key;
+            }
+          };
+          const probe = advance(projection(f, base), baseCandidate);
+          const slack = writeRoom(probe, baseCandidate, "directory");
+          expect(slack).toBeGreaterThan(0);
+          write(f, base, directoryFill(slack, keyInBucket, 0));
+          base = cold(f);
+        }
+        const image = fromCold ? cold(f) : base;
         const state = projection(f, image);
-        const available = room(state)[dimension];
-        const candidate =
-          dimension === "transcript"
-            ? paddedNote(available + boundary - 1, image.head + 1)
-            : dimension === "snapshot"
-              ? record("x".repeat(available + boundary - bytes("")))
-              : record(0, "r9999", 10 ** (boundary + 1));
-        assertBoundary(advance(state, candidate), dimension, 0 - boundary);
+        let candidate: store.Frame;
+        if (dimension === "transcript") {
+          const available = room(state)[dimension];
+          candidate = paddedNote(available + boundary - 1, image.head + 1);
+        } else if (dimension === "snapshot") {
+          const probe = record("", boundaryKey, 1);
+          const padding =
+            writeRoom(advance(state, probe), probe, "snapshot") + boundary;
+          expect(padding).toBeGreaterThanOrEqual(0);
+          candidate = record("x".repeat(padding), boundaryKey, 1);
+        } else {
+          candidate = record(0, boundaryKey, 10 ** (boundary + 1));
+        }
+        const end = advance(state, candidate);
+        if (dimension === "transcript")
+          assertBoundary(end, dimension, 0 - boundary);
+        else assertWriteBoundary(end, candidate, dimension, 0 - boundary);
         if (boundary > 0) refuseFrames(f, image, [candidate]);
         else {
           write(f, image, [candidate]);
           assertUsage(f, image);
           expect(viewImage(f)).toEqual(store.viewV3(image));
         }
-      }
-    },
-    timeout,
-  );
+      },
+      dimension === "directory" ? timeout * 2 : timeout,
+    );
 }
 
 test(
@@ -1967,7 +2324,7 @@ test(
     expect(transcriptCount).toBeLessThanOrEqual(5);
     expect((await checkpoint(f)).status).toBe(200);
     expect(rowsOf(f)).toEqual([]);
-    assertUsage(f, current);
+    assertUsage(f, cold(f));
   },
   timeout,
 );
@@ -2816,7 +3173,7 @@ test(
   timeout,
 );
 
-function portableArtifact(frames: readonly store.Frame[]) {
+function portableArtifact(frames: readonly store.Frame[], minimumBuckets = 1) {
   const items = new Map<string, Item>();
   const members = frames.map((frame, index) => {
     applyFrame(items, frame);
@@ -2827,30 +3184,18 @@ function portableArtifact(frames: readonly store.Frame[]) {
   const sorted = [...items.values()].sort(([a, k], [b, l]) =>
     a === b ? (k < l ? -1 : 1) : a < b ? -1 : 1,
   );
-  let offset = 0;
-  const snapshot: string[] = [];
-  const directoryPage = sorted.map(
-    ([collection, key, body, revision, updatedAt]) => {
-      const identity = {
-        collection,
-        key,
-        ...(revision === undefined ? {} : { revision }),
-        ...(updatedAt === undefined ? {} : { updatedAt }),
-      };
-      if (body === null) return { ...identity, deleted: true };
-      const length = Buffer.byteLength(body);
-      const entry = {
-        ...identity,
-        page: "snapshot:0",
-        offset,
-        length,
-        digest: digestBytes(body),
-      };
-      offset += length;
-      snapshot.push(body);
-      return entry;
-    },
-  );
+  let buckets = minimumBuckets;
+  let projectionPages = pack(sorted, buckets);
+  while (
+    [...projectionPages.values()].some(
+      (body) => Buffer.byteLength(body) > store.PAGE_BYTES,
+    )
+  ) {
+    buckets *= 2;
+    if (buckets > store.DIRECTORY_PAGES)
+      throw new Error("Portable fixture cannot pack an item into one page");
+    projectionPages = pack(sorted, buckets);
+  }
   const transcriptPages: string[] = [];
   let currentMembers: unknown[] = [];
   for (const member of members) {
@@ -2865,15 +3210,22 @@ function portableArtifact(frames: readonly store.Frame[]) {
   }
   transcriptPages.push(canonicalJson(currentMembers));
   const head = frames.length;
+  const pages = [
+    ...Array.from({ length: buckets }, (_value, ordinal) => ({
+      id: `directory:${ordinal}`,
+      body: projectionPages.get(`directory:${ordinal}`)!,
+    })),
+    ...Array.from({ length: buckets }, (_value, ordinal) => ({
+      id: `snapshot:${ordinal}`,
+      body: projectionPages.get(`snapshot:${ordinal}`)!,
+    })),
+    ...transcriptPages.map((body, index) => ({
+      id: `transcript:${index}`,
+      body,
+    })),
+  ];
   const backup: Portable = {
-    pages: [
-      { id: "directory:0", body: canonicalJson(directoryPage) },
-      { id: "snapshot:0", body: snapshot.join("") },
-      ...transcriptPages.map((body, index) => ({
-        id: `transcript:${index}`,
-        body,
-      })),
-    ],
+    pages,
     head,
     eventWatermark: frames.reduce((sum, frame) => sum + frame.events.length, 0),
     recordFloor: Math.max(
@@ -2885,7 +3237,14 @@ function portableArtifact(frames: readonly store.Frame[]) {
     publicDigest: digestProjection(sorted),
     source: "capacity-fixture",
   };
-  return { backup, items, sorted, members, usage: recount(sorted, members) };
+  return {
+    backup,
+    items,
+    sorted,
+    members,
+    buckets,
+    usage: recount(sorted, members, buckets),
+  };
 }
 
 type Artifact = ReturnType<typeof portableArtifact>;
@@ -2956,10 +3315,11 @@ function activatedItems(source: readonly Item[], body: string) {
 }
 
 function activatedUsage(artifact: Artifact, body: string) {
-  const logical = recount(activatedItems(artifact.sorted, body), [
-    ...artifact.members,
-    JSON.parse(body),
-  ]);
+  const logical = recount(
+    activatedItems(artifact.sorted, body),
+    [...artifact.members, JSON.parse(body)],
+    artifact.buckets,
+  );
   const transcriptPages = artifact.backup.pages.filter(({ id }) =>
     id.startsWith("transcript:"),
   ).length;
@@ -3041,9 +3401,13 @@ for (const kind of pageKinds) {
   test.each([-1, 0, 1])(
     "X1 " + kind + " activation at cap plus %i",
     async (delta) => {
-      const seed = capacityFixture();
-      const component = capacityFixture();
-      const target = capacityFixture();
+      const activationEnv =
+        kind === "directory"
+          ? { FORGE_CLOUD_V3_TRANSCRIPT_PAGES: "64" }
+          : undefined;
+      const seed = capacityFixture(activationEnv);
+      const component = capacityFixture(activationEnv);
+      const target = capacityFixture(activationEnv);
       using _seed = seed.db;
       using _component = component.db;
       using _target = target.db;
@@ -3060,19 +3424,134 @@ for (const kind of pageKinds) {
           seed,
           portableArtifact([]),
         ).body;
-        const wanted = cap[kind] + delta;
+        const transcriptCap = store.transcriptAdmissionBytes(
+          store.transcriptPagesFrom(component.env),
+        );
+        const wanted =
+          (kind === "transcript" ? transcriptCap : cap[kind]) + delta;
         let artifact: Artifact;
         if (kind === "transcript")
           artifact = transcriptBoundary(seedActivation, delta);
         else if (kind === "snapshot") {
-          const claims = claimFrames(16, largeHolder);
-          const base = portableArtifact([...claims, record("")]);
+          const hotBucket = 0;
+          const claims: store.Frame[] = [];
+          for (let subjectIndex = 1; claims.length < 16; subjectIndex++) {
+            const subject = `work-${subjectIndex}`;
+            if (
+              bucketOrdinal("lease", subject, store.DIRECTORY_PAGES) !==
+              hotBucket
+            )
+              continue;
+            const sessionHolder = {
+              ...largeHolder,
+              session: {
+                ...largeHolder.session,
+                id: largeHolder.session.id + Math.floor((subjectIndex - 1) / 4),
+              },
+            };
+            const device = sessionHolder.session.device!;
+            for (let suffix = 0; ; suffix++) {
+              const rawId = `claim-${subject}-${suffix}`;
+              const receipt = leaseId(device, rawId);
+              if (
+                bucketOrdinal("outcome", receipt, store.DIRECTORY_PAGES) ===
+                  hotBucket &&
+                bucketOrdinal("witness", receipt, store.DIRECTORY_PAGES) ===
+                  hotBucket
+              ) {
+                claims.push(
+                  leaseFrame(
+                    "claim",
+                    subject,
+                    sessionHolder,
+                    rawId,
+                    now,
+                    expiry,
+                    1,
+                    hour,
+                  ),
+                );
+                break;
+              }
+            }
+          }
+          let hotKey = "";
+          for (let index = 1000; ; index++) {
+            const key = `r${index}`;
+            if (
+              bucketOrdinal("record", key, store.DIRECTORY_PAGES) === hotBucket
+            ) {
+              hotKey = key;
+              break;
+            }
+          }
+          const hotKeys = [hotKey];
+          const coldKeys: string[] = [];
+          for (
+            let index = 1001;
+            hotKeys.length < 4 || coldKeys.length < 7;
+            index++
+          ) {
+            const key = `r${index}`;
+            const bucket = bucketOrdinal("record", key, store.DIRECTORY_PAGES);
+            if (bucket === hotBucket) {
+              if (key !== hotKey && hotKeys.length < 4) hotKeys.push(key);
+            } else if (
+              coldKeys.length < 7 &&
+              coldKeys.every(
+                (existing) =>
+                  bucketOrdinal("record", existing, store.DIRECTORY_PAGES) !==
+                  bucket,
+              )
+            )
+              coldKeys.push(key);
+          }
+          const recordKeys = [...hotKeys, ...coldKeys].sort(
+            (left, right) => Number(left.slice(1)) - Number(right.slice(1)),
+          );
+          const base = portableArtifact(
+            [...claims, ...recordKeys.map((key) => record("", key))],
+            store.DIRECTORY_PAGES,
+          );
+          const buckets = measureBuckets(base.sorted, store.DIRECTORY_PAGES);
           const padding =
             wanted - activatedUsage(base, seedActivation).snapshot;
-          artifact = portableArtifact([...claims, record("x".repeat(padding))]);
+          const hotPadding =
+            ordinaryBucketBytes + delta - buckets[hotBucket]!.snapshot;
+          const coldPadding = padding - hotPadding;
+          expect(hotPadding).toBeGreaterThanOrEqual(0);
+          expect(coldPadding).toBeGreaterThanOrEqual(0);
+          const paddingOf = new Map<string, number>();
+          for (const [index, key] of hotKeys.entries())
+            paddingOf.set(
+              key,
+              Math.floor(hotPadding / hotKeys.length) +
+                Number(index < hotPadding % hotKeys.length),
+            );
+          for (const [index, key] of coldKeys.entries())
+            paddingOf.set(
+              key,
+              Math.floor(coldPadding / coldKeys.length) +
+                Number(index < coldPadding % coldKeys.length),
+            );
+          artifact = portableArtifact(
+            [
+              ...claims,
+              ...recordKeys.map((key) =>
+                record("x".repeat(paddingOf.get(key)!), key),
+              ),
+            ],
+            store.DIRECTORY_PAGES,
+          );
         } else {
-          const control = directory(["control", "global", "{}", undefined]);
-          artifact = portableArtifact([directoryFill(wanted - control)]);
+          const control = directory(
+            ["control", "global", "{}", undefined],
+            store.DIRECTORY_PAGES,
+          );
+          artifact = portableArtifact(
+            directoryFill(wanted - control),
+            store.DIRECTORY_PAGES,
+          );
         }
         for (const { body } of artifact.backup.pages)
           expect(Buffer.byteLength(body)).toBeLessThanOrEqual(store.PAGE_BYTES);
@@ -3082,7 +3561,9 @@ for (const kind of pageKinds) {
         expect(expected[kind]).toBe(wanted);
         for (const other of pageKinds)
           if (other !== kind)
-            expect(expected[other], other).toBeLessThanOrEqual(cap[other]);
+            expect(expected[other], other).toBeLessThanOrEqual(
+              other === "transcript" ? transcriptCap : cap[other],
+            );
 
         const tables = tableNames(target);
         const upload = portableUpload(
@@ -3145,6 +3626,80 @@ for (const kind of pageKinds) {
     timeout,
   );
 }
+
+test(
+  "X1 restore refuses activation that would overflow one snapshot bucket",
+  async () => {
+    const target = guardFixture(typedEnv);
+    using _target = target.db;
+    const controlBucket = store.bucketOf(
+      "control",
+      "global",
+      store.DIRECTORY_PAGES,
+    );
+    const keys = [];
+    for (let index = 1; keys.length < 12; index++) {
+      const key = "r" + index;
+      if (
+        store.bucketOf("record", key, store.DIRECTORY_PAGES) === controlBucket
+      )
+        keys.push(key);
+    }
+    const records = keys.map((key) => ({
+      key,
+      revision: 1,
+      value: { pad: "x".repeat(21_825) },
+    }));
+    const artifact = portableArtifact(
+      [0, 4, 8].map((first) => {
+        const batch = records.slice(first, first + 4);
+        return {
+          operation: "fixture.put",
+          time: now,
+          events: batch,
+          changes: batch.map(({ key, revision, value }) => ({
+            key,
+            value: { revision, value },
+          })),
+        };
+      }),
+      store.DIRECTORY_PAGES,
+    );
+    const concentrated = artifact.backup.pages.find(
+      ({ id }) => id === `snapshot:${controlBucket}`,
+    )!;
+    expect(Buffer.byteLength(concentrated.body)).toBeLessThanOrEqual(
+      store.PAGE_BYTES,
+    );
+    expect(artifact.usage.snapshot).toBeLessThanOrEqual(
+      store.bucketAdmissionBytes(store.BUCKET_FILL_BYTES),
+    );
+    const tables = tableNames(target);
+    const { kv } = target.snapshot();
+    const upload = portableUpload(
+      target,
+      artifact.backup,
+      "forge-cloud-portable/5",
+    );
+    const finalPage = artifact.backup.pages.length - 1;
+    for (let page = 0; page < finalPage; page++)
+      expect((await upload(page)).status).toBe(200);
+    const reply = await upload(finalPage);
+    expect(reply).toEqual(
+      wireError(413, {
+        code: "RESTORE_TOO_LARGE",
+        message: "The restored history is too large to activate",
+        retry: "never",
+      }),
+    );
+    expect(exited(reply.body)).toBe(1);
+    expect(tableNames(target)).not.toContain("cloud_v3_restore");
+    expect(tableNames(target)).toEqual(tables);
+    expect(target.snapshot().kv).toEqual(kv);
+    expect(store.hasV3Root(dbOf(target))).toBe(false);
+  },
+  timeout,
+);
 
 test(
   "X1 more than sixteen imported leases keeps the existing restore refusal",
@@ -3319,7 +3874,14 @@ for (const pageBacked of [false, true]) {
       if (pageBacked) image = await drain(f);
       expect(image.entries.record.get("r1")).toMatchObject(
         pageBacked
-          ? { page: "snapshot:0", revision: 1 }
+          ? {
+              page: `snapshot:${bucketOrdinal(
+                "record",
+                "r1",
+                store.bucketCountOf(image.root),
+              )}`,
+              revision: 1,
+            }
           : { value: "old", revision: 1 },
       );
       expect(image.entries.record.get("r2")).toEqual({
@@ -3328,33 +3890,32 @@ for (const pageBacked of [false, true]) {
       });
       expect(image.entries.record.get("r3")).toBeUndefined();
       const state = projection(f, image);
-      const target = cap.snapshot - ordinary.snapshot;
       const first = record("x".repeat(500), "r1", 2);
-      const withoutPad = advance(
-        advance(state, first),
-        put(
-          { key: "r1", revision: 3, value: "" },
-          { key: "r3", revision: 1, value: true },
-        ),
+      const prefix = advance(state, first);
+      const probe = put(
+        { key: "r1", revision: 3, value: "" },
+        { key: "r3", revision: 1, value: true },
       );
+      const padding =
+        writeRoom(advance(prefix, probe), probe, "snapshot") + delta;
+      expect(padding).toBeGreaterThanOrEqual(0);
       const second = put(
         {
           key: "r1",
           revision: 3,
-          value: "y".repeat(target - measure(withoutPad).snapshot + delta),
+          value: "y".repeat(padding),
         },
         { key: "r3", revision: 1, value: true },
       );
-      const prefix = advance(state, first);
       const end = advance(prefix, second);
       expect(room(prefix).snapshot).toBeGreaterThan(0);
       for (const dim of dimensions)
         expect(room(prefix)[dim], dim).toBeGreaterThanOrEqual(0);
-      assertBoundary(end, "snapshot", 0 - delta);
+      assertWriteBoundary(end, second, "snapshot", 0 - delta);
       if (delta) refuseFrames(f, image, [first, second]);
       else {
         write(f, image, [first, second]);
-        expect(image.usage).toMatchObject({ snapshot: target });
+        expect(image.usage).toMatchObject({ snapshot: measure(end).snapshot });
         assertUsage(f, image);
         expect(viewImage(f)).toEqual(store.viewV3(image));
         expect(cold(f).entries.record.get("r2")).toEqual({
@@ -3511,20 +4072,14 @@ type MatrixCase = {
 const matrixFixture = (id = "a") =>
   capacityFixture(typedEnv, { id: id.repeat(64) });
 const packedDirectory = (f: Fixture) =>
-  Buffer.byteLength(pagesOf(f).get("directory:0") ?? "[]");
+  [...pagesOf(f)]
+    .filter(([id]) => id.startsWith("directory:"))
+    .reduce((total, [, body]) => total + Buffer.byteLength(body), 0);
 
-function packedOverlayBytes(items: readonly Item[]) {
-  let offset = 0;
-  let size = 2 - Number(items.length > 0);
-  for (const item of items) {
-    size += directory(item);
-    if (item[2] === null) continue;
-    const length = Buffer.byteLength(item[2]);
-    const packedDecimalWidth = String(offset).length + String(length).length;
-    size += packedDecimalWidth - 2 * 6;
-    offset += length;
-  }
-  return size;
+function packedOverlayBytes(items: readonly Item[], buckets = 1) {
+  return [...pack(items, buckets)]
+    .filter(([id]) => id.startsWith("directory:"))
+    .reduce((total, [, body]) => total + Buffer.byteLength(body), 0);
 }
 
 function byteRow(
@@ -3569,10 +4124,11 @@ function readMatrixFrame(
   f: Fixture,
   head: number,
   operation: string,
+  result: unknown,
   time = now,
 ) {
   const rows = rowsOf(f, head);
-  expect(rows, operation).toHaveLength(1);
+  expect(rows, `${operation}: ${JSON.stringify(result)}`).toHaveLength(1);
   const { body, sequence } = rows[0]!;
   const frame = JSON.parse(body) as Body;
   expect(sequence).toBe(head + 1);
@@ -3592,21 +4148,36 @@ async function measureFrame(
   const before = projection(f, cold(f));
   const priorDirectory = packedDirectory(f);
   const time = Date.now();
-  await invoke();
-  const { body, frame } = readMatrixFrame(f, before.head, operation, time);
+  const result = await invoke();
+  const { body, frame } = readMatrixFrame(
+    f,
+    before.head,
+    operation,
+    result,
+    time,
+  );
   expect(frame.outcome?.status, kind).toBe(status);
   const expected = advance(before, frame);
   const image = await drain(f);
   const members = membersOf(f);
   expect(members).toEqual(expected.members);
-  const usage = recount([...expected.items.values()], members);
+  const usage = recount(
+    [...expected.items.values()],
+    members,
+    store.bucketCountOf(image.root),
+  );
   expect(image.usage).toEqual(usage);
   const packedItems = [...projection(f, image).items.values()];
   const directoryPage = packedDirectory(f);
-  expect(directoryPage, kind).toBe(packedOverlayBytes(packedItems));
-  expect(Buffer.byteLength(pagesOf(f).get("snapshot:0")!), kind).toBe(
-    usage.snapshot,
+  expect(directoryPage, kind).toBe(
+    packedOverlayBytes(packedItems, store.bucketCountOf(image.root)),
   );
+  expect(
+    [...pagesOf(f)]
+      .filter(([id]) => id.startsWith("snapshot:"))
+      .reduce((total, [, body]) => total + Buffer.byteLength(body), 0),
+    kind,
+  ).toBe(usage.snapshot);
   byteMatrix.push(
     byteRow(kind, profile, measure(before), usage, body, members.at(-1), {
       before: priorDirectory,
@@ -3798,10 +4369,15 @@ function assertActivatedProjection(
     target,
     before.head,
     "restore.activate",
+    undefined,
   );
   expect(frame.sequence).toBe(image.head);
   const slots = activatedItems([...before.items.values()], body);
-  const logical = recount(slots, [...before.members, frame]);
+  const logical = recount(
+    slots,
+    [...before.members, frame],
+    store.bucketCountOf(image.root),
+  );
   const transcriptPages = [...pagesOf(target).keys()].filter((id) =>
     id.startsWith("transcript:"),
   ).length;
@@ -3836,7 +4412,13 @@ function captureActivation(
   const count = info.sourceGuardedLeases;
   for (const [method, directoryPage] of [
     ["stored-pages", packedDirectory(target)],
-    ["overlay-pack", packedOverlayBytes(entries.map(([, item]) => item))],
+    [
+      "overlay-pack",
+      packedOverlayBytes(
+        entries.map(([, item]) => item),
+        store.bucketCountOf(image.root),
+      ),
+    ],
   ] as const)
     byteMatrix.push({
       ...byteRow(

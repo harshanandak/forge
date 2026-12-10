@@ -82,12 +82,39 @@ export const COMMIT_FORMAT = "forge-cloud-commit/3";
 const MiB = 1024 * 1024;
 const MANIFEST_BYTES = 128 * 1024;
 export const ROSTER_PAGES = 640;
-export const TRANSCRIPT_PAGES = ROSTER_PAGES - 2;
+export const DIRECTORY_PAGES = 32;
+export const TRANSCRIPT_PAGES = ROSTER_PAGES - 2 * DIRECTORY_PAGES;
+export const BUCKET_FILL_BYTES = PAGE_BYTES / 2;
+export const SNAPSHOT_BUCKETS = 32;
+export const RELEASE_BUCKET_HEADROOM = 16 * 1024;
 
 export function transcriptAdmissionBytes(
   transcriptPages = TRANSCRIPT_PAGES,
 ): number {
   return Math.max(1, Math.floor(transcriptPages / 2)) * PAGE_BYTES;
+}
+
+export function bucketAdmissionBytes(fillBytes = BUCKET_FILL_BYTES): number {
+  return SNAPSHOT_BUCKETS * fillBytes;
+}
+
+export function bucketFillBytesFrom(env: unknown): number {
+  const value = (env ?? {}) as Record<string, unknown>;
+  const raw = value.FORGE_CLOUD_V3_BUCKET_FILL_BYTES;
+  if (raw === undefined) return BUCKET_FILL_BYTES;
+  const bytes =
+    typeof raw === "string" && /^[0-9]+$/.test(raw)
+      ? Number(raw)
+      : typeof raw === "number"
+        ? raw
+        : NaN;
+  if (!Number.isSafeInteger(bytes) || bytes < 1 || bytes > BUCKET_FILL_BYTES)
+    throw fail(
+      "UNAVAILABLE",
+      "FORGE_CLOUD_V3_BUCKET_FILL_BYTES must be a positive integer no larger than " +
+        String(BUCKET_FILL_BYTES),
+    );
+  return bytes;
 }
 
 export function transcriptPagesFrom(env: unknown): number {
@@ -108,8 +135,7 @@ export function transcriptPagesFrom(env: unknown): number {
     );
   return pages;
 }
-const DIRECTORY_PAGES = 32;
-const DIRECTORY_BYTES = 4 * MiB;
+export const DIRECTORY_BYTES = 4 * MiB;
 export const TAIL_ROWS = 1024;
 const TAIL_BYTES = 16 * MiB;
 const RAW_TAIL_BYTES = MiB;
@@ -240,6 +266,7 @@ type Slot = (
   { readonly value: unknown } | Pointer | { readonly deleted: true }
 ) & { readonly revision?: number; readonly updatedAt?: string };
 type Usage = { transcript: number; snapshot: number; directory: number };
+type BucketUsage = { snapshot: number; directory: number };
 type Measure = Usage & { rows: number; raw: number; leases: number };
 type LeaseBudget = { lease: LeaseRecord; cost: Measure };
 type SlotWrite = [collection: Collection, key: string, slot: Slot | undefined];
@@ -288,7 +315,10 @@ export interface V3Image {
   aliasByKey?: Map<string, string>;
   touched?: Map<string, Touch>;
   readonly usage: Usage;
+  readonly bucketUsage: readonly BucketUsage[];
   readonly transcriptPages: number;
+  readonly bucketFillBytes: number;
+  readonly touchedBuckets: Set<number>;
   fold?: {
     context: "portable" | "rooted";
     segmentIncarnation?: string;
@@ -473,7 +503,19 @@ export function readSealedRoot(
     coveredHead !== (counts.transcript ?? 0) ||
     listed.filter(({ kind }) => kind === "directory").length >
       DIRECTORY_PAGES ||
-    (bytes.directory ?? 0) > DIRECTORY_BYTES
+    (bytes.directory ?? 0) > DIRECTORY_BYTES ||
+    (() => {
+      const directories = listed.filter(
+        ({ kind }) => kind === "directory",
+      ).length;
+      const snapshots = listed.filter(({ kind }) => kind === "snapshot").length;
+      return (
+        directories === 0 ||
+        (directories & (directories - 1)) !== 0 ||
+        (snapshots !== 0 && snapshots !== directories) ||
+        (generation > 0 && snapshots !== directories)
+      );
+    })()
   )
     throw unavailable();
   return {
@@ -517,7 +559,7 @@ function directoryEntry(entry: unknown, byId: ReadonlyMap<string, Page>) {
   const length = nat(entry.length);
   if (
     target === undefined ||
-    target.kind === "directory" ||
+    target.kind !== "snapshot" ||
     length === 0 ||
     offset + length > target.bytes ||
     !isDigest(entry.digest)
@@ -539,6 +581,7 @@ export type Discovery = { current: boolean };
 interface Verification {
   admit: AdmitLeaseRequest;
   transcriptPages?: number | undefined;
+  bucketFillBytes?: number | undefined;
   pages?: ReadonlyMap<string, Buffer>;
   sealed: (
     image: V3Image,
@@ -579,6 +622,22 @@ export function countWork(target: object, kind: string, amount = 1): void {
   if (counts) incrementWork(counts, kind, amount);
 }
 
+export function bucketCountOf(root: V3Image["root"]): number {
+  return Math.max(
+    1,
+    root.pages.filter(({ kind }) => kind === "directory").length,
+  );
+}
+
+export function bucketOf(
+  collection: Collection,
+  key: string,
+  buckets: number,
+): number {
+  const digest = digestValue([collection, key]).slice(7, 15);
+  return (Number.parseInt(digest, 16) & (buckets - 1)) >>> 0;
+}
+
 function withLeaseReadPhase<T>(
   image: V3Image,
   phase: LeaseReadPhase,
@@ -612,7 +671,10 @@ function recoveryImage(
   eventWatermark: number,
   pages?: Verification["pages"],
   transcriptPages = TRANSCRIPT_PAGES,
+  bucketFillBytes = BUCKET_FILL_BYTES,
+  bucketCount?: number,
 ): V3Image {
+  const buckets = bucketCount ?? bucketCountOf(root);
   const image: V3Image = {
     root,
     entries: {
@@ -630,7 +692,13 @@ function recoveryImage(
       snapshot: 0,
       directory: emptyBytes,
     },
+    bucketUsage: Array.from({ length: buckets }, () => ({
+      snapshot: 0,
+      directory: emptyBytes,
+    })),
     transcriptPages,
+    bucketFillBytes,
+    touchedBuckets: new Set(),
     fold: {
       context: "portable",
       incarnations: new Set(),
@@ -693,6 +761,38 @@ function applyActivation(db: SqlDatabase, seal: Seal, image: V3Image) {
   return identity;
 }
 
+function activationWrites(
+  db: SqlDatabase,
+  image: V3Image,
+  control: unknown,
+  time: number,
+  meter: boolean,
+): SlotWrite[] {
+  const leases = withLeaseReadPhase(image, "activation", () =>
+    [...image.entries.lease.keys()].map((subject) => {
+      if (meter) countWork(image, "leases.activation");
+      const lease = readV3Value(db, image, "lease", subject);
+      if (!lease) throw unavailable();
+      return [subject, lease] as const;
+    }),
+  );
+  const writes: SlotWrite[] = [];
+  for (const [subject, lease] of leases) {
+    if (lease.releasedAt === undefined)
+      writes.push([
+        "lease",
+        subject,
+        {
+          value: { ...lease, releasedAt: new Date(time).toISOString() },
+        },
+      ]);
+  }
+  for (const key of image.entries.control.keys())
+    if (key !== "global") writes.push(["control", key, undefined]);
+  writes.push(["control", "global", { value: control }]);
+  return writes;
+}
+
 function foldActivation(db: SqlDatabase, image: V3Image, body: string) {
   countWork(image, "frames.activation");
   if (Buffer.byteLength(body) > ACTIVATION_BYTES) throw unavailable();
@@ -719,30 +819,13 @@ function foldActivation(db: SqlDatabase, image: V3Image, body: string) {
     fold.restoreEpochs.has(restoreEpoch)
   )
     throw unavailable();
-  const leases = withLeaseReadPhase(image, "activation", () =>
-    [...image.entries.lease.keys()].map((subject) => {
-      countWork(image, "leases.activation");
-      const lease = readV3Value(db, image, "lease", subject);
-      if (!lease) throw unavailable();
-      return [subject, lease] as const;
-    }),
-  );
-  const writes: SlotWrite[] = [];
-  for (const [subject, lease] of leases) {
-    if (lease.releasedAt === undefined)
-      writes.push([
-        "lease",
-        subject,
-        {
-          value: { ...lease, releasedAt: new Date(time).toISOString() },
-        },
-      ]);
-  }
-  for (const key of image.entries.control.keys())
-    if (key !== "global") writes.push(["control", key, undefined]);
-  writes.push(["control", "global", { value: control }]);
-  countFrame(image.usage, body, writes, (collection, key) =>
-    image.entries[collection].get(key),
+  const writes = activationWrites(db, image, control, time, true);
+  countFrame(
+    image.usage,
+    body,
+    writes,
+    (collection, key) => image.entries[collection].get(key),
+    image.bucketUsage,
   );
   fold.incarnations.add(incarnation);
   fold.restoreEpochs.add(restoreEpoch);
@@ -811,7 +894,13 @@ function foldPromote(
     ["outcome", outcome.id, { value: { outcome, time } }],
   ];
   const transcript = archived ? body : canonicalJson(archive(body));
-  countFrame(image.usage, transcript, writes, () => undefined);
+  countFrame(
+    image.usage,
+    transcript,
+    writes,
+    () => undefined,
+    image.bucketUsage,
+  );
   fold.approvalIds.add(id);
   delete fold.pending;
   apply(image, { events }, sequence, writes);
@@ -900,8 +989,12 @@ function foldResume(
     ["outcome", outcome.id, { value: { outcome, time } }],
   ];
   const transcript = mode !== "live" ? body : canonicalJson(archive(body));
-  countFrame(image.usage, transcript, writes, (collection, key) =>
-    image.entries[collection].get(key),
+  countFrame(
+    image.usage,
+    transcript,
+    writes,
+    (collection, key) => image.entries[collection].get(key),
+    image.bucketUsage,
   );
   fold.approvalIds.add(id);
   apply(image, { events }, sequence, writes);
@@ -942,6 +1035,7 @@ export function recoverV3(
     root.eventWatermark,
     verification.pages,
     verification.transcriptPages,
+    verification.bucketFillBytes,
   );
   image.fold!.context = "rooted";
   const bodies = new Map(
@@ -951,10 +1045,11 @@ export function recoverV3(
       )
       .map(({ id, body }) => [id, body]),
   );
-  let prior = ["", ""] as [string, string];
+  const buckets = bucketCountOf(root);
   const verifiedPages = new Map<string, string>();
   for (const page of root.pages) {
     if (page.kind !== "directory") continue;
+    let prior = ["", ""] as [string, string];
     const body = bodies.get(page.id);
     if (typeof body !== "string" || digestBytes(body) !== page.hash)
       throw unavailable();
@@ -972,11 +1067,23 @@ export function recoverV3(
     )
       throw unavailable();
     for (const { collection, key, ...slot } of entries) {
-      if (collection < prior[0] || (collection === prior[0] && key <= prior[1]))
+      if (
+        collection < prior[0] ||
+        (collection === prior[0] && key <= prior[1]) ||
+        bucketOf(collection, key, buckets) !== page.ordinal
+      )
         throw unavailable();
       prior = [collection, key];
       image.entries[collection].set(key, slot);
-      countSlot(image.usage, collection, key, slot, 1);
+      countSlot(
+        image.usage,
+        collection,
+        key,
+        slot,
+        1,
+        page.ordinal,
+        image.bucketUsage,
+      );
       if (collection === "record")
         image.recordFloor = Math.max(image.recordFloor, recordNumber(key));
     }
@@ -1064,7 +1171,15 @@ function recoverPortableV3(
     })
   )
     throw unavailable();
-  return foldTranscriptPages(db, bodies, "portable", admit);
+  return foldTranscriptPages(
+    db,
+    bodies,
+    "portable",
+    admit,
+    undefined,
+    undefined,
+    manifest.members.filter(({ id }) => id.startsWith("directory:")).length,
+  );
 }
 
 type FoldMode = "live" | "archived" | "portable";
@@ -1075,8 +1190,17 @@ function foldTranscriptIterable(
   mode: Exclude<FoldMode, "live">,
   admit: AdmitLeaseRequest,
   context?: { root: V3Image["root"]; boundary?: number },
+  bucketCount = 1,
 ): V3Image {
-  const image = recoveryImage(db, genesis("portable", "portable"), 0);
+  const image = recoveryImage(
+    db,
+    genesis("portable", "portable"),
+    0,
+    undefined,
+    undefined,
+    undefined,
+    bucketCount,
+  );
   const pass = beginWorkPass(image, mode);
   if (pass) transcriptModes.set(image, mode);
   const fold = image.fold!;
@@ -1143,6 +1267,7 @@ export function foldTranscriptPages(
   admit: AdmitLeaseRequest,
   context?: { root: V3Image["root"]; boundary?: number },
   inspect?: (body: string, frames: readonly unknown[]) => void,
+  bucketCount?: number,
 ): V3Image {
   const frames = function* () {
     for (const body of pages) {
@@ -1151,7 +1276,14 @@ export function foldTranscriptPages(
       yield* page;
     }
   };
-  return foldTranscriptIterable(db, frames(), mode, admit, context);
+  return foldTranscriptIterable(
+    db,
+    frames(),
+    mode,
+    admit,
+    context,
+    bucketCount,
+  );
 }
 
 export function transcriptDigestOf(bodies: readonly string[]): string {
@@ -1248,8 +1380,12 @@ function foldRow(
   if (mode === "live") archived = canonicalJson(archive(archived));
   else if (mode === "portable" && frame.operation === "fixture.note")
     archived = canonicalJson({ sequence });
-  countFrame(image.usage, archived, writes, (collection, key) =>
-    image.entries[collection].get(key),
+  countFrame(
+    image.usage,
+    archived,
+    writes,
+    (collection, key) => image.entries[collection].get(key),
+    image.bucketUsage,
   );
   apply(image, canonical, nat(sequence), writes);
   image.recordFloor = records.floor;
@@ -1299,6 +1435,7 @@ export function activateV3(
   projection: ReturnType<typeof checkpointRoster>,
   published: ReadonlyMap<string, string>,
   publicDigest: string,
+  validateBucketPages = false,
 ) {
   if (imported.entries.lease.size > RESTORE_LEASES)
     throw fail("RESTORE_TOO_LARGE", "Too many imported leases for activation");
@@ -1323,6 +1460,35 @@ export function activateV3(
     root.coveredHead,
     Date.now(),
   );
+  if (validateBucketPages) {
+    const frame = parse(activation);
+    if (!isObject(frame) || !isNat(frame.time)) throw unavailable();
+    const usage = { ...imported.usage };
+    const bucketUsage = imported.bucketUsage.map((bucket) => ({ ...bucket }));
+    const counted = observedWork.get(imported);
+    if (counted) observedWork.delete(imported);
+    try {
+      countFrame(
+        usage,
+        activation,
+        activationWrites(db, imported, frame.control, frame.time, false),
+        (collection, key) => imported.entries[collection].get(key),
+        bucketUsage,
+      );
+    } finally {
+      if (counted) observedWork.set(imported, counted);
+    }
+    if (
+      bucketUsage.some(
+        (bucket) =>
+          bucket.snapshot > PAGE_BYTES || bucket.directory > PAGE_BYTES,
+      )
+    )
+      throw fail(
+        "RESTORE_TOO_LARGE",
+        "The restored history is too large to activate",
+      );
+  }
   const body = canonicalJson({
     ...root,
     activationDigest: digestBytes(activation),
@@ -1685,6 +1851,8 @@ function countSlot(
   key: string,
   slot: Slot | undefined,
   sign: number,
+  ordinal = 0,
+  buckets?: readonly BucketUsage[],
 ) {
   if (slot === undefined) return;
   const revision =
@@ -1699,15 +1867,23 @@ function countSlot(
           key,
           ...revision,
           ...stamped,
-          page: "snapshot:0",
+          page: `snapshot:${ordinal}`,
           offset: 999999,
           length: 999999,
           digest: "sha256:" + "0".repeat(64),
         };
-  usage.directory += sign * (Buffer.byteLength(canonicalJson(entry)) + 1);
-  if ("value" in slot)
-    usage.snapshot += sign * Buffer.byteLength(canonicalJson(slot.value));
-  else if ("length" in slot) usage.snapshot += sign * slot.length;
+  const directory = Buffer.byteLength(canonicalJson(entry)) + 1;
+  usage.directory += sign * directory;
+  const bucket = buckets?.[ordinal];
+  if (bucket) bucket.directory += sign * directory;
+  const snapshot =
+    "value" in slot
+      ? Buffer.byteLength(canonicalJson(slot.value))
+      : "length" in slot
+        ? slot.length
+        : 0;
+  usage.snapshot += sign * snapshot;
+  if (bucket) bucket.snapshot += sign * snapshot;
 }
 
 function countFrame(
@@ -1715,12 +1891,22 @@ function countFrame(
   archived: string,
   writes: readonly SlotWrite[],
   readSlot: (collection: Collection, key: string) => Slot | undefined,
+  buckets?: readonly BucketUsage[],
 ) {
   usage.transcript +=
     Buffer.byteLength(archived) + Number(usage.transcript !== emptyBytes);
   for (const [collection, key, slot] of writes) {
-    countSlot(usage, collection, key, readSlot(collection, key), -1);
-    countSlot(usage, collection, key, slot, 1);
+    const ordinal = bucketOf(collection, key, buckets?.length ?? 1);
+    countSlot(
+      usage,
+      collection,
+      key,
+      readSlot(collection, key),
+      -1,
+      ordinal,
+      buckets,
+    );
+    countSlot(usage, collection, key, slot, 1, ordinal, buckets);
   }
 }
 
@@ -1763,8 +1949,8 @@ const budget = (
 const limits = {
   ...budget(
     transcriptAdmissionBytes(),
-    PAGE_BYTES,
-    PAGE_BYTES,
+    bucketAdmissionBytes(),
+    DIRECTORY_BYTES,
     TAIL_ROWS,
     RAW_TAIL_BYTES,
   ),
@@ -1784,7 +1970,7 @@ const activationReserve = budget(
 );
 const remainingReserve = budget(7168, 4096, 1024, 2, 7168);
 
-export function releaseBudget(lease: LeaseRecord): Measure {
+function releaseCost(lease: LeaseRecord, bucketCount = 1) {
   const { subject, holder, generation } = lease;
   const time = 8.64e15;
   const hex = "0".repeat(64);
@@ -1813,10 +1999,26 @@ export function releaseBudget(lease: LeaseRecord): Measure {
   };
   const body = canonicalJson(frame);
   const cost = budget(0, 0, 0, 1, Buffer.byteLength(body));
-  countFrame(cost, body, ordinaryWrites(frame, []), (collection) =>
-    collection === "lease" ? { value: lease } : undefined,
+  const buckets = Array.from({ length: bucketCount }, () => ({
+    snapshot: 0,
+    directory: 0,
+  }));
+  countFrame(
+    cost,
+    body,
+    ordinaryWrites(frame, []),
+    (collection) => (collection === "lease" ? { value: lease } : undefined),
+    buckets,
   );
-  return cost;
+  return { cost, buckets };
+}
+
+export function releaseBudget(lease: LeaseRecord): Measure {
+  return releaseCost(lease).cost;
+}
+
+function leaseBudget(lease: LeaseRecord, bucketCount: number): LeaseBudget {
+  return { lease, cost: releaseCost(lease, bucketCount).cost };
 }
 
 function reserveOf(
@@ -1835,18 +2037,50 @@ function reserveOf(
   return reserve;
 }
 
+function admitBuckets(
+  before: readonly BucketUsage[],
+  after: readonly BucketUsage[],
+  writes: readonly SlotWrite[],
+  releasable: boolean,
+): boolean {
+  const ordinary = PAGE_BYTES - RELEASE_BUCKET_HEADROOM;
+  const touched = new Set(
+    writes.map(([collection, key]) => bucketOf(collection, key, after.length)),
+  );
+  return after.every((bucket, ordinal) =>
+    (["snapshot", "directory"] as const).every((key) => {
+      if (bucket[key] > PAGE_BYTES) return false;
+      if (releasable || bucket[key] <= ordinary || !touched.has(ordinal))
+        return true;
+      return bucket[key] <= before[ordinal]![key];
+    }),
+  );
+}
+
 export function admits(
   before: Measure,
   after: Measure,
   reserveBefore: Measure,
   reserveAfter: Measure,
   transcriptPages = TRANSCRIPT_PAGES,
+  bucketFillBytes = BUCKET_FILL_BYTES,
 ): boolean {
   const transcriptLimit = transcriptAdmissionBytes(transcriptPages);
+  const snapshotLimit = bucketAdmissionBytes(bucketFillBytes);
   return dimensions.every((key) => {
     const total = after[key] + reserveAfter[key];
-    const limit = key === "transcript" ? transcriptLimit : limits[key];
-    const hardLimit = key === "transcript" ? transcriptLimit : hard[key];
+    const limit =
+      key === "transcript"
+        ? transcriptLimit
+        : key === "snapshot"
+          ? snapshotLimit
+          : limits[key];
+    const hardLimit =
+      key === "transcript"
+        ? transcriptLimit
+        : key === "snapshot"
+          ? snapshotLimit
+          : hard[key];
     return (
       total <= limit ||
       (after[key] <= hardLimit && total <= before[key] + reserveBefore[key])
@@ -1866,13 +2100,14 @@ function admitFrames(
     leases: image.entries.lease.size,
   };
   const after = { ...before };
+  const afterBuckets = image.bucketUsage.map((bucket) => ({ ...bucket }));
   const initial = new Map<string, LeaseBudget>();
   withLeaseReadPhase(image, "admission", () => {
     for (const subject of image.entries.lease.keys()) {
       countWork(image, "leases.admission");
       const lease = readV3Value(db, image, "lease", subject);
       if (lease && lease.releasedAt === undefined)
-        initial.set(subject, { lease, cost: releaseBudget(lease) });
+        initial.set(subject, leaseBudget(lease, afterBuckets.length));
     }
   });
   const budgets = new Map(initial);
@@ -1889,14 +2124,15 @@ function admitFrames(
         "STORAGE_LIMIT_EXCEEDED",
         "This write is too large to keep in the project's history",
       );
-    countFrame(after, archivedFrame, writes, readSlot);
+    const beforeBuckets = afterBuckets.map((bucket) => ({ ...bucket }));
+    countFrame(after, archivedFrame, writes, readSlot, afterBuckets);
     after.rows++;
     after.raw += Buffer.byteLength(body);
     let retained: LeaseBudget | undefined;
     if (lease) {
       after.leases += Number(readSlot("lease", lease.subject) === undefined);
       if (lease.releasedAt === undefined)
-        budgets.set(lease.subject, { lease, cost: releaseBudget(lease) });
+        budgets.set(lease.subject, leaseBudget(lease, afterBuckets.length));
       else {
         budgets.delete(lease.subject);
         const original = initial.get(lease.subject);
@@ -1913,12 +2149,25 @@ function admitFrames(
     if (observedWork.has(image))
       for (const key of dimensions)
         countWork(image, `reserve.before.${key}`, reserveBefore[key]);
-    const reserveAfter = reserveOf(
-      retained ? [...budgets.values(), retained] : budgets.values(),
-      time,
-    );
+    const active = retained
+      ? [...budgets.values(), retained]
+      : budgets.values();
+    const reserveAfter = reserveOf(active, time);
     if (
-      !admits(before, after, reserveBefore, reserveAfter, image.transcriptPages)
+      !admits(
+        before,
+        after,
+        reserveBefore,
+        reserveAfter,
+        image.transcriptPages,
+        image.bucketFillBytes,
+      ) ||
+      !admitBuckets(
+        beforeBuckets,
+        afterBuckets,
+        writes,
+        frame.lease?.releasedAt !== undefined,
+      )
     )
       throw fail(
         "STORAGE_LIMIT_EXCEEDED",
@@ -1934,6 +2183,9 @@ function apply(
   writes: readonly SlotWrite[],
 ) {
   for (const [collection, key, slot] of writes) {
+    image.touchedBuckets.add(
+      bucketOf(collection, key, image.bucketUsage.length),
+    );
     if (
       collection === "record" ||
       collection === "lease" ||

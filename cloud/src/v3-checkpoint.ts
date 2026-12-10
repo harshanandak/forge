@@ -10,8 +10,12 @@ import type { AdmitLeaseRequest } from "./lease-command.ts";
 import { type DurableStorage, TABLE_PROBE } from "./store.ts";
 import {
   archive,
+  BUCKET_FILL_BYTES,
+  bucketCountOf,
+  bucketOf,
   COLLECTIONS,
   COMMITS,
+  DIRECTORY_PAGES,
   countWork,
   entryDigest,
   foldTranscriptPages,
@@ -40,7 +44,6 @@ const TURN_ROWS = 64;
 const TURN_MAX_NON_TAIL_ROWS = 39;
 const TURN_TAIL_ROWS = Math.floor((TURN_ROWS - TURN_MAX_NON_TAIL_ROWS) / 2);
 const TURN_TAIL_BYTES = 512 * 1024;
-const SNAPSHOT = "snapshot:0";
 const activeStages = new WeakSet<DurableStorage>();
 
 const unverified = () =>
@@ -117,35 +120,83 @@ export function storedPages(db: SqlDatabase, table: string) {
   );
 }
 
-function pack(items: readonly Item[]) {
-  let offset = 0;
-  const snapshot: string[] = [];
-  const directory = items.map(
-    ([collection, key, body, revision, updatedAt]) => {
-      const metadata = {
-        ...(revision === undefined ? {} : { revision }),
-        ...(updatedAt === undefined ? {} : { updatedAt }),
-      };
-      if (body === null) return { collection, key, ...metadata, deleted: true };
-      const length = Buffer.byteLength(body);
-      const entry = {
-        collection,
-        key,
-        ...metadata,
-        page: SNAPSHOT,
-        offset,
-        length,
-        digest: digestBytes(body),
-      };
-      offset += length;
-      snapshot.push(body);
-      return entry;
-    },
+function grouped(items: readonly Item[], buckets: number) {
+  const groups = Array.from({ length: buckets }, () => [] as Item[]);
+  for (const item of items) {
+    const ordinal = bucketOf(
+      item[0] as (typeof COLLECTIONS)[number],
+      item[1],
+      buckets,
+    );
+    groups[ordinal]!.push(item);
+  }
+  return groups;
+}
+
+function ordinalOf(id: string, kind: string) {
+  const prefix = `${kind}:`;
+  if (!id.startsWith(prefix)) return undefined;
+  const suffix = id.slice(prefix.length);
+  if (!/^(0|[1-9][0-9]*)$/.test(suffix)) return undefined;
+  const ordinal = Number(suffix);
+  return Number.isSafeInteger(ordinal) ? ordinal : undefined;
+}
+
+function ordinals(pages: ReadonlyMap<string, string>, kind: string) {
+  const found = [...pages.keys()]
+    .map((id) => ordinalOf(id, kind))
+    .filter((ordinal) => ordinal !== undefined)
+    .sort((a, b) => a - b);
+  requireCheckpoint(
+    found.length > 0 && found.every((ordinal, index) => ordinal === index),
   );
-  return new Map([
-    ["directory:0", canonicalJson(directory)],
-    [SNAPSHOT, snapshot.join("")],
-  ]);
+  return found;
+}
+
+function bucketCount(pages: ReadonlyMap<string, string>) {
+  const directories = ordinals(pages, "directory");
+  const snapshots = ordinals(pages, "snapshot");
+  requireCheckpoint(
+    directories.length <= DIRECTORY_PAGES &&
+      (directories.length & (directories.length - 1)) === 0 &&
+      directories.length === snapshots.length,
+  );
+  return directories.length;
+}
+
+export function pack(items: readonly Item[], buckets = 1) {
+  const packed = new Map<string, string>();
+  for (const [ordinal, group] of grouped(items, buckets).entries()) {
+    let offset = 0;
+    const snapshot: string[] = [];
+    const page = `snapshot:${ordinal}`;
+    const directory = group.map(
+      ([collection, key, body, revision, updatedAt]) => {
+        const metadata = {
+          ...(revision === undefined ? {} : { revision }),
+          ...(updatedAt === undefined ? {} : { updatedAt }),
+        };
+        if (body === null)
+          return { collection, key, ...metadata, deleted: true };
+        const length = Buffer.byteLength(body);
+        const entry = {
+          collection,
+          key,
+          ...metadata,
+          page,
+          offset,
+          length,
+          digest: digestBytes(body),
+        };
+        offset += length;
+        snapshot.push(body);
+        return entry;
+      },
+    );
+    packed.set(`directory:${ordinal}`, canonicalJson(directory));
+    packed.set(page, snapshot.join(""));
+  }
+  return packed;
 }
 
 type TranscriptMeta = {
@@ -199,39 +250,50 @@ export function roster(
     snapshot: items.filter((item) => item[2] !== null).length,
     transcript: covered,
   };
-  const directoryBody = pages.get("directory:0");
-  const snapshotBody = pages.get(SNAPSHOT);
-  requireCheckpoint(directoryBody !== undefined && snapshotBody !== undefined);
-  const listed = [
-    {
-      id: "directory:0",
+  const buckets = bucketCount(pages);
+  const groups = grouped(items, buckets);
+  const directories = [];
+  const snapshots = [];
+  for (const [ordinal, group] of groups.entries()) {
+    const directoryId = `directory:${ordinal}`;
+    const snapshotId = `snapshot:${ordinal}`;
+    const directoryBody = pages.get(directoryId);
+    const snapshotBody = pages.get(snapshotId);
+    requireCheckpoint(
+      directoryBody !== undefined && snapshotBody !== undefined,
+    );
+    directories.push({
+      id: directoryId,
       kind: "directory",
-      ordinal: 0,
-      count: counts.directory,
-      first: items[0]?.slice(0, 2) ?? null,
-      last: items.at(-1)?.slice(0, 2) ?? null,
+      ordinal,
+      count: group.length,
+      first: group[0]?.slice(0, 2) ?? null,
+      last: group.at(-1)?.slice(0, 2) ?? null,
       bytes: Buffer.byteLength(directoryBody),
       hash: digestBytes(directoryBody),
-    },
-    {
-      id: SNAPSHOT,
+    });
+    snapshots.push({
+      id: snapshotId,
       kind: "snapshot",
-      ordinal: 0,
-      count: counts.snapshot,
+      ordinal,
+      count: group.filter((item) => item[2] !== null).length,
       first: null,
       last: null,
       bytes: Buffer.byteLength(snapshotBody),
       hash: digestBytes(snapshotBody),
-    },
-    ...transcript,
-  ];
-  requireCheckpoint(transcripts.length <= transcriptPageBudget);
+    });
+  }
+  const listed = [...directories, ...snapshots, ...transcript];
+  requireCheckpoint(
+    transcripts.length <= transcriptPageBudget &&
+      transcripts.length + 2 * buckets <= ROSTER_PAGES,
+  );
   requireCheckpoint(listed.every(({ bytes }) => bytes <= PAGE_BYTES));
   return {
     counts,
     bytes: {
-      directory: listed[0]!.bytes,
-      snapshot: listed[1]!.bytes,
+      directory: directories.reduce((total, { bytes }) => total + bytes, 0),
+      snapshot: snapshots.reduce((total, { bytes }) => total + bytes, 0),
       transcript: transcript.reduce((total, { bytes }) => total + bytes, 0),
     },
     pages: listed,
@@ -243,31 +305,37 @@ export function reconcile(
   expected: readonly Item[],
 ) {
   countWork(expected, "passes.reconcile");
-  const body = pages.get("directory:0");
-  const snapshot = pages.get(SNAPSHOT);
-  requireCheckpoint(body !== undefined && snapshot !== undefined);
-  const bytes = Buffer.from(snapshot);
-  let offset = 0;
-  const entries = expected.map(
-    ([collection, key, value, revision, updatedAt]) => {
-      countWork(expected, "visits.reconcile");
-      const metadata = {
-        ...(revision === undefined ? {} : { revision }),
-        ...(updatedAt === undefined ? {} : { updatedAt }),
-      };
-      if (value === null)
-        return { collection, key, ...metadata, deleted: true };
-      const length = Buffer.byteLength(value);
-      const digest = digestBytes(value);
-      requireCheckpoint(
-        digestBytes(bytes.subarray(offset, offset + length)) === digest,
-      );
-      const entry = { collection, key, page: SNAPSHOT, offset, length, digest };
-      offset += length;
-      return { ...entry, ...metadata };
-    },
-  );
-  requireCheckpoint(offset === bytes.length && canonicalJson(entries) === body);
+  const buckets = bucketCount(pages);
+  for (const [ordinal, group] of grouped(expected, buckets).entries()) {
+    const body = pages.get(`directory:${ordinal}`);
+    const snapshot = pages.get(`snapshot:${ordinal}`);
+    requireCheckpoint(body !== undefined && snapshot !== undefined);
+    const bytes = Buffer.from(snapshot);
+    let offset = 0;
+    const entries = group.map(
+      ([collection, key, value, revision, updatedAt]) => {
+        countWork(expected, "visits.reconcile");
+        const metadata = {
+          ...(revision === undefined ? {} : { revision }),
+          ...(updatedAt === undefined ? {} : { updatedAt }),
+        };
+        if (value === null)
+          return { collection, key, ...metadata, deleted: true };
+        const length = Buffer.byteLength(value);
+        const digest = digestBytes(value);
+        requireCheckpoint(
+          digestBytes(bytes.subarray(offset, offset + length)) === digest,
+        );
+        const page = `snapshot:${ordinal}`;
+        const entry = { collection, key, page, offset, length, digest };
+        offset += length;
+        return { ...entry, ...metadata };
+      },
+    );
+    requireCheckpoint(
+      offset === bytes.length && canonicalJson(entries) === body,
+    );
+  }
 }
 
 export function digestProjection(items: readonly Item[]) {
@@ -291,6 +359,7 @@ export function archivedCheck(
     failure: () => Error;
     pages?: ReadonlyMap<string, string> | undefined;
     transcriptPages?: number | undefined;
+    bucketFillBytes?: number | undefined;
   },
 ) {
   const { admit, failure } = options;
@@ -319,10 +388,9 @@ export function archivedCheck(
         ({ kind }) => kind === "transcript",
       );
       requireCheckpoint(
-        directories.length === 1 &&
-          directories[0]!.id === "directory:0" &&
-          snapshots.length === (root.generation === 0 ? 0 : 1) &&
-          (snapshots.length === 0 || snapshots[0]!.id === SNAPSHOT) &&
+        directories.length > 0 &&
+          snapshots.length ===
+            (root.generation === 0 ? 0 : directories.length) &&
           transcriptEntries.length > 0 &&
           root.pages.length ===
             directories.length + snapshots.length + transcriptEntries.length,
@@ -371,6 +439,7 @@ export function archivedCheck(
           boundary,
         },
         inspect,
+        bucketCountOf(root),
       );
       requireCheckpoint(position === root.coveredHead);
       const transcriptDigest =
@@ -378,14 +447,12 @@ export function archivedCheck(
       requireCheckpoint(transcriptDigest === root.transcriptDigest);
       const expected = inventory(folded, new Map());
       if (root.generation !== 0) {
-        const directoryBody = readPage("directory:0");
-        const snapshotBody = readPage(SNAPSHOT);
-        verifyBody(directories[0]!, directoryBody);
-        verifyBody(snapshots[0]!, snapshotBody);
-        const projection = new Map([
-          ["directory:0", directoryBody],
-          [SNAPSHOT, snapshotBody],
-        ]);
+        const projection = new Map<string, string>();
+        for (const entry of [...directories, ...snapshots]) {
+          const body = readPage(entry.id);
+          verifyBody(entry, body);
+          projection.set(entry.id, body);
+        }
         reconcile(projection, expected);
       }
       requireCheckpoint(
@@ -399,7 +466,12 @@ export function archivedCheck(
       throw failure();
     }
   };
-  return { admit, sealed, transcriptPages: options.transcriptPages };
+  return {
+    admit,
+    sealed,
+    transcriptPages: options.transcriptPages,
+    bucketFillBytes: options.bucketFillBytes,
+  };
 }
 
 function discardStage(db: SqlDatabase) {
@@ -432,6 +504,7 @@ export async function checkpointV3(
   replaceWarm: ReplaceWarm,
   admit: AdmitLeaseRequest,
   transcriptPages = warm?.transcriptPages ?? TRANSCRIPT_PAGES,
+  bucketFillBytes = warm?.bucketFillBytes ?? BUCKET_FILL_BYTES,
 ) {
   requireCheckpoint(!activeStages.has(storage));
   activeStages.add(storage);
@@ -444,6 +517,7 @@ export async function checkpointV3(
       replaceWarm,
       admit,
       transcriptPages,
+      bucketFillBytes,
     );
   } finally {
     activeStages.delete(storage);
@@ -458,6 +532,7 @@ async function checkpoint(
   replaceWarm: ReplaceWarm,
   admit: AdmitLeaseRequest,
   transcriptPages: number,
+  bucketFillBytes: number,
 ) {
   const { root, envelope } = readSealedRoot(db, commitSeal);
   requireCheckpoint(root.activationDigest === undefined);
@@ -501,18 +576,23 @@ async function checkpoint(
   const openFrames = transcriptPageFrames(openBody);
   requireCheckpoint(openFrames.length === openEntry.count);
   const previous = new Map<string, Buffer>();
-  if (root.generation !== 0) {
+  for (const entry of root.pages.filter(({ kind }) => kind === "snapshot")) {
     const snapshotRow = db.get(
       `SELECT CASE WHEN length(CAST(body AS BLOB))<=${PAGE_BYTES} THEN body END AS body FROM ${PAGES} WHERE id=?`,
-      [SNAPSHOT],
+      [entry.id],
     );
     requireCheckpoint(typeof snapshotRow?.body === "string");
-    previous.set(SNAPSHOT, Buffer.from(snapshotRow.body));
+    requireCheckpoint(
+      Buffer.byteLength(snapshotRow.body) === entry.bytes &&
+        digestBytes(snapshotRow.body) === entry.hash,
+    );
+    previous.set(entry.id, Buffer.from(snapshotRow.body));
   }
   const verification = archivedCheck(db, {
     admit,
     failure: unverified,
     transcriptPages,
+    bucketFillBytes,
   });
   const image = recoverV3(
     db,
@@ -527,7 +607,28 @@ async function checkpoint(
       ? inventory(warm, previous)
       : expected;
   const cutoff = Math.max(Number(image.root.receiptCutoff), Date.now());
-  const packed = pack(current);
+  const currentBuckets = bucketCountOf(root);
+  let buckets = currentBuckets;
+  let projectionPages = pack(current, buckets);
+  const filled = [...projectionPages.values()].some(
+    (body) => Buffer.byteLength(body) > bucketFillBytes,
+  );
+  if (filled && buckets < DIRECTORY_PAGES) {
+    buckets *= 2;
+    projectionPages = pack(current, buckets);
+  }
+  const rewrite = root.generation === 0 || buckets !== currentBuckets;
+  const ordinalsToWrite = rewrite
+    ? Array.from({ length: buckets }, (_value, ordinal) => ordinal)
+    : [...image.touchedBuckets].filter((ordinal) => ordinal < buckets);
+  const packed = new Map<string, string>();
+  for (const ordinal of ordinalsToWrite) {
+    for (const kind of ["directory", "snapshot"]) {
+      const id = `${kind}:${ordinal}`;
+      packed.set(id, projectionPages.get(id)!);
+    }
+  }
+  reconcile(projectionPages, expected);
   let ordinal = openEntry.ordinal;
   let currentFrames = [...openFrames];
   const planned = transcriptEntries.slice(0, -1).map((entry) => ({
@@ -571,7 +672,7 @@ async function checkpoint(
   finish();
   for (const [id, body] of changedTranscript) packed.set(id, body);
   const proposal = canonicalJson(
-    roster(packed, current, cut, planned, transcriptPages),
+    roster(projectionPages, current, cut, planned, transcriptPages),
   );
   requireCheckpoint(Buffer.byteLength(proposal) <= MANIFEST_BYTES);
   db.transaction(() => {
@@ -604,7 +705,6 @@ async function checkpoint(
       readback.size === packed.size &&
         [...packed].every(([id, body]) => readback.get(id) === body),
     );
-    reconcile(readback, expected);
     const readbackTranscripts = planned.map((meta) => {
       const body = changedTranscript.has(meta.id)
         ? readback.get(meta.id)
@@ -619,7 +719,7 @@ async function checkpoint(
       return actual;
     });
     const verified = roster(
-      readback,
+      projectionPages,
       expected,
       cut,
       readbackTranscripts,
@@ -643,15 +743,16 @@ async function checkpoint(
       privateDigest: digestValue([]),
     });
     requireCheckpoint(Buffer.byteLength(manifest) <= MANIFEST_BYTES);
-    const publishedSnapshot = readback.get(SNAPSHOT);
-    requireCheckpoint(publishedSnapshot !== undefined);
     const publishCheck = archivedCheck(db, {
       admit,
       failure: unverified,
       pages: readback,
       transcriptPages,
+      bucketFillBytes,
     });
-    const publishPages = new Map([[SNAPSHOT, Buffer.from(publishedSnapshot)]]);
+    const publishPages = new Map(previous);
+    for (const [id, body] of readback)
+      if (id.startsWith("snapshot:")) publishPages.set(id, Buffer.from(body));
     const next = db.transaction(() => {
       const pinned = db.get(
         `SELECT 1 FROM ${ROOT} WHERE id=1 AND seal=? AND body=?`,

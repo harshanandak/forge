@@ -2490,13 +2490,34 @@ if (
         assert.equal(exported.manifest.format, "forge-cloud-portable/5");
         assert.ok(exported.pages.length >= 3);
         const roster = exported.pages.map(({ id }) => id);
+        const ordered = (kind: string) =>
+          roster
+            .filter((id) => id.startsWith(`${kind}:`))
+            .sort(
+              (left, right) =>
+                Number(left.split(":")[1]) - Number(right.split(":")[1]),
+            );
+        const directories = ordered("directory");
+        const snapshots = ordered("snapshot");
+        const transcripts = ordered("transcript");
+        assert.deepEqual(
+          directories,
+          directories.map((_id, ordinal) => `directory:${ordinal}`),
+        );
+        assert.deepEqual(
+          snapshots,
+          snapshots.map((_id, ordinal) => `snapshot:${ordinal}`),
+        );
+        assert.equal(snapshots.length, directories.length);
+        assert.equal(Math.log2(directories.length) % 1, 0);
+        assert.deepEqual(
+          transcripts,
+          transcripts.map((_id, ordinal) => `transcript:${ordinal}`),
+        );
         assert.deepEqual(roster, [
-          "directory:0",
-          "snapshot:0",
-          ...Array.from(
-            { length: exported.pages.length - 2 },
-            (_value, index) => `transcript:${index}`,
-          ),
+          ...directories,
+          ...snapshots,
+          ...transcripts,
         ]);
         assert.deepEqual(
           exported.manifest.pages.map(({ id }) => id),
