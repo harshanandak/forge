@@ -3699,9 +3699,10 @@ test(
   "v3 restore refuses to activate more than sixteen imported leases",
   () =>
     withPortable(async (target, { head }, source) => {
-      const extra = 16;
+      const extra = 18;
       await withFixture(async (donor) => {
-        for (let i = 0; i < extra; i++) {
+        for (let i = 0; i < extra - 1; i++) {
+          if (i === 1) setSystemTime(T0 + 2);
           expect(
             await sendLease(donor, "claim", "owner-a", {
               subject: `work-${i + 2}`,
@@ -3719,6 +3720,21 @@ test(
             canonicalJson({ ...frame, sequence: next }),
           );
         }
+      });
+      await withFixture(async (donor) => {
+        expect(
+          await sendLease(donor, "claim", "owner-a", {
+            subject: `work-${extra + 1}`,
+            requestId: `extra-${extra - 1}`,
+            ttlMs: HOUR,
+          }),
+        ).toMatchObject({ status: 200 });
+        const frame = JSON.parse(commits(donor)[0]!.body) as Json;
+        insertLegacyRow(
+          source,
+          head + extra,
+          canonicalJson({ ...frame, sequence: head + extra }),
+        );
       });
       source.restart();
       await drain(source, head, head + extra);

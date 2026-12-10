@@ -410,7 +410,11 @@ type Slot = (
 type Usage = { transcript: number; snapshot: number; directory: number };
 type BucketUsage = { snapshot: number; directory: number };
 type Measure = Usage & { rows: number; raw: number; leases: number };
-type LeaseBudget = { lease: LeaseRecord; cost: Measure };
+type LeaseBudget = {
+  lease: LeaseRecord;
+  cost: Measure;
+  activationCost: Measure;
+};
 type SlotWrite = [collection: Collection, key: string, slot: Slot | undefined];
 
 interface Values {
@@ -919,7 +923,7 @@ function activationWrites(
   control: unknown,
   time: number,
   meter: boolean,
-): SlotWrite[] {
+): { writes: SlotWrite[]; live: number } {
   const leases = withLeaseReadPhase(image, "activation", () =>
     [...image.entries.lease.keys()].map((subject) => {
       if (meter) countWork(image, "leases.activation");
@@ -929,8 +933,10 @@ function activationWrites(
     }),
   );
   const writes: SlotWrite[] = [];
+  let live = 0;
   for (const [subject, lease] of leases) {
-    if (lease.releasedAt === undefined)
+    if (lease.releasedAt === undefined) {
+      if (Date.parse(lease.expiresAt) > time) live++;
       writes.push([
         "lease",
         subject,
@@ -938,11 +944,12 @@ function activationWrites(
           value: { ...lease, releasedAt: new Date(time).toISOString() },
         },
       ]);
+    }
   }
   for (const key of image.entries.control.keys())
     if (key !== "global") writes.push(["control", key, undefined]);
   writes.push(["control", "global", { value: control }]);
-  return writes;
+  return { writes, live };
 }
 
 function foldActivation(db: SqlDatabase, image: V3Image, body: string) {
@@ -966,12 +973,12 @@ function foldActivation(db: SqlDatabase, image: V3Image, body: string) {
     !Array.isArray(events) ||
     activationBytes(incarnation, restoreEpoch, sequence - 1, time) !== body ||
     !sealedAuthorityValid("control", "global", control) ||
-    image.entries.lease.size > RESTORE_LEASES ||
     fold.incarnations.has(incarnation) ||
     fold.restoreEpochs.has(restoreEpoch)
   )
     throw unavailable();
-  const writes = activationWrites(db, image, control, time, true);
+  const { writes, live } = activationWrites(db, image, control, time, true);
+  if (live > RESTORE_LEASES) throw unavailable();
   countFrame(
     image.usage,
     body,
@@ -1642,8 +1649,6 @@ export function activateV3(
     readonly pins: ReadonlyMap<string, string>;
   },
 ) {
-  if (imported.entries.lease.size > RESTORE_LEASES)
-    throw fail("RESTORE_TOO_LARGE", "Too many imported leases for activation");
   const base = genesis(crypto.randomUUID(), crypto.randomUUID());
   const root = {
     ...base,
@@ -1665,24 +1670,34 @@ export function activateV3(
     root.coveredHead,
     Date.now(),
   );
+  const frame = parse(activation);
+  if (!isObject(frame) || !isNat(frame.time)) throw unavailable();
+  const counted = observedWork.get(imported);
+  if (counted) observedWork.delete(imported);
+  let activationResult: ReturnType<typeof activationWrites>;
+  try {
+    activationResult = activationWrites(
+      db,
+      imported,
+      frame.control,
+      frame.time,
+      false,
+    );
+  } finally {
+    if (counted) observedWork.set(imported, counted);
+  }
+  if (activationResult.live > RESTORE_LEASES)
+    throw fail("RESTORE_TOO_LARGE", "Too many imported leases for activation");
   if (validateBucketPages) {
-    const frame = parse(activation);
-    if (!isObject(frame) || !isNat(frame.time)) throw unavailable();
     const usage = { ...imported.usage };
     const bucketUsage = imported.bucketUsage.map((bucket) => ({ ...bucket }));
-    const counted = observedWork.get(imported);
-    if (counted) observedWork.delete(imported);
-    try {
-      countFrame(
-        usage,
-        activation,
-        activationWrites(db, imported, frame.control, frame.time, false),
-        (collection, key) => imported.entries[collection].get(key),
-        bucketUsage,
-      );
-    } finally {
-      if (counted) observedWork.set(imported, counted);
-    }
+    countFrame(
+      usage,
+      activation,
+      activationResult.writes,
+      (collection, key) => imported.entries[collection].get(key),
+      bucketUsage,
+    );
     if (
       bucketUsage.some(
         (bucket) =>
@@ -2217,10 +2232,11 @@ const activationReserve = budget(
   ACTIVATION_BYTES,
 );
 const remainingReserve = budget(7168, 4096, 1024, 2, 7168);
+const WIDEST_LEASE_TIME = 8.64e15;
 
 function releaseCost(lease: LeaseRecord, bucketCount = 1) {
   const { subject, holder, generation } = lease;
-  const time = 8.64e15;
+  const time = WIDEST_LEASE_TIME;
   const hex = "0".repeat(64);
   const scope = { version: 2 as const, principal: "sha256:" + hex };
   const frame = {
@@ -2265,8 +2281,24 @@ export function releaseBudget(lease: LeaseRecord): Measure {
   return releaseCost(lease).cost;
 }
 
+function activationLeaseCost(lease: LeaseRecord): Measure {
+  const cost = budget(0, 0, 0, 0, 0);
+  cost.snapshot =
+    Buffer.byteLength(
+      canonicalJson({
+        ...lease,
+        releasedAt: new Date(WIDEST_LEASE_TIME).toISOString(),
+      }),
+    ) - Buffer.byteLength(canonicalJson(lease));
+  return cost;
+}
+
 function leaseBudget(lease: LeaseRecord, bucketCount: number): LeaseBudget {
-  return { lease, cost: releaseCost(lease, bucketCount).cost };
+  return {
+    lease,
+    cost: releaseCost(lease, bucketCount).cost,
+    activationCost: activationLeaseCost(lease),
+  };
 }
 
 function reserveOf(
@@ -2278,9 +2310,11 @@ function reserveOf(
   if (phase === "ordinary") {
     for (const key of dimensions)
       reserve[key] += stopReserve[key] + activationReserve[key];
-    for (const { lease, cost } of budgets)
-      if (Date.parse(lease.expiresAt) > time)
-        for (const key of dimensions) reserve[key] += cost[key];
+    for (const { lease, cost, activationCost } of budgets) {
+      const reserved =
+        Date.parse(lease.expiresAt) > time ? cost : activationCost;
+      for (const key of dimensions) reserve[key] += reserved[key];
+    }
   }
   return reserve;
 }
@@ -2336,6 +2370,12 @@ export function admits(
   });
 }
 
+function liveLeaseCount(leases: Iterable<LeaseRecord>, time: number): number {
+  let live = 0;
+  for (const lease of leases) if (Date.parse(lease.expiresAt) > time) live++;
+  return live;
+}
+
 function admitFrames(
   db: SqlDatabase,
   image: V3Image,
@@ -2345,7 +2385,7 @@ function admitFrames(
     ...image.usage,
     rows: image.head - image.root.coveredHead,
     raw: image.tailBytes,
-    leases: image.entries.lease.size,
+    leases: 0,
   };
   const after = { ...before };
   const afterBuckets = image.bucketUsage.map((bucket) => ({ ...bucket }));
@@ -2358,6 +2398,10 @@ function admitFrames(
         initial.set(subject, leaseBudget(lease, afterBuckets.length));
     }
   });
+  const initialLeases = new Map(
+    [...initial].map(([subject, { lease }]) => [subject, lease]),
+  );
+  const liveLeases = new Map(initialLeases);
   const budgets = new Map(initial);
   const slots = new Map<string, Slot | undefined>();
   const readSlot = (collection: Collection, key: string) => {
@@ -2366,6 +2410,7 @@ function admitFrames(
   };
   for (const { body, frame, writes } of prepared) {
     const { time, lease } = frame;
+    before.leases = liveLeaseCount(initialLeases.values(), time);
     const archivedFrame = canonicalJson(archive(body));
     if (Buffer.byteLength(archivedFrame) + emptyBytes > PAGE_BYTES)
       throw fail(
@@ -2378,7 +2423,8 @@ function admitFrames(
     after.raw += Buffer.byteLength(body);
     let retained: LeaseBudget | undefined;
     if (lease) {
-      after.leases += Number(readSlot("lease", lease.subject) === undefined);
+      if (lease.releasedAt === undefined) liveLeases.set(lease.subject, lease);
+      else liveLeases.delete(lease.subject);
       if (lease.releasedAt === undefined)
         budgets.set(lease.subject, leaseBudget(lease, afterBuckets.length));
       else {
@@ -2391,6 +2437,7 @@ function admitFrames(
           retained = original;
       }
     }
+    after.leases = liveLeaseCount(liveLeases.values(), time);
     for (const [collection, key, slot] of writes)
       slots.set(collection + ":" + key, slot);
     const reserveBefore = reserveOf(initial.values(), time);

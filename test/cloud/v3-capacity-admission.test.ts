@@ -423,8 +423,10 @@ function releaseCost(
   };
 }
 
+const widestLeaseTime = 8.64e15;
+
 function releaseBudget(lease: LeaseRecord): Measure {
-  const time = 8.64e15;
+  const time = widestLeaseTime;
   const frame = leaseFrame(
     "release",
     lease.subject,
@@ -439,19 +441,39 @@ function releaseBudget(lease: LeaseRecord): Measure {
   return releaseCost(lease, frame, Number.MAX_SAFE_INTEGER);
 }
 
-function guarded(items: Iterable<Item>, time: number): LeaseRecord[] {
+function activationRewriteBudget(lease: LeaseRecord): Measure {
+  return {
+    ...empty,
+    snapshot:
+      bytes({
+        ...lease,
+        releasedAt: new Date(widestLeaseTime).toISOString(),
+      }) - bytes(lease),
+  };
+}
+
+function unreleased(items: Iterable<Item>): LeaseRecord[] {
   return [...items]
     .filter(([collection]) => collection === "lease")
     .map(([, , body]) => JSON.parse(body!) as LeaseRecord)
-    .filter(
-      ({ expiresAt, releasedAt }) =>
-        releasedAt === undefined && Date.parse(expiresAt) > time,
-    );
+    .filter(({ releasedAt }) => releasedAt === undefined);
+}
+
+function guarded(items: Iterable<Item>, time: number): LeaseRecord[] {
+  return unreleased(items).filter(
+    ({ expiresAt }) => Date.parse(expiresAt) > time,
+  );
 }
 
 const reserve = (items: Iterable<Item>, time: number) =>
-  guarded(items, time).reduce(
-    (total, lease) => add(total, releaseBudget(lease)),
+  unreleased(items).reduce(
+    (total, lease) =>
+      add(
+        total,
+        Date.parse(lease.expiresAt) > time
+          ? releaseBudget(lease)
+          : activationRewriteBudget(lease),
+      ),
     ordinary,
   );
 
@@ -513,8 +535,7 @@ function measure({
     transcript: transcriptUsage,
     raw,
     rows,
-    leases: [...items.values()].filter(([collection]) => collection === "lease")
-      .length,
+    leases: guarded([...items.values()], Date.now()).length,
   };
 }
 
@@ -2402,6 +2423,331 @@ test.each(["raw", "typed"] as const)(
   timeout,
 );
 
+test(
+  "B5 claim and release of twenty distinct subjects each succeed because only live leases count toward the cap",
+  async () => {
+    const f = capacityFixture(typedEnv);
+    using _db = f.db;
+    const image = await provision(f);
+    for (let index = 1; index <= 20; index++) {
+      const subject = "work-" + index;
+      const claimed = useLease(f, image, "claim", subject, "claim-" + subject);
+      expect(claimed.generation).toBe(1);
+      const released = useLease(
+        f,
+        image,
+        "release",
+        subject,
+        "release-" + subject,
+      );
+      expect(released.releasedAt).toBe(new Date(now).toISOString());
+    }
+    const recovered = cold(f);
+    expect(recovered.entries.lease.size).toBe(20);
+    expect(guarded(projection(f, recovered).items.values(), now)).toHaveLength(
+      0,
+    );
+    assertUsage(f, recovered);
+  },
+  timeout,
+);
+
+test(
+  "B5 sixteen live leases refuse a seventeenth new claim and releasing one admits the next new subject",
+  async () => {
+    const f = capacityFixture(typedEnv);
+    using _db = f.db;
+    const image = await provision(f);
+    for (let index = 1; index <= 16; index++)
+      useLease(f, image, "claim", "work-" + index, "claim-" + index);
+    expect(
+      caught(() => useLease(f, image, "claim", "work-17", "claim-17")),
+    ).toEqual(historyFull);
+    useLease(f, image, "release", "work-16", "release-16");
+    const claimed = useLease(f, image, "claim", "work-17", "claim-17-retry");
+    expect(claimed).toMatchObject({ subject: "work-17", generation: 1 });
+    expect(cold(f).entries.lease.size).toBe(17);
+  },
+  timeout,
+);
+
+test(
+  "B5 restore admits twenty released leases plus two live leases and activation releases every live lease",
+  async () => {
+    const source = capacityFixture();
+    const target = capacityFixture();
+    using _source = source.db;
+    using _target = target.db;
+    const image = await provision(source);
+    for (let index = 1; index <= 20; index++) {
+      const subject = "work-" + index;
+      useLease(source, image, "claim", subject, "claim-" + subject);
+      useLease(source, image, "release", subject, "release-" + subject);
+    }
+    useLease(source, image, "claim", "work-21", "claim-work-21");
+    useLease(source, image, "claim", "work-22", "claim-work-22");
+    await drain(source);
+    const before = cold(source);
+    expect(before.entries.lease.size).toBe(22);
+    for (const subject of ["work-21", "work-22"])
+      expect(
+        (before.load("lease", subject) as LeaseRecord).releasedAt,
+      ).toBeUndefined();
+    const restored = await restore(target, portableOf(source));
+    expect(restored.entries.lease.size).toBe(22);
+    for (const subject of ["work-21", "work-22"]) {
+      const lease = restored.load("lease", subject) as LeaseRecord;
+      expect(lease.releasedAt).toBeDefined();
+      expect(lease.expiresAt).toBe(new Date(now + hour).toISOString());
+    }
+    expect(
+      guarded(projection(target, restored).items.values(), now),
+    ).toHaveLength(0);
+  },
+  timeout,
+);
+
+test(
+  "B5 a holder from before a release stays stale after the same subject is reclaimed at the next generation",
+  async () => {
+    const f = capacityFixture(typedEnv);
+    using _db = f.db;
+    const image = await provision(f);
+    const second: LeaseHolder = {
+      ...holder,
+      session: { ...holder.session, id: "second" },
+    };
+    useLease(f, image, "claim", "work-1", "claim-first");
+    useLease(f, image, "release", "work-1", "release-first");
+    const reclaimed = useLease(
+      f,
+      image,
+      "claim",
+      "work-1",
+      "claim-second",
+      second,
+    );
+    expect(reclaimed.generation).toBe(2);
+    expect(
+      await sendLease(
+        f,
+        "renew",
+        "work-1",
+        "stale-renew",
+        holder,
+        hour,
+        expiry,
+        1,
+      ),
+    ).toMatchObject({
+      status: 409,
+      body: { ok: false, error: { code: "LEASE_STALE" } },
+    });
+    expect(
+      await sendLease(
+        f,
+        "release",
+        "work-1",
+        "stale-release",
+        holder,
+        hour,
+        expiry,
+        1,
+      ),
+    ).toMatchObject({
+      status: 409,
+      body: { ok: false, error: { code: "LEASE_STALE" } },
+    });
+    const current = cold(f).load("lease", "work-1") as LeaseRecord;
+    expect(current.generation).toBe(2);
+    expect(current.releasedAt).toBeUndefined();
+  },
+  timeout,
+);
+
+test(
+  "B5 sixteen expired leases do not block a seventeenth distinct subject",
+  async () => {
+    const f = capacityFixture(typedEnv);
+    using _db = f.db;
+    const image = await provision(f);
+    for (let index = 1; index <= 16; index++)
+      useLease(f, image, "claim", "work-" + index, "claim-" + index, holder, 1);
+    const afterExpiry = now + 2;
+    setSystemTime(afterExpiry);
+    const claimed = useLease(
+      f,
+      image,
+      "claim",
+      "work-17",
+      "claim-work-17",
+      holder,
+      hour,
+    );
+    expect(claimed.generation).toBe(1);
+    const recovered = cold(f);
+    expect(recovered.entries.lease.size).toBe(17);
+    expect(
+      guarded(projection(f, recovered).items.values(), afterExpiry),
+    ).toHaveLength(1);
+    assertUsage(f, recovered);
+  },
+  timeout,
+);
+
+test(
+  "B5 expired unreleased leases reserve their activation rewrite bytes",
+  async () => {
+    const env = {
+      ...typedEnv,
+      FORGE_CLOUD_V3_BUCKET_FILL_BYTES: "4096",
+    };
+    const f = capacityFixture(env);
+    const target = capacityFixture(env);
+    using _db = f.db;
+    using _target = target.db;
+    const image = await provision(f);
+    const count = 64;
+    const claims = Array.from({ length: count }, (_, index) =>
+      leaseFrame(
+        "claim",
+        "expired-" + (index + 1),
+        holder,
+        "claim-expired-" + (index + 1),
+        now + index * 2,
+        expiry,
+        1,
+        1,
+      ),
+    );
+    write(f, image, claims, false);
+    const expiredAt = now + count * 2;
+    setSystemTime(expiredAt);
+    const current = cold(f);
+    const state = projection(f, current);
+    expect(unreleased(state.items.values())).toHaveLength(count);
+    expect(guarded(state.items.values(), expiredAt)).toHaveLength(0);
+    const key = "r-expired-reserve";
+    const probe = record("", key, 1);
+    const padding = writeRoom(
+      advance(state, probe),
+      probe,
+      "snapshot",
+      expiredAt,
+    );
+    expect(padding).toBeGreaterThan(0);
+    const filler = record("x".repeat(padding), key, 1);
+    assertWriteBoundary(
+      advance(state, filler),
+      filler,
+      "snapshot",
+      0,
+      expiredAt,
+    );
+    write(f, current, [filler]);
+    refuseFrames(f, current, [record("", "r-expired-overflow", 1)]);
+    expect(cold(f).entries.lease.size).toBe(count);
+    await drain(f);
+    const restored = await restore(target, portableOf(f));
+    expect(
+      unreleased(projection(target, restored).items.values()),
+    ).toHaveLength(0);
+  },
+  timeout,
+);
+
+test(
+  "B5 an earlier batch frame cannot inflate the live lease baseline",
+  async () => {
+    const f = capacityFixture(typedEnv);
+    using _db = f.db;
+    const image = await provision(f);
+    const claimsAt = (prefix: string, time: number) =>
+      Array.from({ length: 16 }, (_, index) =>
+        leaseFrame(
+          "claim",
+          prefix + (index + 1),
+          holder,
+          "claim-" + prefix + (index + 1),
+          time,
+          expiry,
+          1,
+          hour,
+        ),
+      );
+    write(f, image, claimsAt("expired-", now), false);
+    write(f, image, claimsAt("live-", now + hour + 1), false);
+    const batchTime = now + 2 * hour;
+    const claim = leaseFrame(
+      "claim",
+      "work-c",
+      holder,
+      "claim-work-c",
+      batchTime,
+      batchTime + hour,
+      1,
+      hour,
+    );
+    refuseFrames(f, image, [note(now), claim], false);
+    expect(cold(f).entries.lease.has("work-c")).toBe(false);
+  },
+  timeout,
+);
+
+test(
+  "B5 release before claim succeeds at sixteen live leases while the reverse batch is atomic and renewal succeeds",
+  async () => {
+    const f = capacityFixture(typedEnv);
+    using _db = f.db;
+    const image = await provision(f);
+    const claims = claimFrames(16);
+    write(f, image, claims, false);
+    const prior = claims[15]!.lease!;
+    const release = leaseFrame(
+      "release",
+      prior.subject,
+      prior.holder,
+      "release-work-16",
+      now + 1,
+      expiry,
+      1,
+      null,
+      prior,
+    );
+    const claim = leaseFrame(
+      "claim",
+      "work-17",
+      holder,
+      "claim-work-17",
+      now + 2,
+      expiry,
+      1,
+      hour,
+    );
+    refuseFrames(f, image, [claim, release], false);
+    write(f, image, [release, claim], false);
+    const renewalTime = now + 1000;
+    setSystemTime(renewalTime);
+    const renewed = useLease(
+      f,
+      image,
+      "renew",
+      "work-17",
+      "renew-work-17",
+      holder,
+      hour,
+      renewalTime,
+      expiry,
+      1,
+    );
+    expect(Date.parse(renewed.expiresAt)).toBe(renewalTime + hour);
+    expect(
+      guarded(projection(f, cold(f)).items.values(), renewalTime),
+    ).toHaveLength(16);
+  },
+  timeout,
+);
+
 const other: LeaseHolder = {
   ...holder,
   session: { ...holder.session, id: "other" },
@@ -2751,6 +3097,51 @@ function claimFrames(count: number, leaseHolder = holder) {
       hour,
     );
   });
+}
+
+function releasedAndLiveFrames(releasedCount: number, liveCount: number) {
+  const frames: store.Frame[] = [];
+  for (let index = 1; index <= releasedCount; index++) {
+    const subject = "released-" + index;
+    const claim = leaseFrame(
+      "claim",
+      subject,
+      holder,
+      "claim-" + subject,
+      now,
+      expiry,
+      1,
+      hour,
+    );
+    frames.push(
+      claim,
+      leaseFrame(
+        "release",
+        subject,
+        holder,
+        "release-" + subject,
+        now,
+        expiry,
+        1,
+        null,
+        claim.lease,
+      ),
+    );
+  }
+  for (let index = 1; index <= liveCount; index++)
+    frames.push(
+      leaseFrame(
+        "claim",
+        "live-" + index,
+        holder,
+        "claim-live-" + index,
+        now,
+        expiry,
+        1,
+        hour,
+      ),
+    );
+  return frames;
 }
 
 async function leaseSource(f: Fixture) {
@@ -3725,6 +4116,67 @@ test(
     expect(store.hasV3Root(dbOf(target))).toBe(false);
     expect(tableNames(target)).toEqual(tables);
     expect(target.snapshot().kv).toEqual(kv);
+  },
+  timeout,
+);
+
+test(
+  "X1 restore refuses twenty released leases plus seventeen live leases",
+  async () => {
+    const target = capacityFixture();
+    using _target = target.db;
+    const tables = tableNames(target);
+    const { kv } = target.snapshot();
+    const { backup } = portableArtifact(releasedAndLiveFrames(20, 17));
+    const upload = portableUpload(target, backup, "forge-cloud-portable/5");
+    const finalPage = backup.pages.length - 1;
+    for (let page = 0; page < finalPage; page++)
+      expect((await upload(page)).status).toBe(200);
+    const reply = await upload(finalPage);
+    expect(reply).toEqual(
+      wireError(413, {
+        code: "RESTORE_TOO_LARGE",
+        message: "Too many imported leases for activation",
+        retry: "never",
+      }),
+    );
+    expect(exited(reply.body)).toBe(1);
+    expect(tableNames(target)).not.toContain("cloud_v3_restore");
+    expect(store.hasV3Root(dbOf(target))).toBe(false);
+    expect(tableNames(target)).toEqual(tables);
+    expect(target.snapshot().kv).toEqual(kv);
+  },
+  timeout,
+);
+
+test(
+  "X1 recovery fold refuses twenty released leases plus seventeen live leases at activation",
+  () => {
+    const component = capacityFixture();
+    const f = capacityFixture();
+    using _component = component.db;
+    using _db = f.db;
+    const history = releasedAndLiveFrames(20, 17);
+    const seedHistory = Array.from({ length: history.length }, (_, index) =>
+      record("", "r-activation-seed", index + 1),
+    );
+    const seed = activateComponent(component, portableArtifact(seedHistory));
+    const activationFrame = JSON.parse(seed.body) as unknown;
+    const rows = history.map((frame, index) => encoded(frame, index + 1));
+    expect(
+      caught(() =>
+        store.foldTranscript(
+          dbOf(f),
+          [...rows, activationFrame],
+          "archived",
+          Project.admitLeaseRequest,
+        ),
+      ),
+    ).toEqual({
+      code: "UNAVAILABLE",
+      message: "Cloud v3 root is unavailable",
+      retry: "never",
+    });
   },
   timeout,
 );
