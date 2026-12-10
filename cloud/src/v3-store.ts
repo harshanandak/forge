@@ -560,7 +560,12 @@ export function readSealedRoot(
   db: SqlDatabase,
   seal: Seal,
 ): { root: StoredRoot; envelope: string } {
-  if (!tables.every((table) => hasTable(db, table))) throw unavailable();
+  if (!(
+    hasTable(db, ROOT) &&
+    hasTable(db, COMMITS) &&
+    (hasTable(db, PAGES) || hasTable(db, BACKING))
+  ))
+    throw unavailable();
   rejectOldCommits(db);
   const row = db.get(
     `SELECT body, ${bounded("seal")} FROM ${ROOT} WHERE id=1 AND length(CAST(body AS BLOB))<=${MANIFEST_BYTES}`,
