@@ -41,7 +41,7 @@ type Act =
 interface Served {
   rev: number;
   cached: boolean;
-  startedAtRev?: number;
+  localAtStart: number;
 }
 type Reply =
   | { kind: "served"; served: Served }
@@ -61,6 +61,7 @@ interface App {
   dir: string;
   now: number;
   rev: number;
+  local: number;
   seq: number;
   pending: Pending[];
   deps: Parameters<typeof selectCloud>[0];
@@ -146,65 +147,71 @@ const replies = host<
 >({
   async open() {
     const dir = mkdtempSync(join(tmpdir(), "tear-reply-cache-"));
-    const root = join(dir, "project");
-    const home = join(dir, "home");
-    mkdirSync(join(root, ".forge"), { recursive: true });
-    mkdirSync(home);
-    writeFileSync(
-      join(root, ".forge", "project.json"),
-      `${JSON.stringify({ schema: 1, id: IDENTITY })}\n`,
-    );
-    writeFileSync(
-      join(root, ".forge", "cloud.json"),
-      `${JSON.stringify({ schema: 1, identity: IDENTITY, origin: ORIGIN, project: PROJECT })}\n`,
-    );
-    await credentialStore(openCloudFiles(home)).save({
-      origin: ORIGIN,
-      identity: IDENTITY,
-      project: PROJECT,
-      localDevice: "dev-1",
-      id: "aaaaaaaaaaaaaaaa",
-      token: `fct_${"a".repeat(16)}.${"O".repeat(43)}`,
-      device: "dev-1",
-      expiresAt: new Date(START + 30 * 86_400_000).toISOString(),
-    });
-    const app = {
-      dir,
-      now: START,
-      rev: 1,
-      seq: 0,
-      pending: [],
-    } as unknown as App;
-    const fetch = (_url: string, init: { body?: string }) => {
-      const body = JSON.parse(init.body ?? "{}") as { op: string };
-      if (body.op === "issue.update") {
-        app.rev += 1;
-        return Promise.resolve(envelope(body.op, item(app.rev)));
-      }
-      const rev = app.rev;
-      return new Promise<Response>((resolve) => {
-        const entry = app.pending.at(-1)!;
-        entry.rev = rev;
-        entry.release = () => resolve(envelope(body.op, item(rev)));
-        entry.fetched();
+    try {
+      const root = join(dir, "project");
+      const home = join(dir, "home");
+      mkdirSync(join(root, ".forge"), { recursive: true });
+      mkdirSync(home);
+      writeFileSync(
+        join(root, ".forge", "project.json"),
+        `${JSON.stringify({ schema: 1, id: IDENTITY })}\n`,
+      );
+      writeFileSync(
+        join(root, ".forge", "cloud.json"),
+        `${JSON.stringify({ schema: 1, identity: IDENTITY, origin: ORIGIN, project: PROJECT })}\n`,
+      );
+      await credentialStore(openCloudFiles(home)).save({
+        origin: ORIGIN,
+        identity: IDENTITY,
+        project: PROJECT,
+        localDevice: "dev-1",
+        id: "aaaaaaaaaaaaaaaa",
+        token: `fct_${"a".repeat(16)}.${"O".repeat(43)}`,
+        device: "dev-1",
+        expiresAt: new Date(START + 30 * 86_400_000).toISOString(),
       });
-    };
-    app.deps = {
-      root,
-      deviceRoot: join(dir, "device"),
-      scope: () => {},
-      env: { HOME: home, FORGE_DEVICE_ID: "dev-1" },
-      cloud: { fetch: fetch as never, now: () => app.now },
-      refresher: false,
-    } as never;
-    app.cache = (await openReplyCache(home, KEY, cloudReplyCacheSecurity()))!;
-    app.refresher = createCloudReplyRefresher({
-      cache: app.cache,
-      fetch: () => Promise.resolve(item(app.rev)),
-      now: () => app.now,
-      wait: async () => {},
-    });
-    return app;
+      const app = {
+        dir,
+        now: START,
+        rev: 1,
+        local: 0,
+        seq: 0,
+        pending: [],
+      } as unknown as App;
+      const fetch = (_url: string, init: { body?: string }) => {
+        const body = JSON.parse(init.body ?? "{}") as { op: string };
+        if (body.op === "issue.update") {
+          app.rev += 1;
+          return Promise.resolve(envelope(body.op, item(app.rev)));
+        }
+        const rev = app.rev;
+        return new Promise<Response>((resolve) => {
+          const entry = app.pending.at(-1)!;
+          entry.rev = rev;
+          entry.release = () => resolve(envelope(body.op, item(rev)));
+          entry.fetched();
+        });
+      };
+      app.deps = {
+        root,
+        deviceRoot: join(dir, "device"),
+        scope: () => {},
+        env: { HOME: home, FORGE_DEVICE_ID: "dev-1" },
+        cloud: { fetch: fetch as never, now: () => app.now },
+        refresher: false,
+      } as never;
+      app.cache = (await openReplyCache(home, KEY, cloudReplyCacheSecurity()))!;
+      app.refresher = createCloudReplyRefresher({
+        cache: app.cache,
+        fetch: () => Promise.resolve(item(app.rev)),
+        now: () => app.now,
+        wait: async () => {},
+      });
+      return app;
+    } catch (error) {
+      rmSync(dir, { recursive: true, force: true });
+      throw error;
+    }
   },
   async act(app, a) {
     switch (a.op) {
@@ -220,6 +227,7 @@ const replies = host<
           fetched,
         };
         app.pending.push(entry);
+        const localAtStart = app.local;
         const result = call(app, "issue.show", SHOW_INPUT);
         const raced = await Promise.race([
           result.then(() => "done" as const),
@@ -230,13 +238,13 @@ const replies = host<
           const env = await result;
           return {
             kind: "served",
-            served: { rev: revOf(env), cached: cachedOf(env) },
+            served: { rev: revOf(env), cached: cachedOf(env), localAtStart },
           };
         }
         entry.done = result.then((env) => ({
           rev: revOf(env),
           cached: cachedOf(env),
-          startedAtRev: entry.rev,
+          localAtStart,
         }));
         return { kind: "pending" };
       }
@@ -257,6 +265,7 @@ const replies = host<
           expectRevision: app.rev,
           title: "x",
         });
+        app.local = Math.max(app.local, revOf(env));
         return { kind: "wrote", rev: revOf(env) };
       }
       case "hint": {
@@ -314,6 +323,14 @@ export default test<Act, State, { replies: typeof replies }>({
       w.state.floor = Math.max(w.state.floor, r.rev);
     }
     if (r.kind === "refreshed") w.state.floor = Math.max(w.state.floor, r.rev);
+    if (r.kind === "served")
+      assert(
+        r.served.rev >= r.served.localAtStart,
+        "read-your-writes",
+        `read started after a local write returned rev ${r.served.localAtStart} but served rev ${r.served.rev}`,
+      );
+    if (r.kind === "served" && !r.served.cached)
+      w.state.floor = Math.max(w.state.floor, r.served.rev);
     if (r.kind === "served" && r.served.cached) {
       assert(
         r.served.rev >= w.state.local,
@@ -321,7 +338,7 @@ export default test<Act, State, { replies: typeof replies }>({
         `cache served rev ${r.served.rev} after a local write returned rev ${w.state.local}`,
       );
       if (r.served.rev < w.state.floor)
-        knownBug("cached-older-than-hint-refresh", { issue: "forge-2660" });
+        knownBug("cached-older-than-newer-store", { issue: "forge-2660" });
     }
   },
 });

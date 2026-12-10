@@ -36,6 +36,7 @@ interface Tok {
   id: string;
   token: string;
   revokeDone: boolean;
+  revokeStarted: boolean;
 }
 interface App {
   url: string;
@@ -48,7 +49,12 @@ interface Reply {
   skip?: boolean;
   status: number;
   code?: string | undefined;
-  tok?: { project: P; revokedAtSend: boolean; k: number };
+  tok?: {
+    project: P;
+    revokedAtSend: boolean;
+    revokeStartedAtSend: boolean;
+    k: number;
+  };
 }
 
 const post = (url: string, path: string, token: string, body: unknown) =>
@@ -85,10 +91,15 @@ const serve = host<App, Act, Reply, { tokens: number }>({
     });
     const { port } = await server.listen(0);
     const url = `http://127.0.0.1:${port}`;
-    for (const p of PROJECTS) {
-      const r = await post(url, `/p/${p}/provision`, admin, {});
-      if (r.status !== 200)
-        throw new Error(`provision ${p}: ${r.status} ${await codeOf(r)}`);
+    try {
+      for (const p of PROJECTS) {
+        const r = await post(url, `/p/${p}/provision`, admin, {});
+        if (r.status !== 200)
+          throw new Error(`provision ${p}: ${r.status} ${await codeOf(r)}`);
+      }
+    } catch (error) {
+      await server.close();
+      throw error;
     }
     return { url, admin, close: () => server.close(), toks: [], seq: 0 };
   },
@@ -115,12 +126,14 @@ const serve = host<App, Act, Reply, { tokens: number }>({
           id: v.id,
           token: v.token,
           revokeDone: false,
+          revokeStarted: false,
         });
         return { status: 200 };
       }
       case "revoke": {
         const t = app.toks[a.k];
         if (!t) return { skip: true, status: 0 };
+        t.revokeStarted = true;
         const r = await post(app.url, `/p/${t.project}/revoke`, app.admin, {
           id: t.id,
         });
@@ -134,6 +147,7 @@ const serve = host<App, Act, Reply, { tokens: number }>({
         const t = app.toks[a.k];
         if (!t) return { skip: true, status: 0 };
         const revokedAtSend = t.revokeDone;
+        const revokeStartedAtSend = t.revokeStarted;
         const r = await post(app.url, `/p/${a.p}/command`, t.token, {
           requestId: `r${app.seq}`,
           op: "issue.create",
@@ -143,7 +157,12 @@ const serve = host<App, Act, Reply, { tokens: number }>({
         return {
           status: r.status,
           code: r.status === 200 ? undefined : await codeOf(r),
-          tok: { project: t.project, revokedAtSend, k: a.k },
+          tok: {
+            project: t.project,
+            revokedAtSend,
+            revokeStartedAtSend,
+            k: a.k,
+          },
         };
       }
     }
@@ -175,7 +194,19 @@ export default test<Act, undefined, { serve: typeof serve }>({
     const r = raw as Reply;
     if (r.skip) return;
     assert(r.status < 500, "no-5xx", `${a.op}: ${r.status} ${r.code}`);
+    if (a.op === "issue" || a.op === "revoke")
+      assert(
+        r.status === 200,
+        "admin-op-succeeds",
+        `${a.op}: ${r.status} ${r.code}`,
+      );
     if (a.op === "cmd" && r.tok) {
+      if (r.tok.project === a.p && !r.tok.revokeStartedAtSend)
+        assert(
+          r.status === 200,
+          "live-token-accepted",
+          `unrevoked token ${r.tok.k} of ${a.p} refused: ${r.status} ${r.code}`,
+        );
       if (r.status === 200) {
         assert(
           r.tok.project === a.p,
@@ -189,8 +220,8 @@ export default test<Act, undefined, { serve: typeof serve }>({
         );
       } else {
         assert(
-          /^AUTH_|^[A-Z_]+$/.test(r.code ?? ""),
-          "typed-refusal",
+          /^AUTH_[A-Z_]+$/.test(r.code ?? ""),
+          "auth-refusal",
           `cmd ${r.status} ${r.code}`,
         );
       }
