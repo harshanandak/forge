@@ -1,9 +1,13 @@
+import { readFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { nodeDeviceIdentity } from "../adapters/fs/device-identity.ts";
 import { removeDurable } from "../adapters/fs/durable-io.ts";
-import { createProcessPort } from "../adapters/process/index.ts";
+import {
+  createProcessPort,
+  processStartTime,
+} from "../adapters/process/index.ts";
 import {
   isPrivateOriginHost,
   validateProject,
@@ -22,14 +26,16 @@ import type {
 import type { ProcessHandoffPort } from "../ports/process-handoff.ts";
 import type { ProcessPort } from "../ports/process.ts";
 import {
+  BINDING_PATH,
   checkBindingBytes,
   credentialStore,
+  isEphemeralTunnelOrigin,
   openCloudFiles,
   readBinding,
   readBindingSnapshot,
   removeBinding,
   resolveTarget,
-  writeBinding,
+  writeTunnelBinding,
 } from "./cloud-profile.ts";
 import { readProjectManifest } from "./project-manifest.ts";
 import { wireDeviceId } from "./wire-device.ts";
@@ -88,6 +94,13 @@ export interface TunnelState {
   readonly localPort?: number;
   readonly destination?: string;
   readonly updatedAt: string;
+  readonly startedAt?: string;
+  readonly command?: string;
+}
+
+export interface ProcessIdentity {
+  readonly startedAt?: string;
+  readonly command?: string;
 }
 
 export interface RemoteDeps {
@@ -113,6 +126,7 @@ export interface RemoteDeps {
   readonly pickPort?: () => Promise<number>;
   readonly killProcess?: (pid: number) => void;
   readonly processAlive?: (pid: number) => boolean;
+  readonly processIdentity?: (pid: number) => ProcessIdentity;
   readonly readyTimeoutMs?: number;
 }
 
@@ -340,6 +354,12 @@ export function readTunnelState(
         ? { destination: f.destination }
         : {}),
       updatedAt: typeof f.updatedAt === "string" ? f.updatedAt : "",
+      ...(typeof f.startedAt === "string" && f.startedAt !== ""
+        ? { startedAt: f.startedAt }
+        : {}),
+      ...(typeof f.command === "string" && f.command !== ""
+        ? { command: f.command }
+        : {}),
     };
   } catch {
     return undefined;
@@ -385,6 +405,8 @@ export interface SupervisorDeps {
   readonly healthIntervalMs?: number;
   readonly backoffBaseMs?: number;
   readonly backoffMaxMs?: number;
+  readonly processStartTime?: (pid: number) => string | undefined;
+  readonly commandLine?: string;
 }
 
 export async function runTunnelSupervisor(
@@ -411,6 +433,7 @@ export async function runTunnelSupervisor(
       ? `http://127.0.0.1:${config.localPort ?? 0}`
       : undefined;
   const write = (state: string): void => {
+    const startedAt = (deps.processStartTime ?? processStartTime)(process.pid);
     deps.writeState({
       schema: 1,
       pid: process.pid,
@@ -425,6 +448,10 @@ export async function runTunnelSupervisor(
         ? {}
         : { destination: config.destination }),
       updatedAt: new Date(now()).toISOString(),
+      ...(startedAt === undefined ? {} : { startedAt }),
+      ...(deps.commandLine === undefined || deps.commandLine === ""
+        ? {}
+        : { command: deps.commandLine }),
     });
   };
   let backoff = backoffBase;
@@ -533,6 +560,7 @@ export async function runRemoteTunnelProcess(
         return;
       }
     },
+    commandLine: process.argv.join(" "),
     signal,
   });
 }
@@ -830,16 +858,60 @@ export function tunnelEntrypoint(): string {
   );
 }
 
+function defaultProcessCommand(pid: number): string | undefined {
+  if (process.platform !== "linux") return undefined;
+  try {
+    const text = readFileSync(`/proc/${pid}/cmdline`, "utf8")
+      .replaceAll("\0", " ")
+      .trim();
+    return text === "" ? undefined : text;
+  } catch {
+    return undefined;
+  }
+}
+
+function defaultProcessIdentity(pid: number): ProcessIdentity {
+  const startedAt = processStartTime(pid);
+  const command = defaultProcessCommand(pid);
+  return {
+    ...(startedAt === undefined ? {} : { startedAt }),
+    ...(command === undefined ? {} : { command }),
+  };
+}
+
+function supervisorIdentityVerified(
+  state: TunnelState,
+  deps: RemoteDeps,
+): boolean {
+  if (state.startedAt === undefined || state.startedAt === "") return false;
+  const current = (deps.processIdentity ?? defaultProcessIdentity)(state.pid);
+  if (current.startedAt !== state.startedAt) return false;
+  if (state.command !== undefined && current.command !== undefined) {
+    if (state.command.includes("remote-tunnel"))
+      return current.command.includes("remote-tunnel");
+    return (
+      current.command === state.command ||
+      current.command.includes(state.command) ||
+      state.command.includes(current.command)
+    );
+  }
+  return true;
+}
+
 async function stopTunnel(
   deps: RemoteDeps,
   timeoutMs = 5_000,
-): Promise<{ stopped: boolean; pid?: number }> {
+): Promise<{ stopped: boolean; pid?: number; stale?: boolean }> {
   const state = readTunnelState(deps.home);
   if (state === undefined) return { stopped: false };
   const alive = deps.processAlive ?? defaultProcessAlive;
   if (!alive(state.pid)) {
     removeTunnelStateFile(deps.home);
     return { stopped: false, pid: state.pid };
+  }
+  if (!supervisorIdentityVerified(state, deps)) {
+    removeTunnelStateFile(deps.home);
+    return { stopped: false, pid: state.pid, stale: true };
   }
   try {
     (deps.killProcess ?? ((pid: number) => process.kill(pid, "SIGTERM")))(
@@ -863,9 +935,34 @@ async function stopTunnel(
   return { stopped, pid: state.pid };
 }
 
+async function stopLaunchedSupervisor(
+  deps: RemoteDeps,
+  pid: number,
+  observed?: TunnelState,
+): Promise<void> {
+  const state = readTunnelState(deps.home);
+  if (state !== undefined && state.pid === pid) {
+    await stopTunnel(deps);
+    return;
+  }
+  if (observed === undefined || observed.pid !== pid) return;
+  if (!supervisorIdentityVerified(observed, deps)) return;
+  const alive = deps.processAlive ?? defaultProcessAlive;
+  if (!alive(pid)) return;
+  try {
+    (deps.killProcess ?? ((victim: number) => process.kill(victim, "SIGTERM")))(
+      pid,
+    );
+  } catch {
+    return;
+  }
+}
+
 async function waitForTunnel(
   deps: RemoteDeps,
   config: TunnelConfig,
+  snapshot?: TunnelState,
+  onLaunched?: (state: TunnelState) => void,
 ): Promise<{ origin: string; pid: number }> {
   if (deps.handoff === undefined)
     throw failed(
@@ -881,21 +978,36 @@ async function waitForTunnel(
       signal: deps.signal,
     },
   );
+  const expectedSshOrigin =
+    config.transport === "ssh"
+      ? `http://127.0.0.1:${config.localPort ?? 0}`
+      : undefined;
+  const isNewState = (state: TunnelState): boolean =>
+    snapshot === undefined ||
+    state.pid !== snapshot.pid ||
+    state.updatedAt !== snapshot.updatedAt ||
+    state.origin !== snapshot.origin;
+  const matchesConfig = (state: TunnelState): boolean =>
+    state.transport === config.transport &&
+    state.servePort === config.servePort &&
+    (config.transport !== "ssh" || state.localPort === config.localPort) &&
+    (expectedSshOrigin === undefined || state.origin === expectedSshOrigin);
+  let reportedPid: number | undefined;
   const wait = deps.wait ?? abortableSleep;
   const now = deps.now ?? Date.now;
   const deadline = now() + (deps.readyTimeoutMs ?? 30_000);
   for (;;) {
     if (deps.signal.aborted) throw cancelled();
     const state = readTunnelState(deps.home);
-    if (
-      state !== undefined &&
-      state.state === "ready" &&
-      state.origin !== undefined
-    )
-      return { origin: validateStoredOrigin(state.origin), pid: state.pid };
+    if (state !== undefined && matchesConfig(state) && isNewState(state)) {
+      if (reportedPid !== state.pid) {
+        reportedPid = state.pid;
+        onLaunched?.(state);
+      }
+      if (state.state === "ready" && state.origin !== undefined)
+        return { origin: validateStoredOrigin(state.origin), pid: state.pid };
+    }
     if (now() >= deadline) {
-      if (state !== undefined)
-        await stopTunnel(deps, 1_000).catch(() => undefined);
       throw failed(
         "UNAVAILABLE",
         "The tunnel did not become ready",
@@ -983,103 +1095,162 @@ export function createRemote(deps: RemoteDeps): RemoteService {
             ? "Install an OpenSSH client, or connect with a direct or tailnet URL."
             : "Install cloudflared, or connect with a direct URL.",
         );
-      await stopTunnel(deps).catch(() => undefined);
-    }
-    let origin = resolved.origin;
-    let supervisorPid: number | undefined;
-    if (resolved.tunnel !== undefined) {
-      const ready = await waitForTunnel(deps, resolved.tunnel);
-      origin = ready.origin;
-      supervisorPid = ready.pid;
-    }
-    if (origin === undefined)
-      throw failed("UNAVAILABLE", "The remote target gave no origin");
-    const healthy = await healthCheck(origin, deps.signal).catch(() => false);
-    if (!healthy) {
-      if (resolved.tunnel !== undefined)
-        await stopTunnel(deps).catch(() => undefined);
-      throw failed(
-        "UNAVAILABLE",
-        "The remote server did not answer its health check",
-        "Start forge serve on the remote host and check the address and port.",
-      );
-    }
-    if (
-      origin.startsWith("http://") &&
-      !isPrivateOriginHost(new URL(origin).hostname)
-    ) {
-      if (resolved.tunnel !== undefined)
-        await stopTunnel(deps).catch(() => undefined);
-      throw invalidInput(
-        "A plain HTTP origin on a non-private host cannot be stored in the project binding; use an HTTPS origin or a private, loopback or ts.net address",
-      );
     }
     const files = openCloudFiles(deps.home, deps.security);
     const store = credentialStore(files);
-    const binding = readBinding(deps.root);
+    const bindingBefore = readBinding(deps.root);
     const project =
       given.project ??
-      (binding?.identity === manifest.id ? binding.project : undefined);
+      (bindingBefore?.identity === manifest.id
+        ? bindingBefore.project
+        : undefined);
     if (project === undefined)
       throw invalidInput(
         "--project is required for the first remote connect to this checkout",
       );
     validateProject(project);
-    const target = resolveTarget(
-      { origin, project },
-      manifest.id,
-      binding,
-      store.associations(manifest.id),
-    );
     const local = localDeviceId(deps);
-    const expiresAt = new Date(now() + 90 * DAY_MS).toISOString();
-    const authority = await openAuthorityLock(deps.root);
-    let saved: "created" | "unchanged";
-    try {
-      const outcome = await store.save(
-        {
-          ...target,
-          identity: manifest.id,
-          localDevice: local,
-          id: tokenId,
-          token,
-          device: wireDeviceId(local),
-          expiresAt,
-        },
-        () =>
-          writeBinding(deps.root, {
-            schema: 1,
-            identity: manifest.id,
-            ...target,
-          }),
-        () =>
-          authority.enter(() => {
-            if (deps.signal.aborted) throw cancelled();
-            if (readProjectManifest(deps.root)?.id !== manifest.id)
-              throw failed(
-                "INPUT_CONFLICT",
-                "The project identity changed during remote connect.",
-              );
-            resolveTarget(target, manifest.id, readBinding(deps.root), []);
-          }),
+    if (resolved.origin !== undefined) {
+      resolveTarget(
+        { origin: resolved.origin, project },
+        manifest.id,
+        bindingBefore,
+        store.associations(manifest.id),
       );
-      saved = outcome;
-    } finally {
-      authority.close();
+    } else {
+      const associations = store.associations(manifest.id);
+      if (associations.length > 1)
+        throw failed(
+          "INPUT_CONFLICT",
+          "The saved cloud credentials and the binding name different servers or projects",
+        );
+      if (bindingBefore !== undefined && bindingBefore.identity !== manifest.id)
+        throw failed(
+          "INPUT_CONFLICT",
+          `${BINDING_PATH} belongs to a different project identity`,
+        );
+      const established =
+        bindingBefore ??
+        (associations.length === 1 ? associations[0] : undefined);
+      if (established !== undefined) {
+        if (
+          established.project !== project ||
+          !isEphemeralTunnelOrigin(established.origin)
+        )
+          throw failed(
+            "INPUT_CONFLICT",
+            "This project is already bound to another Forge cloud origin or project",
+          );
+      }
     }
-    return {
-      origin: target.origin,
-      project: target.project,
-      device: wireDeviceId(local),
-      tokenId,
-      expiresAt,
-      binding: saved,
-      transport: resolved.transport,
-      ...(supervisorPid === undefined ? {} : { supervisorPid }),
-      ...(resolved.guidance === undefined
-        ? {}
-        : { guidance: resolved.guidance }),
-    };
+    const expiresAt = new Date(now() + 90 * DAY_MS).toISOString();
+    let launchedState: TunnelState | undefined;
+    let bound = false;
+    try {
+      let origin = resolved.origin;
+      let supervisorPid: number | undefined;
+      if (resolved.tunnel !== undefined) {
+        const snapshot = readTunnelState(deps.home);
+        const previous = await stopTunnel(deps);
+        const alive = deps.processAlive ?? defaultProcessAlive;
+        if (
+          previous.pid !== undefined &&
+          previous.stale !== true &&
+          alive(previous.pid)
+        )
+          throw failed(
+            "UNAVAILABLE",
+            "The previous tunnel supervisor could not be stopped",
+            "Stop the tunnel supervisor, then connect again.",
+          );
+        const ready = await waitForTunnel(
+          deps,
+          resolved.tunnel,
+          snapshot,
+          (state) => {
+            launchedState = state;
+          },
+        );
+        origin = ready.origin;
+        supervisorPid = ready.pid;
+      }
+      if (origin === undefined)
+        throw failed("UNAVAILABLE", "The remote target gave no origin");
+      const healthy = await healthCheck(origin, deps.signal).catch(() => false);
+      if (!healthy)
+        throw failed(
+          "UNAVAILABLE",
+          "The remote server did not answer its health check",
+          "Start forge serve on the remote host and check the address and port.",
+        );
+      if (
+        origin.startsWith("http://") &&
+        !isPrivateOriginHost(new URL(origin).hostname)
+      )
+        throw invalidInput(
+          "A plain HTTP origin on a non-private host cannot be stored in the project binding; use an HTTPS origin or a private, loopback or ts.net address",
+        );
+      const target = resolveTarget(
+        { origin, project },
+        manifest.id,
+        readBinding(deps.root),
+        store.associations(manifest.id),
+      );
+      const authority = await openAuthorityLock(deps.root);
+      let saved: "created" | "unchanged";
+      try {
+        saved = await store.save(
+          {
+            ...target,
+            identity: manifest.id,
+            localDevice: local,
+            id: tokenId,
+            token,
+            device: wireDeviceId(local),
+            expiresAt,
+          },
+          () =>
+            writeTunnelBinding(deps.root, {
+              schema: 1,
+              identity: manifest.id,
+              ...target,
+            }),
+          () =>
+            authority.enter(() => {
+              if (deps.signal.aborted) throw cancelled();
+              if (readProjectManifest(deps.root)?.id !== manifest.id)
+                throw failed(
+                  "INPUT_CONFLICT",
+                  "The project identity changed during remote connect.",
+                );
+              resolveTarget(target, manifest.id, readBinding(deps.root), []);
+            }),
+        );
+      } finally {
+        authority.close();
+      }
+      bound = true;
+      return {
+        origin: target.origin,
+        project: target.project,
+        device: wireDeviceId(local),
+        tokenId,
+        expiresAt,
+        binding: saved,
+        transport: resolved.transport,
+        ...(supervisorPid === undefined ? {} : { supervisorPid }),
+        ...(resolved.guidance === undefined
+          ? {}
+          : { guidance: resolved.guidance }),
+      };
+    } finally {
+      if (!bound && launchedState !== undefined)
+        await stopLaunchedSupervisor(
+          deps,
+          launchedState.pid,
+          launchedState,
+        ).catch(() => undefined);
+    }
   }
 
   async function status(input: unknown): Promise<RemoteStatusResult> {
@@ -1107,6 +1278,11 @@ export function createRemote(deps: RemoteDeps): RemoteService {
       },
       now(),
     );
+    const degraded =
+      alive &&
+      state !== undefined &&
+      state.origin !== undefined &&
+      state.origin !== binding.origin;
     const transport =
       alive && state.origin === binding.origin
         ? state.transport === "ssh" || state.transport === "cloudflared"
@@ -1123,7 +1299,10 @@ export function createRemote(deps: RemoteDeps): RemoteService {
         : { tokenId: credential.id, expiresAt: credential.expiresAt }),
       ...(transport === undefined ? {} : { transport }),
       ...(alive && state !== undefined
-        ? { supervisorPid: state.pid, tunnelState: state.state }
+        ? {
+            supervisorPid: state.pid,
+            tunnelState: degraded ? "degraded" : state.state,
+          }
         : {}),
     };
   }
@@ -1132,13 +1311,9 @@ export function createRemote(deps: RemoteDeps): RemoteService {
     if (validateWithSchema(EMPTY_SCHEMA, input).length > 0)
       throw invalidInput("Invalid input for remote.disconnect: expected {}");
     if (deps.signal.aborted) throw cancelled();
-    const { stopped: tunnelStopped } = await stopTunnel(deps);
     const snapshot = readBindingSnapshot(deps.root);
-    if (snapshot === undefined)
-      return { status: "not-connected", tunnelStopped };
-    const { binding, bytes } = snapshot;
     const manifest = readProjectManifest(deps.root);
-    if (manifest === undefined)
+    if (snapshot !== undefined && manifest === undefined)
       throw new ForgeFailure({
         code: "CONTEXT_MISSING",
         message:
@@ -1146,36 +1321,88 @@ export function createRemote(deps: RemoteDeps): RemoteService {
         missing: ["project"],
         retry: "never",
       });
-    if (binding.identity !== manifest.id)
+    if (
+      snapshot !== undefined &&
+      manifest !== undefined &&
+      snapshot.binding.identity !== manifest.id
+    )
       throw failed(
         "INPUT_CONFLICT",
         ".forge/cloud.json belongs to a different project identity",
       );
-    const checkActive = (): void => {
-      if (deps.signal.aborted) throw cancelled();
-    };
-    const step = (tokenId: string | undefined, run: () => void): void => {
+    if (snapshot === undefined && manifest === undefined) {
+      const { stopped: tunnelStopped } = await stopTunnel(deps);
+      return { status: "not-connected", tunnelStopped };
+    }
+    const identity = manifest?.id ?? snapshot!.binding.identity;
+    const authority = await openAuthorityLock(deps.root);
+    try {
+      const exit = authority.enter(() => {
+        if (deps.signal.aborted) throw cancelled();
+        const current = readBindingSnapshot(deps.root);
+        if (snapshot === undefined) {
+          if (current !== undefined)
+            throw failed(
+              "INPUT_CONFLICT",
+              `${BINDING_PATH} changed since it was read, so it was not removed`,
+            );
+          return;
+        }
+        if (current === undefined)
+          throw failed(
+            "INPUT_CONFLICT",
+            `${BINDING_PATH} changed since it was read, so it was not removed`,
+          );
+        checkBindingBytes(deps.root, snapshot.bytes);
+      });
       try {
-        run();
-      } catch (error) {
-        if (!(error instanceof ForgeFailure) || tokenId === undefined)
-          throw error;
-        throw new ForgeFailure({ ...error.error, observed: { tokenId } });
+        const { stopped: tunnelStopped } = await stopTunnel(deps);
+        exit.verify?.();
+        if (deps.signal.aborted) throw cancelled();
+        if (snapshot !== undefined)
+          checkBindingBytes(deps.root, snapshot.bytes);
+        const store = credentialStore(openCloudFiles(deps.home, deps.security));
+        if (snapshot === undefined) {
+          const tokenId = await store.removeByIdentity(identity);
+          return {
+            status: "not-connected",
+            tunnelStopped,
+            ...(tokenId === undefined ? {} : { tokenId }),
+          };
+        }
+        const { binding, bytes } = snapshot;
+        const checkActive = (): void => {
+          if (deps.signal.aborted) throw cancelled();
+        };
+        const step = (tokenId: string | undefined, run: () => void): void => {
+          try {
+            run();
+          } catch (error) {
+            if (!(error instanceof ForgeFailure) || tokenId === undefined)
+              throw error;
+            throw new ForgeFailure({ ...error.error, observed: { tokenId } });
+          }
+        };
+        const tokenId = await store.remove(binding, {
+          checkActive,
+          checkBinding: (id) =>
+            step(id, () => checkBindingBytes(deps.root, bytes)),
+          removeBinding: (id) =>
+            step(id, () => removeBinding(deps.root, bytes)),
+        });
+        return {
+          status: "disconnected",
+          origin: binding.origin,
+          project: binding.project,
+          ...(tokenId === undefined ? {} : { tokenId }),
+          tunnelStopped,
+        };
+      } finally {
+        exit();
       }
-    };
-    const store = credentialStore(openCloudFiles(deps.home, deps.security));
-    const tokenId = await store.remove(binding, {
-      checkActive,
-      checkBinding: (id) => step(id, () => checkBindingBytes(deps.root, bytes)),
-      removeBinding: (id) => step(id, () => removeBinding(deps.root, bytes)),
-    });
-    return {
-      status: "disconnected",
-      origin: binding.origin,
-      project: binding.project,
-      ...(tokenId === undefined ? {} : { tokenId }),
-      tunnelStopped,
-    };
+    } finally {
+      authority.close();
+    }
   }
 
   return { connect, status, disconnect };

@@ -20,7 +20,7 @@ import { storageRefusal } from "../adapters/http/storage-refusal.ts";
 import { validateWithSchema } from "../contract/schema.ts";
 import type { DesktopLauncher, ProcessPort } from "../ports/process.ts";
 import type { ProcessHandoffPort } from "../ports/process-handoff.ts";
-import { createRemote } from "./remote-connect.ts";
+import { createRemote, type ProcessIdentity } from "./remote-connect.ts";
 import type {
   CloudLogin,
   CloudLoginResult,
@@ -81,6 +81,7 @@ export interface CloudLoginDeps {
   readonly pickPort?: () => Promise<number>;
   readonly killProcess?: (pid: number) => void;
   readonly processAlive?: (pid: number) => boolean;
+  readonly processIdentity?: (pid: number) => ProcessIdentity;
   readonly readyTimeoutMs?: number;
 }
 
@@ -394,8 +395,7 @@ function writeLoginBinding(root: string, binding: CloudBinding) {
             message: "The project binding could not be written.",
             retry: "never" as const,
           }),
-      repair:
-        "The credential was saved. Run forge auth login again to finish the binding.",
+      repair: "Run forge auth login again to finish the binding.",
     });
   }
 }

@@ -1,5 +1,5 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createCloudHttp } from "../../src/adapters/http/index.ts";
 import { validateRemoteOrigin } from "../../src/adapters/http/origin.ts";
@@ -38,6 +38,8 @@ setDefaultTimeout(30_000);
 const TOKEN = tokenFor("0123456789abcdef");
 const LAN_ORIGIN = "http://192.168.1.10:8787";
 const SUPERVISOR_PID = 4242;
+const FAKE_STARTED_AT = "fake-start-time";
+const FAKE_COMMAND = "fake-node remote-tunnel";
 
 const result = (stdout = "", exitCode: number | null = 0): ProcessResult => ({
   exitCode,
@@ -109,28 +111,45 @@ interface FakeHandoff {
   ): Promise<void>;
 }
 
-function fakeHandoff(sb: Sandbox): FakeHandoff {
+function fakeHandoff(
+  sb: Sandbox,
+  options: {
+    readonly pid?: number;
+    readonly cloudflaredOrigin?: string;
+    readonly writeState?: boolean;
+    readonly startedAt?: string;
+    readonly alive?: Set<number>;
+  } = {},
+): FakeHandoff {
   const calls: FakeHandoff["calls"] = [];
   return {
     calls,
-    start: (_executable, argv, options) => {
-      calls.push({ argv: [...argv], env: options.env });
-      const config = JSON.parse(options.env[REMOTE_TUNNEL_ENV] ?? "{}") as {
+    start: (_executable, argv, options2) => {
+      calls.push({ argv: [...argv], env: options2.env });
+      if (options.writeState === false) return Promise.resolve();
+      options.alive?.add(options.pid ?? SUPERVISOR_PID);
+      const config = JSON.parse(options2.env[REMOTE_TUNNEL_ENV] ?? "{}") as {
         transport?: string;
         localPort?: number;
         servePort?: number;
       };
       writeTunnelStateFile(sb.home, {
         schema: 1,
-        pid: SUPERVISOR_PID,
+        pid: options.pid ?? SUPERVISOR_PID,
         transport: config.transport ?? "ssh",
         state: "ready",
         servePort: config.servePort ?? 8787,
         origin:
           config.transport === "cloudflared"
-            ? "https://unit-test.trycloudflare.com"
+            ? (options.cloudflaredOrigin ??
+              "https://unit-test.trycloudflare.com")
             : `http://127.0.0.1:${config.localPort ?? 0}`,
+        ...(config.transport === "ssh" && config.localPort !== undefined
+          ? { localPort: config.localPort }
+          : {}),
         updatedAt: new Date().toISOString(),
+        startedAt: options.startedAt ?? FAKE_STARTED_AT,
+        command: FAKE_COMMAND,
       });
       return Promise.resolve();
     },
@@ -184,6 +203,10 @@ function rig(
     },
     pickPort: () => Promise.resolve(18787),
     processAlive: (pid) => alive.has(pid),
+    processIdentity: () => ({
+      startedAt: FAKE_STARTED_AT,
+      command: FAKE_COMMAND,
+    }),
     killProcess: (pid) => {
       killed.push(pid);
       alive.delete(pid);
@@ -442,6 +465,10 @@ test("an SSH connect spawns the supervisor with no token in argv or env, records
     },
     pickPort: () => Promise.resolve(18787),
     processAlive: (pid) => r.alive.has(pid),
+    processIdentity: () => ({
+      startedAt: FAKE_STARTED_AT,
+      command: FAKE_COMMAND,
+    }),
     killProcess: (pid) => {
       r.killed.push(pid);
       r.alive.delete(pid);
@@ -819,4 +846,610 @@ test("the tunnel supervisor reads the cloudflared quick-tunnel URL from its outp
     origin: "https://abc-def.trycloudflare.com",
   });
   expect(states.at(-1)?.state).toBe("stopped");
+}, 10_000);
+
+test("the tunnel supervisor records its process start time and command line in the tunnel state", async () => {
+  const controller = new AbortController();
+  const states: {
+    readonly state: string;
+    readonly startedAt?: string;
+    readonly command?: string;
+  }[] = [];
+  const port: ProcessPort = {
+    capability: "forge.process/v1",
+    resolve: () => ({ kind: "resolved", path: "/fake/bin/ssh" }),
+    run: (_executable, _args, opts) =>
+      new Promise<ProcessResult>((resolveRun) => {
+        opts.signal?.addEventListener(
+          "abort",
+          () => resolveRun(result("", null)),
+          { once: true },
+        );
+      }),
+  };
+  await runTunnelSupervisor(
+    {
+      transport: "ssh",
+      destination: "user@serve.example.test",
+      sshPort: 22,
+      localPort: 18787,
+      servePort: 8787,
+      home: "/fake/home",
+      cwd: "/fake/root",
+    },
+    {
+      process: port,
+      env: {},
+      cwd: "/fake/root",
+      healthCheck: () => {
+        controller.abort();
+        return Promise.resolve(true);
+      },
+      wait: () => Promise.resolve(),
+      processStartTime: () => FAKE_STARTED_AT,
+      commandLine: FAKE_COMMAND,
+      writeState: (state) => {
+        const captured = state as {
+          readonly startedAt?: string;
+          readonly command?: string;
+        };
+        states.push({
+          state: state.state,
+          ...(captured.startedAt === undefined
+            ? {}
+            : { startedAt: captured.startedAt }),
+          ...(captured.command === undefined
+            ? {}
+            : { command: captured.command }),
+        });
+      },
+      signal: controller.signal,
+    },
+  );
+  expect(states).toContainEqual({
+    state: "ready",
+    startedAt: FAKE_STARTED_AT,
+    command: FAKE_COMMAND,
+  });
+}, 10_000);
+
+test("an SSH connect without --project leaves no supervisor running and stores nothing", async () => {
+  const proc = fakeProcess();
+  const { rig: r, service } = rig({ process: proc.port });
+  const handoff = fakeHandoff(r.sb);
+  const withHandoff = createCloudLogin({
+    root: r.sb.root,
+    home: r.sb.home,
+    deviceRoot: r.sb.deviceRoot,
+    env: { FORGE_DEVICE_ID: "dev-1", FORGE_NO_BROWSER: "1" },
+    signal: new AbortController().signal,
+    now: r.clk.now,
+    wait: (ms) => {
+      r.clk.advance(ms);
+      return Promise.resolve();
+    },
+    readStdin: () => Promise.resolve(`${TOKEN}\n`),
+    readTokenFile: () => TOKEN,
+    healthCheck: () => Promise.resolve(true),
+    pickPort: () => Promise.resolve(18787),
+    processAlive: (pid) => r.alive.has(pid),
+    processIdentity: () => ({
+      startedAt: FAKE_STARTED_AT,
+      command: FAKE_COMMAND,
+    }),
+    killProcess: (pid) => {
+      r.killed.push(pid);
+      r.alive.delete(pid);
+    },
+    process: proc.port,
+    handoff,
+  });
+  void service;
+  try {
+    const failed = await failure(() =>
+      withHandoff.remoteConnect({
+        url: "ssh://user@serve.example.test",
+        tokenStdin: true,
+      }),
+    );
+    expect(failed.error.code).toBe("INPUT_INVALID");
+    expect(
+      handoff.calls.length === 0 ||
+        (r.killed.includes(SUPERVISOR_PID) && !r.alive.has(SUPERVISOR_PID)),
+    ).toBe(true);
+    expect(existsSync(r.sb.credentials)).toBe(false);
+    expect(existsSync(r.sb.binding)).toBe(false);
+    expect(readTunnelState(r.sb.home)).toBeUndefined();
+  } finally {
+    r.sb.close();
+  }
+}, 10_000);
+
+test("a stale ready state from a previous supervisor is refused when that supervisor cannot be stopped", async () => {
+  const proc = fakeProcess();
+  const probe = rig({ process: proc.port });
+  const r = probe.rig;
+  writeTunnelStateFile(r.sb.home, {
+    schema: 1,
+    pid: SUPERVISOR_PID,
+    transport: "ssh",
+    state: "ready",
+    servePort: 8787,
+    origin: "http://127.0.0.1:18787",
+    localPort: 18787,
+    updatedAt: new Date().toISOString(),
+    startedAt: FAKE_STARTED_AT,
+    command: FAKE_COMMAND,
+  });
+  const handoff = fakeHandoff(r.sb, { writeState: false });
+  const service = createCloudLogin({
+    root: r.sb.root,
+    home: r.sb.home,
+    deviceRoot: r.sb.deviceRoot,
+    env: { FORGE_DEVICE_ID: "dev-1", FORGE_NO_BROWSER: "1" },
+    signal: new AbortController().signal,
+    now: r.clk.now,
+    wait: (ms) => {
+      r.clk.advance(ms);
+      return Promise.resolve();
+    },
+    readStdin: () => Promise.resolve(`${TOKEN}\n`),
+    readTokenFile: () => TOKEN,
+    healthCheck: () => Promise.resolve(true),
+    pickPort: () => Promise.resolve(18787),
+    processAlive: (pid) => r.alive.has(pid),
+    processIdentity: () => ({
+      startedAt: FAKE_STARTED_AT,
+      command: FAKE_COMMAND,
+    }),
+    killProcess: (pid) => {
+      r.killed.push(pid);
+    },
+    process: proc.port,
+    handoff,
+    readyTimeoutMs: 2_000,
+  });
+  try {
+    const failed = await failure(() =>
+      service.remoteConnect({
+        url: "ssh://user@serve.example.test",
+        project: PROJECT,
+        tokenStdin: true,
+      }),
+    );
+    expect(failed.error.code).toBe("UNAVAILABLE");
+    expect(handoff.calls).toHaveLength(0);
+    expect(existsSync(r.sb.binding)).toBe(false);
+    expect(existsSync(r.sb.credentials)).toBe(false);
+  } finally {
+    r.sb.close();
+  }
+}, 10_000);
+
+test("reconnecting an SSH tunnel on a new local port replaces the binding and leaves one supervisor", async () => {
+  const proc = fakeProcess();
+  const probe = rig({ process: proc.port });
+  const r = probe.rig;
+  const handoff = fakeHandoff(r.sb, { alive: r.alive });
+  const ports = [18787, 18788];
+  const service = createCloudLogin({
+    root: r.sb.root,
+    home: r.sb.home,
+    deviceRoot: r.sb.deviceRoot,
+    env: { FORGE_DEVICE_ID: "dev-1", FORGE_NO_BROWSER: "1" },
+    signal: new AbortController().signal,
+    now: r.clk.now,
+    wait: (ms) => {
+      r.clk.advance(ms);
+      return Promise.resolve();
+    },
+    readStdin: () => Promise.resolve(`${TOKEN}\n`),
+    readTokenFile: () => TOKEN,
+    healthCheck: () => Promise.resolve(true),
+    pickPort: () => Promise.resolve(ports.shift() ?? 18788),
+    processAlive: (pid) => r.alive.has(pid),
+    processIdentity: () => ({
+      startedAt: FAKE_STARTED_AT,
+      command: FAKE_COMMAND,
+    }),
+    killProcess: (pid) => {
+      r.killed.push(pid);
+      r.alive.delete(pid);
+    },
+    process: proc.port,
+    handoff,
+  });
+  try {
+    const first = await service.remoteConnect({
+      url: "ssh://user@serve.example.test",
+      project: PROJECT,
+      tokenStdin: true,
+    });
+    expect(first.origin).toBe("http://127.0.0.1:18787");
+    const second = await service.remoteConnect({
+      url: "ssh://user@serve.example.test",
+      tokenStdin: true,
+    });
+    expect(second.origin).toBe("http://127.0.0.1:18788");
+    expect(handoff.calls).toHaveLength(2);
+    expect(r.killed).toContain(SUPERVISOR_PID);
+    expect(r.alive.has(SUPERVISOR_PID)).toBe(true);
+    expect(readTunnelState(r.sb.home)?.pid).toBe(SUPERVISOR_PID);
+    const binding = JSON.parse(readFileSync(r.sb.binding, "utf8")) as Record<
+      string,
+      unknown
+    >;
+    expect(binding.origin).toBe("http://127.0.0.1:18788");
+    expect(binding.project).toBe(PROJECT);
+    const store = credentialStore(openCloudFiles(r.sb.home));
+    expect(
+      store.lookup(
+        {
+          origin: "http://127.0.0.1:18788",
+          identity: PROJECT_ID,
+          project: PROJECT,
+        },
+        r.clk.now(),
+      )?.token,
+    ).toBe(TOKEN);
+    expect(
+      store.lookup(
+        {
+          origin: "http://127.0.0.1:18787",
+          identity: PROJECT_ID,
+          project: PROJECT,
+        },
+        r.clk.now(),
+      ),
+    ).toBeUndefined();
+    expect(await service.remoteStatus({})).toMatchObject({
+      status: "connected",
+      origin: "http://127.0.0.1:18788",
+      transport: "ssh",
+    });
+  } finally {
+    r.sb.close();
+  }
+}, 10_000);
+
+test("reconnecting a cloudflared tunnel records the rotated quick-tunnel URL in the binding and credential", async () => {
+  const proc = fakeProcess();
+  const probe = rig({ process: proc.port });
+  const r = probe.rig;
+  let rotated = "https://first-unit.trycloudflare.com";
+  const handoff = fakeHandoff(r.sb, {
+    cloudflaredOrigin: rotated,
+    alive: r.alive,
+  });
+  const service = createCloudLogin({
+    root: r.sb.root,
+    home: r.sb.home,
+    deviceRoot: r.sb.deviceRoot,
+    env: { FORGE_DEVICE_ID: "dev-1", FORGE_NO_BROWSER: "1" },
+    signal: new AbortController().signal,
+    now: r.clk.now,
+    wait: (ms) => {
+      r.clk.advance(ms);
+      return Promise.resolve();
+    },
+    readStdin: () => Promise.resolve(`${TOKEN}\n`),
+    readTokenFile: () => TOKEN,
+    healthCheck: () => Promise.resolve(true),
+    pickPort: () => Promise.resolve(18787),
+    processAlive: (pid) => r.alive.has(pid),
+    processIdentity: () => ({
+      startedAt: FAKE_STARTED_AT,
+      command: FAKE_COMMAND,
+    }),
+    killProcess: (pid) => {
+      r.killed.push(pid);
+      r.alive.delete(pid);
+    },
+    process: proc.port,
+    handoff,
+  });
+  try {
+    const first = await service.remoteConnect({
+      url: "cloudflared://8787",
+      project: PROJECT,
+      tokenStdin: true,
+    });
+    expect(first.origin).toBe("https://first-unit.trycloudflare.com");
+    rotated = "https://second-unit.trycloudflare.com";
+    const rotatingHandoff = fakeHandoff(r.sb, {
+      cloudflaredOrigin: rotated,
+      alive: r.alive,
+    });
+    void handoff;
+    const reconnect = createCloudLogin({
+      root: r.sb.root,
+      home: r.sb.home,
+      deviceRoot: r.sb.deviceRoot,
+      env: { FORGE_DEVICE_ID: "dev-1", FORGE_NO_BROWSER: "1" },
+      signal: new AbortController().signal,
+      now: r.clk.now,
+      wait: (ms) => {
+        r.clk.advance(ms);
+        return Promise.resolve();
+      },
+      readStdin: () => Promise.resolve(`${TOKEN}\n`),
+      readTokenFile: () => TOKEN,
+      healthCheck: () => Promise.resolve(true),
+      pickPort: () => Promise.resolve(18787),
+      processAlive: (pid) => r.alive.has(pid),
+      processIdentity: () => ({
+        startedAt: FAKE_STARTED_AT,
+        command: FAKE_COMMAND,
+      }),
+      killProcess: (pid) => {
+        r.killed.push(pid);
+        r.alive.delete(pid);
+      },
+      process: proc.port,
+      handoff: rotatingHandoff,
+    });
+    const second = await reconnect.remoteConnect({
+      url: "cloudflared://8787",
+      tokenStdin: true,
+    });
+    expect(second.origin).toBe("https://second-unit.trycloudflare.com");
+    const binding = JSON.parse(readFileSync(r.sb.binding, "utf8")) as Record<
+      string,
+      unknown
+    >;
+    expect(binding.origin).toBe("https://second-unit.trycloudflare.com");
+    const store = credentialStore(openCloudFiles(r.sb.home));
+    expect(
+      store.lookup(
+        {
+          origin: "https://second-unit.trycloudflare.com",
+          identity: PROJECT_ID,
+          project: PROJECT,
+        },
+        r.clk.now(),
+      )?.token,
+    ).toBe(TOKEN);
+    expect(
+      store.lookup(
+        {
+          origin: "https://first-unit.trycloudflare.com",
+          identity: PROJECT_ID,
+          project: PROJECT,
+        },
+        r.clk.now(),
+      ),
+    ).toBeUndefined();
+    expect(await reconnect.remoteStatus({})).toMatchObject({
+      status: "connected",
+      origin: "https://second-unit.trycloudflare.com",
+      transport: "cloudflared",
+    });
+  } finally {
+    r.sb.close();
+  }
+}, 10_000);
+
+test("status marks the tunnel degraded when the supervisor reports a rotated origin the binding does not hold", async () => {
+  const proc = fakeProcess();
+  const probe = rig({ process: proc.port });
+  const r = probe.rig;
+  const handoff = fakeHandoff(r.sb, {
+    cloudflaredOrigin: "https://first-unit.trycloudflare.com",
+  });
+  try {
+    const svc = createCloudLogin({
+      root: r.sb.root,
+      home: r.sb.home,
+      deviceRoot: r.sb.deviceRoot,
+      env: { FORGE_DEVICE_ID: "dev-1", FORGE_NO_BROWSER: "1" },
+      signal: new AbortController().signal,
+      now: r.clk.now,
+      wait: (ms) => {
+        r.clk.advance(ms);
+        return Promise.resolve();
+      },
+      readStdin: () => Promise.resolve(`${TOKEN}\n`),
+      readTokenFile: () => TOKEN,
+      healthCheck: () => Promise.resolve(true),
+      pickPort: () => Promise.resolve(18787),
+      processAlive: (pid) => r.alive.has(pid),
+      processIdentity: () => ({
+        startedAt: FAKE_STARTED_AT,
+        command: FAKE_COMMAND,
+      }),
+      killProcess: (pid) => {
+        r.killed.push(pid);
+        r.alive.delete(pid);
+      },
+      process: proc.port,
+      handoff,
+    });
+    await svc.remoteConnect({
+      url: "cloudflared://8787",
+      project: PROJECT,
+      tokenStdin: true,
+    });
+    writeTunnelStateFile(r.sb.home, {
+      schema: 1,
+      pid: SUPERVISOR_PID,
+      transport: "cloudflared",
+      state: "ready",
+      servePort: 8787,
+      origin: "https://rotated-unit.trycloudflare.com",
+      updatedAt: new Date().toISOString(),
+      startedAt: FAKE_STARTED_AT,
+      command: FAKE_COMMAND,
+    });
+    const status = await svc.remoteStatus({});
+    expect(status).toMatchObject({
+      status: "connected",
+      origin: "https://first-unit.trycloudflare.com",
+      tunnelState: "degraded",
+    });
+  } finally {
+    r.sb.close();
+  }
+}, 10_000);
+
+test("disconnect does not kill a pid whose recorded start time no longer matches", async () => {
+  const { rig: r, service } = rig();
+  try {
+    await service.remoteConnect({
+      url: LAN_ORIGIN,
+      project: PROJECT,
+      tokenStdin: true,
+    });
+    writeTunnelStateFile(r.sb.home, {
+      schema: 1,
+      pid: SUPERVISOR_PID,
+      transport: "ssh",
+      state: "ready",
+      servePort: 8787,
+      origin: "http://127.0.0.1:18787",
+      updatedAt: new Date().toISOString(),
+      startedAt: "stale-start-time",
+      command: FAKE_COMMAND,
+    });
+    const guarded = createCloudLogin({
+      root: r.sb.root,
+      home: r.sb.home,
+      deviceRoot: r.sb.deviceRoot,
+      env: { FORGE_DEVICE_ID: "dev-1", FORGE_NO_BROWSER: "1" },
+      signal: new AbortController().signal,
+      now: r.clk.now,
+      wait: (ms) => {
+        r.clk.advance(ms);
+        return Promise.resolve();
+      },
+      readStdin: () => Promise.resolve(`${TOKEN}\n`),
+      readTokenFile: () => TOKEN,
+      healthCheck: () => Promise.resolve(true),
+      processAlive: (pid) => r.alive.has(pid),
+      processIdentity: () => ({
+        startedAt: "current-start-time",
+        command: FAKE_COMMAND,
+      }),
+      killProcess: (pid) => {
+        r.killed.push(pid);
+        r.alive.delete(pid);
+      },
+    });
+    const gone = await guarded.remoteDisconnect({});
+    expect(gone.tunnelStopped).toBe(false);
+    expect(r.killed).toEqual([]);
+    expect(r.alive.has(SUPERVISOR_PID)).toBe(true);
+    expect(readTunnelState(r.sb.home)).toBeUndefined();
+    expect(existsSync(r.sb.binding)).toBe(false);
+    expect(
+      credentialStore(openCloudFiles(r.sb.home)).lookup(
+        { origin: LAN_ORIGIN, identity: PROJECT_ID, project: PROJECT },
+        r.clk.now(),
+      ),
+    ).toBeUndefined();
+  } finally {
+    r.sb.close();
+  }
+}, 10_000);
+
+test("disconnect removes a credential left without a binding", async () => {
+  const { rig: r, service } = rig();
+  try {
+    const store = credentialStore(openCloudFiles(r.sb.home));
+    await store.save({
+      origin: LAN_ORIGIN,
+      identity: PROJECT_ID,
+      project: PROJECT,
+      localDevice: "dev-1",
+      id: "0123456789abcdef",
+      token: TOKEN,
+      device: "dev-1",
+      expiresAt: new Date(r.clk.now() + 86_400_000).toISOString(),
+    });
+    expect(existsSync(r.sb.binding)).toBe(false);
+    const gone = await service.remoteDisconnect({});
+    expect(gone.status).toBe("not-connected");
+    expect(
+      store.lookup(
+        { origin: LAN_ORIGIN, identity: PROJECT_ID, project: PROJECT },
+        r.clk.now(),
+      ),
+    ).toBeUndefined();
+  } finally {
+    r.sb.close();
+  }
+}, 10_000);
+
+test("disconnect aborts when the binding changes while the tunnel stops", async () => {
+  const { rig: r, service } = rig();
+  try {
+    await service.remoteConnect({
+      url: LAN_ORIGIN,
+      project: PROJECT,
+      tokenStdin: true,
+    });
+    writeTunnelStateFile(r.sb.home, {
+      schema: 1,
+      pid: SUPERVISOR_PID,
+      transport: "ssh",
+      state: "ready",
+      servePort: 8787,
+      origin: "http://127.0.0.1:18787",
+      updatedAt: new Date().toISOString(),
+      startedAt: FAKE_STARTED_AT,
+      command: FAKE_COMMAND,
+    });
+    const rewritten = "http://192.168.1.99:8787";
+    const racing = createCloudLogin({
+      root: r.sb.root,
+      home: r.sb.home,
+      deviceRoot: r.sb.deviceRoot,
+      env: { FORGE_DEVICE_ID: "dev-1", FORGE_NO_BROWSER: "1" },
+      signal: new AbortController().signal,
+      now: r.clk.now,
+      wait: (ms) => {
+        r.clk.advance(ms);
+        return Promise.resolve();
+      },
+      readStdin: () => Promise.resolve(`${TOKEN}\n`),
+      readTokenFile: () => TOKEN,
+      healthCheck: () => Promise.resolve(true),
+      processAlive: (pid) => r.alive.has(pid),
+      processIdentity: () => ({
+        startedAt: FAKE_STARTED_AT,
+        command: FAKE_COMMAND,
+      }),
+      killProcess: (pid) => {
+        r.killed.push(pid);
+        r.alive.delete(pid);
+        writeFileSync(
+          r.sb.binding,
+          `${JSON.stringify(
+            {
+              schema: 1,
+              identity: PROJECT_ID,
+              origin: rewritten,
+              project: PROJECT,
+            },
+            null,
+            2,
+          )}\n`,
+        );
+      },
+    });
+    const failed = await failure(() => racing.remoteDisconnect({}));
+    expect(failed.error.code).toBe("INPUT_CONFLICT");
+    const binding = JSON.parse(readFileSync(r.sb.binding, "utf8")) as Record<
+      string,
+      unknown
+    >;
+    expect(binding.origin).toBe(rewritten);
+    expect(
+      credentialStore(openCloudFiles(r.sb.home)).lookup(
+        { origin: LAN_ORIGIN, identity: PROJECT_ID, project: PROJECT },
+        r.clk.now(),
+      )?.token,
+    ).toBe(TOKEN);
+  } finally {
+    r.sb.close();
+  }
 }, 10_000);

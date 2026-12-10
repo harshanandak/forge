@@ -62,6 +62,21 @@ export interface CredentialStore {
     key: CredentialKey,
     removal: CredentialRemoval,
   ): Promise<string | undefined>;
+  removeByIdentity(identity: string): Promise<string | undefined>;
+}
+
+export function isEphemeralTunnelOrigin(origin: string): boolean {
+  try {
+    const hostname = new URL(origin).hostname;
+    return (
+      hostname === "127.0.0.1" ||
+      hostname === "localhost" ||
+      hostname === "[::1]" ||
+      hostname.endsWith(".trycloudflare.com")
+    );
+  } catch {
+    return false;
+  }
 }
 interface CredentialRemoval {
   readonly checkActive: () => void;
@@ -387,6 +402,21 @@ export function credentialStore(
         removal.checkActive,
       );
     },
+    async removeByIdentity(identity) {
+      return underLock("removed", () => {
+        const previous = files.read(CREDENTIAL_FILE);
+        if (previous === undefined) return undefined;
+        const saved = parseFile(previous);
+        const names = Object.keys(saved).filter(
+          (name) => saved[name]?.identity === identity,
+        );
+        if (names.length === 0) return undefined;
+        const tokenId = saved[names[0]!]!.id;
+        for (const name of names) delete saved[name];
+        persist(previous, saved);
+        return tokenId;
+      });
+    },
   };
 
   function save(entry: CredentialEntry): Promise<void>;
@@ -403,24 +433,50 @@ export function credentialStore(
     return underLock("saved", () => {
       const previous = files.read(CREDENTIAL_FILE);
       const saved = previous === undefined ? {} : parseFile(previous);
-      if (
-        Object.values(saved).some(
-          (other) =>
-            other.identity === entry.identity &&
-            (other.origin !== entry.origin || other.project !== entry.project),
-        )
-      )
+      const conflicting = Object.entries(saved).filter(
+        ([, other]) =>
+          other.identity === entry.identity &&
+          (other.origin !== entry.origin || other.project !== entry.project),
+      );
+      const rotation =
+        conflicting.length > 0 &&
+        conflicting.every(
+          ([, other]) =>
+            other.project === entry.project &&
+            isEphemeralTunnelOrigin(other.origin),
+        ) &&
+        isEphemeralTunnelOrigin(entry.origin);
+      if (conflicting.length > 0 && !rotation)
         throw conflict(
           "Another login already saved this project's credential for a different Forge cloud origin or project",
         );
+      const next = {
+        ...saved,
+        [keyOf(entry)]: parseEntry(keyOf(entry), entry),
+      };
+      if (rotation) for (const [name] of conflicting) delete next[name];
+      const rollbackCredential = (previousBytes: string | undefined): void => {
+        if (previousBytes !== undefined) {
+          recover(previousBytes);
+          return;
+        }
+        try {
+          files.write(CREDENTIAL_FILE, serialize({}));
+          if (files.read(CREDENTIAL_FILE) !== serialize({})) throw integrity();
+        } catch {
+          throw integrity();
+        }
+      };
       const exit = guard?.();
+      let persisted = false;
       try {
         exit?.verify?.();
-        persist(previous, {
-          ...saved,
-          [keyOf(entry)]: parseEntry(keyOf(entry), entry),
-        });
+        persist(previous, next);
+        persisted = true;
         return bind?.();
+      } catch (error) {
+        if (persisted) rollbackCredential(previous);
+        throw error;
       } finally {
         exit?.();
       }
@@ -593,6 +649,39 @@ export function writeBinding(
   throw conflict(`${BINDING_PATH} already binds this project elsewhere`);
 }
 
+export function writeTunnelBinding(
+  root: string,
+  binding: CloudBinding,
+): "created" | "unchanged" {
+  try {
+    return writeBinding(root, binding);
+  } catch (error) {
+    if (
+      !(error instanceof ForgeFailure) ||
+      error.error.code !== "INPUT_CONFLICT"
+    )
+      throw error;
+    const existing = readBinding(root);
+    if (
+      existing === undefined ||
+      existing.identity !== binding.identity ||
+      existing.project !== binding.project ||
+      !isEphemeralTunnelOrigin(existing.origin) ||
+      !isEphemeralTunnelOrigin(binding.origin)
+    )
+      throw error;
+    const bytes = new TextEncoder().encode(
+      `${JSON.stringify(binding, null, 2)}\n`,
+    );
+    try {
+      nodeConfigFiles(root).write(BINDING_PATH, bytes);
+    } catch {
+      throw invalidInput(`${BINDING_PATH} could not be written safely`);
+    }
+    return "created";
+  }
+}
+
 export function removeBinding(root: string, expected: Uint8Array): void {
   try {
     nodeConfigFiles(root, { requireExistingRemove: true }).remove(
@@ -640,12 +729,19 @@ export function resolveTarget(
       );
     return { origin: input.origin, project: input.project };
   }
-  if (
-    (input.origin !== undefined && input.origin !== established.origin) ||
-    (input.project !== undefined && input.project !== established.project)
-  )
+  if (input.project !== undefined && input.project !== established.project)
     throw conflict(
       "This project is already bound to another Forge cloud origin or project",
     );
+  if (input.origin !== undefined && input.origin !== established.origin) {
+    const rotation =
+      isEphemeralTunnelOrigin(input.origin) &&
+      isEphemeralTunnelOrigin(established.origin);
+    if (!rotation)
+      throw conflict(
+        "This project is already bound to another Forge cloud origin or project",
+      );
+    return { origin: input.origin, project: established.project };
+  }
   return { origin: established.origin, project: established.project };
 }
