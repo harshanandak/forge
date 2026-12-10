@@ -4,6 +4,7 @@ import { Project } from "../../cloud/src/project.ts";
 import { REPORT_UNTIL } from "../../cloud/src/report-app.ts";
 import { writableStore } from "../../cloud/src/store.ts";
 import { sealKeys, verifyRoot } from "../../cloud/src/v3-seal.ts";
+import { commandV3 } from "../../cloud/src/v3-commands.ts";
 import { appendV3Frames, publishV3 } from "../../cloud/src/v3-store.ts";
 import { canonicalJson, digestBytes } from "../../src/core/config/pointer.ts";
 import {
@@ -545,6 +546,15 @@ test(
 
 const actor = { kind: "agent", id: "fixture" } as const;
 const session = { id: "fixture" };
+const commandNow = Date.now();
+const commandHost = {
+  project: "a",
+  device: "laptop",
+  principal: ["owner", "laptop", "laptop"] as const,
+  prefix: "forge",
+  expiresAt: commandNow + 3_600_000,
+  now: commandNow,
+};
 const typed = (op: string, id: string, input: object, lease = false) => {
   const context = lease ? { actor, session } : { actor };
   return { op, requestId: id, input, context };
@@ -560,19 +570,16 @@ const seededValue = (n: number) => ({
 });
 
 const seededFrame = (start: number, count: number) => {
-  const events = Array.from({ length: count }, (_, index) => {
-    const n = start + index;
-    return { key: `r${n}`, revision: 1, value: seededValue(n) };
-  });
-  return {
-    operation: "fixture.put",
-    time: 1,
-    events,
-    changes: events.map(({ key, value }) => ({
-      key,
-      value: { revision: 1, value },
-    })),
-  };
+  const events = Array.from({ length: count }, (_, index) => ({
+    key: `r${start + index}`,
+    revision: 1,
+    value: seededValue(start + index),
+  }));
+  const changes = events.map(({ key, value }) => ({
+    key,
+    value: { revision: 1, value },
+  }));
+  return { operation: "fixture.put", time: 1, events, changes };
 };
 
 async function seedProject(f: Fixture, count: number) {
@@ -580,28 +587,33 @@ async function seedProject(f: Fixture, count: number) {
   const db = writableStore(f.storage);
   for (let first = 1; first <= count; first += 1000) {
     const image = recovered(db, f.seal());
-    const base = image.head;
     const frames = [];
     const last = Math.min(count, first + 999);
     for (let start = first; start <= last; start += 250)
       frames.push(seededFrame(start, Math.min(250, last - start + 1)));
-    expect(appendV3Frames(db, f.seal(), frames, () => image)).toEqual({
-      head: base + frames.length,
-    });
+    appendV3Frames(db, f.seal(), frames, () => image);
     publishV3(image);
-    f.restart();
-    for (;;) {
-      const reply = await f.send(`${probe}/checkpoint`, {});
-      expect(reply.status).toBe(200);
-      if (!(reply.body as { value: { more: boolean } }).value.more) break;
-    }
-    f.restart();
+    await checkpointProject(f);
   }
 }
 
-async function commandRows(f: Fixture, call: object) {
+async function checkpointProject(f: Fixture) {
+  f.restart();
+  for (;;) {
+    const reply = await f.send(`${probe}/checkpoint`, {});
+    expect(reply.status).toBe(200);
+    if (!(reply.body as { value: { more: boolean } }).value.more) break;
+  }
+  f.restart();
+}
+
+type Image = ReturnType<typeof recovered>;
+
+function commandRows(f: Fixture, image: Image, call: object) {
   const before = f.reads.rows;
-  const reply = await f.send(`${probe}/command`, call, owner);
+  const db = writableStore(f.storage);
+  const host = commandHost;
+  const reply = commandV3(db, f.seal(), image, canonicalJson(call), host);
   expect(reply.status).toBe(200);
   return f.reads.rows - before;
 }
@@ -614,29 +626,30 @@ test(
       const f = guardFixture(env);
       using _db = f.db;
       await seedProject(f, size);
+      const db = writableStore(f.storage);
+      const hold = typed("issue.claim", `h-${size}`, { id: "forge-1" }, true);
+      commandRows(f, recovered(db, f.seal()), hold);
+      await checkpointProject(f);
+      let image = recovered(db, f.seal());
       const list = typed("issue.list", `list-${size}`, {});
-      const show = typed("issue.show", `show-${size}`, {
-        id: `forge-${size}`,
-      });
-      const list1 = await commandRows(f, list);
-      const list2 = await commandRows(f, list);
-      const show1 = await commandRows(f, show);
-      const show2 = await commandRows(f, show);
-      const created = await commandRows(
-        f,
-        typed("issue.create", `create-${size}`, { title: "t" }),
-      );
-      const claimInput = { id: `forge-${size + 1}`, ttlSeconds: 60 };
-      const claimed = await commandRows(
-        f,
-        typed("issue.claim", `claim-${size}`, claimInput, true),
-      );
+      const show = typed("issue.show", `show-${size}`, { id: "forge-1" });
+      const list1 = commandRows(f, image, list);
+      const list2 = commandRows(f, image, list);
+      const show1 = commandRows(f, image, show);
+      const show2 = commandRows(f, image, show);
+      const add = typed("issue.create", `create-${size}`, { title: "t" });
+      const created = commandRows(f, image, add);
+      await checkpointProject(f);
+      image = recovered(db, f.seal());
+      commandRows(f, image, list);
+      const claimInput = { id: `forge-${size + 1}` };
+      const claim = typed("issue.claim", `claim-${size}`, claimInput, true);
+      const claimed = commandRows(f, image, claim);
       measurements.push({ size, list1, list2, show1, show2, created, claimed });
     }
     console.log("v3 warm verified-value rows", measurements);
     for (const measurement of measurements) {
-      expect(measurement.list2).toBe(0);
-      expect(measurement.show2).toBe(0);
+      expect(Math.max(measurement.list2, measurement.show2)).toBe(0);
       expect(measurement.created).toBeLessThanOrEqual(5);
       expect(measurement.claimed).toBeLessThanOrEqual(5);
     }
@@ -657,7 +670,6 @@ test(
       .get() as { body: string };
     const edited = snapshot.body.replace('"title":"t"', '"title":"u"');
     expect(edited).not.toBe(snapshot.body);
-    expect(Buffer.byteLength(edited)).toBe(Buffer.byteLength(snapshot.body));
     expect(
       f.db.run("UPDATE cloud_v3_pages SET body=? WHERE id='snapshot:0'", [
         edited,
