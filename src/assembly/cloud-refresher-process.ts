@@ -1,7 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
 import { createCloudHttp, type CloudFetch } from "../adapters/http/index.ts";
-import { validateOrigin, validateProject } from "../adapters/http/origin.ts";
+import {
+  validateProject,
+  validateStoredOrigin,
+} from "../adapters/http/origin.ts";
 import { lockDirectory } from "../adapters/fs/clone-files.ts";
 import {
   openReplyCache,
@@ -66,7 +69,7 @@ export function readCloudReplyRefresherConfig(
       typeof fields.project !== "string" ||
       typeof fields.home !== "string" ||
       typeof fields.device !== "string" ||
-      validateOrigin(fields.origin) !== fields.origin ||
+      validateStoredOrigin(fields.origin) !== fields.origin ||
       !PROJECT_ID_PATTERN.test(fields.identity) ||
       validateProject(fields.project) !== fields.project ||
       !isAbsolute(fields.home) ||

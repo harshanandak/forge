@@ -1,0 +1,1142 @@
+import { readFileSync, rmSync } from "node:fs";
+import { createServer } from "node:net";
+import { isAbsolute, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { nodeDeviceIdentity } from "../adapters/fs/device-identity.ts";
+import {
+  validateProject,
+  validateRemoteOrigin,
+  validateStoredOrigin,
+} from "../adapters/http/origin.ts";
+import { openAuthorityLock } from "../adapters/store-sqlite/authority-lock.ts";
+import { ForgeFailure } from "../contract/failure.ts";
+import { validateWithSchema } from "../contract/schema.ts";
+import type {
+  RemoteConnectResult,
+  RemoteDisconnectResult,
+  RemoteStatusResult,
+  RemoteTransport,
+} from "../ports/cloud-login.ts";
+import type { ProcessHandoffPort } from "../ports/process-handoff.ts";
+import type { ProcessPort } from "../ports/process.ts";
+import {
+  checkBindingBytes,
+  credentialStore,
+  openCloudFiles,
+  readBinding,
+  readBindingSnapshot,
+  removeBinding,
+  resolveTarget,
+  writeBinding,
+} from "./cloud-profile.ts";
+import { readProjectManifest } from "./project-manifest.ts";
+import { wireDeviceId } from "./wire-device.ts";
+
+export const REMOTE_TUNNEL_ENV = "FORGE_REMOTE_TUNNEL";
+export const TUNNEL_STATE_FILE = "remote-tunnel.json";
+export const TAILSCALE_BIND_GUIDANCE =
+  "On the serve host, bind forge serve from its first-boot network configuration on the tailnet interface only; no network bind is baked into Forge images. The tailnet name resolves over the encrypted WireGuard or Headscale tunnel.";
+export const CLOUD_HOSTED_ORIGIN_HINT =
+  "Use an https:// origin for a public host, a private or loopback http:// origin for LAN and tailnet hosts, ssh://user@host for an SSH tunnel, cloudflared://<serve-port> for a Cloudflare quick tunnel, or tailscale://<machine> for a tailnet name.";
+
+const TOKEN = /^fct_([0-9a-f]{16})\.[A-Za-z0-9_-]{43}$/;
+const DAY_MS = 86_400_000;
+const DEFAULT_SERVE_PORT = 8787;
+const QUICK_TUNNEL_URL = /https:\/\/[a-z0-9][a-z0-9-]*\.trycloudflare\.com/;
+
+const CONNECT_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  required: ["url"],
+  properties: {
+    url: { type: "string", minLength: 1, maxLength: 500 },
+    project: { type: "string", minLength: 1, maxLength: 64 },
+    tokenStdin: { type: "boolean" },
+    tokenFile: { type: "string", minLength: 1, maxLength: 500 },
+    insecure: { type: "boolean" },
+    servePort: { type: "integer", minimum: 1, maximum: 65535 },
+    localPort: { type: "integer", minimum: 1, maximum: 65535 },
+  },
+} as const;
+const EMPTY_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  properties: {},
+} as const;
+
+export type TunnelTransport = "ssh" | "cloudflared";
+
+export interface TunnelConfig {
+  readonly transport: TunnelTransport;
+  readonly destination?: string;
+  readonly sshPort?: number;
+  readonly localPort?: number;
+  readonly servePort: number;
+  readonly home: string;
+  readonly cwd: string;
+}
+
+export interface TunnelState {
+  readonly schema: 1;
+  readonly pid: number;
+  readonly transport: string;
+  readonly state: string;
+  readonly servePort: number;
+  readonly origin?: string;
+  readonly localPort?: number;
+  readonly destination?: string;
+  readonly updatedAt: string;
+}
+
+export interface RemoteDeps {
+  readonly root: string;
+  readonly home: string | undefined;
+  readonly deviceRoot: string;
+  readonly env: Readonly<Record<string, string | undefined>>;
+  readonly signal: AbortSignal;
+  readonly now?: () => number;
+  readonly wait?: (ms: number, signal: AbortSignal) => Promise<void>;
+  readonly security?: {
+    directory(path: string, created?: boolean): void;
+    file(path: string): void;
+  };
+  readonly process?: ProcessPort;
+  readonly handoff?: ProcessHandoffPort;
+  readonly readStdin?: () => Promise<string>;
+  readonly readTokenFile?: (path: string) => string;
+  readonly healthCheck?: (
+    origin: string,
+    signal: AbortSignal,
+  ) => Promise<boolean>;
+  readonly pickPort?: () => Promise<number>;
+  readonly killProcess?: (pid: number) => void;
+  readonly processAlive?: (pid: number) => boolean;
+  readonly readyTimeoutMs?: number;
+}
+
+export interface ResolvedRemote {
+  readonly transport: RemoteTransport;
+  readonly origin?: string;
+  readonly tunnel?: TunnelConfig;
+  readonly guidance?: string;
+}
+
+const failed = (code: string, message: string, repair?: string): ForgeFailure =>
+  new ForgeFailure({
+    code,
+    message,
+    retry: "never",
+    ...(repair === undefined ? {} : { repair }),
+  });
+const invalidInput = (message: string): ForgeFailure =>
+  failed("INPUT_INVALID", message);
+const cancelled = (): ForgeFailure =>
+  failed("INVOCATION_CANCELLED", "The remote operation was cancelled.");
+
+export function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    if (signal.aborted) {
+      reject(new Error("aborted"));
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new Error("aborted"));
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+export async function defaultRemoteHealthCheck(
+  origin: string,
+  signal: AbortSignal,
+): Promise<boolean> {
+  try {
+    const response = await fetch(`${origin}/healthz`, {
+      signal: AbortSignal.any([signal, AbortSignal.timeout(5_000)]),
+    });
+    if (!response.ok) return false;
+    const text = await response.text();
+    return text.includes('"ok"');
+  } catch {
+    return false;
+  }
+}
+
+export function pickFreePort(): Promise<number> {
+  return new Promise<number>((resolve, reject) => {
+    const server = createServer();
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      server.close(() =>
+        typeof address === "object" && address !== null
+          ? resolve(address.port)
+          : reject(new Error("no port")),
+      );
+    });
+  });
+}
+
+export function cloudflaredQuickTunnelCommand(servePort: number): string {
+  return `cloudflared tunnel --url http://127.0.0.1:${servePort}`;
+}
+
+export function sshTunnelArgs(
+  destination: string,
+  sshPort: number,
+  localPort: number,
+  servePort: number,
+): readonly string[] {
+  return [
+    "-N",
+    "-o",
+    "BatchMode=yes",
+    "-o",
+    "ExitOnForwardFailure=yes",
+    "-o",
+    "ServerAliveInterval=30",
+    "-o",
+    "ServerAliveCountMax=3",
+    "-p",
+    String(sshPort),
+    "-L",
+    `127.0.0.1:${localPort}:127.0.0.1:${servePort}`,
+    destination,
+  ];
+}
+
+export function cloudflaredTunnelArgs(servePort: number): readonly string[] {
+  return ["tunnel", "--url", `http://127.0.0.1:${servePort}`];
+}
+
+const TUNNEL_INHERITED_ENV = [
+  "PATH",
+  "PATHEXT",
+  "SystemRoot",
+  "WINDIR",
+  "ComSpec",
+  "TEMP",
+  "TMP",
+  "TMPDIR",
+  "HOME",
+  "USERPROFILE",
+  "APPDATA",
+  "LOCALAPPDATA",
+  "SSH_AUTH_SOCK",
+] as const;
+
+export function tunnelEnvironment(
+  config: TunnelConfig,
+  source: Readonly<Record<string, string | undefined>>,
+): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const name of TUNNEL_INHERITED_ENV) {
+    const value = source[name];
+    if (value !== undefined) env[name] = value;
+  }
+  env[REMOTE_TUNNEL_ENV] = JSON.stringify({ schema: 1, ...config });
+  return env;
+}
+
+export function readTunnelConfig(
+  env: Readonly<Record<string, string | undefined>>,
+): TunnelConfig | undefined {
+  const text = env[REMOTE_TUNNEL_ENV];
+  if (text === undefined) return undefined;
+  try {
+    const value: unknown = JSON.parse(text);
+    if (typeof value !== "object" || value === null || Array.isArray(value))
+      return undefined;
+    const f = value as Record<string, unknown>;
+    const servePort = f.servePort;
+    if (
+      f.schema !== 1 ||
+      (f.transport !== "ssh" && f.transport !== "cloudflared") ||
+      typeof servePort !== "number" ||
+      !Number.isInteger(servePort) ||
+      servePort < 1 ||
+      servePort > 65535 ||
+      typeof f.home !== "string" ||
+      f.home === "" ||
+      typeof f.cwd !== "string" ||
+      f.cwd === ""
+    )
+      return undefined;
+    if (f.transport === "ssh") {
+      if (
+        typeof f.destination !== "string" ||
+        f.destination === "" ||
+        typeof f.localPort !== "number" ||
+        !Number.isInteger(f.localPort) ||
+        typeof f.sshPort !== "number"
+      )
+        return undefined;
+      return {
+        transport: "ssh",
+        destination: f.destination,
+        sshPort: f.sshPort,
+        localPort: f.localPort,
+        servePort,
+        home: f.home,
+        cwd: f.cwd,
+      };
+    }
+    return {
+      transport: "cloudflared",
+      servePort,
+      home: f.home,
+      cwd: f.cwd,
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+export function tunnelStatePath(home: string): string {
+  return join(home, ".forge", "cloud", TUNNEL_STATE_FILE);
+}
+
+export function writeTunnelStateFile(home: string, state: TunnelState): void {
+  openCloudFiles(home).write(TUNNEL_STATE_FILE, `${JSON.stringify(state)}\n`);
+}
+
+export function readTunnelState(
+  home: string | undefined,
+): TunnelState | undefined {
+  if (home === undefined || home === "") return undefined;
+  try {
+    const text = readFileSync(tunnelStatePath(home), "utf8");
+    const value: unknown = JSON.parse(text);
+    if (typeof value !== "object" || value === null || Array.isArray(value))
+      return undefined;
+    const f = value as Record<string, unknown>;
+    if (
+      f.schema !== 1 ||
+      typeof f.pid !== "number" ||
+      !Number.isInteger(f.pid) ||
+      f.pid <= 0 ||
+      typeof f.transport !== "string" ||
+      typeof f.state !== "string" ||
+      typeof f.servePort !== "number"
+    )
+      return undefined;
+    return {
+      schema: 1,
+      pid: f.pid,
+      transport: f.transport,
+      state: f.state,
+      servePort: f.servePort,
+      ...(typeof f.origin === "string" ? { origin: f.origin } : {}),
+      ...(typeof f.localPort === "number" ? { localPort: f.localPort } : {}),
+      ...(typeof f.destination === "string"
+        ? { destination: f.destination }
+        : {}),
+      updatedAt: typeof f.updatedAt === "string" ? f.updatedAt : "",
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+export function removeTunnelStateFile(home: string | undefined): void {
+  if (home === undefined || home === "") return;
+  try {
+    rmSync(tunnelStatePath(home), { force: true });
+  } catch {
+    return;
+  }
+}
+
+export function defaultProcessAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (
+      typeof error === "object" &&
+      error !== null &&
+      "code" in error &&
+      (error as { code?: unknown }).code === "EPERM"
+    );
+  }
+}
+
+export interface SupervisorDeps {
+  readonly process: ProcessPort;
+  readonly env: Readonly<Record<string, string>>;
+  readonly cwd: string;
+  readonly healthCheck: (
+    origin: string,
+    signal: AbortSignal,
+  ) => Promise<boolean>;
+  readonly wait: (ms: number, signal: AbortSignal) => Promise<void>;
+  readonly now?: () => number;
+  readonly writeState: (state: TunnelState) => void;
+  readonly signal: AbortSignal;
+  readonly startupTimeoutMs?: number;
+  readonly healthIntervalMs?: number;
+  readonly backoffBaseMs?: number;
+  readonly backoffMaxMs?: number;
+}
+
+export async function runTunnelSupervisor(
+  config: TunnelConfig,
+  deps: SupervisorDeps,
+): Promise<void> {
+  const now = deps.now ?? Date.now;
+  const startupTimeout = deps.startupTimeoutMs ?? 15_000;
+  const healthInterval = deps.healthIntervalMs ?? 250;
+  const backoffBase = deps.backoffBaseMs ?? 250;
+  const backoffMax = deps.backoffMaxMs ?? 30_000;
+  const executableName = config.transport === "ssh" ? "ssh" : "cloudflared";
+  const args =
+    config.transport === "ssh"
+      ? sshTunnelArgs(
+          config.destination ?? "",
+          config.sshPort ?? 22,
+          config.localPort ?? 0,
+          config.servePort,
+        )
+      : cloudflaredTunnelArgs(config.servePort);
+  let origin =
+    config.transport === "ssh"
+      ? `http://127.0.0.1:${config.localPort ?? 0}`
+      : undefined;
+  const write = (state: string): void => {
+    deps.writeState({
+      schema: 1,
+      pid: process.pid,
+      transport: config.transport,
+      state,
+      servePort: config.servePort,
+      ...(origin === undefined ? {} : { origin }),
+      ...(config.localPort === undefined
+        ? {}
+        : { localPort: config.localPort }),
+      ...(config.destination === undefined
+        ? {}
+        : { destination: config.destination }),
+      updatedAt: new Date(now()).toISOString(),
+    });
+  };
+  let backoff = backoffBase;
+  while (!deps.signal.aborted) {
+    const resolved = deps.process.resolve(executableName, deps.env);
+    if (resolved.kind !== "resolved") {
+      write("backoff");
+      try {
+        await deps.wait(backoff, deps.signal);
+      } catch {
+        break;
+      }
+      backoff = Math.min(backoffMax, backoff * 2);
+      continue;
+    }
+    origin =
+      config.transport === "ssh"
+        ? `http://127.0.0.1:${config.localPort ?? 0}`
+        : undefined;
+    let buffer = "";
+    let exited = false;
+    const attempt = new AbortController();
+    const stopAttempt = (): void => attempt.abort();
+    deps.signal.addEventListener("abort", stopAttempt, { once: true });
+    write("starting");
+    const run = deps.process
+      .run(resolved, args, {
+        cwd: deps.cwd,
+        env: deps.env,
+        timeoutMs: 2_147_483_647,
+        maxOutputBytes: 65_536,
+        signal: attempt.signal,
+        observer: {
+          push(_stream, chunk) {
+            buffer = (buffer + new TextDecoder().decode(chunk)).slice(-65_536);
+          },
+        },
+      })
+      .then(
+        () => {
+          exited = true;
+        },
+        () => {
+          exited = true;
+        },
+      );
+    let ready = false;
+    const deadline = now() + startupTimeout;
+    while (!exited && !deps.signal.aborted) {
+      if (config.transport === "cloudflared") {
+        const found = QUICK_TUNNEL_URL.exec(buffer)?.[0];
+        if (found !== undefined) origin = found;
+      }
+      if (
+        origin !== undefined &&
+        (await deps.healthCheck(origin, attempt.signal).catch(() => false))
+      ) {
+        ready = true;
+        write("ready");
+        backoff = backoffBase;
+        break;
+      }
+      if (now() >= deadline) break;
+      try {
+        await deps.wait(healthInterval, attempt.signal);
+      } catch {
+        break;
+      }
+    }
+    if (!ready && !exited && !deps.signal.aborted) attempt.abort();
+    await run;
+    deps.signal.removeEventListener("abort", stopAttempt);
+    if (deps.signal.aborted) break;
+    write("backoff");
+    try {
+      await deps.wait(backoff, deps.signal);
+    } catch {
+      break;
+    }
+    backoff = Math.min(backoffMax, backoff * 2);
+  }
+  write("stopped");
+}
+
+function parseUrl(input: string): URL {
+  try {
+    return new URL(input);
+  } catch {
+    throw invalidInput(
+      `url must be an http(s) origin, ssh://user@host, cloudflared://<serve-port> or tailscale://<machine>; ${CLOUD_HOSTED_ORIGIN_HINT}`,
+    );
+  }
+}
+
+function portOf(value: number | undefined): number {
+  if (
+    value !== undefined &&
+    (!Number.isInteger(value) || value < 1 || value > 65535)
+  )
+    throw invalidInput("servePort and localPort must be between 1 and 65535");
+  return value ?? DEFAULT_SERVE_PORT;
+}
+
+function plainPath(url: URL): void {
+  if (
+    (url.pathname !== "" && url.pathname !== "/") ||
+    url.search !== "" ||
+    url.hash !== ""
+  )
+    throw invalidInput("url must name a host and port only, with no path");
+}
+
+export async function resolveRemote(
+  input: string,
+  options: {
+    readonly insecure?: boolean;
+    readonly servePort?: number;
+    readonly localPort?: number;
+  },
+  deps: RemoteDeps,
+): Promise<ResolvedRemote> {
+  if (typeof deps.home !== "string" || deps.home === "")
+    throw failed("UNAVAILABLE", "Remote connect needs a home directory");
+  const home = deps.home;
+  const url = parseUrl(input.trim());
+  if (url.protocol === "http:" || url.protocol === "https:") {
+    if (url.username !== "" || url.password !== "")
+      throw invalidInput("url must not carry credentials");
+    plainPath(url);
+    return {
+      transport: "direct",
+      origin: validateRemoteOrigin(url.origin, options.insecure ?? false),
+    };
+  }
+  if (url.protocol === "ssh:") {
+    plainPath(url);
+    const host = url.hostname.replace(/\.$/, "");
+    if (host === "") throw invalidInput("ssh url must name a host");
+    const user = decodeURIComponent(url.username);
+    if (user !== "" && !/^[A-Za-z0-9._-]+$/.test(user))
+      throw invalidInput("ssh url user name is not valid");
+    const destinationHost = host.includes(":") ? `[${host}]` : host;
+    const destination =
+      user === "" ? destinationHost : `${user}@${destinationHost}`;
+    const localPort =
+      options.localPort ?? (await (deps.pickPort ?? pickFreePort)());
+    const servePort = portOf(options.servePort);
+    return {
+      transport: "ssh",
+      origin: `http://127.0.0.1:${localPort}`,
+      tunnel: {
+        transport: "ssh",
+        destination,
+        sshPort: url.port === "" ? 22 : Number(url.port),
+        localPort,
+        servePort,
+        home,
+        cwd: deps.root,
+      },
+    };
+  }
+  if (url.protocol === "cloudflared:") {
+    plainPath(url);
+    if (url.username !== "" || url.password !== "")
+      throw invalidInput("cloudflared url takes only a serve port");
+    const hostPort = /^\d+$/.test(url.hostname)
+      ? Number(url.hostname)
+      : undefined;
+    const servePort = portOf(
+      options.servePort ??
+        hostPort ??
+        (url.port === "" ? undefined : Number(url.port)),
+    );
+    return {
+      transport: "cloudflared",
+      tunnel: {
+        transport: "cloudflared",
+        servePort,
+        home,
+        cwd: deps.root,
+      },
+      guidance: `This connection runs a managed quick tunnel against a forge serve on this machine: ${cloudflaredQuickTunnelCommand(servePort)}. No Cloudflare account is needed for a quick tunnel. To expose a serve host elsewhere, run that command there and connect directly to the https URL it prints.`,
+    };
+  }
+  if (url.protocol === "tailscale:") {
+    plainPath(url);
+    if (url.username !== "" || url.password !== "")
+      throw invalidInput("tailscale url takes only a machine name");
+    const requested = (
+      url.hostname === "" ? url.pathname.replace(/^\//, "") : url.hostname
+    ).replace(/\.$/, "");
+    const servePort = portOf(
+      options.servePort ?? (url.port === "" ? undefined : Number(url.port)),
+    );
+    const dns = await resolveTailscaleName(requested, deps);
+    return {
+      transport: "tailscale",
+      origin: validateRemoteOrigin(
+        `http://${dns}:${servePort}`,
+        options.insecure ?? false,
+      ),
+      guidance: TAILSCALE_BIND_GUIDANCE,
+    };
+  }
+  throw invalidInput(
+    `url scheme is not supported; ${CLOUD_HOSTED_ORIGIN_HINT}`,
+  );
+}
+
+async function resolveTailscaleName(
+  requested: string,
+  deps: RemoteDeps,
+): Promise<string> {
+  if (deps.process === undefined)
+    throw failed(
+      "UNAVAILABLE",
+      "Tailscale resolution needs the process service",
+    );
+  const env = Object.fromEntries(
+    Object.entries(deps.env).filter(
+      (e): e is [string, string] => e[1] !== undefined,
+    ),
+  );
+  const resolved = deps.process.resolve("tailscale", env);
+  if (resolved.kind !== "resolved")
+    throw failed(
+      "UNAVAILABLE",
+      "The tailscale command is unavailable on this machine",
+      "Install Tailscale or Headscale client tools, or connect with the machine's full ts.net URL directly.",
+    );
+  const result = await deps.process.run(resolved, ["status", "--json"], {
+    cwd: deps.root,
+    env,
+    timeoutMs: 10_000,
+    maxOutputBytes: 1_048_576,
+    signal: deps.signal,
+  });
+  if (result.exitCode !== 0)
+    throw failed(
+      "UNAVAILABLE",
+      "tailscale status did not answer",
+      "Check tailscale is running and signed in on this machine.",
+    );
+  let value: unknown;
+  try {
+    value = JSON.parse(result.stdout);
+  } catch {
+    throw failed("UNAVAILABLE", "tailscale status gave no usable answer");
+  }
+  const record = (v: unknown): Record<string, unknown> | undefined =>
+    typeof v === "object" && v !== null && !Array.isArray(v)
+      ? (v as Record<string, unknown>)
+      : undefined;
+  const root = record(value);
+  const machines: { dns: string; host: string }[] = [];
+  const add = (v: unknown): void => {
+    const r = record(v);
+    const dns = r?.DNSName;
+    if (typeof dns !== "string" || dns === "") return;
+    const host = r?.HostName;
+    machines.push({
+      dns: dns.replace(/\.$/, ""),
+      host: typeof host === "string" ? host : "",
+    });
+  };
+  add(root?.Self);
+  const peer = record(root?.Peer);
+  if (peer !== undefined) for (const v of Object.values(peer)) add(v);
+  if (requested === "") {
+    const self = record(root?.Self)?.DNSName;
+    if (typeof self === "string" && self !== "") return self.replace(/\.$/, "");
+    throw failed(
+      "UNAVAILABLE",
+      "tailscale status named no local machine",
+      "Name the serve machine, for example tailscale://servebox.",
+    );
+  }
+  const wanted = requested.toLowerCase();
+  const match = machines.find(
+    (m) =>
+      m.dns.toLowerCase() === wanted ||
+      m.dns.toLowerCase().startsWith(`${wanted}.`) ||
+      m.host.toLowerCase() === wanted,
+  );
+  if (match !== undefined) return match.dns;
+  throw invalidInput(
+    "tailscale url names a machine that tailscale status does not know",
+  );
+}
+
+function localDeviceId(deps: RemoteDeps): string {
+  const override = deps.env.FORGE_DEVICE_ID?.trim() || undefined;
+  try {
+    if (override !== undefined) {
+      if (override.length > 256 || /[\s/\\]/.test(override))
+        throw new Error("invalid");
+      return override;
+    }
+    return nodeDeviceIdentity(deps.deviceRoot).acquire();
+  } catch {
+    throw new ForgeFailure({
+      code: "CONTEXT_MISSING",
+      message:
+        "A device identity is unavailable; set FORGE_DEVICE_ID to a readable id without spaces or slashes.",
+      missing: ["device"],
+      retry: "never",
+    });
+  }
+}
+
+function knownWireDevice(deps: RemoteDeps): string | undefined {
+  const override = deps.env.FORGE_DEVICE_ID?.trim() || undefined;
+  if (
+    override !== undefined &&
+    override.length <= 256 &&
+    !/[\s/\\]/.test(override)
+  )
+    return wireDeviceId(override);
+  try {
+    const local = nodeDeviceIdentity(deps.deviceRoot).read();
+    return local === undefined ? undefined : wireDeviceId(local);
+  } catch {
+    return undefined;
+  }
+}
+
+async function readToken(
+  given: {
+    readonly tokenStdin?: boolean;
+    readonly tokenFile?: string;
+  },
+  deps: RemoteDeps,
+): Promise<string> {
+  const fromStdin = given.tokenStdin === true;
+  const fromFile = given.tokenFile !== undefined;
+  if (fromStdin === fromFile)
+    throw invalidInput(
+      "Pass exactly one of --token-stdin or --token-file; the token is never accepted on the command line",
+    );
+  let text: string;
+  try {
+    if (fromStdin) {
+      if (deps.readStdin !== undefined) text = await deps.readStdin();
+      else {
+        const chunks: string[] = [];
+        let size = 0;
+        for await (const chunk of process.stdin) {
+          size += String(chunk).length;
+          if (size > 8192) throw new Error("too large");
+          chunks.push(String(chunk));
+        }
+        text = chunks.join("");
+      }
+    } else {
+      const path = given.tokenFile ?? "";
+      const target = isAbsolute(path) ? path : join(deps.root, path);
+      text =
+        deps.readTokenFile !== undefined
+          ? deps.readTokenFile(target)
+          : readFileSync(target, "utf8");
+    }
+  } catch {
+    throw invalidInput(
+      "The device token could not be read; pass --token-stdin or --token-file with a readable private file",
+    );
+  }
+  const token = text.trim();
+  if (!TOKEN.test(token))
+    throw invalidInput("The device token is not a well-formed device token");
+  return token;
+}
+
+export function tunnelEntrypoint(): string {
+  const extension = import.meta.url.endsWith(".ts") ? "ts" : "js";
+  return fileURLToPath(
+    new URL(`../../bin/remote-tunnel.${extension}`, import.meta.url),
+  );
+}
+
+async function stopTunnel(
+  deps: RemoteDeps,
+  timeoutMs = 5_000,
+): Promise<{ stopped: boolean; pid?: number }> {
+  const state = readTunnelState(deps.home);
+  if (state === undefined) return { stopped: false };
+  const alive = deps.processAlive ?? defaultProcessAlive;
+  if (!alive(state.pid)) {
+    removeTunnelStateFile(deps.home);
+    return { stopped: false, pid: state.pid };
+  }
+  try {
+    (deps.killProcess ?? ((pid: number) => process.kill(pid, "SIGTERM")))(
+      state.pid,
+    );
+  } catch {
+    return { stopped: false, pid: state.pid };
+  }
+  const wait = deps.wait ?? abortableSleep;
+  const now = deps.now ?? Date.now;
+  const deadline = now() + timeoutMs;
+  while (now() < deadline && alive(state.pid)) {
+    try {
+      await wait(50, deps.signal);
+    } catch {
+      break;
+    }
+  }
+  const stopped = !alive(state.pid);
+  if (stopped) removeTunnelStateFile(deps.home);
+  return { stopped, pid: state.pid };
+}
+
+async function waitForTunnel(
+  deps: RemoteDeps,
+  config: TunnelConfig,
+): Promise<{ origin: string; pid: number }> {
+  if (deps.handoff === undefined)
+    throw failed(
+      "UNAVAILABLE",
+      "Remote tunnel launch needs the process service",
+    );
+  await deps.handoff.start(
+    { kind: "resolved", path: process.execPath },
+    [tunnelEntrypoint()],
+    {
+      cwd: deps.root,
+      env: tunnelEnvironment(config, deps.env),
+      signal: deps.signal,
+    },
+  );
+  const wait = deps.wait ?? abortableSleep;
+  const now = deps.now ?? Date.now;
+  const deadline = now() + (deps.readyTimeoutMs ?? 30_000);
+  for (;;) {
+    if (deps.signal.aborted) throw cancelled();
+    const state = readTunnelState(deps.home);
+    if (
+      state !== undefined &&
+      state.state === "ready" &&
+      state.origin !== undefined
+    )
+      return { origin: validateStoredOrigin(state.origin), pid: state.pid };
+    if (now() >= deadline) {
+      if (state !== undefined)
+        await stopTunnel(deps, 1_000).catch(() => undefined);
+      throw failed(
+        "UNAVAILABLE",
+        "The tunnel did not become ready",
+        "Check the ssh or cloudflared command on this machine and that forge serve answers on the serve host.",
+      );
+    }
+    try {
+      await wait(100, deps.signal);
+    } catch {
+      throw cancelled();
+    }
+  }
+}
+
+interface RemoteService {
+  connect(input: unknown): Promise<RemoteConnectResult>;
+  status(input: unknown): Promise<RemoteStatusResult>;
+  disconnect(input: unknown): Promise<RemoteDisconnectResult>;
+}
+
+export function createRemote(deps: RemoteDeps): RemoteService {
+  const now = deps.now ?? Date.now;
+  const healthCheck = deps.healthCheck ?? defaultRemoteHealthCheck;
+
+  async function connect(input: unknown): Promise<RemoteConnectResult> {
+    if (validateWithSchema(CONNECT_SCHEMA, input).length > 0)
+      throw new ForgeFailure({
+        code: "INPUT_INVALID",
+        message:
+          "Invalid input for remote.connect: expected a url plus --token-stdin or --token-file, and optional --project, --insecure, --serve-port and --local-port",
+        retry: "never",
+      });
+    const given = input as {
+      url: string;
+      project?: string;
+      tokenStdin?: boolean;
+      tokenFile?: string;
+      insecure?: boolean;
+      servePort?: number;
+      localPort?: number;
+    };
+    if (deps.signal.aborted) throw cancelled();
+    const manifest = readProjectManifest(deps.root);
+    if (manifest === undefined)
+      throw new ForgeFailure({
+        code: "CONTEXT_MISSING",
+        message:
+          "This checkout has no project identity (.forge/project.json); remote connect never creates one.",
+        missing: ["project"],
+        retry: "never",
+        repair: "Run forge project init, commit the file, then connect.",
+      });
+    const token = await readToken(given, deps);
+    const tokenId = TOKEN.exec(token)?.[1] ?? "";
+    const resolved = await resolveRemote(
+      given.url,
+      {
+        ...(given.insecure === undefined ? {} : { insecure: given.insecure }),
+        ...(given.servePort === undefined
+          ? {}
+          : { servePort: given.servePort }),
+        ...(given.localPort === undefined
+          ? {}
+          : { localPort: given.localPort }),
+      },
+      deps,
+    );
+    if (resolved.tunnel !== undefined) {
+      const name = resolved.tunnel.transport;
+      if (deps.process === undefined)
+        throw failed(
+          "UNAVAILABLE",
+          `Remote connect needs the process service to run ${name}`,
+        );
+      const env = Object.fromEntries(
+        Object.entries(deps.env).filter(
+          (e): e is [string, string] => e[1] !== undefined,
+        ),
+      );
+      if (deps.process.resolve(name, env).kind !== "resolved")
+        throw failed(
+          "UNAVAILABLE",
+          `The ${name} command is unavailable on this machine`,
+          name === "ssh"
+            ? "Install an OpenSSH client, or connect with a direct or tailnet URL."
+            : "Install cloudflared, or connect with a direct URL.",
+        );
+      await stopTunnel(deps).catch(() => undefined);
+    }
+    let origin = resolved.origin;
+    let supervisorPid: number | undefined;
+    if (resolved.tunnel !== undefined) {
+      const ready = await waitForTunnel(deps, resolved.tunnel);
+      origin = ready.origin;
+      supervisorPid = ready.pid;
+    }
+    if (origin === undefined)
+      throw failed("UNAVAILABLE", "The remote target gave no origin");
+    const healthy = await healthCheck(origin, deps.signal).catch(() => false);
+    if (!healthy) {
+      if (resolved.tunnel !== undefined)
+        await stopTunnel(deps).catch(() => undefined);
+      throw failed(
+        "UNAVAILABLE",
+        "The remote server did not answer its health check",
+        "Start forge serve on the remote host and check the address and port.",
+      );
+    }
+    const files = openCloudFiles(deps.home, deps.security);
+    const store = credentialStore(files);
+    const binding = readBinding(deps.root);
+    const project =
+      given.project ??
+      (binding?.identity === manifest.id ? binding.project : undefined);
+    if (project === undefined)
+      throw invalidInput(
+        "--project is required for the first remote connect to this checkout",
+      );
+    validateProject(project);
+    const target = resolveTarget(
+      { origin, project },
+      manifest.id,
+      binding,
+      store.associations(manifest.id),
+    );
+    const local = localDeviceId(deps);
+    const expiresAt = new Date(now() + 90 * DAY_MS).toISOString();
+    const authority = await openAuthorityLock(deps.root);
+    let saved: "created" | "unchanged";
+    try {
+      const outcome = await store.save(
+        {
+          ...target,
+          identity: manifest.id,
+          localDevice: local,
+          id: tokenId,
+          token,
+          device: wireDeviceId(local),
+          expiresAt,
+        },
+        () =>
+          writeBinding(deps.root, {
+            schema: 1,
+            identity: manifest.id,
+            ...target,
+          }),
+        () =>
+          authority.enter(() => {
+            if (deps.signal.aborted) throw cancelled();
+            if (readProjectManifest(deps.root)?.id !== manifest.id)
+              throw failed(
+                "INPUT_CONFLICT",
+                "The project identity changed during remote connect.",
+              );
+            resolveTarget(target, manifest.id, readBinding(deps.root), []);
+          }),
+      );
+      saved = outcome as "created" | "unchanged";
+    } finally {
+      authority.close();
+    }
+    return {
+      origin: target.origin,
+      project: target.project,
+      device: wireDeviceId(local),
+      tokenId,
+      expiresAt,
+      binding: saved,
+      transport: resolved.transport,
+      ...(supervisorPid === undefined ? {} : { supervisorPid }),
+      ...(resolved.guidance === undefined
+        ? {}
+        : { guidance: resolved.guidance }),
+    };
+  }
+
+  async function status(input: unknown): Promise<RemoteStatusResult> {
+    if (validateWithSchema(EMPTY_SCHEMA, input).length > 0)
+      throw invalidInput("Invalid input for remote.status: expected {}");
+    const device = knownWireDevice(deps);
+    const binding = readBinding(deps.root);
+    if (binding === undefined)
+      return {
+        status: "not-connected",
+        ...(device === undefined ? {} : { device }),
+      };
+    const state = readTunnelState(deps.home);
+    const alive =
+      state !== undefined &&
+      (deps.processAlive ?? defaultProcessAlive)(state.pid);
+    const credential = credentialStore(
+      openCloudFiles(deps.home, deps.security),
+    ).lookup(
+      {
+        origin: binding.origin,
+        identity: binding.identity,
+        project: binding.project,
+      },
+      now(),
+    );
+    const transport =
+      alive && state.origin === binding.origin
+        ? state.transport === "ssh" || state.transport === "cloudflared"
+          ? state.transport
+          : undefined
+        : undefined;
+    return {
+      status: "connected",
+      origin: binding.origin,
+      project: binding.project,
+      ...(device === undefined ? {} : { device }),
+      ...(credential === undefined
+        ? {}
+        : { tokenId: credential.id, expiresAt: credential.expiresAt }),
+      ...(transport === undefined ? {} : { transport }),
+      ...(alive && state !== undefined
+        ? { supervisorPid: state.pid, tunnelState: state.state }
+        : {}),
+    };
+  }
+
+  async function disconnect(input: unknown): Promise<RemoteDisconnectResult> {
+    if (validateWithSchema(EMPTY_SCHEMA, input).length > 0)
+      throw invalidInput("Invalid input for remote.disconnect: expected {}");
+    if (deps.signal.aborted) throw cancelled();
+    const { stopped: tunnelStopped } = await stopTunnel(deps);
+    const snapshot = readBindingSnapshot(deps.root);
+    if (snapshot === undefined)
+      return { status: "not-connected", tunnelStopped };
+    const { binding, bytes } = snapshot;
+    const manifest = readProjectManifest(deps.root);
+    if (manifest === undefined)
+      throw new ForgeFailure({
+        code: "CONTEXT_MISSING",
+        message:
+          "This checkout has no project identity (.forge/project.json); remote disconnect needs it to find the credential.",
+        missing: ["project"],
+        retry: "never",
+      });
+    if (binding.identity !== manifest.id)
+      throw failed(
+        "INPUT_CONFLICT",
+        ".forge/cloud.json belongs to a different project identity",
+      );
+    const checkActive = (): void => {
+      if (deps.signal.aborted) throw cancelled();
+    };
+    const step = (tokenId: string | undefined, run: () => void): void => {
+      try {
+        run();
+      } catch (error) {
+        if (!(error instanceof ForgeFailure) || tokenId === undefined)
+          throw error;
+        throw new ForgeFailure({ ...error.error, observed: { tokenId } });
+      }
+    };
+    const store = credentialStore(openCloudFiles(deps.home, deps.security));
+    const tokenId = await store.remove(binding, {
+      checkActive,
+      checkBinding: (id) => step(id, () => checkBindingBytes(deps.root, bytes)),
+      removeBinding: (id) => step(id, () => removeBinding(deps.root, bytes)),
+    });
+    return {
+      status: "disconnected",
+      origin: binding.origin,
+      project: binding.project,
+      ...(tokenId === undefined ? {} : { tokenId }),
+      tunnelStopped,
+    };
+  }
+
+  return { connect, status, disconnect };
+}

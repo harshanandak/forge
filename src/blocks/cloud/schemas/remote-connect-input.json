@@ -1,0 +1,33 @@
+{
+  "properties": {
+    "url": {
+      "description": "Remote forge serve address: http(s) origin, ssh://user@host[:port], cloudflared://<serve-port>, or tailscale://<machine>."
+    },
+    "project": {
+      "description": "Project name registered on the remote serve host. Required for the first connect."
+    },
+    "tokenStdin": {
+      "x-cli-switch": true,
+      "type": "boolean",
+      "description": "Read the device token from stdin. Exactly one of --token-stdin or --token-file is required; a token is never accepted on the command line."
+    },
+    "tokenFile": {
+      "type": "string",
+      "description": "Read the device token from this file instead of stdin."
+    },
+    "insecure": {
+      "x-cli-switch": true,
+      "type": "boolean",
+      "description": "Allow plain HTTP to a non-private host. Refused without this flag."
+    },
+    "servePort": {
+      "type": "integer",
+      "description": "Port forge serve listens on at the remote host. Defaults to 8787."
+    },
+    "localPort": {
+      "type": "integer",
+      "description": "Local port for an SSH tunnel forward. Defaults to a free loopback port."
+    }
+  },
+  "additionalProperties": true
+}

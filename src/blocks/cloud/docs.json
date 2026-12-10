@@ -21,6 +21,43 @@
           "command": "forge auth logout"
         }
       ]
+    },
+    "remote.connect": {
+      "title": "Connect to a remote forge serve",
+      "summary": "Store a remote base URL and a device credential minted by forge serve device mint in the same private credential file and binding as forge auth login, so the sync client talks to forge serve as it talks to Forge Cloud. The token is read only from stdin or a file and is never printed.",
+      "description": "Transports: a direct http(s) URL (plain HTTP only to loopback, private, local or ts.net hosts unless --insecure), ssh://user@host for a managed SSH tunnel with health checks and reconnect, cloudflared://<serve-port> for a Cloudflare quick tunnel, or tailscale://<machine> resolved through the tailscale CLI. The token is never accepted on the command line.",
+      "examples": [
+        {
+          "command": "forge remote connect http://192.168.1.10:8787 --token-file ./device-token.txt --project my-project"
+        },
+        {
+          "command": "forge remote connect ssh://user@serve-host --token-stdin --project my-project"
+        },
+        {
+          "command": "forge remote connect cloudflared://8787 --token-file ./device-token.txt --project my-project"
+        },
+        {
+          "command": "forge remote connect tailscale://servebox --token-file ./device-token.txt --project my-project"
+        }
+      ]
+    },
+    "remote.status": {
+      "title": "Show the remote serve connection",
+      "summary": "Report whether this checkout is bound to a remote forge serve, its origin, project, device and token id, and any running tunnel supervisor. Never prints the token and writes nothing.",
+      "examples": [
+        {
+          "command": "forge remote status"
+        }
+      ]
+    },
+    "remote.disconnect": {
+      "title": "Disconnect from a remote forge serve",
+      "summary": "Stop any tunnel supervisor for this connection, remove this project's saved credential and its .forge/cloud.json binding, so the checkout uses the local store again. The device token is not revoked on the server. Never prints the token.",
+      "examples": [
+        {
+          "command": "forge remote disconnect"
+        }
+      ]
     }
   }
 }

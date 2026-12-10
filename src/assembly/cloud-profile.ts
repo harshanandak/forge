@@ -6,7 +6,10 @@
 // (.forge/cloud.json) holds no secret; it is written only after the credential has read back.
 import { entryKind, nodeConfigFiles } from "../adapters/fs/index.ts";
 import { createDeviceFiles } from "../adapters/fs/device-identity.ts";
-import { validateOrigin, validateProject } from "../adapters/http/origin.ts";
+import {
+  validateProject,
+  validateStoredOrigin,
+} from "../adapters/http/origin.ts";
 import { windowsPrivateFiles } from "../adapters/process/windows-acl.ts";
 import { privateFileGuard } from "../adapters/store-sqlite/private-files.ts";
 import type { PrivateFiles } from "../ports/private-files.ts";
@@ -246,7 +249,7 @@ function parseEntry(key: string, value: unknown): CredentialEntry {
     if (
       typeof origin !== "string" ||
       typeof project !== "string" ||
-      validateOrigin(origin) !== origin ||
+      validateStoredOrigin(origin) !== origin ||
       validateProject(project) !== project ||
       typeof identity !== "string" ||
       !PROJECT_ID_PATTERN.test(identity) ||
@@ -527,7 +530,7 @@ function parseBinding(bytes: Uint8Array): CloudBinding {
   return {
     schema: 1,
     identity,
-    origin: validateOrigin(origin),
+    origin: validateStoredOrigin(origin),
     project: validateProject(project),
   };
 }

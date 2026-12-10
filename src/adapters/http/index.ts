@@ -1,7 +1,8 @@
 // Outbound HTTPS to one Forge cloud origin and project: the device login routes and the lease routes.
 // It follows no redirect, sends a bearer token only on a lease request and only in the Authorization
 // header, bounds every request by a deadline and a size, and never repeats server text or the token.
-import { request } from "node:https";
+import { request as httpRequest } from "node:http";
+import { request as httpsRequest } from "node:https";
 import { Readable } from "node:stream";
 import {
   checkedCloudRefusalReason,
@@ -20,10 +21,16 @@ import {
 } from "./command-refusal.ts";
 import {
   invalid as inputInvalid,
+  validateProject,
+  validateStoredOrigin,
+} from "./origin.ts";
+export {
   validateOrigin,
   validateProject,
+  validateRemoteOrigin,
+  validateStoredOrigin,
+  isPrivateOriginHost,
 } from "./origin.ts";
-export { validateOrigin, validateProject } from "./origin.ts";
 export { carriesToken } from "./command-refusal.ts";
 export type { Blocker, RefusalDetails } from "./command-refusal.ts";
 import type {
@@ -259,7 +266,8 @@ const cancelled = (): ForgeFailure =>
 /** Node's https module never follows a redirect, so a 3xx arrives as an ordinary response. */
 export const defaultCloudFetch: CloudFetch = (url, init) =>
   new Promise<Response>((resolve, reject) => {
-    const req = request(
+    const transport = url.startsWith("https:") ? httpsRequest : httpRequest;
+    const req = transport(
       url,
       {
         method: init.method,
@@ -449,7 +457,7 @@ function decodeCommand(
 }
 
 export function createCloudHttp(options: CloudHttpOptions): CloudHttp {
-  const origin = validateOrigin(options.origin);
+  const origin = validateStoredOrigin(options.origin);
   const project = validateProject(options.project);
   const send = options.fetch ?? defaultCloudFetch;
   const timeoutMs = options.timeoutMs ?? 10_000;

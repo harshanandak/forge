@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "origin",
+    "project",
+    "device",
+    "tokenId",
+    "expiresAt",
+    "binding",
+    "transport"
+  ],
+  "properties": {
+    "origin": { "type": "string" },
+    "project": { "type": "string" },
+    "device": { "type": "string" },
+    "tokenId": { "type": "string" },
+    "expiresAt": { "type": "string" },
+    "binding": { "enum": ["created", "unchanged"] },
+    "transport": {
+      "enum": ["direct", "ssh", "cloudflared", "tailscale"]
+    },
+    "supervisorPid": { "type": "integer" },
+    "guidance": { "type": "string" }
+  }
+}

@@ -34,6 +34,40 @@
       "idempotent": true,
       "callers": ["human"],
       "stability": "experimental"
+    },
+    "remote.connect": {
+      "cli": "remote.connect",
+      "args": ["url"],
+      "input": "schemas/remote-connect-input.json",
+      "output": "schemas/remote-connect-output.json",
+      "context": "device",
+      "timeoutMs": 120000,
+      "effects": ["files:write", "external:process", "external:network"],
+      "idempotent": false,
+      "callers": ["human"],
+      "stability": "experimental"
+    },
+    "remote.status": {
+      "cli": "remote.status",
+      "input": "schemas/remote-status-input.json",
+      "output": "schemas/remote-status-output.json",
+      "context": "device",
+      "timeoutMs": 60000,
+      "effects": ["files:read"],
+      "idempotent": true,
+      "callers": ["human"],
+      "stability": "experimental"
+    },
+    "remote.disconnect": {
+      "cli": "remote.disconnect",
+      "input": "schemas/remote-disconnect-input.json",
+      "output": "schemas/remote-disconnect-output.json",
+      "context": "device",
+      "timeoutMs": 60000,
+      "effects": ["files:write", "external:process"],
+      "idempotent": true,
+      "callers": ["human"],
+      "stability": "experimental"
     }
   },
   "docs": "docs.json"

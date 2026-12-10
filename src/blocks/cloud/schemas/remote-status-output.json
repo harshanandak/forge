@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["status"],
+  "properties": {
+    "status": { "enum": ["connected", "not-connected"] },
+    "origin": { "type": "string" },
+    "project": { "type": "string" },
+    "device": { "type": "string" },
+    "tokenId": { "type": "string" },
+    "expiresAt": { "type": "string" },
+    "transport": {
+      "enum": ["direct", "ssh", "cloudflared", "tailscale"]
+    },
+    "supervisorPid": { "type": "integer" },
+    "tunnelState": { "type": "string" }
+  }
+}

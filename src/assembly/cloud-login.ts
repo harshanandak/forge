@@ -18,7 +18,9 @@ import { ForgeFailure } from "../contract/failure.ts";
 import { isLoginSession } from "../contract/login-session.ts";
 import { storageRefusal } from "../adapters/http/storage-refusal.ts";
 import { validateWithSchema } from "../contract/schema.ts";
-import type { DesktopLauncher } from "../ports/process.ts";
+import type { DesktopLauncher, ProcessPort } from "../ports/process.ts";
+import type { ProcessHandoffPort } from "../ports/process-handoff.ts";
+import { createRemote } from "./remote-connect.ts";
 import type {
   CloudLogin,
   CloudLoginResult,
@@ -68,6 +70,18 @@ export interface CloudLoginDeps {
     directory(path: string, created?: boolean): void;
     file(path: string): void;
   };
+  readonly process?: ProcessPort;
+  readonly handoff?: ProcessHandoffPort;
+  readonly readStdin?: () => Promise<string>;
+  readonly readTokenFile?: (path: string) => string;
+  readonly healthCheck?: (
+    origin: string,
+    signal: AbortSignal,
+  ) => Promise<boolean>;
+  readonly pickPort?: () => Promise<number>;
+  readonly killProcess?: (pid: number) => void;
+  readonly processAlive?: (pid: number) => boolean;
+  readonly readyTimeoutMs?: number;
 }
 
 /** What the operation accepts. The block's own schema is loose on purpose: the shared validator quotes a rejected value, and this input can hold a token pasted into the wrong place. */
@@ -446,8 +460,12 @@ function logoutBindingStep(tokenId: string | undefined, run: () => void): void {
 
 /** The login service one invocation gets. */
 export function createCloudLogin(deps: CloudLoginDeps): CloudLogin {
+  const remote = createRemote(deps);
   return {
     login: (input) => login(deps, input),
     logout: (input) => logout(deps, input),
+    remoteConnect: (input) => remote.connect(input),
+    remoteStatus: (input) => remote.status(input),
+    remoteDisconnect: (input) => remote.disconnect(input),
   };
 }

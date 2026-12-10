@@ -33,6 +33,7 @@ import {
   SECRET,
   startBody,
   pending,
+  tokenFor,
   type Step,
 } from "../../assembly/cloud-fixture.ts";
 
@@ -74,7 +75,12 @@ function stage(into: string): string {
 
 async function openCloud(
   steps: Step[],
-  options: { nested?: boolean; renames?: readonly string[] } = {},
+  options: {
+    nested?: boolean;
+    renames?: readonly string[];
+    healthCheck?: (origin: string, signal: AbortSignal) => Promise<boolean>;
+    readTokenFile?: (path: string) => string;
+  } = {},
 ): Promise<Open> {
   const work = mkdtempSync(join(tmpdir(), "forge-cloud-block-"));
   const checkout = join(work, "project");
@@ -135,6 +141,12 @@ async function openCloud(
         fetch: net.fetch,
         wait: () => Promise.resolve(),
         progress: (line) => lines.push(line),
+        ...(options.healthCheck === undefined
+          ? {}
+          : { healthCheck: options.healthCheck }),
+        ...(options.readTokenFile === undefined
+          ? {}
+          : { readTokenFile: options.readTokenFile }),
       },
     },
   });
@@ -323,6 +335,74 @@ test("an input that carries a token is refused as invalid and the value is never
   expect(JSON.stringify(named)).not.toContain("fct_");
   expect(JSON.stringify(named)).not.toContain(SECRET);
   expect(open.net.calls).toHaveLength(0);
+}, 60_000);
+
+test("remote.connect is declared for a person only, runs through the CLI with the token from a file, and never prints it", async () => {
+  open = await openCloud([], {
+    healthCheck: () => Promise.resolve(true),
+    readTokenFile: () => tokenFor(),
+  });
+  const entry = open.assembly.catalog
+    .list()
+    .find((candidate) => candidate.op === "remote.connect");
+  expect(entry?.admitted).toBe(true);
+  expect(entry?.declaration.callers).toEqual(["human"]);
+  expect(entry?.declaration.args).toEqual(["url"]);
+  const tools = createMcpHandlers(open.assembly.catalog, { budget: 100 })
+    .listTools()
+    .map((tool) => tool.name);
+  expect(tools).not.toContain("remote_connect");
+  expect(tools).not.toContain("remote_status");
+  expect(tools).not.toContain("remote_disconnect");
+  const reply = await runCli(
+    open.assembly.catalog,
+    [
+      "remote",
+      "connect",
+      "http://192.168.1.10:8787",
+      "--token-file",
+      "device-token.txt",
+      "--project",
+      PROJECT,
+    ],
+    { caller: "human", context: open.ambient },
+  );
+  expect(reply.exitCode).toBe(0);
+  expect(JSON.parse(reply.stdout)).toMatchObject({
+    ok: true,
+    op: "remote.connect",
+    result: {
+      origin: "http://192.168.1.10:8787",
+      project: PROJECT,
+      transport: "direct",
+      tokenId: "0123456789abcdef",
+    },
+  });
+  expect(reply.stdout).not.toContain("fct_");
+  expect(reply.stdout).not.toContain(SECRET);
+  expect(
+    existsSync(join(open.home, ".forge", "cloud", "credentials.json")),
+  ).toBe(true);
+  expect(existsSync(join(open.root, ".forge", "cloud.json"))).toBe(true);
+  const status = await runCli(open.assembly.catalog, ["remote", "status"], {
+    caller: "human",
+    context: open.ambient,
+  });
+  expect(status.exitCode).toBe(0);
+  expect(JSON.parse(status.stdout)).toMatchObject({
+    ok: true,
+    result: { status: "connected", origin: "http://192.168.1.10:8787" },
+  });
+  const gone = await runCli(open.assembly.catalog, ["remote", "disconnect"], {
+    caller: "human",
+    context: open.ambient,
+  });
+  expect(gone.exitCode).toBe(0);
+  expect(JSON.parse(gone.stdout)).toMatchObject({
+    ok: true,
+    result: { status: "disconnected", tunnelStopped: false },
+  });
+  expect(existsSync(join(open.root, ".forge", "cloud.json"))).toBe(false);
 }, 60_000);
 
 for (const noun of ["first", "second"]) {

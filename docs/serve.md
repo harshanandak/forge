@@ -82,6 +82,68 @@ minted device tokens valid.
   checkpoints each WAL file with `PRAGMA wal_checkpoint(TRUNCATE)`, then
   closes the databases.
 
+## Connect a client machine
+
+A client talks to `forge serve` exactly as it talks to Forge Cloud: a base
+URL plus a device credential in `~/.forge/cloud/credentials.json`, bound by
+`.forge/cloud.json`. Enable the builtin `forge/cloud` block in the client
+checkout, mint a device token on the serve host, move the token text to the
+client in a private file (mode `0600`, deleted after connecting), and run
+one of:
+
+```sh
+forge remote connect http://192.168.1.10:8787 --token-file ./device-token.txt --project my-project
+forge remote connect ssh://user@serve-host --token-stdin --project my-project
+forge remote connect tailscale://servebox --token-file ./device-token.txt --project my-project
+forge remote connect cloudflared://8787 --token-file ./device-token.txt --project my-project
+forge remote status
+forge remote disconnect
+```
+
+The token is read only from stdin or a file: never pass it on a command
+line, and connect never prints it. Mint the token with the client's device
+id (`serve device mint --device <id>`); `forge remote status` reports the
+device id this machine uses once one exists, and `FORGE_DEVICE_ID=<id>`
+pins it before the first connect. A token minted for another device is
+refused by the server with `AUTH_DEVICE_MISMATCH`. The server checks a
+connection with `GET /healthz` before anything is stored.
+
+Transports:
+
+- **LAN / direct.** Plain HTTP is accepted only to loopback, private,
+  `.local` or `.ts.net` hosts; HTTPS works anywhere. Plain HTTP to a
+  public host is refused unless `--insecure` is passed, in which case the
+  bearer token travels in cleartext.
+- **SSH tunnel.** `ssh://user@host[:port]` needs key-based SSH from the
+  client (the supervisor runs `ssh -N` with `BatchMode=yes`, so password
+  prompts would fail) and opens no public ports: connections are outbound
+  SSH plus a loopback forward to the serve port (default 8787, override
+  with `--serve-port`; `--local-port` picks the client-side port). A small
+  detached supervisor (`~/.forge/cloud/remote-tunnel.json` holds its pid
+  and state) health-checks `/healthz` and reconnects `ssh` with backoff;
+  `forge remote disconnect` stops it. Keep `forge serve` bound to
+  loopback on the serve host in this setup.
+- **Tailscale / Headscale.** Join the serve host to the tailnet and bind
+  `forge serve` from its first-boot network configuration (for example a
+  systemd unit or cloud-init that sets `--bind` to the tailnet address):
+  no network bind is baked into Forge images. `tailscale://<machine>`
+  resolves the machine's DNS name through `tailscale status --json`;
+  non-`ts.net` tailnet DNS names need `--insecure` because the HTTP
+  refusal cannot recognize the tailnet suffix, even though WireGuard or
+  Headscale carries the traffic encrypted.
+- **Cloudflare Tunnel.** With `forge serve` running on the client machine
+  itself, `cloudflared://<serve-port>` runs and supervises
+  `cloudflared tunnel --url http://127.0.0.1:<serve-port>` (a quick
+  tunnel, no Cloudflare account needed) and records the printed
+  `https://…trycloudflare.com` URL. To expose a serve host elsewhere, run
+  that command on the serve host and connect client-side to the printed
+  `https://` URL as a direct connection. Quick-tunnel URLs change when
+  `cloudflared` restarts; reconnect to record the new one.
+
+`forge remote disconnect` stops the supervisor, removes this project's
+saved credential and the `.forge/cloud.json` binding, and never revokes
+the token on the server.
+
 ## Scope
 
 The host mounts the v3 engine from `cloud/src/serve-bridge.ts`, reached
