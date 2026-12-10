@@ -323,7 +323,7 @@ export function restoreV3Page(
           const sql = watch(db);
           const { publicDigest } = manifest;
           try {
-            activateV3(sql, seal, image, projection, pages, publicDigest);
+            activateV3(sql, seal, image, projection, pages, publicDigest, true);
           } catch (error) {
             const code = error instanceof ForgeFailure && error.error.code;
             if (!sql.called && code === "RESTORE_TOO_LARGE") eligible = error;

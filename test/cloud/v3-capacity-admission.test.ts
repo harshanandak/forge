@@ -3236,7 +3236,7 @@ for (const kind of pageKinds) {
 test(
   "X1 restore refuses activation that would overflow one snapshot bucket",
   async () => {
-    const target = capacityFixture();
+    const target = guardFixture(typedEnv);
     using _target = target.db;
     const controlBucket = store.bucketOf(
       "control",
@@ -3277,7 +3277,9 @@ test(
     expect(Buffer.byteLength(concentrated.body)).toBeLessThanOrEqual(
       store.PAGE_BYTES,
     );
-    expect(artifact.usage.snapshot).toBeLessThanOrEqual(cap.snapshot);
+    expect(artifact.usage.snapshot).toBeLessThanOrEqual(
+      store.bucketAdmissionBytes(store.BUCKET_FILL_BYTES),
+    );
     const tables = tableNames(target);
     const { kv } = target.snapshot();
     const upload = portableUpload(

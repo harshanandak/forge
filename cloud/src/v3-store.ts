@@ -1434,6 +1434,7 @@ export function activateV3(
   projection: ReturnType<typeof checkpointRoster>,
   published: ReadonlyMap<string, string>,
   publicDigest: string,
+  validateBucketPages = false,
 ) {
   if (imported.entries.lease.size > RESTORE_LEASES)
     throw fail("RESTORE_TOO_LARGE", "Too many imported leases for activation");
@@ -1458,26 +1459,35 @@ export function activateV3(
     root.coveredHead,
     Date.now(),
   );
-  const frame = parse(activation);
-  if (!isObject(frame) || !isNat(frame.time)) throw unavailable();
-  const usage = { ...imported.usage };
-  const bucketUsage = imported.bucketUsage.map((bucket) => ({ ...bucket }));
-  countFrame(
-    usage,
-    activation,
-    activationWrites(db, imported, frame.control, frame.time, false),
-    (collection, key) => imported.entries[collection].get(key),
-    bucketUsage,
-  );
-  if (
-    bucketUsage.some(
-      (bucket) => bucket.snapshot > PAGE_BYTES || bucket.directory > PAGE_BYTES,
+  if (validateBucketPages) {
+    const frame = parse(activation);
+    if (!isObject(frame) || !isNat(frame.time)) throw unavailable();
+    const usage = { ...imported.usage };
+    const bucketUsage = imported.bucketUsage.map((bucket) => ({ ...bucket }));
+    const counted = observedWork.get(imported);
+    if (counted) observedWork.delete(imported);
+    try {
+      countFrame(
+        usage,
+        activation,
+        activationWrites(db, imported, frame.control, frame.time, false),
+        (collection, key) => imported.entries[collection].get(key),
+        bucketUsage,
+      );
+    } finally {
+      if (counted) observedWork.set(imported, counted);
+    }
+    if (
+      bucketUsage.some(
+        (bucket) =>
+          bucket.snapshot > PAGE_BYTES || bucket.directory > PAGE_BYTES,
+      )
     )
-  )
-    throw fail(
-      "RESTORE_TOO_LARGE",
-      "The restored history is too large to activate",
-    );
+      throw fail(
+        "RESTORE_TOO_LARGE",
+        "The restored history is too large to activate",
+      );
+  }
   const body = canonicalJson({
     ...root,
     activationDigest: digestBytes(activation),
