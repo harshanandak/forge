@@ -1368,7 +1368,17 @@ export class Project {
   async fetch(request: Request): Promise<Response> {
     this.#probe = undefined;
     try {
-      const backing = await this.#backingPages();
+      let backing: PortableBackingPages | undefined;
+      try {
+        backing = await this.#backingPages();
+      } catch (caught) {
+        const error = storageFailure(caught) ?? caught;
+        if (!(error instanceof ForgeFailure)) throw error;
+        await discard(request);
+        return Response.json(failed(error.error, error.reasonId), {
+          status: STATUS[error.error.code] ?? 500,
+        });
+      }
       return await portableContext.run(backing, async () => {
         const response = await this.#serve(request);
         if (
@@ -1592,12 +1602,21 @@ export class Project {
           await this.#objects.put(key, bytes);
           stored = await this.#objects.get(key);
         }
+        if (stored === null || digestBytes(stored) !== digestBytes(bytes))
+          throw portableUnavailable();
+        let portable: ReturnType<typeof readPortableObject>;
+        try {
+          portable = readPortableObject(this.#seal(), key, stored);
+        } catch {
+          throw portableUnavailable();
+        }
         if (
-          stored === null ||
-          digestBytes(stored) !== digestBytes(bytes) ||
-          canonicalJson(
-            readPortableObject(this.#seal(), key, stored).manifest,
-          ) !== canonicalJson(backup.manifest)
+          portable.pin !== backup.pin ||
+          portable.manifest.head !== backup.manifest.head ||
+          portable.manifest.eventWatermark !== backup.manifest.eventWatermark ||
+          portable.manifest.recordFloor !== backup.manifest.recordFloor ||
+          portable.manifest.publicDigest !== backup.manifest.publicDigest ||
+          portable.manifest.members.length !== backup.manifest.pages.length
         )
           throw portableUnavailable();
         recordPortableObject(writableStore(this.#storage), {
