@@ -1,4 +1,5 @@
-import { request } from "node:https";
+import { request as plainRequest } from "node:http";
+import { request as secureRequest } from "node:https";
 import type {
   SyncSocketClose,
   SyncSocketFactoryPort,
@@ -50,10 +51,12 @@ const defaultCreateSocket: NodeSyncSocketCreate = (url, bearer) => {
   return socket;
 };
 
+type ProbeRequest = typeof secureRequest;
+
 export function probeSyncRefusal(
   input: SyncSocketProbeInput,
   timeoutMs = 2000,
-  probeRequest: typeof request = request,
+  probeRequest?: ProbeRequest,
 ): Promise<SyncSocketRefusal | undefined> {
   return new Promise((resolve) => {
     let settled = false;
@@ -72,18 +75,24 @@ export function probeSyncRefusal(
       return;
     }
     if (target.protocol === "wss:") target.protocol = "https:";
-    if (target.protocol !== "https:") {
+    else if (target.protocol === "ws:") target.protocol = "http:";
+    if (target.protocol !== "https:" && target.protocol !== "http:") {
       finish(undefined);
       return;
     }
-    let req: ReturnType<typeof request> | undefined;
+    const requester =
+      probeRequest ??
+      (target.protocol === "https:"
+        ? secureRequest
+        : (plainRequest as unknown as ProbeRequest));
+    let req: ReturnType<ProbeRequest> | undefined;
     if (Number.isFinite(timeoutMs) && timeoutMs > 0)
       deadline = setTimeout(() => {
         finish(undefined);
         req?.destroy();
       }, timeoutMs);
     try {
-      req = probeRequest(
+      req = requester(
         target,
         {
           method: "GET",

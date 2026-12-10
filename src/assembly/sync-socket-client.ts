@@ -98,7 +98,7 @@ const hostTimers: SyncSocketTimers = {
 
 function endpoint(origin: string, project: string): string {
   const url = new URL(`/p/${encodeURIComponent(project)}/sync`, origin);
-  url.protocol = "wss:";
+  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
   return url.toString();
 }
 

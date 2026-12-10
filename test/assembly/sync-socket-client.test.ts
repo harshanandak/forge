@@ -554,6 +554,16 @@ test("the project path segment is percent-encoded", async () => {
   );
 });
 
+test("an insecure private origin uses a ws socket url", async () => {
+  const h = harness();
+  const agent = subscription({ origin: "http://127.0.0.1:8080" });
+  h.hub.acquire(agent.input);
+  await flush();
+  expect(h.sockets.created[0]!.input.url).toBe(
+    "ws://127.0.0.1:8080/p/forge/sync",
+  );
+});
+
 test("reconnect backoff doubles then stays capped", async () => {
   const h = harness({ initialMs: 10, maxMs: 25, jitterRatio: 0, stableMs: 30 });
   const agent = subscription();
