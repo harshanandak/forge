@@ -25,9 +25,11 @@ import { createOidcVerifier } from "../../src/assembly/oidc.ts";
 import { recordWrite, type StatementProfile } from "./write-profile.ts";
 import { populateCost, COST_CLOCK } from "./cost-fixture.ts";
 import { StateOwner } from "../../src/core/state/index.ts";
-import { durableStore } from "../src/store.ts";
+import { durableStore, writableStore } from "../src/store.ts";
 import { createWorker } from "../src/worker.ts";
 import { PROJECT_NAME, isProjectName } from "../src/project-name.ts";
+import { sealOf } from "../src/v3-seal.ts";
+import { writeV3CostSeed } from "./v3-cost-seed.ts";
 
 const worker = createWorker();
 export { Directory } from "../src/adapters/workers-oauth/compose.ts";
@@ -378,6 +380,41 @@ export class Project extends Shipped {
     return (this.#v3 ??= new Shipped(sibling, this.#outerEnv, this.#browser));
   }
 
+  async #seedV3Cost(request: Request): Promise<Response> {
+    if (request.method !== "POST")
+      return Response.json({ ok: false }, { status: 405 });
+    if (this.#v3 !== undefined)
+      return Response.json({ ok: false }, { status: 409 });
+    const body = (await request.json()) as { size?: unknown };
+    if (body.size !== 1000 && body.size !== 8000)
+      return Response.json({ ok: false }, { status: 400 });
+    const url = new URL(request.url);
+    const setup = new Shipped(
+      { ...this.#wrapped, testV3: true },
+      this.#outerEnv,
+      this.#browser,
+    );
+    const provision = await setup.fetch(
+      new Request(
+        url.origin + url.pathname.replace(/\/test-v3\/seed$/, "/test-v3"),
+        {
+          method: "POST",
+          body: "{}",
+        },
+      ),
+    );
+    if (provision.status !== 200) return provision;
+    const value = writeV3CostSeed(
+      writableStore(this.#wrapped.storage),
+      sealOf(
+        this.#outerEnv as Readonly<Record<string, unknown>>,
+        this.#wrapped.id,
+      ),
+      body.size,
+    );
+    return Response.json({ ok: true, value });
+  }
+
   override webSocketMessage(socket: DurableSocket, message: unknown): void {
     super.webSocketMessage(socket, message);
   }
@@ -442,9 +479,15 @@ export class Project extends Shipped {
         headers.delete(v3Selector);
         request = new Request(request, { headers });
       }
+      const seeded =
+        v3 === v3Selected &&
+        new URL(request.url).pathname.endsWith("/test-v3/seed")
+          ? await this.#seedV3Cost(request)
+          : undefined;
       const target = v3 === v3Selected ? this.#v3Project() : undefined;
       const response =
         unmet ??
+        seeded ??
         (await (request.headers.has("x-cloud-cold")
           ? this.#cold().fetch(request)
           : target === undefined
