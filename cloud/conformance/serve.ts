@@ -4,8 +4,20 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const forgeBin = process.env.FORGE_BIN!;
-const port = Number(process.env.SERVE_CONFORMANCE_PORT ?? "18787");
+const forgeBin = process.env.FORGE_BIN ?? "";
+if (forgeBin === "")
+  throw new Error("FORGE_BIN must name the packed forge executable");
+const rawPort = process.env.SERVE_CONFORMANCE_PORT ?? "18787";
+const port = Number(rawPort);
+if (
+  rawPort.trim() === "" ||
+  !Number.isSafeInteger(port) ||
+  port < 1 ||
+  port > 65_535
+)
+  throw new Error(
+    `SERVE_CONFORMANCE_PORT must be a port number, got ${JSON.stringify(rawPort)}`,
+  );
 const base = `http://127.0.0.1:${port}`;
 const project = "ci-serve";
 const dataDir = mkdtempSync(join(tmpdir(), "forge-serve-conformance-"));
@@ -99,34 +111,44 @@ async function start(): Promise<ChildProcess> {
   child.stderr?.on("data", (chunk: Buffer) => {
     output += chunk.toString();
   });
-  const stop = async (): Promise<void> => {
-    child.kill("SIGINT");
-    await new Promise<void>((resolveStop) => {
-      const timer = setTimeout(() => {
-        child.kill("SIGKILL");
-        resolveStop();
-      }, 15_000);
+  const waitForExit = (): Promise<void> => {
+    if (child.exitCode !== null || child.signalCode !== null)
+      return Promise.resolve();
+    return new Promise<void>((resolveExit) => {
       child.once("exit", () => {
-        clearTimeout(timer);
-        resolveStop();
+        resolveExit();
       });
     });
   };
+  const stop = async (): Promise<void> => {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    child.kill("SIGINT");
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const graceExpired = new Promise<"timeout">((resolveGrace) => {
+      timer = setTimeout(() => {
+        resolveGrace("timeout");
+      }, 15_000);
+    });
+    const winner = await Promise.race([
+      waitForExit().then(() => "exit" as const),
+      graceExpired,
+    ]);
+    if (timer !== undefined) clearTimeout(timer);
+    if (winner === "exit") return;
+    child.kill("SIGKILL");
+    await waitForExit();
+  };
   for (let attempt = 0; attempt < 60; attempt += 1) {
     if (child.exitCode !== null) break;
-    try {
-      const health = await fetch(`${base}/healthz`, {
-        signal: AbortSignal.timeout(2_000),
-      });
-      if (health.status === 200) {
-        (
-          child as ChildProcess & { stopServe?: () => Promise<void> }
-        ).stopServe = stop;
-        return child;
-      }
-    } catch {
-      await new Promise((resolveWait) => setTimeout(resolveWait, 500));
+    const health = await fetch(`${base}/healthz`, {
+      signal: AbortSignal.timeout(2_000),
+    }).catch(() => undefined);
+    if (health?.status === 200) {
+      (child as ChildProcess & { stopServe?: () => Promise<void> }).stopServe =
+        stop;
+      return child;
     }
+    await new Promise((resolveWait) => setTimeout(resolveWait, 500));
   }
   await stop().catch(() => undefined);
   throw new Error(`forge serve start did not answer /healthz: ${output}`);
@@ -194,26 +216,39 @@ async function main(): Promise<void> {
       "Serve conformance",
     );
 
-    const spoofed = await request("command", {
+    const claimed = await request("command", {
       token: laptopToken,
       headers: { "x-forge-owner": "forged" },
       body: {
-        requestId: "serve-show-2",
-        op: "issue.show",
-        input: { id: createdResult.id },
-        context: { actor },
+        requestId: "serve-claim-1",
+        op: "issue.claim",
+        input: { id: createdResult.id, ttlSeconds: 600 },
+        context: { actor, session: { id: "s1" } },
       },
-    });
-    assert.equal(spoofed.status, 200, JSON.stringify(spoofed.body));
-
-    const claimed = await command(laptopToken, {
-      requestId: "serve-claim-1",
-      op: "issue.claim",
-      input: { id: createdResult.id, ttlSeconds: 600 },
-      context: { actor, session: { id: "s1" } },
     });
     assert.equal(claimed.status, 200, JSON.stringify(claimed.body));
     assert.equal((claimed.body.result as { generation: number }).generation, 1);
+
+    const claimedShown = await command(laptopToken, {
+      requestId: "serve-show-2",
+      op: "issue.show",
+      input: { id: createdResult.id },
+      context: { actor },
+    });
+    assert.equal(claimedShown.status, 200, JSON.stringify(claimedShown.body));
+    const lease = (
+      claimedShown.body.result as {
+        lease?: {
+          holder?: {
+            actor?: { id?: string };
+            session?: { device?: string };
+          };
+        };
+      }
+    ).lease;
+    assert.equal(lease?.holder?.session?.device, "laptop");
+    assert.equal(lease?.holder?.actor?.id, "agent-ci");
+    assert.ok(!JSON.stringify(claimedShown.body).includes("forged"));
 
     const holder = {
       actor,
@@ -257,6 +292,18 @@ async function main(): Promise<void> {
       },
     });
     assert.equal(released.status, 200, JSON.stringify(released.body));
+    const afterRelease = await request("holder?subject=ci-raw-1", {
+      token: laptopToken,
+      method: "GET",
+    });
+    assert.equal(afterRelease.status, 200, JSON.stringify(afterRelease.body));
+    const releasedHolder = valueOf(afterRelease) as unknown as {
+      releasedAt?: unknown;
+    } | null;
+    assert.ok(
+      releasedHolder === null || typeof releasedHolder.releasedAt === "string",
+      JSON.stringify(afterRelease.body),
+    );
 
     const listed = await request("devices", {
       token: adminToken,

@@ -24,6 +24,7 @@ export interface V3Call {
 
 export interface V3HostOptions {
   readonly prefix?: string;
+  readonly env?: unknown;
 }
 
 export interface V3Host {

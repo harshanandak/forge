@@ -78,6 +78,7 @@ export interface V3Call {
 
 export interface V3HostOptions {
   readonly prefix?: string;
+  readonly env?: unknown;
 }
 
 export interface V3Host {
@@ -284,7 +285,16 @@ function text(input: Record<string, unknown>, key: string): string {
 }
 
 function optional(input: Record<string, unknown>, key: string): string | null {
-  return input[key] === undefined ? null : text(input, key);
+  return input[key] === undefined || input[key] === null
+    ? null
+    : text(input, key);
+}
+
+function approverField(input: Record<string, unknown>): {
+  readonly approver?: string;
+} {
+  if (input.approver === undefined || input.approver === null) return {};
+  return { approver: text(input, "approver") };
 }
 
 function deviceFields(input: Record<string, unknown>): CloudDeviceInput {
@@ -297,6 +307,7 @@ function deviceFields(input: Record<string, unknown>): CloudDeviceInput {
     agent: optional(input, "agent"),
     harness: optional(input, "harness"),
     ttlMs,
+    ...approverField(input),
   };
 }
 
@@ -413,7 +424,7 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
           now,
           approvalConfig: {},
           evidence: {
-            ...composeGithub({}),
+            ...composeGithub(options.env ?? {}),
             signal: new AbortController().signal,
             verifierVersion: "1",
           },
@@ -504,11 +515,13 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
       if (call.method !== "POST")
         throw fail("UNKNOWN_COMMAND", `No route for ${call.method} /${route}`);
       ensureRoot(db, seal, state);
+      const fields = deviceFields(object(body));
       const value = await issueV3Token(
         db,
         seal,
-        deviceFields(object(body)),
+        fields,
         now,
+        fields.approver ?? null,
       );
       return { status: 200, body: { ok: true, value } };
     }
@@ -520,6 +533,16 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
         throw fail(
           "INPUT_INVALID",
           "Exactly one of id or approver is required",
+        );
+      const presentedApprover = input.approver;
+      if (
+        hasApprover &&
+        (typeof presentedApprover !== "string" ||
+          !/^[0-9a-f]{64}$/.test(presentedApprover))
+      )
+        throw fail(
+          "INPUT_INVALID",
+          "approver must be 64 lowercase hex characters",
         );
       let opened: V3Image | undefined;
       let openedHead = 0;
