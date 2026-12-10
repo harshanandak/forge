@@ -37,6 +37,7 @@ test("the installed check adds no parser dependency and runs the selected lint r
     expect(Object.keys(pkg.dependencies).sort()).toEqual([
       "@modelcontextprotocol/server",
       "koffi",
+      "ws",
       "yaml",
     ]);
     const run = (runtime = lint): SpawnSyncReturns<string> =>

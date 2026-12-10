@@ -199,6 +199,7 @@ test("the comment check adds zero runtime dependencies", () => {
   expect(Object.keys(current.dependencies).sort()).toEqual([
     "@modelcontextprotocol/server",
     "koffi",
+    "ws",
     "yaml",
   ]);
 }, 30_000);
