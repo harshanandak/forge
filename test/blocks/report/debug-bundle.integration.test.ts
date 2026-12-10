@@ -451,7 +451,7 @@ test.each([
           rolledBack = get.call(this, ns, fingerprint);
           if (rival && error === failure) {
             recordOccurrence(
-              { message: summary },
+              { message: summary, op: "report.create" },
               {
                 crypto: {
                   sha256: (text) =>
