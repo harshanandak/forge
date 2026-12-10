@@ -3,7 +3,10 @@ import {
   ensurePrivateDirectory,
   reservePrivateFile,
 } from "../../adapters/store-sqlite/file-ops.ts";
-import { loadBinding } from "../../adapters/store-sqlite/index.ts";
+import {
+  loadBinding,
+  statementColumnCount,
+} from "../../adapters/store-sqlite/index.ts";
 import { ForgeFailure } from "../../contract/failure.ts";
 import { validateWithSchema } from "../../contract/schema.ts";
 import { bindContext } from "../../contract/context.ts";
@@ -42,7 +45,7 @@ type Binding = ReturnType<Connect>;
 function wrapBinding(binding: Binding): SqlDatabase & { close(): void } {
   let depth = 0;
   let counter = 0;
-  const prepare = (sql: string): ReturnType<Binding["prepare"]> => {
+  const prepareStatement = (sql: string): ReturnType<Binding["prepare"]> => {
     const statement = binding.prepare(sql);
     statement.setReadBigInts?.(true);
     return statement;
@@ -52,7 +55,7 @@ function wrapBinding(binding: Binding): SqlDatabase & { close(): void } {
       binding.exec(sql);
     },
     run(sql, params: readonly SqlValue[] = []) {
-      const statement = prepare(sql);
+      const statement = prepareStatement(sql);
       try {
         const result = statement.run(...params);
         return {
@@ -64,7 +67,7 @@ function wrapBinding(binding: Binding): SqlDatabase & { close(): void } {
       }
     },
     get(sql, params: readonly SqlValue[] = []) {
-      const statement = prepare(sql);
+      const statement = prepareStatement(sql);
       try {
         return (statement.get(...params) ?? undefined) as SqlRow | undefined;
       } finally {
@@ -72,12 +75,43 @@ function wrapBinding(binding: Binding): SqlDatabase & { close(): void } {
       }
     },
     all(sql, params: readonly SqlValue[] = []) {
-      const statement = prepare(sql);
+      const statement = prepareStatement(sql);
       try {
         return statement.all(...params) as SqlRow[];
       } finally {
         statement.finalize?.();
       }
+    },
+    prepare(sql: string, params: readonly SqlValue[] = []) {
+      const statement = prepareStatement(sql);
+      const columnCount = statementColumnCount(statement);
+      let finished = false;
+      const finish = (): void => {
+        if (finished) return;
+        finished = true;
+        statement.finalize?.();
+      };
+      return {
+        columnCount,
+        all: () => {
+          try {
+            return statement.all(...params) as SqlRow[];
+          } finally {
+            finish();
+          }
+        },
+        run: () => {
+          try {
+            const result = statement.run(...params);
+            return {
+              changes: Number(result.changes),
+              lastInsertRowid: result.lastInsertRowid,
+            };
+          } finally {
+            finish();
+          }
+        },
+      };
     },
     transaction<T>(body: () => T): T {
       if (depth > 0) {

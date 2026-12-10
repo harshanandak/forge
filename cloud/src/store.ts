@@ -29,7 +29,10 @@ export interface DurableStorage {
     exec(
       statement: string,
       ...bindings: Binding[]
-    ): { toArray(): Record<string, unknown>[] };
+    ): {
+      toArray(): Record<string, unknown>[];
+      columnNames?: readonly string[];
+    };
   };
   transactionSync<T>(body: () => T): T;
   sync?(): Promise<void>;
@@ -114,10 +117,7 @@ export function writableStore(storage: DurableStorage): SqlDatabase {
   let active = false;
   let innerFailed = false;
 
-  const rows = (
-    statement: string,
-    params: readonly SqlValue[] = [],
-  ): SqlRow[] => {
+  const rewrite = (statement: string): string => {
     const text = statement.trim();
     let run = statement;
     if (/^PRAGMA user_version$/i.test(text)) {
@@ -131,18 +131,25 @@ export function writableStore(storage: DurableStorage): SqlDatabase {
       run =
         "SELECT name FROM sqlite_schema WHERE type='table' AND name != '__miniflare_do_name' AND lower(name) NOT GLOB '_cf_*' ORDER BY name";
     }
-    return sql
-      .exec(run, ...params.map(bind))
-      .toArray()
-      .map((row) =>
-        Object.fromEntries(
-          Object.entries(row).map(([key, value]) => [
-            key,
-            value instanceof ArrayBuffer ? new Uint8Array(value) : value,
-          ]),
-        ),
-      ) as SqlRow[];
+    return run;
   };
+
+  const mapRow = (row: Record<string, unknown>): SqlRow =>
+    Object.fromEntries(
+      Object.entries(row).map(([key, value]) => [
+        key,
+        value instanceof ArrayBuffer ? new Uint8Array(value) : value,
+      ]),
+    ) as SqlRow;
+
+  const rows = (
+    statement: string,
+    params: readonly SqlValue[] = [],
+  ): SqlRow[] =>
+    sql
+      .exec(rewrite(statement), ...params.map(bind))
+      .toArray()
+      .map(mapRow);
 
   return {
     exec(statement) {
@@ -157,6 +164,32 @@ export function writableStore(storage: DurableStorage): SqlDatabase {
     },
     get: (statement, params = []) => rows(statement, params)[0],
     all: (statement, params = []) => rows(statement, params),
+    prepare: (statement, params = []) => {
+      const cursor = sql.exec(rewrite(statement), ...params.map(bind));
+      let cached: SqlRow[] | undefined;
+      const materialize = (): SqlRow[] => {
+        cached ??= cursor.toArray().map(mapRow);
+        return cached;
+      };
+      return {
+        columnCount:
+          cursor.columnNames?.length ??
+          (materialize().length > 0
+            ? Object.keys(materialize()[0]!).length
+            : 0),
+        all: () => materialize(),
+        run: () => {
+          materialize();
+          const row = rows(
+            "SELECT changes() AS changes, last_insert_rowid() AS id",
+          )[0]!;
+          return {
+            changes: Number(row.changes),
+            lastInsertRowid: Number(row.id),
+          };
+        },
+      };
+    },
     transaction<T>(body: () => T): T {
       // A transaction inside another joins it: its writes commit or roll back with the outer one.
       // If the inner body throws, the outer one is marked failed and aborts even when its own code

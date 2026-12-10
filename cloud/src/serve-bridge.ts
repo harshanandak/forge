@@ -2,7 +2,11 @@ import {
   createHash,
   timingSafeEqual as timingSafeEqualBytes,
 } from "node:crypto";
-import type { SqlDatabase, SqlValue } from "../../src/ports/store.ts";
+import type {
+  SqlDatabase,
+  SqlPrepared,
+  SqlValue,
+} from "../../src/ports/store.ts";
 import { fail, type ServeReply } from "../../src/serve/errors.ts";
 import type {
   DeviceIdentity,
@@ -126,6 +130,7 @@ const numericRow = (row: Record<string, SqlValue>): Record<string, SqlValue> =>
 function savepointTransactions(db: SqlDatabase): SqlDatabase {
   let depth = 0;
   let counter = 0;
+  const boundPrepare = db.prepare;
   const wrapped: SqlDatabase = {
     exec: (sql) => db.exec(sql),
     run: (sql, params) => db.run(sql, params),
@@ -134,6 +139,18 @@ function savepointTransactions(db: SqlDatabase): SqlDatabase {
       return row === undefined ? undefined : numericRow(row);
     },
     all: (sql, params) => db.all(sql, params).map((row) => numericRow(row)),
+    ...(boundPrepare === undefined
+      ? {}
+      : {
+          prepare: (sql: string, params: readonly SqlValue[] = []) => {
+            const prepared = boundPrepare.call(db, sql, params);
+            return {
+              columnCount: prepared.columnCount,
+              all: () => prepared.all().map((row) => numericRow(row)),
+              run: () => prepared.run(),
+            };
+          },
+        }),
     transaction: (body) => {
       if (depth === 0) {
         depth = 1;
@@ -168,9 +185,6 @@ function savepointTransactions(db: SqlDatabase): SqlDatabase {
 }
 
 const KV_TABLE = "forge_serve_kv";
-const ROW_STATEMENT = /^\W*(SELECT|PRAGMA|WITH|VALUES|EXPLAIN)\b/i;
-const RETURNING = /\bRETURNING\b/i;
-const MULTI_STATEMENT = /;\s*\S/;
 
 function storageBinding(
   binding: string | number | null | ArrayBuffer,
@@ -184,18 +198,63 @@ function eagerExec(
   bindings: readonly (string | number | null | ArrayBuffer)[],
 ): Record<string, unknown>[] {
   const params = bindings.map(storageBinding);
-  const single = !MULTI_STATEMENT.test(sql.trim().replace(/;$/, ""));
-  let rows: readonly Record<string, SqlValue>[];
-  if (single && (ROW_STATEMENT.test(sql) || RETURNING.test(sql))) {
-    rows = db.all(sql, params);
-  } else if (params.length > 0) {
-    db.run(sql, params);
-    rows = [];
-  } else {
-    db.exec(sql);
-    rows = [];
+  let prepared: SqlPrepared | undefined;
+  let prepareFailed = false;
+  if (db.prepare !== undefined) {
+    try {
+      prepared = db.prepare(sql, params);
+    } catch {
+      prepareFailed = true;
+    }
   }
-  return rows.map((row) => ({ ...row }));
+  if (prepared !== undefined) {
+    if (prepared.columnCount > 0)
+      return prepared.all().map((row) => ({ ...row }));
+    prepared.run();
+    return [];
+  }
+  if (!prepareFailed) return db.all(sql, params).map((row) => ({ ...row }));
+  if (params.length > 0) {
+    db.run(sql, params);
+    return [];
+  }
+  db.exec(sql);
+  return [];
+}
+
+function jsonText(value: unknown): string {
+  const seen = new Set<object>();
+  const visit = (item: unknown): void => {
+    if (item === null || typeof item === "string" || typeof item === "boolean")
+      return;
+    if (typeof item === "number") {
+      if (!Number.isFinite(item))
+        throw new TypeError("value must be a JSON value");
+      return;
+    }
+    if (Array.isArray(item)) {
+      if (seen.has(item)) throw new TypeError("value must be a JSON value");
+      seen.add(item);
+      for (const entry of item) visit(entry);
+      seen.delete(item);
+      return;
+    }
+    if (typeof item === "object") {
+      const prototype: unknown = Object.getPrototypeOf(item);
+      if (
+        (prototype !== Object.prototype && prototype !== null) ||
+        seen.has(item)
+      )
+        throw new TypeError("value must be a JSON value");
+      seen.add(item);
+      for (const entry of Object.values(item)) visit(entry);
+      seen.delete(item);
+      return;
+    }
+    throw new TypeError("value must be a JSON value");
+  };
+  visit(value);
+  return JSON.stringify(value);
 }
 
 export function serveStorageFor(db: SqlDatabase): DurableStorage {
@@ -224,15 +283,14 @@ function stateFor(db: SqlDatabase): HostState {
       if (row === undefined) return Promise.resolve(undefined);
       return Promise.resolve(JSON.parse(String(row.value)) as unknown);
     },
-    put(key, value) {
+    async put(key, value) {
       if (value === undefined)
         wrapped.run(`DELETE FROM ${KV_TABLE} WHERE key=?`, [key]);
       else
         wrapped.run(
           `INSERT OR REPLACE INTO ${KV_TABLE} (key, value) VALUES (?, ?)`,
-          [key, JSON.stringify(value)],
+          [key, jsonText(value)],
         );
-      return Promise.resolve();
     },
     delete(key) {
       const result = wrapped.run(`DELETE FROM ${KV_TABLE} WHERE key=?`, [key]);

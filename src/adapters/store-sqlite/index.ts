@@ -58,6 +58,8 @@ interface Binding {
   prepare(sql: string): {
     setReadBigInts?(enabled: boolean): void;
     finalize?(): void;
+    columns?: () => readonly { readonly name: string }[];
+    columnNames?: readonly string[];
     run(...params: SqlValue[]): {
       changes: number | bigint;
       lastInsertRowid: number | bigint;
@@ -66,6 +68,13 @@ interface Binding {
     all(...params: SqlValue[]): unknown[];
   };
   close(): void;
+}
+
+export function statementColumnCount(statement: {
+  columns?: () => readonly unknown[];
+  columnNames?: readonly string[];
+}): number {
+  return statement.columns?.().length ?? statement.columnNames?.length ?? 0;
 }
 
 function realStorePath(path: string): string {
@@ -440,6 +449,38 @@ function wrap(raw: Binding): SqlDatabase {
       } finally {
         statement.finalize?.();
       }
+    },
+    prepare(sql, params = []) {
+      const statement = raw.prepare(sql);
+      statement.setReadBigInts?.(true);
+      const columnCount = statementColumnCount(statement);
+      let finished = false;
+      const finish = (): void => {
+        if (finished) return;
+        finished = true;
+        statement.finalize?.();
+      };
+      return {
+        columnCount,
+        all: () => {
+          try {
+            return statement.all(...params) as SqlRow[];
+          } finally {
+            finish();
+          }
+        },
+        run: () => {
+          try {
+            const result = statement.run(...params);
+            return {
+              changes: Number(result.changes),
+              lastInsertRowid: result.lastInsertRowid,
+            };
+          } finally {
+            finish();
+          }
+        },
+      };
     },
     transaction(body) {
       raw.exec("BEGIN IMMEDIATE");
@@ -1210,6 +1251,39 @@ export function createSqliteStore(
                 statement.finalize?.();
               }
             });
+          },
+          prepare(sql, params = []) {
+            const statement = prepare(sql);
+            const columnCount = statementColumnCount(statement);
+            let finished = false;
+            const finish = (): void => {
+              if (finished) return;
+              finished = true;
+              statement.finalize?.();
+            };
+            return {
+              columnCount,
+              all: () =>
+                execute(() => {
+                  try {
+                    return statement.all(...params) as SqlRow[];
+                  } finally {
+                    finish();
+                  }
+                }),
+              run: () =>
+                execute(() => {
+                  try {
+                    const result = statement.run(...params);
+                    return {
+                      changes: Number(result.changes),
+                      lastInsertRowid: result.lastInsertRowid,
+                    };
+                  } finally {
+                    finish();
+                  }
+                }),
+            };
           },
           transaction(body) {
             return storeCall(() => transact(body));
