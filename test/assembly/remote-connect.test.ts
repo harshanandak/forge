@@ -698,6 +698,66 @@ test("a tailscale connect falls back to the peer IPv4 address when its DNS name 
   }
 }, 10_000);
 
+test("a tailscale lookup that never settles falls back to the peer IP after the timeout", async () => {
+  const { rig: r } = rig();
+  try {
+    await expect(
+      resolveRemote(
+        "tailscale://servebox",
+        {},
+        {
+          root: r.sb.root,
+          home: r.sb.home,
+          deviceRoot: r.sb.deviceRoot,
+          env: {},
+          signal: new AbortController().signal,
+          readTailscaleStatus: () => Promise.resolve(TAILSCALE_STATUS),
+          hostnameResolvable: () => new Promise<boolean>(() => {}),
+          tailscaleDnsTimeoutMs: 10,
+        },
+      ),
+    ).resolves.toMatchObject({
+      origin: "http://100.64.1.2:8787",
+      tailscaleAddress: "100.64.1.2",
+    });
+  } finally {
+    r.sb.close();
+  }
+}, 10_000);
+
+test("a tailscale lookup aborts promptly when the caller signal fires", async () => {
+  const { rig: r } = rig();
+  const controller = new AbortController();
+  let signalLookupStarted: () => void = () => undefined;
+  const lookupStarted = new Promise<void>((resolveStarted) => {
+    signalLookupStarted = resolveStarted;
+  });
+  try {
+    const pending = resolveRemote(
+      "tailscale://servebox",
+      {},
+      {
+        root: r.sb.root,
+        home: r.sb.home,
+        deviceRoot: r.sb.deviceRoot,
+        env: {},
+        signal: controller.signal,
+        readTailscaleStatus: () => Promise.resolve(TAILSCALE_STATUS),
+        hostnameResolvable: () => {
+          signalLookupStarted();
+          return new Promise<boolean>(() => {});
+        },
+      },
+    );
+    await lookupStarted;
+    controller.abort();
+    const failed = await failure(() => pending);
+    expect(failed.error.code).toBe("INVOCATION_CANCELLED");
+  } finally {
+    r.sb.close();
+  }
+}, 10_000);
+
 test("a tailscale connect falls back to IPv6 only when the peer has no IPv4 address", async () => {
   const status = JSON.stringify({
     Self: { DNSName: "client.tailnet.ts.net.", HostName: "client" },
