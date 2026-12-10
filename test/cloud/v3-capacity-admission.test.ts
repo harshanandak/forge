@@ -1486,9 +1486,8 @@ async function drain(f: Fixture) {
 
 async function rebalance(f: Fixture) {
   let count = 0;
-  let image = cold(f);
   for (let index = 0; index < 8; index++) {
-    image = await drain(f);
+    const image = await drain(f);
     const next = store.bucketCountOf(image.root);
     if (next === count) return image;
     count = next;
@@ -2165,7 +2164,7 @@ for (const dimension of ["transcript", "snapshot", "directory"] as const) {
         if (dimension === "transcript") fillTranscript(f, warm, 500);
         if (dimension === "snapshot") cycles(f, warm);
         let base = warm;
-        let boundaryKey = "r99999";
+        const boundaryKey = "r99999";
         if (dimension === "directory") {
           const baseCandidate = record(0, boundaryKey, 10);
           const margin = directory(
