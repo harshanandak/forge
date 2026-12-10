@@ -199,7 +199,7 @@ test("backup then restore into a fresh directory keeps the minted device token w
             "SELECT value FROM forge_serve_kv WHERE key='sync_epoch_salt'",
           )
           .get() as Record<string, unknown> | undefined;
-        return row?.value === undefined ? undefined : String(row.value);
+        return typeof row?.value === "string" ? row.value : undefined;
       } finally {
         db.close();
       }
