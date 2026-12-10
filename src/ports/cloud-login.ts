@@ -26,6 +26,7 @@ export interface RemoteConnectResult {
   readonly transport: RemoteTransport;
   readonly supervisorPid?: number;
   readonly guidance?: string;
+  readonly tailscaleAddress?: string;
 }
 export interface RemoteStatusResult {
   readonly status: "connected" | "not-connected";
