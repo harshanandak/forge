@@ -91,7 +91,9 @@ function openWrapped(db: Binding): ReplyCache {
   const lastReadStatement = db.prepare(
     "SELECT max(read_at) AS latest FROM replies",
   );
-  const dropOperation = db.prepare("DELETE FROM replies WHERE op = ?");
+  const staleOperation = db.prepare(
+    "UPDATE replies SET fetched_at = 0 WHERE op = ?",
+  );
   const bumpInvalidations = db.prepare(
     "UPDATE meta SET value = value + 1 WHERE name = 'invalidations'",
   );
@@ -167,7 +169,7 @@ function openWrapped(db: Binding): ReplyCache {
       let failure: Error | undefined;
       for (const op of ops) {
         try {
-          dropOperation.run(op);
+          staleOperation.run(op);
         } catch (error) {
           failure ??=
             error instanceof Error
@@ -209,7 +211,7 @@ function openWrapped(db: Binding): ReplyCache {
         markReadStatement,
         writeStatement,
         lastReadStatement,
-        dropOperation,
+        staleOperation,
         bumpInvalidations,
         readInvalidations,
         readMetaStatement,

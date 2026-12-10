@@ -687,7 +687,7 @@ test("a write whose cache invalidation fails still returns the cloud reply with 
     const trigger = connect(r.cache, false);
     try {
       trigger.exec(
-        "CREATE TRIGGER refuse_list_delete BEFORE DELETE ON replies WHEN old.op = 'issue.list' BEGIN SELECT RAISE(ABORT, 'drop refused'); END",
+        "CREATE TRIGGER refuse_list_stale BEFORE UPDATE ON replies WHEN old.op = 'issue.list' BEGIN SELECT RAISE(ABORT, 'stale refused'); END",
       );
     } finally {
       trigger.close();
@@ -1241,6 +1241,67 @@ test("hot honours the op allowlist, the read-time floor, the newest-first order 
   } finally {
     cache.close();
     s.close();
+  }
+});
+
+test("invalidate marks only the named op rows stale at fetched_at 0 so lastRead and the hot set survive for the refresher, while the invalidations counter still bumps", async () => {
+  const s = fx.sandbox();
+  const cache = await openReplyCache(s.home, KEY);
+  if (cache === undefined) throw new Error("reply cache did not open");
+  try {
+    const counter = cache.invalidations();
+    cache.write(
+      "issue.show",
+      '{"id":"forge-1"}',
+      JSON.stringify(ISSUE),
+      NOW,
+      5000,
+      counter,
+    );
+    cache.write("issue.list", "{}", JSON.stringify(PAGE), NOW, 4000, counter);
+    cache.invalidate(["issue.show"]);
+    expect(cache.invalidations()).toBe(counter + 1);
+    expect(cache.lastRead()).toBe(5000);
+    expect(cache.hot(0, 10, ["issue.show", "issue.list"])).toEqual([
+      {
+        op: "issue.show",
+        input: '{"id":"forge-1"}',
+        result: JSON.stringify(ISSUE),
+        fetchedAt: 0,
+        readAt: 5000,
+      },
+      {
+        op: "issue.list",
+        input: "{}",
+        result: JSON.stringify(PAGE),
+        fetchedAt: NOW,
+        readAt: 4000,
+      },
+    ]);
+  } finally {
+    cache.close();
+    s.close();
+  }
+});
+
+test("an invalidated row is not served as a fresh hit even inside the freshness window, so the next read goes to the cloud and re-stores it", async () => {
+  let concurrent: Awaited<ReturnType<typeof openReplyCache>>;
+  const r = await rig();
+  try {
+    await r.select("issue.show", { id: "forge-1" });
+    expect(r.net.calls).toHaveLength(1);
+    concurrent = await openReplyCache(r.s.home, KEY);
+    if (concurrent === undefined)
+      throw new Error("the concurrent reply cache did not open");
+    concurrent.invalidate(["issue.show"]);
+    r.time.advance(100);
+    await r.select("issue.show", { id: "forge-1" });
+    expect(r.net.calls).toHaveLength(2);
+    await r.select("issue.show", { id: "forge-1" });
+    expect(r.net.calls).toHaveLength(2);
+  } finally {
+    concurrent?.close();
+    r.close();
   }
 });
 

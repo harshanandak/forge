@@ -2,6 +2,7 @@ import { expect, setDefaultTimeout, test } from "bun:test";
 import {
   CLOUD_REPLY_REFRESH_AFTER_MS,
   CLOUD_REPLY_REFRESH_CYCLE_MS,
+  CLOUD_REPLY_REFRESH_IDLE_MS,
   cloudReplyChangedTargets,
   createCloudReplyRefresher,
 } from "../../src/assembly/cloud-refresher.ts";
@@ -36,6 +37,12 @@ function memoryCache(rows: readonly ReplyCacheRow[]) {
     rows: stored,
     bump() {
       counter += 1;
+    },
+    invalidate(ops: readonly string[]) {
+      counter += 1;
+      for (const storedRow of stored.values()) {
+        if (ops.includes(storedRow.op)) storedRow.fetchedAt = 0;
+      }
     },
     hot(since: number, limit: number, ops: readonly string[]) {
       return [...stored.values()]
@@ -328,6 +335,38 @@ test("the loop backs off after a failed refresh and exits when the cache goes id
   });
   await refresher.run();
   expect(waits).toEqual([2_000]);
+});
+
+test("the run loop keeps cycling after an invalidate and re-fetches the stale hot row on its next cycle instead of exiting idle", async () => {
+  const cache = memoryCache([row()]);
+  let time = NOW;
+  let waits = 0;
+  const fetched: string[] = [];
+  const refresher = createCloudReplyRefresher({
+    cache,
+    now: () => time,
+    wait: () => {
+      waits += 1;
+      if (waits === 1) {
+        cache.invalidate(["issue.show"]);
+        time += CLOUD_REPLY_REFRESH_CYCLE_MS;
+      } else {
+        time += CLOUD_REPLY_REFRESH_IDLE_MS;
+      }
+      return Promise.resolve();
+    },
+    fetch: (refreshRow) => {
+      fetched.push(refreshRow.input);
+      return Promise.resolve({ ...ISSUE, revision: 4 });
+    },
+  });
+  await refresher.run();
+  expect(fetched).toEqual([INPUT]);
+  const stored = cache.rows.get(keyOf("issue.show", INPUT))!;
+  expect(stored.result).toContain('"revision":4');
+  expect(stored.fetchedAt).toBe(NOW + CLOUD_REPLY_REFRESH_CYCLE_MS);
+  expect(stored.readAt).toBe(NOW);
+  expect(cache.lastRead()).toBe(NOW);
 });
 
 test("a read timestamp ahead of the clock expires as idle", async () => {
