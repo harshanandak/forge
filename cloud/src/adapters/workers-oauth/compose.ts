@@ -469,14 +469,21 @@ export function createConfiguredWorker(
   };
 }
 
-const pilotWorker = createWorker(undefined, undefined, true);
-export default {
-  async fetch(
-    request: Request,
-    env: Parameters<typeof pilotWorker.fetch>[1],
-  ): Promise<Response> {
-    const web = await webPages(request, env);
-    if (web) return web;
-    return pilotWorker.fetch(request, env);
-  },
-};
+export function createDefaultWorker(
+  clerkMcp?: (
+    env: Readonly<Record<string, unknown>>,
+  ) => ClerkMcpPort | undefined,
+) {
+  const pilotWorker = createWorker(undefined, undefined, true, clerkMcp);
+  return {
+    async fetch(
+      request: Request,
+      env: Parameters<typeof pilotWorker.fetch>[1],
+    ): Promise<Response> {
+      const web = await webPages(request, env);
+      if (web) return web;
+      return pilotWorker.fetch(request, env);
+    },
+  };
+}
+export default createDefaultWorker();

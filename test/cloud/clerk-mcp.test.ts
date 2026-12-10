@@ -15,6 +15,7 @@ await mock.module("cloudflare:workers", () => ({
 }));
 const { createConfiguredWorker } =
   await import("../../cloud/src/adapters/workers-oauth/compose.ts");
+const { default: productionWorker } = await import("../../cloud/entry.ts");
 
 const publishableKey = (host: string): string =>
   `pk_test_${btoa(`${host}$`).replaceAll("=", "")}`;
@@ -221,19 +222,23 @@ test("publishable keys decode to the frontend API URL", () => {
 test("the adapter maps authenticate results without network calls", async () => {
   const calls: { resourceUrl: string }[] = [];
   const make = (
-    result: { isAuthenticated: boolean; reason?: string | null } | Error,
+    result:
+      | {
+          isAuthenticated: boolean;
+          reason?: string | null;
+          message?: string | null;
+        }
+      | Error,
   ) =>
-    createClerkMcpPort(
-      publishableKey("clerk.example.com"),
-      "fixture-secret",
-      (_request, options) => {
+    createClerkMcpPort(publishableKey("clerk.example.com"), "fixture-secret", {
+      authenticate: (_request, options) => {
         calls.push({ resourceUrl: options.audience });
         expect(options.acceptsToken).toBe("oauth_token");
         return result instanceof Error
           ? Promise.reject(result)
           : Promise.resolve(result);
       },
-    );
+    });
   const request = post("a", "tok");
   const resource = `${ORIGIN}/p/a/mcp`;
   expect(
@@ -242,11 +247,19 @@ test("the adapter maps authenticate results without network calls", async () => 
     kind: "verified",
   });
   expect(
-    await make({ isAuthenticated: false, reason: "token-expired" }).verify(
-      request,
-      resource,
-    ),
+    await make({
+      isAuthenticated: false,
+      reason: "token-verification-failed",
+      message: "Token verification failed",
+    }).verify(request, resource),
   ).toEqual({ kind: "invalid_token" });
+  expect(
+    await make({
+      isAuthenticated: false,
+      reason: "token-verification-failed",
+      message: "Unable to connect to Clerk: ECONNREFUSED",
+    }).verify(request, resource),
+  ).toEqual({ kind: "unavailable" });
   expect(
     await make({
       isAuthenticated: false,
@@ -318,4 +331,166 @@ test("the configured worker runs MCP before OAuth handling", async () => {
   expect(missing.headers.get("WWW-Authenticate")).toBe(
     `Bearer resource_metadata="${ORIGIN}/.well-known/oauth-protected-resource/p/a/mcp"`,
   );
+}, 30_000);
+
+const b64url = (value: string | Uint8Array): string =>
+  Buffer.from(value).toString("base64url");
+
+async function rsaFixture() {
+  const pair = await crypto.subtle.generateKey(
+    {
+      name: "RSASSA-PKCS1-v1_5",
+      modulusLength: 2048,
+      publicExponent: new Uint8Array([1, 0, 1]),
+      hash: "SHA-256",
+    },
+    true,
+    ["sign", "verify"],
+  );
+  const spki = new Uint8Array(
+    await crypto.subtle.exportKey("spki", pair.publicKey),
+  );
+  const pem = `-----BEGIN PUBLIC KEY-----\n${Buffer.from(spki)
+    .toString("base64")
+    .replace(/(.{64})/g, "$1\n")}\n-----END PUBLIC KEY-----`;
+  const sign = async (
+    claims: Record<string, unknown>,
+    typ = "at+jwt",
+  ): Promise<string> => {
+    const now = Math.floor(Date.now() / 1000);
+    const header = b64url(JSON.stringify({ alg: "RS256", typ, kid: "local" }));
+    const payload = b64url(
+      JSON.stringify({
+        iss: FRONTEND,
+        sub: "user_test",
+        iat: now - 60,
+        nbf: now - 60,
+        exp: now + 3600,
+        ...claims,
+      }),
+    );
+    const signature = await crypto.subtle.sign(
+      "RSASSA-PKCS1-v1_5",
+      pair.privateKey,
+      new TextEncoder().encode(`${header}.${payload}`),
+    );
+    return `${header}.${payload}.${b64url(new Uint8Array(signature))}`;
+  };
+  return { pem, sign };
+}
+
+test("the real client verifies locally signed oauth tokens by audience", async () => {
+  const { pem, sign } = await rsaFixture();
+  const port = createClerkMcpPort(
+    publishableKey("clerk.example.com"),
+    "sk_test_x",
+    {
+      jwtKey: pem,
+    },
+  );
+  const resourceA = `${ORIGIN}/p/a/mcp`;
+  const valid = await clerkMcpRoute(
+    post("a", await sign({ aud: resourceA })),
+    envFor("a"),
+    port,
+  );
+  expect(valid?.status).toBe(501);
+  const wrongAudience = await clerkMcpRoute(
+    post("a", await sign({ aud: `${ORIGIN}/p/b/mcp` })),
+    envFor("a"),
+    port,
+  );
+  expect(wrongAudience?.status).toBe(401);
+  expect(wrongAudience!.headers.get("WWW-Authenticate")).toContain(
+    'error="invalid_token"',
+  );
+  const noAudience = await clerkMcpRoute(
+    post("a", await sign({})),
+    envFor("a"),
+    port,
+  );
+  expect(noAudience?.status).toBe(401);
+  expect(noAudience!.headers.get("WWW-Authenticate")).toContain(
+    'error="invalid_token"',
+  );
+  const now = Math.floor(Date.now() / 1000);
+  const expired = await clerkMcpRoute(
+    post(
+      "a",
+      await sign({
+        aud: resourceA,
+        exp: now - 3600,
+        iat: now - 7200,
+        nbf: now - 7200,
+      }),
+    ),
+    envFor("a"),
+    port,
+  );
+  expect(expired?.status).toBe(401);
+  expect(expired!.headers.get("WWW-Authenticate")).toContain(
+    'error="invalid_token"',
+  );
+  const sessionStyle = await clerkMcpRoute(
+    post("a", await sign({ aud: resourceA }, "JWT")),
+    envFor("a"),
+    port,
+  );
+  expect(sessionStyle?.status).toBe(401);
+  expect(sessionStyle!.headers.get("WWW-Authenticate")).toContain(
+    'error="invalid_token"',
+  );
+}, 30_000);
+
+test("a transport-style verification failure is a 500 without a challenge", async () => {
+  const port = createClerkMcpPort(
+    publishableKey("clerk.example.com"),
+    "sk_test_x",
+    {
+      authenticate: () =>
+        Promise.resolve({
+          isAuthenticated: false,
+          reason: "token-verification-failed",
+          message: "Unable to connect to Clerk: ECONNREFUSED",
+        }),
+    },
+  );
+  const response = await clerkMcpRoute(post("a", "tok"), envFor("a"), port);
+  expect(response?.status).toBe(500);
+  expect(await response!.json()).toEqual({ error: "server_error" });
+  expect(response!.headers.get("WWW-Authenticate")).toBeNull();
+}, 5_000);
+
+test("the production default export serves MCP metadata and challenges", async () => {
+  const env = {
+    FORGE_CLOUD_PROJECT: "a",
+    CLERK_PUBLISHABLE_KEY: publishableKey("clerk.example.com"),
+    CLERK_SECRET_KEY: "sk_test_fixture",
+    PROJECTS: {
+      idFromName: (name: string) => name,
+      get: () => ({
+        fetch: () => Promise.resolve(new Response("unused")),
+      }),
+    },
+  } as never;
+  const metadata = await productionWorker.fetch(
+    new Request(`${ORIGIN}/.well-known/oauth-protected-resource/p/a/mcp`),
+    env,
+  );
+  expect(metadata.status).toBe(200);
+  expect(await metadata.json()).toEqual({
+    resource: `${ORIGIN}/p/a/mcp`,
+    authorization_servers: [FRONTEND],
+    bearer_methods_supported: ["header"],
+  });
+  const missing = await productionWorker.fetch(post("a"), env);
+  expect(missing.status).toBe(401);
+  expect(missing.headers.get("WWW-Authenticate")).toBe(
+    `Bearer resource_metadata="${ORIGIN}/.well-known/oauth-protected-resource/p/a/mcp"`,
+  );
+  const off = await productionWorker.fetch(
+    new Request(`${ORIGIN}/.well-known/oauth-protected-resource/p/a/mcp`),
+    { FORGE_CLOUD_PROJECT: "a" } as never,
+  );
+  expect(off.status).toBe(404);
 }, 30_000);

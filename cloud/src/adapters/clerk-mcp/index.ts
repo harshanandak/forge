@@ -15,10 +15,15 @@ export type ClerkAuthenticate = (
 ) => Promise<{
   readonly isAuthenticated: boolean;
   readonly reason?: string | null;
+  readonly message?: string | null;
 }>;
 
+export interface ClerkMcpClientOptions {
+  readonly jwtKey?: string;
+  readonly authenticate?: ClerkAuthenticate;
+}
+
 const UNAVAILABLE_REASONS = new Set([
-  "token-verification-failed",
   "jwk-local-missing",
   "jwk-remote-failed-to-load",
   "jwk-remote-invalid",
@@ -27,6 +32,8 @@ const UNAVAILABLE_REASONS = new Set([
   "secret-key-invalid",
   "unexpected-error",
 ]);
+const TRANSPORT_MESSAGE =
+  /JWK|ECONN|Unable to connect|fetch|timed? ?out|network/i;
 
 const unavailable: ClerkMcpVerification = { kind: "unavailable" };
 const invalidToken: ClerkMcpVerification = { kind: "invalid_token" };
@@ -41,17 +48,22 @@ function statusOf(error: unknown): number | undefined {
 export function createClerkMcpPort(
   publishableKey: string,
   secretKey: string,
-  authenticate?: ClerkAuthenticate,
+  options: ClerkMcpClientOptions = {},
 ): ClerkMcpPort {
   const client =
-    authenticate === undefined
-      ? createClerkClient({ publishableKey, secretKey })
+    options.authenticate === undefined
+      ? createClerkClient({
+          publishableKey,
+          secretKey,
+          telemetry: { disabled: true },
+          ...(options.jwtKey === undefined ? {} : { jwtKey: options.jwtKey }),
+        })
       : undefined;
   const run: ClerkAuthenticate =
-    authenticate ??
-    (async (request, options) => {
+    options.authenticate ??
+    (async (request, authOptions) => {
       if (client === undefined) throw new Error("Clerk client unavailable");
-      return client.authenticateRequest(request, options);
+      return client.authenticateRequest(request, authOptions);
     });
   return {
     async verify(request, resourceUrl) {
@@ -61,6 +73,10 @@ export function createClerkMcpPort(
           audience: resourceUrl,
         });
         if (state.isAuthenticated) return { kind: "verified" };
+        if (state.reason === "token-verification-failed")
+          return TRANSPORT_MESSAGE.test(state.message ?? "")
+            ? unavailable
+            : invalidToken;
         return UNAVAILABLE_REASONS.has(state.reason ?? "")
           ? unavailable
           : invalidToken;

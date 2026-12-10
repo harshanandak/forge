@@ -4,7 +4,7 @@
   // run scripts/preflight.mjs, and pass --config wrangler.local.jsonc to every wrangler command.
   "name": "<worker-name>",
   "account_id": "<account-id>",
-  "main": "src/adapters/workers-oauth/compose.ts",
+  "main": "entry.ts",
   "compatibility_date": "2026-10-01",
   "compatibility_flags": ["nodejs_compat"],
   "workers_dev": true,
