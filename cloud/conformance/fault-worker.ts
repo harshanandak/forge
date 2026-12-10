@@ -49,14 +49,9 @@ function envForObject(env: unknown, id: unknown): unknown {
   if (objectId === undefined) return { ...vars, FORGE_V3_PROJECTS: "" };
   const projects = vars.PROJECTS as
     { idFromName?(name: string): unknown } | undefined;
-  let selected: boolean;
-  try {
-    selected = parsed.names.some(
-      (name) => projects?.idFromName?.(name)?.toString() === objectId,
-    );
-  } catch {
-    selected = false;
-  }
+  const selected = parsed.names.some(
+    (name) => projects?.idFromName?.(name)?.toString() === objectId,
+  );
   return selected ? env : { ...vars, FORGE_V3_PROJECTS: "" };
 }
 
@@ -305,7 +300,7 @@ export class Project extends Shipped {
   readonly #wrapped: DurableState;
   readonly #outerEnv: unknown;
   readonly #browser: ConstructorParameters<typeof Shipped>[2];
-  #v3: Shipped | undefined;
+  readonly #v3 = new Map<string | undefined, Shipped>();
   readonly #pairs = new Map<string, Pair>();
   readonly #converging = new Map<string, { seen: number; gate: Gate }>();
 
@@ -493,13 +488,17 @@ export class Project extends Shipped {
                   : projects?.idFromName?.(name),
             },
           };
-    return (this.#v3 ??= new Shipped(sibling, env, this.#browser));
+    const cached = this.#v3.get(name);
+    if (cached !== undefined) return cached;
+    const created = new Shipped(sibling, env, this.#browser);
+    this.#v3.set(name, created);
+    return created;
   }
 
   async #seedV3Cost(request: Request): Promise<Response> {
     if (request.method !== "POST")
       return Response.json({ ok: false }, { status: 405 });
-    if (this.#v3 !== undefined)
+    if (this.#v3.size !== 0)
       return Response.json({ ok: false }, { status: 409 });
     const body = (await request.json()) as { size?: unknown };
     if (body.size !== 1000 && body.size !== 8000)

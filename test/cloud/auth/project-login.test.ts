@@ -9,6 +9,7 @@ import {
 } from "../../../cloud/src/auth/project-login.ts";
 import { Project } from "../../../cloud/src/project.ts";
 import { durableStore, type DurableStorage } from "../../../cloud/src/store.ts";
+import { admittedProjects } from "../../../cloud/src/v3-selector.ts";
 import { createWorker } from "../../../cloud/src/worker.ts";
 import type { IdentityClaims } from "../../../src/ports/identity.ts";
 import { testIdentityVerifier } from "../../contract/lib/identity-verifier.ts";
@@ -40,6 +41,7 @@ interface Body {
   device_code: string;
   user_code: string;
   credential: string;
+  project?: string;
   value?: unknown;
 }
 type Row = Record<string, unknown>;
@@ -392,6 +394,27 @@ test("starts are limited per address and per project in a 60 second window", asy
   const over = await f.begin("laptop-1", "198.51.100.99");
   expect([over.status, err(over)]).toEqual([429, "rate_limited"]);
 }, 30_000);
+
+test.each([
+  ["unset", undefined],
+  ["empty", ""],
+] as const)(
+  "a %s FORGE_V3_PROJECTS falls back to FORGE_CLOUD_PROJECT for loginstart",
+  async (_kind, selector) => {
+    const env = { ...vars };
+    if (selector !== undefined) env.FORGE_V3_PROJECTS = selector;
+    expect(admittedProjects(env)).toEqual(["p"]);
+    const f = fixture(env);
+    await f.provision();
+    const started = await f.begin();
+    expect([started.status, started.body.project, err(started)]).toEqual([
+      200,
+      "p",
+      undefined,
+    ]);
+  },
+  30_000,
+);
 
 test("another project name never reaches an object", async () => {
   const f = fixture();
