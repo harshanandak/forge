@@ -578,21 +578,25 @@ const seededFrame = (start: number, count: number) => {
 async function seedProject(f: Fixture, count: number) {
   expect((await f.send(probe, {})).status).toBe(200);
   const db = writableStore(f.storage);
-  const image = recovered(db, f.seal());
-  const frames = [];
-  for (let start = 1; start <= count; start += 250)
-    frames.push(seededFrame(start, Math.min(250, count - start + 1)));
-  expect(appendV3Frames(db, f.seal(), frames, () => image)).toEqual({
-    head: frames.length,
-  });
-  publishV3(image);
-  f.restart();
-  for (;;) {
-    const reply = await f.send(`${probe}/checkpoint`, {});
-    expect(reply.status).toBe(200);
-    if (!(reply.body as { value: { more: boolean } }).value.more) break;
+  for (let first = 1; first <= count; first += 1000) {
+    const image = recovered(db, f.seal());
+    const base = image.head;
+    const frames = [];
+    const last = Math.min(count, first + 999);
+    for (let start = first; start <= last; start += 250)
+      frames.push(seededFrame(start, Math.min(250, last - start + 1)));
+    expect(appendV3Frames(db, f.seal(), frames, () => image)).toEqual({
+      head: base + frames.length,
+    });
+    publishV3(image);
+    f.restart();
+    for (;;) {
+      const reply = await f.send(`${probe}/checkpoint`, {});
+      expect(reply.status).toBe(200);
+      if (!(reply.body as { value: { more: boolean } }).value.more) break;
+    }
+    f.restart();
   }
-  f.restart();
 }
 
 async function commandRows(f: Fixture, call: object) {
