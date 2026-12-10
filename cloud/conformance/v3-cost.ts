@@ -148,6 +148,9 @@ if (process.argv[2] === "report") {
   const seeded = await call("test-v3/seed", { size });
   assert.equal(seeded.response.status, 200);
   assert.equal(seeded.reply.ok, true);
+  console.log(
+    `V3_COST_SEED ${JSON.stringify({ size, ...(seeded.reply.value as object) })}`,
+  );
   const issued = await call("devices", {
     device,
     session: "v3-cost-session",

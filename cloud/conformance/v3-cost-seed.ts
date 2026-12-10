@@ -190,6 +190,9 @@ export interface V3CostSeedSummary {
   readonly buckets: number;
   readonly transcriptPages: number;
   readonly projectionPages: number;
+  readonly issues: number;
+  readonly comments: number;
+  readonly links: number;
 }
 
 export function writeV3CostSeed(
@@ -267,5 +270,8 @@ export function writeV3CostSeed(
     buckets,
     transcriptPages: transcript.bodies.length,
     projectionPages: projection.pages.length,
+    issues: size,
+    comments: Math.floor(size / EVERY),
+    links: Math.floor(size / EVERY),
   };
 }
