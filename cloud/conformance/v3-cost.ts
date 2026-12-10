@@ -586,6 +586,19 @@ if (process.argv[2] === "report") {
     target,
   )) as { state: string };
   assert.equal(resumed.state, "resumed");
+  const targetClaim = (await measure(
+    "claim.r2",
+    "command",
+    {
+      requestId: `cost-${++sequence}`,
+      op: "issue.claim",
+      input: { id: created[0], ttlSeconds: 600 },
+      context: { actor, session: { id: "v3-cost-session" } },
+    },
+    targetBearer,
+    target,
+  )) as { generation: number };
+  assert.ok(Number.isSafeInteger(targetClaim.generation));
   const changed = (await measure(
     "update.r2",
     "command",
@@ -593,7 +606,11 @@ if (process.argv[2] === "report") {
       requestId: `cost-${++sequence}`,
       op: "issue.update",
       input: { id: created[0], expectRevision: 2, title: "Changed title" },
-      context: { actor },
+      context: {
+        actor,
+        session: { id: "v3-cost-session" },
+        leaseGeneration: targetClaim.generation,
+      },
     },
     targetBearer,
     target,
@@ -606,7 +623,11 @@ if (process.argv[2] === "report") {
       requestId: `cost-${++sequence}`,
       op: "issue.update",
       input: { id: created[0], expectRevision: 3, title: "Measured update" },
-      context: { actor },
+      context: {
+        actor,
+        session: { id: "v3-cost-session" },
+        leaseGeneration: targetClaim.generation,
+      },
     },
     targetBearer,
     target,
