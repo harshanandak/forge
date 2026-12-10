@@ -52,6 +52,17 @@ const EXPIRE_ADMISSIONS = `DELETE FROM admission_days WHERE rowid IN (
 const EXPIRE_RANKS = `DELETE FROM daily_rank WHERE rowid IN (
   SELECT rowid FROM daily_rank WHERE day < date(?, '-90 days') ORDER BY day LIMIT 20000
 )`;
+const EXPIRE_USAGE = `DELETE FROM usage_daily WHERE rowid IN (
+  SELECT rowid FROM usage_daily WHERE day < date(?, '-30 days') ORDER BY day LIMIT 2000
+)`;
+
+const USAGE_ROLLUP = `SELECT day, op, COUNT(DISTINCT install_tag) AS installs,
+    SUM(count) AS total FROM usage_daily
+  WHERE day >= date(?1, '-30 days') AND day < ?1 AND count > 0
+  GROUP BY day, op
+  HAVING COUNT(DISTINCT install_tag) >= ?2
+  ORDER BY day, installs DESC, total DESC, op
+  LIMIT ?3`;
 
 export async function rankDaily(db: Database, now: number): Promise<void> {
   const today = utcDay(now);
@@ -74,9 +85,27 @@ export async function expireReports(db: Database, now: number): Promise<void> {
       db.prepare(EXPIRE_BATCHES).bind(today),
       db.prepare(EXPIRE_ADMISSIONS).bind(today),
       db.prepare(EXPIRE_RANKS).bind(today),
+      db.prepare(EXPIRE_USAGE).bind(today),
     ]);
     if (outcomes.every(({ meta }) => meta.changes === 0)) return;
   }
+}
+
+export interface UsageRollupRow {
+  day: string;
+  op: string;
+  installs: number;
+  total: number;
+}
+
+export async function usageRollup(
+  db: Database,
+  now: number,
+): Promise<UsageRollupRow[]> {
+  const [page] = await db.batch<UsageRollupRow>([
+    db.prepare(USAGE_ROLLUP).bind(utcDay(now), DISTINCT_MINIMUM, PAGE_SIZE),
+  ]);
+  return page?.results ?? [];
 }
 
 const CANDIDATES = `SELECT fingerprint, qualifying_day AS day, installs, occurrences, kind, line,

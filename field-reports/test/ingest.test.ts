@@ -10,9 +10,11 @@ import {
   decodeFieldReportBatch,
   FIELD_REPORT_SCHEMA,
   MAX_BATCH_BYTES,
+  MAX_USAGE_COUNT,
+  MAX_USAGE_KEYS,
 } from "../src/contract.ts";
 import { createWorker } from "../src/worker.ts";
-import { ingestMigration, LocalD1 } from "./d1.ts";
+import { ingestMigration, LocalD1, usageMigration } from "./d1.ts";
 import { DAY, id, IP, KEYRING, NOW, payload, request } from "./fixtures.ts";
 
 setDefaultTimeout(5_000);
@@ -51,7 +53,7 @@ function tableCounts() {
 }
 
 beforeEach(() => {
-  db = new LocalD1([ingestMigration]);
+  db = new LocalD1([ingestMigration, usageMigration]);
   rateKeys = [];
   limited = "never:";
   clock = NOW;
@@ -94,6 +96,118 @@ test("replays a reordered body at full quota without another charge and rejects 
   );
   expect(conflict.status).toBe(409);
   expect(tableCounts()).toEqual({ batches: 1, rows: 2, charges: 1001 });
+});
+
+test("stores one content-free usage row per op under the install tag and replays without double counting", async () => {
+  const first = await send(
+    request(
+      JSON.stringify(payload(1, [1], DAY, 1, { "issue.show": 3, other: 2 })),
+    ),
+  );
+  expect(first.status).toBe(200);
+  const usage = () =>
+    db.sqlite.query("SELECT op, count FROM usage_daily ORDER BY op").all();
+  expect(usage()).toEqual([
+    { op: "issue.show", count: 3 },
+    { op: "other", count: 2 },
+  ]);
+  const stored = db.sqlite
+    .query("SELECT DISTINCT install_tag AS tag FROM usage_daily")
+    .get() as { tag: string };
+  expect(stored.tag).toMatch(/^[0-9a-f]{64}$/);
+  expect(JSON.stringify(db.bindings)).not.toContain(id(1));
+  const replay = await send(
+    request(
+      JSON.stringify(payload(1, [1], DAY, 1, { other: 2, "issue.show": 3 })),
+    ),
+  );
+  expect(replay.status).toBe(200);
+  expect(await replay.json()).toEqual(await first.json());
+  expect(usage()).toEqual([
+    { op: "issue.show", count: 3 },
+    { op: "other", count: 2 },
+  ]);
+});
+
+test("usage_single_segment_op_is_rejected_not_503", async () => {
+  const invalid = await send(
+    request(JSON.stringify(payload(1, [1], DAY, 1, { aa: 1 }))),
+  );
+  expect(invalid.status).toBe(400);
+  expect(await invalid.json()).toEqual({ error: "invalid_batch" });
+  expect(db.bindings).toEqual([]);
+  const valid = await send(
+    request(JSON.stringify(payload(2, [1], DAY, 1, { "aa.bb": 1 }))),
+  );
+  expect(valid.status).toBe(200);
+  expect(db.sqlite.query("SELECT op, count FROM usage_daily").all()).toEqual([
+    { op: "aa.bb", count: 1 },
+  ]);
+});
+
+test("usage_replay_writes_no_rows", async () => {
+  const body = JSON.stringify(
+    payload(1, [1], DAY, 1, { "aa.bb": 3, other: 2 }),
+  );
+  expect((await send(request(body))).status).toBe(200);
+  const writes = () =>
+    (
+      db.sqlite.query("SELECT total_changes() AS writes").get() as {
+        writes: number;
+      }
+    ).writes;
+  const before = writes();
+  const rows = db.sqlite.query("SELECT op, count FROM usage_daily").all();
+  const replay = await send(request(body));
+  expect(replay.status).toBe(200);
+  expect(db.sqlite.query("SELECT op, count FROM usage_daily").all()).toEqual(
+    rows,
+  );
+  expect(writes()).toBe(before);
+});
+
+test("usage_free_text_key_is_rejected", async () => {
+  const result = await send(
+    request(JSON.stringify(payload(1, [1], DAY, 1, { free_text_key: 1 }))),
+  );
+  expect(result.status).toBe(400);
+  expect(await result.json()).toEqual({ error: "invalid_batch" });
+  expect(db.bindings).toEqual([]);
+});
+
+test("a changed usage payload conflicts and leaves accepted usage counts unchanged", async () => {
+  expect(
+    (
+      await send(
+        request(JSON.stringify(payload(1, [1], DAY, 1, { "issue.show": 3 }))),
+      )
+    ).status,
+  ).toBe(200);
+  const conflict = await send(
+    request(JSON.stringify(payload(1, [1], DAY, 1, { "issue.show": 4 }))),
+  );
+  expect(conflict.status).toBe(409);
+  expect(db.sqlite.query("SELECT op, count FROM usage_daily").all()).toEqual([
+    { op: "issue.show", count: 3 },
+  ]);
+});
+
+test("accepts usage at the key-count and count bounds", async () => {
+  const opCounts = Object.fromEntries(
+    Array.from({ length: MAX_USAGE_KEYS }, (_, i) => [
+      "aa.op" + i,
+      i === 0 ? MAX_USAGE_COUNT : 0,
+    ]),
+  );
+  const result = await send(
+    request(JSON.stringify(payload(1, [1], DAY, 1, opCounts))),
+  );
+  expect(result.status).toBe(200);
+  expect(
+    db.sqlite
+      .query("SELECT COUNT(*) AS rows, MAX(count) AS max FROM usage_daily")
+      .get(),
+  ).toEqual({ rows: MAX_USAGE_KEYS, max: MAX_USAGE_COUNT });
 });
 
 test("concurrent duplicate and conflicting requests keep one immutable receipt and quota charge", async () => {
@@ -286,6 +400,74 @@ test.each([
   [
     "forged public line",
     { ...wire, reports: [{ ...row, line: "界".repeat(300) }] },
+  ],
+  [
+    "usage day differs from batch day",
+    { ...wire, usage: { day: "2026-11-29", opCounts: { other: 1 } } },
+  ],
+  [
+    "usage with an unknown property",
+    {
+      ...wire,
+      usage: { day: DAY, opCounts: { other: 1 }, secret: "synthetic input" },
+    },
+  ],
+  ["usage without opCounts", { ...wire, usage: { day: DAY } }],
+  ["usage without day", { ...wire, usage: { opCounts: { other: 1 } } }],
+  ["usage that is not an object", { ...wire, usage: [1, 2] }],
+  ["empty usage opCounts", { ...wire, usage: { day: DAY, opCounts: {} } }],
+  [
+    "usage op with uppercase and spaces",
+    { ...wire, usage: { day: DAY, opCounts: { "Issue Show": 1 } } },
+  ],
+  [
+    "usage op with a slash",
+    { ...wire, usage: { day: DAY, opCounts: { "a/b": 1 } } },
+  ],
+  [
+    "usage op starting with punctuation",
+    { ...wire, usage: { day: DAY, opCounts: { ".issue": 1 } } },
+  ],
+  [
+    "usage op over 43 characters",
+    {
+      ...wire,
+      usage: {
+        day: DAY,
+        opCounts: { [`${"a".repeat(21)}.${"b".repeat(22)}`]: 1 },
+      },
+    },
+  ],
+  [
+    "usage keys over the bound",
+    {
+      ...wire,
+      usage: {
+        day: DAY,
+        opCounts: Object.fromEntries(
+          Array.from({ length: MAX_USAGE_KEYS + 1 }, (_, i) => [
+            "aa.op" + i,
+            1,
+          ]),
+        ),
+      },
+    },
+  ],
+  [
+    "negative usage count",
+    { ...wire, usage: { day: DAY, opCounts: { other: -1 } } },
+  ],
+  [
+    "non-integer usage count",
+    { ...wire, usage: { day: DAY, opCounts: { other: 1.5 } } },
+  ],
+  [
+    "usage count over the bound",
+    { ...wire, usage: { day: DAY, opCounts: { other: MAX_USAGE_COUNT + 1 } } },
+  ],
+  [
+    "string usage count",
+    { ...wire, usage: { day: DAY, opCounts: { other: "3" } } },
   ],
 ])("rejects %s before D1", async (_name, input) => {
   const result = await send(request(JSON.stringify(input)));

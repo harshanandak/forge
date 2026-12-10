@@ -12,3 +12,7 @@ rule needs a separate design for grouping reports across devices.
 Canonical JSON uses the envelope and row field order in the schema and sorts rows by ascending fingerprint. Encode compactly as UTF-8. The digest is the lowercase hexadecimal SHA-256 of those bytes. The decoder canonicalizes accepted JSON before computing the digest, so input whitespace and key order have no effect.
 
 The byte limits are 48 KiB for the incoming body and canonical batch, 768 bytes per canonical row, and 300 code points and 1,200 UTF-8 bytes per line. A future transport must enforce the request limit before buffering a stream.
+
+## Daily op usage counts
+
+The batch may carry one optional `usage` object, `{day, opCounts}`, whose day equals the batch day. Op keys are operation names in `<noun>.<verb>` form within 43 characters, or exactly `other` for non-built-in operations; at most 64 keys are accepted and each count is an integer from 0 to 100000. Counts are canonicalized by sorting op keys as strings. Since valid keys are `other` or contain a dot, none use JavaScript's integer-index ordering, so serialization keeps the ascending string order and input key order does not change the digest. The Worker stores one `usage_daily` row per install tag, day and op, and replaying a batch leaves those rows unchanged.

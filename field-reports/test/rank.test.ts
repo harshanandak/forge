@@ -5,11 +5,13 @@ import {
   setDefaultTimeout,
   test,
 } from "bun:test";
+import { usageRollup } from "../src/rank.ts";
 import { createWorker } from "../src/worker.ts";
-import { ingestMigration, LocalD1 } from "./d1.ts";
+import { ingestMigration, LocalD1, usageMigration } from "./d1.ts";
 import {
   DAY,
   fingerprint,
+  id,
   KEYRING,
   NOW,
   payload,
@@ -60,9 +62,15 @@ function admin(
   );
 }
 
-async function send(install: number, fps: number[], day = DAY, count = 1) {
+async function send(
+  install: number,
+  fps: number[],
+  day = DAY,
+  count = 1,
+  opCounts?: Record<string, number>,
+) {
   const receipt = await worker.fetch(
-    request(JSON.stringify(payload(install, fps, day, count))),
+    request(JSON.stringify(payload(install, fps, day, count, opCounts))),
     env(),
   );
   expect(receipt.status).toBe(200);
@@ -100,7 +108,7 @@ function ready() {
 }
 
 beforeEach(() => {
-  db = new LocalD1([ingestMigration, migration]);
+  db = new LocalD1([ingestMigration, migration, usageMigration]);
   now = NOW;
 });
 afterEach(() => db.sqlite.close());
@@ -446,4 +454,83 @@ test("limits each candidate page to 100 and resumes after the last returned fing
   expect(second.candidates).toHaveLength(1);
   expect(second.candidates[0]?.fingerprint).toBe(fingerprint(101));
   expect(second.next).toBeNull();
+});
+
+test("rolls usage up per day and op ranked by distinct installs then summed count without install ids", async () => {
+  await send(1, [1], DAY, 1, {
+    "issue.show": 5,
+    "memory.search": 1,
+    other: 1000,
+  });
+  await send(2, [1], DAY, 1, {
+    "issue.show": 7,
+    "memory.search": 2,
+    other: 1,
+  });
+  await send(3, [1], DAY, 1, {
+    "issue.show": 1,
+    "memory.search": 3,
+    other: 1,
+  });
+  await send(4, [1], DAY, 1, { "issue.show": 2, "memory.search": 4 });
+  await send(1, [1], "2026-11-29", 1, { other: 9 });
+  await send(2, [1], "2026-11-29", 1, { other: 8 });
+  await send(3, [1], "2026-11-29", 1, { other: 7 });
+  const rollup = await usageRollup(db, NOW);
+  expect(rollup).toEqual([
+    { day: "2026-11-29", op: "other", installs: 3, total: 24 },
+    { day: DAY, op: "issue.show", installs: 4, total: 15 },
+    { day: DAY, op: "memory.search", installs: 4, total: 10 },
+    { day: DAY, op: "other", installs: 3, total: 1002 },
+  ]);
+  expect(JSON.stringify(rollup)).not.toContain(id(1));
+  expect(JSON.stringify(rollup)).not.toContain("install_tag");
+});
+
+test("usage_rollup_hides_installs_below_floor_and_zero_counts", async () => {
+  await send(1, [1], DAY, 1, {
+    "catalog.describe": 2,
+    "issue.show": 5,
+    "memory.search": 0,
+    other: 3,
+  });
+  await send(2, [1], DAY, 1, {
+    "catalog.describe": 3,
+    "issue.show": 7,
+    "memory.search": 0,
+  });
+  await send(3, [1], DAY, 1, {
+    "catalog.describe": 4,
+    "issue.show": 0,
+    other: 4,
+  });
+  expect(await usageRollup(db, NOW)).toEqual([
+    { day: DAY, op: "catalog.describe", installs: 3, total: 9 },
+  ]);
+});
+
+test("expires usage rows older than the 30-day report cutoff and keeps the boundary day", async () => {
+  db.sqlite.run(`INSERT INTO usage_daily (day, install_tag, op, count) VALUES
+    ('2026-10-31', printf('%064x', 1), 'other', 1),
+    ('2026-11-01', printf('%064x', 1), 'other', 1)`);
+  await job();
+  expect(db.sqlite.query("SELECT day FROM usage_daily").all()).toEqual([
+    { day: "2026-11-01" },
+  ]);
+});
+
+test("drains expired usage rows in retention chunks across scheduled cycles", async () => {
+  db.sqlite.run(`WITH RECURSIVE ids(n) AS (
+    VALUES (1) UNION ALL SELECT n + 1 FROM ids WHERE n < 8001
+  )
+  INSERT INTO usage_daily (day, install_tag, op, count)
+  SELECT '2026-10-31', printf('%064x', n), 'other', 1 FROM ids`);
+  await job();
+  expect(
+    db.sqlite.query("SELECT COUNT(*) AS rows FROM usage_daily").get(),
+  ).toEqual({ rows: 1 });
+  await worker.scheduled({ scheduledTime: now, cron: "15 * * * *" }, env());
+  expect(
+    db.sqlite.query("SELECT COUNT(*) AS rows FROM usage_daily").get(),
+  ).toEqual({ rows: 0 });
 });

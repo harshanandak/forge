@@ -50,6 +50,12 @@ const INSERT_REPORTS = `INSERT INTO report_days
   WHERE EXISTS (SELECT 1 FROM ingest_batches WHERE day = ?1 AND install_tag = ?2)
     AND NOT EXISTS (SELECT 1 FROM report_days WHERE day = ?1 AND install_tag = ?2)`;
 
+const INSERT_USAGE = `INSERT INTO usage_daily (day, install_tag, op, count)
+  SELECT ?1, ?2, value ->> 'op', value ->> 'count' FROM json_each(?4)
+  WHERE EXISTS (SELECT 1 FROM ingest_batches
+    WHERE day = ?1 AND install_tag = ?2 AND digest = ?3)
+  ON CONFLICT (day, install_tag, op) DO NOTHING`;
+
 const RECEIPT =
   "SELECT digest FROM ingest_batches WHERE day = ? AND install_tag = ?";
 const encoder = new TextEncoder();
@@ -157,7 +163,7 @@ export async function ingest(
   const ip = request.headers.get("cf-connecting-ip");
   if (!ip) return error(503, "unavailable");
   const {
-    batch: { day, installId, reports },
+    batch: { day, installId, reports, usage },
     digest,
   } = decoded;
   try {
@@ -176,7 +182,7 @@ export async function ingest(
       return error(429, "quota_exceeded");
 
     const db = env.DB;
-    const [, , , receipt] = await db.batch<{ digest: string }>([
+    const statements: Statement[] = [
       db
         .prepare(INSERT_BATCH)
         .bind(day, install, digest, reports.length, today, rateIp),
@@ -184,8 +190,20 @@ export async function ingest(
         .prepare(CHARGE_QUOTA)
         .bind(day, install, today, rateIp, reports.length),
       db.prepare(INSERT_REPORTS).bind(day, install, JSON.stringify(reports)),
-      db.prepare(RECEIPT).bind(day, install),
-    ]);
+    ];
+    if (usage) {
+      const entries = Object.entries(usage.opCounts).map(([op, count]) => ({
+        op,
+        count,
+      }));
+      statements.push(
+        db
+          .prepare(INSERT_USAGE)
+          .bind(day, install, digest, JSON.stringify(entries)),
+      );
+    }
+    statements.push(db.prepare(RECEIPT).bind(day, install));
+    const receipt = (await db.batch<{ digest: string }>(statements)).at(-1);
     const stored = receipt?.results[0]?.digest;
     if (!stored) return error(429, "quota_exceeded");
     if (stored !== digest) return error(409, "batch_conflict");
