@@ -267,7 +267,11 @@ type Slot = (
 type Usage = { transcript: number; snapshot: number; directory: number };
 type BucketUsage = { snapshot: number; directory: number };
 type Measure = Usage & { rows: number; raw: number; leases: number };
-type LeaseBudget = { lease: LeaseRecord; cost: Measure };
+type LeaseBudget = {
+  lease: LeaseRecord;
+  cost: Measure;
+  buckets: readonly BucketUsage[];
+};
 type SlotWrite = [collection: Collection, key: string, slot: Slot | undefined];
 
 interface Values {
@@ -2016,6 +2020,11 @@ export function releaseBudget(lease: LeaseRecord): Measure {
   return releaseCost(lease).cost;
 }
 
+function leaseBudget(lease: LeaseRecord, bucketCount: number): LeaseBudget {
+  const { cost, buckets } = releaseCost(lease, bucketCount);
+  return { lease, cost, buckets };
+}
+
 function reserveOf(
   budgets: Iterable<LeaseBudget>,
   time: number,
@@ -2043,9 +2052,8 @@ function leaseBucketReserves(
     snapshot: 0,
     directory: 0,
   }));
-  for (const { lease } of budgets) {
+  for (const { lease, buckets } of budgets) {
     if (Date.parse(lease.expiresAt) <= time) continue;
-    const { buckets } = releaseCost(lease, bucketCount);
     for (const [ordinal, cost] of buckets.entries()) {
       reserves[ordinal]!.snapshot += cost.snapshot;
       reserves[ordinal]!.directory += cost.directory;
@@ -2123,7 +2131,7 @@ function admitFrames(
       countWork(image, "leases.admission");
       const lease = readV3Value(db, image, "lease", subject);
       if (lease && lease.releasedAt === undefined)
-        initial.set(subject, { lease, cost: releaseBudget(lease) });
+        initial.set(subject, leaseBudget(lease, afterBuckets.length));
     }
   });
   const budgets = new Map(initial);
@@ -2147,7 +2155,7 @@ function admitFrames(
     if (lease) {
       after.leases += Number(readSlot("lease", lease.subject) === undefined);
       if (lease.releasedAt === undefined)
-        budgets.set(lease.subject, { lease, cost: releaseBudget(lease) });
+        budgets.set(lease.subject, leaseBudget(lease, afterBuckets.length));
       else {
         budgets.delete(lease.subject);
         const original = initial.get(lease.subject);
