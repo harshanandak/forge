@@ -22,6 +22,10 @@ function nativeSocket() {
     binaryType: "blob",
     readyState: 0,
     closeCalls: 0,
+    sent: [] as string[],
+    send(data: string) {
+      socket.sent.push(data);
+    },
     close() {
       socket.closeCalls += 1;
       socket.readyState = 3;
@@ -198,7 +202,7 @@ test("the refusal probe destroys a response after reading its status", async () 
   expect(probe.response.destroyCalls).toBe(1);
 });
 
-test("the runtime socket receives the bearer in authorization while the control surface exposes no write", () => {
+test("the runtime socket receives the bearer in authorization and forwards text frames from the control", () => {
   const native = nativeSocket();
   let seenUrl = "";
   let seenBearer = "";
@@ -219,7 +223,8 @@ test("the runtime socket receives the bearer in authorization while the control 
   expect(seenUrl).toBe(URL);
   expect(seenUrl).not.toContain(TOKEN);
   expect(seenBearer).toBe(TOKEN);
-  expect("send" in control).toBe(false);
+  control.send('{"type":"hello","epoch":"","head":0}');
+  expect(native.sent).toEqual(['{"type":"hello","epoch":"","head":0}']);
   native.fire("open");
   native.fire("message", { data: "frame" });
   expect(recorder.opens()).toBe(1);

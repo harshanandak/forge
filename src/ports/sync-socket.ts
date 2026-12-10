@@ -17,6 +17,7 @@ export interface SyncSocketEvents {
 
 export interface SyncSocket {
   readonly readyState: number;
+  send(data: string): void;
   close(): void;
 }
 

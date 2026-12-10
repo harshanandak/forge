@@ -20,12 +20,19 @@ export type SyncSocketStop =
   | { readonly kind: "client-bug"; readonly cause: SyncSocketClientBugCause }
   | { readonly kind: "replaced" };
 
+export interface SyncSocketHello {
+  readonly epoch: string;
+  readonly head: number;
+}
+
 export interface SyncSocketSubscription {
   readonly origin: string;
   readonly project: string;
   readonly credential: () => string | undefined | Promise<string | undefined>;
   readonly selected: () => boolean | Promise<boolean>;
+  readonly hello?: () => SyncSocketHello | undefined;
   readonly onChanged: (change: SyncSocketChange) => void;
+  readonly onResync?: () => void;
   readonly reselect: () => void | Promise<void>;
   readonly onStop: (stop: SyncSocketStop) => void;
 }
@@ -79,6 +86,7 @@ interface Entry {
   restoring: boolean;
   failures: number;
   terminal: SyncSocketStop | undefined;
+  position: SyncSocketHello | undefined;
 }
 interface Backoff {
   readonly initialMs: number;
@@ -134,7 +142,15 @@ function frameText(data: unknown): string | undefined {
     : undefined;
 }
 
-function changedFrame(data: unknown): SyncSocketChange | undefined {
+type SyncInbound =
+  | { readonly kind: "changed"; readonly change: SyncSocketChange }
+  | {
+      readonly kind: "ok" | "resync";
+      readonly epoch: string;
+      readonly head: number;
+    };
+
+function syncInboundFrame(data: unknown): SyncInbound | undefined {
   const text = frameText(data);
   if (text === undefined) return undefined;
   const parsed = parseUntrustedJson(text, {
@@ -146,21 +162,45 @@ function changedFrame(data: unknown): SyncSocketChange | undefined {
   if (!parsed.ok) return undefined;
   const frame = object(parsed.value);
   if (
-    frame?.type !== "changed" ||
-    typeof frame.epoch !== "string" ||
-    frame.epoch === "" ||
-    typeof frame.head !== "number" ||
-    !Number.isSafeInteger(frame.head) ||
-    frame.head < 0 ||
-    !Array.isArray(frame.issues)
+    frame?.type !== "changed" &&
+    frame?.type !== "ok" &&
+    frame?.type !== "resync"
   )
     return undefined;
+  if (
+    typeof frame.epoch !== "string" ||
+    frame.epoch === "" ||
+    frame.epoch.length > 256 ||
+    typeof frame.head !== "number" ||
+    !Number.isSafeInteger(frame.head) ||
+    frame.head < 0
+  )
+    return undefined;
+  if (frame.type !== "changed")
+    return { kind: frame.type, epoch: frame.epoch, head: frame.head };
+  if (!Array.isArray(frame.issues)) return undefined;
   const issues: string[] = [];
   for (const issue of frame.issues) {
     if (typeof issue !== "string" || issue === "") return undefined;
     issues.push(issue);
   }
-  return { epoch: frame.epoch, head: frame.head, issues };
+  return {
+    kind: "changed",
+    change: { epoch: frame.epoch, head: frame.head, issues },
+  };
+}
+
+function validHello(value: SyncSocketHello | undefined): SyncSocketHello {
+  if (
+    value !== undefined &&
+    typeof value.epoch === "string" &&
+    value.epoch.length <= 256 &&
+    typeof value.head === "number" &&
+    Number.isSafeInteger(value.head) &&
+    value.head >= 0
+  )
+    return value;
+  return { epoch: "", head: 0 };
 }
 
 function closeOutcome(
@@ -314,20 +354,69 @@ export function createSyncSocketHub(
     attempt.closed = true;
     finishAttempt(entry, attempt);
     const outcome = closeOutcome(close);
+    if (outcome === "restored") entry.position = undefined;
     if (outcome === "restored" || outcome === "reconnect") {
       if (stableClose(attempt)) entry.failures = 0;
       if (outcome === "restored") restore(entry);
       else schedule(entry);
     } else stop(entry, outcome);
   };
+  const sendHello = (entry: Entry, attempt: Attempt) => {
+    if (attempt.socket === undefined) return;
+    let hello: SyncSocketHello | undefined;
+    for (const subscriber of entry.subscribers) {
+      if (subscriber.disposed || subscriber.input.hello === undefined) continue;
+      try {
+        hello = subscriber.input.hello();
+      } catch {
+        hello = undefined;
+      }
+      break;
+    }
+    const position = validHello(hello ?? entry.position);
+    try {
+      attempt.socket?.send(
+        JSON.stringify({
+          type: "hello",
+          epoch: position.epoch,
+          head: position.head,
+        }),
+      );
+    } catch {
+      return;
+    }
+  };
+  const stalePosition = (entry: Entry, epoch: string, head: number): boolean =>
+    entry.position !== undefined &&
+    entry.position.epoch === epoch &&
+    head <= entry.position.head;
   const emitFrame = (entry: Entry, attempt: Attempt, data: unknown) => {
     if (!current(entry, attempt) || attempt.closed || !attempt.open) return;
-    const change = changedFrame(data);
-    if (change === undefined) return;
+    const inbound = syncInboundFrame(data);
+    if (inbound === undefined) return;
+    if (inbound.kind === "changed") {
+      const { change } = inbound;
+      if (entry.position !== undefined && change.epoch !== entry.position.epoch)
+        return;
+      if (stalePosition(entry, change.epoch, change.head)) return;
+      entry.position = { epoch: change.epoch, head: change.head };
+      for (const subscriber of [...entry.subscribers]) {
+        if (subscriber.disposed) continue;
+        try {
+          subscriber.input.onChanged(change);
+        } catch {
+          continue;
+        }
+      }
+      return;
+    }
+    if (stalePosition(entry, inbound.epoch, inbound.head)) return;
+    entry.position = { epoch: inbound.epoch, head: inbound.head };
+    if (inbound.kind !== "resync") return;
     for (const subscriber of [...entry.subscribers]) {
       if (subscriber.disposed) continue;
       try {
-        subscriber.input.onChanged(change);
+        subscriber.input.onResync?.();
       } catch {
         continue;
       }
@@ -422,6 +511,7 @@ export function createSyncSocketHub(
             } catch {
               attempt.openedAt = undefined;
             }
+            sendHello(entry, attempt);
           },
           frame: (data) => emitFrame(entry, attempt, data),
           close: (close) => closeAttempt(entry, attempt, close),
@@ -438,6 +528,7 @@ export function createSyncSocketHub(
         return;
       }
       attempt.socket = socket;
+      if (attempt.open) sendHello(entry, attempt);
     } catch {
       if (!current(entry, attempt)) return;
       finishAttempt(entry, attempt);
@@ -469,6 +560,7 @@ export function createSyncSocketHub(
           restoring: false,
           failures: 0,
           terminal: undefined,
+          position: undefined,
         };
         entries.set(key, entry);
       }

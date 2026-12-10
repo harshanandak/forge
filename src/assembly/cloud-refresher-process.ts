@@ -25,6 +25,7 @@ import {
   CLOUD_REPLY_REFRESH_HOT_LIMIT,
   CLOUD_REPLY_REFRESH_HOT_WINDOW_MS,
   cloudReplyChangedTargets,
+  cloudReplyResyncTargets,
   createCloudReplyRefresher,
   validCloudReplyResult,
 } from "./cloud-refresher.ts";
@@ -198,6 +199,16 @@ export async function runCloudReplyRefresherProcess(
             CLOUD_REPLY_CACHED_READS,
           ),
           change.issues,
+        );
+        void refresher.refreshNow(targets).catch(swallow);
+      },
+      onResync: () => {
+        const targets = cloudReplyResyncTargets(
+          cache.hot(
+            now() - CLOUD_REPLY_REFRESH_HOT_WINDOW_MS,
+            CLOUD_REPLY_REFRESH_HOT_LIMIT,
+            CLOUD_REPLY_CACHED_READS,
+          ),
         );
         void refresher.refreshNow(targets).catch(swallow);
       },
