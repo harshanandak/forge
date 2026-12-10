@@ -20,4 +20,8 @@ The job deletes data whose UTC day is older than the 30-day batch and global cou
 
 Set the Worker secret `ADMIN_TOKEN` and the promotion runner's matching credential through the lead's secret store. Both admin routes require `Authorization: Bearer <credential>`. `GET /v1/admin/candidates` returns up to 100 ready entries in fingerprint order and a `next` cursor. Pass it as `?after=<encoded fingerprint>` until `next` is null. `POST /v1/admin/ack` takes only `{"fingerprint":"fp1:…"}`. Send it after verifying the local issue. An accepted or repeated acknowledgement returns 204.
 
+## Usage counts
+
+Apply migration `0003.sql` with the others before serving traffic that sends usage. `usage_daily` rows expire at the same 30-day cutoff as reports in the same chunked retention job. `usageRollup(db, now)` in `src/rank.ts` returns per-day, per-op distinct-install counts and summed counts for the retained closed days, ranked by distinct installs then summed count; it never returns install tags or identifiers.
+
 When restoring a prior Worker, disable both Cron Triggers along with ingress. Keep the pre-migration export for the lead's recovery.

@@ -13,8 +13,10 @@ const rowKeys = Object.keys(rowSchema.properties);
 const encoder = new TextEncoder();
 export const MAX_COUNT: number = rowSchema.properties.count.maximum;
 export const MAX_ROWS: number = schema.properties.reports.maxItems;
-export const MAX_USAGE_COUNT: number = 100_000;
-export const MAX_USAGE_KEYS: number = 64;
+export const MAX_USAGE_COUNT: number =
+  schema.properties.usage.properties.opCounts.additionalProperties.maximum;
+export const MAX_USAGE_KEYS: number =
+  schema.properties.usage.properties.opCounts.maxProperties;
 export const LOCAL_ROW_FIELDS: readonly string[] = rowKeys.filter(
   (key) => key !== "line",
 );
@@ -101,6 +103,19 @@ function canonicalRow(row: FieldReportRow, midnight: string): FieldReportRow {
   return canonical as unknown as FieldReportRow;
 }
 
+function canonicalUsage(
+  usage: FieldReportUsage,
+  day: string,
+): FieldReportUsage {
+  if (usage.day !== day) invalidReport();
+  const opCounts = Object.fromEntries(
+    Object.keys(usage.opCounts)
+      .sort()
+      .map((op) => [op, usage.opCounts[op] as number]),
+  );
+  return { day, opCounts };
+}
+
 export async function decodeFieldReportBatch(
   input: Uint8Array,
   now: number,
@@ -114,7 +129,8 @@ export async function decodeFieldReportBatch(
     invalidReport();
   }
   if (registry.validate("#", value, "redacted").length) invalidReport();
-  const { schemaVersion, installId, day, reports } = value as FieldReportBatch;
+  const { schemaVersion, installId, day, reports, usage } =
+    value as FieldReportBatch;
   const midnight = day + "T00:00:00.000Z";
   const at = Date.parse(midnight);
   if (
@@ -126,7 +142,15 @@ export async function decodeFieldReportBatch(
   if (new Set(rows.map((row) => row.fingerprint)).size !== rows.length)
     invalidReport();
   rows.sort((a, b) => (a.fingerprint < b.fingerprint ? -1 : 1));
-  const batch = { schemaVersion, installId, day, reports: rows };
+  const canonical =
+    usage === undefined ? undefined : canonicalUsage(usage, day);
+  const batch: FieldReportBatch = {
+    schemaVersion,
+    installId,
+    day,
+    reports: rows,
+    ...(canonical ? { usage: canonical } : {}),
+  };
   const body = JSON.stringify(batch);
   const bytes = encoder.encode(body);
   if (bytes.byteLength > MAX_BATCH_BYTES) invalidReport();
