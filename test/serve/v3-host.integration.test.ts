@@ -1,14 +1,25 @@
 import { DatabaseSync } from "node:sqlite";
 import { expect, test } from "bun:test";
-import { ForgeFailure } from "../../dist/src/contract/failure.js";
 import type { SqlDatabase, SqlValue } from "../../src/ports/store.ts";
-import { ProjectStore } from "../../dist/src/serve/project-store.js";
-import { Registry } from "../../dist/src/serve/registry.js";
-import { createServeServer } from "../../dist/src/serve/server.js";
 import type { DeviceTokenIssuer } from "../../src/serve/tokens.ts";
-import { createServeV3Host } from "../../dist/src/assembly/serve/commands.js";
 import { head, merge } from "../cloud/merge-evidence.fixture.ts";
 import { makeDatabase, makeOpener, type TestDatabase } from "./support.ts";
+
+const { ForgeFailure } = (await import(
+  new URL("../../dist/src/contract/failure.js", import.meta.url).href
+)) as typeof import("../../src/contract/failure.ts");
+const { ProjectStore } = (await import(
+  new URL("../../dist/src/serve/project-store.js", import.meta.url).href
+)) as typeof import("../../src/serve/project-store.ts");
+const { Registry } = (await import(
+  new URL("../../dist/src/serve/registry.js", import.meta.url).href
+)) as typeof import("../../src/serve/registry.ts");
+const { createServeServer } = (await import(
+  new URL("../../dist/src/serve/server.js", import.meta.url).href
+)) as typeof import("../../src/serve/server.ts");
+const { createServeV3Host } = (await import(
+  new URL("../../dist/src/assembly/serve/commands.js", import.meta.url).href
+)) as typeof import("../../src/assembly/serve/commands.ts");
 
 interface Harness {
   readonly url: string;
@@ -929,8 +940,7 @@ test("bridge issuance and authorization convert bigint reads and reject unsafe i
     get: (sql, params = []) => {
       const statement = prepare(sql);
       try {
-        return (statement.get(...params) ?? undefined) as
-          Record<string, SqlValue> | undefined;
+        return statement.get(...params) ?? undefined;
       } finally {
         (statement as unknown as { finalize?: () => void }).finalize?.();
       }
