@@ -2037,8 +2037,32 @@ test(
       ),
     ).toEqual([lease.subject]);
     store.publishV3(image);
+    expect(image.bucketUsage[outcomeBucket]!.snapshot).toBeGreaterThan(
+      ordinaryLimit,
+    );
+    let ordinaryKey = "";
+    for (let index = 10000; ; index++) {
+      const candidate = `r${index}`;
+      if (
+        store.bucketOf("record", candidate, store.DIRECTORY_PAGES) !==
+        outcomeBucket
+      ) {
+        ordinaryKey = candidate;
+        break;
+      }
+    }
+    write(f, image, [record("", ordinaryKey, 1)]);
     image = await drain(f);
     expect(store.bucketCountOf(image.root)).toBe(store.DIRECTORY_PAGES);
+    expect(image.bucketUsage[outcomeBucket]!.snapshot).toBeGreaterThan(
+      ordinaryLimit,
+    );
+    const target = capacityFixture({ FORGE_CLOUD_V3_TRANSCRIPT_PAGES: "16" });
+    using _target = target.db;
+    const restored = await restore(target, portableOf(f));
+    expect(restored.bucketUsage[outcomeBucket]!.snapshot).toBe(
+      image.bucketUsage[outcomeBucket]!.snapshot,
+    );
   },
   timeout,
 );
@@ -3562,14 +3586,7 @@ for (const kind of pageKinds) {
         const effects = target.observeEffects();
         const last = await upload(finalPage);
         if (delta > 0) {
-          expect(last).toEqual(
-            kind === "snapshot"
-              ? wireError(413, {
-                  ...activationError,
-                  code: "RESTORE_TOO_LARGE",
-                })
-              : wireError(503, activationError),
-          );
+          expect(last).toEqual(wireError(503, activationError));
           expect(exited(last.body)).toBe(1);
           expect(tableNames(target)).not.toContain("cloud_v3_restore");
           expect(effects()).toMatchObject({

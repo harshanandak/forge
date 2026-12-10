@@ -1479,11 +1479,6 @@ export function activateV3(
       if (counted) observedWork.set(imported, counted);
     }
     if (
-      imported.bucketUsage.some(
-        (bucket) =>
-          bucket.snapshot > PAGE_BYTES - RELEASE_BUCKET_HEADROOM ||
-          bucket.directory > PAGE_BYTES - RELEASE_BUCKET_HEADROOM,
-      ) ||
       bucketUsage.some(
         (bucket) =>
           bucket.snapshot > PAGE_BYTES || bucket.directory > PAGE_BYTES,
@@ -2043,12 +2038,22 @@ function reserveOf(
 }
 
 function admitBuckets(
+  before: readonly BucketUsage[],
   after: readonly BucketUsage[],
+  writes: readonly SlotWrite[],
   releasable: boolean,
 ): boolean {
-  const limit = releasable ? PAGE_BYTES : PAGE_BYTES - RELEASE_BUCKET_HEADROOM;
-  return after.every((bucket) =>
-    (["snapshot", "directory"] as const).every((key) => bucket[key] <= limit),
+  const ordinary = PAGE_BYTES - RELEASE_BUCKET_HEADROOM;
+  const touched = new Set(
+    writes.map(([collection, key]) => bucketOf(collection, key, after.length)),
+  );
+  return after.every((bucket, ordinal) =>
+    (["snapshot", "directory"] as const).every((key) => {
+      if (bucket[key] > PAGE_BYTES) return false;
+      if (releasable || bucket[key] <= ordinary || !touched.has(ordinal))
+        return true;
+      return bucket[key] <= before[ordinal]![key];
+    }),
   );
 }
 
@@ -2119,6 +2124,7 @@ function admitFrames(
         "STORAGE_LIMIT_EXCEEDED",
         "This write is too large to keep in the project's history",
       );
+    const beforeBuckets = afterBuckets.map((bucket) => ({ ...bucket }));
     countFrame(after, archivedFrame, writes, readSlot, afterBuckets);
     after.rows++;
     after.raw += Buffer.byteLength(body);
@@ -2156,7 +2162,12 @@ function admitFrames(
         image.transcriptPages,
         image.bucketFillBytes,
       ) ||
-      !admitBuckets(afterBuckets, frame.lease?.releasedAt !== undefined)
+      !admitBuckets(
+        beforeBuckets,
+        afterBuckets,
+        writes,
+        frame.lease?.releasedAt !== undefined,
+      )
     )
       throw fail(
         "STORAGE_LIMIT_EXCEEDED",
