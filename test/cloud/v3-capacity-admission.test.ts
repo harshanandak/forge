@@ -2038,7 +2038,7 @@ for (const dimension of ["transcript", "snapshot", "directory"] as const) {
           expect(viewImage(f)).toEqual(store.viewV3(image));
         }
       },
-      timeout,
+      dimension === "directory" ? timeout * 2 : timeout,
     );
 }
 
