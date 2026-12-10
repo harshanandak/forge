@@ -62,27 +62,33 @@ function envForObject(env: unknown, id: unknown): unknown {
 
 export default {
   fetch(request: Request, env: Parameters<typeof worker.fetch>[1]) {
-    const project = request.headers.get(selector);
+    const headerProject = request.headers.get(selector);
+    const segment = new URL(request.url).pathname.split("/")[2];
+    const project =
+      headerProject ??
+      (segment !== undefined && isProjectName(segment) ? segment : null);
     if (project === null) return worker.fetch(request, env);
-    if (!isProjectName(project)) return new Response(null, { status: 400 });
+    if (headerProject !== null && !isProjectName(headerProject))
+      return new Response(null, { status: 400 });
     const headers = new Headers(request.headers);
     headers.delete(selector);
-    if (headers.get(v3Selector) === v3Selected)
+    if (headerProject !== null && headers.get(v3Selector) === v3Selected)
       return env.PROJECTS.get(env.PROJECTS.idFromName(project)).fetch(
         new Request(request, { headers }),
       );
     const listed = parseV3Projects(env.FORGE_V3_PROJECTS).names.includes(
       project,
     );
-    const selected = raw.test(new URL(request.url).pathname)
-      ? {
-          ...env,
-          FORGE_CLOUD_PROJECT: project,
-          ...(listed ? {} : { FORGE_V3_PROJECTS: "" }),
-        }
-      : listed
-        ? env
-        : { ...env, FORGE_V3_PROJECTS: "" };
+    const selected =
+      headerProject !== null && raw.test(new URL(request.url).pathname)
+        ? {
+            ...env,
+            FORGE_CLOUD_PROJECT: project,
+            ...(listed ? {} : { FORGE_V3_PROJECTS: "" }),
+          }
+        : listed
+          ? env
+          : { ...env, FORGE_V3_PROJECTS: "" };
     return worker.fetch(new Request(request, { headers }), selected);
   },
 };
