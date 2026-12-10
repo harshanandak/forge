@@ -1329,3 +1329,28 @@ test("a spawn timestamp ahead of the clock expires after a clock step-back", asy
     r.close();
   }
 });
+
+test("a reply cache session asked to create with no home calls unavailable once, and stays silent when create is false", async () => {
+  let calls = 0;
+  const unavailable = () => {
+    calls += 1;
+  };
+  const creating = await replyCacheSession(
+    undefined,
+    KEY,
+    undefined,
+    true,
+    unavailable,
+  );
+  creating.close();
+  expect(calls).toBe(1);
+  const passive = await replyCacheSession(
+    undefined,
+    KEY,
+    undefined,
+    false,
+    unavailable,
+  );
+  passive.close();
+  expect(calls).toBe(1);
+});

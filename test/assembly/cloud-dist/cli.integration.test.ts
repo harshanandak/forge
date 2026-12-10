@@ -1,7 +1,8 @@
 // [integration] The built CLI (dist/bin/forge.js) on a cloud-bound project: show, list and ready are
 // answered by the cloud, an unsupported operation is refused, and no local project store is ever opened.
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { resolve } from "node:path";
+import { readdirSync } from "node:fs";
+import { join, resolve } from "node:path";
 import {
   credentialJson,
   DEVICE_CODE,
@@ -75,6 +76,37 @@ test("the built CLI refuses issue board on a bound project by name, sends no req
     );
     expect(f.requests).toHaveLength(0);
     f.expectUntouched(out);
+  } finally {
+    await f.close();
+  }
+}, 60_000);
+
+test("the built CLI creates the reply cache on the first show and serves the second show from it with no cloud request", async () => {
+  const f = await cloudRig(bin);
+  try {
+    const first = await f.run(SHOW.args);
+    expect(first.status, first.stderr).toBe(0);
+    expect(first.envelope).toMatchObject({
+      ok: true,
+      op: SHOW.op,
+      result: SHOW.result,
+    });
+    expect(f.requests).toHaveLength(1);
+    const cacheDir = join(String(f.env.HOME), ".forge", "cache", "cloud");
+    expect(
+      readdirSync(cacheDir).filter((name) => name.endsWith(".sqlite")),
+    ).toHaveLength(1);
+    const second = await f.run(SHOW.args);
+    expect(second.status, second.stderr).toBe(0);
+    expect(second.envelope).toMatchObject({
+      ok: true,
+      op: SHOW.op,
+      result: SHOW.result,
+    });
+    expect(f.requests).toHaveLength(1);
+    expect(second.envelope.warnings.map((warning) => warning.code)).toContain(
+      "CLOUD_REPLY_CACHED",
+    );
   } finally {
     await f.close();
   }
