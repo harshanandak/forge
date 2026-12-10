@@ -36,6 +36,14 @@ export type {
   StateClient,
 } from "./state.ts";
 export type {
+  SyncSocket,
+  SyncSocketClose,
+  SyncSocketEvents,
+  SyncSocketFactoryPort,
+  SyncSocketOpenInput,
+  SyncSocketRefusal,
+} from "./sync-socket.ts";
+export type {
   SqlDatabase,
   SqlRow,
   SqlRunResult,
