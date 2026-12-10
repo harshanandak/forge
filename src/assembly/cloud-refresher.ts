@@ -170,12 +170,16 @@ export function createCloudReplyRefresher(options: {
     }
   }
 
+  function enqueueCycle(operation: () => Promise<void>): Promise<void> {
+    const run = chain.then(operation);
+    chain = run.then(noop, noop);
+    return run;
+  }
+
   function cycle(
     targets: readonly CloudReplyRefreshTarget[] = [],
   ): Promise<void> {
-    const run = chain.then(() => cycleOnce(targets));
-    chain = run.then(noop, noop);
-    return run;
+    return enqueueCycle(() => cycleOnce(targets));
   }
 
   function queueForced(target: CloudReplyRefreshTarget): void {
@@ -220,13 +224,15 @@ export function createCloudReplyRefresher(options: {
     try {
       for (;;) {
         if (forced.size === 0) return;
-        await waitForcedTurn();
-        const batch = takeForced();
-        try {
-          await cycle(batch.targets);
-        } finally {
-          for (const key of batch.keys) forcedActive.delete(key);
-        }
+        await enqueueCycle(async () => {
+          await waitForcedTurn();
+          const batch = takeForced();
+          try {
+            await cycleOnce(batch.targets);
+          } finally {
+            for (const key of batch.keys) forcedActive.delete(key);
+          }
+        });
       }
     } finally {
       forcedDrain = undefined;

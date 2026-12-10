@@ -208,6 +208,52 @@ test("refreshNow coalesces duplicate forced targets and keeps distinct targets o
   await expect(draining).resolves.toBeUndefined();
 });
 
+test("refreshNow paces forced refreshes from their serialized starts", async () => {
+  const secondInput = '{"id":"forge-2"}';
+  let time = NOW;
+  const cache = memoryCache([
+    row({ fetchedAt: NOW - CLOUD_REPLY_REFRESH_AFTER_MS }),
+  ]);
+  const waits: { ms: number; resolve: () => void }[] = [];
+  const fetched: string[] = [];
+  let releasePolling!: () => void;
+  const pollingReply = new Promise<void>((resolve) => {
+    releasePolling = resolve;
+  });
+  const refresher = createCloudReplyRefresher({
+    cache,
+    now: () => time,
+    wait: (ms) =>
+      new Promise<void>((resolve) => {
+        waits.push({ ms, resolve });
+      }),
+    fetch: (refreshRow) => {
+      fetched.push(refreshRow.input);
+      return fetched.length === 1
+        ? pollingReply.then(() => ISSUE)
+        : Promise.resolve(ISSUE);
+    },
+  });
+  const polling = refresher.cycle();
+  await flush();
+  expect(fetched).toEqual([INPUT]);
+  const draining = refresher.refreshNow([
+    { op: "issue.show", input: INPUT },
+    { op: "issue.show", input: secondInput },
+  ]);
+  await flush();
+  time += CLOUD_REPLY_REFRESH_AFTER_MS;
+  releasePolling();
+  await flush();
+  expect(fetched).toEqual([INPUT, INPUT]);
+  expect(waits.map(({ ms }) => ms)).toEqual([CLOUD_REPLY_REFRESH_CYCLE_MS]);
+  waits[0]!.resolve();
+  await flush();
+  expect(fetched).toEqual([INPUT, INPUT, secondInput]);
+  await expect(draining).resolves.toBeUndefined();
+  await expect(polling).resolves.toBeUndefined();
+});
+
 test("refreshNow requeues a target hinted again while its refresh is in flight", async () => {
   const cache = memoryCache([]);
   const waits: { ms: number; resolve: () => void }[] = [];
