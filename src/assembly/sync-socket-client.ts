@@ -69,6 +69,7 @@ interface Attempt {
   open: boolean;
   openedAt: number | undefined;
   closed: boolean;
+  skipped: Set<Subscriber>;
 }
 interface Entry {
   readonly url: string;
@@ -346,13 +347,16 @@ export function createSyncSocketHub(
       open: false,
       openedAt: undefined,
       closed: false,
+      skipped: new Set(),
     };
     entry.attempt = attempt;
     void connectAttempt(entry, attempt);
   };
 
   async function connectAttempt(entry: Entry, attempt: Attempt) {
-    const subscriber = primary(entry);
+    const subscriber = [...entry.subscribers].find(
+      (candidate) => !candidate.disposed && !attempt.skipped.has(candidate),
+    );
     if (subscriber === undefined) {
       finishAttempt(entry, attempt);
       return;
@@ -367,7 +371,8 @@ export function createSyncSocketHub(
         return;
       }
       if (!selected) {
-        finishAttempt(entry, attempt);
+        attempt.skipped.add(subscriber);
+        void connectAttempt(entry, attempt);
         return;
       }
       const credential = await subscriber.input.credential();
@@ -385,7 +390,8 @@ export function createSyncSocketHub(
         return;
       }
       if (!stillSelected) {
-        finishAttempt(entry, attempt);
+        attempt.skipped.add(subscriber);
+        void connectAttempt(entry, attempt);
         return;
       }
       if (credential === undefined || credential === "") {
@@ -451,11 +457,12 @@ export function createSyncSocketHub(
 
   return {
     acquire(input) {
-      const key = `${input.origin}\0${input.project}`;
+      const url = endpoint(input.origin, input.project);
+      const key = url;
       let entry = entries.get(key);
       if (entry === undefined) {
         entry = {
-          url: endpoint(input.origin, input.project),
+          url,
           subscribers: new Set(),
           attempt: undefined,
           timer: undefined,
@@ -474,7 +481,16 @@ export function createSyncSocketHub(
           if (subscriber.disposed) return;
           subscriber.disposed = true;
           entry.subscribers.delete(subscriber);
-          if (entry.subscribers.size > 0) return;
+          if (entry.subscribers.size > 0) {
+            if (
+              entry.terminal === undefined &&
+              entry.attempt === undefined &&
+              entry.timer === undefined &&
+              !entry.restoring
+            )
+              connect(entry);
+            return;
+          }
           entries.delete(key);
           shutdown(entry);
         },

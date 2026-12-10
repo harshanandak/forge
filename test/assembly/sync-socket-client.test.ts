@@ -642,3 +642,44 @@ test("the bearer is passed only to the socket factory and never surfaces in erro
   expect(JSON.stringify(agent.bugs)).not.toContain(TOKEN);
   expect(JSON.stringify(agent.relogins)).not.toContain(TOKEN);
 });
+
+test("an unselected primary yields to a selected subscriber on the same entry", async () => {
+  const h = harness();
+  const unselected = subscription({ selected: () => false });
+  const selected = subscription();
+  h.hub.acquire(unselected.input);
+  h.hub.acquire(selected.input);
+  await flush();
+  expect(h.sockets.created).toHaveLength(1);
+  expect(unselected.relogins).toEqual([]);
+  expect(selected.relogins).toEqual([]);
+  expect(selected.bugs).toEqual([]);
+});
+
+test("disposing an idle unselected primary reconnects a remaining selected subscriber", async () => {
+  const h = harness();
+  let survivingSelected = false;
+  const departing = subscription({ selected: () => false });
+  const surviving = subscription({ selected: () => survivingSelected });
+  const departingClient = h.hub.acquire(departing.input);
+  h.hub.acquire(surviving.input);
+  await flush();
+  expect(h.sockets.created).toEqual([]);
+  survivingSelected = true;
+  departingClient.dispose();
+  await flush();
+  expect(h.sockets.created).toHaveLength(1);
+});
+
+test("subscribers with equivalent normalized endpoint URLs share one socket", async () => {
+  const h = harness();
+  const first = subscription({ origin: "https://cloud.example.test" });
+  const second = subscription({ origin: "https://CLOUD.EXAMPLE.TEST:443/" });
+  h.hub.acquire(first.input);
+  h.hub.acquire(second.input);
+  await flush();
+  expect(h.sockets.created).toHaveLength(1);
+  expect(h.sockets.created[0]!.input.url).toBe(
+    "wss://cloud.example.test/p/forge/sync",
+  );
+});
