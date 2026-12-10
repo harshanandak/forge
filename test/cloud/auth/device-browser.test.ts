@@ -1042,7 +1042,7 @@ test("the sixth failed decision by the owner within a minute is rate limited", a
   const states: Reply[] = [];
   for (const [n, login] of logins.entries())
     states.push(await f.decide("approve", login.user_code, jar, ip(n)));
-  f.advance(596_000);
+  f.advance(896_000);
   await f.begin("laptop-2", ip(9));
   const results: Reply[] = [];
   for (const [n, decision] of states.entries())
@@ -1343,7 +1343,7 @@ test("a full challenge is separate from a new challenge and its rows expire", as
   const b = body(await f.begin("other", f.fresh()));
   expect((await f.preview(b.user_code, await f.open())).status).toBe(200);
   expect(browserState(f).browser.slice(0, 3)).toEqual(first);
-  f.advance(600_001);
+  f.advance(900_001);
   const c = body(await f.begin("next", f.fresh()));
   expect(browserState(f).browser.slice(0, 3)).toEqual(first);
   const shown = await f.preview(c.user_code, await f.open());
@@ -1423,7 +1423,7 @@ test("a wrong ticket or selector writes nothing and leaves the right ones usable
     await previewed(f);
     f.advance(300_000);
     const [p, other] = [await previewed(f), await previewed(f)];
-    f.advance(300_001);
+    f.advance(600_001);
     const before = f.frozen();
     const swap = action === "approve" ? "deny" : "approve";
     for (const o of [

@@ -216,7 +216,7 @@ test("pending, early and expired polls return the engine errors", async () => {
     400,
     { ok: false, error: "slow_down", interval: 10 },
   ]);
-  f.advance(601_000);
+  f.advance(901_000);
   const late = await f.poll(body.device_code);
   expect([late.status, err(late)]).toEqual([400, "expired_token"]);
   expect(err(await f.poll("short"))).toBe("invalid_grant");
