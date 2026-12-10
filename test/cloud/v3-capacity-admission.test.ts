@@ -3257,17 +3257,17 @@ test(
       value: { pad: "x".repeat(65_500) },
     }));
     const artifact = portableArtifact(
-      [
-        {
-          operation: "fixture.put",
-          time: now,
-          events: records,
-          changes: records.map(({ key, revision, value }) => ({
-            key,
-            value: { revision, value },
-          })),
-        },
-      ],
+      records.map((record) => ({
+        operation: "fixture.put",
+        time: now,
+        events: [record],
+        changes: [
+          {
+            key: record.key,
+            value: { revision: record.revision, value: record.value },
+          },
+        ],
+      })),
       store.DIRECTORY_PAGES,
     );
     const concentrated = artifact.backup.pages.find(
