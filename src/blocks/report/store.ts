@@ -1,5 +1,3 @@
-import errorSchema from "../../../schemas/error.json" with { type: "json" };
-import { parseOperationName } from "../../contract/naming.ts";
 import type { BatchEntry } from "../../ports/state.ts";
 import { FINGERPRINT_VERSION, reportFingerprint } from "./fingerprint.ts";
 import { redactReport } from "./redact.ts";
@@ -11,7 +9,39 @@ const VERSION = /^\d{1,6}\.\d{1,6}\.\d{1,6}$/;
 const OS = /^(linux|darwin|win32|freebsd|aix|openbsd|sunos|android)$/;
 const HARNESS = /^(cli|mcp)$/;
 const TIMESTAMP = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/;
-const CODES = new Set<string>(errorSchema.$defs.CoreErrorCode.enum);
+const OPERATION_NAME_LIMIT = 43;
+const OPERATION_NAME =
+  /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*\.[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
+const CORE_ERROR_CODES: ReadonlySet<string> = new Set([
+  "INPUT_INVALID",
+  "INPUT_CONFLICT",
+  "OUTPUT_INVALID",
+  "UNKNOWN_COMMAND",
+  "CONTEXT_MISSING",
+  "REVISION_CONFLICT",
+  "LEASE_HELD",
+  "LEASE_STALE",
+  "LEASE_NOT_HELD",
+  "LEASE_EXPIRED",
+  "ADMISSION_REQUIRED",
+  "GRANT_REQUIRED",
+  "NOUN_COLLISION",
+  "NAME_RESERVED",
+  "PROVIDER_MISSING",
+  "BINDING_AMBIGUOUS",
+  "INTERFACE_INCOMPATIBLE",
+  "BLOCK_EXECUTION_FAILED",
+  "INVOCATION_TIMEOUT",
+  "INVOCATION_CANCELLED",
+  "SERVICE_EXPIRED",
+  "PROCESS_CLEANUP_FAILED",
+  "CONTAINMENT_UNAVAILABLE",
+  "PROCESS_LIMIT_EXCEEDED",
+  "EFFECT_UNCERTAIN",
+  "LIMIT_EXCEEDED",
+  "UNAVAILABLE",
+  "INTERNAL",
+]);
 
 function validTimestamp(value: unknown): value is string {
   if (typeof value !== "string" || !TIMESTAMP.test(value)) return false;
@@ -64,9 +94,15 @@ function prepareOccurrence(
   const { forgeVersion = "", os = "", harness = "" } = context;
   const kind = input.kind ?? "bug";
   const op =
-    input.op !== undefined && parseOperationName(input.op) ? input.op : UNKNOWN;
+    input.op !== undefined &&
+    input.op.length <= OPERATION_NAME_LIMIT &&
+    OPERATION_NAME.test(input.op)
+      ? input.op
+      : UNKNOWN;
   const code =
-    input.code !== undefined && CODES.has(input.code) ? input.code : UNKNOWN;
+    input.code !== undefined && CORE_ERROR_CODES.has(input.code)
+      ? input.code
+      : UNKNOWN;
   const redacted = redactReport(input.message, labels);
   const fingerprint = reportFingerprint(
     (value) => crypto.sha256(value),
