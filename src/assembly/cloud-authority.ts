@@ -18,6 +18,7 @@ import type {
   Warning,
 } from "../generated/types.ts";
 import { cloudBinding } from "./cloud-binding.ts";
+import { CloudCommandFailure, requireCredential } from "./cloud-credential.ts";
 import type { CloudLoginDeps } from "./cloud-login.ts";
 import type { ReplyCacheSession } from "./cloud-replica.ts";
 import type { InvokeOptions } from "../surface/catalog.ts";
@@ -349,10 +350,6 @@ export async function selectCloud(
           "The local reply cache is unavailable, so this answer comes straight from the cloud.",
       });
   };
-  const [
-    { createCloudHttp },
-    { createCloudLeaseClient, CloudCommandFailure, requireCredential },
-  ] = await Promise.all([loadHttp(), loadLeaseClient()]);
   deps.signal?.throwIfAborted();
   let session: ReplyCacheSession | undefined;
   try {
@@ -422,6 +419,9 @@ export async function selectCloud(
       }
     }
     deps.signal?.throwIfAborted();
+    const [{ createCloudHttp }, { createCloudLeaseClient }] = await Promise.all(
+      [loadHttp(), loadLeaseClient()],
+    );
     const client = createCloudLeaseClient({
       key: { origin, identity, project },
       credentials,
