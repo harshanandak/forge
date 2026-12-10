@@ -9,6 +9,7 @@ import {
 } from "../../src/assembly/cloud-profile.ts";
 import {
   CLOUD_REPLY_REFRESH_AFTER_MS,
+  CLOUD_REPLY_REFRESH_CYCLE_MS,
   CLOUD_REPLY_REFRESH_IDLE_MS,
 } from "../../src/assembly/cloud-refresher.ts";
 import { CLOUD_REPLY_REFRESH_ENV } from "../../src/assembly/cloud-refresher-launch.ts";
@@ -144,6 +145,9 @@ function controlledClock(start: number) {
   let time = start;
   let finished = false;
   const waits: (() => void)[] = [];
+  const release = () => {
+    for (const resolve of waits.splice(0)) resolve();
+  };
   return {
     now: () => time,
     wait: (_ms: number) => {
@@ -152,10 +156,14 @@ function controlledClock(start: number) {
         waits.push(() => resolve());
       });
     },
+    advance(ms: number) {
+      time += ms;
+      release();
+    },
     finish() {
       time += CLOUD_REPLY_REFRESH_IDLE_MS;
       finished = true;
-      for (const resolve of waits.splice(0)) resolve();
+      release();
     },
   };
 }
@@ -257,7 +265,21 @@ test("a terminal sync close does not spin reconnect timers while polling continu
   try {
     const readAt = NOW + CLOUD_REPLY_REFRESH_AFTER_MS;
     await seeded(s, readAt);
-    const net = fx.network(() => answer());
+    let seenFirst!: () => void;
+    let releaseFirst!: () => void;
+    const firstRequested = new Promise<void>((resolve) => {
+      seenFirst = resolve;
+    });
+    const firstReply = new Promise<Response>((resolve) => {
+      releaseFirst = () => resolve(answer());
+    });
+    const net = fx.network(
+      () => {
+        seenFirst();
+        return firstReply;
+      },
+      () => answer(),
+    );
     const clock = controlledClock(readAt);
     const sockets = fakeSockets();
     const syncTimers = recordingSyncTimers();
@@ -269,15 +291,20 @@ test("a terminal sync close does not spin reconnect timers while polling continu
       syncTimers: syncTimers.timers,
     });
     const socket = await sockets.first;
+    await firstRequested;
     expect(sockets.created).toHaveLength(1);
     socket.open();
     socket.emitClose({ code: 4401, reason: "token revoked" });
     await flush();
     expect(sockets.created).toHaveLength(1);
     expect(syncTimers.delays).toEqual([]);
+    releaseFirst();
+    await flush();
+    clock.advance(CLOUD_REPLY_REFRESH_CYCLE_MS);
+    await flush();
+    expect(net.calls).toHaveLength(2);
     clock.finish();
     await expect(running).resolves.toBe("idle");
-    expect(net.calls).toHaveLength(1);
   } finally {
     s.close();
   }
