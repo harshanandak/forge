@@ -1,7 +1,9 @@
 import { lookup } from "node:dns/promises";
+import { realpathSync } from "node:fs";
 import { createServer, isIP } from "node:net";
-import { isAbsolute, join } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { createHash } from "node:crypto";
 import { nodeDeviceIdentity } from "../adapters/fs/device-identity.ts";
 import { removeDurable } from "../adapters/fs/durable-io.ts";
 import { envValue } from "../adapters/process/env.ts";
@@ -28,7 +30,10 @@ import type {
   RemoteStatusResult,
   RemoteTransport,
 } from "../ports/cloud-login.ts";
-import type { ProcessHandoffPort } from "../ports/process-handoff.ts";
+import type {
+  ProcessHandoffPort,
+  ProcessStartIdentity,
+} from "../ports/process-handoff.ts";
 import type { ProcessPort } from "../ports/process.ts";
 import {
   BINDING_PATH,
@@ -86,6 +91,12 @@ const EMPTY_SCHEMA = {
 
 export type TunnelTransport = "ssh" | "cloudflared";
 
+export interface TunnelOwner {
+  readonly checkout: string;
+  readonly identity: string;
+  readonly project: string;
+}
+
 export interface TunnelConfig {
   readonly transport: TunnelTransport;
   readonly destination?: string;
@@ -94,6 +105,7 @@ export interface TunnelConfig {
   readonly servePort: number;
   readonly home: string;
   readonly cwd: string;
+  readonly owner?: TunnelOwner;
 }
 
 export interface TunnelState {
@@ -109,12 +121,10 @@ export interface TunnelState {
   readonly updatedAt: string;
   readonly startedAt?: string;
   readonly command?: string;
+  readonly owner?: TunnelOwner;
 }
 
-export interface ProcessIdentity {
-  readonly startedAt?: string;
-  readonly command?: string;
-}
+export type ProcessIdentity = ProcessStartIdentity;
 
 export interface RemoteDeps {
   readonly root: string;
@@ -283,6 +293,49 @@ export function tunnelEnvironment(
   return env;
 }
 
+function tunnelOwnerOf(value: unknown): TunnelOwner | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value))
+    return undefined;
+  const owner = value as Record<string, unknown>;
+  if (
+    typeof owner.checkout !== "string" ||
+    owner.checkout === "" ||
+    typeof owner.identity !== "string" ||
+    owner.identity === "" ||
+    typeof owner.project !== "string" ||
+    owner.project === ""
+  )
+    return undefined;
+  return {
+    checkout: owner.checkout,
+    identity: owner.identity,
+    project: owner.project,
+  };
+}
+
+export function tunnelOwner(
+  root: string,
+  wireDevice: string,
+  identity: string,
+  project: string,
+): TunnelOwner {
+  let canonical = resolve(root);
+  try {
+    canonical = realpathSync.native(root);
+  } catch {
+    canonical = resolve(root);
+  }
+  const normalized =
+    process.platform === "win32" ? canonical.toLowerCase() : canonical;
+  return {
+    checkout: createHash("sha256")
+      .update(`${wireDevice}\0${normalized}`)
+      .digest("hex"),
+    identity,
+    project,
+  };
+}
+
 export function readTunnelConfig(
   env: Readonly<Record<string, string | undefined>>,
 ): TunnelConfig | undefined {
@@ -307,6 +360,8 @@ export function readTunnelConfig(
       f.cwd === ""
     )
       return undefined;
+    const owner = f.owner === undefined ? undefined : tunnelOwnerOf(f.owner);
+    if (f.owner !== undefined && owner === undefined) return undefined;
     if (f.transport === "ssh") {
       if (
         typeof f.destination !== "string" ||
@@ -324,6 +379,7 @@ export function readTunnelConfig(
         servePort,
         home: f.home,
         cwd: f.cwd,
+        ...(owner === undefined ? {} : { owner }),
       };
     }
     return {
@@ -331,6 +387,7 @@ export function readTunnelConfig(
       servePort,
       home: f.home,
       cwd: f.cwd,
+      ...(owner === undefined ? {} : { owner }),
     };
   } catch {
     return undefined;
@@ -341,17 +398,15 @@ export function tunnelStatePath(home: string): string {
   return join(home, ".forge", "cloud", TUNNEL_STATE_FILE);
 }
 
-export function writeTunnelStateFile(home: string, state: TunnelState): void {
-  openCloudFiles(home).write(TUNNEL_STATE_FILE, `${JSON.stringify(state)}\n`);
+function writeTunnelState(
+  files: ReturnType<typeof openCloudFiles>,
+  state: TunnelState,
+): void {
+  files.write(TUNNEL_STATE_FILE, `${JSON.stringify(state)}\n`);
 }
 
-export function readTunnelState(
-  home: string | undefined,
-): TunnelState | undefined {
-  if (home === undefined || home === "") return undefined;
+function parseTunnelState(text: string): TunnelState | undefined {
   try {
-    const text = openCloudFiles(home).read(TUNNEL_STATE_FILE);
-    if (text === undefined) return undefined;
     const value: unknown = JSON.parse(text);
     if (typeof value !== "object" || value === null || Array.isArray(value))
       return undefined;
@@ -366,6 +421,8 @@ export function readTunnelState(
       typeof f.servePort !== "number"
     )
       return undefined;
+    const owner = f.owner === undefined ? undefined : tunnelOwnerOf(f.owner);
+    if (f.owner !== undefined && owner === undefined) return undefined;
     return {
       schema: 1,
       pid: f.pid,
@@ -385,7 +442,36 @@ export function readTunnelState(
       ...(typeof f.command === "string" && f.command !== ""
         ? { command: f.command }
         : {}),
+      ...(owner === undefined ? {} : { owner }),
     };
+  } catch {
+    return undefined;
+  }
+}
+
+function readTunnelStateFrom(
+  files: ReturnType<typeof openCloudFiles>,
+): TunnelState | undefined {
+  const text = files.read(TUNNEL_STATE_FILE);
+  return text === undefined ? undefined : parseTunnelState(text);
+}
+
+export function writeTunnelStateFile(home: string, state: TunnelState): void {
+  const files = openCloudFiles(home);
+  const held = files.lock();
+  try {
+    writeTunnelState(files, state);
+  } finally {
+    held.release();
+  }
+}
+
+export function readTunnelState(
+  home: string | undefined,
+): TunnelState | undefined {
+  if (home === undefined || home === "") return undefined;
+  try {
+    return readTunnelStateFrom(openCloudFiles(home));
   } catch {
     return undefined;
   }
@@ -394,9 +480,42 @@ export function readTunnelState(
 export function removeTunnelStateFile(home: string | undefined): void {
   if (home === undefined || home === "") return;
   try {
-    removeDurable(tunnelStatePath(home));
+    const files = openCloudFiles(home);
+    const held = files.lock();
+    try {
+      removeDurable(tunnelStatePath(home));
+    } finally {
+      held.release();
+    }
   } catch {
     return;
+  }
+}
+
+function lockConflict(error: unknown): boolean {
+  return error instanceof ForgeFailure && error.error.code === "INPUT_CONFLICT";
+}
+
+async function withTunnelStateLock<T>(
+  deps: Pick<RemoteDeps, "home" | "security" | "signal" | "wait">,
+  run: (files: ReturnType<typeof openCloudFiles>) => T,
+): Promise<T> {
+  const files = openCloudFiles(deps.home, deps.security);
+  const wait = deps.wait ?? abortableSleep;
+  for (let attempt = 0; ; attempt++) {
+    let held: { release(): void };
+    try {
+      held = files.lock();
+    } catch (error) {
+      if (!lockConflict(error) || attempt >= 39) throw error;
+      await wait(25, deps.signal);
+      continue;
+    }
+    try {
+      return run(files);
+    } finally {
+      held.release();
+    }
   }
 }
 
@@ -424,7 +543,9 @@ export interface SupervisorDeps {
   ) => Promise<boolean>;
   readonly wait: (ms: number, signal: AbortSignal) => Promise<void>;
   readonly now?: () => number;
-  readonly writeState: (state: TunnelState) => void;
+  readonly writeState: (
+    state: TunnelState,
+  ) => void | boolean | Promise<void | boolean>;
   readonly signal: AbortSignal;
   readonly startupTimeoutMs?: number;
   readonly healthIntervalMs?: number;
@@ -457,34 +578,49 @@ export async function runTunnelSupervisor(
     config.transport === "ssh"
       ? `http://127.0.0.1:${config.localPort ?? 0}`
       : undefined;
-  const write = (state: string): void => {
+  let writable = true;
+  let published = false;
+  const write = async (state: string): Promise<void> => {
+    if (!writable) return;
     const startedAt = (deps.processStartTime ?? processStartTime)(process.pid);
-    deps.writeState({
-      schema: 1,
-      pid: process.pid,
-      transport: config.transport,
-      state,
-      servePort: config.servePort,
-      ...(origin === undefined ? {} : { origin }),
-      ...(config.localPort === undefined
-        ? {}
-        : { localPort: config.localPort }),
-      ...(config.destination === undefined
-        ? {}
-        : { destination: config.destination }),
-      ...(config.sshPort === undefined ? {} : { sshPort: config.sshPort }),
-      updatedAt: new Date(now()).toISOString(),
-      ...(startedAt === undefined ? {} : { startedAt }),
-      ...(deps.commandLine === undefined || deps.commandLine === ""
-        ? {}
-        : { command: deps.commandLine }),
-    });
+    try {
+      const accepted = await deps.writeState({
+        schema: 1,
+        pid: process.pid,
+        transport: config.transport,
+        state,
+        servePort: config.servePort,
+        ...(origin === undefined ? {} : { origin }),
+        ...(config.localPort === undefined
+          ? {}
+          : { localPort: config.localPort }),
+        ...(config.destination === undefined
+          ? {}
+          : { destination: config.destination }),
+        ...(config.sshPort === undefined ? {} : { sshPort: config.sshPort }),
+        updatedAt: new Date(now()).toISOString(),
+        ...(startedAt === undefined ? {} : { startedAt }),
+        ...(deps.commandLine === undefined || deps.commandLine === ""
+          ? {}
+          : { command: deps.commandLine }),
+        ...(config.owner === undefined ? {} : { owner: config.owner }),
+      });
+      if (accepted === false) {
+        writable = false;
+        return;
+      }
+      published = true;
+    } catch (error) {
+      if (!published) throw error;
+      writable = false;
+    }
   };
   let backoff = backoffBase;
-  while (!deps.signal.aborted) {
+  while (!deps.signal.aborted && writable) {
     const resolved = deps.process.resolve(executableName, deps.env);
     if (resolved.kind !== "resolved") {
-      write("backoff");
+      await write("backoff");
+      if (!writable) break;
       try {
         await deps.wait(backoff, deps.signal);
       } catch {
@@ -502,7 +638,8 @@ export async function runTunnelSupervisor(
     const attempt = new AbortController();
     const stopAttempt = (): void => attempt.abort();
     deps.signal.addEventListener("abort", stopAttempt, { once: true });
-    write("starting");
+    await write("starting");
+    if (!writable) break;
     const run = deps.process
       .run(resolved, args, {
         cwd: deps.cwd,
@@ -526,7 +663,7 @@ export async function runTunnelSupervisor(
       );
     let ready = false;
     const deadline = now() + startupTimeout;
-    while (!exited && !deps.signal.aborted) {
+    while (!exited && !deps.signal.aborted && writable) {
       if (config.transport === "cloudflared") {
         const found = QUICK_TUNNEL_URL.exec(buffer)?.[0];
         if (found !== undefined) origin = found;
@@ -537,7 +674,7 @@ export async function runTunnelSupervisor(
       ) {
         if (exited && !attempt.signal.aborted) break;
         ready = true;
-        write("ready");
+        await write("ready");
         backoff = backoffBase;
         break;
       }
@@ -548,11 +685,13 @@ export async function runTunnelSupervisor(
         break;
       }
     }
-    if (!ready && !exited && !deps.signal.aborted) attempt.abort();
+    if ((!ready || !writable) && !exited && !deps.signal.aborted)
+      attempt.abort();
     await run;
     deps.signal.removeEventListener("abort", stopAttempt);
-    if (deps.signal.aborted) break;
-    write("backoff");
+    if (deps.signal.aborted || !writable) break;
+    await write("backoff");
+    if (!writable) break;
     try {
       await deps.wait(backoff, deps.signal);
     } catch {
@@ -560,7 +699,7 @@ export async function runTunnelSupervisor(
     }
     backoff = Math.min(backoffMax, backoff * 2);
   }
-  write("stopped");
+  await write("stopped");
 }
 
 export async function runRemoteTunnelProcess(
@@ -574,24 +713,24 @@ export async function runRemoteTunnelProcess(
       (e): e is [string, string] => e[1] !== undefined,
     ),
   );
-  let wroteState = false;
+  const stateDeps = {
+    home: config.home,
+    signal,
+    wait: abortableSleep,
+  };
   await runTunnelSupervisor(config, {
     process: createProcessPort({ supervision: TUNNEL_SUPERVISION }),
     env: cleanEnv,
     cwd: config.cwd,
     healthCheck: defaultRemoteHealthCheck,
     wait: abortableSleep,
-    writeState: (state) => {
-      try {
-        const current = readTunnelState(config.home);
-        if (wroteState && current !== undefined && current.pid !== state.pid)
-          return;
-        writeTunnelStateFile(config.home, state);
-        wroteState = true;
-      } catch (error) {
-        if (!wroteState) throw error;
-      }
-    },
+    writeState: async (state) =>
+      withTunnelStateLock(stateDeps, (files) => {
+        const current = readTunnelStateFrom(files);
+        if (current !== undefined && current.pid !== state.pid) return false;
+        writeTunnelState(files, state);
+        return true;
+      }),
     commandLine: process.argv.join(" "),
     signal,
   });
@@ -1015,19 +1154,24 @@ function supervisorIdentityVerified(
   state: TunnelState,
   deps: RemoteDeps,
 ): boolean {
-  if (state.startedAt === undefined || state.startedAt === "") return false;
   const current = (deps.processIdentity ?? defaultProcessIdentity)(state.pid);
-  if (current.startedAt !== state.startedAt) return false;
-  if (state.command !== undefined && current.command !== undefined) {
-    if (state.command.includes("remote-tunnel"))
-      return current.command.includes("remote-tunnel");
-    return (
-      current.command === state.command ||
-      current.command.includes(state.command) ||
-      state.command.includes(current.command)
-    );
+  if (state.startedAt !== undefined && state.startedAt !== "") {
+    if (current.startedAt !== state.startedAt) return false;
+    if (state.command !== undefined && current.command !== undefined) {
+      if (state.command.includes("remote-tunnel"))
+        return current.command.includes("remote-tunnel");
+      return (
+        current.command === state.command ||
+        current.command.includes(state.command) ||
+        state.command.includes(current.command)
+      );
+    }
+    return true;
   }
-  return true;
+  return (
+    state.command !== undefined &&
+    current.command?.includes("remote-tunnel") === true
+  );
 }
 
 function liveVerifiedTunnel(state: TunnelState, deps: RemoteDeps): boolean {
@@ -1054,15 +1198,32 @@ function sameTunnelInstance(
   return expected.updatedAt === current.updatedAt;
 }
 
-function removeTunnelStateFileIfCurrent(
-  home: string | undefined,
+function errorCode(error: unknown): string | undefined {
+  return typeof error === "object" && error !== null && "code" in error
+    ? String(error.code)
+    : undefined;
+}
+
+async function removeTunnelStateFileIfCurrent(
+  deps: RemoteDeps,
   expected: TunnelState,
-): boolean {
-  const current = readTunnelState(home);
-  if (current === undefined || !sameTunnelInstance(expected, current))
+): Promise<boolean> {
+  if (deps.home === undefined || deps.home === "") return false;
+  try {
+    return await withTunnelStateLock(deps, (files) => {
+      const current = readTunnelStateFrom(files);
+      if (current === undefined || !sameTunnelInstance(expected, current))
+        return false;
+      try {
+        removeDurable(tunnelStatePath(deps.home ?? ""));
+      } catch (error) {
+        if (errorCode(error) !== "ENOENT") throw error;
+      }
+      return true;
+    });
+  } catch {
     return false;
-  removeTunnelStateFile(home);
-  return true;
+  }
 }
 
 async function waitForProcessExit(
@@ -1070,7 +1231,14 @@ async function waitForProcessExit(
   pid: number,
   timeoutMs: number,
 ): Promise<boolean> {
-  const alive = deps.processAlive ?? defaultProcessAlive;
+  const probe = deps.processAlive ?? defaultProcessAlive;
+  const alive = (victim: number): boolean => {
+    try {
+      return probe(victim);
+    } catch {
+      return true;
+    }
+  };
   if (!alive(pid)) return true;
   const wait = deps.wait ?? abortableSleep;
   const now = deps.now ?? Date.now;
@@ -1085,20 +1253,30 @@ async function waitForProcessExit(
   return !alive(pid);
 }
 
+function signalTunnelProcess(deps: RemoteDeps, pid: number): boolean {
+  try {
+    (deps.killProcess ?? ((victim: number) => process.kill(victim, "SIGTERM")))(
+      pid,
+    );
+    return true;
+  } catch (error) {
+    if (errorCode(error) === "ESRCH") return true;
+    try {
+      return !(deps.processAlive ?? defaultProcessAlive)(pid);
+    } catch {
+      return false;
+    }
+  }
+}
+
 async function stopVerifiedTunnelProcess(
   deps: RemoteDeps,
   state: TunnelState,
   timeoutMs: number,
 ): Promise<boolean> {
-  try {
-    (deps.killProcess ?? ((pid: number) => process.kill(pid, "SIGTERM")))(
-      state.pid,
-    );
-  } catch {
-    return false;
-  }
+  if (!signalTunnelProcess(deps, state.pid)) return false;
   const stopped = await waitForProcessExit(deps, state.pid, timeoutMs);
-  if (stopped) removeTunnelStateFileIfCurrent(deps.home, state);
+  if (stopped) await removeTunnelStateFileIfCurrent(deps, state);
   return stopped;
 }
 
@@ -1109,41 +1287,84 @@ async function stopTunnelInstance(
 ): Promise<boolean> {
   const alive = deps.processAlive ?? defaultProcessAlive;
   if (!alive(state.pid)) {
-    removeTunnelStateFileIfCurrent(deps.home, state);
+    await removeTunnelStateFileIfCurrent(deps, state);
     return true;
   }
   if (!supervisorIdentityVerified(state, deps)) return false;
   return stopVerifiedTunnelProcess(deps, state, timeoutMs);
 }
 
+function tunnelOwnedBy(state: TunnelState, owner: TunnelOwner): boolean {
+  return (
+    state.owner?.checkout === owner.checkout &&
+    state.owner.identity === owner.identity &&
+    state.owner.project === owner.project
+  );
+}
+
+function tunnelOwnedHere(
+  state: TunnelState,
+  deps: RemoteDeps,
+  identity: string | undefined,
+): boolean {
+  const owner = state.owner;
+  const device = knownWireDevice(deps);
+  if (owner === undefined || device === undefined) return false;
+  if (identity !== undefined && owner.identity !== identity) return false;
+  return (
+    owner.checkout ===
+    tunnelOwner(deps.root, device, owner.identity, owner.project).checkout
+  );
+}
+
 async function stopTunnel(
   deps: RemoteDeps,
+  identity: string | undefined,
   timeoutMs = 5_000,
 ): Promise<{ stopped: boolean; pid?: number; stale?: boolean }> {
   const state = readTunnelState(deps.home);
   if (state === undefined) return { stopped: false };
+  if (!tunnelOwnedHere(state, deps, identity))
+    return { stopped: false, pid: state.pid };
   const alive = deps.processAlive ?? defaultProcessAlive;
   if (!alive(state.pid)) {
-    removeTunnelStateFileIfCurrent(deps.home, state);
+    await removeTunnelStateFileIfCurrent(deps, state);
     return { stopped: false, pid: state.pid };
   }
-  if (!supervisorIdentityVerified(state, deps)) {
-    removeTunnelStateFileIfCurrent(deps.home, state);
+  if (!supervisorIdentityVerified(state, deps))
     return { stopped: false, pid: state.pid, stale: true };
-  }
   const stopped = await stopVerifiedTunnelProcess(deps, state, timeoutMs);
   return { stopped, pid: state.pid };
 }
 
-function pidIsTunnelSupervisor(deps: RemoteDeps, pid: number): boolean {
+function launchedIdentityVerified(
+  deps: RemoteDeps,
+  pid: number,
+  launched: ProcessIdentity | undefined,
+): boolean {
   const current = (deps.processIdentity ?? defaultProcessIdentity)(pid);
+  if (launched?.startedAt !== undefined && launched.startedAt !== "")
+    return current.startedAt === launched.startedAt;
   return current.command?.includes("remote-tunnel") === true;
+}
+
+async function stopExactLaunchedSupervisor(
+  deps: RemoteDeps,
+  pid: number,
+  launched: ProcessIdentity | undefined,
+): Promise<boolean> {
+  const alive = deps.processAlive ?? defaultProcessAlive;
+  if (!alive(pid)) return true;
+  if (!launchedIdentityVerified(deps, pid, launched)) return false;
+  if (!signalTunnelProcess(deps, pid)) return false;
+  return waitForProcessExit(deps, pid, 5_000);
 }
 
 async function stopLaunchedSupervisor(
   deps: RemoteDeps,
   pid: number,
-  observed?: TunnelState,
+  observed: TunnelState | undefined,
+  launched: ProcessIdentity | undefined,
 ): Promise<boolean> {
   const recorded = readTunnelState(deps.home);
   const instance =
@@ -1152,25 +1373,17 @@ async function stopLaunchedSupervisor(
       : observed !== undefined && observed.pid === pid
         ? observed
         : undefined;
-  if (instance !== undefined) return stopTunnelInstance(deps, instance);
-  const alive = deps.processAlive ?? defaultProcessAlive;
-  if (!alive(pid)) return true;
-  if (!pidIsTunnelSupervisor(deps, pid)) return false;
-  try {
-    (deps.killProcess ?? ((victim: number) => process.kill(victim, "SIGTERM")))(
-      pid,
-    );
-  } catch {
-    return false;
-  }
-  return waitForProcessExit(deps, pid, 5_000);
+  if (instance !== undefined && (await stopTunnelInstance(deps, instance)))
+    return true;
+  return stopExactLaunchedSupervisor(deps, pid, launched);
 }
 
 async function waitForTunnel(
   deps: RemoteDeps,
   config: TunnelConfig,
+  replaced: TunnelState | undefined,
   onLaunched?: (state: TunnelState) => void,
-  onLaunchedPid?: (pid: number) => void,
+  onLaunchedPid?: (pid: number, identity: ProcessIdentity) => void,
 ): Promise<{ origin: string; pid: number }> {
   if (deps.handoff === undefined)
     throw failed(
@@ -1178,6 +1391,7 @@ async function waitForTunnel(
       "Remote tunnel launch needs the process service",
     );
   let launchedPid: number | undefined;
+  let launchedIdentity: ProcessIdentity = {};
   await deps.handoff.start(
     { kind: "resolved", path: process.execPath },
     [tunnelEntrypoint()],
@@ -1185,9 +1399,11 @@ async function waitForTunnel(
       cwd: deps.root,
       env: tunnelEnvironment(config, deps.env),
       signal: deps.signal,
-      onStarted: (pid) => {
+      onStarted: (pid, identity) => {
         launchedPid = pid;
-        onLaunchedPid?.(pid);
+        launchedIdentity =
+          identity ?? (deps.processIdentity ?? defaultProcessIdentity)(pid);
+        onLaunchedPid?.(pid, launchedIdentity);
       },
     },
   );
@@ -1195,6 +1411,47 @@ async function waitForTunnel(
     throw failed(
       "UNAVAILABLE",
       "The tunnel supervisor did not report its process id",
+    );
+  const pid = launchedPid;
+  const starting: TunnelState = {
+    schema: 1,
+    pid,
+    transport: config.transport,
+    state: "starting",
+    servePort: config.servePort,
+    ...(config.transport === "ssh"
+      ? { origin: `http://127.0.0.1:${config.localPort ?? 0}` }
+      : {}),
+    ...(config.localPort === undefined ? {} : { localPort: config.localPort }),
+    ...(config.destination === undefined
+      ? {}
+      : { destination: config.destination }),
+    ...(config.sshPort === undefined ? {} : { sshPort: config.sshPort }),
+    updatedAt: new Date((deps.now ?? Date.now)()).toISOString(),
+    ...(launchedIdentity.startedAt === undefined
+      ? {}
+      : { startedAt: launchedIdentity.startedAt }),
+    ...(launchedIdentity.command === undefined
+      ? {}
+      : { command: launchedIdentity.command }),
+    ...(config.owner === undefined ? {} : { owner: config.owner }),
+  };
+  const published = await withTunnelStateLock(deps, (files) => {
+    const current = readTunnelStateFrom(files);
+    if (current?.pid === pid) return true;
+    if (
+      current !== undefined &&
+      (replaced === undefined || !sameTunnelInstance(replaced, current))
+    )
+      return false;
+    writeTunnelState(files, starting);
+    return true;
+  });
+  if (!published)
+    throw failed(
+      "INPUT_CONFLICT",
+      "Another tunnel supervisor claimed the shared tunnel state before this launch",
+      "Run forge remote status in the checkout that owns the tunnel before connecting again.",
     );
   const expectedSshOrigin =
     config.transport === "ssh"
@@ -1272,27 +1529,33 @@ function reusableSshTunnel(
   );
 }
 
-function restoreTunnelStateAfterFailure(
+async function restoreTunnelStateAfterFailure(
   deps: RemoteDeps,
   prior: TunnelState | undefined,
   launchedPid: number | undefined,
-): void {
+): Promise<void> {
   if (deps.home === undefined || deps.home === "") return;
-  if (prior !== undefined) {
-    try {
-      writeTunnelStateFile(deps.home, prior);
-    } catch {
-      return;
-    }
+  try {
+    await withTunnelStateLock(deps, (files) => {
+      const current = readTunnelStateFrom(files);
+      if (current !== undefined) {
+        if (launchedPid === undefined || current.pid !== launchedPid) return;
+        if (prior !== undefined) {
+          writeTunnelState(files, prior);
+          return;
+        }
+        try {
+          removeDurable(tunnelStatePath(deps.home ?? ""));
+        } catch (error) {
+          if (errorCode(error) !== "ENOENT") throw error;
+        }
+        return;
+      }
+      if (prior !== undefined) writeTunnelState(files, prior);
+    });
+  } catch {
     return;
   }
-  const current = readTunnelState(deps.home);
-  if (
-    current !== undefined &&
-    launchedPid !== undefined &&
-    current.pid === launchedPid
-  )
-    removeTunnelStateFileIfCurrent(deps.home, current);
 }
 
 interface RemoteService {
@@ -1385,6 +1648,14 @@ export function createRemote(deps: RemoteDeps): RemoteService {
       );
     validateProject(project);
     const local = localDeviceId(deps);
+    const owner = tunnelOwner(
+      deps.root,
+      wireDeviceId(local),
+      manifest.id,
+      project,
+    );
+    const requestedTunnel =
+      resolved.tunnel === undefined ? undefined : { ...resolved.tunnel, owner };
     if (resolved.origin !== undefined) {
       resolveTarget(
         { origin: resolved.origin, project },
@@ -1421,7 +1692,9 @@ export function createRemote(deps: RemoteDeps): RemoteService {
     const expiresAt = new Date(now() + 90 * DAY_MS).toISOString();
     let launchedState: TunnelState | undefined;
     let launchedPid: number | undefined;
+    let launchedIdentity: ProcessIdentity | undefined;
     let priorTunnel: TunnelState | undefined;
+    let priorRetired = false;
     let committed = false;
     let launchAttempted = false;
     const authority = await openAuthority(deps.root);
@@ -1438,22 +1711,49 @@ export function createRemote(deps: RemoteDeps): RemoteService {
       priorTunnel = readTunnelState(deps.home);
       let origin = resolved.origin;
       let supervisorPid: number | undefined;
-      if (resolved.tunnel !== undefined) {
+      if (requestedTunnel !== undefined) {
+        const alive = deps.processAlive ?? defaultProcessAlive;
+        const priorAlive = priorTunnel !== undefined && alive(priorTunnel.pid);
+        const priorVerified =
+          priorTunnel !== undefined &&
+          priorAlive &&
+          supervisorIdentityVerified(priorTunnel, deps);
+        if (priorTunnel !== undefined && priorAlive && !priorVerified)
+          throw failed(
+            "UNAVAILABLE",
+            "The recorded tunnel supervisor cannot be positively verified, so remote connect will not replace it",
+            "Confirm the recorded process is the Forge tunnel supervisor, stop it, then connect again.",
+          );
+        if (
+          priorTunnel !== undefined &&
+          priorVerified &&
+          !tunnelOwnedBy(priorTunnel, owner)
+        )
+          throw failed(
+            "INPUT_CONFLICT",
+            "The recorded tunnel belongs to another checkout or an older Forge version; remote connect will not stop or replace it",
+            "Run forge remote disconnect in the checkout that created the tunnel, or connect directly without replacing it.",
+          );
+        if (priorTunnel !== undefined && !priorAlive) {
+          await removeTunnelStateFileIfCurrent(deps, priorTunnel);
+          priorTunnel = undefined;
+        }
         const reuse =
           priorTunnel !== undefined &&
-          reusableSshTunnel(resolved.tunnel, priorTunnel, deps);
+          tunnelOwnedBy(priorTunnel, owner) &&
+          reusableSshTunnel(requestedTunnel, priorTunnel, deps);
         if (reuse && priorTunnel !== undefined) {
           origin = validateStoredOrigin(
             priorTunnel.origin ??
-              `http://127.0.0.1:${resolved.tunnel.localPort ?? 0}`,
+              `http://127.0.0.1:${requestedTunnel.localPort ?? 0}`,
           );
           supervisorPid = priorTunnel.pid;
         } else {
           if (
             priorTunnel !== undefined &&
             priorTunnel.transport === "ssh" &&
-            resolved.tunnel.transport === "ssh" &&
-            priorTunnel.localPort === resolved.tunnel.localPort &&
+            requestedTunnel.transport === "ssh" &&
+            priorTunnel.localPort === requestedTunnel.localPort &&
             liveVerifiedTunnel(priorTunnel, deps)
           )
             throw failed(
@@ -1464,12 +1764,14 @@ export function createRemote(deps: RemoteDeps): RemoteService {
           launchAttempted = true;
           const ready = await waitForTunnel(
             deps,
-            resolved.tunnel,
+            requestedTunnel,
+            priorTunnel,
             (state) => {
               launchedState = state;
             },
-            (pid) => {
+            (pid, identity) => {
               launchedPid = pid;
+              launchedIdentity = identity;
             },
           );
           origin = ready.origin;
@@ -1492,6 +1794,22 @@ export function createRemote(deps: RemoteDeps): RemoteService {
         throw invalidInput(
           "A plain HTTP origin on a non-private host cannot be stored in the project binding; use an HTTPS origin or a private, loopback or ts.net address",
         );
+      if (
+        requestedTunnel !== undefined &&
+        priorTunnel !== undefined &&
+        supervisorPid !== priorTunnel.pid
+      ) {
+        const retired = await stopTunnelInstance(deps, priorTunnel).catch(
+          () => false,
+        );
+        if (!retired)
+          throw failed(
+            "UNAVAILABLE",
+            "The previous tunnel supervisor could not be stopped, so the replacement tunnel was not committed",
+            "Run forge remote disconnect in this checkout, or stop the verified supervisor and connect again.",
+          );
+        priorRetired = true;
+      }
       const target = resolveTarget(
         { origin, project },
         manifest.id,
@@ -1526,8 +1844,6 @@ export function createRemote(deps: RemoteDeps): RemoteService {
           }),
       );
       committed = true;
-      if (priorTunnel !== undefined && supervisorPid !== priorTunnel.pid)
-        await stopTunnelInstance(deps, priorTunnel).catch(() => false);
       return {
         origin: target.origin,
         project: target.project,
@@ -1545,23 +1861,43 @@ export function createRemote(deps: RemoteDeps): RemoteService {
           : { tailscaleAddress: resolved.tailscaleAddress }),
       };
     } finally {
+      let cleanupFailure: ForgeFailure | undefined;
       if (!committed) {
+        const cleanupDeps = {
+          ...deps,
+          signal: AbortSignal.timeout(5_000),
+        };
         let cleaned = true;
         if (launchedState !== undefined)
           cleaned = await stopLaunchedSupervisor(
-            deps,
+            cleanupDeps,
             launchedState.pid,
             launchedState,
+            launchedIdentity,
           ).catch(() => false);
         else if (launchedPid !== undefined)
-          cleaned = await stopLaunchedSupervisor(deps, launchedPid).catch(
-            () => false,
-          );
+          cleaned = await stopLaunchedSupervisor(
+            cleanupDeps,
+            launchedPid,
+            undefined,
+            launchedIdentity,
+          ).catch(() => false);
         if (launchAttempted && cleaned)
-          restoreTunnelStateAfterFailure(deps, priorTunnel, launchedPid);
+          await restoreTunnelStateAfterFailure(
+            cleanupDeps,
+            priorRetired ? undefined : priorTunnel,
+            launchedPid,
+          );
+        if (launchAttempted && !cleaned && launchedPid !== undefined)
+          cleanupFailure = failed(
+            "UNAVAILABLE",
+            "The replacement tunnel could not be confirmed stopped after the connect failure, so the prior tunnel record was not restored",
+            "Run forge remote disconnect in this checkout after verifying the replacement supervisor, then connect again.",
+          );
       }
       exit?.();
       authority.close();
+      if (cleanupFailure !== undefined) throw cleanupFailure;
     }
   }
 
@@ -1579,6 +1915,7 @@ export function createRemote(deps: RemoteDeps): RemoteService {
     const state = readTunnelState(deps.home);
     const alive =
       state !== undefined &&
+      tunnelOwnedHere(state, deps, binding.identity) &&
       (deps.processAlive ?? defaultProcessAlive)(state.pid);
     const credential = credentialStore(
       openCloudFiles(deps.home, deps.security),
@@ -1664,23 +2001,25 @@ export function createRemote(deps: RemoteDeps): RemoteService {
         checkBindingBytes(deps.root, snapshot.bytes);
       });
       try {
-        const { stopped: tunnelStopped } = await stopTunnel(deps);
+        const { stopped: tunnelStopped } = await stopTunnel(deps, identity);
         exit.verify?.();
         if (deps.signal.aborted) throw cancelled();
         if (snapshot !== undefined)
           checkBindingBytes(deps.root, snapshot.bytes);
-        const store = credentialStore(openCloudFiles(deps.home, deps.security));
         if (snapshot === undefined) {
           const tokenId =
             identity === undefined
               ? undefined
-              : await store.removeByIdentity(identity);
+              : await credentialStore(
+                  openCloudFiles(deps.home, deps.security),
+                ).removeByIdentity(identity);
           return {
             status: "not-connected",
             tunnelStopped,
             ...(tokenId === undefined ? {} : { tokenId }),
           };
         }
+        const store = credentialStore(openCloudFiles(deps.home, deps.security));
         const { binding, bytes } = snapshot;
         const checkActive = (): void => {
           if (deps.signal.aborted) throw cancelled();

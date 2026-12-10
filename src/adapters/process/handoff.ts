@@ -1,6 +1,7 @@
 import { spawn, type SpawnOptions } from "node:child_process";
 import type { EventEmitter } from "node:events";
 import type { ProcessHandoffPort } from "../../ports/process-handoff.ts";
+import { processCommandLine, processStartTime } from "./resolve.ts";
 
 type StartChild = (
   file: string,
@@ -34,8 +35,14 @@ export function createProcessHandoff(
         });
         child.once("error", reject);
         child.once("spawn", () => {
-          if ("pid" in child && typeof child.pid === "number")
-            options.onStarted?.(child.pid);
+          if ("pid" in child && typeof child.pid === "number") {
+            const startedAt = processStartTime(child.pid);
+            const command = processCommandLine(child.pid);
+            options.onStarted?.(child.pid, {
+              ...(startedAt === undefined ? {} : { startedAt }),
+              ...(command === undefined ? {} : { command }),
+            });
+          }
           child.unref();
           resolve();
         });
