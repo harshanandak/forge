@@ -17,8 +17,7 @@
   },
   "imports": {
     "#serve-bridge": {
-      "types": "./cloud/src/serve-bridge.d.ts",
-      "bun": "./cloud/src/serve-bridge.ts",
+      "types": "./src/serve/serve-bridge.d.ts",
       "default": "./dist/cloud/src/serve-bridge.js"
     },
     "#built-assembly": {

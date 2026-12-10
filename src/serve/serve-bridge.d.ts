@@ -1,9 +1,6 @@
-import type { SqlDatabase } from "../../src/ports/store.ts";
-import type { ServeReply } from "../../src/serve/errors.ts";
-import type {
-  DeviceIdentity,
-  DeviceTokenIssuer,
-} from "../../src/serve/tokens.ts";
+import type { SqlDatabase } from "../ports/store.ts";
+import type { ServeReply } from "./errors.ts";
+import type { DeviceIdentity, DeviceTokenIssuer } from "./tokens.ts";
 
 export type V3Auth =
   { readonly kind: "admin" } | ({ readonly kind: "device" } & DeviceIdentity);

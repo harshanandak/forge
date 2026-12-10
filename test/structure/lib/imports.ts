@@ -426,13 +426,9 @@ export function findDependencyViolations(
         continue;
       }
 
-      const serveBridgeEdge =
-        boundaryPath(file.path) === "src/serve/v3-host.ts" &&
-        specifier === "#serve-bridge";
       if (
         !inCloud &&
         inShipped &&
-        !serveBridgeEdge &&
         targets.some((target) => inFolder(target, "cloud"))
       ) {
         fail("open core cannot import cloud-only code");

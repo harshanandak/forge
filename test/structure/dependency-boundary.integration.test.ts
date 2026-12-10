@@ -226,61 +226,55 @@ for (const [name, text] of Object.entries(refusals)) {
   }, 30_000);
 }
 
-test("only src/serve/v3-host.ts may import the serve bridge alias", () => {
-  const allowed = [
-    {
-      path: "src/serve/v3-host.ts",
-      text: 'import { x } from "#serve-bridge";\n',
+test("the serve bridge alias resolves outside cloud source and direct cloud imports stay refused", () => {
+  const builtTargets = {
+    ...pkg,
+    imports: {
+      "#serve-bridge": {
+        types: "./src/serve/serve-bridge.d.ts",
+        default: "./dist/cloud/src/serve-bridge.js",
+      },
     },
-  ];
-  const refused = [
-    {
-      path: "src/serve/other.ts",
-      text: 'import { x } from "#serve-bridge";\n',
+  };
+  const cloudTargets = {
+    ...pkg,
+    imports: {
+      "#serve-bridge": {
+        types: "./cloud/src/serve-bridge.d.ts",
+        bun: "./cloud/src/serve-bridge.ts",
+        default: "./dist/cloud/src/serve-bridge.js",
+      },
     },
-    {
-      path: "src/core/cloud.ts",
-      text: 'import { x } from "#serve-bridge";\n',
-    },
-    {
-      path: "src/serve/v3-host.ts",
-      text: 'import { x } from "../../cloud/src/project.ts";\n',
-    },
-  ];
+  };
   expect(
     findDependencyViolations(
-      [...allowed],
-      {
-        ...pkg,
-        imports: {
-          "#serve-bridge": {
-            types: "./cloud/src/serve-bridge.d.ts",
-            bun: "./cloud/src/serve-bridge.ts",
-            default: "./dist/cloud/src/serve-bridge.js",
-          },
+      [
+        {
+          path: "src/assembly/serve/commands.ts",
+          text: 'import { x } from "#serve-bridge";\n',
         },
-      },
+      ],
+      builtTargets,
       [],
     ),
   ).toEqual([]);
   const found = findDependencyViolations(
-    refused.map((file) => ({ ...file })),
-    {
-      ...pkg,
-      imports: {
-        "#serve-bridge": {
-          types: "./cloud/src/serve-bridge.d.ts",
-          bun: "./cloud/src/serve-bridge.ts",
-          default: "./dist/cloud/src/serve-bridge.js",
-        },
+    [
+      {
+        path: "src/core/cloud.ts",
+        text: 'import { x } from "#serve-bridge";\n',
       },
-    },
+      {
+        path: "src/serve/other.ts",
+        text: 'import { x } from "../../cloud/src/project.ts";\n',
+      },
+    ],
+    cloudTargets,
     [],
   );
   expect(found.map((violation) => violation.file).sort()).toEqual([
     "src/core/cloud.ts",
     "src/serve/other.ts",
-    "src/serve/v3-host.ts",
   ]);
 }, 30_000);
 
