@@ -257,7 +257,7 @@ test("the adapter maps authenticate results without network calls", async () => 
     await make({
       isAuthenticated: false,
       reason: "token-verification-failed",
-      message: "Unable to connect to Clerk: ECONNREFUSED",
+      message: "fetch failed",
     }).verify(request, resource),
   ).toEqual({ kind: "unavailable" });
   expect(
@@ -274,7 +274,46 @@ test("the adapter maps authenticate results without network calls", async () => 
   expect(await make(rejectedError).verify(request, resource)).toEqual({
     kind: "invalid_token",
   });
+  const kidError = Object.assign(new Error("Unable to find a signing key"), {
+    reason: "jwk-kid-mismatch",
+  });
+  expect(await make(kidError).verify(request, resource)).toEqual({
+    kind: "invalid_token",
+  });
+  const networkError = Object.assign(new Error("connect failed"), {
+    code: "ECONNRESET",
+  });
+  expect(await make(networkError).verify(request, resource)).toEqual({
+    kind: "unavailable",
+  });
   expect(calls.every((call) => call.resourceUrl === resource)).toBe(true);
+}, 5_000);
+
+test("token-controlled verification messages stay invalid_token", async () => {
+  const portFor = (message: string): ClerkMcpPort =>
+    createClerkMcpPort(publishableKey("clerk.example.com"), "fixture-secret", {
+      authenticate: () =>
+        Promise.resolve({
+          isAuthenticated: false,
+          reason: "token-verification-failed",
+          message,
+        }),
+    });
+  const messages = [
+    "Unable to find a signing key in JWKS that matches the kid='forged' of the provided session token.",
+    'Invalid JWT audience claim (aud) "https://evil/fetch". Is not included in "https://network-x.example/p/a/mcp".',
+  ];
+  for (const message of messages) {
+    const response = await clerkMcpRoute(
+      post("a", "tok"),
+      envFor("a"),
+      portFor(message),
+    );
+    expect(response?.status).toBe(401);
+    expect(response!.headers.get("WWW-Authenticate")).toContain(
+      'error="invalid_token"',
+    );
+  }
 }, 5_000);
 
 test("the legacy worker runs MCP before the device-token gate", async () => {
@@ -442,7 +481,7 @@ test("the real client verifies locally signed oauth tokens by audience", async (
   );
 }, 30_000);
 
-test("a transport-style verification failure is a 500 without a challenge", async () => {
+test("a JWKS load failure is a 500 without a challenge", async () => {
   const port = createClerkMcpPort(
     publishableKey("clerk.example.com"),
     "sk_test_x",
@@ -451,7 +490,7 @@ test("a transport-style verification failure is a 500 without a challenge", asyn
         Promise.resolve({
           isAuthenticated: false,
           reason: "token-verification-failed",
-          message: "Unable to connect to Clerk: ECONNREFUSED",
+          message: "Failed to load JWKS from Clerk Backend or Frontend API.",
         }),
     },
   );
@@ -488,6 +527,12 @@ test("the production default export serves MCP metadata and challenges", async (
   expect(missing.headers.get("WWW-Authenticate")).toBe(
     `Bearer resource_metadata="${ORIGIN}/.well-known/oauth-protected-resource/p/a/mcp"`,
   );
+  const invalid = await productionWorker.fetch(post("a", "not-a-token"), env);
+  expect(invalid.status).toBe(401);
+  expect(invalid.headers.get("WWW-Authenticate")).toBe(
+    `Bearer resource_metadata="${ORIGIN}/.well-known/oauth-protected-resource/p/a/mcp", error="invalid_token"`,
+  );
+  expect(await invalid.json()).toEqual({ error: "invalid_token" });
   const off = await productionWorker.fetch(
     new Request(`${ORIGIN}/.well-known/oauth-protected-resource/p/a/mcp`),
     { FORGE_CLOUD_PROJECT: "a" } as never,

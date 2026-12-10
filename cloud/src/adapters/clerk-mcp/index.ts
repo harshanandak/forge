@@ -32,8 +32,15 @@ const UNAVAILABLE_REASONS = new Set([
   "secret-key-invalid",
   "unexpected-error",
 ]);
-const TRANSPORT_MESSAGE =
-  /JWK|ECONN|Unable to connect|fetch|timed? ?out|network/i;
+const NETWORK_FAILURES = ["ECONNREFUSED", "ECONNRESET", "ETIMEDOUT"] as const;
+const NETWORK_FAILURE_CODES: ReadonlySet<string> = new Set(NETWORK_FAILURES);
+const UNAVAILABLE_MESSAGE_PREFIXES = [
+  "Failed to load JWKS",
+  "Failed to resolve JWK",
+  "Error loading Clerk JWKS",
+  "fetch failed",
+  ...NETWORK_FAILURES,
+] as const;
 
 const unavailable: ClerkMcpVerification = { kind: "unavailable" };
 const invalidToken: ClerkMcpVerification = { kind: "invalid_token" };
@@ -43,6 +50,34 @@ function statusOf(error: unknown): number | undefined {
     return undefined;
   const status = error.status;
   return typeof status === "number" ? status : undefined;
+}
+
+function stringProperty(
+  error: unknown,
+  property: "code" | "message" | "reason",
+): string | undefined {
+  if (typeof error !== "object" || error === null || !(property in error))
+    return undefined;
+  const value = (error as Record<string, unknown>)[property];
+  return typeof value === "string" ? value : undefined;
+}
+
+function hasUnavailableMessage(message: string | null | undefined): boolean {
+  return (
+    typeof message === "string" &&
+    UNAVAILABLE_MESSAGE_PREFIXES.some((prefix) => message.startsWith(prefix))
+  );
+}
+
+function isUnavailableFailure(
+  reason: string | null | undefined,
+  message: string | null | undefined,
+): boolean {
+  if (reason === "token-verification-failed")
+    return hasUnavailableMessage(message);
+  if (reason === undefined || reason === null)
+    return hasUnavailableMessage(message);
+  return UNAVAILABLE_REASONS.has(reason) || NETWORK_FAILURE_CODES.has(reason);
 }
 
 export function createClerkMcpPort(
@@ -73,14 +108,16 @@ export function createClerkMcpPort(
           audience: resourceUrl,
         });
         if (state.isAuthenticated) return { kind: "verified" };
-        if (state.reason === "token-verification-failed")
-          return TRANSPORT_MESSAGE.test(state.message ?? "")
-            ? unavailable
-            : invalidToken;
-        return UNAVAILABLE_REASONS.has(state.reason ?? "")
+        return isUnavailableFailure(state.reason, state.message)
           ? unavailable
           : invalidToken;
       } catch (error) {
+        const reason =
+          stringProperty(error, "reason") ?? stringProperty(error, "code");
+        if (reason !== undefined)
+          return isUnavailableFailure(reason, stringProperty(error, "message"))
+            ? unavailable
+            : invalidToken;
         const status = statusOf(error);
         return status !== undefined &&
           status >= 400 &&
