@@ -29,6 +29,7 @@ import { durableStore, writableStore } from "../src/store.ts";
 import { createWorker } from "../src/worker.ts";
 import { PROJECT_NAME, isProjectName } from "../src/project-name.ts";
 import { sealOf } from "../src/v3-seal.ts";
+import { isAdmitted, parseV3Projects } from "../src/v3-selector.ts";
 import { writeV3CostSeed } from "./v3-cost-seed.ts";
 
 const worker = createWorker();
@@ -38,10 +39,28 @@ const selector = "x-conformance-project";
 const v3Selector = "x-conformance-v3";
 const v3Selected = "1";
 
+function withCloudProjectInSelector<T>(env: T): T {
+  const vars = (env ?? {}) as Record<string, unknown>;
+  const selectorValue = vars.FORGE_V3_PROJECTS;
+  const cloud = vars.FORGE_CLOUD_PROJECT;
+  if (
+    typeof selectorValue !== "string" ||
+    parseV3Projects(selectorValue).names.length === 0 ||
+    typeof cloud !== "string" ||
+    isAdmitted(vars, cloud)
+  )
+    return env;
+  return {
+    ...vars,
+    FORGE_V3_PROJECTS: `${selectorValue},${cloud}`,
+  } as T;
+}
+
 export default {
   fetch(request: Request, env: Parameters<typeof worker.fetch>[1]) {
     const project = request.headers.get(selector);
-    if (project === null) return worker.fetch(request, env);
+    if (project === null)
+      return worker.fetch(request, withCloudProjectInSelector(env));
     if (!isProjectName(project)) return new Response(null, { status: 400 });
     const headers = new Headers(request.headers);
     headers.delete(selector);
@@ -52,7 +71,10 @@ export default {
     const selected = raw.test(new URL(request.url).pathname)
       ? { ...env, FORGE_CLOUD_PROJECT: project }
       : env;
-    return worker.fetch(new Request(request, { headers }), selected);
+    return worker.fetch(
+      new Request(request, { headers }),
+      withCloudProjectInSelector(selected),
+    );
   },
 };
 
@@ -274,7 +296,7 @@ export class Project extends Shipped {
 
   constructor(ctx: DurableState, env?: unknown) {
     const boot = { sql: 0, kv: 0, reads: 0, kvGets: 0, r2Gets: 0, r2Puts: 0 };
-    env = countedPortableEnv(env, boot);
+    env = withCloudProjectInSelector(countedPortableEnv(env, boot));
     const inject = (kv = false, statement = "") => {
       const fault = current.getStore();
       if (
@@ -452,7 +474,11 @@ export class Project extends Shipped {
                   : projects?.idFromName?.(name),
             },
           };
-    return (this.#v3 ??= new Shipped(sibling, env, this.#browser));
+    return (this.#v3 ??= new Shipped(
+      sibling,
+      withCloudProjectInSelector(env),
+      this.#browser,
+    ));
   }
 
   async #seedV3Cost(request: Request): Promise<Response> {
