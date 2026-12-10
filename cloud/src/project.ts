@@ -1381,9 +1381,7 @@ export class Project {
     try {
       let backing: PortableBackingPages | undefined;
       const routeName = new URL(request.url).pathname.split("/")[3] ?? "";
-      const sqlOnly =
-        (request.method === "GET" && routeName === "devices") ||
-        (request.method === "POST" && routeName === "promotion");
+      const sqlOnly = request.method === "GET" && routeName === "devices";
       try {
         backing = sqlOnly ? undefined : await this.#backingPages();
       } catch (caught) {
