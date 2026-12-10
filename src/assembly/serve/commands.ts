@@ -516,12 +516,18 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
   ],
   [
     "serve.restore",
-    offlineHandler((args) =>
-      restoreServeData({
-        fromDir: stringArg(args, "from"),
-        dataDir: stringArg(args, "dataDir"),
-        openDatabase: openDatabaseAt,
-      }),
-    ),
+    offlineHandler(async (args) => {
+      const host = await createServeV3Host();
+      try {
+        return await restoreServeData({
+          fromDir: stringArg(args, "from"),
+          dataDir: stringArg(args, "dataDir"),
+          openDatabase: openDatabaseAt,
+          rotateRestoreEpoch: (db) => host.sync.rotateEpoch(db),
+        });
+      } finally {
+        await host.close();
+      }
+    }),
   ],
 ]);

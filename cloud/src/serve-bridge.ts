@@ -138,6 +138,7 @@ export interface V3Sync {
     now: number,
   ): void;
   sweep(db: SqlDatabase, seal: string, now: number): number;
+  rotateEpoch(db: SqlDatabase): void;
   onPush(listener: (push: SyncPush) => void): () => void;
   onRevoke(listener: (revoke: SyncRevoke) => void): () => void;
 }
@@ -250,6 +251,23 @@ function savepointTransactions(db: SqlDatabase): SqlDatabase {
 }
 
 const KV_TABLE = "forge_serve_kv";
+const SYNC_EPOCH_SALT_KEY = "sync_epoch_salt";
+
+function epochFor(state: HostState, image: V3Image): string {
+  const base = syncEpoch(image.root);
+  let salt: unknown;
+  try {
+    const row = state.db.get(`SELECT value FROM ${KV_TABLE} WHERE key=?`, [
+      SYNC_EPOCH_SALT_KEY,
+    ]);
+    if (row === undefined) return base;
+    salt = JSON.parse(String(row.value)) as unknown;
+  } catch {
+    return base;
+  }
+  if (typeof salt !== "string" || salt === "") return base;
+  return `sha256:${createHash("sha256").update(`${base}:${salt}`, "utf8").digest("hex")}`;
+}
 
 function storageBinding(
   binding: string | number | null | ArrayBuffer,
@@ -560,7 +578,7 @@ export function recordPush(
     if (image.changed.size === 0) return;
     const keys = [...image.changed];
     const issues = changedIds(keys, context.prefix);
-    const epoch = syncEpoch(image.root);
+    const epoch = epochFor(state, image);
     if (issues.length === 0) {
       for (const key of keys) image.changed.delete(key);
       return;
@@ -777,7 +795,7 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
       const state = stateFor(db);
       const image = imageFor(state.db, seal, state);
       try {
-        return { epoch: syncEpoch(image.root), head: image.head };
+        return { epoch: epochFor(state, image), head: image.head };
       } catch {
         return undefined;
       }
@@ -789,7 +807,7 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
       let image = imageFor(state.db, seal, state);
       let epoch: string;
       try {
-        epoch = syncEpoch(image.root);
+        epoch = epochFor(state, image);
       } catch {
         return { kind: "restored" };
       }
@@ -802,7 +820,7 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
       if (durable.head !== image.head) {
         image = adoptRecoveredImage(state, durable);
         try {
-          epoch = syncEpoch(image.root);
+          epoch = epochFor(state, image);
         } catch {
           return { kind: "restored" };
         }
@@ -862,6 +880,13 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
     sweep(db, _sealText, now) {
       if (!hasV3Root(db)) return 0;
       return stateFor(db).presence.sweep(now);
+    },
+    rotateEpoch(db) {
+      if (!hasV3Root(db)) return;
+      stateFor(db).db.run(
+        `INSERT OR REPLACE INTO ${KV_TABLE} (key, value) VALUES (?, ?)`,
+        [SYNC_EPOCH_SALT_KEY, JSON.stringify(globalThis.crypto.randomUUID())],
+      );
     },
     onPush(listener) {
       if (hostClosed) return () => undefined;

@@ -886,6 +886,7 @@ test("a presence touch failure on a sync frame terminates only that socket", asy
       if (failTouch) throw new Error("presence store unavailable");
     },
     sweep: () => 0,
+    rotateEpoch: () => undefined,
     onPush: () => () => undefined,
     onRevoke: () => () => undefined,
   };

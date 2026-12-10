@@ -75,6 +75,7 @@ export interface V3Sync {
     now: number,
   ): void;
   sweep(db: SqlDatabase, seal: string, now: number): number;
+  rotateEpoch(db: SqlDatabase): void;
   onPush(listener: (push: SyncPush) => void): () => void;
   onRevoke(listener: (revoke: SyncRevoke) => void): () => void;
 }

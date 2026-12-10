@@ -661,3 +661,44 @@ test("catch-up invalidates retained history when a separate handle committed ext
     rmSync(dir, { recursive: true, force: true });
   }
 }, 30_000);
+
+test("rotating the sync epoch separates a restored timeline and persists across hosts", async () => {
+  const host = createV3Host();
+  const db = makeDatabase();
+  const seal = "D".repeat(43);
+  try {
+    await host.tokens.issue(
+      db,
+      seal,
+      { device: "laptop", session: "s1", ttlMs: 60_000 },
+      1_000,
+    );
+    const before = host.sync.info(db, seal);
+    expect(before).toBeDefined();
+    const originalEpoch = before?.epoch ?? "";
+    const head = before?.head ?? 0;
+    host.sync.rotateEpoch(db);
+    const afterRotate = host.sync.info(db, seal);
+    expect(afterRotate?.head).toBe(head);
+    expect(afterRotate?.epoch).not.toBe(originalEpoch);
+    expect(afterRotate?.epoch).toMatch(/^sha256:[0-9a-f]{64}$/);
+    expect(
+      host.sync.catchUp(db, seal, "proj", { epoch: originalEpoch, head }),
+    ).toEqual({ kind: "restored" });
+    const rotatedEpoch = afterRotate?.epoch ?? "";
+    expect(
+      host.sync.catchUp(db, seal, "proj", { epoch: rotatedEpoch, head }),
+    ).toEqual({ kind: "current", epoch: rotatedEpoch, head });
+    const restarted = createV3Host();
+    try {
+      expect(restarted.sync.info(db, seal)?.epoch).toBe(afterRotate?.epoch);
+    } finally {
+      await restarted.close();
+    }
+    host.sync.rotateEpoch(db);
+    expect(host.sync.info(db, seal)?.epoch).not.toBe(afterRotate?.epoch);
+  } finally {
+    await host.close();
+    db.close();
+  }
+}, 30_000);

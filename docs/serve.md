@@ -59,13 +59,13 @@ rejects manifest entries that are not the registry file or a valid
 `<project>.sqlite` name, so a crafted entry cannot escape the data
 directory. Project paths recorded in the registry are rewritten to
 the new data directory, which keeps seals and therefore already
-minted device tokens valid. Offline restore copies the project
-databases without changing their v3 incarnation, so a restored
-timeline keeps the original sync epoch. Sync clients must discard
-their remembered epoch/head cursors before reconnecting to a restored
-server (restart the client or clear its sync state); a cursor carried
-across an offline restore can match an unrelated restored head and
-skip the catch-up hint for divergent appends.
+minted device tokens valid. Restore also rotates each restored
+project's sync epoch (a salt stored in the project database, read on
+every restart), so a restored timeline never shares an epoch with the
+original it was copied from: a client reconnecting with its
+pre-restore epoch closes `4410` and resyncs, instead of matching an
+unrelated restored head and skipping divergent appends. An ordinary
+restart keeps the epoch.
 
 ## HTTP shape
 

@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { spawn } from "node:child_process";
+import { DatabaseSync } from "node:sqlite";
 import {
   existsSync,
   mkdirSync,
@@ -190,6 +191,21 @@ test("backup then restore into a fresh directory keeps the minted device token w
       "serve-meta.sqlite",
       "serve.lock.sqlite",
     ]);
+    const syncEpochSaltOf = (path: string): string | undefined => {
+      const db = new DatabaseSync(path);
+      try {
+        const row = db
+          .prepare(
+            "SELECT value FROM forge_serve_kv WHERE key='sync_epoch_salt'",
+          )
+          .get() as Record<string, unknown> | undefined;
+        return row?.value === undefined ? undefined : String(row.value);
+      } finally {
+        db.close();
+      }
+    };
+    expect(syncEpochSaltOf(join(outDir, "proj.sqlite"))).toBeUndefined();
+    expect(syncEpochSaltOf(join(restoredDir, "proj.sqlite"))).toMatch(/\S/);
     const server = await startServer(restoredDir);
     try {
       const created = await fetch(`${server.url}/p/proj/command`, {

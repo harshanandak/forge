@@ -269,6 +269,7 @@ export async function restoreServeData(input: {
   readonly fromDir: string;
   readonly dataDir: string;
   readonly openDatabase: OpenServeDatabase;
+  readonly rotateRestoreEpoch?: (db: SqlDatabase) => void | Promise<void>;
 }): Promise<ServeRestoreResult> {
   const fromDir = resolve(input.fromDir);
   const dataDir = resolve(input.dataDir);
@@ -357,6 +358,17 @@ export async function restoreServeData(input: {
         "UPDATE serve_projects SET path=? WHERE project_id=?",
         [join(dataDir, `${project.projectId}.sqlite`), project.projectId],
       );
+    }
+    if (input.rotateRestoreEpoch !== undefined) {
+      for (const entry of files) {
+        if (manifestFileProject(entry.name) === undefined) continue;
+        const handle = await input.openDatabase(join(staging, entry.name));
+        handles.push(handle);
+        await input.rotateRestoreEpoch(handle);
+        handle.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+        handle.close();
+        handles.pop();
+      }
     }
     registryHandle.exec("PRAGMA wal_checkpoint(TRUNCATE)");
     registryHandle.close();
