@@ -9,7 +9,6 @@ import {
 } from "../../src/assembly/cloud-profile.ts";
 import {
   CLOUD_REPLY_REFRESH_AFTER_MS,
-  CLOUD_REPLY_REFRESH_CYCLE_MS,
   CLOUD_REPLY_REFRESH_IDLE_MS,
 } from "../../src/assembly/cloud-refresher.ts";
 import { CLOUD_REPLY_REFRESH_ENV } from "../../src/assembly/cloud-refresher-launch.ts";
@@ -161,7 +160,7 @@ function controlledClock(start: number) {
       release();
     },
     finish() {
-      time += CLOUD_REPLY_REFRESH_IDLE_MS;
+      if (!finished) time += CLOUD_REPLY_REFRESH_IDLE_MS;
       finished = true;
       release();
     },
@@ -290,21 +289,27 @@ test("a terminal sync close does not spin reconnect timers while polling continu
       socketFactory: sockets.factory,
       syncTimers: syncTimers.timers,
     });
-    const socket = await sockets.first;
-    await firstRequested;
-    expect(sockets.created).toHaveLength(1);
-    socket.open();
-    socket.emitClose({ code: 4401, reason: "token revoked" });
-    await flush();
-    expect(sockets.created).toHaveLength(1);
-    expect(syncTimers.delays).toEqual([]);
-    releaseFirst();
-    await flush();
-    clock.advance(CLOUD_REPLY_REFRESH_CYCLE_MS);
-    await flush();
-    expect(net.calls).toHaveLength(2);
-    clock.finish();
-    await expect(running).resolves.toBe("idle");
+    try {
+      const socket = await sockets.first;
+      await firstRequested;
+      expect(sockets.created).toHaveLength(1);
+      socket.open();
+      socket.emitClose({ code: 4401, reason: "token revoked" });
+      await flush();
+      expect(sockets.created).toHaveLength(1);
+      expect(syncTimers.delays).toEqual([]);
+      releaseFirst();
+      await flush();
+      clock.advance(CLOUD_REPLY_REFRESH_AFTER_MS);
+      await flush();
+      expect(net.calls).toHaveLength(2);
+      clock.finish();
+      await expect(running).resolves.toBe("idle");
+    } finally {
+      releaseFirst();
+      clock.finish();
+      await running.catch(() => undefined);
+    }
   } finally {
     s.close();
   }
