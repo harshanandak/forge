@@ -102,7 +102,7 @@ export function acquireServeDataLock(dataDir: string): { release(): void } {
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
     }
-    let holder = Number.NaN;
+    let holder: number;
     try {
       holder = Number(
         readFileBytes(lockPath).toString("utf8").split(":", 1)[0],
@@ -130,15 +130,22 @@ export function acquireServeDataLock(dataDir: string): { release(): void } {
   throw fail("INPUT_CONFLICT", "Serve data directory is in use");
 }
 
-const closeHandles = async (
-  handles: readonly { close(): void }[],
-): Promise<void> => {
+const closeHandles = (handles: readonly { close(): void }[]): void => {
   for (const handle of [...handles].reverse()) {
     try {
       handle.close();
     } catch {
       continue;
     }
+  }
+};
+
+const discardStaging = (staging: string | undefined): void => {
+  if (staging === undefined) return;
+  try {
+    removeDurable(staging, { recursive: true, force: true });
+  } catch {
+    return;
   }
 };
 
@@ -259,14 +266,8 @@ export async function backupServeData(input: {
     staging = undefined;
     return { outDir, files: names, projects: projectIds };
   } finally {
-    await closeHandles(handles);
-    if (staging !== undefined) {
-      try {
-        removeDurable(staging, { recursive: true, force: true });
-      } catch {
-        staging = undefined;
-      }
-    }
+    closeHandles(handles);
+    discardStaging(staging);
     lock.release();
   }
 }
@@ -377,7 +378,7 @@ export async function restoreServeData(input: {
       projects: projectIds,
     };
   } catch (error) {
-    await closeHandles(handles);
+    closeHandles(handles);
     for (const name of moved) {
       try {
         removeDurable(join(dataDir, name), { force: true });
@@ -387,13 +388,7 @@ export async function restoreServeData(input: {
     }
     throw error;
   } finally {
-    if (staging !== undefined) {
-      try {
-        removeDurable(staging, { recursive: true, force: true });
-      } catch {
-        staging = undefined;
-      }
-    }
+    discardStaging(staging);
     lock.release();
   }
 }
