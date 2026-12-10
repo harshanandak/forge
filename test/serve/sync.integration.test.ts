@@ -1,4 +1,5 @@
 import { request } from "node:http";
+import { connect, Socket } from "node:net";
 import { expect, test } from "bun:test";
 import type { ProjectHandle } from "../../src/serve/project-store.ts";
 import type { DeviceTokenIssuer } from "../../src/serve/tokens.ts";
@@ -861,6 +862,102 @@ test("sync upgrade without a token on a project without a v3 root is 401", async
   try {
     const httpUrl = h.wsUrl2.replace("ws:", "http:");
     expect(await upgradeStatus(httpUrl, {})).toBe(401);
+  } finally {
+    await h.close().catch(() => undefined);
+  }
+}, 30_000);
+
+test("a client reset during a refused sync upgrade write does not crash the server and healthz still answers", async () => {
+  const h = await harness();
+  const originalWrite = Socket.prototype.write;
+  let capturedSocket: Socket | undefined;
+  let releaseHeldWrite: () => void = () => undefined;
+  let resolveCaptured: () => void = () => undefined;
+  const captured = new Promise<void>((resolveCapturedPromise) => {
+    resolveCaptured = resolveCapturedPromise;
+  });
+  const held = new Promise<void>((resolveHeld) => {
+    releaseHeldWrite = resolveHeld;
+  });
+  let armed = true;
+  const patchedWrite: typeof Socket.prototype.write = function (
+    this: Socket,
+    data: Uint8Array | string,
+    encodingOrCallback?: BufferEncoding | ((error?: Error | null) => void),
+    callback?: (error?: Error | null) => void,
+  ) {
+    const writeCallback =
+      typeof encodingOrCallback === "function" ? encodingOrCallback : callback;
+    const encoding =
+      typeof encodingOrCallback === "string" ? encodingOrCallback : undefined;
+    const passThrough = (): boolean => {
+      const args: unknown[] = [data];
+      if (encoding !== undefined) args.push(encoding);
+      if (writeCallback !== undefined) args.push(writeCallback);
+      return Reflect.apply(originalWrite, this, args) as boolean;
+    };
+    const text =
+      typeof data === "string" ? data : Buffer.from(data).toString("utf8");
+    if (!armed || !text.startsWith("HTTP/1.1 401")) return passThrough();
+    armed = false;
+    capturedSocket = this;
+    resolveCaptured();
+    void held.then(passThrough);
+    return true;
+  };
+  Socket.prototype.write = patchedWrite;
+  let resetThrew = false;
+  try {
+    const port = Number(new URL(h.url).port);
+    const client = connect(port, "127.0.0.1");
+    try {
+      client.on("error", () => undefined);
+      await Promise.race([
+        new Promise<void>((resolveConnect) => {
+          client.once("connect", () => resolveConnect());
+        }),
+        sleep(5_000).then(() => {
+          throw new Error("upgrade client did not connect");
+        }),
+      ]);
+      client.write(
+        "GET /p/proj/sync HTTP/1.1\r\n" +
+          `Host: 127.0.0.1:${port}\r\n` +
+          "Connection: upgrade\r\n" +
+          "Upgrade: websocket\r\n" +
+          "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n" +
+          "Sec-WebSocket-Version: 13\r\n\r\n",
+      );
+      await Promise.race([
+        captured,
+        sleep(5_000).then(() => {
+          throw new Error("refused upgrade write was not held");
+        }),
+      ]);
+      await sleep(25);
+      client.destroy(new Error("client reset"));
+      try {
+        capturedSocket?.emit(
+          "error",
+          Object.assign(new Error("read ECONNRESET"), {
+            code: "ECONNRESET",
+          }),
+        );
+      } catch {
+        resetThrew = true;
+      }
+    } finally {
+      client.destroy();
+    }
+  } finally {
+    releaseHeldWrite();
+    Socket.prototype.write = originalWrite;
+  }
+  try {
+    expect(resetThrew).toBeFalse();
+    const health = await fetch(`${h.url}/healthz`);
+    expect(health.status).toBe(200);
+    expect(await health.json()).toEqual({ ok: true });
   } finally {
     await h.close().catch(() => undefined);
   }
