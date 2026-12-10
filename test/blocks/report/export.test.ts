@@ -36,6 +36,7 @@ const envelope = {
   day,
 };
 const batch = { ...envelope, reports: [wire] };
+const SERVER_ONLY_OPTIONAL_KEYS = ["usage"];
 const input = { installId, day, reports: [local] };
 const bytes = (value: unknown) =>
   new TextEncoder().encode(JSON.stringify(value));
@@ -52,7 +53,10 @@ test("projects every wire field, rounds times, and pins the canonical UTF-8 SHA-
   );
   expect(built.rejectedRows).toEqual([]);
   expect(await decode(batch)).toEqual({ batch, body, digest: built.digest });
-  expect(Object.keys(schema.properties)).toEqual(Object.keys(batch));
+  expect(Object.keys(schema.properties)).toEqual([
+    ...Object.keys(batch),
+    ...SERVER_ONLY_OPTIONAL_KEYS,
+  ]);
   expect(schema.required).toEqual(Object.keys(batch));
   expect(schema.additionalProperties).toBe(false);
   const rowSchema = schema.properties.reports.items;
