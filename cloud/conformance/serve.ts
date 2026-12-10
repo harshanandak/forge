@@ -160,16 +160,9 @@ function connectWs(url: string, token: string): WsProbeClient {
   }, 10_000);
   let closedSettled = false;
   let resolveClosed: (value: { code: number }) => void = () => undefined;
-  let rejectClosed: (error: Error) => void = () => undefined;
-  const closed = new Promise<{ code: number }>((resolveClose, rejectClose) => {
+  const closed = new Promise<{ code: number }>((resolveClose) => {
     resolveClosed = resolveClose;
-    rejectClosed = rejectClose;
   });
-  const closedDeadline = setTimeout(() => {
-    if (closedSettled) return;
-    closedSettled = true;
-    rejectClosed(new Error("timed out waiting for websocket close"));
-  }, 10_000);
   socket.addEventListener("open", () => {
     if (openedSettled) return;
     openedSettled = true;
@@ -187,7 +180,6 @@ function connectWs(url: string, token: string): WsProbeClient {
     }
     if (closedSettled) return;
     closedSettled = true;
-    clearTimeout(closedDeadline);
     resolveClosed({ code: event.code ?? 1006 });
   });
   socket.addEventListener("error", () => {
@@ -211,6 +203,22 @@ function connectWs(url: string, token: string): WsProbeClient {
       }
     },
   };
+}
+
+async function waitForWsClose(
+  client: WsProbeClient,
+): Promise<{ readonly code: number }> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_resolveDeadline, rejectDeadline) => {
+    timer = setTimeout(() => {
+      rejectDeadline(new Error("timed out waiting for websocket close"));
+    }, 10_000);
+  });
+  try {
+    return await Promise.race([client.closed, deadline]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
 }
 
 async function waitForWsFrame(
@@ -711,7 +719,7 @@ async function main(): Promise<void> {
       const head = push.head as number;
       assert.match(epoch, /^sha256:[0-9a-f]{64}$/);
       laptopWs.close();
-      await laptopWs.closed;
+      await waitForWsClose(laptopWs);
       const wsSecond = await command(laptopToken, {
         requestId: "serve-ws-create-2",
         op: "issue.create",
@@ -745,7 +753,7 @@ async function main(): Promise<void> {
         body: { id: String(wsPhone.id) },
       });
       assert.equal(wsRevoked.status, 200, JSON.stringify(wsRevoked.body));
-      assert.equal((await revokedWs.closed).code, 4401);
+      assert.equal((await waitForWsClose(revokedWs)).code, 4401);
     } finally {
       for (const client of wsClients) client.close();
     }
