@@ -79,6 +79,20 @@ export async function expireReports(db: Database, now: number): Promise<void> {
   }
 }
 
+export interface UsageRollupRow {
+  day: string;
+  op: string;
+  installs: number;
+  total: number;
+}
+
+export async function usageRollup(
+  _db: Database,
+  _now: number,
+): Promise<UsageRollupRow[]> {
+  return [];
+}
+
 const CANDIDATES = `SELECT fingerprint, qualifying_day AS day, installs, occurrences, kind, line,
     'unknown' AS op, 'unknown' AS code
   FROM promotion_keys WHERE state = 'ready' AND fingerprint > ? ORDER BY fingerprint LIMIT ?`;

@@ -47,3 +47,7 @@ export class LocalD1 {
 export const ingestMigration = await Bun.file(
   new URL("../migrations/0001.sql", import.meta.url),
 ).text();
+
+export const usageMigration = await Bun.file(
+  new URL("../migrations/0003.sql", import.meta.url),
+).text();

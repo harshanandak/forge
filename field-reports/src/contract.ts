@@ -13,6 +13,8 @@ const rowKeys = Object.keys(rowSchema.properties);
 const encoder = new TextEncoder();
 export const MAX_COUNT: number = rowSchema.properties.count.maximum;
 export const MAX_ROWS: number = schema.properties.reports.maxItems;
+export const MAX_USAGE_COUNT: number = 100_000;
+export const MAX_USAGE_KEYS: number = 64;
 export const LOCAL_ROW_FIELDS: readonly string[] = rowKeys.filter(
   (key) => key !== "line",
 );
@@ -22,6 +24,12 @@ interface FieldReportBatch {
   installId: string;
   day: string;
   reports: FieldReportRow[];
+  usage?: FieldReportUsage;
+}
+
+export interface FieldReportUsage {
+  day: string;
+  opCounts: Record<string, number>;
 }
 
 export interface FieldReportRow {

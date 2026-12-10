@@ -15,7 +15,13 @@ export function fingerprint(n: number): string {
   return "fp1:" + n.toString(16).padStart(64, "0");
 }
 
-export function payload(install = 1, fingerprints = [1], day = DAY, count = 1) {
+export function payload(
+  install = 1,
+  fingerprints = [1],
+  day = DAY,
+  count = 1,
+  opCounts?: Record<string, number>,
+) {
   const midnight = day + "T00:00:00.000Z";
   return {
     schemaVersion: FIELD_REPORT_SCHEMA,
@@ -34,6 +40,7 @@ export function payload(install = 1, fingerprints = [1], day = DAY, count = 1) {
       code: "unknown",
       line: publicLine("bug"),
     })),
+    ...(opCounts ? { usage: { day, opCounts } } : {}),
   };
 }
 
