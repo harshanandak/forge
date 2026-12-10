@@ -23,6 +23,7 @@ export type { FileProbe } from "./resolve.ts";
 export {
   outsideRepository,
   processStartTime,
+  processCommandLine,
   processScope,
   processIsGone,
   proveAdvisoryGit,

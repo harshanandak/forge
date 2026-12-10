@@ -648,6 +648,60 @@ const key = (origin = ORIGIN, project = PROJECT) => ({
   project,
 });
 
+test("a failed binding write rolls the credential back to the previous bytes", async () => {
+  const s = sandbox();
+  try {
+    const store = credentialStore(openCloudFiles(s.home));
+    await store.save(entry(NOW));
+    const before = readFileSync(s.credentials, "utf8");
+    const renewed = entry(NOW, {
+      id: "bbbbbbbbbbbbbbbb",
+      token: tokenFor("bbbbbbbbbbbbbbbb", "P".repeat(43)),
+    });
+    await expect(
+      store.save(renewed, () => {
+        throw new ForgeFailure({
+          code: "INPUT_CONFLICT",
+          message: "binding refused",
+          retry: "never",
+        });
+      }),
+    ).rejects.toMatchObject({ error: { code: "INPUT_CONFLICT" } });
+    expect(readFileSync(s.credentials, "utf8")).toBe(before);
+    const kept = store.lookup(
+      { origin: ORIGIN, identity: PROJECT_ID, project: PROJECT },
+      NOW,
+    );
+    expect(kept?.id).toBe("aaaaaaaaaaaaaaaa");
+  } finally {
+    s.close();
+  }
+}, 20_000);
+
+test("a failed first binding write leaves no credential behind", async () => {
+  const s = sandbox();
+  try {
+    const store = credentialStore(openCloudFiles(s.home));
+    await expect(
+      store.save(entry(NOW), () => {
+        throw new ForgeFailure({
+          code: "INPUT_INVALID",
+          message: "binding refused",
+          retry: "never",
+        });
+      }),
+    ).rejects.toMatchObject({ error: { code: "INPUT_INVALID" } });
+    expect(
+      store.lookup(
+        { origin: ORIGIN, identity: PROJECT_ID, project: PROJECT },
+        NOW,
+      ),
+    ).toBeUndefined();
+  } finally {
+    s.close();
+  }
+}, 20_000);
+
 test("the first login needs an explicit origin and project", () => {
   expect(
     resolveTarget(

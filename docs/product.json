@@ -696,12 +696,34 @@
           "declaredOp": "cloud.logout",
           "cli": "forge auth logout",
           "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/cloud",
+          "declaredOp": "cloud.remote-connect",
+          "cli": "forge remote connect",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/cloud",
+          "declaredOp": "cloud.remote-status",
+          "cli": "forge remote status",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/cloud",
+          "declaredOp": "cloud.remote-disconnect",
+          "cli": "forge remote disconnect",
+          "mcp": { "exposure": "human-only" }
         }
       ],
       "evidence": {
         "commit": "0f96618aecff033b590fb2b108405e589d1a430f",
         "sourcePaths": ["src/blocks/cloud/entry.cts"],
-        "testPaths": ["test/assembly/cloud-logout.test.ts"],
+        "testPaths": [
+          "test/assembly/cloud-logout.test.ts",
+          "test/assembly/remote-connect.test.ts",
+          "test/blocks/cloud/catalog.test.ts"
+        ],
         "supportLimitation": "Cloud projects are outside the local release support boundary. Sign-in and sign-out require a human caller."
       }
     },
