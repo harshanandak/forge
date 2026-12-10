@@ -113,10 +113,8 @@ const TAILSCALE_STATUS = JSON.stringify({
 });
 
 function tailscaleService(status: string, resolvable: boolean) {
-  const proc = fakeProcess({ tailscale: status });
   const resolvedNames: string[] = [];
   const deps = {
-    process: proc.port,
     readTailscaleStatus: () => Promise.resolve(status),
     hostnameResolvable: (hostname: string) => {
       resolvedNames.push(hostname);
@@ -124,7 +122,7 @@ function tailscaleService(status: string, resolvable: boolean) {
     },
   };
   const made = rig(deps);
-  return { proc, resolvedNames, rig: made.rig, service: made.service };
+  return { resolvedNames, rig: made.rig, service: made.service };
 }
 
 interface FakeHandoff {
