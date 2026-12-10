@@ -4,6 +4,8 @@ export interface ProcessHandoffPort {
   start(
     executable: ResolvedExecutable,
     argv: readonly string[],
-    options: Pick<SpawnOptions, "cwd" | "env" | "signal">,
+    options: Pick<SpawnOptions, "cwd" | "env" | "signal"> & {
+      readonly onStarted?: (pid: number) => void;
+    },
   ): Promise<void>;
 }

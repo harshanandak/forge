@@ -121,6 +121,19 @@ export function processStartTime(pid: number): string | undefined {
   return undefined;
 }
 
+export function processCommandLine(pid: number): string | undefined {
+  if (!Number.isSafeInteger(pid) || pid < 1) return undefined;
+  if (process.platform !== "linux") return undefined;
+  try {
+    const text = readFileSync(`/proc/${pid}/cmdline`, "utf8")
+      .replaceAll("\0", " ")
+      .trim();
+    return text === "" ? undefined : text;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Extensions Windows can start. PATHEXT also lists `.VBS`, `.JS` and friends, which CreateProcess
  * cannot run, so only these are ever returned. An extensionless file is never one of them: the

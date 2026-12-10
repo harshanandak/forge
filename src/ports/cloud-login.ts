@@ -15,8 +15,41 @@ export interface CloudLogoutResult {
   readonly tokenId?: string;
   readonly tokenRevoked: false;
 }
+export type RemoteTransport = "direct" | "ssh" | "cloudflared" | "tailscale";
+export interface RemoteConnectResult {
+  readonly origin: string;
+  readonly project: string;
+  readonly device: string;
+  readonly tokenId: string;
+  readonly expiresAt: string;
+  readonly binding: "created" | "unchanged";
+  readonly transport: RemoteTransport;
+  readonly supervisorPid?: number;
+  readonly guidance?: string;
+}
+export interface RemoteStatusResult {
+  readonly status: "connected" | "not-connected";
+  readonly origin?: string;
+  readonly project?: string;
+  readonly device?: string;
+  readonly tokenId?: string;
+  readonly expiresAt?: string;
+  readonly transport?: RemoteTransport;
+  readonly supervisorPid?: number;
+  readonly tunnelState?: string;
+}
+export interface RemoteDisconnectResult {
+  readonly status: "disconnected" | "not-connected";
+  readonly origin?: string;
+  readonly project?: string;
+  readonly tokenId?: string;
+  readonly tunnelStopped: boolean;
+}
 /** Log this device in to one Forge cloud project and keep the credential private. */
 export interface CloudLogin {
   login(input: unknown): Promise<CloudLoginResult>;
   logout(input: unknown): Promise<CloudLogoutResult>;
+  remoteConnect(input: unknown): Promise<RemoteConnectResult>;
+  remoteStatus(input: unknown): Promise<RemoteStatusResult>;
+  remoteDisconnect(input: unknown): Promise<RemoteDisconnectResult>;
 }

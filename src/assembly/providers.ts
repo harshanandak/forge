@@ -17,6 +17,7 @@ import {
   processStartTime,
   ProcessSpawnError,
 } from "../adapters/process/index.ts";
+import { createProcessHandoff } from "../adapters/process/handoff.ts";
 import { createRunnerOutput } from "../adapters/runner-output/index.ts";
 import {
   checkoutScopeRoot as gitCheckoutScopeRoot,
@@ -156,7 +157,23 @@ export interface ProviderOptions {
   readonly deviceRoot?: string;
   /** Network, clock and wait seams for cloud login; tests supply them, the host leaves them out. */
   readonly cloudLogin?: Partial<
-    Pick<CloudLoginDeps, "fetch" | "now" | "wait" | "progress" | "security">
+    Pick<
+      CloudLoginDeps,
+      | "fetch"
+      | "now"
+      | "wait"
+      | "progress"
+      | "security"
+      | "process"
+      | "handoff"
+      | "readStdin"
+      | "readTokenFile"
+      | "healthCheck"
+      | "pickPort"
+      | "killProcess"
+      | "processAlive"
+      | "readyTimeoutMs"
+    >
   >;
   readonly supervision?: SupervisionOptions;
   readonly maxFileBytes?: number;
@@ -833,6 +850,78 @@ export function createAssemblyProviders(
               signal: scope.signal,
               ...options.cloudLogin,
             }).logout(input);
+          });
+        },
+        remoteConnect(input) {
+          active(scope);
+          for (const effect of [
+            "files:write",
+            "external:process",
+            "external:network",
+          ])
+            if (!scope.effects.includes(effect))
+              refuse("EFFECT_UNDECLARED", `Remote connect requires ${effect}`);
+          if (options.deviceRoot === undefined)
+            refuse("UNAVAILABLE", "Remote connect requires a device folder");
+          const { checkout, shared } = projectAuthorityRoots(root);
+          if (checkout !== shared)
+            refuse(
+              "CONTEXT_MISSING",
+              "Run forge remote connect from the main checkout that owns the shared state.",
+            );
+          const deviceRoot = options.deviceRoot;
+          return loadCloudLogin().then(({ createCloudLogin }) => {
+            active(scope);
+            return createCloudLogin({
+              root: checkout,
+              home: env.HOME ?? env.USERPROFILE,
+              deviceRoot,
+              env,
+              process: port,
+              handoff: createProcessHandoff(),
+              readTokenFile: (path) => readFileSync(path, "utf8"),
+              signal: scope.signal,
+              ...options.cloudLogin,
+            }).remoteConnect(input);
+          });
+        },
+        remoteStatus(input) {
+          active(scope);
+          if (options.deviceRoot === undefined)
+            refuse("UNAVAILABLE", "Remote status requires a device folder");
+          const deviceRoot = options.deviceRoot;
+          return loadCloudLogin().then(({ createCloudLogin }) => {
+            active(scope);
+            return createCloudLogin({
+              root: projectManifestRoot(root),
+              home: env.HOME ?? env.USERPROFILE,
+              deviceRoot,
+              env,
+              signal: scope.signal,
+              ...options.cloudLogin,
+            }).remoteStatus(input);
+          });
+        },
+        remoteDisconnect(input) {
+          active(scope);
+          if (!scope.effects.includes("files:write"))
+            refuse(
+              "EFFECT_UNDECLARED",
+              "Remote disconnect requires files:write",
+            );
+          if (options.deviceRoot === undefined)
+            refuse("UNAVAILABLE", "Remote disconnect requires a device folder");
+          const deviceRoot = options.deviceRoot;
+          return loadCloudLogin().then(({ createCloudLogin }) => {
+            active(scope);
+            return createCloudLogin({
+              root: projectManifestRoot(root),
+              home: env.HOME ?? env.USERPROFILE,
+              deviceRoot,
+              env,
+              signal: scope.signal,
+              ...options.cloudLogin,
+            }).remoteDisconnect(input);
           });
         },
       };

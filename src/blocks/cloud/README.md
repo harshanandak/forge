@@ -26,6 +26,14 @@ changes an established binding.
 The operation is for a person at a terminal (`callers: ["human"]`), so it is not an MCP tool: it prints a code for a
 browser and waits for a human. It takes a bounded wait (the code's own lifetime) and holds no lock while waiting.
 
+`forge remote connect <url> --token-stdin|--token-file <p> [--project <name>]` binds a checkout to a
+self-hosted `forge serve` instead: it stores the resolved base URL and a device token minted by
+`forge serve device mint` in the same private credential file and binding, read only from stdin or a
+file and never printed. URLs may be direct http(s) origins, `ssh://user@host[:port]` (a supervised
+SSH tunnel), `cloudflared://<serve-port>` (a supervised Cloudflare quick tunnel), or
+`tailscale://<machine>` (resolved through the tailscale CLI). `forge remote status` reports the
+connection and `forge remote disconnect` removes it and stops any tunnel supervisor.
+
 The block calls the `forge.cloud-login@1` service, which owns the HTTPS client, the private
 credential file and the binding file. It also opens the code link through the process adapter
 (`open` on macOS, `xdg-open` on Linux, `rundll32.exe` on Windows); `FORGE_NO_BROWSER=1` disables it. The device id sent to the server is the local id when the server accepts it,
