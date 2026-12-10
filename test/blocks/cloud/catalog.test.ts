@@ -337,14 +337,14 @@ test("an input that carries a token is refused as invalid and the value is never
   expect(open.net.calls).toHaveLength(0);
 }, 60_000);
 
-test("remote.connect is declared for a person only, runs through the CLI with the token from a file, and never prints it", async () => {
+test("cloud.remote-connect is declared for a person only, runs through the CLI with the token from a file, and never prints it", async () => {
   open = await openCloud([], {
     healthCheck: () => Promise.resolve(true),
     readTokenFile: () => tokenFor(),
   });
   const entry = open.assembly.catalog
     .list()
-    .find((candidate) => candidate.op === "remote.connect");
+    .find((candidate) => candidate.op === "cloud.remote-connect");
   expect(entry?.admitted).toBe(true);
   expect(entry?.declaration.callers).toEqual(["human"]);
   expect(entry?.declaration.args).toEqual(["url"]);
@@ -370,7 +370,7 @@ test("remote.connect is declared for a person only, runs through the CLI with th
   expect(reply.exitCode).toBe(0);
   expect(JSON.parse(reply.stdout)).toMatchObject({
     ok: true,
-    op: "remote.connect",
+    op: "cloud.remote-connect",
     result: {
       origin: "http://192.168.1.10:8787",
       project: PROJECT,

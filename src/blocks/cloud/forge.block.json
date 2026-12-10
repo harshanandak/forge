@@ -35,7 +35,7 @@
       "callers": ["human"],
       "stability": "experimental"
     },
-    "remote.connect": {
+    "cloud.remote-connect": {
       "cli": "remote.connect",
       "args": ["url"],
       "input": "schemas/remote-connect-input.json",
@@ -47,7 +47,7 @@
       "callers": ["human"],
       "stability": "experimental"
     },
-    "remote.status": {
+    "cloud.remote-status": {
       "cli": "remote.status",
       "input": "schemas/remote-status-input.json",
       "output": "schemas/remote-status-output.json",
@@ -58,7 +58,7 @@
       "callers": ["human"],
       "stability": "experimental"
     },
-    "remote.disconnect": {
+    "cloud.remote-disconnect": {
       "cli": "remote.disconnect",
       "input": "schemas/remote-disconnect-input.json",
       "output": "schemas/remote-disconnect-output.json",

@@ -1,9 +1,11 @@
-import { readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { nodeDeviceIdentity } from "../adapters/fs/device-identity.ts";
+import { removeDurable } from "../adapters/fs/durable-io.ts";
+import { createProcessPort } from "../adapters/process/index.ts";
 import {
+  isPrivateOriginHost,
   validateProject,
   validateRemoteOrigin,
   validateStoredOrigin,
@@ -310,7 +312,8 @@ export function readTunnelState(
 ): TunnelState | undefined {
   if (home === undefined || home === "") return undefined;
   try {
-    const text = readFileSync(tunnelStatePath(home), "utf8");
+    const text = openCloudFiles(home).read(TUNNEL_STATE_FILE);
+    if (text === undefined) return undefined;
     const value: unknown = JSON.parse(text);
     if (typeof value !== "object" || value === null || Array.isArray(value))
       return undefined;
@@ -346,7 +349,7 @@ export function readTunnelState(
 export function removeTunnelStateFile(home: string | undefined): void {
   if (home === undefined || home === "") return;
   try {
-    rmSync(tunnelStatePath(home), { force: true });
+    removeDurable(tunnelStatePath(home));
   } catch {
     return;
   }
@@ -504,6 +507,34 @@ export async function runTunnelSupervisor(
     backoff = Math.min(backoffMax, backoff * 2);
   }
   write("stopped");
+}
+
+export async function runRemoteTunnelProcess(
+  env: Readonly<Record<string, string | undefined>>,
+  signal: AbortSignal,
+): Promise<void> {
+  const config = readTunnelConfig(env);
+  if (config === undefined) return;
+  const cleanEnv = Object.fromEntries(
+    Object.entries(env).filter(
+      (e): e is [string, string] => e[1] !== undefined,
+    ),
+  );
+  await runTunnelSupervisor(config, {
+    process: createProcessPort(),
+    env: cleanEnv,
+    cwd: config.cwd,
+    healthCheck: defaultRemoteHealthCheck,
+    wait: abortableSleep,
+    writeState: (state) => {
+      try {
+        writeTunnelStateFile(config.home, state);
+      } catch {
+        return;
+      }
+    },
+    signal,
+  });
 }
 
 function parseUrl(input: string): URL {
@@ -778,10 +809,8 @@ async function readToken(
     } else {
       const path = given.tokenFile ?? "";
       const target = isAbsolute(path) ? path : join(deps.root, path);
-      text =
-        deps.readTokenFile !== undefined
-          ? deps.readTokenFile(target)
-          : readFileSync(target, "utf8");
+      if (deps.readTokenFile === undefined) throw new Error("unavailable");
+      text = deps.readTokenFile(target);
     }
   } catch {
     throw invalidInput(
@@ -975,6 +1004,16 @@ export function createRemote(deps: RemoteDeps): RemoteService {
         "Start forge serve on the remote host and check the address and port.",
       );
     }
+    if (
+      origin.startsWith("http://") &&
+      !isPrivateOriginHost(new URL(origin).hostname)
+    ) {
+      if (resolved.tunnel !== undefined)
+        await stopTunnel(deps).catch(() => undefined);
+      throw invalidInput(
+        "A plain HTTP origin on a non-private host cannot be stored in the project binding; use an HTTPS origin or a private, loopback or ts.net address",
+      );
+    }
     const files = openCloudFiles(deps.home, deps.security);
     const store = credentialStore(files);
     const binding = readBinding(deps.root);
@@ -1024,7 +1063,7 @@ export function createRemote(deps: RemoteDeps): RemoteService {
             resolveTarget(target, manifest.id, readBinding(deps.root), []);
           }),
       );
-      saved = outcome as "created" | "unchanged";
+      saved = outcome;
     } finally {
       authority.close();
     }
@@ -1044,6 +1083,7 @@ export function createRemote(deps: RemoteDeps): RemoteService {
   }
 
   async function status(input: unknown): Promise<RemoteStatusResult> {
+    await Promise.resolve();
     if (validateWithSchema(EMPTY_SCHEMA, input).length > 0)
       throw invalidInput("Invalid input for remote.status: expected {}");
     const device = knownWireDevice(deps);

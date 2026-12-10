@@ -112,8 +112,9 @@ Transports:
 
 - **LAN / direct.** Plain HTTP is accepted only to loopback, private,
   `.local` or `.ts.net` hosts; HTTPS works anywhere. Plain HTTP to a
-  public host is refused unless `--insecure` is passed, in which case the
-  bearer token travels in cleartext.
+  public host is refused: `--insecure` lifts the connect-time refusal for
+  the health check, but a public HTTP origin still cannot be stored in
+  the committed project binding, so use HTTPS there.
 - **SSH tunnel.** `ssh://user@host[:port]` needs key-based SSH from the
   client (the supervisor runs `ssh -N` with `BatchMode=yes`, so password
   prompts would fail) and opens no public ports: connections are outbound
@@ -127,10 +128,10 @@ Transports:
   `forge serve` from its first-boot network configuration (for example a
   systemd unit or cloud-init that sets `--bind` to the tailnet address):
   no network bind is baked into Forge images. `tailscale://<machine>`
-  resolves the machine's DNS name through `tailscale status --json`;
-  non-`ts.net` tailnet DNS names need `--insecure` because the HTTP
-  refusal cannot recognize the tailnet suffix, even though WireGuard or
-  Headscale carries the traffic encrypted.
+  resolves the machine's DNS name through `tailscale status --json`.
+  Custom Headscale DNS suffixes that are neither `.ts.net` nor private
+  names need an HTTPS front for serve, because a public-looking plain
+  HTTP origin cannot be stored in the project binding.
 - **Cloudflare Tunnel.** With `forge serve` running on the client machine
   itself, `cloudflared://<serve-port>` runs and supervises
   `cloudflared tunnel --url http://127.0.0.1:<serve-port>` (a quick

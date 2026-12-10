@@ -344,7 +344,7 @@ test("a direct LAN connect stores the credential and binding the sync client alr
   }
 }, 10_000);
 
-test("plain HTTP to a public host is refused at connect unless --insecure, and nothing is stored", async () => {
+test("plain HTTP to a public host is refused at connect, and --insecure does not store it in a committed binding", async () => {
   const { rig: r, service } = rig();
   try {
     const failed = await failure(() =>
@@ -357,14 +357,18 @@ test("plain HTTP to a public host is refused at connect unless --insecure, and n
     expect(failed.error.code).toBe("INPUT_INVALID");
     expect(existsSync(r.sb.credentials)).toBe(false);
     expect(existsSync(r.sb.binding)).toBe(false);
-    const connected = await service.remoteConnect({
-      url: "http://forge.example.test:8787",
-      project: PROJECT,
-      tokenStdin: true,
-      insecure: true,
-    });
-    expect(connected.origin).toBe("http://forge.example.test:8787");
-    expectNoToken(JSON.stringify(connected));
+    const insecure = await failure(() =>
+      service.remoteConnect({
+        url: "http://forge.example.test:8787",
+        project: PROJECT,
+        tokenStdin: true,
+        insecure: true,
+      }),
+    );
+    expect(insecure.error.code).toBe("INPUT_INVALID");
+    expect(insecure.error.message).toContain("cannot be stored");
+    expect(existsSync(r.sb.credentials)).toBe(false);
+    expect(existsSync(r.sb.binding)).toBe(false);
   } finally {
     r.sb.close();
   }

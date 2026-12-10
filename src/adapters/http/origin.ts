@@ -85,7 +85,11 @@ function parseStoredOrigin(origin: string): URL {
 }
 
 export function validateStoredOrigin(origin: string): string {
-  parseStoredOrigin(origin);
+  const url = parseStoredOrigin(origin);
+  if (url.protocol === "http:" && !isPrivateOriginHost(url.hostname))
+    throw invalid(
+      "origin must be an HTTPS origin, or a plain HTTP origin on a loopback, private, local or ts.net host",
+    );
   return origin;
 }
 

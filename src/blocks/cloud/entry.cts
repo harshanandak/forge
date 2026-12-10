@@ -14,10 +14,10 @@ interface CloudCall {
 module.exports = {
   "cloud.login": (call: CloudCall) => call.services.cloud.login(call.input),
   "cloud.logout": (call: CloudCall) => call.services.cloud.logout(call.input),
-  "remote.connect": (call: CloudCall) =>
+  "cloud.remote-connect": (call: CloudCall) =>
     call.services.cloud.remoteConnect(call.input),
-  "remote.status": (call: CloudCall) =>
+  "cloud.remote-status": (call: CloudCall) =>
     call.services.cloud.remoteStatus(call.input),
-  "remote.disconnect": (call: CloudCall) =>
+  "cloud.remote-disconnect": (call: CloudCall) =>
     call.services.cloud.remoteDisconnect(call.input),
 };

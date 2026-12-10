@@ -879,6 +879,7 @@ export function createAssemblyProviders(
               env,
               process: port,
               handoff: createProcessHandoff(),
+              readTokenFile: (path) => readFileSync(path, "utf8"),
               signal: scope.signal,
               ...options.cloudLogin,
             }).remoteConnect(input);
