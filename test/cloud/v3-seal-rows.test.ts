@@ -609,13 +609,14 @@ async function checkpointProject(f: Fixture) {
 
 type Image = ReturnType<typeof recovered>;
 
-function commandRows(f: Fixture, image: Image, call: object) {
+async function commandRows(f: Fixture, image: Image, call: object) {
   const before = f.reads.rows;
   const db = writableStore(f.storage);
   const host = commandHost;
   const reply = commandV3(db, f.seal(), image, canonicalJson(call), host);
   expect(reply.status).toBe(200);
-  return f.reads.rows - before;
+  const body = (await reply.json()) as { result: unknown };
+  return { rows: f.reads.rows - before, result: body.result };
 }
 
 test(
@@ -628,27 +629,51 @@ test(
       await seedProject(f, size);
       const db = writableStore(f.storage);
       const hold = typed("issue.claim", `h-${size}`, { id: "forge-1" }, true);
-      commandRows(f, recovered(db, f.seal()), hold);
+      await commandRows(f, recovered(db, f.seal()), hold);
       await checkpointProject(f);
       let image = recovered(db, f.seal());
       const list = typed("issue.list", `list-${size}`, {});
       const show = typed("issue.show", `show-${size}`, { id: "forge-1" });
-      const list1 = commandRows(f, image, list);
-      const list2 = commandRows(f, image, list);
-      const show1 = commandRows(f, image, show);
-      const show2 = commandRows(f, image, show);
+      const showCold = await commandRows(f, image, show);
+      image = recovered(db, f.seal());
+      const firstList = await commandRows(f, image, list);
+      const secondList = await commandRows(f, image, list);
+      const secondShow = await commandRows(f, image, show);
       const add = typed("issue.create", `create-${size}`, { title: "t" });
-      const created = commandRows(f, image, add);
+      const created = await commandRows(f, image, add);
       await checkpointProject(f);
       image = recovered(db, f.seal());
-      commandRows(f, image, list);
+      await commandRows(f, image, list);
       const claimInput = { id: `forge-${size + 1}` };
       const claim = typed("issue.claim", `claim-${size}`, claimInput, true);
-      const claimed = commandRows(f, image, claim);
-      measurements.push({ size, list1, list2, show1, show2, created, claimed });
+      const claimed = await commandRows(f, image, claim);
+      const listed = firstList.result as {
+        items: unknown[];
+        truncated: boolean;
+      };
+      expect(listed.items).toHaveLength(Math.min(size, 1000));
+      expect(listed.truncated).toBe(size > 1000);
+      expect((showCold.result as { id: string }).id).toBe("forge-1");
+      expect((created.result as { id: string }).id).toBe(claimInput.id);
+      expect(claimed.result).toMatchObject({
+        id: claimInput.id,
+        generation: 1,
+        expiresAt: new Date(commandHost.now + 3_600_000).toISOString(),
+      });
+      measurements.push({
+        size,
+        list1: firstList.rows,
+        list2: secondList.rows,
+        show1: showCold.rows,
+        show2: secondShow.rows,
+        created: created.rows,
+        claimed: claimed.rows,
+      });
     }
     console.log("v3 warm verified-value rows", measurements);
     for (const m of measurements) {
+      expect(m.list1).toBeGreaterThan(0);
+      expect(m.show1).toBeGreaterThan(0);
       expect(Math.max(m.list2, m.show2)).toBe(0);
       expect(Math.max(m.created, m.claimed)).toBeLessThanOrEqual(5);
     }
