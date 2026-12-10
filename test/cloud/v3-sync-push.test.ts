@@ -359,11 +359,15 @@ test("sync closes a token socket when releasing its leases throws during revoke"
   );
   expect(corrupt.changes).toBeGreaterThan(0);
   const valuePages: string[] = [];
-  const exec = f.storage.sql.exec.bind(f.storage.sql);
+  const runStatement = f.storage.sql.exec.bind(f.storage.sql);
   f.storage.sql.exec = (statement, ...bindings) => {
-    if (statement.includes("substr(CAST(body AS BLOB), ?, ?)"))
-      valuePages.push(String(bindings[2]));
-    return exec(statement, ...bindings);
+    const page = bindings[2];
+    if (
+      statement.includes("substr(CAST(body AS BLOB), ?, ?)") &&
+      typeof page === "string"
+    )
+      valuePages.push(page);
+    return runStatement(statement, ...bindings);
   };
   const reply = await f.send("revoke", { id: issued.id });
   expect(reply.status).toBe(503);
