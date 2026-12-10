@@ -17,6 +17,8 @@ import { ProjectStore } from "../../serve/project-store.ts";
 import { Registry } from "../../serve/registry.ts";
 import { isServeProjectName } from "../../serve/project-name.ts";
 import type { V3Host } from "#serve-bridge";
+import { createWsServerPort } from "../../adapters/ws-server/index.ts";
+import { SYNC_WS_MAX_PAYLOAD } from "../../serve/sync.ts";
 import { createServeServer } from "../../serve/server.ts";
 import {
   acquireServeSharedLock,
@@ -452,6 +454,8 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
           projects: stores,
           handler: host.handler,
           tokens: host.tokens,
+          sync: host.sync,
+          sockets: createWsServerPort({ maxPayload: SYNC_WS_MAX_PAYLOAD }),
           testV3:
             args.testV3 === true || process.env.FORGE_SERVE_TEST_V3 === "1",
         });

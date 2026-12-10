@@ -1,0 +1,694 @@
+import { request } from "node:http";
+import { expect, test } from "bun:test";
+import type { ProjectHandle } from "../../src/serve/project-store.ts";
+import type { ServeTimers } from "../../src/serve/server.ts";
+import type {
+  WsServerPort,
+  WsServerSocket,
+} from "../../src/ports/ws-server.ts";
+import { makeDatabase, makeOpener, type TestDatabase } from "./support.ts";
+
+const { ProjectStore } = (await import(
+  new URL("../../dist/src/serve/project-store.js", import.meta.url).href
+)) as typeof import("../../src/serve/project-store.ts");
+const { Registry } = (await import(
+  new URL("../../dist/src/serve/registry.js", import.meta.url).href
+)) as typeof import("../../src/serve/registry.ts");
+const { createServeServer } = (await import(
+  new URL("../../dist/src/serve/server.js", import.meta.url).href
+)) as typeof import("../../src/serve/server.ts");
+const { createWsServerPort } = (await import(
+  new URL("../../dist/src/adapters/ws-server/index.js", import.meta.url).href
+)) as typeof import("../../src/adapters/ws-server/index.ts");
+const { createServeV3Host } = (await import(
+  new URL("../../dist/src/assembly/serve/commands.js", import.meta.url).href
+)) as typeof import("../../src/assembly/serve/commands.ts");
+
+interface ClientEvent {
+  readonly data?: unknown;
+  readonly code?: number;
+  readonly reason?: string;
+}
+
+interface ClientSocket {
+  readonly readyState: number;
+  send(data: string): void;
+  close(code?: number, reason?: string): void;
+  addEventListener(
+    type: "open" | "message" | "close" | "error",
+    listener: (event: ClientEvent) => void,
+  ): void;
+}
+
+interface WsClient {
+  readonly messages: string[];
+  readonly opened: Promise<void>;
+  readonly closed: Promise<{ readonly code: number; readonly reason: string }>;
+  send(data: string): void;
+  close(): void;
+  waitFor(predicate: (text: string) => boolean, label: string): Promise<string>;
+  waitForFrame(
+    predicate: (frame: Record<string, unknown>) => boolean,
+    label: string,
+  ): Promise<Record<string, unknown>>;
+}
+
+interface Harness {
+  readonly url: string;
+  readonly wsUrl: string;
+  readonly adminToken: string;
+  readonly sync: Awaited<ReturnType<typeof createServeV3Host>>["sync"];
+  projectHandle(): Promise<ProjectHandle>;
+  handlerCalls(): number;
+  close(): Promise<void>;
+}
+
+const sleep = (ms: number): Promise<void> =>
+  new Promise((resolveWait) => setTimeout(resolveWait, ms));
+
+function connectClient(url: string, token?: string): WsClient {
+  const Ctor = globalThis.WebSocket as unknown as new (
+    target: string,
+    options?: { headers?: Record<string, string> },
+  ) => ClientSocket;
+  const socket =
+    token === undefined
+      ? new Ctor(url)
+      : new Ctor(url, { headers: { authorization: `Bearer ${token}` } });
+  const messages: string[] = [];
+  const waiters: {
+    predicate: (text: string) => boolean;
+    resolveWait: (text: string) => void;
+  }[] = [];
+  let resolveClosed: (value: { code: number; reason: string }) => void = () =>
+    undefined;
+  const closed = new Promise<{ code: number; reason: string }>(
+    (resolveClose) => {
+      resolveClosed = resolveClose;
+    },
+  );
+  let opened = false;
+  let resolveOpened: () => void = () => undefined;
+  const openedPromise = new Promise<void>((resolveOpen) => {
+    resolveOpened = resolveOpen;
+  });
+  socket.addEventListener("open", () => {
+    opened = true;
+    resolveOpened();
+  });
+  socket.addEventListener("message", (event) => {
+    const text = String(event.data);
+    messages.push(text);
+    for (let index = waiters.length - 1; index >= 0; index -= 1) {
+      const waiter = waiters[index]!;
+      if (waiter.predicate(text)) {
+        waiters.splice(index, 1);
+        waiter.resolveWait(text);
+      }
+    }
+  });
+  socket.addEventListener("close", (event) => {
+    resolveClosed({ code: event.code ?? 1006, reason: event.reason ?? "" });
+  });
+  socket.addEventListener("error", () => undefined);
+  const waitFor = (predicate: (text: string) => boolean, label: string) => {
+    const seen = messages.find(predicate);
+    if (seen !== undefined) return Promise.resolve(seen);
+    return new Promise<string>((resolveWait, rejectWait) => {
+      const waiter = { predicate, resolveWait };
+      waiters.push(waiter);
+      void sleep(5_000).then(() => {
+        const index = waiters.indexOf(waiter);
+        if (index < 0) return;
+        waiters.splice(index, 1);
+        rejectWait(
+          new Error(
+            `timed out waiting for ${label}; messages=${JSON.stringify(messages)}`,
+          ),
+        );
+      });
+    });
+  };
+  return {
+    messages,
+    opened: openedPromise,
+    closed,
+    send(data) {
+      if (!opened) throw new Error("client socket is not open yet");
+      socket.send(data);
+    },
+    close() {
+      try {
+        socket.close();
+      } catch {
+        return;
+      }
+    },
+    waitFor,
+    async waitForFrame(predicate, label) {
+      const text = await waitFor((candidate) => {
+        try {
+          const parsed: unknown = JSON.parse(candidate);
+          return (
+            typeof parsed === "object" &&
+            parsed !== null &&
+            predicate(parsed as Record<string, unknown>)
+          );
+        } catch {
+          return false;
+        }
+      }, label);
+      return JSON.parse(text) as Record<string, unknown>;
+    },
+  };
+}
+
+function upgradeStatus(
+  url: string,
+  headers: Record<string, string>,
+): Promise<number> {
+  return new Promise((resolveProbe, rejectProbe) => {
+    const target = new URL(url);
+    target.protocol = "http:";
+    const probe = request(
+      target,
+      {
+        method: "GET",
+        headers: {
+          connection: "upgrade",
+          upgrade: "websocket",
+          "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==",
+          "sec-websocket-version": "13",
+          ...headers,
+        },
+      },
+      (response) => {
+        response.resume();
+        resolveProbe(response.statusCode ?? 0);
+      },
+    );
+    probe.on("upgrade", () => {
+      resolveProbe(101);
+      probe.destroy();
+    });
+    probe.on("error", rejectProbe);
+    probe.end();
+  });
+}
+
+async function harness(options?: {
+  events?: string[];
+  timers?: ServeTimers;
+  syncHeartbeatMs?: number;
+  testV3?: boolean;
+}): Promise<Harness> {
+  const registry = new Registry(makeDatabase());
+  const adminToken = registry.init();
+  registry.register("proj", "/data/proj.sqlite", 1);
+  const opener = makeOpener();
+  const events = options?.events ?? [];
+  const projects = new ProjectStore(registry, "/data", opener.open, (db) => {
+    events.push("db:close");
+    (db as TestDatabase).close();
+  });
+  const host = await createServeV3Host();
+  const realPort = createWsServerPort({ maxPayload: 64 * 1024 });
+  const sockets: WsServerPort = {
+    handleUpgrade(upgrade, onSocket) {
+      realPort.handleUpgrade(upgrade, (socket: WsServerSocket) => {
+        onSocket({
+          get readyState() {
+            return socket.readyState;
+          },
+          send: (data) => socket.send(data),
+          close: (code, reason) => socket.close(code, reason),
+          terminate: () => socket.terminate(),
+          ping: () => socket.ping(),
+          onMessage: (listener) => socket.onMessage(listener),
+          onPong: (listener) => socket.onPong(listener),
+          onClose: (listener) =>
+            socket.onClose((code, reason) => {
+              events.push("socket:close");
+              listener(code, reason);
+            }),
+          onError: (listener) => socket.onError(listener),
+        });
+      });
+    },
+    close: () => realPort.close(),
+  };
+  let calls = 0;
+  const server = createServeServer({
+    registry,
+    projects,
+    handler: async (call) => {
+      calls += 1;
+      return host.handler(call);
+    },
+    tokens: host.tokens,
+    sync: host.sync,
+    sockets,
+    ...(options?.timers === undefined ? {} : { timers: options.timers }),
+    ...(options?.syncHeartbeatMs === undefined
+      ? {}
+      : { syncHeartbeatMs: options.syncHeartbeatMs }),
+    ...(options?.testV3 === undefined ? {} : { testV3: options.testV3 }),
+    closeRegistry: () => undefined,
+  });
+  const { port } = await server.listen(0);
+  return {
+    url: `http://127.0.0.1:${port}`,
+    wsUrl: `ws://127.0.0.1:${port}/p/proj/sync`,
+    adminToken,
+    sync: host.sync,
+    projectHandle: () => projects.open("proj"),
+    handlerCalls: () => calls,
+    close: () => server.close(),
+  };
+}
+
+const post = (
+  url: string,
+  path: string,
+  init?: { token?: string; body?: unknown; method?: string },
+): Promise<Response> =>
+  fetch(`${url}${path}`, {
+    method: init?.method ?? "POST",
+    headers: {
+      "content-type": "application/json",
+      ...(init?.token === undefined
+        ? {}
+        : { authorization: `Bearer ${init.token}` }),
+    },
+    ...(init?.method === "GET"
+      ? {}
+      : { body: JSON.stringify(init?.body ?? {}) }),
+  });
+
+const adminDevice = async (
+  h: Harness,
+  device = "laptop",
+  session = "s1",
+): Promise<{ id: string; token: string }> => {
+  const response = await post(h.url, "/p/proj/devices", {
+    token: h.adminToken,
+    body: { device, session, ttlMs: 3_600_000 },
+  });
+  expect(response.status).toBe(200);
+  const body = (await response.json()) as {
+    value: { id: string; token: string };
+  };
+  return body.value;
+};
+
+const command = async (
+  h: Harness,
+  token: string,
+  body: Record<string, unknown>,
+): Promise<{ status: number; body: Record<string, unknown> }> => {
+  const response = await post(h.url, "/p/proj/command", { token, body });
+  return {
+    status: response.status,
+    body: (await response.json()) as Record<string, unknown>,
+  };
+};
+
+const createIssue = async (
+  h: Harness,
+  token: string,
+  requestId: string,
+  title = "Sync journey",
+): Promise<string> => {
+  const created = await command(h, token, {
+    requestId,
+    op: "issue.create",
+    input: { title },
+    context: { actor: { kind: "agent", id: "agent-1" } },
+  });
+  expect(created.status).toBe(200);
+  return (created.body.result as { id: string }).id;
+};
+
+test("sync upgrade without a token and with bad tokens is refused before a socket exists", async () => {
+  const h = await harness();
+  const clients: WsClient[] = [];
+  try {
+    const provision = await post(h.url, "/p/proj/provision", {
+      token: h.adminToken,
+      body: {},
+    });
+    expect(provision.status).toBe(200);
+    const device = await adminDevice(h);
+    const callsBefore = h.handlerCalls();
+    const httpUrl = h.wsUrl.replace("ws:", "http:");
+    expect(await upgradeStatus(httpUrl, {})).toBe(401);
+    expect(await upgradeStatus(httpUrl, { authorization: "Bearer junk" })).toBe(
+      403,
+    );
+    expect(
+      await upgradeStatus(httpUrl, {
+        authorization: `Bearer fct_${"0".repeat(16)}.${"A".repeat(43)}`,
+      }),
+    ).toBe(401);
+    const [id, secret] = device.token.split(".") as [string, string];
+    const wrong = `${id}.${secret.startsWith("A") ? "B" : "A"}${secret.slice(1)}`;
+    expect(
+      await upgradeStatus(httpUrl, { authorization: `Bearer ${wrong}` }),
+    ).toBe(401);
+    expect(
+      await upgradeStatus(`${httpUrl}?x=1`, {
+        authorization: `Bearer ${device.token}`,
+      }),
+    ).toBe(400);
+    expect(
+      await upgradeStatus(httpUrl, {
+        authorization: `Bearer ${device.token}`,
+        origin: "https://fixture.example",
+      }),
+    ).toBe(403);
+    expect(h.handlerCalls()).toBe(callsBefore);
+    const client = connectClient(h.wsUrl, device.token);
+    clients.push(client);
+    await client.opened;
+    expect(client.messages).toEqual([]);
+    client.send("ping");
+    expect(await client.waitFor((text) => text === "pong", "pong")).toBe(
+      "pong",
+    );
+  } finally {
+    for (const client of clients) client.close();
+    await h.close();
+  }
+}, 30_000);
+
+test("sync pushes changed issue ids and heads after committed appends and answers ping with pong", async () => {
+  const h = await harness();
+  const clients: WsClient[] = [];
+  try {
+    await post(h.url, "/p/proj/provision", { token: h.adminToken, body: {} });
+    const device = await adminDevice(h);
+    const client = connectClient(h.wsUrl, device.token);
+    clients.push(client);
+    await client.opened;
+    client.send("ping");
+    expect(await client.waitFor((text) => text === "pong", "pong")).toBe(
+      "pong",
+    );
+    const issueId = await createIssue(h, device.token, "sync-push-1");
+    const first = await client.waitForFrame(
+      (frame) => frame.type === "changed",
+      "first changed frame",
+    );
+    expect(first.issues).toEqual([issueId]);
+    expect(first.epoch).toMatch(/^sha256:[0-9a-f]{64}$/);
+    expect(Number.isSafeInteger(first.head)).toBeTrue();
+    const commented = await command(h, device.token, {
+      requestId: "sync-push-2",
+      op: "issue.comment",
+      input: { id: issueId, body: "A note" },
+      context: { actor: { kind: "agent", id: "agent-1" } },
+    });
+    expect(commented.status).toBe(200);
+    const second = await client.waitForFrame(
+      (frame) =>
+        frame.type === "changed" &&
+        (frame.head as number) > (first.head as number),
+      "second changed frame",
+    );
+    expect(second.issues).toEqual([issueId]);
+    expect(second.head as number).toBeGreaterThan(first.head as number);
+  } finally {
+    for (const client of clients) client.close();
+    await h.close();
+  }
+}, 30_000);
+
+test("sync hello catches up a reconnected socket over the missed range", async () => {
+  const h = await harness();
+  const clients: WsClient[] = [];
+  try {
+    await post(h.url, "/p/proj/provision", { token: h.adminToken, body: {} });
+    const device = await adminDevice(h);
+    const first = connectClient(h.wsUrl, device.token);
+    clients.push(first);
+    await first.opened;
+    const one = await createIssue(h, device.token, "sync-catchup-1", "One");
+    const frame = await first.waitForFrame(
+      (candidate) => candidate.type === "changed",
+      "baseline changed frame",
+    );
+    const epoch = String(frame.epoch);
+    const head = frame.head as number;
+    first.close();
+    await first.closed;
+    const two = await createIssue(h, device.token, "sync-catchup-2", "Two");
+    const commented = await command(h, device.token, {
+      requestId: "sync-catchup-3",
+      op: "issue.comment",
+      input: { id: one, body: "Later" },
+      context: { actor: { kind: "agent", id: "agent-1" } },
+    });
+    expect(commented.status).toBe(200);
+    const second = connectClient(h.wsUrl, device.token);
+    clients.push(second);
+    await second.opened;
+    second.send(JSON.stringify({ type: "hello", epoch, head }));
+    const catchup = await second.waitForFrame(
+      (candidate) =>
+        candidate.type === "changed" && (candidate.head as number) > head,
+      "catch-up changed frame",
+    );
+    expect(catchup.issues).toEqual([one, two]);
+    expect(catchup.head as number).toBeGreaterThan(head);
+    const three = await createIssue(h, device.token, "sync-catchup-4", "Three");
+    const live = await second.waitForFrame(
+      (candidate) =>
+        candidate.type === "changed" &&
+        Array.isArray(candidate.issues) &&
+        candidate.issues.includes(three),
+      "live changed frame after catch-up",
+    );
+    expect(live.issues).toContain(three);
+  } finally {
+    for (const client of clients) client.close();
+    await h.close();
+  }
+}, 30_000);
+
+test("sync closes out-of-order, repeated and wrong-epoch hellos and inbound changed frames", async () => {
+  const h = await harness();
+  const clients: WsClient[] = [];
+  try {
+    await post(h.url, "/p/proj/provision", { token: h.adminToken, body: {} });
+    const device = await adminDevice(h);
+    const openClient = async (): Promise<WsClient> => {
+      const client = connectClient(h.wsUrl, device.token);
+      clients.push(client);
+      await client.opened;
+      return client;
+    };
+    const issueId = await createIssue(h, device.token, "sync-order-0");
+    const probe = connectClient(h.wsUrl, device.token);
+    clients.push(probe);
+    await probe.opened;
+    probe.send("ping");
+    await probe.waitFor((text) => text === "pong", "probe pong");
+    const pushed = await command(h, device.token, {
+      requestId: "sync-order-1",
+      op: "issue.comment",
+      input: { id: issueId, body: "Baseline" },
+      context: { actor: { kind: "agent", id: "agent-1" } },
+    });
+    expect(pushed.status).toBe(200);
+    const frame = await probe.waitForFrame(
+      (candidate) => candidate.type === "changed",
+      "baseline frame for hello cases",
+    );
+    const epoch = String(frame.epoch);
+    const head = frame.head as number;
+
+    const future = await openClient();
+    future.send(JSON.stringify({ type: "hello", epoch, head: head + 10 }));
+    expect(await future.closed).toMatchObject({ code: 4400 });
+
+    const current = await openClient();
+    current.send(JSON.stringify({ type: "hello", epoch, head }));
+    await sleep(150);
+    expect(current.messages).toEqual([]);
+    current.send(JSON.stringify({ type: "hello", epoch, head }));
+    expect(await current.closed).toMatchObject({ code: 4400 });
+
+    const restored = await openClient();
+    restored.send(
+      JSON.stringify({
+        type: "hello",
+        epoch: `sha256:${"0".repeat(64)}`,
+        head: 0,
+      }),
+    );
+    expect(await restored.closed).toMatchObject({ code: 4410 });
+
+    const changedInbound = await openClient();
+    changedInbound.send(
+      JSON.stringify({ type: "changed", epoch, head, issues: [issueId] }),
+    );
+    expect(await changedInbound.closed).toMatchObject({ code: 4400 });
+
+    const oversize = await openClient();
+    oversize.send("x".repeat(5_000));
+    expect(await oversize.closed).toMatchObject({ code: 4400 });
+  } finally {
+    for (const client of clients) client.close();
+    await h.close();
+  }
+}, 30_000);
+
+test("revoking a token closes its sync socket with 4401 and a later frame gets no pong", async () => {
+  const h = await harness();
+  const clients: WsClient[] = [];
+  try {
+    await post(h.url, "/p/proj/provision", { token: h.adminToken, body: {} });
+    const device = await adminDevice(h, "phone", "sp1");
+    const client = connectClient(h.wsUrl, device.token);
+    clients.push(client);
+    await client.opened;
+    client.send("ping");
+    expect(await client.waitFor((text) => text === "pong", "pong")).toBe(
+      "pong",
+    );
+    const revoked = await post(h.url, "/p/proj/revoke", {
+      token: h.adminToken,
+      body: { id: device.id },
+    });
+    expect(revoked.status).toBe(200);
+    expect(await client.closed).toMatchObject({ code: 4401 });
+    const before = client.messages.length;
+    try {
+      client.send("ping");
+    } catch {
+      expect(client.messages).toHaveLength(before);
+    }
+    await sleep(150);
+    expect(client.messages.filter((text) => text === "pong")).toHaveLength(1);
+  } finally {
+    for (const client of clients) client.close();
+    await h.close();
+  }
+}, 30_000);
+
+test("shutdown closes sync sockets before project databases", async () => {
+  const events: string[] = [];
+  const h = await harness({ events });
+  const clients: WsClient[] = [];
+  try {
+    await post(h.url, "/p/proj/provision", { token: h.adminToken, body: {} });
+    const device = await adminDevice(h);
+    const client = connectClient(h.wsUrl, device.token);
+    clients.push(client);
+    await client.opened;
+    client.send("ping");
+    await client.waitFor((text) => text === "pong", "pong");
+    const closing = h.close();
+    expect(await client.closed).toMatchObject({ code: 1001 });
+    await closing;
+    expect(events.indexOf("socket:close")).toBeGreaterThanOrEqual(0);
+    expect(events.indexOf("socket:close")).toBeLessThan(
+      events.indexOf("db:close"),
+    );
+  } finally {
+    for (const client of clients) client.close();
+    await h.close().catch(() => undefined);
+  }
+}, 30_000);
+
+test("idle sync sockets own no timers beyond the single sweep interval", async () => {
+  let intervals = 0;
+  let clears = 0;
+  let unrefs = 0;
+  const timers: ServeTimers = {
+    setInterval(callback, delayMs) {
+      intervals += 1;
+      const timer = setInterval(callback, delayMs);
+      return {
+        cancel: () => clearInterval(timer),
+        unref: () => {
+          unrefs += 1;
+          timer.unref();
+        },
+      };
+    },
+    clearInterval(handle) {
+      clears += 1;
+      handle.cancel();
+    },
+  };
+  const h = await harness({ timers, syncHeartbeatMs: 60_000 });
+  const clients: WsClient[] = [];
+  try {
+    await post(h.url, "/p/proj/provision", { token: h.adminToken, body: {} });
+    const devices = [
+      await adminDevice(h, "laptop", "s1"),
+      await adminDevice(h, "tablet", "s2"),
+      await adminDevice(h, "phone", "s3"),
+    ];
+    for (const device of devices) {
+      const client = connectClient(h.wsUrl, device.token);
+      clients.push(client);
+    }
+    await sleep(200);
+    expect(intervals).toBe(1);
+    expect(unrefs).toBe(1);
+    for (const client of clients) client.send("ping");
+    for (const client of clients)
+      expect(await client.waitFor((text) => text === "pong", "idle pong")).toBe(
+        "pong",
+      );
+  } finally {
+    for (const client of clients) client.close();
+    await h.close();
+  }
+  expect(clears).toBe(1);
+}, 30_000);
+
+test("sync presence lists the connected device and the sweep drops expired entries", async () => {
+  const h = await harness({ testV3: true });
+  const clients: WsClient[] = [];
+  try {
+    await post(h.url, "/p/proj/test-v3", { token: h.adminToken, body: {} });
+    const device = await adminDevice(h, "laptop", "s1");
+    const client = connectClient(h.wsUrl, device.token);
+    clients.push(client);
+    await sleep(200);
+    const presenceResponse = await fetch(`${h.url}/p/proj/test-v3/presence`, {
+      headers: { authorization: `Bearer ${h.adminToken}` },
+    });
+    expect(presenceResponse.status).toBe(200);
+    const presenceBody = (await presenceResponse.json()) as {
+      value: { device: string; session: string }[];
+    };
+    expect(
+      presenceBody.value.some(
+        (entry) => entry.device === "laptop" && entry.session === "s1",
+      ),
+    ).toBeTrue();
+    const handle = await h.projectHandle();
+    const touchedAt = Date.now();
+    h.sync.touch(
+      handle.db,
+      handle.seal,
+      { device: "ghost", session: "g1" },
+      touchedAt,
+    );
+    expect(h.sync.sweep(handle.db, handle.seal, touchedAt + 121_000)).toBe(2);
+    const afterSweep = await fetch(`${h.url}/p/proj/test-v3/presence`, {
+      headers: { authorization: `Bearer ${h.adminToken}` },
+    });
+    const afterBody = (await afterSweep.json()) as {
+      value: { device: string; session: string }[];
+    };
+    expect(afterBody.value).toEqual([]);
+  } finally {
+    for (const client of clients) client.close();
+    await h.close();
+  }
+}, 30_000);

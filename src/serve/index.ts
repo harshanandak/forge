@@ -39,7 +39,20 @@ export {
   type ServeHandler,
   type ServeOptions,
   type ServeServer,
+  type ServeTimerHandle,
+  type ServeTimers,
 } from "./server.ts";
+export {
+  changedFrames,
+  closeSyncSocket,
+  parseSyncFrame,
+  SYNC_CLOSE,
+  SYNC_FRAME_BYTES,
+  SYNC_SOCKET_CAP,
+  SYNC_WS_MAX_PAYLOAD,
+  type SyncCloseReason,
+  type SyncFrame,
+} from "./sync.ts";
 export {
   localDeviceTokenIssuer,
   MAX_DEVICE_TTL_MS,

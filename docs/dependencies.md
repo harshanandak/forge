@@ -46,6 +46,17 @@ Each one gets an entry here and an adapter in the same pull request.
 - **Swap proof:** only src/adapters/process/ loads Koffi, behind ProcessPort. The Windows native integration and packed detached-descendant journey exercise lifetime, typed refusal and confirmed cleanup. Another Job Object binding changes only this adapter.
 - **Adapter:** src/adapters/process/ implements src/ports/process.ts. Linux and macOS end process groups with Node built-ins and load no FFI library.
 
+### ws
+
+- **Saves:** a WebSocket server for `forge serve`: the RFC 6455 handshake, framing, masking, fragmentation, ping/pong and the close handshake, plus turning HTTP upgrades into framed sockets. Node ships a WebSocket client only; a correct server implementation is a large, subtle piece of protocol code we would otherwise write and keep up.
+- **Maintenance:** maintained at [websockets/ws](https://github.com/websockets/ws); exact 8.21.0 published 2026-05-22 (verified from npm registry metadata). The 8.x line is the long-lived stable series.
+- **Transitive packages:** 0 runtime dependencies; the optional peers `bufferutil` and `utf-8-validate` are not installed, so frame handling stays in pure JavaScript.
+- **Fit:** pure JavaScript with no install scripts; `engines` `node >=10.0.0`, covering the supported Node 24/26 floor. Used only behind the serve adapter on Node; not loaded by the Worker.
+- **Licence:** MIT.
+- **Trust:** widely deployed registry package from its long-standing maintainers; exact version and integrity hash pinned in `bun.lock`. About 151 kB unpacked.
+- **Swap proof:** only `src/adapters/ws-server/` imports `ws`, behind `WsServerPort` (`src/ports/ws-server.ts`). The serve sync tests drive the port end to end over real sockets, and the frame logic in `src/serve/sync.ts` is exercised against the port without naming the package.
+- **Adapter:** `src/adapters/ws-server/` (`WsServerPort`).
+
 ## Development dependencies
 
 ### @arethetypeswrong/cli
@@ -97,6 +108,16 @@ Each one gets an entry here and an adapter in the same pull request.
 - **Licence:** MIT.
 - **Trust:** DefinitelyTyped publish pipeline; version and integrity pinned in `bun.lock`.
 - **Swap proof:** types only; the compiled output is identical without it, only the type check changes.
+
+### @types/ws
+
+- **Saves:** TypeScript declarations for the `ws` package's server and socket surface, which the package does not ship; hand-writing and maintaining that surface ourselves would drift from the library.
+- **Maintenance:** DefinitelyTyped; 8.18.2 published 2026-10-04 (verified from npm registry metadata).
+- **Transitive packages:** 1 (`@types/node`, already a development dependency).
+- **Fit:** only `tsconfig.json` and the build load it; absent from the runtime dependency graph, no install scripts.
+- **Licence:** MIT.
+- **Trust:** DefinitelyTyped publish pipeline; exact version and registry integrity pinned in `bun.lock`.
+- **Swap proof:** types only; removing it only affects the type check of `src/adapters/ws-server/`, and the compiled output is identical without it.
 
 ## Platform adapters
 

@@ -3,12 +3,16 @@ import {
   type IncomingMessage,
   type ServerResponse,
 } from "node:http";
+import type { Duplex } from "node:stream";
+import type { V3Sync } from "#serve-bridge";
 import { ForgeFailure } from "../contract/failure.ts";
 import type { SqlDatabase } from "../ports/store.ts";
+import type { WsServerPort, WsServerSocket } from "../ports/ws-server.ts";
 import {
   fail,
   fromFailure,
   refusal,
+  statusOf,
   unknownCommand,
   type ServeReply,
 } from "./errors.ts";
@@ -16,6 +20,12 @@ import type { ProjectHandle, ProjectStore } from "./project-store.ts";
 import { ProjectQueue } from "./queue.ts";
 import type { Registry } from "./registry.ts";
 import { parseRoute, type Route } from "./router.ts";
+import {
+  changedFrames,
+  closeSyncSocket,
+  parseSyncFrame,
+  SYNC_SOCKET_CAP,
+} from "./sync.ts";
 import {
   localDeviceTokenIssuer,
   type DeviceIdentity,
@@ -41,11 +51,41 @@ export interface ServeCall {
 
 export type ServeHandler = (call: ServeCall) => Promise<ServeReply>;
 
+export interface ServeTimerHandle {
+  cancel(): void;
+  unref?: () => void;
+}
+
+export interface ServeTimers {
+  setInterval(callback: () => void, delayMs: number): ServeTimerHandle;
+  clearInterval(handle: ServeTimerHandle): void;
+}
+
+const hostTimers: ServeTimers = {
+  setInterval(callback, delayMs) {
+    const timer = setInterval(callback, delayMs);
+    return {
+      cancel: () => clearInterval(timer),
+      unref: () => timer.unref(),
+    };
+  },
+  clearInterval(handle) {
+    handle.cancel();
+  },
+};
+
 export interface ServeOptions {
   readonly registry: Registry;
   readonly projects: ProjectStore;
   readonly handler?: ServeHandler;
   readonly tokens?: DeviceTokenIssuer;
+  readonly sync?: V3Sync;
+  readonly sockets?: WsServerPort;
+  readonly syncHeartbeatMs?: number;
+  readonly syncMaxFrames?: number;
+  readonly syncFrameWindowMs?: number;
+  readonly syncSocketCap?: number;
+  readonly timers?: ServeTimers;
   readonly testV3?: boolean;
   readonly now?: () => number;
   readonly closeRegistry?: () => Promise<void> | void;
@@ -94,6 +134,40 @@ function send(response: ServerResponse, reply: ServeReply): void {
   response.end(body);
 }
 
+const UPGRADE_STATUS_TEXT: Readonly<Record<number, string>> = {
+  400: "Bad Request",
+  401: "Unauthorized",
+  403: "Forbidden",
+  404: "Not Found",
+  405: "Method Not Allowed",
+  409: "Conflict",
+  429: "Too Many Requests",
+  500: "Internal Server Error",
+};
+
+function refuseUpgrade(
+  socket: Duplex,
+  status: number,
+  code: string,
+  message: string,
+): void {
+  if (socket.destroyed) return;
+  const body = JSON.stringify({
+    ok: false,
+    error: { code, message, retry: "never" },
+  });
+  const head =
+    `HTTP/1.1 ${status} ${UPGRADE_STATUS_TEXT[status] ?? "Error"}\r\n` +
+    "content-type: application/json; charset=utf-8\r\n" +
+    `content-length: ${Buffer.byteLength(body)}\r\n` +
+    "connection: close\r\n\r\n";
+  try {
+    socket.write(head + body, () => socket.destroy());
+  } catch {
+    socket.destroy();
+  }
+}
+
 export function createServeServer(options: ServeOptions): ServeServer {
   const queue = new ProjectQueue();
   const tokens = options.tokens ?? localDeviceTokenIssuer;
@@ -103,6 +177,163 @@ export function createServeServer(options: ServeOptions): ServeServer {
   let serverClosed: Promise<void> | undefined;
   let projectsClosed = false;
   let registryClosed = false;
+
+  interface SyncRecord {
+    readonly socket: WsServerSocket;
+    readonly project: string;
+    readonly db: SqlDatabase;
+    readonly seal: string;
+    readonly tokenId: string;
+    readonly device: string;
+    readonly session: string | null;
+    readonly expiresAt: number;
+    helloed: boolean;
+    alive: boolean;
+    frames: number[];
+    closed: boolean;
+    readonly closedPromise: Promise<void>;
+    readonly resolveClosed: () => void;
+  }
+
+  const syncRecords = new Map<string, Set<SyncRecord>>();
+  const knownHandles = new Map<string, ProjectHandle>();
+  const timers = options.timers ?? hostTimers;
+  const heartbeatMs = options.syncHeartbeatMs ?? 30_000;
+  const maxFrames = options.syncMaxFrames ?? 60;
+  const frameWindowMs = options.syncFrameWindowMs ?? 10_000;
+  const socketCap = options.syncSocketCap ?? SYNC_SOCKET_CAP;
+
+  const sendText = (record: SyncRecord, text: string): void => {
+    if (record.closed || record.socket.readyState !== 1) return;
+    try {
+      record.socket.send(text);
+    } catch {
+      try {
+        record.socket.terminate();
+      } catch {
+        return;
+      }
+    }
+  };
+
+  const sendChanged = (
+    record: SyncRecord,
+    epoch: string,
+    head: number,
+    issues: readonly string[],
+  ): void => {
+    for (const text of changedFrames(epoch, head, issues))
+      sendText(record, text);
+  };
+
+  const allSyncRecords = (): SyncRecord[] => [
+    ...[...syncRecords.values()].flatMap((records) => [...records]),
+  ];
+
+  const tokenStateOf = (record: SyncRecord, now: number): string => {
+    if (options.sync === undefined)
+      return record.expiresAt <= now ? "expired" : "live";
+    return options.sync.tokenState(record.db, record.seal, record.tokenId, now);
+  };
+
+  const tick = (): void => {
+    try {
+      const now = nowOf();
+      if (options.sync !== undefined)
+        for (const handle of knownHandles.values())
+          options.sync.sweep(handle.db, handle.seal, now);
+      for (const record of allSyncRecords()) {
+        if (record.closed) continue;
+        let state: string;
+        try {
+          state = tokenStateOf(record, now);
+        } catch {
+          state = "revoked";
+        }
+        if (state === "revoked" || state === "missing") {
+          closeSyncSocket(record.socket, "revoked");
+          continue;
+        }
+        if (state === "expired") {
+          closeSyncSocket(record.socket, "expired");
+          continue;
+        }
+        if (record.socket.readyState !== 1) continue;
+        if (!record.alive) {
+          try {
+            record.socket.terminate();
+          } catch {
+            continue;
+          }
+        } else {
+          record.alive = false;
+          try {
+            record.socket.ping();
+          } catch {
+            continue;
+          }
+        }
+      }
+    } catch {
+      return;
+    }
+  };
+
+  const timerHandle = timers.setInterval(tick, heartbeatMs);
+  timerHandle.unref?.();
+
+  let unsubscribePush: (() => void) | undefined;
+  let unsubscribeRevoke: (() => void) | undefined;
+  if (options.sync !== undefined) {
+    const syncService = options.sync;
+    unsubscribePush = syncService.onPush((push) => {
+      const records = syncRecords.get(push.project);
+      if (records === undefined) return;
+      const now = nowOf();
+      for (const record of [...records]) {
+        if (record.closed || record.socket.readyState !== 1) continue;
+        if (record.expiresAt <= now) {
+          closeSyncSocket(record.socket, "expired");
+          continue;
+        }
+        sendChanged(record, push.epoch, push.head, push.issues);
+      }
+    });
+    unsubscribeRevoke = syncService.onRevoke((revoke) => {
+      for (const record of allSyncRecords()) {
+        if (!revoke.tokenIds.includes(record.tokenId)) continue;
+        if (revoke.project !== undefined && revoke.project !== record.project)
+          continue;
+        if (revoke.project === undefined && revoke.db !== record.db) continue;
+        closeSyncSocket(record.socket, "revoked");
+      }
+    });
+  }
+
+  const closeSyncSockets = async (): Promise<void> => {
+    const records = allSyncRecords().filter((record) => !record.closed);
+    if (records.length === 0) return;
+    for (const record of records)
+      closeSyncSocket(record.socket, "shuttingDown");
+    let grace: ReturnType<typeof setTimeout> | undefined;
+    const graceExpired = new Promise<"timeout">((resolveGrace) => {
+      grace = setTimeout(() => resolveGrace("timeout"), 2_000);
+    });
+    const allClosed = Promise.allSettled(
+      records.map((record) => record.closedPromise),
+    ).then(() => "closed" as const);
+    const winner = await Promise.race([allClosed, graceExpired]);
+    if (grace !== undefined) clearTimeout(grace);
+    if (winner === "timeout")
+      for (const record of records) {
+        if (record.closed) continue;
+        try {
+          record.socket.terminate();
+        } catch {
+          continue;
+        }
+      }
+  };
 
   const authorize = async (
     route: Extract<Route, { kind: "project" }>,
@@ -127,6 +358,226 @@ export function createServeServer(options: ServeOptions): ServeServer {
       kind: "device",
       ...(await tokens.authorize(handle.db, handle.seal, presented, now)),
     };
+  };
+
+  const handleSyncFrame = (record: SyncRecord, data: unknown): void => {
+    if (record.closed) return;
+    const now = nowOf();
+    let state: string;
+    try {
+      state = tokenStateOf(record, now);
+    } catch {
+      try {
+        record.socket.terminate();
+      } catch {
+        return;
+      }
+      return;
+    }
+    if (state === "revoked" || state === "missing") {
+      closeSyncSocket(record.socket, "revoked");
+      return;
+    }
+    if (state === "expired") {
+      closeSyncSocket(record.socket, "expired");
+      return;
+    }
+    record.frames = record.frames.filter((at) => now - at < frameWindowMs);
+    record.frames.push(now);
+    if (record.frames.length > maxFrames) {
+      closeSyncSocket(record.socket, "badFrame");
+      return;
+    }
+    const frame = parseSyncFrame(data);
+    if (frame.kind === "bad") {
+      closeSyncSocket(record.socket, "badFrame");
+      return;
+    }
+    if (frame.kind === "ping") {
+      sendText(record, "pong");
+      options.sync?.touch(
+        record.db,
+        record.seal,
+        { device: record.device, session: record.session },
+        now,
+      );
+      return;
+    }
+    if (record.helloed || options.sync === undefined) {
+      closeSyncSocket(record.socket, "badFrame");
+      return;
+    }
+    record.helloed = true;
+    options.sync.touch(
+      record.db,
+      record.seal,
+      { device: record.device, session: record.session },
+      now,
+    );
+    let result: ReturnType<V3Sync["catchUp"]>;
+    try {
+      result = options.sync.catchUp(record.db, record.seal, record.project, {
+        epoch: frame.epoch,
+        head: frame.head,
+      });
+    } catch {
+      try {
+        record.socket.terminate();
+      } catch {
+        return;
+      }
+      return;
+    }
+    if (result.kind === "restored") {
+      closeSyncSocket(record.socket, "restored");
+      return;
+    }
+    if (result.kind === "bad-frame") {
+      closeSyncSocket(record.socket, "badFrame");
+      return;
+    }
+    if (result.kind === "changed")
+      sendChanged(record, result.epoch, result.head, result.issues);
+  };
+
+  const registerSyncSocket = (args: {
+    socket: WsServerSocket;
+    project: string;
+    handle: ProjectHandle;
+    auth: Extract<ServeAuth, { kind: "device" }>;
+  }): void => {
+    let resolveClosed: () => void = () => undefined;
+    const closedPromise = new Promise<void>((resolveClose) => {
+      resolveClosed = resolveClose;
+    });
+    const record: SyncRecord = {
+      socket: args.socket,
+      project: args.project,
+      db: args.handle.db,
+      seal: args.handle.seal,
+      tokenId: args.auth.tokenId,
+      device: args.auth.device,
+      session: args.auth.session,
+      expiresAt: args.auth.expiresAt,
+      helloed: false,
+      alive: true,
+      frames: [],
+      closed: false,
+      closedPromise,
+      resolveClosed,
+    };
+    let records = syncRecords.get(args.project);
+    if (records === undefined) {
+      records = new Set();
+      syncRecords.set(args.project, records);
+    }
+    for (const other of [...records])
+      if (other.tokenId === record.tokenId)
+        closeSyncSocket(other.socket, "replaced");
+    records.add(record);
+    options.sync?.touch(
+      record.db,
+      record.seal,
+      { device: record.device, session: record.session },
+      nowOf(),
+    );
+    args.socket.onMessage((data) => handleSyncFrame(record, data));
+    args.socket.onPong(() => {
+      record.alive = true;
+    });
+    args.socket.onClose(() => {
+      if (record.closed) return;
+      record.closed = true;
+      records.delete(record);
+      if (records.size === 0) syncRecords.delete(args.project);
+      record.resolveClosed();
+    });
+    args.socket.onError(() => {
+      try {
+        args.socket.terminate();
+      } catch {
+        return;
+      }
+    });
+  };
+
+  const handleUpgrade = async (
+    request: IncomingMessage,
+    socket: Duplex,
+    head: Buffer,
+  ): Promise<void> => {
+    const rawUrl = request.url ?? "";
+    const pathname = rawUrl.split("?", 1)[0] ?? "";
+    const queryAt = rawUrl.indexOf("?");
+    const search = queryAt >= 0 ? rawUrl.slice(queryAt) : "";
+    const route = parseRoute(request.method ?? "", pathname);
+    if (
+      options.sync === undefined ||
+      options.sockets === undefined ||
+      route.kind !== "project" ||
+      route.route !== "sync" ||
+      route.state
+    ) {
+      refuseUpgrade(socket, 404, "UNKNOWN_COMMAND", "No such sync route");
+      return;
+    }
+    if (request.method !== "GET") {
+      refuseUpgrade(socket, 405, "INPUT_INVALID", "Sync requires GET");
+      return;
+    }
+    if (search !== "") {
+      refuseUpgrade(
+        socket,
+        400,
+        "INPUT_INVALID",
+        "Sync takes no query parameters",
+      );
+      return;
+    }
+    if (
+      request.headers.origin !== undefined ||
+      request.headers["x-forge-owner"] !== undefined ||
+      request.headers["x-forge-owner-expires"] !== undefined
+    ) {
+      refuseUpgrade(socket, 403, "AUTH_FORBIDDEN", "Sync needs a device token");
+      return;
+    }
+    const presented = bearerOf(request);
+    const projectId = route.project;
+    const handle = await options.projects.open(projectId);
+    knownHandles.set(projectId, handle);
+    const syncService = options.sync;
+    const socketsPort = options.sockets;
+    await queue.run(projectId, async () => {
+      if (syncService.info(handle.db, handle.seal) === undefined)
+        throw fail("INPUT_CONFLICT", "Sync requires a selected v3 project");
+      const auth = await authorize(route, handle, presented, nowOf());
+      if (auth.kind !== "device")
+        throw fail("AUTH_FORBIDDEN", "Sync needs a device token");
+      const existing = syncRecords.get(projectId);
+      const openRecords =
+        existing === undefined
+          ? []
+          : [...existing].filter(
+              (record) => !record.closed && record.socket.readyState === 1,
+            );
+      const others = openRecords.filter(
+        (record) => record.tokenId !== auth.tokenId,
+      );
+      if (others.length >= socketCap)
+        throw fail(
+          "STORAGE_LIMIT_EXCEEDED",
+          "This project has too many sync sockets",
+        );
+      socketsPort.handleUpgrade({ request, socket, head }, (wsSocket) => {
+        registerSyncSocket({
+          socket: wsSocket,
+          project: projectId,
+          handle,
+          auth,
+        });
+      });
+    });
   };
 
   const dispatch = async (
@@ -164,6 +615,7 @@ export function createServeServer(options: ServeOptions): ServeServer {
     }
     try {
       const handle = await options.projects.open(projectId);
+      knownHandles.set(projectId, handle);
       const reply = await queue.run(projectId, async () => {
         if (route.kind === "test-v3") {
           const auth: ServeAuth = { kind: "admin" };
@@ -235,6 +687,31 @@ export function createServeServer(options: ServeOptions): ServeServer {
     );
   });
 
+  server.on("upgrade", (request, socket, head) => {
+    const pending = handleUpgrade(request, socket, head).catch(
+      (error: unknown) => {
+        if (socket.destroyed) return;
+        if (error instanceof ForgeFailure)
+          refuseUpgrade(
+            socket,
+            statusOf(error.error.code),
+            error.error.code,
+            error.error.message,
+          );
+        else refuseUpgrade(socket, 500, "INTERNAL", "Internal error");
+      },
+    );
+    inFlight.add(pending);
+    void pending.then(
+      () => {
+        inFlight.delete(pending);
+      },
+      () => {
+        inFlight.delete(pending);
+      },
+    );
+  });
+
   const drainRequests = async (): Promise<void> => {
     await queue.drain();
     while (inFlight.size > 0) {
@@ -249,10 +726,32 @@ export function createServeServer(options: ServeOptions): ServeServer {
     });
     server.closeIdleConnections?.();
     const errors: unknown[] = [];
+    timers.clearInterval(timerHandle);
+    unsubscribePush?.();
+    unsubscribePush = undefined;
+    unsubscribeRevoke?.();
+    unsubscribeRevoke = undefined;
+    try {
+      await closeSyncSockets();
+    } catch (error) {
+      errors.push(error);
+    }
     try {
       await drainRequests();
     } catch (error) {
       errors.push(error);
+    }
+    try {
+      await closeSyncSockets();
+    } catch (error) {
+      errors.push(error);
+    }
+    if (options.sockets !== undefined) {
+      try {
+        await options.sockets.close();
+      } catch (error) {
+        errors.push(error);
+      }
     }
     if (!projectsClosed) {
       try {

@@ -51,6 +51,12 @@ export type {
   StoreOpenOptions,
   StorePort,
 } from "./store.ts";
+export type {
+  WsServerOptions,
+  WsServerPort,
+  WsServerSocket,
+  WsServerUpgrade,
+} from "./ws-server.ts";
 export { TRACKER_INTERFACE } from "./tracker.ts";
 export type { TrackerOperations, TrackerVerbs } from "./tracker.ts";
 export type { VcsPort, WorkingTreeStatus } from "./vcs.ts";
