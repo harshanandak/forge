@@ -169,8 +169,11 @@ if (config) {
     ? rules.parseV3Projects(vars.FORGE_V3_PROJECTS)
     : { names: [] };
   if (v3.reason !== undefined) bad("var FORGE_V3_PROJECTS is invalid");
-  else if (v3.names.some((name) => name !== vars.FORGE_CLOUD_PROJECT))
-    bad("var FORGE_V3_PROJECTS must name only FORGE_CLOUD_PROJECT");
+  else if (
+    v3.names.length > 0 &&
+    !rules.isAdmitted(vars, vars.FORGE_CLOUD_PROJECT)
+  )
+    bad("var FORGE_V3_PROJECTS must include FORGE_CLOUD_PROJECT");
   for (const name of flawed)
     bad(`var ${name} is missing, a placeholder or invalid`);
   for (const name of Object.keys(config.vars ?? {}))

@@ -17,6 +17,7 @@ import { isPromoteCallback, isPromoteRoute } from "./auth/promote-browser.ts";
 import { commandProject, failed } from "./issue-commands.ts";
 import { isStatePath, stateRoute } from "./state-access.ts";
 import { PROJECT_NAME } from "./project-name.ts";
+import { isAdmitted } from "./v3-selector.ts";
 import {
   isLoginRoute,
   loginConfigGap,
@@ -116,7 +117,7 @@ const legacyWorker = {
     if (target !== undefined) {
       const token = bearer(request);
       const refusal: [string, string, number] | undefined =
-        target !== env.FORGE_CLOUD_PROJECT ||
+        !isAdmitted(env, target) ||
         request.headers.has("X-Forge-Owner") ||
         request.headers.has("X-Forge-Owner-Expires")
           ? NOT_ADMITTED
@@ -209,7 +210,7 @@ const legacyWorker = {
     // Login routes are public and come before the bearer requirement. They reach the one admitted project
     // only, and only when login is configured, so no other name ever allocates an object.
     if (isLoginRoute(request)) {
-      if (project !== env.FORGE_CLOUD_PROJECT)
+      if (!isAdmitted(env, project))
         return unauthorized(
           request,
           "AUTH_FORBIDDEN",
@@ -236,7 +237,7 @@ const legacyWorker = {
         routeName === "promotion" ||
         routeName === "promote" ||
         routeName === "resume") &&
-      project !== env.FORGE_CLOUD_PROJECT
+      !isAdmitted(env, project)
     )
       return unauthorized(request, ...NOT_ADMITTED);
     const presented = bearer(request);

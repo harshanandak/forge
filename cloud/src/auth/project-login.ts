@@ -7,6 +7,7 @@ import { storageFailure } from "../storage-failure.ts";
 import { TABLE_PROBE } from "../store.ts";
 import type { SqlDatabase } from "../../../src/ports/store.ts";
 import { approverOf, issueToken, revokeToken, sha256 } from "../tokens.ts";
+import { isAdmitted } from "../v3-selector.ts";
 import { directoryClient, memberAllowed } from "./directory.ts";
 import {
   createDeviceLogin,
@@ -292,10 +293,7 @@ export async function loginRoute(
     };
   },
 ): Promise<Response> {
-  if (
-    env.FORGE_CLOUD_PROJECT === undefined ||
-    project !== env.FORGE_CLOUD_PROJECT
-  )
+  if (!isAdmitted(env, project))
     throw new ForgeFailure({
       code: "AUTH_FORBIDDEN",
       message: "Login is not available for this project",

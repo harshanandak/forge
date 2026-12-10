@@ -1,6 +1,10 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { REPORT_UNTIL } from "../../cloud/src/report-app.ts";
-import { parseV3Projects } from "../../cloud/src/v3-selector.ts";
+import {
+  admittedProjects,
+  isAdmitted,
+  parseV3Projects,
+} from "../../cloud/src/v3-selector.ts";
 import {
   guardFixture,
   noWrites,
@@ -26,10 +30,37 @@ test("FORGE_V3_PROJECTS parses a strict comma-separated list or fails closed", (
   for (const [input, reason] of [
     [1, "FORGE_V3_PROJECTS must be a comma-separated string"],
     ["a,a", "FORGE_V3_PROJECTS has a duplicate project name"],
+    ["a,A", "FORGE_V3_PROJECTS has a duplicate project name"],
+    ["Alpha,alpha", "FORGE_V3_PROJECTS has a duplicate project name"],
     ["a,,b", "FORGE_V3_PROJECTS has an invalid project name"],
     ["a b", "FORGE_V3_PROJECTS has an invalid project name"],
   ] as const)
     expect(parseV3Projects(input)).toEqual({ names: [], reason });
+});
+
+test("admittedProjects admits the parsed list, falls back only on an empty selector, and refuses all on a parse error", () => {
+  expect(admittedProjects({ FORGE_CLOUD_PROJECT: "a" })).toEqual(["a"]);
+  expect(
+    admittedProjects({ FORGE_CLOUD_PROJECT: "a", FORGE_V3_PROJECTS: "" }),
+  ).toEqual(["a"]);
+  expect(admittedProjects({})).toEqual([]);
+  expect(admittedProjects({ FORGE_CLOUD_PROJECT: "" })).toEqual([]);
+  expect(admittedProjects({ FORGE_CLOUD_PROJECT: 7 })).toEqual([]);
+  const multi = {
+    FORGE_CLOUD_PROJECT: "alpha",
+    FORGE_V3_PROJECTS: "alpha,beta",
+  };
+  expect(admittedProjects(multi)).toEqual(["alpha", "beta"]);
+  expect(isAdmitted(multi, "alpha")).toBe(true);
+  expect(isAdmitted(multi, "beta")).toBe(true);
+  expect(isAdmitted(multi, "gamma")).toBe(false);
+  expect(isAdmitted(multi, "Beta")).toBe(false);
+  expect(isAdmitted(multi, undefined)).toBe(false);
+  for (const bad of ["bad name", "alpha,alpha", "alpha,ALPHA", 7]) {
+    const env = { FORGE_CLOUD_PROJECT: "alpha", FORGE_V3_PROJECTS: bad };
+    expect(admittedProjects(env)).toEqual([]);
+    expect(isAdmitted(env, "alpha")).toBe(false);
+  }
 });
 
 test("the selector matrix keeps fresh objects on v2, serves selected v3, and fails closed after deselection", async () => {
