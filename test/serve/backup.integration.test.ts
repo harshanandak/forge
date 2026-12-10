@@ -1,11 +1,14 @@
 import { expect, test } from "bun:test";
+import { spawn, spawnSync } from "node:child_process";
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -22,6 +25,7 @@ import backupInput from "../../src/blocks/serve/schemas/backup-input.json" with 
 import initInput from "../../src/blocks/serve/schemas/init-input.json" with { type: "json" };
 import registerInput from "../../src/blocks/serve/schemas/register-input.json" with { type: "json" };
 import mintInput from "../../src/blocks/serve/schemas/device-mint-input.json" with { type: "json" };
+import revokeInput from "../../src/blocks/serve/schemas/device-revoke-input.json" with { type: "json" };
 import restoreInput from "../../src/blocks/serve/schemas/restore-input.json" with { type: "json" };
 import startInput from "../../src/blocks/serve/schemas/start-input.json" with { type: "json" };
 import { freePort } from "./support.ts";
@@ -29,6 +33,9 @@ import { freePort } from "./support.ts";
 const { foreground } = (await import(
   new URL("../../dist/src/assembly/serve/commands.js", import.meta.url).href
 )) as typeof import("../../src/assembly/serve/commands.ts");
+const { acquireServeDataLock } = (await import(
+  new URL("../../dist/src/assembly/serve/backup.js", import.meta.url).href
+)) as typeof import("../../src/assembly/serve/backup.ts");
 const { ForgeFailure } = (await import(
   new URL("../../dist/src/contract/failure.js", import.meta.url).href
 )) as typeof import("../../src/contract/failure.ts");
@@ -37,6 +44,7 @@ const schemas: Readonly<Record<string, unknown>> = {
   "serve.init": initInput,
   "serve.register": registerInput,
   "serve.device-mint": mintInput,
+  "serve.device-revoke": revokeInput,
   "serve.backup": backupInput,
   "serve.restore": restoreInput,
   "serve.start": startInput,
@@ -270,5 +278,127 @@ test("restore refuses a non-empty destination, a tampered file and a traversal m
       ),
     ).toBe("INPUT_INVALID");
     expect(existsSync(join(root, "evil.sqlite"))).toBeFalse();
+  });
+}, 30_000);
+
+test("data lock refuses a foreign same-pid token and a symlinked alias of a held directory", async () => {
+  await withTempDir(async (root) => {
+    const dataDir = join(root, "data");
+    mkdirSync(dataDir, { recursive: true });
+    const lockPath = join(dataDir, "serve.lock");
+    const foreign = `${process.pid}:${"0".repeat(16)}\n`;
+    writeFileSync(lockPath, foreign);
+    expect(await codeOf(async () => acquireServeDataLock(dataDir))).toBe(
+      "INPUT_CONFLICT",
+    );
+    expect(readFileSync(lockPath, "utf8")).toBe(foreign);
+    rmSync(lockPath, { force: true });
+    const held = acquireServeDataLock(dataDir);
+    try {
+      expect(await codeOf(async () => acquireServeDataLock(dataDir))).toBe(
+        "INPUT_CONFLICT",
+      );
+      if (process.platform !== "win32") {
+        const alias = join(root, "alias");
+        symlinkSync(dataDir, alias, "dir");
+        expect(await codeOf(async () => acquireServeDataLock(alias))).toBe(
+          "INPUT_CONFLICT",
+        );
+      }
+    } finally {
+      held.release();
+    }
+    expect(existsSync(lockPath)).toBeFalse();
+  });
+}, 30_000);
+
+test("data lock refuses stale takeover when a contender installs a live lock after the dead read", async () => {
+  await withTempDir(async (root) => {
+    const dataDir = join(root, "data");
+    mkdirSync(dataDir, { recursive: true });
+    const lockPath = join(dataDir, "serve.lock");
+    const dead = spawnSync(process.execPath, ["-e", ""]);
+    if (dead.pid === undefined) throw new Error("dead child has no pid");
+    writeFileSync(lockPath, `${dead.pid}:${"a".repeat(16)}\n`);
+    const contender = spawn(process.execPath, [
+      "-e",
+      "setTimeout(() => {}, 30000)",
+    ]);
+    try {
+      if (contender.pid === undefined) throw new Error("contender has no pid");
+      const live = `${contender.pid}:${"b".repeat(16)}\n`;
+      expect(
+        await codeOf(async () =>
+          acquireServeDataLock(dataDir, {
+            beforeStaleTakeover: (path) => {
+              writeFileSync(path, live);
+            },
+          }),
+        ),
+      ).toBe("INPUT_CONFLICT");
+      expect(readFileSync(lockPath, "utf8")).toBe(live);
+    } finally {
+      contender.kill();
+    }
+    rmSync(lockPath, { force: true });
+    writeFileSync(lockPath, `${dead.pid}:${"a".repeat(16)}\n`);
+    const taken = acquireServeDataLock(dataDir);
+    taken.release();
+    expect(existsSync(lockPath)).toBeFalse();
+  });
+}, 30_000);
+
+test("register, device-mint and device-revoke refuse while the data lock is held and succeed after release", async () => {
+  await withTempDir(async (root) => {
+    const dataDir = join(root, "data");
+    await seeded(dataDir);
+    const lock = acquireServeDataLock(dataDir);
+    try {
+      expect(
+        await codeOf(() =>
+          invoke("serve.register", { dataDir, project: "proj2" }),
+        ),
+      ).toBe("INPUT_CONFLICT");
+      expect(
+        await codeOf(() =>
+          invoke("serve.device-mint", {
+            dataDir,
+            project: "proj",
+            device: "laptop",
+            session: "s2",
+            ttlMs: 3_600_000,
+          }),
+        ),
+      ).toBe("INPUT_CONFLICT");
+      expect(
+        await codeOf(() =>
+          invoke("serve.device-revoke", {
+            dataDir,
+            project: "proj",
+            id: "0".repeat(16),
+          }),
+        ),
+      ).toBe("INPUT_CONFLICT");
+    } finally {
+      lock.release();
+    }
+    const registered = await invoke("serve.register", {
+      dataDir,
+      project: "proj2",
+    });
+    expect(resultOf(registered).project).toBe("proj2");
+    const minted = await invoke("serve.device-mint", {
+      dataDir,
+      project: "proj",
+      device: "laptop",
+      session: "s2",
+      ttlMs: 3_600_000,
+    });
+    const revoked = await invoke("serve.device-revoke", {
+      dataDir,
+      project: "proj",
+      id: resultOf(minted).id,
+    });
+    expect(resultOf(revoked).revoked).toBe(resultOf(minted).id);
   });
 }, 30_000);

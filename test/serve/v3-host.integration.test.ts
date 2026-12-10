@@ -1038,6 +1038,46 @@ const fileDatabase = (
         (statement as unknown as { finalize?: () => void }).finalize?.();
       }
     },
+    prepare: (sql, params = []) => {
+      const statement = prepare(sql);
+      const columnCount =
+        (
+          statement as unknown as {
+            columns?: () => readonly unknown[];
+            columnNames?: readonly string[];
+          }
+        ).columns?.().length ??
+        (statement as unknown as { columnNames?: readonly string[] })
+          .columnNames?.length ??
+        0;
+      let finished = false;
+      const finish = (): void => {
+        if (finished) return;
+        finished = true;
+        (statement as unknown as { finalize?: () => void }).finalize?.();
+      };
+      return {
+        columnCount,
+        all: () => {
+          try {
+            return statement.all(...params);
+          } finally {
+            finish();
+          }
+        },
+        run: () => {
+          try {
+            const result = statement.run(...params);
+            return {
+              changes: Number(result.changes),
+              lastInsertRowid: result.lastInsertRowid,
+            };
+          } finally {
+            finish();
+          }
+        },
+      };
+    },
     transaction: (body) => {
       raw.exec("BEGIN IMMEDIATE");
       try {
@@ -1085,6 +1125,102 @@ test("serve storage exec writes without toArray, kv survives restart and rolls b
       second.db.all("SELECT v FROM probe ORDER BY rowid").map((row) => row.v),
     ).toEqual(["kept"]);
     second.close();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 30_000);
+
+test("serve storage exec collects rows by column count for semicolon strings, leading comments and returning", async () => {
+  const root = mkdtempSync(join(tmpdir(), "forge-serve-storage-rows-"));
+  const path = join(root, "proj.sqlite");
+  try {
+    const { db, close } = fileDatabase(path);
+    const storage = serveStorageFor(db);
+    storage.sql.exec("CREATE TABLE probe (v TEXT)");
+    storage.sql.exec("INSERT INTO probe VALUES (?)", "a; b");
+    storage.sql.exec("INSERT INTO probe VALUES (?)", "plain");
+    expect(
+      storage.sql
+        .exec("SELECT v FROM probe WHERE v='a; b'")
+        .toArray()
+        .map((row) => row.v),
+    ).toEqual(["a; b"]);
+    expect(
+      storage.sql
+        .exec("-- probe rows\nSELECT v FROM probe ORDER BY rowid")
+        .toArray()
+        .map((row) => row.v),
+    ).toEqual(["a; b", "plain"]);
+    expect(
+      storage.sql
+        .exec("INSERT INTO probe VALUES ('c; d') RETURNING v")
+        .toArray()
+        .map((row) => row.v),
+    ).toEqual(["c; d"]);
+    expect(
+      storage.sql
+        .exec("SELECT v FROM probe WHERE v=?", "a; b")
+        .toArray()
+        .map((row) => row.v),
+    ).toEqual(["a; b"]);
+    expect(storage.sql.exec("SELECT v FROM probe WHERE 0").toArray()).toEqual(
+      [],
+    );
+    close();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 30_000);
+
+test("serve storage put rejects non-JSON values without a synchronous throw and keeps JSON round trips", async () => {
+  const root = mkdtempSync(join(tmpdir(), "forge-serve-storage-json-"));
+  const path = join(root, "proj.sqlite");
+  try {
+    const { db, close } = fileDatabase(path);
+    const storage = serveStorageFor(db);
+    await storage.put("kept", { attempts: 2 });
+    const circular: Record<string, unknown> = {};
+    circular.self = circular;
+    const unsupported: unknown[] = [
+      1n,
+      circular,
+      new Date(),
+      new Uint8Array([1]),
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      () => 1,
+      Symbol("value"),
+      { nested: 1n },
+      [undefined],
+    ];
+    for (const value of unsupported) {
+      let pending: Promise<void> | undefined;
+      let threwSynchronously = false;
+      try {
+        pending = storage.put("kept", value);
+      } catch {
+        threwSynchronously = true;
+      }
+      expect(threwSynchronously).toBeFalse();
+      if (pending === undefined) throw new Error("put returned no promise");
+      const settled = await pending.then(
+        () => "resolved",
+        () => "rejected",
+      );
+      expect(settled).toBe("rejected");
+    }
+    expect(await storage.get("kept")).toEqual({ attempts: 2 });
+    await storage.put("json", {
+      list: [1, "x", null, true],
+      nested: { count: 2 },
+    });
+    expect(await storage.get("json")).toEqual({
+      list: [1, "x", null, true],
+      nested: { count: 2 },
+    });
+    await storage.put("json", undefined);
+    expect(await storage.get("json")).toBeUndefined();
+    close();
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
