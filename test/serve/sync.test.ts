@@ -156,7 +156,6 @@ async function runWsServerPortContract(
   const secondClosed = new Promise<void>((resolveClosed) => {
     resolveSecondClosed = resolveClosed;
   });
-  let secondConnected = false;
   try {
     const client = await transport.connect((wsSocket) => {
       wsSocket.onMessage((data) => {
@@ -183,12 +182,10 @@ async function runWsServerPortContract(
         resolveSecondClosed();
       });
     });
-    secondConnected = true;
   } finally {
     await transport.close();
   }
-  if (secondConnected)
-    await withDeadline(secondClosed, "teardown close notification");
+  await withDeadline(secondClosed, "teardown close notification");
 }
 
 function realWsContractTransport(): WsContractTransport {
