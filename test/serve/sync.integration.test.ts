@@ -891,16 +891,15 @@ test("a presence touch failure on a sync frame terminates only that socket", asy
   };
   const tokens: DeviceTokenIssuer = {
     wellFormed: () => true,
-    issue: async () => {
-      throw new Error("unused");
-    },
+    issue: () => Promise.reject(new Error("unused")),
     revoke: () => ({ id: "t1" }),
-    authorize: async () => ({
-      tokenId: "t1",
-      device: "laptop",
-      session: "s1",
-      expiresAt: Date.now() + 3_600_000,
-    }),
+    authorize: () =>
+      Promise.resolve({
+        tokenId: "t1",
+        device: "laptop",
+        session: "s1",
+        expiresAt: Date.now() + 3_600_000,
+      }),
   };
   let messageListener: ((data: unknown, isBinary: boolean) => void) | undefined;
   let closeListener: ((code: number, reason: string) => void) | undefined;
@@ -924,7 +923,7 @@ test("a presence touch failure on a sync frame terminates only that socket", asy
     },
     ping: () => undefined,
     onMessage: (listener) => {
-      messageListener = listener as (data: unknown, isBinary: boolean) => void;
+      messageListener = listener;
     },
     onPong: () => undefined,
     onClose: (listener) => {

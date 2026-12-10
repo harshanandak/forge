@@ -331,7 +331,7 @@ function fakeWsContractTransport(): WsContractTransport {
     close: () => Promise.resolve(),
   };
   return {
-    async connect(onSocket) {
+    connect(onSocket) {
       port.handleUpgrade(
         { request: undefined, socket: undefined, head: undefined },
         onSocket,
@@ -339,11 +339,13 @@ function fakeWsContractTransport(): WsContractTransport {
       const peer = client;
       const peerSocket = serverSocket;
       if (peer === undefined || peerSocket === undefined)
-        throw new Error("fake ws transport did not create a socket pair");
+        return Promise.reject(
+          new Error("fake ws transport did not create a socket pair"),
+        );
       let closed = false;
-      return {
+      return Promise.resolve({
         messages: peer.messages,
-        send(data) {
+        send(data: string) {
           peerSocket.emitMessage(data);
         },
         close() {
@@ -351,11 +353,12 @@ function fakeWsContractTransport(): WsContractTransport {
           closed = true;
           peerSocket.emitClose(1000);
         },
-        async waitForText(text) {
-          if (!peer.messages.includes(text))
-            throw new Error(`fake client never received ${text}`);
+        waitForText(text: string) {
+          return peer.messages.includes(text)
+            ? Promise.resolve()
+            : Promise.reject(new Error(`fake client never received ${text}`));
         },
-      };
+      });
     },
     close: () => Promise.resolve(),
   };
