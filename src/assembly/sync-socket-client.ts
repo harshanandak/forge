@@ -380,7 +380,7 @@ export function createSyncSocketHub(
     const position = validHello(hello ?? entry.position);
     attempt.helloBaseline =
       position.epoch === "" && position.head === 0 ? undefined : position;
-    attempt.helloPending = attempt.helloBaseline !== undefined;
+    attempt.helloPending = true;
     attempt.helloMaxHead = undefined;
     try {
       attempt.socket?.send(
@@ -456,6 +456,21 @@ export function createSyncSocketHub(
         if (subscriber.disposed) continue;
         try {
           subscriber.input.onChanged(change);
+        } catch {
+          continue;
+        }
+      }
+      return;
+    }
+    if (baseline === undefined && attempt.helloPending) {
+      attempt.helloPending = false;
+      attempt.helloMaxHead = undefined;
+      applyPosition(inbound.epoch, inbound.head);
+      if (inbound.kind !== "resync") return;
+      for (const subscriber of [...entry.subscribers]) {
+        if (subscriber.disposed) continue;
+        try {
+          subscriber.input.onResync?.();
         } catch {
           continue;
         }

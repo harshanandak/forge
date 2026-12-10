@@ -883,8 +883,10 @@ test("a live push ahead of the hello reply does not stale-drop the catch-up for 
 
 test("a hello hook position behind the tracked position still applies the catch-up reply at the tracked head", async () => {
   const h = harness();
-  let hook: { epoch: string; head: number } | undefined;
-  const agent = subscription({ hello: () => hook });
+  const hook: { value: { epoch: string; head: number } | undefined } = {
+    value: undefined,
+  };
+  const agent = subscription({ hello: () => hook.value });
   h.hub.acquire(agent.input);
   await flush();
   const first = h.sockets.created[0]!;
@@ -900,7 +902,7 @@ test("a hello hook position behind the tracked position still applies the catch-
   first.emitClose({ code: 1006 });
   h.timers.next();
   await flush();
-  hook = { epoch: "sha256:abc", head: 3 };
+  hook.value = { epoch: "sha256:abc", head: 3 };
   const second = h.sockets.created.at(-1)!;
   second.open();
   expect(sentFrames(second)).toEqual([
@@ -960,4 +962,42 @@ test("a hello send that throws closes the socket and schedules a reconnect", asy
   h.timers.next();
   await flush();
   expect(h.sockets.created).toHaveLength(2);
+});
+
+test("an empty hello still applies its resync reply after a live push advances the position", async () => {
+  const h = harness();
+  const agent = subscription();
+  h.hub.acquire(agent.input);
+  await flush();
+  const socket = h.sockets.created[0]!;
+  socket.open();
+  expect(sentFrames(socket)).toEqual([{ type: "hello", epoch: "", head: 0 }]);
+  socket.frame(
+    JSON.stringify({
+      type: "changed",
+      epoch: "sha256:abc",
+      head: 11,
+      issues: ["forge-11"],
+    }),
+  );
+  const resync = JSON.stringify({
+    type: "resync",
+    epoch: "sha256:abc",
+    head: 11,
+  });
+  socket.frame(resync);
+  socket.frame(resync);
+  socket.frame(
+    JSON.stringify({
+      type: "changed",
+      epoch: "sha256:abc",
+      head: 12,
+      issues: ["forge-12"],
+    }),
+  );
+  expect(agent.resyncs).toEqual(["resync"]);
+  expect(agent.changes).toEqual([
+    { epoch: "sha256:abc", head: 11, issues: ["forge-11"] },
+    { epoch: "sha256:abc", head: 12, issues: ["forge-12"] },
+  ]);
 });

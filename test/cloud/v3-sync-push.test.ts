@@ -1112,26 +1112,18 @@ test("sync recovery through activation drops restored lease writes before later 
 });
 
 test("sync hello after reprovision answers resync instead of replaying pre-reprovision issues", async () => {
-  const target = await restoredWithLease();
-  const reply = await target.send("devices", {
-    device: "laptop",
-    session: "fixture",
-    ttlMs,
-  });
-  expect(reply.status).toBe(200);
-  const issued = (reply.body as { value: Issued }).value;
-  const socket = await acceptedSocket(target, issued);
-  await promoteAndResume(target, issued);
-  const seed = await target.send(`${probe}/commits`, {
-    frames: [put([{ key: "r3", revision: 1, value: { title: "Three" } }])],
+  const { f, issued } = await ready();
+  const socket = await acceptedSocket(f, issued);
+  const seed = await f.send(`${probe}/commits`, {
+    frames: [put([{ key: "r1", revision: 1, value: { title: "One" } }])],
   });
   expect(seed.status).toBe(200);
   const seen = changed(socket).at(-1)!;
-  expect(seen.issues).toEqual(["forge-3"]);
-  expect((await target.send(probe, {})).status).toBe(200);
-  const reconnected = await acceptedSocket(target, issued);
+  expect(seen.issues).toEqual(["forge-1"]);
+  expect((await f.send(probe, {})).status).toBe(200);
+  const reconnected = await acceptedSocket(f, issued);
   const epoch = attachment(reconnected).epoch;
-  sayHello(target, reconnected, epoch, seen.head! - 1);
+  sayHello(f, reconnected, "", 0);
   expect(reconnected.closes).toEqual([]);
   expect(parsedFrames(reconnected)).toEqual([
     { type: "resync", epoch, head: seen.head! },
