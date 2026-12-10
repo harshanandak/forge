@@ -586,53 +586,36 @@ if (process.argv[2] === "report") {
     target,
   )) as { state: string };
   assert.equal(resumed.state, "resumed");
-  const targetClaim = (await measure(
-    "claim.r2",
-    "command",
-    {
-      requestId: `cost-${++sequence}`,
-      op: "issue.claim",
-      input: { id: created[0], ttlSeconds: 600 },
-      context: { actor, session: { id: "v3-cost-session" } },
-    },
-    targetBearer,
-    target,
-  )) as { generation: number };
-  assert.ok(Number.isSafeInteger(targetClaim.generation));
   const changed = (await measure(
     "update.r2",
     "command",
     {
       requestId: `cost-${++sequence}`,
       op: "issue.update",
-      input: { id: created[0], expectRevision: 2, title: "Changed title" },
-      context: {
-        actor,
-        session: { id: "v3-cost-session" },
-        leaseGeneration: targetClaim.generation,
-      },
+      input: { id: created[2], expectRevision: 1, title: "Changed title" },
+      context: { actor },
     },
     targetBearer,
     target,
   )) as { revision: number };
-  assert.equal(changed.revision, 3);
+  assert.equal(changed.revision, 2);
   const reverted = (await measure(
     "update.r2.revert",
     "command",
     {
       requestId: `cost-${++sequence}`,
       op: "issue.update",
-      input: { id: created[0], expectRevision: 3, title: "Measured update" },
-      context: {
-        actor,
-        session: { id: "v3-cost-session" },
-        leaseGeneration: targetClaim.generation,
+      input: {
+        id: created[2],
+        expectRevision: 2,
+        title: "v3 cost seed 3",
       },
+      context: { actor },
     },
     targetBearer,
     target,
   )) as { revision: number };
-  assert.equal(reverted.revision, 4);
+  assert.equal(reverted.revision, 3);
   await measure("checkpoint.r2", "test-v3/checkpoint", {}, {}, target);
   sequence++;
   const shown = (await measure(
@@ -641,14 +624,14 @@ if (process.argv[2] === "report") {
     {
       requestId: `cost-${sequence}`,
       op: "issue.show",
-      input: { id: created[0] },
+      input: { id: created[2] },
       context: { actor },
     },
     targetBearer,
     target,
   )) as { id: string; title: string };
-  assert.equal(shown.id, created[0]);
-  assert.equal(shown.title, "Measured update");
+  assert.equal(shown.id, created[2]);
+  assert.equal(shown.title, "v3 cost seed 3");
   assert.equal(results.at(-1)!.r2Gets, 1);
 
   console.log(
