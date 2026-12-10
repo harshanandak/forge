@@ -37,6 +37,7 @@ test("lock release distinguishes adjacent 64-bit identities and matches identica
       });
       return info;
     }) as typeof fs.fstatSync);
+    const sync = spyOn(fs, "fsyncSync").mockImplementation(() => {});
     const lease = createCloneFilesLease({
       projectRoot: root,
       gitDirectory: root,
@@ -55,6 +56,7 @@ test("lock release distinguishes adjacent 64-bit identities and matches identica
       lease.close();
       candidate.mockRestore();
       descriptor.mockRestore();
+      sync.mockRestore();
       fs.rmSync(root, { recursive: true, force: true });
     }
   }
