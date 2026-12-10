@@ -28,11 +28,20 @@ restarts.
 
 ## Backup and restore
 
-`serve backup` and `serve restore` are offline operations. A running
-server holds `serve.lock` in its data directory (with its pid); backup
-and restore refuse while a live pid holds that lock, and take the lock
-themselves while they run, so `serve start` also refuses during them.
-A lock left by a dead pid is replaced.
+`serve backup` and `serve restore` are offline operations. Locking is
+SQLite-file based on a dedicated `serve.lock.sqlite` in the data
+directory (`journal_mode=DELETE`): `serve start`, `serve init`,
+`serve register`, `serve device mint` and `serve device revoke` each
+hold a shared read transaction for the command or server lifetime, so
+they coexist with a running server. Backup and restore take
+`BEGIN EXCLUSIVE` instead and refuse with `INPUT_CONFLICT` while any
+shared holder exists; while backup or restore holds the exclusive
+lock, the commands above refuse the same way (`busy_timeout=0`). The
+operating system releases the lock when a holder crashes, so no pid
+file or stale-lock takeover is involved. The lock database is not
+part of a backup snapshot. Project names `serve-meta` and
+`serve.lock` are reserved because their database files would collide
+with the registry and lock files.
 
 Backup checkpoints each database (`PRAGMA wal_checkpoint(TRUNCATE)`),
 then snapshots it with `VACUUM INTO`: the registry database
@@ -42,7 +51,9 @@ built in a private staging directory and atomically renamed to `--out`;
 every file is `0600` and `manifest.json` records the SHA-256 and size
 of each file.
 
-Restore refuses a non-empty `--data-dir`, verifies every manifest
+Restore refuses a non-empty `--data-dir` (apart from a pre-existing
+`serve.lock.sqlite` from an earlier attempt, rechecked after the
+exclusive lock is taken), verifies every manifest
 hash, runs `PRAGMA integrity_check` on each restored database, and
 rejects manifest entries that are not the registry file or a valid
 `<project>.sqlite` name, so a crafted entry cannot escape the data

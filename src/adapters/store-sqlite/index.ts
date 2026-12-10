@@ -30,9 +30,11 @@ import {
   adoptPrivateFile,
   copyPrivateFile,
   createPrivateFile,
+  ensurePrivateDirectory,
   makePrivateTempDirectory,
   openStoreFile,
   removeDurable,
+  reservePrivateFile,
   renameDurable,
   writePrivateFile,
   securedFileOps,
@@ -75,6 +77,69 @@ export function statementColumnCount(statement: {
   columnNames?: readonly string[];
 }): number {
   return statement.columns?.().length ?? statement.columnNames?.length ?? 0;
+}
+
+export interface SqliteLockHandle {
+  release(): void;
+}
+
+export async function acquireSqliteLock(
+  path: string,
+  mode: "shared" | "exclusive",
+): Promise<SqliteLockHandle> {
+  ensurePrivateDirectory(dirname(path));
+  try {
+    reservePrivateFile(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  }
+  const connect = await loadBinding();
+  const binding = connect(path, false);
+  let released = false;
+  try {
+    binding.exec("PRAGMA busy_timeout=0");
+    const journal = binding.prepare("PRAGMA journal_mode=DELETE");
+    try {
+      const row = journal.get() as SqlRow | undefined;
+      if (String(row?.journal_mode).toLowerCase() !== "delete")
+        throw new Error("Lock journal mode is not DELETE");
+    } finally {
+      journal.finalize?.();
+    }
+    binding.exec(mode === "exclusive" ? "BEGIN EXCLUSIVE" : "BEGIN");
+    if (mode === "shared") {
+      const probe = binding.prepare("PRAGMA schema_version");
+      try {
+        probe.get();
+      } finally {
+        probe.finalize?.();
+      }
+    }
+  } catch (error) {
+    try {
+      binding.close();
+    } catch {
+      throw error;
+    }
+    throw error;
+  }
+  return {
+    release: (): void => {
+      if (released) return;
+      released = true;
+      try {
+        binding.exec("ROLLBACK");
+      } catch {
+        return;
+      } finally {
+        try {
+          binding.close();
+        } catch {
+          return;
+        }
+      }
+    },
+  };
 }
 
 function realStorePath(path: string): string {

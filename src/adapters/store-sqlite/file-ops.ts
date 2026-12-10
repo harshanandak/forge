@@ -15,6 +15,7 @@ import {
   readSync,
   realpathSync,
   renameSync,
+  rmdirSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -297,6 +298,14 @@ export function removeDurable(
       configurable: true,
     });
   }
+}
+
+export function removeEmptyDirectory(
+  path: string,
+  fs: DirectorySyncPort = nodeFs,
+): void {
+  rmdirSync(path);
+  syncParentDirectory(path, fs);
 }
 
 export function readFileBytes(path: string): Buffer {

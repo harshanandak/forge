@@ -19,7 +19,7 @@ import { isServeProjectName } from "../../serve/project-name.ts";
 import type { V3Host } from "#serve-bridge";
 import { createServeServer } from "../../serve/server.ts";
 import {
-  acquireServeDataLock,
+  acquireServeSharedLock,
   backupServeData,
   restoreServeData,
   type OpenServeDatabase,
@@ -160,10 +160,14 @@ interface OpenMeta {
   close(): void;
 }
 
-async function openMeta(dataDirRaw: unknown): Promise<OpenMeta> {
-  if (typeof dataDirRaw !== "string" || dataDirRaw === "")
+function serveDataDir(args: Record<string, unknown>): string {
+  const dataDir = args.dataDir;
+  if (typeof dataDir !== "string" || dataDir === "")
     refuse("INPUT_INVALID", "dataDir must be a non-empty string");
-  const dataDir = resolve(dataDirRaw);
+  return resolve(dataDir);
+}
+
+async function openMeta(dataDir: string): Promise<OpenMeta> {
   ensurePrivateDirectory(dataDir);
   const metaPath = join(dataDir, "serve-meta.sqlite");
   try {
@@ -273,31 +277,43 @@ const handler =
     if (validateWithSchema(target.inputSchema, input, "redacted").length)
       refuse("INPUT_INVALID", "Invalid serve arguments.");
     const args = input as Record<string, unknown>;
-    const meta = await openMeta(args.dataDir);
-    const warnings: Warning[] = [];
-    let result: object | undefined;
-    let failure: unknown;
-    let failed = false;
+    const dataDir = serveDataDir(args);
+    const lock = await acquireServeSharedLock(dataDir);
+    let meta: OpenMeta;
     try {
-      result = await execute(meta, args, signal, warnings);
+      meta = await openMeta(dataDir);
     } catch (error) {
-      failed = true;
-      failure = error;
+      lock.release();
+      throw error;
     }
-    if (failed) {
+    try {
+      const warnings: Warning[] = [];
+      let result: object | undefined;
+      let failure: unknown;
+      let failed = false;
+      try {
+        result = await execute(meta, args, signal, warnings);
+      } catch (error) {
+        failed = true;
+        failure = error;
+      }
+      if (failed) {
+        await closeAsWarning(
+          () => meta.close(),
+          [],
+          "Could not close the Serve registry.",
+        );
+        throw failure;
+      }
       await closeAsWarning(
         () => meta.close(),
-        [],
+        warnings,
         "Could not close the Serve registry.",
       );
-      throw failure;
+      return { ok: true, op, status: "OK", result: result!, warnings };
+    } finally {
+      lock.release();
     }
-    await closeAsWarning(
-      () => meta.close(),
-      warnings,
-      "Could not close the Serve registry.",
-    );
-    return { ok: true, op, status: "OK", result: result!, warnings };
   };
 
 const offlineHandler =
@@ -334,14 +350,9 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
     handler((meta, args) => {
       requireInitialized(meta);
       const project = requireProjectName(stringArg(args, "project"));
-      const lock = acquireServeDataLock(meta.dataDir);
-      try {
-        const path = join(meta.dataDir, `${project}.sqlite`);
-        const record = meta.registry.register(project, path, Date.now());
-        return { project: record.projectId, path: record.path };
-      } finally {
-        lock.release();
-      }
+      const path = join(meta.dataDir, `${project}.sqlite`);
+      const record = meta.registry.register(project, path, Date.now());
+      return { project: record.projectId, path: record.path };
     }),
   ],
   [
@@ -351,50 +362,45 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
       const project = requireProjectName(stringArg(args, "project"));
       if (meta.registry.project(project) === undefined)
         refuse("INPUT_INVALID", "Project is not registered");
-      const lock = acquireServeDataLock(meta.dataDir);
+      const stores = await projectStores(meta);
+      let result:
+        | { id: string; token: string; device: string; expiresAt: number }
+        | undefined;
+      let failure: unknown;
+      let failed = false;
       try {
-        const stores = await projectStores(meta);
-        let result:
-          | { id: string; token: string; device: string; expiresAt: number }
-          | undefined;
-        let failure: unknown;
-        let failed = false;
-        try {
-          const handle = await stores.open(project);
-          const issued = await (
-            await createServeV3Host()
-          ).tokens.issue(
-            handle.db,
-            handle.seal,
-            {
-              device: stringArg(args, "device"),
-              session: stringArg(args, "session"),
-              agent: typeof args.agent === "string" ? args.agent : null,
-              harness: typeof args.harness === "string" ? args.harness : null,
-              ttlMs: Number(args.ttlMs),
-            },
-            Date.now(),
-          );
-          result = {
-            id: issued.id,
-            token: issued.token,
-            device: issued.device,
-            expiresAt: issued.expiresAt,
-          };
-        } catch (error) {
-          failed = true;
-          failure = error;
-        }
-        await closeAsWarning(
-          () => stores.closeAll(),
-          failed ? [] : warnings,
-          "Could not close the project database.",
+        const handle = await stores.open(project);
+        const issued = await (
+          await createServeV3Host()
+        ).tokens.issue(
+          handle.db,
+          handle.seal,
+          {
+            device: stringArg(args, "device"),
+            session: stringArg(args, "session"),
+            agent: typeof args.agent === "string" ? args.agent : null,
+            harness: typeof args.harness === "string" ? args.harness : null,
+            ttlMs: Number(args.ttlMs),
+          },
+          Date.now(),
         );
-        if (failed) throw failure;
-        return result!;
-      } finally {
-        lock.release();
+        result = {
+          id: issued.id,
+          token: issued.token,
+          device: issued.device,
+          expiresAt: issued.expiresAt,
+        };
+      } catch (error) {
+        failed = true;
+        failure = error;
       }
+      await closeAsWarning(
+        () => stores.closeAll(),
+        failed ? [] : warnings,
+        "Could not close the project database.",
+      );
+      if (failed) throw failure;
+      return result!;
     }),
   ],
   [
@@ -404,35 +410,30 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
       const project = requireProjectName(stringArg(args, "project"));
       if (meta.registry.project(project) === undefined)
         refuse("INPUT_INVALID", "Project is not registered");
-      const lock = acquireServeDataLock(meta.dataDir);
+      const stores = await projectStores(meta);
+      let result: { revoked: string } | undefined;
+      let failure: unknown;
+      let failed = false;
       try {
-        const stores = await projectStores(meta);
-        let result: { revoked: string } | undefined;
-        let failure: unknown;
-        let failed = false;
-        try {
-          const handle = await stores.open(project);
-          const revoked = (await createServeV3Host()).tokens.revoke(
-            handle.db,
-            handle.seal,
-            stringArg(args, "id"),
-            Date.now(),
-          );
-          result = { revoked: revoked.id };
-        } catch (error) {
-          failed = true;
-          failure = error;
-        }
-        await closeAsWarning(
-          () => stores.closeAll(),
-          failed ? [] : warnings,
-          "Could not close the project database.",
+        const handle = await stores.open(project);
+        const revoked = (await createServeV3Host()).tokens.revoke(
+          handle.db,
+          handle.seal,
+          stringArg(args, "id"),
+          Date.now(),
         );
-        if (failed) throw failure;
-        return result!;
-      } finally {
-        lock.release();
+        result = { revoked: revoked.id };
+      } catch (error) {
+        failed = true;
+        failure = error;
       }
+      await closeAsWarning(
+        () => stores.closeAll(),
+        failed ? [] : warnings,
+        "Could not close the project database.",
+      );
+      if (failed) throw failure;
+      return result!;
     }),
   ],
   [
@@ -442,7 +443,6 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
       const stores = await projectStores(meta);
       const port = typeof args.port === "number" ? args.port : 0;
       const bind = typeof args.bind === "string" ? args.bind : "127.0.0.1";
-      const lock = acquireServeDataLock(meta.dataDir);
       let host: V3Host;
       let server: ReturnType<typeof createServeServer>;
       try {
@@ -456,7 +456,7 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
             args.testV3 === true || process.env.FORGE_SERVE_TEST_V3 === "1",
         });
       } catch (error) {
-        lock.release();
+        await stores.closeAll().catch(() => undefined);
         throw error;
       }
       let address: Awaited<ReturnType<typeof server.listen>>;
@@ -466,20 +466,32 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
         try {
           await server.close();
         } catch {
-          await host.close();
-          lock.release();
+          await host.close().catch(() => undefined);
           throw error;
         }
-        await host.close();
-        lock.release();
+        await host.close().catch(() => undefined);
         throw error;
       }
       try {
         await waitForServeStop(signal);
       } finally {
-        await server.close();
-        await host.close();
-        lock.release();
+        let failure: unknown;
+        let failed = false;
+        try {
+          await server.close();
+        } catch (error) {
+          failed = true;
+          failure = error;
+        }
+        try {
+          await host.close();
+        } catch (error) {
+          if (!failed) {
+            failed = true;
+            failure = error;
+          }
+        }
+        if (failed) throw failure;
       }
       return { host: address.host, port: address.port };
     }),

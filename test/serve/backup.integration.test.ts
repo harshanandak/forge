@@ -32,11 +32,10 @@ import { freePort } from "./support.ts";
 const { foreground } = (await import(
   new URL("../../dist/src/assembly/serve/commands.js", import.meta.url).href
 )) as typeof import("../../src/assembly/serve/commands.ts");
-const { acquireServeExclusiveLock, acquireServeSharedLock } = (await import(
+const { acquireServeExclusiveLock } = (await import(
   new URL("../../dist/src/assembly/serve/backup.js", import.meta.url).href
 )) as {
-  acquireServeExclusiveLock(dataDir: string): Promise<{ release(): void }>;
-  acquireServeSharedLock(dataDir: string): Promise<{ release(): void }>;
+  acquireServeExclusiveLock: (dataDir: string) => Promise<{ release(): void }>;
 };
 const { ForgeFailure } = (await import(
   new URL("../../dist/src/contract/failure.js", import.meta.url).href

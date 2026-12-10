@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash } from "node:crypto";
 import {
   basename,
   dirname,
@@ -10,20 +10,20 @@ import {
 } from "node:path";
 import {
   adoptPrivateFile,
-  canonicalPath,
   copyPrivateFile,
   directoryEntries,
   ensurePrivateDirectory,
-  linkDurable,
   makePrivateTempDirectory,
   pathExists,
   pathIsDirectory,
   readFileBytes,
   removeDurable,
+  removeEmptyDirectory,
   renameDurable,
   writePrivateFile,
   writePrivateFolder,
 } from "../../adapters/store-sqlite/file-ops.ts";
+import { acquireSqliteLock } from "../../adapters/store-sqlite/index.ts";
 import type { SqlDatabase } from "../../ports/store.ts";
 import { fail } from "../../serve/errors.ts";
 import { isServeProjectName } from "../../serve/project-name.ts";
@@ -52,7 +52,7 @@ interface ManifestEntry {
 }
 
 const REGISTRY_FILE = "serve-meta.sqlite";
-const LOCK_FILE = "serve.lock";
+const LOCK_FILE = "serve.lock.sqlite";
 const PROJECT_FILE = /^([a-z0-9][a-z0-9._-]{0,63})\.sqlite$/;
 
 const sha256Of = (bytes: Buffer): string =>
@@ -66,99 +66,63 @@ const insidePath = (parent: string, child: string): boolean => {
   );
 };
 
-function pidAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "EPERM";
-  }
+export interface ServeLockHandle {
+  release(): void;
 }
 
-const heldDataLocks = new Set<string>();
-
-export interface ServeDataLockHooks {
-  readonly beforeStaleTakeover?: (lockPath: string) => void;
-}
-
-function readLockText(lockPath: string): string | undefined {
-  try {
-    return readFileBytes(lockPath).toString("utf8");
-  } catch {
-    return undefined;
-  }
-}
-
-export function acquireServeDataLock(
-  dataDir: string,
-  hooks: ServeDataLockHooks = {},
-): { release(): void } {
-  ensurePrivateDirectory(dataDir);
-  const canonicalDir = canonicalPath(dataDir);
-  const lockPath = join(
-    process.platform === "win32" ? canonicalDir.toLowerCase() : canonicalDir,
-    LOCK_FILE,
+function isLockBusy(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  const candidate = error as {
+    code?: unknown;
+    errcode?: unknown;
+    errno?: unknown;
+    message?: unknown;
+  };
+  return (
+    candidate.code === "SQLITE_BUSY" ||
+    candidate.errcode === 5 ||
+    candidate.errno === 5 ||
+    (typeof candidate.message === "string" &&
+      /database is locked|database table is locked|SQLITE_BUSY/i.test(
+        candidate.message,
+      ))
   );
-  if (heldDataLocks.has(lockPath))
+}
+
+async function acquireServeLock(
+  dataDir: string,
+  mode: "shared" | "exclusive",
+): Promise<ServeLockHandle> {
+  ensurePrivateDirectory(dataDir);
+  try {
+    return await acquireSqliteLock(join(dataDir, LOCK_FILE), mode);
+  } catch (error) {
+    if (!isLockBusy(error)) throw error;
     throw fail(
       "INPUT_CONFLICT",
-      "Serve data directory is in use by a running server",
+      mode === "exclusive"
+        ? "Serve data directory is in use by a running server or another Serve command; stop it before backup or restore"
+        : "Serve data directory is in use by a backup or restore; try again after it finishes",
     );
-  const token = `${process.pid}:${randomBytes(8).toString("hex")}\n`;
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    try {
-      writePrivateFile(lockPath, Buffer.from(token, "utf8"));
-      heldDataLocks.add(lockPath);
-      return {
-        release: (): void => {
-          heldDataLocks.delete(lockPath);
-          try {
-            if (readFileBytes(lockPath).toString("utf8") === token)
-              removeDurable(lockPath, { force: true });
-          } catch {
-            return;
-          }
-        },
-      };
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-    }
-    const observed = readLockText(lockPath);
-    const holder =
-      observed === undefined ? Number.NaN : Number(observed.split(":", 1)[0]);
-    if (
-      Number.isSafeInteger(holder) &&
-      (holder === process.pid || pidAlive(holder))
-    )
-      throw fail(
-        "INPUT_CONFLICT",
-        "Serve data directory is in use by a running server",
-      );
-    if (observed === undefined) continue;
-    hooks.beforeStaleTakeover?.(lockPath);
-    if (readLockText(lockPath) !== observed) continue;
-    const stale = `${lockPath}.stale-${randomBytes(6).toString("hex")}`;
-    try {
-      renameDurable(lockPath, stale);
-    } catch {
-      continue;
-    }
-    if (readLockText(stale) !== observed) {
-      try {
-        linkDurable(stale, lockPath);
-        removeDurable(stale, { force: true });
-      } catch {
-        continue;
-      }
-      throw fail(
-        "INPUT_CONFLICT",
-        "Serve data directory is in use by a running server",
-      );
-    }
-    removeDurable(stale, { force: true });
   }
-  throw fail("INPUT_CONFLICT", "Serve data directory is in use");
 }
+
+export function acquireServeSharedLock(
+  dataDir: string,
+): Promise<ServeLockHandle> {
+  return acquireServeLock(dataDir, "shared");
+}
+
+export function acquireServeExclusiveLock(
+  dataDir: string,
+): Promise<ServeLockHandle> {
+  return acquireServeLock(dataDir, "exclusive");
+}
+
+const onlyLockEntries = (entries: readonly string[]): boolean =>
+  entries.every(
+    (name) => name === LOCK_FILE || name === `${LOCK_FILE}-journal`,
+  );
 
 const closeHandles = (handles: readonly { close(): void }[]): void => {
   for (const handle of [...handles].reverse()) {
@@ -243,7 +207,7 @@ export async function backupServeData(input: {
   const registryPath = join(dataDir, REGISTRY_FILE);
   if (!pathExists(registryPath))
     throw fail("INPUT_INVALID", "Serve data directory is not initialized");
-  const lock = acquireServeDataLock(dataDir);
+  const lock = await acquireServeExclusiveLock(dataDir);
   let staging: string | undefined;
   const handles: { close(): void }[] = [];
   try {
@@ -291,7 +255,7 @@ export async function backupServeData(input: {
     writePrivateFolder(staging, {
       "manifest.json": Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`),
     });
-    if (pathExists(outDir)) removeDurable(outDir);
+    if (pathExists(outDir)) removeEmptyDirectory(outDir);
     renameDurable(staging, outDir);
     staging = undefined;
     return { outDir, files: names, projects: projectIds };
@@ -330,15 +294,17 @@ export async function restoreServeData(input: {
   if (pathExists(dataDir)) {
     if (!pathIsDirectory(dataDir))
       throw fail("INPUT_CONFLICT", "Restore data directory must be empty");
-    if (directoryEntries(dataDir).length > 0)
+    if (!onlyLockEntries(directoryEntries(dataDir)))
       throw fail("INPUT_CONFLICT", "Restore data directory must be empty");
   }
   ensurePrivateDirectory(dataDir);
-  const lock = acquireServeDataLock(dataDir);
+  const lock = await acquireServeExclusiveLock(dataDir);
   let staging: string | undefined;
   const moved: string[] = [];
   const handles: { close(): void }[] = [];
   try {
+    if (!onlyLockEntries(directoryEntries(dataDir)))
+      throw fail("INPUT_CONFLICT", "Restore data directory must be empty");
     staging = makePrivateTempDirectory(join(dataDir, ".serve-restore-"));
     for (const entry of files) {
       try {
@@ -397,8 +363,8 @@ export async function restoreServeData(input: {
     registryHandle.close();
     handles.pop();
     for (const entry of files) {
-      renameDurable(join(staging, entry.name), join(dataDir, entry.name));
       moved.push(entry.name);
+      renameDurable(join(staging, entry.name), join(dataDir, entry.name));
     }
     removeDurable(staging, { recursive: true, force: true });
     staging = undefined;
