@@ -3244,7 +3244,7 @@ test(
       store.DIRECTORY_PAGES,
     );
     const keys = [];
-    for (let index = 1; keys.length < 4; index++) {
+    for (let index = 1; keys.length < 12; index++) {
       const key = "r" + index;
       if (
         store.bucketOf("record", key, store.DIRECTORY_PAGES) === controlBucket
@@ -3254,20 +3254,21 @@ test(
     const records = keys.map((key) => ({
       key,
       revision: 1,
-      value: { pad: "x".repeat(65_500) },
+      value: { pad: "x".repeat(21_823) },
     }));
     const artifact = portableArtifact(
-      records.map((record) => ({
-        operation: "fixture.put",
-        time: now,
-        events: [record],
-        changes: [
-          {
-            key: record.key,
-            value: { revision: record.revision, value: record.value },
-          },
-        ],
-      })),
+      [0, 4, 8].map((first) => {
+        const batch = records.slice(first, first + 4);
+        return {
+          operation: "fixture.put",
+          time: now,
+          events: batch,
+          changes: batch.map(({ key, revision, value }) => ({
+            key,
+            value: { revision, value },
+          })),
+        };
+      }),
       store.DIRECTORY_PAGES,
     );
     const concentrated = artifact.backup.pages.find(
