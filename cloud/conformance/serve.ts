@@ -1,8 +1,16 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 const forgeBin = process.env.FORGE_BIN ?? "";
 if (forgeBin === "")
@@ -27,6 +35,23 @@ writeFileSync(
   join(projectDir, ".forge", "config.yaml"),
   "schemaVersion: forge.config/1\nblocks:\n  serve:\n    source:\n      builtin: forge/serve\n",
 );
+
+const installedRoot = [
+  dirname(dirname(dirname(realpathSync(forgeBin)))),
+  join(dirname(forgeBin), "..", "forge-workflow"),
+].find((candidate) => existsSync(join(candidate, "package.json")));
+if (installedRoot === undefined)
+  throw new Error(
+    "installed forge-workflow package.json not found next to FORGE_BIN",
+  );
+
+function runtimeTargets(value: unknown, typesOnly = false): string[] {
+  if (typeof value === "string") return typesOnly ? [] : [value];
+  if (typeof value !== "object" || value === null) return [];
+  return Object.entries(value).flatMap(([key, child]) =>
+    runtimeTargets(child, typesOnly || key === "types"),
+  );
+}
 
 function findString(value: unknown, key: string): string | undefined {
   if (typeof value !== "object" || value === null) return undefined;
@@ -94,10 +119,20 @@ const command = (token: string, body: Record<string, unknown>) =>
 
 const actor = { kind: "agent", id: "agent-ci" };
 
-async function start(): Promise<ChildProcess> {
+async function start(
+  argv: readonly string[] = [forgeBin],
+): Promise<ChildProcess> {
   const child = spawn(
-    forgeBin,
-    ["serve", "start", "--data-dir", dataDir, "--port", String(port)],
+    argv[0]!,
+    [
+      ...argv.slice(1),
+      "serve",
+      "start",
+      "--data-dir",
+      dataDir,
+      "--port",
+      String(port),
+    ],
     {
       cwd: projectDir,
       env: { ...process.env, FORGE_SERVE_TEST_V3: "1" },
@@ -163,6 +198,23 @@ const stopOf = async (child: ChildProcess): Promise<void> => {
 
 async function main(): Promise<void> {
   assert.ok(forgeBin !== "", "FORGE_BIN must name the packed forge executable");
+  const installedPkg = JSON.parse(
+    readFileSync(join(installedRoot!, "package.json"), "utf8"),
+  ) as { exports?: unknown };
+  for (const target of runtimeTargets(installedPkg.exports))
+    assert.ok(
+      target.startsWith("./") && existsSync(join(installedRoot!, target)),
+      `packed package is missing runtime target ${target}`,
+    );
+  const distPkg = JSON.parse(
+    readFileSync(join(installedRoot!, "dist", "package.json"), "utf8"),
+  ) as { imports?: unknown };
+  for (const target of runtimeTargets(distPkg.imports))
+    assert.ok(
+      target.startsWith("./") &&
+        existsSync(join(installedRoot!, "dist", target)),
+      `packed dist package is missing runtime target ${target}`,
+    );
   const init = forge(["serve", "init", "--data-dir", dataDir]);
   const adminToken = findString(init, "adminToken");
   assert.ok(adminToken !== undefined, "serve init printed no admin token");
@@ -186,7 +238,11 @@ async function main(): Promise<void> {
   assert.ok(laptopToken !== undefined, "device mint printed no token");
   let createdId: string | undefined;
 
-  let child = await start();
+  const bunForge =
+    spawnSync("bun", ["--version"], { encoding: "utf8" }).status === 0
+      ? ["bun", join(installedRoot!, "dist", "bin", "forge.js")]
+      : [forgeBin];
+  let child = await start(bunForge);
   try {
     const provisioned = await request("test-v3", {
       token: adminToken,
