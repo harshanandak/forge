@@ -453,6 +453,7 @@ export interface V3Image {
     readonly pages: readonly Page[];
   };
   readonly entries: Readonly<Record<Collection, Map<string, Slot>>>;
+  readonly values: Map<string, { slot: Slot; value: unknown }>;
   aliases?: Map<string, number>;
   aliasByKey?: Map<string, string>;
   touched?: Map<string, Touch>;
@@ -836,6 +837,7 @@ function recoveryImage(
       record: new Map(),
       witness: new Map(),
     },
+    values: new Map(),
     usage: {
       transcript: root.bytes.transcript ?? emptyBytes,
       snapshot: 0,
@@ -1777,6 +1779,8 @@ export function readV3Value<C extends Collection>(
   pages?: ReadonlyMap<string, Buffer>,
 ): Values[C] | undefined {
   const slot = image.entries[collection].get(key);
+  const cacheKey = `${collection}:${key}`;
+  const cached = image.values.get(cacheKey);
   const bufferedPages = pages ?? imageBuffers.get(image);
   const counts = observedWork.get(image);
   if (counts) {
@@ -1784,9 +1788,9 @@ export function readV3Value<C extends Collection>(
       ? "missing"
       : "deleted" in slot
         ? "tombstone"
-        : "value" in slot
+        : "value" in slot || cached?.slot === slot
           ? "memory"
-          : pages?.get(slot.page) !== undefined
+          : bufferedPages?.get(slot.page) !== undefined
             ? "buffer"
             : "sql";
     incrementWork(counts, "reads");
@@ -1810,6 +1814,14 @@ export function readV3Value<C extends Collection>(
       throw unavailable();
     return slot.value as Values[C];
   }
+  if (cached?.slot === slot) {
+    if (
+      collection === "control" &&
+      !sealedAuthorityValid(collection, key, cached.value)
+    )
+      throw unavailable();
+    return cached.value as Values[C];
+  }
   const buffered = bufferedPages
     ?.get(slot.page)
     ?.subarray(slot.offset, slot.offset + slot.length);
@@ -1825,8 +1837,7 @@ export function readV3Value<C extends Collection>(
       throw error;
     }
   };
-  const bytes =
-    pages !== undefined ? (buffered ?? sqlBytes()) : (sqlBytes() ?? buffered);
+  const bytes = buffered ?? sqlBytes();
   if (
     !(bytes instanceof Uint8Array) ||
     bytes.byteLength !== slot.length ||
@@ -1842,6 +1853,7 @@ export function readV3Value<C extends Collection>(
     (collection !== "record" && !sealedAuthorityValid(collection, key, value))
   )
     throw unavailable();
+  image.values.set(cacheKey, { slot, value });
   return value as Values[C];
 }
 
@@ -2419,6 +2431,7 @@ function apply(
   writes: readonly SlotWrite[],
 ) {
   for (const [collection, key, slot] of writes) {
+    image.values.delete(`${collection}:${key}`);
     image.touchedBuckets.add(
       bucketOf(collection, key, image.bucketUsage.length),
     );
