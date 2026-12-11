@@ -618,7 +618,8 @@ export function createCloudHttp(options: CloudHttpOptions): CloudHttp {
         !USER_CODE.test(challenge.userCode) ||
         challenge.expiresIn === undefined ||
         challenge.interval === undefined ||
-        body.verification_uri !== "/device" ||
+        (body.verification_uri !== "/device" &&
+          body.verification_uri !== `/p/${project}/device`) ||
         body.project !== project ||
         challenge.device !== device ||
         body.session !== session

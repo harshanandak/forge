@@ -59,6 +59,7 @@ import {
   type DurableStorage,
 } from "./store.ts";
 import {
+  deviceProjectOf,
   deviceRoute,
   hasUnsupportedCallbackState,
   isDeviceCallback,
@@ -199,7 +200,11 @@ import {
 } from "./v3-restore.ts";
 import { isDigest } from "./v3-authority.ts";
 import { type Seal, approvalIdPattern, sealOf } from "./v3-seal.ts";
-import { isAdmitted, parseV3Projects } from "./v3-selector.ts";
+import {
+  admittedProjects,
+  isAdmitted,
+  parseV3Projects,
+} from "./v3-selector.ts";
 import {
   changedFrameText,
   changedIds,
@@ -718,6 +723,23 @@ function v3SelectionOf(
   }
 }
 
+function ownProjectOf(
+  env: Readonly<Record<string, unknown>>,
+  id: DurableState["id"],
+): string | undefined {
+  if (id === undefined) return undefined;
+  const projects = env.PROJECTS as Partial<ProjectNamespace> | undefined;
+  if (typeof projects?.idFromName !== "function") return undefined;
+  try {
+    const objectId = id.toString();
+    return admittedProjects(env).find(
+      (name) => projects.idFromName?.(name)?.toString() === objectId,
+    );
+  } catch {
+    return undefined;
+  }
+}
+
 export class Project {
   readonly #storage: DurableStorage;
   #opened: { db: SqlDatabase; owner: StateOwner } | undefined;
@@ -738,6 +760,7 @@ export class Project {
   readonly #testV3: boolean;
   readonly #id: DurableState["id"];
   readonly #selection: V3Selection;
+  readonly #ownProject: string | undefined;
   #v3Rearm = false;
   #probe: { root: boolean; stage: boolean; backing: boolean } | undefined;
   readonly #sockets: SocketHub;
@@ -763,6 +786,7 @@ export class Project {
     this.#testV3 = ctx.testV3 === true;
     this.#id = ctx.id;
     this.#selection = v3SelectionOf(this.#env, ctx.id);
+    this.#ownProject = ownProjectOf(this.#env, ctx.id);
     this.#sockets = ctx.sockets ?? runtimeSockets(ctx);
     this.#socketPair =
       ctx.socketPair ??
@@ -1513,6 +1537,20 @@ export class Project {
       const data = this.#v3Data();
       if ((data.root || data.stage) && !this.#selection.selected)
         this.#closeSockets("restored");
+      const pathProject = segments[1] === "p" ? segments[2] : undefined;
+      if (
+        pathProject !== undefined &&
+        this.#ownProject !== undefined &&
+        pathProject !== this.#ownProject
+      ) {
+        const refusal = fail(
+          "AUTH_FORBIDDEN",
+          "The requested project does not match this object",
+        );
+        if (isStatePath(request) || commandProject(request) !== undefined)
+          return Response.json(failed(refusal.error), { status: 403 });
+        throw refusal;
+      }
       if (route === "sync") return await this.#sync(request, url);
       if (data.root || data.stage) {
         if (!this.#selection.selected) {
@@ -2144,16 +2182,18 @@ export class Project {
           );
         const db = v3
           ? writableStore(this.#storage)
-          : request.method === "GET" && url.pathname === "/device"
+          : request.method === "GET" && isDeviceRoute(request)
             ? this.#open().db
             : this.#public(LOGIN, LIMITS).db;
         return await deviceRoute(
           db,
           this.#env,
           request,
-          typeof this.#env.FORGE_CLOUD_PROJECT === "string"
-            ? this.#env.FORGE_CLOUD_PROJECT
-            : "",
+          deviceProjectOf(url.pathname) ??
+            this.#ownProject ??
+            (typeof this.#env.FORGE_CLOUD_PROJECT === "string"
+              ? this.#env.FORGE_CLOUD_PROJECT
+              : ""),
           this.#browser,
           request.method === "POST" ? await bounded(request, 2048) : "",
         );

@@ -9,6 +9,8 @@ import { bearer, same, sha256, wellFormed } from "./tokens.ts";
 import type { Access, AuthComposition } from "./auth/compose.ts";
 import { configUnavailable, isOAuthRoute } from "./auth/compose.ts";
 import {
+  deviceCallbackProject,
+  deviceProjectOf,
   hasUnsupportedCallbackState,
   isDeviceCallback,
   isDeviceRoute,
@@ -155,7 +157,10 @@ const legacyWorker = {
         404,
       );
     if (isDeviceRoute(request) || isDeviceCallback(request)) {
-      const project = env.FORGE_CLOUD_PROJECT;
+      const project =
+        deviceProjectOf(url.pathname) ??
+        deviceCallbackProject(request) ??
+        env.FORGE_CLOUD_PROJECT;
       const gap =
         typeof project === "string" && project !== ""
           ? loginConfigGap(env)
@@ -164,6 +169,8 @@ const legacyWorker = {
         void request.body?.cancel().catch(() => undefined);
         return configUnavailable(gap, "Device login configuration unavailable");
       }
+      if (!isAdmitted(env, project))
+        return unauthorized(request, ...NOT_ADMITTED);
       try {
         return await env.PROJECTS.get(
           env.PROJECTS.idFromName(String(project)),

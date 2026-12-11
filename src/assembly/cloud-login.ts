@@ -325,7 +325,7 @@ async function login(
     ((line: string) =>
       process.stderr.write(`${line}
 `));
-  const link = `${target.origin}/device?code=${encodeURIComponent(challenge.userCode)}`;
+  const link = `${target.origin}/p/${encodeURIComponent(target.project)}/device?code=${encodeURIComponent(challenge.userCode)}`;
   const expiresAt = new Date(deadline).toISOString();
   progress(
     `Open this link on any device where you can sign in as the project owner: ${link}`,

@@ -389,7 +389,7 @@ export async function loginRoute(
     return reply(200, {
       ok: true,
       ...challenge,
-      verification_uri: "/device",
+      verification_uri: `/p/${project}/device`,
       project,
       device,
       ...binding,
