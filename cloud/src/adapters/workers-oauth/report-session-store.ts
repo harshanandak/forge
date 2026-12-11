@@ -22,11 +22,7 @@ export async function record(
   const method = create ? "POST" : op;
   const url = "https://redemption.internal" + REPORT_PATH;
   const target = create
-    ? url +
-      "?until=" +
-      op.until +
-      "&project=" +
-      encodeURIComponent(op.project)
+    ? url + "?until=" + op.until + "&project=" + encodeURIComponent(op.project)
     : url;
   const stub = ns.get(ns.idFromName(name));
   const response = await stub.fetch(new Request(target, { method }));
@@ -68,9 +64,7 @@ export async function reportStore(req: Request, storage: Store, clock: Clock) {
       return reply(
         200,
         undefined,
-        JSON.stringify(
-          project === undefined ? { until } : { until, project },
-        ),
+        JSON.stringify(project === undefined ? { until } : { until, project }),
       );
     }
     await storage.deleteAll();

@@ -95,8 +95,7 @@ export function validateMergePolicies(env: MergePolicyBindings): boolean {
   const map = parseMergePolicies(env.FORGE_MERGE_POLICIES);
   if (map === undefined) return false;
   return Object.keys(map).every(
-    (name) =>
-      admitted.includes(name) && readMergePolicyPreimage(env, name).ok,
+    (name) => admitted.includes(name) && readMergePolicyPreimage(env, name).ok,
   );
 }
 

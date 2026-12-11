@@ -99,8 +99,7 @@ export async function report(req: Request, env: LoginEnv, setup: Configure) {
     const [issue, duplicate] = url.searchParams.getAll("issue");
     if (duplicate !== undefined) return appReply(400);
     if (issue !== undefined && !validIssue(issue)) return appReply(400);
-    const [requested, projectDuplicate] =
-      url.searchParams.getAll("project");
+    const [requested, projectDuplicate] = url.searchParams.getAll("project");
     if (projectDuplicate !== undefined) return appReply(400);
     if (requested !== undefined && !isAdmitted(env, requested))
       return appReply(400);
@@ -177,11 +176,7 @@ export async function report(req: Request, env: LoginEnv, setup: Configure) {
     mismatch?: boolean;
   }> => {
     if (!id) return {};
-    const {
-      status,
-      until: expiry,
-      project: stored,
-    } = await session(id, "GET");
+    const { status, until: expiry, project: stored } = await session(id, "GET");
     if (status !== 200 && status !== 401)
       throw new Error("Session unavailable");
     if (status !== 200) return {};

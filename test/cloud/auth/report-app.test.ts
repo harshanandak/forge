@@ -400,7 +400,7 @@ reportTest(
         expect(result as string).toContain(escapedTitle);
         if (end === "logout")
           await checked(f.send("/app/logout", jar, logout), 303);
-        else f.advance(record.values.get(marker)! - f.clock.now());
+        else f.advance(Number(record.values.get(marker)!) - f.clock.now());
       } finally {
         resume.resolve();
       }

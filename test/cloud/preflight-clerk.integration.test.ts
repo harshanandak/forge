@@ -25,6 +25,7 @@ function configText(vars: Record<string, string>): string {
     ["<owner-subject>", "user_CI1"],
     ["<project-name>", "ci-project"],
     ["<id-prefix>", "ci"],
+    ["<admitted-repository-id>", "42"],
   ];
   for (const [from, to] of replacements) text = text.replaceAll(from, to);
   const lines = Object.entries(vars)
@@ -142,6 +143,60 @@ test("preflight refuses a non-https poppy browser session endpoint locally", () 
     expect(run.output).toContain(
       "var POPPY_BROWSER_SESSION_ENDPOINT is missing, a placeholder or invalid",
     );
+    expect(run.calls).toBe("");
+  }
+}, 30_000);
+
+function mergePolicyFor(project: string, repositoryId = 42) {
+  return {
+    project,
+    repositoryId,
+    baseBranch: "main",
+    version: "1",
+    producer: {
+      repositoryId,
+      appId: 7,
+      workflowId: 9,
+      workflowPath: ".github/workflows/ci.yml",
+      workflowDigest: "a".repeat(64),
+    },
+    requiredChecks: ["ci"],
+  };
+}
+const policiesVar = (value: unknown) =>
+  JSON.stringify(value).replaceAll("\\", "\\\\").replaceAll('"', '\\"');
+
+test("preflight passes with per-project merge policies for admitted projects", () => {
+  const run = runPreflight(
+    {
+      FORGE_V3_PROJECTS: "ci-project,other-project",
+      FORGE_MERGE_POLICIES: policiesVar({
+        "ci-project": mergePolicyFor("ci-project"),
+        "other-project": mergePolicyFor("other-project", 43),
+      }),
+    },
+    BASE_SECRETS,
+  );
+  expect(run.output).not.toContain("Refused");
+  expect(run.status).toBe(0);
+}, 30_000);
+
+test("preflight refuses malformed or unadmitted merge policies locally", () => {
+  for (const value of [
+    "{invalid",
+    policiesVar({ gamma: mergePolicyFor("gamma") }),
+    policiesVar({ "ci-project": mergePolicyFor("other-project") }),
+    policiesVar({ "ci-project": mergePolicyFor("ci-project", 43) }),
+  ]) {
+    const run = runPreflight(
+      {
+        FORGE_V3_PROJECTS: "ci-project,other-project",
+        FORGE_MERGE_POLICIES: value,
+      },
+      BASE_SECRETS,
+    );
+    expect(run.status).not.toBe(0);
+    expect(run.output).toContain("var FORGE_MERGE_POLICIES is invalid");
     expect(run.calls).toBe("");
   }
 }, 30_000);
