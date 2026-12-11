@@ -461,8 +461,8 @@ test("capture_under_held_writer_lock_adds_no_wait", async () => {
     holderPath,
     [
       'const spec = "Bun" in globalThis ? "bun:sqlite" : "node:sqlite";',
-      "const { DatabaseSync } = await import(spec);",
-      "const db = new DatabaseSync(process.argv[2]);",
+      "const { DatabaseSync, Database } = await import(spec);",
+      "const db = new (DatabaseSync ?? Database)(process.argv[2]);",
       'db.exec("BEGIN IMMEDIATE");',
       'process.stdout.write("ready\\n");',
       "setInterval(() => {}, 1000);",
