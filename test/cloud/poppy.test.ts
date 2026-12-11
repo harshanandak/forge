@@ -66,7 +66,7 @@ test("poppy.json refuses POST with 405", async () => {
   expect(response.headers.get("Allow")).toBe("GET, HEAD");
 }, 5_000);
 
-test("other paths are not intercepted by the poppy route", async () => {
+test("other paths are not intercepted by the poppy route", () => {
   expect(
     poppyRoute(new Request(`${ORIGIN}/p/a/status`), {
       POPPY_BROWSER_SESSION_ENDPOINT: ENDPOINT,
