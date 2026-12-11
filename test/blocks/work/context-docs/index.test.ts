@@ -105,7 +105,7 @@ test("index excludes secret-denied docs and reports the exclusion", () => {
   expect(index.diagnostics).toContainEqual({
     path: "closed.md",
     code: "secret-denied",
-    message: expect.stringContaining("closed-a"),
+    message: expect.stringContaining("closed-a") as string,
   });
   const packet = buildOrientPacket(index, "forge-1");
   expect(packet.entries.map((entry) => entry.id)).toEqual(["open-a"]);
@@ -121,7 +121,7 @@ test("index keeps the first duplicate id in path order and diagnoses the rest", 
   expect(index.diagnostics).toContainEqual({
     path: "b/second.md",
     code: "duplicate-id",
-    message: expect.stringContaining("a/first.md"),
+    message: expect.stringContaining("a/first.md") as string,
   });
 });
 
@@ -134,7 +134,7 @@ test("index skips invalid docs with a diagnostic instead of throwing", () => {
   expect(index.diagnostics).toContainEqual({
     path: "bad.md",
     code: "missing-frontmatter",
-    message: expect.any(String),
+    message: expect.any(String) as string,
   });
 });
 
@@ -161,7 +161,7 @@ test("scan respects the depth bound, ignores non-Markdown and never throws", () 
     expect(deep.diagnostics).toContainEqual({
       path: "sub/broken.md",
       code: "missing-frontmatter",
-      message: expect.any(String),
+      message: expect.any(String) as string,
     });
     const missing = scanContextDocs(reader, "docs/absent");
     expect(missing.docs).toEqual([]);

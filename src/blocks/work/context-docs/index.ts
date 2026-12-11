@@ -155,7 +155,7 @@ export function scanContextDocs(
       const path = child.startsWith(prefix)
         ? child.slice(prefix.length)
         : child;
-      let directoryEntry = false;
+      let directoryEntry: boolean;
       try {
         directoryEntry = reader.isDirectory(child);
       } catch {

@@ -65,7 +65,7 @@ test("frontmatter without a fence is missing-frontmatter, never a throw", () => 
   expect(result).toEqual({
     ok: false,
     code: "missing-frontmatter",
-    message: expect.any(String),
+    message: expect.any(String) as string,
   });
 });
 
@@ -151,7 +151,7 @@ test("the context-doc schema enums match the library constants", () => {
   ]);
   expect(schema.properties.classification?.default).toBe("internal");
   expect(schema.properties.id?.pattern).toBe(CONTEXT_ID_PATTERN.source);
-  expect(schema.required).toEqual(
-    expect.arrayContaining(["id", "kind", "title", "status", "updated"]),
-  );
+  for (const field of ["id", "kind", "title", "status", "updated"]) {
+    expect(schema.required).toContain(field);
+  }
 });

@@ -173,7 +173,7 @@ export function parseContextFrontmatter(text: string): FrontmatterParseResult {
     }
     classification = classificationRaw as ContextClassification;
   }
-  let links: string[] = [];
+  const links: string[] = [];
   const linksRaw = fields.get("links");
   if (linksRaw !== undefined) {
     if (!Array.isArray(linksRaw)) {
