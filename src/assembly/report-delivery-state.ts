@@ -8,10 +8,8 @@ import {
   sharingClockValue,
 } from "./report-sharing-clock.ts";
 import { sharingSendable } from "./report-sharing-migration.ts";
-import {
-  sharingSnapshot,
-  type SharingSuppression,
-} from "./report-sharing-observations.ts";
+import { sharingSnapshot } from "./report-sharing-observations.ts";
+import type { SharingSuppression } from "./report-sharing-observations.ts";
 import { SHARING_NAMESPACE, validSharingDay } from "./report-sharing.ts";
 import { REPORT_ACTOR } from "./reports.ts";
 export const SEND_SUBJECT = "send";
@@ -90,13 +88,14 @@ export async function prepareSendSession(
   owner: StateOwner,
   options: PrepareSendOptions,
 ): Promise<SendSession | undefined> {
+  const { dnt, now } = options;
   const sessionId = options.sessionId ?? randomUUID();
   const requestId = options.requestId ?? `send-${sessionId}`;
   const holder = { actor: REPORT_ACTOR, session: { id: sessionId } };
   try {
-    const first = candidate(owner, options.dnt, options.now);
+    const first = owner.withoutBusyWait(() => candidate(owner, dnt, now));
     if (!first) return undefined;
-    const existing = await validFrozen(first, options.now);
+    const existing = await owner.withoutBusyWait(() => validFrozen(first, now));
     if (existing === null || (!existing && dispatched(first))) return;
     const firstRevision = first.snapshot.revision;
     const lease = owner.withoutBusyWait(() =>
@@ -113,16 +112,16 @@ export async function prepareSendSession(
     const fence = { subject: SEND_SUBJECT, holder, generation };
     const release = () => {
       try {
-        owner.release(SHARING_NAMESPACE, fence);
+        owner.withoutBusyWait(() => owner.release(SHARING_NAMESPACE, fence));
       } catch {
         return;
       }
     };
     let done = false;
     try {
-      const gate = candidate(owner, options.dnt, options.now);
+      const gate = owner.withoutBusyWait(() => candidate(owner, dnt, now));
       if (!gate) return undefined;
-      const reuse = await validFrozen(gate, options.now);
+      const reuse = await owner.withoutBusyWait(() => validFrozen(gate, now));
       if (reuse === null || (!reuse && dispatched(gate))) return;
       const revision = gate.snapshot.revision;
       const readSet = [{ key: "policy", expectRevision: revision }];
@@ -131,7 +130,7 @@ export async function prepareSendSession(
         frozen = await (options.build ?? buildFrozenCandidate)(
           gate.snapshot.install!,
           gate.entry,
-          options.now,
+          now,
         );
         if (!frozen) return undefined;
         const { snapshot, sender, row } = gate;
@@ -157,7 +156,7 @@ export async function prepareSendSession(
               readSet,
               private: [{ key: "frozen", epoch: revision, value: frozen }],
               admit: () => {
-                const current = candidate(owner, options.dnt, options.now);
+                const current = candidate(owner, dnt, now);
                 if (!current || inputOf(current.snapshot) !== input)
                   throw new Error("report sender input changed");
               },
