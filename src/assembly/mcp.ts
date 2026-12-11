@@ -9,6 +9,7 @@ import { randomUUID } from "node:crypto";
 import { localContext, localSession } from "./index.ts";
 import { StateUnavailable } from "./state.ts";
 import { localIdentityResolver } from "./identity.ts";
+import { createProjectContextResources } from "./context-resources.ts";
 
 /** Hidden, unadmitted names still reach the same runtime refusal through direct MCP calls. */
 export function assemblyMcp(assembly: Assembly): McpTransportPort {
@@ -78,6 +79,7 @@ export function assemblyMcp(assembly: Assembly): McpTransportPort {
       return createMcpTransport().open({
         ...options,
         skills: assembly.mcpSkills,
+        contextDocs: createProjectContextResources(assembly.root),
         handlers: {
           listTools: () => request().handlers.listTools(),
           async callTool(name, args, signal) {

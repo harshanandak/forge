@@ -65,7 +65,11 @@ reports the rest. Line endings may be LF or CRLF.
   then runbooks, specs, docs, memory; id order inside a kind), capped at
   20 entries by default. `formatOrientPacket(packet)` renders Markdown.
 - `formatContextUri(kind, id)` and `parseContextUri(uri)` map to and from
-  `forge-context://<kind>/<id>` resource URIs. No transport is wired yet.
+  `forge-context://<kind>/<id>` resource URIs. Over MCP they are served
+  beside `skill://` resources: `resources/list` and `resources/read`
+  expose each indexed doc, `resources/templates/list` advertises
+  `forge-context://orient/{issue}`, reading it returns the orient packet
+  for that item, and a `secret-denied` doc never appears.
 
 Diagnostics (`missing-frontmatter`, `invalid-frontmatter`,
 `duplicate-id`, `secret-denied`, `unreadable`, `too-large`, `scan-limit`)

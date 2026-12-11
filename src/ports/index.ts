@@ -1,6 +1,10 @@
 export type { ClockPort } from "./clock.ts";
 export type { ConfigCodecPort, DecodeResult } from "./config-codec.ts";
 export type {
+  ContextResourceEntry,
+  ContextResourceProvider,
+} from "./context-resources.ts";
+export type {
   BorrowedHandle,
   Handle,
   LifetimeProvider,

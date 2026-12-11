@@ -101,3 +101,35 @@ export function nodeProjectFiles(
     },
   };
 }
+
+export interface ProjectPathProbe {
+  realRoot(): string | undefined;
+  realPath(path: string): string | undefined;
+  isSymlink(path: string): boolean | undefined;
+}
+
+export function nodeProjectPathProbe(projectRoot: string): ProjectPathProbe {
+  return {
+    realRoot() {
+      try {
+        return realpathSync(projectRoot);
+      } catch {
+        return undefined;
+      }
+    },
+    realPath(path) {
+      try {
+        return realpathSync(join(projectRoot, path));
+      } catch {
+        return undefined;
+      }
+    },
+    isSymlink(path) {
+      try {
+        return lstatSync(join(projectRoot, path)).isSymbolicLink();
+      } catch {
+        return undefined;
+      }
+    },
+  };
+}
