@@ -865,6 +865,12 @@ test("one project whose refresh is refused releases its socket and the others ke
         await flush();
       expect(socketB.closeCalls).toBe(1);
       expect(socketA.closeCalls).toBe(0);
+      for (
+        let attempt = 0;
+        attempt < 100 && existsSync(replyCacheRefresherLockPath(s.home, KEY_B));
+        attempt++
+      )
+        await flush();
       expect(existsSync(replyCacheRefresherLockPath(s.home, KEY_B))).toBe(
         false,
       );

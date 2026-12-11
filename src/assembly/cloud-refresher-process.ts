@@ -243,6 +243,7 @@ export async function runCloudReplyRefresherProcess(
   });
   const runtimes = new Map<string, ManagedProject>();
   const retryAt = new Map<string, number>();
+  const servedUpTo = new Map<string, number>();
   const outcomes: WorkerOutcome[] = [];
   const setup = {
     attached: false,
@@ -296,7 +297,7 @@ export async function runCloudReplyRefresherProcess(
       cache,
       legacyLock,
       active: undefined,
-      idleRead: -1,
+      idleRead: servedUpTo.get(projectName(key)) ?? -1,
       disabled: false,
     };
   }
@@ -420,9 +421,9 @@ export async function runCloudReplyRefresherProcess(
     return outcome;
   }
 
-  async function reapActive(runtime: ManagedProject): Promise<void> {
+  async function reapActive(runtime: ManagedProject): Promise<boolean> {
     const active = runtime.active;
-    if (active === undefined || !active.settled) return;
+    if (active === undefined || !active.settled) return false;
     runtime.active = undefined;
     const outcome = await settleActive(active);
     outcomes.push(outcome);
@@ -431,7 +432,16 @@ export async function runCloudReplyRefresherProcess(
     } catch {
       runtime.disabled = true;
       setup.failed = true;
+      return false;
     }
+    if (outcome === "idle") return false;
+    servedUpTo.set(projectName(runtime.key), runtime.idleRead);
+    retryAt.set(
+      projectName(runtime.key),
+      now() + CLOUD_REPLY_REFRESH_FAILURE_BACKOFF_MS,
+    );
+    await retireRuntime(runtime);
+    return true;
   }
 
   async function retireRuntime(runtime: ManagedProject): Promise<void> {
@@ -506,7 +516,7 @@ export async function runCloudReplyRefresherProcess(
         runtime = opened;
         sawRuntime = true;
       }
-      await reapActive(runtime);
+      if (await reapActive(runtime)) continue;
       if (
         runtime.active !== undefined ||
         runtime.disabled ||
