@@ -6,6 +6,7 @@ import { REPORT_ACTOR, reportHost } from "./reports.ts";
 import { LocalState } from "./state.ts";
 
 const REPORTS = "~builtin/forge-report-v1";
+const CAPTURE_BUSY_TIMEOUT_MS = 0;
 
 export interface ReportCapture {
   capture(failure: ReportFailure, harness: "cli" | "mcp"): void;
@@ -28,7 +29,12 @@ export function createReportCapture(options: {
     harness: "cli" | "mcp",
   ): Promise<void> {
     try {
-      const owner = await state.open(true, undefined, true);
+      const owner = await state.open(
+        true,
+        undefined,
+        true,
+        CAPTURE_BUSY_TIMEOUT_MS,
+      );
       if (owner === undefined) return;
       const client = owner.client(REPORTS, REPORT_ACTOR);
       capturing = true;

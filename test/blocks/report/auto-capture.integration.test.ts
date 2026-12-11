@@ -1,5 +1,5 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -447,5 +447,78 @@ test("oversized_angle_message_is_fast_and_generic", async () => {
   const rows = await reportRows(f.device);
   expect(rows[0]?.value).toMatchObject({
     summary: "INTERNAL sample.echo: message too long",
+  });
+});
+
+test("capture_under_held_writer_lock_adds_no_wait", async () => {
+  using f = reportFixture();
+  mkdirSync(f.device, { recursive: true });
+  await withDeviceReportState(f.device, async (state) => {
+    await state.open(true);
+  });
+  const holderPath = join(f.root, "hold-lock.mjs");
+  writeFileSync(
+    holderPath,
+    [
+      'const spec = "Bun" in globalThis ? "bun:sqlite" : "node:sqlite";',
+      "const { DatabaseSync, Database } = await import(spec);",
+      "const db = new (DatabaseSync ?? Database)(process.argv[2]);",
+      "const view = new Int32Array(new SharedArrayBuffer(4));",
+      "const hold = () => {",
+      '  db.exec("CREATE TABLE IF NOT EXISTS hold_lock (x INTEGER)");',
+      '  process.stdout.write("ready\\n");',
+      "  for (;;) Atomics.wait(view, 0, 0, 1000);",
+      "};",
+      'if ("Bun" in globalThis) db.transaction(hold)();',
+      "else {",
+      '  db.exec("BEGIN IMMEDIATE");',
+      '  db.exec("CREATE TABLE IF NOT EXISTS hold_lock (x INTEGER)");',
+      '  process.stdout.write("ready\\n");',
+      "  for (;;) Atomics.wait(view, 0, 0, 1000);",
+      "}",
+    ].join("\n"),
+  );
+  const holder = spawn(
+    process.execPath,
+    [holderPath, join(f.device, "records.sqlite")],
+    { windowsHide: true },
+  );
+  const { answer, catalog } = internalCatalog();
+  try {
+    await new Promise<void>((resolveReady, rejectReady) => {
+      holder.stdout?.once("data", () => resolveReady());
+      holder.once("error", rejectReady);
+      holder.once("close", () =>
+        rejectReady(
+          new Error(
+            `lock holder closed (${holder.signalCode ?? holder.exitCode})`,
+          ),
+        ),
+      );
+    });
+    await f.withAssembly(async ({ options }) => {
+      const started = Date.now();
+      const response = await runCli(catalog, [internalOp, "x"], options);
+      expect(response.envelope).toEqual(answer);
+      expect(response.exitCode).toBe(1);
+      expect(Date.now() - started).toBeLessThan(1500);
+    });
+  } finally {
+    holder.kill();
+    await new Promise<void>((resolveExit) => {
+      if (holder.exitCode !== null || holder.signalCode !== null) resolveExit();
+      else holder.once("close", () => resolveExit());
+    });
+  }
+  expect(await reportRows(f.device)).toEqual([]);
+});
+
+test("cached_entry_keeps_first_busy_timeout", async () => {
+  using f = reportFixture();
+  mkdirSync(f.device, { recursive: true });
+  await withDeviceReportState(f.device, async (state) => {
+    const first = await state.open(true, undefined, true, 0);
+    const second = await state.open(true, undefined, true, 5000);
+    expect(second).toBe(first);
   });
 });

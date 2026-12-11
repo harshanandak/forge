@@ -343,6 +343,7 @@ export async function openDeviceRecordStore(
     : undefined,
   hooks: RestoreHooks = {},
   existingOnly = false,
+  busyTimeoutMs?: number,
 ): Promise<Awaited<ReturnType<StorePort["open"]>> | undefined> {
   const failure = {
     ok: false,
@@ -381,7 +382,12 @@ export async function openDeviceRecordStore(
         dirname(records),
         security ? { ...hooks, security } : hooks,
         true,
-      ).open({ path: records, readOnly, existingOnly: readOnly });
+      ).open({
+        path: records,
+        readOnly,
+        existingOnly: readOnly,
+        ...(busyTimeoutMs === undefined ? {} : { busyTimeoutMs }),
+      });
       return result.ok ? result : failure;
     } catch (error) {
       return error instanceof UnsafeDeviceAncestor
@@ -980,7 +986,15 @@ export function createSqliteStore(
           pinned = undefined;
         }
         inspecting = false;
-        binding.exec("PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;");
+        if (
+          options.busyTimeoutMs !== undefined &&
+          (!Number.isSafeInteger(options.busyTimeoutMs) ||
+            options.busyTimeoutMs < 0)
+        )
+          throw new Error("Busy timeout must be a non-negative safe integer");
+        binding.exec(
+          `PRAGMA busy_timeout=${options.busyTimeoutMs ?? 5000}; PRAGMA foreign_keys=ON;`,
+        );
         if (!options.readOnly) applyDurability(binding, path);
         let db = binding;
         let restoring = false;

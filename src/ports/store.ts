@@ -34,6 +34,7 @@ export interface StoreOpenOptions {
   readonly readOnly: boolean;
   readonly initializing?: boolean;
   readonly existingOnly?: boolean;
+  readonly busyTimeoutMs?: number;
   readonly guard?: () => StoreGuardExit;
   readonly verifyExisting?: (db: SqlDatabase) => void;
 }
