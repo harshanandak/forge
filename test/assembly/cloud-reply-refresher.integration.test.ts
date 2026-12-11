@@ -875,11 +875,74 @@ test("one project whose refresh is refused releases its socket and the others ke
         false,
       );
       clock.finish();
-      await expect(running).resolves.toBe("idle");
+      await expect(running).resolves.toBe("credentials");
     } finally {
       clock.finish();
       await running.catch(() => undefined);
     }
+  } finally {
+    s.close();
+  }
+});
+
+test("a setup that throws after the origin lock is taken releases it and a later run can take it", async () => {
+  const s = fx.sandbox();
+  try {
+    await seeded(s, NOW, KEY);
+    const net = fx.network(() => answer());
+    const throwing = {
+      fetch: net.fetch,
+      get socketFactory(): SyncSocketFactoryPort {
+        throw new Error("socket factory failed");
+      },
+    };
+    await expect(
+      runCloudReplyRefresherProcess(configEnv2(s, [KEY]), throwing),
+    ).resolves.toBe("failed");
+    expect(
+      existsSync(replyCacheOriginRefresherLockPath(s.home, fx.ORIGIN)),
+    ).toBe(false);
+    const held = lockDirectory(
+      replyCacheOriginRefresherLockPath(s.home, fx.ORIGIN),
+    );
+    held.release();
+    expect(net.calls).toHaveLength(0);
+  } finally {
+    s.close();
+  }
+});
+
+test("one idle project does not hide another project's credential failure", async () => {
+  const s = fx.sandbox();
+  try {
+    const readAt = NOW + CLOUD_REPLY_REFRESH_AFTER_MS;
+    await seeded(s, readAt, KEY);
+    await credentialStore(openCloudFiles(s.home)).save(
+      fx.entry(NOW, {
+        identity: KEY_B.identity,
+        project: KEY_B.project,
+        expiresAt: new Date(NOW - 1_000).toISOString(),
+      }),
+    );
+    const cache = await openReplyCache(
+      s.home,
+      KEY_B,
+      cloudReplyCacheSecurity(),
+    );
+    cache?.close();
+    const net = fx.network(() => answer());
+    const clock = refresherClock(readAt, net);
+    await expect(
+      runCloudReplyRefresherProcess(configEnv2(s), {
+        now: clock.now,
+        wait: clock.wait,
+        fetch: net.fetch,
+        socketFactory: fakeSockets().factory,
+      }),
+    ).resolves.toBe("credentials");
+    expect(net.calls.map((call) => call.url)).toEqual([
+      `${fx.ORIGIN}/p/proj/command`,
+    ]);
   } finally {
     s.close();
   }

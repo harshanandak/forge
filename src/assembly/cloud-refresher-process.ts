@@ -19,6 +19,7 @@ import {
   MAX_BOUND_PROJECTS,
   credentialStore,
   openCloudFiles,
+  type CredentialStore,
 } from "./cloud-profile.ts";
 import {
   createCloudLeaseClient,
@@ -38,10 +39,12 @@ import {
   createCloudReplyRefreshCapacity,
   createCloudReplyRefresher,
   validCloudReplyResult,
+  type CloudReplyRefreshCapacity,
   type CloudReplyRefresher,
 } from "./cloud-refresher.ts";
 import {
   createSyncSocketHub,
+  type SyncSocketHub,
   type SyncSocketTimers,
 } from "./sync-socket-client.ts";
 import {
@@ -221,9 +224,9 @@ export async function runCloudReplyRefresherProcess(
     identity: project.identity,
     project: project.project,
   }));
-  let mainLock: { release(): void } | undefined;
+  let acquired: { release(): void };
   try {
-    mainLock = lockDirectory(
+    acquired = lockDirectory(
       config.schema === 1
         ? replyCacheRefresherLockPath(config.home, initialKeys[0]!)
         : replyCacheOriginRefresherLockPath(config.home, config.origin),
@@ -231,16 +234,25 @@ export async function runCloudReplyRefresherProcess(
   } catch (error) {
     return lockConflict(error) ? "attached" : "lock-unavailable";
   }
+  const mainLock = acquired;
 
-  const credentials = credentialStore(openCloudFiles(config.home));
-  const capacity = createCloudReplyRefreshCapacity(
-    CLOUD_REPLY_REFRESH_HOT_LIMIT,
-  );
-  const hub = createSyncSocketHub({
-    socketFactory: options.socketFactory ?? createNodeSyncSocketFactory(),
-    clock: { now },
-    ...(options.syncTimers === undefined ? {} : { timers: options.syncTimers }),
-  });
+  let credentials: CredentialStore;
+  let capacity: CloudReplyRefreshCapacity;
+  let hub: SyncSocketHub;
+  try {
+    credentials = credentialStore(openCloudFiles(config.home));
+    capacity = createCloudReplyRefreshCapacity(CLOUD_REPLY_REFRESH_HOT_LIMIT);
+    hub = createSyncSocketHub({
+      socketFactory: options.socketFactory ?? createNodeSyncSocketFactory(),
+      clock: { now },
+      ...(options.syncTimers === undefined
+        ? {}
+        : { timers: options.syncTimers }),
+    });
+  } catch {
+    releaseQuietly(mainLock);
+    return "failed";
+  }
   const runtimes = new Map<string, ManagedProject>();
   const retryAt = new Map<string, number>();
   const servedUpTo = new Map<string, number>();
@@ -546,16 +558,16 @@ export async function runCloudReplyRefresherProcess(
     scanFailed = true;
   } finally {
     for (const runtime of [...runtimes.values()]) await retireRuntime(runtime);
-    if (mainLock !== undefined) releaseQuietly(mainLock);
+    releaseQuietly(mainLock);
   }
 
-  if (scanFailed || outcomes.includes("failed")) return "failed";
-  if (outcomes.includes("idle")) return "idle";
-  if (setup.failed) return "failed";
+  if (scanFailed || setup.failed || outcomes.includes("failed"))
+    return "failed";
   if (outcomes.includes("credentials") || setup.credentials)
     return "credentials";
-  if (setup.attached) return "attached";
   if (setup.lockUnavailable) return "lock-unavailable";
   if (setup.cacheUnavailable) return "cache-unavailable";
+  if (outcomes.includes("idle")) return "idle";
+  if (setup.attached) return "attached";
   return sawRuntime ? "idle" : "credentials";
 }

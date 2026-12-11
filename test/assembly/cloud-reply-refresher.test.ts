@@ -389,6 +389,92 @@ test("a forced drain that fails releases every slot it still holds", async () =>
   expect(capacity.admitForced()).toBe(false);
 });
 
+test("a refresher stopped while it waits for a fetch slot never fetches or writes and settles", async () => {
+  const capacity = createCloudReplyRefreshCapacity(1);
+  await capacity.acquireFetch();
+  const cache = memoryCache([row()]);
+  let fetched = 0;
+  const refresher = createCloudReplyRefresher({
+    cache,
+    now: () => NOW + CLOUD_REPLY_REFRESH_AFTER_MS,
+    wait: () => Promise.resolve(),
+    capacity,
+    fetch: () => {
+      fetched += 1;
+      return Promise.resolve({ ...ISSUE, revision: 9 });
+    },
+  });
+  const cycling = refresher.cycle();
+  await flush();
+  refresher.stop();
+  await cycling;
+  await refresher.settle();
+  capacity.releaseFetch();
+  expect(fetched).toBe(0);
+  expect(cache.rows.get(keyOf("issue.show", INPUT))!.fetchedAt).toBe(NOW);
+  await capacity.acquireFetch();
+});
+
+test("a forced drain waiting for its turn when the refresher stops fetches nothing and frees its slots", async () => {
+  const capacity = createCloudReplyRefreshCapacity();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let fetched = 0;
+  const refresher = createCloudReplyRefresher({
+    cache: memoryCache([]),
+    now: () => NOW,
+    wait: () => gate,
+    capacity,
+    fetch: () => {
+      fetched += 1;
+      return Promise.resolve(ISSUE);
+    },
+  });
+  const targets = [0, 1].map((n) => ({
+    op: "issue.show",
+    input: `{"id":"forge-${n}"}`,
+  }));
+  const draining = refresher.refreshNow(targets);
+  await flush();
+  expect(fetched).toBe(1);
+  refresher.stop();
+  release();
+  await draining;
+  expect(fetched).toBe(1);
+  for (let slot = 0; slot < 4; slot++)
+    expect(capacity.admitForced()).toBe(true);
+});
+
+test("the invalidation counter and fetch time are read after the fetch slot is granted", async () => {
+  const capacity = createCloudReplyRefreshCapacity(1);
+  await capacity.acquireFetch();
+  const cache = memoryCache([row()]);
+  let time = NOW + CLOUD_REPLY_REFRESH_AFTER_MS;
+  const seen: number[] = [];
+  const refresher = createCloudReplyRefresher({
+    cache,
+    now: () => time,
+    wait: () => Promise.resolve(),
+    capacity,
+    fetch: (_row, _input, invalidations) => {
+      seen.push(invalidations);
+      return Promise.resolve({ ...ISSUE, revision: 4 });
+    },
+  });
+  const cycling = refresher.cycle();
+  await flush();
+  cache.bump();
+  time += 1_000;
+  capacity.releaseFetch();
+  await cycling;
+  expect(seen).toEqual([2]);
+  expect(cache.rows.get(keyOf("issue.show", INPUT))!.fetchedAt).toBe(
+    NOW + CLOUD_REPLY_REFRESH_AFTER_MS + 1_000,
+  );
+});
+
 test("the loop backs off after a failed refresh and exits when the cache goes idle", async () => {
   const cache = memoryCache([row()]);
   let readable: number | undefined;

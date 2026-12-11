@@ -39,7 +39,7 @@ export interface CloudReplyRefresher {
 export interface CloudReplyRefreshCapacity {
   admitForced(): boolean;
   releaseForced(): void;
-  acquireFetch(): Promise<void>;
+  acquireFetch(stop?: Promise<void>): Promise<boolean>;
   releaseFetch(): void;
 }
 
@@ -60,12 +60,21 @@ export function createCloudReplyRefreshCapacity(
     releaseForced() {
       forced = Math.max(0, forced - 1);
     },
-    async acquireFetch() {
+    acquireFetch(stop) {
       if (fetching < limit) {
         fetching += 1;
-        return;
+        return Promise.resolve(true);
       }
-      await new Promise<void>((resolve) => fetchWaiters.push(resolve));
+      return new Promise<boolean>((resolve) => {
+        const grant = (): void => resolve(true);
+        fetchWaiters.push(grant);
+        void stop?.then(() => {
+          const index = fetchWaiters.indexOf(grant);
+          if (index < 0) return;
+          fetchWaiters.splice(index, 1);
+          resolve(false);
+        });
+      });
     },
     releaseFetch() {
       const next = fetchWaiters.shift();
@@ -172,6 +181,10 @@ export function createCloudReplyRefresher(options: {
   let forcedDrain: Promise<void> | undefined;
   let nextForcedAt = Number.NEGATIVE_INFINITY;
   let stopped = false;
+  let signalStop!: () => void;
+  const stopSignal = new Promise<void>((resolve) => {
+    signalStop = resolve;
+  });
 
   function releaseForcedSlot(key: string): void {
     const slots = forcedSlots.get(key) ?? 0;
@@ -187,16 +200,20 @@ export function createCloudReplyRefresher(options: {
     } catch {
       return;
     }
+    if (stopped || !(await capacity.acquireFetch(stopSignal))) return;
+    if (stopped) {
+      capacity.releaseFetch();
+      return;
+    }
     const invalidations = cache.invalidations();
     const fetchedAt = now();
-    await capacity.acquireFetch();
     let result: unknown;
     try {
       result = await fetch(row, input, invalidations);
     } finally {
       capacity.releaseFetch();
     }
-    if (!validCloudReplyResult(row.op, result)) return;
+    if (stopped || !validCloudReplyResult(row.op, result)) return;
     cache.write(
       row.op,
       row.input,
@@ -258,7 +275,7 @@ export function createCloudReplyRefresher(options: {
   }
 
   function queueForced(target: CloudReplyRefreshTarget): void {
-    if (!CLOUD_REPLY_CACHED_READS.includes(target.op)) return;
+    if (stopped || !CLOUD_REPLY_CACHED_READS.includes(target.op)) return;
     const key = keyOf(target.op, target.input);
     if (forced.has(key)) {
       forced.set(key, target);
@@ -300,9 +317,10 @@ export function createCloudReplyRefresher(options: {
   async function drainForced(): Promise<void> {
     try {
       for (;;) {
-        if (forced.size === 0) return;
+        if (forced.size === 0 || stopped) return;
         await enqueueCycle(async () => {
           await waitForcedTurn();
+          if (stopped) return;
           const batch = takeForced();
           try {
             await cycleOnce(batch.targets);
@@ -361,6 +379,7 @@ export function createCloudReplyRefresher(options: {
 
   function stop(): void {
     stopped = true;
+    signalStop();
   }
 
   return { cycle, refreshNow, settle, stop, run };
