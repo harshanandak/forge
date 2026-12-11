@@ -15,6 +15,8 @@ import {
   MAX_BOUND_PROJECTS,
   openCloudFiles,
   parseDeviceCredential,
+  parseFanoutCredential,
+  PROJECT_CREDENTIAL_FILE,
   readBinding,
   resolveTarget,
   writeBinding,
@@ -23,6 +25,7 @@ import {
   CREDENTIAL_FILE,
 } from "../../src/assembly/cloud-profile.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
+import { MAX_FANOUT_PROJECTS } from "../../src/contract/fanout.ts";
 import type { DeviceFiles } from "../../src/ports/device-files.ts";
 import {
   bindingFor,
@@ -852,3 +855,249 @@ test("the credential directory is created only when a credential is saved", asyn
     s.close();
   }
 }, 20_000);
+
+const BETA_SECRET = "B".repeat(43);
+const GAMMA_SECRET = "C".repeat(43);
+const grantFor = (
+  project: string,
+  id = "bbbbbbbbbbbbbbbb",
+  secret = BETA_SECRET,
+  change: Record<string, unknown> = {},
+) => ({
+  project,
+  id,
+  token: tokenFor(id, secret),
+  expiresAt: new Date(NOW + 30 * DAY).toISOString(),
+  ...change,
+});
+const gammaGrant = () => grantFor("gamma", "cccccccccccccccc", GAMMA_SECRET);
+const fanout = (projects: unknown) => credentialJson(NOW, { projects });
+
+test("a fan-out credential parses to the credential asked for and one grant per other project", () => {
+  const parsed = parseFanoutCredential(
+    fanout([grantFor("beta"), gammaGrant()]),
+    "dev-1",
+    NOW,
+    PROJECT,
+  );
+  expect(parsed.credential.id).toBe("0123456789abcdef");
+  expect(parsed.grants).toEqual([
+    {
+      project: "beta",
+      id: "bbbbbbbbbbbbbbbb",
+      token: tokenFor("bbbbbbbbbbbbbbbb", BETA_SECRET),
+      device: "dev-1",
+      expiresAt: new Date(NOW + 30 * DAY).toISOString(),
+    },
+    expect.objectContaining({ project: "gamma", id: "cccccccccccccccc" }),
+  ]);
+}, 10_000);
+
+test("a credential from a Worker that sent no projects has no grants", () => {
+  const parsed = parseFanoutCredential(
+    credentialJson(NOW),
+    "dev-1",
+    NOW,
+    PROJECT,
+  );
+  expect(parsed.grants).toEqual([]);
+  expect(parsed.credential.token).toBe(tokenFor());
+}, 10_000);
+
+const invalidGrants: [string, unknown][] = [
+  ["the project asked for", [grantFor(PROJECT)]],
+  ["a project listed twice", [grantFor("beta"), grantFor("beta")]],
+  ["a project name that is not valid", [grantFor("../beta")]],
+  ["an extra field", [grantFor("beta", undefined, undefined, { extra: "x" })]],
+  [
+    "a token that does not match its id",
+    [grantFor("beta", undefined, undefined, { id: "dddddddddddddddd" })],
+  ],
+  [
+    "an expiry already past",
+    [
+      grantFor("beta", undefined, undefined, {
+        expiresAt: new Date(NOW - 1).toISOString(),
+      }),
+    ],
+  ],
+  ["a projects value that is not a list", { project: "beta" }],
+  [
+    "more projects than one device may bind",
+    Array.from({ length: MAX_BOUND_PROJECTS }, (_, at) =>
+      grantFor(`extra-${at}`),
+    ),
+  ],
+];
+for (const [name, projects] of invalidGrants)
+  test(`a fan-out credential with ${name} is refused and no token is quoted`, () => {
+    try {
+      parseFanoutCredential(fanout(projects), "dev-1", NOW, PROJECT);
+    } catch (error) {
+      expect(error).toBeInstanceOf(ForgeFailure);
+      const failed = error as ForgeFailure;
+      expect(failed.error.code).toBe("UNAVAILABLE");
+      expect(JSON.stringify(failed.error)).not.toContain("fct_");
+      return;
+    }
+    throw new Error("expected a refusal");
+  }, 10_000);
+
+test("project grants are found by their exact origin and project and never by another", async () => {
+  const s = sandbox();
+  try {
+    const store = credentialStore(openCloudFiles(s.home), { wait: noWait });
+    const { grants } = parseFanoutCredential(
+      fanout([grantFor("beta"), gammaGrant()]),
+      "dev-1",
+      NOW,
+      PROJECT,
+    );
+    await store.saveProjects(ORIGIN, grants);
+    expect(
+      store.lookupProject({ origin: ORIGIN, project: "beta" }, NOW),
+    ).toEqual({
+      id: "bbbbbbbbbbbbbbbb",
+      token: tokenFor("bbbbbbbbbbbbbbbb", BETA_SECRET),
+      device: "dev-1",
+      expiresAt: new Date(NOW + 30 * DAY).toISOString(),
+    });
+    for (const other of [
+      { origin: OTHER_ORIGIN, project: "beta" },
+      { origin: ORIGIN, project: "delta" },
+      { origin: ORIGIN, project: PROJECT },
+    ])
+      expect(store.lookupProject(other, NOW)).toBeUndefined();
+    expect(
+      store.lookupProject({ origin: ORIGIN, project: "beta" }, NOW + 31 * DAY),
+    ).toBeUndefined();
+  } finally {
+    s.close();
+  }
+}, 20_000);
+
+test("saving project grants replaces only those projects and leaves the login credentials byte for byte", async () => {
+  const s = sandbox();
+  try {
+    const store = credentialStore(openCloudFiles(s.home), { wait: noWait });
+    await store.save(entry(NOW));
+    const login = fileText(s.credentials);
+    const first = parseFanoutCredential(
+      fanout([grantFor("beta"), gammaGrant()]),
+      "dev-1",
+      NOW,
+      PROJECT,
+    ).grants;
+    await store.saveProjects(ORIGIN, first);
+    const renewed = parseFanoutCredential(
+      fanout([grantFor("beta", "eeeeeeeeeeeeeeee", "E".repeat(43))]),
+      "dev-1",
+      NOW,
+      PROJECT,
+    ).grants;
+    await store.saveProjects(ORIGIN, renewed);
+    expect(fileText(s.credentials)).toBe(login);
+    expect(
+      store.lookupProject({ origin: ORIGIN, project: "beta" }, NOW)?.id,
+    ).toBe("eeeeeeeeeeeeeeee");
+    expect(
+      store.lookupProject({ origin: ORIGIN, project: "gamma" }, NOW)?.id,
+    ).toBe("cccccccccccccccc");
+  } finally {
+    s.close();
+  }
+}, 20_000);
+
+test("a damaged project credential file is an integrity failure and is never rewritten", async () => {
+  const s = sandbox();
+  try {
+    const store = credentialStore(openCloudFiles(s.home), { wait: noWait });
+    await store.saveProjects(
+      ORIGIN,
+      parseFanoutCredential(fanout([grantFor("beta")]), "dev-1", NOW, PROJECT)
+        .grants,
+    );
+    const path = join(dirname(s.credentials), PROJECT_CREDENTIAL_FILE);
+    writeFileSync(path, "{ not json");
+    const grants = parseFanoutCredential(
+      fanout([gammaGrant()]),
+      "dev-1",
+      NOW,
+      PROJECT,
+    ).grants;
+    expect(await asyncCodeOf(() => store.saveProjects(ORIGIN, grants))).toBe(
+      "ACCOUNT_INTEGRITY",
+    );
+    expect(fileText(path)).toBe("{ not json");
+  } finally {
+    s.close();
+  }
+}, 20_000);
+
+test("the 65th project grant for one origin is refused and the first 64 stay", async () => {
+  const s = sandbox();
+  try {
+    const store = credentialStore(openCloudFiles(s.home), { wait: noWait });
+    const many = (names: string[]) =>
+      parseFanoutCredential(
+        fanout(names.map((name) => grantFor(name))),
+        "dev-1",
+        NOW,
+        PROJECT,
+      ).grants;
+    const names = Array.from(
+      { length: MAX_BOUND_PROJECTS },
+      (_, at) => `p-${at}`,
+    );
+    await store.saveProjects(ORIGIN, many(names.slice(0, 32)));
+    await store.saveProjects(ORIGIN, many(names.slice(32)));
+    expect(
+      await asyncCodeOf(() => store.saveProjects(ORIGIN, many(["one-more"]))),
+    ).toBe("INPUT_INVALID");
+    expect(
+      store.lookupProject({ origin: ORIGIN, project: "p-0" }, NOW),
+    ).toBeDefined();
+    expect(
+      store.lookupProject({ origin: ORIGIN, project: "one-more" }, NOW),
+    ).toBeUndefined();
+  } finally {
+    s.close();
+  }
+}, 20_000);
+
+test("a fan-out credential names the projects the server skipped and refuses a malformed list", () => {
+  const withSkipped = (skipped: unknown) =>
+    credentialJson(NOW, { projects: [grantFor("beta")], skipped });
+  expect(
+    parseFanoutCredential(withSkipped(["gamma"]), "dev-1", NOW, PROJECT)
+      .skipped,
+  ).toEqual(["gamma"]);
+  for (const bad of ["gamma", [1], ["not a name!"], ["x".repeat(200)]])
+    expect(() =>
+      parseFanoutCredential(withSkipped(bad), "dev-1", NOW, PROJECT),
+    ).toThrow(ForgeFailure);
+  expect(
+    parseFanoutCredential(fanout([]), "dev-1", NOW, PROJECT).skipped,
+  ).toEqual([]);
+}, 10_000);
+
+test("a fan-out credential may carry exactly the shared cap of grants and no more", () => {
+  const grants = (count: number) =>
+    Array.from({ length: count }, (_, at) => grantFor(`extra-${at}`));
+  expect(
+    parseFanoutCredential(
+      fanout(grants(MAX_FANOUT_PROJECTS)),
+      "dev-1",
+      NOW,
+      PROJECT,
+    ).grants,
+  ).toHaveLength(MAX_FANOUT_PROJECTS);
+  expect(() =>
+    parseFanoutCredential(
+      fanout(grants(MAX_FANOUT_PROJECTS + 1)),
+      "dev-1",
+      NOW,
+      PROJECT,
+    ),
+  ).toThrow(ForgeFailure);
+}, 10_000);

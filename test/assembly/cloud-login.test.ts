@@ -12,6 +12,7 @@ import {
   openCloudFiles,
 } from "../../src/assembly/cloud-profile.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
+import { MAX_FANOUT_PROJECTS } from "../../src/contract/fanout.ts";
 import type { ResultEnvelope } from "../../src/generated/types.ts";
 import type { DesktopLauncher } from "../../src/ports/process.ts";
 import { exitCode } from "../../src/surface/result.ts";
@@ -20,6 +21,7 @@ import {
   bindingFor,
   clock,
   credentialJson,
+  DAY,
   DEVICE_CODE,
   entry,
   json,
@@ -473,7 +475,10 @@ test("binding uses the native session and checks both echoes before replacing an
         );
         expect(failure(envelope).code).toBe("UNAVAILABLE");
         expect(net.calls).toHaveLength(start ? 1 : 2);
-        expect(net.calls[0]?.body).toEqual({ device: "dev-1", session });
+        expect(net.calls[0]?.body).toEqual({
+          device: "dev-1",
+          session,
+        });
         expect(JSON.stringify(snapshot(r.sb)) === prior).toBe(true);
       }
     }
@@ -1070,3 +1075,163 @@ for (const [code, retry, message] of [
     });
   }
 }
+
+const siblingGrant = (r: Rig, project: string, id: string, secret: string) => ({
+  project,
+  id,
+  token: tokenFor(id, secret),
+  expiresAt: new Date(r.clk.now() + 30 * DAY).toISOString(),
+});
+
+const FANOUT_ENV = {
+  FORGE_DEVICE_ID: "dev-1",
+  FORGE_NO_BROWSER: "1",
+  FORGE_CLOUD_FANOUT: "1",
+};
+
+test("one approval's sibling tokens are saved by origin and project and the login names them", async () => {
+  const r = rig();
+  try {
+    const projects = [
+      siblingGrant(r, "beta", "bbbbbbbbbbbbbbbb", "B".repeat(43)),
+      siblingGrant(r, "gamma", "cccccccccccccccc", "C".repeat(43)),
+    ];
+    const { envelope, net } = await login(
+      r,
+      [() => json(startBody()), goodPoll(r, { projects })],
+      { env: FANOUT_ENV },
+    );
+    expect(envelope).toMatchObject({ ok: true, result: { project: PROJECT } });
+    expect(net.calls[0]?.body).toEqual({ device: "dev-1", fanout: true });
+    const store = credentialStore(openCloudFiles(r.sb.home));
+    expect(
+      store.lookup(
+        { origin: ORIGIN, identity: PROJECT_ID, project: PROJECT },
+        r.clk.now(),
+      )?.token,
+    ).toBe(tokenFor());
+    for (const grant of projects)
+      expect(
+        store.lookupProject(
+          { origin: ORIGIN, project: grant.project },
+          r.clk.now(),
+        )?.token,
+      ).toBe(grant.token);
+    expect(
+      store.lookupProject(
+        { origin: OTHER_ORIGIN, project: "beta" },
+        r.clk.now(),
+      ),
+    ).toBeUndefined();
+    expect(r.lines).toContain("Also signed in to: beta, gamma");
+    expectNoSecrets(envelope, r.lines);
+  } finally {
+    r.sb.close();
+  }
+}, 30_000);
+
+test("a sibling grant that fails its checks saves no credential and writes no binding", async () => {
+  const r = rig();
+  try {
+    const before = snapshot(r.sb);
+    const { envelope } = await login(
+      r,
+      [
+        () => json(startBody()),
+        goodPoll(r, {
+          projects: [
+            siblingGrant(r, PROJECT, "bbbbbbbbbbbbbbbb", "B".repeat(43)),
+          ],
+        }),
+      ],
+      { env: FANOUT_ENV },
+    );
+    expect(failure(envelope).code).toBe("UNAVAILABLE");
+    expect(snapshot(r.sb)).toEqual(before);
+    expect(
+      credentialStore(openCloudFiles(r.sb.home)).lookupProject(
+        { origin: ORIGIN, project: PROJECT },
+        r.clk.now(),
+      ),
+    ).toBeUndefined();
+    expectNoSecrets(envelope, r.lines);
+  } finally {
+    r.sb.close();
+  }
+}, 30_000);
+
+test("a login that did not opt in sends no fanout and never reads sibling grants", async () => {
+  const r = rig();
+  try {
+    const { envelope, net } = await login(r, [
+      () => json(startBody()),
+      goodPoll(r),
+    ]);
+    expect(envelope).toMatchObject({ ok: true, result: { project: PROJECT } });
+    expect(net.calls[0]?.body).toEqual({ device: "dev-1" });
+    expect(
+      credentialStore(openCloudFiles(r.sb.home)).lookupProject(
+        { origin: ORIGIN, project: "beta" },
+        r.clk.now(),
+      ),
+    ).toBeUndefined();
+  } finally {
+    r.sb.close();
+  }
+}, 30_000);
+
+test("more sibling grants than the shared fan-out cap saves nothing", async () => {
+  const r = rig();
+  try {
+    const before = snapshot(r.sb);
+    const projects = Array.from({ length: MAX_FANOUT_PROJECTS + 1 }, (_, i) =>
+      siblingGrant(
+        r,
+        `extra-${i}`,
+        i.toString(16).padStart(16, "0"),
+        "E".repeat(43),
+      ),
+    );
+    const { envelope } = await login(
+      r,
+      [() => json(startBody()), goodPoll(r, { projects })],
+      { env: FANOUT_ENV },
+    );
+    expect(failure(envelope).code).toBe("UNAVAILABLE");
+    expect(snapshot(r.sb)).toEqual(before);
+  } finally {
+    r.sb.close();
+  }
+}, 30_000);
+
+test("projects the server could not check are named as skipped and get no credential", async () => {
+  const r = rig();
+  try {
+    const { envelope } = await login(
+      r,
+      [
+        () => json(startBody()),
+        goodPoll(r, {
+          projects: [
+            siblingGrant(r, "beta", "bbbbbbbbbbbbbbbb", "B".repeat(43)),
+          ],
+          skipped: ["gamma"],
+        }),
+      ],
+      { env: FANOUT_ENV },
+    );
+    expect(envelope).toMatchObject({ ok: true });
+    expect(r.lines).toContain(
+      "Skipped (membership could not be checked): gamma",
+    );
+    expect(
+      credentialStore(openCloudFiles(r.sb.home)).lookupProject(
+        { origin: ORIGIN, project: "gamma" },
+        r.clk.now(),
+      ),
+    ).toBeUndefined();
+    expectNoSecrets(envelope, r.lines);
+  } finally {
+    r.sb.close();
+  }
+}, 30_000);

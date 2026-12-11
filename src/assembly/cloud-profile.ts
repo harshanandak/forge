@@ -14,6 +14,7 @@ import { windowsPrivateFiles } from "../adapters/process/windows-acl.ts";
 import { privateFileGuard } from "../adapters/store-sqlite/private-files.ts";
 import type { PrivateFiles } from "../ports/private-files.ts";
 import { ForgeFailure } from "../contract/failure.ts";
+import { MAX_FANOUT_PROJECTS } from "../contract/fanout.ts";
 import { isLoginSession } from "../contract/login-session.ts";
 import { removeConflict } from "../core/config/files.ts";
 import type { DeviceFiles } from "../ports/device-files.ts";
@@ -21,6 +22,7 @@ import { PROJECT_ID_PATTERN } from "./project-manifest.ts";
 
 export const CREDENTIAL_FILE = "credentials.json";
 export const BACKUP_FILE = "credentials.backup.json";
+export const PROJECT_CREDENTIAL_FILE = "project-credentials.json";
 export const BINDING_PATH = ".forge/cloud.json";
 export const MAX_BOUND_PROJECTS = 64;
 
@@ -38,6 +40,12 @@ export interface DeviceCredential {
   readonly expiresAt: string;
   readonly session?: string;
 }
+export interface ProjectGrant extends DeviceCredential {
+  readonly project: string;
+}
+interface ProjectEntry extends ProjectGrant {
+  readonly origin: string;
+}
 export interface CredentialEntry extends CredentialKey, DeviceCredential {
   /** The device id this machine holds locally; `device` is the id sent to the Worker. */
   readonly localDevice: string;
@@ -54,6 +62,11 @@ export interface CredentialStore {
   lookup(key: CredentialKey, nowMs: number): DeviceCredential | undefined;
   associations(identity: string): readonly CredentialKey[];
   boundForOrigin(origin: string): readonly CredentialKey[];
+  lookupProject(
+    key: { readonly origin: string; readonly project: string },
+    nowMs: number,
+  ): DeviceCredential | undefined;
+  saveProjects(origin: string, grants: readonly ProjectGrant[]): Promise<void>;
   save(entry: CredentialEntry): Promise<void>;
   save(
     entry: CredentialEntry,
@@ -233,6 +246,151 @@ export function parseDeviceCredential(
   };
 }
 
+export function parseFanoutCredential(
+  text: string,
+  wireDevice: string,
+  nowMs: number,
+  own: string,
+  session?: string,
+): {
+  credential: DeviceCredential;
+  grants: readonly ProjectGrant[];
+  skipped: readonly string[];
+} {
+  let value: Record<string, unknown> | undefined;
+  try {
+    value = record(JSON.parse(text));
+  } catch {
+    throw unusable();
+  }
+  const { projects = [], skipped = [], ...rest } = value ?? {};
+  if (
+    !Array.isArray(projects) ||
+    projects.length > MAX_FANOUT_PROJECTS ||
+    !Array.isArray(skipped) ||
+    skipped.length > MAX_FANOUT_PROJECTS ||
+    !skipped.every(
+      (name) => typeof name === "string" && PROJECT_ID_PATTERN.test(name),
+    )
+  )
+    throw unusable();
+  const credential = parseDeviceCredential(
+    JSON.stringify(rest),
+    wireDevice,
+    nowMs,
+    session,
+  );
+  const seen = new Set([own]);
+  const grants = projects.map((item: unknown): ProjectGrant => {
+    const fields = record(item);
+    if (
+      fields === undefined ||
+      !exactly(fields, ["project", "id", "token", "expiresAt"]) ||
+      typeof fields.project !== "string" ||
+      seen.has(fields.project)
+    )
+      throw unusable();
+    try {
+      if (validateProject(fields.project) !== fields.project) throw unusable();
+    } catch {
+      throw unusable();
+    }
+    seen.add(fields.project);
+    const { project, id, token, expiresAt } = fields;
+    return {
+      ...parseDeviceCredential(
+        JSON.stringify({
+          format: FORMAT,
+          id,
+          token,
+          device: wireDevice,
+          expiresAt,
+          ...(session === undefined ? {} : { session }),
+        }),
+        wireDevice,
+        nowMs,
+        session,
+      ),
+      project,
+    };
+  });
+  return { credential, grants, skipped: skipped as string[] };
+}
+
+const projectKey = (origin: string, project: string): string =>
+  `${origin}|${project}`;
+
+function parseProjectEntry(key: string, value: unknown): ProjectEntry {
+  const fields = record(value);
+  if (
+    fields === undefined ||
+    !exactly(fields, [
+      "origin",
+      "project",
+      "device",
+      "id",
+      "token",
+      "expiresAt",
+      ...(Object.hasOwn(fields, "session") ? ["session"] : []),
+    ])
+  )
+    throw integrity();
+  const { origin, project, device, id, token, expiresAt, session } = fields;
+  try {
+    if (
+      typeof origin !== "string" ||
+      typeof project !== "string" ||
+      validateStoredOrigin(origin) !== origin ||
+      validateProject(project) !== project ||
+      typeof device !== "string" ||
+      !WIRE_DEVICE.test(device) ||
+      typeof id !== "string" ||
+      !TOKEN_ID.test(id) ||
+      typeof token !== "string" ||
+      TOKEN.exec(token)?.[1] !== id ||
+      typeof expiresAt !== "string" ||
+      isoMs(expiresAt) === undefined ||
+      (session !== undefined && !isLoginSession(session)) ||
+      projectKey(origin, project) !== key
+    )
+      throw integrity();
+    return {
+      origin,
+      project,
+      device,
+      id,
+      token,
+      expiresAt,
+      ...(session === undefined ? {} : { session }),
+    };
+  } catch {
+    throw integrity();
+  }
+}
+
+function parseProjectFile(text: string): Record<string, ProjectEntry> {
+  let value: Record<string, unknown> | undefined;
+  try {
+    value = record(JSON.parse(text));
+  } catch {
+    throw integrity();
+  }
+  const entries = record(value?.entries);
+  if (
+    value === undefined ||
+    !exactly(value, ["schema", "entries"]) ||
+    value.schema !== 1 ||
+    entries === undefined
+  )
+    throw integrity();
+  return Object.fromEntries(
+    Object.entries(entries).map(([key, entry]) => [
+      key,
+      parseProjectEntry(key, entry),
+    ]),
+  );
+}
+
 /** One stored entry, or an integrity failure; its key must be the one it is stored under. */
 function parseEntry(key: string, value: unknown): CredentialEntry {
   const fields = record(value);
@@ -369,6 +527,50 @@ export function credentialStore(
         expiresAt: found.expiresAt,
         ...(found.session === undefined ? {} : { session: found.session }),
       };
+    },
+    lookupProject(key, nowMs) {
+      const text = files.read(PROJECT_CREDENTIAL_FILE);
+      const found =
+        text === undefined
+          ? undefined
+          : parseProjectFile(text)[projectKey(key.origin, key.project)];
+      if (found === undefined || Date.parse(found.expiresAt) <= nowMs)
+        return undefined;
+      const { origin: _origin, project: _project, ...credential } = found;
+      return credential;
+    },
+    async saveProjects(origin, grants) {
+      if (grants.length === 0) return;
+      return underLock("saved", () => {
+        const previous = files.read(PROJECT_CREDENTIAL_FILE);
+        const next = previous === undefined ? {} : parseProjectFile(previous);
+        for (const grant of grants) {
+          const key = projectKey(origin, grant.project);
+          next[key] = parseProjectEntry(key, { origin, ...grant });
+        }
+        if (
+          Object.values(next).filter((other) => other.origin === origin)
+            .length > MAX_BOUND_PROJECTS
+        )
+          throw invalidInput(
+            `This device already has ${MAX_BOUND_PROJECTS} projects bound to this Forge cloud; unbind one before binding another`,
+          );
+        const text = `${JSON.stringify({ schema: 1, entries: next }, null, 2)}\n`;
+        if (Buffer.byteLength(text) > FILE_LIMIT) throw integrity();
+        try {
+          files.write(PROJECT_CREDENTIAL_FILE, text);
+          if (files.read(PROJECT_CREDENTIAL_FILE) !== text) throw integrity();
+        } catch (error) {
+          if (previous !== undefined) {
+            try {
+              files.write(PROJECT_CREDENTIAL_FILE, previous);
+            } catch {
+              throw integrity();
+            }
+          }
+          throw error;
+        }
+      });
     },
     associations(identity) {
       return Object.values(load())
