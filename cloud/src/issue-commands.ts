@@ -331,7 +331,7 @@ function dispatchClose(
 function githubFor(host: CommandRun) {
   return (
     host.github ?? {
-      ...composeGithub(host.approvalConfig),
+      ...composeGithub(host.approvalConfig, undefined, host.project),
       signal: new AbortController().signal,
       verifierVersion: "1",
     }

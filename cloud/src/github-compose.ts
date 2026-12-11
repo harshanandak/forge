@@ -21,6 +21,7 @@ export function composeGithub(
       return () => clearTimeout(timer);
     },
   },
+  project?: string,
 ) {
   const bindings =
     env && typeof env === "object"
@@ -35,8 +36,8 @@ export function composeGithub(
   return {
     ...ports,
     credential: createGithubAppCredential(bindings, ports),
-    mergePolicy: () => readMergePolicy(bindings),
-    mergePolicyBinding: () => mergePolicyBinding(bindings),
+    mergePolicy: () => readMergePolicy(bindings, project),
+    mergePolicyBinding: () => mergePolicyBinding(bindings, project),
     repository: { host: "github.com" as const, owner, repo },
   };
 }

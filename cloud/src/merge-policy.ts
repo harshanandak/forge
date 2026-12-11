@@ -1,28 +1,109 @@
 import { canonicalJson } from "../../src/core/config/pointer.ts";
 import { policyGuard, type MergePolicy } from "./merge-evidence.ts";
 import { isPlainJson } from "./plain-json.ts";
+import { admittedProjects } from "./v3-selector.ts";
 
 export type MergePolicyBindings = Readonly<{
   GITHUB_MERGE_POLICY?: unknown;
   GITHUB_REPOSITORY_ID?: unknown;
   FORGE_CLOUD_PROJECT?: unknown;
+  FORGE_MERGE_POLICIES?: unknown;
+  FORGE_V3_PROJECTS?: unknown;
 }>;
+
+const MAX_POLICY_BYTES = 16_384;
+const MAX_POLICIES_BYTES = 16_384 * 8;
 type PolicyResult =
   | Readonly<{ ok: true; policy: MergePolicy }>
   | Readonly<{ ok: false; code: "UNAVAILABLE"; reason: string }>;
 
 /** Raw server values used by the parser, captured without an asynchronous boundary. */
-export function mergePolicyBinding(env: MergePolicyBindings) {
+export function mergePolicyBinding(env: MergePolicyBindings, project?: string) {
   return [
     env.GITHUB_MERGE_POLICY,
     env.GITHUB_REPOSITORY_ID,
     env.FORGE_CLOUD_PROJECT,
+    env.FORGE_MERGE_POLICIES,
+    project ?? env.FORGE_CLOUD_PROJECT,
   ] as const;
+}
+
+function parseMergePolicies(
+  raw: unknown,
+): Readonly<Record<string, unknown>> | undefined {
+  if (
+    typeof raw !== "string" ||
+    raw.length === 0 ||
+    new TextEncoder().encode(raw).byteLength > MAX_POLICIES_BYTES ||
+    !uniqueKeys(raw)
+  )
+    return undefined;
+  try {
+    const value: unknown = JSON.parse(raw);
+    if (
+      !isPlainJson(value) ||
+      !value ||
+      typeof value !== "object" ||
+      Array.isArray(value)
+    )
+      return undefined;
+    return value as Record<string, unknown>;
+  } catch {
+    return undefined;
+  }
+}
+
+function policyFromValue(
+  value: unknown,
+  project: string,
+  repository: unknown,
+): MergePolicy | undefined {
+  if (
+    !isPlainJson(value) ||
+    !value ||
+    typeof value !== "object" ||
+    Array.isArray(value) ||
+    Object.hasOwn(value, "digest") ||
+    new TextEncoder().encode(JSON.stringify(value)).byteLength >
+      MAX_POLICY_BYTES
+  )
+    return undefined;
+  const policy = { ...value, digest: "0".repeat(64) };
+  if (!policyGuard(policy) || policy.project !== project) return undefined;
+  if (repository !== undefined) {
+    if (
+      typeof repository !== "string" ||
+      !/^[1-9]\d{0,15}$/.test(repository) ||
+      !Number.isSafeInteger(Number(repository)) ||
+      policy.repositoryId !== Number(repository) ||
+      policy.producer.repositoryId !== Number(repository)
+    )
+      return undefined;
+  } else if (policy.producer.repositoryId !== policy.repositoryId)
+    return undefined;
+  if (
+    !policy.requiredChecks.length ||
+    new Set(policy.requiredChecks).size !== policy.requiredChecks.length
+  )
+    return undefined;
+  return policy;
+}
+
+export function validateMergePolicies(env: MergePolicyBindings): boolean {
+  const admitted = admittedProjects(env);
+  if (admitted.length === 0) return false;
+  const map = parseMergePolicies(env.FORGE_MERGE_POLICIES);
+  if (map === undefined) return false;
+  return Object.keys(map).every(
+    (name) =>
+      admitted.includes(name) && readMergePolicyPreimage(env, name).ok,
+  );
 }
 
 /** Only Worker configuration supplies expectations; no request data or I/O. */
 export function readMergePolicyPreimage(
   env: MergePolicyBindings,
+  project?: string,
 ): PolicyResult {
   const unavailable = {
     ok: false,
@@ -30,37 +111,43 @@ export function readMergePolicyPreimage(
     reason: "Server merge policy is missing or invalid",
   } as const;
   try {
-    const [raw, repository, project] = mergePolicyBinding(env);
+    const target = project ?? env.FORGE_CLOUD_PROJECT;
+    if (typeof target !== "string" || target === "") return unavailable;
+    if (env.FORGE_MERGE_POLICIES !== undefined) {
+      const admitted = admittedProjects(env);
+      if (admitted.length === 0 || !admitted.includes(target))
+        return unavailable;
+      const map = parseMergePolicies(env.FORGE_MERGE_POLICIES);
+      if (
+        map === undefined ||
+        Object.keys(map).some((name) => !admitted.includes(name)) ||
+        !Object.hasOwn(map, target)
+      )
+        return unavailable;
+      const policy = policyFromValue(
+        map[target],
+        target,
+        target === env.FORGE_CLOUD_PROJECT
+          ? env.GITHUB_REPOSITORY_ID
+          : undefined,
+      );
+      return policy === undefined ? unavailable : { ok: true, policy };
+    }
+    if (target !== env.FORGE_CLOUD_PROJECT) return unavailable;
+    const [raw, repository] = mergePolicyBinding(env, project);
     if (
       typeof raw !== "string" ||
-      raw.length > 16_384 ||
-      new TextEncoder().encode(raw).byteLength > 16_384 ||
+      raw.length > MAX_POLICY_BYTES ||
+      new TextEncoder().encode(raw).byteLength > MAX_POLICY_BYTES ||
       typeof repository !== "string" ||
       !/^[1-9]\d{0,15}$/.test(repository) ||
       !Number.isSafeInteger(Number(repository))
     )
       return unavailable;
     const value: unknown = JSON.parse(raw);
-    if (
-      !uniqueKeys(raw) ||
-      !isPlainJson(value) ||
-      !value ||
-      typeof value !== "object" ||
-      Array.isArray(value) ||
-      Object.hasOwn(value, "digest")
-    )
-      return unavailable;
-    const policy = { ...value, digest: "0".repeat(64) };
-    if (
-      !policyGuard(policy) ||
-      policy.project !== project ||
-      policy.repositoryId !== Number(repository) ||
-      policy.producer.repositoryId !== Number(repository) ||
-      !policy.requiredChecks.length ||
-      new Set(policy.requiredChecks).size !== policy.requiredChecks.length
-    )
-      return unavailable;
-    return { ok: true, policy };
+    if (!uniqueKeys(raw)) return unavailable;
+    const policy = policyFromValue(value, target, repository);
+    return policy === undefined ? unavailable : { ok: true, policy };
   } catch {
     return unavailable;
   }
@@ -68,8 +155,9 @@ export function readMergePolicyPreimage(
 
 export async function readMergePolicy(
   env: MergePolicyBindings,
+  project?: string,
 ): Promise<PolicyResult> {
-  const parsed = readMergePolicyPreimage(env);
+  const parsed = readMergePolicyPreimage(env, project);
   if (!parsed.ok) return parsed;
   try {
     const { digest: _digest, ...value } = parsed.policy;

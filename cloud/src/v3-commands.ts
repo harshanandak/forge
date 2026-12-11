@@ -682,7 +682,7 @@ export function commandV3(
       return respond(value);
     const base = settled(value) as Record<string, unknown>;
     const env = host.approvalConfig ?? {};
-    const policy = readMergePolicyPreimage(env);
+    const policy = readMergePolicyPreimage(env, host.project);
     if (!policy.ok) throw store.fail(policy.code, policy.reason);
     const repository = env.GITHUB_REPOSITORY;
     const matched =
