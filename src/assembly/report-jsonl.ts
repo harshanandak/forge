@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import {
+  attempt,
   nodeFallbackFiles,
   type FallbackFiles,
 } from "../adapters/fs/durable-io.ts";
@@ -29,12 +30,7 @@ const isString = (value: unknown): value is string => typeof value === "string";
 function parseLine(
   raw: string,
 ): (FallbackReport & { readonly id: string }) | undefined {
-  let value: unknown;
-  try {
-    value = JSON.parse(raw);
-  } catch {
-    return undefined;
-  }
+  const value = attempt(() => JSON.parse(raw) as unknown);
   if (typeof value !== "object" || value === null || Array.isArray(value))
     return undefined;
   const fields = value as Record<string, unknown>;

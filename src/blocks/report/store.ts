@@ -172,8 +172,6 @@ export function recordOccurrenceWith(
   const { capped, ...occurrence } = prepareOccurrence(input, services);
   const { key, value } = occurrence;
   const entries = capped ? extra : [occurrence, ...extra];
-  if (!services.state.putMany)
-    throw new Error("Batch state client unavailable");
-  services.state.putMany(entries);
+  services.state.putMany?.(entries);
   return { fingerprint: key, count: value.count, promotion: "unpromoted" };
 }

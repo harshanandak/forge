@@ -578,7 +578,7 @@ export function createPrivateExclusive(
     throw safeFailure(error);
   }
 }
-function attempt<T>(run: () => T): T | undefined {
+export function attempt<T>(run: () => T): T | undefined {
   try {
     return run();
   } catch {
