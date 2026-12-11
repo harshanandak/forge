@@ -92,7 +92,7 @@ test("auto-capture-refusal-records-nothing", async () => {
 test("unknown-command-records-missing", async () => {
   using f = reportFixture();
   mkdirSync(f.device, { recursive: true });
-  const op = "issue.unknown";
+  const op = "config.unknown";
   await f.withAssembly(async ({ assembly, options }) => {
     const result = await dispatch(assembly.catalog, op, {}, options);
     expect(result).toMatchObject({
