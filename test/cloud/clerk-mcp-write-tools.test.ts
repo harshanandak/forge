@@ -125,10 +125,10 @@ test("tools/list shows the four write tools with input schemas", async () => {
   ).toContain("title");
   expect(
     Object.keys(byName.get("issue_comment")!.inputSchema.properties),
-  ).toEqual(expect.arrayContaining(["id", "body"]));
+  ).toEqual(["id", "body"]);
   expect(
     Object.keys(byName.get("issue_claim")!.inputSchema.properties),
-  ).toEqual(expect.arrayContaining(["id", "ttlSeconds"]));
+  ).toEqual(["id", "ttlSeconds", "reason", "reopen"]);
   expect(
     Object.keys(byName.get("issue_release")!.inputSchema.properties),
   ).toEqual(["id"]);
@@ -278,7 +278,7 @@ test("MCP issue create and comment land in the project", async () => {
   const titles = (
     listed.body as { result: { items: { title: string }[] } }
   ).result.items.map((item) => item.title);
-  expect(titles).toEqual(expect.arrayContaining(["Seeded", "Via MCP"]));
+  expect([...titles].sort()).toEqual(["Seeded", "Via MCP"]);
   const commented = await mcp(firstOwner, "issue.comment", {
     id: "forge-1",
     body: "MCP note",
@@ -295,9 +295,10 @@ test("MCP issue create and comment land in the project", async () => {
     { authorization: `Bearer ${token}` },
   );
   expect(comments.status).toBe(200);
-  const records = (comments.body as { result: { records: { body: string }[] } })
-    .result.records;
-  expect(records.map((record) => record.body)).toEqual(["MCP note"]);
+  const records = (
+    comments.body as { result: { records: { value: { body: string } }[] } }
+  ).result.records;
+  expect(records.map((record) => record.value.body)).toEqual(["MCP note"]);
 }, 30_000);
 
 test("MCP claim refuses a second claimer and a non-holder release", async () => {
