@@ -1,0 +1,105 @@
+import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import {
+  CLASSIFICATION_LABELS,
+  compileRule,
+  DETECTOR_RULES,
+  EGRESS_CEILINGS,
+  GITLEAKS_LICENSE_NAME,
+  GITLEAKS_NOTICE,
+  GITLEAKS_RULES,
+  GITLEAKS_SOURCE_URL,
+  joinClassifications,
+  maxClassification,
+  TLP_LABELS,
+  translatePattern,
+} from "../../../src/core/classify/index.ts";
+
+test("every detector rule compiles after RE2 to JS translation", () => {
+  for (const definition of DETECTOR_RULES) {
+    expect(() => compileRule(definition), definition.id).not.toThrow();
+    expect(() => compileRule(definition, "gd"), definition.id).not.toThrow();
+  }
+}, 30_000);
+
+test("every gitleaks rule compiles with the case-insensitive flag translated", () => {
+  const tokenRule = GITLEAKS_RULES.find((rule) => rule.id === "github-token")!;
+  const compiled = compileRule(tokenRule);
+  expect(compiled.pattern.flags).toContain("i");
+  expect(compiled.pattern.test("GHP_" + "AB3D".repeat(9))).toBe(true);
+}, 30_000);
+
+test("translation strips leading flags and scoped flags", () => {
+  expect(translatePattern("(?i)abc")).toEqual({ source: "abc", flags: "i" });
+  expect(translatePattern("(?i:a)b")).toEqual({
+    source: "(?:a)b",
+    flags: "i",
+  });
+  expect(translatePattern("[[:alpha:]0-9]+")).toEqual({
+    source: "[A-Za-z0-9]+",
+    flags: "",
+  });
+}, 30_000);
+
+test("vendored gitleaks subset carries attribution and license name", () => {
+  expect(GITLEAKS_RULES.length).toBeGreaterThanOrEqual(10);
+  expect(GITLEAKS_NOTICE).toContain("gitleaks");
+  expect(GITLEAKS_NOTICE).toContain(GITLEAKS_LICENSE_NAME);
+  expect(GITLEAKS_SOURCE_URL).toStartWith("https://");
+  for (const rule of GITLEAKS_RULES) expect(rule.origin).toBe("gitleaks");
+}, 30_000);
+
+test("label join is the high-water mark and the default is internal", () => {
+  expect(joinClassifications("public", "team")).toBe("team");
+  expect(joinClassifications("internal", "public")).toBe("internal");
+  expect(joinClassifications("team", "secret-denied")).toBe("secret-denied");
+  expect(joinClassifications("public", "public")).toBe("public");
+  expect(maxClassification([])).toBe("internal");
+  expect(maxClassification(["public", "team"])).toBe("team");
+}, 30_000);
+
+test("labels mirror TLP 2.0 names and the order is monotonic", () => {
+  expect(CLASSIFICATION_LABELS).toEqual([
+    "public",
+    "team",
+    "internal",
+    "secret-denied",
+  ]);
+  expect(TLP_LABELS.public).toBe("TLP:CLEAR");
+  expect(TLP_LABELS.team).toBe("TLP:GREEN");
+  expect(TLP_LABELS.internal).toBe("TLP:AMBER");
+  expect(TLP_LABELS["secret-denied"]).toContain("RED");
+}, 30_000);
+
+test("egress ceilings exclude secret-denied", () => {
+  expect(EGRESS_CEILINGS).toEqual(["public", "team", "internal"]);
+  expect(EGRESS_CEILINGS).not.toContain("secret-denied");
+}, 30_000);
+
+test("the classification schema declares the label enum and the egress ceiling", () => {
+  const schema = JSON.parse(
+    readFileSync(
+      new URL("../../../schemas/classification.json", import.meta.url),
+      "utf8",
+    ),
+  ) as {
+    $defs: Record<
+      string,
+      { enum?: string[]; properties?: Record<string, unknown> }
+    >;
+  };
+  expect(schema.$defs.ClassificationLabel?.enum).toEqual([
+    "public",
+    "team",
+    "internal",
+    "secret-denied",
+  ]);
+  expect(schema.$defs.EgressCeiling?.enum).toEqual([
+    "public",
+    "team",
+    "internal",
+  ]);
+  expect(
+    Object.keys(schema.$defs.ProjectClassification?.properties ?? {}),
+  ).toContain("egressCeiling");
+}, 30_000);

@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/harshanandak/forge/main/schemas/classification.json",
+  "description": "One classification label for every record, and the per-project settings that bound how far a label may travel. Labels mirror FIRST Traffic Light Protocol 2.0: public is TLP:CLEAR, team is TLP:GREEN, internal is TLP:AMBER, and secret-denied sits beyond TLP:RED. Unlabelled records are treated as internal. A derived record takes the highest label of its inputs.",
+  "$defs": {
+    "ClassificationLabel": {
+      "description": "The single label carried by a record. secret-denied content is never stored, synced, logged or rendered at any sink.",
+      "type": "string",
+      "enum": ["public", "team", "internal", "secret-denied"]
+    },
+    "EgressCeiling": {
+      "description": "The highest label a project may send to a sink outside the project. secret-denied is not a valid ceiling; a client project sets internal so nothing from it can carry team or public.",
+      "type": "string",
+      "enum": ["public", "team", "internal"]
+    },
+    "ProjectClassification": {
+      "description": "Per-project classification settings. Schema only in this change; no sink reads this yet.",
+      "type": "object",
+      "properties": {
+        "egressCeiling": { "$ref": "#/$defs/EgressCeiling" },
+        "projectDenylist": {
+          "description": "Client names, private repository slugs and people names that must never leave at a lower ceiling than internal.",
+          "type": "array",
+          "items": { "type": "string", "minLength": 1, "maxLength": 256 },
+          "maxItems": 512
+        }
+      },
+      "additionalProperties": false
+    },
+    "ClassificationFinding": {
+      "description": "One detected span. Carries the rule identifier and the span offsets in normalized text only; the matched value is never included.",
+      "type": "object",
+      "required": ["rule", "start", "end"],
+      "properties": {
+        "rule": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "start": { "type": "integer", "minimum": 0 },
+        "end": { "type": "integer", "minimum": 0 }
+      },
+      "additionalProperties": false
+    },
+    "ClassifyResult": {
+      "description": "Result of the pure classification pass: the high-water label, the detected spans, and the text rendered for the requested sink ceiling.",
+      "type": "object",
+      "required": ["label", "findings", "rendered"],
+      "properties": {
+        "label": { "$ref": "#/$defs/ClassificationLabel" },
+        "findings": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/ClassificationFinding" }
+        },
+        "rendered": {
+          "description": "Normalized text with every span above the sink ceiling replaced. secret-denied spans are always replaced.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

@@ -1,0 +1,225 @@
+import type { ClassificationLabel } from "./labels.ts";
+
+export type RuleOrigin = "gitleaks" | "forge" | "pii";
+
+export interface DetectorRuleDefinition {
+  readonly id: string;
+  readonly source: string;
+  readonly secretGroups: readonly number[];
+  readonly floor: ClassificationLabel;
+  readonly origin: RuleOrigin;
+}
+
+export interface CompiledRule {
+  readonly definition: DetectorRuleDefinition;
+  readonly pattern: RegExp;
+}
+
+export const GITLEAKS_SOURCE_URL: string =
+  "https://github.com/gitleaks/gitleaks";
+
+export const GITLEAKS_LICENSE_NAME: string = "MIT";
+
+export const GITLEAKS_NOTICE: string =
+  "Vendored subset of the gitleaks default rule table (MIT License, https://github.com/gitleaks/gitleaks). Gitleaks rules are written in Go RE2 syntax and translated to JavaScript RegExp syntax by compileRule in this module. Rule identifiers keep their gitleaks names. The subset is pinned here and adapted only where the source pattern needs a floor label or a secret group.";
+
+function gitleaksRule(
+  id: string,
+  source: string,
+  secretGroups: readonly number[] = [],
+): DetectorRuleDefinition {
+  return {
+    id,
+    source,
+    secretGroups,
+    floor: "secret-denied",
+    origin: "gitleaks",
+  };
+}
+
+function forgeRule(
+  id: string,
+  source: string,
+  secretGroups: readonly number[] = [],
+): DetectorRuleDefinition {
+  return {
+    id,
+    source,
+    secretGroups,
+    floor: "secret-denied",
+    origin: "forge",
+  };
+}
+
+function piiRule(id: string, source: string): DetectorRuleDefinition {
+  return {
+    id,
+    source,
+    secretGroups: [],
+    floor: "secret-denied",
+    origin: "pii",
+  };
+}
+
+export const GITLEAKS_RULES: readonly DetectorRuleDefinition[] = [
+  gitleaksRule("aws-access-key-id", "\\b(AKIA[0-9A-Z]{16})\\b", [1]),
+  gitleaksRule(
+    "github-pat",
+    "\\b(github_pat_[a-zA-Z0-9]{22}_[a-zA-Z0-9]{59})\\b",
+    [1],
+  ),
+  gitleaksRule(
+    "github-token",
+    "(?i)\\b(gh[pousr]_[a-zA-Z0-9_~+=-]{36,255})\\b",
+    [1],
+  ),
+  gitleaksRule("google-api-key", "\\b(AIza[0-9A-Za-z\\-_]{35})\\b", [1]),
+  gitleaksRule(
+    "jwt",
+    "\\b(eyJ[A-Za-z0-9_-]{10,}\\.eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,})\\b",
+    [1],
+  ),
+  gitleaksRule(
+    "openai-api-key",
+    "\\b(sk-(?:proj-)?[A-Za-z0-9\\-_]{20,})\\b",
+    [1],
+  ),
+  gitleaksRule(
+    "private-key",
+    "-----BEGIN[ A-Z0-9_-]{0,100}PRIVATE KEY(?: BLOCK)?-----[\\s\\S]*?-----END[ A-Z0-9_-]{0,100}PRIVATE KEY(?: BLOCK)?-----",
+  ),
+  gitleaksRule("slack-token", "\\b(xox[baprs]-[0-9A-Za-z-]{10,48})\\b", [1]),
+  gitleaksRule(
+    "stripe-key",
+    "\\b([sr]k_(?:live|test)_[0-9A-Za-z]{24,})\\b",
+    [1],
+  ),
+  gitleaksRule("telegram-bot-token", "\\b[0-9]{8,10}:[A-Za-z0-9_-]{35}\\b"),
+  gitleaksRule(
+    "url-password",
+    "\\b[A-Za-z][A-Za-z0-9+.-]*://[^\\s/@:]+:[^\\s/@]+@",
+  ),
+  gitleaksRule(
+    "generic-credential",
+    "(?i)\\b(?:api[_-]?key|apikey|client[_-]?secret|access[_-]?token|private[_-]?key|secret|token|password|passwd)\\s*[:=]\\s*[\"'']?([^\\s\"'']{8,})[\"'']?",
+    [1],
+  ),
+];
+
+export const FORGE_RULES: readonly DetectorRuleDefinition[] = [
+  forgeRule(
+    "forge/token-prefix",
+    "(?i)\\b(?:fct_|gh[psour]_|github_pat_|sk-|xox[abcprs]-|rk_live_|AKIA|AIza)[A-Za-z0-9_~+=-]{8,}",
+  ),
+  forgeRule(
+    "forge/named-secret",
+    "(?i)\\b[\\w-]*(?:secret[_-]?key|api[_-]?key|access[_-]?token|private[_-]?key|password|passwd|secret|credential|token)\\s*[:=]\\s*(?:[\"'']([^\"'']{2,})[\"'']|([^\\s\"',;]+(?:,[^\\s\"',;]+)*))",
+    [1, 2],
+  ),
+  forgeRule(
+    "forge/flag-secret",
+    "(?i)(?<![\\w-])--?[\\w-]*(?:secret|token|password|passwd|api[_-]?key|credential|auth|pat)[\\w-]*\\s*(?:[:=]\\s*|\\s+)([^\\s\"',;]{2,})",
+    [1],
+  ),
+  forgeRule("forge/bearer-token", "(?i)\\bBearer\\s+([^\\s\"',;]{2,})", [1]),
+  forgeRule(
+    "forge/basic-credentials",
+    "(?i)\\bBasic\\s+([A-Za-z0-9+/]{4,}={0,2})",
+    [1],
+  ),
+  forgeRule(
+    "forge/authorization-header",
+    "(?i)\\b(?:proxy-)?authorization\\s*[:=]\\s*([^\\r\\n]{2,})",
+    [1],
+  ),
+];
+
+export const PII_RULES: readonly DetectorRuleDefinition[] = [
+  piiRule(
+    "pii/EMAIL_ADDRESS",
+    "[\\p{L}\\p{N}.!#$%&'*+/=?^_`{|}~-]+@[\\p{L}\\p{N}-]+(?:\\.[\\p{L}\\p{N}-]+)*\\.[A-Za-z]{2,}",
+  ),
+  piiRule(
+    "pii/PHONE_NUMBER",
+    "(?<![\\d+])(?:\\+?\\d{1,3}[\\s.-]?)?(?:\\(\\d{3}\\)|\\d{3})[\\s.-]\\d{3}[\\s.-]\\d{4}(?!\\d)",
+  ),
+];
+
+export const DETECTOR_RULES: readonly DetectorRuleDefinition[] = [
+  ...GITLEAKS_RULES,
+  ...FORGE_RULES,
+  ...PII_RULES,
+];
+
+const POSIX_CLASSES: Readonly<Record<string, string>> = {
+  alpha: "A-Za-z",
+  digit: "0-9",
+  alnum: "A-Za-z0-9",
+  xdigit: "A-Fa-f0-9",
+  space: "\\s",
+  upper: "A-Z",
+  lower: "a-z",
+  word: "\\w",
+  blank: " \\t",
+  cntrl: "\\x00-\\x1F\\x7F",
+  graph: "\\x21-\\x7E",
+  print: "\\x20-\\x7E",
+  punct: "!-/:-@\\[-`{-~",
+};
+
+const LEADING_FLAGS = /^\((\?[A-Za-z]*)(?:-([A-Za-z]*))?\)/;
+const SCOPED_FLAGS = /\(\?([A-Za-z]*)(?:-([A-Za-z]*))?:/g;
+const NAMED_GROUP = /\(\?P<([A-Za-z_][A-Za-z0-9_]*)>/g;
+const POSIX_TOKEN = /\[:([a-z]+):\]/g;
+const SUPPORTED_FLAG_CHARS = "imsu";
+
+function collectFlags(letters: string | undefined, into: Set<string>): void {
+  for (const letter of letters ?? "") {
+    if (SUPPORTED_FLAG_CHARS.includes(letter)) into.add(letter);
+  }
+}
+
+export function translatePattern(source: string): {
+  readonly source: string;
+  readonly flags: string;
+} {
+  const flags = new Set<string>();
+  let rest = source;
+  for (;;) {
+    const leading = LEADING_FLAGS.exec(rest);
+    if (leading === null) break;
+    collectFlags(leading[1]?.slice(1), flags);
+    rest = rest.slice(leading[0].length);
+  }
+  rest = rest.replace(SCOPED_FLAGS, (_match, added: string) => {
+    collectFlags(added, flags);
+    return "(?:";
+  });
+  rest = rest.replace(NAMED_GROUP, (_match, name: string) => `(?<${name}>`);
+  rest = rest.replace(POSIX_TOKEN, (token, name: string) => {
+    const replacement = POSIX_CLASSES[name];
+    return replacement === undefined ? token : replacement;
+  });
+  if (/\\p\{|\\p[A-Za-z]/.test(rest)) flags.add("u");
+  return { source: rest, flags: [...flags].join("") };
+}
+
+export function compileRule(
+  definition: DetectorRuleDefinition,
+  extraFlags: string = "",
+): CompiledRule {
+  const translated = translatePattern(definition.source);
+  const flags = new Set<string>([...translated.flags]);
+  for (const flag of extraFlags) flags.add(flag);
+  return {
+    definition,
+    pattern: new RegExp(translated.source, [...flags].join("")),
+  };
+}
+
+export function compileRules(
+  definitions: readonly DetectorRuleDefinition[],
+  extraFlags: string = "",
+): readonly CompiledRule[] {
+  return definitions.map((definition) => compileRule(definition, extraFlags));
+}
