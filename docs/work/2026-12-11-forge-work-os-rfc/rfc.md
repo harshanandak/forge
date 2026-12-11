@@ -102,7 +102,7 @@ Memory notes with `level` (device/project), `scope` (relevance label), tags, lin
 - **Frontmatter:** `id, kind, title, status, classification, level?, scope?, valid_from, valid_to, supersedes[], sources[], owner, revision`. Only `classification`, `valid_from/valid_to`, `supersedes`, `sources`, `owner` are new; the rest exist in memory or decision schemas.
 - **Exposure:** `forge-context://{kind}/{id}` and `forge-context://orient/{issue}` beside `skill://`; one MCP prompt `orient`; `skills sync` writes a short pointer block into AGENTS.md (content never duplicated there).
 - **`issue orient <id>` under 5 ms:** one local SQLite round trip over pre-materialized rows: the issue, its typed links, accepted decisions in scope that are valid now, top FTS memory hits, current claims. No network, no LLM. Output is one Markdown context pack, also readable as a resource.
-- **Skip:** Graphiti, Zep, Mem0, Cognee as dependencies; borrow validity windows and episode provenance only. Keep the planned `memory` port seam so an external engine can plug in later.
+- **Skip:** Zep, Mem0, Cognee as dependencies; borrow validity windows and episode provenance only. Keep the planned `memory` port seam so an external engine can plug in later.
 
 ## 7. Landing: PR mode and Receipt Gate mode
 
