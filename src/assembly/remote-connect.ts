@@ -256,6 +256,7 @@ const TUNNEL_INHERITED_ENV = [
   "USERPROFILE",
   "APPDATA",
   "LOCALAPPDATA",
+  "ProgramData",
   "SSH_AUTH_SOCK",
 ] as const;
 
