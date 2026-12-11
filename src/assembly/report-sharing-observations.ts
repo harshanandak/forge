@@ -13,6 +13,12 @@ import type { StateOwner } from "../core/state/index.ts";
 import { refuse } from "../core/trust/index.ts";
 import { record } from "../surface/dispatch.ts";
 import {
+  readSharingClock,
+  SHARING_CLOCK_KEY,
+  sharingClockValue,
+  type ReadSharingClock,
+} from "./report-sharing-clock.ts";
+import {
   currentSharing,
   SHARING_NAMESPACE,
   sharingDay,
@@ -28,10 +34,26 @@ interface Day {
   rows: Observation[];
 }
 
+export type SharingSuppression =
+  | string
+  | undefined
+  | {
+      readonly DO_NOT_TRACK?: string;
+      readonly FORGE_REPORTS_DEBUG?: string;
+    };
+
+function sharingSuppressed(input: SharingSuppression): boolean {
+  const suppressors = typeof input === "object" ? input : {};
+  const dnt = typeof input === "string" ? input : suppressors.DO_NOT_TRACK;
+  const debug = suppressors.FORGE_REPORTS_DEBUG;
+  return Boolean((dnt && dnt !== "0") || (debug && debug !== "0"));
+}
+
 interface SharingSnapshot extends ReturnType<typeof currentSharing> {
   pending: ReturnType<StateOwner["getPrivate"]>;
   days: Day[];
   day: number;
+  clock: ReadSharingClock | undefined;
   reason: "off" | "do-not-track" | "clock" | "invalid-pending" | "ready";
 }
 
@@ -73,39 +95,45 @@ function validPending(value: unknown, startDay: number): value is Day[] {
 
 export function sharingSnapshot(
   owner: StateOwner | undefined,
-  dnt: string | undefined,
+  dnt: SharingSuppression,
   now: number,
 ): SharingSnapshot {
   const current = currentSharing(owner);
-  const optedOut = Boolean(dnt && dnt !== "0");
-  const pending =
-    current.enabled && !optedOut
-      ? owner?.getPrivate(SHARING_NAMESPACE, "pending")
-      : undefined;
+  const optedOut = sharingSuppressed(dnt);
   const startDay = current.install?.startDay ?? 0;
+  const reading = current.enabled && !optedOut;
+  const pending = reading
+    ? owner?.getPrivate(SHARING_NAMESPACE, "pending")
+    : undefined;
+  const clock =
+    reading && owner
+      ? readSharingClock(owner, SHARING_NAMESPACE, current.revision, startDay)
+      : undefined;
   const stored = pending?.epoch === current.revision ? pending.value : [];
   const days = validPending(stored, startDay) ? stored : undefined;
   const day = sharingDay(now);
   const invalidDay =
-    !Number.isInteger(day) || day < Math.max(days?.at(-1)?.day ?? 0, startDay);
+    !Number.isInteger(day) ||
+    day <
+      Math.max(days?.at(-1)?.day ?? 0, startDay, clock?.value.day ?? startDay);
   const reason = !current.enabled
     ? "off"
     : optedOut
       ? "do-not-track"
-      : invalidDay
+      : clock === undefined || invalidDay
         ? "clock"
         : days === undefined
           ? "invalid-pending"
           : "ready";
-  return { ...current, pending, days: days ?? [], day, reason };
+  return { ...current, pending, days: days ?? [], day, clock, reason };
 }
 
 export function sharingObserver(
   owner: StateOwner,
-  dnt: string | undefined,
+  dnt: SharingSuppression,
   host: ReportHost,
 ): ReportHost["observe"] {
-  if (dnt && dnt !== "0") return;
+  if (sharingSuppressed(dnt)) return;
   try {
     const { enabled, revision } = owner.withoutBusyWait(() =>
       currentSharing(owner),
@@ -120,7 +148,7 @@ export function sharingObserver(
 
 export function observeSharing(
   owner: StateOwner,
-  dnt: string | undefined,
+  dnt: SharingSuppression,
   host: ReportHost,
   fingerprint: string,
   kind: FieldReportRow["kind"],
@@ -128,53 +156,88 @@ export function observeSharing(
 ): void {
   try {
     owner.withoutBusyWait(() => {
-      const { reason, revision, day, days, pending } = sharingSnapshot(
+      const { reason, revision, day, days, pending, clock } = sharingSnapshot(
         owner,
         dnt,
         host.now(),
       );
       if (
         reason !== "ready" ||
-        (expectedRevision !== undefined && revision !== expectedRevision)
+        (expectedRevision !== undefined && revision !== expectedRevision) ||
+        clock === undefined
       )
         return;
       if (redactReport(kind, host.labels) !== kind) return;
       const previous = days.at(-1);
       const closed = days.filter((entry) => eligibleClosedDay(entry.day, day));
-      if (closed.length === MAX_CLOSED_DAYS) closed.shift();
-      const today = previous?.day === day ? previous : { day, rows: [] };
-      const existing = today.rows.find(
-        (row) => row.fingerprint === fingerprint,
-      );
-      if (
-        existing?.count === MAX_COUNT ||
-        (!existing && today.rows.length >= MAX_ROWS)
-      )
-        return;
-      const midnight = sharingTimestamp(day);
-      const row: Observation = {
-        fingerprint,
-        kind,
-        count: (existing?.count ?? 0) + 1,
-        firstSeen: midnight,
-        lastSeen: midnight,
-        forgeVersion: publicContext("forgeVersion", host.context.forgeVersion),
-        os: publicContext("os", host.context.os),
-        harness: publicContext("harness", host.context.harness),
-        op: "unknown",
-        code: "unknown",
-      };
-      const next = [
-        ...closed,
-        {
-          ...today,
-          rows: [...today.rows.filter((item) => item !== existing), row],
-        },
-      ];
-      if (Buffer.byteLength(JSON.stringify(next)) > MAX_PENDING_BYTES) return;
-      owner.putMany(SHARING_NAMESPACE, [], REPORT_ACTOR, {
-        readSet: [{ key: "policy", expectRevision: revision }],
-        private: [{ key: "pending", epoch: revision, value: next }],
+      const hasToday = previous?.day === day;
+      const dayCapacityFull = !hasToday && closed.length === MAX_CLOSED_DAYS;
+      let next: Day[] | undefined;
+      if (!dayCapacityFull) {
+        const today: Day = hasToday && previous ? previous : { day, rows: [] };
+        const existing = today.rows.find(
+          (row) => row.fingerprint === fingerprint,
+        );
+        if (
+          existing?.count === MAX_COUNT ||
+          (!existing && today.rows.length >= MAX_ROWS)
+        )
+          return;
+        const midnight = sharingTimestamp(day);
+        const row: Observation = {
+          fingerprint,
+          kind,
+          count: (existing?.count ?? 0) + 1,
+          firstSeen: midnight,
+          lastSeen: midnight,
+          forgeVersion: publicContext(
+            "forgeVersion",
+            host.context.forgeVersion,
+          ),
+          os: publicContext("os", host.context.os),
+          harness: publicContext("harness", host.context.harness),
+          op: "unknown",
+          code: "unknown",
+        };
+        const candidate: Day[] = [
+          ...closed,
+          {
+            ...today,
+            rows: [...today.rows.filter((item) => item !== existing), row],
+          },
+        ];
+        if (Buffer.byteLength(JSON.stringify(candidate)) > MAX_PENDING_BYTES)
+          return;
+        next = candidate;
+      }
+      const advanceClock =
+        day > clock.value.day && (next !== undefined || dayCapacityFull);
+      if (next === undefined && !advanceClock) return;
+      const entries = advanceClock
+        ? [
+            {
+              key: SHARING_CLOCK_KEY,
+              expectRevision: clock.record.revision,
+              value: sharingClockValue(revision, day),
+            },
+          ]
+        : [];
+      owner.putMany(SHARING_NAMESPACE, entries, REPORT_ACTOR, {
+        readSet: [
+          { key: "policy", expectRevision: revision },
+          ...(advanceClock
+            ? []
+            : [
+                {
+                  key: SHARING_CLOCK_KEY,
+                  expectRevision: clock.record.revision,
+                },
+              ]),
+        ],
+        private:
+          next === undefined
+            ? []
+            : [{ key: "pending", epoch: revision, value: next }],
         appendEntries: () => {
           const latest = owner.getPrivate(SHARING_NAMESPACE, "pending");
           if (JSON.stringify(latest) !== JSON.stringify(pending))
