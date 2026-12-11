@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/harshanandak/forge/main/schemas/receipt-statement.json",
   "title": "ReceiptStatementEnvelope",
-  "description": "In-toto Statement v1 envelope for a Forge receipt. The predicate contents are constrained by the receipt block schema.",
+  "description": "In-toto Statement v1 envelope for a Forge receipt.",
   "type": "object",
   "required": ["_type", "subject", "predicateType", "predicate"],
   "properties": {
@@ -22,7 +22,7 @@
       "const": "https://forge.dev/receipt/v1"
     },
     "predicate": {
-      "description": "Forge receipt predicate contents, constrained by the receipt block schema.",
+      "description": "Forge receipt predicate contents.",
       "type": "object"
     }
   },

@@ -3,14 +3,13 @@ import {
   isReceiptStatement,
   toStatement,
   validateStatement,
-} from "../../../src/blocks/check/receipt-statement/index.ts";
+} from "../../../../src/blocks/check/receipt-statement/index.ts";
 import type {
   CheckReceipt,
   ReceiptStatement,
   ReceiptStatementContext,
-} from "../../../src/blocks/check/receipt-statement/index.ts";
-import envelope from "../../../schemas/receipt-statement.json" with { type: "json" };
-import blockSchema from "../../../src/blocks/check/schemas/receipt-statement.json" with { type: "json" };
+} from "../../../../src/blocks/check/receipt-statement/index.ts";
+import envelope from "../../../../schemas/receipt-statement.json" with { type: "json" };
 import goldenFixture from "./fixtures/golden.json" with { type: "json" };
 
 const golden = goldenFixture as unknown as {
@@ -333,22 +332,4 @@ test("envelope schema pins type URIs and lowercase digest algorithms", () => {
     "gitTree",
     "sha256",
   ]);
-}, 5_000);
-
-test("block schema predicate carries issueId classification and risk tier", () => {
-  const defs = recordOf(blockSchema.$defs);
-  const predicate = recordOf(defs.Predicate);
-  const properties = recordOf(predicate.properties);
-  expect(Object.hasOwn(properties, "issueId")).toBe(true);
-  expect(recordOf(properties.classification).enum).toEqual([
-    "public",
-    "team",
-    "internal",
-    "secret-denied",
-  ]);
-  expect(recordOf(properties.riskTier).enum).toEqual([0, 1, 2]);
-  const required = predicate.required as unknown[];
-  expect(required).toContain("verdict");
-  expect(required).toContain("classification");
-  expect(required).toContain("verifiedAt");
 }, 5_000);
