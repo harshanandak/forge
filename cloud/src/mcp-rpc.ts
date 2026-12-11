@@ -11,6 +11,11 @@ type Id = string | number | null;
 
 export type McpRun = (op: string, input: unknown) => Promise<Response>;
 
+export interface McpToolPolicy {
+  allows(name: string): boolean;
+  called(name: string, allowed: boolean): void | Promise<void>;
+}
+
 const reply = (id: Id, body: Record<string, unknown>, status = 200): Response =>
   Response.json({ jsonrpc: "2.0", id, ...body }, { status });
 
@@ -56,9 +61,14 @@ async function callTool(
   id: Id,
   params: unknown,
   run: McpRun,
+  policy?: McpToolPolicy,
 ): Promise<Response> {
   if (!isObject(params) || typeof params.name !== "string")
     return failure(id, -32602, "Invalid params");
+  const allowed = policy?.allows(params.name) ?? true;
+  await policy?.called(params.name, allowed);
+  if (!allowed)
+    return failure(id, -32000, "Tool is forbidden for this identity", 403);
   const tool = TOOLS.find((entry) => entry.name === params.name);
   const input = params.arguments ?? {};
   if (tool === undefined || !isObject(input))
@@ -108,7 +118,11 @@ async function callTool(
   });
 }
 
-export async function mcpRpc(request: Request, run: McpRun): Promise<Response> {
+export async function mcpRpc(
+  request: Request,
+  run: McpRun,
+  policy?: McpToolPolicy,
+): Promise<Response> {
   const text = await readBounded(request);
   if (text === undefined)
     return failure(null, -32600, "Request too large", 413);
@@ -148,14 +162,16 @@ export async function mcpRpc(request: Request, run: McpRun): Promise<Response> {
   if (method === "tools/list")
     return reply(answerId, {
       result: {
-        tools: TOOLS.map((tool) => ({
-          name: tool.name,
-          description: tool.description,
-          inputSchema: tool.inputSchema,
-          annotations: { readOnlyHint: tool.readOnly },
-        })),
+        tools: TOOLS.filter((tool) => policy?.allows(tool.name) ?? true).map(
+          (tool) => ({
+            name: tool.name,
+            description: tool.description,
+            inputSchema: tool.inputSchema,
+            annotations: { readOnlyHint: tool.readOnly },
+          }),
+        ),
       },
     });
-  if (method === "tools/call") return callTool(answerId, params, run);
+  if (method === "tools/call") return callTool(answerId, params, run, policy);
   return failure(answerId, -32601, "Method not found");
 }

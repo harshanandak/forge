@@ -116,6 +116,37 @@ test("signed proof yields exact identity and millisecond times", async () => {
   expect(f.urls).toEqual([config.jwksUrl]);
 }, 5_000);
 
+test("verified agent claims surface without raw marker ambiguity", async () => {
+  const f = await fixture();
+  const direct = await f.verify(
+    await token({ agt: { id: "agt_one", tsk: "task_one" } }),
+  );
+  if (!direct.ok) throw new Error("Expected verified agent identity");
+  expect(direct.identity.agent).toEqual({
+    id: "agt_one",
+    taskId: "task_one",
+  });
+  expect(Object.keys(direct.identity).sort()).toEqual([
+    "agent",
+    "audience",
+    "authenticatedAt",
+    "expiresAt",
+    "issuer",
+    "subject",
+  ]);
+  const actor = await f.verify(
+    await token({ act: { sub: "agt_actor", task_id: "task_actor" } }),
+  );
+  if (!actor.ok) throw new Error("Expected verified actor identity");
+  expect(actor.identity.agent).toEqual({
+    id: "agt_actor",
+    taskId: "task_actor",
+  });
+  expect(await f.verify(await token({ agt: { tsk: "task_one" } }))).toEqual(
+    refused(),
+  );
+}, 5_000);
+
 test("Clerk GitHub and Google social profiles verify without entering identity", async () => {
   const f = await fixture();
   for (const patch of [

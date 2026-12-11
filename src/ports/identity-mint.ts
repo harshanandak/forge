@@ -1,3 +1,4 @@
+import { validAgentIdentity } from "./agent-identity.ts";
 import type { IdentityClaims, VerifiedIdentity } from "./identity.ts";
 
 const minted = new WeakSet<object>();
@@ -6,7 +7,8 @@ const minted = new WeakSet<object>();
 export function mintIdentity(claims: IdentityClaims): VerifiedIdentity {
   if (typeof claims !== "object" || claims === null)
     throw new TypeError("Invalid identity claims");
-  const { issuer, subject, audience, expiresAt, authenticatedAt } = claims;
+  const { issuer, subject, audience, expiresAt, authenticatedAt, agent } =
+    claims;
   if (
     typeof issuer !== "string" ||
     issuer.length === 0 ||
@@ -16,7 +18,8 @@ export function mintIdentity(claims: IdentityClaims): VerifiedIdentity {
     typeof expiresAt !== "number" ||
     !Number.isFinite(expiresAt) ||
     typeof authenticatedAt !== "number" ||
-    !Number.isFinite(authenticatedAt)
+    !Number.isFinite(authenticatedAt) ||
+    (agent !== undefined && !validAgentIdentity(agent))
   )
     throw new TypeError("Invalid identity claims");
   const identity = Object.freeze({
@@ -25,6 +28,14 @@ export function mintIdentity(claims: IdentityClaims): VerifiedIdentity {
     audience,
     expiresAt,
     authenticatedAt,
+    ...(agent === undefined
+      ? {}
+      : {
+          agent: Object.freeze({
+            id: agent.id,
+            ...(Object.hasOwn(agent, "taskId") ? { taskId: agent.taskId } : {}),
+          }),
+        }),
   }) as VerifiedIdentity;
   minted.add(identity);
   return identity;

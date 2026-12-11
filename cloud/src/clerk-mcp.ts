@@ -1,3 +1,5 @@
+import type { AgentIdentity } from "../../src/ports/agent-identity.ts";
+import { writeAgentAudit } from "./agent-audit.ts";
 import { directoryClient } from "./auth/directory.ts";
 import {
   FEEDBACK_TOOL,
@@ -5,7 +7,7 @@ import {
   submitFeedback,
 } from "./mcp-feedback.ts";
 import { mcpCommandBody } from "./mcp-read.ts";
-import { mcpRpc, type McpRun } from "./mcp-rpc.ts";
+import { mcpRpc, type McpRun, type McpToolPolicy } from "./mcp-rpc.ts";
 import { PROJECT_NAME } from "./project-name.ts";
 import { approverOf } from "./tokens.ts";
 import { admittedProjects, isAdmitted } from "./v3-selector.ts";
@@ -13,7 +15,11 @@ import { admittedProjects, isAdmitted } from "./v3-selector.ts";
 export type ClerkMcpEnv = Readonly<Record<string, unknown>>;
 
 export type ClerkMcpVerification =
-  | { readonly kind: "verified"; readonly subject: string }
+  | {
+      readonly kind: "verified";
+      readonly subject: string;
+      readonly agent?: AgentIdentity;
+    }
   | { readonly kind: "invalid_token" }
   | { readonly kind: "unavailable" };
 
@@ -93,6 +99,15 @@ const json = (
 const notFound = (): Response => json({ error: "not_found" }, 404);
 const serverError = (): Response => json({ error: "server_error" }, 500);
 const OWNER_TTL_MS = 60_000;
+export const AGENT_MCP_TOOLS: ReadonlySet<string> = new Set([
+  "issue_list",
+  "issue_show",
+  "issue_create",
+  "issue_comment",
+  "issue_claim",
+  "issue_release",
+  "submit_feedback",
+]);
 
 interface Projects {
   idFromName(name: string): unknown;
@@ -261,5 +276,14 @@ export async function clerkMcpRoute(
       }),
     );
   };
-  return mcpRpc(request, run);
+  const agent = result.agent;
+  const policy: McpToolPolicy | undefined =
+    agent === undefined
+      ? undefined
+      : {
+          allows: (name) => AGENT_MCP_TOOLS.has(name),
+          called: (name, allowed) =>
+            writeAgentAudit("mcp", name, allowed ? "allowed" : "denied", agent),
+        };
+  return mcpRpc(request, run, policy);
 }

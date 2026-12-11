@@ -259,10 +259,11 @@ async function fixture(
 async function ownerFixture(claims = {}) {
   const f = await fixture({ sub: "user_owner", ...claims });
   const flow = await f.start();
-  const token = await field(
-    await flow.exchange(codeOf(await flow.finish())),
-    "access_token",
-  );
+  const exchange = await flow.exchange(codeOf(await flow.finish()));
+  expect(exchange.status).toBe(200);
+  const issued = (await exchange.json()) as Record<string, string>;
+  const token = issued.access_token!;
+  const refreshToken = issued.refresh_token!;
   const db = new Database(":memory:"),
     values = new Map<string, unknown>();
   const project = new Project({
@@ -340,6 +341,8 @@ async function ownerFixture(claims = {}) {
     ...f,
     env,
     token,
+    refreshToken,
+    client: flow.client,
     request,
     names,
     post,
@@ -495,6 +498,60 @@ test("forged owner headers grant nothing and OAuth cannot reach any admin route"
       value: { initialized: false },
     });
   } finally {
+    f.close();
+  }
+}, 30_000);
+
+test("a verified agent OAuth identity is denied on an admin route with hash-only audit", async () => {
+  const agent = "agt_wired_agent";
+  const task = "task_wired_agent";
+  const f = await ownerFixture({ agt: { id: agent, tsk: task } });
+  const lines: string[] = [];
+  const audit = spyOn(console, "log").mockImplementation((value: unknown) => {
+    lines.push(String(value));
+  });
+  try {
+    const refreshed = await f.send("/oauth/token", {
+      grant_type: "refresh_token",
+      client_id: f.client,
+      refresh_token: f.refreshToken,
+    });
+    expect(refreshed.status).toBe(200);
+    const renewed = await field(refreshed, "access_token");
+    for (const credential of [f.token, renewed]) {
+      const response = await f.configured.fetch(
+        f.request("status", credential),
+        f.env,
+      );
+      expect(response.status).toBe(403);
+      expect(await response.json()).toMatchObject({
+        ok: false,
+        error: { code: "AUTH_FORBIDDEN" },
+      });
+    }
+    expect(f.names).toEqual([]);
+    const rows = lines.flatMap((line) => {
+      try {
+        const row = JSON.parse(line) as Record<string, unknown>;
+        return row.audit === "agent-session" ? [row] : [];
+      } catch {
+        return [];
+      }
+    });
+    expect(rows).toHaveLength(2);
+    for (const row of rows) {
+      expect(row).toMatchObject({
+        source: "admin",
+        action: "status",
+        decision: "denied",
+        agentHash: await sha256(agent),
+        taskHash: await sha256(task),
+      });
+      expect(JSON.stringify(row)).not.toContain(agent);
+      expect(JSON.stringify(row)).not.toContain(task);
+    }
+  } finally {
+    audit.mockRestore();
     f.close();
   }
 }, 30_000);

@@ -547,6 +547,58 @@ test.each([
   30_000,
 );
 
+test("a verified Clerk agent session cannot mint a device token", async () => {
+  const now = start / 1000;
+  const { proof, jwk } = await jwtFixture(
+    vars.CLERK_ISSUER!,
+    vars.CLERK_CLIENT_ID!,
+    {
+      claims: {
+        auth_time: now - 1,
+        exp: now + 600,
+        sub: vars.FORGE_OWNER_SUBJECT,
+        agt: { id: "agt_device_test", tsk: "task_device_test" },
+      },
+    },
+  );
+  const upstream = (input: Request | URL | string) => {
+    const url = input instanceof Request ? input.url : input.toString();
+    if (url.endsWith("/jwks.json"))
+      return Promise.resolve(Response.json({ keys: [jwk] }));
+    expect(url).toBe(vars.CLERK_ISSUER + "/oauth/token");
+    return Promise.resolve(Response.json({ id_token: proof }));
+  };
+  const network = spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(upstream, { preconnect: fetch.preconnect }),
+  );
+  const redemption = {
+    idFromName: (hash: string) => hash,
+    get: () => ({
+      fetch: () => Promise.resolve(new Response(null, { status: 200 })),
+    }),
+  };
+  const f = fixture(
+    vars,
+    { CODE_REDEMPTION: redemption },
+    undefined,
+    DeployedProject,
+  );
+  try {
+    expect((await f.provision()).status).toBe(200);
+    const flow = await f.through("approve", "unused");
+    expect(flow.decision.status).toBe(302);
+    const done = await flow.done();
+    expect([done.status, outcome(done)]).toEqual([403, "agent_session"]);
+    expect(done.text).toContain("30-day device token");
+    expect(done.text).not.toContain("agt_device_test");
+    expect(await f.pending(flow.login)).toEqual([400, "authorization_pending"]);
+    expect(f.tokens()).toBe(1);
+  } finally {
+    network.mockRestore();
+    f.close();
+  }
+}, 30_000);
+
 test.each([
   ["verify", "AUTH_EXPIRED"],
   ["claimOnce", "INPUT_CONFLICT"],

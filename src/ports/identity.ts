@@ -1,3 +1,5 @@
+import type { AgentIdentity } from "./agent-identity.ts";
+
 /** The exact (issuer, subject) pair identifies a principal; neither field is normalized. */
 export interface IdentityClaims {
   readonly issuer: string;
@@ -7,6 +9,7 @@ export interface IdentityClaims {
   readonly expiresAt: number;
   /** Authentication time in milliseconds since the Unix epoch. */
   readonly authenticatedAt: number;
+  readonly agent?: AgentIdentity;
 }
 
 declare const verified: unique symbol;

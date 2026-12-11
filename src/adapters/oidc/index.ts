@@ -1,5 +1,6 @@
 import { subtle } from "node:crypto";
 import { parseJsonWithUniqueNames } from "../../contract/json-unique-names.ts";
+import { agentClaimOf } from "../../ports/agent-identity.ts";
 import type { ClockPort } from "../../ports/clock.ts";
 import { mintIdentity } from "../../ports/identity-mint.ts";
 import { IdentityVerifier, type IdentityResult } from "../../ports/identity.ts";
@@ -242,6 +243,8 @@ export function createOidcVerifier(
         // No clock skew: equality at expiry is expired; equality at nbf is valid.
         if (decisionTime >= payload.exp * 1_000)
           return { ok: false, reason: "expired" };
+        const marker = agentClaimOf(payload);
+        if (marker.kind === "invalid") return invalid;
         return {
           ok: true,
           identity: mintIdentity({
@@ -250,6 +253,7 @@ export function createOidcVerifier(
             audience: config.audience,
             expiresAt: payload.exp * 1_000,
             authenticatedAt: payload.auth_time * 1_000,
+            ...(marker.kind === "agent" ? { agent: marker.agent } : {}),
           }),
         };
       } catch {

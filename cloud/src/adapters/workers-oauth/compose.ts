@@ -10,6 +10,7 @@ import {
   createWorker,
   isAdminRoute,
   routeOf,
+  stripAgentHeaders,
   type ProjectForward,
 } from "../../worker.ts";
 import { Project as BaseProject, STATUS } from "../../project.ts";
@@ -264,6 +265,7 @@ export function createConfiguredWorker(
       env: Parameters<typeof worker.fetch>[1] &
         Readonly<Record<string, unknown>>,
     ) {
+      request = stripAgentHeaders(request);
       const url = new URL(request.url);
       const mcp = await clerkMcpRoute(
         request,
@@ -294,6 +296,14 @@ export function createConfiguredWorker(
       if (web) return web;
       const path = url.pathname;
       const token = bearer(request);
+      const projectRoute = routeOf(path);
+      const opaqueAdmin =
+        !isOAuthRoute(request) &&
+        path.startsWith("/p/") &&
+        !isLoginRoute(request) &&
+        token !== undefined &&
+        !wellFormed(token) &&
+        isAdminRoute(projectRoute);
       if (
         hasUnsupportedCallbackState(url) ||
         isDeviceRoute(request) ||
@@ -307,8 +317,7 @@ export function createConfiguredWorker(
             isLoginRoute(request) ||
             !token ||
             wellFormed(token) ||
-            routeOf(path).includes("/") ||
-            isAdminRoute(path.split("/").at(-1) ?? "")))
+            (projectRoute.includes("/") && !opaqueAdmin)))
       )
         return worker.fetch(request, env);
       let config;
@@ -320,9 +329,12 @@ export function createConfiguredWorker(
           !["get", "put", "delete", "list"].every(
             (key) => typeof (kv as Record<string, unknown>)[key] === "function",
           )
-        )
+        ) {
+          if (opaqueAdmin) return worker.fetch(request, env);
           return configUnavailable("OAUTH_KV");
+        }
       } catch (error) {
+        if (opaqueAdmin) return worker.fetch(request, env);
         return configUnavailable(
           error instanceof OAuthConfigError
             ? error.variable
@@ -336,11 +348,13 @@ export function createConfiguredWorker(
             typeof (env.CODE_REDEMPTION as Record<string, unknown>)[key] ===
             "function",
         )
-      )
+      ) {
+        if (opaqueAdmin) return worker.fetch(request, env);
         return configUnavailable(
           "CODE_REDEMPTION",
           "Atomic redemption unavailable",
         );
+      }
       try {
         if (
           !env.GRANT_STATE ||
@@ -349,8 +363,10 @@ export function createConfiguredWorker(
               typeof (env.GRANT_STATE as Record<string, unknown>)[key] ===
               "function",
           )
-        )
+        ) {
+          if (opaqueAdmin) return worker.fetch(request, env);
           return configUnavailable("GRANT_STATE");
+        }
         const auth = composeOAuth(
           productionOptions(config, env, dependencies),
           config.resource,
@@ -480,6 +496,7 @@ export function createDefaultWorker(
       request: Request,
       env: Parameters<typeof pilotWorker.fetch>[1],
     ): Promise<Response> {
+      request = stripAgentHeaders(request);
       const web = await webPages(request, env);
       if (web) return web;
       return pilotWorker.fetch(request, env);
