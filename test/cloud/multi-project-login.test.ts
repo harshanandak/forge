@@ -155,7 +155,7 @@ function fixture() {
         headers,
         ...(payload === undefined ? {} : { body: payload }),
       }),
-      bindings as never,
+      bindings,
     );
     const text = await response.text();
     return {
@@ -454,23 +454,24 @@ test("the owner forward only reaches admitted projects and an unlisted device pa
   const f = fixture();
   const calls: string[] = [];
   const auth = {
-    authorize: async () => ({
-      principal: {
-        kind: "person",
-        identity: {
-          issuer: ISSUER,
-          subject: OWNER,
-          audience: "client",
-          expiresAt: start + 3_600_000,
-          authenticatedAt: start - 1_000,
+    authorize: () =>
+      Promise.resolve({
+        principal: {
+          kind: "person",
+          identity: {
+            issuer: ISSUER,
+            subject: OWNER,
+            audience: "client",
+            expiresAt: start + 3_600_000,
+            authenticatedAt: start - 1_000,
+          },
         },
-      },
-      decision: { allowed: true },
-    }),
+        decision: { allowed: true },
+      }),
   };
-  const forward = async (_request: Request, project: string) => {
+  const forward = (_request: Request, project: string) => {
     calls.push(project);
-    return Response.json({ ok: true, value: { project } });
+    return Promise.resolve(Response.json({ ok: true, value: { project } }));
   };
   const worker = createWorker(auth as never, forward, false);
   const env = {

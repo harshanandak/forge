@@ -2555,7 +2555,13 @@ export class Project {
       // The private binding receives this only after the Worker strips outside headers and authorizes.
       const owner = request.headers.get("X-Forge-Owner");
       const presented = bearer(request);
-      if (owner !== null && !isAdmitted(this.#env, url.pathname.split("/")[2]))
+      if (
+        owner !== null &&
+        (admittedProjects(this.#env).length > 0 ||
+          (typeof this.#env.FORGE_V3_PROJECTS === "string" &&
+            this.#env.FORGE_V3_PROJECTS !== "")) &&
+        !isAdmitted(this.#env, url.pathname.split("/")[2])
+      )
         throw fail(
           "AUTH_FORBIDDEN",
           "Commands are for a device token on the admitted project",
