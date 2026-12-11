@@ -12,7 +12,11 @@ import {
 import { mcpObjectInput } from "../../contract/mcp.ts";
 import { SkillCatalogLimit } from "../../contract/skill-resource.ts";
 import type { McpTransportPort } from "../../ports/mcp-transport.ts";
-import type { SkillResourceProvider } from "../../ports/skill-resources.ts";
+import type { ContextResourceProvider } from "../../ports/context-resources.ts";
+import type {
+  SkillResourceFile,
+  SkillResourceProvider,
+} from "../../ports/skill-resources.ts";
 import type { FailureEnvelope } from "../../generated/types.ts";
 
 const MCP_TOOL_CONCURRENCY_LIMIT = 8;
@@ -36,6 +40,7 @@ const SKILL_CAPABILITIES = {
   resources: {},
   extensions: { "io.modelcontextprotocol/skills": {} },
 };
+const CONTEXT_ORIENT_TEMPLATE = "forge-context://orient/{issue}";
 
 function resourceMimeType(path: string): string {
   return /\.md$/i.test(path) ? "text/markdown" : "application/octet-stream";
@@ -62,30 +67,72 @@ async function loadSkillCatalog<T>(load: () => Promise<T>): Promise<T> {
   }
 }
 
+async function loadContext<T>(load: () => Promise<T>): Promise<T> {
+  try {
+    return await load();
+  } catch {
+    throw new ProtocolError(-32603, "Context resource catalog unavailable.");
+  }
+}
+
 function registerResources(
   server: Server,
-  skills: SkillResourceProvider,
+  skills: SkillResourceProvider | undefined,
+  contextDocs: ContextResourceProvider | undefined,
 ): void {
-  const catalog = () => loadSkillCatalog(() => skills.catalog());
+  const catalog = async (): Promise<ReadonlyMap<string, SkillResourceFile>> =>
+    skills === undefined
+      ? new Map<string, SkillResourceFile>()
+      : loadSkillCatalog(() => skills.catalog());
   server.setRequestHandler(
     "resources/list",
     { params: specTypeSchemas.PaginatedRequestParams },
     async ({ cursor }) => {
       if (cursor !== undefined && cursor !== "")
         throw new ProtocolError(-32602, "Unknown cursor.");
-      const resources = [...(await catalog())].map(([uri, file]) => ({
+      const skillResources = [...(await catalog())].map(([uri, file]) => ({
         uri,
         name: file.path.split("/").at(-1)!,
         mimeType: resourceMimeType(file.path),
         size: file.bytes.byteLength,
       }));
-      return { ...PRIVATE_RESOURCE, resources };
+      const contextResources =
+        contextDocs === undefined
+          ? []
+          : (await loadContext(() => contextDocs.list())).map((entry) => ({
+              uri: entry.uri,
+              name: entry.name,
+              mimeType: entry.mimeType,
+            }));
+      return {
+        ...PRIVATE_RESOURCE,
+        resources: [...skillResources, ...contextResources],
+      };
     },
   );
+  server.setRequestHandler("resources/templates/list", async () => ({
+    ...PRIVATE_RESOURCE,
+    resourceTemplates:
+      contextDocs === undefined
+        ? []
+        : [
+            {
+              uriTemplate: CONTEXT_ORIENT_TEMPLATE,
+              name: "orient",
+              mimeType: "text/markdown",
+            },
+          ],
+  }));
   server.setRequestHandler(
     "resources/read",
     { params: specTypeSchemas.ReadResourceRequestParams },
     async ({ uri }) => {
+      if (uri.startsWith("forge-context://") && contextDocs !== undefined) {
+        const text = await loadContext(() => contextDocs.read(uri));
+        if (text === undefined) throw new ResourceNotFoundError(uri);
+        const contents = [{ uri, mimeType: "text/markdown", text }];
+        return { ...PRIVATE_RESOURCE, contents };
+      }
       const file = uri.startsWith("skill://")
         ? (await catalog()).get(uri)
         : undefined;
@@ -164,13 +211,22 @@ export function createMcpTransport(): McpTransportPort {
               {
                 capabilities: {
                   tools: {},
-                  ...(options.skills === undefined ? {} : SKILL_CAPABILITIES),
+                  ...(options.skills !== undefined
+                    ? SKILL_CAPABILITIES
+                    : options.contextDocs === undefined
+                      ? {}
+                      : { resources: {} }),
                 },
               },
             );
-            if (options.skills !== undefined) {
-              registerResources(server, options.skills);
-              registerSkills(server, options.skills);
+            if (
+              options.skills !== undefined ||
+              options.contextDocs !== undefined
+            ) {
+              registerResources(server, options.skills, options.contextDocs);
+              if (options.skills !== undefined) {
+                registerSkills(server, options.skills);
+              }
             }
             server.setRequestHandler(
               "tools/list",

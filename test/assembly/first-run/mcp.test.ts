@@ -114,6 +114,8 @@ interface Reply {
     contents?: { text?: string; blob?: string }[];
     skills?: WireSkill[];
     skill?: WireSkill;
+    resources?: { uri: string }[];
+    resourceTemplates?: { uriTemplate: string }[];
     tools?: { name: string }[];
     structuredContent?: unknown;
   };
@@ -302,6 +304,65 @@ test("MCP lists resources even when the project has no skill catalog", async () 
         expect(await rpc("skills/list")).toMatchObject({
           result: { ...noCache, skills: [] },
         });
+      },
+      modern,
+    );
+  });
+}, 30_000);
+
+test("MCP serves Context Docs resources and the orient template", async () => {
+  await withProject({ blocks: {} }, async (assembly) => {
+    const folder = join(assembly.root, "docs", "context");
+    mkdirSync(folder, { recursive: true });
+    const guide =
+      "---\nid: guide-a\nkind: doc\ntitle: Guide A\nstatus: active\nlinks: [forge-1]\nupdated: 2026-12-11\n---\nGuide body.\n";
+    writeFileSync(join(folder, "guide.md"), guide);
+    writeFileSync(
+      join(folder, "closed.md"),
+      "---\nid: closed-a\nkind: decision\ntitle: Closed A\nstatus: active\nclassification: secret-denied\nlinks: [forge-1]\nupdated: 2026-12-11\n---\nClosed body.\n",
+    );
+    await withConnection(
+      assembly,
+      async (rpc) => {
+        const listing = await rpc("resources/list");
+        expect(listing.result?.resources?.map((entry) => entry.uri)).toEqual([
+          "forge-context://doc/guide-a",
+        ]);
+        const templates = await rpc("resources/templates/list");
+        expect(
+          templates.result?.resourceTemplates?.map(
+            (entry) => entry.uriTemplate,
+          ),
+        ).toEqual(["forge-context://orient/{issue}"]);
+        const read = await rpc("resources/read", {
+          uri: "forge-context://doc/guide-a",
+        });
+        expect(read.result?.contents?.[0]).toMatchObject({
+          uri: "forge-context://doc/guide-a",
+          mimeType: "text/markdown",
+          text: guide,
+        });
+        const orient = await rpc("resources/read", {
+          uri: "forge-context://orient/forge-1",
+        });
+        expect(orient.result?.contents?.[0]?.text).toContain(
+          "[Guide A](forge-context://doc/guide-a)",
+        );
+        expect(orient.result?.contents?.[0]?.text).not.toContain("closed-a");
+        const empty = await rpc("resources/read", {
+          uri: "forge-context://orient/forge-404",
+        });
+        expect(empty.result?.contents?.[0]?.text).toContain(
+          "No linked context docs",
+        );
+        for (const uri of [
+          "forge-context://decision/closed-a",
+          "forge-context://doc/missing-a",
+        ]) {
+          expect(await rpc("resources/read", { uri }), uri).toMatchObject({
+            error: { code: -32602, data: { uri } },
+          });
+        }
       },
       modern,
     );
