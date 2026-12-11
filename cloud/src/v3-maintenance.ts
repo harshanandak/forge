@@ -10,6 +10,7 @@ import {
 } from "./v3-approvals.ts";
 import type { Seal } from "./v3-seal.ts";
 import {
+  ADMISSION_BASE_RESERVE,
   BUCKET_FILL_BYTES,
   bucketCountOf,
   COMMITS,
@@ -65,6 +66,7 @@ interface Snapshot {
   readonly tailRows: number;
   readonly tailBytes: number;
   readonly newestCommitTime: number | null;
+  readonly growthPending: boolean;
   readonly usage: Record<string, readonly [number, number]>;
 }
 
@@ -75,6 +77,8 @@ interface DutyContext {
   readonly now: number;
   readonly snapshot: Snapshot | undefined;
   readonly state: MaintenanceState;
+  readonly bucketFillBytes: number;
+  readonly checkpointBucketsMax: number;
 }
 
 interface RunContext extends DutyContext {
@@ -127,6 +131,7 @@ export interface MaintainV3Input {
   readonly now: number;
   readonly transcriptPages?: number | undefined;
   readonly bucketFillBytes?: number | undefined;
+  readonly checkpointBucketsMax?: number | undefined;
 }
 
 const readState = async (
@@ -174,6 +179,7 @@ const snapshotOf = (
   readCommitTime = true,
   transcriptPages = TRANSCRIPT_PAGES,
   bucketFillBytes = BUCKET_FILL_BYTES,
+  checkpointBucketsMax = MINIMUM_SNAPSHOT_BUCKETS,
 ): Snapshot | undefined => {
   try {
     const { root } = readSealedRoot(db, seal);
@@ -192,11 +198,29 @@ const snapshotOf = (
             `SELECT body FROM ${COMMITS} WHERE sequence>? ORDER BY sequence DESC LIMIT 1`,
             [root.coveredHead],
           );
+    const buckets = bucketCountOf(root);
+    const growthCap = Math.max(MINIMUM_SNAPSHOT_BUCKETS, checkpointBucketsMax);
+    const snapshotBytes = root.bytes.snapshot ?? 0;
+    const directoryBytes = root.bytes.directory ?? 0;
+    const growthPending =
+      root.activationDigest === undefined &&
+      buckets < growthCap &&
+      (root.pages.some(
+        (page) =>
+          (page.kind === "snapshot" || page.kind === "directory") &&
+          (page.bytes > PAGE_BYTES ||
+            (page.bytes > bucketFillBytes && page.count > 1)),
+      ) ||
+        snapshotBytes + ADMISSION_BASE_RESERVE.snapshot >
+          buckets * bucketFillBytes ||
+        directoryBytes + ADMISSION_BASE_RESERVE.directory >
+          directoryAdmissionBytes(buckets));
     return {
       activation: root.activationDigest !== undefined,
       tailRows,
       tailBytes,
       newestCommitTime: commitTime(newest?.body),
+      growthPending,
       usage: {
         transcript: [
           Math.ceil((root.bytes.transcript ?? 0) / PAGE_BYTES),
@@ -237,6 +261,7 @@ const checkpointIsDue = (
   if (snapshot === undefined || snapshot.activation) return false;
   const idleAt = idleCheckpointAt(snapshot);
   return (
+    snapshot.growthPending ||
     snapshot.tailRows >= CHECKPOINT_TAIL_ROWS ||
     snapshot.tailBytes >= CHECKPOINT_TAIL_BYTES ||
     (idleAt !== null && idleAt <= now)
@@ -251,7 +276,19 @@ const checkpointDuty: Duty = {
     const idleAt = idleCheckpointAt(snapshot);
     return idleAt !== null && !checkpointIsDue(snapshot, now) ? idleAt : null;
   },
-  run: async ({ checkpoint }) => (await checkpoint()).more === true,
+  run: async (context) => {
+    const result = await context.checkpoint();
+    if (result.more === true) return true;
+    const after = snapshotOf(
+      context.db,
+      context.seal,
+      false,
+      TRANSCRIPT_PAGES,
+      context.bucketFillBytes,
+      context.checkpointBucketsMax,
+    );
+    return after?.growthPending === true;
+  },
 };
 
 const retentionPlanOf = (db: SqlDatabase, seal: Seal, now: number) => {
@@ -343,6 +380,7 @@ export async function maintainV3(input: MaintainV3Input): Promise<{
     true,
     input.transcriptPages,
     input.bucketFillBytes,
+    input.checkpointBucketsMax,
   );
   const duties: Record<string, DutyReport> = {};
   let next: number | null = null;
@@ -355,7 +393,17 @@ export async function maintainV3(input: MaintainV3Input): Promise<{
     duty.reportPurged === true ? { purged: NO_PURGE, ...entry } : entry;
   for (const duty of DUTIES) {
     const entry = state[duty.name];
-    const context: DutyContext = { db, seal, storage, now, snapshot, state };
+    const context: DutyContext = {
+      db,
+      seal,
+      storage,
+      now,
+      snapshot,
+      state,
+      bucketFillBytes: input.bucketFillBytes ?? BUCKET_FILL_BYTES,
+      checkpointBucketsMax:
+        input.checkpointBucketsMax ?? MINIMUM_SNAPSHOT_BUCKETS,
+    };
     const planned = duty.nextAt?.(context) ?? null;
     if (planned !== null) consider(planned);
     if (entry !== undefined && entry.until > now) {
@@ -423,10 +471,26 @@ export async function checkpointArmAt(input: {
   readonly seal: Seal;
   readonly storage: DurableStorage;
   readonly now: number;
+  readonly bucketFillBytes?: number | undefined;
+  readonly checkpointBucketsMax?: number | undefined;
 }): Promise<number | null> {
   const state = await readState(input.storage, input.now);
-  const snapshot = snapshotOf(input.db, input.seal, false);
-  const context: DutyContext = { ...input, snapshot, state };
+  const snapshot = snapshotOf(
+    input.db,
+    input.seal,
+    false,
+    TRANSCRIPT_PAGES,
+    input.bucketFillBytes,
+    input.checkpointBucketsMax,
+  );
+  const context: DutyContext = {
+    ...input,
+    snapshot,
+    state,
+    bucketFillBytes: input.bucketFillBytes ?? BUCKET_FILL_BYTES,
+    checkpointBucketsMax:
+      input.checkpointBucketsMax ?? MINIMUM_SNAPSHOT_BUCKETS,
+  };
   const entry = state[CHECKPOINT];
   if (entry !== undefined && entry.until > input.now) return null;
   if (checkpointDuty.blocked?.(context) === true) return null;

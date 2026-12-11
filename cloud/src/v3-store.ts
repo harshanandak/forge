@@ -2303,6 +2303,20 @@ const activationReserve = budget(
   ACTIVATION_BYTES,
 );
 const remainingReserve = budget(7168, 4096, 1024, 2, 7168);
+export const ADMISSION_BASE_RESERVE: Usage = {
+  transcript:
+    remainingReserve.transcript +
+    stopReserve.transcript +
+    activationReserve.transcript,
+  snapshot:
+    remainingReserve.snapshot +
+    stopReserve.snapshot +
+    activationReserve.snapshot,
+  directory:
+    remainingReserve.directory +
+    stopReserve.directory +
+    activationReserve.directory,
+};
 
 function releaseCost(lease: LeaseRecord, bucketCount = 1) {
   const { subject, holder, generation } = lease;

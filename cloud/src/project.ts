@@ -13,6 +13,7 @@ import {
   canonicalJson,
   digestBytes,
   digestValue,
+  isObject,
 } from "../../src/core/config/pointer.ts";
 import {
   StateOwner,
@@ -193,6 +194,7 @@ import { archivedCheck, checkpointV3 } from "./v3-checkpoint.ts";
 import { commandV3, prepareCloseProof } from "./v3-commands.ts";
 import { composeGithub } from "./github-compose.ts";
 import {
+  V3_ARM_FLOOR_MS,
   checkpointArmAt,
   guardedCheckpoint,
   maintainV3,
@@ -904,6 +906,7 @@ export class Project {
         now: Date.now(),
         transcriptPages: this.#transcriptPages,
         bucketFillBytes: this.#bucketFillBytes,
+        checkpointBucketsMax: this.#checkpointBucketsMax,
       });
       if (next !== null) await this.#armV3Maintenance(next);
     } catch {
@@ -940,8 +943,31 @@ export class Project {
         seal: this.#seal(),
         storage: this.#storage,
         now: Date.now(),
+        bucketFillBytes: this.#bucketFillBytes,
+        checkpointBucketsMax: this.#checkpointBucketsMax,
       });
       if (at !== null) await this.#armV3Maintenance(at);
+    } catch {
+      return;
+    }
+  }
+
+  async #armV3Refusal(error: ForgeFailure): Promise<void> {
+    if (!this.#selection.selected || !this.#hasV3Root()) return;
+    if (error.error.code !== "STORAGE_LIMIT_EXCEEDED") return;
+    const observed = error.error.observed;
+    if (!isObject(observed)) return;
+    const { dimension, buckets } = observed;
+    if (
+      dimension !== "snapshot" &&
+      dimension !== "bucket" &&
+      dimension !== "directory"
+    )
+      return;
+    if (typeof buckets !== "number" || !Number.isSafeInteger(buckets)) return;
+    if (buckets >= this.#checkpointBucketsMax) return;
+    try {
+      await this.#armV3Maintenance(Date.now() + V3_ARM_FLOOR_MS);
     } catch {
       return;
     }
@@ -2923,6 +2949,7 @@ export class Project {
           },
           { status: 503, headers: { "Cache-Control": "no-store" } },
         );
+      await this.#armV3Refusal(error);
       return Response.json(
         { ok: false, error: failure },
         { status: STATUS[failure.code] ?? 500 },
@@ -3212,6 +3239,7 @@ export class Project {
       const error = storageFailure(caught) ?? caught;
       if (!(error instanceof ForgeFailure)) throw error;
       await discard(request);
+      await this.#armV3Refusal(error);
       return Response.json(failed(error.error, error.reasonId), {
         status: STATUS[error.error.code] ?? 500,
       });
@@ -3339,6 +3367,7 @@ export class Project {
       const error = storageFailure(caught) ?? caught;
       if (!(error instanceof ForgeFailure)) throw error;
       await discard(request);
+      await this.#armV3Refusal(error);
       return Response.json(failed(error.error, error.reasonId), {
         status: STATUS[error.error.code] ?? 500,
       });
