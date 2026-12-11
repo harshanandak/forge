@@ -986,6 +986,12 @@ export function createSqliteStore(
           pinned = undefined;
         }
         inspecting = false;
+        if (
+          options.busyTimeoutMs !== undefined &&
+          (!Number.isSafeInteger(options.busyTimeoutMs) ||
+            options.busyTimeoutMs < 0)
+        )
+          throw new Error("Busy timeout must be a non-negative safe integer");
         binding.exec(
           `PRAGMA busy_timeout=${options.busyTimeoutMs ?? 5000}; PRAGMA foreign_keys=ON;`,
         );

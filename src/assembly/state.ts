@@ -355,6 +355,7 @@ export class LocalState {
         readOnly: !write,
         initializing: this.#initializing,
         existingOnly,
+        ...(busyTimeoutMs === undefined ? {} : { busyTimeoutMs }),
         ...(guard && { guard }),
         verifyExisting: (db) => {
           assertStoreSchema(db, undefined, () =>
