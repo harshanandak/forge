@@ -905,10 +905,10 @@ test(
       await provision(f);
       const originalGet = f.storage.get.bind(f.storage);
       let growthReads = 0;
-      f.storage.get = ((key: unknown) => {
+      f.storage.get = (key: unknown) => {
         if (key === GROWTH_REQUEST_KEY) growthReads += 1;
         return originalGet(key as string);
-      }) as typeof f.storage.get;
+      };
       for (const key of ["r2000001", "r2000002", "r2000003"])
         expect(
           (await append(f, [putRecord(key, 1, "x", Date.now())])).status,
