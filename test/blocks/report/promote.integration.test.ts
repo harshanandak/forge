@@ -626,3 +626,35 @@ test("promote_existing_invalid_issue_id_fails_closed", async () => {
     ).toHaveLength(1);
   });
 }, 30_000);
+
+test("promote_after_link_removed_reconciles_instead_of_refusing_active_claim", async () => {
+  using f = reportFixture();
+  const t = await tracker(f);
+  await f.withAssembly(async ({ cli }) => {
+    await pinTracker(cli, t);
+    await file(cli, 1);
+    const first = await promote(cli);
+    expect(first.envelope).toMatchObject({
+      ok: true,
+      result: { created: true },
+    });
+    const issue = String(ok(first.envelope).issue);
+    await withDeviceReportState(f.device, async (state) => {
+      const owner = (await state.open(true))!;
+      const row = owner.get(settingsNamespace, "settings")!;
+      owner.put(
+        settingsNamespace,
+        "settings",
+        { ...record(row.value), links: {} },
+        { kind: "human", id: "fixture" },
+        { expectRevision: row.revision },
+      );
+    });
+    const retry = await promote(cli);
+    expect(retry.envelope).toMatchObject({
+      ok: true,
+      result: { issue, created: false, count: 1 },
+    });
+    expect(await links(f)).toEqual({ [fingerprint]: issue });
+  });
+}, 30_000);
