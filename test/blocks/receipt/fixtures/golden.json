@@ -1,0 +1,115 @@
+{
+  "receipt": {
+    "version": 1,
+    "id": "11111111-1111-4111-8111-111111111111",
+    "status": "PASS",
+    "subject": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "checkedAt": "2026-12-11T10:00:00.000Z",
+    "checked": [
+      {
+        "name": "lint",
+        "status": "PASS"
+      },
+      {
+        "name": "typecheck",
+        "status": "PASS"
+      }
+    ],
+    "reason": "all checks passed",
+    "inputsDigest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "runs": [
+      {
+        "name": "lint",
+        "argv": ["lint"],
+        "executable": null,
+        "status": "PASS",
+        "testCount": null,
+        "exitCode": 0,
+        "signal": null,
+        "timedOut": false,
+        "truncated": false,
+        "stdout": "",
+        "stderr": "",
+        "stdoutEvidence": null,
+        "stderrEvidence": null,
+        "durationMs": 12,
+        "reason": ""
+      },
+      {
+        "name": "typecheck",
+        "argv": ["typecheck"],
+        "executable": null,
+        "status": "PASS",
+        "testCount": null,
+        "exitCode": 0,
+        "signal": null,
+        "timedOut": false,
+        "truncated": false,
+        "stdout": "",
+        "stderr": "",
+        "stdoutEvidence": null,
+        "stderrEvidence": null,
+        "durationMs": 12,
+        "reason": ""
+      }
+    ]
+  },
+  "context": {
+    "policyDigest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "producerPins": [
+      "actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683"
+    ],
+    "actor": "harshanandak",
+    "model": "muse-ember-1.1-free",
+    "riskTier": 1,
+    "classification": "internal",
+    "issueId": "forge-2731",
+    "verifiedAt": "2026-12-11T10:00:05.000Z",
+    "treeDigest": "ffffffffffffffffffffffffffffffffffffffff"
+  },
+  "statement": {
+    "_type": "https://in-toto.io/Statement/v1",
+    "subject": [
+      {
+        "name": "commit",
+        "digest": {
+          "gitCommit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      },
+      {
+        "name": "tree",
+        "digest": {
+          "gitTree": "ffffffffffffffffffffffffffffffffffffffff"
+        }
+      }
+    ],
+    "predicateType": "https://forge.dev/receipt/v1",
+    "predicate": {
+      "verdict": "PASS",
+      "checks": [
+        {
+          "name": "lint",
+          "status": "PASS"
+        },
+        {
+          "name": "typecheck",
+          "status": "PASS"
+        }
+      ],
+      "policyDigest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "producerPins": [
+        "actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683"
+      ],
+      "actor": "harshanandak",
+      "model": "muse-ember-1.1-free",
+      "riskTier": 1,
+      "classification": "internal",
+      "issueId": "forge-2731",
+      "verifiedAt": "2026-12-11T10:00:05.000Z",
+      "receiptId": "11111111-1111-4111-8111-111111111111",
+      "reason": "all checks passed",
+      "inputsDigest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+  }
+}

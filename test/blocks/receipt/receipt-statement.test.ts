@@ -1,0 +1,354 @@
+import { expect, test } from "bun:test";
+import {
+  isReceiptStatement,
+  toStatement,
+  validateStatement,
+} from "../../../src/blocks/receipt/index.ts";
+import type {
+  CheckReceipt,
+  ReceiptStatement,
+  ReceiptStatementContext,
+} from "../../../src/blocks/receipt/index.ts";
+import envelope from "../../../schemas/receipt-statement.json" with { type: "json" };
+import blockSchema from "../../../src/blocks/receipt/schemas/receipt-statement.json" with { type: "json" };
+import goldenFixture from "./fixtures/golden.json" with { type: "json" };
+
+const golden = goldenFixture as unknown as {
+  readonly receipt: CheckReceipt;
+  readonly context: ReceiptStatementContext;
+  readonly statement: ReceiptStatement;
+};
+
+function receipt(overrides: Partial<CheckReceipt> = {}): CheckReceipt {
+  return {
+    version: 1,
+    id: "22222222-2222-4222-8222-222222222222",
+    status: "PASS",
+    subject: "a".repeat(40),
+    checkedAt: "2026-12-11T10:00:00.000Z",
+    checked: [{ name: "lint", status: "PASS" }],
+    reason: "all checks passed",
+    inputsDigest: `sha256:${"b".repeat(64)}`,
+    digest: `sha256:${"c".repeat(64)}`,
+    runs: [],
+    ...overrides,
+  };
+}
+
+function asReceipt(value: unknown): CheckReceipt {
+  return value as CheckReceipt;
+}
+
+function asContext(value: unknown): ReceiptStatementContext {
+  return value as ReceiptStatementContext;
+}
+
+function cloneStatement(): ReceiptStatement {
+  return JSON.parse(JSON.stringify(toStatement(receipt()))) as ReceiptStatement;
+}
+
+function recordOf(value: unknown): Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new Error("expected an object");
+  }
+  return value as Record<string, unknown>;
+}
+
+test("golden fixture maps a receipt and context to the exact statement", () => {
+  expect(toStatement(golden.receipt, golden.context)).toEqual(golden.statement);
+}, 5_000);
+
+test("golden statement survives a JSON round trip and validates", () => {
+  const roundTripped: unknown = JSON.parse(JSON.stringify(golden.statement));
+  expect(validateStatement(roundTripped)).toEqual({
+    ok: true,
+    value: golden.statement,
+  });
+  expect(isReceiptStatement(roundTripped)).toBe(true);
+}, 5_000);
+
+test("minimal receipt omits optional predicate fields and defaults classification and verifiedAt", () => {
+  const statement = toStatement(receipt());
+  expect(Object.keys(statement.predicate).sort()).toEqual(
+    [
+      "checks",
+      "classification",
+      "inputsDigest",
+      "reason",
+      "receiptId",
+      "verdict",
+      "verifiedAt",
+    ].sort(),
+  );
+  expect(statement.predicate.classification).toBe("internal");
+  expect(statement.predicate.verifiedAt).toBe("2026-12-11T10:00:00.000Z");
+  expect(statement.subject).toEqual([
+    { name: "commit", digest: { gitCommit: "a".repeat(40) } },
+  ]);
+  expect(validateStatement(statement).ok).toBe(true);
+}, 5_000);
+
+test("predicate round trips the receipt verdict checks reason and digests", () => {
+  const source = receipt({
+    status: "FAIL",
+    checked: [{ name: "lint", status: "FAIL" }],
+    reason: "lint failed",
+  });
+  const { predicate } = toStatement(source, {
+    verifiedAt: "2026-12-11T10:01:00.000Z",
+  });
+  expect(predicate.verdict).toBe(source.status);
+  expect(predicate.checks).toEqual(source.checked);
+  expect(predicate.receiptId).toBe(source.id);
+  expect(predicate.reason).toBe(source.reason);
+  expect(predicate.inputsDigest).toBe(source.inputsDigest);
+  expect(predicate.verifiedAt).toBe("2026-12-11T10:01:00.000Z");
+}, 5_000);
+
+test("sha256 subjects map to a bare sha256 digest", () => {
+  const prefixed = toStatement(
+    receipt({ subject: `sha256:${"d".repeat(64)}` }),
+  );
+  expect(prefixed.subject).toEqual([
+    { name: "subject", digest: { sha256: "d".repeat(64) } },
+  ]);
+  const bare = toStatement(receipt({ subject: "e".repeat(64) }));
+  expect(bare.subject).toEqual([
+    { name: "subject", digest: { sha256: "e".repeat(64) } },
+  ]);
+}, 5_000);
+
+test("uppercase hex subjects normalize to lowercase digests", () => {
+  const statement = toStatement(receipt({ subject: "A".repeat(40) }));
+  expect(statement.subject).toEqual([
+    { name: "commit", digest: { gitCommit: "a".repeat(40) } },
+  ]);
+}, 5_000);
+
+test("multiple explicit subjects replace the derived subject", () => {
+  const statement = toStatement(receipt({ subject: "head" }), {
+    subjects: [
+      { name: "commit", digest: { gitCommit: "a".repeat(40) } },
+      {
+        name: "artifact",
+        digest: { sha256: "e".repeat(64), gitTree: "f".repeat(40) },
+      },
+    ],
+    treeDigest: "0".repeat(40),
+  });
+  expect(statement.subject.map((subject) => subject.name)).toEqual([
+    "commit",
+    "artifact",
+    "tree",
+  ]);
+  expect(statement.subject[1]?.digest).toEqual({
+    sha256: "e".repeat(64),
+    gitTree: "f".repeat(40),
+  });
+  expect(validateStatement(statement).ok).toBe(true);
+}, 5_000);
+
+test("an unmappable receipt subject without explicit subjects is refused", () => {
+  expect(() => toStatement(receipt({ subject: "head" }))).toThrow(
+    "cannot be mapped",
+  );
+}, 5_000);
+
+test("unknown verdict and unknown check status are refused", () => {
+  expect(() =>
+    toStatement(asReceipt({ ...receipt(), status: "MAYBE" })),
+  ).toThrow("unknown receipt verdict");
+  expect(() =>
+    toStatement(
+      receipt({ checked: [{ name: "lint", status: "MAYBE" as never }] }),
+    ),
+  ).toThrow("unknown check status");
+}, 5_000);
+
+test("a PASS verdict without a passed check is refused", () => {
+  expect(() => toStatement(receipt({ checked: [] }))).toThrow(
+    "at least one passed check",
+  );
+  expect(() =>
+    toStatement(receipt({ checked: [{ name: "lint", status: "FAIL" }] })),
+  ).toThrow("at least one passed check");
+}, 5_000);
+
+test("invalid optional context fields are refused", () => {
+  expect(() => toStatement(receipt(), asContext({ riskTier: 3 }))).toThrow(
+    "riskTier",
+  );
+  expect(() =>
+    toStatement(receipt(), asContext({ classification: "secret" })),
+  ).toThrow("classification");
+  expect(() =>
+    toStatement(receipt(), { policyDigest: "not-a-digest" }),
+  ).toThrow("policyDigest");
+  expect(() => toStatement(receipt(), { producerPins: ["  "] })).toThrow(
+    "producerPins",
+  );
+  expect(() => toStatement(receipt(), { actor: "   " })).toThrow("actor");
+  expect(() => toStatement(receipt(), { verifiedAt: "2026-12-11" })).toThrow(
+    "verifiedAt",
+  );
+}, 5_000);
+
+test("an empty producerPins list is omitted rather than emitted", () => {
+  const statement = toStatement(receipt(), { producerPins: [] });
+  expect("producerPins" in statement.predicate).toBe(false);
+}, 5_000);
+
+test("bare policy digests gain the sha256 prefix", () => {
+  const statement = toStatement(receipt(), {
+    policyDigest: "d".repeat(64),
+  });
+  expect(statement.predicate.policyDigest).toBe(`sha256:${"d".repeat(64)}`);
+}, 5_000);
+
+test("duplicate subjects and uppercase digest algorithms are refused", () => {
+  expect(() =>
+    toStatement(receipt(), {
+      subjects: [
+        { name: "commit", digest: { gitCommit: "a".repeat(40) } },
+        { name: "commit", digest: { gitCommit: "b".repeat(40) } },
+      ],
+    }),
+  ).toThrow("duplicate subject name");
+  expect(() =>
+    toStatement(receipt(), {
+      subjects: [
+        {
+          name: "artifact",
+          digest: { SHA256: "e".repeat(64) } as never,
+        },
+      ],
+    }),
+  ).toThrow("not allowed");
+}, 5_000);
+
+test("validator rejects wrong type URIs and unknown predicate keys", () => {
+  const wrongType = cloneStatement() as unknown as Record<string, unknown>;
+  wrongType._type = "https://example.com/other";
+  const wrongTypeResult = validateStatement(wrongType);
+  expect(wrongTypeResult.ok).toBe(false);
+  if (!wrongTypeResult.ok) {
+    expect(wrongTypeResult.errors.join("\n")).toContain("_type");
+  }
+  const extra = JSON.parse(JSON.stringify(toStatement(receipt()))) as Record<
+    string,
+    unknown
+  >;
+  const predicate = recordOf(extra.predicate) as Record<string, unknown>;
+  predicate.unexpected = true;
+  const extraResult = validateStatement(extra);
+  expect(extraResult.ok).toBe(false);
+  if (!extraResult.ok) {
+    expect(extraResult.errors.join("\n")).toContain("not allowed");
+  }
+}, 5_000);
+
+test("validator rejects bad verdicts classifications digests and PASS claims", () => {
+  const cases: readonly {
+    readonly mutate: (statement: Record<string, unknown>) => void;
+    readonly expectText: string;
+  }[] = [
+    {
+      mutate: (statement) => {
+        recordOf(statement.predicate).verdict = "MAYBE";
+      },
+      expectText: "verdict",
+    },
+    {
+      mutate: (statement) => {
+        recordOf(statement.predicate).classification = "secret";
+      },
+      expectText: "classification",
+    },
+    {
+      mutate: (statement) => {
+        delete recordOf(statement.predicate).classification;
+      },
+      expectText: "classification",
+    },
+    {
+      mutate: (statement) => {
+        const subject = recordOf((statement.subject as unknown[])[0]);
+        recordOf(subject.digest).gitCommit = "A".repeat(40);
+      },
+      expectText: "lowercase hex",
+    },
+    {
+      mutate: (statement) => {
+        const checks = recordOf(statement.predicate).checks as unknown[];
+        recordOf(checks[0]).status = "FAIL";
+      },
+      expectText: "passed check",
+    },
+    {
+      mutate: (statement) => {
+        recordOf(statement.predicate).riskTier = 3;
+      },
+      expectText: "riskTier",
+    },
+  ];
+  for (const { mutate, expectText } of cases) {
+    const statement = JSON.parse(
+      JSON.stringify(toStatement(receipt())),
+    ) as Record<string, unknown>;
+    mutate(statement);
+    const result = validateStatement(statement);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.errors.join("\n")).toContain(expectText);
+    }
+  }
+}, 5_000);
+
+test("validator rejects non-objects and empty subjects", () => {
+  expect(validateStatement("statement").ok).toBe(false);
+  expect(validateStatement(null).ok).toBe(false);
+  const statement = JSON.parse(
+    JSON.stringify(toStatement(receipt())),
+  ) as Record<string, unknown>;
+  statement.subject = [];
+  const result = validateStatement(statement);
+  expect(result.ok).toBe(false);
+  if (!result.ok) {
+    expect(result.errors.join("\n")).toContain("subject");
+  }
+}, 5_000);
+
+test("envelope schema pins type URIs and lowercase digest algorithms", () => {
+  const properties = recordOf(envelope.properties);
+  expect(recordOf(properties._type).const).toBe(
+    "https://in-toto.io/Statement/v1",
+  );
+  expect(recordOf(properties.predicateType).const).toBe(
+    "https://forge.dev/receipt/v1",
+  );
+  const defs = recordOf(envelope.$defs);
+  const digest = recordOf(defs.ReceiptStatementDigest);
+  expect(Object.keys(recordOf(digest.properties)).sort()).toEqual([
+    "gitCommit",
+    "gitTree",
+    "sha256",
+  ]);
+}, 5_000);
+
+test("block schema predicate carries issueId classification and risk tier", () => {
+  const defs = recordOf(blockSchema.$defs);
+  const predicate = recordOf(defs.Predicate);
+  const properties = recordOf(predicate.properties);
+  expect(Object.hasOwn(properties, "issueId")).toBe(true);
+  expect(recordOf(properties.classification).enum).toEqual([
+    "public",
+    "team",
+    "internal",
+    "secret-denied",
+  ]);
+  expect(recordOf(properties.riskTier).enum).toEqual([0, 1, 2]);
+  const required = predicate.required as unknown[];
+  expect(required).toContain("verdict");
+  expect(required).toContain("classification");
+  expect(required).toContain("verifiedAt");
+}, 5_000);
