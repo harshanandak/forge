@@ -44,7 +44,7 @@ export function createReportCapture(options: {
         true,
         undefined,
         true,
-        CAPTURE_BUSY_TIMEOUT_MS,
+        REPORT_WRITE_BUSY_TIMEOUT_MS,
       );
       if (owner === undefined) return false;
       const client = owner.client(REPORTS, REPORT_ACTOR);
