@@ -3295,6 +3295,7 @@ async function assemble(
           request.dryRun !== true
         ) {
           reportFlight = runtime.preflight(request);
+          ownContext(reportFlight.context);
           await retireLegacySharingForReportWrite(deviceState, signal);
         }
         const decision =

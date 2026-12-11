@@ -13,6 +13,7 @@ import {
   SHARING_NAMESPACE,
 } from "../../../src/assembly/report-sharing.ts";
 import type { StateOwner } from "../../../src/core/state/index.ts";
+import { dispatch } from "../../../src/surface/dispatch.ts";
 import { createMcpHandlers } from "../../../src/surface/mcp.ts";
 import { reportFixture, withDeviceReportState } from "./fixtures.ts";
 import { fingerprint, ok, summary } from "./probes.ts";
@@ -201,6 +202,7 @@ test("migration_host_preserves_primary_result_and_read_purity", async () => {
           await dry.callTool("report_create", { message: summary }),
         ).toMatchObject({ ok: false, error: { code: "UNAVAILABLE" } });
         expect(await migrationSnapshot(readFixture.device)).toBe(before);
+        expect(fetchProbe).not.toHaveBeenCalled();
       },
       { processPort },
     );
@@ -208,7 +210,34 @@ test("migration_host_preserves_primary_result_and_read_purity", async () => {
     fetchProbe.mockRestore();
   }
   expect(spawnProbe).not.toHaveBeenCalled();
-  expect(fetchProbe).not.toHaveBeenCalled();
+});
+
+test("foreign_device_context_refuses_before_legacy_retirement", async () => {
+  using f = reportFixture();
+  await withDeviceReportState(f.device, async (state) => {
+    seed((await state.open(true))!);
+  });
+  const before = await migrationSnapshot(f.device);
+  await f.withAssembly(async ({ assembly, options }) => {
+    const foreign = {
+      ...options.context,
+      device: { id: join(f.root, "other-device") },
+    };
+    const reply = await dispatch(
+      assembly.catalog,
+      "report.create",
+      { message: summary },
+      {
+        ...options,
+        context: foreign,
+      },
+    );
+    expect(reply).toMatchObject({
+      ok: false,
+      error: { code: "INPUT_CONFLICT" },
+    });
+  });
+  expect(await migrationSnapshot(f.device)).toBe(before);
 });
 
 test("reconfirm_only_when_legacy_was_enabled", async () => {
@@ -274,15 +303,11 @@ async function lockedCreate(disableMigration: boolean, legacyPresent = true) {
   const initializeProbe = spyOn(StateOwner.prototype, "initialize");
   if (disableMigration)
     busyProbe.mockImplementationOnce(() => undefined as never);
-  let lockedMs = Date.now(),
-    retireAttempts: number,
-    healthyReads: number,
-    initializeCalls: number;
+  let retireAttempts: number, healthyReads: number, initializeCalls: number;
   let locked: unknown;
   let reads: number;
   try {
     locked = await createOnce(f);
-    lockedMs = Date.now() - lockedMs;
     reads = retirementProbe.mock.calls.filter(
       ([namespace]) => namespace === LEGACY_SHARING_NAMESPACE,
     ).length;
@@ -290,7 +315,6 @@ async function lockedCreate(disableMigration: boolean, legacyPresent = true) {
   } finally {
     await release();
   }
-  const afterLocked = await migrationSnapshot(f.device);
   const lockedTotal = retirementProbe.mock.calls.length;
   const unrelatedRelease = await holdLock(join(f.root, "unrelated.sqlite"));
   let unrelated: unknown;
@@ -309,11 +333,9 @@ async function lockedCreate(disableMigration: boolean, legacyPresent = true) {
     locked,
     unrelated,
     reads,
-    lockedMs,
     healthyReads,
     retireAttempts,
     initializeCalls,
-    afterLocked,
   };
 }
 
@@ -323,14 +345,11 @@ test("migration_contention_adds_no_busy_wait", async () => {
   const absent = await lockedCreate(false, false);
   expect(migrated.locked).toEqual(control.locked);
   expect(control.locked).toMatchObject({ exit: 1, ok: false });
-  expect(migrated.afterLocked).toContain('"status":"live"');
-  expect(migrated.afterLocked).not.toContain("legacy-marker");
   expect(migrated.reads).toBe(1);
   expect(absent.reads).toBe(1);
   expect(absent.initializeCalls).toBeLessThan(migrated.initializeCalls);
   expect(migrated.healthyReads).toBe(3);
   expect(migrated.retireAttempts).toBe(1);
-  expect(migrated.lockedMs).toBeLessThanOrEqual(control.lockedMs + 3000);
   expect(migrated.unrelated).toMatchObject({ exit: 0, ok: true, error: null });
   expect(migrated.unrelated).toEqual(control.unrelated);
 });

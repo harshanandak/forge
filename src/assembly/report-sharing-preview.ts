@@ -24,6 +24,19 @@ import {
 const EMPTY_PREVIEW = { body: null, byteCount: 0, example: publicLine("bug") };
 const PREVIEW_UNAVAILABLE = "Report preview is unavailable.";
 
+function blockedMigration(owner: StateOwner, watermark: number): boolean {
+  const fields = record(
+    owner.get(SHARING_NAMESPACE, MIGRATION_STATUS_KEY)?.value,
+  );
+  return (
+    fields !== undefined &&
+    Object.keys(fields).length === 3 &&
+    fields.version === 1 &&
+    fields.code === "migration-blocked" &&
+    fields.legacyWatermark === watermark
+  );
+}
+
 function migrationGate(owner: StateOwner | undefined) {
   if (!owner)
     return { reason: undefined, sendable: false as boolean | undefined };
@@ -32,18 +45,10 @@ function migrationGate(owner: StateOwner | undefined) {
     if (retirement.status === "invalid")
       return { reason: "migration-blocked" as const, sendable: false };
     if (retirement.status === "live") {
-      const fields = record(
-        owner.get(SHARING_NAMESPACE, MIGRATION_STATUS_KEY)?.value,
-      );
       return {
-        reason:
-          fields !== undefined &&
-          Object.keys(fields).length === 3 &&
-          fields.version === 1 &&
-          fields.code === "migration-blocked" &&
-          fields.legacyWatermark === retirement.watermark
-            ? ("migration-blocked" as const)
-            : undefined,
+        reason: blockedMigration(owner, retirement.watermark)
+          ? ("migration-blocked" as const)
+          : undefined,
         sendable: false,
       };
     }
@@ -94,7 +99,7 @@ export async function readSharing(
   const enabled = structuralReason === undefined && consented && sendable;
   const reason =
     structuralReason ??
-    (consented && !sendable ? ("migration-blocked" as const) : snapshotReason);
+    (consented && !sendable ? ("off" as const) : snapshotReason);
   if (!preview)
     return {
       enabled,
