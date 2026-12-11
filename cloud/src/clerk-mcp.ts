@@ -1,9 +1,14 @@
 import { directoryClient } from "./auth/directory.ts";
+import {
+  FEEDBACK_TOOL,
+  feedbackResponse,
+  submitFeedback,
+} from "./mcp-feedback.ts";
 import { mcpCommandBody } from "./mcp-read.ts";
 import { mcpRpc, type McpRun } from "./mcp-rpc.ts";
 import { PROJECT_NAME } from "./project-name.ts";
 import { approverOf } from "./tokens.ts";
-import { isAdmitted } from "./v3-selector.ts";
+import { admittedProjects, isAdmitted } from "./v3-selector.ts";
 
 export type ClerkMcpEnv = Readonly<Record<string, unknown>>;
 
@@ -209,6 +214,13 @@ export async function clerkMcpRoute(
     subject: result.subject,
   })}`;
   const run: McpRun = (op, input) => {
+    if (op === FEEDBACK_TOOL.op)
+      return submitFeedback(input, {
+        secretKey: config.secretKey,
+        subject: result.subject,
+        project,
+        labels: [...admittedProjects(env), project, "forge"],
+      }).then(feedbackResponse);
     const projects = projectsOf(env);
     if (projects === undefined)
       return Promise.reject(new Error("Projects binding unavailable"));

@@ -1,4 +1,7 @@
-import { MCP_TOOLS } from "./mcp-read.ts";
+import { FEEDBACK_TOOL } from "./mcp-feedback.ts";
+import { MCP_TOOLS, type McpTool } from "./mcp-read.ts";
+
+const TOOLS: readonly McpTool[] = [...MCP_TOOLS, FEEDBACK_TOOL];
 
 const MAX_BODY = 65_536;
 const LATEST = "2025-11-25";
@@ -56,7 +59,7 @@ async function callTool(
 ): Promise<Response> {
   if (!isObject(params) || typeof params.name !== "string")
     return failure(id, -32602, "Invalid params");
-  const tool = MCP_TOOLS.find((entry) => entry.name === params.name);
+  const tool = TOOLS.find((entry) => entry.name === params.name);
   const input = params.arguments ?? {};
   if (tool === undefined || !isObject(input))
     return failure(id, -32602, "Unknown tool or invalid arguments");
@@ -82,6 +85,14 @@ async function callTool(
           ? { structuredContent: envelope.result }
           : {}),
         isError: false,
+      },
+    });
+  if (isObject(envelope.result))
+    return reply(id, {
+      result: {
+        content: [{ type: "text", text: JSON.stringify(envelope.result) }],
+        structuredContent: envelope.result,
+        isError: true,
       },
     });
   return reply(id, {
@@ -137,7 +148,7 @@ export async function mcpRpc(request: Request, run: McpRun): Promise<Response> {
   if (method === "tools/list")
     return reply(answerId, {
       result: {
-        tools: MCP_TOOLS.map((tool) => ({
+        tools: TOOLS.map((tool) => ({
           name: tool.name,
           description: tool.description,
           inputSchema: tool.inputSchema,
