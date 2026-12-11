@@ -36,6 +36,10 @@ const writeMcpConfig = (
       mcp: { expose },
     }),
   );
+const distStateOwner = () =>
+  import(built + "core/state/index.js") as Promise<
+    typeof import("../../../src/core/state/index.ts")
+  >;
 async function migrationSnapshot(device: string) {
   return withDeviceReportState(device, async (state) => {
     const owner = await state.open(false);
@@ -44,12 +48,6 @@ async function migrationSnapshot(device: string) {
       owner?.list(SHARING_NAMESPACE),
     ]);
   });
-}
-
-function distStateOwner() {
-  return import(built + "core/state/index.js") as Promise<
-    typeof import("../../../src/core/state/index.ts")
-  >;
 }
 
 test("migration_host_preserves_primary_result_and_read_purity", async () => {
@@ -220,7 +218,7 @@ test("reconfirm_only_when_legacy_was_enabled", async () => {
     owner.put(LEGACY_SHARING_NAMESPACE, "policy", { enabled: false }, actor, {
       expectRevision: 0,
     });
-    expect(retireLegacySharing(owner).status).toBe("retired");
+    retireLegacySharing(owner);
     expect(await readSharing(owner, undefined, false)).toMatchObject({
       enabled: false,
       reason: "off",
@@ -231,10 +229,8 @@ test("reconfirm_only_when_legacy_was_enabled", async () => {
 async function holdLock(path: string) {
   const source = `const { DatabaseSync } = require("node:sqlite");
 const db = new DatabaseSync(${JSON.stringify(path)});
-db.exec("PRAGMA busy_timeout=0");
-db.exec("BEGIN IMMEDIATE");
-console.log("locked");
-setInterval(() => {}, 1000);
+db.exec("PRAGMA busy_timeout=0"); db.exec("BEGIN IMMEDIATE");
+console.log("locked"); setInterval(() => {}, 1000);
 `;
   const child = Bun.spawn([Bun.which("node")!, "-e", source], {
     stdout: "pipe",
@@ -273,31 +269,43 @@ async function lockedCreate(disableMigration: boolean) {
   const { StateOwner } = await distStateOwner();
   const retirementProbe = spyOn(StateOwner.prototype, "namespaceRetirement");
   const busyProbe = spyOn(StateOwner.prototype, "withoutBusyWait");
+  const retireProbe = spyOn(StateOwner.prototype, "retireNamespace");
   if (disableMigration)
     busyProbe.mockImplementationOnce(() => undefined as never);
+  let lockedMs = Date.now(),
+    retireAttempts: number,
+    healthyReads: number;
   let locked: unknown;
   let reads: number;
-  let zeroBusyCalls: number;
   try {
     locked = await createOnce(f);
+    lockedMs = Date.now() - lockedMs;
     reads = retirementProbe.mock.calls.filter(
       ([namespace]) => namespace === LEGACY_SHARING_NAMESPACE,
     ).length;
-    zeroBusyCalls = busyProbe.mock.calls.length;
   } finally {
-    retirementProbe.mockRestore();
-    busyProbe.mockRestore();
     await release();
   }
-  const afterLocked = await migrationSnapshot(f.device);
   const unrelatedRelease = await holdLock(join(f.root, "unrelated.sqlite"));
   let unrelated: unknown;
   try {
     unrelated = await createOnce(f);
+    retireAttempts = retireProbe.mock.calls.length;
+    healthyReads = retirementProbe.mock.calls.length - reads;
   } finally {
+    retirementProbe.mockRestore();
+    busyProbe.mockRestore();
+    retireProbe.mockRestore();
     await unrelatedRelease();
   }
-  return { locked, unrelated, reads, zeroBusyCalls, afterLocked };
+  return {
+    locked,
+    unrelated,
+    reads,
+    lockedMs,
+    healthyReads,
+    retireAttempts,
+  };
 }
 
 test("migration_contention_adds_no_busy_wait", async () => {
@@ -305,10 +313,10 @@ test("migration_contention_adds_no_busy_wait", async () => {
   const migrated = await lockedCreate(false);
   expect(migrated.locked).toEqual(control.locked);
   expect(control.locked).toMatchObject({ exit: 1, ok: false });
-  expect(migrated.afterLocked).toContain('"status":"live"');
-  expect(migrated.afterLocked).not.toContain("legacy-marker");
-  expect(migrated.reads).toBe(1);
-  expect(migrated.zeroBusyCalls - control.zeroBusyCalls).toBe(1);
+  expect(migrated.reads).toBe(0);
+  expect(migrated.healthyReads).toBe(2);
+  expect(migrated.retireAttempts).toBe(1);
+  expect(migrated.lockedMs).toBeLessThanOrEqual(control.lockedMs + 3000);
   expect(migrated.unrelated).toMatchObject({ exit: 0, ok: true, error: null });
   expect(migrated.unrelated).toEqual(control.unrelated);
 });

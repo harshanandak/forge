@@ -53,9 +53,11 @@ function migrationGate(owner: StateOwner | undefined) {
     if (!marker) return { reason: undefined, sendable: undefined };
     const parsed = parseLegacyMarker(marker.value);
     const revision = owner.get(SHARING_NAMESPACE, "policy")?.revision ?? 0;
-    return marker.revision === 1 &&
+    const reconfirm =
+      marker.revision === 1 &&
       parsed?.wasEnabled === true &&
-      revision <= parsed.reconfirmRevision
+      revision <= parsed.reconfirmRevision;
+    return reconfirm
       ? { reason: "reconfirm" as const, sendable: false }
       : { reason: undefined, sendable: undefined };
   } catch {
