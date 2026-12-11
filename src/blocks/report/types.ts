@@ -22,6 +22,10 @@ export interface ReportShowServices {
   readonly state: { readonly host: { show(): unknown } };
 }
 
+export interface ReportTopServices {
+  readonly state: { readonly host: { top(): unknown } };
+}
+
 export interface ReportSharingHost {
   sharing(): Promise<unknown>;
 }

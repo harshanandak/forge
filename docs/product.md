@@ -118,6 +118,7 @@ Record and inspect device reports, preview shared content, and manage outbound s
 - `forge/report` / `report.share` · CLI `forge report share` · MCP conditional `report_share`
 - `forge/report` / `report.sharing` · CLI `forge report sharing` · MCP conditional `report_sharing`
 - `forge/report` / `report.show` · CLI `forge report show` · MCP conditional `report_show`
+- `forge/report` / `report.top` · CLI `forge report top` · MCP conditional `report_top`
 
 ### Harness guidance
 

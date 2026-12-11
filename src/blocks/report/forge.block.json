@@ -34,6 +34,16 @@
       "callers": ["agent", "human"],
       "stability": "experimental"
     },
+    "report.top": {
+      "input": "schemas/top.input.json",
+      "output": "schemas/top.output.json",
+      "context": "device",
+      "timeoutMs": 15000,
+      "effects": [],
+      "idempotent": true,
+      "callers": ["agent", "human"],
+      "stability": "experimental"
+    },
     "report.configure": {
       "input": "schemas/configure.input.json",
       "output": "schemas/configure.output.json",

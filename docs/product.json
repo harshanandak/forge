@@ -913,6 +913,12 @@
         },
         {
           "blockId": "forge/report",
+          "declaredOp": "report.top",
+          "cli": "forge report top",
+          "mcp": { "exposure": "conditional", "name": "report_top" }
+        },
+        {
+          "blockId": "forge/report",
           "declaredOp": "report.configure",
           "cli": "forge report configure",
           "mcp": { "exposure": "conditional", "name": "report_configure" }

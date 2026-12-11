@@ -5,6 +5,7 @@ import { basename, join } from "node:path";
 import { projectManifestRoot } from "../../../src/assembly/providers.ts";
 import {
   isReportFiling,
+  isReportTop,
   privateReportResult,
   reportHost,
 } from "../../../src/assembly/reports.ts";
@@ -12,21 +13,29 @@ import { version } from "../../../src/version.ts";
 import { redactReport } from "../../../src/blocks/report/redact.ts";
 import { reportFixture } from "./fixtures.ts";
 
-test("report filing requires built-in provenance, identity, and original operation", () => {
-  const candidate = {
+test("report filing and top require built-in provenance, identity, and original operation", () => {
+  const filing = {
     builtin: true,
     blockId: "forge/report",
     declaredOp: "report.create",
     op: "feedback.create",
   };
-  expect(isReportFiling(candidate)).toBe(true);
-  for (const value of [
-    { ...candidate, builtin: false },
-    { ...candidate, blockId: "example.org/report" },
-    { ...candidate, declaredOp: "report.list" },
-    undefined,
-  ])
-    expect(isReportFiling(value)).toBe(false);
+  const top = { ...filing, declaredOp: "report.top", op: "feedback.top" };
+  expect(isReportFiling(filing)).toBe(true);
+  expect(isReportTop(filing)).toBe(false);
+  expect(isReportTop(top)).toBe(true);
+  expect(isReportFiling(top)).toBe(false);
+  for (const base of [filing, top]) {
+    for (const value of [
+      { ...base, builtin: false },
+      { ...base, blockId: "example.org/report" },
+      { ...base, declaredOp: "report.list" },
+      undefined,
+    ]) {
+      expect(isReportFiling(value)).toBe(false);
+      expect(isReportTop(value)).toBe(false);
+    }
+  }
 }, 5000);
 
 test("report host takes labels only from the selected home and checkout", () => {

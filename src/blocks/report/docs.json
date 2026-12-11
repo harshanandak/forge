@@ -32,6 +32,12 @@
       "title": "Show a device report",
       "summary": "Read a stored report by fingerprint. Add --bundle to see the latest saved debug bundle, its brief and delivery status.",
       "description": "Explicitly expose report.show to use it in MCP, including in read-only mode."
+    },
+    "report.top": {
+      "title": "Rank device reports",
+      "summary": "List the most frequent device report fingerprints, bounded to 100 rows.",
+      "description": "Rows contain only fingerprint, count, operation, error code, kind and last-seen time. Explicitly expose report.top to use it in MCP, including in read-only mode.",
+      "examples": [{ "input": { "limit": 20 } }]
     }
   }
 }
