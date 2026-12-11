@@ -76,10 +76,16 @@ function checkText(value: unknown, label: string, errors: string[]): void {
   }
 }
 
+const MAX_SUBJECTS = 256;
+const MAX_SUBJECT_NAME_LENGTH = 500;
+
 function validateSubjects(value: unknown, errors: string[]): void {
   if (!Array.isArray(value) || value.length === 0) {
     errors.push("subject must be a non-empty array");
     return;
+  }
+  if (value.length > MAX_SUBJECTS) {
+    errors.push("subject exceeds the subject limit");
   }
   const names = new Set<string>();
   for (const [index, entry] of value.entries()) {
@@ -90,6 +96,12 @@ function validateSubjects(value: unknown, errors: string[]): void {
     }
     checkKeys(entry, SUBJECT_KEYS, SUBJECT_KEYS, label, errors);
     checkText(entry.name, `${label}.name`, errors);
+    if (
+      typeof entry.name === "string" &&
+      entry.name.length > MAX_SUBJECT_NAME_LENGTH
+    ) {
+      errors.push(`${label}.name exceeds the schema limit`);
+    }
     if (typeof entry.name === "string") {
       if (names.has(entry.name)) {
         errors.push(`${label}.name is duplicated: ${entry.name}`);

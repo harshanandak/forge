@@ -317,6 +317,90 @@ test("validator rejects non-objects and empty subjects", () => {
   }
 }, 5_000);
 
+test("impossible calendar dates are refused as timestamps", () => {
+  expect(() =>
+    toStatement(receipt({ checkedAt: "2026-02-30T10:00:00.000Z" })),
+  ).toThrow("checkedAt");
+  expect(() =>
+    toStatement(receipt({ checkedAt: "2026-02-29T10:00:00.000Z" })),
+  ).toThrow("checkedAt");
+  const leap = toStatement(receipt({ checkedAt: "2028-02-29T10:00:00.000Z" }));
+  expect(leap.predicate.verifiedAt).toBe("2028-02-29T10:00:00.000Z");
+  const statement = JSON.parse(
+    JSON.stringify(toStatement(receipt())),
+  ) as Record<string, unknown>;
+  recordOf(statement.predicate).verifiedAt = "2026-02-30T10:00:00.000Z";
+  const result = validateStatement(statement);
+  expect(result.ok).toBe(false);
+  if (!result.ok) {
+    expect(result.errors.join("\n")).toContain("verifiedAt");
+  }
+}, 5_000);
+
+test("receipt reasons longer than 500 characters are preserved", () => {
+  const longReason = "x".repeat(501);
+  const statement = toStatement(receipt({ reason: longReason }));
+  expect(statement.predicate.reason).toBe(longReason);
+  expect(() => toStatement(receipt({ reason: "x".repeat(2001) }))).toThrow(
+    "receipt reason",
+  );
+}, 5_000);
+
+test("the final subject count after the tree subject is limited", () => {
+  const subjects = Array.from({ length: 256 }, (_entry, index) => ({
+    name: `subject-${index}`,
+    digest: { gitCommit: "a".repeat(40) },
+  }));
+  expect(() =>
+    toStatement(receipt(), {
+      subjects,
+      treeDigest: "f".repeat(40),
+    }),
+  ).toThrow("subject limit");
+  expect(() =>
+    toStatement(receipt(), {
+      subjects: [
+        ...subjects,
+        { name: "subject-256", digest: { gitCommit: "b".repeat(40) } },
+      ],
+    }),
+  ).toThrow("subject limit");
+}, 5_000);
+
+test("a null verifiedAt from an untyped caller is refused not defaulted", () => {
+  expect(() => toStatement(receipt(), asContext({ verifiedAt: null }))).toThrow(
+    "verifiedAt",
+  );
+}, 5_000);
+
+test("validator enforces the subject count and subject name limits", () => {
+  const many = JSON.parse(JSON.stringify(toStatement(receipt()))) as Record<
+    string,
+    unknown
+  >;
+  const manySubjects = Array.from({ length: 257 }, (_entry, index) => ({
+    name: `subject-${index}`,
+    digest: { gitCommit: "a".repeat(40) },
+  }));
+  many.subject = manySubjects;
+  const manyResult = validateStatement(many);
+  expect(manyResult.ok).toBe(false);
+  if (!manyResult.ok) {
+    expect(manyResult.errors.join("\n")).toContain("subject limit");
+  }
+  const longName = JSON.parse(JSON.stringify(toStatement(receipt()))) as Record<
+    string,
+    unknown
+  >;
+  const subjects = longName.subject as unknown[];
+  recordOf(subjects[0]).name = "x".repeat(501);
+  const longResult = validateStatement(longName);
+  expect(longResult.ok).toBe(false);
+  if (!longResult.ok) {
+    expect(longResult.errors.join("\n")).toContain("schema limit");
+  }
+}, 5_000);
+
 test("envelope schema pins type URIs and lowercase digest algorithms", () => {
   const properties = recordOf(envelope.properties);
   expect(recordOf(properties._type).const).toBe(

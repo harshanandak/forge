@@ -1,5 +1,6 @@
 import type { Classification, SubjectDigestAlgorithm } from "./types.ts";
 import type { CheckStatus } from "../types.ts";
+import { isRfc3339DateTime } from "../../../contract/schema.ts";
 
 export const VERDICTS: readonly CheckStatus[] = [
   "PASS",
@@ -53,7 +54,7 @@ export function isTimestamp(value: unknown): value is string {
   return (
     typeof value === "string" &&
     TIMESTAMP_PATTERN.test(value) &&
-    Number.isFinite(Date.parse(value))
+    isRfc3339DateTime(value)
   );
 }
 
