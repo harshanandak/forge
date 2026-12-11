@@ -2,6 +2,7 @@ import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { directApproval } from "../../../src/assembly/approval.ts";
+import { LocalState } from "../../../src/assembly/state.ts";
 import {
   LEGACY_SHARING_NAMESPACE,
   retireLegacySharing,
@@ -100,12 +101,13 @@ test("migration_host_preserves_primary_result_and_read_purity", async () => {
   });
   let stale: Awaited<ReturnType<typeof prepareReportSharing>> | undefined;
   let staleProof: ReturnType<typeof directApproval> | undefined;
-  await withDeviceReportState(shareFixture.device, async (state) => {
-    const owner = (await state.open(true))!;
+  const shareState = LocalState.deviceRecords(shareFixture.device);
+  try {
+    const owner = (await shareState.open(true))!;
     seed(owner);
     seed(owner, SHARING_NAMESPACE);
     stale = await prepareReportSharing(
-      state,
+      shareState,
       shareFixture.device,
       "report.share",
       { mode: "on" },
@@ -121,21 +123,25 @@ test("migration_host_preserves_primary_result_and_read_purity", async () => {
       ask: stale.ask,
       relay: { harness: "fixture", id: "fixture", pid: 1 },
     });
-  });
-  await shareFixture.withAssembly(async ({ call, cli }) => {
-    expect(ok(await call("report.create", { message: summary })).count).toBe(1);
-    expect(ok(await call("report.sharing", {}))).toMatchObject({
-      enabled: false,
-      reason: "reconfirm",
-      revision: 2,
+    await shareFixture.withAssembly(async ({ call, cli }) => {
+      expect(ok(await call("report.create", { message: summary })).count).toBe(
+        1,
+      );
+      expect(ok(await call("report.sharing", {}))).toMatchObject({
+        enabled: false,
+        reason: "reconfirm",
+        revision: 2,
+      });
+      await expect(stale!.apply(staleProof!)).rejects.toMatchObject({
+        error: { code: "REVISION_CONFLICT" },
+      });
+      const enabled = await cli(["report", "share", "on"]);
+      expect(ok(enabled.envelope)).toEqual({ enabled: true, revision: 3 });
+      expect(asks[0]).toContain("at revision 2");
     });
-    await expect(stale!.apply(staleProof!)).rejects.toMatchObject({
-      error: { code: "REVISION_CONFLICT" },
-    });
-    const enabled = await cli(["report", "share", "on"]);
-    expect(ok(enabled.envelope)).toEqual({ enabled: true, revision: 3 });
-    expect(asks[0]).toContain("at revision 2");
-  });
+  } finally {
+    await shareState.close();
+  }
 
   using readFixture = reportFixture();
   writeMcpConfig(readFixture, ["report.create", "report.sharing"]);
