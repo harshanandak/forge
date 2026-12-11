@@ -431,13 +431,10 @@ test("disabled_report_block_unknown_report_op_not_captured", async () => {
   expect(await reportRows(f.device)).toEqual([]);
 });
 
-test("oversized_message_with_late_newline_does_not_leak_secret", async () => {
+test("oversized_message_stores_generic_text", async () => {
   using f = reportFixture();
   mkdirSync(f.device, { recursive: true });
-  const answer = failure(
-    "INTERNAL",
-    `hunter2 ${"p".repeat(4100)}\nafter-newline`,
-  );
+  const answer = failure("INTERNAL", `hunter2 ${"p".repeat(4100)}`);
   await f.withAssembly(async ({ options }) => {
     const response = await runCli(
       fakeCatalog([candidate()], answer),
@@ -448,8 +445,36 @@ test("oversized_message_with_late_newline_does_not_leak_secret", async () => {
   });
   const rows = await reportRows(f.device);
   expect(rows).toHaveLength(1);
+  expect(rows[0]?.value).toMatchObject({
+    summary: "INTERNAL sample.echo: message too long",
+  });
   expect(rows[0]?.key).toBe(
-    fingerprint("sample.echo", "INTERNAL", "bug", "INTERNAL sample.echo"),
+    fingerprint(
+      "sample.echo",
+      "INTERNAL",
+      "bug",
+      "INTERNAL sample.echo: message too long",
+    ),
   );
   expect(JSON.stringify(rows[0])).not.toContain("hunter2");
+});
+
+test("oversized_angle_message_is_fast_and_generic", async () => {
+  using f = reportFixture();
+  mkdirSync(f.device, { recursive: true });
+  const answer = failure("INTERNAL", "<a".repeat(50_000));
+  await f.withAssembly(async ({ options }) => {
+    const started = Date.now();
+    const response = await runCli(
+      fakeCatalog([candidate()], answer),
+      ["sample.echo", "x"],
+      options,
+    );
+    expect(response.exitCode).toBe(1);
+    expect(Date.now() - started).toBeLessThan(1000);
+  });
+  const rows = await reportRows(f.device);
+  expect(rows[0]?.value).toMatchObject({
+    summary: "INTERNAL sample.echo: message too long",
+  });
 });

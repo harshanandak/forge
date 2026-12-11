@@ -138,7 +138,8 @@ function prepareOccurrence(
         harness: HARNESS.test(harness) ? harness : UNKNOWN,
       },
       count,
-      firstSeen: validated?.firstSeen ?? at,
+      firstSeen:
+        validated && validated.firstSeen < at ? validated.firstSeen : at,
       lastSeen: at,
     },
     expectRevision: previous?.revision ?? 0,

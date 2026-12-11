@@ -51,7 +51,7 @@ const ROOTED_PATHS = [/\//, /\.\.?[\\/]/, /~\//, /[a-z]:[\\/]/, /\\\\/].map(
 const UNROOTED_PATH =
   /(?<![^\s"'`<>{}=])[\p{L}\p{N}_][^\s"'`<>{}=:,;]*[\\/][^\s"'`<>{}=]+/giu;
 const URI_PATH = /(?<![^\s"'`<>{}=])[a-z][a-z\d+.-]*:\/\/[^\s"'`<>{}=]+/giu;
-export const PASTED =
+const PASTED =
   /[\r\n\u0085\u2028\u2029]|[{}]|<[!?/a-z][^>]*>|^\s*(?:[A-Z_][A-Z0-9_]*\s*=|(?:import|export|function|const|let|var)\s)/u;
 const ESCAPE = /%([0-7][a-f\d])|\\(?:u00|x)([0-7][a-f\d])/gi;
 const QUOTED_PART = new RegExp("(" + QUOTED.source + ")", "gu");

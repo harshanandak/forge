@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { PASTED, redactReport } from "../blocks/report/redact.ts";
+import { redactReport } from "../blocks/report/redact.ts";
 import { recordOccurrence } from "../blocks/report/store.ts";
 import type { ReportFailure } from "../surface/dispatch.ts";
 import { REPORT_ACTOR, reportHost } from "./reports.ts";
@@ -73,19 +73,10 @@ export function createReportCapture(options: {
       if (!eligible || failure.op.startsWith("report.") || closed || capturing)
         return;
       const op = failure.op.length > 43 ? "unknown" : failure.op;
-      const clipped = failure.message.slice(0, 4096);
-      const boundary =
+      const message =
         failure.message.length > 4096
-          ? Math.max(clipped.lastIndexOf(" "), clipped.lastIndexOf("\n"))
-          : -1;
-      let message = boundary >= 0 ? clipped.slice(0, boundary) : clipped;
-      if (
-        failure.message.length > 4096 &&
-        PASTED.test(failure.message) &&
-        !PASTED.test(clipped)
-      )
-        message =
-          failure.kind === "bug" ? `INTERNAL ${op}` : "Unknown operation";
+          ? `INTERNAL ${op}: message too long`
+          : failure.message;
       queue = queue.then(() => write({ ...failure, op, message }, harness));
     },
     async close() {
