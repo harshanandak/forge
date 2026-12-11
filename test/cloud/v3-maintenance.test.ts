@@ -10,6 +10,7 @@ import {
   BACKOFF_BASE_MS,
   BACKOFF_CAP_MS,
   CHECKPOINT_TURN_ROWS,
+  GROWTH_REQUEST_KEY,
   MAINTENANCE_KEY,
   V3_ARM_FLOOR_MS,
   V3_IDLE_CHECKPOINT_MS,
@@ -885,6 +886,34 @@ test(
       expect(bucketCount(f)).toBe(64);
       expect(alarm.get()).toBeNull();
       expect(f.alarms.length).toBe(alarmCount);
+    } finally {
+      f.db.close();
+    }
+  },
+  timeout,
+);
+
+test(
+  "an admitted write never reads the growth request, even with a raised bucket cap",
+  async () => {
+    const f = guardFixture({
+      ...env,
+      FORGE_CLOUD_V3_CHECKPOINT_BUCKETS_MAX: "256",
+    });
+    try {
+      setSystemTime(T0);
+      await provision(f);
+      const originalGet = f.storage.get.bind(f.storage);
+      let growthReads = 0;
+      f.storage.get = ((key: unknown) => {
+        if (key === GROWTH_REQUEST_KEY) growthReads += 1;
+        return originalGet(key as string);
+      }) as typeof f.storage.get;
+      for (const key of ["r2000001", "r2000002", "r2000003"])
+        expect(
+          (await append(f, [putRecord(key, 1, "x", Date.now())])).status,
+        ).toBe(200);
+      expect(growthReads).toBe(0);
     } finally {
       f.db.close();
     }

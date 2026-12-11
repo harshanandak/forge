@@ -565,7 +565,6 @@ export async function checkpointArmAt(input: {
   readonly checkpointBucketsMax?: number | undefined;
 }): Promise<number | null> {
   const state = await readState(input.storage, input.now);
-  const growthRequest = await readGrowthRequest(input.storage);
   const snapshot = snapshotOf(
     input.db,
     input.seal,
@@ -573,7 +572,6 @@ export async function checkpointArmAt(input: {
     TRANSCRIPT_PAGES,
     input.bucketFillBytes,
     input.checkpointBucketsMax,
-    growthRequest,
   );
   const context: DutyContext = {
     ...input,
