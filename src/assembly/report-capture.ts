@@ -74,10 +74,10 @@ export function createReportCapture(options: {
         return;
       const op = failure.op.length > 43 ? "unknown" : failure.op;
       const clipped = failure.message.slice(0, 4096);
-      const boundary = Math.max(
-        clipped.lastIndexOf(" "),
-        clipped.lastIndexOf("\n"),
-      );
+      const boundary =
+        failure.message.length > 4096
+          ? Math.max(clipped.lastIndexOf(" "), clipped.lastIndexOf("\n"))
+          : -1;
       const message = boundary >= 0 ? clipped.slice(0, boundary) : clipped;
       queue = queue.then(() => write({ ...failure, op, message }, harness));
     },
