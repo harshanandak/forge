@@ -73,6 +73,7 @@ import {
 } from "./auth/invite-browser.ts";
 import * as webLogin from "./auth/login-browser.ts";
 import {
+  directoryClient,
   MAX_INVITE_TTL_MS,
   MEMBER_ROLE,
   type DirectoryPort,
@@ -136,6 +137,7 @@ import { parseStateInput } from "./state-input.ts";
 import { readState, STATE_EPOCH } from "./state-read.ts";
 import { commitState } from "./state-commit.ts";
 import {
+  approverOf,
   authorize,
   authorizeToken,
   issueToken,
@@ -667,6 +669,7 @@ const V3_ROOTLESS_TABLES = [
 ];
 const STOPPED_REFUSAL = "The restored project is stopped";
 const LOGIN_REFUSAL = "Login is not available for this project";
+const MEMBER_RECHECK_MS = 60_000;
 const ADMIN_ROUTE =
   /^(devices|revoke|status|dump|export|restore|upgrade|provision|invites(?:\/revoke)?|members(?:\/revoke)?)$/;
 
@@ -761,6 +764,11 @@ export class Project {
   readonly #id: DurableState["id"];
   readonly #selection: V3Selection;
   readonly #ownProject: string | undefined;
+  readonly #memberCache = new Map<
+    string,
+    { until: number; allowed: boolean }
+  >();
+  #ownerApprover: Promise<string> | undefined;
   #v3Rearm = false;
   #probe: { root: boolean; stage: boolean; backing: boolean } | undefined;
   readonly #sockets: SocketHub;
@@ -1005,6 +1013,52 @@ export class Project {
         "The member directory is not configured",
       );
     return directory;
+  }
+
+  async #assertApproverCurrent(
+    project: string,
+    approver: string | null | undefined,
+  ): Promise<void> {
+    if (approver === null || approver === undefined) return;
+    const issuer = this.#env.CLERK_ISSUER,
+      subject = this.#env.FORGE_OWNER_SUBJECT;
+    if (
+      typeof issuer === "string" &&
+      issuer !== "" &&
+      typeof subject === "string" &&
+      subject !== ""
+    ) {
+      this.#ownerApprover ??= approverOf({ issuer, subject });
+      if (same(approver, await this.#ownerApprover)) return;
+    }
+    const directory = directoryClient(this.#env) ?? this.#browser.directory;
+    if (directory === undefined) return;
+    const now = Date.now();
+    const cached = this.#memberCache.get(approver);
+    if (cached !== undefined && now < cached.until) {
+      if (cached.allowed) return;
+      throw fail(
+        "AUTH_FORBIDDEN",
+        "Membership is no longer granted for this project",
+      );
+    }
+    let allowed = false;
+    if (directory.isApproverMember !== undefined) {
+      try {
+        allowed = await directory.isApproverMember(project, approver);
+      } catch {
+        allowed = false;
+      }
+    }
+    this.#memberCache.set(approver, {
+      until: Date.now() + MEMBER_RECHECK_MS,
+      allowed,
+    });
+    if (!allowed)
+      throw fail(
+        "AUTH_FORBIDDEN",
+        "Membership is no longer granted for this project",
+      );
   }
 
   async #revokeDevices(
@@ -1278,6 +1332,10 @@ export class Project {
     const seal = this.#seal();
     const db = writableStore(this.#storage);
     const token = authorizeV3Token(db, seal, parts, Date.now());
+    await this.#assertApproverCurrent(
+      url.pathname.split("/")[2]!,
+      token.approver,
+    );
     const tag = `token:${token.id}`;
     const own = this.#sockets
       .open(tag)
@@ -2443,7 +2501,16 @@ export class Project {
         const partsV3 = await tokenParts(presentedV3);
         const sealV3 = this.#seal();
         const dbV3 = writableStore(this.#storage);
-        authorizeV3Token(dbV3, sealV3, partsV3, Date.now());
+        const checkedV3 = authorizeV3Token(
+          dbV3,
+          sealV3,
+          partsV3,
+          Date.now(),
+        );
+        await this.#assertApproverCurrent(
+          url.pathname.split("/")[2]!,
+          checkedV3.approver,
+        );
         if (reads) {
           const nowV3 = Date.now();
           const tokenV3 = authorizeV3Token(dbV3, sealV3, partsV3, nowV3);
@@ -2543,6 +2610,11 @@ export class Project {
         parts === undefined
           ? undefined
           : authorizeToken(view!, parts, Date.now());
+      if (token !== undefined)
+        await this.#assertApproverCurrent(
+          url.pathname.split("/")[2]!,
+          token.approver,
+        );
       const device = token?.device ?? owner!;
       if (reads) {
         const subject = url.searchParams.get("subject");
@@ -2637,7 +2709,8 @@ export class Project {
         throw fail("AUTH_INVALID", "Token is not valid");
       const db = readOnlyStore(this.#storage, TOKENS, [TOKEN_LOOKUP]);
       if (db === undefined) throw fail("AUTH_INVALID", "Token is not valid");
-      authorizeToken(db, parts, Date.now());
+      const checked = authorizeToken(db, parts, Date.now());
+      await this.#assertApproverCurrent(route.project, checked.approver);
       const body = await bounded(
         request,
         MAX_COMMAND_BODY,
@@ -2708,7 +2781,8 @@ export class Project {
     const parts = await tokenParts(presented);
     const seal = this.#seal();
     const db = writableStore(this.#storage);
-    authorizeV3Token(db, seal, parts, Date.now());
+    const checked = authorizeV3Token(db, seal, parts, Date.now());
+    await this.#assertApproverCurrent(project, checked.approver);
     const body = await bounded(request);
     const now = Date.now();
     const token = authorizeV3Token(db, seal, parts, now);
@@ -2759,7 +2833,8 @@ export class Project {
     const parts = await tokenParts(presented);
     const seal = this.#seal();
     const db = writableStore(this.#storage);
-    authorizeV3Token(db, seal, parts, Date.now());
+    const checked = authorizeV3Token(db, seal, parts, Date.now());
+    await this.#assertApproverCurrent(project, checked.approver);
     const input = object(await bounded(request, 2048));
     if (
       Object.keys(input).length !== 1 ||
@@ -2831,7 +2906,11 @@ export class Project {
       if (this.#selection.selected && this.#hasV3Root()) {
         const seal = this.#seal();
         const db = writableStore(this.#storage);
-        authorizeV3Token(db, seal, parts, Date.now());
+        const checked = authorizeV3Token(db, seal, parts, Date.now());
+        await this.#assertApproverCurrent(
+          commandProject(request)!,
+          checked.approver,
+        );
         const body = await bounded(request, MAX_COMMAND_BODY);
         const now = Date.now();
         const token = authorizeV3Token(db, seal, parts, now);
@@ -2880,6 +2959,10 @@ export class Project {
       const db = readOnlyStore(this.#storage, TOKENS, [TOKEN_LOOKUP]);
       if (db === undefined) throw fail("AUTH_INVALID", "Token is not valid");
       authorize(db, parts, Date.now());
+      await this.#assertApproverCurrent(
+        commandProject(request)!,
+        authorizeToken(db, parts, Date.now()).approver,
+      );
       const body = await bounded(request, MAX_COMMAND_BODY);
       // Synchronous commands stay current; PR verification rechecks inside its commit transaction.
       const token = authorizeToken(db, parts, Date.now());
