@@ -114,15 +114,15 @@ Reuse decisions (detail in [reuse-matrix.md](reuse-matrix.md)):
 
 Every place data leaves a trust boundary declares a ceiling. The engine runs at the sink, not only at write time, because labels and denylists change.
 
-| Sink                           | Ceiling                                                  | Enforced how                                                                       |
-| ------------------------------ | -------------------------------------------------------- | ---------------------------------------------------------------------------------- |
-| CLI stdout / JSON result       | `internal` (own project)                                 | `secret-denied` spans removed; other projects' records refused                     |
-| MCP tool results and resources | Caller's grant, max `internal`                           | Same as CLI; `secret-denied` artifact reads return descriptor only                 |
-| Cloud sync (DO)                | `internal`                                               | `secret-denied` never written; device-level memory never leaves the device         |
-| Cloud Artifacts read URL       | Label of the artifact, capped by project `egressCeiling` | Server-side check on the DO row; short presigned URLs only for `public` and `team` |
-| Board channel                  | Channel label                                            | Message inherits channel label; posting a higher-labelled reference shows a stub   |
-| Field reports                  | `public` after the fixed-sentence contract               | Unchanged wire contract (`field-reports/src/contract.ts`)                          |
-| Hark / chat approval cards     | `team`                                                   | Card shows label badge; `internal` items show title only                           |
+| Sink                           | Ceiling                                                  | Enforced how                                                                                                                                                                                              |
+| ------------------------------ | -------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| CLI stdout / JSON result       | `internal` (own project)                                 | `secret-denied` spans removed; other projects' records refused                                                                                                                                            |
+| MCP tool results and resources | Caller's grant, max `internal`                           | Same as CLI; `secret-denied` artifact reads return descriptor only                                                                                                                                        |
+| Cloud sync (DO)                | `internal`                                               | `secret-denied` never written; device-level memory never leaves the device                                                                                                                                |
+| Cloud Artifacts read URL       | Label of the artifact, capped by project `egressCeiling` | Server-side check on the DO row; short presigned URLs only for `public` and `team`                                                                                                                        |
+| Board channel                  | Channel label                                            | Message inherits channel label; posting a higher-labelled reference shows a stub                                                                                                                          |
+| Field reports                  | `public` after the fixed-sentence contract               | Unchanged wire contract (`field-reports/src/contract.ts`)                                                                                                                                                 |
+| Hark / chat approval cards     | `team`                                                   | Card shows label badge; `internal` items show a generic stub with no title to `team` recipients (an internal title can carry a client name), and the title only to recipients holding an `internal` grant |
 
 ## 6. Test plan (when built)
 
