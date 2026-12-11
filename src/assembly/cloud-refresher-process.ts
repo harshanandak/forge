@@ -9,11 +9,18 @@ import { createNodeSyncSocketFactory } from "../adapters/http/sync-socket.ts";
 import { lockDirectory } from "../adapters/fs/clone-files.ts";
 import {
   openReplyCache,
+  replyCacheOriginRefresherLockPath,
   replyCacheRefresherLockPath,
 } from "../adapters/store-sqlite/reply-cache.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import type { SyncSocketFactoryPort } from "../ports/sync-socket.ts";
-import { credentialStore, openCloudFiles } from "./cloud-profile.ts";
+import type { ReplyCache, ReplyCacheKey } from "../ports/reply-cache.ts";
+import {
+  MAX_BOUND_PROJECTS,
+  credentialStore,
+  openCloudFiles,
+  type CredentialStore,
+} from "./cloud-profile.ts";
 import {
   createCloudLeaseClient,
   requireCredential,
@@ -22,15 +29,22 @@ import { cloudReplyCacheSecurity } from "./cloud-replica.ts";
 import { CLOUD_REPLY_CACHED_READS } from "./cloud-reply-reads.ts";
 import {
   CLOUD_REPLY_REFRESH_ACTOR,
+  CLOUD_REPLY_REFRESH_CYCLE_MS,
+  CLOUD_REPLY_REFRESH_FAILURE_BACKOFF_MS,
   CLOUD_REPLY_REFRESH_HOT_LIMIT,
   CLOUD_REPLY_REFRESH_HOT_WINDOW_MS,
+  CLOUD_REPLY_REFRESH_IDLE_MS,
   cloudReplyChangedTargets,
   cloudReplyResyncTargets,
+  createCloudReplyRefreshCapacity,
   createCloudReplyRefresher,
   validCloudReplyResult,
+  type CloudReplyRefreshCapacity,
+  type CloudReplyRefresher,
 } from "./cloud-refresher.ts";
 import {
   createSyncSocketHub,
+  type SyncSocketHub,
   type SyncSocketTimers,
 } from "./sync-socket-client.ts";
 import {
@@ -48,7 +62,12 @@ export type CloudReplyRefresherProcessResult =
   | "idle"
   | "failed";
 
+export interface ParsedCloudReplyRefresherConfig extends CloudReplyRefresherConfig {
+  readonly schema: 1 | 2;
+}
+
 const DEVICE = /^[^\s/\\]{1,256}$/;
+const MAX_PROJECTS = MAX_BOUND_PROJECTS;
 const AUTH_FAILURES: ReadonlySet<string> = new Set([
   "AUTH_REQUIRED",
   "AUTH_INVALID",
@@ -62,37 +81,76 @@ export function authRefresherFailure(error: unknown): boolean {
   return error instanceof ForgeFailure && AUTH_FAILURES.has(error.error.code);
 }
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
 export function readCloudReplyRefresherConfig(
   env: Readonly<Record<string, string | undefined>>,
-): CloudReplyRefresherConfig | undefined {
+): ParsedCloudReplyRefresherConfig | undefined {
   const text = env[CLOUD_REPLY_REFRESH_ENV];
   if (text === undefined) return undefined;
   try {
     const value: unknown = JSON.parse(text);
-    if (typeof value !== "object" || value === null || Array.isArray(value))
-      return undefined;
-    const fields = value as Record<string, unknown>;
+    if (!isRecord(value)) return undefined;
+    if (value.schema === 1) {
+      if (
+        Object.keys(value).length !== 6 ||
+        typeof value.origin !== "string" ||
+        typeof value.identity !== "string" ||
+        typeof value.project !== "string" ||
+        typeof value.home !== "string" ||
+        typeof value.device !== "string" ||
+        validateStoredOrigin(value.origin) !== value.origin ||
+        !PROJECT_ID_PATTERN.test(value.identity) ||
+        validateProject(value.project) !== value.project ||
+        !isAbsolute(value.home) ||
+        !DEVICE.test(value.device)
+      )
+        return undefined;
+      return {
+        schema: 1,
+        origin: value.origin,
+        home: value.home,
+        device: value.device,
+        projects: [{ identity: value.identity, project: value.project }],
+      };
+    }
+    if (value.schema !== 2 || Object.keys(value).length !== 5) return undefined;
     if (
-      fields.schema !== 1 ||
-      Object.keys(fields).length !== 6 ||
-      typeof fields.origin !== "string" ||
-      typeof fields.identity !== "string" ||
-      typeof fields.project !== "string" ||
-      typeof fields.home !== "string" ||
-      typeof fields.device !== "string" ||
-      validateStoredOrigin(fields.origin) !== fields.origin ||
-      !PROJECT_ID_PATTERN.test(fields.identity) ||
-      validateProject(fields.project) !== fields.project ||
-      !isAbsolute(fields.home) ||
-      !DEVICE.test(fields.device)
+      typeof value.origin !== "string" ||
+      typeof value.home !== "string" ||
+      typeof value.device !== "string" ||
+      validateStoredOrigin(value.origin) !== value.origin ||
+      !isAbsolute(value.home) ||
+      !DEVICE.test(value.device) ||
+      !Array.isArray(value.projects) ||
+      value.projects.length === 0 ||
+      value.projects.length > MAX_PROJECTS
     )
       return undefined;
+    const projects: { identity: string; project: string }[] = [];
+    const seen = new Set<string>();
+    for (const entry of value.projects as readonly unknown[]) {
+      if (!isRecord(entry) || Object.keys(entry).length !== 2) return undefined;
+      const { identity, project } = entry;
+      if (
+        typeof identity !== "string" ||
+        typeof project !== "string" ||
+        !PROJECT_ID_PATTERN.test(identity) ||
+        validateProject(project) !== project
+      )
+        return undefined;
+      const name = `${identity}\0${project}`;
+      if (seen.has(name)) return undefined;
+      seen.add(name);
+      projects.push({ identity, project });
+    }
     return {
-      origin: fields.origin,
-      identity: fields.identity,
-      project: fields.project,
-      home: fields.home,
-      device: fields.device,
+      schema: 2,
+      origin: value.origin,
+      home: value.home,
+      device: value.device,
+      projects,
     };
   } catch {
     return undefined;
@@ -102,6 +160,49 @@ export function readCloudReplyRefresherConfig(
 const sleep = (ms: number): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, ms));
 const swallow = (): void => {};
+const closeQuietly = (cache: ReplyCache): void => {
+  try {
+    cache.close();
+  } catch {
+    swallow();
+  }
+};
+const releaseQuietly = (lock: { release(): void }): void => {
+  try {
+    lock.release();
+  } catch {
+    swallow();
+  }
+};
+const lockConflict = (error: unknown): boolean =>
+  error instanceof ForgeFailure && error.error.code === "INPUT_CONFLICT";
+const projectName = (key: ReplyCacheKey): string =>
+  `${key.identity}\0${key.project}`;
+
+type WorkerOutcome = "idle" | "credentials" | "failed";
+type OpenProjectResult =
+  | ManagedProject
+  | "attached"
+  | "cache-unavailable"
+  | "credentials"
+  | "lock-unavailable";
+
+interface ActiveProject {
+  readonly refresher: CloudReplyRefresher;
+  readonly sync: { dispose(): void };
+  readonly running: Promise<WorkerOutcome>;
+  readonly stop: () => void;
+  settled: boolean;
+}
+
+interface ManagedProject {
+  readonly key: ReplyCacheKey;
+  readonly cache: ReplyCache;
+  readonly legacyLock: { release(): void } | undefined;
+  active: ActiveProject | undefined;
+  idleRead: number;
+  disabled: boolean;
+}
 
 export async function runCloudReplyRefresherProcess(
   env: Readonly<Record<string, string | undefined>> = process.env,
@@ -113,127 +214,360 @@ export async function runCloudReplyRefresherProcess(
     readonly syncTimers?: SyncSocketTimers;
   } = {},
 ): Promise<CloudReplyRefresherProcessResult> {
-  const config = readCloudReplyRefresherConfig(env);
-  if (config === undefined) return "ignored";
-  const key = {
+  const parsed = readCloudReplyRefresherConfig(env);
+  if (parsed === undefined) return "ignored";
+  const config: ParsedCloudReplyRefresherConfig = parsed;
+  const now = options.now ?? Date.now;
+  const wait = options.wait ?? sleep;
+  const initialKeys: ReplyCacheKey[] = config.projects.map((project) => ({
     origin: config.origin,
-    identity: config.identity,
-    project: config.project,
-  };
-  let cache;
+    identity: project.identity,
+    project: project.project,
+  }));
+  let acquired: { release(): void };
   try {
-    cache = await openReplyCache(
-      config.home,
-      key,
-      cloudReplyCacheSecurity(),
-      true,
+    acquired = lockDirectory(
+      config.schema === 1
+        ? replyCacheRefresherLockPath(config.home, initialKeys[0]!)
+        : replyCacheOriginRefresherLockPath(config.home, config.origin),
     );
-  } catch {
-    return "cache-unavailable";
-  }
-  if (cache === undefined) return "cache-unavailable";
-  let lock: { release(): void } | undefined;
-  try {
-    lock = lockDirectory(replyCacheRefresherLockPath(config.home, key));
   } catch (error) {
-    try {
-      cache.close();
-    } catch {
-      swallow();
-    }
-    return error instanceof ForgeFailure &&
-      error.error.code === "INPUT_CONFLICT"
-      ? "attached"
-      : "lock-unavailable";
+    return lockConflict(error) ? "attached" : "lock-unavailable";
   }
+  const mainLock = acquired;
+
+  let credentials: CredentialStore;
+  let capacity: CloudReplyRefreshCapacity;
+  let hub: SyncSocketHub;
   try {
-    const now = options.now ?? Date.now;
-    const credentials = credentialStore(openCloudFiles(config.home));
-    requireCredential(credentials, key, now());
-    const client = createCloudLeaseClient({
-      key,
-      credentials,
-      now,
-      http: createCloudHttp({
-        origin: config.origin,
-        project: config.project,
-        ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
-      }),
-    });
-    const refresher = createCloudReplyRefresher({
-      cache,
-      now,
-      wait: options.wait ?? sleep,
-      fatal: authRefresherFailure,
-      fetch: async (row, input) =>
-        client.command(
-          {
-            requestId: `refresh-${randomUUID()}`,
-            op: row.op,
-            input,
-            context: {
-              actor: { kind: "agent", id: CLOUD_REPLY_REFRESH_ACTOR },
-              device: { id: config.device },
-            },
-          },
-          (value) => validCloudReplyResult(row.op, value),
-        ),
-    });
-    const hub = createSyncSocketHub({
+    credentials = credentialStore(openCloudFiles(config.home));
+    capacity = createCloudReplyRefreshCapacity(CLOUD_REPLY_REFRESH_HOT_LIMIT);
+    hub = createSyncSocketHub({
       socketFactory: options.socketFactory ?? createNodeSyncSocketFactory(),
       clock: { now },
       ...(options.syncTimers === undefined
         ? {}
         : { timers: options.syncTimers }),
     });
-    const sync = hub.acquire({
-      origin: config.origin,
-      project: config.project,
-      credential: () => credentials.lookup(key, now())?.token,
-      selected: () => true,
-      onChanged: (change) => {
-        const targets = cloudReplyChangedTargets(
-          cache.hot(
-            now() - CLOUD_REPLY_REFRESH_HOT_WINDOW_MS,
-            CLOUD_REPLY_REFRESH_HOT_LIMIT,
-            CLOUD_REPLY_CACHED_READS,
-          ),
-          change.issues,
-        );
-        void refresher.refreshNow(targets).catch(swallow);
-      },
-      onResync: () => {
-        const targets = cloudReplyResyncTargets(
-          cache.hot(
-            now() - CLOUD_REPLY_REFRESH_HOT_WINDOW_MS,
-            CLOUD_REPLY_REFRESH_HOT_LIMIT,
-            CLOUD_REPLY_CACHED_READS,
-          ),
-        );
-        void refresher.refreshNow(targets).catch(swallow);
-      },
-      reselect: swallow,
-      onStop: swallow,
-    });
+  } catch {
+    releaseQuietly(mainLock);
+    return "failed";
+  }
+  const runtimes = new Map<string, ManagedProject>();
+  const retryAt = new Map<string, number>();
+  const servedUpTo = new Map<string, number>();
+  const outcomes: WorkerOutcome[] = [];
+  const setup = {
+    attached: false,
+    cacheUnavailable: false,
+    credentials: false,
+    lockUnavailable: false,
+    failed: false,
+  };
+  let sawRuntime = false;
+
+  const noteOpenFailure = (result: string): void => {
+    if (result === "attached") setup.attached = true;
+    else if (result === "cache-unavailable") setup.cacheUnavailable = true;
+    else if (result === "credentials") setup.credentials = true;
+    else if (result === "lock-unavailable") setup.lockUnavailable = true;
+  };
+
+  async function openProject(key: ReplyCacheKey): Promise<OpenProjectResult> {
     try {
-      await refresher.run();
-    } finally {
-      sync.dispose();
-      await refresher.settle();
-    }
-    return "idle";
-  } catch (error) {
-    return authRefresherFailure(error) ? "credentials" : "failed";
-  } finally {
-    try {
-      cache.close();
+      requireCredential(credentials, key, now());
     } catch {
-      swallow();
+      return "credentials";
     }
+    let legacyLock: { release(): void } | undefined;
+    if (config.schema === 2) {
+      try {
+        legacyLock = lockDirectory(
+          replyCacheRefresherLockPath(config.home, key),
+        );
+      } catch (error) {
+        return lockConflict(error) ? "attached" : "lock-unavailable";
+      }
+    }
+    let cache: ReplyCache | undefined;
     try {
-      lock.release();
+      cache = await openReplyCache(
+        config.home,
+        key,
+        cloudReplyCacheSecurity(),
+        true,
+      );
     } catch {
-      swallow();
+      cache = undefined;
+    }
+    if (cache === undefined) {
+      if (legacyLock !== undefined) releaseQuietly(legacyLock);
+      return "cache-unavailable";
+    }
+    return {
+      key,
+      cache,
+      legacyLock,
+      active: undefined,
+      idleRead: servedUpTo.get(projectName(key)) ?? -1,
+      disabled: false,
+    };
+  }
+
+  function startActive(runtime: ManagedProject): "started" | WorkerOutcome {
+    const { key, cache } = runtime;
+    let sync: { dispose(): void } | undefined;
+    try {
+      requireCredential(credentials, key, now());
+      const client = createCloudLeaseClient({
+        key,
+        credentials,
+        now,
+        http: createCloudHttp({
+          origin: config.origin,
+          project: key.project,
+          ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
+        }),
+      });
+      let stopped = false;
+      let wake!: () => void;
+      const waking = new Promise<void>((resolve) => {
+        wake = resolve;
+      });
+      const controlledWait = (ms: number): Promise<void> =>
+        stopped ? Promise.resolve() : Promise.race([wait(ms), waking]);
+      const refresher = createCloudReplyRefresher({
+        cache,
+        now,
+        wait: controlledWait,
+        fatal: authRefresherFailure,
+        capacity,
+        fetch: async (row, input) =>
+          client.command(
+            {
+              requestId: `refresh-${randomUUID()}`,
+              op: row.op,
+              input,
+              context: {
+                actor: { kind: "agent", id: CLOUD_REPLY_REFRESH_ACTOR },
+                device: { id: config.device },
+              },
+            },
+            (value) => validCloudReplyResult(row.op, value),
+          ),
+      });
+      sync = hub.acquire({
+        origin: config.origin,
+        project: key.project,
+        credential: () => credentials.lookup(key, now())?.token,
+        selected: () => true,
+        onChanged: (change) => {
+          const targets = cloudReplyChangedTargets(
+            cache.hot(
+              now() - CLOUD_REPLY_REFRESH_HOT_WINDOW_MS,
+              CLOUD_REPLY_REFRESH_HOT_LIMIT,
+              CLOUD_REPLY_CACHED_READS,
+            ),
+            change.issues,
+          );
+          void refresher.refreshNow(targets).catch(swallow);
+        },
+        onResync: () => {
+          const targets = cloudReplyResyncTargets(
+            cache.hot(
+              now() - CLOUD_REPLY_REFRESH_HOT_WINDOW_MS,
+              CLOUD_REPLY_REFRESH_HOT_LIMIT,
+              CLOUD_REPLY_CACHED_READS,
+            ),
+          );
+          void refresher.refreshNow(targets).catch(swallow);
+        },
+        reselect: swallow,
+        onStop: swallow,
+      });
+      const running = (async (): Promise<WorkerOutcome> => {
+        try {
+          await refresher.run();
+          return "idle";
+        } catch (error) {
+          return authRefresherFailure(error) ? "credentials" : "failed";
+        }
+      })();
+      const active: ActiveProject = {
+        refresher,
+        sync,
+        running,
+        stop: () => {
+          stopped = true;
+          refresher.stop();
+          wake();
+        },
+        settled: false,
+      };
+      void running.then(() => {
+        active.settled = true;
+      });
+      runtime.active = active;
+      return "started";
+    } catch (error) {
+      if (sync !== undefined) {
+        try {
+          sync.dispose();
+        } catch {
+          swallow();
+        }
+      }
+      return authRefresherFailure(error) ? "credentials" : "failed";
     }
   }
+
+  async function settleActive(active: ActiveProject): Promise<WorkerOutcome> {
+    active.stop();
+    try {
+      active.sync.dispose();
+    } catch {
+      swallow();
+    }
+    const outcome = await active.running;
+    await active.refresher.settle().catch(swallow);
+    return outcome;
+  }
+
+  async function reapActive(runtime: ManagedProject): Promise<boolean> {
+    const active = runtime.active;
+    if (active === undefined || !active.settled) return false;
+    runtime.active = undefined;
+    const outcome = await settleActive(active);
+    outcomes.push(outcome);
+    try {
+      runtime.idleRead = runtime.cache.lastRead();
+    } catch {
+      runtime.disabled = true;
+      setup.failed = true;
+      return false;
+    }
+    if (outcome === "idle") return false;
+    servedUpTo.set(projectName(runtime.key), runtime.idleRead);
+    retryAt.set(
+      projectName(runtime.key),
+      now() + CLOUD_REPLY_REFRESH_FAILURE_BACKOFF_MS,
+    );
+    await retireRuntime(runtime);
+    return true;
+  }
+
+  async function retireRuntime(runtime: ManagedProject): Promise<void> {
+    const active = runtime.active;
+    runtime.active = undefined;
+    if (active !== undefined) await settleActive(active);
+    closeQuietly(runtime.cache);
+    if (runtime.legacyLock !== undefined) releaseQuietly(runtime.legacyLock);
+    runtimes.delete(projectName(runtime.key));
+  }
+
+  function desiredProjects(): ReplyCacheKey[] {
+    if (config.schema === 1) return initialKeys;
+    const rank = new Map(
+      initialKeys.map((key, index) => [projectName(key), index] as const),
+    );
+    return [...credentials.boundForOrigin(config.origin)]
+      .sort((left, right) => {
+        const leftName = projectName(left);
+        const rightName = projectName(right);
+        const ranked =
+          (rank.get(leftName) ?? MAX_PROJECTS) -
+          (rank.get(rightName) ?? MAX_PROJECTS);
+        return ranked === 0 ? leftName.localeCompare(rightName) : ranked;
+      })
+      .slice(0, MAX_PROJECTS);
+  }
+
+  function shouldServe(runtime: ManagedProject): boolean {
+    try {
+      const lastRead = runtime.cache.lastRead();
+      const idleFor = now() - lastRead;
+      return (
+        lastRead !== 0 &&
+        idleFor >= 0 &&
+        idleFor < CLOUD_REPLY_REFRESH_IDLE_MS &&
+        lastRead > runtime.idleRead
+      );
+    } catch {
+      runtime.disabled = true;
+      setup.failed = true;
+      return false;
+    }
+  }
+
+  async function reconcile(): Promise<void> {
+    const desired = desiredProjects();
+    const wanted = new Map(
+      desired.map((key) => [projectName(key), key] as const),
+    );
+    for (const runtime of [...runtimes.values()]) {
+      if (!wanted.has(projectName(runtime.key))) {
+        await retireRuntime(runtime);
+        continue;
+      }
+      await reapActive(runtime);
+    }
+    for (const key of desired) {
+      const name = projectName(key);
+      let runtime = runtimes.get(name);
+      if (runtime === undefined) {
+        const retry = retryAt.get(name);
+        if (retry !== undefined && retry > now()) continue;
+        const opened = await openProject(key);
+        if (typeof opened === "string") {
+          noteOpenFailure(opened);
+          retryAt.set(name, now() + CLOUD_REPLY_REFRESH_FAILURE_BACKOFF_MS);
+          continue;
+        }
+        retryAt.delete(name);
+        runtimes.set(name, opened);
+        runtime = opened;
+        sawRuntime = true;
+      }
+      if (await reapActive(runtime)) continue;
+      if (
+        runtime.active !== undefined ||
+        runtime.disabled ||
+        !shouldServe(runtime)
+      )
+        continue;
+      const started = startActive(runtime);
+      if (started === "started") continue;
+      if (started === "credentials") setup.credentials = true;
+      else setup.failed = true;
+      retryAt.set(name, now() + CLOUD_REPLY_REFRESH_FAILURE_BACKOFF_MS);
+      await retireRuntime(runtime);
+    }
+  }
+
+  let scanFailed = false;
+  try {
+    for (;;) {
+      await reconcile();
+      if (
+        ![...runtimes.values()].some((runtime) => runtime.active !== undefined)
+      )
+        break;
+      await wait(CLOUD_REPLY_REFRESH_CYCLE_MS);
+    }
+  } catch {
+    scanFailed = true;
+  } finally {
+    for (const runtime of [...runtimes.values()]) await retireRuntime(runtime);
+    releaseQuietly(mainLock);
+  }
+
+  if (scanFailed || setup.failed || outcomes.includes("failed"))
+    return "failed";
+  if (outcomes.includes("credentials") || setup.credentials)
+    return "credentials";
+  if (setup.lockUnavailable) return "lock-unavailable";
+  if (setup.cacheUnavailable) return "cache-unavailable";
+  if (outcomes.includes("idle")) return "idle";
+  if (setup.attached) return "attached";
+  return sawRuntime ? "idle" : "credentials";
 }

@@ -20,6 +20,7 @@ import type {
 import { cloudBinding } from "./cloud-binding.ts";
 import { CloudCommandFailure, requireCredential } from "./cloud-credential.ts";
 import type { CloudLoginDeps } from "./cloud-login.ts";
+import type { ReplyCacheKey } from "../ports/reply-cache.ts";
 import type { ReplyCacheSession } from "./cloud-replica.ts";
 import type { InvokeOptions } from "../surface/catalog.ts";
 import { credentialStore, openCloudFiles } from "./cloud-profile.ts";
@@ -378,8 +379,23 @@ export async function selectCloud(
         launch === undefined
       )
         return;
+      let bound: readonly ReplyCacheKey[] = [{ origin, identity, project }];
+      try {
+        const forOrigin = credentials.boundForOrigin(origin);
+        if (forOrigin.length > 0) bound = forOrigin;
+      } catch {
+        bound = [{ origin, identity, project }];
+      }
+      if (
+        !bound.some(
+          (candidate) =>
+            candidate.identity === identity && candidate.project === project,
+        )
+      )
+        bound = [...bound, { origin, identity, project }];
       startCloudReplyRefresher({
         key: { origin, identity, project },
+        projects: bound,
         home,
         device,
         cwd: deps.root,

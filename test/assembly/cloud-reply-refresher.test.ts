@@ -4,6 +4,7 @@ import {
   CLOUD_REPLY_REFRESH_CYCLE_MS,
   CLOUD_REPLY_REFRESH_IDLE_MS,
   cloudReplyChangedTargets,
+  createCloudReplyRefreshCapacity,
   createCloudReplyRefresher,
 } from "../../src/assembly/cloud-refresher.ts";
 import type { ReplyCacheRow } from "../../src/ports/reply-cache.ts";
@@ -315,6 +316,163 @@ test("refreshNow caps a burst of distinct forced targets at the hot working-set 
     })),
   );
   expect(fetched).toEqual([0, 1, 2, 3].map((n) => `{"id":"forge-${n}"}`));
+});
+
+test("two engines sharing one capacity cap their combined forced targets at the hot limit", async () => {
+  const capacity = createCloudReplyRefreshCapacity();
+  const fetchedA: string[] = [];
+  const fetchedB: string[] = [];
+  const make = (fetched: string[]) =>
+    createCloudReplyRefresher({
+      cache: memoryCache([]),
+      now: () => NOW,
+      wait: () => Promise.resolve(),
+      capacity,
+      fetch: (refreshRow) => {
+        fetched.push(refreshRow.input);
+        return Promise.resolve(ISSUE);
+      },
+    });
+  const targets = (prefix: string) =>
+    [0, 1, 2].map((n) => ({
+      op: "issue.show",
+      input: `{"id":"${prefix}-${n}"}`,
+    }));
+  await Promise.all([
+    make(fetchedA).refreshNow(targets("a")),
+    make(fetchedB).refreshNow(targets("b")),
+  ]);
+  expect(fetchedA).toHaveLength(3);
+  expect(fetchedB).toHaveLength(1);
+  expect(fetchedA.length + fetchedB.length).toBe(4);
+});
+
+test("a released fetch slot goes to the next waiter and a later caller cannot take it first", async () => {
+  const capacity = createCloudReplyRefreshCapacity(1);
+  await capacity.acquireFetch();
+  let second = false;
+  let third = false;
+  const waitingSecond = capacity.acquireFetch().then(() => {
+    second = true;
+  });
+  capacity.releaseFetch();
+  const waitingThird = capacity.acquireFetch().then(() => {
+    third = true;
+  });
+  await waitingSecond;
+  await new Promise<void>((resolve) => {
+    setImmediate(resolve);
+  });
+  expect(second).toBe(true);
+  expect(third).toBe(false);
+  capacity.releaseFetch();
+  await waitingThird;
+  expect(third).toBe(true);
+});
+
+test("a forced drain that fails releases every slot it still holds", async () => {
+  const capacity = createCloudReplyRefreshCapacity();
+  const refresher = createCloudReplyRefresher({
+    cache: memoryCache([]),
+    now: () => NOW,
+    wait: () => Promise.reject(new Error("wait failed")),
+    capacity,
+    fetch: () => Promise.resolve(ISSUE),
+  });
+  const targets = [0, 1, 2].map((n) => ({
+    op: "issue.show",
+    input: `{"id":"forge-${n}"}`,
+  }));
+  await expect(refresher.refreshNow(targets)).rejects.toThrow("wait failed");
+  for (let slot = 0; slot < 4; slot++)
+    expect(capacity.admitForced()).toBe(true);
+  expect(capacity.admitForced()).toBe(false);
+});
+
+test("a refresher stopped while it waits for a fetch slot never fetches or writes and settles", async () => {
+  const capacity = createCloudReplyRefreshCapacity(1);
+  await capacity.acquireFetch();
+  const cache = memoryCache([row()]);
+  let fetched = 0;
+  const refresher = createCloudReplyRefresher({
+    cache,
+    now: () => NOW + CLOUD_REPLY_REFRESH_AFTER_MS,
+    wait: () => Promise.resolve(),
+    capacity,
+    fetch: () => {
+      fetched += 1;
+      return Promise.resolve({ ...ISSUE, revision: 9 });
+    },
+  });
+  const cycling = refresher.cycle();
+  await flush();
+  refresher.stop();
+  await cycling;
+  await refresher.settle();
+  capacity.releaseFetch();
+  expect(fetched).toBe(0);
+  expect(cache.rows.get(keyOf("issue.show", INPUT))!.fetchedAt).toBe(NOW);
+  await capacity.acquireFetch();
+});
+
+test("a forced drain waiting for its turn when the refresher stops fetches nothing and frees its slots", async () => {
+  const capacity = createCloudReplyRefreshCapacity();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let fetched = 0;
+  const refresher = createCloudReplyRefresher({
+    cache: memoryCache([]),
+    now: () => NOW,
+    wait: () => gate,
+    capacity,
+    fetch: () => {
+      fetched += 1;
+      return Promise.resolve(ISSUE);
+    },
+  });
+  const targets = [0, 1].map((n) => ({
+    op: "issue.show",
+    input: `{"id":"forge-${n}"}`,
+  }));
+  const draining = refresher.refreshNow(targets);
+  await flush();
+  expect(fetched).toBe(1);
+  refresher.stop();
+  release();
+  await draining;
+  expect(fetched).toBe(1);
+  for (let slot = 0; slot < 4; slot++)
+    expect(capacity.admitForced()).toBe(true);
+});
+
+test("the invalidation counter and fetch time are read after the fetch slot is granted", async () => {
+  const capacity = createCloudReplyRefreshCapacity(1);
+  await capacity.acquireFetch();
+  const cache = memoryCache([row()]);
+  let time = NOW + CLOUD_REPLY_REFRESH_AFTER_MS;
+  const seen: number[] = [];
+  const refresher = createCloudReplyRefresher({
+    cache,
+    now: () => time,
+    wait: () => Promise.resolve(),
+    capacity,
+    fetch: (_row, _input, invalidations) => {
+      seen.push(invalidations);
+      return Promise.resolve({ ...ISSUE, revision: 4 });
+    },
+  });
+  const cycling = refresher.cycle();
+  await flush();
+  cache.bump();
+  time += 1_000;
+  capacity.releaseFetch();
+  await cycling;
+  expect(seen).toEqual([2]);
+  expect(cache.rows.get(keyOf("issue.show", INPUT))!.fetchedAt).toBe(
+    NOW + CLOUD_REPLY_REFRESH_AFTER_MS + 1_000,
+  );
 });
 
 test("the loop backs off after a failed refresh and exits when the cache goes idle", async () => {
