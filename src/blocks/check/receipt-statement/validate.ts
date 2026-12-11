@@ -86,6 +86,7 @@ function validateSubjects(value: unknown, errors: string[]): void {
   }
   if (value.length > MAX_SUBJECTS) {
     errors.push("subject exceeds the subject limit");
+    return;
   }
   const names = new Set<string>();
   for (const [index, entry] of value.entries()) {

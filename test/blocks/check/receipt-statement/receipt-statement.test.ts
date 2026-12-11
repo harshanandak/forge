@@ -324,6 +324,9 @@ test("impossible calendar dates are refused as timestamps", () => {
   expect(() =>
     toStatement(receipt({ checkedAt: "2026-02-29T10:00:00.000Z" })),
   ).toThrow("checkedAt");
+  expect(() =>
+    toStatement(receipt({ checkedAt: "2026-12-11T24:00:00.000Z" })),
+  ).toThrow("checkedAt");
   const leap = toStatement(receipt({ checkedAt: "2028-02-29T10:00:00.000Z" }));
   expect(leap.predicate.verifiedAt).toBe("2028-02-29T10:00:00.000Z");
   const statement = JSON.parse(
@@ -337,11 +340,15 @@ test("impossible calendar dates are refused as timestamps", () => {
   }
 }, 5_000);
 
-test("receipt reasons longer than 500 characters are preserved", () => {
+test("a receipt reason within the check receipt contract is preserved at full length", () => {
   const longReason = "x".repeat(501);
   const statement = toStatement(receipt({ reason: longReason }));
   expect(statement.predicate.reason).toBe(longReason);
-  expect(() => toStatement(receipt({ reason: "x".repeat(2001) }))).toThrow(
+  const budgetReason = "x".repeat(40_000);
+  expect(toStatement(receipt({ reason: budgetReason })).predicate.reason).toBe(
+    budgetReason,
+  );
+  expect(() => toStatement(receipt({ reason: "   " }))).toThrow(
     "receipt reason",
   );
 }, 5_000);
@@ -365,6 +372,13 @@ test("the final subject count after the tree subject is limited", () => {
       ],
     }),
   ).toThrow("subject limit");
+  expect(toStatement(receipt(), { subjects }).subject).toHaveLength(256);
+  expect(
+    toStatement(receipt(), {
+      subjects: subjects.slice(0, 255),
+      treeDigest: "f".repeat(40),
+    }).subject,
+  ).toHaveLength(256);
 }, 5_000);
 
 test("a null verifiedAt from an untyped caller is refused not defaulted", () => {

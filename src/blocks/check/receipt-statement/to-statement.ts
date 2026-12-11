@@ -26,19 +26,14 @@ import type { CheckReceipt, CheckStatus } from "../types.ts";
 const MAX_CHECKS = 256;
 const MAX_SUBJECTS = 256;
 const MAX_TEXT_LENGTH = 500;
-const MAX_REASON_LENGTH = 2000;
 
 function fail(message: string): never {
   throw new Error(message);
 }
 
-function requiredText(
-  value: unknown,
-  label: string,
-  maxLength: number = MAX_TEXT_LENGTH,
-): string {
+function requiredText(value: unknown, label: string): string {
   const text = nonEmptyText(value);
-  if (text === undefined || text.length > maxLength) {
+  if (text === undefined || text.length > MAX_TEXT_LENGTH) {
     fail(`${label} must be a non-empty string`);
   }
   return text;
@@ -235,11 +230,11 @@ export function toStatement(
     fail("PASS receipt must list at least one passed check");
   }
   const receiptId = requiredText(receipt.id, "receipt id");
-  const reason = requiredText(
-    receipt.reason,
-    "receipt reason",
-    MAX_REASON_LENGTH,
-  );
+  const reasonText = nonEmptyText(receipt.reason);
+  if (reasonText === undefined) {
+    fail("receipt reason must be a non-empty string");
+  }
+  const reason: string = reasonText;
   const inputsDigest = normalizeInputsDigest(receipt.inputsDigest);
   if (!isTimestamp(receipt.checkedAt)) {
     fail("receipt checkedAt must be an RFC 3339 timestamp");
