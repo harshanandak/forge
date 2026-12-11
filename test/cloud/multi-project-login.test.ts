@@ -57,6 +57,7 @@ function fixture(extra: readonly string[] = []) {
   };
   const faults = {
     mint: new Set<string>(),
+    dark: new Set<string>(),
     revoke: new Set<string>(),
     hang: new Map<string, "before" | "after">(),
     member: new Set<string>(),
@@ -133,7 +134,7 @@ function fixture(extra: readonly string[] = []) {
             fetch: () => Promise.resolve(new Response("{}", { status: 404 })),
           };
         return {
-          fetch: (request: Request) => {
+          fetch: async (request: Request) => {
             const route = new URL(request.url).pathname.split("/")[3];
             const mode =
               route === "loginmint" ? faults.hang.get(String(id)) : undefined;
@@ -144,8 +145,13 @@ function fixture(extra: readonly string[] = []) {
                 ? found.fetch(request).then(() => never)
                 : never;
             }
+            const recovering =
+              route === "loginmint" &&
+              (await request.clone().text()).includes('"recover"');
             const injected =
-              (route === "loginmint" && faults.mint.has(String(id))) ||
+              (route === "loginmint" &&
+                (faults.dark.has(String(id)) ||
+                  (faults.mint.has(String(id)) && !recovering))) ||
               (route === "revoke" && faults.revoke.has(String(id)));
             return injected
               ? Promise.reject(new Error("injected failure"))
@@ -950,4 +956,17 @@ test("a sibling whose directory cannot be read is reported skipped instead of dr
   ]);
   expect(done.credential?.skipped).toEqual(["gamma"]);
   expect(await f.devices("gamma")).toHaveLength(0);
+}, 30_000);
+
+test("a sibling whose mint and recovery both fail is reported revoke_failed because it may still hold a token", async () => {
+  const f = fixture(["gamma"]);
+  for (const name of ["alpha", "beta", "gamma"]) await f.provision(name);
+  f.faults.dark.add("gamma");
+  const done = await fanoutLogin(f, "owner");
+  expect(done.reply.status).toBe(500);
+  expect(done.reply.body.projects).toEqual([
+    { project: "alpha", status: "revoked" },
+    { project: "beta", status: "revoked" },
+    { project: "gamma", status: "revoke_failed" },
+  ]);
 }, 30_000);
