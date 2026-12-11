@@ -19,7 +19,7 @@ import { isPromoteCallback, isPromoteRoute } from "./auth/promote-browser.ts";
 import { commandProject, failed } from "./issue-commands.ts";
 import { isStatePath, stateRoute } from "./state-access.ts";
 import { PROJECT_NAME } from "./project-name.ts";
-import { isAdmitted } from "./v3-selector.ts";
+import { admittedProjects, isAdmitted } from "./v3-selector.ts";
 import {
   isLoginRoute,
   loginConfigGap,
@@ -84,6 +84,45 @@ const unauthorized = (
   );
 };
 
+async function holderAccepts(
+  env: Env,
+  project: string,
+  presented: string,
+): Promise<boolean> {
+  try {
+    const response = await env.PROJECTS.get(
+      env.PROJECTS.idFromName(project),
+    ).fetch(
+      new Request(
+        `https://project.internal/p/${project}/holder?subject=__forge_token_probe__`,
+        { headers: { authorization: `Bearer ${presented}` } },
+      ),
+    );
+    void response.body?.cancel().catch(() => undefined);
+    return response.status === 200;
+  } catch {
+    return false;
+  }
+}
+
+async function isForeignToken(
+  env: Env,
+  presented: string,
+  own: string,
+): Promise<boolean> {
+  for (const other of admittedProjects(env)) {
+    if (other === own) continue;
+    if (await holderAccepts(env, other, presented)) return true;
+  }
+  return false;
+}
+
+const foreignRefusal: [string, string, number] = [
+  "AUTH_FORBIDDEN",
+  "The device token was issued for another project",
+  403,
+];
+
 async function isAdmin(presented: string, secret?: string): Promise<boolean> {
   if (secret === undefined || secret === "") return false;
   const [a, b] = await Promise.all([sha256(presented), sha256(secret)]);
@@ -129,13 +168,23 @@ const legacyWorker = {
               ? undefined
               : ["AUTH_FORBIDDEN", "Commands need a device token", 403];
       if (refusal) return unauthorized(request, ...refusal, state);
+      let forwarded: Response;
       try {
-        return await env.PROJECTS.get(env.PROJECTS.idFromName(target)).fetch(
-          request,
-        );
+        forwarded = await env.PROJECTS.get(
+          env.PROJECTS.idFromName(target),
+        ).fetch(request);
       } catch (error) {
         return storageResponse(error, true, "safe", STATUS)!;
       }
+      if (
+        forwarded.status === 401 &&
+        token !== undefined &&
+        (await isForeignToken(env, token, target))
+      ) {
+        void forwarded.body?.cancel().catch(() => undefined);
+        return unauthorized(request, ...foreignRefusal, state);
+      }
+      return forwarded;
     }
     // Only an authorized forward may supply this header to the private Project binding.
     if (
@@ -254,12 +303,18 @@ const legacyWorker = {
         "AUTH_REQUIRED",
         "A bearer token is required",
       );
-    if (isAdminRoute(routeName) && !(await isAdmin(presented, env.ADMIN_TOKEN)))
+    if (isAdminRoute(routeName) && !(await isAdmin(presented, env.ADMIN_TOKEN))) {
+      if (
+        wellFormed(presented) &&
+        (await isForeignToken(env, presented, project))
+      )
+        return unauthorized(request, ...foreignRefusal);
       return unauthorized(
         request,
         "AUTH_INVALID",
         "An admin token is required",
       );
+    }
     if (routeName === "upgrade") {
       try {
         await validateUpgrade(request);
@@ -278,10 +333,22 @@ const legacyWorker = {
     if (!legacy && auth === undefined)
       return unauthorized(request, "AUTH_INVALID", "Token is not valid");
     try {
-      if (legacy)
-        return await env.PROJECTS.get(env.PROJECTS.idFromName(project)).fetch(
-          request,
-        );
+      if (legacy) {
+        const forwarded = await env.PROJECTS.get(
+          env.PROJECTS.idFromName(project),
+        ).fetch(request);
+        if (
+          forwarded.status === 401 &&
+          wellFormed(presented) &&
+          (await isForeignToken(env, presented, project))
+        ) {
+          void forwarded.body?.cancel().catch(() => undefined);
+          return unauthorized(request, ...foreignRefusal);
+        }
+        return forwarded;
+      }
+      if (!isAdmitted(env, project))
+        return unauthorized(request, ...NOT_ADMITTED);
       const access = await auth!.authorize(request, project, routeName);
       if (!access.decision.allowed || forward === undefined)
         return unauthorized(

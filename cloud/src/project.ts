@@ -2493,6 +2493,14 @@ export class Project {
       // The private binding receives this only after the Worker strips outside headers and authorizes.
       const owner = request.headers.get("X-Forge-Owner");
       const presented = bearer(request);
+      if (
+        owner !== null &&
+        !isAdmitted(this.#env, url.pathname.split("/")[2])
+      )
+        throw fail(
+          "AUTH_FORBIDDEN",
+          "Commands are for a device token on the admitted project",
+        );
       if (owner === null && presented === undefined)
         throw fail("AUTH_REQUIRED", "A device token is required");
       const parts = owner === null ? await tokenParts(presented!) : undefined;
