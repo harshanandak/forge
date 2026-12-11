@@ -24,6 +24,7 @@ import {
   isLoginRoute,
   loginConfigGap,
   MINT_HEADER,
+  PORTAL_HEADER,
   type LoginEnv,
 } from "./auth/project-login.ts";
 import { clerkMcpRoute, type ClerkMcpPort } from "./clerk-mcp.ts";
@@ -142,9 +143,13 @@ const legacyWorker = {
       env: Readonly<Record<string, unknown>>,
     ) => ClerkMcpPort | undefined,
   ): Promise<Response> {
-    if (request.headers.has(MINT_HEADER)) {
+    if (
+      request.headers.has(MINT_HEADER) ||
+      request.headers.has(PORTAL_HEADER)
+    ) {
       const headers = new Headers(request.headers);
       headers.delete(MINT_HEADER);
+      headers.delete(PORTAL_HEADER);
       request = new Request(request, { headers });
     }
     const poppy = poppyRoute(request, env);

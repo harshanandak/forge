@@ -96,7 +96,9 @@ export const isLoginRoute = (request: Request): boolean =>
   /^\/p\/[^/]+\/login(start|poll|mint)$/.test(new URL(request.url).pathname);
 
 export const MINT_HEADER = "X-Forge-Mint";
+export const PORTAL_HEADER = "X-Forge-Portal";
 const MINT_TTL_MS = 30_000;
+export const PORTAL_ASSERTION_MS = MINT_TTL_MS;
 const MINT_SKEW_MS = 5_000;
 const SIBLING_CALL_MS = 5_000;
 const MINT_LEDGER_MS = 600_000;
@@ -134,7 +136,7 @@ export async function mintAssertion(
   return `${expiresAt}.${tag}`;
 }
 
-async function assertionHolds(
+export async function assertionHolds(
   key: CryptoKey,
   header: string,
   parts: readonly unknown[],
@@ -149,12 +151,63 @@ async function assertionHolds(
   );
 }
 
-function projectCall(
+export function claimSingleUse(db: SqlDatabase, nonce: string): boolean {
+  const now = Date.now();
+  return loginStore(db).conditionalUpdate((state) => {
+    const held = state as LoginState;
+    const kept = Object.entries(held.mints ?? {}).filter(
+      ([, row]) => now - row.at < MINT_LEDGER_MS,
+    );
+    if (kept.some(([name]) => name === nonce)) return false;
+    held.mints = {
+      ...Object.fromEntries(kept),
+      [nonce]: { id: null, at: now },
+    };
+    return true;
+  });
+}
+
+export async function verifyPortalAssertion(
+  db: SqlDatabase,
+  env: LoginEnv,
+  parts: readonly unknown[],
+  header: string | null,
+): Promise<boolean> {
+  if (header === null) return false;
+  const key = await importLoginKey(String(env.DEVICE_LOGIN_HMAC_KEY)).catch(
+    () => undefined,
+  );
+  if (key === undefined) return false;
+  if (!(await assertionHolds(key, header, parts, Date.now()))) return false;
+  return claimSingleUse(db, header.slice(header.indexOf(".") + 1));
+}
+
+export async function portalCall(
   env: LoginEnv,
   project: string,
-  route: "loginmint" | "revoke",
+  route: "portallist" | "portalrevoke",
+  body: Record<string, unknown>,
+  parts: readonly unknown[],
+): Promise<{ ok: boolean; body: Record<string, unknown> | undefined }> {
+  const key = await importLoginKey(String(env.DEVICE_LOGIN_HMAC_KEY)).catch(
+    () => undefined,
+  );
+  if (key === undefined) throw new Error("no portal key");
+  const header = await mintAssertion(
+    key,
+    parts,
+    Date.now() + PORTAL_ASSERTION_MS,
+  );
+  return projectCall(env, project, route, body, header, PORTAL_HEADER);
+}
+
+export function projectCall(
+  env: LoginEnv,
+  project: string,
+  route: "loginmint" | "revoke" | "portallist" | "portalrevoke",
   body: Record<string, unknown>,
   assertion?: string,
+  assertionHeader = MINT_HEADER,
 ): Promise<{ ok: boolean; body: Record<string, unknown> | undefined }> {
   const projects = env.PROJECTS as DirectoryNamespace | undefined;
   return new Promise((resolve, reject) => {
@@ -170,7 +223,9 @@ function projectCall(
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            ...(assertion === undefined ? {} : { [MINT_HEADER]: assertion }),
+            ...(assertion === undefined
+              ? {}
+              : { [assertionHeader]: assertion }),
           },
           body: JSON.stringify(body),
         }),
@@ -373,19 +428,7 @@ async function mintRoute(
       })));
   if (!(await permitted())) throw forbidden();
   const nonce = assertion.slice(assertion.indexOf(".") + 1);
-  const now = Date.now();
-  const fresh = store.conditionalUpdate((state) => {
-    const kept = Object.entries((state as LoginState).mints ?? {}).filter(
-      ([, row]) => now - row.at < MINT_LEDGER_MS,
-    );
-    if (kept.some(([name]) => name === nonce)) return false;
-    (state as LoginState).mints = {
-      ...Object.fromEntries(kept),
-      [nonce]: { id: null, at: now },
-    };
-    return true;
-  });
-  if (!fresh) throw forbidden();
+  if (!claimSingleUse(db, nonce)) throw forbidden();
   const minted = await minter({
     device,
     session,

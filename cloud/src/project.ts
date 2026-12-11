@@ -87,9 +87,13 @@ import {
   LOGIN,
   LOGIN_MIGRATION,
   loginRoute,
+  portalCall,
+  PORTAL_HEADER,
+  verifyPortalAssertion,
   type LoginEnv,
   type LoginMinter,
 } from "./auth/project-login.ts";
+import { MAX_FANOUT_PROJECTS } from "../../src/contract/fanout.ts";
 import {
   commandProject,
   failed,
@@ -427,6 +431,33 @@ function revokeV2Token(
   }
   return { ...result, released };
 }
+function portalDevicesOf(value: unknown): OwnedDevice[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const devices: OwnedDevice[] = [];
+  for (const entry of value) {
+    if (typeof entry !== "object" || entry === null) return undefined;
+    const row = entry as Record<string, unknown>;
+    if (
+      typeof row.id !== "string" ||
+      typeof row.device !== "string" ||
+      typeof row.expiresAt !== "string"
+    )
+      return undefined;
+    const naming = (Array.isArray(row.naming) ? row.naming : []).filter(
+      (pair): pair is [string, string] =>
+        Array.isArray(pair) &&
+        typeof pair[0] === "string" &&
+        typeof pair[1] === "string",
+    );
+    devices.push({
+      id: row.id,
+      device: row.device,
+      expiresAt: row.expiresAt,
+      naming,
+    });
+  }
+  return devices;
+}
 function object(body: string): Record<string, unknown> {
   let parsed: unknown;
   try {
@@ -649,6 +680,14 @@ interface ProjectNamespace {
   readonly idFromName: (
     name: string,
   ) => { toString(): string } | null | undefined;
+}
+interface LocalPortalDevices {
+  list(
+    approver: string,
+    now: number,
+  ): readonly OwnedDevice[] | Promise<readonly OwnedDevice[]>;
+  owned(id: string, approver: string): boolean | Promise<boolean>;
+  revoke(id: string): unknown;
 }
 interface V3Selection {
   readonly selected: boolean;
@@ -1189,7 +1228,7 @@ export class Project {
     };
   }
 
-  #v2PortalDevices(db: SqlDatabase): webLogin.WebLoginDevices {
+  #v2PortalDevices(db: SqlDatabase): LocalPortalDevices {
     return {
       list: (approver, now) => tokensByApprover(db, approver, now),
       owned: (id, approver) => ownedToken(db, id, approver) !== undefined,
@@ -1197,7 +1236,7 @@ export class Project {
     };
   }
 
-  #v3PortalDevices(db: SqlDatabase, seal: Seal): webLogin.WebLoginDevices {
+  #v3PortalDevices(db: SqlDatabase, seal: Seal): LocalPortalDevices {
     let opened: V3Image | undefined;
     let openedHead = 0;
     const image = () => {
@@ -1251,6 +1290,112 @@ export class Project {
           this.#closeSockets("revoked", `token:${id}`);
           if (opened !== undefined) await this.#afterCommit(opened, openedHead);
         }
+      },
+    };
+  }
+
+  #portalDevices(local: LocalPortalDevices): webLogin.WebLoginDevices {
+    const own =
+      this.#ownProjects[0] ??
+      (typeof this.#env.FORGE_CLOUD_PROJECT === "string"
+        ? this.#env.FORGE_CLOUD_PROJECT
+        : "");
+    const admitted = admittedProjects(this.#env);
+    const projects =
+      admitted.includes(own) || own === "" ? admitted : [own, ...admitted];
+    const stale = (project: string): webLogin.PortalProject => ({
+      project,
+      stale: true,
+      devices: [],
+    });
+    const listProjects = async (
+      approver: string,
+      now: number,
+    ): Promise<readonly webLogin.PortalProject[]> => {
+      const out: webLogin.PortalProject[] = [];
+      let calls = 0;
+      for (const project of projects) {
+        if (project !== own && calls >= MAX_FANOUT_PROJECTS) {
+          out.push(stale(project));
+          continue;
+        }
+        if (project !== own) calls++;
+        try {
+          const devices =
+            project === own
+              ? await local.list(approver, now)
+              : await portalCall(
+                  this.#env,
+                  project,
+                  "portallist",
+                  { approver },
+                  ["portal-list", project, approver],
+                ).then(({ ok, body }) =>
+                  ok && body?.ok === true
+                    ? portalDevicesOf(body.devices)
+                    : undefined,
+                );
+          out.push(
+            devices === undefined
+              ? stale(project)
+              : { project, stale: false, devices },
+          );
+        } catch {
+          out.push(stale(project));
+        }
+      }
+      return out;
+    };
+    const revokeIn = async (
+      project: string,
+      id: string,
+      approver: string,
+    ): Promise<webLogin.PortalRevokeStatus> => {
+      if (!projects.includes(project)) return "refused";
+      if (project === own) {
+        try {
+          if (!(await local.owned(id, approver))) return "refused";
+          await local.revoke(id);
+          return "revoked";
+        } catch {
+          return "failed";
+        }
+      }
+      try {
+        const { ok, body } = await portalCall(
+          this.#env,
+          project,
+          "portalrevoke",
+          { id, approver },
+          ["portal-revoke", project, id, approver],
+        );
+        if (!ok || body?.ok !== true) return "failed";
+        return body.revoked === true ? "revoked" : "refused";
+      } catch {
+        return "stale";
+      }
+    };
+    return {
+      ownProject: own,
+      listProjects,
+      revokeIn,
+      revokeAll: async (approver) => {
+        const out: webLogin.PortalRevokeOutcome[] = [];
+        for (const entry of await listProjects(approver, Date.now())) {
+          if (entry.stale) {
+            out.push({ project: entry.project, status: "stale", count: 0 });
+            continue;
+          }
+          let count = 0;
+          let status: webLogin.PortalRevokeStatus = "revoked";
+          for (const device of entry.devices) {
+            const result = await revokeIn(entry.project, device.id, approver);
+            if (result === "revoked") count++;
+            else status = result;
+          }
+          out.push({ project: entry.project, status, count });
+        }
+        return out;
       },
     };
   }
@@ -2181,6 +2326,61 @@ export class Project {
           },
         });
       }
+      if (
+        request.method === "POST" &&
+        (route === "portallist" || route === "portalrevoke")
+      ) {
+        const project = segments[2] ?? "";
+        if (!isAdmitted(this.#env, project))
+          throw fail(
+            "AUTH_FORBIDDEN",
+            "Portal is not available for this project",
+          );
+        const input = object(await bounded(request));
+        const approver = input.approver;
+        if (typeof approver !== "string" || !/^[0-9a-f]{64}$/.test(approver))
+          throw fail(
+            "INPUT_INVALID",
+            "approver must be 64 lowercase hex characters",
+          );
+        const id = typeof input.id === "string" ? input.id : "";
+        if (route === "portalrevoke" && !/^[0-9a-f]{16}$/.test(id))
+          throw fail("INPUT_INVALID", "id must be 16 lowercase hex characters");
+        const v3 = this.#selection.selected && this.#hasV3Root();
+        if (!v3 && !(await this.#isProvisioned()))
+          throw fail(
+            "AUTH_FORBIDDEN",
+            "Sign-in is not available for this project",
+          );
+        const db = v3
+          ? writableStore(this.#storage)
+          : this.#public(LOGIN, LIMITS).db;
+        const parts =
+          route === "portallist"
+            ? ["portal-list", project, approver]
+            : ["portal-revoke", project, id, approver];
+        if (
+          !(await verifyPortalAssertion(
+            db,
+            this.#env,
+            parts,
+            request.headers.get(PORTAL_HEADER),
+          ))
+        )
+          throw fail("AUTH_FORBIDDEN", "The portal assertion was refused");
+        const local = v3
+          ? this.#v3PortalDevices(db, this.#seal())
+          : this.#v2PortalDevices(db);
+        if (route === "portallist")
+          return Response.json({
+            ok: true,
+            devices: await local.list(approver, Date.now()),
+          });
+        if (!(await local.owned(id, approver)))
+          return Response.json({ ok: true, revoked: false });
+        await local.revoke(id);
+        return Response.json({ ok: true, revoked: true });
+      }
       // Login is public: the capability is the device code, and nothing here approves or mints for a caller.
       if (isLoginRoute(request)) {
         const v3 = this.#selection.selected && this.#hasV3Root();
@@ -2226,9 +2426,11 @@ export class Project {
           request,
           this.#browser,
           request.method === "POST" ? await bounded(request, 2048) : "",
-          v3
-            ? this.#v3PortalDevices(db, this.#seal())
-            : this.#v2PortalDevices(db),
+          this.#portalDevices(
+            v3
+              ? this.#v3PortalDevices(db, this.#seal())
+              : this.#v2PortalDevices(db),
+          ),
         );
       }
       if (
