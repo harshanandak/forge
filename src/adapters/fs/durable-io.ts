@@ -2,6 +2,7 @@ import {
   type BigIntStats,
   chmodSync,
   closeSync,
+  constants,
   fchmodSync,
   fsyncSync,
   fstatSync,
@@ -11,6 +12,7 @@ import {
   linkSync,
   openSync,
   readSync,
+  readdirSync,
   renameSync,
   rmdirSync,
   statfsSync,
@@ -576,3 +578,71 @@ export function createPrivateExclusive(
     throw safeFailure(error);
   }
 }
+export function attempt<T>(run: () => T): T | undefined {
+  try {
+    return run();
+  } catch {
+    return undefined;
+  }
+}
+export type FallbackRead =
+  | { readonly kind: "ok"; readonly text: string; readonly mtimeMs: number }
+  | { readonly kind: "oversize" | "hostile" | "missing" };
+const unsafe = (info: BigIntStats): boolean =>
+  info.isSymbolicLink() || !info.isFile() || info.nlink !== 1n;
+export const nodeFallbackFiles = {
+  names: (directory: string): string[] | undefined =>
+    attempt(() => readdirSync(directory)),
+  modified: (path: string): number | undefined =>
+    attempt(() => Number(lstatSync(path, { bigint: true }).mtimeMs)),
+  read(path: string, maxBytes: number): FallbackRead {
+    const leaf = inspect(path);
+    if (leaf === undefined) return { kind: "missing" } as const;
+    if (unsafe(leaf)) return { kind: "hostile" } as const;
+    const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = constants;
+    const fd = attempt(() =>
+      openSync(path, O_RDONLY | (O_NOFOLLOW ?? 0) | (O_NONBLOCK ?? 0)),
+    );
+    if (fd === undefined) return { kind: "hostile" } as const;
+    try {
+      const opened = fstatSync(fd, { bigint: true });
+      if (!opened.isFile() || opened.nlink !== 1n || !sameFile(opened, leaf))
+        return { kind: "hostile" } as const;
+      if (opened.size > BigInt(maxBytes)) return { kind: "oversize" } as const;
+      const buffer = Buffer.alloc(Number(opened.size) + 1);
+      let count = 0;
+      while (count < buffer.length) {
+        const read = readSync(fd, buffer, count, buffer.length - count, null);
+        if (read === 0) break;
+        count += read;
+      }
+      if (count > maxBytes) return { kind: "oversize" } as const;
+      return {
+        kind: "ok" as const,
+        text: buffer.subarray(0, count).toString("utf8"),
+        mtimeMs: Number(opened.mtimeMs),
+      };
+    } finally {
+      closeSync(fd);
+    }
+  },
+  rename: (from: string, to: string): boolean =>
+    attempt(() => {
+      renameSync(from, to);
+      return true;
+    }) ?? false,
+  remove: (path: string): void => unlinkSync(path),
+  append: (path: string, text: string): void =>
+    writeFileSync(path, text, { flag: "a" }),
+  quarantine(path: string, line: string, maxBytes: number): void {
+    const current = inspect(path);
+    if (current !== undefined && unsafe(current)) return;
+    const entry = Buffer.from(`${line}\n`);
+    const bounded =
+      entry.length > maxBytes ? entry.subarray(entry.length - maxBytes) : entry;
+    if (Number(current?.size ?? 0n) + bounded.length > maxBytes)
+      writeFileSync(path, bounded);
+    else writeFileSync(path, bounded, { flag: "a" });
+  },
+};
+export type FallbackFiles = typeof nodeFallbackFiles;

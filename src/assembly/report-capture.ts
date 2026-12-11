@@ -1,7 +1,13 @@
 import { createHash } from "node:crypto";
+import { reportFingerprint } from "../blocks/report/fingerprint.ts";
 import { redactReport } from "../blocks/report/redact.ts";
-import { recordOccurrence } from "../blocks/report/store.ts";
+import {
+  CORE_ERROR_CODES,
+  recordOccurrence,
+  recordOccurrenceWith,
+} from "../blocks/report/store.ts";
 import type { ReportFailure } from "../surface/dispatch.ts";
+import { hasReportFallback, ingestReportFallback } from "./report-jsonl.ts";
 import {
   REPORT_ACTOR,
   REPORT_WRITE_BUSY_TIMEOUT_MS,
@@ -11,8 +17,12 @@ import { LocalState } from "./state.ts";
 
 const REPORTS = "~builtin/forge-report-v1";
 
+const sha256Hex = (text: string): string =>
+  createHash("sha256").update(text).digest("hex");
+
 export interface ReportCapture {
   capture(failure: ReportFailure, harness: "cli" | "mcp"): void;
+  ingest(harness?: "cli" | "mcp"): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -24,8 +34,66 @@ export function createReportCapture(options: {
 }): ReportCapture {
   const state = LocalState.deviceRecords(options.deviceRoot);
   let queue: Promise<void> = Promise.resolve();
+  let ingestPromise: Promise<void> | undefined;
   let closed = false;
   let capturing = false;
+  async function runIngest(harness: "cli" | "mcp"): Promise<boolean> {
+    try {
+      if (!hasReportFallback(options.deviceRoot)) return false;
+      const owner = await state.open(
+        true,
+        undefined,
+        true,
+        REPORT_WRITE_BUSY_TIMEOUT_MS,
+      );
+      if (owner === undefined) return false;
+      const client = owner.client(REPORTS, REPORT_ACTOR);
+      const host = reportHost(
+        options.manifestRoot,
+        options.scopeRoot,
+        options.home,
+        harness === "mcp",
+      );
+      const named = (report: { readonly op: string }) =>
+        redactReport(report.op, host.labels) === report.op
+          ? report.op
+          : "unknown";
+      owner.withoutBusyWait(() =>
+        ingestReportFallback(options.deviceRoot, {
+          sha256: sha256Hex,
+          fingerprint: (report) =>
+            reportFingerprint(
+              sha256Hex,
+              [
+                named(report),
+                CORE_ERROR_CODES.has(report.code) ? report.code : "unknown",
+                report.kind,
+              ],
+              redactReport(report.message, host.labels),
+            ),
+          record: (report, markerKey) =>
+            recordOccurrenceWith(
+              { ...report, op: named(report), auto: true },
+              {
+                state: {
+                  get: (key) => client.get(key),
+                  put: (key, value, putOptions) =>
+                    client.put(key, value, putOptions),
+                  putMany: (entries) => client.putMany(entries),
+                  host,
+                },
+                crypto: { sha256: sha256Hex },
+              },
+              [{ key: markerKey, value: { v: 1 }, expectRevision: 0 }],
+            ).fingerprint,
+          seen: (key) => client.get(key) !== undefined,
+        }),
+      );
+      return true;
+    } catch {
+      return true;
+    }
+  }
 
   async function write(
     failure: ReportFailure,
@@ -61,9 +129,7 @@ export function createReportCapture(options: {
                 client.put(key, value, putOptions),
               host,
             },
-            crypto: {
-              sha256: (text) => createHash("sha256").update(text).digest("hex"),
-            },
+            crypto: { sha256: sha256Hex },
           },
         );
       } finally {
@@ -87,6 +153,16 @@ export function createReportCapture(options: {
           ? `INTERNAL ${op}: message too long`
           : failure.message;
       queue = queue.then(() => write({ ...failure, op, message }, harness));
+    },
+    ingest(harness = "cli") {
+      if (closed) return Promise.resolve();
+      if (!ingestPromise) {
+        ingestPromise = queue.then(async () => {
+          if (!(await runIngest(harness))) ingestPromise = undefined;
+        });
+        queue = ingestPromise;
+      }
+      return ingestPromise;
     },
     async close() {
       closed = true;

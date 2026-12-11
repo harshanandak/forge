@@ -1887,6 +1887,7 @@ async function assemble(
           ) {
             if (mcp && !exposesReport(target, current.document.mcp))
               refuse("UNKNOWN_COMMAND", "Operation is not exposed");
+            await reportCapture.ingest(mcp ? "mcp" : "cli");
             const result = await direct.invoke(
               call,
               request,
@@ -3944,6 +3945,7 @@ export async function withLocalCommandAssembly<T>(
 export function localCall(
   assembly: Assembly,
 ): import("../surface/dispatch.ts").CallOptions {
+  void assembly.reportCapture.ingest();
   return {
     // "human" identifies the local CLI process; owner operations require separate evidence.
     caller: "human",

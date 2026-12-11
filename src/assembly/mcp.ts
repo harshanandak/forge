@@ -62,6 +62,7 @@ export function assemblyMcp(assembly: Assembly): McpTransportPort {
           assembly.reportCapture.capture(failure, "mcp");
       };
       const request = () => {
+        void assembly.reportCapture.ingest("mcp");
         const candidates = assembly.mcpCatalog.list();
         const exposure = assembly.exposure;
         const catalog = { ...assembly.mcpCatalog, list: () => candidates };

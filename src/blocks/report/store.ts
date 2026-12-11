@@ -13,7 +13,7 @@ const TIMESTAMP = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/;
 const OPERATION_NAME_LIMIT = 43;
 const OPERATION_NAME =
   /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*\.[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
-const CORE_ERROR_CODES: ReadonlySet<string> = new Set([
+export const CORE_ERROR_CODES: ReadonlySet<string> = new Set([
   "INPUT_INVALID",
   "INPUT_CONFLICT",
   "OUTPUT_INVALID",
@@ -162,5 +162,16 @@ export function recordOccurrence(
     if (!services.state.host.saveDebug?.(occurrence))
       services.state.put(key, value, { expectRevision });
   }
+  return { fingerprint: key, count: value.count, promotion: "unpromoted" };
+}
+export function recordOccurrenceWith(
+  input: ReportInput,
+  services: ReportServices,
+  extra: readonly BatchEntry[],
+): { fingerprint: string; count: number; promotion: "unpromoted" } {
+  const { capped, ...occurrence } = prepareOccurrence(input, services);
+  const { key, value } = occurrence;
+  const entries = capped ? extra : [occurrence, ...extra];
+  services.state.putMany?.(entries);
   return { fingerprint: key, count: value.count, promotion: "unpromoted" };
 }
