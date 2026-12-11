@@ -102,6 +102,7 @@ import {
   isReportConfigure,
   isReportFiling,
   isReportShow,
+  isReportTop,
   privateReportResult,
   REPORT_ACTOR,
   REPORT_OP,
@@ -1832,6 +1833,7 @@ async function assemble(
           request.op.endsWith(".create") ||
           request.op.endsWith(".configure") ||
           request.op === "report.show" ||
+          request.op === "report.top" ||
           /\.(share|sharing|preview)$/.test(request.op)
         ) {
           const current = mcp
@@ -1840,8 +1842,15 @@ async function assemble(
           const target = current.candidates.find(({ op }) => op === request.op);
           const filing = isReportFiling(target);
           const showing = isReportShow(target);
+          const topping = isReportTop(target);
           const sharing = reportSharingOperation(target);
-          if (filing || showing || isReportConfigure(target) || sharing) {
+          if (
+            filing ||
+            showing ||
+            topping ||
+            isReportConfigure(target) ||
+            sharing
+          ) {
             if (mcp && !exposesReport(target, current.document.mcp))
               refuse("UNKNOWN_COMMAND", "Operation is not exposed");
             const result = await direct.invoke(
@@ -2663,7 +2672,8 @@ async function assemble(
         const filing = isReportFiling(target);
         const configuring = isReportConfigure(target);
         const showing = isReportShow(target);
-        if (showing) call.warnings.length = 0;
+        const topping = isReportTop(target);
+        if (showing || topping) call.warnings.length = 0;
         const sharing = reportSharingOperation(target);
         const sharingWrite = sharing === "report.share";
         if (mcp && !exposesReport(target, current.document.mcp))
@@ -2881,7 +2891,7 @@ async function assemble(
           isolation: nodeRunIsolation,
           drainServicePreparation: true,
           observeFailure: (error) => observed?.capture(error),
-          redactInput: configuring || showing,
+          redactInput: configuring || showing || topping,
           async services(instance, context, scope) {
             const clients: Record<string, unknown> = {};
             let namespace: string | undefined;
@@ -3107,22 +3117,32 @@ async function assemble(
                 );
                 leases.push(lease);
                 const owner = lease.value;
-                if (showing) {
-                  const { showReport } =
-                    await import("../blocks/report/show.ts");
-                  const input = request.input as Parameters<
-                    typeof showReport
-                  >[2];
-                  const keys = Object.keys(hostRuntimeVersions());
-                  const show = () =>
-                    showReport(
-                      owner,
-                      namespace!,
-                      input,
-                      keys,
-                      observations.validate,
-                    );
-                  clients[binding.slot] = { host: { show } };
+                if (showing || topping) {
+                  if (showing) {
+                    const { showReport } =
+                      await import("../blocks/report/show.ts");
+                    const input = request.input as Parameters<
+                      typeof showReport
+                    >[2];
+                    const keys = Object.keys(hostRuntimeVersions());
+                    const show = () =>
+                      showReport(
+                        owner,
+                        namespace!,
+                        input,
+                        keys,
+                        observations.validate,
+                      );
+                    clients[binding.slot] = { host: { show } };
+                  } else {
+                    const { topReport } =
+                      await import("../blocks/report/top.ts");
+                    const input = request.input as Parameters<
+                      typeof topReport
+                    >[2];
+                    const top = () => topReport(owner, namespace!, input);
+                    clients[binding.slot] = { host: { top } };
+                  }
                   continue;
                 }
                 const client = createStateClient({
@@ -3391,7 +3411,14 @@ async function assemble(
             cancellation,
           };
         }
-        if (!routed && !filing && !configuring && !showing && !sharing) {
+        if (
+          !routed &&
+          !filing &&
+          !configuring &&
+          !showing &&
+          !topping &&
+          !sharing
+        ) {
           const cloud = await fromCloud(runtime);
           if (cloud) return cloud;
         }

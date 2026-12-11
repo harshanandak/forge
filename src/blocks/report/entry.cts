@@ -4,6 +4,7 @@ import type {
   ReportServices,
   ReportSharingHost,
   ReportShowServices,
+  ReportTopServices,
 } from "./types.ts";
 
 declare const fail: (code: string, message: string) => never;
@@ -14,6 +15,8 @@ const { recordOccurrence } =
 module.exports = {
   "report.show": ({ services }: { services: ReportShowServices }) =>
     services.state.host.show(),
+  "report.top": ({ services }: { services: ReportTopServices }) =>
+    services.state.host.top(),
   "report.create": (call: { input: ReportInput; services: ReportServices }) => {
     if (!call.input.message.isWellFormed())
       fail("INPUT_INVALID", "Could not file a device report.");

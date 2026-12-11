@@ -2,6 +2,7 @@ import { expect, mock, setDefaultTimeout, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { recordOccurrence } from "../../../src/blocks/report/store.ts";
 import { showReport } from "../../../src/blocks/report/show.ts";
+import { topReport } from "../../../src/blocks/report/top.ts";
 import type {
   ReportInput,
   ReportServices,
@@ -252,4 +253,74 @@ test("rollback_below_first_seen_keeps_row_writable", () => {
   expect(
     attempt(first.value ?? { count: 3, firstSeen: at, lastSeen: at }, false),
   ).toMatchObject({ count: 4, puts: 1 });
+});
+
+test("topReport_caps_at_100_defaults_to_20_and_skips_invalid_rows", () => {
+  const validRows = Array.from({ length: 105 }, (_, index) => {
+    const tag =
+      String.fromCharCode(97 + Math.floor(index / 26)) +
+      String.fromCharCode(97 + (index % 26));
+    const summary = `Synthetic row ${tag}`;
+    const fp = expectedFingerprint(summary, "bug", "check.run", "INTERNAL");
+    return {
+      key: fp,
+      value: {
+        v: 1,
+        fingerprintVersion: "fp1",
+        fingerprint: fp,
+        kind: "bug",
+        op: "check.run",
+        code: "INTERNAL",
+        summary,
+        count: index + 1,
+        firstSeen: at,
+        lastSeen: at,
+      },
+    };
+  });
+  const badOpFp = expectedFingerprint("Bad op length");
+  const badCodeFp = expectedFingerprint("Empty code");
+  const badControlFp = expectedFingerprint("Control op");
+  const records = [
+    ...validRows,
+    { key: "bundle/ignored", value: { anything: true } },
+    {
+      key: badOpFp,
+      value: {
+        ...validRows[0]!.value,
+        fingerprint: badOpFp,
+        op: "a".repeat(44),
+      },
+    },
+    {
+      key: badCodeFp,
+      value: { ...validRows[0]!.value, fingerprint: badCodeFp, code: "" },
+    },
+    {
+      key: badControlFp,
+      value: { ...validRows[0]!.value, fingerprint: badControlFp, op: "a\nb" },
+    },
+  ];
+  const owner = {
+    list: () => records,
+  } as unknown as StateOwner;
+  const defaulted = topReport(owner, "~builtin/forge-report-v1", {}) as {
+    reports: { count: number; fingerprint: string }[];
+  };
+  expect(defaulted.reports).toHaveLength(20);
+  expect(defaulted.reports[0]?.count).toBe(105);
+  expect(defaulted.reports[19]?.count).toBe(86);
+  const capped = topReport(owner, "~builtin/forge-report-v1", {
+    limit: 500,
+  }) as {
+    reports: { count: number; fingerprint: string }[];
+  };
+  expect(capped.reports).toHaveLength(100);
+  expect(capped.reports.some((row) => row.fingerprint === badOpFp)).toBe(false);
+  expect(capped.reports.some((row) => row.fingerprint === badCodeFp)).toBe(
+    false,
+  );
+  expect(capped.reports.some((row) => row.fingerprint === badControlFp)).toBe(
+    false,
+  );
 });

@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "reports": {
+      "type": "array",
+      "maxItems": 100,
+      "items": {
+        "type": "object",
+        "properties": {
+          "fingerprint": {
+            "type": "string",
+            "pattern": "^fp1:[0-9a-f]{64}$"
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "op": { "type": "string", "maxLength": 43 },
+          "code": { "type": "string", "maxLength": 64 },
+          "kind": { "enum": ["bug", "wrong", "suggest", "missing"] },
+          "lastSeen": { "type": "string", "format": "date-time" }
+        },
+        "required": ["fingerprint", "count", "op", "code", "kind", "lastSeen"],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": ["reports"],
+  "additionalProperties": false
+}

@@ -178,6 +178,7 @@ for (const ecosystem of ["pnpm", "python", "npm"]) {
       "report.share",
       "report.sharing",
       "report.show",
+      "report.top",
     ],
   );
   const sharing = cli(["report", "sharing"]);

@@ -5,6 +5,7 @@ import { basename, join } from "node:path";
 import { projectManifestRoot } from "../../../src/assembly/providers.ts";
 import {
   isReportFiling,
+  isReportTop,
   privateReportResult,
   reportHost,
 } from "../../../src/assembly/reports.ts";
@@ -20,13 +21,16 @@ test("report filing requires built-in provenance, identity, and original operati
     op: "feedback.create",
   };
   expect(isReportFiling(candidate)).toBe(true);
+  expect(isReportTop({ ...candidate, declaredOp: "report.top" })).toBe(true);
   for (const value of [
     { ...candidate, builtin: false },
     { ...candidate, blockId: "example.org/report" },
     { ...candidate, declaredOp: "report.list" },
     undefined,
-  ])
+  ]) {
     expect(isReportFiling(value)).toBe(false);
+    expect(isReportTop(value)).toBe(false);
+  }
 }, 5000);
 
 test("report host takes labels only from the selected home and checkout", () => {

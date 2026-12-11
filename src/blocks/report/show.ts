@@ -10,6 +10,7 @@ import {
   UNAVAILABLE,
   type ObservationValidation,
 } from "./bundle.ts";
+import type { ReportKind } from "./fingerprint.ts";
 
 const positive = (n: unknown): n is number =>
   typeof n === "number" && Number.isSafeInteger(n) && n > 0;
@@ -20,7 +21,19 @@ const validSummary = (s: unknown): s is string =>
   [...s].length <= 300;
 const POSTING = ["unlinked", "pending", "posted", "failed", "uncertain"];
 
-function reportFields(value: unknown, fingerprint: string) {
+export function reportFields(
+  value: unknown,
+  fingerprint: string,
+):
+  | {
+      fingerprint: string;
+      count: number;
+      firstSeen: string;
+      lastSeen: string;
+      summary: string;
+      kind: ReportKind;
+    }
+  | undefined {
   const row = record(value);
   if (row?.fingerprint !== fingerprint) return;
   const { count, summary, kind } = row;
@@ -35,7 +48,14 @@ function reportFields(value: unknown, fingerprint: string) {
     validateTimestamp(firstSeen).ok &&
     validateTimestamp(lastSeen).ok
   )
-    return { fingerprint, count, firstSeen, lastSeen, summary, kind };
+    return {
+      fingerprint,
+      count,
+      firstSeen,
+      lastSeen,
+      summary,
+      kind: kind as ReportKind,
+    };
 }
 
 function validBundle(
