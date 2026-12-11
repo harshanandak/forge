@@ -352,4 +352,4 @@ test("migration_contention_adds_no_busy_wait", async () => {
   expect(migrated.retireAttempts).toBe(1);
   expect(migrated.unrelated).toMatchObject({ exit: 0, ok: true, error: null });
   expect(migrated.unrelated).toEqual(control.unrelated);
-}, 60_000);
+});
