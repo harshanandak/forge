@@ -124,8 +124,8 @@ test("uppercase hex subjects normalize to lowercase digests", () => {
   ]);
 }, 5_000);
 
-test("multiple explicit subjects replace the derived subject", () => {
-  const statement = toStatement(receipt({ subject: "head" }), {
+test("multiple explicit subjects containing the receipt digest are emitted", () => {
+  const statement = toStatement(receipt(), {
     subjects: [
       { name: "commit", digest: { gitCommit: "a".repeat(40) } },
       {
@@ -145,6 +145,33 @@ test("multiple explicit subjects replace the derived subject", () => {
     gitTree: "f".repeat(40),
   });
   expect(validateStatement(statement).ok).toBe(true);
+  const carrying = toStatement(receipt(), {
+    subjects: [
+      {
+        name: "artifact",
+        digest: { sha256: "e".repeat(64), gitCommit: "a".repeat(40) },
+      },
+    ],
+  });
+  expect(carrying.subject).toEqual([
+    {
+      name: "artifact",
+      digest: { sha256: "e".repeat(64), gitCommit: "a".repeat(40) },
+    },
+  ]);
+}, 5_000);
+
+test("supplied subjects without the receipt digest are refused", () => {
+  expect(() =>
+    toStatement(receipt(), {
+      subjects: [{ name: "artifact", digest: { sha256: "e".repeat(64) } }],
+    }),
+  ).toThrow("subjects must include the receipt subject digest");
+  expect(() =>
+    toStatement(receipt(), {
+      subjects: [{ name: "commit", digest: { gitCommit: "b".repeat(40) } }],
+    }),
+  ).toThrow("subjects must include the receipt subject digest");
 }, 5_000);
 
 test("an unmappable receipt subject without explicit subjects is refused", () => {

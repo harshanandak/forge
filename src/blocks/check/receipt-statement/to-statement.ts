@@ -135,6 +135,20 @@ function deriveSubject(subject: unknown): ReceiptSubject {
   return fail("receipt subject cannot be mapped to a subject digest");
 }
 
+function carriesDigest(
+  subject: ReceiptSubject,
+  derived: ReceiptSubject,
+): boolean {
+  return (
+    (derived.digest.sha256 !== undefined &&
+      subject.digest.sha256 === derived.digest.sha256) ||
+    (derived.digest.gitCommit !== undefined &&
+      subject.digest.gitCommit === derived.digest.gitCommit) ||
+    (derived.digest.gitTree !== undefined &&
+      subject.digest.gitTree === derived.digest.gitTree)
+  );
+}
+
 function treeSubject(value: unknown): ReceiptSubject | undefined {
   if (value === undefined) return undefined;
   if (typeof value !== "string") fail("treeDigest must be a string");
@@ -257,8 +271,15 @@ export function toStatement(
   const checkedAt: string = receipt.checkedAt;
 
   const suppliedSubjects = normalizeSubjects(ctx.subjects);
+  const derivedSubject = deriveSubject(receipt.subject);
+  if (
+    suppliedSubjects !== undefined &&
+    !suppliedSubjects.some((subject) => carriesDigest(subject, derivedSubject))
+  ) {
+    fail("subjects must include the receipt subject digest");
+  }
   const baseSubjects: readonly ReceiptSubject[] = suppliedSubjects ?? [
-    deriveSubject(receipt.subject),
+    derivedSubject,
   ];
   const tree = treeSubject(ctx.treeDigest);
   if (baseSubjects.length + (tree === undefined ? 0 : 1) > MAX_SUBJECTS) {
