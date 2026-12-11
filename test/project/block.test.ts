@@ -87,7 +87,9 @@ test("project.detect without a project folder fails with a coded, non-retryable 
 }, 30_000);
 
 test("a detector that throws is reported and the others still run", () => {
-  const files = createMemoryFiles({ "go.mod": "module x\n" });
+  const files = createMemoryFiles({
+    "package.json": JSON.stringify({ scripts: { test: "x" } }),
+  });
   const report = detectProject(files, [
     {
       id: "broken",
@@ -99,7 +101,7 @@ test("a detector that throws is reported and the others still run", () => {
   ]);
   expect(report.failures).toEqual([{ detector: "broken", message: "boom" }]);
   expect(report.observations.map((o) => o.key)).toContain(
-    "/blocks/project/detected/go/module",
+    "/blocks/project/detected/node/present",
   );
 }, 30_000);
 

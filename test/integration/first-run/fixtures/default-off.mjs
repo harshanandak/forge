@@ -42,7 +42,7 @@ function snapshot(root) {
   );
 }
 
-for (const ecosystem of ["pnpm", "python", "npm"]) {
+for (const ecosystem of ["pnpm", "npm"]) {
   const started = performance.now();
   const root = join(process.cwd(), ecosystem);
   const sandbox = join(process.cwd(), `${ecosystem}-sandbox`);
@@ -89,31 +89,20 @@ for (const ecosystem of ["pnpm", "python", "npm"]) {
     writeFileSync(path, bytes);
   };
   run("git", ["init", "--quiet"]);
-  const python = ecosystem === "python";
   const pnpm = ecosystem === "pnpm";
-  const manager = pnpm ? "husky" : "lefthook";
-  const hook = pnpm ? ".husky/pre-commit" : ".git/hooks/pre-commit";
-  const hookBytes = pnpm
-    ? "#!/bin/sh\npnpm test\n"
-    : '#!/bin/sh\nexec lefthook run pre-commit "$@"\n';
-  if (python) {
-    write("pyproject.toml", '[project]\nname = "fixture"\nversion = "0.0.0"\n');
-    write(
-      "lefthook.yml",
-      "pre-commit:\n  commands:\n    tests:\n      run: python -m unittest\n",
-    );
-  } else {
-    write(
-      "package.json",
-      JSON.stringify({
-        packageManager: `${ecosystem}@10.0.0`,
-        ...(pnpm
-          ? { scripts: { test: "node test.js", prepare: "husky" } }
-          : { devDependencies: { vitest: "3.0.0" } }),
-      }),
-    );
-    if (pnpm) write("pnpm-lock.yaml", "lockfileVersion: '9.0'\n");
-  }
+  const manager = "husky";
+  const hook = ".husky/pre-commit";
+  const hookBytes = "#!/bin/sh\npnpm test\n";
+  write(
+    "package.json",
+    JSON.stringify({
+      packageManager: `${ecosystem}@10.0.0`,
+      ...(pnpm
+        ? { scripts: { test: "node test.js", prepare: "husky" } }
+        : { devDependencies: { vitest: "3.0.0" } }),
+    }),
+  );
+  if (pnpm) write("pnpm-lock.yaml", "lockfileVersion: '9.0'\n");
   if (ecosystem !== "npm") {
     write(hook, hookBytes);
     if (process.platform !== "win32") chmodSync(join(root, hook), 0o755);
@@ -144,15 +133,12 @@ for (const ecosystem of ["pnpm", "python", "npm"]) {
   const detection = cli(["config", "detect"]);
   const report = detectProject(createFolderFiles(root));
   assert.deepEqual(report.failures, []);
-  const key = `/blocks/project/detected/${python ? "python/present" : "node/packageManager"}`;
+  const key = "/blocks/project/detected/node/packageManager";
   const fact = report.observations.find((entry) => entry.key === key);
-  assert.deepEqual(
-    fact.value,
-    python ? true : { name: ecosystem, version: "10.0.0" },
-  );
+  assert.deepEqual(fact.value, { name: ecosystem, version: "10.0.0" });
   assert.equal(fact.origin.detector, "project.detect");
-  assert.equal(fact.origin.file, python ? "pyproject.toml" : "package.json");
-  if (!python) assert.equal(fact.origin.pointer, "/packageManager");
+  assert.equal(fact.origin.file, "package.json");
+  assert.equal(fact.origin.pointer, "/packageManager");
   const ignored = detection.ignored
     .filter((entry) => entry.detector === "project.detect")
     .map((entry) => entry.key);

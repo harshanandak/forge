@@ -1,11 +1,8 @@
 import type { DetectionObservation } from "../../generated/types.ts";
 import { detectCi } from "./detect-ci.ts";
 import { detectDecisions } from "./detect-decisions.ts";
-import { detectGo } from "./detect-go.ts";
 import { detectHooks } from "./detect-hooks.ts";
 import { detectNode } from "./detect-node.ts";
-import { detectPython } from "./detect-python.ts";
-import { detectRust } from "./detect-rust.ts";
 import { detectTasks } from "./detect-tasks.ts";
 import { detectTrackers } from "./detect-trackers.ts";
 import type { ProjectFiles } from "./files.ts";
@@ -19,9 +16,6 @@ export interface Detector {
 /** Every detector, in the order their observations are reported. Each describes what exists and nothing more. */
 export const DETECTORS: readonly Detector[] = [
   { id: "node", run: detectNode },
-  { id: "python", run: detectPython },
-  { id: "rust", run: detectRust },
-  { id: "go", run: detectGo },
   { id: "tasks", run: detectTasks },
   { id: "hooks", run: detectHooks },
   { id: "ci", run: detectCi },
