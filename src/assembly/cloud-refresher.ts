@@ -39,6 +39,7 @@ export interface CloudReplyRefresher {
 export interface CloudReplyRefreshCapacity {
   admitForced(): boolean;
   releaseForced(): void;
+  tryAcquireFetch(): boolean;
   acquireFetch(stop?: Promise<void>): Promise<boolean>;
   releaseFetch(): void;
 }
@@ -60,11 +61,13 @@ export function createCloudReplyRefreshCapacity(
     releaseForced() {
       forced = Math.max(0, forced - 1);
     },
+    tryAcquireFetch() {
+      if (fetching >= limit) return false;
+      fetching += 1;
+      return true;
+    },
     acquireFetch(stop) {
-      if (fetching < limit) {
-        fetching += 1;
-        return Promise.resolve(true);
-      }
+      if (this.tryAcquireFetch()) return Promise.resolve(true);
       return new Promise<boolean>((resolve) => {
         const grant = (): void => resolve(true);
         fetchWaiters.push(grant);
@@ -200,7 +203,12 @@ export function createCloudReplyRefresher(options: {
     } catch {
       return;
     }
-    if (stopped || !(await capacity.acquireFetch(stopSignal))) return;
+    if (stopped) return;
+    if (
+      !capacity.tryAcquireFetch() &&
+      !(await capacity.acquireFetch(stopSignal))
+    )
+      return;
     if (stopped) {
       capacity.releaseFetch();
       return;
