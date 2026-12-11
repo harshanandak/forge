@@ -1739,6 +1739,27 @@ test("tunnelEnvironment reads Windows Path case-insensitively on win32 only", ()
   );
 }, 10_000);
 
+test("Windows ssh tunnel env keeps ProgramData", () => {
+  const config: TunnelConfig = {
+    transport: "ssh",
+    destination: "user@serve.example.test",
+    sshPort: 22,
+    localPort: 18787,
+    servePort: 8787,
+    home: "/fake/home",
+    cwd: "/fake/root",
+  };
+  const env = tunnelEnvironment(
+    config,
+    {
+      SystemRoot: "C:\\Windows",
+      ProgramData: "C:\\ProgramData",
+    },
+    "win32",
+  );
+  expect(env.ProgramData).toBe("C:\\ProgramData");
+}, 10_000);
+
 test("an SSH url with an IPv6 host keeps single brackets in the tunnel destination", async () => {
   const { rig: r } = rig();
   try {
