@@ -217,9 +217,34 @@ export async function clerkMcpRoute(
     if (op === FEEDBACK_TOOL.op)
       return submitFeedback(input, {
         secretKey: config.secretKey,
-        subject: result.subject,
-        project,
         labels: [...admittedProjects(env), project, "forge"],
+        takeBucket: async () => {
+          const projects = projectsOf(env);
+          if (projects === undefined)
+            throw new Error("Projects binding unavailable");
+          const response = await projects
+            .get(projects.idFromName(project))
+            .fetch(
+              new Request(
+                `https://project.internal/p/${project}/feedback-bucket`,
+                {
+                  method: "POST",
+                  headers: {
+                    "Content-Type": "application/json",
+                    "X-Forge-Owner": owner,
+                    "X-Forge-Owner-Expires": String(Date.now() + OWNER_TTL_MS),
+                  },
+                  body: JSON.stringify({ subject: result.subject }),
+                },
+              ),
+            );
+          if (!response.ok) throw new Error("Feedback bucket unavailable");
+          const body = (await response.json().catch(() => undefined)) as
+            { ok?: boolean; value?: { allowed?: unknown } } | undefined;
+          if (body?.ok !== true || typeof body.value?.allowed !== "boolean")
+            throw new Error("Feedback bucket unavailable");
+          return body.value.allowed;
+        },
       }).then(feedbackResponse);
     const projects = projectsOf(env);
     if (projects === undefined)

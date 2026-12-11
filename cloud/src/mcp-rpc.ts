@@ -87,7 +87,7 @@ async function callTool(
         isError: false,
       },
     });
-  if (isObject(envelope.result))
+  if (tool.op === FEEDBACK_TOOL.op && isObject(envelope.result))
     return reply(id, {
       result: {
         content: [{ type: "text", text: JSON.stringify(envelope.result) }],

@@ -6,14 +6,20 @@ const DESCRIPTION_LIMIT = 300;
 const OPERATION_LIMIT = 1_000;
 const ERROR_LIMIT = 4_000;
 const SUGGESTION_LIMIT = 2_000;
-const BUCKET_CAP = 20;
-const BUCKET_WINDOW_MS = 3_600_000;
-const BUCKET_SWEEP_AT = 1_024;
+const PRECLIP_FACTOR = 4;
 const MIN_LABEL_LENGTH = 3;
+const MASK = "[redacted]";
 const CLERK_FEEDBACK_URL = "https://api.clerk.com/v1/feedback";
 
 const KINDS: readonly string[] = ["missing", "broken", "confusing", "idea"];
 const IMPACTS: readonly string[] = ["blocked", "worked_around", "friction"];
+
+const TOKEN_SHAPES: readonly RegExp[] = [
+  /\b(?:sk|pk)_(?:live|test)_[A-Za-z0-9_-]+/g,
+  /\b(?:user|org)_[A-Za-z0-9]{3,}\b/g,
+  /\b[0-9a-fA-F]{40,}\b/g,
+  /[A-Za-z0-9+/=_-]{24,}/g,
+];
 
 export type SubmitFeedbackOutcome =
   | { readonly feedback_id: string }
@@ -47,48 +53,81 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
 const clip = (value: string, limit: number): string =>
   Array.from(value).slice(0, limit).join("");
 
+function maskTokenShapes(text: string): string {
+  let result = text;
+  for (const pattern of TOKEN_SHAPES) result = result.replaceAll(pattern, MASK);
+  return result;
+}
+
+function labelVariantPattern(label: string): RegExp | undefined {
+  const chars = Array.from(label.trim()).filter(
+    (char) => char !== "-" && char !== "_" && char !== ".",
+  );
+  if (chars.length === 0) return undefined;
+  const body = chars
+    .map((char) => char.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+    .join("[-_.]?");
+  return new RegExp(body, "gi");
+}
+
+function maskLabelVariants(text: string, labels: readonly string[]): string {
+  let result = text;
+  for (const label of labels) {
+    const pattern = labelVariantPattern(label);
+    if (pattern !== undefined) result = result.replaceAll(pattern, MASK);
+  }
+  return result;
+}
+
 const redactField = (
   value: string,
   labels: readonly string[],
   limit: number,
-): string => clip(redactReport(value, labels), limit);
+): string =>
+  clip(
+    maskTokenShapes(
+      maskLabelVariants(
+        redactReport(clip(value, limit * PRECLIP_FACTOR), labels),
+        labels,
+      ),
+    ),
+    limit,
+  );
 
-interface BucketEntry {
-  count: number;
-  resetAt: number;
+interface ParsedFeedback {
+  readonly kind: string;
+  readonly description: string;
+  readonly impact?: string;
+  readonly operation?: string;
+  readonly error?: string;
+  readonly suggestion?: string;
 }
 
-const buckets = new Map<string, BucketEntry>();
-
-function takeBucket(subject: string, project: string, now: number): boolean {
-  const key = JSON.stringify([subject, project]);
-  const existing = buckets.get(key);
-  if (existing !== undefined && now < existing.resetAt) {
-    if (existing.count >= BUCKET_CAP) return false;
-    existing.count += 1;
-    return true;
-  }
-  if (buckets.size >= BUCKET_SWEEP_AT) {
-    for (const [entryKey, entry] of buckets)
-      if (now >= entry.resetAt) buckets.delete(entryKey);
-  }
-  buckets.set(key, { count: 1, resetAt: now + BUCKET_WINDOW_MS });
-  return true;
-}
-
-function parseFeedback(
-  input: unknown,
+function redactParsed(
+  parsed: ParsedFeedback,
   labels: readonly string[],
-):
-  | {
-      readonly kind: string;
-      readonly description: string;
-      readonly impact?: string;
-      readonly operation?: string;
-      readonly error?: string;
-      readonly suggestion?: string;
-    }
-  | undefined {
+): ParsedFeedback {
+  return {
+    kind: parsed.kind,
+    description: redactField(parsed.description, labels, DESCRIPTION_LIMIT),
+    ...(parsed.impact === undefined ? {} : { impact: parsed.impact }),
+    ...(parsed.operation === undefined
+      ? {}
+      : {
+          operation: redactField(parsed.operation, labels, OPERATION_LIMIT),
+        }),
+    ...(parsed.error === undefined
+      ? {}
+      : { error: redactField(parsed.error, labels, ERROR_LIMIT) }),
+    ...(parsed.suggestion === undefined
+      ? {}
+      : {
+          suggestion: redactField(parsed.suggestion, labels, SUGGESTION_LIMIT),
+        }),
+  };
+}
+
+function validateFeedback(input: unknown): ParsedFeedback | undefined {
   if (!isObject(input)) return undefined;
   const kind = input.kind;
   if (typeof kind !== "string" || !KINDS.includes(kind)) return undefined;
@@ -103,22 +142,21 @@ function parseFeedback(
   }
   const optional = (
     name: "operation" | "error" | "suggestion",
-    limit: number,
   ): string | undefined | null => {
     const value = input[name];
     if (value === undefined) return undefined;
     if (typeof value !== "string") return null;
     if (value.trim() === "") return undefined;
-    return redactField(value, labels, limit);
+    return value;
   };
-  const operation = optional("operation", OPERATION_LIMIT);
-  const error = optional("error", ERROR_LIMIT);
-  const suggestion = optional("suggestion", SUGGESTION_LIMIT);
+  const operation = optional("operation");
+  const error = optional("error");
+  const suggestion = optional("suggestion");
   if (operation === null || error === null || suggestion === null)
     return undefined;
   return {
     kind,
-    description: redactField(description, labels, DESCRIPTION_LIMIT),
+    description,
     ...(impact === undefined ? {} : { impact }),
     ...(operation === undefined ? {} : { operation }),
     ...(error === undefined ? {} : { error }),
@@ -128,9 +166,8 @@ function parseFeedback(
 
 export interface SubmitFeedbackRequest {
   readonly secretKey: string;
-  readonly subject: string;
-  readonly project: string;
   readonly labels: readonly string[];
+  readonly takeBucket: (now: number) => Promise<boolean>;
   readonly now?: number;
   readonly fetchFn?: typeof fetch;
 }
@@ -139,20 +176,27 @@ export async function submitFeedback(
   input: unknown,
   request: SubmitFeedbackRequest,
 ): Promise<SubmitFeedbackOutcome> {
+  const validated = validateFeedback(input);
+  if (validated === undefined) return { status: "rejected" };
+  const now = request.now ?? Date.now();
+  let allowed: boolean;
+  try {
+    allowed = await request.takeBucket(now);
+  } catch {
+    return { status: "unconfirmed" };
+  }
+  if (!allowed) return { status: "rate_limited" };
   const labels = request.labels.filter(
     (label) => label.trim().length >= MIN_LABEL_LENGTH,
   );
-  const parsed = parseFeedback(input, labels);
-  if (parsed === undefined) return { status: "rejected" };
-  const now = request.now ?? Date.now();
-  if (!takeBucket(request.subject, request.project, now))
-    return { status: "rate_limited" };
+  const parsed = redactParsed(validated, labels);
   const payload = { ...parsed, task: FIXED_TASK };
   const doFetch = request.fetchFn ?? fetch;
   let response: Response;
   try {
     response = await doFetch(CLERK_FEEDBACK_URL, {
       method: "POST",
+      redirect: "error",
       headers: {
         authorization: `Bearer ${request.secretKey}`,
         "content-type": "application/json",
@@ -166,6 +210,10 @@ export async function submitFeedback(
   if (response.status === 429) {
     void response.body?.cancel().catch(() => undefined);
     return { status: "rate_limited" };
+  }
+  if (response.status === 401 || response.status === 403) {
+    void response.body?.cancel().catch(() => undefined);
+    return { status: "unconfirmed" };
   }
   if (response.status >= 400 && response.status < 500) {
     void response.body?.cancel().catch(() => undefined);

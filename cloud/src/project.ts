@@ -98,7 +98,8 @@ import {
   runCommand,
 } from "./issue-commands.ts";
 import { readIssue } from "./issue-read.ts";
-import { isMcpOp, mcpProject } from "./mcp-read.ts";
+import { feedbackBucketTake } from "./feedback-bucket.ts";
+import { feedbackBucketProject, isMcpOp, mcpProject } from "./mcp-read.ts";
 import { REPORT_ROUTE, REPORT_UNTIL, renderIssue } from "./report-app.ts";
 import { appReply, appUnavailable } from "./report-http.ts";
 import {
@@ -1624,7 +1625,8 @@ export class Project {
         if (
           isStatePath(request) ||
           commandProject(request) !== undefined ||
-          mcpProject(request) !== undefined
+          mcpProject(request) !== undefined ||
+          feedbackBucketProject(request) !== undefined
         )
           return Response.json(failed(refusal.error), { status: 403 });
         throw refusal;
@@ -1644,7 +1646,8 @@ export class Project {
               if (
                 isStatePath(request) ||
                 commandProject(request) !== undefined ||
-                mcpProject(request) !== undefined
+                mcpProject(request) !== undefined ||
+                feedbackBucketProject(request) !== undefined
               )
                 return Response.json(failed(refusal.error), {
                   status: STATUS[refusal.error.code] ?? 500,
@@ -2290,6 +2293,8 @@ export class Project {
         return await this.#command(request);
       if (mcpProject(request) !== undefined)
         return await this.#mcpCommand(request);
+      if (feedbackBucketProject(request) !== undefined)
+        return await this.#feedbackBucket(request);
       // The Worker has already checked the admin token before it forwards these two routes.
       if (request.method === "POST" && route === "devices") {
         const input = object(await bounded(request));
@@ -2910,6 +2915,40 @@ export class Project {
     await this.#afterCommit(this.#image(db, seal), lifecycleHead);
     await this.#armV3Retention();
     return Response.json({ ok: true, value });
+  }
+
+  async #feedbackBucket(request: Request): Promise<Response> {
+    try {
+      const project = feedbackBucketProject(request)!;
+      const owner = request.headers.get("X-Forge-Owner");
+      const expiresAt = Number(request.headers.get("X-Forge-Owner-Expires"));
+      if (
+        request.method !== "POST" ||
+        owner === null ||
+        request.headers.has("authorization") ||
+        !isAdmitted(this.#env, project)
+      )
+        throw fail("AUTH_FORBIDDEN", "Not available on this route");
+      tokenLive(expiresAt);
+      const input = object(await bounded(request, 2048));
+      const subject = input.subject;
+      if (typeof subject !== "string" || subject === "" || subject.length > 256)
+        throw fail("INPUT_INVALID", "subject must be a bounded string");
+      tokenLive(expiresAt, Date.now());
+      const allowed = feedbackBucketTake(
+        writableStore(this.#storage),
+        subject,
+        Date.now(),
+      );
+      return Response.json({ ok: true, value: { allowed } });
+    } catch (caught) {
+      const error = storageFailure(caught) ?? caught;
+      if (!(error instanceof ForgeFailure)) throw error;
+      await discard(request);
+      return Response.json(failed(error.error, error.reasonId), {
+        status: STATUS[error.error.code] ?? 500,
+      });
+    }
   }
 
   async #mcpCommand(request: Request): Promise<Response> {
