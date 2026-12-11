@@ -1,6 +1,7 @@
 import { checkedCloudRefusalReason } from "../../src/blocks/work/cloud-refusal.ts";
 import { isCloudDeliveryPolicy } from "../../src/blocks/work/cloud-delivery-policy.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
+import { parseUntrustedJson } from "../../src/contract/untrusted.ts";
 import { decideLease } from "../../src/contract/lease.ts";
 import {
   canonicalJson,
@@ -121,6 +122,7 @@ type Host = api.CommandHost &
     evidence?: EvidencePorts &
       Readonly<{ repository: Repository; verifierVersion?: string }>;
     closeProof?: CloseProof;
+    fillHeldLease?: true;
   };
 type Call = Host & {
   db: SqlDatabase;
@@ -646,6 +648,37 @@ const reads: Readonly<
   "issue.stale": staleV3Issues,
 };
 
+function filledHeldLease(
+  db: SqlDatabase,
+  image: store.V3Image,
+  text: string,
+  now: number,
+  prefix: string,
+): string {
+  const parsed = parseUntrustedJson(text, api.LIMITS);
+  if (
+    !parsed.ok ||
+    !isObject(parsed.value) ||
+    parsed.value.op !== "issue.release"
+  )
+    return text;
+  const context = parsed.value.context;
+  if (!isObject(context) || context.leaseGeneration !== undefined) return text;
+  let generation: number | undefined;
+  try {
+    generation = showV3Issue(db, image, parsed.value.input, now, prefix).lease
+      ?.generation;
+  } catch {
+    return text;
+  }
+  return generation === undefined
+    ? text
+    : JSON.stringify({
+        ...parsed.value,
+        context: { ...context, leaseGeneration: generation },
+      });
+}
+
 export function commandV3(
   db: SqlDatabase,
   seal: Seal,
@@ -653,7 +686,12 @@ export function commandV3(
   text: string,
   host: Host,
 ) {
-  const call = api.parseCommand(text, host);
+  const call = api.parseCommand(
+    host.fillHeldLease === true
+      ? filledHeldLease(db, image, text, host.now, host.prefix)
+      : text,
+    host,
+  );
   if (call.context.variant === "leased") {
     const { actor, session } = call.context;
     if (!validateLeaseHolder({ actor, session }).ok)
