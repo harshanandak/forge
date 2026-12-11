@@ -146,7 +146,7 @@ function cloudExchange(
       code: string;
       reasonId?: CloudRefusalReasonId;
     } & RefusalDetails;
-    const storage = storageRefusal(bad.code);
+    const storage = storageRefusal(bad.code, bad.storage);
     if (storage) throw new Refusal(storage);
     const { code, reasonId } = bad;
     const message = isCloudRefusalReasonId(reasonId)

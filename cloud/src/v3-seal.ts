@@ -7,7 +7,7 @@ import {
   isObject,
 } from "../../src/core/config/pointer.ts";
 import { isDigest, isNat } from "./v3-authority.ts";
-import { ROSTER_PAGES } from "./v3-store.ts";
+import { DIRECTORY_PAGES, ROSTER_PAGES } from "./v3-store.ts";
 
 export interface Key {
   readonly id: string;
@@ -219,7 +219,7 @@ export function authenticateManifest(
   const rows = members.map(({ id }) => id);
   const buckets =
     contiguous(directories) &&
-    directories.length <= 32 &&
+    directories.length <= DIRECTORY_PAGES &&
     (directories.length & (directories.length - 1)) === 0 &&
     directories.join() === snapshots.join();
   const format =

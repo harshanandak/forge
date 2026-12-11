@@ -1046,7 +1046,12 @@ test(
       } catch (error) {
         failure = error;
       }
-      expect(failure).toMatchObject({ error: capacityError });
+      expect(failure).toMatchObject({
+        error: { code: "STORAGE_LIMIT_EXCEEDED", retry: "never" },
+      });
+      expect((failure as ForgeFailure).error.message).toContain(
+        "a single bucket",
+      );
       expect(effects()).toEqual(noWrites);
       expect([
         candidate.head,
@@ -1106,7 +1111,24 @@ test(
       );
     for (const restart of [false, false, true]) {
       if (restart) f.restart();
-      expect(await send()).toEqual(capacityReply);
+      expect(await send()).toEqual({
+        status: 503,
+        body: {
+          ok: false,
+          error: {
+            ...capacityError,
+            message:
+              "This project's history is full: leases 17 of 16. Ordinary writes are refused to keep room to release leases, stop lanes and restore.",
+            observed: {
+              dimension: "leases",
+              usedBytes: 17,
+              limitBytes: 16,
+              buckets: 32,
+              fillBytes: 131_072,
+            },
+          },
+        },
+      });
       expect(effects()).toEqual(noWrites);
       const after = coldImage(f);
       expect(after.entries.lease.size).toBe(16);
@@ -1120,13 +1142,16 @@ test(
 const capacityError = {
   code: "STORAGE_LIMIT_EXCEEDED",
   message:
-    "This project's history is full. Ordinary writes are refused to keep room to release leases, stop lanes and restore.",
+    "This project's history is full: transcript 262,854 of 262,144 bytes. Ordinary writes are refused to keep room to release leases, stop lanes and restore.",
   retry: "never",
+  observed: {
+    dimension: "transcript",
+    usedBytes: 262_854,
+    limitBytes: 262_144,
+    buckets: 32,
+    fillBytes: 131_072,
+  },
 } as const;
-const capacityReply = {
-  status: 503,
-  body: { ok: false, error: capacityError },
-};
 
 test(
   "U7 M2 and M4 refuse the next recorded command refusal and map it to exit 1",

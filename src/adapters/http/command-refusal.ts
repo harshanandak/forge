@@ -6,6 +6,7 @@ import {
   validateLeaseRecord,
 } from "../../generated/validators.ts";
 import type { LeaseConflict, LeaseHolder } from "../../generated/types.ts";
+import { storageDetailsOf, type StorageDetails } from "./storage-refusal.ts";
 
 export interface Blocker {
   readonly id: string;
@@ -16,6 +17,7 @@ export interface RefusalDetails {
   readonly lease?: LeaseConflict;
   readonly observed?: { readonly blockers: readonly Blocker[] };
   readonly repair?: string;
+  readonly storage?: StorageDetails;
 }
 
 const QUALIFIED = /^([a-z0-9]+(?:-[a-z0-9]+)*)-(\d+)$/i;
@@ -126,6 +128,9 @@ export function refusalDetails(
     code === "PR_NOT_MERGED"
   ) {
     if (call.op !== "issue.close") return undefined;
+  } else if (code === "STORAGE_LIMIT_EXCEEDED") {
+    const storage = storageDetailsOf(error.observed);
+    if (storage !== undefined) details = { storage };
   } else if (code.startsWith("LEASE_")) {
     if (suffix === undefined) return undefined;
     const lease = conflictOf(

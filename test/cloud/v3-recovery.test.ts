@@ -11,7 +11,16 @@ import { failed } from "../../cloud/src/issue-commands.ts";
 import { scopeRequestId } from "../../cloud/src/issue-request-id.ts";
 import { writableStore } from "../../cloud/src/store.ts";
 import { digestProjection } from "../../cloud/src/v3-checkpoint.ts";
-import { PAGE_BYTES, readV3Value } from "../../cloud/src/v3-store.ts";
+import {
+  BUCKET_FILL_BYTES,
+  DIRECTORY_BYTES,
+  DIRECTORY_PAGES,
+  MINIMUM_SNAPSHOT_BUCKETS,
+  PAGE_BYTES,
+  ROSTER_PAGES,
+  TAIL_ROWS,
+  readV3Value,
+} from "../../cloud/src/v3-store.ts";
 import { canonicalJson, digestBytes } from "../../src/core/config/pointer.ts";
 import type { ForgeError } from "../../src/generated/types.ts";
 import { exitCode } from "../../src/surface/result.ts";
@@ -26,10 +35,6 @@ import {
 
 const timeout = 30_000;
 const MiB = 1024 * 1024;
-const ROSTER_PAGES = 640;
-const DIRECTORY_PAGES = 32;
-const DIRECTORY_BYTES = 4 * MiB;
-const TAIL_ROWS = 1024;
 const TAIL_BYTES = 16 * MiB;
 const COLD_ROWS = 1750;
 const COLD_BYTES = 22 * MiB;
@@ -100,18 +105,26 @@ const claim = (f: Fixture, owner: string, expires = E1) =>
   lease(f, "claim", owner, { requestId: "acq-1", ttlMs: HOUR }, expires);
 const commit = (f: Fixture, ...frames: Json[]) =>
   f.send(`${probe}/commits`, { frames });
-const historyFull = {
+const historyFullOf = (usedBytes: number, limitBytes: number) => ({
   status: 503,
   body: {
     ok: false,
     error: {
       code: "STORAGE_LIMIT_EXCEEDED",
       message:
-        "This project's history is full. Ordinary writes are refused to keep room to release leases, stop lanes and restore.",
+        `This project's history is full: rows ${usedBytes} of ${limitBytes}. ` +
+        "Ordinary writes are refused to keep room to release leases, stop lanes and restore.",
       retry: "never",
+      observed: {
+        dimension: "rows",
+        usedBytes,
+        limitBytes,
+        buckets: MINIMUM_SNAPSHOT_BUCKETS,
+        fillBytes: BUCKET_FILL_BYTES,
+      },
     },
   },
-};
+});
 const note = { operation: "fixture.note", time: T0, events: [] };
 const putRecords = (
   ...events: { key: string; revision: number; value: unknown }[]
@@ -563,7 +576,7 @@ test(
       expect(reads.bytes).toBeLessThanOrEqual(COLD_BYTES);
       const before = f.snapshot();
       const appendEffects = f.observeEffects();
-      expect(await commit(f, note)).toMatchObject(historyFull);
+      expect(await commit(f, note)).toEqual(historyFullOf(1029, TAIL_ROWS));
       expect(appendEffects()).toEqual(noWrites);
       expect(f.snapshot()).toEqual(before);
     } finally {
@@ -574,13 +587,16 @@ test(
 );
 
 const overLimits: readonly [string, Capacity][] = [
-  ["a 641-page roster", { roster: ROSTER_PAGES + 1, directoryBytes: MiB }],
   [
-    "33 directory pages",
+    `a ${ROSTER_PAGES + 1}-page roster`,
+    { roster: ROSTER_PAGES + 1, directoryBytes: MiB },
+  ],
+  [
+    `${DIRECTORY_PAGES + 1} directory pages`,
     { directoryPages: DIRECTORY_PAGES + 1, directoryBytes: MiB },
   ],
-  ["directory pages over 4 MiB", { directoryBytes: DIRECTORY_BYTES + MiB }],
-  ["the former synthetic 640-page root", {}],
+  ["directory bytes over the limit", { directoryBytes: DIRECTORY_BYTES + MiB }],
+  [`the synthetic ${ROSTER_PAGES}-page root`, {}],
   [
     "1,025 tail rows",
     { tailRows: TAIL_ROWS + 1, rowBytes: () => 256, honest: true },
@@ -667,10 +683,14 @@ test(
         events: [{ pad: "x".repeat(pad) }],
       });
       const before = f.snapshot();
-      expect(await commit(f, frame(6000))).toMatchObject(historyFull);
+      expect(await commit(f, frame(6000))).toEqual(
+        historyFullOf(1028, TAIL_ROWS),
+      );
       expect(f.snapshot()).toEqual(before);
       const effects = f.observeEffects();
-      expect(await commit(f, frame(3000))).toMatchObject(historyFull);
+      expect(await commit(f, frame(3000))).toEqual(
+        historyFullOf(1028, TAIL_ROWS),
+      );
       expect(effects()).toEqual(noWrites);
       const body = canonicalJson({
         ...frame(3000),

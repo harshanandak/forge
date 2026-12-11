@@ -1092,7 +1092,7 @@ function insertLegacyRow(f: Fixture, sequence: number, body: string) {
 const historyFull = {
   code: "STORAGE_LIMIT_EXCEEDED",
   message:
-    "This project's history is full. Ordinary writes are refused to keep room to release leases, stop lanes and restore.",
+    "This project's history is full: rows 1025 of 1024. Ordinary writes are refused to keep room to release leases, stop lanes and restore.",
   retry: "never",
 };
 

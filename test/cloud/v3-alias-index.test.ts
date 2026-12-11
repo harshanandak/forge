@@ -99,8 +99,15 @@ const missing: ForgeError = {
 const historyFull: ForgeError = {
   code: "STORAGE_LIMIT_EXCEEDED",
   message:
-    "This project's history is full. Ordinary writes are refused to keep room to release leases, stop lanes and restore.",
+    "This project's history is full: transcript 263,012 of 262,144 bytes. Ordinary writes are refused to keep room to release leases, stop lanes and restore.",
   retry: "never",
+  observed: {
+    dimension: "transcript",
+    usedBytes: 263_012,
+    limitBytes: 262_144,
+    buckets: 32,
+    fillBytes: 131_072,
+  },
 };
 const readSql =
   "SELECT substr(CAST(body AS BLOB), ?, ?) AS value FROM cloud_v3_pages";

@@ -81,12 +81,13 @@ export const PAGE_SCHEMA =
 export const COMMITS = "cloud_v3_commits";
 export const COMMIT_FORMAT = "forge-cloud-commit/3";
 const MiB = 1024 * 1024;
-const MANIFEST_BYTES = 128 * 1024;
-export const ROSTER_PAGES = 640;
-export const DIRECTORY_PAGES = 32;
-export const TRANSCRIPT_PAGES = ROSTER_PAGES - 2 * DIRECTORY_PAGES;
+export const MANIFEST_BYTES = 512 * 1024;
+export const ROSTER_PAGES = 1600;
+export const DIRECTORY_PAGES = 512;
+export const TRANSCRIPT_PAGES = 576;
 export const BUCKET_FILL_BYTES = PAGE_BYTES / 2;
-export const SNAPSHOT_BUCKETS = 32;
+export const SNAPSHOT_BUCKETS = 512;
+export const MINIMUM_SNAPSHOT_BUCKETS = 32;
 export const RELEASE_BUCKET_HEADROOM = 16 * 1024;
 
 export function transcriptAdmissionBytes(
@@ -95,8 +96,15 @@ export function transcriptAdmissionBytes(
   return Math.max(1, Math.floor(transcriptPages / 2)) * PAGE_BYTES;
 }
 
-export function bucketAdmissionBytes(fillBytes = BUCKET_FILL_BYTES): number {
-  return SNAPSHOT_BUCKETS * fillBytes;
+export function bucketAdmissionBytes(
+  fillBytes = BUCKET_FILL_BYTES,
+  buckets = SNAPSHOT_BUCKETS,
+): number {
+  return buckets * fillBytes;
+}
+
+function groupedBytes(bytes: number): string {
+  return String(bytes).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 }
 
 export function bucketFillBytesFrom(env: unknown): number {
@@ -157,7 +165,13 @@ interface StoredPortableBacking {
   readonly version: number;
 }
 
-export const DIRECTORY_BYTES = 4 * MiB;
+export const DIRECTORY_BYTES = 32 * MiB;
+export function directoryAdmissionBytes(buckets = SNAPSHOT_BUCKETS): number {
+  return Math.min(
+    DIRECTORY_BYTES,
+    Math.max(MINIMUM_SNAPSHOT_BUCKETS, buckets) * BUCKET_FILL_BYTES,
+  );
+}
 export const TAIL_ROWS = 1024;
 const TAIL_BYTES = 16 * MiB;
 const RAW_TAIL_BYTES = MiB;
@@ -483,6 +497,20 @@ export interface V3Image {
 
 export const fail = (code: string, message: string) =>
   new ForgeFailure({ code, message, retry: "never" });
+export interface StorageRefusalDetails {
+  readonly dimension: string;
+  readonly usedBytes: number;
+  readonly limitBytes: number;
+  readonly buckets: number;
+  readonly fillBytes: number;
+}
+const failStorage = (message: string, observed: StorageRefusalDetails) =>
+  new ForgeFailure({
+    code: "STORAGE_LIMIT_EXCEEDED",
+    message,
+    retry: "never",
+    observed,
+  });
 const unavailable = () => fail("UNAVAILABLE", "Cloud v3 root is unavailable");
 const stopped = () => fail("INPUT_CONFLICT", "The restored project is stopped");
 const nat = (value: unknown): number => {
@@ -841,7 +869,7 @@ function recoveryImage(
     usage: {
       transcript: root.bytes.transcript ?? emptyBytes,
       snapshot: 0,
-      directory: emptyBytes,
+      directory: emptyBytes * buckets,
     },
     bucketUsage: Array.from({ length: buckets }, () => ({
       snapshot: 0,
@@ -2316,6 +2344,42 @@ function admitBuckets(
   );
 }
 
+function failingDimension(
+  before: Measure,
+  after: Measure,
+  reserveBefore: Measure,
+  reserveAfter: Measure,
+  transcriptPages: number,
+  bucketFillBytes: number,
+  buckets: number,
+): { dimension: keyof Measure; total: number; limit: number } | undefined {
+  const transcriptLimit = transcriptAdmissionBytes(transcriptPages);
+  const snapshotLimit = bucketAdmissionBytes(bucketFillBytes, buckets);
+  const directoryLimit = directoryAdmissionBytes(buckets);
+  for (const key of dimensions) {
+    const total = after[key] + reserveAfter[key];
+    const limit =
+      key === "transcript"
+        ? transcriptLimit
+        : key === "snapshot"
+          ? snapshotLimit
+          : key === "directory"
+            ? directoryLimit
+            : limits[key];
+    const hardLimit =
+      key === "transcript" || key === "snapshot" || key === "directory"
+        ? limit
+        : hard[key];
+    if (
+      total <= limit ||
+      (after[key] <= hardLimit && total <= before[key] + reserveBefore[key])
+    )
+      continue;
+    return { dimension: key, total, limit };
+  }
+  return undefined;
+}
+
 export function admits(
   before: Measure,
   after: Measure,
@@ -2323,34 +2387,63 @@ export function admits(
   reserveAfter: Measure,
   transcriptPages = TRANSCRIPT_PAGES,
   bucketFillBytes = BUCKET_FILL_BYTES,
+  buckets = SNAPSHOT_BUCKETS,
 ): boolean {
-  const transcriptLimit = transcriptAdmissionBytes(transcriptPages);
-  const snapshotLimit = bucketAdmissionBytes(bucketFillBytes);
-  return dimensions.every((key) => {
-    const total = after[key] + reserveAfter[key];
-    const limit =
-      key === "transcript"
-        ? transcriptLimit
-        : key === "snapshot"
-          ? snapshotLimit
-          : limits[key];
-    const hardLimit =
-      key === "transcript"
-        ? transcriptLimit
-        : key === "snapshot"
-          ? snapshotLimit
-          : hard[key];
-    return (
-      total <= limit ||
-      (after[key] <= hardLimit && total <= before[key] + reserveBefore[key])
-    );
-  });
+  return (
+    failingDimension(
+      before,
+      after,
+      reserveBefore,
+      reserveAfter,
+      transcriptPages,
+      bucketFillBytes,
+      buckets,
+    ) === undefined
+  );
 }
 
 function liveLeaseCount(leases: Iterable<LeaseRecord>, time: number): number {
   let live = 0;
   for (const lease of leases) if (Date.parse(lease.expiresAt) > time) live++;
   return live;
+}
+
+export function admissionRefusal(
+  before: Measure,
+  after: Measure,
+  reserveBefore: Measure,
+  reserveAfter: Measure,
+  transcriptPages: number,
+  bucketFillBytes: number,
+  buckets: number,
+): { message: string; observed: StorageRefusalDetails } | undefined {
+  const failing = failingDimension(
+    before,
+    after,
+    reserveBefore,
+    reserveAfter,
+    transcriptPages,
+    bucketFillBytes,
+    buckets,
+  );
+  if (failing === undefined) return undefined;
+  const { dimension, total, limit } = failing;
+  const named =
+    dimension === "snapshot"
+      ? `snapshot ${groupedBytes(total)} of ${groupedBytes(limit)} bytes (${buckets} buckets x ${groupedBytes(bucketFillBytes)} bytes)`
+      : dimension === "rows" || dimension === "leases"
+        ? `${dimension} ${total} of ${limit}`
+        : `${dimension} ${groupedBytes(total)} of ${groupedBytes(limit)} bytes`;
+  return {
+    message: `This project's history is full: ${named}. Ordinary writes are refused to keep room to release leases, stop lanes and restore.`,
+    observed: {
+      dimension,
+      usedBytes: total,
+      limitBytes: limit,
+      buckets,
+      fillBytes: bucketFillBytes,
+    },
+  };
 }
 
 function admitFrames(
@@ -2425,15 +2518,22 @@ function admitFrames(
       ? [...budgets.values(), retained]
       : budgets.values();
     const reserveAfter = reserveOf(active, time);
+    const admissionBuckets = Math.max(
+      MINIMUM_SNAPSHOT_BUCKETS,
+      image.bucketUsage.length,
+    );
+    const refusal = admissionRefusal(
+      before,
+      after,
+      reserveBefore,
+      reserveAfter,
+      image.transcriptPages,
+      image.bucketFillBytes,
+      admissionBuckets,
+    );
+    if (refusal !== undefined)
+      throw failStorage(refusal.message, refusal.observed);
     if (
-      !admits(
-        before,
-        after,
-        reserveBefore,
-        reserveAfter,
-        image.transcriptPages,
-        image.bucketFillBytes,
-      ) ||
       !admitBuckets(
         beforeBuckets,
         afterBuckets,
@@ -2443,7 +2543,7 @@ function admitFrames(
     )
       throw fail(
         "STORAGE_LIMIT_EXCEEDED",
-        "This project's history is full. Ordinary writes are refused to keep room to release leases, stop lanes and restore.",
+        `This project's history is full: a single bucket reached its page limit of ${groupedBytes(PAGE_BYTES - RELEASE_BUCKET_HEADROOM)} bytes. Export and archive closed work.`,
       );
   }
 }
