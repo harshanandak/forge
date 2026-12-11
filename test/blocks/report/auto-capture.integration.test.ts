@@ -488,6 +488,10 @@ test("capture_under_held_writer_lock_adds_no_wait", async () => {
     expect(Date.now() - started).toBeLessThan(1500);
   } finally {
     holder.kill();
+    await new Promise<void>((resolveExit) => {
+      if (holder.exitCode !== null) resolveExit();
+      else holder.once("exit", () => resolveExit());
+    });
   }
   expect(await reportRows(f.device)).toEqual([]);
 });
