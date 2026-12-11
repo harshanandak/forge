@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { LocalState } from "../../../src/assembly/state.ts";
 import { createMcpHandlers } from "../../../src/surface/mcp.ts";
 import { dispatch, record } from "../../../src/surface/dispatch.ts";
 import { approvalReply } from "../../fixtures/owner-approval.mjs";
@@ -290,5 +292,119 @@ test("later-hits-raise-store-count-only", async () => {
       issue,
     ]);
     expect(await comments(f, t, issue)).toEqual([]);
+  });
+}, 30_000);
+
+test("promote_ignores_unrelated_issue_mentioning_fingerprint", async () => {
+  using f = reportFixture();
+  const t = await tracker(f);
+  let unrelated = "";
+  await f.withAssembly(
+    async ({ call }) => {
+      unrelated = String(
+        ok(
+          await call("issue.create", {
+            title: "Unrelated mention",
+            body: `see ${fingerprint} for context`,
+          }),
+        ).id,
+      );
+    },
+    undefined,
+    t.root,
+  );
+  await f.withAssembly(async ({ cli }) => {
+    await pinTracker(cli, t);
+    await file(cli, 1);
+    const reply = await promote(cli);
+    expect(reply.envelope).toMatchObject({
+      ok: true,
+      result: { created: true, count: 1 },
+    });
+    const issue = String(ok(reply.envelope).issue);
+    expect(issue).not.toBe(unrelated);
+    const items = await trackerItems(f, t);
+    expect(
+      items
+        .filter((item) => item.title === `Field report ${fingerprint}`)
+        .map((item) => item.id),
+    ).toEqual([issue]);
+    expect(await links(f)).toEqual({ [fingerprint]: issue });
+  });
+}, 30_000);
+
+test("promote_retry_after_lost_link_reuses_created_issue", async () => {
+  using f = reportFixture();
+  const t = await tracker(f);
+  await f.withAssembly(async ({ cli }) => {
+    await pinTracker(cli, t);
+    await file(cli, 1);
+    await withSettingsFailure(async () => {
+      const failed = await promote(cli);
+      expect(failed.envelope).toMatchObject({ ok: false });
+    });
+    const first = promoted(await trackerItems(f, t));
+    expect(first).toHaveLength(1);
+    const issue = String(first[0]?.id);
+    const journal = await readDeviceReport(
+      f.device,
+      postingNamespace,
+      `promote/${fingerprint}`,
+    );
+    expect(record(journal.row?.value)?.issue).toBe(issue);
+    const key = `issue:work-${issue.slice(issue.lastIndexOf("-") + 1)}`;
+    const state = new LocalState(join(t.root, ".forge", "state.sqlite"));
+    try {
+      const owner = (await state.open(true))!;
+      const row = owner.get("forge/work", key)!;
+      owner.put(
+        "forge/work",
+        key,
+        { ...record(row.value), body: "edited" },
+        { kind: "human", id: "fixture" },
+        { expectRevision: row.revision },
+      );
+    } finally {
+      await state.close();
+    }
+    const retry = await promote(cli);
+    expect(retry.envelope).toMatchObject({
+      ok: true,
+      result: { issue, created: false, count: 1 },
+    });
+    const items = await trackerItems(f, t);
+    expect(
+      items
+        .filter((item) => item.title === `Field report ${fingerprint}`)
+        .map((item) => item.id),
+    ).toEqual([issue]);
+    expect(await links(f)).toEqual({ [fingerprint]: issue });
+  });
+}, 30_000);
+
+test("concurrent_promote_same_fingerprint_creates_one_issue", async () => {
+  using f = reportFixture();
+  const t = await tracker(f);
+  await f.withAssembly(async ({ cli, call }) => {
+    await pinTracker(cli, t);
+    await file(cli, 1);
+    const results = await Promise.all([
+      promote(cli),
+      call("report.promote", { fingerprint }),
+    ]);
+    const items = await trackerItems(f, t);
+    const exact = items.filter(
+      (item) => item.title === `Field report ${fingerprint}`,
+    );
+    expect(exact).toHaveLength(1);
+    const issue = String(exact[0]?.id);
+    for (const result of results)
+      if (result.ok) expect(ok(result).issue).toBe(issue);
+    expect(results.some((result) => result.ok)).toBe(true);
+    const retry = await promote(cli);
+    expect(retry.envelope).toMatchObject({
+      ok: true,
+      result: { issue, created: false, count: 1 },
+    });
   });
 }, 30_000);
