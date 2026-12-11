@@ -8,7 +8,7 @@ import type { OwnedHandle } from "../src/ports/lifetime.ts";
 import { archivedCheck } from "../cloud/src/v3-checkpoint.ts";
 import { sealOf } from "../cloud/src/v3-seal.ts";
 import { readV3Value, recoverV3, unavailable } from "../cloud/src/v3-store.ts";
-import { opened } from "./import-current.ts";
+import { opened } from "./import-source.ts";
 import { loadProjection, type V3LocalProjection } from "./import-v3.ts";
 
 type Compared = "record" | "comment" | "link";

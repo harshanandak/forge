@@ -18,7 +18,7 @@ import {
   type StateImageStore,
 } from "../../src/core/state/index.ts";
 import { version } from "../../src/version.ts";
-import * as converter from "../../tools/import-current.ts";
+import { convertV3 } from "../../tools/import-v3.ts";
 
 const actor = { kind: "agent" as const, id: "export" };
 const scope = {
@@ -211,7 +211,7 @@ test("a missing store, a missing effect and a missing folder name are refused", 
   expect(readdirSync(fixture.directory)).not.toContain("out");
 }, 60_000);
 
-test("the converter reads the exported pair and records only its own four keys", async () => {
+test("the v3 importer reads the exported pair and records only its own four keys", async () => {
   const fixture = await seeded(0);
   await fixture.writer.close();
   const reader = await open(fixture.directory, fixture.path, true);
@@ -221,7 +221,7 @@ test("the converter reads the exported pair and records only its own four keys",
     new StateOwner(reader.value, { now: () => 1000 }),
   ).export({ out });
   const source = readSource(out);
-  const bundle = await converter.convert({
+  const { bundle } = await convertV3({
     backup: join(out, "backup.sqlite"),
     manifest: join(out, "source.json"),
     out: join(fixture.directory, "bundle"),

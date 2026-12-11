@@ -39,9 +39,12 @@ import { writeBoundLane } from "../../src/blocks/work/bound-lane-state.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import { createGitScope } from "../../src/assembly/providers.ts";
 import { browserStorage } from "./browser-storage.fixture.ts";
-import * as f from "./import-current-state.fixture.ts";
-import * as converter from "../../tools/import-current.ts";
-import { currentState, pagesOf } from "../../tools/import-current-state.ts";
+import * as f from "./local-import.fixture.ts";
+import {
+  currentState,
+  imageDigests,
+  pagesOf,
+} from "../../tools/import-source.ts";
 
 const eq: typeof assert.deepStrictEqual = assert.deepStrictEqual;
 const ne: typeof assert.notDeepStrictEqual = assert.notDeepStrictEqual;
@@ -185,7 +188,7 @@ test("Project setup failure closes both databases with no outstanding statements
       : undefined;
     const fixture = (await import(
       await f.moduleUrl(
-        "./import-current-state.fixture.ts",
+        "./local-import.fixture.ts",
         mutant === "registration"
           ? ["  resources.push(close);", ""]
           : undefined,
@@ -267,7 +270,7 @@ function comparisonSource() {
 test("comparison plumbing replays source unchanged and compares a distinct expected image", () => {
   const source = comparisonSource();
   const before = f.snapshot(source),
-    original = converter.imageDigests(source);
+    original = imageDigests(source);
   for (const paged of [false, true]) {
     const scratch = f.cloudDatabase();
     const expected = replayImage(
@@ -275,12 +278,12 @@ test("comparison plumbing replays source unchanged and compares a distinct expec
       paged ? pagesOf(source, limits) : [dumpOf(source)],
       f.at,
     );
-    eq(converter.imageDigests(scratch), original);
-    eq(imageProblems(original, converter.imageDigests(scratch)), []);
+    eq(imageDigests(scratch), original);
+    eq(imageProblems(original, imageDigests(scratch)), []);
     expected.put(f.ns, "issue:work-1", { title: "expected" }, f.actor, {
       expectRevision: 1,
     });
-    eq(imageProblems(original, converter.imageDigests(scratch)), [
+    eq(imageProblems(original, imageDigests(scratch)), [
       "state_records holds the right row count but different content",
       "state_events has 2 rows besides the generated floor, the expected image had 3",
     ]);
@@ -751,10 +754,7 @@ test.each(["Oracle accepts serving restore", "Oracle accepts a stopped image"])(
               mutation === "intact"
                 ? f
                 : ((await import(
-                    await f.moduleUrl(
-                      "./import-current-state.fixture.ts",
-                      changes[key],
-                    )
+                    await f.moduleUrl("./local-import.fixture.ts", changes[key])
                   )) as typeof f);
             fixture.settleActivation(p.db);
           }

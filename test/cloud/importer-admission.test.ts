@@ -1,8 +1,11 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { spyOn } from "bun:test";
-import { currentState, pagesOf } from "../../tools/import-current-state.ts";
-import * as importer from "../../tools/import-current-state.ts";
-import { imageDigests } from "../../tools/import-current.ts";
+import {
+  currentState,
+  imageDigests,
+  importDispositions,
+  pagesOf,
+} from "../../tools/import-source.ts";
 import {
   validateDeclaredWorkRecord,
   workFamilyDeclarations,
@@ -11,7 +14,7 @@ import {
 import { StateOwner } from "../../src/core/state/index.ts";
 import { limitsFrom, restorePage } from "../../cloud/src/dump.ts";
 import { domain } from "../../cloud/src/project.ts";
-import * as f from "./import-current-state.fixture.ts";
+import * as f from "./local-import.fixture.ts";
 
 setDefaultTimeout(120_000);
 const limits = limitsFrom({});
@@ -128,7 +131,7 @@ test("154 one-time close repairs retain 8066 records and all six paged readback 
 });
 
 test("all declared work families have an explicit import or acknowledged local disposition", () => {
-  const dispositions = importer.importDispositions;
+  const dispositions = importDispositions;
   expect(dispositions).toBeDefined();
   expect(Object.keys(dispositions).sort()).toEqual(
     Object.keys(workFamilyDeclarations).sort(),

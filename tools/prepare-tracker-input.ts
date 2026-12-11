@@ -20,8 +20,8 @@ import type { OwnedHandle } from "../src/ports/lifetime.ts";
 import type { SqlDatabase, SqlValue } from "../src/ports/store.ts";
 import { packageRoot, version } from "../src/version.ts";
 import { gitExecutable } from "./git-executable.ts";
-import * as converter from "./import-current.ts";
-import { verifySource, verifySourceSchema } from "./import-current-state.ts";
+import * as importSource from "./import-source.ts";
+import { verifySource, verifySourceSchema } from "./import-source.ts";
 
 function privateEntry(
   path: string,
@@ -54,7 +54,7 @@ function standalone(path: string, acl?: PrivateFileGuard) {
     )
   )
     throw new Error("Preparation backup has a SQLite sidecar");
-  converter.isolatedBackup(path);
+  importSource.isolatedBackup(path);
   return stat;
 }
 
@@ -122,9 +122,11 @@ function snapshot(db: SqlDatabase) {
   };
 }
 
-export async function prepare(
-  paths: Pick<converter.Options, "backup" | "manifest" | "out">,
-) {
+export async function prepare(paths: {
+  backup: string;
+  manifest: string;
+  out: string;
+}) {
   const backup = resolve(paths.backup);
   const manifestPath = resolve(paths.manifest);
   const out = resolve(paths.out);
@@ -138,13 +140,13 @@ export async function prepare(
   privateEntry(dirname(manifestPath), true, acl);
   privateEntry(manifestPath, false, acl);
   const raw = standalone(backup, acl);
-  const pin = converter.sourceManifest(manifestPath);
+  const pin = importSource.sourceManifest(manifestPath);
   const at = Date.parse(pin.at);
   if (
     typeof pin.at !== "string" ||
     !Number.isFinite(at) ||
     new Date(at).toISOString() !== pin.at ||
-    (await converter.digest(backup)) !== pin.sha256
+    (await importSource.digest(backup)) !== pin.sha256
   )
     throw new Error("Invalid source date or backup hash");
   const identity = build();
@@ -156,18 +158,18 @@ export async function prepare(
   const ops = acl ? files.securedFileOps(acl) : undefined;
   files.copyPrivateFile(backup, copy, ops);
   standalone(copy, acl);
-  if ((await converter.digest(copy)) !== pin.sha256)
+  if ((await importSource.digest(copy)) !== pin.sha256)
     throw new Error("Private copy does not match the source hash");
 
   const handles: OwnedHandle<SqlDatabase>[] = [];
   const clock = { now: () => at };
   const { before, after, appliedMigrations } = await (async () => {
-    const source = await converter.opened(copy, true, handles, acl);
+    const source = await importSource.opened(copy, true, handles, acl);
     const integrity = source.all("PRAGMA integrity_check");
     if (integrity.length !== 1 || integrity[0]?.integrity_check !== "ok")
       throw new Error("Copy failed SQLite integrity check");
-    const migrations = converter.migrationPrefix(source);
-    const schema = await converter.opened(":memory:", false, handles);
+    const migrations = importSource.migrationPrefix(source);
+    const schema = await importSource.opened(":memory:", false, handles);
     migrate(schema, migrations);
     verifySourceSchema(source, schema);
     const before = snapshot(source);
@@ -178,8 +180,8 @@ export async function prepare(
       throw new Error("Source metadata disagrees with the pinned backup");
     const pending = stateMigrations.slice(migrations.length);
     if (pending.length > 0) {
-      const writable = await converter.opened(copy, false, handles, acl);
-      converter.migrateVerifiedCopy(writable, schema, clock);
+      const writable = await importSource.opened(copy, false, handles, acl);
+      importSource.migrateVerifiedCopy(writable, schema, clock);
     }
     new StateOwner(schema, clock).initialize();
     const after = snapshot(source);
@@ -202,7 +204,7 @@ export async function prepare(
   } finally {
     fs.closeSync(fd);
   }
-  const sha256 = await converter.digest(copy);
+  const sha256 = await importSource.digest(copy);
   const source = { ...after.metrics, sha256, at: pin.at };
   const report = {
     rawSha256: pin.sha256,
@@ -228,7 +230,7 @@ export async function prepare(
   if (
     finalRaw.dev !== raw.dev ||
     finalRaw.ino !== raw.ino ||
-    (await converter.digest(backup)) !== pin.sha256
+    (await importSource.digest(backup)) !== pin.sha256
   )
     throw new Error("Raw backup changed during preparation");
   const staging = ".source.json.tmp";

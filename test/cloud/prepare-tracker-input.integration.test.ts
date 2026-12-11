@@ -24,8 +24,9 @@ import * as sqlite from "../../src/adapters/store-sqlite/index.ts";
 import { privateFileGuard } from "../../src/adapters/store-sqlite/private-files.ts";
 import { stateMigrations } from "../../src/core/state/migrations.ts";
 import { version } from "../../src/version.ts";
-import { convert, digest } from "../../tools/import-current.ts";
-import * as f from "./import-current-state.fixture.ts";
+import { digest } from "../../tools/import-source.ts";
+import { convertV3 } from "../../tools/import-v3.ts";
+import * as f from "./local-import.fixture.ts";
 
 setDefaultTimeout(30_000);
 const entry = new URL("../../tools/prepare-tracker-input.ts", import.meta.url);
@@ -71,7 +72,7 @@ function fixture() {
   };
 }
 
-test("the CLI retains a private upgraded input that the converter accepts", async () => {
+test("the CLI retains a private upgraded input that the v3 importer accepts", async () => {
   const input = fixture();
   const result = Bun.spawnSync([
     process.execPath,
@@ -105,7 +106,7 @@ test("the CLI retains a private upgraded input that the converter accepts", asyn
     guard?.file(file);
     if (!windows) expect(statSync(file).mode & 0o777).toBe(0o600);
   }
-  const bundle = await convert({
+  const { bundle } = await convertV3({
     backup,
     manifest,
     out: join(input.root, "converted"),

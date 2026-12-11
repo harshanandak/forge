@@ -12,7 +12,7 @@ import { StateOwner } from "../../src/core/state/index.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
 import { durableStore } from "../src/store.ts";
 import { scratchStorage } from "./storage.ts";
-import { pagesOf } from "../../tools/import-current-state.ts";
+import { pagesOf } from "../../tools/import-source.ts";
 import { domain } from "../src/project.ts";
 import {
   limitsFrom,

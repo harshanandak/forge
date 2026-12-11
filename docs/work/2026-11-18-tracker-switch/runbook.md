@@ -5,6 +5,8 @@ This procedure starts from the cloud copy made by tracker-move-3-real. It author
 The local store remains authority until the switch passes Verification.
 Refs forge-1577; replaces the parked runbook at `14880f2a` (closed PR 625).
 
+The v2 offline bundle step is superseded: `tools/import-v3.ts` now generates the import bundle from the same exported pair (see Offline v3 import in `docs/reference/cloud.md`). A retained v2 bundle from the copied cloud project can still be restored with `tools/restore-cloud.ts`; a regenerated v3 bundle is restored through the v3 import library, whose admin route is still pending.
+
 Evidence: source read on `origin/main` at `31536e91` is rung 2, not execution proof.
 PRs 626 (logout), 652 (atomic freeze) and 653 (delta) were open when read on 2026-11-18.
 Steps depending on them say so. Require their final implementations in the pinned build.
@@ -28,7 +30,7 @@ The binding identity is the UUID in `.forge/project.json`, not the cloud project
 Bound issue commands route to cloud; unbound worktrees sharing the store need the local freeze.
 A lane stop stops dispatch, not issue writes. A Worker admission change fences typed commands, not admin routes or raw leases.
 
-Round-1 findings also checked on `origin/main` at `5de255a3`. Source pointers on the cited main: `src/assembly/store-export.ts`, `tools/import-current.ts`,
+Round-1 findings also checked on `origin/main` at `5de255a3`. Source pointers on the cited main: `src/assembly/store-export.ts`, `tools/import-v3.ts`,
 `tools/restore-cloud.ts`, `tools/cloud-to-local-delta.ts`, `src/blocks/work/entry.cts` (`board`, `laneFreeze`, `laneUnfreeze`),
 `src/blocks/work/docs.json` (`issue.board`) and `src/assembly/cloud-authority.ts`.
 Pending behaviour comes from the diffs of PRs 626, 652 and 653, not an assumption that they merged.
@@ -86,13 +88,13 @@ PR 652 makes those mutation paths refuse while frozen. Read-only board/list/expo
 2. Compare frozen export to P4 by key, value, revision and `updatedAt` for all imported work records, including issues, comments, links, dependencies and allocation floors. Only recorded preparation writes from 2.1, 2.2 and the freeze write in 2.3 may explain changed local runtime/lease/event records or high-water increments. Unexplained movement stops the switch. Do not assume byte-identical SQLite exports for equal data.
 3. Any imported-content difference requires a fresh full copy into a new project, with a new acknowledgement and all six readbacks. An empty-project restore is not incremental import. Restart P1; keep the local freeze set throughout.
 4. Set `$S7` to step 3.1's frozen export folder and `$Prepared` to `"$Ledger/retained-input"`, which must be new. Use owner-only permissions on S7 and its files and on `$Ledger`. From the pinned source checkout run `bun tools/prepare-tracker-input.ts --backup "$S7/backup.sqlite" --manifest "$S7/source.json" --out $Prepared`. Require exit 0 and `"$Prepared/source.json"`. Record both hashes and reconcile the applied migrations, schema and table changes in `"$Prepared/preparation.json"`. Check the reported commit against P7 and require `dirty:false`. Retain the raw export and preparation outputs privately. Set `$DeltaBackup` to `"$Prepared/backup.sqlite"` and `$DeltaManifest` to `"$Prepared/source.json"`.
-5. Regenerate a bundle if needed, using two fresh output directories. The converter's own internal migrated scratch is deleted on exit; it is not the retained upgraded backup. Run:
+5. Regenerate a bundle if needed, using two fresh output directories. The importer's own internal scratch copy is deleted on exit; it is not the retained upgraded backup. Run:
 
 ```powershell
-bun tools/import-current.ts --backup $DeltaBackup --manifest $DeltaManifest --out "$Ledger/bundle-first"
+bun tools/import-v3.ts --backup $DeltaBackup --manifest $DeltaManifest --out "$Ledger/bundle-first"
 ```
 
-Expect `INPUT_INVALID`, exit 6, `Offline import refused; no verified complete bundle`, with `left-behind.json` but no verified manifest.
+Expect `INPUT_INVALID` with `left-behind report requires --acknowledge-left-behind` and the report digest in `error.observed`, with `left-behind.json` but no `bundle.json`.
 Only this acknowledgement refusal is expected. Read the inventory and live-lease keys; do not mistake another failure for the gate.
 Require zero live leases and the frozen-export family set in What stays local, including exactly 1 `forge/work autopilot-global:*` record. Hash this run's file and obtain acknowledgement for this inventory:
 
@@ -100,13 +102,13 @@ Require zero live leases and the frozen-export family set in What stays local, i
 $Ack = (Get-FileHash -Algorithm SHA256 -LiteralPath "$Ledger/bundle-first/left-behind.json").Hash.ToLowerInvariant()
 ```
 
-Once the acknowledgement is recorded, run the converter a second time into a fresh directory:
+Once the acknowledgement is recorded, run the importer a second time into a fresh directory:
 
 ```powershell
-bun tools/import-current.ts --backup $DeltaBackup --manifest $DeltaManifest --out "$Ledger/bundle" --acknowledge-left-behind $Ack
+bun tools/import-v3.ts --backup $DeltaBackup --manifest $DeltaManifest --out "$Ledger/bundle" --acknowledge-left-behind $Ack
 ```
 
-Require success and manifest left-behind digest equal to `$Ack`. Save digest, scope and approver in `run.json`.
+Require success and the bundle's left-behind digest equal to `$Ack`. Save digest, scope and approver in `run.json`.
 A mismatch or unexpected family stops the copy. Do not reuse the rehearsal digest or claim its scope covers this run.
 
 6. For a replacement copy, check exact target `forge-tracker-<stamp>` and admin `initialized:false` before any cloud call. Use the reviewed guarded wrapper around `tools/restore-cloud.ts` with `--pages`, `--worker`, `--project`, `--token-env <variable-name>` and `--report`. The variable holds a credential loaded in-process, never a literal argument. Require `restored:true`, `match:true` and all six digest matches, not only counts. `TARGET_NOT_EMPTY`, `DIGEST_MISMATCH`, page/order/response refusals or any partial restore stop the run. Never retry restore into the same project; retain its failure report and use a new project only after resolving the cause.

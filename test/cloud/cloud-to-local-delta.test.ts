@@ -25,9 +25,8 @@ import {
   run,
   type Options,
 } from "../../tools/cloud-to-local-delta.ts";
-import * as converter from "../../tools/import-current.ts";
-import { pagesOf } from "../../tools/import-current-state.ts";
-import * as f from "./import-current-state.fixture.ts";
+import { currentState, pagesOf } from "../../tools/import-source.ts";
+import * as f from "./local-import.fixture.ts";
 
 setDefaultTimeout(120_000);
 const limits = { ...limitsFrom({}), pageBytes: 2048 };
@@ -74,17 +73,24 @@ async function moved(withDerivedFloor = false) {
   const manifest = join(root, "source.json"),
     dump = join(root, "bundle");
   writeFileSync(manifest, JSON.stringify(source.manifest));
-  const conversion = await converter.convert({
-    backup,
-    manifest,
-    out: dump,
-    limits,
-  });
+  const convertTo = (input: typeof source.manifest, out: string) => {
+    const scratch = f.database();
+    f.owner(scratch).initialize();
+    const projected = currentState(source.db, scratch, input, limits);
+    mkdirSync(out, { mode: 0o700 });
+    for (const page of pagesOf(scratch, limits))
+      writeFileSync(
+        join(out, `page-${String(page.page).padStart(4, "0")}.json`),
+        JSON.stringify(page),
+      );
+    return projected;
+  };
+  const conversion = convertTo(source.manifest, dump);
   const again = async (name: string, at: string) => {
     const other = join(root, `${name}.json`),
       out = join(root, name);
     writeFileSync(other, JSON.stringify({ ...source.manifest, at }));
-    await converter.convert({ backup, manifest: other, out, limits });
+    convertTo({ ...source.manifest, at }, out);
     return out;
   };
   const options = syntheticReceipt({
@@ -297,7 +303,7 @@ type Left = {
   keys?: { namespace: string; key: string }[];
 };
 
-test("a local fixture through the converter and a fake dump gives an empty delta", async () => {
+test("a local fixture through the import projection and a fake dump gives an empty delta", async () => {
   const { source, options } = await moved();
   const report = await compute(options);
   expect(report.delta).toEqual([]);
@@ -598,7 +604,7 @@ test("scans the verified bytes when the source path changes after hashing", asyn
   copyFileSync(options.backup, backup);
   const other = String(f.source(5).db.all("PRAGMA database_list")[0]!.file);
   const importer = JSON.stringify(
-    new URL("../../tools/import-current.ts", import.meta.url).href,
+    new URL("../../tools/import-source.ts", import.meta.url).href,
   );
   const hooked = `
     import { readFileSync, writeFileSync } from "node:fs";
@@ -622,7 +628,7 @@ test("scans the verified bytes when the source path changes after hashing", asyn
   const url = await f.moduleUrl(
     "../../tools/cloud-to-local-delta.ts",
     undefined,
-    ["./import-current.ts", dependency],
+    ["./import-source.ts", dependency],
   );
   const delta = (await import(
     url
@@ -633,10 +639,10 @@ test("scans the verified bytes when the source path changes after hashing", asyn
   expect(sha(backup)).toBe(sha(other));
 }, 120_000);
 
-test("a fresh import does not report converter-derived floors as changes", async () => {
+test("a fresh import does not report import-derived floors as changes", async () => {
   const { options, source, conversion } = await moved(true);
   expect(f.owner(source.db).get(f.ns, derivedKey)).toBeUndefined();
-  expect(conversion.F).toBe(1);
+  expect(conversion.floors).toBe(1);
   const report = await compute(options);
   expect(report.delta).toEqual([]);
   expect(report.counts).toMatchObject({ new: 0, changed: 0 });

@@ -11,7 +11,7 @@ import {
 } from "../../cloud/src/dump.ts";
 import { domain } from "../../cloud/src/project.ts";
 import { canonicalJson } from "../../src/core/config/pointer.ts";
-import * as f from "./import-current-state.fixture.ts";
+import * as f from "./local-import.fixture.ts";
 const limits = limitsFrom({});
 const rows = [
   ["Full current fixture", "full", "OK", 0, null],

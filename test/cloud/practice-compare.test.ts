@@ -1,11 +1,11 @@
 ﻿import { expect, setDefaultTimeout, test } from "bun:test";
-import * as importer from "../../tools/import-current.ts";
-import { currentState, pagesOf } from "../../tools/import-current-state.ts";
+import * as importer from "../../tools/practice-compare.ts";
+import { currentState, pagesOf } from "../../tools/import-source.ts";
 import { TABLES, COLUMNS, type Table } from "../../cloud/conformance/digest.ts";
 import type { Tables } from "../../cloud/conformance/max-source.ts";
 import { LaneControlStore } from "../../cloud/src/lane-control-store.ts";
 import { limitsFrom } from "../../cloud/src/dump.ts";
-import * as f from "./import-current-state.fixture.ts";
+import * as f from "./local-import.fixture.ts";
 
 setDefaultTimeout(30_000);
 type Comparison = {
