@@ -29,7 +29,7 @@ const row = {
 test("frozen_batch_shape_is_exact_and_sized", async () => {
   const c = await buildFrozenCandidate(
     install,
-    { day: startDay, rows: [{ fingerprint: row.fingerprint, ...row }] },
+    { day: startDay, rows: [Object.assign({ kind: row.kind }, row)] },
     start + dayMs,
   );
   expect(c).toBeDefined();
