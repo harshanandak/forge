@@ -125,6 +125,8 @@ test("preflight passes with an absolute https poppy browser session endpoint", (
 test("preflight refuses a non-https poppy browser session endpoint locally", () => {
   for (const value of [
     "http://clerk.ci.test/v1/poppy/browser_sessions",
+    "https:clerk.ci.test/v1/poppy/browser_sessions",
+    "https:/clerk.ci.test/v1/poppy/browser_sessions",
     "not-a-url",
     "/v1/poppy/browser_sessions",
     "",

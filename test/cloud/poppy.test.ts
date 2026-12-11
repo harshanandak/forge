@@ -66,6 +66,19 @@ test("poppy.json refuses POST with 405", async () => {
   expect(response.headers.get("Allow")).toBe("GET, HEAD");
 }, 5_000);
 
+test("poppy.json is 404 for a non-canonical https endpoint without //", () => {
+  for (const endpoint of [
+    "https:clerk.ci.test/v1/poppy/browser_sessions",
+    "https:/clerk.ci.test/v1/poppy/browser_sessions",
+  ]) {
+    expect(
+      poppyRoute(poppyRequest(), {
+        POPPY_BROWSER_SESSION_ENDPOINT: endpoint,
+      })?.status,
+    ).toBe(404);
+  }
+}, 5_000);
+
 test("other paths are not intercepted by the poppy route", () => {
   expect(
     poppyRoute(new Request(`${ORIGIN}/p/a/status`), {

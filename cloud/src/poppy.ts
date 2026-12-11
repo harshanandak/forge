@@ -6,12 +6,17 @@ export const POPPY_BROWSER_SESSION_ENDPOINT = "POPPY_BROWSER_SESSION_ENDPOINT";
 const POPPY_CACHE = "public, max-age=300, must-revalidate";
 
 export function isPoppyBrowserSessionEndpoint(value: unknown): value is string {
-  if (typeof value !== "string" || value === "" || /[\s\\]/.test(value))
+  if (
+    typeof value !== "string" ||
+    !value.startsWith("https://") ||
+    /[\s\\]/.test(value)
+  )
     return false;
   try {
     const url = new URL(value);
     return (
       url.protocol === "https:" &&
+      url.href === value &&
       url.hostname !== "" &&
       url.username === "" &&
       url.password === "" &&
