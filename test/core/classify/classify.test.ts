@@ -1,0 +1,429 @@
+import { expect, test } from "bun:test";
+import {
+  classify,
+  MAX_CLASSIFY_INPUT_LENGTH,
+  normalizeForClassification,
+} from "../../../src/core/classify/index.ts";
+
+const fakeGithubToken: string = "ghp_" + "Ab3d".repeat(9);
+const fakeForgeToken: string = "fct_" + "X9kQ".repeat(6);
+const fakeAwsKey: string = "AK" + "IA" + "1234567890ABCDEF";
+const fakeSecretValue: string = "Zq7" + "Wm2".repeat(4);
+const fakeEmail: string = "ada" + "@" + "example" + ".test";
+const fakePhone: string = "+1 415-" + "555-" + "0132";
+const fakeDenylistTerm: string = "Secret" + "Project";
+
+test("clean text is unchanged and defaults to internal", () => {
+  const text = "The build finished and the summary is ready for review.";
+  const result = classify(text);
+  expect(result.rendered).toBe(text);
+  expect(result.label).toBe("internal");
+  expect(result.findings).toEqual([]);
+}, 30_000);
+
+test("a declared public label survives when nothing is detected", () => {
+  const result = classify("Release notes are ready.", {
+    declaredLabel: "public",
+    sink: "public",
+  });
+  expect(result.label).toBe("public");
+  expect(result.rendered).toBe("Release notes are ready.");
+}, 30_000);
+
+test.each([
+  ["sha256 hex digest", "0123456789abcdef".repeat(4)],
+  ["git SHA", "0123456789abcdef".repeat(2) + "01234567"],
+  ["short identifier", "forge-" + "1234"],
+  ["version number", "v1.24.0"],
+  ["calendar date", "2026-12-11"],
+  ["ratio prose", "compare v1/v2 behavior"],
+])(
+  "no false positive on %s",
+  (_name, text) => {
+    const result = classify(`value ${text} recorded`);
+    expect(result.findings).toEqual([]);
+    expect(result.rendered).toBe(`value ${text} recorded`);
+  },
+  30_000,
+);
+
+test("a github token is secret-denied and never rendered", () => {
+  const result = classify(`login failed with ${fakeGithubToken} today`);
+  expect(result.label).toBe("secret-denied");
+  expect(result.rendered).not.toContain(fakeGithubToken);
+  expect(result.rendered).not.toContain("Ab3dAb3d");
+  expect(result.rendered).toContain("[redacted]");
+  expect(JSON.stringify(result.findings)).not.toContain("Ab3d");
+}, 30_000);
+
+test("a forge token is secret-denied and never rendered", () => {
+  const result = classify(`sync stopped near ${fakeForgeToken} now`);
+  expect(result.label).toBe("secret-denied");
+  expect(result.rendered).not.toContain("X9kQX9kQ");
+  expect(JSON.stringify(result.findings)).not.toContain("X9kQ");
+}, 30_000);
+
+test("an aws shaped key is redacted", () => {
+  const result = classify(`key ${fakeAwsKey} was refused`);
+  expect(result.label).toBe("secret-denied");
+  expect(result.rendered).not.toContain("1234567890ABCDEF");
+}, 30_000);
+
+test("a named secret assignment redacts only the value span", () => {
+  const result = classify(`deploy failed password=${fakeSecretValue} done`);
+  expect(result.label).toBe("secret-denied");
+  expect(result.rendered).toBe("deploy failed password=[redacted] done");
+  expect(JSON.stringify(result.findings)).not.toContain(fakeSecretValue);
+}, 30_000);
+
+test("a flag shaped secret value is redacted", () => {
+  const result = classify(`run --token ${fakeSecretValue} now`);
+  expect(result.rendered).toBe("run --token [redacted] now");
+}, 30_000);
+
+test("a bearer value after an authorization label is redacted", () => {
+  const result = classify(`Authorization: Bearer ${fakeSecretValue}`);
+  expect(result.rendered).not.toContain(fakeSecretValue);
+  expect(result.label).toBe("secret-denied");
+}, 30_000);
+
+test("an email address is detected as EMAIL_ADDRESS personal data", () => {
+  const result = classify(`write to ${fakeEmail} about it`);
+  expect(result.label).toBe("secret-denied");
+  expect(result.rendered).not.toContain("example.test");
+  expect(result.findings.map((finding) => finding.rule)).toContain(
+    "pii/EMAIL_ADDRESS",
+  );
+}, 30_000);
+
+test("a phone number is detected as PHONE_NUMBER personal data", () => {
+  const result = classify(`call ${fakePhone} after lunch`);
+  expect(result.label).toBe("secret-denied");
+  expect(result.rendered).not.toContain("555-0132");
+  expect(result.findings.map((finding) => finding.rule)).toContain(
+    "pii/PHONE_NUMBER",
+  );
+}, 30_000);
+
+test("a private key block is redacted as one span", () => {
+  const block =
+    "-----BEGIN PRIVATE KEY-----\n" +
+    "QUJD".repeat(8) +
+    "\n-----END PRIVATE KEY-----";
+  const result = classify(`material ${block} refused`);
+  expect(result.rendered).not.toContain("QUJDQUJD");
+  expect(result.label).toBe("secret-denied");
+}, 30_000);
+
+test("a jwt shaped value is redacted", () => {
+  const token =
+    "eyJ" +
+    "hbGciOiJIUzI1NiJ9" +
+    "." +
+    "eyJ" +
+    "zdWIiOiIxMjM0NTY3ODkwIn0" +
+    "." +
+    "sig" +
+    "NaturePartHere123";
+  const result = classify(`header ${token} refused`);
+  expect(result.rendered).not.toContain("zdWIiOiIxMjM0NTY3ODkwIn0");
+  expect(result.label).toBe("secret-denied");
+}, 30_000);
+
+test("a denylist term raises the label to internal and respects the sink ceiling", () => {
+  const text = `notes about ${fakeDenylistTerm} ship today`;
+  const atPublic = classify(text, {
+    declaredLabel: "public",
+    sink: "public",
+    projectDenylist: [fakeDenylistTerm],
+  });
+  expect(atPublic.label).toBe("internal");
+  expect(atPublic.rendered).not.toContain(fakeDenylistTerm);
+  const atInternal = classify(text, {
+    sink: "internal",
+    projectDenylist: [fakeDenylistTerm],
+  });
+  expect(atInternal.rendered).toContain(fakeDenylistTerm);
+}, 30_000);
+
+test("a denylist term matches across doubled whitespace", () => {
+  const result = classify("about Jane  Doe today", {
+    sink: "public",
+    declaredLabel: "public",
+    projectDenylist: ["Jane Doe"],
+  });
+  expect(result.rendered).not.toContain("Jane");
+  expect(result.label).toBe("internal");
+}, 30_000);
+
+test("a zero width character inside a token prefix does not hide it", () => {
+  const obfuscated = "gh\u200bp_" + "Ab3d".repeat(9);
+  const result = classify(`login ${obfuscated} failed`);
+  expect(result.label).toBe("secret-denied");
+  expect(result.rendered).not.toContain("Ab3dAb3d");
+}, 30_000);
+
+test("a percent escaped token separator does not hide it", () => {
+  const escaped = "ghp%5f" + "Ab3d".repeat(9);
+  const result = classify(`login ${escaped} failed`);
+  expect(result.label).toBe("secret-denied");
+  expect(result.rendered).not.toContain("Ab3dAb3d");
+}, 30_000);
+
+test("a base64 wrapped token is detected through the wrapper", () => {
+  const wrapped = Buffer.from(fakeForgeToken, "utf8").toString("base64");
+  const result = classify(`payload ${wrapped} arrived`);
+  expect(result.label).toBe("secret-denied");
+  expect(result.rendered).not.toContain(wrapped);
+  expect(result.rendered).not.toContain("X9kQX9kQ");
+  expect(result.findings.map((finding) => finding.rule)).toContain(
+    "encoded/base64",
+  );
+}, 30_000);
+
+test("overlapping detections merge into one sorted non-overlapping span", () => {
+  const result = classify(`key ${fakeAwsKey} end`, {
+    projectDenylist: ["1234567890"],
+  });
+  expect(result.findings.length).toBeGreaterThan(0);
+  for (let index = 1; index < result.findings.length; index += 1) {
+    const previous = result.findings[index - 1]!;
+    const current = result.findings[index]!;
+    expect(current.start).toBeGreaterThanOrEqual(previous.end);
+  }
+  expect(result.rendered).toBe("key [redacted] end");
+}, 30_000);
+
+test("secret-denied spans are removed even for a secret-denied sink", () => {
+  const result = classify(`login ${fakeGithubToken} failed`, {
+    sink: "secret-denied",
+  });
+  expect(result.rendered).not.toContain("Ab3dAb3d");
+}, 30_000);
+
+test("the label is the high-water mark of declared and detected floors", () => {
+  const withEmail = classify(`mail ${fakeEmail}`, { declaredLabel: "public" });
+  expect(withEmail.label).toBe("secret-denied");
+  const withDenylist = classify(`about ${fakeDenylistTerm}`, {
+    declaredLabel: "team",
+    projectDenylist: [fakeDenylistTerm],
+  });
+  expect(withDenylist.label).toBe("internal");
+}, 30_000);
+
+test("findings carry offsets into normalized text and no matched value", () => {
+  const text = `x ${fakeForgeToken} y`;
+  const result = classify(text);
+  expect(result.findings.length).toBe(1);
+  const finding = result.findings[0]!;
+  expect(text.slice(finding.start, finding.end)).toBe(fakeForgeToken);
+  expect(Object.keys(finding).sort()).toEqual(["end", "rule", "start"]);
+}, 30_000);
+
+test("normalization folds compatibility characters before detection", () => {
+  expect(normalizeForClassification("ﬁle")).toBe("file");
+  expect(normalizeForClassification("a\u200bb")).toBe("ab");
+}, 30_000);
+
+test("input beyond the bound is refused", () => {
+  expect(() => classify("x".repeat(MAX_CLASSIFY_INPUT_LENGTH + 1))).toThrow(
+    RangeError,
+  );
+}, 30_000);
+
+test("a declared secret-denied label redacts the whole text at a public sink", () => {
+  const result = classify("declared secret text", {
+    declaredLabel: "secret-denied",
+    sink: "public",
+  });
+  expect(result.label).toBe("secret-denied");
+  expect(result.rendered).toBe("[redacted]");
+}, 30_000);
+
+test("a declared label above the sink ceiling redacts the whole text", () => {
+  const result = classify("declared internal text stays home", {
+    declaredLabel: "internal",
+    sink: "public",
+  });
+  expect(result.label).toBe("internal");
+  expect(result.rendered).toBe("[redacted]");
+}, 30_000);
+
+test("a doubly percent escaped aws key is decoded repeatedly before detection", () => {
+  const escaped = "%2541" + fakeAwsKey.slice(1);
+  const result = classify(`key ${escaped} was refused`);
+  expect(result.label).toBe("secret-denied");
+  expect(result.rendered).not.toContain("1234567890ABCDEF");
+}, 30_000);
+
+test("base64 with a leading non printable byte still reveals the token inside", () => {
+  const payload = Buffer.concat([
+    Buffer.from([1]),
+    Buffer.from(fakeAwsKey, "utf8"),
+  ]).toString("base64");
+  const result = classify(`payload ${payload} arrived`);
+  expect(result.label).toBe("secret-denied");
+  expect(result.rendered).toBe("payload [redacted] arrived");
+}, 30_000);
+
+test("base64 with a trailing nul byte still reveals the token inside", () => {
+  const payload = Buffer.concat([
+    Buffer.from(fakeAwsKey, "utf8"),
+    Buffer.from([0]),
+  ]).toString("base64");
+  const result = classify(`payload ${payload} arrived`);
+  expect(result.label).toBe("secret-denied");
+  expect(result.rendered).toBe("payload [redacted] arrived");
+}, 30_000);
+
+test("a hex encoded aws key is detected through the encoding", () => {
+  const encoded = Buffer.from(fakeAwsKey, "utf8").toString("hex");
+  const result = classify(`value ${encoded.toUpperCase()} recorded`);
+  expect(result.label).toBe("secret-denied");
+  expect(result.rendered).toBe("value [redacted] recorded");
+  expect(result.findings.map((finding) => finding.rule)).toContain(
+    "encoded/hex",
+  );
+}, 30_000);
+
+test("base64 of a denylisted phrase is detected at a public sink", () => {
+  const wrapped = Buffer.from(
+    `about ${fakeDenylistTerm} ship`,
+    "utf8",
+  ).toString("base64");
+  const result = classify(`payload ${wrapped} arrived`, {
+    declaredLabel: "public",
+    sink: "public",
+    projectDenylist: [fakeDenylistTerm],
+  });
+  expect(result.label).toBe("internal");
+  expect(result.rendered).toBe("payload [redacted] arrived");
+}, 30_000);
+
+test("a doubly base64 wrapped token is detected through both layers", () => {
+  const inner = Buffer.from(fakeForgeToken, "utf8").toString("base64");
+  const outer = Buffer.from(inner, "utf8").toString("base64");
+  const result = classify(`payload ${outer} arrived`);
+  expect(result.label).toBe("secret-denied");
+  expect(result.rendered).toBe("payload [redacted] arrived");
+  expect(result.rendered).not.toContain(inner);
+}, 30_000);
+
+test("base64 of a percent escaped token is detected after decoding", () => {
+  const escaped = "%41" + fakeAwsKey.slice(1);
+  const wrapped = Buffer.from(escaped, "utf8").toString("base64");
+  const result = classify(`payload ${wrapped} arrived`);
+  expect(result.label).toBe("secret-denied");
+  expect(result.rendered).toBe("payload [redacted] arrived");
+}, 30_000);
+
+test("base64 wrapped every sixteen characters is detected", () => {
+  const wrapped = Buffer.from(fakeForgeToken, "utf8")
+    .toString("base64")
+    .match(/.{1,16}/g)!
+    .join("\n");
+  const result = classify(`payload ${wrapped} arrived`);
+  expect(result.label).toBe("secret-denied");
+  expect(result.rendered).toBe("payload [redacted] arrived");
+}, 30_000);
+
+test("base64 wrapped every sixty four characters is detected", () => {
+  const longPayload = `data ${fakeGithubToken} ${"x".repeat(60)} end`;
+  const wrapped = Buffer.from(longPayload, "utf8")
+    .toString("base64")
+    .match(/.{1,64}/g)!
+    .join("\n");
+  const result = classify(`payload ${wrapped} arrived`);
+  expect(result.label).toBe("secret-denied");
+  expect(result.rendered).toBe("payload [redacted] arrived");
+}, 30_000);
+
+test("a json password value is detected despite the closing quote before the colon", () => {
+  const result = classify(`{"password":"${fakeSecretValue}"}`);
+  expect(result.label).toBe("secret-denied");
+  expect(result.rendered).toBe(`{"password":"[redacted]"}`);
+}, 30_000);
+
+test("a quoted flag secret value is detected", () => {
+  const result = classify(`run --token '${fakeSecretValue}' now`);
+  expect(result.label).toBe("secret-denied");
+  expect(result.rendered).toBe("run --token '[redacted]' now");
+}, 30_000);
+
+test("a credentials assignment is detected", () => {
+  const result = classify(`credentials=${fakeSecretValue}`);
+  expect(result.label).toBe("secret-denied");
+  expect(result.rendered).toBe("credentials=[redacted]");
+}, 30_000);
+
+test("an api_key_value assignment is detected", () => {
+  const result = classify(`api_key_value=${fakeSecretValue}`);
+  expect(result.label).toBe("secret-denied");
+  expect(result.rendered).toBe("api_key_value=[redacted]");
+}, 30_000);
+
+test("a telegram bot token in a bot url is secret-denied and redacted", () => {
+  const token = "1234" + "5678" + ":" + "Ab3d".repeat(8) + "Ab3";
+  const result = classify(
+    `check https://api.telegram.org/bot${token}/getMe ok`,
+  );
+  expect(result.label).toBe("secret-denied");
+  expect(result.rendered).toBe(
+    "check https://api.telegram.org/bot[redacted]/getMe ok",
+  );
+  expect(result.rendered).not.toContain("Ab3dAb3d");
+}, 30_000);
+
+test("a base64 wrapped email is detected through the wrapper", () => {
+  const wrapped = Buffer.from(`mail ${fakeEmail} end`, "utf8").toString(
+    "base64",
+  );
+  const result = classify(`payload ${wrapped} arrived`);
+  expect(result.label).toBe("secret-denied");
+  expect(result.rendered).toBe("payload [redacted] arrived");
+  expect(result.findings.map((finding) => finding.rule)).toContain(
+    "encoded/base64",
+  );
+}, 30_000);
+
+test("a base64 wrapped phone number is detected through the wrapper", () => {
+  const wrapped = Buffer.from(`call ${fakePhone} end`, "utf8").toString(
+    "base64",
+  );
+  const result = classify(`payload ${wrapped} arrived`);
+  expect(result.label).toBe("secret-denied");
+  expect(result.rendered).toBe("payload [redacted] arrived");
+  expect(result.findings.map((finding) => finding.rule)).toContain(
+    "encoded/base64",
+  );
+}, 30_000);
+
+test("a decoded layer joining a denylist hit and a nested encoded secret is secret-denied", () => {
+  const inner = Buffer.from(fakeForgeToken, "utf8").toString("base64");
+  const decoded = `about ${fakeDenylistTerm} ${inner}`;
+  const outer = Buffer.from(decoded, "utf8").toString("base64");
+  const result = classify(`payload ${outer} arrived`, {
+    declaredLabel: "public",
+    sink: "internal",
+    projectDenylist: [fakeDenylistTerm],
+  });
+  expect(result.label).toBe("secret-denied");
+  expect(result.rendered).toBe("payload [redacted] arrived");
+}, 30_000);
+
+test("a decoded layer joining two nested encoded floors is secret-denied", () => {
+  const denylistPayload = Buffer.from(
+    `about ${fakeDenylistTerm} ship`,
+    "utf8",
+  ).toString("base64");
+  const secretPayload = Buffer.from(fakeForgeToken, "utf8").toString("base64");
+  const decoded = `${denylistPayload} ${secretPayload}`;
+  const outer = Buffer.from(decoded, "utf8").toString("base64");
+  const result = classify(`payload ${outer} arrived`, {
+    declaredLabel: "public",
+    sink: "internal",
+    projectDenylist: [fakeDenylistTerm],
+  });
+  expect(result.label).toBe("secret-denied");
+  expect(result.rendered).toBe("payload [redacted] arrived");
+}, 30_000);
