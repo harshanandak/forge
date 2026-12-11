@@ -201,7 +201,7 @@ test("windows_suppressor_case_collision", async () => {
         { DO_NOT_TRACK: "0", FORGE_REPORTS_DEBUG: "0" },
         "win32",
       );
-      file(owner, start, 1, permissive as unknown as string);
+      file(owner, start, 1, permissive);
       expect(
         sharingSnapshot(owner, undefined, start).days[0]?.rows,
       ).toHaveLength(1);
@@ -221,7 +221,7 @@ test("windows_suppressor_case_collision", async () => {
       const before = JSON.stringify(
         owner.getPrivate(SHARING_NAMESPACE, "pending"),
       );
-      file(owner, start + day, 2, suppressed as unknown as string);
+      file(owner, start + day, 2, suppressed);
       expect(
         JSON.stringify(owner.getPrivate(SHARING_NAMESPACE, "pending")),
       ).toBe(before);
