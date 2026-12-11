@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import {
   mkdtempSync,
   mkdirSync,
+  realpathSync,
+  renameSync,
   statSync,
   writeFileSync,
   rmSync,
@@ -29,9 +31,31 @@ test("capture stats each block file once per read", () => {
     const opened = capture.open(join(root, "block")).value;
     opened.read("one", 100);
     opened.read("nested/two", 100);
-    assert.equal(stats.length, 3);
-    assert.equal(new Set(stats).size, 3);
+    const counts = new Map<string, number>();
+    for (const path of stats) counts.set(path, (counts.get(path) ?? 0) + 1);
+    const block = realpathSync.native(join(root, "block"));
+    const perFile = [...counts]
+      .filter(([path]) => path !== block)
+      .map(([, count]) => count);
+    assert.deepEqual(perFile.sort(), [1, 1]);
+    assert.equal(counts.get(block), 3);
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+}, 5000);
+
+test("capture refuses a root replaced after open even when the opened path still matches", () => {
+  const parent = mkdtempSync(join(tmpdir(), "capture-root-replaced-"));
+  try {
+    const block = join(parent, "block");
+    mkdirSync(block);
+    writeFileSync(join(block, "one"), "before");
+    const opened = createNodeFileCapture().open(block).value;
+    renameSync(block, join(parent, "moved"));
+    mkdirSync(block);
+    writeFileSync(join(block, "one"), "after");
+    assert.throws(() => opened.read("one", 100), /INPUT_CONFLICT/);
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
   }
 }, 5000);

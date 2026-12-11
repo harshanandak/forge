@@ -42,7 +42,8 @@ export function createNodeFileCapture(
         }
       } else root = chosen(rootPath);
       const realpath = chosen;
-      if (!statPath(root, { bigint: true }).isDirectory())
+      const rootIdentity = statPath(root, { bigint: true });
+      if (!rootIdentity.isDirectory())
         refuse("INPUT_INVALID", "capture root must be a directory");
       return {
         ownership: "borrowed",
@@ -75,8 +76,11 @@ export function createNodeFileCapture(
               // Validate the opened identity before reading: textual containment alone races renames.
               const openedPath = realpath(path);
               const openedRelative = relative(root, openedPath);
+              const currentRoot = statPath(root, { bigint: true });
               if (
                 openedPath !== path ||
+                currentRoot.dev !== rootIdentity.dev ||
+                currentRoot.ino !== rootIdentity.ino ||
                 openedRelative === ".." ||
                 openedRelative.startsWith(`..${sep}`) ||
                 isAbsolute(openedRelative)
