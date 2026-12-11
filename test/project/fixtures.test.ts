@@ -40,7 +40,7 @@ function snapshot(directory: string): string[] {
   return out;
 }
 
-test("there are fixtures for every ecosystem and a bare one", () => {
+test("there are fixtures for every project shape and a bare one", () => {
   expect(names).toEqual([
     "bare",
     "bun-app",

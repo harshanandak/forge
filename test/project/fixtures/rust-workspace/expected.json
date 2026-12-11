@@ -1,27 +1,5 @@
 [
   {
-    "key": "/blocks/project/detected/rust/present",
-    "value": true,
-    "file": "Cargo.toml"
-  },
-  {
-    "key": "/blocks/project/detected/rust/workspace",
-    "value": {
-      "members": ["crates/core", "crates/cli"]
-    },
-    "file": "Cargo.toml"
-  },
-  {
-    "key": "/blocks/project/detected/rust/lockfile",
-    "value": true,
-    "file": "Cargo.lock"
-  },
-  {
-    "key": "/blocks/project/detected/rust/toolchain",
-    "value": "1.82.0",
-    "file": "rust-toolchain.toml"
-  },
-  {
     "key": "/blocks/project/detected/tasks/make",
     "value": {
       "targets": ["test", "lint", "build", "release"]

@@ -1,20 +1,5 @@
 [
   {
-    "key": "/blocks/project/detected/go/present",
-    "value": true,
-    "file": "go.mod"
-  },
-  {
-    "key": "/blocks/project/detected/go/module",
-    "value": "github.com/acme/svc",
-    "file": "go.mod"
-  },
-  {
-    "key": "/blocks/project/detected/go/version",
-    "value": "1.23.2",
-    "file": "go.mod"
-  },
-  {
     "key": "/blocks/project/detected/tasks/just",
     "value": {
       "targets": ["build", "test"]
