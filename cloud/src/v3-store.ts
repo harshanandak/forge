@@ -449,7 +449,7 @@ interface Pointer {
 type Slot = (
   { readonly value: unknown } | Pointer | { readonly deleted: true }
 ) & { readonly revision?: number; readonly updatedAt?: string };
-type Usage = { transcript: number; snapshot: number; directory: number };
+export type Usage = { transcript: number; snapshot: number; directory: number };
 type BucketUsage = { snapshot: number; directory: number };
 type Measure = Usage & { rows: number; raw: number; leases: number };
 type LeaseBudget = { lease: LeaseRecord; cost: Measure };
@@ -2369,6 +2369,29 @@ function reserveOf(
         for (const key of dimensions) reserve[key] += cost[key];
   }
   return reserve;
+}
+
+export function admissionReserve(
+  db: SqlDatabase,
+  image: V3Image,
+  time: number,
+  buckets: number,
+): Usage {
+  const budgets: LeaseBudget[] = [];
+  withLeaseReadPhase(image, "admission", () => {
+    for (const subject of image.entries.lease.keys()) {
+      countWork(image, "leases.admission");
+      const lease = readV3Value(db, image, "lease", subject);
+      if (lease && lease.releasedAt === undefined)
+        budgets.push(leaseBudget(lease, buckets));
+    }
+  });
+  const reserve = reserveOf(budgets, time);
+  return {
+    transcript: reserve.transcript,
+    snapshot: reserve.snapshot,
+    directory: reserve.directory,
+  };
 }
 
 function failingBucket(
