@@ -52,6 +52,7 @@ function internalCatalog() {
 
 test("auto-capture-internal-error-preserves-result-and-exit", async () => {
   using f = reportFixture();
+  mkdirSync(f.device, { recursive: true });
   const { answer, catalog } = internalCatalog();
   await f.withAssembly(async ({ options }) => {
     const response = await runCli(catalog, [internalOp, "x"], options);
@@ -90,6 +91,7 @@ test("auto-capture-refusal-records-nothing", async () => {
 
 test("unknown-command-records-missing", async () => {
   using f = reportFixture();
+  mkdirSync(f.device, { recursive: true });
   const op = "missing.unknown";
   await f.withAssembly(async ({ assembly, options }) => {
     const result = await dispatch(assembly.catalog, op, {}, options);
@@ -134,6 +136,7 @@ test("readonly-unknown-command-not-captured", async () => {
 
 test("cli-direct-unknown-records-missing-once", async () => {
   using f = reportFixture();
+  mkdirSync(f.device, { recursive: true });
   const aliased = candidate(internalOp, { cli: "sample.say" });
   await f.withAssembly(async ({ options }) => {
     const response = await runCli(
@@ -185,6 +188,7 @@ test("capture-failure-never-recurses", async () => {
 
 test("rate-cap-persists-across-processes", async () => {
   using f = reportFixture();
+  mkdirSync(f.device, { recursive: true });
   const child = join(f.root, "capture-child.mjs");
   const assemblyUrl = pathToFileURL(
     resolve(import.meta.dirname, "../../../dist/src/assembly/index.js"),
