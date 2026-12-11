@@ -35,19 +35,19 @@ Rule of thumb: a primitive is something both a person and an agent create, read,
 
 Four levels, monotonic, borrowed from FIRST Traffic Light Protocol 2.0 so people and models already know the words ([first.org/tlp](https://www.first.org/tlp/)).
 
-| Forge label     | TLP 2.0    | Who may see it                                      | Typical content                                                                                                     |
-| --------------- | ---------- | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `public`        | CLEAR      | Anyone, including X posts and public artifact links | Release notes, benchmark numbers, open-source diffs                                                                 |
-| `team`          | GREEN      | Members of the org, including invited testers       | Board threads, most Work Items, receipts                                                                            |
-| `internal`      | AMBER      | Members of the one project, need-to-know            | Client project issues, private repo paths, people names                                                             |
-| `secret-denied` | beyond RED | No one, no sink                                     | Credentials, tokens, keys, raw PII. Detected spans are refused or removed; never stored, synced, logged or rendered |
+| Forge label     | TLP 2.0    | Who may see it                                            | Typical content                                                                                                     |
+| --------------- | ---------- | --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `public`        | CLEAR      | Anyone, including public artifact links and release notes | Release notes, benchmark numbers, open-source diffs                                                                 |
+| `team`          | GREEN      | Members of the org, including invited testers             | Board threads, most Work Items, receipts                                                                            |
+| `internal`      | AMBER      | Members of the one project, need-to-know                  | Client project issues, private repo paths, people names                                                             |
+| `secret-denied` | beyond RED | No one, no sink                                           | Credentials, tokens, keys, raw PII. Detected spans are refused or removed; never stored, synced, logged or rendered |
 
 Why four, not TLP's RED: a live credential must not even be shared "with named individuals" through Forge, so the top tier is a hard deny, not a sharing tier. Microsoft Purview notes label effectiveness drops past about five top-level labels ([learn.microsoft.com/en-us/purview/sensitivity-labels](https://learn.microsoft.com/en-us/purview/sensitivity-labels)); four stays well under that.
 
 ### 3.2 Rules
 
 1. **Default is `internal`.** Unlabelled records are treated as `internal` (fail closed).
-2. **High-water mark.** Anything derived (a digest, a summary, an X draft, a context bundle) takes the highest label of its inputs.
+2. **High-water mark.** Anything derived (a digest, a summary, a context bundle) takes the highest label of its inputs.
 3. **Downgrade needs a person.** Lowering a label is an Actor action with a person approval and a one-line reason, recorded like today's memory `ApprovalChoice` (`src/blocks/memory/schemas/defs.json:372`).
 4. **Project egress ceiling.** Each project config sets `egressCeiling` (`public`, `team` or `internal`). A client project sets `internal`: nothing from it can ever carry `team` or `public`, whatever an agent requests. This is the single switch that makes client data unleakable by construction.
 5. **Labels gate sinks, not storage.** Storage keeps the label; every sink declares the maximum label it accepts (section 5).
@@ -114,22 +114,21 @@ Reuse decisions (detail in [reuse-matrix.md](reuse-matrix.md)):
 
 Every place data leaves a trust boundary declares a ceiling. The engine runs at the sink, not only at write time, because labels and denylists change.
 
-| Sink                           | Ceiling                                                  | Enforced how                                                                                           |
-| ------------------------------ | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| CLI stdout / JSON result       | `internal` (own project)                                 | `secret-denied` spans removed; other projects' records refused                                         |
-| MCP tool results and resources | Caller's grant, max `internal`                           | Same as CLI; `secret-denied` artifact reads return descriptor only                                     |
-| Cloud sync (DO)                | `internal`                                               | `secret-denied` never written; device-level memory never leaves the device                             |
-| Cloud Artifacts read URL       | Label of the artifact, capped by project `egressCeiling` | Server-side check on the DO row; short presigned URLs only for `public` and `team`                     |
-| Board channel                  | Channel label                                            | Message inherits channel label; posting a higher-labelled reference shows a stub                       |
-| Field reports                  | `public` after the fixed-sentence contract               | Unchanged wire contract (`field-reports/src/contract.ts`)                                              |
-| Hark / chat approval cards     | `team`                                                   | Card shows label badge; `internal` items show title only                                               |
-| X release draft                | `public`                                                 | Two keys: engine PASS at `public` and a person's approval ([daily-x-playbook.md](daily-x-playbook.md)) |
+| Sink                           | Ceiling                                                  | Enforced how                                                                       |
+| ------------------------------ | -------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| CLI stdout / JSON result       | `internal` (own project)                                 | `secret-denied` spans removed; other projects' records refused                     |
+| MCP tool results and resources | Caller's grant, max `internal`                           | Same as CLI; `secret-denied` artifact reads return descriptor only                 |
+| Cloud sync (DO)                | `internal`                                               | `secret-denied` never written; device-level memory never leaves the device         |
+| Cloud Artifacts read URL       | Label of the artifact, capped by project `egressCeiling` | Server-side check on the DO row; short presigned URLs only for `public` and `team` |
+| Board channel                  | Channel label                                            | Message inherits channel label; posting a higher-labelled reference shows a stub   |
+| Field reports                  | `public` after the fixed-sentence contract               | Unchanged wire contract (`field-reports/src/contract.ts`)                          |
+| Hark / chat approval cards     | `team`                                                   | Card shows label badge; `internal` items show title only                           |
 
 ## 6. Test plan (when built)
 
 - Golden corpus: every rule in the imported gitleaks table has one positive and one negative example; the existing `test/blocks/report/redaction.test.ts` cases move into the same corpus.
 - Property test: for any input and any sink, output label is never above the sink ceiling and never contains a `secret-denied` span.
-- Project ceiling test: a project with `egressCeiling: internal` cannot produce a `public` X draft or a `public` artifact URL through any operation.
+- Project ceiling test: a project with `egressCeiling: internal` cannot produce a `public` artifact URL through any operation.
 - Cross-project oracle test: an artifact existence check for project A never reveals objects stored by project B.
 
 ## 7. Open questions

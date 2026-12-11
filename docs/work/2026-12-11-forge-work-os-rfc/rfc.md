@@ -4,7 +4,7 @@
 - Status: Draft RFC for owner review. Not adopted. No code changes.
 - Tracking: Release B `forge-2723` (Cloud Artifacts `forge-2724` inside it), Release C `forge-2725`.
 - Builds on: [2026-12-06 agent-scale cloud and memory RFC](../2026-12-06-agent-scale-cloud-and-memory/rfc.md) (its thesis and its "keep out" list still hold).
-- Companions: [redaction-and-coherence.md](redaction-and-coherence.md) · [reuse-matrix.md](reuse-matrix.md) · [daily-x-playbook.md](daily-x-playbook.md)
+- Companions: [redaction-and-coherence.md](redaction-and-coherence.md) · [reuse-matrix.md](reuse-matrix.md) · [artifacts-ux-deep-dive.md](artifacts-ux-deep-dive.md) · [pruning-audit.md](pruning-audit.md)
 - Grounding: `origin/main` at `a7619ad4d`/`b8a5595c`. `path:line` references are on that ref. External facts cite a primary source; UNVERIFIED marks what could not be opened.
 
 ## 1. Summary
@@ -22,7 +22,7 @@ What we refuse to build: a blob store, a merge queue, a signer, a scheduler insi
 ## 2. Boundaries (unchanged from 2026-12-06)
 
 - Forge is a deterministic coordination core. Not an agent, model, chat app or code store (`docs/work/2026-12-06-agent-scale-cloud-and-memory/rfc.md`, §1).
-- Zero LLM inference inside Forge core (same RFC, line 65). The one LLM call in the daily X pipeline lives outside Forge, in owner tooling.
+- Zero LLM inference inside Forge core (same RFC, line 65).
 - Forge stays the sole authority for leases, grants, approvals and merges. External boards and identity providers prove or display; they never decide (`docs/reference/board.md:7`, `docs/reference/cloud.md:461`).
 
 ## 3. Core ontology
@@ -48,7 +48,7 @@ Summary only; spec in [redaction-and-coherence.md](redaction-and-coherence.md).
 
 - Labels mirror FIRST TLP 2.0 ([first.org/tlp](https://www.first.org/tlp/)). Default `internal`. Derived content takes the highest input label. Downgrades need a person and a reason.
 - One pure `classify()` module (no I/O, no LLM, runs in Bun, Node and Workers), seeded from today's `src/blocks/report/redact.ts` plus gitleaks' MIT rule table imported at build time and a per-project denylist.
-- Enforced at sinks: CLI, MCP, cloud sync, artifact URLs, Board, field reports, approval cards, X drafts. Each sink declares a ceiling.
+- Enforced at sinks: CLI, MCP, cloud sync, artifact URLs, Board, field reports, approval cards. Each sink declares a ceiling.
 - Folds in open defects `forge-1963`, `forge-1966`, `forge-2175`, `forge-2207`, `forge-2371`.
 
 ## 5. Cloud Artifacts
@@ -160,56 +160,64 @@ Cloud v3 canary (`forge-2702` 4 MiB state cap, `forge-2703` request cost, `forge
                  ┌────────────── Release A exit ──────────────┐
                  ▼                                             ▼
 B0 ontology + label schema ──┬──▶ B1 classify engine ──┬──▶ B2 Cloud Artifacts ──┐
-                             │                         ├──▶ B3 Context Docs + orient
-                             │                         └──▶ X pipeline v1 (engine)
+                             │                         └──▶ B3 Context Docs + orient
                              └──▶ B4 Actors/Orgs/MCP auth ───────────────┐
                                   B5 Linear-grade Work Item fields        │
                                                                           ▼
 C1 receipt envelope (in-toto) ──▶ C2 risk tiers + direct mode ──▶ C3 revert + 0-token triage
 B4 ──▶ C4 /v1 + @forge/sdk ──▶ C5 thin UIs (Board 0.75, Hark, Chat SDK)
-
-X pipeline v0 (git log + existing redact.ts) starts week 1, outside Forge, independent of everything.
 ```
 
-### 9.3 Lanes and weeks
+### 9.3 48-hour lane plan (2026-12-11 13:30 IST to 2026-12-13 13:30 IST)
 
-Measured throughput, 2026-10-30 to 2026-12-11: 1,013 squash PRs in 43 days, median 22 per day, median PR 5 files and about 385 changed lines; 41% fixes, 35% features, 25% of PRs touch `cloud` (git log on `origin/main`). Throughput is not the constraint. Coherence, shared-file contention with Release A in `cloud/`, and gate capacity are. The plan therefore caps parallel lanes, not PR counts.
+Measured throughput, 2026-10-30 to 2026-12-11: 1,013 squash PRs in 43 days, median 22 per day, median PR 5 files and about 385 changed lines (git log on `origin/main`). Throughput is not the constraint. File contention with Release A and owner review are.
 
-| Week (2026-12-14 start) | Lanes                                  | Exit check                                                                                              |
-| ----------------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| W1                      | B0 (schema + docs only), X pipeline v0 | Label field and `egressCeiling` in schemas; first approved daily post                                   |
-| W2                      | B1, B3, B5                             | `classify()` passes golden corpus; `issue orient` p95 < 5 ms on the forge project                       |
-| W3                      | B2 (after Release A exit), B4          | Artifact upload/verify/read round trip on Cloud v3; Clerk org member gets a project grant through Forge |
-| W4                      | B2, B4 finish; C1                      | Release B readback; in-toto receipt emitted by CI                                                       |
-| W5                      | C2, C4                                 | Direct mode lands a tier-0 change through merge queue; `/v1` serves every read op                       |
-| W6                      | C3, C5                                 | Forced red on trunk auto-reverts; one approval round trip from phone and from Slack                     |
-| W7                      | Hardening, release readback            | Release C                                                                                               |
+**Release A hot files** (open PRs #1270, #1273, #1274, #1275, #1276, #1277 on 2026-12-11): `cloud/src/project.ts`, `cloud/src/worker.ts`, `cloud/src/auth/*`, `cloud/src/mcp-*.ts`, `cloud/src/v3-*.ts`, `src/blocks/report/*`, `src/assembly/index.ts`, `src/assembly/report-*.ts`, `src/assembly/state.ts`, `src/adapters/store-sqlite/index.ts`, `src/ports/store.ts`, `docs/product.json`, `test/assembly/command-graph.integration.test.ts`. Day 1 lanes add new files only and touch none of these.
 
-Slices are about one PR each and fit one context (median 385 lines). Estimated sizes: B0 2, B1 5, B2 7, B3 6, B4 6, B5 4, C1 3, C2 5, C3 4, C4 6, C5 6 PRs (about 54). Late-December holidays may stretch W3-W5; the order holds even if dates slip. If Release A has not exited by W3, B2 and B4 wait and B1/B3/C1 continue.
+```text
+Day 1 (now, new files only)              Day 2 (after Release A report PRs land)
+L1 B0+B1 classify() library (forge-2727) ──▶ L5 classify() as sink filter; report redact.ts migrates (with forge-1955 lead)
+L2 B3a Context Docs library (forge-2728) ──▶ L4 B3b issue orient op + forge-context:// MCP resources + orient prompt
+L3 C1a in-toto receipt schema + mapper  ──▶ C1b CI emits the receipt   (L3 starts only if RFC decision 1 = A)
+R1 Artifacts UX deep-dive ──▶ owner review ──▶ B2 Cloud Artifacts (also waits for Release A to clear cloud/)
+R2 Pruning audit ──────────▶ owner review ──▶ L6 B5 Work Item fields, only what the audit keeps
+                                              B4 Clerk org -> grant input: waits for forge-2673/2683 to land
+```
+
+| Lane | Slice                                     | Files                                                                      | Conflict check vs Release A                   | Starts                             |
+| ---- | ----------------------------------------- | -------------------------------------------------------------------------- | --------------------------------------------- | ---------------------------------- |
+| L1   | B0+B1 labels + `classify()` (forge-2727)  | new `src/blocks/classify/`, `schemas/classification.json`, tests           | none (report keeps `redact.ts` until L5)      | now                                |
+| L2   | B3a Context Docs library (forge-2728)     | new library + `schemas/context-doc.json`, tests, `AGENTS.md` pointer       | none                                          | now                                |
+| L3   | C1a receipt Statement v1 schema + mapper  | new schema + pure mapper, tests                                            | none (no `cloud/` edit)                       | on RFC adoption                    |
+| L4   | B3b `issue orient` + MCP resources/prompt | `src/assembly/index.ts`, `docs/product.json`, `src/adapters/mcp-transport` | shares registration files with #1270, #1276   | after #1270 and #1276 merge        |
+| L5   | `classify()` at sinks                     | output adapters, `src/blocks/report/redact.ts`                             | Field Reports lead owns `src/blocks/report/*` | after forge-1955 lead signs off    |
+| L6   | B5 Work Item fields                       | per [pruning-audit.md](pruning-audit.md)                                   | tracker schema only                           | after owner reviews the audit      |
+| B2   | Cloud Artifacts                           | `cloud/src/*` + new R2 binding                                             | Cloud v3 lead owns `cloud/src/v3-*`           | after UX review and Release A exit |
+| B4   | Actors/orgs                               | `cloud/src/auth/*`                                                         | Clerk lead owns it                            | after forge-2673/2683 land         |
+
+**What 48 hours can honestly deliver.** Day 1 and Day 2 lanes cover B0, B1, B3, C1 and part of B5: about 16 of the estimated 54 PRs (about 30%). The rest (B2, B4, C2-C5) is blocked on Release A owning `cloud/` or on owner review, not on worker capacity. Adding lanes would create merge conflicts, not speed. Remaining slices keep the earlier order: B2/B4 after Release A, then C2 to C5.
+
+Slice estimates: B0 2, B1 5, B2 7, B3 6, B4 6, B5 4 (before the pruning audit), C1 3, C2 5, C3 4, C4 6, C5 6 PRs (about 54).
 
 ### 9.4 Workers
 
 Builds on Devin SWE-2.1 primary with Muse Ember overflow; planning and review swarms on Muse Ember; one Opus lead per release; Sonnet gate only for tier-2 PRs (auth, billing, cloud policy). Resolve every dispatch through `models.mjs`; nothing here changes routing.
 
-## 10. Build in public
-
-Every daily post is derived from merged PRs and receipts, passes the `public` sink, and waits for a 30-second person approval. Spec: [daily-x-playbook.md](daily-x-playbook.md).
-
-## 11. Risks
+## 10. Risks
 
 | Risk                                                            | Mitigation                                                                                                      |
 | --------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
 | Label plumbing touches every schema and collides with Release A | B0 is additive (optional field, default `internal`), lands schema-only first; behaviour changes wait for A exit |
 | Direct mode lands a semantically broken pair of clean merges    | Merge queue tests the exact candidate; tier 0 only; revert on red                                               |
-| Redaction false negatives leak client data in public posts      | `egressCeiling: internal` on client projects blocks the post path entirely; person approval is the second key   |
+| Redaction false negatives leak client data through public links | `egressCeiling: internal` on client projects blocks every `public` sink; person approval is the second key      |
 | Scope creep into a full PM tool                                 | Seven primitives; every new field must map to one; Plane/Huly-style features rejected by default                |
 | Vendor drift (Clerk, Board, Hark are young or proprietary)      | Each sits behind a port; Forge keeps grants, leases and receipts                                                |
 
-## 12. Out of scope
+## 11. Out of scope
 
 Any change in `src/` or `cloud/` from this RFC; npm publish; Worker deploys; Release A lanes; graph memory engines; an in-core scheduler; our own chat adapters or mobile app.
 
-## 13. Evidence ledger
+## 12. Evidence ledger
 
 | Claim class                                | Rung                                                                                                                                                                                  |
 | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
