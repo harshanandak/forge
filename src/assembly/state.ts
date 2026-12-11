@@ -381,11 +381,7 @@ export class LocalState {
         : [];
       signal?.throwIfAborted();
       const owner = new StateOwner(result.handle.value, clock, families);
-      if (write && existingOnly && result.handle.value.withoutBusyWait)
-        result.handle.value.withoutBusyWait(() =>
-          owner.initialize([], false, verifiedExisting),
-        );
-      else if (write) owner.initialize([], false, verifiedExisting);
+      if (write) owner.initialize([], false, verifiedExisting);
       let finish!: () => void;
       const drained = new Promise<void>((resolve) => {
         finish = resolve;

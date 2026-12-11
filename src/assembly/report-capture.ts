@@ -40,7 +40,12 @@ export function createReportCapture(options: {
   async function runIngest(harness: "cli" | "mcp"): Promise<boolean> {
     try {
       if (!hasReportFallback(options.deviceRoot)) return false;
-      const owner = await state.open(true, undefined, true);
+      const owner = await state.open(
+        true,
+        undefined,
+        true,
+        CAPTURE_BUSY_TIMEOUT_MS,
+      );
       if (owner === undefined) return false;
       const client = owner.client(REPORTS, REPORT_ACTOR);
       const host = reportHost(
