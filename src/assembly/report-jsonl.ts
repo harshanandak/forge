@@ -89,7 +89,7 @@ function parseLine(raw: string): ParsedReport | undefined {
 
 function quarantine(deviceRoot: string, line: string): void {
   const path = join(deviceRoot, BAD_NAME);
-  let current = "";
+  let current: string;
   try {
     current = readFileSync(path, "utf8");
   } catch {

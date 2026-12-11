@@ -21,6 +21,7 @@ export const FILESYSTEM_OWNERS: ReadonlySet<string> = new Set([
   "src/assembly/index.ts", // Project files: detect project configuration.
   "src/assembly/levels.ts", // State store: canonical scope roots.
   "src/assembly/providers.ts", // Project/package files and Git: provider roots.
+  "src/assembly/report-jsonl.ts", // Device state: JSONL fallback ingest files.
   "src/assembly/state.ts", // State store: initialization and lifetime.
   "src/assembly/templates.ts", // Package files: shipped templates.
   "src/blocks/project/files.ts", // Project files: rooted detector view.
