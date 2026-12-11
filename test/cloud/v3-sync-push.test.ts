@@ -39,7 +39,17 @@ setDefaultTimeout(30_000);
 
 const time = Date.parse("2026-11-20T12:00:00.000Z");
 const ttlMs = 3_600_000;
-const env = { FORGE_CLOUD_PROJECT: "a", FORGE_CLOUD_ID_PREFIX: "forge" };
+const env = {
+  FORGE_CLOUD_PROJECT: "a",
+  FORGE_CLOUD_ID_PREFIX: "forge",
+  DIRECTORY: {
+    idFromName: (name: string) => name,
+    get: () => ({
+      fetch: () =>
+        Promise.resolve(Response.json({ ok: true, value: { active: true } })),
+    }),
+  },
+};
 const actor = { kind: "agent", id: "fixture" };
 const session = { id: "fixture" };
 const leaseContext = { actor, session, leaseGeneration: 1 };
