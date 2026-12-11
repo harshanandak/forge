@@ -1,5 +1,5 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -448,4 +448,48 @@ test("oversized_angle_message_is_fast_and_generic", async () => {
   expect(rows[0]?.value).toMatchObject({
     summary: "INTERNAL sample.echo: message too long",
   });
+});
+
+test("capture_under_held_writer_lock_adds_no_wait", async () => {
+  using f = reportFixture();
+  mkdirSync(f.device, { recursive: true });
+  await withDeviceReportState(f.device, async (state) => {
+    await state.open(true);
+  });
+  const holderPath = join(f.root, "hold-lock.mjs");
+  writeFileSync(
+    holderPath,
+    [
+      'const spec = "Bun" in globalThis ? "bun:sqlite" : "node:sqlite";',
+      "const { DatabaseSync } = await import(spec);",
+      "const db = new DatabaseSync(process.argv[2]);",
+      'db.exec("BEGIN IMMEDIATE");',
+      'process.stdout.write("ready\\n");',
+      "setInterval(() => {}, 1000);",
+      "",
+    ].join("\n"),
+  );
+  const holder = spawn(
+    process.execPath,
+    [holderPath, join(f.device, "records.sqlite")],
+    { windowsHide: true },
+  );
+  const { answer, catalog } = internalCatalog();
+  try {
+    await new Promise<void>((resolveReady, rejectReady) => {
+      holder.stdout?.once("data", () => resolveReady());
+      holder.once("error", rejectReady);
+      holder.once("exit", () => rejectReady(new Error("lock holder exited")));
+    });
+    const started = Date.now();
+    await f.withAssembly(async ({ options }) => {
+      const response = await runCli(catalog, [internalOp, "x"], options);
+      expect(response.envelope).toEqual(answer);
+      expect(response.exitCode).toBe(1);
+    });
+    expect(Date.now() - started).toBeLessThan(1500);
+  } finally {
+    holder.kill();
+  }
+  expect(await reportRows(f.device)).toEqual([]);
 });
