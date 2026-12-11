@@ -1344,11 +1344,12 @@ export class Project {
     const parts = await tokenParts(presented);
     const seal = this.#seal();
     const db = writableStore(this.#storage);
-    const token = authorizeV3Token(db, seal, parts, Date.now());
+    const checked = authorizeV3Token(db, seal, parts, Date.now());
     await this.#assertApproverCurrent(
       url.pathname.split("/")[2]!,
-      token.approver,
+      checked.approver,
     );
+    const token = authorizeV3Token(db, seal, parts, Date.now());
     const tag = `token:${token.id}`;
     const own = this.#sockets
       .open(tag)
@@ -2622,15 +2623,19 @@ export class Project {
         (await this.#storage.get(STAGED)) !== undefined
       )
         throw fail("INPUT_CONFLICT", "An admin restore is under way");
+      const checked =
+        parts === undefined
+          ? undefined
+          : authorizeToken(view!, parts, Date.now());
+      if (checked !== undefined)
+        await this.#assertApproverCurrent(
+          url.pathname.split("/")[2]!,
+          checked.approver,
+        );
       const token =
         parts === undefined
           ? undefined
           : authorizeToken(view!, parts, Date.now());
-      if (token !== undefined)
-        await this.#assertApproverCurrent(
-          url.pathname.split("/")[2]!,
-          token.approver,
-        );
       const device = token?.device ?? owner!;
       if (reads) {
         const subject = url.searchParams.get("subject");
