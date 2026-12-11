@@ -21,9 +21,13 @@ const failure = (
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
+const textOr = (value: unknown, fallback: string): string =>
+  typeof value === "string" ? value : fallback;
+
 async function readBounded(request: Request): Promise<string | undefined> {
-  const reader = request.body?.getReader();
-  if (reader === undefined) return "";
+  const body: ReadableStream<Uint8Array> | null = request.body;
+  if (body === null) return "";
+  const reader = body.getReader();
   const chunks: Uint8Array[] = [];
   let size = 0;
   for (;;) {
@@ -85,7 +89,7 @@ async function callTool(
       content: [
         {
           type: "text",
-          text: `${String(envelope.error?.code ?? "ERROR")}: ${String(envelope.error?.message ?? "The command failed")}`,
+          text: `${textOr(envelope.error?.code, "ERROR")}: ${textOr(envelope.error?.message, "The command failed")}`,
         },
       ],
       isError: true,

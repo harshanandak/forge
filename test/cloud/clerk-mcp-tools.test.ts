@@ -94,7 +94,7 @@ async function setup(
   };
   const port = createClerkMcpPort(publishableKey, "sk_test_x", { jwtKey: pem });
   const worker = createWorker(undefined, undefined, false, () => port);
-  const call = (request: Request) => worker.fetch(request, env as never);
+  const call = (request: Request) => worker.fetch(request, env);
   const token = (project: string, sub = "user_member") =>
     sign({ aud: `${ORIGIN}/p/${project}/mcp`, sub });
   return {
