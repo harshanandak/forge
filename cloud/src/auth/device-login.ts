@@ -174,7 +174,8 @@ export function createDeviceLogin(options: DeviceLoginOptions): DeviceLogin {
         !Number.isFinite(identity.expiresAt) ||
         time >= identity.expiresAt ||
         !identity.issuer ||
-        !identity.subject
+        !identity.subject ||
+        (approve && identity.agent !== undefined)
       )
         return refuse("access_denied");
       const principal = JSON.stringify([identity.issuer, identity.subject]);

@@ -19,11 +19,7 @@ export type ClerkAuthenticate = (
   readonly reason?: string | null;
   readonly message?: string | null;
   readonly token?: string | null;
-  readonly toAuth?: () => {
-    readonly subject?: string | null;
-    readonly act?: unknown;
-    readonly actor?: unknown;
-  };
+  readonly toAuth?: () => { readonly subject?: string | null };
 }>;
 
 export interface ClerkMcpClientOptions {
@@ -153,14 +149,11 @@ export function createClerkMcpPort(
           if (payload === null) return invalidToken;
           const tokenMarker = agentClaimOf(payload);
           if (tokenMarker.kind === "invalid") return invalidToken;
-          const exposedMarker =
-            tokenMarker.kind === "agent" ? tokenMarker : agentClaimOf(auth);
-          if (exposedMarker.kind === "invalid") return invalidToken;
           return {
             kind: "verified",
             subject,
-            ...(exposedMarker.kind === "agent"
-              ? { agent: exposedMarker.agent }
+            ...(tokenMarker.kind === "agent"
+              ? { agent: tokenMarker.agent }
               : {}),
           };
         }

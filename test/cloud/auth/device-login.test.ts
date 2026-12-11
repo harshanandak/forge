@@ -201,6 +201,33 @@ test("another device code cannot redeem an approved challenge", async () => {
   });
   expect(f.calls).toHaveLength(1);
 }, 1_000);
+test("an agent identity cannot approve a device login at the engine", async () => {
+  const f = await fixture();
+  const verified = await testIdentityVerifier(
+    new Map([
+      [
+        sentinel,
+        {
+          issuer: "https://id.example",
+          subject: "Human-A",
+          audience: "forge",
+          expiresAt: 1_000_000,
+          authenticatedAt: 500,
+          agent: { id: "agt_engine", taskId: "task_engine" },
+        },
+      ],
+    ]),
+  ).verify(sentinel, "forge", 1_000);
+  if (!verified.ok) throw new Error("Expected verified agent identity");
+  const c = await f.login.start(device);
+  refused(
+    await f.login.approve(c.user_code, verified.identity),
+    "access_denied",
+  );
+  refused(await f.login.poll(c.device_code), "authorization_pending");
+  expect(f.calls).toHaveLength(0);
+  expect(await f.login.approve(c.user_code, f.identity)).toEqual({ ok: true });
+}, 1_000);
 test("five wrong human codes trigger a bounded shared rate limit across service instances", async () => {
   const f = await fixture(),
     c = await f.login.start(device);

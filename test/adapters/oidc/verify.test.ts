@@ -145,6 +145,12 @@ test("verified agent claims surface without raw marker ambiguity", async () => {
   expect(await f.verify(await token({ agt: { tsk: "task_one" } }))).toEqual(
     refused(),
   );
+  for (const patch of [
+    { agt: { id: "agt_one", tsk: 7 } },
+    { agt: { id: "agt_one", reg: 7 } },
+    { act: { sub: "agt_actor", task_id: 7 } },
+  ])
+    expect(await f.verify(await token(patch))).toEqual(refused());
 }, 5_000);
 
 test("Clerk GitHub and Google social profiles verify without entering identity", async () => {

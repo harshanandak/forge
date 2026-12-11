@@ -159,6 +159,11 @@ export function stripAgentHeaders(request: Request): Request {
   return stripped ? new Request(request, { headers }) : request;
 }
 
+export function grantTokenShape(presented: string): boolean {
+  const parts = presented.split(":");
+  return parts.length === 3 && parts.every((part) => part !== "");
+}
+
 async function agentAdminAccess(
   auth: AuthComposition | undefined,
   request: Request,
@@ -166,7 +171,15 @@ async function agentAdminAccess(
   routeName: string,
   presented: string,
 ): Promise<Access | undefined> {
-  if (auth === undefined || wellFormed(presented)) return undefined;
+  const jwtParts = presented.split(".");
+  const jwtShape =
+    jwtParts.length === 3 && jwtParts.every((part) => part !== "");
+  if (
+    auth === undefined ||
+    wellFormed(presented) ||
+    !(grantTokenShape(presented) || jwtShape)
+  )
+    return undefined;
   try {
     return await auth.authorize(request, project, routeName);
   } catch {
