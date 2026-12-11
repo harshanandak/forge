@@ -1,5 +1,11 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -36,6 +42,7 @@ function scanReader(
   options: {
     readonly unreadable?: ReadonlySet<string>;
     readonly statFailures?: ReadonlySet<string>;
+    readonly symlinks?: ReadonlySet<string>;
   } = {},
 ): {
   readonly reader: ContextDocReader;
@@ -70,6 +77,9 @@ function scanReader(
       }
       return directories.has(path);
     },
+    isSymlink(path) {
+      return options.symlinks?.has(path) === true;
+    },
     read(path) {
       readCalls.push(path);
       if (options.unreadable?.has(path) === true) return undefined;
@@ -77,6 +87,25 @@ function scanReader(
     },
   };
   return { reader, readCalls, listCalls };
+}
+
+function folderReader(root: string): ContextDocReader {
+  return {
+    ...createFolderFiles(root),
+    isSymlink(path) {
+      try {
+        return lstatSync(join(root, path)).isSymbolicLink();
+      } catch {
+        return false;
+      }
+    },
+  };
+}
+
+function memoryReader(
+  tree: Readonly<Record<string, string>>,
+): ContextDocReader {
+  return { ...createMemoryFiles(tree), isSymlink: () => false };
 }
 
 const packetSources: ContextSource[] = [
@@ -237,7 +266,7 @@ test("scan respects the depth bound, ignores non-Markdown and never throws", () 
     );
     writeFileSync(join(context, "notes.txt"), "plain text\n");
     writeFileSync(join(context, "sub", "broken.md"), "no frontmatter\n");
-    const reader = createFolderFiles(root);
+    const reader = folderReader(root);
     const shallow = scanContextDocs(reader, "docs/context", { maxDepth: 0 });
     expect(shallow.docs.map((doc) => doc.id)).toEqual(["top-a"]);
     const deep = scanContextDocs(reader, "docs/context", { maxDepth: 2 });
@@ -256,7 +285,7 @@ test("scan respects the depth bound, ignores non-Markdown and never throws", () 
 });
 
 test("scan runs unchanged over an in-memory reader", () => {
-  const reader = createMemoryFiles({
+  const reader = memoryReader({
     "docs/context/top.md": source("top.md", "top-a", "doc", "forge-1").text,
     "docs/context/sub/deep/nested.md": source(
       "nested",
@@ -356,5 +385,116 @@ test("scan stops traversal instead of listing later directories once maxFiles is
     path: "docs/context",
     code: "scan-limit",
     message: expect.any(String) as string,
+  });
+});
+
+test("scan does not follow symlinked files or directories out of the scan root", () => {
+  const { reader, readCalls, listCalls } = scanReader(
+    {
+      "docs/context/good.md": source("good.md", "good-a", "doc", "forge-1")
+        .text,
+      "docs/context/linked.md": source(
+        "linked.md",
+        "linked-a",
+        "doc",
+        "forge-1",
+      ).text,
+      "docs/context/linked-dir/secret.md": source(
+        "linked-dir/secret.md",
+        "secret-a",
+        "doc",
+        "forge-1",
+      ).text,
+    },
+    {
+      symlinks: new Set(["docs/context/linked.md", "docs/context/linked-dir"]),
+    },
+  );
+  const index = scanContextDocs(reader, "docs/context");
+  expect(index.docs.map((doc) => doc.id)).toEqual(["good-a"]);
+  expect(readCalls).toEqual(["docs/context/good.md"]);
+  expect(listCalls).not.toContain("docs/context/linked-dir");
+  expect(index.diagnostics).toContainEqual({
+    path: "linked.md",
+    code: "unreadable",
+    message: expect.stringContaining("docs/context/linked.md") as string,
+  });
+  expect(index.diagnostics).toContainEqual({
+    path: "linked-dir",
+    code: "unreadable",
+    message: expect.stringContaining("docs/context/linked-dir") as string,
+  });
+});
+
+test("orient packet strips line breaks from the issue in the Markdown heading", () => {
+  const index = buildContextIndex(packetSources);
+  const packet = buildOrientPacket(index, "forge-1\n## Injected\r\nlines");
+  expect(packet.issue).toBe("forge-1 ## Injected lines");
+  const rendered = formatOrientPacket(packet);
+  expect(rendered.split("\n")[0]).toBe(
+    "# Orient packet for forge-1 ## Injected lines",
+  );
+  expect(rendered).not.toContain("\n## Injected");
+  const manual: OrientPacket = {
+    issue: "forge-1\n## Injected",
+    truncated: false,
+    entries: [],
+  };
+  expect(formatOrientPacket(manual).split("\n")[0]).toBe(
+    "# Orient packet for forge-1 ## Injected",
+  );
+});
+
+test("scan and orient bounds fall back to defaults for non-finite or negative values and floor fractions", () => {
+  const index = buildContextIndex(packetSources);
+  for (const maxEntries of [Number.NaN, -1, Number.POSITIVE_INFINITY]) {
+    const packet = buildOrientPacket(index, "forge-1", { maxEntries });
+    expect(packet.entries).toHaveLength(6);
+    expect(packet.truncated).toBe(false);
+  }
+  expect(
+    buildOrientPacket(index, "forge-1", { maxEntries: 2.9 }).entries,
+  ).toHaveLength(2);
+  const { reader, readCalls } = scanReader({
+    "docs/context/a.md": source("a.md", "bound-a", "doc", "forge-1").text,
+    "docs/context/b.md": source("b.md", "bound-b", "doc", "forge-1").text,
+    "docs/context/sub/c.md": source("sub/c.md", "bound-c", "doc", "forge-1")
+      .text,
+  });
+  const depthFallback = scanContextDocs(reader, "docs/context", {
+    maxDepth: -1,
+  });
+  expect(depthFallback.docs.map((doc) => doc.id)).toEqual([
+    "bound-a",
+    "bound-b",
+    "bound-c",
+  ]);
+  const depthNaN = scanContextDocs(reader, "docs/context", {
+    maxDepth: Number.NaN,
+  });
+  expect(depthNaN.docs).toHaveLength(3);
+  const bytesFallback = scanContextDocs(reader, "docs/context", {
+    maxFileBytes: -1,
+  });
+  expect(bytesFallback.docs).toHaveLength(3);
+  const floored = scanContextDocs(reader, "docs/context", {
+    maxFiles: 1.9,
+    maxFileBytes: 10.9,
+  });
+  expect(floored.docs).toEqual([]);
+  expect(readCalls[readCalls.length - 1]).toBe("docs/context/a.md");
+  expect(floored.diagnostics).toContainEqual({
+    path: "a.md",
+    code: "too-large",
+    message: expect.stringContaining("10 bytes") as string,
+  });
+  const filesFloored = scanContextDocs(reader, "docs/context", {
+    maxFiles: 1.9,
+  });
+  expect(filesFloored.docs.map((doc) => doc.id)).toEqual(["bound-a"]);
+  expect(filesFloored.diagnostics).toContainEqual({
+    path: "docs/context",
+    code: "scan-limit",
+    message: expect.stringContaining("after 1 files") as string,
   });
 });

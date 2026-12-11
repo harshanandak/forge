@@ -27,6 +27,7 @@ const UPDATED_PATTERN: RegExp =
 const TITLE_MAX_LENGTH: number = 200;
 const STATUS_MAX_LENGTH: number = 64;
 const UPDATED_MAX_LENGTH: number = 64;
+const LINKS_MAX_ITEMS: number = 64;
 
 type FrontmatterValue = string | string[];
 
@@ -196,6 +197,11 @@ export function parseContextFrontmatter(text: string): FrontmatterParseResult {
   if (linksRaw !== undefined) {
     if (!Array.isArray(linksRaw)) {
       return invalid('frontmatter field "links" must be a list');
+    }
+    if (linksRaw.length > LINKS_MAX_ITEMS) {
+      return invalid(
+        `frontmatter field "links" exceeds ${LINKS_MAX_ITEMS} items`,
+      );
     }
     const seen = new Set<string>();
     for (const link of linksRaw) {

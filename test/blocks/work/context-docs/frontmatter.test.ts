@@ -133,6 +133,34 @@ test("frontmatter rejects duplicate links instead of deduplicating them", () => 
   expect(result.message).toContain("duplicate");
 });
 
+test("frontmatter rejects links over the schema maxItems bound of 64", () => {
+  const atBound = Array.from({ length: 64 }, (_, i) => `link-${i}`).join(", ");
+  const overBound = Array.from({ length: 65 }, (_, i) => `link-${i}`).join(
+    ", ",
+  );
+  const accepted = parseContextFrontmatter(
+    docText(
+      complete.replace(
+        "links: [forge-2728, queue-overview]",
+        `links: [${atBound}]`,
+      ),
+    ),
+  );
+  expect(accepted.ok).toBe(true);
+  const result = parseContextFrontmatter(
+    docText(
+      complete.replace(
+        "links: [forge-2728, queue-overview]",
+        `links: [${overBound}]`,
+      ),
+    ),
+  );
+  expect(result.ok).toBe(false);
+  if (result.ok) return;
+  expect(result.message).toContain("links");
+  expect(result.message).toContain("64");
+});
+
 test("frontmatter without a fence is missing-frontmatter, never a throw", () => {
   const result = parseContextFrontmatter("# Just a heading\n");
   expect(result).toEqual({

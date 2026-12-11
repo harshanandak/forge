@@ -57,6 +57,17 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+function boundedOption(value: number | undefined, fallback: number): number {
+  if (value === undefined || !Number.isFinite(value) || value < 0) {
+    return fallback;
+  }
+  return Math.floor(value);
+}
+
+function stripLineBreaks(text: string): string {
+  return text.replace(/\r\n|\r|\n/g, " ");
+}
+
 function escapeMarkdownLinkText(text: string): string {
   return text
     .replace(/\\/g, "\\\\")
@@ -136,9 +147,12 @@ export function scanContextDocs(
   root: string,
   options: ScanContextOptions = {},
 ): ContextIndex {
-  const maxDepth = options.maxDepth ?? DEFAULT_MAX_DEPTH;
-  const maxFiles = options.maxFiles ?? DEFAULT_MAX_FILES;
-  const maxFileBytes = options.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES;
+  const maxDepth = boundedOption(options.maxDepth, DEFAULT_MAX_DEPTH);
+  const maxFiles = boundedOption(options.maxFiles, DEFAULT_MAX_FILES);
+  const maxFileBytes = boundedOption(
+    options.maxFileBytes,
+    DEFAULT_MAX_FILE_BYTES,
+  );
   const sources: ContextSource[] = [];
   const scanDiagnostics: ContextDiagnostic[] = [];
   const base = root.replace(/\/+$/, "") || ".";
@@ -177,6 +191,25 @@ export function scanContextDocs(
       const path = child.startsWith(prefix)
         ? child.slice(prefix.length)
         : child;
+      let symlinked: boolean;
+      try {
+        symlinked = reader.isSymlink(child);
+      } catch (error) {
+        scanDiagnostics.push({
+          path,
+          code: "unreadable",
+          message: `cannot inspect entry ${child}: ${errorText(error)}`,
+        });
+        continue;
+      }
+      if (symlinked) {
+        scanDiagnostics.push({
+          path,
+          code: "unreadable",
+          message: `symlinked entry is not followed: ${child}`,
+        });
+        continue;
+      }
       let directoryEntry: boolean;
       try {
         directoryEntry = reader.isDirectory(child);
@@ -250,9 +283,9 @@ export function buildOrientPacket(
   issue: string,
   options: OrientOptions = {},
 ): OrientPacket {
-  const maxEntries = Math.max(
-    0,
-    Math.floor(options.maxEntries ?? DEFAULT_MAX_ORIENT_ENTRIES),
+  const maxEntries = boundedOption(
+    options.maxEntries,
+    DEFAULT_MAX_ORIENT_ENTRIES,
   );
   const linked = [...(index.byLink.get(issue) ?? [])];
   linked.sort(
@@ -273,11 +306,18 @@ export function buildOrientPacket(
     path: doc.path,
     excerpt: doc.excerpt,
   }));
-  return { issue, entries, truncated: linked.length > sliced.length };
+  return {
+    issue: stripLineBreaks(issue),
+    entries,
+    truncated: linked.length > sliced.length,
+  };
 }
 
 export function formatOrientPacket(packet: OrientPacket): string {
-  const lines: string[] = [`# Orient packet for ${packet.issue}`, ""];
+  const lines: string[] = [
+    `# Orient packet for ${stripLineBreaks(packet.issue)}`,
+    "",
+  ];
   if (packet.entries.length === 0 && !packet.truncated) {
     lines.push("No linked context docs are indexed for this item.", "");
   }

@@ -50,6 +50,7 @@ export interface ContextDocReader {
   list(directory: string): readonly string[];
   read(path: string): string | undefined;
   isDirectory(path: string): boolean;
+  isSymlink(path: string): boolean;
 }
 
 export interface ContextIndex {
