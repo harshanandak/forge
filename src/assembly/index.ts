@@ -3194,7 +3194,7 @@ async function assemble(
                         owner,
                         home,
                         scope.signal,
-                        (root: string, guard: TrackerGuard) =>
+                        (root, guard) =>
                           assemble(
                             {
                               root,

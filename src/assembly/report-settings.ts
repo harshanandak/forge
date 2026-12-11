@@ -62,7 +62,7 @@ interface PreparedSettings {
 
 const isStoreId = (value: unknown): value is string =>
   typeof value === "string" && STORE_ID.test(value);
-const isIssueId = (value: unknown): value is string =>
+export const isIssueId = (value: unknown): value is string =>
   typeof value === "string" && value.length <= 200 && ISSUE.test(value);
 
 function trackerPin(value: unknown): TrackerPin | undefined {
@@ -202,6 +202,7 @@ export function linkPromotedReport(
   pin: TrackerPin,
   revision: number,
 ): void {
+  if (!isIssueId(issue)) refuse("INPUT_INVALID", "Invalid issue id.");
   const currentRow = reportSettingsRecord(owner);
   if (currentRow?.revision !== revision)
     refuse("REVISION_CONFLICT", "Report settings changed during promote.");

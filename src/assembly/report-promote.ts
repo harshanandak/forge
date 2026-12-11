@@ -1,5 +1,5 @@
 import { reportFields } from "../blocks/report/show.ts";
-import { ForgeFailure } from "../contract/failure.ts";
+import { ForgeFailure as Failure } from "../contract/failure.ts";
 import type { StateOwner } from "../core/state/index.ts";
 import { digest, refuse } from "../core/trust/index.ts";
 import { dispatch, record } from "../surface/dispatch.ts";
@@ -19,10 +19,9 @@ export async function promoteReport(
   if (!reportSettings.FINGERPRINT.test(fingerprint))
     refuse("INPUT_INVALID", "Promote requires a device report fingerprint.");
   if (!owner) refuse("UNAVAILABLE", "Device report store is unavailable.");
-  const revision = reportSettings.reportSettingsRecord(owner)?.revision ?? 0;
-  const settings = reportSettings.readReportSettings(
-    reportSettings.reportSettingsRecord(owner)?.value,
-  );
+  const row = reportSettings.reportSettingsRecord(owner);
+  const revision = row?.revision ?? 0;
+  const settings = reportSettings.readReportSettings(row?.value);
   const pin = settings.tracker;
   if (settings.level !== "debug" || !pin)
     refuse("INPUT_INVALID", "Promote requires a configured debug tracker.");
@@ -42,14 +41,16 @@ export async function promoteReport(
     target: digest(JSON.stringify([pin, fingerprint])),
     hash: digest(body),
   };
-  const prev = journal.previous;
+  const p = journal.previous;
   const prior =
-    prev?.target === claim.target && typeof prev.issue === "string"
-      ? prev.issue
+    p?.target === claim.target && typeof p.issue === "string"
+      ? p.issue
       : undefined;
   const link = reportSettings.linkPromotedReport;
   const resolve = reportSettings.resolveTracker;
   const samePin = reportSettings.requireSamePin;
+  const isId = reportSettings.isIssueId;
+  const read = reportSettings.readReportSettings;
   let pinned: Assembly | undefined;
   let allocate: ReturnType<typeof journal.begin> | undefined;
   let acknowledged: string | undefined;
@@ -65,9 +66,15 @@ export async function promoteReport(
   try {
     try {
       samePin(await resolve(owner, pin.storeId, linked, home, signal), pin);
-      if (linked) return { issue: linked, created: false, count: report.count };
+      if (linked) {
+        const current = read(reportSettings.reportSettingsRecord(owner)?.value);
+        if (current.links[fingerprint] !== linked)
+          refuse("INPUT_CONFLICT", "Report settings changed during promote.");
+        verify();
+        return { issue: linked, created: false, count: report.count };
+      }
     } catch (error) {
-      if (!(error instanceof ForgeFailure) || error.error.code !== "NOT_FOUND")
+      if (!(error instanceof Failure) || error.error.code !== "NOT_FOUND")
         throw error;
       samePin(await resolve(owner, pin.storeId, undefined, home, signal), pin);
     }
@@ -76,8 +83,7 @@ export async function promoteReport(
     const ops = pinned.catalog.list();
     const find = (name: string) =>
       ops.find(
-        ({ builtin, blockId, declaredOp }) =>
-          builtin && blockId === "forge/work" && declaredOp === name,
+        (e) => e.builtin && e.blockId === "forge/work" && e.declaredOp === name,
       )?.op;
     const [list, createOp] = [find("issue.list"), find("issue.create")];
     if (!list || !createOp)
@@ -95,31 +101,35 @@ export async function promoteReport(
     const listedResult = record(rows.result);
     if (!Array.isArray(listedResult?.items))
       refuse("REVISION_CONFLICT", "Tracker issue list is incomplete.");
+    const mapped = listedResult.items.map(record);
     if (prior) {
-      const found = listedResult.items
-        .map(record)
-        .find((item) => item?.id === prior);
+      const found = mapped.find((item) => item?.id === prior);
       if (found) {
         link(owner, fingerprint, prior, pin, revision);
         journal.save({ ...claim, status: "posted", issue: prior });
         return { issue: prior, created: false, count: report.count };
       }
     }
-    if (listedResult?.truncated === true)
-      refuse("REVISION_CONFLICT", "Tracker issue list is incomplete.");
-    const existing = listedResult.items
-      .map(record)
-      .find(
-        (item) =>
-          item?.title === `Field report ${fingerprint}` &&
-          typeof item?.body === "string" &&
-          item.body.startsWith(fingerprint),
-      );
-    if (existing && typeof existing.id === "string") {
+    const existing = mapped.find(
+      (item) =>
+        item?.title === `Field report ${fingerprint}` &&
+        typeof item?.body === "string" &&
+        item.body.startsWith(fingerprint),
+    );
+    if (existing) {
+      if (
+        typeof existing.id !== "string" ||
+        typeof existing.body !== "string" ||
+        !isId(existing.id) ||
+        digest(existing.body) !== claim.hash
+      )
+        refuse("INPUT_CONFLICT", "Existing issue does not match.");
       link(owner, fingerprint, existing.id, pin, revision);
       journal.save({ ...claim, status: "posted", issue: existing.id });
       return { issue: existing.id, created: false, count: report.count };
     }
+    if (listedResult?.truncated === true)
+      refuse("REVISION_CONFLICT", "Tracker issue list is incomplete.");
     const result = await dispatch(
       pinned.catalog,
       createOp,
@@ -130,18 +140,16 @@ export async function promoteReport(
       refuse(result.error.code, "Tracker refused the promote.");
     if (!result.ok) throw new Error("Unverified tracker issue.");
     const issue = record(result.result)?.id;
-    if (typeof issue !== "string" || !acknowledged)
+    if (typeof issue !== "string" || !acknowledged || !isId(issue))
       throw new Error("Unverified tracker issue.");
     if (!issue.endsWith(`-${acknowledged.slice("issue:work-".length)}`))
       throw new Error("Unverified tracker issue.");
     created = issue;
     journal.save({ ...claim, status: "appending", issue });
     link(owner, fingerprint, issue, pin, revision);
-    journal.save({ ...claim, status: "posted", issue });
     return { issue, created: true, count: report.count };
   } catch (error) {
-    const code =
-      error instanceof ForgeFailure ? error.error.code : "UNAVAILABLE";
+    const code = error instanceof Failure ? error.error.code : "UNAVAILABLE";
     if (allocate)
       journal.save({
         ...claim,
@@ -151,7 +159,7 @@ export async function promoteReport(
         ...(prior && { issue: prior }),
         ...(created && { issue: created }),
       });
-    throw new ForgeFailure({
+    throw new Failure({
       code,
       message: "Could not promote the report.",
       retry: allocate ? "reconcile_first" : "never",
