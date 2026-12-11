@@ -1271,7 +1271,7 @@ function list(
       return !(wantReady && (isBlocked || live(state, value.id)));
     });
   // Missing config means no order; a stable sort keeps the stored order within one rank.
-  const order = wantReady ? (config?.labelOrder ?? []) : [];
+  const order = mode === "ready" ? (config?.labelOrder ?? []) : [];
   if (order.length)
     records = records.toSorted(
       (a, b) => rank(order, stored(a)) - rank(order, stored(b)),

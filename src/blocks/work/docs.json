@@ -226,7 +226,7 @@
     "issue.list": {
       "title": "List",
       "summary": "AND filters; ready=open+deps closed+unheld; blocked=open+missing/open dep; stale=open+expired unreleased lease. createdSince: inclusive full RFC 3339 timestamp, before limit; truncated: more matches.",
-      "description": "AND filters: ready=open+deps closed+no live lease (labelOrder-ranked); blocked=open with missing/open dep; stale=open with expired unreleased lease; labels/label=all-of; parent=id/none; kind. createdSince: inclusive full RFC 3339 timestamp, before limit; truncated: more matches."
+      "description": "AND filters: ready=open+deps closed+no live lease, stored order (labelOrder ranking applies to issue.ready only; ordering parity is not part of this phase); blocked=open with missing/open dep; stale=open with expired unreleased lease; labels/label=all-of; parent=id/none; kind. createdSince: inclusive full RFC 3339 timestamp, before limit; truncated: more matches."
     },
     "issue.update": {
       "title": "Update",
@@ -308,8 +308,8 @@
     },
     "issue.ready": {
       "title": "Ready",
-      "summary": "Alias of issue.list with ready:true. Open; deps closed; no live lease; labels all-of. labelOrder: first carried label, then stored order.",
-      "description": "Same as issue.list with ready:true: open; deps closed; no live lease (expired/released OK); all labels match. /blocks/work/config/labelOrder: first carried label, then stored order."
+      "summary": "Alias of issue.list with ready:true, plus labelOrder ranking. Open; deps closed; no live lease; labels all-of. labelOrder: first carried label, then stored order.",
+      "description": "issue.list with ready:true, plus labelOrder ranking (issue.list keeps stored order): open; deps closed; no live lease (expired/released OK); all labels match. /blocks/work/config/labelOrder: first carried label, then stored order."
     },
     "issue.blocked": {
       "title": "Blocked",

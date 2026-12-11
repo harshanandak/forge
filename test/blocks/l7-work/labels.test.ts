@@ -19,6 +19,7 @@ type Item = {
   labels: string[];
   dependsOn: string[];
   createdAt?: string;
+  status?: string;
 };
 type Handler = (call: {
   input: Record<string, unknown>;
@@ -55,7 +56,7 @@ function services(
     value: {
       ...item,
       title: item.id,
-      status: "open",
+      status: item.status ?? "open",
       createdAt: item.createdAt ?? "2026-10-20T00:00:00Z",
     },
   }));
@@ -218,12 +219,23 @@ test("only ready work is reordered", () => {
   );
 });
 
-test("issue.list ready predicate matches issue.ready including labelOrder ranking", () => {
+test("issue.list ready predicate matches issue.ready items but keeps stored order", () => {
   const labelOrder = ["p0", "p1", "p2", "p3", "p4"];
   expect(ids("issue.list", { ready: true })).toEqual(ids("issue.ready", {}));
-  expect(ids("issue.list", { ready: true }, { labelOrder })).toEqual(
-    ids("issue.ready", {}, { labelOrder }),
-  );
+  expect(ids("issue.list", { ready: true }, { labelOrder })).toEqual([
+    "a",
+    "b",
+    "c",
+    "d",
+    "e",
+  ]);
+  expect(ids("issue.ready", {}, { labelOrder })).toEqual([
+    "d",
+    "b",
+    "e",
+    "a",
+    "c",
+  ]);
   expect(ids("issue.list", { ready: true, labels: ["p1"] })).toEqual([
     "b",
     "e",
@@ -243,6 +255,16 @@ test("issue.list blocked predicate matches issue.blocked", () => {
   );
   expect(ids("issue.list", { ready: true, blocked: true })).toEqual([]);
   expect(ids("issue.list", { status: "closed", blocked: true })).toEqual([]);
+  const paged = listed(
+    [
+      { id: "dep", labels: [], dependsOn: [] },
+      { id: "blocked-a", labels: [], dependsOn: ["dep"] },
+      { id: "blocked-b", labels: [], dependsOn: ["dep"] },
+    ],
+    { blocked: true, limit: 1 },
+  );
+  expect(paged.items.map((item) => item.id)).toEqual(["blocked-a"]);
+  expect(paged.truncated).toBe(true);
 });
 
 test("issue.list stale predicate matches issue.stale under expired, live and released leases", () => {
@@ -269,9 +291,43 @@ test("issue.list stale predicate matches issue.stale under expired, live and rel
   expect(leased("issue.list", { status: "closed", stale: true })).toEqual([]);
 });
 
+test("issue.list blocked and stale predicates exclude closed items that would otherwise match", () => {
+  const closedItems: Item[] = [
+    { id: "dep", labels: [], dependsOn: [] },
+    {
+      id: "closed-blocked",
+      labels: [],
+      dependsOn: ["dep"],
+      status: "closed",
+    },
+    { id: "closed-stale", labels: [], dependsOn: [], status: "closed" },
+    { id: "open-blocked", labels: [], dependsOn: ["dep"] },
+    { id: "open-stale", labels: [], dependsOn: [] },
+  ];
+  const leases = {
+    "closed-stale": { expiresAt: "1970-01-01T00:00:00Z" },
+    "open-stale": { expiresAt: "1970-01-01T00:00:00Z" },
+  };
+  const closedListed = (input: Record<string, unknown>) =>
+    operations["issue.list"]!({
+      input,
+      services: services(closedItems, leases),
+    }).items.map((item) => item.id);
+  expect(closedListed({ status: "closed" })).toEqual([
+    "closed-blocked",
+    "closed-stale",
+  ]);
+  expect(closedListed({ blocked: true })).toEqual(["open-blocked"]);
+  expect(closedListed({ stale: true })).toEqual(["open-stale"]);
+  expect(closedListed({ status: "closed", blocked: true })).toEqual([]);
+  expect(closedListed({ status: "closed", stale: true })).toEqual([]);
+});
+
 test("the tracker list input accepts blocked and stale predicates and refuses non-booleans", () => {
   expect(validateListItemsInput({ blocked: true }).ok).toBe(true);
+  expect(validateListItemsInput({ blocked: false }).ok).toBe(true);
   expect(validateListItemsInput({ stale: true }).ok).toBe(true);
+  expect(validateListItemsInput({ stale: false }).ok).toBe(true);
   expect(validateListItemsInput({ blocked: "yes" }).ok).toBe(false);
   expect(validateListItemsInput({ stale: 1 }).ok).toBe(false);
 });
