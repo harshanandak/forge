@@ -146,7 +146,7 @@ const outputText = (kid: Kid, text: string) =>
     check();
   });
 const firstJson = (text: string): Fields =>
-  JSON.parse(text.split("\n").find((line) => line.trim()) ?? "{}");
+  JSON.parse(text.split("\n").find((line) => line.trim()) ?? "{}") as Fields;
 type PrintedSession = { day: number; digest: string; body: string };
 type Fields = Record<string, unknown>;
 type PreviewBody = { body: string | null };
@@ -488,7 +488,7 @@ test.skipIf(process.platform !== "win32")(
               .trim()
               .split("\n")
               .map((line) => JSON.parse(line) as Fields);
-            expect(lines[0]).toMatchObject({ acquired: expect.any(Number) });
+            expect(typeof lines[0]?.acquired).toBe("number");
             const lease = leaseOf(owner);
             expect(lease?.generation).toBe(Number(lines[0]?.acquired));
             expect(lease?.holder.session.id).toBe(

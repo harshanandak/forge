@@ -4,14 +4,15 @@ import { REPORT_ACTOR } from "../../src/assembly/reports.ts";
 import { SHARING_NAMESPACE } from "../../src/assembly/report-sharing.ts";
 import { LocalState, openPrivateDeviceRoot } from "../../src/assembly/state.ts";
 import type { StateOwner } from "../../src/core/state/index.ts";
-let [mode, device, sessionId, nowText, releaseFile] = process.argv.slice(2);
+const [mode, device, sessionId, nowText, releaseFile] = process.argv.slice(2);
 const print = (value: unknown) =>
   process.stdout.write(`${JSON.stringify(value)}\n`);
 async function waitRelease() {
   while (!existsSync(releaseFile!)) await new Promise((r) => setTimeout(r, 10));
 }
-async function withOwner(run: (owner: StateOwner) => Promise<void>) {
-  const state = LocalState.deviceRecords(device!);
+type OwnerRun = (owner: StateOwner) => Promise<void>;
+async function withOwner(run: OwnerRun, root = device!) {
+  const state = LocalState.deviceRecords(root);
   const owner = (await state.open(true))!;
   try {
     await run(owner);
@@ -27,7 +28,6 @@ try {
     });
   } else if (mode === "alias-lease") {
     const root = openPrivateDeviceRoot(device!);
-    device = root.root;
     try {
       await withOwner(async (owner) => {
         const holder = { actor: REPORT_ACTOR, session: { id: sessionId! } };
@@ -51,11 +51,11 @@ try {
         owner.withoutBusyWait(() =>
           owner.release(SHARING_NAMESPACE, {
             subject: "send",
-            holder: lease!.holder,
-            generation: lease!.generation,
+            holder: lease.holder,
+            generation: lease.generation,
           }),
         );
-      });
+      }, root.root);
     } finally {
       root.close();
     }
