@@ -17,13 +17,29 @@ import {
   type LoginEnv,
   type LoginState,
 } from "./project-login.ts";
+export interface PortalProject {
+  readonly project: string;
+  readonly stale: boolean;
+  readonly devices: readonly OwnedDevice[];
+}
+export type PortalRevokeStatus = "revoked" | "refused" | "stale" | "failed";
+export interface PortalRevokeOutcome {
+  readonly project: string;
+  readonly status: PortalRevokeStatus;
+  readonly count: number;
+}
 export interface WebLoginDevices {
-  list(
+  readonly ownProject: string;
+  listProjects(
     approver: string,
     now: number,
-  ): readonly OwnedDevice[] | Promise<readonly OwnedDevice[]>;
-  owned(id: string, approver: string): boolean | Promise<boolean>;
-  revoke(id: string): unknown;
+  ): Promise<readonly PortalProject[]>;
+  revokeIn(
+    project: string,
+    id: string,
+    approver: string,
+  ): Promise<PortalRevokeStatus>;
+  revokeAll(approver: string): Promise<readonly PortalRevokeOutcome[]>;
 }
 
 export const WEB_LOGIN_STATE_PREFIX = "forge-login.";
@@ -56,7 +72,9 @@ export const isWebLoginRoute = (request: Request): boolean => {
   const path = new URL(request.url).pathname;
   return (
     (request.method === "POST" && path === "/login") ||
-    ["/portal", "/portal/revoke", "/logout"].includes(path)
+    ["/portal", "/portal/revoke", "/portal/revoke-all", "/logout"].includes(
+      path,
+    )
   );
 };
 export const isWebLoginCallback = (request: Request): boolean => {
@@ -94,20 +112,35 @@ const loginHome = () =>
     description: "Sign in to Forge Cloud.",
     main: `<section class="device"><h1 class="h-lg">Sign in</h1><p class="lede">Sign in with your Forge Cloud account to see your devices.</p><form method="post" action="/login"><button class="primary" type="submit">Sign in</button></form></section>`,
   });
-const ownedDevice = (device: OwnedDevice): string => {
+const ownedDevice = (device: OwnedDevice, project: string): string => {
   const facts = device.naming
     .map(
       ([name, value]) =>
         `<p class="fact">${escapeHtml(name)} <code>${escapeHtml(value)}</code></p>`,
     )
     .join("");
-  return `<form method="post" action="/portal/revoke"><input type="hidden" name="id" value="${escapeHtml(device.id)}"><p class="fact">Device <code>${escapeHtml(device.device)}</code></p>${facts}<p class="fact">Expires <code>${escapeHtml(device.expiresAt)}</code></p><label class="check"><input type="checkbox" name="confirm" value="yes" required> I no longer use this device.</label><button type="submit">Revoke</button></form>`;
+  return `<form method="post" action="/portal/revoke"><input type="hidden" name="id" value="${escapeHtml(device.id)}"><input type="hidden" name="project" value="${escapeHtml(project)}"><p class="fact">Device <code>${escapeHtml(device.device)}</code></p>${facts}<p class="fact">Expires <code>${escapeHtml(device.expiresAt)}</code></p><label class="check"><input type="checkbox" name="confirm" value="yes" required> I no longer use this device.</label><button type="submit">Revoke</button></form>`;
 };
-const portalHome = (subject: string, devices: readonly OwnedDevice[]) =>
-  page({
+const portalHome = (subject: string, projects: readonly PortalProject[]) => {
+  const total = projects.reduce((sum, entry) => sum + entry.devices.length, 0);
+  const sections = projects
+    .map((entry) =>
+      entry.stale
+        ? `<section class="device"><h2>${escapeHtml(entry.project)} — stale</h2><p class="fact">This project could not be read, so its devices are not shown. They were not revoked.</p></section>`
+        : `<section class="device"><h2>${escapeHtml(entry.project)}</h2>${entry.devices.map((device) => ownedDevice(device, entry.project)).join("")}</section>`,
+    )
+    .join("");
+  return page({
     title: "Your devices · Forge",
     description: "Your Forge Cloud devices.",
-    main: `<section class="device"><h1 class="h-lg">Your devices</h1><p class="lede">Signed in as <code>${escapeHtml(subject)}</code>.${devices.length === 0 ? " No device is signed in to this account." : ""}</p>${devices.map(ownedDevice).join("")}<form method="post" action="/logout"><button type="submit">Sign out</button></form></section>`,
+    main: `<section class="device"><h1 class="h-lg">Your devices</h1><p class="lede">Signed in as <code>${escapeHtml(subject)}</code>.${total === 0 ? " No device is signed in to this account." : ""}</p>${sections}<form method="post" action="/portal/revoke-all"><label class="check"><input type="checkbox" name="confirm" value="yes" required> Revoke every device in every project.</label><button type="submit">Revoke all devices</button></form><form method="post" action="/logout"><button type="submit">Sign out</button></form></section>`,
+  });
+};
+const portalRevokeAll = (outcomes: readonly PortalRevokeOutcome[]) =>
+  page({
+    title: "Devices revoked · Forge",
+    description: "Your Forge Cloud devices were revoked.",
+    main: `<section class="device"><h1 class="h-lg">Devices revoked</h1>${outcomes.map((outcome) => `<p class="fact"><code>${escapeHtml(outcome.project)}</code> ${escapeHtml(outcome.status)} (${outcome.count})</p>`).join("")}<p class="fact"><a href="/portal">Back to your devices</a></p></section>`,
   });
 const noAccess = (method: string) =>
   html(
@@ -242,8 +275,12 @@ export async function webLoginRoute(
     });
     return redirect(303, "/portal", sessionCookie(id, 28_800));
   }
-  if (url.pathname === "/portal" || url.pathname === "/portal/revoke") {
-    const revoking = url.pathname === "/portal/revoke";
+  if (
+    url.pathname === "/portal" ||
+    url.pathname === "/portal/revoke" ||
+    url.pathname === "/portal/revoke-all"
+  ) {
+    const revoking = url.pathname !== "/portal";
     if (
       revoking
         ? request.method !== "POST"
@@ -277,20 +314,33 @@ export async function webLoginRoute(
     if (!owner && !(await memberAllowed(options.directory, project, session)))
       return noAccess(request.method);
     const approver = await approverOf(session);
+    if (url.pathname === "/portal/revoke-all") {
+      const form = new URLSearchParams(body);
+      if (form.get("confirm") !== "yes") return refusal(400, "invalid_request");
+      return html(
+        request.method,
+        200,
+        portalRevokeAll(await devices.revokeAll(approver)),
+      );
+    }
     if (revoking) {
       const form = new URLSearchParams(body);
       const id = form.get("id") ?? "";
       if (form.get("confirm") !== "yes" || !TOKEN_ID.test(id))
         return refusal(400, "invalid_request");
-      if (!(await devices.owned(id, approver)))
-        return deviceRefused(request.method);
-      await devices.revoke(id);
-      return redirect(303, "/portal");
+      const project = form.get("project") || devices.ownProject;
+      const status = await devices.revokeIn(project, id, approver);
+      if (status === "revoked") return redirect(303, "/portal");
+      if (status === "refused") return deviceRefused(request.method);
+      return refusal(503, "project_unavailable");
     }
     return html(
       request.method,
       200,
-      portalHome(session.subject, await devices.list(approver, Date.now())),
+      portalHome(
+        session.subject,
+        await devices.listProjects(approver, Date.now()),
+      ),
     );
   }
   if (url.pathname === "/logout") {
