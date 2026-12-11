@@ -258,6 +258,16 @@ test("windows_suppressor_case_collision", async () => {
             (key) => key.toUpperCase() === "FORGE_REPORTS_DEBUG",
           ),
         ).toEqual(["FORGE_REPORTS_DEBUG"]);
+        const suppressor = process.platform === "win32" ? "1" : "0";
+        expect(childEnv.DO_NOT_TRACK).toBe(suppressor);
+        expect(childEnv.FORGE_REPORTS_DEBUG).toBe(suppressor);
+        if (process.platform === "win32") {
+          expect(childEnv.SystemRoot).toBe("system-root-fixture");
+          expect(childEnv.WINDIR).toBe("windows-dir-fixture");
+        } else {
+          expect(childEnv.LANG).toBe("en_US.UTF-8");
+          expect(childEnv.LC_ALL).toBe("C");
+        }
         expect(JSON.stringify(childEnv)).not.toContain(
           "credential-fixture-marker",
         );
