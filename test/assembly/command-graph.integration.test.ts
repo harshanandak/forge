@@ -146,7 +146,7 @@ test("root JSON help preserves the full catalog contract", () => {
   const { root, cli } = project(boardConfig);
   try {
     expect(sha(cli(["--help", "--json"])), "Full JSON help contract").toBe(
-      "314e68fee5dd5eac43fb83306140907dce18f60f4b819cefb43e17f36d2225cb",
+      "e0578157a893c4d8bc34021a8fa6830cfa08a15652d3d2c7e0de231e292ed994",
     );
   } finally {
     removeQuietly(root);
