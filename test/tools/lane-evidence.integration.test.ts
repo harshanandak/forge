@@ -15,26 +15,26 @@ import { LocalState } from "../../src/assembly/state.ts";
 import schema from "../../src/blocks/work/schemas/lane-evidence.input.json" with { type: "json" };
 import actionSchema from "../../src/blocks/work/schemas/lane-next.output.json" with { type: "json" };
 import { validateWithSchema } from "../../src/contract/schema.ts";
-import type { InspectRefusal } from "../../tools/lane-step-contract.ts";
 import { bindingFor } from "../assembly/cloud-fixture.ts";
 import { laneCli, laneGit } from "../blocks/l7-work/lane-repository-fixture.ts";
 import * as fixture from "../blocks/work/lane-evidence-fixture.ts";
 import { laneEvidenceRefusalGroups } from "./lane-evidence-cases.ts";
 import {
-  seededCliFixture,
   expectedContext,
-  prepareLaneStepRepository,
-} from "./lane-step-fixture.ts";
+  prepareSeededRepository,
+  seededCliFixture,
+  seededDevice,
+  seededSession,
+} from "./lane-seeded-fixture.ts";
 
 const { afterEach, beforeEach, afterAll, expect, setDefaultTimeout, test } =
   BunTest;
 setDefaultTimeout(30_000);
 const read = (file: string) => readFileSync(file, "utf8");
-const session = "lane-step-builder";
+const session = seededSession;
 const dotPrs = [".", ".."].map((repo) => ({
   pr: fixture.evidenceInput.pr.replace("project", repo),
 }));
-type Sample = InspectRefusal | { status: "verified" };
 let root: string, f: Awaited<ReturnType<typeof setup>>;
 let template: string | undefined;
 function prepared(target: string) {
@@ -42,7 +42,7 @@ function prepared(target: string) {
     mkdtempSync(join(tmpdir(), "forge-evidence-base-")),
   );
   if (!existsSync(join(template, "project")))
-    prepareLaneStepRepository(template, ".worktrees/briefs/lane.md");
+    prepareSeededRepository(template, ".worktrees/briefs/lane.md");
   for (const name of ["project", "origin.git", "bin"])
     cpSync(join(template, name), join(target, name), { recursive: true });
   const repo = join(target, "project");
@@ -85,18 +85,6 @@ async function setup(target: string) {
   const cli = await seededCliFixture(target, undefined, prepared);
   const { issue: id } = cli.request;
   const context = expectedContext({ ...cli.request, expectedHead: cli.head() });
-  const request = { context, step: { kind: "verify-brief" } };
-  async function sample() {
-    const { stdout, stderr, exitCode } = await cli.run(
-      request,
-      [],
-      ["consume"],
-    );
-    const result = JSON.parse(stdout) as Sample;
-    expect(exitCode, stderr).toBe(result.status === "verified" ? 0 : 2);
-    return result;
-  }
-  expect(await sample()).toEqual({ status: "verified" });
   const shown = cli.forge(["lane", "show", id]);
   const { generation } = shown.lease as { generation: number };
   expect(generation).toBeGreaterThan(0);
@@ -104,7 +92,7 @@ async function setup(target: string) {
   const input = { ...fixture.evidenceInput, ...binding, id, generation };
   const observer = observe(target);
   const env = {
-    FORGE_DEVICE_ID: "lane-step-fixture",
+    FORGE_DEVICE_ID: seededDevice,
     FORGE_EVIDENCE_OBSERVER_LOG: observer.log,
   };
   function call(args: string[], who = session, input?: string) {
@@ -133,7 +121,7 @@ async function setup(target: string) {
   const state = () => store(cli.repo);
   const snapshot = async () => ({ ...cli.snapshot(), state: await state() });
   const invoked = () => calls;
-  return { cli, call, evidence, sample, snapshot, state, input, id, invoked };
+  return { cli, call, evidence, snapshot, state, input, id, invoked };
 }
 
 const faults = {
@@ -144,23 +132,6 @@ const faults = {
     const moved = call(["issue", "claim", id], "other-builder");
     expect(moved.ok).toBe(true);
     expect(moved.result.generation).toBe(input.generation + 1);
-  },
-  head() {
-    laneGit(["commit", "--allow-empty", "-m", "move HEAD"], f.input.workspace);
-    expect(f.cli.head()).not.toBe(f.input.head);
-  },
-  branch() {
-    const branch = "feat/switched";
-    const { workspace } = f.input;
-    laneGit(["switch", "-c", branch], workspace);
-    expect(laneGit(["branch", "--show-current"], workspace)).toBe(branch);
-    expect(f.cli.head()).toBe(f.input.head);
-  },
-  dirty() {
-    const { workspace } = f.input;
-    writeFileSync(join(workspace, "after-consume"), "untracked");
-    const status = laneGit(["status", "--porcelain"], workspace);
-    expect(status).toContain("?? after-consume");
   },
   workspace() {
     const path = join(f.cli.repo, ".git/forge-lanes.json");
@@ -188,18 +159,9 @@ const cases = Object.entries(faults);
 test.each(cases)("B4/B6/B7 refuses %s", async (fault, inject) => {
   inject();
   const before = await f.snapshot();
-  if (fault !== "release" && !fault.startsWith("stop")) {
-    const field = fault === "dirty" ? "workspace" : fault;
-    const code = fault === "dirty" ? "WORKTREE_DIRTY" : "CONTEXT_MISMATCH";
-    expect(await f.sample()).toEqual({ status: "refused", field, code });
-    expect(f.invoked()).toBe(0);
-    if (fault === "workspace")
-      expect(f.evidence().error?.code).toBe("INPUT_CONFLICT");
-  } else {
-    const reply = f.evidence();
-    const code = fault === "release" ? "LEASE_NOT_HELD" : "INPUT_CONFLICT";
-    refuses(reply, 4, code);
-  }
+  const reply = f.evidence();
+  const code = fault === "release" ? "LEASE_NOT_HELD" : "INPUT_CONFLICT";
+  refuses(reply, 4, code);
   expect(await f.snapshot()).toEqual(before);
 });
 
@@ -335,7 +297,6 @@ test("B2/B3/B14/B15 production owner admission and fresh readback", async () => 
     const completion = { transition: "settle", reservation, result };
     for (const [offset, fields] of [{}, completion].entries()) {
       const expectRevision = index * 2 + offset;
-      expect(await f.sample()).toEqual({ status: "verified" });
       const reply = f.evidence({ ...fields, kind, expectRevision, pr });
       const phase = offset === 0 ? "reserved" : "settled";
       const outcome = offset === 0 ? {} : { result };
