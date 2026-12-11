@@ -9,8 +9,8 @@ import { namespace, summary } from "./probes.ts";
 setDefaultTimeout(30_000);
 
 const habitLines = [
-  "- If Forge fails, returns wrong or confusing results, or lacks a capability, file `report.create` once per distinct problem, then continue.",
-  "- If Forge cannot run, append one v1 JSONL line (`id`,`ts`,`op`,`code`,`kind`,`message`) to `<deviceRoot>/report-fallback.jsonl`.",
+  "- If Forge fails, is wrong or confusing, or lacks a capability, file `report.create` once per distinct problem, then continue.",
+  "- If Forge cannot run, append one v1 JSONL line to `<deviceRoot>/report-fallback.jsonl`.",
 ] as const;
 
 function fingerprintFor(
