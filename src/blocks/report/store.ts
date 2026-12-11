@@ -164,3 +164,16 @@ export function recordOccurrence(
   }
   return { fingerprint: key, count: value.count, promotion: "unpromoted" };
 }
+export function recordOccurrenceWith(
+  input: ReportInput,
+  services: ReportServices,
+  extra: readonly BatchEntry[],
+): { fingerprint: string; count: number; promotion: "unpromoted" } {
+  const { capped, ...occurrence } = prepareOccurrence(input, services);
+  const { key, value } = occurrence;
+  const entries = capped ? extra : [occurrence, ...extra];
+  if (!services.state.putMany)
+    throw new Error("Batch state client unavailable");
+  services.state.putMany(entries);
+  return { fingerprint: key, count: value.count, promotion: "unpromoted" };
+}

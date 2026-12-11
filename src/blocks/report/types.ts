@@ -1,4 +1,4 @@
-import type { StateClient } from "../../ports/state.ts";
+import type { BatchEntry, StateClient } from "../../ports/state.ts";
 import type { ReportKind } from "./fingerprint.ts";
 import type { PreparedOccurrence } from "./store.ts";
 
@@ -41,6 +41,7 @@ export interface ReportHost {
 
 export interface ReportServices {
   readonly state: Pick<StateClient, "get" | "put"> & {
+    readonly putMany?: (entries: readonly BatchEntry[]) => unknown;
     readonly host: ReportHost;
   };
   readonly crypto: { sha256(text: string): string };

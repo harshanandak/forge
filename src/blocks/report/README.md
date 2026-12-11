@@ -37,13 +37,8 @@ backward. The reply contains the fingerprint, count, and unpromoted status.
 
 ## JSONL fallback
 
-When Forge cannot start, append one line per problem to
-`report-fallback.jsonl` in the device root:
-`{"v":1,"id":"<uuid>","ts":"<iso>","op":"…","code":"…","kind":"bug|missing","message":"<one line ≤4096>"}`.
-The next start renames the file to `.ingesting-<pid>`, ingests up to 256 KiB
-and 1000 lines through the same redaction and fingerprinting with the auto
-rate cap, quarantines malformed lines to `report-fallback.jsonl.bad`, and
-defers a partial last line. Ingest never blocks startup.
+When Forge cannot start, append one line per problem to `report-fallback.jsonl` in the device root: `{"v":1,"id":"<uuid>","ts":"<iso>","op":"…","code":"…","kind":"bug|missing","message":"<one line ≤4096>"}`.
+The next start renames it to `.ingesting-<pid>` and ingests up to 256 KiB/1000 lines through the same redaction and fingerprinting with the auto cap, quarantines malformed lines to `report-fallback.jsonl.bad`, and defers a partial last line. Ingest never blocks startup.
 
 ## Device state
 

@@ -1,7 +1,11 @@
 import { createHash } from "node:crypto";
 import { reportFingerprint } from "../blocks/report/fingerprint.ts";
 import { redactReport } from "../blocks/report/redact.ts";
-import { CORE_ERROR_CODES, recordOccurrence } from "../blocks/report/store.ts";
+import {
+  CORE_ERROR_CODES,
+  recordOccurrence,
+  recordOccurrenceWith,
+} from "../blocks/report/store.ts";
 import type { ReportFailure } from "../surface/dispatch.ts";
 import { hasReportFallback, ingestReportFallback } from "./report-jsonl.ts";
 import {
@@ -34,21 +38,19 @@ export function createReportCapture(options: {
   let ingestPromise: Promise<void> | undefined;
   let closed = false;
   let capturing = false;
-
   async function runIngest(harness: "cli" | "mcp"): Promise<boolean> {
     try {
       if (!hasReportFallback(options.deviceRoot)) return false;
       const owner = await state.open(true, undefined, true);
       if (owner === undefined) return false;
       const client = owner.client(REPORTS, REPORT_ACTOR);
-      capturing = true;
-      try {
-        const host = reportHost(
-          options.manifestRoot,
-          options.scopeRoot,
-          options.home,
-          harness === "mcp",
-        );
+      const host = reportHost(
+        options.manifestRoot,
+        options.scopeRoot,
+        options.home,
+        harness === "mcp",
+      );
+      owner.withoutBusyWait(() =>
         ingestReportFallback(options.deviceRoot, {
           sha256: sha256Hex,
           fingerprint: (report) =>
@@ -61,30 +63,24 @@ export function createReportCapture(options: {
               ],
               redactReport(report.message, host.labels),
             ),
-          record: (report) =>
-            recordOccurrence(
+          record: (report, markerKey) =>
+            recordOccurrenceWith(
               { ...report, auto: true },
               {
                 state: {
                   get: (key) => client.get(key),
                   put: (key, value, putOptions) =>
                     client.put(key, value, putOptions),
+                  putMany: (entries) => client.putMany(entries),
                   host,
                 },
                 crypto: { sha256: sha256Hex },
               },
+              [{ key: markerKey, value: { v: 1 }, expectRevision: 0 }],
             ).fingerprint,
           seen: (key) => client.get(key) !== undefined,
-          mark: (key) =>
-            client.put(
-              key,
-              { v: 1 },
-              { expectRevision: client.get(key)?.revision ?? 0 },
-            ),
-        });
-      } finally {
-        capturing = false;
-      }
+        }),
+      );
       return true;
     } catch {
       return true;
