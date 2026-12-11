@@ -1,4 +1,4 @@
-import { MCP_READ_TOOLS } from "./mcp-read.ts";
+import { MCP_TOOLS } from "./mcp-read.ts";
 
 const MAX_BODY = 65_536;
 const LATEST = "2025-11-25";
@@ -56,7 +56,7 @@ async function callTool(
 ): Promise<Response> {
   if (!isObject(params) || typeof params.name !== "string")
     return failure(id, -32602, "Invalid params");
-  const tool = MCP_READ_TOOLS.find((entry) => entry.name === params.name);
+  const tool = MCP_TOOLS.find((entry) => entry.name === params.name);
   const input = params.arguments ?? {};
   if (tool === undefined || !isObject(input))
     return failure(id, -32602, "Unknown tool or invalid arguments");
@@ -137,11 +137,11 @@ export async function mcpRpc(request: Request, run: McpRun): Promise<Response> {
   if (method === "tools/list")
     return reply(answerId, {
       result: {
-        tools: MCP_READ_TOOLS.map((tool) => ({
+        tools: MCP_TOOLS.map((tool) => ({
           name: tool.name,
           description: tool.description,
           inputSchema: tool.inputSchema,
-          annotations: { readOnlyHint: true },
+          annotations: { readOnlyHint: tool.readOnly },
         })),
       },
     });

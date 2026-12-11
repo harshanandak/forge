@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import manifestSchema from "../../src/blocks/work/schemas/ListItemsInput.json" with { type: "json" };
 import { createClerkMcpPort } from "../../cloud/src/adapters/clerk-mcp/index.ts";
-import { MCP_READ_TOOLS } from "../../cloud/src/mcp-read.ts";
+import { MCP_TOOLS } from "../../cloud/src/mcp-read.ts";
 import { mcpToolName } from "../../src/contract/naming.ts";
 import { createWorker } from "../../cloud/src/worker.ts";
 import { approverOf } from "../../cloud/src/tokens.ts";
@@ -214,7 +214,7 @@ test("the object sees no client credentials and a server-built owner identity", 
   });
 }, 30_000);
 
-test("the tool list is exactly issue list and issue show, named by the command registry", async () => {
+test("the tool list is the six MCP issue tools, named by the command registry", async () => {
   const f = await setup();
   const response = await f.call(
     post("a", await f.token("a"), rpc("tools/list")),
@@ -231,27 +231,52 @@ test("the tool list is exactly issue list and issue show, named by the command r
   expect(body.result.tools.map((tool) => tool.name)).toEqual([
     mcpToolName("issue.list")!,
     mcpToolName("issue.show")!,
+    mcpToolName("issue.create")!,
+    mcpToolName("issue.comment")!,
+    mcpToolName("issue.claim")!,
+    mcpToolName("issue.release")!,
   ]);
   expect(body.result.tools.map((tool) => tool.name)).toEqual([
     "issue_list",
     "issue_show",
+    "issue_create",
+    "issue_comment",
+    "issue_claim",
+    "issue_release",
   ]);
-  expect(body.result.tools.every((tool) => tool.annotations.readOnlyHint)).toBe(
-    true,
-  );
+  expect(
+    body.result.tools.map((tool) => tool.annotations.readOnlyHint),
+  ).toEqual([true, true, false, false, false, false]);
   expect(Object.keys(body.result.tools[0]!.inputSchema.properties)).toEqual(
     Object.keys(manifestSchema.properties),
   );
-  expect(MCP_READ_TOOLS.map((tool) => tool.op)).toEqual([
+  expect(
+    body.result.tools.every(
+      (tool) =>
+        typeof tool.inputSchema === "object" &&
+        tool.inputSchema !== null &&
+        typeof tool.inputSchema.properties === "object",
+    ),
+  ).toBe(true);
+  expect(MCP_TOOLS.map((tool) => tool.op)).toEqual([
     "issue.list",
     "issue.show",
+    "issue.create",
+    "issue.comment",
+    "issue.claim",
+    "issue.release",
   ]);
   expect(f.objectCalls).toHaveLength(0);
 }, 30_000);
 
-test("a write tool name is unknown and no object is called", async () => {
+test("a tool outside the six MCP tools is unknown and no object is called", async () => {
   const f = await setup();
-  for (const name of ["issue_create", "issue_claim", "issue_comment"]) {
+  for (const name of [
+    "issue_close",
+    "issue_update",
+    "issue_renew",
+    "issue_link",
+  ]) {
     const response = await f.call(
       post(
         "a",

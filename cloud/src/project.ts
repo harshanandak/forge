@@ -97,7 +97,7 @@ import {
   runCommand,
 } from "./issue-commands.ts";
 import { readIssue } from "./issue-read.ts";
-import { isMcpReadOp, mcpReadProject } from "./mcp-read.ts";
+import { isMcpOp, mcpProject } from "./mcp-read.ts";
 import { REPORT_ROUTE, REPORT_UNTIL, renderIssue } from "./report-app.ts";
 import { appReply, appUnavailable } from "./report-http.ts";
 import {
@@ -106,7 +106,7 @@ import {
   scopeRequestId,
   type ReceiptPrincipal,
 } from "./issue-request-id.ts";
-import { checkTtl } from "./lease-ttl.ts";
+import { checkTtl, MAX_LEASE_MS } from "./lease-ttl.ts";
 import {
   type LeaseCommand,
   leaseFingerprint,
@@ -1623,7 +1623,7 @@ export class Project {
         if (
           isStatePath(request) ||
           commandProject(request) !== undefined ||
-          mcpReadProject(request) !== undefined
+          mcpProject(request) !== undefined
         )
           return Response.json(failed(refusal.error), { status: 403 });
         throw refusal;
@@ -1643,7 +1643,7 @@ export class Project {
               if (
                 isStatePath(request) ||
                 commandProject(request) !== undefined ||
-                mcpReadProject(request) !== undefined
+                mcpProject(request) !== undefined
               )
                 return Response.json(failed(refusal.error), {
                   status: STATUS[refusal.error.code] ?? 500,
@@ -2286,8 +2286,8 @@ export class Project {
       }
       if (commandProject(request) !== undefined)
         return await this.#command(request);
-      if (mcpReadProject(request) !== undefined)
-        return await this.#mcpRead(request);
+      if (mcpProject(request) !== undefined)
+        return await this.#mcpCommand(request);
       // The Worker has already checked the admin token before it forwards these two routes.
       if (request.method === "POST" && route === "devices") {
         const input = object(await bounded(request));
@@ -2910,9 +2910,9 @@ export class Project {
     return Response.json({ ok: true, value });
   }
 
-  async #mcpRead(request: Request): Promise<Response> {
+  async #mcpCommand(request: Request): Promise<Response> {
     try {
-      const project = mcpReadProject(request)!;
+      const project = mcpProject(request)!;
       const owner = request.headers.get("X-Forge-Owner");
       const expiresAt = Number(request.headers.get("X-Forge-Owner-Expires"));
       if (
@@ -2923,7 +2923,15 @@ export class Project {
       )
         throw fail("AUTH_FORBIDDEN", "Not available on this route");
       if (!this.#selection.selected || !this.#hasV3Root())
-        throw fail("INPUT_CONFLICT", "Reads require a selected v3 project");
+        throw fail(
+          "INPUT_CONFLICT",
+          "MCP commands require a selected v3 project",
+        );
+      tokenLive(expiresAt);
+      const approver = owner.startsWith("oauth-owner:")
+        ? owner.slice("oauth-owner:".length)
+        : owner;
+      await this.#assertApproverCurrent(project, approver);
       const body = await bounded(request, MAX_COMMAND_BODY);
       let op: unknown;
       try {
@@ -2931,23 +2939,28 @@ export class Project {
       } catch {
         throw fail("INPUT_INVALID", "body must be JSON");
       }
-      if (!isMcpReadOp(op))
-        throw fail("UNKNOWN_COMMAND", "No such read command");
+      if (!isMcpOp(op)) throw fail("UNKNOWN_COMMAND", "No such MCP command");
       const now = Date.now();
       tokenLive(expiresAt, now);
       const seal = this.#seal();
       const db = writableStore(this.#storage);
       const image = this.#image(db, seal);
-      return commandV3(db, seal, image, body, {
-        project,
-        device: owner,
-        principal: ["owner", owner, owner],
-        prefix: (this.#env as { FORGE_CLOUD_ID_PREFIX?: string })
-          .FORGE_CLOUD_ID_PREFIX!,
-        expiresAt,
-        now,
-        approvalConfig: this.#env,
-      });
+      const head = image.head;
+      try {
+        return commandV3(db, seal, image, body, {
+          project,
+          device: owner,
+          principal: ["owner", owner, owner],
+          prefix: (this.#env as { FORGE_CLOUD_ID_PREFIX?: string })
+            .FORGE_CLOUD_ID_PREFIX!,
+          expiresAt: now + MAX_LEASE_MS,
+          now,
+          approvalConfig: this.#env,
+          fillHeldLease: true,
+        });
+      } finally {
+        if (image.head !== head) await this.#afterCommit(image, head);
+      }
     } catch (caught) {
       const error = storageFailure(caught) ?? caught;
       if (!(error instanceof ForgeFailure)) throw error;
