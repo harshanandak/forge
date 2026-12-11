@@ -134,6 +134,7 @@ export interface CloudHttp {
     device: string,
     signal?: AbortSignal,
     session?: string,
+    fanout?: boolean,
   ): Promise<StartResult>;
   loginPoll(deviceCode: string, signal?: AbortSignal): Promise<PollResult>;
   leaseWrite(
@@ -169,7 +170,7 @@ type ReadResult =
   | { readonly done: false; readonly value: Uint8Array };
 const DEVICE_CODE = /^[A-Za-z0-9_-]{43}$/;
 const USER_CODE = /^[BCDFGHJKLMNPQRSTVWXYZ]{4}-[BCDFGHJKLMNPQRSTVWXYZ]{4}$/;
-const MAX_CREDENTIAL = 4_096;
+const MAX_CREDENTIAL = 16_384;
 const TOKEN = /^fct_[0-9a-f]{16}\.[A-Za-z0-9_-]{43}$/;
 // The refusals a lease route sends, each with the one status the Worker gives it.
 const REFUSAL_STATUS = {
@@ -550,7 +551,7 @@ export function createCloudHttp(options: CloudHttpOptions): CloudHttp {
   }
   const post = async (
     route: "loginstart" | "loginpoll",
-    body: Readonly<Record<string, string>>,
+    body: Readonly<Record<string, string | boolean>>,
     caller: AbortSignal | undefined,
   ) =>
     (await exchange("POST", route, JSON.stringify(body), undefined, caller))
@@ -597,10 +598,14 @@ export function createCloudHttp(options: CloudHttpOptions): CloudHttp {
       state<State.StateReadResult>(token, body, signal),
     stateCommit: (token, body, signal) =>
       state<State.StateCommitResult>(token, body, signal),
-    async loginStart(device, signal, session) {
+    async loginStart(device, signal, session, fanout) {
       const body = await post(
         "loginstart",
-        session === undefined ? { device } : { device, session },
+        {
+          device,
+          ...(session === undefined ? {} : { session }),
+          ...(fanout === true ? { fanout } : {}),
+        },
         signal,
       );
       if (body.ok !== true) return refusal(body);

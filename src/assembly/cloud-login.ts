@@ -31,6 +31,7 @@ import {
   credentialStore,
   openCloudFiles,
   parseDeviceCredential,
+  parseFanoutCredential,
   readBinding,
   readBindingSnapshot,
   removeBinding,
@@ -316,7 +317,8 @@ async function login(
     project: target.project,
     ...(deps.fetch === undefined ? {} : { fetch: deps.fetch }),
   });
-  const started = await http.loginStart(wire, signal, session);
+  const fanout = deps.env.FORGE_CLOUD_FANOUT === "1";
+  const started = await http.loginStart(wire, signal, session, fanout);
   if (started.kind === "refused") throw refusalFailure(started.error);
   const { challenge } = started;
   const deadline = (deps.now ?? Date.now)() + challenge.expiresIn * 1_000;
@@ -339,12 +341,14 @@ async function login(
   );
   await openBrowser(deps, link);
   const text = await pollForCredential(deps, http, challenge, signal, deadline);
-  const credential = parseDeviceCredential(
-    text,
-    wire,
-    (deps.now ?? Date.now)(),
-    session,
-  );
+  const now = (deps.now ?? Date.now)();
+  const { credential, grants, skipped } = fanout
+    ? parseFanoutCredential(text, wire, now, target.project, session)
+    : {
+        credential: parseDeviceCredential(text, wire, now, session),
+        grants: [],
+        skipped: [],
+      };
   const targetBinding = {
     schema: 1,
     identity: manifest.id,
@@ -370,6 +374,23 @@ async function login(
   } finally {
     authority.close();
   }
+  await store.saveProjects(target.origin, grants).catch((error: unknown) => {
+    if (error instanceof ForgeFailure) throw error;
+    throw new ForgeFailure({
+      code: "UNAVAILABLE",
+      message: "The other projects' credentials could not be saved.",
+      retry: "never",
+      repair: "Run forge auth login again to sign in to the other projects.",
+    });
+  });
+  if (grants.length > 0)
+    progress(
+      `Also signed in to: ${grants.map(({ project }) => project).join(", ")}`,
+    );
+  if (skipped.length > 0)
+    progress(
+      `Skipped (membership could not be checked): ${skipped.join(", ")}`,
+    );
   if (session !== undefined)
     progress(
       `Bound to session ${session}. This replaces any saved credential for the project. Cloud commands from another session get AUTH_DEVICE_MISMATCH.`,
