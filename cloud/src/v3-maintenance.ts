@@ -365,7 +365,11 @@ const checkpointDuty: Duty = {
       growthCap,
     );
     if (result.more === true) return true;
-    return after?.growthPending === true;
+    const grew =
+      after !== undefined &&
+      context.snapshot !== undefined &&
+      after.buckets > context.snapshot.buckets;
+    return grew && after.growthPending;
   },
 };
 
