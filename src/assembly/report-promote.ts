@@ -80,8 +80,7 @@ export async function promoteReport(
           builtin && blockId === "forge/work" && declaredOp === name,
       )?.op;
     const [list, createOp] = [find("issue.list"), find("issue.create")];
-    const show = find("issue.show");
-    if (!list || !createOp || !show)
+    if (!list || !createOp)
       refuse("UNAVAILABLE", "Tracker issue operations are unavailable.");
     const options = {
       caller: "agent" as const,
@@ -91,23 +90,22 @@ export async function promoteReport(
       },
       ...(signal && { signal }),
     };
+    const rows = await dispatch(pinned.catalog, list, { limit: 1000 }, options);
+    if (!rows.ok) throw new Error("Unverified tracker issue list.");
+    const listedResult = record(rows.result);
+    if (!Array.isArray(listedResult?.items))
+      refuse("REVISION_CONFLICT", "Tracker issue list is incomplete.");
     if (prior) {
-      const shown = await dispatch(
-        pinned.catalog,
-        show,
-        { id: prior },
-        options,
-      );
-      if (shown.ok) {
+      const found = listedResult.items
+        .map(record)
+        .find((item) => item?.id === prior);
+      if (found) {
         link(owner, fingerprint, prior, pin, revision);
         journal.save({ ...claim, status: "posted", issue: prior });
         return { issue: prior, created: false, count: report.count };
       }
     }
-    const rows = await dispatch(pinned.catalog, list, { limit: 1000 }, options);
-    if (!rows.ok) throw new Error("Unverified tracker issue list.");
-    const listedResult = record(rows.result);
-    if (!Array.isArray(listedResult?.items) || listedResult?.truncated === true)
+    if (listedResult?.truncated === true)
       refuse("REVISION_CONFLICT", "Tracker issue list is incomplete.");
     const existing = listedResult.items
       .map(record)
