@@ -139,7 +139,7 @@ function prepareOccurrence(
       },
       count,
       firstSeen: validated?.firstSeen ?? at,
-      lastSeen: validated && validated.lastSeen > at ? validated.lastSeen : at,
+      lastSeen: at,
     },
     expectRevision: previous?.revision ?? 0,
     capped,
