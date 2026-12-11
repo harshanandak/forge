@@ -59,6 +59,7 @@ import {
   type DurableStorage,
 } from "./store.ts";
 import {
+  deviceCallbackProject,
   deviceProjectOf,
   deviceRoute,
   hasUnsupportedCallbackState,
@@ -726,20 +727,20 @@ function v3SelectionOf(
   }
 }
 
-function ownProjectOf(
+function ownProjectsOf(
   env: Readonly<Record<string, unknown>>,
   id: DurableState["id"],
-): string | undefined {
-  if (id === undefined) return undefined;
+): readonly string[] {
+  if (id === undefined) return [];
   const projects = env.PROJECTS as Partial<ProjectNamespace> | undefined;
-  if (typeof projects?.idFromName !== "function") return undefined;
+  if (typeof projects?.idFromName !== "function") return [];
   try {
     const objectId = id.toString();
-    return admittedProjects(env).find(
+    return admittedProjects(env).filter(
       (name) => projects.idFromName?.(name)?.toString() === objectId,
     );
   } catch {
-    return undefined;
+    return [];
   }
 }
 
@@ -763,7 +764,7 @@ export class Project {
   readonly #testV3: boolean;
   readonly #id: DurableState["id"];
   readonly #selection: V3Selection;
-  readonly #ownProject: string | undefined;
+  readonly #ownProjects: readonly string[];
   readonly #memberCache = new Map<
     string,
     { until: number; allowed: boolean }
@@ -794,7 +795,7 @@ export class Project {
     this.#testV3 = ctx.testV3 === true;
     this.#id = ctx.id;
     this.#selection = v3SelectionOf(this.#env, ctx.id);
-    this.#ownProject = ownProjectOf(this.#env, ctx.id);
+    this.#ownProjects = ownProjectsOf(this.#env, ctx.id);
     this.#sockets = ctx.sockets ?? runtimeSockets(ctx);
     this.#socketPair =
       ctx.socketPair ??
@@ -1598,8 +1599,8 @@ export class Project {
       const pathProject = segments[1] === "p" ? segments[2] : undefined;
       if (
         pathProject !== undefined &&
-        this.#ownProject !== undefined &&
-        pathProject !== this.#ownProject
+        this.#ownProjects.length > 0 &&
+        !this.#ownProjects.includes(pathProject)
       ) {
         const refusal = fail(
           "AUTH_FORBIDDEN",
@@ -2248,10 +2249,15 @@ export class Project {
           this.#env,
           request,
           deviceProjectOf(url.pathname) ??
-            this.#ownProject ??
+            deviceCallbackProject(request) ??
+            (this.#ownProjects.length === 1
+              ? this.#ownProjects[0]
+              : undefined) ??
             (typeof this.#env.FORGE_CLOUD_PROJECT === "string"
               ? this.#env.FORGE_CLOUD_PROJECT
-              : ""),
+              : undefined) ??
+            this.#ownProjects[0] ??
+            "",
           this.#browser,
           request.method === "POST" ? await bounded(request, 2048) : "",
         );
