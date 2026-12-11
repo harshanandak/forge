@@ -258,3 +258,24 @@ try {
   expect(rows[0]?.value).toMatchObject({ count: 1, summary });
   expect(await reportEvents(f.device)).toHaveLength(1);
 });
+
+test("unknown_op_with_secret_shape_is_stored_as_unknown", async () => {
+  using f = reportFixture();
+  mkdirSync(f.device, { recursive: true });
+  const op = "sk-abcdefghijklmnop.missing";
+  await f.withAssembly(async ({ assembly, options }) => {
+    const result = await dispatch(assembly.catalog, op, {}, options);
+    expect(result).toMatchObject({
+      ok: false,
+      error: { code: "UNKNOWN_COMMAND" },
+    });
+  });
+  const rows = await reportRows(f.device);
+  expect(rows).toHaveLength(1);
+  expect(rows[0]?.value).toMatchObject({
+    op: "unknown",
+    code: "UNKNOWN_COMMAND",
+    kind: "missing",
+  });
+  expect(JSON.stringify(rows[0]?.value)).not.toContain("sk-abcdefghijklmnop");
+});

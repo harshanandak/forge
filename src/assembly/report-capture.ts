@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { redactReport } from "../blocks/report/redact.ts";
 import { recordOccurrence } from "../blocks/report/store.ts";
 import type { ReportFailure } from "../surface/dispatch.ts";
 import { REPORT_ACTOR, reportHost } from "./reports.ts";
@@ -32,19 +33,24 @@ export function createReportCapture(options: {
       const client = owner.client(REPORTS, REPORT_ACTOR);
       capturing = true;
       try {
+        const host = reportHost(
+          options.manifestRoot,
+          options.scopeRoot,
+          options.home,
+          harness === "mcp",
+        );
+        const op =
+          redactReport(failure.op, host.labels) === failure.op
+            ? failure.op
+            : "unknown";
         recordOccurrence(
-          { ...failure, auto: true },
+          { ...failure, op, auto: true },
           {
             state: {
               get: (key) => client.get(key),
               put: (key, value, putOptions) =>
                 client.put(key, value, putOptions),
-              host: reportHost(
-                options.manifestRoot,
-                options.scopeRoot,
-                options.home,
-                harness === "mcp",
-              ),
+              host,
             },
             crypto: {
               sha256: (text) => createHash("sha256").update(text).digest("hex"),

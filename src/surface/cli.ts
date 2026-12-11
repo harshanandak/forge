@@ -378,7 +378,12 @@ export async function runCli(
       const message = `Unknown operation: ${op}`;
       const result = direct
         ? failure("UNKNOWN_COMMAND", message)
-        : await dispatch(catalog, op, {}, options);
+        : await dispatch(
+            catalog,
+            op,
+            {},
+            dryRun === undefined ? options : { ...options, dryRun },
+          );
       if (direct)
         notifyReportFailure(
           { ...options, ...(dryRun === undefined ? {} : { dryRun }) },

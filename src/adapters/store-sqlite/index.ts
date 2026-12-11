@@ -247,11 +247,13 @@ function deviceRecordPath(
   readOnly: boolean,
   strictRead: boolean,
   root = realStorePath(dirname(path)),
+  createMissingFile = false,
 ): string | undefined {
   prepareDeviceDirectories(root, readOnly);
   const records = join(root, basename(path));
   const existing = deviceRecordEntry(records);
-  if (readOnly && !existing) return;
+  if (readOnly && !existing && !createMissingFile) return;
+  if (!lstatSync(root, { throwIfNoEntry: false })) return;
 
   const directory = lstatSync(root);
   if (!directory.isDirectory()) throw new Error(deviceRecordOpenFailure);
@@ -260,7 +262,7 @@ function deviceRecordPath(
     throw new Error(deviceRecordOpenFailure);
   const file = deviceRecordEntry(records);
   if (file) enforceDeviceMode(records, file, 0o600, strictRead);
-  if (!readOnly || file) return records;
+  if (!readOnly || file || createMissingFile) return records;
 }
 
 function assertDeviceRecordIdentity(
@@ -371,6 +373,7 @@ export async function openDeviceRecordStore(
         noCreate,
         readOnly && strictRead,
         root,
+        existingOnly && !readOnly,
       );
       if (records === undefined) return;
       security ??= getSecurity();
@@ -378,7 +381,7 @@ export async function openDeviceRecordStore(
         dirname(records),
         security ? { ...hooks, security } : hooks,
         true,
-      ).open({ path: records, readOnly, existingOnly });
+      ).open({ path: records, readOnly, existingOnly: readOnly });
       return result.ok ? result : failure;
     } catch (error) {
       return error instanceof UnsafeDeviceAncestor

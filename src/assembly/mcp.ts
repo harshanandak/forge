@@ -57,7 +57,20 @@ export function assemblyMcp(assembly: Assembly): McpTransportPort {
       );
       const onReportFailure: NonNullable<CallOptions["onReportFailure"]> = (
         failure,
-      ) => assembly.reportCapture.capture(failure, "mcp");
+      ) => {
+        if (
+          failure.kind === "missing" &&
+          assembly.exposure.readOnly === true &&
+          assembly.mcpCatalog
+            .list()
+            .some(
+              (entry) =>
+                entry.op === failure.op && entry.declaration.effects.length > 0,
+            )
+        )
+          return;
+        assembly.reportCapture.capture(failure, "mcp");
+      };
       const request = () => {
         const candidates = assembly.mcpCatalog.list();
         const exposure = assembly.exposure;
