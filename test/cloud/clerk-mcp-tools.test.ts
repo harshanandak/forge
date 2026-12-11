@@ -235,6 +235,7 @@ test("the tool list is the six MCP issue tools plus submit_feedback", async () =
     mcpToolName("issue.comment")!,
     mcpToolName("issue.claim")!,
     mcpToolName("issue.release")!,
+    "submit_feedback",
   ]);
   expect(body.result.tools.map((tool) => tool.name)).toEqual([
     "issue_list",
