@@ -22,6 +22,7 @@ import { PROJECT_ID_PATTERN } from "./project-manifest.ts";
 export const CREDENTIAL_FILE = "credentials.json";
 export const BACKUP_FILE = "credentials.backup.json";
 export const BINDING_PATH = ".forge/cloud.json";
+export const MAX_BOUND_PROJECTS = 64;
 
 /** A saved credential is found only by all three: the exact origin, project UUID and project name. */
 export interface CredentialKey {
@@ -461,6 +462,14 @@ export function credentialStore(
         [keyOf(entry)]: parseEntry(keyOf(entry), entry),
       };
       if (rotation) for (const [name] of conflicting) delete next[name];
+      if (
+        !Object.hasOwn(saved, keyOf(entry)) &&
+        Object.values(next).filter((other) => other.origin === entry.origin)
+          .length > MAX_BOUND_PROJECTS
+      )
+        throw invalidInput(
+          `This device already has ${MAX_BOUND_PROJECTS} projects bound to this Forge cloud; unbind one before binding another`,
+        );
       const rollbackCredential = (previousBytes: string | undefined): void => {
         if (previousBytes !== undefined) {
           recover(previousBytes);

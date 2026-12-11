@@ -8,9 +8,11 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { basename, dirname, join } from "node:path";
 import {
   credentialStore,
+  MAX_BOUND_PROJECTS,
   openCloudFiles,
   parseDeviceCredential,
   readBinding,
@@ -180,6 +182,32 @@ test("another project binds and saves its own entry without touching the first",
     s.close();
   }
 }, 20_000);
+
+test("the 65th project bound to one origin is refused and the first 64 stay", async () => {
+  const s = sandbox();
+  try {
+    const store = credentialStore(openCloudFiles(s.home), { wait: noWait });
+    const bound = (index: number) =>
+      entry(NOW, {
+        identity: randomUUID(),
+        project: `p${index}`,
+        id: index.toString(16).padStart(16, "0"),
+        token: tokenFor(index.toString(16).padStart(16, "0"), SECRET),
+      });
+    for (let index = 0; index < MAX_BOUND_PROJECTS; index++)
+      await store.save(bound(index));
+    const refused = await asyncCodeOf(() =>
+      store.save(bound(MAX_BOUND_PROJECTS)),
+    );
+    expect(refused).toBe("INPUT_INVALID");
+    expect(store.boundForOrigin(ORIGIN)).toHaveLength(MAX_BOUND_PROJECTS);
+    const again = bound(0);
+    await store.save({ ...again, token: tokenFor(again.id, "Q".repeat(43)) });
+    expect(store.boundForOrigin(ORIGIN)).toHaveLength(MAX_BOUND_PROJECTS);
+  } finally {
+    s.close();
+  }
+}, 60_000);
 
 test("a second login for the same key replaces only that entry, merged into the latest file", async () => {
   const s = sandbox();

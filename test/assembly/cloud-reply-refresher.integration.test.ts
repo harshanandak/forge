@@ -705,3 +705,176 @@ test("missing credentials exit quietly, release the lock and make no cloud reque
     s.close();
   }
 });
+
+const CHANGED_FRAME = (head: number) =>
+  JSON.stringify({
+    type: "changed",
+    epoch: "sha256:abc",
+    head,
+    issues: ["forge-1"],
+  });
+const proj2Socket = (sockets: ReturnType<typeof fakeSockets>) =>
+  sockets.created.find((socket) => socket.input.url.endsWith("/p/proj2/sync"));
+const projSocket = (sockets: ReturnType<typeof fakeSockets>) =>
+  sockets.created.find((socket) => socket.input.url.endsWith("/p/proj/sync"));
+
+test("a project bound after the daemon spawned is served on the next cycle", async () => {
+  const s = fx.sandbox();
+  try {
+    await seeded(s, NOW, KEY);
+    const net = fx.network(() => answer());
+    const clock = controlledClock(NOW);
+    const sockets = fakeSockets();
+    const running = runCloudReplyRefresherProcess(configEnv2(s, [KEY]), {
+      now: clock.now,
+      wait: clock.wait,
+      fetch: net.fetch,
+      socketFactory: sockets.factory,
+    });
+    try {
+      await sockets.first;
+      expect(sockets.created).toHaveLength(1);
+      await seeded(s, NOW, KEY_B);
+      clock.advance(250);
+      for (
+        let attempt = 0;
+        attempt < 100 && proj2Socket(sockets) === undefined;
+        attempt++
+      )
+        await flush();
+      const socketB = proj2Socket(sockets);
+      expect(socketB).toBeDefined();
+      socketB!.open();
+      socketB!.frame(CHANGED_FRAME(8));
+      for (let attempt = 0; attempt < 100 && net.calls.length < 1; attempt++)
+        await flush();
+      expect(net.calls.map((call) => call.url)).toEqual([
+        `${fx.ORIGIN}/p/proj2/command`,
+      ]);
+      clock.finish();
+      await expect(running).resolves.toBe("idle");
+    } finally {
+      clock.finish();
+      await running.catch(() => undefined);
+    }
+  } finally {
+    s.close();
+  }
+});
+
+test("an unbound project is torn down while its sibling keeps being served", async () => {
+  const s = fx.sandbox();
+  try {
+    await seeded(s, NOW, KEY);
+    await seeded(s, NOW, KEY_B);
+    const net = fx.network(() => answer());
+    const clock = controlledClock(NOW);
+    const sockets = fakeSockets();
+    const running = runCloudReplyRefresherProcess(configEnv2(s), {
+      now: clock.now,
+      wait: clock.wait,
+      fetch: net.fetch,
+      socketFactory: sockets.factory,
+    });
+    try {
+      await sockets.first;
+      for (
+        let attempt = 0;
+        attempt < 100 && sockets.created.length < 2;
+        attempt++
+      )
+        await flush();
+      const socketA = projSocket(sockets)!;
+      const socketB = proj2Socket(sockets)!;
+      socketA.open();
+      socketB.open();
+      await credentialStore(openCloudFiles(s.home)).removeByIdentity(
+        KEY_B.identity,
+      );
+      clock.advance(250);
+      for (
+        let attempt = 0;
+        attempt < 100 && socketB.closeCalls === 0;
+        attempt++
+      )
+        await flush();
+      expect(socketB.closeCalls).toBe(1);
+      expect(socketA.closeCalls).toBe(0);
+      socketA.frame(CHANGED_FRAME(8));
+      for (let attempt = 0; attempt < 100 && net.calls.length < 1; attempt++)
+        await flush();
+      expect(net.calls.map((call) => call.url)).toEqual([
+        `${fx.ORIGIN}/p/proj/command`,
+      ]);
+      clock.finish();
+      await expect(running).resolves.toBe("idle");
+    } finally {
+      clock.finish();
+      await running.catch(() => undefined);
+    }
+  } finally {
+    s.close();
+  }
+});
+
+test("one project whose refresh is refused releases its socket and the others keep being served", async () => {
+  const s = fx.sandbox();
+  try {
+    const start = NOW + CLOUD_REPLY_REFRESH_AFTER_MS;
+    await seeded(s, start, KEY);
+    await seeded(s, start, KEY_B);
+    const net = fx.network((call) =>
+      call.url.endsWith("/p/proj2/command")
+        ? fx.json(
+            {
+              ok: false,
+              status: "FAIL",
+              error: { code: "AUTH_REVOKED", message: "revoked" },
+              warnings: [],
+            },
+            401,
+          )
+        : answer(),
+    );
+    const clock = controlledClock(start);
+    const sockets = fakeSockets();
+    const running = runCloudReplyRefresherProcess(configEnv2(s), {
+      now: clock.now,
+      wait: clock.wait,
+      fetch: net.fetch,
+      socketFactory: sockets.factory,
+    });
+    try {
+      await sockets.first;
+      for (
+        let attempt = 0;
+        attempt < 100 && sockets.created.length < 2;
+        attempt++
+      )
+        await flush();
+      const socketA = projSocket(sockets)!;
+      const socketB = proj2Socket(sockets)!;
+      for (let attempt = 0; attempt < 100 && net.calls.length < 2; attempt++)
+        await flush();
+      clock.advance(250);
+      for (
+        let attempt = 0;
+        attempt < 100 && socketB.closeCalls === 0;
+        attempt++
+      )
+        await flush();
+      expect(socketB.closeCalls).toBe(1);
+      expect(socketA.closeCalls).toBe(0);
+      expect(existsSync(replyCacheRefresherLockPath(s.home, KEY_B))).toBe(
+        false,
+      );
+      clock.finish();
+      await expect(running).resolves.toBe("idle");
+    } finally {
+      clock.finish();
+      await running.catch(() => undefined);
+    }
+  } finally {
+    s.close();
+  }
+});

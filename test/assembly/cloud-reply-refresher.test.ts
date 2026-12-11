@@ -347,6 +347,48 @@ test("two engines sharing one capacity cap their combined forced targets at the 
   expect(fetchedA.length + fetchedB.length).toBe(4);
 });
 
+test("a released fetch slot goes to the next waiter and a later caller cannot take it first", async () => {
+  const capacity = createCloudReplyRefreshCapacity(1);
+  await capacity.acquireFetch();
+  let second = false;
+  let third = false;
+  const waitingSecond = capacity.acquireFetch().then(() => {
+    second = true;
+  });
+  capacity.releaseFetch();
+  const waitingThird = capacity.acquireFetch().then(() => {
+    third = true;
+  });
+  await waitingSecond;
+  await new Promise<void>((resolve) => {
+    setImmediate(resolve);
+  });
+  expect(second).toBe(true);
+  expect(third).toBe(false);
+  capacity.releaseFetch();
+  await waitingThird;
+  expect(third).toBe(true);
+});
+
+test("a forced drain that fails releases every slot it still holds", async () => {
+  const capacity = createCloudReplyRefreshCapacity();
+  const refresher = createCloudReplyRefresher({
+    cache: memoryCache([]),
+    now: () => NOW,
+    wait: () => Promise.reject(new Error("wait failed")),
+    capacity,
+    fetch: () => Promise.resolve(ISSUE),
+  });
+  const targets = [0, 1, 2].map((n) => ({
+    op: "issue.show",
+    input: `{"id":"forge-${n}"}`,
+  }));
+  await expect(refresher.refreshNow(targets)).rejects.toThrow("wait failed");
+  for (let slot = 0; slot < 4; slot++)
+    expect(capacity.admitForced()).toBe(true);
+  expect(capacity.admitForced()).toBe(false);
+});
+
 test("the loop backs off after a failed refresh and exits when the cache goes idle", async () => {
   const cache = memoryCache([row()]);
   let readable: number | undefined;

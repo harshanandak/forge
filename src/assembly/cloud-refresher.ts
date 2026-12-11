@@ -32,6 +32,7 @@ export interface CloudReplyRefresher {
   cycle(targets?: readonly CloudReplyRefreshTarget[]): Promise<void>;
   refreshNow(targets: readonly CloudReplyRefreshTarget[]): Promise<void>;
   settle(): Promise<void>;
+  stop(): void;
   run(): Promise<void>;
 }
 
@@ -60,13 +61,19 @@ export function createCloudReplyRefreshCapacity(
       forced = Math.max(0, forced - 1);
     },
     async acquireFetch() {
-      if (fetching >= limit)
-        await new Promise<void>((resolve) => fetchWaiters.push(resolve));
-      fetching += 1;
+      if (fetching < limit) {
+        fetching += 1;
+        return;
+      }
+      await new Promise<void>((resolve) => fetchWaiters.push(resolve));
     },
     releaseFetch() {
+      const next = fetchWaiters.shift();
+      if (next !== undefined) {
+        next();
+        return;
+      }
       fetching = Math.max(0, fetching - 1);
-      fetchWaiters.shift()?.();
     },
   };
 }
@@ -164,6 +171,14 @@ export function createCloudReplyRefresher(options: {
   const forcedSlots = new Map<string, number>();
   let forcedDrain: Promise<void> | undefined;
   let nextForcedAt = Number.NEGATIVE_INFINITY;
+  let stopped = false;
+
+  function releaseForcedSlot(key: string): void {
+    const slots = forcedSlots.get(key) ?? 0;
+    if (slots <= 1) forcedSlots.delete(key);
+    else forcedSlots.set(key, slots - 1);
+    if (slots > 0) capacity.releaseForced();
+  }
 
   async function refresh(row: ReplyCacheRow): Promise<void> {
     let input: unknown;
@@ -294,15 +309,14 @@ export function createCloudReplyRefresher(options: {
           } finally {
             for (const key of batch.keys) {
               forcedActive.delete(key);
-              const slots = forcedSlots.get(key) ?? 0;
-              if (slots <= 1) forcedSlots.delete(key);
-              else forcedSlots.set(key, slots - 1);
-              if (slots > 0) capacity.releaseForced();
+              releaseForcedSlot(key);
             }
           }
         });
       }
     } finally {
+      for (const key of forced.keys()) releaseForcedSlot(key);
+      forced.clear();
       forcedDrain = undefined;
     }
   }
@@ -325,6 +339,7 @@ export function createCloudReplyRefresher(options: {
 
   async function run(): Promise<void> {
     for (;;) {
+      if (stopped) return;
       const lastRead = cache.lastRead();
       const idleFor = now() - lastRead;
       if (
@@ -344,5 +359,9 @@ export function createCloudReplyRefresher(options: {
     }
   }
 
-  return { cycle, refreshNow, settle, run };
+  function stop(): void {
+    stopped = true;
+  }
+
+  return { cycle, refreshNow, settle, stop, run };
 }
