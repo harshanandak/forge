@@ -174,11 +174,11 @@ async function workerCapture(options: Options, at = capturedAt) {
 }
 
 test("refuses rehearsal pages even when their capture is relabelled as tracker", async () => {
-  const { options, source, again } = await moved();
+  const { options, source, again } = moved();
   const rehearsal = {
     ...options,
     project: "rehearsal",
-    dump: await again("rehearsal", source.manifest.at),
+    dump: again("rehearsal", source.manifest.at),
   };
   const captured = await workerCapture(rehearsal);
   await refused({ ...captured, project: "tracker" }, "different project");
@@ -187,7 +187,7 @@ test("refuses rehearsal pages even when their capture is relabelled as tracker",
 }, 120_000);
 
 test("refuses a substituted terminal page even when its new hash is added to the receipt", async () => {
-  const { options } = await moved();
+  const { options } = moved();
   const captured = await workerCapture(options);
   const { dump } = captured;
   const last = pageNames(dump).length - 1;
@@ -208,7 +208,7 @@ test("refuses a substituted terminal page even when its new hash is added to the
 }, 120_000);
 
 test("refuses an intact capture older than the rollback fence", async () => {
-  const { options } = await moved();
+  const { options } = moved();
   await refused(
     await workerCapture(options, "2026-11-18T11:59:00.000Z"),
     "capture predates",
@@ -216,7 +216,7 @@ test("refuses an intact capture older than the rollback fence", async () => {
 }, 120_000);
 
 test("requires the capture receipt even if the complete dump is present", async () => {
-  const { options } = await moved();
+  const { options } = moved();
   const captured = await workerCapture(options);
   const path = receiptPath(captured.dump);
   const { project, pages } = JSON.parse(readFileSync(path, "utf8")) as {
@@ -233,7 +233,7 @@ test("requires the capture receipt even if the complete dump is present", async 
 }, 120_000);
 
 test("a verified capture of the imported project gives the expected delta", async () => {
-  const { dump, options } = await moved();
+  const { dump, options } = moved();
   editCloud(dump, (rows) => {
     const row = rows.find(({ key }) => key === "issue:work-3");
     if (!row) return;
@@ -304,7 +304,7 @@ type Left = {
 };
 
 test("a local fixture through the import projection and a fake dump gives an empty delta", async () => {
-  const { source, options } = await moved();
+  const { source, options } = moved();
   const report = await compute(options);
   expect(report.delta).toEqual([]);
   expect(report.absentInCloud).toEqual([]);
@@ -319,7 +319,7 @@ test("a local fixture through the import projection and a fake dump gives an emp
 }, 120_000);
 
 test("a cloud-only comment and an issue closed in the cloud appear with their content", async () => {
-  const { dump, options } = await moved();
+  const { dump, options } = moved();
   editCloud(dump, (rows, first) => {
     for (const row of rows) {
       if (row.key !== "issue:work-3") continue;
@@ -367,7 +367,7 @@ test("a cloud-only comment and an issue closed in the cloud appear with their co
 }, 120_000);
 
 test("a record removed in the cloud is listed as absent and not as a change", async () => {
-  const { dump, options } = await moved();
+  const { dump, options } = moved();
   let removed: string | undefined;
   pageNames(dump).forEach((_name, index) =>
     editPage(dump, index, (page) => {
@@ -392,7 +392,7 @@ test("a record removed in the cloud is listed as absent and not as a change", as
 }, 120_000);
 
 test("non-invertible tables, families and fields are listed as not carried back with a reason", async () => {
-  const { options } = await moved();
+  const { options } = moved();
   const { notCarriedBack } = await compute(options);
   const by = Object.fromEntries(notCarriedBack.map((e) => [e.scope, e]));
   expect(by.state_events!.count).toBeGreaterThan(0);
@@ -406,7 +406,7 @@ test("non-invertible tables, families and fields are listed as not carried back 
 }, 120_000);
 
 test("cloud-created records outside the mapping are listed by key and said to be lost on rollback", async () => {
-  const { dump, options } = await moved();
+  const { dump, options } = moved();
   editCloud(dump, (rows, first) => {
     if (first)
       rows.splice(
@@ -433,7 +433,7 @@ test("cloud-created records outside the mapping are listed by key and said to be
 }, 120_000);
 
 test("a backup whose hash differs from source.json is refused", async () => {
-  const { options, source } = await moved();
+  const { options, source } = moved();
   writeFileSync(
     options.manifest,
     JSON.stringify({ ...source.manifest, sha256: "0".repeat(64) }),
@@ -442,7 +442,7 @@ test("a backup whose hash differs from source.json is refused", async () => {
 }, 120_000);
 
 test("a missing page, an extra page and out-of-order pages are refused", async () => {
-  const { options, dump, root } = await moved();
+  const { options, dump, root } = moved();
   const first = join(dump, "page-0000.json"),
     second = join(dump, "page-0001.json");
   renameSync(first, join(root, "held.json"));
@@ -458,7 +458,7 @@ test("a missing page, an extra page and out-of-order pages are refused", async (
 }, 120_000);
 
 test("a broken next-cursor chain is refused", async () => {
-  const { options, dump } = await moved();
+  const { options, dump } = moved();
   editPage(dump, 0, (page) => {
     const cursor = JSON.parse(page.next!) as { k: unknown[] };
     page.next = JSON.stringify({ ...cursor, k: [...cursor.k, "x"] });
@@ -467,22 +467,22 @@ test("a broken next-cursor chain is refused", async () => {
 }, 120_000);
 
 test("pages from two dumps are refused", async () => {
-  const { options, dump, again } = await moved();
-  const other = await again("other", "2027-01-01T00:00:00.000Z");
+  const { options, dump, again } = moved();
+  const other = again("other", "2027-01-01T00:00:00.000Z");
   expect(pageNames(dump).length).toBeGreaterThan(2);
   copyFileSync(join(other, "page-0001.json"), join(dump, "page-0001.json"));
   await refused(syntheticReceipt(options), "cursor chain");
 }, 120_000);
 
 test("a dump from another project is refused", async () => {
-  const { options, again } = await moved();
-  const other = await again("other", "2027-01-01T00:00:00.000Z");
+  const { options, again } = moved();
+  const other = again("other", "2027-01-01T00:00:00.000Z");
   const otherOptions = { ...options, dump: other };
   await refused(syntheticReceipt(otherOptions), "different project");
 }, 120_000);
 
 test("a duplicate cloud key is refused, including a key outside the mapping", async () => {
-  const { options, dump } = await moved();
+  const { options, dump } = moved();
   editPage(dump, 0, (page) => {
     const rows = page.tables.state_records;
     const allocation = rows.find((row) => row.key.startsWith("allocation:"))!;
@@ -492,14 +492,14 @@ test("a duplicate cloud key is refused, including a key outside the mapping", as
 }, 120_000);
 
 test("the dump and the backup are byte-identical after a run", async () => {
-  const { options } = await moved();
+  const { options } = moved();
   const before = state(options);
   await compute(options);
   expect(state(options)).toBe(before);
 }, 120_000);
 
 test("a difference only in revision, updatedAt or updatedBy gives an empty delta", async () => {
-  const { options, dump } = await moved();
+  const { options, dump } = moved();
   editCloud(dump, (rows) => {
     for (const row of rows) {
       const record = JSON.parse(row.body) as Record<string, unknown>;
@@ -515,7 +515,7 @@ test("a difference only in revision, updatedAt or updatedBy gives an empty delta
 }, 120_000);
 
 test("a symlinked backup and a backup with a -wal sidecar are refused", async () => {
-  const { options, root } = await moved();
+  const { options, root } = moved();
   writeFileSync(options.backup + "-wal", "");
   await refused(options, "Invalid offline import input");
   rmSync(options.backup + "-wal");
@@ -531,7 +531,7 @@ test("a symlinked backup and a backup with a -wal sidecar are refused", async ()
 }, 120_000);
 
 test("reports the floor advance when the allocated comment was deleted", async () => {
-  const { dump, options } = await moved();
+  const { dump, options } = moved();
   const prefix = "comment:work-1:";
   const key = `allocation:${prefix}`;
   editCloud(dump, (rows) => {
@@ -559,7 +559,7 @@ test("reports the floor advance when the allocated comment was deleted", async (
 }, 120_000);
 
 test("refuses a stale terminal page that still follows the preceding cursor", async () => {
-  const { dump, options } = await moved();
+  const { dump, options } = moved();
   const names = pageNames(dump);
   expect(names.length).toBeGreaterThan(1);
   const last = join(dump, names.at(-1)!);
@@ -587,10 +587,10 @@ test("refuses a stale terminal page that still follows the preceding cursor", as
 }, 120_000);
 
 test("refuses another project's export of the same import", async () => {
-  const { options, source, again } = await moved();
+  const { options, source, again } = moved();
   const other = syntheticReceipt({
     ...options,
-    dump: await again("rehearsal", source.manifest.at),
+    dump: again("rehearsal", source.manifest.at),
     project: "rehearsal",
   });
   const wrongProject = { ...other, project: options.project };
@@ -599,7 +599,7 @@ test("refuses another project's export of the same import", async () => {
 }, 120_000);
 
 test("scans the verified bytes when the source path changes after hashing", async () => {
-  const { options, root } = await moved();
+  const { options, root } = moved();
   const backup = join(root, "swappable.sqlite");
   copyFileSync(options.backup, backup);
   const other = String(f.source(5).db.all("PRAGMA database_list")[0]!.file);
@@ -640,7 +640,7 @@ test("scans the verified bytes when the source path changes after hashing", asyn
 }, 120_000);
 
 test("a fresh import does not report import-derived floors as changes", async () => {
-  const { options, source, conversion } = await moved(true);
+  const { options, source, conversion } = moved(true);
   expect(f.owner(source.db).get(f.ns, derivedKey)).toBeUndefined();
   expect(conversion.floors).toBe(1);
   const report = await compute(options);
@@ -649,7 +649,7 @@ test("a fresh import does not report import-derived floors as changes", async ()
 }, 120_000);
 
 test("a floor advance after import uses the derived baseline even after deletion", async () => {
-  const { options, dump, root } = await moved(true);
+  const { options, dump, root } = moved(true);
   const cloud = f.cloudDatabase();
   const owner = f.owner(cloud);
   owner.initialize([domain]);
