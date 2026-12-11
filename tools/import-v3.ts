@@ -15,7 +15,6 @@ import {
 } from "../src/core/config/pointer.ts";
 import { StateOwner } from "../src/core/state/index.ts";
 import { migrate, stateMigrations } from "../src/core/state/migrations.ts";
-import { parseRestoreJson } from "../src/core/state/restore-json.ts";
 import type { Actor, StateRecord } from "../src/generated/types.ts";
 import {
   validateActor,
@@ -427,73 +426,6 @@ export interface V3LocalOptions {
   acknowledgeLeftBehind?: string | undefined;
 }
 
-function normalizeQuiescedLeases(
-  db: SqlDatabase,
-  manifest: SourceManifest,
-): { liveLeases: number } {
-  const at = Date.parse(manifest.at);
-  const derived = new Map<string, Record<string, unknown>>();
-  for (const row of db.all(
-    "SELECT namespace,key,body FROM state_events ORDER BY sequence",
-  )) {
-    const event = parseRestoreJson(String(row.body)) as {
-      type?: unknown;
-      data?: unknown;
-    };
-    if (
-      typeof event.type !== "string" ||
-      !/^[^:]+:lease\.(acquired|reacquired|renewed|released)@1$/.test(
-        event.type,
-      ) ||
-      !isObject(event.data)
-    )
-      continue;
-    const leaseData =
-      event.type.endsWith(":lease.acquired@1") ||
-      event.type.endsWith(":lease.reacquired@1")
-        ? event.data.lease
-        : event.data;
-    if (!isObject(leaseData)) continue;
-    derived.set(
-      canonicalJson([String(row.namespace), String(row.key)]),
-      leaseData,
-    );
-  }
-  let liveLeases = 0;
-  for (const row of db.all(
-    "SELECT namespace,subject,generation,body FROM state_leases",
-  )) {
-    let lease: Record<string, unknown>;
-    try {
-      const parsed = parseRestoreJson(String(row.body));
-      if (!isObject(parsed)) continue;
-      lease = parsed;
-    } catch {
-      continue;
-    }
-    if (lease.releasedAt === undefined) {
-      if (Date.parse(String(lease.expiresAt)) > at) liveLeases++;
-      continue;
-    }
-    const expected = derived.get(
-      canonicalJson([String(row.namespace), String(row.subject)]),
-    );
-    if (expected === undefined || expected.releasedAt !== undefined) continue;
-    const { releasedAt: _releasedAt, ...rest } = lease;
-    if (canonicalJson(rest) !== canonicalJson(expected)) continue;
-    db.run(
-      "UPDATE state_leases SET body=? WHERE namespace=? AND subject=? AND generation=?",
-      [
-        JSON.stringify(rest),
-        String(row.namespace),
-        String(row.subject),
-        Number(row.generation),
-      ],
-    );
-  }
-  return { liveLeases };
-}
-
 export async function loadProjection(options: {
   backup: string;
   manifest: string;
@@ -520,21 +452,22 @@ export async function loadProjection(options: {
     const copy = join(sourceDirectory, ".source.sqlite");
     copyPrivateFile(backup, copy);
     await checkPin(copy);
-    const writable = await opened(copy, false, handles);
-    const integrity = writable.all("PRAGMA integrity_check");
+    const source = await opened(copy, true, handles);
+    const integrity = source.all("PRAGMA integrity_check");
     if (integrity.length !== 1 || integrity[0]?.integrity_check !== "ok")
       invalid();
-    const { liveLeases } = normalizeQuiescedLeases(writable, manifest);
-    const source = await opened(copy, true, handles);
     const scratch = await opened(":memory:", false, handles);
     const migrations = migrationPrefix(source);
     if (migrations.length < stateMigrations.length) {
       migrate(scratch, migrations);
+      const writable = await opened(copy, false, handles);
       migrateVerifiedCopy(writable, scratch, clock);
     }
     source.exec("BEGIN");
     new StateOwner(scratch, clock).initialize();
     const projected = currentState(source, scratch, manifest, limits);
+    const liveLeases = (projected.leftBehind.report as { liveLeases: number })
+      .liveLeases;
     if (liveLeases > 0)
       invalid(`Live leases cannot be imported (${liveLeases} live)`);
     const eventRows = Number(
@@ -733,7 +666,6 @@ export async function loadProjection(options: {
     const report: V3LocalProjection["leftBehind"]["report"] = {
       ...base,
       records: [...base.records, ...extras],
-      liveLeases,
     };
     const bytes = canonicalJson(report);
     return {
