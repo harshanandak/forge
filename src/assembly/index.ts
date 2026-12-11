@@ -424,6 +424,7 @@ function checkCancellation(signal?: AbortSignal): void {
 async function retireLegacySharingForReportWrite(
   state: LocalState,
   signal: AbortSignal | undefined,
+  busyTimeoutMs?: number,
 ): Promise<void> {
   try {
     const readLease = await state.acquire(false, signal);
@@ -436,12 +437,7 @@ async function retireLegacySharingForReportWrite(
       await readLease.close();
     }
     if (!live) return;
-    const lease = await state.acquire(
-      true,
-      signal,
-      undefined,
-      REPORT_WRITE_BUSY_TIMEOUT_MS,
-    );
+    const lease = await state.acquire(true, signal, undefined, busyTimeoutMs);
     try {
       if (lease.value) retireLegacySharing(lease.value);
     } finally {
@@ -3303,7 +3299,11 @@ async function assemble(
         ) {
           reportFlight = runtime.preflight(request);
           ownContext(reportFlight.context);
-          await retireLegacySharingForReportWrite(deviceState, signal);
+          await retireLegacySharingForReportWrite(
+            deviceState,
+            signal,
+            filing ? REPORT_WRITE_BUSY_TIMEOUT_MS : undefined,
+          );
         }
         const decision =
           target !== undefined &&
