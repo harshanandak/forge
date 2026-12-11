@@ -130,6 +130,13 @@ export async function admitReceipt(
     );
   const link = delivery(),
     repository = { ...ports.repository };
+  if (link !== undefined && (!repository.owner || !repository.repo)) {
+    const p0 = await ports.mergePolicy();
+    throw fail(
+      p0.ok ? "UNAVAILABLE" : p0.code,
+      p0.ok ? "Server merge policy is missing or invalid" : p0.reason,
+    );
+  }
   if (!deliveryMatches(link, repository, pr))
     throw new ForgeFailure(
       {

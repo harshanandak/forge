@@ -86,6 +86,8 @@ export async function prepareMergeProof(input: {
   const binding = ports.mergePolicyBinding();
   const p0 = await ports.mergePolicy();
   if (!p0.ok) throw fail(p0.code, p0.reason);
+  if (!repository.owner || !repository.repo)
+    throw fail("UNAVAILABLE", "Server merge policy is missing or invalid");
   const policy = p0.policy;
   const observed = await readGithubMergeEvidence(
     {

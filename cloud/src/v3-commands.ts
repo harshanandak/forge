@@ -40,7 +40,7 @@ import { receiptScope, type ReceiptPrincipal } from "./issue-request-id.ts";
 import { checkedUpdateInput, fence } from "./issue-update.ts";
 import { checkFileDeclarationBudget } from "./issue-write.ts";
 import { NAMESPACE, requestConflict } from "./lease-command.ts";
-import { readMergePolicyPreimage } from "./merge-policy.ts";
+import { readMergePolicyEntry } from "./merge-policy.ts";
 import { carriesToken } from "./tokens.ts";
 import {
   CLAIM_REFUSALS,
@@ -682,24 +682,19 @@ export function commandV3(
       return respond(value);
     const base = settled(value) as Record<string, unknown>;
     const env = host.approvalConfig ?? {};
-    const policy = readMergePolicyPreimage(env, host.project);
-    if (!policy.ok) throw store.fail(policy.code, policy.reason);
-    const repository = env.GITHUB_REPOSITORY;
-    const matched =
-      typeof repository === "string"
-        ? /^([^/]+)\/([^/]+)$/.exec(repository)
-        : null;
+    const entry = readMergePolicyEntry(env, host.project);
+    if (!entry.ok) throw store.fail(entry.code, entry.reason);
     const deliveryPolicy =
-      matched === null
+      entry.repository === undefined
         ? null
         : {
-            repository: `${matched[1]}/${matched[2]}`,
-            repositoryId: policy.policy.repositoryId,
-            baseBranch: policy.policy.baseBranch,
+            repository: `${entry.repository.owner}/${entry.repository.repo}`,
+            repositoryId: entry.policy.repositoryId,
+            baseBranch: entry.policy.baseBranch,
           };
     if (
       deliveryPolicy === null ||
-      policy.policy.project !== host.project ||
+      entry.policy.project !== host.project ||
       !isCloudDeliveryPolicy(deliveryPolicy)
     )
       throw store.fail(
@@ -859,6 +854,16 @@ export async function prepareCloseProof(
     return undefined;
   }
   const link = newestDelivery(image, id);
+  if (
+    link !== undefined &&
+    (!ports.repository.owner || !ports.repository.repo)
+  ) {
+    const p0 = await ports.mergePolicy();
+    throw store.fail(
+      p0.ok ? "UNAVAILABLE" : p0.code,
+      p0.ok ? "Server merge policy is missing or invalid" : p0.reason,
+    );
+  }
   if (!deliveryMatches(link, ports.repository, fields.pr)) return undefined;
   const proof = await prepareMergeProof({
     id,
