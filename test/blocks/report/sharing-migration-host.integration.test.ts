@@ -21,7 +21,6 @@ const built = "../../../dist/src/";
 const mcpConfig = { expose: ["report.create"] };
 const seed = (owner: StateOwner, space = LEGACY_SHARING_NAMESPACE) =>
   owner.put(space, "policy", { enabled: true }, actor, { expectRevision: 0 });
-
 async function migrationSnapshot(device: string) {
   return withDeviceReportState(device, async (state) => {
     const owner = await state.open(false);
@@ -43,6 +42,7 @@ test("migration_host_preserves_primary_result_and_read_purity", async () => {
   const { StateOwner } = await distStateOwner();
   for (const scenario of ["failure", "ordinary", "retired", "absent"]) {
     using f = reportFixture();
+    f.configure({});
     await withDeviceReportState(f.device, async (state) => {
       const owner = (await state.open(true))!;
       if (scenario !== "absent") seed(owner);
@@ -125,6 +125,7 @@ test("migration_host_preserves_primary_result_and_read_purity", async () => {
   });
 
   using readFixture = reportFixture();
+  readFixture.configure({});
   const fetchProbe = spyOn(globalThis, "fetch").mockImplementation((() =>
     Promise.reject(new Error("network forbidden"))) as unknown as typeof fetch);
   const processPort = {
@@ -230,8 +231,8 @@ async function lockedCreate(disableMigration: boolean) {
   if (disableMigration)
     busyProbe.mockImplementationOnce(() => undefined as never);
   let locked: unknown;
-  let reads = 0;
-  let zeroBusyCalls = 0;
+  let reads: number;
+  let zeroBusyCalls: number;
   try {
     locked = await createOnce(f);
     reads = retirementProbe.mock.calls.filter(

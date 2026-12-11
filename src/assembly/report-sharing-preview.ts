@@ -5,8 +5,14 @@ import {
 import { buildFieldReportBatch } from "../blocks/report/export.ts";
 import type { StateOwner } from "../core/state/index.ts";
 import { refuse } from "../core/trust/index.ts";
+import {
+  LEGACY_SHARING_NAMESPACE,
+  sharingSendable,
+} from "./report-sharing-migration.ts";
 import { sharingSnapshot } from "./report-sharing-observations.ts";
 import {
+  LEGACY_MARKER_KEY,
+  parseLegacyMarker,
   SHARING_NAMESPACE,
   SHARING_POLICY_VERSION,
   sharingTimestamp,
@@ -16,6 +22,25 @@ import {
 
 const EMPTY_PREVIEW = { body: null, byteCount: 0, example: publicLine("bug") };
 const PREVIEW_UNAVAILABLE = "Report preview is unavailable.";
+
+function migrationReason(owner: StateOwner | undefined) {
+  if (!owner) return undefined;
+  try {
+    const retirement = owner.namespaceRetirement(LEGACY_SHARING_NAMESPACE);
+    if (retirement.status === "live" || retirement.status === "invalid")
+      return "migration-blocked" as const;
+    if (retirement.status !== "retired") return undefined;
+    const marker = owner.get(SHARING_NAMESPACE, LEGACY_MARKER_KEY);
+    if (!marker) return undefined;
+    const parsed = parseLegacyMarker(marker.value);
+    const revision = owner.get(SHARING_NAMESPACE, "policy")?.revision ?? 0;
+    return !parsed || revision <= parsed.reconfirmRevision
+      ? ("reconfirm" as const)
+      : undefined;
+  } catch {
+    return "migration-blocked" as const;
+  }
+}
 
 export async function readSharing(
   owner: StateOwner | undefined,
@@ -31,15 +56,21 @@ export async function readSharing(
     refuse("UNAVAILABLE", PREVIEW_UNAVAILABLE);
   }
   const {
-    enabled,
+    enabled: consented,
     revision,
-    reason,
+    reason: snapshotReason,
     confirmation,
     consentAt,
     days,
     day,
     install,
   } = snapshot;
+  const structuralReason = migrationReason(owner);
+  const sendable = sharingSendable(owner);
+  const enabled = structuralReason === undefined && consented && sendable;
+  const reason =
+    structuralReason ??
+    (consented && !sendable ? ("migration-blocked" as const) : snapshotReason);
   if (!preview)
     return {
       enabled,

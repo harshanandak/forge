@@ -110,6 +110,7 @@ import {
   reportHost,
   reportSharingOperation,
 } from "./reports.ts";
+import { retireLegacySharing } from "./report-sharing-migration.ts";
 import { prepareReportSharing, type ShareInput } from "./report-sharing.ts";
 import { createReportCapture, type ReportCapture } from "./report-capture.ts";
 import { sharingObserver } from "./report-sharing-observations.ts";
@@ -414,6 +415,22 @@ function checkCancellation(signal?: AbortSignal): void {
       message: "Invocation cancelled",
       retry: "reconcile_first",
     });
+}
+
+async function retireLegacySharingForReportWrite(
+  state: LocalState,
+  signal: AbortSignal | undefined,
+): Promise<void> {
+  try {
+    const lease = await state.acquire(true, signal);
+    try {
+      if (lease.value) retireLegacySharing(lease.value);
+    } finally {
+      await lease.close();
+    }
+  } catch (error) {
+    if (signal?.aborted) throw error;
+  }
 }
 
 /** First-party detection is registered here; it enables no block and executes no project command. */
@@ -3259,6 +3276,14 @@ async function assemble(
             }
           },
         });
+        let reportFlight: ReturnType<Runtime["preflight"]> | undefined;
+        if (
+          (filing || configuring || sharingWrite) &&
+          request.dryRun !== true
+        ) {
+          reportFlight = runtime.preflight(request);
+          await retireLegacySharingForReportWrite(deviceState, signal);
+        }
         const decision =
           target !== undefined &&
           memoryOwnerOp(target) &&
@@ -3337,7 +3362,7 @@ async function assemble(
             };
         }
         if (configuring || (sharingWrite && request.dryRun !== true)) {
-          const flight = runtime.preflight(request);
+          const flight = reportFlight ?? runtime.preflight(request);
           ownContext(flight.context);
           const input = flight.request.input as (
             ReportConfiguration | ShareInput
