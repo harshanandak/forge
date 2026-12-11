@@ -237,7 +237,7 @@ test("validator rejects wrong type URIs and unknown predicate keys", () => {
     string,
     unknown
   >;
-  const predicate = recordOf(extra.predicate) as Record<string, unknown>;
+  const predicate = recordOf(extra.predicate);
   predicate.unexpected = true;
   const extraResult = validateStatement(extra);
   expect(extraResult.ok).toBe(false);

@@ -2,11 +2,9 @@ import type { CheckStatus } from "../types.ts";
 
 export type { CheckReceipt, CheckStatus } from "../types.ts";
 
-export const STATEMENT_TYPE: "https://in-toto.io/Statement/v1" =
-  "https://in-toto.io/Statement/v1";
+export const STATEMENT_TYPE = "https://in-toto.io/Statement/v1" as const;
 
-export const PREDICATE_TYPE: "https://forge.dev/receipt/v1" =
-  "https://forge.dev/receipt/v1";
+export const PREDICATE_TYPE = "https://forge.dev/receipt/v1" as const;
 
 export type Classification = "public" | "team" | "internal" | "secret-denied";
 
