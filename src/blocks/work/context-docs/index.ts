@@ -57,6 +57,14 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+function escapeMarkdownLinkText(text: string): string {
+  return text
+    .replace(/\\/g, "\\\\")
+    .replace(/\[/g, "\\[")
+    .replace(/\]/g, "\\]")
+    .replace(/\r\n|\r|\n/g, " ");
+}
+
 export function buildContextIndex(
   sources: readonly ContextSource[],
   options: BuildContextOptions = {},
@@ -137,7 +145,20 @@ export function scanContextDocs(
   const prefix = `${base}/`;
   const encoder = new TextEncoder();
   let limitNoted = false;
+  let attemptedFiles = 0;
+  let traversalStopped = false;
+  const noteScanLimit = (): void => {
+    traversalStopped = true;
+    if (limitNoted) return;
+    limitNoted = true;
+    scanDiagnostics.push({
+      path: base,
+      code: "scan-limit",
+      message: `scan stopped after ${maxFiles} files`,
+    });
+  };
   const walk = (directory: string, depth: number): void => {
+    if (traversalStopped) return;
     let names: readonly string[];
     try {
       names = reader.list(directory);
@@ -151,6 +172,7 @@ export function scanContextDocs(
     }
     const ordered = [...names].sort(compareStrings);
     for (const name of ordered) {
+      if (traversalStopped) return;
       const child = `${directory}/${name}`;
       const path = child.startsWith(prefix)
         ? child.slice(prefix.length)
@@ -158,25 +180,24 @@ export function scanContextDocs(
       let directoryEntry: boolean;
       try {
         directoryEntry = reader.isDirectory(child);
-      } catch {
-        directoryEntry = false;
+      } catch (error) {
+        scanDiagnostics.push({
+          path,
+          code: "unreadable",
+          message: `cannot inspect entry ${child}: ${errorText(error)}`,
+        });
+        continue;
       }
       if (directoryEntry) {
-        if (depth < maxDepth) walk(child, depth + 1);
+        if (depth < maxDepth && !traversalStopped) walk(child, depth + 1);
         continue;
       }
       if (!name.toLowerCase().endsWith(".md")) continue;
-      if (sources.length >= maxFiles) {
-        if (!limitNoted) {
-          limitNoted = true;
-          scanDiagnostics.push({
-            path: base,
-            code: "scan-limit",
-            message: `scan stopped after ${maxFiles} files`,
-          });
-        }
-        continue;
+      if (attemptedFiles >= maxFiles) {
+        noteScanLimit();
+        return;
       }
+      attemptedFiles += 1;
       let text: string | undefined;
       try {
         text = reader.read(child);
@@ -257,7 +278,7 @@ export function buildOrientPacket(
 
 export function formatOrientPacket(packet: OrientPacket): string {
   const lines: string[] = [`# Orient packet for ${packet.issue}`, ""];
-  if (packet.entries.length === 0) {
+  if (packet.entries.length === 0 && !packet.truncated) {
     lines.push("No linked context docs are indexed for this item.", "");
   }
   for (const [kind, heading] of KIND_GROUPS) {
@@ -267,7 +288,7 @@ export function formatOrientPacket(packet: OrientPacket): string {
     for (const entry of group) {
       const detail = entry.excerpt === "" ? "" : `: ${entry.excerpt}`;
       lines.push(
-        `- [${entry.title}](${entry.uri}) — ${entry.status}, updated ${entry.updated}${detail}`,
+        `- [${escapeMarkdownLinkText(entry.title)}](${entry.uri}) — ${entry.status}, updated ${entry.updated}${detail}`,
       );
     }
     lines.push("");

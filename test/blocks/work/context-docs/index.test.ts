@@ -7,7 +7,9 @@ import {
   buildOrientPacket,
   formatOrientPacket,
   scanContextDocs,
+  type ContextDocReader,
   type ContextSource,
+  type OrientPacket,
 } from "../../../../src/blocks/work/context-docs/index.ts";
 import {
   createFolderFiles,
@@ -27,6 +29,54 @@ function source(
     path,
     text: `---\nid: ${id}\nkind: ${kind}\ntitle: ${id} title\nstatus: active\n${extra}links: [${links}]\nupdated: 2026-12-11\n---\nBody of ${id}.\n`,
   };
+}
+
+function scanReader(
+  files: Readonly<Record<string, string>>,
+  options: {
+    readonly unreadable?: ReadonlySet<string>;
+    readonly statFailures?: ReadonlySet<string>;
+  } = {},
+): {
+  readonly reader: ContextDocReader;
+  readonly readCalls: string[];
+  readonly listCalls: string[];
+} {
+  const paths = Object.keys(files);
+  const directories = new Set<string>();
+  for (const path of paths) {
+    const parts = path.split("/");
+    for (let i = 1; i < parts.length; i += 1) {
+      directories.add(parts.slice(0, i).join("/"));
+    }
+  }
+  const readCalls: string[] = [];
+  const listCalls: string[] = [];
+  const reader: ContextDocReader = {
+    list(directory) {
+      listCalls.push(directory);
+      const prefix = `${directory}/`;
+      const names = new Set<string>();
+      for (const path of [...paths, ...directories]) {
+        if (!path.startsWith(prefix)) continue;
+        const name = path.slice(prefix.length).split("/")[0];
+        if (name !== undefined && name !== "") names.add(name);
+      }
+      return [...names].sort();
+    },
+    isDirectory(path) {
+      if (options.statFailures?.has(path) === true) {
+        throw new Error(`stat failed for ${path}`);
+      }
+      return directories.has(path);
+    },
+    read(path) {
+      readCalls.push(path);
+      if (options.unreadable?.has(path) === true) return undefined;
+      return files[path];
+    },
+  };
+  return { reader, readCalls, listCalls };
 }
 
 const packetSources: ContextSource[] = [
@@ -90,6 +140,39 @@ test("orient packet for an unlinked item is empty, not an error", () => {
   expect(formatOrientPacket(packet)).toContain("No linked context docs");
 });
 
+test("orient packet with a zero entry bound reports truncation without claiming no linked docs", () => {
+  const index = buildContextIndex(packetSources);
+  const packet = buildOrientPacket(index, "forge-1", { maxEntries: 0 });
+  expect(packet.entries).toEqual([]);
+  expect(packet.truncated).toBe(true);
+  const rendered = formatOrientPacket(packet);
+  expect(rendered).toContain("Truncated to 0 entries");
+  expect(rendered).not.toContain("No linked context docs");
+});
+
+test("orient packet rendering escapes brackets and backslashes and strips newlines from titles", () => {
+  const packet: OrientPacket = {
+    issue: "forge-1",
+    truncated: false,
+    entries: [
+      {
+        uri: "forge-context://doc/escape-a",
+        id: "escape-a",
+        kind: "doc",
+        title: "A [B] \\ C\nD\r\nE",
+        status: "active",
+        classification: "internal",
+        updated: "2026-12-11",
+        path: "escape.md",
+        excerpt: "",
+      },
+    ],
+  };
+  expect(formatOrientPacket(packet)).toContain(
+    "- [A \\[B\\] \\\\ C D E](forge-context://doc/escape-a)",
+  );
+});
+
 test("index excludes secret-denied docs and reports the exclusion", () => {
   const index = buildContextIndex([
     source("open.md", "open-a", "doc", "forge-1"),
@@ -102,6 +185,7 @@ test("index excludes secret-denied docs and reports the exclusion", () => {
     ),
   ]);
   expect(index.byId.has("closed-a")).toBe(false);
+  expect(index.docs.map((doc) => doc.id)).toEqual(["open-a"]);
   expect(index.diagnostics).toContainEqual({
     path: "closed.md",
     code: "secret-denied",
@@ -184,4 +268,93 @@ test("scan runs unchanged over an in-memory reader", () => {
   const index = scanContextDocs(reader, "docs/context", { maxDepth: 2 });
   expect(index.docs.map((doc) => doc.id)).toEqual(["nested-a", "top-a"]);
   expect(index.docs[0]?.path).toBe("sub/deep/nested.md");
+});
+
+test("scan diagnoses an entry whose isDirectory check throws instead of silently skipping it", () => {
+  const { reader } = scanReader(
+    {
+      "docs/context/a.md": source("a.md", "scan-a", "doc", "forge-1").text,
+      "docs/context/broken.md": source(
+        "broken.md",
+        "broken-a",
+        "doc",
+        "forge-1",
+      ).text,
+      "docs/context/z.md": source("z.md", "scan-z", "doc", "forge-1").text,
+    },
+    { statFailures: new Set(["docs/context/broken.md"]) },
+  );
+  const index = scanContextDocs(reader, "docs/context");
+  expect(index.docs.map((doc) => doc.id)).toEqual(["scan-a", "scan-z"]);
+  expect(index.diagnostics).toContainEqual({
+    path: "broken.md",
+    code: "unreadable",
+    message: expect.stringContaining("docs/context/broken.md") as string,
+  });
+});
+
+test("scan counts unreadable files toward maxFiles and stops reading further files", () => {
+  const { reader, readCalls } = scanReader(
+    {
+      "docs/context/a.md": source("a.md", "count-a", "doc", "forge-1").text,
+      "docs/context/b.md": source("b.md", "count-b", "doc", "forge-1").text,
+      "docs/context/sub/c.md": source("sub/c.md", "count-c", "doc", "forge-1")
+        .text,
+    },
+    { unreadable: new Set(["docs/context/a.md"]) },
+  );
+  const index = scanContextDocs(reader, "docs/context", { maxFiles: 1 });
+  expect(index.docs).toEqual([]);
+  expect(readCalls).toEqual(["docs/context/a.md"]);
+  expect(index.diagnostics).toContainEqual({
+    path: "a.md",
+    code: "unreadable",
+    message: expect.any(String) as string,
+  });
+  expect(index.diagnostics).toContainEqual({
+    path: "docs/context",
+    code: "scan-limit",
+    message: expect.any(String) as string,
+  });
+});
+
+test("scan counts oversized files toward maxFiles and stops reading further files", () => {
+  const { reader, readCalls } = scanReader({
+    "docs/context/a.md": source("a.md", "big-a", "doc", "forge-1").text,
+    "docs/context/b.md": source("b.md", "big-b", "doc", "forge-1").text,
+  });
+  const index = scanContextDocs(reader, "docs/context", {
+    maxFiles: 1,
+    maxFileBytes: 10,
+  });
+  expect(index.docs).toEqual([]);
+  expect(readCalls).toEqual(["docs/context/a.md"]);
+  expect(index.diagnostics).toContainEqual({
+    path: "a.md",
+    code: "too-large",
+    message: expect.any(String) as string,
+  });
+  expect(index.diagnostics).toContainEqual({
+    path: "docs/context",
+    code: "scan-limit",
+    message: expect.any(String) as string,
+  });
+});
+
+test("scan stops traversal instead of listing later directories once maxFiles is passed", () => {
+  const { reader, readCalls, listCalls } = scanReader({
+    "docs/context/a.md": source("a.md", "stop-a", "doc", "forge-1").text,
+    "docs/context/b.md": source("b.md", "stop-b", "doc", "forge-1").text,
+    "docs/context/sub/c.md": source("sub/c.md", "stop-c", "doc", "forge-1")
+      .text,
+  });
+  const index = scanContextDocs(reader, "docs/context", { maxFiles: 1 });
+  expect(index.docs.map((doc) => doc.id)).toEqual(["stop-a"]);
+  expect(readCalls).toEqual(["docs/context/a.md"]);
+  expect(listCalls).not.toContain("docs/context/sub");
+  expect(index.diagnostics).toContainEqual({
+    path: "docs/context",
+    code: "scan-limit",
+    message: expect.any(String) as string,
+  });
 });

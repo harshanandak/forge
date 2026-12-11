@@ -60,6 +60,79 @@ test("frontmatter parses CRLF files and block lists", () => {
   expect(result.value.links).toEqual(["forge-2728", "other-doc"]);
 });
 
+test("frontmatter keeps a block list open across a blank line", () => {
+  const lines = [
+    "id: blank-line-doc",
+    "kind: doc",
+    "title: Blank lines inside lists",
+    "status: active",
+    "links:",
+    "  - forge-2728",
+    "",
+    "  - other-doc",
+    "updated: 2026-12-11",
+  ];
+  const result = parseContextFrontmatter(docText(lines.join("\n")));
+  expect(result.ok).toBe(true);
+  if (!result.ok) return;
+  expect(result.value.links).toEqual(["forge-2728", "other-doc"]);
+});
+
+test("frontmatter rejects a title over the schema max length", () => {
+  const result = parseContextFrontmatter(
+    docText(
+      complete.replace(
+        "title: Retry the queue drain once",
+        `title: ${"x".repeat(201)}`,
+      ),
+    ),
+  );
+  expect(result.ok).toBe(false);
+  if (result.ok) return;
+  expect(result.message).toContain("title");
+  expect(result.message).toContain("200");
+});
+
+test("frontmatter rejects a status over the schema max length", () => {
+  const result = parseContextFrontmatter(
+    docText(complete.replace("status: active", `status: ${"a".repeat(65)}`)),
+  );
+  expect(result.ok).toBe(false);
+  if (result.ok) return;
+  expect(result.message).toContain("status");
+  expect(result.message).toContain("64");
+});
+
+test("frontmatter rejects an updated value over the schema max length", () => {
+  const result = parseContextFrontmatter(
+    docText(
+      complete.replace(
+        "updated: 2026-12-11",
+        `updated: 2026-12-11T09:30:00.${"0".repeat(50)}Z`,
+      ),
+    ),
+  );
+  expect(result.ok).toBe(false);
+  if (result.ok) return;
+  expect(result.message).toContain("updated");
+  expect(result.message).toContain("64");
+});
+
+test("frontmatter rejects duplicate links instead of deduplicating them", () => {
+  const result = parseContextFrontmatter(
+    docText(
+      complete.replace(
+        "links: [forge-2728, queue-overview]",
+        "links: [forge-2728, queue-overview, forge-2728]",
+      ),
+    ),
+  );
+  expect(result.ok).toBe(false);
+  if (result.ok) return;
+  expect(result.message).toContain("links");
+  expect(result.message).toContain("duplicate");
+});
+
 test("frontmatter without a fence is missing-frontmatter, never a throw", () => {
   const result = parseContextFrontmatter("# Just a heading\n");
   expect(result).toEqual({

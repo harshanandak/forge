@@ -24,6 +24,10 @@ export type FrontmatterParseResult =
 const UPDATED_PATTERN: RegExp =
   /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})?)?$/;
 
+const TITLE_MAX_LENGTH: number = 200;
+const STATUS_MAX_LENGTH: number = 64;
+const UPDATED_MAX_LENGTH: number = 64;
+
 type FrontmatterValue = string | string[];
 
 function invalid(message: string): FrontmatterParseResult {
@@ -89,7 +93,6 @@ export function parseContextFrontmatter(text: string): FrontmatterParseResult {
     const line = lines[i] ?? "";
     const trimmed = line.trim();
     if (trimmed === "") {
-      listKey = undefined;
       continue;
     }
     if (trimmed.startsWith("#")) continue;
@@ -151,6 +154,21 @@ export function parseContextFrontmatter(text: string): FrontmatterParseResult {
   const title = scalars.get("title") ?? "";
   const status = scalars.get("status") ?? "";
   const updated = scalars.get("updated") ?? "";
+  if (title.length > TITLE_MAX_LENGTH) {
+    return invalid(
+      `frontmatter field "title" exceeds ${TITLE_MAX_LENGTH} characters`,
+    );
+  }
+  if (status.length > STATUS_MAX_LENGTH) {
+    return invalid(
+      `frontmatter field "status" exceeds ${STATUS_MAX_LENGTH} characters`,
+    );
+  }
+  if (updated.length > UPDATED_MAX_LENGTH) {
+    return invalid(
+      `frontmatter field "updated" exceeds ${UPDATED_MAX_LENGTH} characters`,
+    );
+  }
   if (!UPDATED_PATTERN.test(updated)) {
     return invalid(
       `frontmatter field "updated" is not an ISO 8601 date: ${updated}`,
@@ -184,10 +202,11 @@ export function parseContextFrontmatter(text: string): FrontmatterParseResult {
       if (!CONTEXT_ID_PATTERN.test(link)) {
         return invalid(`frontmatter field "links" has an invalid id: ${link}`);
       }
-      if (!seen.has(link)) {
-        seen.add(link);
-        links.push(link);
+      if (seen.has(link)) {
+        return invalid(`frontmatter field "links" has a duplicate id: ${link}`);
       }
+      seen.add(link);
+      links.push(link);
     }
   }
   return {
