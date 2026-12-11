@@ -264,14 +264,9 @@ export function authorizeV3Token(
   parts: { id: string; hash: string },
   now: number,
 ) {
-  const { id, device, session, agent, harness, expiresAt } = liveV3Token(
-    db,
-    seal,
-    parts.id,
-    now,
-    parts.hash,
-  );
-  return { id, device, session, agent, harness, expiresAt };
+  const { id, device, session, agent, harness, expiresAt, approver } =
+    liveV3Token(db, seal, parts.id, now, parts.hash);
+  return { id, device, session, agent, harness, expiresAt, approver };
 }
 
 const requiredApprover = (value: unknown) => {

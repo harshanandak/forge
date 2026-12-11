@@ -2,6 +2,7 @@ import {
   DEFAULT_INVITE_TTL_MS,
   DIRECTORY_SCHEMA,
   MEMBER_ROLE,
+  isApproverMember,
   isMember,
   listInvites,
   listMembers,
@@ -107,6 +108,20 @@ export class Directory {
             "project, issuer and subject are required",
           );
         return ok({ active: isMember(this.#db(), project, issuer, subject) });
+      }
+      if (route === "GET /approver-member") {
+        const project = url.searchParams.get("project"),
+          approver = url.searchParams.get("approver");
+        if (
+          project === null ||
+          project === "" ||
+          approver === null ||
+          !/^[0-9a-f]{64}$/.test(approver)
+        )
+          return refused("INPUT_INVALID", "project and approver are required");
+        return ok({
+          active: isApproverMember(this.#db(), project, approver),
+        });
       }
       if (route === "POST /invites/revoke") {
         const project = filled(input, "project"),

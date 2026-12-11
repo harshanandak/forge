@@ -389,7 +389,10 @@ export async function loginRoute(
     return reply(200, {
       ok: true,
       ...challenge,
-      verification_uri: "/device",
+      verification_uri:
+        project === env.FORGE_CLOUD_PROJECT
+          ? "/device"
+          : `/p/${project}/device`,
       project,
       device,
       ...binding,

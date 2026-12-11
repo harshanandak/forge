@@ -226,7 +226,13 @@ export function authorizeToken(
   db: SqlDatabase,
   parts: { id: string; hash: string },
   now: number,
-): { id: string; device: string; session: string | null; expiresAt: number } {
+): {
+  id: string;
+  device: string;
+  session: string | null;
+  expiresAt: number;
+  approver: string | null;
+} {
   const row = db.get(TOKEN_LOOKUP, [parts.id]);
   const match = same(
     parts.hash,
@@ -243,6 +249,7 @@ export function authorizeToken(
     device: String(row.device),
     session: typeof row.session === "string" ? row.session : null,
     expiresAt: Number(row.expires_at),
+    approver: typeof row.approver === "string" ? row.approver : null,
   };
 }
 

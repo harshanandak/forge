@@ -148,6 +148,14 @@ test("start posts the device to the project route with no bearer, no cookie and 
   expect(names).not.toContain("cookie");
 }, 10_000);
 
+test("a project-scoped verification URI for this project is accepted", async () => {
+  const net = network(() =>
+    json({ ...started, verification_uri: "/p/proj/device" }),
+  );
+  const result = await http(net.fetch).loginStart("dev-1");
+  expect(result.kind).toBe("started");
+}, 10_000);
+
 test("poll posts only the device code and returns the credential string untouched", async () => {
   const net = network(() => json({ ok: true, credential: '{"x":1}' }));
   const result = await http(net.fetch).loginPoll(DEVICE_CODE);
@@ -211,7 +219,10 @@ const badStarts: [string, Record<string, unknown>][] = [
     "an absolute verification URI",
     { verification_uri: "https://evil.test/device" },
   ],
-  ["a project-scoped verification URI", { verification_uri: "/p/proj/device" }],
+  [
+    "another project's verification URI",
+    { verification_uri: "/p/other/device" },
+  ],
   ["a trailing-slash verification URI", { verification_uri: "/device/" }],
   ["another project", { project: "other" }],
   ["another device", { device: "someone-else" }],

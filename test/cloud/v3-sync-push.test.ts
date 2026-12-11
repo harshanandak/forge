@@ -39,7 +39,17 @@ setDefaultTimeout(30_000);
 
 const time = Date.parse("2026-11-20T12:00:00.000Z");
 const ttlMs = 3_600_000;
-const env = { FORGE_CLOUD_PROJECT: "a", FORGE_CLOUD_ID_PREFIX: "forge" };
+const env = {
+  FORGE_CLOUD_PROJECT: "a",
+  FORGE_CLOUD_ID_PREFIX: "forge",
+  DIRECTORY: {
+    idFromName: (name: string) => name,
+    get: () => ({
+      fetch: () =>
+        Promise.resolve(Response.json({ ok: true, value: { active: true } })),
+    }),
+  },
+};
 const actor = { kind: "agent", id: "fixture" };
 const session = { id: "fixture" };
 const leaseContext = { actor, session, leaseGeneration: 1 };
@@ -1175,4 +1185,47 @@ test("sync hello catch-up for about 300 missed issues answers resync above the c
   expect(frames[0]?.head).toBeGreaterThan(seen.head!);
   for (const text of second.sent)
     expect(new TextEncoder().encode(text).byteLength).toBeLessThanOrEqual(4096);
+});
+
+test("sync refuses and accepts no socket when a token is revoked while membership lookup is pending", async () => {
+  const approver = "a".repeat(64);
+  let releaseLookup!: () => void;
+  const lookupGate = new Promise<void>((resolve) => {
+    releaseLookup = resolve;
+  });
+  let notifyEntered!: () => void;
+  const lookupEntered = new Promise<void>((resolve) => {
+    notifyEntered = resolve;
+  });
+  const directory = {
+    idFromName: (name: string) => name,
+    get: () => ({
+      fetch: async (request: Request) => {
+        if (new URL(request.url).pathname === "/approver-member") {
+          notifyEntered();
+          await lookupGate;
+          return Response.json({ ok: true, value: { active: true } });
+        }
+        return Response.json({ ok: false }, { status: 500 });
+      },
+    }),
+  };
+  const f = guardFixture({ ...env, DIRECTORY: directory });
+  expect((await f.send("test-v3", {})).status).toBe(200);
+  const memberToken = (await issueV3Token(
+    writableStore(f.storage),
+    f.seal(),
+    { device: "tablet", session: "fixture", agent: null, harness: null, ttlMs },
+    Date.now(),
+    approver,
+  )) as unknown as Issued;
+  const connecting = connect(f, memberToken.token);
+  await lookupEntered;
+  expect((await f.send("revoke", { id: memberToken.id })).status).toBe(200);
+  releaseLookup();
+  const response = await connecting;
+  expect(response.status).toBe(401);
+  expect(await failureCode(response)).toBe("AUTH_REVOKED");
+  expect((response as { webSocket?: unknown }).webSocket).toBeUndefined();
+  expect(f.socketHub.open()).toEqual([]);
 });

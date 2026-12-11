@@ -167,7 +167,7 @@ test("a login prints the code and verification URL, saves the credential private
       },
     });
     expectNoSecrets(envelope, r.lines);
-    const link = `${ORIGIN}/device?code=${USER_CODE}`;
+    const link = `${ORIGIN}/p/${PROJECT}/device?code=${USER_CODE}`;
     const pendingLines = r.lines.filter((line) =>
       line.startsWith(PENDING_PREFIX),
     );
@@ -1031,7 +1031,7 @@ for (const [platform, env, result, expected] of [
     };
     try {
       const out = await login(r, [() => json(startBody()), goodPoll(r)], more);
-      const link = `${ORIGIN}/device?code=${USER_CODE}`;
+      const link = `${ORIGIN}/p/${PROJECT}/device?code=${USER_CODE}`;
       expect(out.exit).toBe(0);
       expect(calls).toEqual(expected.length ? [[...expected, link]] : []);
       expect(pendingAtLaunch).toBe(expected.length > 0);

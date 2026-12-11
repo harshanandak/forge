@@ -192,6 +192,13 @@ export function fixture(
       name === "a" ? (id ?? "missing") : `other:${name}`,
   };
   sealed.FORGE_V3_PROJECTS ??= "a";
+  sealed.DIRECTORY ??= {
+    idFromName: (name: string) => name,
+    get: () => ({
+      fetch: () =>
+        Promise.resolve(Response.json({ ok: true, value: { active: true } })),
+    }),
+  };
   const selectedProjects = sealed.FORGE_V3_PROJECTS;
   const db = new Database(":memory:");
   const { storage, values } = browserStorage(db, before);

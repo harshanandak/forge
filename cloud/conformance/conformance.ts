@@ -1183,13 +1183,13 @@ async function deviceChecks(): Promise<void> {
         user_code: string;
         device_code: string;
       };
-      const page = await call("/device");
+      const page = await call(`/p/${typedProject}/device`);
       const csrf =
         /__Host-forge_device=([^;]+)/.exec(
           page.headers.get("set-cookie") ?? "",
         )?.[1] ?? "";
       const cookie = `__Host-forge_device=${csrf}`;
-      const shown = await call("/device", {
+      const shown = await call(`/p/${typedProject}/device`, {
         form: { csrf, code: login.user_code },
         cookie,
       });
@@ -1203,7 +1203,7 @@ async function deviceChecks(): Promise<void> {
         ticket: (action: "approve" | "deny"): string =>
           pick(
             new RegExp(
-              `action="/device/${action}">[^]*?name="ticket" value="([^"]+)"`,
+              `action="/p/${typedProject}/device/${action}">[^]*?name="ticket" value="([^"]+)"`,
             ),
           ),
       };
@@ -1215,7 +1215,7 @@ async function deviceChecks(): Promise<void> {
       ticket: string,
       more: Call & { selector?: string } = {},
     ) =>
-      call(`/device/${action}`, {
+      call(`/p/${typedProject}/device/${action}`, {
         ...more,
         form: {
           csrf: f.csrf,

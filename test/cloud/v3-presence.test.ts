@@ -23,7 +23,17 @@ if (!("timingSafeEqual" in crypto.subtle))
 const timeout = 30_000;
 const start = Date.parse("2026-12-08T00:00:00.000Z");
 const HOUR = 3_600_000;
-const env = { FORGE_CLOUD_PROJECT: "a", FORGE_CLOUD_ID_PREFIX: "forge" };
+const env = {
+  FORGE_CLOUD_PROJECT: "a",
+  FORGE_CLOUD_ID_PREFIX: "forge",
+  DIRECTORY: {
+    idFromName: (name: string) => name,
+    get: () => ({
+      fetch: () =>
+        Promise.resolve(Response.json({ ok: true, value: { active: true } })),
+    }),
+  },
+};
 const iso = (ms: number) => new Date(ms).toISOString();
 const createIssue = {
   op: "issue.create",

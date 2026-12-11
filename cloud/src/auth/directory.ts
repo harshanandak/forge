@@ -183,6 +183,19 @@ export function isMember(
   );
 }
 
+export function isApproverMember(
+  db: SqlDatabase,
+  project: string,
+  approver: string,
+): boolean {
+  return (
+    db.get(
+      `SELECT subject FROM ${MEMBERS} WHERE project=? AND approver=? AND revoked_at IS NULL`,
+      [project, approver],
+    ) !== undefined
+  );
+}
+
 export function listMembers(db: SqlDatabase, project: string): Member[] {
   return db
     .all(
@@ -231,6 +244,7 @@ export interface DirectoryPort {
     identity: DirectoryIdentity,
   ): Promise<Member | undefined>;
   isMember(project: string, issuer: string, subject: string): Promise<boolean>;
+  isApproverMember?(project: string, approver: string): Promise<boolean>;
   listMembers(project: string): Promise<readonly Member[]>;
   revokeMember(
     project: string,
@@ -301,6 +315,15 @@ export function durableDirectory(namespace: DirectoryNamespace): DirectoryPort {
       (
         (await call(
           withQuery("/member", { project, issuer, subject }),
+          "GET",
+        )) as {
+          active: boolean;
+        }
+      ).active === true,
+    isApproverMember: async (project, approver) =>
+      (
+        (await call(
+          withQuery("/approver-member", { project, approver }),
           "GET",
         )) as {
           active: boolean;

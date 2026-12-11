@@ -10,6 +10,7 @@ import {
   type IdentityResult,
 } from "../../../src/ports/identity.ts";
 import type { SqlDatabase } from "../../../src/ports/store.ts";
+import { isProjectName, PROJECT_NAME } from "../project-name.ts";
 import { same, sha256 } from "../tokens.ts";
 import { escapeHtml, page as shellPage, pageHeaders } from "../web/shell.ts";
 import { ownerPolicy } from "./compose.ts";
@@ -72,12 +73,28 @@ interface Pending {
 }
 type Held = LoginState & { browser?: Pending[] };
 
+const DEVICE_PATH = new RegExp(
+  `^(?:/p/(${PROJECT_NAME}))?/device(?:/(approve|deny))?$`,
+);
+
+export const deviceProjectOf = (pathname: string): string | undefined =>
+  DEVICE_PATH.exec(pathname)?.[1];
+
+export const deviceCallbackProject = (request: Request): string | undefined => {
+  const states = new URL(request.url).searchParams.getAll("state");
+  if (states.length !== 1) return undefined;
+  const parts = states[0]!.split(".");
+  if (parts.length < 3 || parts[0] !== "forge-device") return undefined;
+  const project = parts.slice(1, -1).join(".");
+  return isProjectName(project) ? project : undefined;
+};
+
 export const isDeviceRoute = (request: Request): boolean => {
-  const path = new URL(request.url).pathname;
+  const match = DEVICE_PATH.exec(new URL(request.url).pathname);
+  if (match === null) return false;
   return request.method === "GET"
-    ? path === "/device"
-    : request.method === "POST" &&
-        ["/device", "/device/approve", "/device/deny"].includes(path);
+    ? match[2] === undefined
+    : request.method === "POST";
 };
 export const isDeviceCallback = (request: Request): boolean => {
   const url = new URL(request.url);
@@ -259,7 +276,14 @@ export async function deviceRoute(
   body: string,
 ): Promise<Response> {
   const url = new URL(request.url);
-  if (request.method === "GET" && url.pathname === "/device") {
+  const deviceMatch = DEVICE_PATH.exec(url.pathname);
+  const base = deviceMatch?.[1] === undefined ? "" : `/p/${deviceMatch[1]}`;
+  const decided = deviceMatch?.[2];
+  if (
+    request.method === "GET" &&
+    decided === undefined &&
+    deviceMatch !== null
+  ) {
     // A page cookie that is already well formed is kept, so a second tab does not break the first.
     const existing = cookieOf(request, COOKIE);
     const csrf =
@@ -272,7 +296,7 @@ export async function deviceRoute(
     return devicePage(
       200,
       "Approve a device",
-      `<section class="device"><h1 class="h-lg">Approve a device</h1><p class="lede">Sign in to the terminal you are using. Nothing is shared until you approve.</p><p class="code-now">Code <code>${escapeHtml(code)}</code></p><form method="post" action="/device"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><label class="field">Code <input class="input" name="code" value="${escapeHtml(code)}" autocomplete="off" required></label><button class="primary" type="submit">Continue</button></form></section>`,
+      `<section class="device"><h1 class="h-lg">Approve a device</h1><p class="lede">Sign in to the terminal you are using. Nothing is shared until you approve.</p><p class="code-now">Code <code>${escapeHtml(code)}</code></p><form method="post" action="${base}/device"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><label class="field">Code <input class="input" name="code" value="${escapeHtml(code)}" autocomplete="off" required></label><button class="primary" type="submit">Continue</button></form></section>`,
       `${COOKIE}=${csrf}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=900`,
     );
   }
@@ -285,7 +309,7 @@ export async function deviceRoute(
   const store = loginStore(db);
   const form = new URLSearchParams(body);
   const callback = isDeviceCallback(request);
-  const needsClerk = callback || url.pathname !== "/device";
+  const needsClerk = callback || decided !== undefined;
   if (needsClerk && env.CLERK_REDIRECT_URI !== `${url.origin}/callback`)
     throw unavailable("CLERK_REDIRECT_URI");
   const { upstream, redemption } = options;
@@ -403,13 +427,13 @@ export async function deviceRoute(
   // The two POST routes below: same origin, and the cookie must match the form's proof.
   const csrf = form.get("csrf");
   const jar = cookieOf(request, COOKIE);
-  if (url.pathname !== "/device") {
+  if (decided !== undefined) {
     // A decision needs the single-use ticket this browser was given for this action at the preview, and
     // the challenge selector it was shown with it (a budget key, never authority). It then gets its own
     // cookie, so a planted or stolen page cookie cannot finish the redirect.
-    const action = url.pathname === "/device/approve" ? "approve" : "deny";
+    const action = decided === "approve" ? "approve" : "deny";
     const selector = form.get("challenge") ?? "";
-    const state = DEVICE_STATE_PREFIX + token();
+    const state = `${DEVICE_STATE_PREFIX}${project}.${token()}`;
     const [verifier, bind] = [token(), token()];
     const [who, ticketHash, jarHash, csrfHash, stateHash, bindHash] =
       await Promise.all([
@@ -537,7 +561,7 @@ export async function deviceRoute(
   const confirmation =
     '<label class="check"><input type="checkbox" name="confirm" value="yes" required> I started this login myself, and this code matches the one in my terminal.</label>';
   const choice = (action: "approve" | "deny") =>
-    `<form method="post" action="/device/${action}"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><input type="hidden" name="ticket" value="${tickets[action]}"><input type="hidden" name="challenge" value="${escapeHtml(hash)}">${action === "approve" ? confirmation : ""}<button class="${action === "approve" ? "primary" : "secondary"}" type="submit">${action === "approve" ? "Approve" : "Deny"}</button></form>`;
+    `<form method="post" action="${base}/device/${action}"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><input type="hidden" name="ticket" value="${tickets[action]}"><input type="hidden" name="challenge" value="${escapeHtml(hash)}">${action === "approve" ? confirmation : ""}<button class="${action === "approve" ? "primary" : "secondary"}" type="submit">${action === "approve" ? "Approve" : "Deny"}</button></form>`;
   const session =
     shown.session === undefined
       ? ""

@@ -105,7 +105,17 @@ function fixture(env?: unknown) {
       return Promise.resolve(values.delete(key));
     },
   };
-  let project = new Project({ storage }, env);
+  const projectEnv = {
+    DIRECTORY: {
+      idFromName: (name: string) => name,
+      get: () => ({
+        fetch: () =>
+          Promise.resolve(Response.json({ ok: true, value: { active: true } })),
+      }),
+    },
+    ...((env as Record<string, unknown> | undefined) ?? {}),
+  };
+  let project = new Project({ storage }, projectEnv);
   const bindings = {
     ADMIN_TOKEN: "fixture-admin",
     FORGE_CLOUD_PROJECT: "a",
@@ -221,7 +231,7 @@ function fixture(env?: unknown) {
     snapshot,
     // A new Project over the same storage: nothing it has not read is set up.
     reopen: () => {
-      project = new Project({ storage }, env);
+      project = new Project({ storage }, projectEnv);
     },
     // The object as an older deploy left it.
     cold: () => {
