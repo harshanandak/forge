@@ -156,6 +156,7 @@ export async function promoteReport(
       journal.save({
         ...claim,
         status: "uncertain",
+        ...(acknowledged && { commentId: acknowledged }),
         ...(prior && { issue: prior }),
         ...(created && { issue: created }),
       });
