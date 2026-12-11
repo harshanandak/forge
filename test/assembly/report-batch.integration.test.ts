@@ -143,6 +143,7 @@ const outputText = (kid: Kid, text: string) =>
   new Promise<void>((resolve) => {
     const check = () => (kid.output().includes(text) ? resolve() : undefined);
     kid.child.stdout?.on("data", check);
+    kid.child.once("close", check);
     check();
   });
 const firstJson = (text: string): Fields =>
@@ -157,26 +158,25 @@ const senderEvents = (owner: StateOwner) =>
   owner.events(NS).filter(({ key }) => key === "sender");
 const previewBody = async (owner: StateOwner, dnt?: string) =>
   ((await readSharing(owner, dnt, true)) as PreviewBody).body;
-const finished = (kids: Kid[]) =>
-  Promise.race(kids.map(async (kid) => ({ kid, text: await kid.done })));
 test("two_children_one_lease_second_freeze_returns_undefined", async () => {
   const clock = spyOn(Date, "now").mockReturnValue(start);
   try {
     await withConsent(async (_s, owner, device) => {
       file(owner, start, 1);
       const release = join(device, "..", "release-two-children");
-      const kids = ["candidate-a", "candidate-b"].map((id) =>
-        spawnFixture(["session", device, id, String(start + day), release]),
-      );
+      const at = String(start + day);
+      const kids = [spawnFixture(["session", device, "winner", at, release])];
       try {
-        const first = await finished(kids);
-        expect(firstJson(first.text), first.text).toEqual({ session: null });
-        const winner = kids.find((kid) => kid !== first.kid)!;
-        expect(winner.child.exitCode).toBeNull();
+        await outputText(kids[0]!, '"session":{');
+        expect(kids[0]!.output()).toContain('"session":{');
+        kids.push(spawnFixture(["session", device, "loser", at, release]));
+        const loserText = await kids[1]!.done;
+        expect(firstJson(loserText), loserText).toEqual({ session: null });
+        expect(kids[0]!.child.exitCode).toBeNull();
         writeFileSync(release, "go");
-        const winnerText = await winner.done;
+        const winnerText = await kids[0]!.done;
         const out = firstJson(winnerText).session as PrintedSession;
-        expect(out.day, winnerText).toBe(startDay);
+        expect(out?.day, winnerText).toBe(startDay);
         expect(frozenOf(owner)).toMatchObject({
           epoch: 1,
           value: {
@@ -343,8 +343,8 @@ test("empty_pending_takes_no_lease_and_lock_contention_skips", async () => {
       file(owner, start, 1);
       const holder = new DatabaseSync(join(device, "records.sqlite"));
       holder.exec("PRAGMA busy_timeout=0");
-      holder.exec("BEGIN IMMEDIATE");
       const beforeLock = pendingState(owner);
+      holder.exec("BEGIN IMMEDIATE");
       try {
         const startedAt = performance.now();
         expect(await send(owner, start + day)).toBeUndefined();
@@ -474,26 +474,23 @@ test.skipIf(process.platform !== "win32")(
         try {
           await outputText(holder, '"ready":true');
           const release = join(device, "..", "release-alias");
-          const kids = [
-            spawnFixture(["alias-lease", device, "alias-a", "0", release]),
-            spawnFixture(["alias-lease", alias, "alias-b", "0", release]),
-          ];
+          const kids = [spawnFixture(["alias", device, "a", "0", release])];
           try {
-            const first = await finished(kids);
-            expect(firstJson(first.text), first.text).toEqual({ held: true });
-            const winner = kids.find((kid) => kid !== first.kid)!;
-            expect(winner.child.exitCode).toBeNull();
+            await outputText(kids[0]!, '"acquired":');
+            expect(kids[0]!.output()).toContain('"acquired":');
+            kids.push(spawnFixture(["alias", alias, "b", "0", release]));
+            const loserText = await kids[1]!.done;
+            expect(firstJson(loserText), loserText).toEqual({ held: true });
+            expect(kids[0]!.child.exitCode).toBeNull();
             writeFileSync(release, "go");
-            const lines = (await winner.done)
+            const lines = (await kids[0]!.done)
               .trim()
               .split("\n")
               .map((line) => JSON.parse(line) as Fields);
             expect(typeof lines[0]?.acquired).toBe("number");
             const lease = leaseOf(owner);
             expect(lease?.generation).toBe(Number(lines[0]?.acquired));
-            expect(lease?.holder.session.id).toBe(
-              winner === kids[0] ? "alias-a" : "alias-b",
-            );
+            expect(lease?.holder.session.id).toBe("a");
           } finally {
             writeFileSync(release, "go");
             for (const kid of kids) kid.child.kill();

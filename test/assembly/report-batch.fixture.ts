@@ -26,7 +26,7 @@ try {
       print({ ready: true });
       await waitRelease();
     });
-  } else if (mode === "alias-lease") {
+  } else if (mode === "alias") {
     const root = openPrivateDeviceRoot(device!);
     try {
       await withOwner(async (owner) => {
