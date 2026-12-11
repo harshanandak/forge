@@ -1,5 +1,11 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -236,6 +242,105 @@ test("context resources recheck symlink status on the read path before reading",
 test("context doc reader fails closed when lstat errors", () => {
   const reader = createContextDocReader("/nonexistent-forge-context-root");
   expect(reader.isSymlink("docs/context/missing.md")).toBe(true);
+});
+
+function folderLinkProbe():
+  { readonly ok: true } | { readonly ok: false; readonly reason: string } {
+  const probe = mkdtempSync(join(tmpdir(), "forge-context-link-probe-"));
+  try {
+    mkdirSync(join(probe, "target"));
+    symlinkSync(
+      join(probe, "target"),
+      join(probe, "link"),
+      process.platform === "win32" ? "junction" : "dir",
+    );
+    return { ok: true };
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== "EPERM") throw error;
+    return { ok: false, reason: "folder symlink creation denied with EPERM" };
+  } finally {
+    rmSync(probe, { recursive: true, force: true });
+  }
+}
+
+const ancestorLinkProbe = folderLinkProbe();
+const ancestorLinkTest = ancestorLinkProbe.ok ? test : test.skip;
+
+ancestorLinkTest(
+  ancestorLinkProbe.ok
+    ? "context resources do not serve docs reached through an ancestor folder link outside the project root"
+    : `context resources do not serve docs reached through an ancestor folder link outside the project root (skipped: ${ancestorLinkProbe.reason})`,
+  async () => {
+    const sandbox = mkdtempSync(join(tmpdir(), "forge-context-ancestor-link-"));
+    try {
+      const projectRoot = join(sandbox, "project");
+      const outside = join(sandbox, "outside");
+      mkdirSync(projectRoot);
+      mkdirSync(join(outside, "context"), { recursive: true });
+      writeFileSync(join(outside, "context", "guide.md"), guideText);
+      symlinkSync(
+        outside,
+        join(projectRoot, "docs"),
+        process.platform === "win32" ? "junction" : "dir",
+      );
+      const provider = createProjectContextResources(projectRoot);
+      expect(await provider.list()).toEqual([]);
+      expect(
+        await provider.read("forge-context://doc/guide-a"),
+      ).toBeUndefined();
+      const packet = await provider.read("forge-context://orient/forge-1");
+      expect(packet).toContain("No linked context docs");
+      expect(packet).not.toContain("guide-a");
+    } finally {
+      rmSync(sandbox, { recursive: true, force: true });
+    }
+  },
+  30_000,
+);
+
+test("context resources still serve a normal doc inside the project root", async () => {
+  const root = mkdtempSync(join(tmpdir(), "forge-context-resources-"));
+  try {
+    const folder = join(root, "docs", "context");
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, "guide.md"), guideText);
+    const provider = createProjectContextResources(root);
+    expect((await provider.list()).map((entry) => entry.uri)).toEqual([
+      "forge-context://doc/guide-a",
+    ]);
+    expect(await provider.read("forge-context://doc/guide-a")).toBe(guideText);
+    expect(await provider.read("forge-context://orient/forge-1")).toContain(
+      "guide-a",
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("context orient read revalidates linked docs and drops a doc flipped to secret-denied after the scan", async () => {
+  let reads = 0;
+  const base = memoryReader({ "docs/context/guide.md": guideText });
+  const reader: ContextDocReader = {
+    ...base,
+    read(path) {
+      if (path !== "docs/context/guide.md") return base.read(path);
+      reads += 1;
+      return reads === 1
+        ? guideText
+        : docText(
+            "guide-a",
+            "doc",
+            "forge-1",
+            "classification: secret-denied\n",
+          );
+    },
+  };
+  const provider = createContextResources(reader);
+  const packet = await provider.read("forge-context://orient/forge-1");
+  expect(packet).not.toContain("guide-a");
+  expect(packet).toContain("No linked context docs");
+  expect(reads).toBeGreaterThan(1);
 });
 
 test("context resources exclude docs whose symlink inspection throws", async () => {

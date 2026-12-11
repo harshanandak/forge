@@ -153,6 +153,9 @@ for (const era of ["2025-11-25", "2026-07-28"]) {
       expect(
         await rpc("resources/templates/list", { cursor: "bad" }),
       ).toMatchObject({ error: { code: -32602 } });
+      expect(await rpc("resources/list", { cursor: "bad" })).toMatchObject({
+        error: { code: -32602 },
+      });
       expect(
         await rpc("resources/read", { uri: "forge-context://doc/guide-a" }),
       ).toMatchObject({
