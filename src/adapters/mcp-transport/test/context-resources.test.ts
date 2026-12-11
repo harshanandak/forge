@@ -9,19 +9,22 @@ const docText = "# Guide A\n\nGuide body.\n";
 const orientText = "# Orient packet for forge-1\n";
 
 const contextProvider: ContextResourceProvider = {
-  list: async () => [
-    {
-      uri: "forge-context://doc/guide-a",
-      name: "guide-a title",
-      mimeType: "text/markdown",
-    },
-  ],
-  read: async (uri) =>
-    uri === "forge-context://doc/guide-a"
-      ? docText
-      : uri.startsWith("forge-context://orient/")
-        ? orientText
-        : undefined,
+  list: () =>
+    Promise.resolve([
+      {
+        uri: "forge-context://doc/guide-a",
+        name: "guide-a title",
+        mimeType: "text/markdown",
+      },
+    ]),
+  read: (uri) =>
+    Promise.resolve(
+      uri === "forge-context://doc/guide-a"
+        ? docText
+        : uri.startsWith("forge-context://orient/")
+          ? orientText
+          : undefined,
+    ),
 };
 
 interface Reply {
@@ -148,6 +151,9 @@ for (const era of ["2025-11-25", "2026-07-28"]) {
         mimeType: "text/markdown",
       });
       expect(
+        await rpc("resources/templates/list", { cursor: "bad" }),
+      ).toMatchObject({ error: { code: -32602 } });
+      expect(
         await rpc("resources/read", { uri: "forge-context://doc/guide-a" }),
       ).toMatchObject({
         result: {
@@ -190,18 +196,20 @@ for (const era of ["2025-11-25", "2026-07-28"]) {
 
 test("MCP lists skill and Context Docs resources together", async () => {
   const skills: SkillResourceProvider = {
-    catalog: async () =>
-      new Map([
-        [
-          "skill://review/SKILL.md",
-          {
-            noun: "review",
-            path: "review/SKILL.md",
-            bytes: new TextEncoder().encode("# Review\n"),
-          },
-        ],
-      ]),
-    manifests: async () => new Map(),
+    catalog: () =>
+      Promise.resolve(
+        new Map([
+          [
+            "skill://review/SKILL.md",
+            {
+              noun: "review",
+              path: "review/SKILL.md",
+              bytes: new TextEncoder().encode("# Review\n"),
+            },
+          ],
+        ]),
+      ),
+    manifests: () => Promise.resolve(new Map()),
   };
   await rpcCalls(
     async (rpc) => {

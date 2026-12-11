@@ -15,6 +15,7 @@ import type { ContextResourceProvider } from "../ports/context-resources.ts";
 export const CONTEXT_DOCS_ROOT = "docs/context";
 
 const ORIENT_PREFIX = "forge-context://orient/";
+const ORIENT_TARGET_PATTERN = /^[A-Za-z0-9._-]{1,128}$/;
 const MAX_CONTEXT_DOC_BYTES = 1_048_576;
 
 export function createContextDocReader(projectRoot: string): ContextDocReader {
@@ -27,7 +28,7 @@ export function createContextDocReader(projectRoot: string): ContextDocReader {
       try {
         return lstatSync(join(projectRoot, path)).isSymbolicLink();
       } catch {
-        return false;
+        return true;
       }
     },
   };
@@ -37,37 +38,52 @@ export function createContextResources(
   reader: ContextDocReader,
   root: string = CONTEXT_DOCS_ROOT,
 ): ContextResourceProvider {
-  const scan = () => scanContextDocs(reader, root);
+  const scan = () =>
+    scanContextDocs(reader, root, { maxFileBytes: MAX_CONTEXT_DOC_BYTES });
+  const liveDocText = (path: string): string | undefined => {
+    try {
+      if (reader.isSymlink(path)) return undefined;
+    } catch {
+      return undefined;
+    }
+    const text = reader.read(path);
+    if (text === undefined) return undefined;
+    if (new TextEncoder().encode(text).byteLength > MAX_CONTEXT_DOC_BYTES) {
+      return undefined;
+    }
+    return text;
+  };
   return {
-    async list() {
-      return scan().docs.map((doc) => ({
-        uri: formatContextUri(doc.kind, doc.id),
-        name: doc.title,
-        mimeType: "text/markdown",
-      }));
+    list() {
+      return Promise.resolve(
+        scan()
+          .docs.filter(
+            (doc) => liveDocText(`${root}/${doc.path}`) !== undefined,
+          )
+          .map((doc) => ({
+            uri: formatContextUri(doc.kind, doc.id),
+            name: doc.title,
+            mimeType: "text/markdown",
+          })),
+      );
     },
-    async read(uri) {
+    read(uri) {
       if (uri.startsWith(ORIENT_PREFIX)) {
         const target = uri.slice(ORIENT_PREFIX.length);
-        if (
-          target === "" ||
-          target.includes("/") ||
-          target.includes("?") ||
-          target.includes("#")
-        ) {
-          return undefined;
+        if (!ORIENT_TARGET_PATTERN.test(target)) {
+          return Promise.resolve(undefined);
         }
-        return formatOrientPacket(buildOrientPacket(scan(), target));
+        return Promise.resolve(
+          formatOrientPacket(buildOrientPacket(scan(), target)),
+        );
       }
       const ref = parseContextUri(uri);
-      if (ref === undefined) return undefined;
+      if (ref === undefined) return Promise.resolve(undefined);
       const doc = scan().byId.get(ref.id);
-      if (doc === undefined || doc.kind !== ref.kind) return undefined;
-      const text = reader.read(`${root}/${doc.path}`);
-      if (text === undefined) return undefined;
-      if (new TextEncoder().encode(text).byteLength > MAX_CONTEXT_DOC_BYTES) {
-        return undefined;
-      }
+      if (doc === undefined || doc.kind !== ref.kind)
+        return Promise.resolve(undefined);
+      const text = liveDocText(`${root}/${doc.path}`);
+      if (text === undefined) return Promise.resolve(undefined);
       const parsed = parseContextFrontmatter(text);
       if (
         !parsed.ok ||
@@ -75,9 +91,9 @@ export function createContextResources(
         parsed.value.id !== ref.id ||
         parsed.value.kind !== ref.kind
       ) {
-        return undefined;
+        return Promise.resolve(undefined);
       }
-      return text;
+      return Promise.resolve(text);
     },
   };
 }

@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  createContextDocReader,
   createContextResources,
   createProjectContextResources,
 } from "../../src/assembly/context-resources.ts";
@@ -174,6 +175,78 @@ test("context resources exclude symlinked docs under the scan root", async () =>
     }),
     isSymlink(path) {
       return path === "docs/context/linked.md";
+    },
+  };
+  const provider = createContextResources(reader);
+  expect((await provider.list()).map((entry) => entry.uri)).toEqual([
+    "forge-context://doc/guide-a",
+  ]);
+  expect(await provider.read("forge-context://doc/linked-a")).toBeUndefined();
+});
+
+test("context orient read rejects targets outside the issue-id character set", async () => {
+  const provider = createContextResources(memoryReader(providerTree()));
+  for (const uri of [
+    "forge-context://orient/forge%2D1",
+    "forge-context://orient/forge 1",
+    "forge-context://orient/forge-1#part",
+    `forge-context://orient/${"a".repeat(129)}`,
+  ])
+    expect(await provider.read(uri), uri).toBeUndefined();
+  const longest = "a".repeat(128);
+  expect(await provider.read(`forge-context://orient/${longest}`)).toContain(
+    `# Orient packet for ${longest}`,
+  );
+});
+
+test("context resources exclude an oversized doc from list, read and orient", async () => {
+  const oversizedText = `${docText("oversized-a", "doc", "forge-1")}${"x".repeat(1_048_577)}\n`;
+  const provider = createContextResources(
+    memoryReader({
+      "docs/context/guide.md": guideText,
+      "docs/context/oversized.md": oversizedText,
+    }),
+  );
+  expect((await provider.list()).map((entry) => entry.uri)).toEqual([
+    "forge-context://doc/guide-a",
+  ]);
+  expect(
+    await provider.read("forge-context://doc/oversized-a"),
+  ).toBeUndefined();
+  expect(await provider.read("forge-context://orient/forge-1")).not.toContain(
+    "oversized-a",
+  );
+});
+
+test("context resources recheck symlink status on the read path before reading", async () => {
+  let inspections = 0;
+  const reader: ContextDocReader = {
+    ...memoryReader({ "docs/context/guide.md": guideText }),
+    isSymlink(path) {
+      if (path !== "docs/context/guide.md") return false;
+      inspections += 1;
+      return inspections > 1;
+    },
+  };
+  const provider = createContextResources(reader);
+  expect(await provider.read("forge-context://doc/guide-a")).toBeUndefined();
+  expect(inspections).toBeGreaterThan(1);
+});
+
+test("context doc reader fails closed when lstat errors", () => {
+  const reader = createContextDocReader("/nonexistent-forge-context-root");
+  expect(reader.isSymlink("docs/context/missing.md")).toBe(true);
+});
+
+test("context resources exclude docs whose symlink inspection throws", async () => {
+  const reader: ContextDocReader = {
+    ...memoryReader({
+      "docs/context/guide.md": guideText,
+      "docs/context/linked.md": docText("linked-a", "doc", "forge-1"),
+    }),
+    isSymlink(path) {
+      if (path === "docs/context/linked.md") throw new Error("lstat failed");
+      return false;
     },
   };
   const provider = createContextResources(reader);

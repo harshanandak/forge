@@ -110,19 +110,27 @@ function registerResources(
       };
     },
   );
-  server.setRequestHandler("resources/templates/list", async () => ({
-    ...PRIVATE_RESOURCE,
-    resourceTemplates:
-      contextDocs === undefined
-        ? []
-        : [
-            {
-              uriTemplate: CONTEXT_ORIENT_TEMPLATE,
-              name: "orient",
-              mimeType: "text/markdown",
-            },
-          ],
-  }));
+  server.setRequestHandler(
+    "resources/templates/list",
+    { params: specTypeSchemas.PaginatedRequestParams },
+    ({ cursor }) => {
+      if (cursor !== undefined && cursor !== "")
+        throw new ProtocolError(-32602, "Unknown cursor.");
+      return {
+        ...PRIVATE_RESOURCE,
+        resourceTemplates:
+          contextDocs === undefined
+            ? []
+            : [
+                {
+                  uriTemplate: CONTEXT_ORIENT_TEMPLATE,
+                  name: "orient",
+                  mimeType: "text/markdown",
+                },
+              ],
+      };
+    },
+  );
   server.setRequestHandler(
     "resources/read",
     { params: specTypeSchemas.ReadResourceRequestParams },
