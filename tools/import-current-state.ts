@@ -357,91 +357,86 @@ export function currentState(
   manifest: SourceManifest,
   limits: Limits,
 ) {
-  try {
-    return scratch.transaction(() => {
-      const nonempty = [
-        "state_records",
-        "state_events",
-        "state_leases",
-        "state_requests",
-        "state_domains",
-        ...Object.keys(checkpointTables),
-      ].some((table) => scratch.get(`SELECT 1 FROM ${table} LIMIT 1`));
-      if (nonempty) invalid();
-      const found = verifySource(source, manifest, scratch);
-      const cloud = durableStore({
-        sql: {
-          exec: (sql, ...bindings) => {
-            const rows = scratch.all(
-              sql,
-              bindings.map((value) =>
-                value instanceof ArrayBuffer ? new Uint8Array(value) : value,
-              ),
-            );
-            return { toArray: () => rows.map((row) => ({ ...row })) };
-          },
+  return scratch.transaction(() => {
+    const nonempty = [
+      "state_records",
+      "state_events",
+      "state_leases",
+      "state_requests",
+      "state_domains",
+      ...Object.keys(checkpointTables),
+    ].some((table) => scratch.get(`SELECT 1 FROM ${table} LIMIT 1`));
+    if (nonempty) invalid();
+    const found = verifySource(source, manifest, scratch);
+    const cloud = durableStore({
+      sql: {
+        exec: (sql, ...bindings) => {
+          const rows = scratch.all(
+            sql,
+            bindings.map((value) =>
+              value instanceof ArrayBuffer ? new Uint8Array(value) : value,
+            ),
+          );
+          return { toArray: () => rows.map((row) => ({ ...row })) };
         },
-        transactionSync: (body) => scratch.transaction(body),
-        get: () => invalid(),
-        put: () => invalid(),
-        delete: () => invalid(),
-      });
-      const owner = new StateOwner(cloud, {
-        now: () => Date.parse(manifest.at),
-      });
-      owner.initialize([domain]);
-      let records = 0,
-        floors = 0;
-      for (const record of workRecords(source)) {
-        owner.put(namespace, record.key, record.value, actor, {
-          expectRevision: 0,
-        });
-        records++;
-      }
-      if (records !== found.imported) invalid();
-      for (const [, { prefix, number }] of found.floors) {
-        if (
-          owner.seedNumberFloor(
-            namespace,
-            prefix,
-            { highest: number, earlier: 0, floorRevision: 0 },
-            actor,
-            records + floors,
-          )
-        )
-          floors++;
-      }
-      const events = records + floors;
-      verifyEventDerivedState(scratch, events);
-      for (const record of workRecords(source))
-        if (
-          canonicalJson(owner.get(namespace, record.key)?.value) !==
-          canonicalJson(record.value)
-        )
-          invalid();
-      const usage = dumpUsage(scratch, limits);
-      if (
-        usage.bytes > limits.maxBytes ||
-        Object.values(usage.rows).some((n) => n > limits.maxRows)
-      )
-        throw new ForgeFailure({
-          code: "RESTORE_TOO_LARGE",
-          message: "Current-state projection exceeds configured caps",
-          retry: "never",
-        });
-      return {
-        records,
-        floors,
-        events,
-        repaired: found.repaired,
-        usage,
-        leftBehind: leftBehind(source, manifest),
-      };
+      },
+      transactionSync: (body) => scratch.transaction(body),
+      get: () => invalid(),
+      put: () => invalid(),
+      delete: () => invalid(),
     });
-  } catch (error) {
-    if (error instanceof ForgeFailure) throw error;
-    invalid();
-  }
+    const owner = new StateOwner(cloud, {
+      now: () => Date.parse(manifest.at),
+    });
+    owner.initialize([domain]);
+    let records = 0,
+      floors = 0;
+    for (const record of workRecords(source)) {
+      owner.put(namespace, record.key, record.value, actor, {
+        expectRevision: 0,
+      });
+      records++;
+    }
+    if (records !== found.imported) invalid();
+    for (const [, { prefix, number }] of found.floors) {
+      if (
+        owner.seedNumberFloor(
+          namespace,
+          prefix,
+          { highest: number, earlier: 0, floorRevision: 0 },
+          actor,
+          records + floors,
+        )
+      )
+        floors++;
+    }
+    const events = records + floors;
+    verifyEventDerivedState(scratch, events);
+    for (const record of workRecords(source))
+      if (
+        canonicalJson(owner.get(namespace, record.key)?.value) !==
+        canonicalJson(record.value)
+      )
+        invalid();
+    const usage = dumpUsage(scratch, limits);
+    if (
+      usage.bytes > limits.maxBytes ||
+      Object.values(usage.rows).some((n) => n > limits.maxRows)
+    )
+      throw new ForgeFailure({
+        code: "RESTORE_TOO_LARGE",
+        message: "Current-state projection exceeds configured caps",
+        retry: "never",
+      });
+    return {
+      records,
+      floors,
+      events,
+      repaired: found.repaired,
+      usage,
+      leftBehind: leftBehind(source, manifest),
+    };
+  });
 }
 
 /** Produce real v2 pages without retaining the image. Rehearsal and bundle files belong to the operator. */

@@ -30,7 +30,7 @@ import {
   receiptScope,
   type ReceiptPrincipal,
 } from "../cloud/src/issue-request-id.ts";
-import { PAGE_BYTES } from "../cloud/src/v3-store.ts";
+import { PAGE_BYTES, TRANSCRIPT_PAGES } from "../cloud/src/v3-store.ts";
 import {
   closeEffect,
   commentEffect,
@@ -54,6 +54,10 @@ import {
   workRecords,
   type SourceManifest,
 } from "./import-current-state.ts";
+
+const MIN_FRAME_BYTES = 128;
+const MAX_TRANSCRIPT_FRAMES =
+  TRANSCRIPT_PAGES * Math.floor(PAGE_BYTES / MIN_FRAME_BYTES);
 
 const principal: ReceiptPrincipal = ["owner", "laptop", "v3-import"];
 const legacyCloseReason =
@@ -151,6 +155,19 @@ const timeOf = (stamp: string): number => {
   return time;
 };
 
+const workNumber = (digits: string): number => {
+  const number = Number(digits);
+  if (!Number.isSafeInteger(number) || number < 1)
+    invalid("Work number is out of range");
+  return number;
+};
+
+const floorNumber = (number: number): number => {
+  if (!Number.isSafeInteger(number) || number < 0)
+    invalid("Number floor is out of range");
+  return number;
+};
+
 const FORBIDDEN_CREATE = new Set([
   "receipt",
   "withoutReceipt",
@@ -212,6 +229,11 @@ function archived(raw: string, result: unknown, time: number) {
 }
 
 export function buildFrames(projection: V3LocalProjection) {
+  floorNumber(projection.issueFloor);
+  if (projection.issueFloor > MAX_TRANSCRIPT_FRAMES)
+    invalid(
+      `Issue number floor exceeds the transcript capacity (${MAX_TRANSCRIPT_FRAMES} frames)`,
+    );
   const frames: Record<string, unknown>[] = [];
   const push = (frame: Record<string, unknown>) => {
     frames.push({
@@ -503,7 +525,7 @@ export async function loadProjection(options: {
         )
           closedReceipts++;
         issues.push({
-          number: Number(match[1]),
+          number: workNumber(match[1]!),
           value,
           updatedAt: record.updatedAt,
           updatedBy: actorOf(record),
@@ -520,8 +542,8 @@ export async function loadProjection(options: {
         );
         if (payload) commentPayload++;
         comments.push({
-          number: Number(match[1]),
-          ordinal: Number(match[2]),
+          number: workNumber(match[1]!),
+          ordinal: workNumber(match[2]!),
           body: value.body,
           updatedAt: record.updatedAt,
           updatedBy: actorOf(record),
@@ -547,8 +569,8 @@ export async function loadProjection(options: {
         )
           linkPayload++;
         links.push({
-          number: Number(match[1]),
-          ordinal: Number(match[2]),
+          number: workNumber(match[1]!),
+          ordinal: workNumber(match[2]!),
           id: value.id,
           relation: value.relation,
           url: value.url,
@@ -572,12 +594,14 @@ export async function loadProjection(options: {
     const linkFloors = new Map<number, number>();
     for (const [key, entry] of floors) {
       if (key === "allocation:issue:work-") {
-        issueFloor = entry.number;
+        issueFloor = floorNumber(entry.number);
       } else {
         const comment = /^allocation:comment:work-([1-9][0-9]*):$/.exec(key);
         const link = /^allocation:link:work-([1-9][0-9]*):$/.exec(key);
-        if (comment) commentFloors.set(Number(comment[1]), entry.number);
-        else if (link) linkFloors.set(Number(link[1]), entry.number);
+        if (comment)
+          commentFloors.set(workNumber(comment[1]!), floorNumber(entry.number));
+        else if (link)
+          linkFloors.set(workNumber(link[1]!), floorNumber(entry.number));
         else invalid();
       }
     }
@@ -585,6 +609,10 @@ export async function loadProjection(options: {
       if (issue.number > issueFloor && issueFloor > 0) invalid();
     if (issues.length > 0 && issueFloor === 0)
       issueFloor = Math.max(...issues.map((issue) => issue.number));
+    if (issueFloor > MAX_TRANSCRIPT_FRAMES)
+      invalid(
+        `Issue number floor exceeds the transcript capacity (${MAX_TRANSCRIPT_FRAMES} frames)`,
+      );
     const extras = [
       ...[...extraCounts.entries()]
         .sort(([a], [b]) => a.localeCompare(b))
@@ -694,7 +722,17 @@ export async function loadProjection(options: {
   }
 }
 
-async function convertV3Inner(options: V3LocalOptions) {
+interface BundleOwnership {
+  created: boolean;
+  existedAtStart: boolean;
+  startBytes?: string;
+  producedBytes?: string;
+}
+
+async function convertV3Inner(
+  options: V3LocalOptions,
+  ownership: BundleOwnership,
+) {
   const projection = await loadProjection(options);
   const { leftBehind } = projection;
   const { frames, closes } = buildFrames(projection);
@@ -723,6 +761,7 @@ async function convertV3Inner(options: V3LocalOptions) {
   };
   const bundleSha256 = v3ImportBundleSha256(bundleWithoutSha);
   const bundle: V3ImportBundle = { ...bundleWithoutSha, bundleSha256 };
+  ownership.producedBytes = JSON.stringify(bundle);
   if (options.out !== undefined) {
     const { out } = options;
     fs.mkdirSync(out, { mode: 0o700, recursive: true });
@@ -761,13 +800,25 @@ async function convertV3Inner(options: V3LocalOptions) {
     if (fs.existsSync(file)) {
       if (fs.readFileSync(file, "utf8") !== bytes) invalid();
     } else {
+      let createdHere = false;
       try {
         fs.writeFileSync(file, bytes, { flag: "wx", mode: 0o600 });
+        createdHere = true;
+        ownership.created = true;
         if (JSON.stringify(JSON.parse(fs.readFileSync(file, "utf8"))) !== bytes)
           invalid();
       } catch (error) {
-        fs.rmSync(file, { force: true, maxRetries: 10, retryDelay: 100 });
-        throw error;
+        if (createdHere) {
+          fs.rmSync(file, { force: true, maxRetries: 10, retryDelay: 100 });
+          throw error;
+        }
+        const code = (error as { code?: unknown }).code;
+        if (
+          code !== "EEXIST" ||
+          !fs.existsSync(file) ||
+          fs.readFileSync(file, "utf8") !== bytes
+        )
+          throw error;
       }
     }
   } else if (
@@ -794,15 +845,26 @@ async function convertV3Inner(options: V3LocalOptions) {
 }
 
 export async function convertV3(options: V3LocalOptions) {
+  const ownership: BundleOwnership = { created: false, existedAtStart: false };
+  const file =
+    options.out === undefined ? undefined : join(options.out, "bundle.json");
+  if (file !== undefined && fs.existsSync(file)) {
+    ownership.existedAtStart = true;
+    ownership.startBytes = fs.readFileSync(file, "utf8");
+  }
   try {
-    return await convertV3Inner(options);
+    return await convertV3Inner(options, ownership);
   } catch (error) {
-    if (options.out !== undefined)
-      fs.rmSync(join(options.out, "bundle.json"), {
-        force: true,
-        maxRetries: 10,
-        retryDelay: 100,
-      });
+    if (file !== undefined && fs.existsSync(file)) {
+      const current = fs.readFileSync(file, "utf8");
+      const identicalToProduced =
+        ownership.producedBytes !== undefined &&
+        current === ownership.producedBytes;
+      const staleUnchanged =
+        ownership.existedAtStart && current === ownership.startBytes;
+      if (ownership.created || (staleUnchanged && !identicalToProduced))
+        fs.rmSync(file, { force: true, maxRetries: 10, retryDelay: 100 });
+    }
     throw error;
   }
 }

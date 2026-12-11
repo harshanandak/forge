@@ -24,7 +24,11 @@ import {
   recoverV3,
   unavailable,
 } from "../../cloud/src/v3-store.ts";
-import { convertV3 } from "../../tools/import-v3.ts";
+import {
+  buildFrames,
+  convertV3,
+  type V3LocalProjection,
+} from "../../tools/import-v3.ts";
 import { compareV3Import } from "../../tools/import-v3-compare.ts";
 import * as f from "./import-current-state.fixture.ts";
 import { guardFixture, newKey } from "./v3-project.fixture.ts";
@@ -58,6 +62,7 @@ const refusalCode = (run: () => unknown): string => {
 interface SeedEdit {
   lease?: boolean;
   tamperLease?: boolean;
+  hugeIssue?: boolean;
   unknownTable?: boolean;
   count?: number;
   titlePrefix?: string;
@@ -151,6 +156,22 @@ function seed(edit: SeedEdit = {}) {
       state.acquire(f.ns, "issue:work-1", f.holder, 60_000, "live-claim");
     if (edit.tamperLease)
       db.run("UPDATE state_leases SET generation=generation+1");
+    if (edit.hugeIssue)
+      state.put(
+        f.ns,
+        "issue:work-100000000000000000000",
+        {
+          id: "work-100000000000000000000",
+          prefix: "forge",
+          title: "Huge",
+          status: "open",
+          labels: [],
+          dependsOn: [],
+          createdAt: iso(1),
+        },
+        f.actor,
+        { expectRevision: 0 },
+      );
     if (edit.unknownTable) db.exec("CREATE TABLE bogus_probe (id INTEGER)");
   });
   db.exec("PRAGMA journal_mode=DELETE");
@@ -534,5 +555,73 @@ test("an inconsistent stored lease refuses with the table and key named", async 
   expect(failure.error.code).toBe("INPUT_INVALID");
   expect(failure.error.message).toMatch(/Inconsistent imported state_leases/);
   expect(failure.error.message).toMatch(/work-1/);
+  expect(existsSync(join(out, "left-behind.json"))).toBe(false);
   expect(existsSync(join(out, "bundle.json"))).toBe(false);
+});
+
+test("an existing identical bundle survives a second run that fails", async () => {
+  const s = seed({ count: 3 });
+  using _s = { [Symbol.dispose]: () => s.cleanup() };
+  const first = await bundleFor(s, "identical-first");
+  const before = readFileSync(join(first.acceptedOut, "bundle.json"), "utf8");
+  const failure = await refusalOf(
+    convertV3({
+      backup: s.backup,
+      manifest: s.manifest,
+      out: first.acceptedOut,
+      acknowledgeLeftBehind: "0".repeat(64),
+    }),
+  );
+  expect(failure.error.code).toBe("INPUT_INVALID");
+  expect(existsSync(join(first.acceptedOut, "bundle.json"))).toBe(true);
+  expect(readFileSync(join(first.acceptedOut, "bundle.json"), "utf8")).toBe(
+    before,
+  );
+});
+
+test("an issue number beyond the safe integer range refuses instead of looping", async () => {
+  const s = seed({ hugeIssue: true, count: 3 });
+  using _s = { [Symbol.dispose]: () => s.cleanup() };
+  const failure = await refusalOf(
+    convertV3({ backup: s.backup, manifest: s.manifest, out: outDir("huge") }),
+  );
+  expect(failure.error.code).toBe("INPUT_INVALID");
+  expect(failure.error.message).toMatch(/100000000000000000000/);
+});
+
+test("buildFrames refuses an issue floor beyond transcript capacity", () => {
+  const source = {
+    sha256: "0".repeat(64),
+    eventHighWaterMark: 0,
+    records: 0,
+    at: "2026-01-01T00:00:00.000Z",
+  };
+  const projection: V3LocalProjection = {
+    manifest: source,
+    prefix: "forge",
+    issues: [],
+    comments: [],
+    links: [],
+    issueFloor: 10_000_000,
+    commentFloors: new Map(),
+    linkFloors: new Map(),
+    leftBehind: {
+      report: {
+        format: "forge-current-left-behind/1",
+        source,
+        records: [],
+        liveLeases: 0,
+      },
+      bytes: "{}",
+      sha256: "0".repeat(64),
+    },
+  };
+  let message = "";
+  try {
+    buildFrames(projection);
+  } catch (error) {
+    if (!(error instanceof ForgeFailure)) throw error;
+    message = error.error.message;
+  }
+  expect(message).toMatch(/transcript capacity/);
 });
