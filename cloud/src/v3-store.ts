@@ -49,7 +49,10 @@ import {
   sealedAuthorityValid,
 } from "./v3-authority.ts";
 import type { roster as checkpointRoster } from "./v3-checkpoint.ts";
+import { decodeEvidence } from "./v3-evidence.ts";
 import {
+  commentEffect,
+  linkEffect,
   noteTouch,
   recordNumber,
   resultMatches,
@@ -446,8 +449,18 @@ interface Pointer {
   readonly length: number;
   readonly digest: string;
 }
+export interface DigestPointer {
+  readonly digest: string;
+  readonly length: number;
+  readonly transcriptPage?: number;
+  readonly sequence?: number;
+  readonly retryUntil?: number;
+}
 type Slot = (
-  { readonly value: unknown } | Pointer | { readonly deleted: true }
+  | { readonly value: unknown }
+  | Pointer
+  | DigestPointer
+  | { readonly deleted: true }
 ) & { readonly revision?: number; readonly updatedAt?: string };
 export type Usage = { transcript: number; snapshot: number; directory: number };
 type BucketUsage = { snapshot: number; directory: number };
@@ -784,16 +797,37 @@ function directoryEntry(entry: unknown, byId: ReadonlyMap<string, Page>) {
 
 export type Discovery = { current: boolean };
 
+export interface PageBufferLookup {
+  get(id: string): Buffer | undefined;
+}
+export const SNAPSHOT_BUFFER_CACHE_PAGES = 4;
+
+export function createBoundedBufferLookup(
+  load: (id: string) => Buffer | undefined,
+  maxPages = SNAPSHOT_BUFFER_CACHE_PAGES,
+): PageBufferLookup {
+  return { get: createLruCache(maxPages, load) };
+}
+
+export function releaseV3ImageMemory(image: V3Image): void {
+  image.values.clear();
+  image.valueCacheBytes = 0;
+  for (const collection of COLLECTIONS) image.entries[collection].clear();
+}
+
+export type VerifiedDirectories =
+  ReadonlyMap<string, string> | ReadonlySet<string>;
+
 interface Verification {
   admit: AdmitLeaseRequest;
   transcriptPages?: number | undefined;
   bucketFillBytes?: number | undefined;
-  pages?: ReadonlyMap<string, Buffer>;
+  pages?: PageBufferLookup;
   backing?: PortableBackingPages | undefined;
   sealed: (
     image: V3Image,
     discovery: Discovery,
-    verifiedPages?: ReadonlyMap<string, string>,
+    verifiedPages?: VerifiedDirectories,
   ) => void;
 }
 
@@ -801,9 +835,13 @@ type WorkCounts = Record<string, number>;
 type TranscriptMode = "archived" | "portable";
 type LeaseReadPhase = "activation" | "admission";
 const observedWork = new WeakMap<object, WorkCounts>();
-const imageBuffers = new WeakMap<V3Image, ReadonlyMap<string, Buffer>>();
+const imageBuffers = new WeakMap<V3Image, PageBufferLookup>();
 const transcriptModes = new WeakMap<V3Image, TranscriptMode>();
 const leaseReadPhases = new WeakMap<V3Image, LeaseReadPhase>();
+const digestLoaders = new WeakMap<
+  V3Image,
+  (collection: Collection, key: string, slot: DigestPointer) => unknown
+>();
 
 export function observeV3Work(db: SqlDatabase) {
   const counts = Object.create(null) as WorkCounts;
@@ -1265,18 +1303,22 @@ export function recoverV3(
     } else if (headers.get(page.id) !== page.bytes) throw unavailable();
   }
   for (const id of headers.keys()) if (!byId.has(id)) throw unavailable();
+  const snapshotIds = new Map(
+    root.pages
+      .filter((page) => page.kind === "snapshot")
+      .map((page) => [page.id, page]),
+  );
   const pageBuffers =
     backing === undefined && verification.pages === undefined
       ? undefined
-      : new Map<string, Buffer>();
-  if (pageBuffers !== undefined) {
-    if (backing !== undefined)
-      for (const page of root.pages)
-        if (page.kind === "snapshot" && backed(page))
-          pageBuffers.set(page.id, Buffer.from(backing.pages.get(page.id)!));
-    for (const [id, body] of verification.pages ?? [])
-      pageBuffers.set(id, body);
-  }
+      : createBoundedBufferLookup((id) => {
+          const direct = verification.pages?.get(id);
+          if (direct !== undefined) return direct;
+          const page = snapshotIds.get(id);
+          if (!page || backing === undefined || !backed(page)) return undefined;
+          const body = backing.pages.get(id);
+          return typeof body === "string" ? Buffer.from(body) : undefined;
+        });
   const image = recoveryImage(
     db,
     root,
@@ -1286,36 +1328,34 @@ export function recoverV3(
     verification.bucketFillBytes,
   );
   image.fold!.context = "rooted";
-  let directoryRows: ReturnType<SqlDatabase["all"]>;
-  try {
-    directoryRows = db.all(
-      `SELECT id, body FROM ${PAGES} WHERE id>='directory:' AND id<'directory;' LIMIT ${DIRECTORY_PAGES + 1}`,
-    );
-  } catch (error) {
-    if (
-      backing === undefined ||
-      !(error instanceof Error) ||
-      !/no such table/i.test(error.message)
-    )
-      throw error;
-    directoryRows = [];
-  }
-  const bodies = new Map<string, unknown>(
-    directoryRows.map(({ id, body }) => [String(id), body]),
-  );
-  if (backing !== undefined)
-    for (const page of root.pages)
-      if (page.kind === "directory" && backed(page))
-        bodies.set(page.id, backing.pages.get(page.id));
+  const readDirectoryBody = (id: string) => {
+    try {
+      return db.get(
+        `SELECT CASE WHEN length(CAST(body AS BLOB))<=${PAGE_BYTES} THEN body END AS body FROM ${PAGES} WHERE id=?`,
+        [id],
+      )?.body;
+    } catch (error) {
+      if (
+        backing === undefined ||
+        !(error instanceof Error) ||
+        !/no such table/i.test(error.message)
+      )
+        throw error;
+      return undefined;
+    }
+  };
   const buckets = bucketCountOf(root);
-  const verifiedPages = new Map<string, string>();
+  const verifiedPages = new Set<string>();
   for (const page of root.pages) {
     if (page.kind !== "directory") continue;
     let prior = ["", ""] as [string, string];
-    const body = bodies.get(page.id);
+    const body =
+      backing !== undefined && backed(page)
+        ? backing.pages.get(page.id)
+        : readDirectoryBody(page.id);
     if (typeof body !== "string" || digestBytes(body) !== page.hash)
       throw unavailable();
-    verifiedPages.set(page.id, body);
+    verifiedPages.add(page.id);
     const list = parse(body);
     if (!Array.isArray(list)) throw unavailable();
     const entries = list.map((entry) => directoryEntry(entry, byId));
@@ -1352,7 +1392,7 @@ export function recoverV3(
   }
   if (root.activationDigest !== undefined) {
     if (through !== undefined) throw unavailable();
-    verification.sealed(image, { current: true });
+    verification.sealed(image, { current: true }, verifiedPages);
     const { incarnation, restoreEpoch } = applyActivation(db, seal, image);
     if (incarnation !== root.incarnation || restoreEpoch !== root.restoreEpoch)
       throw unavailable();
@@ -1398,53 +1438,349 @@ export function recoverV3(
 interface PortableVerification {
   admit: AdmitLeaseRequest;
   manifest: VerifiedManifest;
-  portableTranscript: string | readonly string[];
+  portableTranscript: string | Iterable<string>;
+  loadPage?: (id: string) => string | undefined;
+  inspectTranscript?: (body: string, frames: readonly unknown[]) => void;
 }
 
 export function recoverPortableTranscript(
   db: SqlDatabase,
-  portableTranscript: string | readonly string[],
+  portableTranscript: string | Iterable<string>,
   admit: AdmitLeaseRequest,
+  loadPage?: (id: string) => string | undefined,
+  inspectTranscript?: (body: string, frames: readonly unknown[]) => void,
 ): V3Image {
   const bodies =
     typeof portableTranscript === "string"
       ? [portableTranscript]
       : portableTranscript;
-  return foldTranscriptPages(db, bodies, "portable", admit);
-}
-
-function recoverPortableV3(
-  db: SqlDatabase,
-  { admit, manifest, portableTranscript }: PortableVerification,
-): V3Image {
-  const bodies =
-    typeof portableTranscript === "string"
-      ? [portableTranscript]
-      : portableTranscript;
-  if (
-    !isVerifiedManifest(manifest) ||
-    bodies.length !== manifest.transcripts.length ||
-    bodies.some((body, index) => {
-      const member = manifest.transcripts[index]!;
-      return (
-        Buffer.byteLength(body) !== member.bytes ||
-        digestBytes(body) !== member.hash
-      );
-    })
-  )
-    throw unavailable();
   return foldTranscriptPages(
     db,
     bodies,
     "portable",
     admit,
     undefined,
+    inspectTranscript,
     undefined,
+    loadPage,
+  );
+}
+
+function recoverPortableV3(
+  db: SqlDatabase,
+  {
+    admit,
+    manifest,
+    portableTranscript,
+    loadPage,
+    inspectTranscript,
+  }: PortableVerification,
+): V3Image {
+  if (!isVerifiedManifest(manifest)) throw unavailable();
+  let count = 0;
+  const checked = function* () {
+    const iterable =
+      typeof portableTranscript === "string"
+        ? [portableTranscript]
+        : portableTranscript;
+    for (const body of iterable) {
+      const member = manifest.transcripts[count];
+      if (
+        !member ||
+        Buffer.byteLength(body) !== member.bytes ||
+        digestBytes(body) !== member.hash
+      )
+        throw unavailable();
+      count++;
+      yield body;
+    }
+    if (count !== manifest.transcripts.length) throw unavailable();
+  };
+  return foldTranscriptPages(
+    db,
+    checked(),
+    "portable",
+    admit,
+    undefined,
+    inspectTranscript,
     manifest.members.filter(({ id }) => id.startsWith("directory:")).length,
+    loadPage,
   );
 }
 
 type FoldMode = "live" | "archived" | "portable";
+
+function createLruCache<K, V>(
+  maxEntries: number,
+  load: (key: K) => V | undefined,
+) {
+  const cache = new Map<K, V>();
+  return (key: K): V | undefined => {
+    const hit = cache.get(key);
+    if (hit !== undefined) {
+      cache.delete(key);
+      cache.set(key, hit);
+      return hit;
+    }
+    const loaded = load(key);
+    if (loaded === undefined) return undefined;
+    if (cache.size >= maxEntries) {
+      const oldest = cache.keys().next().value;
+      if (oldest !== undefined) cache.delete(oldest);
+    }
+    cache.set(key, loaded);
+    return loaded;
+  };
+}
+
+function extractFrameValue(
+  frame: Record<string, unknown>,
+  collection: Collection,
+  key: string,
+): unknown {
+  if (collection === "record" && Array.isArray(frame.changes)) {
+    const found = frame.changes.find(
+      (change): change is { key: string; value: { value?: unknown } } =>
+        isObject(change) &&
+        change.key === key &&
+        isObject(change.value) &&
+        "value" in change.value,
+    );
+    return found?.value.value;
+  }
+  if (
+    collection === "lease" &&
+    isObject(frame.lease) &&
+    frame.lease.subject === key
+  )
+    return frame.lease;
+  if (collection === "witness" && isObject(frame.witness))
+    return { lease: frame.lease, witness: frame.witness };
+  if (collection === "evidence" && frame.evidence !== undefined)
+    return decodeEvidence(canonicalJson(frame.evidence));
+  if (
+    collection === "outcome" &&
+    isObject(frame.outcome) &&
+    frame.outcome.id === key &&
+    isNat(frame.time)
+  ) {
+    const rawOutcome = frame.outcome;
+    if ("result" in rawOutcome)
+      return {
+        ...(frame.lease ? { lease: frame.lease } : {}),
+        outcome: rawOutcome,
+        time: frame.time,
+      };
+    const { resultDigest: _digest, ...receipt } = rawOutcome;
+    let result: unknown;
+    if (
+      (frame.operation === "issue.comment" ||
+        frame.operation === "issue.link") &&
+      Array.isArray(frame.events) &&
+      isObject(frame.events[0])
+    ) {
+      const ev = frame.events[0];
+      const checkedActor = validators.validateActor(ev.actor);
+      const match =
+        typeof ev.key === "string"
+          ? /^(?:comment|link):(work-\d+):(\d+)$/.exec(ev.key)
+          : null;
+      if (checkedActor.ok && match && typeof ev.prefix === "string") {
+        const floor = Number(match[2]) - 1;
+        if (frame.operation === "issue.comment" && typeof ev.body === "string")
+          result = commentEffect({
+            id: match[1]!,
+            body: ev.body,
+            actor: checkedActor.value,
+            floor,
+            time: frame.time,
+            prefix: ev.prefix,
+          }).result;
+        else if (
+          frame.operation === "issue.link" &&
+          typeof ev.relation === "string" &&
+          typeof ev.url === "string"
+        )
+          result = linkEffect({
+            id: match[1]!,
+            relation: ev.relation,
+            url: ev.url,
+            actor: checkedActor.value,
+            floor,
+            time: frame.time,
+            prefix: ev.prefix,
+          }).result;
+      }
+    } else if (
+      frame.operation === "issue.create" &&
+      Array.isArray(frame.events) &&
+      isObject(frame.events[0]) &&
+      isObject(frame.events[0].value)
+    ) {
+      const val = frame.events[0].value;
+      const number = Number(String(frame.events[0].key).slice(1));
+      const { id: _id, prefix, ...rest } = val as Record<string, unknown>;
+      if (typeof prefix === "string" && isNat(number))
+        result = {
+          ...rest,
+          id: `${prefix}-${number}`,
+          revision: 1,
+          updatedAt: new Date(frame.time).toJSON(),
+        };
+    }
+    if (result !== undefined)
+      return {
+        ...(frame.lease ? { lease: frame.lease } : {}),
+        outcome: { ...receipt, result },
+        time: frame.time,
+      };
+  }
+  if (
+    (collection === "comment" || collection === "link") &&
+    Array.isArray(frame.events) &&
+    isObject(frame.events[0])
+  ) {
+    const ev = frame.events[0];
+    if (/^[cl]\d+$/.test(key) && typeof ev.key === "string") {
+      const floor = Number(ev.key.split(":")[2]);
+      return Number.isSafeInteger(floor) ? { floor } : undefined;
+    }
+    const match = /^[cl](\d+)\.(\d+)$/.exec(key);
+    if (match && isNat(frame.time) && typeof ev.prefix === "string") {
+      const id = `work-${match[1]}`;
+      const checkedActor = validators.validateActor(ev.actor);
+      if (!checkedActor.ok) return undefined;
+      const floor = Number(match[2]) - 1;
+      if (collection === "comment" && typeof ev.body === "string")
+        return commentEffect({
+          id,
+          body: ev.body,
+          actor: checkedActor.value,
+          floor,
+          time: frame.time,
+          prefix: ev.prefix,
+        }).writes[0]?.value;
+      if (
+        collection === "link" &&
+        typeof ev.relation === "string" &&
+        typeof ev.url === "string"
+      )
+        return linkEffect({
+          id,
+          relation: ev.relation,
+          url: ev.url,
+          actor: checkedActor.value,
+          floor,
+          time: frame.time,
+          prefix: ev.prefix,
+        }).writes[0]?.value;
+    }
+  }
+  return undefined;
+}
+
+function createDigestLoader(
+  loadPage: (id: string) => string | undefined,
+  pageStarts: readonly number[],
+  bucketCount: number,
+) {
+  const dirCache = createLruCache(2, (ordinal: number) => {
+    const body = loadPage(`directory:${ordinal}`);
+    if (typeof body !== "string") return undefined;
+    const list = parse(body);
+    if (!Array.isArray(list)) return undefined;
+    const entries = new Map<string, Record<string, unknown>>();
+    for (const item of list) {
+      if (
+        isObject(item) &&
+        typeof item.collection === "string" &&
+        typeof item.key === "string"
+      )
+        entries.set(`${item.collection}:${item.key}`, item);
+    }
+    return entries;
+  });
+  const snapshotCache = createLruCache(2, (ordinal: number) => {
+    const body = loadPage(`snapshot:${ordinal}`);
+    return typeof body === "string" ? Buffer.from(body) : undefined;
+  });
+  const transcriptCache = createLruCache(2, (ordinal: number) => {
+    const body = loadPage(`transcript:${ordinal}`);
+    return typeof body === "string" ? transcriptPageFrames(body) : undefined;
+  });
+  return (collection: Collection, key: string, slot: DigestPointer) => {
+    const ordinal = bucketOf(collection, key, bucketCount);
+    const entry = dirCache(ordinal)?.get(`${collection}:${key}`);
+    if (
+      entry &&
+      entry.digest === slot.digest &&
+      entry.length === slot.length &&
+      isNat(entry.offset) &&
+      isNat(entry.length)
+    ) {
+      const snap = snapshotCache(ordinal);
+      const slice = snap?.subarray(entry.offset, entry.offset + entry.length);
+      if (
+        slice &&
+        slice.byteLength === slot.length &&
+        digestBytes(slice) === slot.digest
+      ) {
+        const text = readStored(() =>
+          new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
+            slice,
+          ),
+        );
+        const value = parse(text);
+        if (storedCanonical(value) === text) return value;
+      }
+    }
+    if (slot.transcriptPage !== undefined && slot.sequence !== undefined) {
+      const frames = transcriptCache(slot.transcriptPage);
+      const start = pageStarts[slot.transcriptPage];
+      if (frames && start !== undefined) {
+        const raw = frames[slot.sequence - start];
+        if (isObject(raw)) {
+          const value = extractFrameValue(raw, collection, key);
+          if (
+            value !== undefined &&
+            digestBytes(storedCanonical(value)) === slot.digest
+          )
+            return value;
+        }
+      }
+    }
+    return undefined;
+  };
+}
+
+function canonicalArraySlices(body: string): string[] {
+  if (body.length <= 2) return [];
+  const slices: string[] = [];
+  let start = 1;
+  let depth = 0;
+  let inString = false;
+  for (let i = 1; i < body.length; i++) {
+    const ch = body.charCodeAt(i);
+    if (inString) {
+      if (ch === 0x5c) i++;
+      else if (ch === 0x22) inString = false;
+      continue;
+    }
+    if (ch === 0x22) inString = true;
+    else if (ch === 0x7b || ch === 0x5b) depth++;
+    else if (ch === 0x7d || ch === 0x5d) {
+      depth--;
+      if (depth < 0) {
+        slices.push(body.slice(start, i));
+        break;
+      }
+    } else if (ch === 0x2c && depth === 0) {
+      slices.push(body.slice(start, i));
+      start = i + 1;
+    }
+  }
+  return slices;
+}
 
 function foldTranscriptIterable(
   db: SqlDatabase,
@@ -1453,6 +1789,15 @@ function foldTranscriptIterable(
   admit: AdmitLeaseRequest,
   context?: { root: V3Image["root"]; boundary?: number },
   bucketCount = 1,
+  paging?: {
+    loader: (
+      collection: Collection,
+      key: string,
+      slot: DigestPointer,
+    ) => unknown;
+    cursor: { page: number };
+  },
+  preEncoded?: { text: string | undefined },
 ): V3Image {
   const image = recoveryImage(
     db,
@@ -1463,6 +1808,7 @@ function foldTranscriptIterable(
     undefined,
     bucketCount,
   );
+  if (paging) digestLoaders.set(image, paging.loader);
   const pass = beginWorkPass(image, mode);
   if (pass) transcriptModes.set(image, mode);
   const fold = image.fold!;
@@ -1492,12 +1838,25 @@ function foldTranscriptIterable(
     const portable = rowMode === "portable";
     if (!isObject(frame) || (portable && frame.operation === marker.operation))
       throw unavailable();
-    const body =
-      portable && Object.keys(frame).join() === "sequence"
-        ? { ...marker, ...frame }
-        : frame;
-    const text = storedCanonical(body);
-    foldRow(image, index, text, verify, db, rowMode);
+    const placeholder = portable && Object.keys(frame).join() === "sequence";
+    const body = placeholder ? { ...marker, ...frame } : frame;
+    const text = placeholder
+      ? storedCanonical(body)
+      : (preEncoded?.text ?? storedCanonical(body));
+    foldRow(
+      image,
+      index,
+      text,
+      verify,
+      db,
+      rowMode,
+      paging?.cursor.page,
+      preEncoded !== undefined &&
+        isObject(body) &&
+        withinDepth(body, MAX_JSON_DEPTH)
+        ? body
+        : undefined,
+    );
   }
   if (fold.pending) throw unavailable();
   image.changed.clear();
@@ -1530,12 +1889,47 @@ export function foldTranscriptPages(
   context?: { root: V3Image["root"]; boundary?: number },
   inspect?: (body: string, frames: readonly unknown[]) => void,
   bucketCount?: number,
+  loadPage?: (id: string) => string | undefined,
 ): V3Image {
+  const effectiveLoader =
+    loadPage ??
+    (Array.isArray(pages)
+      ? (id: string) => {
+          if (!id.startsWith("transcript:")) return undefined;
+          const ord = Number(id.slice("transcript:".length));
+          return Number.isSafeInteger(ord)
+            ? (pages[ord] as string | undefined)
+            : undefined;
+        }
+      : undefined);
+  const pageStarts: number[] = [];
+  const cursor = { page: 0 };
+  const preEncoded = { text: undefined as string | undefined };
+  const paging = effectiveLoader
+    ? {
+        loader: createDigestLoader(
+          effectiveLoader,
+          pageStarts,
+          bucketCount ?? 1,
+        ),
+        cursor,
+      }
+    : undefined;
   const frames = function* () {
+    let ordinal = 0;
+    let seq = 0;
     for (const body of pages) {
       const page = transcriptPageFrames(body);
       inspect?.(body, page);
-      yield* page;
+      const slices = canonicalArraySlices(body);
+      pageStarts[ordinal] = seq + 1;
+      cursor.page = ordinal;
+      for (let i = 0; i < page.length; i++) {
+        seq++;
+        preEncoded.text = slices.length === page.length ? slices[i] : undefined;
+        yield page[i]!;
+      }
+      ordinal++;
     }
   };
   return foldTranscriptIterable(
@@ -1545,6 +1939,8 @@ export function foldTranscriptPages(
     admit,
     context,
     bucketCount,
+    paging,
+    preEncoded,
   );
 }
 
@@ -1560,13 +1956,16 @@ function foldRow(
   verify?: (frame: Frame) => Frame,
   db?: SqlDatabase,
   mode: FoldMode = "live",
+  transcriptPage?: number,
+  preParsed?: Record<string, unknown>,
 ) {
-  const frame = typeof body === "string" ? parse(body) : undefined;
+  const frame =
+    preParsed ?? (typeof body === "string" ? parse(body) : undefined);
   if (
     sequence !== image.head + 1 ||
     typeof body !== "string" ||
     !isObject(frame) ||
-    storedCanonical(frame) !== body ||
+    (preParsed === undefined && storedCanonical(frame) !== body) ||
     frame.format !== COMMIT_FORMAT ||
     frame.sequence !== sequence
   )
@@ -1629,15 +2028,39 @@ function foldRow(
     const { resultDigest: _digest, ...receipt } = done.outcome;
     done = { ...done, outcome: { ...receipt, result: records.result } };
   }
-  const canonical =
-    done === frame ? done : (parse(storedCanonical(done)) as Frame);
-  const writes = ordinaryWrites(
-    canonical,
+  if (done !== frame && done.outcome && "result" in done.outcome)
+    storedCanonical(done.outcome.result);
+  const rawWrites = ordinaryWrites(
+    done,
     records.changes,
     records.comments,
     records.links,
     records.evidence,
   );
+  const discardValues = digestLoaders.has(image);
+  const cachedEntries: [string, DigestPointer, unknown][] = [];
+  const writes: SlotWrite[] = discardValues
+    ? rawWrites.map(([collection, key, slot]) => {
+        const entry =
+          slot === undefined
+            ? undefined
+            : digestPointerFor(
+                collection,
+                key,
+                slot,
+                nat(sequence),
+                transcriptPage,
+              );
+        if (!entry) return [collection, key, slot];
+        if (entry.cache)
+          cachedEntries.push([
+            `${collection}:${key}`,
+            entry.pointer,
+            entry.value,
+          ]);
+        return [collection, key, entry.pointer];
+      })
+    : rawWrites;
   let archived = String(body);
   if (mode === "live") archived = canonicalJson(archive(archived));
   else if (mode === "portable" && frame.operation === "fixture.note")
@@ -1649,7 +2072,7 @@ function foldRow(
     (collection, key) => image.entries[collection].get(key),
     image.bucketUsage,
   );
-  apply(image, canonical, nat(sequence), writes);
+  apply(image, done, nat(sequence), writes, transcriptPage, cachedEntries);
   image.recordFloor = records.floor;
   image.tailBytes += Buffer.byteLength(String(body));
 }
@@ -1695,7 +2118,7 @@ export function activateV3(
   seal: Seal,
   imported: V3Image,
   projection: ReturnType<typeof checkpointRoster>,
-  published: ReadonlyMap<string, string>,
+  published: ReadonlyMap<string, string> | { readonly stageTable: string },
   publicDigest: string,
   validateBucketPages = false,
   portable?: {
@@ -1705,6 +2128,9 @@ export function activateV3(
   },
 ) {
   const base = genesis(crypto.randomUUID(), crypto.randomUUID());
+  const transcriptHashes = projection.pages
+    .filter(({ kind }) => kind === "transcript")
+    .map(({ hash }) => hash);
   const root = {
     ...base,
     ...projection,
@@ -1713,11 +2139,10 @@ export function activateV3(
     parentDigest: digestValue(base),
     coveredHead: imported.head,
     eventWatermark: imported.eventWatermark,
-    transcriptDigest: transcriptDigestOf(
-      projection.pages
-        .filter(({ kind }) => kind === "transcript")
-        .map(({ id }) => published.get(id)!),
-    ),
+    transcriptDigest:
+      transcriptHashes.length === 1
+        ? transcriptHashes[0]!
+        : digestValue(transcriptHashes),
   };
   const activation = activationBytes(
     root.incarnation,
@@ -1771,10 +2196,15 @@ export function activateV3(
   for (const [table, definition] of Object.entries(schema))
     if (portable === undefined || table !== PAGES)
       db.exec(`CREATE TABLE ${table} ${definition}`);
-  if (portable === undefined)
-    for (const [id, page] of published)
-      db.run(`INSERT INTO ${PAGES} VALUES (?, ?)`, [id, page]);
-  else {
+  if (portable === undefined) {
+    if ("stageTable" in published)
+      db.run(
+        `INSERT INTO ${PAGES} SELECT id, body FROM ${published.stageTable}`,
+      );
+    else
+      for (const [id, page] of published)
+        db.run(`INSERT INTO ${PAGES} VALUES (?, ?)`, [id, page]);
+  } else {
     publishPortableBacking(
       db,
       body,
@@ -1786,7 +2216,8 @@ export function activateV3(
           .map(({ id, hash }) => [id, hash]),
       ),
     );
-    const overlay = [...published].filter(
+    const entries = "stageTable" in published ? [] : [...published];
+    const overlay = entries.filter(
       ([id, page]) => portable.pins.get(id) !== digestBytes(page),
     );
     if (overlay.length > 0) db.exec(`CREATE TABLE ${PAGES} ${PAGE_SCHEMA}`);
@@ -1841,12 +2272,36 @@ export function viewV3(image: V3Image) {
   };
 }
 
+function cacheValue(
+  image: V3Image,
+  cacheKey: string,
+  slot: Slot,
+  value: unknown,
+  size: number,
+) {
+  const cap = image.valueCacheMaxBytes ?? VALUE_CACHE_BYTES_MAX;
+  if (size > cap) return;
+  let bytes = image.valueCacheBytes ?? 0;
+  const prior = image.values.get(cacheKey);
+  if (prior !== undefined) {
+    bytes -= "length" in prior.slot ? prior.slot.length : 0;
+    image.values.delete(cacheKey);
+  }
+  for (const [key, entry] of image.values) {
+    if (bytes + size <= cap) break;
+    bytes -= "length" in entry.slot ? entry.slot.length : 0;
+    image.values.delete(key);
+  }
+  image.values.set(cacheKey, { slot, value });
+  image.valueCacheBytes = bytes + size;
+}
+
 export function readV3Value<C extends Collection>(
   db: SqlDatabase,
   image: V3Image,
   collection: C,
   key: string,
-  pages?: ReadonlyMap<string, Buffer>,
+  pages?: PageBufferLookup,
 ): Values[C] | undefined {
   const slot = image.entries[collection].get(key);
   const cacheKey = `${collection}:${key}`;
@@ -1860,7 +2315,7 @@ export function readV3Value<C extends Collection>(
         ? "tombstone"
         : "value" in slot || cached?.slot === slot
           ? "memory"
-          : bufferedPages?.get(slot.page) !== undefined
+          : !("page" in slot) || bufferedPages?.get(slot.page) !== undefined
             ? "buffer"
             : "sql";
     incrementWork(counts, "reads");
@@ -1891,6 +2346,16 @@ export function readV3Value<C extends Collection>(
     )
       throw unavailable();
     return cached.value as Values[C];
+  }
+  if (!("page" in slot)) {
+    const value = digestLoaders.get(image)?.(collection, key, slot);
+    if (
+      value === undefined ||
+      (collection !== "record" && !sealedAuthorityValid(collection, key, value))
+    )
+      throw unavailable();
+    cacheValue(image, cacheKey, slot, value, slot.length);
+    return value as Values[C];
   }
   const buffered = bufferedPages
     ?.get(slot.page)
@@ -1923,23 +2388,7 @@ export function readV3Value<C extends Collection>(
     (collection !== "record" && !sealedAuthorityValid(collection, key, value))
   )
     throw unavailable();
-  const size = slot.length;
-  const cap = image.valueCacheMaxBytes ?? VALUE_CACHE_BYTES_MAX;
-  if (size <= cap) {
-    let bytes = image.valueCacheBytes ?? 0;
-    const prior = image.values.get(cacheKey);
-    if (prior !== undefined) {
-      bytes -= "length" in prior.slot ? prior.slot.length : 0;
-      image.values.delete(cacheKey);
-    }
-    for (const [key, entry] of image.values) {
-      if (bytes + size <= cap) break;
-      bytes -= "length" in entry.slot ? entry.slot.length : 0;
-      image.values.delete(key);
-    }
-    image.values.set(cacheKey, { slot, value });
-    image.valueCacheBytes = bytes + size;
-  }
+  cacheValue(image, cacheKey, slot, value, slot.length);
   return value as Values[C];
 }
 
@@ -2639,12 +3088,48 @@ function admitFrames(
   }
 }
 
+function digestPointerFor(
+  collection: Collection,
+  key: string,
+  slot: Exclude<Slot, undefined>,
+  sequence: number,
+  transcriptPage?: number,
+) {
+  if (collection === "control" || !("value" in slot)) return undefined;
+  const text = storedCanonical(slot.value);
+  const length = Buffer.byteLength(text);
+  const retryUntil =
+    collection === "outcome" &&
+    isObject(slot.value) &&
+    isObject(slot.value.outcome) &&
+    isNat(slot.value.outcome.retryUntil)
+      ? slot.value.outcome.retryUntil
+      : undefined;
+  const pointer: DigestPointer & { revision?: number; updatedAt?: string } = {
+    ...(slot.revision === undefined ? {} : { revision: slot.revision }),
+    ...(slot.updatedAt === undefined ? {} : { updatedAt: slot.updatedAt }),
+    digest: digestBytes(text),
+    length,
+    ...(transcriptPage === undefined ? {} : { transcriptPage }),
+    sequence,
+    ...(retryUntil === undefined ? {} : { retryUntil }),
+  };
+  const cache =
+    collection !== "witness" &&
+    collection !== "evidence" &&
+    !((collection === "comment" || collection === "link") && key.includes("."));
+  return { pointer, value: slot.value, cache };
+}
+
 function apply(
   image: V3Image,
   frame: Pick<Frame, "events">,
   sequence: number,
   writes: readonly SlotWrite[],
+  transcriptPage?: number,
+  preparedCache?: readonly [string, DigestPointer, unknown][],
 ) {
+  const discardValues = digestLoaders.has(image);
   for (const [collection, key, slot] of writes) {
     const cacheKey = `${collection}:${key}`;
     const cached = image.values.get(cacheKey);
@@ -2667,8 +3152,39 @@ function apply(
     )
       image.changed.add(key);
     const replaced = collection === "outcome" && image.entries.outcome.has(key);
-    if (slot === undefined) image.entries[collection].delete(key);
-    else image.entries[collection].set(key, slot);
+    let stored = slot;
+    let prepared: readonly [string, DigestPointer, unknown] | undefined;
+    if (preparedCache)
+      for (const item of preparedCache)
+        if (item[0] === cacheKey) {
+          prepared = item;
+          break;
+        }
+    if (prepared !== undefined) {
+      cacheValue(image, cacheKey, prepared[1], prepared[2], prepared[1].length);
+      stored = prepared[1];
+    } else if (discardValues && slot !== undefined) {
+      const entry = digestPointerFor(
+        collection,
+        key,
+        slot,
+        sequence,
+        transcriptPage,
+      );
+      if (entry) {
+        if (entry.cache)
+          cacheValue(
+            image,
+            cacheKey,
+            entry.pointer,
+            entry.value,
+            entry.pointer.length,
+          );
+        stored = entry.pointer;
+      }
+    }
+    if (stored === undefined) image.entries[collection].delete(key);
+    else image.entries[collection].set(key, stored);
     if (collection === "outcome" && image.touched) {
       if (replaced || slot === undefined || !("value" in slot))
         delete image.touched;
@@ -3061,6 +3577,26 @@ function compactLeaseJson(input: object): string {
   });
 }
 
+function outcomeRetryUntil(
+  db: SqlDatabase,
+  image: V3Image,
+  id: string,
+  pages?: Verification["pages"],
+) {
+  const slot = image.entries.outcome.get(id);
+  const cached = image.values.get(`outcome:${id}`);
+  if (
+    slot !== undefined &&
+    !("value" in slot) &&
+    cached?.slot !== slot &&
+    !("page" in slot) &&
+    "retryUntil" in slot &&
+    slot.retryUntil !== undefined
+  )
+    return slot.retryUntil;
+  return readV3Value(db, image, "outcome", id, pages)?.outcome.retryUntil;
+}
+
 function verifyLeaseFrame(
   db: SqlDatabase,
   image: V3Image,
@@ -3069,9 +3605,13 @@ function verifyLeaseFrame(
 ): Frame {
   const { outcome, time } = frame;
   if (outcome?.scope.family === "command") {
-    const { id } = outcome;
-    const prior = readV3Value(db, image, "outcome", id, verification?.pages);
-    if (prior && prior.outcome.retryUntil > time) throw unavailable();
+    const retryUntil = outcomeRetryUntil(
+      db,
+      image,
+      outcome.id,
+      verification?.pages,
+    );
+    if (retryUntil !== undefined && retryUntil > time) throw unavailable();
   }
   if (frame.operation === "issue.claim") return verifyClaimFrame(image, frame);
   if (frame.operation === "issue.renew") return verifyRenewFrame(image, frame);
@@ -3116,10 +3656,7 @@ function verifyLeaseFrame(
   if (!versioned({ scope })) throw unavailable();
   if (leaseFingerprint({ ...command, scope }) !== outcome.fingerprint)
     throw unavailable();
-  if (
-    (readV3Value(db, image, "outcome", outcome.id, pages)?.outcome.retryUntil ??
-      0) > time
-  )
+  if ((outcomeRetryUntil(db, image, outcome.id, pages) ?? 0) > time)
     throw unavailable();
   let lease: LeaseRecord;
   try {

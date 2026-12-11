@@ -15,12 +15,10 @@ import { TABLE_PROBE } from "./store.ts";
 import { isDigest, isNat } from "./v3-authority.ts";
 import {
   archivedCheck,
-  digestProjection,
-  inventory,
+  digestImageProjection,
   PAGE_BYTES,
-  reconcile,
-  roster,
-  storedPages,
+  reconcileImage,
+  streamingRoster,
 } from "./v3-checkpoint.ts";
 import {
   authenticateManifest,
@@ -35,6 +33,7 @@ import {
   hasPriorV3RestoreState,
   hasV3Root,
   inheritV3Work,
+  MANIFEST_BYTES,
   PAGES,
   readV3Root,
   DIRECTORY_PAGES,
@@ -48,12 +47,15 @@ import {
   recoverPortableTranscript,
   recoverV3,
   rejectOldCommits,
+  releaseV3ImageMemory,
   readPortableBacking,
   type PortableBackingPages,
 } from "./v3-store.ts";
 
 const STAGE = "cloud_v3_restore";
 const MIN_MEMBERS = 3;
+export const PORTABLE_OBJECT_BYTES = 8 * 1024 * 1024;
+export const PORTABLE_MAX_BYTES = 256 * 1024 * 1024;
 
 function check(value: unknown, code = "RESTORE_INVALID_ROW"): asserts value {
   if (!value)
@@ -66,9 +68,53 @@ const refused = () =>
     "Cloud v3 portable restore could not be verified",
   );
 
-function decode(text: unknown): unknown {
-  check(typeof text === "string" && withinRestoreBudget(text));
-  return parse(text);
+const MAX_PAGE_ENVELOPE_BYTES = MANIFEST_BYTES + 2 * PAGE_BYTES + 4096;
+const MAX_PAGE_ENVELOPE_VALUES = 5_000 + 8 * ROSTER_PAGES;
+
+function withinPageEnvelopeBudget(text: string): boolean {
+  if (Buffer.byteLength(text) > MAX_PAGE_ENVELOPE_BYTES) return false;
+  let depth = 0;
+  let values = 0;
+  let literal = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text.charCodeAt(i);
+    const word =
+      ch > 0x20 &&
+      ch !== 0x22 &&
+      ch !== 0x2c &&
+      ch !== 0x3a &&
+      ch !== 0x5b &&
+      ch !== 0x5d &&
+      ch !== 0x7b &&
+      ch !== 0x7d;
+    if (word && !literal) values += 1;
+    literal = word;
+    if (values > MAX_PAGE_ENVELOPE_VALUES) return false;
+    if (ch === 0x22) {
+      for (i = i + 1; i < text.length && text.charCodeAt(i) !== 0x22; i += 1)
+        if (text.charCodeAt(i) === 0x5c) i += 1;
+      values += 1;
+    } else if (ch === 0x7b || ch === 0x5b) {
+      depth += 1;
+      values += 1;
+      if (depth > 32) return false;
+    } else if (ch === 0x7d || ch === 0x5d) depth -= 1;
+  }
+  return depth === 0 && values <= MAX_PAGE_ENVELOPE_VALUES;
+}
+
+function decode(text: unknown, allowManifest = false): unknown {
+  check(typeof text === "string");
+  if (withinRestoreBudget(text)) return parse(text);
+  check(withinPageEnvelopeBudget(text));
+  const value = parse(text);
+  check(
+    isObject(value) &&
+      (allowManifest
+        ? Array.isArray(value.pages)
+        : value.page === 0 && isObject(value.manifest)),
+  );
+  return value;
 }
 
 function parse(text: string): unknown {
@@ -191,39 +237,144 @@ export interface PortableVerification {
   readonly transcripts?: readonly { id: string; bytes: number; hash: string }[];
 }
 
+export interface PortablePageReader {
+  count(): number;
+  read(id: string): string | undefined;
+}
+
+function tablePageReader(db: SqlDatabase, table: string): PortablePageReader {
+  let checkedCount = false;
+  return {
+    count() {
+      const rows = db.all(
+        `SELECT id, CASE WHEN length(CAST(body AS BLOB))<=${PAGE_BYTES} THEN length(CAST(body AS BLOB)) END AS bytes FROM ${table} LIMIT ${ROSTER_PAGES + 1}`,
+      );
+      check(rows.length <= ROSTER_PAGES);
+      for (const row of rows)
+        check(typeof row.id === "string" && typeof row.bytes === "number");
+      checkedCount = true;
+      return rows.length;
+    },
+    read(id: string) {
+      if (!checkedCount) this.count();
+      const row = db.get(
+        `SELECT id, CASE WHEN length(CAST(body AS BLOB))<=${PAGE_BYTES} THEN body END AS body FROM ${table} WHERE id=?`,
+        [id],
+      );
+      check(row?.id === id && typeof row.body === "string");
+      return row.body;
+    },
+  };
+}
+
 export function verifyV3Portable(
   db: SqlDatabase,
   seal: Seal,
   manifest: PortableVerification,
   admit: AdmitLeaseRequest,
-  load: () => ReadonlyMap<string, string>,
+  load: () => ReadonlyMap<string, string> | PortablePageReader,
   note?: (error: unknown) => void,
 ) {
   let sql: ReturnType<typeof watch> | undefined;
   try {
-    const pages = load();
+    const loaded = load();
+    const reader: PortablePageReader =
+      "read" in loaded
+        ? loaded
+        : {
+            count: () => loaded.size,
+            read: (id: string) => loaded.get(id),
+          };
     sql = watch(db);
-    check(pages.size === manifest.members.length);
-    for (const member of manifest.members)
-      check(matches(pages.get(member.id), member));
+    const memberById = new Map<
+      string,
+      { id: string; bytes: number; hash: string }
+    >();
+    for (const member of manifest.members) {
+      check(!memberById.has(member.id));
+      memberById.set(member.id, member);
+    }
+    check(reader.count() === memberById.size);
+    const verifiedMembers = new Set<string>();
     const transcriptMembers = manifest.transcripts ?? [manifest.transcript];
-    const portableTranscripts = transcriptMembers.map(({ id }) =>
-      pages.get(id)!,
-    );
-    const image = isVerifiedManifest(manifest)
+    const verifiedManifest = isVerifiedManifest(manifest);
+    const transcripts: {
+      id: string;
+      ordinal: number;
+      count: number;
+      bytes: number;
+      hash: string;
+    }[] = [];
+    const readPage = (id: string) => reader.read(id);
+    const portableTranscripts = function* () {
+      for (const member of transcriptMembers) {
+        const listed = memberById.get(member.id);
+        check(
+          listed !== undefined &&
+            listed.bytes === member.bytes &&
+            listed.hash === member.hash,
+        );
+        const body = reader.read(member.id);
+        if (!verifiedManifest) check(matches(body, member));
+        verifiedMembers.add(member.id);
+        yield body!;
+      }
+    };
+    const inspectTranscript = (_body: string, frames: readonly unknown[]) => {
+      const member = transcriptMembers[transcripts.length]!;
+      transcripts.push({
+        id: member.id,
+        ordinal: Number(member.id.slice("transcript:".length)),
+        count: frames.length,
+        bytes: member.bytes,
+        hash: member.hash,
+      });
+    };
+    const image = verifiedManifest
       ? recoverV3(sql, seal, {
           admit,
           manifest,
-          portableTranscript: portableTranscripts,
+          portableTranscript: portableTranscripts(),
+          loadPage: readPage,
+          inspectTranscript,
         })
-      : recoverPortableTranscript(sql, portableTranscripts, admit);
-    const expected = inventory(image, new Map());
-    reconcile(pages, expected);
+      : recoverPortableTranscript(
+          sql,
+          portableTranscripts(),
+          admit,
+          readPage,
+          inspectTranscript,
+        );
+    const buckets = manifest.members.filter(({ id }) =>
+      id.startsWith("directory:"),
+    ).length;
+    const stats = reconcileImage(
+      image,
+      buckets,
+      (ordinal) => {
+        const id = `snapshot:${ordinal}`;
+        const body = reader.read(id);
+        const member = memberById.get(id);
+        check(member !== undefined && matches(body, member));
+        verifiedMembers.add(id);
+        return body;
+      },
+      (ordinal, entries) => {
+        const id = `directory:${ordinal}`;
+        const member = memberById.get(id);
+        check(member !== undefined && matches(entries, member));
+        check(reader.read(id) === entries);
+        verifiedMembers.add(id);
+      },
+    );
+    for (const member of manifest.members)
+      if (!verifiedMembers.has(member.id))
+        check(matches(reader.read(member.id), member));
     check(image.head === manifest.head);
     check(image.eventWatermark === manifest.eventWatermark);
     check(image.recordFloor === manifest.recordFloor);
-    check(digestProjection(expected) === manifest.publicDigest);
-    return { pages, expected, image };
+    check(digestImageProjection(image) === manifest.publicDigest);
+    return { stats, image, transcripts };
   } catch (error) {
     let out = error;
     if (
@@ -242,17 +393,10 @@ function verify(
   seal: Seal,
   manifest: VerifiedManifest,
   admit: AdmitLeaseRequest,
-  table: string,
+  reader: PortablePageReader,
   note?: (error: unknown) => void,
 ) {
-  return verifyV3Portable(
-    db,
-    seal,
-    manifest,
-    admit,
-    () => storedPages(db, table),
-    note,
-  );
+  return verifyV3Portable(db, seal, manifest, admit, () => reader, note);
 }
 
 export interface PortablePage {
@@ -262,18 +406,21 @@ export interface PortablePage {
 
 export function* portablePieces(
   manifest: unknown,
-  pages: readonly PortablePage[],
+  pages: Iterable<PortablePage>,
   pin: string,
 ): Generator<string> {
   yield `{"manifest":${canonicalJson(manifest)},"pages":[`;
-  for (const [index, { id, body }] of pages.entries())
+  let index = 0;
+  for (const { id, body } of pages) {
     yield `${index === 0 ? "" : ","}{"body":${JSON.stringify(body)},"id":${JSON.stringify(id)}}`;
+    index++;
+  }
   yield `],"pin":${JSON.stringify(pin)}}`;
 }
 
 export function portableBytes(
   manifest: unknown,
-  pages: readonly PortablePage[],
+  pages: Iterable<PortablePage>,
   pin: string,
 ): number {
   let total = 0;
@@ -284,7 +431,7 @@ export function portableBytes(
 
 export function encodePortable(
   manifest: unknown,
-  pages: readonly PortablePage[],
+  pages: Iterable<PortablePage>,
   pin: string,
 ): Uint8Array {
   const bytes = new Uint8Array(portableBytes(manifest, pages, pin));
@@ -301,12 +448,14 @@ export function readPortableObject(
   seal: Seal,
   r2Key: string,
   bytes: Uint8Array,
+  maxBytes = PORTABLE_MAX_BYTES,
 ): PortableBackingPages & {
   readonly manifest: VerifiedManifest;
   readonly pin: string;
+  readonly bytes: number;
 } {
   check(OBJECT_KEY.test(r2Key));
-  check(bytes.length <= 2 * ROSTER_PAGES * PAGE_BYTES);
+  check(bytes.length <= maxBytes);
   check(digestBytes(bytes) === `sha256:${r2Key.slice("portable/5/".length)}`);
   let text: string;
   try {
@@ -348,6 +497,7 @@ export function readPortableObject(
     pins: new Map(manifest.members.map(({ id, hash }) => [id, hash])),
     manifest,
     pin,
+    bytes: bytes.length,
   };
 }
 
@@ -367,11 +517,19 @@ export function restoreV3Object(
     existing.manifestHash === portable.manifestHash
   )
     return { page: 0, verified: true };
+  const objectBytes =
+    portable.bytes ??
+    portable.manifest.members.reduce((sum, member) => sum + member.bytes, 0);
+  if (objectBytes > PORTABLE_OBJECT_BYTES)
+    throw fail(
+      "PORTABLE_OBJECT_UNAVAILABLE",
+      "Portable object exceeds whole-object restore limit",
+    );
   return db.transaction(() => {
     rejectOldCommits(db);
     check(!hasV3Restore(db), "RESTORE_TARGET_NOT_EMPTY");
     check(!hasPriorV3RestoreState(db), "RESTORE_TARGET_NOT_EMPTY");
-    const { pages, expected, image } = verifyV3Portable(
+    const { stats, image, transcripts } = verifyV3Portable(
       db,
       seal,
       portable.manifest,
@@ -383,11 +541,11 @@ export function restoreV3Object(
         "STORAGE_LIMIT_EXCEEDED",
         "The restored history is too large to activate",
       );
-    const projection = roster(
-      pages,
-      expected,
+    const projection = streamingRoster(
+      stats,
       image.head,
-      undefined,
+      portable.manifest.members,
+      transcripts,
       transcriptPages,
     );
     const sql = watch(db);
@@ -397,7 +555,7 @@ export function restoreV3Object(
         seal,
         image,
         projection,
-        pages,
+        portable.pages,
         portable.manifest.publicDigest,
         true,
         {
@@ -416,6 +574,7 @@ export function restoreV3Object(
       pages: portable.pages,
       pins: portable.pins,
     };
+    releaseV3ImageMemory(image);
     const { usage } = recoverV3(
       db,
       seal,
@@ -492,7 +651,7 @@ export function restoreV3Page(
       : [];
     const first = staged.find((row) => row.id === "directory:0");
     const manifest = first
-      ? manifestOf(seal, decode(first.manifest), first.pin)
+      ? manifestOf(seal, decode(first.manifest, true), first.pin)
       : manifestOf(seal, input.manifest, pin);
     check(page === 0 || pin === null || pin === first?.pin);
     check(page < manifest.members.length && id === manifest.members[page]!.id);
@@ -502,41 +661,50 @@ export function restoreV3Page(
     check(matches(body, manifest.members[page]!));
     const verified = page === manifest.members.length - 1;
     const finish = () => {
-      let checked: ReadonlyMap<string, string> | undefined;
       if (verified) {
-        const { pages, expected, image } = verify(
+        const reader = tablePageReader(db, table);
+        const { stats, image, transcripts } = verify(
           db,
           seal,
           manifest,
           admit,
-          table,
+          reader,
           restored ? undefined : (error) => (eligible = error),
         );
-        checked = pages;
         if (!restored) {
           if (manifest.transcripts.length > transcriptPages)
             throw (eligible = fail(
               "STORAGE_LIMIT_EXCEEDED",
               "The restored history is too large to activate",
             ));
-          const projection = roster(
-            pages,
-            expected,
+          const projection = streamingRoster(
+            stats,
             image.head,
-            undefined,
+            manifest.members,
+            transcripts,
             transcriptPages,
           );
           const sql = watch(db);
           const { publicDigest } = manifest;
           try {
-            activateV3(sql, seal, image, projection, pages, publicDigest, true);
+            activateV3(
+              sql,
+              seal,
+              image,
+              projection,
+              { stageTable: STAGE },
+              publicDigest,
+              true,
+            );
           } catch (error) {
             const code = error instanceof ForgeFailure && error.error.code;
             if (!sql.called && code === "RESTORE_TOO_LARGE") eligible = error;
             throw error;
           }
+          releaseV3ImageMemory(image);
           db.run(`UPDATE ${STAGE} SET body=''`);
         }
+        releaseV3ImageMemory(image);
       }
       if (restored || verified) {
         const { usage } = recoverV3(
@@ -545,7 +713,6 @@ export function restoreV3Page(
           archivedCheck(db, {
             admit,
             failure: refused,
-            pages: checked,
             transcriptPages,
             bucketFillBytes,
           }),

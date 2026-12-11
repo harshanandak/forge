@@ -61,6 +61,7 @@ import {
 import {
   fixture,
   guardFixture,
+  newKey,
   probe,
   recovered,
 } from "./v3-project.fixture.ts";
@@ -81,11 +82,11 @@ const refuseAdmit: typeof Project.admitLeaseRequest = () => {
 const paddedValue = (index: number, bytes: number) =>
   `${String(index).padStart(6, "0")}-${"x".repeat(Math.max(0, bytes - 7))}`;
 
-function spreadKeys(count: number, buckets: number) {
+function spreadKeys(count: number, buckets: number, startIndex = 1) {
   const keys: string[] = [];
   const counts = new Array<number>(buckets).fill(0);
   const perBucket = Math.ceil(count / buckets);
-  for (let index = 1; keys.length < count; index++) {
+  for (let index = startIndex; keys.length < count; index++) {
     const key = `r${index}`;
     const ordinal = bucketOf("record", key, buckets);
     if (counts[ordinal]! >= perBucket) continue;
@@ -95,14 +96,22 @@ function spreadKeys(count: number, buckets: number) {
   return keys;
 }
 
-function keysInBucket(bucket: number, buckets: number, needed: number) {
+function keysInBucket(
+  bucket: number,
+  buckets: number,
+  needed: number,
+  startIndex = 1,
+) {
   const keys: string[] = [];
-  for (let index = 1; keys.length < needed; index++) {
+  for (let index = startIndex; keys.length < needed; index++) {
     const key = `r${index}`;
     if (bucketOf("record", key, buckets) === bucket) keys.push(key);
   }
   return keys;
 }
+
+const maxRecordNumber = (keys: readonly string[]) =>
+  Math.max(...keys.map((key) => Number(key.slice(1))));
 
 function packTranscriptFrames(frames: readonly Record<string, unknown>[]) {
   const bodies: string[] = [];
@@ -284,15 +293,19 @@ test("exportV3Stream reads, hashes and yields one page at a time without materia
     Project.admitLeaseRequest,
   );
 
-  const exec = f.storage.sql.exec.bind(f.storage.sql);
+  const runSql = f.storage.sql.exec.bind(f.storage.sql);
   const pageBodyQueries: string[] = [];
   const whereIdBodyQueries: string[] = [];
   f.storage.sql.exec = (statement, ...bindings) => {
-    if (statement.includes(PAGES) && /\bbody\b/.test(statement)) {
+    if (
+      statement.includes(PAGES) &&
+      !/AS bytes/i.test(statement) &&
+      /\bbody\b/.test(statement)
+    ) {
       pageBodyQueries.push(statement);
       if (/WHERE id=\?/i.test(statement)) whereIdBodyQueries.push(statement);
     }
-    return exec(statement, ...bindings);
+    return runSql(statement, ...bindings);
   };
 
   const streamed = exportV3Stream(
@@ -353,12 +366,16 @@ test("exportV3Stream reads, hashes and yields one page at a time without materia
 }, 30_000);
 
 test("restoreV3Object refuses objects above PORTABLE_OBJECT_BYTES while readPortableObject scales to PORTABLE_MAX_BYTES", async () => {
-  const source = fixture(undefined, undefined, { id: "a".repeat(64) });
+  const sharedKey = newKey();
+  const source = fixture(undefined, undefined, {
+    key: sharedKey,
+    id: "a".repeat(64),
+  });
   using _sourceDb = source.db;
   expect((await source.send(probe, {})).status).toBe(200);
-  const keys = spreadKeys(72, 32);
-  const frames = seedBatchedRecords(keys, 122_000, 1);
-  const seeded = writeSeedCheckpoint(source, 32, frames);
+  const keys = spreadKeys(128, 64);
+  const frames = seedBatchedRecords(keys, 70_000, 1);
+  const seeded = writeSeedCheckpoint(source, 64, frames);
   expect(seeded.snapshotBytes).toBeGreaterThan(PORTABLE_OBJECT_BYTES);
 
   const exported = exportV3Stream(
@@ -378,7 +395,10 @@ test("restoreV3Object refuses objects above PORTABLE_OBJECT_BYTES while readPort
   const portable = readPortableObject(source.seal(), r2Key, encoded);
   expect(portable.pin).toBe(exported.pin);
 
-  const target = fixture(undefined, undefined, { id: "b".repeat(64) });
+  const target = fixture(undefined, undefined, {
+    key: sharedKey,
+    id: "b".repeat(64),
+  });
   using _targetDb = target.db;
   const targetDb = writableStore(target.storage);
   let caught: unknown;
@@ -398,7 +418,10 @@ test("restoreV3Object refuses objects above PORTABLE_OBJECT_BYTES while readPort
   );
   expect(hasV3Root(targetDb)).toBe(false);
 
-  const smallSource = fixture(undefined, undefined, { id: "c".repeat(64) });
+  const smallSource = fixture(undefined, undefined, {
+    key: sharedKey,
+    id: "c".repeat(64),
+  });
   using _smallSourceDb = smallSource.db;
   expect((await smallSource.send(probe, {})).status).toBe(200);
   writeSeedCheckpoint(
@@ -424,7 +447,10 @@ test("restoreV3Object refuses objects above PORTABLE_OBJECT_BYTES while readPort
     smallKey,
     smallBytes,
   );
-  const smallTarget = fixture(undefined, undefined, { id: "d".repeat(64) });
+  const smallTarget = fixture(undefined, undefined, {
+    key: sharedKey,
+    id: "d".repeat(64),
+  });
   using _smallTargetDb = smallTarget.db;
   expect(
     restoreV3Object(
@@ -434,9 +460,19 @@ test("restoreV3Object refuses objects above PORTABLE_OBJECT_BYTES while readPort
       Project.admitLeaseRequest,
     ),
   ).toEqual({ page: 0, verified: true });
-  const smallRecovered = recovered(
-    writableStore(smallTarget.storage),
+  const smallDb = writableStore(smallTarget.storage);
+  expect(readV3Root(smallDb, smallTarget.seal()).publicDigest).toBe(
+    readV3Root(writableStore(smallSource.storage), smallSource.seal())
+      .publicDigest,
+  );
+  const smallRecovered = recoverV3(
+    smallDb,
     smallTarget.seal(),
+    archivedCheck(smallDb, {
+      admit: Project.admitLeaseRequest,
+      failure: () => new Error("archived check failed"),
+      backing: smallPortable,
+    }),
   );
   expect(smallRecovered.root.publicDigest).toBe(
     readV3Root(writableStore(smallSource.storage), smallSource.seal())
@@ -494,10 +530,10 @@ test("recoverV3 parses directory pages one at a time and caches backed snapshot 
   };
 
   const sqlStatements: string[] = [];
-  const exec = f.storage.sql.exec.bind(f.storage.sql);
+  const runSql = f.storage.sql.exec.bind(f.storage.sql);
   f.storage.sql.exec = (statement, ...bindings) => {
     sqlStatements.push(statement);
-    return exec(statement, ...bindings);
+    return runSql(statement, ...bindings);
   };
 
   const sqlImage = recovered(db, f.seal());
@@ -568,7 +604,11 @@ test("recoverV3 parses directory pages one at a time and caches backed snapshot 
 }, 60_000);
 
 test("restoreV3Page verifies a transcript exceeding VALUE_CACHE_BYTES_MAX by reloading evicted values on demand", async () => {
-  const source = fixture(undefined, undefined, { id: "a".repeat(64) });
+  const sharedKey = newKey();
+  const source = fixture(undefined, undefined, {
+    key: sharedKey,
+    id: "a".repeat(64),
+  });
   using _sourceDb = source.db;
   expect((await source.send(probe, {})).status).toBe(200);
   const issue1 = {
@@ -603,17 +643,22 @@ test("restoreV3Page verifies a transcript exceeding VALUE_CACHE_BYTES_MAX by rel
       ],
     },
   ];
+  const fillerKeys = spreadKeys(256, 128, 3);
   let fillerBytes = 0;
-  let fillerIndex = 3;
-  while (fillerBytes <= VALUE_CACHE_BYTES_MAX + 2 * MiB) {
-    const value = paddedValue(fillerIndex, 100_000);
+  let fillerIndex = 0;
+  while (
+    fillerBytes <= VALUE_CACHE_BYTES_MAX + 2 * MiB &&
+    fillerIndex < fillerKeys.length
+  ) {
+    const value = paddedValue(fillerIndex + 3, 55_000);
+    const key = fillerKeys[fillerIndex]!;
     frames.push({
       operation: "fixture.put",
-      time: BASE_TIME + fillerIndex,
-      events: [{ key: `r${fillerIndex}`, revision: 1, value }],
-      changes: [{ key: `r${fillerIndex}`, value: { revision: 1, value } }],
+      time: BASE_TIME + fillerIndex + 3,
+      events: [{ key, revision: 1, value }],
+      changes: [{ key, value: { revision: 1, value } }],
     });
-    fillerBytes += 100_000;
+    fillerBytes += 55_000;
     fillerIndex += 1;
   }
   const commentOn1 = commentEffect({
@@ -675,14 +720,17 @@ test("restoreV3Page verifies a transcript exceeding VALUE_CACHE_BYTES_MAX by rel
     changes: [{ key: "r2", value: { revision: 2, value: issue2Updated } }],
   });
 
-  writeSeedCheckpoint(source, 32, frames);
+  writeSeedCheckpoint(source, 128, frames);
   const exported = exportV3Stream(
     writableStore(source.storage),
     source.seal(),
     "evicted-reload",
     Project.admitLeaseRequest,
   );
-  const target = fixture(undefined, undefined, { id: "b".repeat(64) });
+  const target = fixture(undefined, undefined, {
+    key: sharedKey,
+    id: "b".repeat(64),
+  });
   using _targetDb = target.db;
   const targetDb = writableStore(target.storage);
   let page = 0;
@@ -715,16 +763,20 @@ test(
     const env = {
       FORGE_CLOUD_V3_CHECKPOINT_BUCKETS_MAX: "256",
     };
-    const source = guardFixture(env, { id: "a".repeat(64) });
+    const sharedKey = newKey();
+    const source = guardFixture(env, { key: sharedKey, id: "a".repeat(64) });
     using _sourceDb = source.db;
     expect((await source.send(probe, {})).status).toBe(200);
     const keys256 = spreadKeys(256, 256);
-    const skewBucketKeys = keysInBucket(0, 128, 3).filter(
-      (key) => !keys256.includes(key),
+    const skewBucketKeys = keysInBucket(
+      0,
+      256,
+      1,
+      maxRecordNumber(keys256) + 1,
     );
-    const initialFrames = seedBatchedRecords(keys256, 48_000, 4);
+    const initialFrames = seedBatchedRecords(keys256, 60_000, 2);
     const seeded = writeSeedCheckpoint(source, 128, initialFrames);
-    expect(seeded.snapshotBytes).toBeGreaterThan(12 * MiB);
+    expect(seeded.snapshotBytes).toBeGreaterThan(14 * MiB);
     expect(seeded.snapshotBytes).toBeLessThan(16 * MiB);
     source.restart();
     const sourceDb = writableStore(source.storage);
@@ -732,7 +784,7 @@ test(
     expect(bucketCountOf(sourceImage.root)).toBe(128);
 
     const skewFrames: Frame[] = skewBucketKeys.map((key, index) => {
-      const value = paddedValue(9000 + index, 110_000);
+      const value = paddedValue(9000 + index, 20_000);
       return {
         operation: "fixture.put",
         time: BASE_TIME + 100 + index,
@@ -746,19 +798,16 @@ test(
     sourceImage = recovered(sourceDb, source.seal());
     expect(bucketCountOf(sourceImage.root)).toBe(256);
 
-    const extraKeys = spreadKeys(512, 256).filter(
-      (key) => !keys256.includes(key) && !skewBucketKeys.includes(key),
-    );
-    const growSlice = extraKeys.slice(0, 175);
-    for (let start = 0; start < growSlice.length; start += 25) {
-      const batch = growSlice.slice(start, start + 25);
+    const growSlice = spreadKeys(84, 256, maxRecordNumber(skewBucketKeys) + 1);
+    for (let start = 0; start < growSlice.length; start += 8) {
+      const batch = growSlice.slice(start, start + 8);
       const batchFrames: Frame[] = [];
-      for (let idx = 0; idx < batch.length; idx += 3) {
-        const chunk = batch.slice(idx, idx + 3);
+      for (let idx = 0; idx < batch.length; idx += 2) {
+        const chunk = batch.slice(idx, idx + 2);
         const events = chunk.map((key, offset) => ({
           key,
           revision: 1,
-          value: paddedValue(20_000 + start + idx + offset, 48_000),
+          value: paddedValue(20_000 + start + idx + offset, 55_000),
         }));
         batchFrames.push({
           operation: "fixture.put",
@@ -784,7 +833,7 @@ test(
       "20mib-roundtrip",
       Project.admitLeaseRequest,
     );
-    const target = guardFixture(env, { id: "b".repeat(64) });
+    const target = guardFixture(env, { key: sharedKey, id: "b".repeat(64) });
     using _targetDb = target.db;
     const targetDb = writableStore(target.storage);
     let pageIndex = 0;
@@ -813,7 +862,7 @@ test(
     expect(stagedManifestRow.pin).toBe(exported.pin);
     expect(
       verifyManifest(target.seal(), JSON.parse(stagedManifestRow.manifest)),
-    ).toBe(false);
+    ).toBe(true);
     expect(
       verifyManifest(source.seal(), JSON.parse(stagedManifestRow.manifest)),
     ).toBe(true);
@@ -828,7 +877,10 @@ test(
       readV3Value(sourceDb, sourceImage, "record", growSlice.at(-1)!),
     );
 
-    const tamperedTarget = guardFixture(env, { id: "c".repeat(64) });
+    const tamperedTarget = guardFixture(env, {
+      key: sharedKey,
+      id: "c".repeat(64),
+    });
     using _tamperedDb = tamperedTarget.db;
     const tamperedExport = exportV3Stream(
       sourceDb,
@@ -862,7 +914,10 @@ test(
       ),
     ).toThrow(/could not be verified/i);
 
-    const legacySource = fixture(undefined, undefined, { id: "d".repeat(64) });
+    const legacySource = fixture(undefined, undefined, {
+      key: sharedKey,
+      id: "d".repeat(64),
+    });
     using _legacySourceDb = legacySource.db;
     expect((await legacySource.send(probe, {})).status).toBe(200);
     const legacyKeys = spreadKeys(32, 32);
@@ -894,7 +949,10 @@ test(
         readV3Root(writableStore(legacySource.storage), legacySource.seal()),
       ),
     ).toBe(32);
-    const legacyTarget = fixture(undefined, undefined, { id: "e".repeat(64) });
+    const legacyTarget = fixture(undefined, undefined, {
+      key: sharedKey,
+      id: "e".repeat(64),
+    });
     using _legacyTargetDb = legacyTarget.db;
     const legacyPin = digestBytes(canonicalJson(signed32));
     let lPage = 0;
@@ -921,37 +979,111 @@ test(
 test(
   "gates: 20 MiB and 64 MiB final-verify restore stay within 30s CPU and 128 MB heap",
   async () => {
+    const build64MiBFrames = (
+      buckets: number,
+      perBucket: number,
+      commentBytes: number,
+    ) => {
+      const target = buckets * perBucket;
+      const bucketCounts = new Array<number>(buckets).fill(0);
+      const chosen: number[] = [];
+      for (let number = 1; chosen.length < target; number++) {
+        const ordinal = bucketOf("comment", `c${number}.1`, buckets);
+        if (bucketCounts[ordinal]! >= perBucket) continue;
+        bucketCounts[ordinal]! += 1;
+        chosen.push(number);
+      }
+      const frames: Record<string, unknown>[] = [];
+      const createdAt = new Date(BASE_TIME).toISOString();
+      for (let start = 0; start < chosen.length; start += 300) {
+        const chunk = chosen.slice(start, start + 300);
+        const events = chunk.map((number) => ({
+          key: `r${number}`,
+          revision: 1,
+          value: {
+            id: `work-${number}`,
+            prefix: PREFIX,
+            title: `seed ${number}`,
+            status: "open",
+            labels: [],
+            dependsOn: [],
+            createdAt,
+          },
+        }));
+        frames.push({
+          operation: "fixture.put",
+          time: BASE_TIME,
+          events,
+          changes: events.map(({ key, revision, value }) => ({
+            key,
+            value: { revision, value },
+          })),
+        });
+      }
+      for (const [index, number] of chosen.entries()) {
+        const id = `work-${number}`;
+        const body = paddedValue(index + 1, commentBytes);
+        const effect = commentEffect({
+          id,
+          body,
+          actor: ACTOR,
+          floor: 0,
+          time: BASE_TIME + index + 1,
+          prefix: PREFIX,
+        });
+        frames.push({
+          operation: "issue.comment",
+          time: BASE_TIME + index + 1,
+          events: effect.events,
+          outcome: {
+            id: `c2:${digestValue(`gate-comment-${number}`).slice(7)}`,
+            fingerprint: canonicalJson({
+              scope: { principal: PRINCIPAL, version: 2 },
+              input: digestValue(`gate-comment-${number}`),
+            }),
+            scope: { family: "command", principal: PRINCIPAL, version: 2 },
+            status: "ok",
+            result: effect.result,
+            retryUntil: BASE_TIME + 3_600_000,
+          },
+        });
+      }
+      return { frames, expectedReconcileVisits: target };
+    };
+
     const cases = [
       {
         label: "20 MiB",
         buckets: 256,
-        recordCount: 2560,
-        recordBytes: 8000,
-        batchSize: 24,
+        expectedItems: 2560,
+        buildFrames: () => seedBatchedRecords(spreadKeys(2560, 256), 8000, 12),
       },
       {
         label: "64 MiB",
         buckets: 512,
-        recordCount: 8192,
-        recordBytes: 7500,
-        batchSize: 24,
+        expectedItems: 7680,
+        buildFrames: () => build64MiBFrames(512, 15, 7600).frames,
       },
     ] as const;
 
     for (const gate of cases) {
-      const source = fixture(undefined, undefined, { id: "a".repeat(64) });
+      const sharedKey = newKey();
+      const source = fixture(undefined, undefined, {
+        key: sharedKey,
+        id: "a".repeat(64),
+      });
       let target: Fixture | undefined;
       try {
         expect((await source.send(probe, {})).status).toBe(200);
-        const keys = spreadKeys(gate.recordCount, gate.buckets);
         const seedInfo = writeSeedCheckpoint(
           source,
           gate.buckets,
-          seedBatchedRecords(keys, gate.recordBytes, gate.batchSize),
+          gate.buildFrames(),
         );
         const sourceDb = writableStore(source.storage);
 
         const targetFixture = fixture(undefined, undefined, {
+          key: sharedKey,
           id: "b".repeat(64),
         });
         target = targetFixture;
@@ -990,13 +1122,13 @@ test(
         gc?.(true);
         const baselineHeap = process.memoryUsage().heapUsed;
         let peakHeap = baselineHeap;
-        const exec = targetFixture.storage.sql.exec.bind(
+        const runSql = targetFixture.storage.sql.exec.bind(
           targetFixture.storage.sql,
         );
         targetFixture.storage.sql.exec = (statement, ...bindings) => {
           const used = process.memoryUsage().heapUsed;
           if (used > peakHeap) peakHeap = used;
-          return exec(statement, ...bindings);
+          return runSql(statement, ...bindings);
         };
 
         const observer = observeV3Work(targetDb);
@@ -1019,15 +1151,15 @@ test(
         const counts = observer.snapshot();
 
         console.info(
-          `[forge-2750 gate] ${gate.label}: snapshotBytes=${seedInfo.snapshotBytes}, buckets=${gate.buckets}, pages=${seedInfo.pages}, cpuMs=${cpuMs.toFixed(1)}, wallMs=${wallMs.toFixed(1)}, peakHeapDeltaMiB=${(peakDeltaBytes / MiB).toFixed(2)}, portableFrames=${counts["frames.portable"] ?? 0}, archivedFrames=${counts["frames.archived"] ?? 0}, reconcileVisits=${counts["visits.reconcile"] ?? 0}`,
+          `[forge-2750 gate] ${gate.label}: snapshotBytes=${seedInfo.snapshotBytes}, buckets=${gate.buckets}, pages=${seedInfo.pages}, cpuMs=${cpuMs.toFixed(1)}, wallMs=${wallMs.toFixed(1)}, peakHeapDeltaMiB=${(peakDeltaBytes / MiB).toFixed(2)}, portableFrames=${counts["frames.portable.1"] ?? 0}, archivedFrames=${counts["frames.archived.1"] ?? 0}, reconcileVisits=${counts["visits.reconcile"] ?? 0}`,
         );
 
         expect(verified).toEqual({ page: finalIndex, verified: true });
-        expect(counts["frames.portable"]).toBe(seedInfo.head);
-        expect(counts["frames.archived"]).toBe(seedInfo.head);
+        expect(counts["frames.portable.1"]).toBe(seedInfo.head);
+        expect(counts["frames.archived.1"]).toBe(seedInfo.head);
         expect(counts["passes.reconcile"]).toBeGreaterThanOrEqual(1);
         expect(counts["visits.reconcile"]).toBeGreaterThanOrEqual(
-          gate.recordCount,
+          gate.expectedItems,
         );
         expect(cpuMs).toBeLessThan(30_000);
         expect(peakDeltaBytes).toBeLessThan(128 * MiB);

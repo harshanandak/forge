@@ -15,6 +15,7 @@ import {
   bucketOf,
   COLLECTIONS,
   COMMITS,
+  createBoundedBufferLookup,
   DIRECTORY_PAGES,
   directoryAdmissionBytes,
   countWork,
@@ -23,11 +24,13 @@ import {
   inheritV3Work,
   MANIFEST_BYTES,
   MINIMUM_SNAPSHOT_BUCKETS,
+  type PageBufferLookup,
   PAGE_BYTES,
   PAGES,
   PAGE_SCHEMA,
   readSealedRoot,
   recoverV3,
+  releaseV3ImageMemory,
   ROSTER_PAGES,
   TRANSCRIPT_PAGES,
   transcriptPageFrames,
@@ -39,6 +42,7 @@ import {
   type PortableBackingPages,
   type Usage,
   type V3Image,
+  type VerifiedDirectories,
 } from "./v3-store.ts";
 import { BOUNDED_MAC, type Seal, signRoot, verifyRow } from "./v3-seal.ts";
 
@@ -84,7 +88,7 @@ type Item = readonly [
 
 export function inventory(
   image: V3Image,
-  pages: ReadonlyMap<string, Buffer>,
+  pages: PageBufferLookup,
   collections: readonly (typeof COLLECTIONS)[number][] = COLLECTIONS,
 ): Item[] {
   countWork(image, "passes.inventory");
@@ -98,6 +102,11 @@ export function inventory(
           : [collection, key, body, slot.revision, slot.updatedAt];
       if ("deleted" in slot) return item(null);
       if ("value" in slot) return item(canonicalJson(slot.value));
+      if (!("page" in slot)) {
+        const loaded = image.load(collection, key);
+        requireCheckpoint(loaded !== undefined);
+        return item(canonicalJson(loaded));
+      }
       const data = pages
         .get(slot.page)
         ?.subarray(slot.offset, slot.offset + slot.length);
@@ -381,6 +390,17 @@ export function reconcile(
   }
 }
 
+export interface BucketRosterStats {
+  readonly directories: readonly {
+    readonly count: number;
+    readonly first: readonly [string, string] | null;
+    readonly last: readonly [string, string] | null;
+  }[];
+  readonly snapshotCounts: readonly number[];
+  readonly totalItems: number;
+  readonly totalLive: number;
+}
+
 export function digestProjection(items: readonly Item[]) {
   return digestValue(
     items.map(([collection, key, body, revision, updatedAt]) => [
@@ -393,6 +413,185 @@ export function digestProjection(items: readonly Item[]) {
       ),
     ]),
   );
+}
+
+export function digestImageProjection(image: V3Image) {
+  const entries: [string, string, string | null][] = [];
+  for (const collection of COLLECTIONS) {
+    for (const key of [...image.entries[collection].keys()].sort()) {
+      const slot = image.entries[collection].get(key)!;
+      const digest =
+        "deleted" in slot
+          ? null
+          : "value" in slot
+            ? digestBytes(canonicalJson(slot.value))
+            : slot.digest;
+      entries.push([
+        collection,
+        key,
+        entryDigest(digest, slot.revision, slot.updatedAt),
+      ]);
+    }
+  }
+  return digestValue(entries);
+}
+
+export function reconcileImage(
+  image: V3Image,
+  buckets: number,
+  readSnapshot: (ordinal: number) => string | undefined,
+  checkDirectory: (ordinal: number, canonicalEntries: string) => void,
+  recordInventory = false,
+): BucketRosterStats {
+  if (recordInventory) countWork(image, "passes.inventory");
+  countWork(image, "passes.reconcile");
+  const groups = Array.from(
+    { length: buckets },
+    () => [] as [(typeof COLLECTIONS)[number], string][],
+  );
+  for (const collection of COLLECTIONS) {
+    for (const key of [...image.entries[collection].keys()].sort())
+      groups[bucketOf(collection, key, buckets)]!.push([collection, key]);
+  }
+  const directories: {
+    count: number;
+    first: readonly [string, string] | null;
+    last: readonly [string, string] | null;
+  }[] = [];
+  const snapshotCounts: number[] = [];
+  let totalItems = 0;
+  let totalLive = 0;
+  for (let ordinal = 0; ordinal < buckets; ordinal++) {
+    const group = groups[ordinal]!;
+    const snapshot = readSnapshot(ordinal);
+    requireCheckpoint(snapshot !== undefined);
+    const bytes = Buffer.from(snapshot);
+    let offset = 0;
+    let live = 0;
+    const entries = group.map(([collection, key]) => {
+      if (recordInventory) countWork(image, "visits.inventory");
+      countWork(image, "visits.reconcile");
+      const slot = image.entries[collection].get(key)!;
+      const metadata = {
+        ...(slot.revision === undefined ? {} : { revision: slot.revision }),
+        ...(slot.updatedAt === undefined ? {} : { updatedAt: slot.updatedAt }),
+      };
+      if ("deleted" in slot)
+        return { collection, key, ...metadata, deleted: true };
+      let length: number;
+      let digest: string;
+      if ("value" in slot) {
+        const text = canonicalJson(slot.value);
+        length = Buffer.byteLength(text);
+        digest = digestBytes(text);
+      } else {
+        length = slot.length;
+        digest = slot.digest;
+      }
+      requireCheckpoint(
+        offset + length <= bytes.length &&
+          digestBytes(bytes.subarray(offset, offset + length)) === digest,
+      );
+      const entry = {
+        collection,
+        key,
+        page: `snapshot:${ordinal}`,
+        offset,
+        length,
+        digest,
+      };
+      offset += length;
+      live++;
+      return { ...entry, ...metadata };
+    });
+    requireCheckpoint(offset === bytes.length);
+    checkDirectory(ordinal, canonicalJson(entries));
+    directories.push({
+      count: group.length,
+      first: group[0] ?? null,
+      last: group.at(-1) ?? null,
+    });
+    snapshotCounts.push(live);
+    totalItems += group.length;
+    totalLive += live;
+  }
+  return { directories, snapshotCounts, totalItems, totalLive };
+}
+
+export function streamingRoster(
+  stats: BucketRosterStats,
+  head: number,
+  members: readonly { id: string; bytes: number; hash: string }[],
+  transcriptBodies: Iterable<{ id: string; body: string } | TranscriptMeta>,
+  transcriptPageBudget = TRANSCRIPT_PAGES,
+): ReturnType<typeof roster> {
+  const byId = new Map(members.map((member) => [member.id, member]));
+  let covered = 0;
+  const transcript = [...transcriptBodies].map((entry) => {
+    const ordinal = Number(entry.id.slice("transcript:".length));
+    const meta = "count" in entry ? entry : transcriptMeta(entry.body, ordinal);
+    const member = byId.get(entry.id);
+    requireCheckpoint(
+      member !== undefined &&
+        meta.bytes === member.bytes &&
+        meta.hash === member.hash,
+    );
+    const first = meta.count ? covered + 1 : null;
+    covered += meta.count;
+    const last = meta.count ? covered : null;
+    return { ...meta, kind: "transcript", first, last };
+  });
+  requireCheckpoint(covered === head);
+  const buckets = stats.directories.length;
+  const directories = stats.directories.map((meta, ordinal) => {
+    const id = `directory:${ordinal}`;
+    const member = byId.get(id);
+    requireCheckpoint(member !== undefined);
+    return {
+      id,
+      kind: "directory",
+      ordinal,
+      count: meta.count,
+      first: meta.first ? [...meta.first] : null,
+      last: meta.last ? [...meta.last] : null,
+      bytes: member.bytes,
+      hash: member.hash,
+    };
+  });
+  const snapshots = stats.snapshotCounts.map((count, ordinal) => {
+    const id = `snapshot:${ordinal}`;
+    const member = byId.get(id);
+    requireCheckpoint(member !== undefined);
+    return {
+      id,
+      kind: "snapshot",
+      ordinal,
+      count,
+      first: null,
+      last: null,
+      bytes: member.bytes,
+      hash: member.hash,
+    };
+  });
+  const listed = [...directories, ...snapshots, ...transcript];
+  requireCheckpoint(
+    transcript.length <= transcriptPageBudget &&
+      transcript.length + 2 * buckets <= ROSTER_PAGES &&
+      listed.every(({ bytes }) => bytes <= PAGE_BYTES),
+  );
+  return {
+    counts: {
+      directory: stats.totalItems,
+      snapshot: stats.totalLive,
+      transcript: covered,
+    },
+    bytes: {
+      directory: directories.reduce((total, { bytes }) => total + bytes, 0),
+      snapshot: snapshots.reduce((total, { bytes }) => total + bytes, 0),
+      transcript: transcript.reduce((total, { bytes }) => total + bytes, 0),
+    },
+    pages: listed,
+  };
 }
 
 export function archivedCheck(
@@ -410,14 +609,15 @@ export function archivedCheck(
   const sealed = (
     image: V3Image,
     { current }: Discovery,
-    verifiedPages?: ReadonlyMap<string, string>,
+    verifiedPages?: VerifiedDirectories,
   ) => {
     const { root, recordFloor } = image;
     try {
       const readPage = (id: string, entry?: (typeof root.pages)[number]) => {
         const staged = options.pages?.get(id);
         if (staged !== undefined) return staged;
-        const verified = verifiedPages?.get(id);
+        const verified =
+          verifiedPages instanceof Map ? verifiedPages.get(id) : undefined;
         if (verified !== undefined) return verified;
         const backing = options.backing;
         if (
@@ -445,6 +645,7 @@ export function archivedCheck(
         requireCheckpoint(typeof row?.body === "string");
         return row.body;
       };
+      const byId = new Map(root.pages.map((entry) => [entry.id, entry]));
       const directories = root.pages.filter(({ kind }) => kind === "directory");
       const snapshots = root.pages.filter(({ kind }) => kind === "snapshot");
       const transcriptEntries = root.pages.filter(
@@ -478,7 +679,7 @@ export function archivedCheck(
             if (isObject(frame) && frame.operation === "restore.activate")
               boundary = position;
           }
-          hashes.push(digestBytes(body));
+          hashes.push(entry.hash);
         }
       const inspect = current
         ? (body: string, frames: readonly unknown[]) => {
@@ -486,7 +687,7 @@ export function archivedCheck(
             verifyBody(entry, body);
             requireCheckpoint(frames.length === entry.count);
             position += frames.length;
-            hashes.push(digestBytes(body));
+            hashes.push(entry.hash);
           }
         : undefined;
       const stream = function* () {
@@ -503,28 +704,58 @@ export function archivedCheck(
         },
         inspect,
         bucketCountOf(root),
+        (id) => readPage(id, byId.get(id)),
       );
       requireCheckpoint(position === root.coveredHead);
       const transcriptDigest =
         hashes.length === 1 ? hashes[0] : digestValue(hashes);
       requireCheckpoint(transcriptDigest === root.transcriptDigest);
-      const expected = inventory(folded, new Map());
-      if (root.generation !== 0) {
-        const projection = new Map<string, string>();
-        for (const entry of [...directories, ...snapshots]) {
-          const body = readPage(entry.id, entry);
-          verifyBody(entry, body);
-          projection.set(entry.id, body);
-        }
-        reconcile(projection, expected);
+      if (root.generation === 0) {
+        countWork(folded, "passes.inventory");
+        for (const collection of COLLECTIONS)
+          for (const _key of folded.entries[collection].keys())
+            countWork(folded, "visits.inventory");
+      } else {
+        reconcileImage(
+          folded,
+          directories.length,
+          (ordinal) => {
+            const entry = byId.get(`snapshot:${ordinal}`);
+            requireCheckpoint(entry !== undefined);
+            const body = readPage(entry.id, entry);
+            verifyBody(entry, body);
+            return body;
+          },
+          (ordinal, json) => {
+            const entry = byId.get(`directory:${ordinal}`);
+            requireCheckpoint(entry !== undefined);
+            const alreadyVerified =
+              verifiedPages instanceof Set
+                ? verifiedPages.has(entry.id)
+                : verifiedPages instanceof Map &&
+                  verifiedPages.get(entry.id) !== undefined;
+            if (alreadyVerified && options.pages?.get(entry.id) === undefined) {
+              requireCheckpoint(
+                Buffer.byteLength(json) === entry.bytes &&
+                  digestBytes(json) === entry.hash,
+              );
+              return;
+            }
+            const body = readPage(entry.id, entry);
+            verifyBody(entry, body);
+            requireCheckpoint(json === body);
+          },
+          true,
+        );
       }
       requireCheckpoint(
-        digestProjection(expected) === root.publicDigest &&
+        digestImageProjection(folded) === root.publicDigest &&
           folded.head === root.coveredHead &&
           folded.eventWatermark === root.eventWatermark &&
           folded.recordFloor === recordFloor,
       );
       image.fold = folded.fold!;
+      releaseV3ImageMemory(folded);
     } catch {
       throw failure();
     }
@@ -656,15 +887,28 @@ async function checkpoint(
   );
   const openFrames = transcriptPageFrames(openBody);
   requireCheckpoint(openFrames.length === openEntry.count);
-  const previous = new Map<string, Buffer>();
-  for (const entry of root.pages.filter(({ kind }) => kind === "snapshot")) {
+  const snapshotEntries = new Map(
+    root.pages
+      .filter(({ kind }) => kind === "snapshot")
+      .map((entry) => [entry.id, entry]),
+  );
+  for (const entry of snapshotEntries.values()) {
     const body = readCurrentPage(entry);
     requireCheckpoint(
       Buffer.byteLength(body) === entry.bytes &&
         digestBytes(body) === entry.hash,
     );
-    previous.set(entry.id, Buffer.from(body));
   }
+  const previous = createBoundedBufferLookup((id) => {
+    const entry = snapshotEntries.get(id);
+    if (entry === undefined) return undefined;
+    const body = readCurrentPage(entry);
+    requireCheckpoint(
+      Buffer.byteLength(body) === entry.bytes &&
+        digestBytes(body) === entry.hash,
+    );
+    return Buffer.from(body);
+  });
   const verification = archivedCheck(db, {
     admit,
     failure: unverified,
@@ -838,9 +1082,12 @@ async function checkpoint(
       bucketFillBytes,
       backing,
     });
-    const publishPages = new Map(previous);
-    for (const [id, body] of readback)
-      if (id.startsWith("snapshot:")) publishPages.set(id, Buffer.from(body));
+    const publishPages = createBoundedBufferLookup((id) => {
+      const staged = readback.get(id);
+      if (staged !== undefined && id.startsWith("snapshot:"))
+        return Buffer.from(staged);
+      return previous.get(id);
+    });
     const next = db.transaction(() => {
       const pinned = db.get(
         `SELECT 1 FROM ${ROOT} WHERE id=1 AND seal=? AND body=?`,

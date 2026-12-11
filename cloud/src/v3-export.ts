@@ -2,12 +2,14 @@ import { ForgeFailure } from "../../src/contract/failure.ts";
 import { canonicalJson, digestBytes } from "../../src/core/config/pointer.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
 import type { AdmitLeaseRequest } from "./lease-command.ts";
-import { archivedCheck, storedPages } from "./v3-checkpoint.ts";
+import { archivedCheck } from "./v3-checkpoint.ts";
 import {
   hasRetainedV3Restore,
   hasV3Restore,
   portableBytes,
   verifyV3Portable,
+  type PortablePage,
+  type PortablePageReader,
 } from "./v3-restore.ts";
 import { signManifest, type Seal } from "./v3-seal.ts";
 import {
@@ -17,13 +19,15 @@ import {
   PAGE_BYTES,
   readSealedRoot,
   recoverV3,
+  releaseV3ImageMemory,
   ROSTER_PAGES,
   TRANSCRIPT_PAGES,
   unavailable,
   type PortableBackingPages,
+  type V3Image,
 } from "./v3-store.ts";
 
-const EXPORT_BYTES = 2 * ROSTER_PAGES * PAGE_BYTES;
+export const EXPORT_BYTES = 256 * 1024 * 1024;
 
 function conflict(reason: string): never {
   throw new ForgeFailure({
@@ -33,7 +37,67 @@ function conflict(reason: string): never {
   });
 }
 
-export function exportV3(
+function createExportPageReader(
+  db: SqlDatabase,
+  root: V3Image["root"],
+  backing?: PortableBackingPages,
+): PortablePageReader {
+  const byId = new Map(root.pages.map((page) => [page.id, page]));
+  let rows: ReturnType<SqlDatabase["all"]>;
+  try {
+    rows = db.all(`SELECT id FROM ${PAGES} LIMIT ${ROSTER_PAGES + 1}`);
+  } catch (error) {
+    if (
+      backing === undefined ||
+      !(error instanceof Error) ||
+      !/no such table/i.test(error.message)
+    )
+      throw error;
+    rows = [];
+  }
+  const sqlIds = new Set<string>();
+  for (const row of rows) {
+    const id = String(row.id);
+    if (!byId.has(id)) throw unavailable();
+    sqlIds.add(id);
+  }
+  const present = new Set<string>();
+  for (const page of root.pages) {
+    if (backing?.pins.get(page.id) === page.hash || sqlIds.has(page.id))
+      present.add(page.id);
+  }
+  return {
+    count: () => present.size,
+    read(id: string) {
+      const entry = byId.get(id);
+      if (!entry) return undefined;
+      if (backing !== undefined && backing.pins.get(id) === entry.hash) {
+        const body = backing.pages.get(id);
+        if (body === undefined) throw unavailable();
+        return body;
+      }
+      let row: { body?: unknown } | undefined;
+      try {
+        row = db.get(
+          `SELECT CASE WHEN length(CAST(body AS BLOB))<=${PAGE_BYTES} THEN body END AS body FROM ${PAGES} WHERE id=?`,
+          [id],
+        );
+      } catch (error) {
+        if (
+          backing === undefined ||
+          !(error instanceof Error) ||
+          !/no such table/i.test(error.message)
+        )
+          throw error;
+        throw unavailable();
+      }
+      if (typeof row?.body !== "string") throw unavailable();
+      return row.body;
+    },
+  };
+}
+
+export function exportV3Stream(
   db: SqlDatabase,
   seal: Seal,
   source: string,
@@ -78,33 +142,19 @@ export function exportV3(
       backing,
     }),
   );
-  let pages: ReturnType<typeof storedPages>;
-  try {
-    pages = storedPages(db, PAGES);
-  } catch (error) {
-    if (
-      backing === undefined ||
-      !(error instanceof Error) ||
-      !/no such table/i.test(error.message)
-    )
-      throw error;
-    pages = new Map();
-  }
-  if (backing !== undefined)
-    for (const page of root.pages)
-      if (backing.pins.get(page.id) === page.hash) {
-        const body = backing.pages.get(page.id);
-        if (body === undefined) throw unavailable();
-        pages.set(page.id, body);
-      }
-  const members = root.pages.map(({ id, bytes, hash }) => {
-    const body = pages.get(id);
+  const reader = createExportPageReader(db, root, backing);
+  let pagesJsonBytes = 0;
+  const members = root.pages.map(({ id, bytes, hash }, index) => {
+    const body = reader.read(id);
     if (
       body === undefined ||
       Buffer.byteLength(body) !== bytes ||
       digestBytes(body) !== hash
     )
       throw unavailable();
+    pagesJsonBytes += Buffer.byteLength(
+      `${index === 0 ? "" : ","}{"body":${JSON.stringify(body)},"id":${JSON.stringify(id)}}`,
+    );
     return { id, bytes, hash };
   });
   if (typeof root.publicDigest !== "string") throw unavailable();
@@ -117,7 +167,7 @@ export function exportV3(
     pages: members,
     source,
   };
-  verifyV3Portable(
+  const verified = verifyV3Portable(
     db,
     seal,
     {
@@ -130,18 +180,48 @@ export function exportV3(
       transcripts: members.filter(({ id }) => id.startsWith("transcript:")),
     },
     admit,
-    () => pages,
+    () => reader,
   );
+  releaseV3ImageMemory(verified.image);
   const manifest = signManifest(seal, unsigned);
-  const exported = {
-    manifest,
-    pin: digestBytes(canonicalJson(manifest)),
-    pages: root.pages.map(({ id }) => ({ id, body: pages.get(id)! })),
-  };
-  if (
-    portableBytes(exported.manifest, exported.pages, exported.pin) >=
-    EXPORT_BYTES
-  )
+  const pin = digestBytes(canonicalJson(manifest));
+  if (portableBytes(manifest, [], pin) + pagesJsonBytes >= EXPORT_BYTES)
     throw unavailable();
-  return { ...exported, rootHash: digestBytes(canonicalJson(root)) };
+  const rootHash = digestBytes(canonicalJson(root));
+  const pages: Iterable<PortablePage> = {
+    *[Symbol.iterator]() {
+      for (const { id, bytes, hash } of root.pages) {
+        const body = reader.read(id);
+        if (
+          body === undefined ||
+          Buffer.byteLength(body) !== bytes ||
+          digestBytes(body) !== hash
+        )
+          throw unavailable();
+        yield { id, body };
+      }
+    },
+  };
+  return { manifest, pin, pages, rootHash };
+}
+
+export function exportV3(
+  db: SqlDatabase,
+  seal: Seal,
+  source: string,
+  admit: AdmitLeaseRequest,
+  transcriptPages = TRANSCRIPT_PAGES,
+  bucketFillBytes = BUCKET_FILL_BYTES,
+  backing?: PortableBackingPages,
+) {
+  const { manifest, pin, pages, rootHash } = exportV3Stream(
+    db,
+    seal,
+    source,
+    admit,
+    transcriptPages,
+    bucketFillBytes,
+    backing,
+  );
+  return { manifest, pin, pages: [...pages], rootHash };
 }
