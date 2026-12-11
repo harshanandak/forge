@@ -54,8 +54,11 @@ reports the rest. Line endings may be LF or CRLF.
 
 `src/blocks/work/context-docs/` is a pure library with no CLI operation:
 
-- `scanContextDocs(root)` walks Markdown files under a root with a bounded
-  depth, file count and file size (defaults: depth 4, 5000 files, 1 MiB).
+- `scanContextDocs(reader, root)` walks Markdown files under a root with a
+  bounded depth, file count and file size (defaults: depth 4, 5000 files,
+  1 MiB). The reader is the project-files contract (`list`, `read`,
+  `isDirectory` over project-relative paths), so the same scan runs over a
+  real folder or an in-memory tree; a missing root lists empty.
 - `buildContextIndex(sources)` builds the same in-memory index from
   `{ path, text }` entries, which is how tests and future sync code feed it.
 - `buildOrientPacket(index, issue)` returns the linked entries (decisions,

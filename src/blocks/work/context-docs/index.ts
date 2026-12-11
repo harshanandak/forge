@@ -1,5 +1,3 @@
-import { readdirSync, readFileSync, statSync, type Dirent } from "node:fs";
-import { join } from "node:path";
 import { excerptFromBody, parseContextFrontmatter } from "./frontmatter.ts";
 import {
   DEFAULT_CONTEXT_EXCERPT_CHARS,
@@ -7,6 +5,7 @@ import {
   type ContextDiagnostic,
   type ContextDoc,
   type ContextDocKind,
+  type ContextDocReader,
   type ContextIndex,
   type ContextSource,
   type OrientEntry,
@@ -125,6 +124,7 @@ export function buildContextIndex(
 }
 
 export function scanContextDocs(
+  reader: ContextDocReader,
   root: string,
   options: ScanContextOptions = {},
 ): ContextIndex {
@@ -133,63 +133,82 @@ export function scanContextDocs(
   const maxFileBytes = options.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES;
   const sources: ContextSource[] = [];
   const scanDiagnostics: ContextDiagnostic[] = [];
+  const base = root.replace(/\/+$/, "") || ".";
+  const prefix = `${base}/`;
+  const encoder = new TextEncoder();
   let limitNoted = false;
-  const walk = (directory: string, relative: string, depth: number): void => {
-    let entries: Dirent[];
+  const walk = (directory: string, depth: number): void => {
+    let names: readonly string[];
     try {
-      entries = readdirSync(directory, { withFileTypes: true });
+      names = reader.list(directory);
     } catch (error) {
       scanDiagnostics.push({
-        path: relative === "" ? root : relative,
+        path: directory,
         code: "unreadable",
-        message: `cannot list directory ${relative === "" ? root : relative}: ${errorText(error)}`,
+        message: `cannot list directory ${directory}: ${errorText(error)}`,
       });
       return;
     }
-    const ordered = [...entries].sort((a, b) => compareStrings(a.name, b.name));
-    for (const entry of ordered) {
-      const entryPath =
-        relative === "" ? entry.name : `${relative}/${entry.name}`;
-      if (entry.isDirectory()) {
-        if (depth < maxDepth) {
-          walk(join(directory, entry.name), entryPath, depth + 1);
-        }
+    const ordered = [...names].sort(compareStrings);
+    for (const name of ordered) {
+      const child = `${directory}/${name}`;
+      const path = child.startsWith(prefix)
+        ? child.slice(prefix.length)
+        : child;
+      let directoryEntry = false;
+      try {
+        directoryEntry = reader.isDirectory(child);
+      } catch {
+        directoryEntry = false;
+      }
+      if (directoryEntry) {
+        if (depth < maxDepth) walk(child, depth + 1);
         continue;
       }
-      if (!entry.isFile()) continue;
-      if (!entry.name.toLowerCase().endsWith(".md")) continue;
+      if (!name.toLowerCase().endsWith(".md")) continue;
       if (sources.length >= maxFiles) {
         if (!limitNoted) {
           limitNoted = true;
           scanDiagnostics.push({
-            path: root,
+            path: base,
             code: "scan-limit",
             message: `scan stopped after ${maxFiles} files`,
           });
         }
         continue;
       }
-      const absolute = join(directory, entry.name);
+      let text: string | undefined;
       try {
-        if (statSync(absolute).size > maxFileBytes) {
-          scanDiagnostics.push({
-            path: entryPath,
-            code: "too-large",
-            message: `file exceeds ${maxFileBytes} bytes and is skipped`,
-          });
-          continue;
-        }
-        sources.push({ path: entryPath, text: readFileSync(absolute, "utf8") });
+        text = reader.read(child);
       } catch (error) {
         scanDiagnostics.push({
-          path: entryPath,
+          path,
           code: "unreadable",
           message: `cannot read file: ${errorText(error)}`,
         });
+        continue;
       }
+      if (text === undefined) {
+        scanDiagnostics.push({
+          path,
+          code: "unreadable",
+          message:
+            "cannot read file (missing, unreadable, binary or over the reader cap)",
+        });
+        continue;
+      }
+      if (encoder.encode(text).length > maxFileBytes) {
+        scanDiagnostics.push({
+          path,
+          code: "too-large",
+          message: `file exceeds ${maxFileBytes} bytes and is skipped`,
+        });
+        continue;
+      }
+      sources.push({ path, text });
     }
   };
-  walk(root, "", 0);
+  walk(base, 0);
   const index =
     options.maxExcerptChars === undefined
       ? buildContextIndex(sources)

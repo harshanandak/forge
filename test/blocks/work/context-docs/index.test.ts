@@ -9,6 +9,10 @@ import {
   scanContextDocs,
   type ContextSource,
 } from "../../../../src/blocks/work/context-docs/index.ts";
+import {
+  createFolderFiles,
+  createMemoryFiles,
+} from "../../../../src/blocks/project/files.ts";
 
 setDefaultTimeout(30_000);
 
@@ -137,30 +141,47 @@ test("index skips invalid docs with a diagnostic instead of throwing", () => {
 test("scan respects the depth bound, ignores non-Markdown and never throws", () => {
   const root = mkdtempSync(join(tmpdir(), "forge-context-docs-"));
   try {
-    mkdirSync(join(root, "sub", "deep"), { recursive: true });
+    const context = join(root, "docs", "context");
+    mkdirSync(join(context, "sub", "deep"), { recursive: true });
     writeFileSync(
-      join(root, "top.md"),
+      join(context, "top.md"),
       source("top.md", "top-a", "doc", "forge-1").text,
     );
     writeFileSync(
-      join(root, "sub", "deep", "nested.md"),
+      join(context, "sub", "deep", "nested.md"),
       source("nested", "nested-a", "doc", "forge-1").text,
     );
-    writeFileSync(join(root, "notes.txt"), "plain text\n");
-    writeFileSync(join(root, "sub", "broken.md"), "no frontmatter\n");
-    const shallow = scanContextDocs(root, { maxDepth: 0 });
+    writeFileSync(join(context, "notes.txt"), "plain text\n");
+    writeFileSync(join(context, "sub", "broken.md"), "no frontmatter\n");
+    const reader = createFolderFiles(root);
+    const shallow = scanContextDocs(reader, "docs/context", { maxDepth: 0 });
     expect(shallow.docs.map((doc) => doc.id)).toEqual(["top-a"]);
-    const deep = scanContextDocs(root, { maxDepth: 2 });
+    const deep = scanContextDocs(reader, "docs/context", { maxDepth: 2 });
     expect(deep.docs.map((doc) => doc.id)).toEqual(["nested-a", "top-a"]);
     expect(deep.diagnostics).toContainEqual({
       path: "sub/broken.md",
       code: "missing-frontmatter",
       message: expect.any(String),
     });
-    const missing = scanContextDocs(join(root, "absent"));
+    const missing = scanContextDocs(reader, "docs/absent");
     expect(missing.docs).toEqual([]);
-    expect(missing.diagnostics[0]?.code).toBe("unreadable");
+    expect(missing.diagnostics).toEqual([]);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("scan runs unchanged over an in-memory reader", () => {
+  const reader = createMemoryFiles({
+    "docs/context/top.md": source("top.md", "top-a", "doc", "forge-1").text,
+    "docs/context/sub/deep/nested.md": source(
+      "nested",
+      "nested-a",
+      "doc",
+      "forge-1",
+    ).text,
+  });
+  const index = scanContextDocs(reader, "docs/context", { maxDepth: 2 });
+  expect(index.docs.map((doc) => doc.id)).toEqual(["nested-a", "top-a"]);
+  expect(index.docs[0]?.path).toBe("sub/deep/nested.md");
 });
