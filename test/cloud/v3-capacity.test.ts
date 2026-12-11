@@ -280,7 +280,7 @@ test("a filled image does not grow past the minimum bucket count at checkpoint",
   appendV3Frames(db, f.seal(), [put("r1", pad)], () => image);
   publishV3(image);
   image = await checkpoint(8);
-  expect(bucketCountOf(image.root)).toBe(MINIMUM_SNAPSHOT_BUCKETS);
+  expect(bucketCountOf(image.root)).toBe(MINIMUM_SNAPSHOT_BUCKETS / 2);
   let secondKey = "";
   for (let index = 1000; secondKey === ""; index++) {
     const key = `r${index}`;

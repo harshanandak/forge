@@ -34,8 +34,10 @@ import {
   ROOT,
   TAIL_ROWS,
   advancePortableBacking,
+  admissionReserve,
   type Discovery,
   type PortableBackingPages,
+  type Usage,
   type V3Image,
 } from "./v3-store.ts";
 import { BOUNDED_MAC, type Seal, signRoot, verifyRow } from "./v3-seal.ts";
@@ -138,20 +140,39 @@ function grouped(items: readonly Item[], buckets: number) {
 }
 
 function sufficientBuckets(
+  items: readonly Item[],
   pages: ReadonlyMap<string, string>,
   buckets: number,
   bucketFillBytes: number,
+  usage: Usage,
+  reserve: Usage,
 ): boolean {
-  let snapshotTotal = 0;
-  let directoryTotal = 0;
+  const groups = grouped(items, buckets);
   for (const [id, body] of pages) {
     const bytes = Buffer.byteLength(body);
-    if (bytes > PAGE_BYTES || bytes > bucketFillBytes) return false;
-    if (id.startsWith("snapshot:")) snapshotTotal += bytes;
-    else if (id.startsWith("directory:")) directoryTotal += bytes;
+    if (bytes > PAGE_BYTES) return false;
+    if (bytes <= bucketFillBytes) continue;
+    const snapshotOrdinal = ordinalOf(id, "snapshot");
+    if (snapshotOrdinal !== undefined) {
+      const group = groups[snapshotOrdinal];
+      if (
+        group === undefined ||
+        group.filter((item) => item[2] !== null).length > 1
+      )
+        return false;
+      continue;
+    }
+    const directoryOrdinal = ordinalOf(id, "directory");
+    if (directoryOrdinal === undefined) return false;
+    const directoryGroup = groups[directoryOrdinal];
+    if (directoryGroup === undefined || directoryGroup.length > 1) return false;
   }
-  if (snapshotTotal > buckets * bucketFillBytes) return false;
-  if (directoryTotal > directoryAdmissionBytes(buckets)) return false;
+  if (usage.snapshot > buckets * bucketFillBytes) return false;
+  const admissionBuckets = Math.max(MINIMUM_SNAPSHOT_BUCKETS, buckets);
+  if (usage.snapshot + reserve.snapshot > admissionBuckets * bucketFillBytes)
+    return false;
+  if (usage.directory + reserve.directory > directoryAdmissionBytes(buckets))
+    return false;
   return true;
 }
 
@@ -665,12 +686,21 @@ async function checkpoint(
   const growthCap = Math.max(MINIMUM_SNAPSHOT_BUCKETS, checkpointBucketsMax);
   let buckets = currentBuckets;
   let projectionPages = pack(current, buckets);
-  if (
-    buckets < growthCap &&
-    !sufficientBuckets(projectionPages, buckets, bucketFillBytes)
-  ) {
-    buckets *= 2;
-    projectionPages = pack(current, buckets);
+  if (buckets < growthCap) {
+    const reserve = admissionReserve(db, image, cutoff, buckets);
+    if (
+      !sufficientBuckets(
+        current,
+        projectionPages,
+        buckets,
+        bucketFillBytes,
+        image.usage,
+        reserve,
+      )
+    ) {
+      buckets *= 2;
+      projectionPages = pack(current, buckets);
+    }
   }
   const rewrite = root.generation === 0 || buckets !== currentBuckets;
   const ordinalsToWrite = rewrite
