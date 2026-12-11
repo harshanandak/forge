@@ -469,11 +469,9 @@ test("capture_under_held_writer_lock_adds_no_wait", async () => {
       "",
     ].join("\n"),
   );
-  const holder = spawn(
-    process.execPath,
-    [holderPath, join(f.device, "records.sqlite")],
-    { windowsHide: true },
-  );
+  const holder = spawn("node", [holderPath, join(f.device, "records.sqlite")], {
+    windowsHide: true,
+  });
   const { answer, catalog } = internalCatalog();
   try {
     await new Promise<void>((resolveReady, rejectReady) => {
