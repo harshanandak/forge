@@ -46,6 +46,25 @@ test("translation strips leading flags and rejects scoped flags", () => {
   });
 }, 30_000);
 
+test("translation refuses unsupported RE2 forms instead of mistranslating them", () => {
+  expect(() => translatePattern("[[:^digit:]]+")).toThrow(/unsupported/i);
+  expect(() => translatePattern("[[:ascii:]]+")).toThrow(/unsupported/i);
+  expect(() => translatePattern("[[:bogus:]]+")).toThrow(/unsupported/i);
+  expect(() => translatePattern("\\P{L}+")).toThrow(/unsupported/i);
+  expect(() => translatePattern("\\pL+")).toThrow(/unsupported/i);
+  expect(translatePattern("\\p{L}+")).toEqual({
+    source: "\\p{L}+",
+    flags: "u",
+  });
+}, 30_000);
+
+test("translation maps the posix space class to the ascii space set", () => {
+  expect(translatePattern("[[:space:]]+")).toEqual({
+    source: "[\\t\\n\\v\\f\\r ]+",
+    flags: "",
+  });
+}, 30_000);
+
 test("compiling an empty detector rule set is refused", () => {
   expect(DETECTOR_RULES.length).toBeGreaterThan(0);
   expect(() => compileRules([])).toThrow();

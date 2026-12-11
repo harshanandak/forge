@@ -94,7 +94,10 @@ export const GITLEAKS_RULES: readonly DetectorRuleDefinition[] = [
     "\\b([sr]k_(?:live|test)_[0-9A-Za-z]{24,})\\b",
     [1],
   ),
-  gitleaksRule("telegram-bot-token", "\\b[0-9]{8,10}:[A-Za-z0-9_-]{35}\\b"),
+  gitleaksRule(
+    "telegram-bot-token",
+    "(?:\\b|(?<=bot))[0-9]{8,10}:[A-Za-z0-9_-]{35}\\b",
+  ),
   gitleaksRule(
     "url-password",
     "\\b[A-Za-z][A-Za-z0-9+.-]*://[^\\s/@:]+:[^\\s/@]+@",
@@ -156,7 +159,7 @@ const POSIX_CLASSES: Readonly<Record<string, string>> = {
   digit: "0-9",
   alnum: "A-Za-z0-9",
   xdigit: "A-Fa-f0-9",
-  space: "\\s",
+  space: "\\t\\n\\v\\f\\r ",
   upper: "A-Z",
   lower: "a-z",
   word: "\\w",
@@ -170,7 +173,7 @@ const POSIX_CLASSES: Readonly<Record<string, string>> = {
 const LEADING_FLAGS = /^\((\?[A-Za-z]*)(?:-([A-Za-z]*))?\)/;
 const SCOPED_FLAGS = /\(\?([A-Za-z]*)(?:-([A-Za-z]*))?:/g;
 const NAMED_GROUP = /\(\?P<([A-Za-z_][A-Za-z0-9_]*)>/g;
-const POSIX_TOKEN = /\[:([a-z]+):\]/g;
+const POSIX_TOKEN = /\[:([A-Za-z]+):\]/g;
 const SUPPORTED_FLAG_CHARS = "imsu";
 
 function collectFlags(letters: string | undefined, into: Set<string>): void {
@@ -207,11 +210,23 @@ export function translatePattern(source: string): {
     },
   );
   rest = rest.replace(NAMED_GROUP, (_match, name: string) => `(?<${name}>`);
-  rest = rest.replace(POSIX_TOKEN, (token, name: string) => {
+  if (/\[:\^/.test(rest)) {
+    throw new Error("unsupported RE2 negated POSIX character class");
+  }
+  rest = rest.replace(POSIX_TOKEN, (_token, name: string) => {
     const replacement = POSIX_CLASSES[name];
-    return replacement === undefined ? token : replacement;
+    if (replacement === undefined) {
+      throw new Error(`unsupported RE2 POSIX character class ${name}`);
+    }
+    return replacement;
   });
-  if (/\\p\{|\\p[A-Za-z]/.test(rest)) flags.add("u");
+  if (/\\P/.test(rest)) {
+    throw new Error("unsupported RE2 unicode property negation");
+  }
+  if (/\\p(?!\{)/.test(rest)) {
+    throw new Error("unsupported RE2 one-letter unicode property");
+  }
+  if (/\\p\{/.test(rest)) flags.add("u");
   return { source: rest, flags: [...flags].join("") };
 }
 

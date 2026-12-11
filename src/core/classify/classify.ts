@@ -192,12 +192,6 @@ function isHexCandidate(blob: string): boolean {
   );
 }
 
-const CREDENTIAL_RULES: readonly CompiledRule[] = COMPILED_RULES.filter(
-  (compiled) =>
-    compiled.definition.floor === "secret-denied" &&
-    compiled.definition.origin !== "pii",
-);
-
 interface FragmentToken {
   readonly start: number;
   readonly end: number;
@@ -295,17 +289,26 @@ function scanDecodedText(
 ): ClassificationLabel | undefined {
   const normalizedDecoded = normalizeForClassification(decoded);
   const inner: RawFinding[] = [];
-  collectRuleFindings(normalizedDecoded, CREDENTIAL_RULES, inner);
+  collectRuleFindings(normalizedDecoded, COMPILED_RULES, inner);
   collectDenylistFindings(normalizedDecoded, denylist, inner);
-  const direct = joinFloors(inner);
-  if (direct !== undefined || !allowEncodedRescan) return direct;
+  let floor = joinFloors(inner);
+  if (!allowEncodedRescan) return floor;
+  const joinFloor = (candidate: ClassificationLabel | undefined): void => {
+    if (candidate === undefined) return;
+    floor =
+      floor === undefined ? candidate : joinClassifications(floor, candidate);
+  };
   for (const match of normalizedDecoded.matchAll(BASE64_BLOB)) {
     const blob = match[0];
     if (isHexCandidate(blob)) {
       const hexDecoded = decodeHexLossy(blob);
-      if (hexDecoded !== undefined) {
-        const floor = scanDecodedText(hexDecoded, denylist, false);
-        if (floor !== undefined) return floor;
+      const hexFloor =
+        hexDecoded === undefined
+          ? undefined
+          : scanDecodedText(hexDecoded, denylist, false);
+      if (hexFloor !== undefined) {
+        joinFloor(hexFloor);
+        continue;
       }
       if (HEX_DIGEST.test(blob)) continue;
     } else if (HEX_DIGEST.test(blob)) {
@@ -313,16 +316,14 @@ function scanDecodedText(
     }
     const decodedText = decodeBase64Url(blob);
     if (decodedText === undefined) continue;
-    const floor = scanDecodedText(decodedText, denylist, false);
-    if (floor !== undefined) return floor;
+    joinFloor(scanDecodedText(decodedText, denylist, false));
   }
   for (const candidate of fragmentedBase64Candidates(normalizedDecoded)) {
     const decodedText = decodeBase64Url(candidate.compact);
     if (decodedText === undefined) continue;
-    const floor = scanDecodedText(decodedText, denylist, false);
-    if (floor !== undefined) return floor;
+    joinFloor(scanDecodedText(decodedText, denylist, false));
   }
-  return undefined;
+  return floor;
 }
 
 function collectEncodedFindings(

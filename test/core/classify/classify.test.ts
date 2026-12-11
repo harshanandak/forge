@@ -280,7 +280,7 @@ test("a hex encoded aws key is detected through the encoding", () => {
   const encoded = Buffer.from(fakeAwsKey, "utf8").toString("hex");
   const result = classify(`value ${encoded.toUpperCase()} recorded`);
   expect(result.label).toBe("secret-denied");
-  expect(result.rendered).not.toContain("414B");
+  expect(result.rendered).toBe("value [redacted] recorded");
   expect(result.findings.map((finding) => finding.rule)).toContain(
     "encoded/hex",
   );
@@ -360,4 +360,70 @@ test("an api_key_value assignment is detected", () => {
   const result = classify(`api_key_value=${fakeSecretValue}`);
   expect(result.label).toBe("secret-denied");
   expect(result.rendered).toBe("api_key_value=[redacted]");
+}, 30_000);
+
+test("a telegram bot token in a bot url is secret-denied and redacted", () => {
+  const token = "1234" + "5678" + ":" + "Ab3d".repeat(8) + "Ab3";
+  const result = classify(
+    `check https://api.telegram.org/bot${token}/getMe ok`,
+  );
+  expect(result.label).toBe("secret-denied");
+  expect(result.rendered).toBe(
+    "check https://api.telegram.org/bot[redacted]/getMe ok",
+  );
+  expect(result.rendered).not.toContain("Ab3dAb3d");
+}, 30_000);
+
+test("a base64 wrapped email is detected through the wrapper", () => {
+  const wrapped = Buffer.from(`mail ${fakeEmail} end`, "utf8").toString(
+    "base64",
+  );
+  const result = classify(`payload ${wrapped} arrived`);
+  expect(result.label).toBe("secret-denied");
+  expect(result.rendered).toBe("payload [redacted] arrived");
+  expect(result.findings.map((finding) => finding.rule)).toContain(
+    "encoded/base64",
+  );
+}, 30_000);
+
+test("a base64 wrapped phone number is detected through the wrapper", () => {
+  const wrapped = Buffer.from(`call ${fakePhone} end`, "utf8").toString(
+    "base64",
+  );
+  const result = classify(`payload ${wrapped} arrived`);
+  expect(result.label).toBe("secret-denied");
+  expect(result.rendered).toBe("payload [redacted] arrived");
+  expect(result.findings.map((finding) => finding.rule)).toContain(
+    "encoded/base64",
+  );
+}, 30_000);
+
+test("a decoded layer joining a denylist hit and a nested encoded secret is secret-denied", () => {
+  const inner = Buffer.from(fakeForgeToken, "utf8").toString("base64");
+  const decoded = `about ${fakeDenylistTerm} ${inner}`;
+  const outer = Buffer.from(decoded, "utf8").toString("base64");
+  const result = classify(`payload ${outer} arrived`, {
+    declaredLabel: "public",
+    sink: "internal",
+    projectDenylist: [fakeDenylistTerm],
+  });
+  expect(result.label).toBe("secret-denied");
+  expect(result.rendered).toBe("payload [redacted] arrived");
+}, 30_000);
+
+test("a decoded layer joining two nested encoded floors is secret-denied", () => {
+  const denylistPayload = Buffer.from(
+    `about ${fakeDenylistTerm} ship`,
+    "utf8",
+  ).toString("base64");
+  const secretPayload = Buffer.from(fakeForgeToken, "utf8").toString("base64");
+  const decoded = `${denylistPayload} ${secretPayload}`;
+  const outer = Buffer.from(decoded, "utf8").toString("base64");
+  const result = classify(`payload ${outer} arrived`, {
+    declaredLabel: "public",
+    sink: "internal",
+    projectDenylist: [fakeDenylistTerm],
+  });
+  expect(result.label).toBe("secret-denied");
+  expect(result.rendered).toBe("payload [redacted] arrived");
 }, 30_000);
