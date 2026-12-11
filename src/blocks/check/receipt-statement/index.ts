@@ -13,4 +13,4 @@ export type {
   SubjectDigest,
   SubjectDigestAlgorithm,
 } from "./types.ts";
-export type { CheckReceipt, CheckStatus } from "../check/types.ts";
+export type { CheckReceipt, CheckStatus } from "../types.ts";

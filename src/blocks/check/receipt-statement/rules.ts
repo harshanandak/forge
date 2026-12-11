@@ -1,5 +1,5 @@
 import type { Classification, SubjectDigestAlgorithm } from "./types.ts";
-import type { CheckStatus } from "../check/types.ts";
+import type { CheckStatus } from "../types.ts";
 
 export const VERDICTS: readonly CheckStatus[] = [
   "PASS",

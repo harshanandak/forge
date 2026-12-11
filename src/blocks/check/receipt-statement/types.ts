@@ -1,6 +1,6 @@
-import type { CheckStatus } from "../check/types.ts";
+import type { CheckStatus } from "../types.ts";
 
-export type { CheckReceipt, CheckStatus } from "../check/types.ts";
+export type { CheckReceipt, CheckStatus } from "../types.ts";
 
 export const STATEMENT_TYPE: "https://in-toto.io/Statement/v1" =
   "https://in-toto.io/Statement/v1";

@@ -3,14 +3,14 @@ import {
   isReceiptStatement,
   toStatement,
   validateStatement,
-} from "../../../src/blocks/receipt/index.ts";
+} from "../../../src/blocks/check/receipt-statement/index.ts";
 import type {
   CheckReceipt,
   ReceiptStatement,
   ReceiptStatementContext,
-} from "../../../src/blocks/receipt/index.ts";
+} from "../../../src/blocks/check/receipt-statement/index.ts";
 import envelope from "../../../schemas/receipt-statement.json" with { type: "json" };
-import blockSchema from "../../../src/blocks/receipt/schemas/receipt-statement.json" with { type: "json" };
+import blockSchema from "../../../src/blocks/check/schemas/receipt-statement.json" with { type: "json" };
 import goldenFixture from "./fixtures/golden.json" with { type: "json" };
 
 const golden = goldenFixture as unknown as {
