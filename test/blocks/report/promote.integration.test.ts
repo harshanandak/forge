@@ -389,7 +389,7 @@ test("concurrent_promote_same_fingerprint_creates_one_issue", async () => {
     await pinTracker(cli, t);
     await file(cli, 1);
     const results = await Promise.all([
-      promote(cli),
+      promote(cli).then((reply) => reply.envelope),
       call("report.promote", { fingerprint }),
     ]);
     const items = await trackerItems(f, t);
