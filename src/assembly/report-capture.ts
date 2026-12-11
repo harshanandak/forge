@@ -17,9 +17,8 @@ import { LocalState } from "./state.ts";
 
 const REPORTS = "~builtin/forge-report-v1";
 
-function sha256Hex(text: string): string {
-  return createHash("sha256").update(text).digest("hex");
-}
+const sha256Hex = (text: string): string =>
+  createHash("sha256").update(text).digest("hex");
 
 export interface ReportCapture {
   capture(failure: ReportFailure, harness: "cli" | "mcp"): void;
@@ -50,6 +49,10 @@ export function createReportCapture(options: {
         options.home,
         harness === "mcp",
       );
+      const named = (report: { readonly op: string }) =>
+        redactReport(report.op, host.labels) === report.op
+          ? report.op
+          : "unknown";
       owner.withoutBusyWait(() =>
         ingestReportFallback(options.deviceRoot, {
           sha256: sha256Hex,
@@ -57,7 +60,7 @@ export function createReportCapture(options: {
             reportFingerprint(
               sha256Hex,
               [
-                report.op,
+                named(report),
                 CORE_ERROR_CODES.has(report.code) ? report.code : "unknown",
                 report.kind,
               ],
@@ -65,7 +68,7 @@ export function createReportCapture(options: {
             ),
           record: (report, markerKey) =>
             recordOccurrenceWith(
-              { ...report, auto: true },
+              { ...report, op: named(report), auto: true },
               {
                 state: {
                   get: (key) => client.get(key),

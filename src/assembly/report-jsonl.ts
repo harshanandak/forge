@@ -27,6 +27,8 @@ export interface ReportFallbackServices {
   seen(key: string): boolean;
 }
 const isString = (value: unknown): value is string => typeof value === "string";
+const sized = (value: unknown, max: number): value is string =>
+  isString(value) && value.length > 0 && value.length <= max;
 function parseLine(
   raw: string,
 ): (FallbackReport & { readonly id: string }) | undefined {
@@ -40,23 +42,17 @@ function parseLine(
     return undefined;
   if (!isString(op) || op.length > 43 || !OPERATION_NAME.test(op))
     return undefined;
-  const validCode =
-    isString(code) && code.length > 0 && code.length <= 64 && CODE.test(code);
-  if (!validCode) return undefined;
+  if (!sized(code, 64) || !CODE.test(code)) return undefined;
   if (kind !== "bug" && kind !== "missing") return undefined;
-  const validMessage =
-    isString(message) &&
-    message.length > 0 &&
-    message.length <= 4096 &&
-    !/[\r\n]/.test(message) &&
-    message.trim() !== "";
-  if (!validMessage) return undefined;
+  if (!sized(message, 4096) || /[\r\n]/.test(message) || message.trim() === "")
+    return undefined;
   return { id, op, code, kind, message };
 }
 export function hasReportFallback(deviceRoot: string): boolean {
-  return (nodeFallbackFiles.names(deviceRoot) ?? []).some(
-    (name) =>
-      name === REPORT_FALLBACK_NAME || name.startsWith(INGESTING_PREFIX),
+  const names = nodeFallbackFiles.names(deviceRoot) ?? [];
+  return (
+    names.includes(REPORT_FALLBACK_NAME) ||
+    names.some((name) => name.startsWith(INGESTING_PREFIX))
   );
 }
 export function ingestReportFallback(
@@ -75,11 +71,7 @@ export function ingestReportFallback(
     const read = files.read(path, MAX_BYTES);
     if (read.kind === "missing") return;
     if (read.kind !== "ok") {
-      files.quarantine(
-        bad,
-        `[report-fallback ignored: ${read.kind}]`,
-        MAX_BYTES,
-      );
+      files.quarantine(bad, `[fallback ignored: ${read.kind}]`, MAX_BYTES);
       files.remove(path);
       return;
     }
@@ -119,12 +111,13 @@ export function ingestReportFallback(
   );
   for (const name of ordered) {
     const to = join(deviceRoot, claimed);
-    if (name !== claimed && !files.rename(join(deviceRoot, name), to)) continue;
+    const from = join(deviceRoot, name);
+    if (name !== claimed && Date.now() - (files.modified(from) ?? 0) <= 60_000)
+      continue;
+    if (name !== claimed && !files.rename(from, to)) continue;
     processFile(to);
   }
-  const current = files.names(deviceRoot) ?? [];
-  if (!current.includes(REPORT_FALLBACK_NAME) || current.includes(claimed))
-    return;
+  if (!(files.names(deviceRoot) ?? []).includes(REPORT_FALLBACK_NAME)) return;
   if (!files.rename(main, join(deviceRoot, claimed))) return;
   processFile(join(deviceRoot, claimed));
 }

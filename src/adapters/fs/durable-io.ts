@@ -585,15 +585,15 @@ export function attempt<T>(run: () => T): T | undefined {
     return undefined;
   }
 }
+export type FallbackRead =
+  | { readonly kind: "ok"; readonly text: string; readonly mtimeMs: number }
+  | { readonly kind: "oversize" | "hostile" | "missing" };
 export const nodeFallbackFiles = {
   names: (directory: string): string[] | undefined =>
     attempt(() => readdirSync(directory)),
-  read(
-    path: string,
-    maxBytes: number,
-  ):
-    | { kind: "ok"; text: string; mtimeMs: number }
-    | { kind: "oversize" | "hostile" | "missing" } {
+  modified: (path: string): number | undefined =>
+    attempt(() => Number(lstatSync(path, { bigint: true }).mtimeMs)),
+  read(path: string, maxBytes: number): FallbackRead {
     const leaf = inspect(path);
     if (leaf === undefined) return { kind: "missing" } as const;
     if (leaf.isSymbolicLink() || !leaf.isFile() || leaf.nlink !== 1n)
