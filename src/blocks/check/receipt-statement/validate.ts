@@ -78,6 +78,8 @@ function checkText(value: unknown, label: string, errors: string[]): void {
 
 const MAX_SUBJECTS = 256;
 const MAX_SUBJECT_NAME_LENGTH = 500;
+const MAX_PRODUCER_PINS = 256;
+const MAX_PRODUCER_PIN_LENGTH = 500;
 
 function validateSubjects(value: unknown, errors: string[]): void {
   if (!Array.isArray(value) || value.length === 0) {
@@ -166,9 +168,7 @@ function validateChecks(
         (entry: unknown) => !isRecord(entry) || entry.status !== "PASS",
       ))
   ) {
-    errors.push(
-      "predicate.checks must list at least one passed check for PASS",
-    );
+    errors.push("predicate.checks: all checks must pass for PASS");
   }
 }
 
@@ -228,8 +228,16 @@ function validatePredicate(value: unknown, errors: string[]): void {
     if (!Array.isArray(pins) || pins.length === 0) {
       errors.push("predicate.producerPins must be a non-empty array");
     } else {
+      if (pins.length > MAX_PRODUCER_PINS) {
+        errors.push("predicate.producerPins exceeds the limit");
+      }
       for (const [index, pin] of pins.entries()) {
         checkText(pin, `predicate.producerPins[${index}]`, errors);
+        if (typeof pin === "string" && pin.length > MAX_PRODUCER_PIN_LENGTH) {
+          errors.push(
+            `predicate.producerPins[${index}] exceeds the length limit`,
+          );
+        }
       }
     }
   }

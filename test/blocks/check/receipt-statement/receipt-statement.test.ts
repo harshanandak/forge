@@ -281,7 +281,7 @@ test("validator rejects bad verdicts classifications digests and PASS claims", (
         const checks = recordOf(statement.predicate).checks as unknown[];
         recordOf(checks[0]).status = "FAIL";
       },
-      expectText: "passed check",
+      expectText: "all checks must pass for PASS",
     },
     {
       mutate: (statement) => {
@@ -430,4 +430,123 @@ test("envelope schema pins type URIs and lowercase digest algorithms", () => {
     "gitTree",
     "sha256",
   ]);
+}, 5_000);
+
+test("a holey checked array is refused instead of emitting a PASS predicate with a null check", () => {
+  const holeyChecked: unknown[] = new Array(1);
+  expect(() =>
+    toStatement(asReceipt({ ...receipt(), checked: holeyChecked })),
+  ).toThrow("receipt checked entry must be an object");
+  const mixedChecked: unknown[] = new Array(2);
+  mixedChecked[0] = { name: "lint", status: "PASS" };
+  expect(() =>
+    toStatement(asReceipt({ ...receipt(), checked: mixedChecked })),
+  ).toThrow("receipt checked entry must be an object");
+  expect(() =>
+    toStatement(asReceipt({ ...receipt(), checked: [null] })),
+  ).toThrow("receipt checked entry must be an object");
+  const holeySubjects: unknown[] = new Array(1);
+  expect(() =>
+    toStatement(receipt(), asContext({ subjects: holeySubjects })),
+  ).toThrow("subject entry must be an object");
+}, 5_000);
+
+test("isReceiptStatement refuses a wrong type a missing subject and a bad digest", () => {
+  const wrongType = cloneStatement() as unknown as Record<string, unknown>;
+  wrongType._type = "https://example.com/other";
+  expect(isReceiptStatement(wrongType)).toBe(false);
+  const missingSubject = cloneStatement() as unknown as Record<string, unknown>;
+  delete missingSubject.subject;
+  expect(isReceiptStatement(missingSubject)).toBe(false);
+  const badDigest = cloneStatement() as unknown as Record<string, unknown>;
+  const subject = recordOf((badDigest.subject as unknown[])[0]);
+  recordOf(subject.digest).gitCommit = "not-a-digest";
+  expect(isReceiptStatement(badDigest)).toBe(false);
+}, 5_000);
+
+test("producerPins are capped deduplicated and length limited in toStatement", () => {
+  const many = Array.from({ length: 257 }, (_entry, index) => `pin-${index}`);
+  expect(() => toStatement(receipt(), { producerPins: many })).toThrow(
+    "producerPins exceeds the limit",
+  );
+  expect(() =>
+    toStatement(receipt(), { producerPins: ["x".repeat(501)] }),
+  ).toThrow("producerPins entries exceed the length limit");
+  const boundary = Array.from(
+    { length: 256 },
+    (_entry, index) => `pin-${index}`,
+  );
+  expect(
+    toStatement(receipt(), { producerPins: boundary }).predicate.producerPins,
+  ).toHaveLength(256);
+  expect(
+    toStatement(receipt(), { producerPins: ["x".repeat(500)] }).predicate
+      .producerPins,
+  ).toEqual(["x".repeat(500)]);
+  expect(
+    toStatement(receipt(), {
+      producerPins: ["pin-a", "pin-a", "pin-b"],
+    }).predicate.producerPins,
+  ).toEqual(["pin-a", "pin-b"]);
+}, 5_000);
+
+test("validator caps producerPins count and entry length", () => {
+  const many = JSON.parse(JSON.stringify(toStatement(receipt()))) as Record<
+    string,
+    unknown
+  >;
+  recordOf(many.predicate).producerPins = Array.from(
+    { length: 257 },
+    (_entry, index) => `pin-${index}`,
+  );
+  const manyResult = validateStatement(many);
+  expect(manyResult.ok).toBe(false);
+  if (!manyResult.ok) {
+    expect(manyResult.errors.join("\n")).toContain(
+      "producerPins exceeds the limit",
+    );
+  }
+  const longPin = JSON.parse(JSON.stringify(toStatement(receipt()))) as Record<
+    string,
+    unknown
+  >;
+  recordOf(longPin.predicate).producerPins = ["x".repeat(501)];
+  const longResult = validateStatement(longPin);
+  expect(longResult.ok).toBe(false);
+  if (!longResult.ok) {
+    expect(longResult.errors.join("\n")).toContain(
+      "producerPins[0] exceeds the length limit",
+    );
+  }
+  const boundary = JSON.parse(JSON.stringify(toStatement(receipt()))) as Record<
+    string,
+    unknown
+  >;
+  recordOf(boundary.predicate).producerPins = Array.from(
+    { length: 256 },
+    (_entry, index) => `pin-${index}`,
+  );
+  expect(validateStatement(boundary).ok).toBe(true);
+  const boundaryLength = JSON.parse(
+    JSON.stringify(toStatement(receipt())),
+  ) as Record<string, unknown>;
+  recordOf(boundaryLength.predicate).producerPins = ["x".repeat(500)];
+  expect(validateStatement(boundaryLength).ok).toBe(true);
+}, 5_000);
+
+test("verifiedAt before checkedAt is refused even across offsets", () => {
+  expect(() =>
+    toStatement(receipt(), { verifiedAt: "2026-12-11T09:59:59.000Z" }),
+  ).toThrow("verifiedAt must be at or after checkedAt");
+  expect(() =>
+    toStatement(receipt(), { verifiedAt: "2026-12-11T11:59:00+02:00" }),
+  ).toThrow("verifiedAt must be at or after checkedAt");
+  expect(
+    toStatement(receipt(), { verifiedAt: "2026-12-11T10:00:00.000Z" }).predicate
+      .verifiedAt,
+  ).toBe("2026-12-11T10:00:00.000Z");
+  expect(
+    toStatement(receipt(), { verifiedAt: "2026-12-11T12:00:00+02:00" })
+      .predicate.verifiedAt,
+  ).toBe("2026-12-11T12:00:00+02:00");
 }, 5_000);

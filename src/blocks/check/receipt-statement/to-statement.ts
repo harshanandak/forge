@@ -26,6 +26,7 @@ import type { CheckReceipt, CheckStatus } from "../types.ts";
 const MAX_CHECKS = 256;
 const MAX_SUBJECTS = 256;
 const MAX_TEXT_LENGTH = 500;
+const MAX_PRODUCER_PINS = 256;
 
 function fail(message: string): never {
   throw new Error(message);
@@ -94,9 +95,10 @@ function normalizeSubjects(
   if (value.length > MAX_SUBJECTS) {
     fail("subjects exceeds the subject limit");
   }
-  const subjects = value.map((entry: unknown): ReceiptSubject =>
-    normalizeSubject(entry),
-  );
+  const subjects: ReceiptSubject[] = [];
+  for (let index = 0; index < value.length; index += 1) {
+    subjects.push(normalizeSubject(value[index]));
+  }
   const names = new Set<string>();
   for (const subject of subjects) {
     if (names.has(subject.name)) {
@@ -155,11 +157,22 @@ function normalizePolicyDigest(value: unknown): string | undefined {
 function normalizeProducerPins(value: unknown): readonly string[] | undefined {
   if (value === undefined) return undefined;
   if (!Array.isArray(value)) fail("producerPins must be an array");
+  if (value.length > MAX_PRODUCER_PINS) {
+    fail("producerPins exceeds the limit");
+  }
   const pins: string[] = [];
-  for (const entry of value as unknown[]) {
+  const seen = new Set<string>();
+  for (let index = 0; index < value.length; index += 1) {
+    const entry: unknown = value[index];
     const pin = nonEmptyText(entry);
     if (pin === undefined) fail("producerPins entries must be non-empty");
-    if (!pins.includes(pin)) pins.push(pin);
+    if (pin.length > MAX_TEXT_LENGTH) {
+      fail("producerPins entries exceed the length limit");
+    }
+    if (!seen.has(pin)) {
+      seen.add(pin);
+      pins.push(pin);
+    }
   }
   return pins.length > 0 ? pins : undefined;
 }
@@ -183,15 +196,17 @@ function normalizeClassification(value: unknown): Classification {
 function normalizeChecks(value: unknown): readonly ReceiptCheck[] {
   if (!Array.isArray(value)) fail("receipt checked must be an array");
   if (value.length > MAX_CHECKS) fail("receipt checked exceeds the limit");
-  const checks: ReceiptCheck[] = value.map((entry: unknown): ReceiptCheck => {
+  const checks: ReceiptCheck[] = [];
+  for (let index = 0; index < value.length; index += 1) {
+    const entry: unknown = value[index];
     if (!isRecord(entry)) fail("receipt checked entry must be an object");
     const name = requiredText(entry.name, "check name");
     if (!isVerdict(entry.status)) {
       fail(`unknown check status: ${String(entry.status)}`);
     }
     const status: CheckStatus = entry.status;
-    return { name, status };
-  });
+    checks.push({ name, status });
+  }
   return checks;
 }
 
@@ -263,6 +278,9 @@ export function toStatement(
     fail("verifiedAt must be an RFC 3339 timestamp");
   }
   const verifiedAt: string = verifiedAtRaw;
+  if (Date.parse(verifiedAt) < Date.parse(checkedAt)) {
+    fail("verifiedAt must be at or after checkedAt");
+  }
 
   const policyDigest = normalizePolicyDigest(ctx.policyDigest);
   const producerPins = normalizeProducerPins(ctx.producerPins);
