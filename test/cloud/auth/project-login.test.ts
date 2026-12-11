@@ -183,7 +183,7 @@ test("loginstart returns a challenge and stores only hashes", async () => {
     ok: true,
     expires_in: 900,
     interval: 5,
-    verification_uri: "/p/p/device",
+    verification_uri: "/device",
     project: "p",
     device: "laptop-1",
   });

@@ -49,9 +49,22 @@ function fixture() {
   spyOn(Date, "now").mockImplementation(() => t);
   const directoryStore = browserStorage(new Database(":memory:"));
   const directoryObject = new Directory({ storage: directoryStore.storage });
+  const directoryState = { failApprover: false };
+  const directoryStub = {
+    fetch: (request: Request) => {
+      if (
+        directoryState.failApprover &&
+        new URL(request.url).pathname === "/approver-member"
+      ) {
+        directoryState.failApprover = false;
+        return Promise.reject(new Error("directory unavailable"));
+      }
+      return directoryObject.fetch(request);
+    },
+  };
   const directoryNamespace = {
     idFromName: (name: string) => name,
-    get: () => directoryObject,
+    get: () => directoryStub,
   };
   const directoryPort: DirectoryPort = durableDirectory(directoryNamespace);
   const claims = new Map<string, number>();
@@ -85,6 +98,7 @@ function fixture() {
   };
   const reached: string[] = [];
   const projects: Record<string, Project> = {};
+  const storages: Record<string, DurableState["storage"]> = {};
   const bindings = {
     ...vars,
     DIRECTORY: directoryNamespace,
@@ -102,6 +116,7 @@ function fixture() {
   };
   const makeProject = (name: string): Project => {
     const { storage } = browserStorage(new Database(":memory:"));
+    storages[name] = storage;
     const context = {
       storage,
       testV3: true,
@@ -250,6 +265,23 @@ function fixture() {
         : undefined;
     return { reply, credential };
   };
+  const projectWithoutDirectory = (name: string): Project => {
+    const context = {
+      storage: storages[name]!,
+      testV3: true,
+      id: { toString: () => name },
+      sockets: {
+        accept: () => {},
+        open: () => [],
+        autoResponse: () => {},
+      },
+      socketPair: () => {
+        throw new Error("no socket pair in this fixture");
+      },
+      socketResponse: () => new Response(null, { status: 101 }),
+    } as unknown as DurableState;
+    return new Project(context, { ...vars, PROJECTS: bindings.PROJECTS }, {});
+  };
   return {
     send,
     provision,
@@ -266,6 +298,10 @@ function fixture() {
       t += ms;
     },
     projects,
+    projectWithoutDirectory,
+    failNextApproverRead: () => {
+      directoryState.failApprover = true;
+    },
   };
 }
 
@@ -299,11 +335,13 @@ test("a member of only beta can sign in to beta and is refused at alpha approval
   await f.provision("beta");
   await f.admitMember("beta");
   const betaFlow = await f.loginFlow("beta", "member");
+  expect(betaFlow.started.verification_uri).toBe("/p/beta/device");
   expect(f.outcomeOf(betaFlow.callback)).toBe("approved");
   const betaDone = await f.poll("beta", String(betaFlow.started.device_code));
   expect(betaDone.reply.status).toBe(200);
   expect(betaDone.credential?.token).toMatch(/^fct_/);
   const alphaFlow = await f.loginFlow("alpha", "member");
+  expect(alphaFlow.started.verification_uri).toBe("/device");
   expect([alphaFlow.callback.status, f.outcomeOf(alphaFlow.callback)]).toEqual([
     403,
     "AUTH_FORBIDDEN",
@@ -387,6 +425,43 @@ test("a member whose membership is removed is refused after the 60 second cache 
   ]);
   const adminToken = await f.mintAdmin("beta", "operator-device");
   expect((await f.holder("beta", adminToken)).status).toBe(200);
+}, 30_000);
+
+test("a member token gets 403 when no directory is available to re-check it", async () => {
+  const f = fixture();
+  await f.provision("beta");
+  await f.admitMember("beta");
+  const flow = await f.loginFlow("beta", "member");
+  const done = await f.poll("beta", String(flow.started.device_code));
+  const token = String(done.credential!.token);
+  expect((await f.holder("beta", token)).status).toBe(200);
+  const bare = f.projectWithoutDirectory("beta");
+  const refused = await bare.fetch(
+    new Request(`${ORIGIN}/p/beta/holder?subject=work-1`, {
+      headers: f.bearer(token),
+    }),
+  );
+  const refusedBody = (await refused.json()) as Record<string, unknown>;
+  expect([refused.status, refusedBody]).toMatchObject([
+    403,
+    { ok: false, error: { code: "AUTH_FORBIDDEN" } },
+  ]);
+}, 30_000);
+
+test("a directory error answering the re-check is a 503 and is not cached", async () => {
+  const f = fixture();
+  await f.provision("beta");
+  await f.admitMember("beta");
+  const flow = await f.loginFlow("beta", "member");
+  const done = await f.poll("beta", String(flow.started.device_code));
+  const token = String(done.credential!.token);
+  f.failNextApproverRead();
+  const refused = await f.holder("beta", token);
+  expect([refused.status, refused.body]).toMatchObject([
+    503,
+    { ok: false, error: { code: "UNAVAILABLE", retry: "safe" } },
+  ]);
+  expect((await f.holder("beta", token)).status).toBe(200);
 }, 30_000);
 
 test("forged owner headers are stripped at the edge and never substitute for a token", async () => {

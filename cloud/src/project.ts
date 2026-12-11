@@ -1033,7 +1033,11 @@ export class Project {
       if (same(approver, await this.#ownerApprover)) return;
     }
     const directory = directoryClient(this.#env) ?? this.#browser.directory;
-    if (directory === undefined) return;
+    if (directory === undefined)
+      throw fail(
+        "AUTH_FORBIDDEN",
+        "Membership is no longer granted for this project",
+      );
     const now = Date.now();
     const cached = this.#memberCache.get(approver);
     if (cached !== undefined && now < cached.until) {
@@ -1043,13 +1047,21 @@ export class Project {
         "Membership is no longer granted for this project",
       );
     }
-    let allowed = false;
-    if (directory.isApproverMember !== undefined) {
-      try {
-        allowed = await directory.isApproverMember(project, approver);
-      } catch {
-        allowed = false;
-      }
+    if (directory.isApproverMember === undefined)
+      throw new ForgeFailure({
+        code: "UNAVAILABLE",
+        message: "The member directory is unavailable",
+        retry: "safe",
+      });
+    let allowed: boolean;
+    try {
+      allowed = await directory.isApproverMember(project, approver);
+    } catch {
+      throw new ForgeFailure({
+        code: "UNAVAILABLE",
+        message: "The member directory is unavailable",
+        retry: "safe",
+      });
     }
     this.#memberCache.set(approver, {
       until: Date.now() + MEMBER_RECHECK_MS,
