@@ -2,13 +2,25 @@
 // one private row, updated inside the object's synchronous transaction; the token it mints lives in
 // the same project database. This slice has no approve route: nothing here can approve a login.
 import { ForgeFailure } from "../../../src/contract/failure.ts";
+import { MAX_FANOUT_PROJECTS } from "../../../src/contract/fanout.ts";
 import { isLoginSession } from "../../../src/contract/login-session.ts";
 import { storageFailure } from "../storage-failure.ts";
 import { TABLE_PROBE } from "../store.ts";
 import type { SqlDatabase } from "../../../src/ports/store.ts";
-import { approverOf, issueToken, revokeToken, sha256 } from "../tokens.ts";
-import { isAdmitted } from "../v3-selector.ts";
-import { directoryClient, memberAllowed } from "./directory.ts";
+import {
+  approverOf,
+  issueToken,
+  revokeToken,
+  same,
+  sha256,
+} from "../tokens.ts";
+import { admittedProjects, isAdmitted } from "../v3-selector.ts";
+import {
+  directoryClient,
+  memberAllowed,
+  type DirectoryNamespace,
+  type DirectoryPort,
+} from "./directory.ts";
 import {
   createDeviceLogin,
   DeviceLoginFailure,
@@ -81,7 +93,320 @@ export type LoginEnv = Readonly<Record<string, unknown>>;
 
 export const isLoginRoute = (request: Request): boolean =>
   request.method === "POST" &&
-  /^\/p\/[^/]+\/login(start|poll)$/.test(new URL(request.url).pathname);
+  /^\/p\/[^/]+\/login(start|poll|mint)$/.test(new URL(request.url).pathname);
+
+export const MINT_HEADER = "X-Forge-Mint";
+const MINT_TTL_MS = 30_000;
+const MINT_SKEW_MS = 5_000;
+const SIBLING_CALL_MS = 5_000;
+const MINT_LEDGER_MS = 600_000;
+const MINT_DOMAIN = "forge/login-mint/v1\0";
+
+export interface FanoutStatus {
+  readonly project: string;
+  readonly status:
+    "minted" | "failed" | "skipped" | "revoked" | "revoke_failed";
+}
+interface SiblingMint {
+  readonly project: string;
+  readonly id: string;
+  readonly token: string;
+  readonly expiresAt: string;
+}
+type Who = { readonly issuer: string; readonly subject: string };
+type Label = { readonly label: string; readonly session?: string };
+
+export async function mintAssertion(
+  key: CryptoKey,
+  parts: readonly unknown[],
+  expiresAt: number,
+): Promise<string> {
+  const signature = await crypto.subtle.sign(
+    "HMAC",
+    key,
+    new TextEncoder().encode(
+      MINT_DOMAIN + JSON.stringify([...parts, expiresAt]),
+    ),
+  );
+  const tag = Array.from(new Uint8Array(signature), (byte) =>
+    byte.toString(16).padStart(2, "0"),
+  ).join("");
+  return `${expiresAt}.${tag}`;
+}
+
+async function assertionHolds(
+  key: CryptoKey,
+  header: string,
+  parts: readonly unknown[],
+  now: number,
+): Promise<boolean> {
+  const expiresAt = Number(header.slice(0, Math.max(header.indexOf("."), 0)));
+  return (
+    Number.isSafeInteger(expiresAt) &&
+    expiresAt > now &&
+    expiresAt <= now + MINT_TTL_MS + MINT_SKEW_MS &&
+    same(header, await mintAssertion(key, parts, expiresAt))
+  );
+}
+
+function projectCall(
+  env: LoginEnv,
+  project: string,
+  route: "loginmint" | "revoke",
+  body: Record<string, unknown>,
+  assertion?: string,
+): Promise<{ ok: boolean; body: Record<string, unknown> | undefined }> {
+  const projects = env.PROJECTS as DirectoryNamespace | undefined;
+  return new Promise((resolve, reject) => {
+    if (projects === undefined) return reject(new Error("no PROJECTS"));
+    const timer = setTimeout(
+      () => reject(new Error("sibling call timed out")),
+      SIBLING_CALL_MS,
+    );
+    projects
+      .get(projects.idFromName(project))
+      .fetch(
+        new Request(`https://project.internal/p/${project}/${route}`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            ...(assertion === undefined ? {} : { [MINT_HEADER]: assertion }),
+          },
+          body: JSON.stringify(body),
+        }),
+      )
+      .then(async (response) => ({
+        ok: response.ok,
+        body: (await response.json().catch(() => undefined)) as
+          Record<string, unknown> | undefined,
+      }))
+      .then(resolve, reject)
+      .finally(() => clearTimeout(timer));
+  });
+}
+
+async function siblingMinter(
+  env: LoginEnv,
+  key: CryptoKey,
+  project: string,
+  identity: Who,
+  device: Label,
+) {
+  const session = device.session ?? null;
+  const { issuer, subject } = identity;
+  const body = { device: device.label, session, issuer, subject };
+  const claim = (op: string, ref: string) => [
+    op,
+    project,
+    device.label,
+    session,
+    issuer,
+    subject,
+    ref,
+  ];
+  const header = await mintAssertion(
+    key,
+    claim("mint", ""),
+    Date.now() + MINT_TTL_MS,
+  );
+  const nonce = header.slice(header.indexOf(".") + 1);
+  return {
+    async mint(): Promise<SiblingMint | undefined> {
+      const { ok, body: reply } = await projectCall(
+        env,
+        project,
+        "loginmint",
+        body,
+        header,
+      );
+      return ok &&
+        reply?.ok === true &&
+        typeof reply.id === "string" &&
+        typeof reply.token === "string" &&
+        typeof reply.expiresAt === "string"
+        ? {
+            project,
+            id: reply.id,
+            token: reply.token,
+            expiresAt: reply.expiresAt,
+          }
+        : undefined;
+    },
+    async recover(): Promise<string | null | undefined> {
+      const { ok, body: reply } = await projectCall(
+        env,
+        project,
+        "loginmint",
+        { ...body, recover: nonce },
+        await mintAssertion(
+          key,
+          claim("recover", nonce),
+          Date.now() + MINT_TTL_MS,
+        ),
+      );
+      if (!ok || reply?.ok !== true) return undefined;
+      return typeof reply.id === "string" ? reply.id : null;
+    },
+  };
+}
+
+async function mintSiblings(
+  env: LoginEnv,
+  key: CryptoKey,
+  directory: DirectoryPort | undefined,
+  project: string,
+  identity: Who,
+  device: Label,
+  local: LoginMint,
+  report: FanoutStatus[],
+): Promise<{ done: SiblingMint[]; skipped: string[] }> {
+  const owner = identity.subject === env.FORGE_OWNER_SUBJECT;
+  const targets: string[] = [];
+  const skipped: string[] = [];
+  for (const other of admittedProjects(env)) {
+    if (other === project) continue;
+    const listed = owner
+      ? true
+      : await directory
+          ?.isMember(other, identity.issuer, identity.subject)
+          .catch(() => undefined);
+    if (listed === true) targets.push(other);
+    else if (listed === undefined) skipped.push(other);
+  }
+  const revoked = async (target: string, id: string) =>
+    (await projectCall(env, target, "revoke", { id }).then(
+      (answer) => answer.ok,
+      () => false,
+    ))
+      ? ("revoked" as const)
+      : ("revoke_failed" as const);
+  const done: SiblingMint[] = [];
+  for (const target of targets) {
+    const sibling = await siblingMinter(env, key, target, identity, device);
+    const minted = await sibling.mint().catch(() => undefined);
+    if (minted !== undefined) {
+      done.push(minted);
+      continue;
+    }
+    const lost = await sibling.recover().catch(() => undefined);
+    for (const earlier of done)
+      report.push({
+        project: earlier.project,
+        status: await revoked(earlier.project, earlier.id),
+      });
+    try {
+      local.revoke();
+      report.unshift({ project, status: "revoked" });
+    } catch {
+      report.unshift({ project, status: "revoke_failed" });
+    }
+    report.push({
+      project: target,
+      status:
+        typeof lost === "string"
+          ? await revoked(target, lost)
+          : lost === null
+            ? "failed"
+            : "revoke_failed",
+    });
+    for (const rest of [...targets.slice(done.length + 1), ...skipped])
+      report.push({ project: rest, status: "skipped" });
+    throw new Error("A sibling project mint failed");
+  }
+  return { done, skipped };
+}
+
+async function mintRoute(
+  db: SqlDatabase,
+  env: LoginEnv,
+  key: CryptoKey,
+  input: Record<string, unknown>,
+  assertion: string | null,
+  project: string,
+  minter: LoginMinter,
+): Promise<Response> {
+  const { device, session, issuer, subject, recover } = input;
+  const forbidden = () =>
+    new ForgeFailure({
+      code: "AUTH_FORBIDDEN",
+      message: "The sibling mint assertion was refused",
+      retry: "never",
+    });
+  if (
+    typeof device !== "string" ||
+    !DEVICE.test(device) ||
+    (session !== null && !isLoginSession(session)) ||
+    typeof issuer !== "string" ||
+    typeof subject !== "string" ||
+    (recover !== undefined && typeof recover !== "string") ||
+    assertion === null ||
+    !(await assertionHolds(
+      key,
+      assertion,
+      [
+        recover === undefined ? "mint" : "recover",
+        project,
+        device,
+        session,
+        issuer,
+        subject,
+        recover ?? "",
+      ],
+      Date.now(),
+    ))
+  )
+    throw forbidden();
+  const store = loginStore(db);
+  if (typeof recover === "string")
+    return reply(200, {
+      ok: true,
+      id: store.conditionalUpdate(
+        (state) => (state as LoginState).mints?.[recover]?.id ?? null,
+      ),
+    });
+  const permitted = async () =>
+    issuer === env.CLERK_ISSUER &&
+    (subject === env.FORGE_OWNER_SUBJECT ||
+      (await memberAllowed(directoryClient(env), project, {
+        issuer,
+        subject,
+      })));
+  if (!(await permitted())) throw forbidden();
+  const nonce = assertion.slice(assertion.indexOf(".") + 1);
+  const now = Date.now();
+  const fresh = store.conditionalUpdate((state) => {
+    const kept = Object.entries((state as LoginState).mints ?? {}).filter(
+      ([, row]) => now - row.at < MINT_LEDGER_MS,
+    );
+    if (kept.some(([name]) => name === nonce)) return false;
+    (state as LoginState).mints = {
+      ...Object.fromEntries(kept),
+      [nonce]: { id: null, at: now },
+    };
+    return true;
+  });
+  if (!fresh) throw forbidden();
+  const minted = await minter({
+    device,
+    session,
+    approver: await approverOf({ issuer, subject }),
+  });
+  store.conditionalUpdate((state) => {
+    const row = (state as LoginState).mints?.[nonce];
+    if (row !== undefined) row.id = minted.id;
+  });
+  if (!(await permitted())) {
+    minted.revoke();
+    throw forbidden();
+  }
+  return reply(200, {
+    ok: true,
+    id: minted.id,
+    token: minted.token,
+    device: minted.device,
+    expiresAt: minted.expiresAt,
+  });
+}
 
 /** Names the first missing setting login needs, or undefined when all are present. */
 export function loginConfigGap(env: LoginEnv): string | undefined {
@@ -133,6 +458,7 @@ interface Admission {
 export interface LoginState extends ChallengeState {
   admission?: Admission;
   previews?: Admission;
+  mints?: Record<string, { id: string | null; at: number }>;
 }
 
 const EMPTY = JSON.stringify({ challenges: [], attempts: {} });
@@ -265,7 +591,7 @@ const reply = (status: number, body: unknown): Response =>
 export async function loginRoute(
   db: SqlDatabase,
   env: LoginEnv,
-  route: "loginstart" | "loginpoll",
+  route: "loginstart" | "loginpoll" | "loginmint",
   input: Record<string, unknown>,
   address: string | null,
   project: string,
@@ -292,6 +618,7 @@ export async function loginRoute(
       },
     };
   },
+  assertion: string | null = null,
 ): Promise<Response> {
   if (!isAdmitted(env, project))
     throw new ForgeFailure({
@@ -311,6 +638,8 @@ export async function loginRoute(
   ).catch(() => {
     throw unavailable();
   });
+  if (route === "loginmint")
+    return mintRoute(db, env, userCodeKey, input, assertion, project, minter);
   const owner = {
     issuer: env.CLERK_ISSUER,
     subject: env.FORGE_OWNER_SUBJECT,
@@ -318,6 +647,7 @@ export async function loginRoute(
   };
   const store = loginStore(db);
   const directory = directoryClient(env);
+  const report: FanoutStatus[] = [];
   const login = createDeviceLogin({
     store,
     userCodeKey,
@@ -343,6 +673,19 @@ export async function loginRoute(
         minted.revoke();
         throw new Error("Identity may not approve devices");
       }
+      const fanned =
+        device.fanout === true && project === env.FORGE_CLOUD_PROJECT
+          ? await mintSiblings(
+              env,
+              userCodeKey,
+              directory,
+              project,
+              identity,
+              device,
+              minted,
+              report,
+            )
+          : { done: [], skipped: [] };
       return JSON.stringify({
         format: "forge/device-credential/1",
         id: minted.id,
@@ -350,6 +693,21 @@ export async function loginRoute(
         device: minted.device,
         expiresAt: minted.expiresAt,
         ...(device.session === undefined ? {} : { session: device.session }),
+        ...(device.fanout === true
+          ? {
+              projects: fanned.done.map(
+                ({ project, id, token, expiresAt }) => ({
+                  project,
+                  id,
+                  token,
+                  expiresAt,
+                }),
+              ),
+              ...(fanned.skipped.length === 0
+                ? {}
+                : { skipped: fanned.skipped }),
+            }
+          : {}),
       });
     },
   });
@@ -359,13 +717,28 @@ export async function loginRoute(
       typeof code === "string" && DEVICE_CODE.test(code)
         ? await login.poll(code)
         : refusal("invalid_grant");
-    return reply(result.ok ? 200 : (STATUS[result.error] ?? 400), result);
+    return reply(
+      result.ok ? 200 : (STATUS[result.error] ?? 400),
+      result.ok || report.length === 0
+        ? result
+        : { ...result, projects: report },
+    );
   }
   const device = input.device;
   if (typeof device !== "string" || !DEVICE.test(device))
     throw new ForgeFailure({
       code: "INPUT_INVALID",
       message: "device must be a short identifier",
+      retry: "never",
+    });
+  if (
+    input.fanout !== undefined &&
+    (input.fanout !== true ||
+      admittedProjects(env).length > MAX_FANOUT_PROJECTS + 1)
+  )
+    throw new ForgeFailure({
+      code: "INPUT_INVALID",
+      message: "fanout must be true, for a cloud of at most 64 projects",
       retry: "never",
     });
   const session = input.session;
@@ -385,7 +758,11 @@ export async function loginRoute(
   if (!admit(store, await sha256(address), Date.now()))
     return reply(429, refusal("rate_limited"));
   try {
-    const challenge = await login.start({ label: device, ...binding });
+    const challenge = await login.start({
+      label: device,
+      ...binding,
+      ...(input.fanout === true ? { fanout: true as const } : {}),
+    });
     return reply(200, {
       ok: true,
       ...challenge,

@@ -9,6 +9,7 @@ import { storageFailure } from "../storage-failure.ts";
 export interface DeviceInfo {
   readonly label: string;
   readonly session?: string;
+  readonly fanout?: true;
 }
 export interface DeviceChallenge {
   readonly device_code: string;
@@ -246,6 +247,7 @@ export function createDeviceLogin(options: DeviceLoginOptions): DeviceLogin {
               ...(device.session === undefined
                 ? {}
                 : { session: device.session }),
+              ...(device.fanout === true ? { fanout: true as const } : {}),
             },
             expiresAt: time + LIFETIME * 1_000,
             interval: INTERVAL,
@@ -298,6 +300,9 @@ export function createDeviceLogin(options: DeviceLoginOptions): DeviceLogin {
             ...(record.deviceInfo.session === undefined
               ? {}
               : { session: record.deviceInfo.session }),
+            ...(record.deviceInfo.fanout === true
+              ? { fanout: true as const }
+              : {}),
           },
         };
       });

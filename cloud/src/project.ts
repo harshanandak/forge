@@ -81,6 +81,7 @@ import {
 } from "./auth/directory.ts";
 import {
   isLoginRoute,
+  MINT_HEADER,
   LIMITS,
   LIMITS_MIGRATION,
   LOGIN,
@@ -2188,11 +2189,12 @@ export class Project {
         return await loginRoute(
           db,
           this.#env,
-          route as "loginstart" | "loginpoll",
+          route as "loginstart" | "loginpoll" | "loginmint",
           input,
           request.headers.get("CF-Connecting-IP"),
           url.pathname.split("/")[2] ?? "",
           v3 ? this.#v3LoginMinter(db, this.#seal()) : undefined,
+          request.headers.get(MINT_HEADER),
         );
       }
       if (
