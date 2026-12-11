@@ -139,3 +139,61 @@ test("rollback_after_drain", async () => {
     clock.mockRestore();
   }
 });
+
+test("capture_clock_and_capacity_changes_preserve_private_atomicity", async () => {
+  const clock = spyOn(Date, "now").mockReturnValue(start);
+  try {
+    await withConsent((_state, owner) => {
+      for (let age = 0; age < 7; age++) file(owner, start + age * day, age);
+      const first = Math.floor(start / day);
+      const beforePending = owner.getPrivate(SHARING_NAMESPACE, "pending");
+      const beforeClock = owner.get(SHARING_NAMESPACE, "clock");
+      expect(beforeClock?.value).toMatchObject({ day: first + 6 });
+      const beforeClockEvents = owner
+        .events(SHARING_NAMESPACE)
+        .filter((event) => event.key === "clock").length;
+      const original = owner.putMany.bind(owner);
+      const intercept = spyOn(owner, "putMany").mockImplementationOnce(
+        (...args) => {
+          const policy = owner.get(SHARING_NAMESPACE, "policy")!;
+          original(
+            SHARING_NAMESPACE,
+            [
+              {
+                key: "policy",
+                expectRevision: policy.revision,
+                value: {
+                  ...(policy.value as Record<string, unknown>),
+                  consentAt: start + day,
+                },
+              },
+            ],
+            actor,
+          );
+          return original(...args);
+        },
+      );
+      try {
+        file(owner, start + 7 * day, 7);
+      } finally {
+        intercept.mockRestore();
+      }
+      expect(owner.getPrivate(SHARING_NAMESPACE, "pending")).toEqual(
+        beforePending,
+      );
+      expect(owner.get(SHARING_NAMESPACE, "clock")).toEqual(beforeClock);
+      expect(
+        owner
+          .events(SHARING_NAMESPACE)
+          .filter((event) => event.key === "clock"),
+      ).toHaveLength(beforeClockEvents);
+      expect(
+        JSON.stringify(owner.events(SHARING_NAMESPACE)).includes(
+          fingerprintFor(7),
+        ),
+      ).toBe(false);
+    });
+  } finally {
+    clock.mockRestore();
+  }
+});

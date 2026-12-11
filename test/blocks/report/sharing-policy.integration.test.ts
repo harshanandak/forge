@@ -11,6 +11,8 @@ import {
   observeSharing,
   sharingSnapshot,
 } from "../../../src/assembly/report-sharing-observations.ts";
+import { createReportSenderLauncher } from "../../../src/assembly/report-sender-launch.ts";
+import { reportSuppressors } from "../../../src/assembly/report-suppressors.ts";
 import {
   currentSharing,
   prepareReportSharing,
@@ -76,7 +78,12 @@ async function withConsent(
   });
 }
 
-function file(owner: StateOwner, now: number, index = 1, dnt?: string) {
+function file(
+  owner: StateOwner,
+  now: number,
+  index = 1,
+  dnt?: Parameters<typeof observeSharing>[1],
+) {
   observeSharing(
     owner,
     dnt,
@@ -180,6 +187,85 @@ test("day_seven_launch_survives_capture", async () => {
       file(owner, start + 8 * day, 8);
       const existingToday = sharingSnapshot(owner, undefined, start + 8 * day);
       expect(existingToday.days.at(-1)?.rows[0]?.count).toBe(2);
+    });
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+test("windows_suppressor_case_collision", async () => {
+  const clock = spyOn(Date, "now").mockReturnValue(start);
+  try {
+    await withConsent((_state, owner, device) => {
+      const permissive = reportSuppressors(
+        { DO_NOT_TRACK: "0", FORGE_REPORTS_DEBUG: "0" },
+        "win32",
+      );
+      file(owner, start, 1, permissive as unknown as string);
+      expect(
+        sharingSnapshot(owner, undefined, start).days[0]?.rows,
+      ).toHaveLength(1);
+      const mixedEnv = {
+        DO_NOT_TRACK: "0",
+        do_not_track: "yes",
+        FORGE_REPORTS_DEBUG: "0",
+        forge_reports_debug: "1",
+        NODE_OPTIONS: "--require=runtime-option-marker",
+        GITHUB_TOKEN: "credential-fixture-marker",
+      } as const;
+      const suppressed = reportSuppressors(mixedEnv, "win32");
+      expect(suppressed).toEqual({
+        DO_NOT_TRACK: "1",
+        FORGE_REPORTS_DEBUG: "1",
+      });
+      const before = JSON.stringify(
+        owner.getPrivate(SHARING_NAMESPACE, "pending"),
+      );
+      file(owner, start + day, 2, suppressed as unknown as string);
+      expect(
+        JSON.stringify(owner.getPrivate(SHARING_NAMESPACE, "pending")),
+      ).toBe(before);
+      const requests: unknown[] = [];
+      const launcher = createReportSenderLauncher(
+        () => ({
+          executable: { kind: "resolved", path: process.execPath },
+          senderModule: "sender.js",
+        }),
+        {
+          start: (...request) => {
+            requests.push(request);
+            return Promise.resolve();
+          },
+        },
+      );
+      const prepared = launcher.prepare(device, {
+        ...mixedEnv,
+        LANG: "en_US.UTF-8",
+        LC_ALL: "C",
+        SystemRoot: "system-root-fixture",
+        WINDIR: "windows-dir-fixture",
+      });
+      try {
+        expect(prepared).toBeDefined();
+        const childEnv = prepared?.options.env ?? {};
+        expect(
+          Object.keys(childEnv).filter(
+            (key) => key.toUpperCase() === "DO_NOT_TRACK",
+          ),
+        ).toEqual(["DO_NOT_TRACK"]);
+        expect(
+          Object.keys(childEnv).filter(
+            (key) => key.toUpperCase() === "FORGE_REPORTS_DEBUG",
+          ),
+        ).toEqual(["FORGE_REPORTS_DEBUG"]);
+        expect(JSON.stringify(childEnv)).not.toContain(
+          "credential-fixture-marker",
+        );
+        expect(JSON.stringify(childEnv)).not.toContain("runtime-option-marker");
+      } finally {
+        prepared?.close();
+      }
+      expect(requests).toEqual([]);
     });
   } finally {
     clock.mockRestore();
