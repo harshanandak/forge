@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/harshanandak/forge/main/schemas/receipt-statement.json",
+  "title": "ReceiptStatementEnvelope",
+  "description": "In-toto Statement v1 envelope for a Forge receipt.",
+  "type": "object",
+  "required": ["_type", "subject", "predicateType", "predicate"],
+  "properties": {
+    "_type": {
+      "description": "Identifier for the Statement schema version.",
+      "const": "https://in-toto.io/Statement/v1"
+    },
+    "subject": {
+      "description": "Artifacts the attestation applies to, matched by digest.",
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 256,
+      "items": { "$ref": "#/$defs/ReceiptStatementSubject" }
+    },
+    "predicateType": {
+      "description": "URI identifying the predicate type.",
+      "const": "https://forge.dev/receipt/v1"
+    },
+    "predicate": {
+      "description": "Forge receipt predicate contents.",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "ReceiptStatementSubject": {
+      "description": "One artifact named by its digest set.",
+      "type": "object",
+      "required": ["name", "digest"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "digest": { "$ref": "#/$defs/ReceiptStatementDigest" }
+      },
+      "additionalProperties": false
+    },
+    "ReceiptStatementDigest": {
+      "description": "Digest values keyed by lowercase algorithm name.",
+      "type": "object",
+      "minProperties": 1,
+      "properties": {
+        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "gitCommit": {
+          "type": "string",
+          "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
+        },
+        "gitTree": {
+          "type": "string",
+          "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}
