@@ -18,6 +18,13 @@ const ROUTE = new RegExp(`^/p/(${PROJECT_NAME})/mcp$`);
 export const mcpProject = (request: Request): string | undefined =>
   ROUTE.exec(new URL(request.url).pathname)?.[1];
 
+const FEEDBACK_BUCKET_ROUTE = new RegExp(
+  `^/p/(${PROJECT_NAME})/feedback-bucket$`,
+);
+
+export const feedbackBucketProject = (request: Request): string | undefined =>
+  FEEDBACK_BUCKET_ROUTE.exec(new URL(request.url).pathname)?.[1];
+
 export interface McpTool {
   readonly op: string;
   readonly name: string;

@@ -1,9 +1,14 @@
 import { directoryClient } from "./auth/directory.ts";
+import {
+  FEEDBACK_TOOL,
+  feedbackResponse,
+  submitFeedback,
+} from "./mcp-feedback.ts";
 import { mcpCommandBody } from "./mcp-read.ts";
 import { mcpRpc, type McpRun } from "./mcp-rpc.ts";
 import { PROJECT_NAME } from "./project-name.ts";
 import { approverOf } from "./tokens.ts";
-import { isAdmitted } from "./v3-selector.ts";
+import { admittedProjects, isAdmitted } from "./v3-selector.ts";
 
 export type ClerkMcpEnv = Readonly<Record<string, unknown>>;
 
@@ -209,6 +214,38 @@ export async function clerkMcpRoute(
     subject: result.subject,
   })}`;
   const run: McpRun = (op, input) => {
+    if (op === FEEDBACK_TOOL.op)
+      return submitFeedback(input, {
+        secretKey: config.secretKey,
+        labels: [...admittedProjects(env), project, "forge"],
+        takeBucket: async () => {
+          const projects = projectsOf(env);
+          if (projects === undefined)
+            throw new Error("Projects binding unavailable");
+          const response = await projects
+            .get(projects.idFromName(project))
+            .fetch(
+              new Request(
+                `https://project.internal/p/${project}/feedback-bucket`,
+                {
+                  method: "POST",
+                  headers: {
+                    "Content-Type": "application/json",
+                    "X-Forge-Owner": owner,
+                    "X-Forge-Owner-Expires": String(Date.now() + OWNER_TTL_MS),
+                  },
+                  body: JSON.stringify({ subject: result.subject }),
+                },
+              ),
+            );
+          if (!response.ok) throw new Error("Feedback bucket unavailable");
+          const body = (await response.json().catch(() => undefined)) as
+            { ok?: boolean; value?: { allowed?: unknown } } | undefined;
+          if (body?.ok !== true || typeof body.value?.allowed !== "boolean")
+            throw new Error("Feedback bucket unavailable");
+          return body.value.allowed;
+        },
+      }).then(feedbackResponse);
     const projects = projectsOf(env);
     if (projects === undefined)
       return Promise.reject(new Error("Projects binding unavailable"));

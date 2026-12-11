@@ -214,7 +214,7 @@ test("the object sees no client credentials and a server-built owner identity", 
   });
 }, 30_000);
 
-test("the tool list is the six MCP issue tools, named by the command registry", async () => {
+test("the tool list is the six MCP issue tools plus submit_feedback", async () => {
   const f = await setup();
   const response = await f.call(
     post("a", await f.token("a"), rpc("tools/list")),
@@ -235,6 +235,7 @@ test("the tool list is the six MCP issue tools, named by the command registry", 
     mcpToolName("issue.comment")!,
     mcpToolName("issue.claim")!,
     mcpToolName("issue.release")!,
+    "submit_feedback",
   ]);
   expect(body.result.tools.map((tool) => tool.name)).toEqual([
     "issue_list",
@@ -243,10 +244,11 @@ test("the tool list is the six MCP issue tools, named by the command registry", 
     "issue_comment",
     "issue_claim",
     "issue_release",
+    "submit_feedback",
   ]);
   expect(
     body.result.tools.map((tool) => tool.annotations.readOnlyHint),
-  ).toEqual([true, true, false, false, false, false]);
+  ).toEqual([true, true, false, false, false, false, false]);
   expect(Object.keys(body.result.tools[0]!.inputSchema.properties)).toEqual(
     Object.keys(manifestSchema.properties),
   );
@@ -269,7 +271,7 @@ test("the tool list is the six MCP issue tools, named by the command registry", 
   expect(f.objectCalls).toHaveLength(0);
 }, 30_000);
 
-test("a tool outside the six MCP tools is unknown and no object is called", async () => {
+test("a tool outside the MCP tools is unknown and no object is called", async () => {
   const f = await setup();
   for (const name of [
     "issue_close",

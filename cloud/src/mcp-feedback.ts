@@ -1,0 +1,246 @@
+import { redactReport } from "../../src/blocks/report/redact.ts";
+import type { McpTool } from "./mcp-read.ts";
+
+const FIXED_TASK = "Using the hosted MCP server";
+const DESCRIPTION_LIMIT = 300;
+const OPERATION_LIMIT = 1_000;
+const ERROR_LIMIT = 4_000;
+const SUGGESTION_LIMIT = 2_000;
+const PRECLIP_FACTOR = 4;
+const MIN_LABEL_LENGTH = 3;
+const MASK = "[redacted]";
+const CLERK_FEEDBACK_URL = "https://api.clerk.com/v1/feedback";
+
+const KINDS: readonly string[] = ["missing", "broken", "confusing", "idea"];
+const IMPACTS: readonly string[] = ["blocked", "worked_around", "friction"];
+
+const TOKEN_SHAPES: readonly RegExp[] = [
+  /\b(?:sk|pk)_(?:live|test)_[A-Za-z0-9_-]+/g,
+  /\b(?:user|org)_[A-Za-z0-9]{3,}\b/g,
+  /\b[0-9a-fA-F]{40,}\b/g,
+  /[A-Za-z0-9+/=_-]{24,}/g,
+];
+
+export type SubmitFeedbackOutcome =
+  | { readonly feedback_id: string }
+  | { readonly status: "rate_limited" | "rejected" | "unconfirmed" };
+
+export const FEEDBACK_TOOL: McpTool = {
+  op: "feedback.submit",
+  name: "submit_feedback",
+  description:
+    "File feedback about the hosted MCP server. The server strips paths, project names and secrets before sending.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      kind: { type: "string", enum: [...KINDS] },
+      task: { type: "string" },
+      description: { type: "string" },
+      impact: { type: "string", enum: [...IMPACTS] },
+      operation: { type: "string" },
+      error: { type: "string" },
+      suggestion: { type: "string" },
+    },
+    required: ["kind", "task", "description"],
+    additionalProperties: false,
+  },
+  readOnly: false,
+};
+
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+const clip = (value: string, limit: number): string =>
+  Array.from(value).slice(0, limit).join("");
+
+function maskTokenShapes(text: string): string {
+  let result = text;
+  for (const pattern of TOKEN_SHAPES) result = result.replaceAll(pattern, MASK);
+  return result;
+}
+
+function labelVariantPattern(label: string): RegExp | undefined {
+  const chars = Array.from(label.trim()).filter(
+    (char) => char !== "-" && char !== "_" && char !== ".",
+  );
+  if (chars.length === 0) return undefined;
+  const body = chars
+    .map((char) => char.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+    .join("[-_.]?");
+  return new RegExp(body, "gi");
+}
+
+function maskLabelVariants(text: string, labels: readonly string[]): string {
+  let result = text;
+  for (const label of labels) {
+    const pattern = labelVariantPattern(label);
+    if (pattern !== undefined) result = result.replaceAll(pattern, MASK);
+  }
+  return result;
+}
+
+const redactField = (
+  value: string,
+  labels: readonly string[],
+  limit: number,
+): string =>
+  clip(
+    maskTokenShapes(
+      maskLabelVariants(
+        redactReport(clip(value, limit * PRECLIP_FACTOR), labels),
+        labels,
+      ),
+    ),
+    limit,
+  );
+
+interface ParsedFeedback {
+  readonly kind: string;
+  readonly description: string;
+  readonly impact?: string;
+  readonly operation?: string;
+  readonly error?: string;
+  readonly suggestion?: string;
+}
+
+function redactParsed(
+  parsed: ParsedFeedback,
+  labels: readonly string[],
+): ParsedFeedback {
+  return {
+    kind: parsed.kind,
+    description: redactField(parsed.description, labels, DESCRIPTION_LIMIT),
+    ...(parsed.impact === undefined ? {} : { impact: parsed.impact }),
+    ...(parsed.operation === undefined
+      ? {}
+      : {
+          operation: redactField(parsed.operation, labels, OPERATION_LIMIT),
+        }),
+    ...(parsed.error === undefined
+      ? {}
+      : { error: redactField(parsed.error, labels, ERROR_LIMIT) }),
+    ...(parsed.suggestion === undefined
+      ? {}
+      : {
+          suggestion: redactField(parsed.suggestion, labels, SUGGESTION_LIMIT),
+        }),
+  };
+}
+
+function validateFeedback(input: unknown): ParsedFeedback | undefined {
+  if (!isObject(input)) return undefined;
+  const kind = input.kind;
+  if (typeof kind !== "string" || !KINDS.includes(kind)) return undefined;
+  const description = input.description;
+  if (typeof description !== "string" || description.trim() === "")
+    return undefined;
+  let impact: string | undefined;
+  if (input.impact !== undefined) {
+    if (typeof input.impact !== "string" || !IMPACTS.includes(input.impact))
+      return undefined;
+    impact = input.impact;
+  }
+  const optional = (
+    name: "operation" | "error" | "suggestion",
+  ): string | undefined | null => {
+    const value = input[name];
+    if (value === undefined) return undefined;
+    if (typeof value !== "string") return null;
+    if (value.trim() === "") return undefined;
+    return value;
+  };
+  const operation = optional("operation");
+  const error = optional("error");
+  const suggestion = optional("suggestion");
+  if (operation === null || error === null || suggestion === null)
+    return undefined;
+  return {
+    kind,
+    description,
+    ...(impact === undefined ? {} : { impact }),
+    ...(operation === undefined ? {} : { operation }),
+    ...(error === undefined ? {} : { error }),
+    ...(suggestion === undefined ? {} : { suggestion }),
+  };
+}
+
+export interface SubmitFeedbackRequest {
+  readonly secretKey: string;
+  readonly labels: readonly string[];
+  readonly takeBucket: (now: number) => Promise<boolean>;
+  readonly now?: number;
+  readonly fetchFn?: typeof fetch;
+}
+
+export async function submitFeedback(
+  input: unknown,
+  request: SubmitFeedbackRequest,
+): Promise<SubmitFeedbackOutcome> {
+  const validated = validateFeedback(input);
+  if (validated === undefined) return { status: "rejected" };
+  const now = request.now ?? Date.now();
+  let allowed: boolean;
+  try {
+    allowed = await request.takeBucket(now);
+  } catch {
+    return { status: "unconfirmed" };
+  }
+  if (!allowed) return { status: "rate_limited" };
+  const labels = request.labels.filter(
+    (label) => label.trim().length >= MIN_LABEL_LENGTH,
+  );
+  const parsed = redactParsed(validated, labels);
+  const payload = { ...parsed, task: FIXED_TASK };
+  const doFetch = request.fetchFn ?? fetch;
+  let response: Response;
+  try {
+    response = await doFetch(CLERK_FEEDBACK_URL, {
+      method: "POST",
+      redirect: "error",
+      headers: {
+        authorization: `Bearer ${request.secretKey}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(10_000),
+    });
+  } catch {
+    return { status: "unconfirmed" };
+  }
+  if (response.status === 429) {
+    void response.body?.cancel().catch(() => undefined);
+    return { status: "rate_limited" };
+  }
+  if (response.status === 401 || response.status === 403) {
+    void response.body?.cancel().catch(() => undefined);
+    return { status: "unconfirmed" };
+  }
+  if (response.status >= 400 && response.status < 500) {
+    void response.body?.cancel().catch(() => undefined);
+    return { status: "rejected" };
+  }
+  if (response.status < 200 || response.status >= 300) {
+    void response.body?.cancel().catch(() => undefined);
+    return { status: "unconfirmed" };
+  }
+  let body: unknown;
+  try {
+    body = await response.json();
+  } catch {
+    return { status: "unconfirmed" };
+  }
+  const id = isObject(body) ? body.id : undefined;
+  return typeof id === "string" && id !== ""
+    ? { feedback_id: id }
+    : { status: "unconfirmed" };
+}
+
+export function feedbackResponse(outcome: SubmitFeedbackOutcome): Response {
+  if ("feedback_id" in outcome)
+    return Response.json({ ok: true, result: outcome });
+  return Response.json({
+    ok: false,
+    error: { code: outcome.status, message: outcome.status },
+    result: outcome,
+  });
+}
