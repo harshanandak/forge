@@ -1250,21 +1250,28 @@ function list(
       (record) => Date.parse(stored(record).createdAt) >= since,
     );
   }
-  if (mode || input.ready)
+  const wantReady =
+    mode === "ready" || (mode === undefined && input.ready === true);
+  const wantBlocked =
+    mode === "blocked" || (mode === undefined && input.blocked === true);
+  const wantStale =
+    mode === "stale" || (mode === undefined && input.stale === true);
+  if (wantReady || wantBlocked || wantStale)
     records = records.filter((record) => {
       const value = stored(record);
       if (value.status !== "open") return false;
-      if (mode === "blocked") return blocked(graph, value);
-      if (mode === "stale") {
+      const isBlocked =
+        wantBlocked || wantReady ? blocked(graph, value) : false;
+      if (wantBlocked && !isBlocked) return false;
+      if (wantStale) {
         const lease = unreleased(state, value.id);
-        return (
-          lease !== undefined && Date.parse(lease.expiresAt) <= state.now()
-        );
+        if (lease === undefined || Date.parse(lease.expiresAt) > state.now())
+          return false;
       }
-      return !blocked(graph, value) && !live(state, value.id);
+      return !(wantReady && (isBlocked || live(state, value.id)));
     });
   // Missing config means no order; a stable sort keeps the stored order within one rank.
-  const order = mode === "ready" ? (config?.labelOrder ?? []) : [];
+  const order = wantReady ? (config?.labelOrder ?? []) : [];
   if (order.length)
     records = records.toSorted(
       (a, b) => rank(order, stored(a)) - rank(order, stored(b)),

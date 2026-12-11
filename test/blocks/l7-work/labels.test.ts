@@ -42,7 +42,12 @@ afterAll(() => {
   else delete globals.fail;
 });
 
-function services(items: readonly Item[]) {
+function services(
+  items: readonly Item[],
+  leases: Readonly<
+    Record<string, { expiresAt: string; releasedAt?: string }>
+  > = {},
+) {
   const records = items.map((item) => ({
     key: `issue:${item.id}`,
     revision: 1,
@@ -68,7 +73,7 @@ function services(items: readonly Item[]) {
       list: (prefix = "") =>
         records.filter((row) => row.key.startsWith(prefix)),
       get: (key: string) => records.find((record) => record.key === key),
-      lease: () => undefined,
+      lease: (key: string) => leases[key.slice("issue:".length)],
       acquire: () => undefined,
       now: () => 0,
     },
@@ -211,6 +216,64 @@ test("only ready work is reordered", () => {
   expect(ids("issue.list", {}, { labelOrder })).toEqual(
     backlog.map((item) => item.id),
   );
+});
+
+test("issue.list ready predicate matches issue.ready including labelOrder ranking", () => {
+  const labelOrder = ["p0", "p1", "p2", "p3", "p4"];
+  expect(ids("issue.list", { ready: true })).toEqual(ids("issue.ready", {}));
+  expect(ids("issue.list", { ready: true }, { labelOrder })).toEqual(
+    ids("issue.ready", {}, { labelOrder }),
+  );
+  expect(ids("issue.list", { ready: true, labels: ["p1"] })).toEqual([
+    "b",
+    "e",
+  ]);
+  expect(ids("issue.list", { ready: false })).toEqual(
+    backlog.map((item) => item.id),
+  );
+});
+
+test("issue.list blocked predicate matches issue.blocked", () => {
+  expect(ids("issue.blocked", {})).toEqual(["f"]);
+  expect(ids("issue.list", { blocked: true })).toEqual(["f"]);
+  expect(ids("issue.list", { blocked: true, labels: ["p0"] })).toEqual(["f"]);
+  expect(ids("issue.list", { blocked: true, labels: ["p1"] })).toEqual([]);
+  expect(ids("issue.list", { blocked: false })).toEqual(
+    backlog.map((item) => item.id),
+  );
+  expect(ids("issue.list", { ready: true, blocked: true })).toEqual([]);
+  expect(ids("issue.list", { status: "closed", blocked: true })).toEqual([]);
+});
+
+test("issue.list stale predicate matches issue.stale under expired, live and released leases", () => {
+  const leases = {
+    a: { expiresAt: "1970-01-01T00:00:00Z" },
+    b: { expiresAt: "1970-01-01T01:00:00Z" },
+    c: {
+      expiresAt: "1970-01-01T00:00:00Z",
+      releasedAt: "1970-01-01T00:00:00Z",
+    },
+  };
+  const leased = (op: string, input: Record<string, unknown>) =>
+    operations[op]!({ input, services: services(backlog, leases) }).items.map(
+      (item) => item.id,
+    );
+  expect(leased("issue.stale", {})).toEqual(["a"]);
+  expect(leased("issue.list", { stale: true })).toEqual(["a"]);
+  expect(leased("issue.list", { stale: false })).toEqual(
+    backlog.map((item) => item.id),
+  );
+  expect(leased("issue.ready", {})).toEqual(["a", "c", "d", "e"]);
+  expect(leased("issue.list", { ready: true })).toEqual(["a", "c", "d", "e"]);
+  expect(leased("issue.list", { stale: true, ready: true })).toEqual(["a"]);
+  expect(leased("issue.list", { status: "closed", stale: true })).toEqual([]);
+});
+
+test("the tracker list input accepts blocked and stale predicates and refuses non-booleans", () => {
+  expect(validateListItemsInput({ blocked: true }).ok).toBe(true);
+  expect(validateListItemsInput({ stale: true }).ok).toBe(true);
+  expect(validateListItemsInput({ blocked: "yes" }).ok).toBe(false);
+  expect(validateListItemsInput({ stale: 1 }).ok).toBe(false);
 });
 
 test("the config schema declares labelOrder with an empty default and refuses other keys", () => {

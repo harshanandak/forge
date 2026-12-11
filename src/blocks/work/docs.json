@@ -225,8 +225,8 @@
     },
     "issue.list": {
       "title": "List",
-      "summary": "AND filters; ready=open+deps closed+unheld. createdSince: inclusive full RFC 3339 timestamp, before limit; truncated: more matches.",
-      "description": "AND filters: ready=open+deps closed+no live lease; labels/label=all-of; parent=id/none; kind. createdSince: inclusive full RFC 3339 timestamp, before limit; truncated: more matches."
+      "summary": "AND filters; ready=open+deps closed+unheld; blocked=open+missing/open dep; stale=open+expired unreleased lease. createdSince: inclusive full RFC 3339 timestamp, before limit; truncated: more matches.",
+      "description": "AND filters: ready=open+deps closed+no live lease (labelOrder-ranked); blocked=open with missing/open dep; stale=open with expired unreleased lease; labels/label=all-of; parent=id/none; kind. createdSince: inclusive full RFC 3339 timestamp, before limit; truncated: more matches."
     },
     "issue.update": {
       "title": "Update",
@@ -308,16 +308,16 @@
     },
     "issue.ready": {
       "title": "Ready",
-      "summary": "Open; deps closed; no live lease; labels all-of. labelOrder: first carried label, then stored order.",
-      "description": "Open; deps closed; no live lease (expired/released OK); all labels match. /blocks/work/config/labelOrder: first carried label, then stored order."
+      "summary": "Alias of issue.list with ready:true. Open; deps closed; no live lease; labels all-of. labelOrder: first carried label, then stored order.",
+      "description": "Same as issue.list with ready:true: open; deps closed; no live lease (expired/released OK); all labels match. /blocks/work/config/labelOrder: first carried label, then stored order."
     },
     "issue.blocked": {
       "title": "Blocked",
-      "summary": "Open: missing/open deps."
+      "summary": "Alias of issue.list with blocked:true. Open: missing/open deps."
     },
     "issue.stale": {
       "title": "Stale",
-      "summary": "Open: expired unreleased leases."
+      "summary": "Alias of issue.list with stale:true. Open: expired unreleased leases."
     },
     "issue.call": {
       "title": "Call",

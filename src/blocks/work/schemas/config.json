@@ -91,7 +91,7 @@
       "maximum": 604800
     },
     "labelOrder": {
-      "description": "Labels in rank order, first ranks highest (for example p0, p1, p2). issue.ready sorts an item by the first of these labels it carries; items with none come last, and ties keep their stored order. Left empty, issue.ready does not reorder.",
+      "description": "Labels in rank order, first ranks highest (for example p0, p1, p2). The ready view (issue.ready, or issue.list with ready:true) sorts an item by the first of these labels it carries; items with none come last, and ties keep their stored order. Left empty, the ready view does not reorder.",
       "type": "array",
       "default": [],
       "maxItems": 64,
