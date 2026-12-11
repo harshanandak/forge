@@ -255,7 +255,7 @@ test("rollback_below_first_seen_keeps_row_writable", () => {
   ).toMatchObject({ count: 4, puts: 1 });
 });
 
-test("topReport_caps_at_100_defaults_to_20_and_skips_invalid_rows", () => {
+test("topReport_caps_at_100_and_defaults_to_20", () => {
   const validRows = Array.from({ length: 105 }, (_, index) => {
     const tag =
       String.fromCharCode(97 + Math.floor(index / 26)) +
@@ -278,31 +278,8 @@ test("topReport_caps_at_100_defaults_to_20_and_skips_invalid_rows", () => {
       },
     };
   });
-  const badOpFp = expectedFingerprint("Bad op length");
-  const badCodeFp = expectedFingerprint("Empty code");
-  const badControlFp = expectedFingerprint("Control op");
-  const records = [
-    ...validRows,
-    { key: "bundle/ignored", value: { anything: true } },
-    {
-      key: badOpFp,
-      value: {
-        ...validRows[0]!.value,
-        fingerprint: badOpFp,
-        op: "a".repeat(44),
-      },
-    },
-    {
-      key: badCodeFp,
-      value: { ...validRows[0]!.value, fingerprint: badCodeFp, code: "" },
-    },
-    {
-      key: badControlFp,
-      value: { ...validRows[0]!.value, fingerprint: badControlFp, op: "a\nb" },
-    },
-  ];
   const owner = {
-    list: () => records,
+    list: () => validRows,
   } as unknown as StateOwner;
   const defaulted = topReport(owner, "~builtin/forge-report-v1", {}) as {
     reports: { count: number; fingerprint: string }[];
@@ -316,11 +293,73 @@ test("topReport_caps_at_100_defaults_to_20_and_skips_invalid_rows", () => {
     reports: { count: number; fingerprint: string }[];
   };
   expect(capped.reports).toHaveLength(100);
-  expect(capped.reports.some((row) => row.fingerprint === badOpFp)).toBe(false);
-  expect(capped.reports.some((row) => row.fingerprint === badCodeFp)).toBe(
-    false,
+  expect(capped.reports[0]?.count).toBe(105);
+  expect(capped.reports[99]?.count).toBe(6);
+});
+
+test("topReport_skips_non_report_keys_and_invalid_dimensions", () => {
+  const row = (
+    summary: string,
+    op: string,
+    code: string,
+    count: number,
+    key?: string,
+  ) => {
+    const fp = expectedFingerprint(summary, "bug", op, code);
+    return {
+      fp,
+      record: {
+        key: key ?? fp,
+        value: {
+          v: 1,
+          fingerprintVersion: "fp1",
+          fingerprint: key ?? fp,
+          kind: "bug",
+          op,
+          code,
+          summary,
+          count,
+          firstSeen: at,
+          lastSeen: at,
+        },
+      },
+    };
+  };
+  const valid = row("Valid row", "check.run", "INTERNAL", 1);
+  const overlongOp = row("Overlong op row", "a".repeat(44), "INTERNAL", 10);
+  const emptyCode = row("Empty code row", "check.run", "", 11);
+  const controlOp = row("Control op row", "a\nb", "INTERNAL", 12);
+  const ignored = row(
+    "Ignored bundle row",
+    "check.run",
+    "INTERNAL",
+    99,
+    "bundle/ignored",
   );
-  expect(capped.reports.some((row) => row.fingerprint === badControlFp)).toBe(
-    false,
-  );
+  let seenPrefix: string | undefined;
+  const owner = {
+    list: (_ns: string, prefix?: string) => {
+      seenPrefix = prefix;
+      return [
+        valid.record,
+        overlongOp.record,
+        emptyCode.record,
+        controlOp.record,
+        ignored.record,
+      ];
+    },
+  } as unknown as StateOwner;
+  expect(topReport(owner, "~builtin/forge-report-v1", { limit: 10 })).toEqual({
+    reports: [
+      {
+        fingerprint: valid.fp,
+        count: 1,
+        op: "check.run",
+        code: "INTERNAL",
+        kind: "bug",
+        lastSeen: at,
+      },
+    ],
+  });
+  expect(seenPrefix).toBe("fp1:");
 });
