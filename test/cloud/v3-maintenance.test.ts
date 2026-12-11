@@ -94,6 +94,10 @@ const tailRows = (f: Fixture) =>
 const stateOf = (f: Fixture) =>
   f.values.get(MAINTENANCE_KEY) as
     Record<string, { attempts: number; until: number }> | undefined;
+const kvEntries = (f: Fixture) =>
+  [...f.values.entries()].filter(
+    ([key]) => key !== MAINTENANCE_KEY && key !== "provisioned",
+  );
 const telemetry = (line: string) => JSON.parse(line) as Record<string, unknown>;
 const idleRetention = {
   ran: false,
@@ -788,6 +792,144 @@ test(
       expect(tailRows(f)).toBe(0);
       expect(alarm.get()).toBeNull();
       expect((await append(f, [retry])).status).toBe(200);
+    } finally {
+      f.db.close();
+    }
+  },
+  timeout,
+);
+
+test(
+  "an aggregate storage refusal with balanced buckets grows to 64 buckets and admits the retried write",
+  async () => {
+    const fillBytes = 8192;
+    const f = guardFixture({
+      ...env,
+      FORGE_CLOUD_V3_BUCKET_FILL_BYTES: String(fillBytes),
+    });
+    try {
+      setSystemTime(T0);
+      await provision(f);
+      const alarm = controlAlarm(f);
+      const pad = "x".repeat(3865);
+      await seedKeys(f, alarm, keysTwoPer32BucketAndOnePer64Bucket(), pad);
+      f.env.FORGE_CLOUD_V3_CHECKPOINT_BUCKETS_MAX = "256";
+      f.restart();
+      const beforeRoot = root(f);
+      const retry = putRecord("r1000003", 1, pad, Date.now());
+      const refusedAt = Date.now();
+      const refused = await append(f, [retry]);
+      expect(refused.status).toBe(503);
+      expect((refused.body as { error?: unknown }).error).toMatchObject({
+        code: "STORAGE_LIMIT_EXCEEDED",
+        observed: {
+          dimension: "snapshot",
+          buckets: 32,
+          fillBytes,
+        },
+      });
+      expect(tailRows(f)).toBe(0);
+      expect(root(f)).toEqual(beforeRoot);
+      expect(alarm.get()).toBe(refusedAt + V3_ARM_FLOOR_MS);
+      await fireAlarm(f, alarm);
+      expect(bucketCount(f)).toBe(64);
+      expect(tailRows(f)).toBe(0);
+      expect((await append(f, [retry])).status).toBe(200);
+    } finally {
+      f.db.close();
+    }
+  },
+  timeout,
+);
+
+test(
+  "a refusal-driven growth request skips duplicate storm writes, clears after growth, and arms no idle alarm",
+  async () => {
+    const fillBytes = 8192;
+    const f = guardFixture({
+      ...env,
+      FORGE_CLOUD_V3_BUCKET_FILL_BYTES: String(fillBytes),
+    });
+    try {
+      setSystemTime(T0);
+      await provision(f);
+      const alarm = controlAlarm(f);
+      const pad = "x".repeat(3865);
+      await seedKeys(f, alarm, keysTwoPer32BucketAndOnePer64Bucket(), pad);
+      f.env.FORGE_CLOUD_V3_CHECKPOINT_BUCKETS_MAX = "256";
+      f.restart();
+      const originalPut = f.storage.put.bind(f.storage);
+      let puts = 0;
+      f.storage.put = (key, value) => {
+        puts += 1;
+        return originalPut(key, value);
+      };
+      const retry = putRecord("r1000004", 1, pad, Date.now());
+      expect((await append(f, [retry])).status).toBe(503);
+      expect(puts).toBe(1);
+      expect(kvEntries(f).map(([, value]) => value)).toEqual([{ buckets: 32 }]);
+      expect((await append(f, [retry])).status).toBe(503);
+      expect(puts).toBe(1);
+      await fireAlarm(f, alarm);
+      expect(bucketCount(f)).toBe(64);
+      expect(tailRows(f)).toBe(0);
+      expect(kvEntries(f)).toEqual([]);
+      expect(alarm.get()).toBeNull();
+      expect(telemetry(logLines.at(-1)!).duties).toEqual({
+        checkpoint: { ran: true, more: false },
+        retention: idleRetention,
+      });
+      expect(telemetry(logLines.at(-1)!).nextIn).toBe("none");
+      const alarmCount = f.alarms.length;
+      await f.alarm();
+      expect(bucketCount(f)).toBe(64);
+      expect(alarm.get()).toBeNull();
+      expect(f.alarms.length).toBe(alarmCount);
+    } finally {
+      f.db.close();
+    }
+  },
+  timeout,
+);
+
+test(
+  "an aggregate storage refusal at the default 32-bucket cap stores no growth request and arms no alarm",
+  async () => {
+    const fillBytes = 8192;
+    const f = guardFixture({
+      ...env,
+      FORGE_CLOUD_V3_BUCKET_FILL_BYTES: String(fillBytes),
+    });
+    try {
+      setSystemTime(T0);
+      await provision(f);
+      const alarm = controlAlarm(f);
+      const pad = "x".repeat(3865);
+      await seedKeys(f, alarm, keysTwoPer32BucketAndOnePer64Bucket(), pad);
+      const originalPut = f.storage.put.bind(f.storage);
+      let puts = 0;
+      f.storage.put = (key, value) => {
+        puts += 1;
+        return originalPut(key, value);
+      };
+      const beforeRoot = root(f);
+      const refused = await append(f, [
+        putRecord("r1000005", 1, pad, Date.now()),
+      ]);
+      expect(refused.status).toBe(503);
+      expect((refused.body as { error?: unknown }).error).toMatchObject({
+        code: "STORAGE_LIMIT_EXCEEDED",
+        observed: {
+          dimension: "snapshot",
+          buckets: 32,
+          fillBytes,
+        },
+      });
+      expect(tailRows(f)).toBe(0);
+      expect(root(f)).toEqual(beforeRoot);
+      expect(puts).toBe(0);
+      expect(kvEntries(f)).toEqual([]);
+      expect(alarm.get()).toBeNull();
     } finally {
       f.db.close();
     }
