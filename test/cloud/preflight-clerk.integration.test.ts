@@ -26,9 +26,11 @@ function configText(vars: Record<string, string>): string {
     ["<project-name>", "ci-project"],
     ["<id-prefix>", "ci"],
     ["<admitted-repository-id>", "42"],
+    ["<owner>/<repo>", vars.GITHUB_REPOSITORY ?? "acme/ci-project"],
   ];
   for (const [from, to] of replacements) text = text.replaceAll(from, to);
   const lines = Object.entries(vars)
+    .filter(([name]) => name !== "GITHUB_REPOSITORY")
     .map(([name, value]) => `    "${name}": "${value}",\n`)
     .join("");
   return text.replace('"vars": {\n', () => `"vars": {\n${lines}`);
@@ -147,9 +149,14 @@ test("preflight refuses a non-https poppy browser session endpoint locally", () 
   }
 }, 30_000);
 
-function mergePolicyFor(project: string, repositoryId = 42) {
+function mergePolicyFor(
+  project: string,
+  repositoryId = 42,
+  repository?: string,
+) {
   return {
     project,
+    ...(repository === undefined ? {} : { repository }),
     repositoryId,
     baseBranch: "main",
     version: "1",
@@ -163,16 +170,21 @@ function mergePolicyFor(project: string, repositoryId = 42) {
     requiredChecks: ["ci"],
   };
 }
-const policiesVar = (value: unknown) =>
-  JSON.stringify(value).replaceAll("\\", "\\\\").replaceAll('"', '\\"');
+const escapeVar = (raw: string) =>
+  raw.replaceAll("\\", "\\\\").replaceAll('"', '\\"');
+const policiesVar = (value: unknown) => escapeVar(JSON.stringify(value));
 
 test("preflight passes with per-project merge policies for admitted projects", () => {
   const run = runPreflight(
     {
       FORGE_V3_PROJECTS: "ci-project,other-project",
       FORGE_MERGE_POLICIES: policiesVar({
-        "ci-project": mergePolicyFor("ci-project"),
-        "other-project": mergePolicyFor("other-project", 43),
+        "ci-project": mergePolicyFor("ci-project", 42, "acme/ci-project"),
+        "other-project": mergePolicyFor(
+          "other-project",
+          43,
+          "acme/other-project",
+        ),
       }),
     },
     `${BASE_SECRETS},V3_SEAL_KEY`,
@@ -182,22 +194,135 @@ test("preflight passes with per-project merge policies for admitted projects", (
 }, 30_000);
 
 test("preflight refuses malformed or unadmitted merge policies locally", () => {
-  for (const value of [
-    "{invalid",
-    policiesVar({ gamma: mergePolicyFor("gamma") }),
-    policiesVar({ "ci-project": mergePolicyFor("other-project") }),
-    policiesVar({ "ci-project": mergePolicyFor("ci-project", 43) }),
-  ]) {
+  const ci = mergePolicyFor("ci-project", 42, "acme/ci-project");
+  const other = mergePolicyFor("other-project", 43, "acme/other-project");
+  for (const [label, vars] of [
+    ["invalid json", { FORGE_MERGE_POLICIES: "{invalid" }],
+    [
+      "unadmitted key",
+      {
+        FORGE_MERGE_POLICIES: policiesVar({
+          gamma: mergePolicyFor("gamma", 44, "acme/gamma"),
+        }),
+      },
+    ],
+    [
+      "project mismatch",
+      {
+        FORGE_MERGE_POLICIES: policiesVar({
+          "ci-project": mergePolicyFor("other-project", 42, "acme/ci-project"),
+          "other-project": other,
+        }),
+      },
+    ],
+    [
+      "repositoryId mismatch",
+      {
+        FORGE_MERGE_POLICIES: policiesVar({
+          "ci-project": mergePolicyFor("ci-project", 43, "acme/ci-project"),
+          "other-project": other,
+        }),
+      },
+    ],
+    [
+      "omits admitted project",
+      { FORGE_MERGE_POLICIES: policiesVar({ "ci-project": ci }) },
+    ],
+    [
+      "non-bootstrap missing slug",
+      {
+        FORGE_MERGE_POLICIES: policiesVar({
+          "ci-project": ci,
+          "other-project": mergePolicyFor("other-project", 43),
+        }),
+      },
+    ],
+    [
+      "non-bootstrap traversal slug",
+      {
+        FORGE_MERGE_POLICIES: policiesVar({
+          "ci-project": ci,
+          "other-project": mergePolicyFor("other-project", 43, "../x"),
+        }),
+      },
+    ],
+    [
+      "bootstrap slug mismatch",
+      {
+        GITHUB_REPOSITORY: "acme/wrong",
+        FORGE_MERGE_POLICIES: policiesVar({
+          "ci-project": ci,
+          "other-project": other,
+        }),
+      },
+    ],
+    [
+      "bootstrap placeholder slug",
+      {
+        GITHUB_REPOSITORY: "<owner>/<repo>",
+        FORGE_MERGE_POLICIES: policiesVar({
+          "ci-project": ci,
+          "other-project": other,
+        }),
+      },
+    ],
+    [
+      "case-colliding key",
+      {
+        FORGE_MERGE_POLICIES: policiesVar({
+          "ci-project": ci,
+          "Ci-project": mergePolicyFor("Ci-project", 42, "acme/ci-project"),
+          "other-project": other,
+        }),
+      },
+    ],
+    [
+      "duplicate key",
+      {
+        FORGE_MERGE_POLICIES: escapeVar(
+          `{"ci-project":${JSON.stringify(ci)},"ci-project":${JSON.stringify(ci)},"other-project":${JSON.stringify(other)}}`,
+        ),
+      },
+    ],
+    [
+      "escaped duplicate key",
+      {
+        FORGE_MERGE_POLICIES: escapeVar(
+          `{"\\u0063i-project":${JSON.stringify(ci)},"ci-project":${JSON.stringify(ci)},"other-project":${JSON.stringify(other)}}`,
+        ),
+      },
+    ],
+    [
+      "traversal key",
+      {
+        FORGE_MERGE_POLICIES: policiesVar({
+          "ci-project": ci,
+          "other-project": other,
+          "../x": other,
+        }),
+      },
+    ],
+    [
+      "malformed key with space",
+      {
+        FORGE_MERGE_POLICIES: policiesVar({
+          "ci-project": ci,
+          "other-project": other,
+          "a b": other,
+        }),
+      },
+    ],
+  ] as const) {
     const run = runPreflight(
       {
         FORGE_V3_PROJECTS: "ci-project,other-project",
-        FORGE_MERGE_POLICIES: value,
+        ...vars,
       },
       BASE_SECRETS,
     );
-    expect(run.status).not.toBe(0);
-    expect(run.output).toContain("var FORGE_MERGE_POLICIES is invalid");
-    expect(run.calls).toBe("");
+    expect(run.status, label).not.toBe(0);
+    expect(run.output, label).toContain("var FORGE_MERGE_POLICIES is invalid");
+    expect(run.calls, label).toBe("");
   }
 }, 30_000);
 
