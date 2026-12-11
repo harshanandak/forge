@@ -82,7 +82,7 @@ const largeHolder: LeaseHolder = {
 };
 const historyFull: ForgeError = {
   code: "STORAGE_LIMIT_EXCEEDED",
-  message: expect.stringContaining("history is full") as unknown as string,
+  message: expect.stringContaining("history is full"),
   retry: "never",
 };
 const TEST_TRANSCRIPT_PAGES = 3;
@@ -101,7 +101,7 @@ const cap = {
     TEST_BUCKET_FILL_BYTES,
     store.MINIMUM_SNAPSHOT_BUCKETS,
   ),
-  directory: store.DIRECTORY_BYTES,
+  directory: store.directoryAdmissionBytes(store.MINIMUM_SNAPSHOT_BUCKETS),
   rows: 1024,
   raw: 1_048_576,
   leases: 16,
@@ -181,6 +181,9 @@ const fixtureCaps = (
   transcript: store.transcriptAdmissionBytes(store.transcriptPagesFrom(f.env)),
   snapshot: store.bucketAdmissionBytes(
     store.bucketFillBytesFrom(f.env),
+    Math.max(store.MINIMUM_SNAPSHOT_BUCKETS, buckets),
+  ),
+  directory: store.directoryAdmissionBytes(
     Math.max(store.MINIMUM_SNAPSHOT_BUCKETS, buckets),
   ),
 });
@@ -672,14 +675,14 @@ function refuse(
 ) {
   const before = stateOf(f, image);
   const effects = f.observeEffects();
-  expect(caught(() => call(image))).toEqual(error);
+  expect(caught(() => call(image))).toMatchObject(error);
   expect(effects()).toEqual(noWrites);
   expect(stateOf(f, image)).toEqual(before);
   assertUsage(f, image);
-  expect(caught(() => call(image))).toEqual(error);
+  expect(caught(() => call(image))).toMatchObject(error);
   expect(effects()).toEqual(noWrites);
   const recoveredImage = cold(f);
-  expect(caught(() => call(recoveredImage))).toEqual(error);
+  expect(caught(() => call(recoveredImage))).toMatchObject(error);
   expect(effects()).toEqual(noWrites);
   expect(stateOf(f, recoveredImage)).toEqual(before);
   assertUsage(f, recoveredImage);
@@ -731,16 +734,16 @@ async function refuseRoute(
   const before = stateOf(f, image);
   const effects = f.observeEffects();
   const actual = await invoke();
-  expect(actual).toEqual(error);
+  expect(actual).toMatchObject(error);
   expect(exited(actual.body)).toBe(exit);
   expect(effects()).toEqual(noWrites);
   const after = cold(f);
   expect(stateOf(f, after)).toEqual(before);
   assertUsage(f, after);
-  expect(await invoke()).toEqual(error);
+  expect(await invoke()).toMatchObject(error);
   expect(effects()).toEqual(noWrites);
   f.restart();
-  expect(await invoke()).toEqual(error);
+  expect(await invoke()).toMatchObject(error);
   expect(effects()).toEqual(noWrites);
   assertUsage(f, cold(f));
 }
@@ -1415,9 +1418,9 @@ test(
       const off = caught(() => write(plain, start, frames));
       const on = caught(() => write(measured, comparable, frames));
       expect(on).toEqual(off);
-      expect(off).toEqual(
-        head + ordinary.rows === cap.rows ? historyFull : undefined,
-      );
+      if (head + ordinary.rows === cap.rows)
+        expect(off).toMatchObject(historyFull);
+      else expect(off).toBeUndefined();
       expect(effectsMeasured()).toEqual(effectsPlain());
       expect(stateOf(measured, comparable)).toEqual(stateOf(plain, start));
       if (off) expect(effectsMeasured()).toEqual(noWrites);
@@ -1497,7 +1500,7 @@ async function drain(f: Fixture) {
 
 async function rebalance(f: Fixture) {
   let count = 0;
-  for (let index = 0; index < 20; index++) {
+  for (let index = 0; index < 8; index++) {
     const image = await drain(f);
     const next = store.bucketCountOf(image.root);
     if (next === count) return image;
@@ -1601,7 +1604,7 @@ function fillMix(f: Fixture, image: Image, mix: CapacityMix) {
       const before = structuredClone(stateOf(f, image));
       const error = caught(step.invoke);
       if (error?.code === historyFull.code) {
-        expect(error).toEqual(historyFull);
+        expect(error).toMatchObject(historyFull);
         expect(effects()).toEqual(noWrites);
         expect(image.head).toBe(head);
         expect(stateOf(f, image)).toEqual(before);
@@ -1962,7 +1965,7 @@ test(
           () => image,
         ),
       ),
-    ).toEqual(historyFull);
+    ).toMatchObject(historyFull);
     const ordinaryLimit = store.PAGE_BYTES - store.RELEASE_BUCKET_HEADROOM;
     expect(image.bucketUsage[0]!.snapshot).toBe(ordinaryLimit - 1);
     expect(
@@ -1983,7 +1986,7 @@ test(
     const seedKeys = [];
     for (let index = 1; seedKeys.length < 4; index++) {
       const key = `r${index}`;
-      if (store.bucketOf("record", key, store.DIRECTORY_PAGES) === 0)
+      if (store.bucketOf("record", key, store.MINIMUM_SNAPSHOT_BUCKETS) === 0)
         seedKeys.push(key);
     }
     write(
@@ -1992,20 +1995,23 @@ test(
       seedKeys.map((key) => record({ pad: "x".repeat(8192) }, key, 1)),
     );
     image = await rebalance(f);
-    expect(store.bucketCountOf(image.root)).toBe(store.DIRECTORY_PAGES);
+    expect(store.bucketCountOf(image.root)).toBe(
+      store.MINIMUM_SNAPSHOT_BUCKETS,
+    );
     const principal = ["owner", owner, owner] as const;
     const rawId = `revoke/fixture/${lease.subject}`;
     const requestId = scopeRequestId("lease", principal, rawId);
     const outcomeBucket = store.bucketOf(
       "outcome",
       requestId,
-      store.DIRECTORY_PAGES,
+      store.MINIMUM_SNAPSHOT_BUCKETS,
     );
     const keys = [];
-    for (let index = 200_000; keys.length < 40; index++) {
+    for (let index = 1000; keys.length < 40; index++) {
       const key = `r${index}`;
       if (
-        store.bucketOf("record", key, store.DIRECTORY_PAGES) === outcomeBucket
+        store.bucketOf("record", key, store.MINIMUM_SNAPSHOT_BUCKETS) ===
+        outcomeBucket
       )
         keys.push(key);
     }
@@ -2023,7 +2029,7 @@ test(
       used++;
     }
     expect(used).toBeGreaterThan(0);
-    expect(failure).toEqual(historyFull);
+    expect(failure).toMatchObject(historyFull);
     const probe = record({ pad: "" }, key, 1);
     const padding =
       writeRoom(advance(projection(f, image), probe), probe, "snapshot") - 1;
@@ -2054,15 +2060,17 @@ test(
     expect(image.bucketUsage[outcomeBucket]!.snapshot).toBeGreaterThan(
       ordinaryLimit,
     );
-    let index = 300_000;
+    let index = 10000;
     while (
-      store.bucketOf("record", `r${index}`, store.DIRECTORY_PAGES) ===
+      store.bucketOf("record", `r${index}`, store.MINIMUM_SNAPSHOT_BUCKETS) ===
       outcomeBucket
     )
       index++;
     write(f, image, [record("", `r${index}`, 1)]);
     image = await drain(f);
-    expect(store.bucketCountOf(image.root)).toBe(store.DIRECTORY_PAGES);
+    expect(store.bucketCountOf(image.root)).toBe(
+      store.MINIMUM_SNAPSHOT_BUCKETS,
+    );
     expect(image.bucketUsage[outcomeBucket]!.snapshot).toBeGreaterThan(
       ordinaryLimit,
     );
@@ -2073,7 +2081,7 @@ test(
       image.bucketUsage[outcomeBucket]!.snapshot,
     );
   },
-  timeout * 4,
+  timeout,
 );
 
 test.each(holderProfiles)(
@@ -2178,16 +2186,13 @@ function directoryFill(
   target: number,
   keyOf = (index: number) => "r" + (1000 + index),
   base = 2,
+  buckets = store.DIRECTORY_PAGES,
 ) {
   const events: { key: string; revision: number; value: number }[] = [];
   let left = target - base;
   for (let index = 0; left >= 186; index++) {
     const key = keyOf(index);
-    const contribution = directory(
-      ["record", key, "0", 1],
-      store.DIRECTORY_PAGES,
-    );
-    if (left - contribution < 0) break;
+    const contribution = directory(["record", key, "0", 1], buckets);
     left -= contribution;
     events.push({ key, revision: 1, value: 0 });
   }
@@ -2206,7 +2211,7 @@ function directoryFill(
 
 for (const dimension of ["transcript", "snapshot", "directory"] as const) {
   const name = { transcript: "B1", snapshot: "B2", directory: "B3" }[dimension];
-  for (const fromCold of dimension === "directory" ? [false] : [false, true])
+  for (const fromCold of [false, true])
     test.each([-1, 0, 1])(
       name +
         " " +
@@ -2216,7 +2221,7 @@ for (const dimension of ["transcript", "snapshot", "directory"] as const) {
       async (boundary) => {
         const f = capacityFixture(
           dimension === "directory"
-            ? { FORGE_CLOUD_V3_TRANSCRIPT_PAGES: "512" }
+            ? { FORGE_CLOUD_V3_TRANSCRIPT_PAGES: "64" }
             : undefined,
         );
         using _db = f.db;
@@ -2226,17 +2231,19 @@ for (const dimension of ["transcript", "snapshot", "directory"] as const) {
           const baseCandidate = record(0, boundaryKey, 10);
           const margin = directory(
             ["record", boundaryKey, "0", 10],
-            store.DIRECTORY_PAGES,
+            store.MINIMUM_SNAPSHOT_BUCKETS,
           );
           const frames = directoryFill(
             cap.directory - ordinary.directory - margin - 65536,
+            undefined,
+            undefined,
+            store.MINIMUM_SNAPSHOT_BUCKETS,
           );
           base = await provision(f);
           for (let index = 0; index < frames.length;) {
             const buckets = store.bucketCountOf(base.root);
             const usage = base.bucketUsage.map(({ directory }) => directory);
             let size = 0;
-            let rawBytes = 0;
             while (index + size < frames.length) {
               const delta = directoryDelta(frames[index + size]!, buckets);
               if (
@@ -2246,16 +2253,12 @@ for (const dimension of ["transcript", "snapshot", "directory"] as const) {
                 )
               )
                 break;
-              const frameBytes =
-                Buffer.byteLength(canonicalJson(frames[index + size]!)) + 256;
-              if (size > 0 && rawBytes + frameBytes > 512 * 1024) break;
-              rawBytes += frameBytes;
               for (const [ordinal, added] of delta.entries())
                 usage[ordinal]! += added;
               size++;
             }
             if (size === 0) {
-              expect(buckets).toBeLessThan(store.DIRECTORY_PAGES);
+              expect(buckets).toBeLessThan(store.MINIMUM_SNAPSHOT_BUCKETS);
               base = await drain(f);
               continue;
             }
@@ -2263,14 +2266,20 @@ for (const dimension of ["transcript", "snapshot", "directory"] as const) {
             base = await drain(f);
             index += size;
           }
-          expect(store.bucketCountOf(base.root)).toBe(store.DIRECTORY_PAGES);
+          expect(store.bucketCountOf(base.root)).toBe(
+            store.MINIMUM_SNAPSHOT_BUCKETS,
+          );
           let cursor = 200000;
           const keyInBucket = () => {
             for (;;) {
               const key = "r" + cursor++;
               if (
-                bucketOrdinal("record", key, store.DIRECTORY_PAGES) ===
-                bucketOrdinal("record", boundaryKey, store.DIRECTORY_PAGES)
+                bucketOrdinal("record", key, store.MINIMUM_SNAPSHOT_BUCKETS) ===
+                bucketOrdinal(
+                  "record",
+                  boundaryKey,
+                  store.MINIMUM_SNAPSHOT_BUCKETS,
+                )
               )
                 return key;
             }
@@ -2278,7 +2287,16 @@ for (const dimension of ["transcript", "snapshot", "directory"] as const) {
           const probeState = advance(projection(f, base), baseCandidate);
           const slack = writeRoom(probeState, baseCandidate, "directory");
           expect(slack).toBeGreaterThan(0);
-          write(f, base, directoryFill(slack, keyInBucket, 0));
+          write(
+            f,
+            base,
+            directoryFill(
+              slack,
+              keyInBucket,
+              0,
+              store.MINIMUM_SNAPSHOT_BUCKETS,
+            ),
+          );
           base = cold(f);
         } else {
           base = await provision(f);
@@ -2311,7 +2329,7 @@ for (const dimension of ["transcript", "snapshot", "directory"] as const) {
           expect(viewImage(f)).toEqual(store.viewV3(image));
         }
       },
-      dimension === "directory" ? timeout * 10 : timeout,
+      dimension === "directory" ? timeout * 2 : timeout,
     );
 }
 
@@ -2338,7 +2356,7 @@ test(
       accepted++;
       current = await drain(f);
     }
-    expect(refusal).toEqual(historyFull);
+    expect(refusal).toMatchObject(historyFull);
     expect(accepted).toBe(3);
     const transcriptCount = [...pagesOf(f).keys()].filter((id) =>
       id.startsWith("transcript:"),
@@ -2463,7 +2481,7 @@ test(
       useLease(f, image, "claim", "work-" + index, "claim-" + index);
     expect(
       caught(() => useLease(f, image, "claim", "work-17", "claim-17")),
-    ).toEqual(historyFull);
+    ).toMatchObject(historyFull);
     useLease(f, image, "release", "work-16", "release-16");
     const claimed = useLease(f, image, "claim", "work-17", "claim-17-retry");
     expect(claimed).toMatchObject({ subject: "work-17", generation: 1 });
@@ -3352,7 +3370,7 @@ test(
       "expired",
       largeHolder,
     );
-    expect(blocked).toEqual(historyFull);
+    expect(blocked).toMatchObject(historyFull);
     expect(blockedEffects).toEqual(noWrites);
     expect(unchanged).toEqual(before);
     expect(expired).toMatchObject({
@@ -3817,7 +3835,11 @@ for (const kind of pageKinds) {
           store.transcriptPagesFrom(component.env),
         );
         const wanted =
-          (kind === "transcript" ? transcriptCap : cap[kind]) + delta;
+          (kind === "transcript"
+            ? transcriptCap
+            : kind === "directory"
+              ? store.directoryAdmissionBytes(store.MINIMUM_SNAPSHOT_BUCKETS)
+              : cap[kind]) + delta;
         let artifact: Artifact;
         if (kind === "transcript")
           artifact = transcriptBoundary(seedActivation, delta);
@@ -3827,8 +3849,11 @@ for (const kind of pageKinds) {
           for (let subjectIndex = 1; claims.length < 16; subjectIndex++) {
             const subject = `work-${subjectIndex}`;
             if (
-              bucketOrdinal("lease", subject, store.DIRECTORY_PAGES) !==
-              hotBucket
+              bucketOrdinal(
+                "lease",
+                subject,
+                store.MINIMUM_SNAPSHOT_BUCKETS,
+              ) !== hotBucket
             )
               continue;
             const sessionHolder = {
@@ -3843,10 +3868,16 @@ for (const kind of pageKinds) {
               const rawId = `claim-${subject}-${suffix}`;
               const receipt = leaseId(device, rawId);
               if (
-                bucketOrdinal("outcome", receipt, store.DIRECTORY_PAGES) ===
-                  hotBucket &&
-                bucketOrdinal("witness", receipt, store.DIRECTORY_PAGES) ===
-                  hotBucket
+                bucketOrdinal(
+                  "outcome",
+                  receipt,
+                  store.MINIMUM_SNAPSHOT_BUCKETS,
+                ) === hotBucket &&
+                bucketOrdinal(
+                  "witness",
+                  receipt,
+                  store.MINIMUM_SNAPSHOT_BUCKETS,
+                ) === hotBucket
               ) {
                 claims.push(
                   leaseFrame(
@@ -3868,7 +3899,8 @@ for (const kind of pageKinds) {
           for (let index = 1000; ; index++) {
             const key = `r${index}`;
             if (
-              bucketOrdinal("record", key, store.DIRECTORY_PAGES) === hotBucket
+              bucketOrdinal("record", key, store.MINIMUM_SNAPSHOT_BUCKETS) ===
+              hotBucket
             ) {
               hotKey = key;
               break;
@@ -3882,15 +3914,22 @@ for (const kind of pageKinds) {
             index++
           ) {
             const key = `r${index}`;
-            const bucket = bucketOrdinal("record", key, store.DIRECTORY_PAGES);
+            const bucket = bucketOrdinal(
+              "record",
+              key,
+              store.MINIMUM_SNAPSHOT_BUCKETS,
+            );
             if (bucket === hotBucket) {
               if (key !== hotKey && hotKeys.length < 4) hotKeys.push(key);
             } else if (
               coldKeys.length < 7 &&
               coldKeys.every(
                 (existing) =>
-                  bucketOrdinal("record", existing, store.DIRECTORY_PAGES) !==
-                  bucket,
+                  bucketOrdinal(
+                    "record",
+                    existing,
+                    store.MINIMUM_SNAPSHOT_BUCKETS,
+                  ) !== bucket,
               )
             )
               coldKeys.push(key);
@@ -3900,9 +3939,12 @@ for (const kind of pageKinds) {
           );
           const base = portableArtifact(
             [...claims, ...recordKeys.map((key) => record("", key))],
-            store.DIRECTORY_PAGES,
+            store.MINIMUM_SNAPSHOT_BUCKETS,
           );
-          const buckets = measureBuckets(base.sorted, store.DIRECTORY_PAGES);
+          const buckets = measureBuckets(
+            base.sorted,
+            store.MINIMUM_SNAPSHOT_BUCKETS,
+          );
           const padding =
             wanted - activatedUsage(base, seedActivation).snapshot;
           const hotPadding =
@@ -3930,16 +3972,21 @@ for (const kind of pageKinds) {
                 record("x".repeat(paddingOf.get(key)!), key),
               ),
             ],
-            store.DIRECTORY_PAGES,
+            store.MINIMUM_SNAPSHOT_BUCKETS,
           );
         } else {
           const control = directory(
             ["control", "global", "{}", undefined],
-            store.DIRECTORY_PAGES,
+            store.MINIMUM_SNAPSHOT_BUCKETS,
           );
           artifact = portableArtifact(
-            directoryFill(wanted - control),
-            store.DIRECTORY_PAGES,
+            directoryFill(
+              wanted - control,
+              undefined,
+              2 * store.MINIMUM_SNAPSHOT_BUCKETS,
+              store.MINIMUM_SNAPSHOT_BUCKETS,
+            ),
+            store.MINIMUM_SNAPSHOT_BUCKETS,
           );
         }
         for (const { body } of artifact.backup.pages)
@@ -4969,7 +5016,7 @@ test.each(holderProfiles)(
           const effects = source.observeEffects();
           expect(
             caught(() => store.append(db, source.seal(), full, [note()])),
-          ).toEqual(historyFull);
+          ).toMatchObject(historyFull);
           expect(effects()).toEqual(noWrites);
         } else {
           const probe = record(

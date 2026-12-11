@@ -42,9 +42,9 @@ import {
   TRANSCRIPT_PAGES,
   transcriptAdmissionBytes,
   bucketAdmissionBytes,
+  directoryAdmissionBytes,
   MINIMUM_SNAPSHOT_BUCKETS,
   BUCKET_FILL_BYTES,
-  DIRECTORY_BYTES,
   recoverPortableTranscript,
   recoverV3,
   rejectOldCommits,
@@ -439,7 +439,15 @@ export function restoreV3Object(
             ).length,
           ),
         ) ||
-      usage.directory > DIRECTORY_BYTES
+      usage.directory >
+        directoryAdmissionBytes(
+          Math.max(
+            MINIMUM_SNAPSHOT_BUCKETS,
+            portable.manifest.members.filter(({ id }) =>
+              id.startsWith("directory:"),
+            ).length,
+          ),
+        )
     )
       throw fail(
         "STORAGE_LIMIT_EXCEEDED",
@@ -555,7 +563,15 @@ export function restoreV3Page(
                   ).length,
                 ),
               ) ||
-            usage.directory > DIRECTORY_BYTES)
+            usage.directory >
+              directoryAdmissionBytes(
+                Math.max(
+                  MINIMUM_SNAPSHOT_BUCKETS,
+                  manifest.members.filter(({ id }) =>
+                    id.startsWith("directory:"),
+                  ).length,
+                ),
+              ))
         )
           throw (eligible = fail(
             "STORAGE_LIMIT_EXCEEDED",

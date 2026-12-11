@@ -11,10 +11,11 @@ import {
 import type { Seal } from "./v3-seal.ts";
 import {
   BUCKET_FILL_BYTES,
+  bucketCountOf,
   COMMITS,
   DIRECTORY_BYTES,
+  MINIMUM_SNAPSHOT_BUCKETS,
   PAGE_BYTES,
-  SNAPSHOT_BUCKETS,
   TAIL_ROWS,
   TRANSCRIPT_PAGES,
   readSealedRoot,
@@ -203,7 +204,7 @@ const snapshotOf = (
         ],
         snapshot: [
           Math.ceil((root.bytes.snapshot ?? 0) / bucketFillBytes),
-          SNAPSHOT_BUCKETS,
+          Math.max(MINIMUM_SNAPSHOT_BUCKETS, bucketCountOf(root)),
         ],
         directory: [
           Math.ceil((root.bytes.directory ?? 0) / PAGE_BYTES),

@@ -1119,6 +1119,13 @@ test(
             ...capacityError,
             message:
               "This project's history is full: leases 17 of 16. Ordinary writes are refused to keep room to release leases, stop lanes and restore.",
+            observed: {
+              dimension: "leases",
+              usedBytes: 17,
+              limitBytes: 16,
+              buckets: 32,
+              fillBytes: 131_072,
+            },
           },
         },
       });
@@ -1135,8 +1142,15 @@ test(
 const capacityError = {
   code: "STORAGE_LIMIT_EXCEEDED",
   message:
-    "This project's history is full: transcript 257 KiB of 256 KiB. Ordinary writes are refused to keep room to release leases, stop lanes and restore.",
+    "This project's history is full: transcript 262,854 of 262,144 bytes. Ordinary writes are refused to keep room to release leases, stop lanes and restore.",
   retry: "never",
+  observed: {
+    dimension: "transcript",
+    usedBytes: 262_854,
+    limitBytes: 262_144,
+    buckets: 32,
+    fillBytes: 131_072,
+  },
 } as const;
 
 test(

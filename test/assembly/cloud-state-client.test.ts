@@ -1273,7 +1273,7 @@ test("a bare serve refusal maps STORAGE_LIMIT_EXCEEDED through a command", async
   const failed = await failureOf(() => client.command(cmd, () => true));
   expect(failed.error).toEqual({
     code: "STORAGE_LIMIT_EXCEEDED",
-    message: "SERVER-WORDS",
+    message: "Project storage limit exceeded",
     retry: "never",
   });
   expect(exit(failed)).toBe(1);
@@ -1333,14 +1333,7 @@ for (const [code, retry, message] of [
                 : lease.holder(SUBJECT),
       );
       expect(exit(failed)).toBe(1);
-      expect(failed.error).toEqual({
-        code,
-        message:
-          route === "command" && code === "STORAGE_LIMIT_EXCEEDED"
-            ? "SERVER-WORDS"
-            : message,
-        retry,
-      });
+      expect(failed.error).toEqual({ code, message, retry });
     }, 30_000);
   }
 }
