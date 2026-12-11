@@ -7,12 +7,7 @@ import type { SqlDatabase } from "../src/ports/store.ts";
 import type { OwnedHandle } from "../src/ports/lifetime.ts";
 import { archivedCheck } from "../cloud/src/v3-checkpoint.ts";
 import { sealOf } from "../cloud/src/v3-seal.ts";
-import {
-  readV3Value,
-  recoverV3,
-  unavailable,
-  type COLLECTIONS,
-} from "../cloud/src/v3-store.ts";
+import { readV3Value, recoverV3, unavailable } from "../cloud/src/v3-store.ts";
 import { opened } from "./import-current.ts";
 import {
   closedWithoutReceipt,
@@ -21,7 +16,6 @@ import {
   type V3LocalProjection,
 } from "./import-v3.ts";
 
-type Collection = (typeof COLLECTIONS)[number];
 type Compared = "record" | "comment" | "link";
 
 export interface V3ParityTarget {

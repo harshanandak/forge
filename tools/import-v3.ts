@@ -554,8 +554,7 @@ export async function loadProjection(options: {
     let issueFloor = 0;
     const commentFloors = new Map<number, number>();
     const linkFloors = new Map<number, number>();
-    for (const [key, value] of floors) {
-      const entry = value as { prefix: string; number: number };
+    for (const [key, entry] of floors) {
       if (key === "allocation:issue:work-") {
         issueFloor = entry.number;
       } else {

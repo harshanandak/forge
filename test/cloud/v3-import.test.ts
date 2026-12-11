@@ -35,6 +35,16 @@ const refuseAdmit: AdmitLeaseRequest = () => {
   throw unavailable();
 };
 
+const refusalCode = (run: () => unknown): string => {
+  try {
+    run();
+  } catch (error) {
+    if (error instanceof ForgeFailure) return error.error.code;
+    throw error;
+  }
+  throw new Error("expected the operation to refuse");
+};
+
 interface SeedEdit {
   lease?: boolean;
   unknownTable?: boolean;
@@ -157,7 +167,7 @@ function outDir(label: string) {
 
 async function bundleFor(s: ReturnType<typeof seed>, label: string) {
   const refusedOut = outDir(label);
-  let sha = "";
+  let sha: string;
   try {
     await convertV3({
       backup: s.backup,
@@ -166,11 +176,10 @@ async function bundleFor(s: ReturnType<typeof seed>, label: string) {
     });
     throw new Error("expected the left-behind acknowledgement refusal");
   } catch (error) {
-    expect(error).toBeInstanceOf(ForgeFailure);
-    const failure = error as ForgeFailure;
-    expect(failure.error.code).toBe("INPUT_INVALID");
+    if (!(error instanceof ForgeFailure)) throw error;
+    expect(error.error.code).toBe("INPUT_INVALID");
     sha =
-      (failure.error.observed as { reason?: string } | undefined)?.reason ?? "";
+      (error.error.observed as { reason?: string } | undefined)?.reason ?? "";
   }
   expect(sha).toMatch(/^[a-f0-9]{64}$/);
   expect(existsSync(join(refusedOut, "left-behind.json"))).toBe(true);
@@ -304,19 +313,15 @@ test("a tampered bundle page or bundle digest is refused by the library", async 
       index === 0 ? page.replace("Issue", "Issuf") : page,
     ),
   };
-  expect(() => importV3(db, fold.seal(), tamperedPage)).toThrow(
-    expect.objectContaining({
-      error: expect.objectContaining({ code: "INPUT_INVALID" }),
-    }),
+  expect(refusalCode(() => importV3(db, fold.seal(), tamperedPage))).toBe(
+    "INPUT_INVALID",
   );
   const tamperedDigest: V3ImportBundle = {
     ...bundle,
     bundleSha256: "0".repeat(64),
   };
-  expect(() => importV3(db, fold.seal(), tamperedDigest)).toThrow(
-    expect.objectContaining({
-      error: expect.objectContaining({ code: "INPUT_INVALID" }),
-    }),
+  expect(refusalCode(() => importV3(db, fold.seal(), tamperedDigest))).toBe(
+    "INPUT_INVALID",
   );
 });
 
@@ -342,13 +347,11 @@ test("restoring a second different import into a restored target refuses RESTORE
     secondImported.r2Key,
     secondImported.portable,
   );
-  expect(() =>
-    restoreV3Object(targetDb, target.seal(), secondPortable, refuseAdmit),
-  ).toThrow(
-    expect.objectContaining({
-      error: expect.objectContaining({ code: "RESTORE_TARGET_NOT_EMPTY" }),
-    }),
-  );
+  expect(
+    refusalCode(() =>
+      restoreV3Object(targetDb, target.seal(), secondPortable, refuseAdmit),
+    ),
+  ).toBe("RESTORE_TARGET_NOT_EMPTY");
 });
 
 test("the seeded store file stays byte-identical after conversion", async () => {
