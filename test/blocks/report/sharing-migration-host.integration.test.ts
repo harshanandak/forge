@@ -260,21 +260,24 @@ async function createOnce(f: ReturnType<typeof reportFixture>) {
   return outcome;
 }
 
-async function lockedCreate(disableMigration: boolean) {
+async function lockedCreate(disableMigration: boolean, legacyPresent = true) {
   using f = reportFixture();
   await withDeviceReportState(f.device, async (state) => {
-    seed((await state.open(true))!);
+    const owner = (await state.open(true))!;
+    if (legacyPresent) seed(owner);
   });
   const release = await holdLock(join(f.device, "records.sqlite"));
   const { StateOwner } = await distStateOwner();
   const retirementProbe = spyOn(StateOwner.prototype, "namespaceRetirement");
   const busyProbe = spyOn(StateOwner.prototype, "withoutBusyWait");
   const retireProbe = spyOn(StateOwner.prototype, "retireNamespace");
+  const initializeProbe = spyOn(StateOwner.prototype, "initialize");
   if (disableMigration)
     busyProbe.mockImplementationOnce(() => undefined as never);
   let lockedMs = Date.now(),
     retireAttempts: number,
-    healthyReads: number;
+    healthyReads: number,
+    initializeCalls: number;
   let locked: unknown;
   let reads: number;
   try {
@@ -283,19 +286,23 @@ async function lockedCreate(disableMigration: boolean) {
     reads = retirementProbe.mock.calls.filter(
       ([namespace]) => namespace === LEGACY_SHARING_NAMESPACE,
     ).length;
+    initializeCalls = initializeProbe.mock.calls.length;
   } finally {
     await release();
   }
+  const afterLocked = await migrationSnapshot(f.device);
+  const lockedTotal = retirementProbe.mock.calls.length;
   const unrelatedRelease = await holdLock(join(f.root, "unrelated.sqlite"));
   let unrelated: unknown;
   try {
     unrelated = await createOnce(f);
     retireAttempts = retireProbe.mock.calls.length;
-    healthyReads = retirementProbe.mock.calls.length - reads;
+    healthyReads = retirementProbe.mock.calls.length - lockedTotal;
   } finally {
     retirementProbe.mockRestore();
     busyProbe.mockRestore();
     retireProbe.mockRestore();
+    initializeProbe.mockRestore();
     await unrelatedRelease();
   }
   return {
@@ -305,16 +312,23 @@ async function lockedCreate(disableMigration: boolean) {
     lockedMs,
     healthyReads,
     retireAttempts,
+    initializeCalls,
+    afterLocked,
   };
 }
 
 test("migration_contention_adds_no_busy_wait", async () => {
   const control = await lockedCreate(true);
   const migrated = await lockedCreate(false);
+  const absent = await lockedCreate(false, false);
   expect(migrated.locked).toEqual(control.locked);
   expect(control.locked).toMatchObject({ exit: 1, ok: false });
-  expect(migrated.reads).toBe(0);
-  expect(migrated.healthyReads).toBe(2);
+  expect(migrated.afterLocked).toContain('"status":"live"');
+  expect(migrated.afterLocked).not.toContain("legacy-marker");
+  expect(migrated.reads).toBe(1);
+  expect(absent.reads).toBe(1);
+  expect(absent.initializeCalls).toBeLessThan(migrated.initializeCalls);
+  expect(migrated.healthyReads).toBe(3);
   expect(migrated.retireAttempts).toBe(1);
   expect(migrated.lockedMs).toBeLessThanOrEqual(control.lockedMs + 3000);
   expect(migrated.unrelated).toMatchObject({ exit: 0, ok: true, error: null });
