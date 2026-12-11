@@ -5,9 +5,10 @@ import {
 import { buildFieldReportBatch } from "../blocks/report/export.ts";
 import type { StateOwner } from "../core/state/index.ts";
 import { refuse } from "../core/trust/index.ts";
+import { record } from "../surface/dispatch.ts";
 import {
   LEGACY_SHARING_NAMESPACE,
-  sharingSendable,
+  MIGRATION_STATUS_KEY,
 } from "./report-sharing-migration.ts";
 import { sharingSnapshot } from "./report-sharing-observations.ts";
 import {
@@ -23,22 +24,40 @@ import {
 const EMPTY_PREVIEW = { body: null, byteCount: 0, example: publicLine("bug") };
 const PREVIEW_UNAVAILABLE = "Report preview is unavailable.";
 
-function migrationReason(owner: StateOwner | undefined) {
-  if (!owner) return undefined;
+function migrationGate(owner: StateOwner | undefined) {
+  if (!owner)
+    return { reason: undefined, sendable: false as boolean | undefined };
   try {
     const retirement = owner.namespaceRetirement(LEGACY_SHARING_NAMESPACE);
-    if (retirement.status === "live" || retirement.status === "invalid")
-      return "migration-blocked" as const;
-    if (retirement.status !== "retired") return undefined;
+    if (retirement.status === "invalid")
+      return { reason: "migration-blocked" as const, sendable: false };
+    if (retirement.status === "live") {
+      const fields = record(
+        owner.get(SHARING_NAMESPACE, MIGRATION_STATUS_KEY)?.value,
+      );
+      return {
+        reason:
+          fields !== undefined &&
+          Object.keys(fields).length === 3 &&
+          fields.version === 1 &&
+          fields.code === "migration-blocked" &&
+          fields.legacyWatermark === retirement.watermark
+            ? ("migration-blocked" as const)
+            : undefined,
+        sendable: false,
+      };
+    }
+    if (retirement.status !== "retired")
+      return { reason: undefined, sendable: undefined };
     const marker = owner.get(SHARING_NAMESPACE, LEGACY_MARKER_KEY);
-    if (!marker) return undefined;
+    if (!marker) return { reason: undefined, sendable: undefined };
     const parsed = parseLegacyMarker(marker.value);
     const revision = owner.get(SHARING_NAMESPACE, "policy")?.revision ?? 0;
     return !parsed || revision <= parsed.reconfirmRevision
-      ? ("reconfirm" as const)
-      : undefined;
+      ? { reason: "reconfirm" as const, sendable: false }
+      : { reason: undefined, sendable: undefined };
   } catch {
-    return "migration-blocked" as const;
+    return { reason: "migration-blocked" as const, sendable: false };
   }
 }
 
@@ -65,8 +84,9 @@ export async function readSharing(
     day,
     install,
   } = snapshot;
-  const structuralReason = migrationReason(owner);
-  const sendable = sharingSendable(owner);
+  const gate = migrationGate(owner);
+  const structuralReason = gate.reason;
+  const sendable = gate.sendable ?? consented;
   const enabled = structuralReason === undefined && consented && sendable;
   const reason =
     structuralReason ??
