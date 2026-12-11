@@ -1094,6 +1094,7 @@ test("a restore leaves an expired unreleased lease unchanged so its old holder i
     expiresAt: new Date(base + 1_000).toISOString(),
   });
   expect(leaseOf()?.releasedAt).toBeUndefined();
+  const restoredLease = leaseOf();
 
   const cycleToken = await issued(second);
   const cycleBrowser = ports();
@@ -1118,6 +1119,7 @@ test("a restore leaves an expired unreleased lease unchanged so its old holder i
   expect(
     (await resume(second, cycleToken.token, resumeApproval.id)).status,
   ).toBe(200);
+  expect(leaseOf()).toEqual(restoredLease);
 
   const staleRenew = (requestId: string) =>
     command(second, cycleToken.token, {
