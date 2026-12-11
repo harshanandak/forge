@@ -246,7 +246,11 @@ async function dispatchRaw(
       message,
       suggestions(op, catalog, options.caller),
     );
-    if (entry === undefined) {
+    if (
+      entry === undefined &&
+      !op.startsWith("report.") &&
+      options.readOnly !== true
+    ) {
       const knownNoun = [...discoveryOperations, ...catalog.list()].some((c) =>
         c.op.startsWith(`${op.split(".")[0]}.`),
       );

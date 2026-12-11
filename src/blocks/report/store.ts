@@ -117,12 +117,10 @@ function prepareOccurrence(
   if (!TIMESTAMP.test(at)) throw new Error("Report timestamp is invalid");
   const previous = state.get(fingerprint);
   const validated = previous && previousOccurrence(previous.value);
-  const sinceLastSeen = validated ? now - Date.parse(validated.lastSeen) : -1;
   const capped =
     input.auto === true &&
     validated !== undefined &&
-    sinceLastSeen >= 0 &&
-    sinceLastSeen < AUTO_RATE_CAP_MS;
+    Math.abs(now - Date.parse(validated.lastSeen)) < AUTO_RATE_CAP_MS;
   const count = (validated?.count ?? 0) + (capped ? 0 : 1);
   return {
     key: fingerprint,

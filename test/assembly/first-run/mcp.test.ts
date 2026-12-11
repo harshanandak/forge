@@ -861,6 +861,7 @@ test("mcp_unknown_command_is_not_captured", async () => {
   );
   mkdirSync(deviceRoot, { recursive: true });
   const assembly = await createAssembly({ root, deviceRoot });
+  let recorded = true;
   try {
     await withConnection(assembly, async (rpc) => {
       const reply = await rpc("tools/call", {
@@ -872,9 +873,10 @@ test("mcp_unknown_command_is_not_captured", async () => {
         error: { code: "UNKNOWN_COMMAND" },
       });
     });
-  } finally {
     await assembly.close();
+    recorded = existsSync(join(deviceRoot, "records.sqlite"));
+  } finally {
     rmSync(root, { recursive: true, force: true });
   }
-  expect(existsSync(join(deviceRoot, "records.sqlite"))).toBe(false);
+  expect(recorded).toBe(false);
 }, 30_000);

@@ -73,7 +73,12 @@ export function createReportCapture(options: {
       if (!eligible || failure.op.startsWith("report.") || closed || capturing)
         return;
       const op = failure.op.length > 43 ? "unknown" : failure.op;
-      const message = failure.message.slice(0, 4096);
+      const clipped = failure.message.slice(0, 4096);
+      const boundary = Math.max(
+        clipped.lastIndexOf(" "),
+        clipped.lastIndexOf("\n"),
+      );
+      const message = boundary >= 0 ? clipped.slice(0, boundary) : clipped;
       queue = queue.then(() => write({ ...failure, op, message }, harness));
     },
     async close() {

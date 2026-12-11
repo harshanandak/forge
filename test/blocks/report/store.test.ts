@@ -173,25 +173,24 @@ test("legacy_unknown_row_still_readable", () => {
 });
 
 test("future_last_seen_does_not_suppress", () => {
-  const put = mock<ReportServices["state"]["put"]>();
-  const previous = {
-    count: 2,
-    firstSeen: at,
-    lastSeen: "2026-01-01T00:02:00.000Z",
+  const attempt = (lastSeen: string) => {
+    const put = mock<ReportServices["state"]["put"]>();
+    const previous = { count: 2, firstSeen: at, lastSeen };
+    const { count } = recordOccurrence(
+      { message: "Future seen", auto: true },
+      {
+        crypto: {
+          sha256: (text) => createHash("sha256").update(text).digest("hex"),
+        },
+        state: {
+          host: { labels: [], context: {}, now: () => Date.parse(at) },
+          get: () => ({ value: previous, revision: 3 }) as never,
+          put,
+        },
+      },
+    );
+    return { count, puts: put.mock.calls.length };
   };
-  const { count } = recordOccurrence(
-    { message: "Future seen", auto: true },
-    {
-      crypto: {
-        sha256: (text) => createHash("sha256").update(text).digest("hex"),
-      },
-      state: {
-        host: { labels: [], context: {}, now: () => Date.parse(at) },
-        get: () => ({ value: previous, revision: 3 }) as never,
-        put,
-      },
-    },
-  );
-  expect(count).toBe(3);
-  expect(put).toHaveBeenCalledTimes(1);
+  expect(attempt("2026-01-01T00:04:00.000Z")).toEqual({ count: 3, puts: 1 });
+  expect(attempt("2026-01-01T00:00:30.000Z")).toEqual({ count: 2, puts: 0 });
 });
