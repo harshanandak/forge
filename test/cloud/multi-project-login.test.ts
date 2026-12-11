@@ -181,7 +181,7 @@ function fixture() {
       headers: admin,
     });
     expect(reply.status).toBe(200);
-    return ((reply.body.value as Record<string, unknown>).token) as string;
+    return (reply.body.value as Record<string, unknown>).token as string;
   };
   const bearer = (token: string) => ({ authorization: `Bearer ${token}` });
   const holder = (project: string, token: string) =>
@@ -304,9 +304,10 @@ test("a member of only beta can sign in to beta and is refused at alpha approval
   expect(betaDone.reply.status).toBe(200);
   expect(betaDone.credential?.token).toMatch(/^fct_/);
   const alphaFlow = await f.loginFlow("alpha", "member");
-  expect([alphaFlow.callback.status, f.outcomeOf(alphaFlow.callback)]).toEqual(
-    [403, "AUTH_FORBIDDEN"],
-  );
+  expect([alphaFlow.callback.status, f.outcomeOf(alphaFlow.callback)]).toEqual([
+    403,
+    "AUTH_FORBIDDEN",
+  ]);
   const alphaDone = await f.poll(
     "alpha",
     String(alphaFlow.started.device_code),

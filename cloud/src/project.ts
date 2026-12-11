@@ -2501,12 +2501,7 @@ export class Project {
         const partsV3 = await tokenParts(presentedV3);
         const sealV3 = this.#seal();
         const dbV3 = writableStore(this.#storage);
-        const checkedV3 = authorizeV3Token(
-          dbV3,
-          sealV3,
-          partsV3,
-          Date.now(),
-        );
+        const checkedV3 = authorizeV3Token(dbV3, sealV3, partsV3, Date.now());
         await this.#assertApproverCurrent(
           url.pathname.split("/")[2]!,
           checkedV3.approver,
@@ -2560,10 +2555,7 @@ export class Project {
       // The private binding receives this only after the Worker strips outside headers and authorizes.
       const owner = request.headers.get("X-Forge-Owner");
       const presented = bearer(request);
-      if (
-        owner !== null &&
-        !isAdmitted(this.#env, url.pathname.split("/")[2])
-      )
+      if (owner !== null && !isAdmitted(this.#env, url.pathname.split("/")[2]))
         throw fail(
           "AUTH_FORBIDDEN",
           "Commands are for a device token on the admitted project",

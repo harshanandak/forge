@@ -211,7 +211,10 @@ const badStarts: [string, Record<string, unknown>][] = [
     "an absolute verification URI",
     { verification_uri: "https://evil.test/device" },
   ],
-  ["another project's verification URI", { verification_uri: "/p/other/device" }],
+  [
+    "another project's verification URI",
+    { verification_uri: "/p/other/device" },
+  ],
   ["a trailing-slash verification URI", { verification_uri: "/device/" }],
   ["another project", { project: "other" }],
   ["another device", { device: "someone-else" }],

@@ -279,7 +279,11 @@ export async function deviceRoute(
   const deviceMatch = DEVICE_PATH.exec(url.pathname);
   const base = deviceMatch?.[1] === undefined ? "" : `/p/${deviceMatch[1]}`;
   const decided = deviceMatch?.[2];
-  if (request.method === "GET" && decided === undefined && deviceMatch !== null) {
+  if (
+    request.method === "GET" &&
+    decided === undefined &&
+    deviceMatch !== null
+  ) {
     // A page cookie that is already well formed is kept, so a second tab does not break the first.
     const existing = cookieOf(request, COOKIE);
     const csrf =

@@ -450,6 +450,7 @@ async function issueAndCheckRow(f: Fixture) {
     agent: "claude",
     harness: null,
     expiresAt: row!.expires_at,
+    approver: null,
   });
 }
 
@@ -567,6 +568,7 @@ v3test(
       agent: null,
       harness: null,
       expiresAt: row.expires_at,
+      approver: null,
     });
     expect(effects()).toEqual(noWrites);
     expect(tokenRows(f)).toEqual(rows);

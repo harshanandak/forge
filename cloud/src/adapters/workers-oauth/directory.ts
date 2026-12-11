@@ -118,10 +118,7 @@ export class Directory {
           approver === null ||
           !/^[0-9a-f]{64}$/.test(approver)
         )
-          return refused(
-            "INPUT_INVALID",
-            "project and approver are required",
-          );
+          return refused("INPUT_INVALID", "project and approver are required");
         return ok({
           active: isApproverMember(this.#db(), project, approver),
         });

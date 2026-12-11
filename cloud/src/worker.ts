@@ -303,7 +303,10 @@ const legacyWorker = {
         "AUTH_REQUIRED",
         "A bearer token is required",
       );
-    if (isAdminRoute(routeName) && !(await isAdmin(presented, env.ADMIN_TOKEN))) {
+    if (
+      isAdminRoute(routeName) &&
+      !(await isAdmin(presented, env.ADMIN_TOKEN))
+    ) {
       if (
         wellFormed(presented) &&
         (await isForeignToken(env, presented, project))
