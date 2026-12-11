@@ -21,6 +21,7 @@ import { fingerprint, ok, summary } from "./probes.ts";
 setDefaultTimeout(30_000);
 
 const actor = { kind: "human", id: "fixture" } as const;
+const LOCKED_CREATE_BUDGET_MS = 2000;
 const built = "../../../dist/src/";
 const mcpConfig = { expose: ["report.create"] };
 const seed = (owner: StateOwner, space = LEGACY_SHARING_NAMESPACE) =>
@@ -274,10 +275,15 @@ console.log("locked"); setInterval(() => {}, 1000);
   };
 }
 
-async function createOnce(f: ReturnType<typeof reportFixture>) {
+async function createOnce(
+  f: ReturnType<typeof reportFixture>,
+  observeDuration?: (durationMs: number) => void,
+) {
   let outcome: Record<string, unknown> | undefined;
   await f.withAssembly(async ({ cli }) => {
+    const started = performance.now();
     const reply = await cli(["report", "create", summary]);
+    observeDuration?.(performance.now() - started);
     outcome = {
       exit: reply.exitCode,
       ok: reply.envelope.ok,
@@ -305,9 +311,12 @@ async function lockedCreate(disableMigration: boolean, legacyPresent = true) {
     busyProbe.mockImplementationOnce(() => undefined as never);
   let retireAttempts: number, healthyReads: number, initializeCalls: number;
   let locked: unknown;
+  let lockedMs = 0;
   let reads: number;
   try {
-    locked = await createOnce(f);
+    locked = await createOnce(f, (durationMs) => {
+      lockedMs = durationMs;
+    });
     reads = retirementProbe.mock.calls.filter(
       ([namespace]) => namespace === LEGACY_SHARING_NAMESPACE,
     ).length;
@@ -315,6 +324,7 @@ async function lockedCreate(disableMigration: boolean, legacyPresent = true) {
   } finally {
     await release();
   }
+  expect(lockedMs).toBeLessThan(LOCKED_CREATE_BUDGET_MS);
   const lockedTotal = retirementProbe.mock.calls.length;
   const unrelatedRelease = await holdLock(join(f.root, "unrelated.sqlite"));
   let unrelated: unknown;
