@@ -37,10 +37,12 @@ import {
   inheritV3Work,
   PAGES,
   readV3Root,
+  DIRECTORY_PAGES,
   ROSTER_PAGES,
   TRANSCRIPT_PAGES,
   transcriptAdmissionBytes,
   bucketAdmissionBytes,
+  MINIMUM_SNAPSHOT_BUCKETS,
   BUCKET_FILL_BYTES,
   DIRECTORY_BYTES,
   recoverPortableTranscript,
@@ -152,7 +154,7 @@ export const hasRetainedV3Restore = (db: SqlDatabase) => {
     contiguous("directory", directories) &&
     contiguous("snapshot", snapshots) &&
     contiguous("transcript", transcripts) &&
-    directories.length <= 32 &&
+    directories.length <= DIRECTORY_PAGES &&
     (directories.length & (directories.length - 1)) === 0 &&
     directories.length === snapshots.length &&
     rows.length === ordered.length &&
@@ -427,7 +429,16 @@ export function restoreV3Object(
     );
     if (
       usage.transcript > transcriptAdmissionBytes(transcriptPages) ||
-      usage.snapshot > bucketAdmissionBytes(bucketFillBytes) ||
+      usage.snapshot >
+        bucketAdmissionBytes(
+          bucketFillBytes,
+          Math.max(
+            MINIMUM_SNAPSHOT_BUCKETS,
+            portable.manifest.members.filter(({ id }) =>
+              id.startsWith("directory:"),
+            ).length,
+          ),
+        ) ||
       usage.directory > DIRECTORY_BYTES
     )
       throw fail(
@@ -534,7 +545,16 @@ export function restoreV3Page(
         if (
           !restored &&
           (usage.transcript > transcriptAdmissionBytes(transcriptPages) ||
-            usage.snapshot > bucketAdmissionBytes(bucketFillBytes) ||
+            usage.snapshot >
+              bucketAdmissionBytes(
+                bucketFillBytes,
+                Math.max(
+                  MINIMUM_SNAPSHOT_BUCKETS,
+                  manifest.members.filter(({ id }) =>
+                    id.startsWith("directory:"),
+                  ).length,
+                ),
+              ) ||
             usage.directory > DIRECTORY_BYTES)
         )
           throw (eligible = fail(

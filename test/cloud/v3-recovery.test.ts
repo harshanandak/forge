@@ -106,8 +106,6 @@ const historyFull = {
     ok: false,
     error: {
       code: "STORAGE_LIMIT_EXCEEDED",
-      message:
-        "This project's history is full. Ordinary writes are refused to keep room to release leases, stop lanes and restore.",
       retry: "never",
     },
   },

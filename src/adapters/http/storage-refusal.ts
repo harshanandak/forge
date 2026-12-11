@@ -1,6 +1,9 @@
 import type { ForgeError } from "../../generated/types.ts";
 
-export function storageRefusal(code: string): ForgeError | undefined {
+export function storageRefusal(
+  code: string,
+  message?: string,
+): ForgeError | undefined {
   if (code === "QUOTA_EXHAUSTED")
     return {
       code,
@@ -10,7 +13,10 @@ export function storageRefusal(code: string): ForgeError | undefined {
   if (code === "STORAGE_LIMIT_EXCEEDED")
     return {
       code,
-      message: "Project storage limit exceeded",
+      message:
+        message !== undefined && message.length > 0 && message.length <= 2000
+          ? message
+          : "Project storage limit exceeded",
       retry: "never",
     };
 }

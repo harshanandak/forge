@@ -1006,7 +1006,9 @@ test(
         rePrefix,
       ]),
     );
-    expect(error).toEqual(historyFull);
+    expect(error?.code).toBe(historyFull.code);
+    expect(error?.message).toContain("transcript");
+    expect(error?.retry).toBe(historyFull.retry);
     expect(exitCode(failed(error!))).toBe(1);
     expect(effects()).toEqual(noWrites);
     expect(stateOf(full, image)).toEqual(state);

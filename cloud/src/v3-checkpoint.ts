@@ -23,6 +23,7 @@ import {
   PAGE_BYTES,
   PAGES,
   PAGE_SCHEMA,
+  MANIFEST_BYTES,
   readSealedRoot,
   recoverV3,
   ROSTER_PAGES,
@@ -41,7 +42,6 @@ const STAGE = "cloud_v3_checkpoint";
 const STAGED = "cloud_v3_checkpoint_pages";
 const RETIRED = "cloud_v3_retired_pages";
 export { PAGE_BYTES };
-const MANIFEST_BYTES = 128 * 1024;
 const TURN_ROWS = 64;
 const TURN_MAX_NON_TAIL_ROWS = 39;
 const TURN_TAIL_ROWS = Math.floor((TURN_ROWS - TURN_MAX_NON_TAIL_ROWS) / 2);

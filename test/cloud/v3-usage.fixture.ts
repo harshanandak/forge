@@ -58,8 +58,8 @@ export function recount(
   stored = new Map<string, string>(),
 ): Usage {
   let snapshot = 0;
-  let directory = 2;
   const buckets = bucketCountOf(image.root);
+  let directory = 2 * buckets;
   for (const [collection, key, body, revision, updatedAt] of inventory(
     image,
     buffers(stored),

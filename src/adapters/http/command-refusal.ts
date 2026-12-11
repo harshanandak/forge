@@ -16,6 +16,7 @@ export interface RefusalDetails {
   readonly lease?: LeaseConflict;
   readonly observed?: { readonly blockers: readonly Blocker[] };
   readonly repair?: string;
+  readonly message?: string;
 }
 
 const QUALIFIED = /^([a-z0-9]+(?:-[a-z0-9]+)*)-(\d+)$/i;
@@ -126,6 +127,13 @@ export function refusalDetails(
     code === "PR_NOT_MERGED"
   ) {
     if (call.op !== "issue.close") return undefined;
+  } else if (code === "STORAGE_LIMIT_EXCEEDED") {
+    if (
+      typeof error.message === "string" &&
+      error.message.length > 0 &&
+      error.message.length <= 2000
+    )
+      details = { message: error.message };
   } else if (code.startsWith("LEASE_")) {
     if (suffix === undefined) return undefined;
     const lease = conflictOf(
