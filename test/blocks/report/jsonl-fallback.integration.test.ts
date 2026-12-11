@@ -238,6 +238,13 @@ test("jsonl-crash-before-truncate-no-double-count", () => {
     ).toHaveLength(1);
     expect(existsSync(main)).toBe(false);
     ingestReportFallback(device, fakeServices(recorded, markers), 7777);
+    expect(recorded).toEqual(["First fallback failure"]);
+    const leftover = readdirSync(device).find((name) =>
+      name.includes(".ingesting-"),
+    );
+    const old = new Date(Date.now() - 120_000);
+    utimesSync(join(device, leftover ?? ""), old, old);
+    ingestReportFallback(device, fakeServices(recorded, markers), 7777);
     expect(recorded).toEqual([
       "First fallback failure",
       "Second fallback failure",
