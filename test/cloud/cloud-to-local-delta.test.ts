@@ -33,7 +33,7 @@ const limits = { ...limitsFrom({}), pageBytes: 2048 };
 const derivedPrefix = "comment:work-2:";
 const derivedKey = `allocation:${derivedPrefix}`;
 
-async function moved(withDerivedFloor = false) {
+function moved(withDerivedFloor = false) {
   const source = f.source(6, false, false, (_db, state) => {
     state.put(
       f.ns,
@@ -86,7 +86,7 @@ async function moved(withDerivedFloor = false) {
     return projected;
   };
   const conversion = convertTo(source.manifest, dump);
-  const again = async (name: string, at: string) => {
+  const again = (name: string, at: string) => {
     const other = join(root, `${name}.json`),
       out = join(root, name);
     writeFileSync(other, JSON.stringify({ ...source.manifest, at }));
@@ -609,7 +609,7 @@ test("scans the verified bytes when the source path changes after hashing", asyn
   const hooked = `
     import { readFileSync, writeFileSync } from "node:fs";
     import { digest as hash } from ${importer};
-    export { isolatedBackup } from ${importer};
+    export { isolatedBackup, importFloorBaseline, ordinaryKey, workRecords } from ${importer};
     const source = ${JSON.stringify(backup)};
     const original = readFileSync(source);
     let swapped = false;

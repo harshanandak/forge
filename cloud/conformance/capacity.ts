@@ -4,7 +4,7 @@
 // This is a stand-in for one Durable Object isolate, not the isolate: nothing here measures the deployed service.
 // `node capacity.ts pages <dir> [shape...]` only writes the pages, for the workerd phase of conformance.ts.
 import assert from "node:assert/strict";
-import { createHash, timingSafeEqual } from "node:crypto";
+import { timingSafeEqual } from "node:crypto";
 import {
   mkdirSync,
   mkdtempSync,
