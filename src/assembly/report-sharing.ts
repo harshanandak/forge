@@ -8,7 +8,7 @@ import { REPORT_ACTOR } from "./reports.ts";
 import type { LocalState } from "./state.ts";
 
 export const SHARING_NAMESPACE = "~builtin/forge-report-sharing-v2";
-const ORIGIN = "https://field-reports.invalid";
+export const SHARING_ORIGIN = "https://field-reports.invalid";
 export const SHARING_POLICY_VERSION = 2;
 export const LEGACY_MARKER_KEY = "legacy-marker";
 
@@ -84,7 +84,7 @@ export function currentSharing(owner: StateOwner | undefined): SharingState {
     fields?.enabled === true &&
     fields.policyVersion === SHARING_POLICY_VERSION &&
     fields.confirmation === "attended-code" &&
-    fields.origin === ORIGIN &&
+    fields.origin === SHARING_ORIGIN &&
     typeof consentAt === "number" &&
     Number.isInteger(sharingDay(consentAt)) &&
     typeof fields.consentDigest === "string" &&
@@ -190,11 +190,11 @@ export async function prepareReportSharing(
     mode: input.mode,
     policyVersion: SHARING_POLICY_VERSION,
     revision,
-    origin: ORIGIN,
+    origin: SHARING_ORIGIN,
   };
   const ask = enabled
-    ? `Enable device field report sharing at revision ${revision}? Forge records daily counts grouped by report fingerprint and keeps fixed fields about the report type, operation, error code, Forge version, harness and OS. Sharing sends these counts and fields, fixed public report lines and an install ID to ${ORIGIN}. The ID is derived for this consent and rotates every 30 UTC days.`
-    : `Disable device field report sharing for ${ORIGIN} at revision ${revision} and discard its pending observations?`;
+    ? `Enable device field report sharing at revision ${revision}? Forge records daily counts grouped by report fingerprint and keeps fixed fields about the report type, operation, error code, Forge version, harness and OS. Sharing sends these counts and fields, fixed public report lines and an install ID to ${SHARING_ORIGIN}. The ID is derived for this consent and rotates every 30 UTC days.`
+    : `Disable device field report sharing for ${SHARING_ORIGIN} at revision ${revision} and discard its pending observations?`;
   return {
     binding,
     ask,
@@ -220,7 +220,7 @@ export async function prepareReportSharing(
           value: {
             enabled,
             policyVersion: SHARING_POLICY_VERSION,
-            origin: ORIGIN,
+            origin: SHARING_ORIGIN,
             consentAt: now,
             consentDigest,
             ...(enabled ? { confirmation: "attended-code" } : {}),
