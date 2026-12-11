@@ -187,9 +187,12 @@ test("the 65th project bound to one origin is refused and the first 64 stay", as
   const s = sandbox();
   try {
     const store = credentialStore(openCloudFiles(s.home), { wait: noWait });
+    const identities = Array.from({ length: MAX_BOUND_PROJECTS + 1 }, () =>
+      randomUUID(),
+    );
     const bound = (index: number) =>
       entry(NOW, {
-        identity: randomUUID(),
+        identity: identities[index] ?? randomUUID(),
         project: `p${index}`,
         id: index.toString(16).padStart(16, "0"),
         token: tokenFor(index.toString(16).padStart(16, "0"), SECRET),
