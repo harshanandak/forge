@@ -1,5 +1,5 @@
-import { lstatSync, realpathSync } from "node:fs";
-import { join, sep } from "node:path";
+import { sep } from "node:path";
+import { nodeProjectPathProbe } from "../adapters/fs/project-files.ts";
 import { createFolderFiles } from "../blocks/project/index.ts";
 import {
   buildOrientPacket,
@@ -34,35 +34,20 @@ function insideRealRoot(realRoot: string, realTarget: string): boolean {
 
 export function createContextDocReader(projectRoot: string): ContextDocReader {
   const files = createFolderFiles(projectRoot);
-  let realRoot: string | undefined;
-  try {
-    realRoot = realpathSync(projectRoot);
-  } catch {
-    realRoot = undefined;
-  }
+  const probe = nodeProjectPathProbe(projectRoot);
+  const realRoot = probe.realRoot();
   const insideProjectRoot = (path: string): boolean => {
     if (realRoot === undefined) return false;
-    let realTarget: string;
-    try {
-      realTarget = realpathSync(join(projectRoot, path));
-    } catch {
-      return false;
-    }
-    return insideRealRoot(realRoot, realTarget);
+    const realTarget = probe.realPath(path);
+    return realTarget !== undefined && insideRealRoot(realRoot, realTarget);
   };
   return {
     list: (directory) =>
       insideProjectRoot(directory) ? files.list(directory) : [],
     read: (path) => (insideProjectRoot(path) ? files.read(path) : undefined),
     isDirectory: (path) => insideProjectRoot(path) && files.isDirectory(path),
-    isSymlink(path) {
-      if (!insideProjectRoot(path)) return true;
-      try {
-        return lstatSync(join(projectRoot, path)).isSymbolicLink();
-      } catch {
-        return true;
-      }
-    },
+    isSymlink: (path) =>
+      !insideProjectRoot(path) || probe.isSymlink(path) !== false,
   };
 }
 

@@ -101,3 +101,39 @@ export function nodeProjectFiles(
     },
   };
 }
+
+/** Link-aware path probes for context docs; the containment policy stays with the caller. */
+export interface ProjectPathProbe {
+  /** Real path of the project root, or undefined when it cannot be resolved. */
+  realRoot(): string | undefined;
+  /** Real path of a project-relative path, or undefined when it is missing or unresolvable. */
+  realPath(path: string): string | undefined;
+  /** True when the path is a symlink; undefined when it cannot be inspected (fail closed). */
+  isSymlink(path: string): boolean | undefined;
+}
+
+export function nodeProjectPathProbe(projectRoot: string): ProjectPathProbe {
+  return {
+    realRoot() {
+      try {
+        return realpathSync(projectRoot);
+      } catch {
+        return undefined;
+      }
+    },
+    realPath(path) {
+      try {
+        return realpathSync(join(projectRoot, path));
+      } catch {
+        return undefined;
+      }
+    },
+    isSymlink(path) {
+      try {
+        return lstatSync(join(projectRoot, path)).isSymbolicLink();
+      } catch {
+        return undefined;
+      }
+    },
+  };
+}
