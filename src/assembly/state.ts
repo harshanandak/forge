@@ -277,6 +277,7 @@ export class LocalState {
   async #entry(
     write: boolean,
     signal?: AbortSignal,
+    requireExisting = false,
   ): Promise<Entry | undefined> {
     if (this.#closed) refuse("UNAVAILABLE", "State lifetime is closed");
     if (write) this.#beforeWrite?.();
@@ -286,14 +287,15 @@ export class LocalState {
       (!write ? this.#entries.get(false) : undefined);
     if (current) return current;
     const readGuard = write ? undefined : await this.#readAuthority?.();
-    let existingOnly = false;
+    let exists = false;
     if (!this.#deviceRecords) {
       const exit = readGuard?.();
       using _section = { [Symbol.dispose]: () => exit?.() };
-      existingOnly = existsSync(this.#path);
+      exists = existsSync(this.#path);
       exit?.verify?.();
+      if (!exists && requireExisting) return undefined;
     }
-    if (!this.#deviceRecords && !existingOnly) {
+    if (!this.#deviceRecords && !exists) {
       await this.#missing?.(write, signal);
       signal?.throwIfAborted();
       if (!write) return undefined;
@@ -307,7 +309,7 @@ export class LocalState {
         : readGuard;
       return await this.#openEntry(
         write,
-        existingOnly,
+        exists || requireExisting,
         authority,
         guard,
         signal,
@@ -337,6 +339,9 @@ export class LocalState {
         !write,
         () => deviceStoreSecurity(!write),
         strictRead,
+        undefined,
+        {},
+        existingOnly,
       );
       if (!result) return undefined;
     } else {
@@ -394,9 +399,13 @@ export class LocalState {
     }
   }
   /** Trust retains a pinned reader/writer for its synchronous admission checks. */
-  open(write: boolean, signal?: AbortSignal): Promise<StateOwner | undefined> {
+  open(
+    write: boolean,
+    signal?: AbortSignal,
+    existingOnly = false,
+  ): Promise<StateOwner | undefined> {
     return this.#serial(signal, async () => {
-      const entry = await this.#entry(write, signal);
+      const entry = await this.#entry(write, signal, existingOnly);
       if (entry && !entry.pinned) {
         entry.pinned = true;
         entry.refs++;

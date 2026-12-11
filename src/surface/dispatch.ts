@@ -15,10 +15,18 @@ import { displayEnvelope, failure } from "./result.ts";
 import { discoveryOperations } from "./discovery.ts";
 import { validateInvocationRequest } from "../generated/validators.ts";
 
+export interface ReportFailure {
+  readonly op: string;
+  readonly code: string;
+  readonly kind: "bug" | "missing";
+  readonly message: string;
+}
+
 export interface CallOptions {
   readonly caller: Caller;
   readonly foreground?: boolean;
   readonly signal?: AbortSignal;
+  readonly onReportFailure?: (failure: ReportFailure) => void;
   /** Host-owned interactive fallback when an operation requires conversation approval. */
   readonly confirmHuman?: (op: string, input: unknown) => Promise<boolean>;
   readonly readOnly?: boolean;
@@ -37,6 +45,18 @@ export interface CallOptions {
 
 export function success(op: string, result: unknown): ResultEnvelope {
   return { ok: true, op, status: "OK", result, warnings: [] };
+}
+
+export function notifyReportFailure(
+  options: CallOptions,
+  failure: ReportFailure,
+): void {
+  if (options.dryRun === true || failure.op.startsWith("report.")) return;
+  try {
+    options.onReportFailure?.(failure);
+  } catch {
+    return;
+  }
 }
 
 export function visible(
@@ -177,6 +197,9 @@ async function dispatchRaw(
     return dispatch(catalog, request.op, request.input, {
       caller: options.caller,
       ...(options.signal === undefined ? {} : { signal: options.signal }),
+      ...(options.onReportFailure === undefined
+        ? {}
+        : { onReportFailure: options.onReportFailure }),
       ...(options.confirmHuman === undefined
         ? {}
         : { confirmHuman: options.confirmHuman }),
@@ -217,11 +240,27 @@ async function dispatchRaw(
   ) {
     const error = catalog.diagnose?.(op);
     if (error) return { ok: false, op, status: "FAIL", error, warnings: [] };
+    const message = `Unknown operation: ${op}`;
     const result = failure(
       "UNKNOWN_COMMAND",
-      `Unknown operation: ${op}`,
+      message,
       suggestions(op, catalog, options.caller),
     );
+    if (
+      entry === undefined &&
+      !op.startsWith("report.") &&
+      options.readOnly !== true
+    ) {
+      const knownNoun = [...discoveryOperations, ...catalog.list()].some((c) =>
+        c.op.startsWith(`${op.split(".")[0]}.`),
+      );
+      notifyReportFailure(options, {
+        op: knownNoun ? op : "unknown",
+        code: "UNKNOWN_COMMAND",
+        kind: "missing",
+        message: knownNoun ? message : "Unknown operation",
+      });
+    }
     const hint = entry === undefined ? catalog.upgradeHint?.(op) : undefined;
     const template =
       entry === undefined && hint === undefined
@@ -266,6 +305,13 @@ async function dispatchRaw(
       options.signal,
       options.cacheReplies === true ? { cacheReplies: true } : undefined,
     );
+    if (!result.ok && result.error.code === "INTERNAL")
+      notifyReportFailure(options, {
+        op,
+        code: "INTERNAL",
+        kind: "bug",
+        message: `INTERNAL ${op}: ${result.error.message}`,
+      });
     if (
       !result.ok &&
       result.error.code === "HUMAN_REQUIRED" &&
@@ -281,15 +327,34 @@ async function dispatchRaw(
       };
     return result;
   } catch (error) {
-    if (error instanceof ForgeFailure)
-      return {
+    if (error instanceof ForgeFailure) {
+      const result = {
         ok: false,
         op,
         status: "FAIL",
         error: error.error,
         warnings: [],
-      };
-    return failure("INTERNAL", "The runtime did not return a result envelope.");
+      } as const;
+      if (result.error.code === "INTERNAL")
+        notifyReportFailure(options, {
+          op,
+          code: "INTERNAL",
+          kind: "bug",
+          message: `INTERNAL ${op}: ${result.error.message}`,
+        });
+      return result;
+    }
+    const result = failure(
+      "INTERNAL",
+      "The runtime did not return a result envelope.",
+    );
+    notifyReportFailure(options, {
+      op,
+      code: "INTERNAL",
+      kind: "bug",
+      message: `INTERNAL ${op}: ${result.error.message}`,
+    });
+    return result;
   }
 }
 

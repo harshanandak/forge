@@ -247,11 +247,13 @@ function deviceRecordPath(
   readOnly: boolean,
   strictRead: boolean,
   root = realStorePath(dirname(path)),
+  createMissingFile = false,
 ): string | undefined {
   prepareDeviceDirectories(root, readOnly);
   const records = join(root, basename(path));
   const existing = deviceRecordEntry(records);
-  if (readOnly && !existing) return;
+  if (readOnly && !existing && !createMissingFile) return;
+  if (!lstatSync(root, { throwIfNoEntry: false })) return;
 
   const directory = lstatSync(root);
   if (!directory.isDirectory()) throw new Error(deviceRecordOpenFailure);
@@ -260,7 +262,7 @@ function deviceRecordPath(
     throw new Error(deviceRecordOpenFailure);
   const file = deviceRecordEntry(records);
   if (file) enforceDeviceMode(records, file, 0o600, strictRead);
-  if (!readOnly || file) return records;
+  if (!readOnly || file || createMissingFile) return records;
 }
 
 function assertDeviceRecordIdentity(
@@ -340,6 +342,7 @@ export async function openDeviceRecordStore(
     ? prepareWindowsDevicePath
     : undefined,
   hooks: RestoreHooks = {},
+  existingOnly = false,
 ): Promise<Awaited<ReturnType<StorePort["open"]>> | undefined> {
   const failure = {
     ok: false,
@@ -352,11 +355,12 @@ export async function openDeviceRecordStore(
   let location: ReturnType<typeof prepareWindowsDevicePath> | undefined;
   const open = async () => {
     try {
+      const noCreate = readOnly || existingOnly;
       let security: PrivateFileGuard | undefined;
       let root: string | undefined;
       if (prepareLocation) {
         security = getSecurity();
-        location = prepareLocation(resolve(dirname(path)), security, readOnly);
+        location = prepareLocation(resolve(dirname(path)), security, noCreate);
         root = location.root;
         if (location.missing) {
           if (lstatSync(location.missing, { throwIfNoEntry: false }))
@@ -366,9 +370,10 @@ export async function openDeviceRecordStore(
       }
       const records = deviceRecordPath(
         path,
-        readOnly,
+        noCreate,
         readOnly && strictRead,
         root,
+        existingOnly && !readOnly,
       );
       if (records === undefined) return;
       security ??= getSecurity();
@@ -376,7 +381,7 @@ export async function openDeviceRecordStore(
         dirname(records),
         security ? { ...hooks, security } : hooks,
         true,
-      ).open({ path: records, readOnly });
+      ).open({ path: records, readOnly, existingOnly: readOnly });
       return result.ok ? result : failure;
     } catch (error) {
       return error instanceof UnsafeDeviceAncestor

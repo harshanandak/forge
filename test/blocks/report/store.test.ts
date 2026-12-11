@@ -171,3 +171,85 @@ test("legacy_unknown_row_still_readable", () => {
     },
   });
 });
+
+test("future_last_seen_does_not_suppress", () => {
+  const attempt = (
+    previous: { count: number; firstSeen: string; lastSeen: string },
+    auto = true,
+  ) => {
+    const put = mock<ReportServices["state"]["put"]>();
+    const { count } = recordOccurrence(
+      { message: "Future seen", auto },
+      {
+        crypto: {
+          sha256: (text) => createHash("sha256").update(text).digest("hex"),
+        },
+        state: {
+          host: { labels: [], context: {}, now: () => Date.parse(at) },
+          get: () => ({ value: previous, revision: 3 }) as never,
+          put,
+        },
+      },
+    );
+    return {
+      count,
+      puts: put.mock.calls.length,
+      value: put.mock.calls[0]?.[1] as
+        { count: number; firstSeen: string; lastSeen: string } | undefined,
+    };
+  };
+  const first = attempt({
+    count: 2,
+    firstSeen: at,
+    lastSeen: "2026-01-01T00:04:00.000Z",
+  });
+  expect(first).toMatchObject({ count: 3, puts: 1 });
+  expect(first.value).toMatchObject({ lastSeen: at });
+  expect(
+    attempt(first.value ?? { count: 3, firstSeen: at, lastSeen: at }),
+  ).toMatchObject({ count: 3, puts: 0 });
+  expect(
+    attempt({ count: 2, firstSeen: at, lastSeen: "2026-01-01T00:00:30.000Z" }),
+  ).toMatchObject({ count: 2, puts: 0 });
+  expect(
+    attempt(
+      { count: 2, firstSeen: at, lastSeen: "2026-01-01T00:04:00.000Z" },
+      false,
+    ),
+  ).toMatchObject({ count: 3, puts: 1 });
+});
+
+test("rollback_below_first_seen_keeps_row_writable", () => {
+  const attempt = (
+    previous: { count: number; firstSeen: string; lastSeen: string },
+    auto = true,
+  ) => {
+    const put = mock<ReportServices["state"]["put"]>();
+    const { count } = recordOccurrence(
+      { message: "Rollback seen", auto },
+      {
+        crypto: {
+          sha256: (text) => createHash("sha256").update(text).digest("hex"),
+        },
+        state: {
+          host: { labels: [], context: {}, now: () => Date.parse(at) },
+          get: () => ({ value: previous, revision: 3 }) as never,
+          put,
+        },
+      },
+    );
+    return {
+      count,
+      puts: put.mock.calls.length,
+      value: put.mock.calls[0]?.[1] as
+        { count: number; firstSeen: string; lastSeen: string } | undefined,
+    };
+  };
+  const future = "2026-01-01T01:00:00.000Z";
+  const first = attempt({ count: 2, firstSeen: future, lastSeen: future });
+  expect(first).toMatchObject({ count: 3, puts: 1 });
+  expect(first.value).toMatchObject({ firstSeen: at, lastSeen: at });
+  expect(
+    attempt(first.value ?? { count: 3, firstSeen: at, lastSeen: at }, false),
+  ).toMatchObject({ count: 4, puts: 1 });
+});

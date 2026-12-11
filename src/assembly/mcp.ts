@@ -1,5 +1,5 @@
 ﻿import { createMcpHandlers } from "../surface/mcp.ts";
-import { dispatch } from "../surface/dispatch.ts";
+import { dispatch, type CallOptions } from "../surface/dispatch.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import { mcpToolName } from "../contract/naming.ts";
 import { isAgentCallable, selectMcpTools } from "../contract/mcp.ts";
@@ -55,6 +55,12 @@ export function assemblyMcp(assembly: Assembly): McpTransportPort {
         { ...process.env },
         process.stdin.isTTY === true,
       );
+      const onReportFailure: NonNullable<CallOptions["onReportFailure"]> = (
+        failure,
+      ) => {
+        if (failure.kind === "bug")
+          assembly.reportCapture.capture(failure, "mcp");
+      };
       const request = () => {
         const candidates = assembly.mcpCatalog.list();
         const exposure = assembly.exposure;
@@ -62,6 +68,7 @@ export function assemblyMcp(assembly: Assembly): McpTransportPort {
         const handlers = createMcpHandlers(catalog, exposure, {
           context,
           resolveContext,
+          onReportFailure,
         });
         return { candidates, catalog, exposure, handlers };
       };
@@ -97,6 +104,7 @@ export function assemblyMcp(assembly: Assembly): McpTransportPort {
                   caller: "agent",
                   context,
                   resolveContext,
+                  onReportFailure,
                   ...(signal === undefined ? {} : { signal }),
                   ...(exposure.readOnly === undefined
                     ? {}

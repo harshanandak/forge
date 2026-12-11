@@ -6,6 +6,7 @@ import { pointerFragment } from "../contract/schema.ts";
 import type { SurfaceCatalog } from "./catalog.ts";
 import {
   dispatch,
+  notifyReportFailure,
   record,
   success,
   visible,
@@ -370,13 +371,33 @@ export async function runCli(
           : response;
       }
     }
-    if (!names.has(op))
-      return respond(
-        entries.some((c) => c.op === op && c.declaration.cli !== undefined)
-          ? failure("UNKNOWN_COMMAND", `Unknown operation: ${op}`)
-          : await dispatch(catalog, op, {}, options),
-        text,
+    if (!names.has(op)) {
+      const direct = entries.some(
+        (c) => c.op === op && c.declaration.cli !== undefined,
       );
+      const message = `Unknown operation: ${op}`;
+      const result = direct
+        ? failure("UNKNOWN_COMMAND", message)
+        : await dispatch(
+            catalog,
+            op,
+            {},
+            dryRun === undefined ? options : { ...options, dryRun },
+          );
+      const knownNoun =
+        direct && entries.some((c) => c.op.startsWith(`${op.split(".")[0]}.`));
+      if (direct)
+        notifyReportFailure(
+          { ...options, ...(dryRun === undefined ? {} : { dryRun }) },
+          {
+            op: knownNoun ? op : "unknown",
+            code: "UNKNOWN_COMMAND",
+            kind: "missing",
+            message: knownNoun ? message : "Unknown operation",
+          },
+        );
+      return respond(result, text);
+    }
     if (!describing && rawInput !== undefined) {
       if (tokens.length !== 0)
         throw new Error("Do not mix --input with operation arguments.");

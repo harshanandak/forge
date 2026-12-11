@@ -850,3 +850,34 @@ test("MCP block_add verifies its write and refuses a concurrent read-only config
     });
   });
 }, 30_000);
+
+test("mcp_unknown_command_is_not_captured", async () => {
+  const root = mkdtempSync(join(tmpdir(), "forge-mcp-unknown-"));
+  const deviceRoot = join(root, "device");
+  mkdirSync(join(root, ".forge"));
+  writeFileSync(
+    join(root, ".forge/config.yaml"),
+    JSON.stringify({ blocks: {} }),
+  );
+  mkdirSync(deviceRoot, { recursive: true });
+  const assembly = await createAssembly({ root, deviceRoot });
+  try {
+    try {
+      await withConnection(assembly, async (rpc) => {
+        const reply = await rpc("tools/call", {
+          name: "catalog_call",
+          arguments: { op: "unrelated.create", input: {} },
+        });
+        expect(reply.result?.structuredContent).toMatchObject({
+          ok: false,
+          error: { code: "UNKNOWN_COMMAND" },
+        });
+      });
+    } finally {
+      await assembly.close();
+    }
+    expect(existsSync(join(deviceRoot, "records.sqlite"))).toBe(false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 30_000);
