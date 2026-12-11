@@ -14,6 +14,7 @@ export const REPORT_ACTOR: Actor = Object.freeze({
   kind: "agent",
   id: "forge-report",
 });
+export const REPORT_WRITE_BUSY_TIMEOUT_MS = 0;
 
 export function isReportFiling(
   entry: Pick<McpCandidate, "builtin" | "blockId" | "declaredOp"> | undefined,

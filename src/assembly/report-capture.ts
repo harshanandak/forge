@@ -2,11 +2,14 @@ import { createHash } from "node:crypto";
 import { redactReport } from "../blocks/report/redact.ts";
 import { recordOccurrence } from "../blocks/report/store.ts";
 import type { ReportFailure } from "../surface/dispatch.ts";
-import { REPORT_ACTOR, reportHost } from "./reports.ts";
+import {
+  REPORT_ACTOR,
+  REPORT_WRITE_BUSY_TIMEOUT_MS,
+  reportHost,
+} from "./reports.ts";
 import { LocalState } from "./state.ts";
 
 const REPORTS = "~builtin/forge-report-v1";
-const CAPTURE_BUSY_TIMEOUT_MS = 0;
 
 export interface ReportCapture {
   capture(failure: ReportFailure, harness: "cli" | "mcp"): void;
@@ -33,7 +36,7 @@ export function createReportCapture(options: {
         true,
         undefined,
         true,
-        CAPTURE_BUSY_TIMEOUT_MS,
+        REPORT_WRITE_BUSY_TIMEOUT_MS,
       );
       if (owner === undefined) return;
       const client = owner.client(REPORTS, REPORT_ACTOR);

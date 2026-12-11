@@ -107,6 +107,7 @@ import {
   REPORT_ACTOR,
   REPORT_OP,
   REPORT_SOURCE,
+  REPORT_WRITE_BUSY_TIMEOUT_MS,
   reportHost,
   reportSharingOperation,
 } from "./reports.ts";
@@ -435,7 +436,12 @@ async function retireLegacySharingForReportWrite(
       await readLease.close();
     }
     if (!live) return;
-    const lease = await state.acquire(true, signal);
+    const lease = await state.acquire(
+      true,
+      signal,
+      undefined,
+      REPORT_WRITE_BUSY_TIMEOUT_MS,
+    );
     try {
       if (lease.value) retireLegacySharing(lease.value);
     } finally {
@@ -3144,6 +3150,7 @@ async function assemble(
                           "Invocation deadline exceeded",
                         );
                     }),
+                  filing ? REPORT_WRITE_BUSY_TIMEOUT_MS : undefined,
                 );
                 leases.push(lease);
                 const owner = lease.value;
