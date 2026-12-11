@@ -35,6 +35,16 @@ Repeated fingerprints increment one record with a revision check. The record
 keeps its original first-seen time and a last-seen time that never moves
 backward. The reply contains the fingerprint, count, and unpromoted status.
 
+## JSONL fallback
+
+When Forge cannot start, append one line per problem to
+`report-fallback.jsonl` in the device root:
+`{"v":1,"id":"<uuid>","ts":"<iso>","op":"…","code":"…","kind":"bug|missing","message":"<one line ≤4096>"}`.
+The next start renames the file to `.ingesting-<pid>`, ingests up to 256 KiB
+and 1000 lines through the same redaction and fingerprinting with the auto
+rate cap, quarantines malformed lines to `report-fallback.jsonl.bad`, and
+defers a partial last line. Ingest never blocks startup.
+
 ## Device state
 
 Built-in reports are stored in the device namespace `~builtin/forge-report-v1`.

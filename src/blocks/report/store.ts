@@ -13,7 +13,7 @@ const TIMESTAMP = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/;
 const OPERATION_NAME_LIMIT = 43;
 const OPERATION_NAME =
   /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*\.[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
-const CORE_ERROR_CODES: ReadonlySet<string> = new Set([
+export const CORE_ERROR_CODES: ReadonlySet<string> = new Set([
   "INPUT_INVALID",
   "INPUT_CONFLICT",
   "OUTPUT_INVALID",

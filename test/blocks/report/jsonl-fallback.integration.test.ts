@@ -93,12 +93,19 @@ function fakeServices(
 
 test("jsonl-ingests-then-truncates", async () => {
   using f = reportFixture();
+  f.configure({});
   mkdirSync(f.device, { recursive: true });
   const key = fingerprint(
     "sample.echo",
     "INTERNAL",
     "bug",
     "Synthetic fallback failure",
+  );
+  const secondKey = fingerprint(
+    "config.unknown",
+    "UNKNOWN_COMMAND",
+    "missing",
+    "Synthetic fallback missing",
   );
   writeFileSync(
     join(f.device, fallbackName),
@@ -113,17 +120,7 @@ test("jsonl-ingests-then-truncates", async () => {
     expect(result.ok).toBe(true);
   });
   const rows = await reportRows(f.device);
-  expect(rows.map((row) => row.key).sort()).toEqual(
-    [
-      key,
-      fingerprint(
-        "config.unknown",
-        "UNKNOWN_COMMAND",
-        "missing",
-        "Synthetic fallback missing",
-      ),
-    ].sort(),
-  );
+  expect(rows.map((row) => row.key).sort()).toEqual([key, secondKey].sort());
   expect(rows.find((row) => row.key === key)?.value).toMatchObject({
     op: "sample.echo",
     code: "INTERNAL",
@@ -131,10 +128,12 @@ test("jsonl-ingests-then-truncates", async () => {
     summary: "Synthetic fallback failure",
     count: 1,
   });
-  expect(await markerKeys(f.device)).toEqual([
-    `jsonl/${sha256(firstId + key)}`,
-    `jsonl/${sha256(secondId + rows.find((row) => row.key !== key)?.key)}`,
-  ]);
+  expect((await markerKeys(f.device)).sort()).toEqual(
+    [
+      `jsonl/${sha256(firstId + key)}`,
+      `jsonl/${sha256(secondId + secondKey)}`,
+    ].sort(),
+  );
   expect(existsSync(join(f.device, fallbackName))).toBe(false);
   expect(
     readdirSync(f.device).filter((name) => name.includes(".ingesting-")),
@@ -178,10 +177,7 @@ test("jsonl-partial-last-line-deferred", () => {
     const markers = new Set<string>();
     const main = join(device, fallbackName);
     const partial = line(secondId, "Partial fallback failure").trimEnd();
-    writeFileSync(
-      main,
-      `${line(firstId, "First fallback failure")}${partial}`,
-    );
+    writeFileSync(main, `${line(firstId, "First fallback failure")}${partial}`);
     const services = fakeServices(recorded, markers);
     ingestReportFallback(device, services, 4242);
     expect(recorded).toEqual(["First fallback failure"]);
@@ -247,6 +243,7 @@ test("jsonl-crash-before-truncate-no-double-count", () => {
 
 test("jsonl-ingest-failure-never-blocks-startup", async () => {
   using f = reportFixture();
+  f.configure({});
   mkdirSync(f.device, { recursive: true });
   const seeded = line(firstId, "Synthetic fallback failure");
   writeFileSync(join(f.device, fallbackName), seeded);
