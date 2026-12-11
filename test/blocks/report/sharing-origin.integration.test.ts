@@ -67,6 +67,7 @@ test("sharing_origin_change_requires_fresh_consent", async () => {
       { origin: SHARING_ORIGIN, policyVersion: 3 },
     ]) {
       const store = await memoryFixture();
+      store.owner.initialize();
       try {
         store.owner.putMany(
           SHARING_NAMESPACE,
