@@ -7,6 +7,7 @@ import {
   LEGACY_SHARING_NAMESPACE,
   retireLegacySharing,
 } from "../../../src/assembly/report-sharing-migration.ts";
+import { readSharing } from "../../../src/assembly/report-sharing-preview.ts";
 import {
   prepareReportSharing,
   SHARING_NAMESPACE,
@@ -212,28 +213,38 @@ test("migration_host_preserves_primary_result_and_read_purity", async () => {
   expect(fetchProbe).not.toHaveBeenCalled();
 });
 
+test("reconfirm_only_when_legacy_was_enabled", async () => {
+  using f = reportFixture();
+  await withDeviceReportState(f.device, async (state) => {
+    const owner = (await state.open(true))!;
+    owner.put(LEGACY_SHARING_NAMESPACE, "policy", { enabled: false }, actor, {
+      expectRevision: 0,
+    });
+    expect(retireLegacySharing(owner).status).toBe("retired");
+    expect(await readSharing(owner, undefined, false)).toMatchObject({
+      enabled: false,
+      reason: "off",
+    });
+  });
+});
+
 async function holdLock(path: string) {
-  const ready = Promise.withResolvers<void>();
-  const source = `import { Database } from "bun:sqlite";
-const db = new Database(${JSON.stringify(path)});
-db.exec("PRAGMA busy_timeout=0;BEGIN IMMEDIATE");
-process.send?.("locked");
-process.on("message", () => process.exit(0));
+  const source = `const { DatabaseSync } = require("node:sqlite");
+const db = new DatabaseSync(${JSON.stringify(path)});
+db.exec("PRAGMA busy_timeout=0");
+db.exec("BEGIN IMMEDIATE");
+console.log("locked");
+setInterval(() => {}, 1000);
 `;
-  const child = Bun.spawn([process.execPath, "-e", source], {
-    ipc(message) {
-      if (message === "locked") ready.resolve();
-    },
+  const child = Bun.spawn([Bun.which("node")!, "-e", source], {
+    stdout: "pipe",
     windowsHide: true,
   });
-  await Promise.race([
-    ready.promise,
-    child.exited.then((code) => {
-      throw new Error(`Lock holder exited ${code}`);
-    }),
-  ]);
+  for await (const chunk of child.stdout) {
+    if (new TextDecoder().decode(chunk).includes("locked")) break;
+  }
   return async () => {
-    child.send("release");
+    child.kill();
     await child.exited;
   };
 }
@@ -278,6 +289,7 @@ async function lockedCreate(disableMigration: boolean) {
     busyProbe.mockRestore();
     await release();
   }
+  const afterLocked = await migrationSnapshot(f.device);
   const unrelatedRelease = await holdLock(join(f.root, "unrelated.sqlite"));
   let unrelated: unknown;
   try {
@@ -285,14 +297,17 @@ async function lockedCreate(disableMigration: boolean) {
   } finally {
     await unrelatedRelease();
   }
-  return { locked, unrelated, reads, zeroBusyCalls };
+  return { locked, unrelated, reads, zeroBusyCalls, afterLocked };
 }
 
 test("migration_contention_adds_no_busy_wait", async () => {
   const control = await lockedCreate(true);
   const migrated = await lockedCreate(false);
   expect(migrated.locked).toEqual(control.locked);
-  expect(migrated.reads).toBeGreaterThan(0);
+  expect(control.locked).toMatchObject({ exit: 1, ok: false });
+  expect(migrated.afterLocked).toContain('"status":"live"');
+  expect(migrated.afterLocked).not.toContain("legacy-marker");
+  expect(migrated.reads).toBe(1);
   expect(migrated.zeroBusyCalls - control.zeroBusyCalls).toBe(1);
   expect(migrated.unrelated).toMatchObject({ exit: 0, ok: true, error: null });
   expect(migrated.unrelated).toEqual(control.unrelated);
