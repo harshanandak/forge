@@ -19,7 +19,10 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { Project as Shipped, domain } from "../src/project.ts";
 import { Project as Deployed } from "../src/adapters/workers-oauth/compose.ts";
-import type { DeviceUpstream } from "../src/auth/device-browser.ts";
+import {
+  deviceCallbackProject,
+  type DeviceUpstream,
+} from "../src/auth/device-browser.ts";
 import type { DurableSocket, DurableState } from "../src/store.ts";
 import { createOidcVerifier } from "../../src/assembly/oidc.ts";
 import { recordWrite, type StatementProfile } from "./write-profile.ts";
@@ -58,10 +61,23 @@ function envForObject(env: unknown, id: unknown): unknown {
 export default {
   fetch(request: Request, env: Parameters<typeof worker.fetch>[1]) {
     const headerProject = request.headers.get(selector);
-    const segment = new URL(request.url).pathname.split("/")[2];
+    const pathname = new URL(request.url).pathname;
+    const segment = pathname.split("/")[2];
+    const deviceCallback =
+      pathname === "/callback" &&
+      new URL(request.url).searchParams
+        .getAll("state")
+        .some((state) => state.startsWith("forge-device."));
+    const callbackProject = deviceCallback
+      ? (deviceCallbackProject(request) ??
+        (isProjectName(env.FORGE_CLOUD_PROJECT)
+          ? env.FORGE_CLOUD_PROJECT
+          : null))
+      : null;
     const project =
       headerProject ??
-      (segment !== undefined && isProjectName(segment) ? segment : null);
+      (segment !== undefined && isProjectName(segment) ? segment : null) ??
+      callbackProject;
     if (project === null) return worker.fetch(request, env);
     if (headerProject !== null && !isProjectName(headerProject))
       return new Response(null, { status: 400 });
