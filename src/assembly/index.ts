@@ -107,6 +107,7 @@ import {
   REPORT_ACTOR,
   REPORT_OP,
   REPORT_SOURCE,
+  REPORT_WRITE_BUSY_TIMEOUT_MS,
   reportHost,
   reportSharingOperation,
 } from "./reports.ts";
@@ -423,6 +424,7 @@ function checkCancellation(signal?: AbortSignal): void {
 async function retireLegacySharingForReportWrite(
   state: LocalState,
   signal: AbortSignal | undefined,
+  busyTimeoutMs?: number,
 ): Promise<void> {
   try {
     const readLease = await state.acquire(false, signal);
@@ -435,7 +437,7 @@ async function retireLegacySharingForReportWrite(
       await readLease.close();
     }
     if (!live) return;
-    const lease = await state.acquire(true, signal);
+    const lease = await state.acquire(true, signal, undefined, busyTimeoutMs);
     try {
       if (lease.value) retireLegacySharing(lease.value);
     } finally {
@@ -3144,6 +3146,7 @@ async function assemble(
                           "Invocation deadline exceeded",
                         );
                     }),
+                  filing ? REPORT_WRITE_BUSY_TIMEOUT_MS : undefined,
                 );
                 leases.push(lease);
                 const owner = lease.value;
@@ -3296,7 +3299,11 @@ async function assemble(
         ) {
           reportFlight = runtime.preflight(request);
           ownContext(reportFlight.context);
-          await retireLegacySharingForReportWrite(deviceState, signal);
+          await retireLegacySharingForReportWrite(
+            deviceState,
+            signal,
+            filing ? REPORT_WRITE_BUSY_TIMEOUT_MS : undefined,
+          );
         }
         const decision =
           target !== undefined &&
