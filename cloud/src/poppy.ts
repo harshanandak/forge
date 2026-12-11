@@ -9,7 +9,7 @@ export function isPoppyBrowserSessionEndpoint(value: unknown): value is string {
   if (
     typeof value !== "string" ||
     !value.startsWith("https://") ||
-    /[\s\\]/.test(value)
+    /[\s\\?#]/.test(value)
   )
     return false;
   try {

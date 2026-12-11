@@ -15,6 +15,14 @@ test("poppy.json is 404 when the browser session endpoint is unset", async () =>
   expect(poppyRoute(poppyRequest(), {})?.status).toBe(404);
 }, 5_000);
 
+test("poppy.json POST and HEAD are 404 when the browser session endpoint is unset", async () => {
+  const worker = createWorker();
+  for (const method of ["POST", "HEAD"]) {
+    const response = await worker.fetch(poppyRequest(method), {} as never);
+    expect(response.status).toBe(404);
+  }
+}, 5_000);
+
 test("poppy.json is 404 when the browser session endpoint is not an absolute https URL", async () => {
   const worker = createWorker();
   for (const endpoint of [
@@ -24,6 +32,9 @@ test("poppy.json is 404 when the browser session endpoint is not an absolute htt
     "http://clerk.ci.test/v1/poppy/browser_sessions",
     "https://user@clerk.ci.test/v1/poppy/browser_sessions",
     "https://clerk.ci.test/v1/poppy/browser_sessions?x=1",
+    "https://clerk.ci.test/v1/poppy/browser_sessions?",
+    "https://clerk.ci.test/v1/poppy/browser_sessions#",
+    "https://clerk.ci.test",
   ]) {
     const response = await worker.fetch(poppyRequest(), {
       POPPY_BROWSER_SESSION_ENDPOINT: endpoint,
@@ -39,7 +50,9 @@ test("poppy.json serves only the browser-session document with the configured en
   } as never);
   expect(response.status).toBe(200);
   expect(response.headers.get("Content-Type")).toBe("application/json");
-  expect(response.headers.get("Cache-Control")).toContain("max-age=300");
+  expect(response.headers.get("Cache-Control")).toBe(
+    "public, max-age=300, must-revalidate",
+  );
   expect(await response.json()).toEqual({
     protocol_version: "1.0",
     organization: { name: "Forge", domain: "w.example" },
