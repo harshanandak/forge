@@ -93,11 +93,19 @@ export function v3ImportBundleSha256(
 function checkBundle(bundle: V3ImportBundle): void {
   if (!isObject(bundle)) invalid();
   const keys = Object.keys(bundle).sort().join();
-  if (
-    keys !==
-    "bundleSha256,counts,format,leftBehind,pages,pageSha256,prefix,source"
-  )
-    invalid();
+  const expectedKeys = [
+    "bundleSha256",
+    "counts",
+    "format",
+    "leftBehind",
+    "pages",
+    "pageSha256",
+    "prefix",
+    "source",
+  ]
+    .sort()
+    .join();
+  if (keys !== expectedKeys) invalid();
   const { bundleSha256, ...unsigned } = bundle;
   if (
     bundle.format !== V3_IMPORT_FORMAT ||
