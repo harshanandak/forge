@@ -127,7 +127,14 @@ test("ordinary token prose files distinct summaries and fingerprints", async () 
 
 test("MCP skill lint knows report CLI commands that MCP does not expose", async () => {
   using f = reportFixture();
-  f.configure({});
+  writeFileSync(
+    f.config,
+    JSON.stringify({
+      schemaVersion: "forge.config/1",
+      blocks: {},
+      mcp: { readOnly: true },
+    }),
+  );
   const template = "tpl/forge.template.json";
   const skillDir = join(f.root, "tpl/skills/reporting");
   mkdirSync(skillDir, { recursive: true });

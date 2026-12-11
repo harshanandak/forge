@@ -153,9 +153,9 @@ test("unknown-noun-still-records-missing", async () => {
   expect(rows).toHaveLength(1);
   expect(rows[0]?.value).toMatchObject({
     kind: "missing",
-    op,
+    op: "unknown",
     code: "UNKNOWN_COMMAND",
-    summary: `Unknown operation: ${op}`,
+    summary: "Unknown operation",
     count: 1,
   });
 });

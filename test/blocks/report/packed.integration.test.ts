@@ -194,15 +194,17 @@ test("R3 installed CLI and exposed MCP replace the same private debug bundle", a
 test("packed report access, exact namespace and private CLI and MCP outputs", async () => {
   using f = packedReportFixture();
   missingEntry(f);
-  for (const exposure of [{}, { ...exposed, readOnly: true }]) {
-    config(f, exposure);
-    const refused = await f.mcp([list, discovery]);
-    expect(tools(refused.results[0])).not.toContain("report_create");
-    expect(mcpEnvelope(refused.results[1])).toMatchObject({
-      error: { code: "UNKNOWN_COMMAND" },
-    });
-    expect(records(f)).toBe(false);
-  }
+  config(f, {});
+  const listed = await f.mcp([list]);
+  expect(tools(listed.results[0])).toContain("report_create");
+  expect(records(f)).toBe(false);
+  config(f, { ...exposed, readOnly: true });
+  const refused = await f.mcp([list, discovery]);
+  expect(tools(refused.results[0])).not.toContain("report_create");
+  expect(mcpEnvelope(refused.results[1])).toMatchObject({
+    error: { code: "UNKNOWN_COMMAND" },
+  });
+  expect(records(f)).toBe(false);
   fs.writeFileSync(f.config, "mcp: [");
   await expect(f.mcp([list])).rejects.toThrow(
     "Packed MCP exited 1 during initialize",
