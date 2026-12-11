@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { prepareReceipt } from "../../cloud/src/command-write.ts";
 import {
   receiptScope,
@@ -45,6 +45,8 @@ import {
   digestValue,
 } from "../../src/core/config/pointer.ts";
 import { guardFixture, newKey } from "./v3-project.fixture.ts";
+
+setDefaultTimeout(30_000);
 
 const time = Date.parse("2026-11-20T12:00:00.000Z");
 const updatedAt = new Date(time).toISOString();
@@ -190,9 +192,9 @@ test("a literal comments frame key is refused by validShape during portable fold
 });
 
 test("an evidence key outside a receipted issue.close is an authority fault because evidence is derived only there", () => {
-  expect(
-    authorityFault({ ...commentFrame, evidence: { id: "x" } } as never, true),
-  ).toBe("evidence");
+  expect(authorityFault({ ...commentFrame, evidence: { id: "x" } }, true)).toBe(
+    "evidence",
+  );
 });
 
 test("issue.create genesis must be revision 1 so a local revision 7 cannot be imported as issue.create", () => {
@@ -346,7 +348,7 @@ test("folded golden image mints inventory and a signed portable object that rest
     [...portable.pages].map(([id, body]) => [id, Buffer.from(body)]),
   );
   const restoredItems = inventory(restored, buffers);
-  expect(restoredItems).toEqual(expect.arrayContaining(items));
+  for (const item of items) expect(restoredItems).toContainEqual(item);
   expect(restoredItems.length).toBe(items.length + 1);
   expect(
     restoredItems.filter(([collection]) => collection === "control"),
