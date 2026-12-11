@@ -19,7 +19,15 @@
     "confirmation": { "enum": ["attended-code", null] },
     "consentAt": { "type": ["number", "null"], "minimum": 0 },
     "reason": {
-      "enum": ["off", "do-not-track", "clock", "invalid-pending", "ready"]
+      "enum": [
+        "off",
+        "do-not-track",
+        "clock",
+        "invalid-pending",
+        "reconfirm",
+        "migration-blocked",
+        "ready"
+      ]
     },
     "lastSuccessfulBatchDay": { "type": ["string", "null"] },
     "nextEligibleAttempt": { "type": ["string", "null"] }

@@ -66,10 +66,16 @@ Local-only occurrences return `bundle: null`. The same redaction limits apply. E
 ## Field report sharing
 
 Sharing starts off. In your own terminal, run `forge report share on` and
-type the fresh code after reading what Forge records and where it goes. Older
-consent reads as off until you confirm again. MCP and relayed replies cannot
-enable sharing. Code running as your OS user can still control a terminal or
-alter local state.
+type the fresh code after reading what Forge records and where it goes. Consent
+migrated from the retired v1 store reads as `reconfirm` until you confirm
+again. MCP and relayed replies cannot enable sharing. Code running as your OS
+user can still control a terminal or alter local state.
+
+Forge retires the v1 consent store before a validated report write; a report
+still files when that migration fails. While retirement is blocked,
+`forge report sharing` reports `migration-blocked` and sharing stays off.
+Repair the blocking legacy lease, receipt, or checkpoint history, then retry
+migration with a validated report write; reads never repair it.
 
 Use `forge report share off` with owner approval to revoke consent and discard
 pending observations and the private consent secret in one write. You can relay

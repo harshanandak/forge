@@ -5,8 +5,15 @@ import {
 import { buildFieldReportBatch } from "../blocks/report/export.ts";
 import type { StateOwner } from "../core/state/index.ts";
 import { refuse } from "../core/trust/index.ts";
+import { record } from "../surface/dispatch.ts";
+import {
+  LEGACY_SHARING_NAMESPACE,
+  MIGRATION_STATUS_KEY,
+} from "./report-sharing-migration.ts";
 import { sharingSnapshot } from "./report-sharing-observations.ts";
 import {
+  LEGACY_MARKER_KEY,
+  parseLegacyMarker,
   SHARING_NAMESPACE,
   SHARING_POLICY_VERSION,
   sharingTimestamp,
@@ -16,6 +23,52 @@ import {
 
 const EMPTY_PREVIEW = { body: null, byteCount: 0, example: publicLine("bug") };
 const PREVIEW_UNAVAILABLE = "Report preview is unavailable.";
+
+function blockedMigration(owner: StateOwner, watermark: number): boolean {
+  const fields = record(
+    owner.get(SHARING_NAMESPACE, MIGRATION_STATUS_KEY)?.value,
+  );
+  return (
+    fields !== undefined &&
+    Object.keys(fields).length === 3 &&
+    fields.version === 1 &&
+    fields.code === "migration-blocked" &&
+    fields.legacyWatermark === watermark
+  );
+}
+
+function migrationGate(owner: StateOwner | undefined) {
+  if (!owner)
+    return { reason: undefined, sendable: false as boolean | undefined };
+  try {
+    const retirement = owner.namespaceRetirement(LEGACY_SHARING_NAMESPACE);
+    if (retirement.status === "invalid")
+      return { reason: "migration-blocked" as const, sendable: false };
+    if (retirement.status === "live") {
+      return {
+        reason: blockedMigration(owner, retirement.watermark)
+          ? ("migration-blocked" as const)
+          : undefined,
+        sendable: false,
+      };
+    }
+    if (retirement.status !== "retired")
+      return { reason: undefined, sendable: undefined };
+    const marker = owner.get(SHARING_NAMESPACE, LEGACY_MARKER_KEY);
+    if (!marker) return { reason: undefined, sendable: undefined };
+    const parsed = parseLegacyMarker(marker.value);
+    const revision = owner.get(SHARING_NAMESPACE, "policy")?.revision ?? 0;
+    const reconfirm =
+      marker.revision === 1 &&
+      parsed?.wasEnabled === true &&
+      revision <= parsed.reconfirmRevision;
+    return reconfirm
+      ? { reason: "reconfirm" as const, sendable: false }
+      : { reason: undefined, sendable: undefined };
+  } catch {
+    return { reason: "migration-blocked" as const, sendable: false };
+  }
+}
 
 export async function readSharing(
   owner: StateOwner | undefined,
@@ -31,15 +84,22 @@ export async function readSharing(
     refuse("UNAVAILABLE", PREVIEW_UNAVAILABLE);
   }
   const {
-    enabled,
+    enabled: consented,
     revision,
-    reason,
+    reason: snapshotReason,
     confirmation,
     consentAt,
     days,
     day,
     install,
   } = snapshot;
+  const gate = migrationGate(owner);
+  const structuralReason = gate.reason;
+  const sendable = gate.sendable ?? consented;
+  const enabled = structuralReason === undefined && consented && sendable;
+  const reason =
+    structuralReason ??
+    (consented && !sendable ? ("off" as const) : snapshotReason);
   if (!preview)
     return {
       enabled,

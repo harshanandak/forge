@@ -151,6 +151,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Reopens real device state through the platform-specific SQLite and ACL providers.",
   "test/blocks/report/reservation.integration.test.ts":
     "Launches the built CLI on selected Node to verify the unavailable report command diagnostic.",
+  "test/blocks/report/sharing-migration-host.integration.test.ts":
+    "Launches selected Node to hold the device database writer lock for migration contention coverage.",
   "test/core/async-handlers/footprint.integration.test.ts":
     "Launches selected Node for footprint coverage.",
   "test/core/async-handlers/journey-exit.integration.test.ts":
