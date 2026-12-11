@@ -571,6 +571,7 @@ export async function checkpointV3(
   bucketFillBytes = warm?.bucketFillBytes ?? BUCKET_FILL_BYTES,
   backing?: PortableBackingPages,
   checkpointBucketsMax = MINIMUM_SNAPSHOT_BUCKETS,
+  minimumBuckets?: number,
 ) {
   requireCheckpoint(!activeStages.has(storage));
   activeStages.add(storage);
@@ -586,6 +587,7 @@ export async function checkpointV3(
       bucketFillBytes,
       backing,
       checkpointBucketsMax,
+      minimumBuckets,
     );
   } finally {
     activeStages.delete(storage);
@@ -603,6 +605,7 @@ async function checkpoint(
   bucketFillBytes: number,
   backing: PortableBackingPages | undefined,
   checkpointBucketsMax: number,
+  minimumBuckets: number | undefined,
 ) {
   const { root, envelope } = readSealedRoot(db, commitSeal);
   requireCheckpoint(root.activationDigest === undefined);
@@ -686,21 +689,20 @@ async function checkpoint(
   const growthCap = Math.max(MINIMUM_SNAPSHOT_BUCKETS, checkpointBucketsMax);
   let buckets = currentBuckets;
   let projectionPages = pack(current, buckets);
-  if (buckets < growthCap) {
-    const reserve = admissionReserve(db, image, cutoff, buckets);
-    if (
+  if (
+    buckets < growthCap &&
+    ((minimumBuckets !== undefined && buckets < minimumBuckets) ||
       !sufficientBuckets(
         current,
         projectionPages,
         buckets,
         bucketFillBytes,
         image.usage,
-        reserve,
-      )
-    ) {
-      buckets *= 2;
-      projectionPages = pack(current, buckets);
-    }
+        admissionReserve(db, image, cutoff, buckets),
+      ))
+  ) {
+    buckets *= 2;
+    projectionPages = pack(current, buckets);
   }
   const rewrite = root.generation === 0 || buckets !== currentBuckets;
   const ordinalsToWrite = rewrite

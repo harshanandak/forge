@@ -24,6 +24,7 @@ import {
 import { purgeExpiredTokens, tokenRetentionPlan } from "./v3-tokens.ts";
 
 export const MAINTENANCE_KEY = "v3.maintenance";
+export const GROWTH_REQUEST_KEY = "v3.growth_request";
 export const V3_ARM_FLOOR_MS = 1_000;
 export const BACKOFF_BASE_MS = 30_000;
 export const BACKOFF_CAP_MS = 3_600_000;
@@ -60,13 +61,18 @@ export interface DutyState {
   until: number;
 }
 export type MaintenanceState = Record<string, DutyState>;
+export interface GrowthRequest {
+  readonly buckets: number;
+}
 
 interface Snapshot {
   readonly activation: boolean;
+  readonly buckets: number;
   readonly tailRows: number;
   readonly tailBytes: number;
   readonly newestCommitTime: number | null;
   readonly growthPending: boolean;
+  readonly requestedGrowth: boolean;
   readonly usage: Record<string, readonly [number, number]>;
 }
 
@@ -82,7 +88,9 @@ interface DutyContext {
 }
 
 interface RunContext extends DutyContext {
-  readonly checkpoint: () => Promise<{ more: boolean }>;
+  readonly checkpoint: (options?: {
+    readonly minimumBuckets?: number | undefined;
+  }) => Promise<{ more: boolean }>;
 }
 
 interface Duty {
@@ -127,7 +135,9 @@ export interface MaintainV3Input {
   readonly db: SqlDatabase;
   readonly seal: Seal;
   readonly storage: DurableStorage;
-  readonly checkpoint: () => Promise<{ more: boolean }>;
+  readonly checkpoint: (options?: {
+    readonly minimumBuckets?: number | undefined;
+  }) => Promise<{ more: boolean }>;
   readonly now: number;
   readonly transcriptPages?: number | undefined;
   readonly bucketFillBytes?: number | undefined;
@@ -173,6 +183,48 @@ const commitTime = (body: unknown): number | null => {
   }
 };
 
+const readGrowthRequest = async (
+  storage: DurableStorage,
+): Promise<GrowthRequest | undefined> => {
+  const raw: unknown = await storage.get(GROWTH_REQUEST_KEY);
+  if (!isObject(raw)) return undefined;
+  const { buckets } = raw;
+  return typeof buckets === "number" &&
+    Number.isSafeInteger(buckets) &&
+    buckets >= 1
+    ? { buckets }
+    : undefined;
+};
+
+export async function requestV3Growth(
+  storage: DurableStorage,
+  buckets: number,
+): Promise<void> {
+  if (!Number.isSafeInteger(buckets) || buckets < 1) return;
+  const existing = await readGrowthRequest(storage);
+  if (existing !== undefined && existing.buckets >= buckets) return;
+  await storage.put(GROWTH_REQUEST_KEY, { buckets });
+}
+
+const clearSatisfiedGrowthRequest = async (
+  storage: DurableStorage,
+  request: GrowthRequest | undefined,
+  snapshot: Snapshot | undefined,
+  growthCap: number,
+): Promise<void> => {
+  if (
+    request === undefined ||
+    snapshot === undefined ||
+    (snapshot.buckets <= request.buckets && snapshot.buckets < growthCap)
+  )
+    return;
+  try {
+    await storage.delete(GROWTH_REQUEST_KEY);
+  } catch {
+    return;
+  }
+};
+
 const snapshotOf = (
   db: SqlDatabase,
   seal: Seal,
@@ -180,6 +232,7 @@ const snapshotOf = (
   transcriptPages = TRANSCRIPT_PAGES,
   bucketFillBytes = BUCKET_FILL_BYTES,
   checkpointBucketsMax = MINIMUM_SNAPSHOT_BUCKETS,
+  growthRequest?: GrowthRequest,
 ): Snapshot | undefined => {
   try {
     const { root } = readSealedRoot(db, seal);
@@ -202,25 +255,33 @@ const snapshotOf = (
     const growthCap = Math.max(MINIMUM_SNAPSHOT_BUCKETS, checkpointBucketsMax);
     const snapshotBytes = root.bytes.snapshot ?? 0;
     const directoryBytes = root.bytes.directory ?? 0;
+    const requestedGrowth =
+      root.activationDigest === undefined &&
+      buckets < growthCap &&
+      growthRequest !== undefined &&
+      growthRequest.buckets >= buckets;
     const growthPending =
       root.activationDigest === undefined &&
       buckets < growthCap &&
-      (root.pages.some(
-        (page) =>
-          (page.kind === "snapshot" || page.kind === "directory") &&
-          (page.bytes > PAGE_BYTES ||
-            (page.bytes > bucketFillBytes && page.count > 1)),
-      ) ||
+      (requestedGrowth ||
+        root.pages.some(
+          (page) =>
+            (page.kind === "snapshot" || page.kind === "directory") &&
+            (page.bytes > PAGE_BYTES ||
+              (page.bytes > bucketFillBytes && page.count > 1)),
+        ) ||
         snapshotBytes + ADMISSION_BASE_RESERVE.snapshot >
           buckets * bucketFillBytes ||
         directoryBytes + ADMISSION_BASE_RESERVE.directory >
           directoryAdmissionBytes(buckets));
     return {
       activation: root.activationDigest !== undefined,
+      buckets,
       tailRows,
       tailBytes,
       newestCommitTime: commitTime(newest?.body),
       growthPending,
+      requestedGrowth,
       usage: {
         transcript: [
           Math.ceil((root.bytes.transcript ?? 0) / PAGE_BYTES),
@@ -277,8 +338,17 @@ const checkpointDuty: Duty = {
     return idleAt !== null && !checkpointIsDue(snapshot, now) ? idleAt : null;
   },
   run: async (context) => {
-    const result = await context.checkpoint();
-    if (result.more === true) return true;
+    const growthCap = Math.max(
+      MINIMUM_SNAPSHOT_BUCKETS,
+      context.checkpointBucketsMax,
+    );
+    const minimumBuckets = context.snapshot?.requestedGrowth
+      ? Math.min(growthCap, context.snapshot.buckets * 2)
+      : undefined;
+    const result = await context.checkpoint(
+      minimumBuckets === undefined ? undefined : { minimumBuckets },
+    );
+    const request = await readGrowthRequest(context.storage);
     const after = snapshotOf(
       context.db,
       context.seal,
@@ -286,7 +356,15 @@ const checkpointDuty: Duty = {
       TRANSCRIPT_PAGES,
       context.bucketFillBytes,
       context.checkpointBucketsMax,
+      request,
     );
+    await clearSatisfiedGrowthRequest(
+      context.storage,
+      request,
+      after,
+      growthCap,
+    );
+    if (result.more === true) return true;
     return after?.growthPending === true;
   },
 };
@@ -374,6 +452,11 @@ export async function maintainV3(input: MaintainV3Input): Promise<{
 }> {
   const { db, seal, storage, checkpoint, now } = input;
   const state = await readState(storage, now);
+  const growthRequest = await readGrowthRequest(storage);
+  const growthCap = Math.max(
+    MINIMUM_SNAPSHOT_BUCKETS,
+    input.checkpointBucketsMax ?? MINIMUM_SNAPSHOT_BUCKETS,
+  );
   const snapshot = snapshotOf(
     db,
     seal,
@@ -381,6 +464,13 @@ export async function maintainV3(input: MaintainV3Input): Promise<{
     input.transcriptPages,
     input.bucketFillBytes,
     input.checkpointBucketsMax,
+    growthRequest,
+  );
+  await clearSatisfiedGrowthRequest(
+    storage,
+    growthRequest,
+    snapshot,
+    growthCap,
   );
   const duties: Record<string, DutyReport> = {};
   let next: number | null = null;
@@ -475,6 +565,7 @@ export async function checkpointArmAt(input: {
   readonly checkpointBucketsMax?: number | undefined;
 }): Promise<number | null> {
   const state = await readState(input.storage, input.now);
+  const growthRequest = await readGrowthRequest(input.storage);
   const snapshot = snapshotOf(
     input.db,
     input.seal,
@@ -482,6 +573,7 @@ export async function checkpointArmAt(input: {
     TRANSCRIPT_PAGES,
     input.bucketFillBytes,
     input.checkpointBucketsMax,
+    growthRequest,
   );
   const context: DutyContext = {
     ...input,

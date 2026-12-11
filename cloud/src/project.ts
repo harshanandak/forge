@@ -198,6 +198,7 @@ import {
   checkpointArmAt,
   guardedCheckpoint,
   maintainV3,
+  requestV3Growth,
   retentionNextAt,
 } from "./v3-maintenance.ts";
 import { exportV3 } from "./v3-export.ts";
@@ -899,9 +900,11 @@ export class Project {
         db: writableStore(this.#storage),
         seal: this.#seal(),
         storage: this.#storage,
-        checkpoint: async () => {
+        checkpoint: async (options) => {
           const backing = await this.#backingPages();
-          return portableContext.run(backing, () => this.#checkpoint());
+          return portableContext.run(backing, () =>
+            this.#checkpoint(options?.minimumBuckets),
+          );
         },
         now: Date.now(),
         transcriptPages: this.#transcriptPages,
@@ -964,9 +967,15 @@ export class Project {
       dimension !== "directory"
     )
       return;
-    if (typeof buckets !== "number" || !Number.isSafeInteger(buckets)) return;
+    if (
+      typeof buckets !== "number" ||
+      !Number.isSafeInteger(buckets) ||
+      buckets < 1
+    )
+      return;
     if (buckets >= this.#checkpointBucketsMax) return;
     try {
+      await requestV3Growth(this.#storage, buckets);
       await this.#armV3Maintenance(Date.now() + V3_ARM_FLOOR_MS);
     } catch {
       return;
@@ -987,7 +996,9 @@ export class Project {
     }
   }
 
-  async #checkpoint(): Promise<{ coveredHead: number; more: boolean }> {
+  async #checkpoint(
+    minimumBuckets?: number,
+  ): Promise<{ coveredHead: number; more: boolean }> {
     const db = writableStore(this.#storage);
     const seal = this.#seal();
     return guardedCheckpoint(this.#storage, () =>
@@ -1005,6 +1016,7 @@ export class Project {
         this.#bucketFillBytes,
         portableContext.getStore(),
         this.#checkpointBucketsMax,
+        minimumBuckets,
       ),
     );
   }
