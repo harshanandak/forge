@@ -6,7 +6,9 @@ import {
 
 import {
   mergePolicyBinding,
+  parseRepositorySlug,
   readMergePolicy,
+  readMergePolicyEntry,
   type MergePolicyBindings,
 } from "./merge-policy.ts";
 
@@ -21,22 +23,38 @@ export function composeGithub(
       return () => clearTimeout(timer);
     },
   },
+  project?: string,
 ) {
   const bindings =
     env && typeof env === "object"
       ? (env as GithubAppBindings & MergePolicyBindings)
       : {};
-  const name = (env as { GITHUB_REPOSITORY?: unknown } | undefined)
-    ?.GITHUB_REPOSITORY;
-  const [owner = "", repo = ""] =
-    typeof name === "string" && /^[^/]+\/[^/]+$/.test(name)
-      ? name.split("/")
-      : [];
+  const entry =
+    project === undefined ? undefined : readMergePolicyEntry(bindings, project);
+  const repository =
+    project === undefined
+      ? (parseRepositorySlug(bindings.GITHUB_REPOSITORY) ?? {
+          host: "github.com" as const,
+          owner: "",
+          repo: "",
+        })
+      : entry?.ok && entry.repository !== undefined
+        ? entry.repository
+        : { host: "github.com" as const, owner: "", repo: "" };
+  const credentialBindings =
+    project === undefined
+      ? bindings
+      : entry?.ok
+        ? {
+            ...bindings,
+            GITHUB_REPOSITORY_ID: String(entry.policy.repositoryId),
+          }
+        : { ...bindings, GITHUB_REPOSITORY_ID: undefined };
   return {
     ...ports,
-    credential: createGithubAppCredential(bindings, ports),
-    mergePolicy: () => readMergePolicy(bindings),
-    mergePolicyBinding: () => mergePolicyBinding(bindings),
-    repository: { host: "github.com" as const, owner, repo },
+    credential: createGithubAppCredential(credentialBindings, ports),
+    mergePolicy: () => readMergePolicy(bindings, project),
+    mergePolicyBinding: () => mergePolicyBinding(bindings, project),
+    repository,
   };
 }

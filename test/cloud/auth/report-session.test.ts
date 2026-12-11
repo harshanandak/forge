@@ -153,7 +153,7 @@ reportTest("report logout revokes copies", async () => {
   expect(cookie).toContain(secure + "; Max-Age=900");
   expect(cookie).not.toMatch(/;\s*Domain=/i);
   expect(record.values.get("report-session")).toBe(f.clock.now() + 900_000);
-  expect(record.alarm.at).toBe(record.values.get("report-session")!);
+  expect(record.alarm.at).toBe(Number(record.values.get("report-session")!));
   const copy = new Jar(jar);
   await page(f, jar, true);
   await page(f, copy, true);
@@ -219,7 +219,7 @@ reportTest("report page dispatch and cookies", async () => {
     await page(f, new Jar([[active, payload]]), false);
   const duplicate = new Jar([[active, jar.get(active)! + "; " + jar.header()]]);
   await page(f, duplicate, false);
-  expect(record.values.size).toBe(1);
+  expect(record.values.size).toBe(2);
   expect(f.trace.durable).toHaveLength(operations);
   expect(f.trace.projects).toEqual([]);
 });
@@ -358,4 +358,58 @@ reportTest("report cookies bind to identity", async () => {
   }
   expect(f.trace.durable).toHaveLength(operations);
   expect(f.trace.projects).toEqual([]);
+});
+
+reportTest("report session for project A is refused on project B", async () => {
+  const f = reportFixture();
+  const jar = new Jar();
+  const admitted = { FORGE_V3_PROJECTS: "p,q" };
+  await refused(f.send("/app/sign-in?project=zzz", jar, {}, admitted), 400);
+  await refused(
+    f.send("/app/sign-in?project=p&project=q", jar, {}, admitted),
+    400,
+  );
+  const start = await f.send("/app/sign-in?project=p", jar, {}, admitted);
+  expect(start.status).toBe(302);
+  noStore(start);
+  const state = new URL(start.headers.get("Location")!).searchParams.get(
+    "state",
+  )!;
+  const login = await f.send(callback(state), jar, {}, admitted);
+  expect(login.status).toBe(303);
+  noStore(login);
+  expect(login.headers.get("Location")).toBe("/app/");
+  const own = await f.send("/app/?project=p", jar, {}, admitted);
+  expect(own.status).toBe(200);
+  expect(await own.text()).toContain("Sign out");
+  await refused(f.send("/app/?project=q", jar, {}, admitted), 403);
+  await refused(
+    f.send("/app/?project=q&issue=fixture-12", jar, {}, admitted),
+    403,
+  );
+  expect(f.trace.projects).toEqual([]);
+  const record = [...f.objects.values()].find(
+    (row) => row.values.get("report-session") !== undefined,
+  )!;
+  expect(String(record.values.get("report-session-project"))).toBe("p");
+  const other = new Jar();
+  const otherStart = await f.send(
+    "/app/sign-in?project=q",
+    other,
+    {},
+    admitted,
+  );
+  expect(otherStart.status).toBe(302);
+  const otherLogin = await f.send(
+    callback(
+      new URL(otherStart.headers.get("Location")!).searchParams.get("state")!,
+    ),
+    other,
+    {},
+    admitted,
+  );
+  expect(otherLogin.status).toBe(303);
+  expect(otherLogin.headers.get("Location")).toBe("/app/?project=q");
+  await f.send("/app/?project=q&issue=fixture-12", other, {}, admitted);
+  expect(f.trace.projects).toEqual(["q"]);
 });

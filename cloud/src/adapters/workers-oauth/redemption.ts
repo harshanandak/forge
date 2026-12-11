@@ -8,7 +8,7 @@ import { appUnavailable } from "../../report-http.ts";
 
 export interface ClaimStore {
   get<T>(key: string): Promise<T | undefined>;
-  put(key: string, value: number): Promise<void>;
+  put(key: string, value: number | string): Promise<void>;
   setAlarm(at: number): Promise<void>;
 }
 export interface ClaimState {

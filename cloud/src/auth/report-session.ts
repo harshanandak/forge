@@ -5,6 +5,7 @@ import { appAsset, appPage, validIssue } from "../report-app.ts";
 import { same, sha256 } from "../tokens.ts";
 import { ownerPolicy } from "./compose.ts";
 import { importLoginKey, type LoginEnv } from "./project-login.ts";
+import { isAdmitted } from "../v3-selector.ts";
 
 const ACTIVE = "__Host-forge_report";
 const PENDING = "__Host-forge_report_login";
@@ -15,7 +16,8 @@ const random = () =>
 const cookie = (name: string, value: string, age: number) =>
   `${name}=${value}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=${age}`;
 
-export type SessionOperation = "GET" | "DELETE" | number;
+export type SessionOperation = "GET" | "DELETE";
+export type SessionCreate = Readonly<{ until: number; project: string }>;
 type Backend = Required<
   Pick<DeviceBrowserOptions, "upstream" | "redemption">
 > & {
@@ -25,8 +27,8 @@ type Backend = Required<
   now: () => number;
   session: (
     id: string,
-    op: SessionOperation,
-  ) => Promise<{ status: number; until?: number }>;
+    op: SessionOperation | SessionCreate,
+  ) => Promise<{ status: number; until?: number; project?: string }>;
   fetchReport: (
     project: string,
     issue: string,
@@ -59,8 +61,8 @@ export async function report(req: Request, env: LoginEnv, setup: Configure) {
   if (req.method !== method) return appReply(405, { Allow: method });
   if (logout && req.headers.get("Origin") !== url.origin) return appReply(403);
 
-  const { FORGE_CLOUD_PROJECT: project, DEVICE_LOGIN_HMAC_KEY: secret } = env;
-  if (!isProjectName(project) || typeof secret !== "string")
+  const { FORGE_CLOUD_PROJECT: bootstrap, DEVICE_LOGIN_HMAC_KEY: secret } = env;
+  if (!isProjectName(bootstrap) || typeof secret !== "string")
     return appReply(503);
   const {
     issuer,
@@ -73,7 +75,7 @@ export async function report(req: Request, env: LoginEnv, setup: Configure) {
     fetchReport,
   } = setup();
   const key = await importLoginKey(secret);
-  const binding = [url.origin, project, issuer, clientId, owner];
+  const binding = [url.origin, bootstrap, issuer, clientId, owner];
   const mac = async (name: string, data: string) => {
     const input = Buffer.from(JSON.stringify([binding, name, data]));
     const tag = await crypto.subtle.sign("HMAC", key, input);
@@ -97,9 +99,19 @@ export async function report(req: Request, env: LoginEnv, setup: Configure) {
     const [issue, duplicate] = url.searchParams.getAll("issue");
     if (duplicate !== undefined) return appReply(400);
     if (issue !== undefined && !validIssue(issue)) return appReply(400);
+    const [requested, projectDuplicate] = url.searchParams.getAll("project");
+    if (projectDuplicate !== undefined) return appReply(400);
+    if (requested !== undefined && !isAdmitted(env, requested))
+      return appReply(400);
     const state = "forge-report." + random(),
       verifier = random();
-    const data = [state, verifier, now() + LOGIN_AGE * 1000, issue].join("~");
+    const data = [
+      state,
+      verifier,
+      now() + LOGIN_AGE * 1000,
+      issue,
+      requested ?? bootstrap,
+    ].join("~");
     return appReply(302, {
       Location: await upstream.begin(state, verifier),
       "Set-Cookie": await sign(PENDING, data, LOGIN_AGE),
@@ -107,7 +119,10 @@ export async function report(req: Request, env: LoginEnv, setup: Configure) {
   }
   if (path === "/callback") {
     const pending = (await read(PENDING)) ?? "";
-    const [state, verifier, deadline, issue] = pending.split("~");
+    const [state, verifier, deadline, issue, pendingProject] =
+      pending.split("~");
+    const project = pendingProject || bootstrap;
+    if (!isAdmitted(env, project)) return appReply(401);
     const until = Number(deadline);
     if (!state || state !== url.searchParams.get("state") || !(now() < until))
       return appReply(401);
@@ -129,10 +144,17 @@ export async function report(req: Request, env: LoginEnv, setup: Configure) {
     if (!auth.allowed) return appReply(403);
     const id = random();
     const active = await sign(ACTIVE, id, SESSION_AGE);
-    const saved = await session(id, now() + SESSION_AGE * 1000);
+    const saved = await session(id, {
+      until: now() + SESSION_AGE * 1000,
+      project,
+    });
     if (saved.status !== 204) return appReply(503);
-    const query = new URLSearchParams(issue ? { issue } : {});
-    const Location = issue ? APP + "?" + query.toString() : APP;
+    const query = new URLSearchParams({
+      ...(issue ? { issue } : {}),
+      ...(project === bootstrap ? {} : { project }),
+    });
+    const Location =
+      query.toString() === "" ? APP : APP + "?" + query.toString();
     const response = appReply(303, { Location, "Set-Cookie": active });
     response.headers.append("Set-Cookie", cookie(PENDING, "", 0));
     return response;
@@ -144,21 +166,33 @@ export async function report(req: Request, env: LoginEnv, setup: Configure) {
     const cleared = cookie(ACTIVE, "", 0);
     return appReply(303, { Location: APP, "Set-Cookie": cleared });
   }
-  const live = async () => {
-    if (!id) return;
-    const { status, until } = await session(id, "GET");
+  const [requested, projectDuplicate] = url.searchParams.getAll("project");
+  if (projectDuplicate !== undefined) return appReply(400);
+  if (requested !== undefined && !isAdmitted(env, requested))
+    return appReply(400);
+  const selected = requested ?? bootstrap;
+  const probe = async (): Promise<{
+    until?: number;
+    mismatch?: boolean;
+  }> => {
+    if (!id) return {};
+    const { status, until: expiry, project: stored } = await session(id, "GET");
     if (status !== 200 && status !== 401)
       throw new Error("Session unavailable");
-    if (status === 200 && until !== undefined && now() < until) return until;
+    if (status !== 200) return {};
+    if ((stored ?? bootstrap) !== selected)
+      return requested === undefined ? {} : { mismatch: true };
+    return expiry !== undefined && now() < expiry ? { until: expiry } : {};
   };
-  const until = await live();
+  const { until, mismatch } = await probe();
+  if (mismatch) return appReply(403);
   const [issue, duplicate] = url.searchParams.getAll("issue");
   if (issue === undefined) return appPage(until !== undefined);
   const valid = duplicate === undefined && validIssue(issue);
   if (until === undefined) return appPage(false, "", valid ? { issue } : {});
   if (!valid) return appReply(400);
-  const reply = await fetchReport(project, issue, until);
-  if ((await live()) === until) return reply;
+  const reply = await fetchReport(selected, issue, until);
+  if ((await probe()).until === until) return reply;
   void reply.body?.cancel().catch(() => undefined);
   return appPage(false, "", {});
 }

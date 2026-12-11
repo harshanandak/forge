@@ -66,7 +66,7 @@ const problems = [];
 const bad = (message) => problems.push(message);
 let rules;
 try {
-  const [oauth, name, selector, schema, work, clerkMcp, poppy] =
+  const [oauth, name, selector, schema, work, clerkMcp, poppy, mergePolicy] =
     await Promise.all([
       import("../src/adapters/workers-oauth/config.ts"),
       import("../src/project-name.ts"),
@@ -77,6 +77,7 @@ try {
       }),
       import("../src/clerk-mcp.ts"),
       import("../src/poppy.ts"),
+      import("../src/merge-policy.ts"),
     ]);
   rules = {
     ...oauth,
@@ -85,6 +86,7 @@ try {
     ...schema,
     ...clerkMcp,
     ...poppy,
+    ...mergePolicy,
     idPrefix: work.default.properties.idPrefix,
   };
 } catch {
@@ -185,6 +187,12 @@ if (config) {
     !rules.isAdmitted(vars, vars.FORGE_CLOUD_PROJECT)
   )
     bad("var FORGE_V3_PROJECTS must include FORGE_CLOUD_PROJECT");
+  if (
+    rules &&
+    vars.FORGE_MERGE_POLICIES !== undefined &&
+    !rules.validateMergePolicies(vars)
+  )
+    bad("var FORGE_MERGE_POLICIES is invalid");
   for (const name of flawed)
     bad(`var ${name} is missing, a placeholder or invalid`);
   for (const name of Object.keys(config.vars ?? {}))

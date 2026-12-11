@@ -2950,7 +2950,7 @@ export class Project {
             now,
             approvalConfig: this.#env,
             evidence: {
-              ...composeGithub(this.#env),
+              ...composeGithub(this.#env, undefined, commandProject(request)),
               signal: new AbortController().signal,
               verifierVersion: "1",
             },

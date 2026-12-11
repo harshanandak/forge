@@ -66,7 +66,7 @@ export function reportFixture(claims: Record<string, unknown> = {}) {
   const fault = { method: "" };
   const objects = new Map<string, ReturnType<typeof redemption>>();
   function redemption() {
-    const values = new Map<string, number>();
+    const values = new Map<string, number | string>();
     const alarm = { at: 0 };
     let tail = Promise.resolve();
     const store: ClaimStore = {

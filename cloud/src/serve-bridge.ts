@@ -987,7 +987,7 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
           now,
           approvalConfig: {},
           evidence: {
-            ...composeGithub(options.env ?? {}),
+            ...composeGithub(options.env ?? {}, undefined, call.project),
             signal: new AbortController().signal,
             verifierVersion: "1",
           },

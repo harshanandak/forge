@@ -174,7 +174,10 @@ type GithubState = {
   failingCheck: boolean;
   headMismatch: boolean;
   behindTarget: boolean;
+  repoId: number;
+  repoSlug: string;
   calls: string[];
+  tokenRequests: unknown[];
   prReads: number;
   onFirstPull?: () => Promise<void> | void;
 };
@@ -186,12 +189,15 @@ function github(state: Partial<GithubState> = {}) {
     failingCheck: false,
     headMismatch: false,
     behindTarget: false,
+    repoId: 42,
+    repoSlug: "acme/forge",
     calls: [],
+    tokenRequests: [],
     prReads: 0,
     ...state,
   };
   const original = globalThis.fetch;
-  globalThis.fetch = (async (input: unknown) => {
+  globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
     const url = String(input);
     current.calls.push(url);
     const path = new URL(url).pathname;
@@ -200,7 +206,9 @@ function github(state: Partial<GithubState> = {}) {
         status,
         headers: { "Content-Type": "application/json" },
       });
-    if (path.endsWith("/access_tokens"))
+    if (path.endsWith("/access_tokens")) {
+      if (typeof init?.body === "string")
+        current.tokenRequests.push(JSON.parse(init.body));
       return json(
         {
           token: "fixture-token",
@@ -213,10 +221,11 @@ function github(state: Partial<GithubState> = {}) {
             pull_requests: "read",
           },
           repository_selection: "selected",
-          repositories: [{ id: 42 }],
+          repositories: [{ id: current.repoId }],
         },
         201,
       );
+    }
     if (path.endsWith("/pulls/490")) {
       current.prReads++;
       if (current.prReads === 1) await current.onFirstPull?.();
@@ -224,7 +233,7 @@ function github(state: Partial<GithubState> = {}) {
         number: 490,
         node_id: "PR_example",
         head: { sha: head },
-        base: { repo: { id: 42 }, ref: "main" },
+        base: { repo: { id: current.repoId }, ref: "main" },
         state: current.prState === "open" ? "open" : "closed",
         merged: current.prState === "merged",
         merged_at: current.prState === "merged" ? at : null,
@@ -284,7 +293,7 @@ function github(state: Partial<GithubState> = {}) {
       return json({
         id: 401,
         head_sha: runSha,
-        repository: { id: 42 },
+        repository: { id: current.repoId },
         app: { id: 15368 },
       });
     if (path.endsWith("check-suites/401/check-runs"))
@@ -308,8 +317,7 @@ function github(state: Partial<GithubState> = {}) {
             id: 501,
             run_id: 201,
             run_attempt: 1,
-            check_run_url:
-              "https://api.github.com/repos/acme/forge/check-runs/301",
+            check_run_url: `https://api.github.com/repos/${current.repoSlug}/check-runs/301`,
           },
         ],
       });
@@ -319,7 +327,7 @@ function github(state: Partial<GithubState> = {}) {
       run_attempt: 1,
       workflow_id: 99,
       path: ".github/workflows/ci.yml",
-      repository: { id: 42 },
+      repository: { id: current.repoId },
       head_sha: runSha,
       check_suite_id: 401,
       status,
@@ -871,6 +879,138 @@ test("newestDelivery asserts a stored id and PR close resolves the caller's forg
   try {
     const reply = await backend.run(close("stored-id-close"));
     expect(reply.status).toBe(200);
+  } finally {
+    double.restore();
+  }
+});
+
+test("non-bootstrap project B uses its own repository slug for delivery policy and merge evidence and fails closed without one", async () => {
+  const bId = "project-b-id";
+  const policyA = { ...mergePolicy, project: "a", repository: "acme/forge" };
+  const policyB = {
+    ...mergePolicy,
+    project: "b",
+    repository: "acme/beta",
+    repositoryId: 43,
+    producer: { ...mergePolicy.producer, repositoryId: 43 },
+  };
+  const f = guardFixture(
+    {
+      ...env,
+      FORGE_CLOUD_PROJECT: "a",
+      FORGE_V3_PROJECTS: "a,b",
+      GITHUB_REPOSITORY: "acme/forge",
+      GITHUB_REPOSITORY_ID: "42",
+      GITHUB_APP_PRIVATE_KEY: privateKey,
+      FORGE_MERGE_POLICIES: JSON.stringify({ a: policyA, b: policyB }),
+      PROJECTS: {
+        idFromName: (name: string) => (name === "b" ? bId : `other:${name}`),
+      },
+    },
+    { id: bId },
+  );
+  using _db = f.db;
+  const postB = async (
+    route: string,
+    body: unknown,
+    headers: Record<string, string>,
+  ) => {
+    const response = await f.fetch(
+      new Request(`https://fixture.example/p/b/${route}`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(body),
+      }),
+    );
+    return { status: response.status, text: await response.text() };
+  };
+  expect((await postB(probe, {}, {})).status).toBe(200);
+  const issued = await postB(
+    "devices",
+    { device: "laptop", session: "fixture", ttlMs: 3_600_000 },
+    {},
+  );
+  expect(issued.status).toBe(200);
+  const token = (JSON.parse(issued.text) as { value: Token }).value;
+  const runB = (body: object) => postB("command", body, bearer(token));
+  expect((await runB(create)).status).toBe(200);
+  expect((await runB(claim)).status).toBe(200);
+  expect(
+    (await runB(link("link-a-repo", "https://github.com/acme/forge/pull/490")))
+      .status,
+  ).toBe(200);
+  const linksReply = await runB({
+    op: "issue.links",
+    requestId: "links-b-policy",
+    input: { id: "forge-1" },
+    context: { actor },
+    includeDeliveryPolicy: true,
+  });
+  expect(linksReply.status).toBe(200);
+  expect(resultOf(linksReply).deliveryPolicy).toEqual({
+    repository: "acme/beta",
+    repositoryId: 43,
+    baseBranch: "main",
+  });
+  const double = github({ repoId: 43, repoSlug: "acme/beta" });
+  try {
+    const wrongRepoClose = await runB(close("close-a-link"));
+    expect([wrongRepoClose.status, errorOf(wrongRepoClose)?.code]).toEqual([
+      400,
+      "INPUT_INVALID",
+    ]);
+    expect(double.state.calls).toEqual([]);
+    expect(
+      (await runB(link("link-b-repo", "https://github.com/acme/beta/pull/490")))
+        .status,
+    ).toBe(200);
+    const { repository: _drop, ...policyBWithoutSlug } = policyB;
+    f.env.FORGE_MERGE_POLICIES = JSON.stringify({
+      a: policyA,
+      b: policyBWithoutSlug,
+    });
+    const missingSlugLinks = await runB({
+      op: "issue.links",
+      requestId: "links-b-no-slug",
+      input: { id: "forge-1" },
+      context: { actor },
+      includeDeliveryPolicy: true,
+    });
+    expect([missingSlugLinks.status, errorOf(missingSlugLinks)?.code]).toEqual([
+      503,
+      "UNAVAILABLE",
+    ]);
+    const missingSlugClose = await runB(close("close-b-no-slug"));
+    expect([missingSlugClose.status, errorOf(missingSlugClose)?.code]).toEqual([
+      503,
+      "UNAVAILABLE",
+    ]);
+    expect(double.state.calls).toEqual([]);
+    f.env.FORGE_MERGE_POLICIES = JSON.stringify({ a: policyA, b: policyB });
+    const closed = await runB(close("close-b-ok"));
+    expect(closed.status).toBe(200);
+    expect(
+      double.state.calls.some((url) => url.includes("/repos/acme/beta/")),
+    ).toBe(true);
+    expect(
+      double.state.calls.some((url) => url.includes("/repos/acme/forge/")),
+    ).toBe(false);
+    expect(double.state.tokenRequests).toContainEqual({
+      repository_ids: [43],
+      permissions: {
+        actions: "read",
+        checks: "read",
+        contents: "read",
+        metadata: "read",
+        pull_requests: "read",
+      },
+    });
+    const db = writableStore(f.storage);
+    const image = recovered(db, f.seal());
+    expect(readV3Value(db, image, "evidence", "work-1")).toMatchObject({
+      repository: { host: "github.com", owner: "acme", repo: "beta" },
+      policy: { project: "b", repositoryId: 43 },
+    });
   } finally {
     double.restore();
   }

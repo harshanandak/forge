@@ -53,7 +53,7 @@ async function fixture() {
   return { ...harness, grant, hash };
 }
 function durableFixture(now = Date.now()) {
-  const values = new Map<string, number>(),
+  const values = new Map<string, number | string>(),
     names: string[] = [],
     payloads: string[] = [],
     responses: string[] = [];
