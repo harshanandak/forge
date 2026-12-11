@@ -110,7 +110,10 @@ import {
   reportHost,
   reportSharingOperation,
 } from "./reports.ts";
-import { retireLegacySharing } from "./report-sharing-migration.ts";
+import {
+  LEGACY_SHARING_NAMESPACE,
+  retireLegacySharing,
+} from "./report-sharing-migration.ts";
 import { prepareReportSharing, type ShareInput } from "./report-sharing.ts";
 import { createReportCapture, type ReportCapture } from "./report-capture.ts";
 import { sharingObserver } from "./report-sharing-observations.ts";
@@ -422,6 +425,16 @@ async function retireLegacySharingForReportWrite(
   signal: AbortSignal | undefined,
 ): Promise<void> {
   try {
+    const readLease = await state.acquire(false, signal);
+    let live = false;
+    try {
+      live =
+        readLease.value?.namespaceRetirement(LEGACY_SHARING_NAMESPACE)
+          .status === "live";
+    } finally {
+      await readLease.close();
+    }
+    if (!live) return;
     const lease = await state.acquire(true, signal);
     try {
       if (lease.value) retireLegacySharing(lease.value);
