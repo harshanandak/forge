@@ -1,7 +1,7 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { basename, join } from "node:path";
 import {
   createCloudLogin,
   wireDeviceId,
@@ -1240,10 +1240,7 @@ test("projects the server could not check are named as skipped and get no creden
 test("a sibling save that hits an integrity failure keeps its own repair text and leaves the main credential saved", async () => {
   const r = rig();
   try {
-    writeFileSync(
-      join(dirname(r.sb.credentials), PROJECT_CREDENTIAL_FILE),
-      "{ not json",
-    );
+    openCloudFiles(r.sb.home).write(PROJECT_CREDENTIAL_FILE, "{ not json");
     const { envelope } = await login(
       r,
       [
