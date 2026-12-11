@@ -145,6 +145,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node for recipes coverage.",
   "test/blocks/memory/write-readback.integration.test.ts":
     "Launches selected Node for write readback coverage.",
+  "test/blocks/report/auto-capture.integration.test.ts":
+    "Launches selected Node to hold a writer lock on the device records store.",
   "test/blocks/report/debug-bundle.integration.test.ts":
     "Checks the diagnostic bundle against the host Node version.",
   "test/blocks/report/handler.integration.test.ts":

@@ -278,6 +278,7 @@ export class LocalState {
     write: boolean,
     signal?: AbortSignal,
     requireExisting = false,
+    busyTimeoutMs?: number,
   ): Promise<Entry | undefined> {
     if (this.#closed) refuse("UNAVAILABLE", "State lifetime is closed");
     if (write) this.#beforeWrite?.();
@@ -313,6 +314,7 @@ export class LocalState {
         authority,
         guard,
         signal,
+        busyTimeoutMs,
       );
     } finally {
       if (!this.#entries.has(write)) authority?.close();
@@ -324,6 +326,7 @@ export class LocalState {
     authority: AuthorityLock | undefined,
     guard: (() => StoreGuardExit) | undefined,
     signal?: AbortSignal,
+    busyTimeoutMs?: number,
   ): Promise<Entry | undefined> {
     let verifiedExisting = false;
     const clock = { now: () => Date.now() };
@@ -342,6 +345,7 @@ export class LocalState {
         undefined,
         {},
         existingOnly,
+        busyTimeoutMs,
       );
       if (!result) return undefined;
     } else {
@@ -403,9 +407,15 @@ export class LocalState {
     write: boolean,
     signal?: AbortSignal,
     existingOnly = false,
+    busyTimeoutMs?: number,
   ): Promise<StateOwner | undefined> {
     return this.#serial(signal, async () => {
-      const entry = await this.#entry(write, signal, existingOnly);
+      const entry = await this.#entry(
+        write,
+        signal,
+        existingOnly,
+        busyTimeoutMs,
+      );
       if (entry && !entry.pinned) {
         entry.pinned = true;
         entry.refs++;
