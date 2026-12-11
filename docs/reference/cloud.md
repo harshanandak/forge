@@ -1,6 +1,6 @@
 # Forge cloud claim server
 
-Forge 0.0.1 supports local project storage. The standard Worker also serves an owner-only v2 pilot on the single project named by `FORGE_CLOUD_PROJECT`. Use a fresh, throwaway project on two owner-controlled machines. The pilot has no import, team access or v2-to-v3 migration. Start a fresh project for v3.
+Forge 0.0.1 supports local project storage. The standard Worker also serves an owner-only v2 pilot on the single project named by `FORGE_CLOUD_PROJECT`. Use a fresh, throwaway project on two owner-controlled machines. The pilot has no team access or v2-to-v3 migration. A local store can be imported into v3 with the `tools/import-v3.ts` tool plus the `cloud/src/v3-import.ts` library (unsigned bundle re-sealed by the Worker library and restored stopped into an empty project, with an acknowledgement-gated left-behind report); the admin route that triggers this in production is still pending. Start a fresh project for v3.
 
 `Project.alarm`, `CodeRedemption.alarm` and `GrantState.alarm` can still change existing storage. Those alarms run independently of the Worker fetch handlers.
 

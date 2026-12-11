@@ -1,0 +1,520 @@
+import { createHash } from "node:crypto";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { expect, setDefaultTimeout, test } from "bun:test";
+import { ForgeFailure } from "../../src/contract/failure.ts";
+import { isObject } from "../../src/core/config/pointer.ts";
+import type { AdmitLeaseRequest } from "../../cloud/src/lease-command.ts";
+import { writableStore } from "../../cloud/src/store.ts";
+import { archivedCheck } from "../../cloud/src/v3-checkpoint.ts";
+import {
+  readPortableObject,
+  restoreV3Object,
+} from "../../cloud/src/v3-restore.ts";
+import { importV3, type V3ImportBundle } from "../../cloud/src/v3-import.ts";
+import {
+  readV3Value,
+  recoverV3,
+  unavailable,
+} from "../../cloud/src/v3-store.ts";
+import { convertV3 } from "../../tools/import-v3.ts";
+import { compareV3Import } from "../../tools/import-v3-compare.ts";
+import * as f from "./import-current-state.fixture.ts";
+import { guardFixture, newKey } from "./v3-project.fixture.ts";
+
+setDefaultTimeout(120_000);
+
+const refuseAdmit: AdmitLeaseRequest = () => {
+  throw unavailable();
+};
+
+const refusalOf = async (run: Promise<unknown>): Promise<ForgeFailure> => {
+  try {
+    await run;
+  } catch (error) {
+    if (error instanceof ForgeFailure) return error;
+    throw error;
+  }
+  throw new Error("expected the operation to refuse");
+};
+
+const refusalCode = (run: () => unknown): string => {
+  try {
+    run();
+  } catch (error) {
+    if (error instanceof ForgeFailure) return error.error.code;
+    throw error;
+  }
+  throw new Error("expected the operation to refuse");
+};
+
+interface SeedEdit {
+  lease?: boolean;
+  unknownTable?: boolean;
+  count?: number;
+  titlePrefix?: string;
+}
+
+function seed(edit: SeedEdit = {}) {
+  const count = edit.count ?? 300;
+  const directory = mkdtempSync(join(tmpdir(), "forge-v3-import-seed-"));
+  const path = join(directory, "standalone.sqlite");
+  const db = f.database(path);
+  const state = f.owner(db);
+  state.initialize();
+  const iso = (n: number) => new Date(f.at + n * 1000).toISOString();
+  db.transaction(() => {
+    for (let n = 1; n <= count; n++) {
+      if (n === 150 && count >= 150) continue;
+      const closed = n % 50 === 0;
+      state.put(
+        f.ns,
+        `issue:work-${n}`,
+        {
+          id: `work-${n}`,
+          prefix: "forge",
+          title: `${edit.titlePrefix ?? "Issue"} ${n}`,
+          body: `Body ${n}`,
+          kind: "task",
+          status: closed ? "closed" : "open",
+          labels: n % 10 === 0 ? ["seeded"] : [],
+          dependsOn: n > 2 && n % 25 === 0 ? [`work-${n - 1}`] : [],
+          ...(n % 25 === 0 && n > 1 ? { parent: "work-1" } : {}),
+          ...(n === count && closed ? { receipt: "receipt-300" } : {}),
+          createdAt: iso(n),
+        },
+        f.actor,
+        { expectRevision: 0 },
+      );
+    }
+    state.put(
+      f.ns,
+      "allocation:issue:work-",
+      {
+        prefix: "issue:work-",
+        number: count,
+      },
+      f.actor,
+      { expectRevision: 0 },
+    );
+    state.put(
+      f.ns,
+      "comment:work-1:1",
+      { id: "work-1", body: "first" },
+      f.actor,
+      {
+        expectRevision: 0,
+      },
+    );
+    state.put(
+      f.ns,
+      "comment:work-1:2",
+      { id: "work-1", body: "second" },
+      f.actor,
+      {
+        expectRevision: 0,
+      },
+    );
+    state.put(
+      f.ns,
+      "link:work-1:1",
+      { id: "work-1", relation: "see-also", url: "https://example.com/spec" },
+      f.actor,
+      { expectRevision: 0 },
+    );
+    state.put(
+      f.ns,
+      "landing:work-1:1",
+      {
+        id: "work-1",
+        pr: 1,
+        receipt: "landing-receipt",
+        branch: "feature-x",
+        worktree: "wt-x",
+        generation: 1,
+        head: "a".repeat(40),
+        mergeCommit: "b".repeat(40),
+        note: "landed",
+      },
+      f.actor,
+      { expectRevision: 0 },
+    );
+    if (edit.lease)
+      state.acquire(f.ns, "issue:work-1", f.holder, 60_000, "live-claim");
+    if (edit.unknownTable) db.exec("CREATE TABLE bogus_probe (id INTEGER)");
+  });
+  db.exec("PRAGMA journal_mode=DELETE");
+  const manifestPath = join(directory, "source.json");
+  const eventHighWaterMark = Number(
+    db.get("SELECT COALESCE(MAX(sequence),0) AS n FROM state_events")!.n,
+  );
+  const records = Number(db.get("SELECT COUNT(*) AS n FROM state_records")!.n);
+  f.cleanup();
+  const manifest = {
+    sha256: createHash("sha256").update(readFileSync(path)).digest("hex"),
+    eventHighWaterMark,
+    records,
+    at: new Date(f.at).toISOString(),
+  };
+  writeFileSync(manifestPath, JSON.stringify(manifest));
+  return {
+    directory,
+    backup: path,
+    manifest: manifestPath,
+    cleanup: () =>
+      rmSync(directory, {
+        recursive: true,
+        force: true,
+        maxRetries: 10,
+        retryDelay: 100,
+      }),
+  };
+}
+
+function outDir(label: string) {
+  const directory = mkdtempSync(join(tmpdir(), `forge-v3-import-${label}-`));
+  rmSync(directory, { recursive: true, force: true });
+  return directory;
+}
+
+async function bundleFor(s: ReturnType<typeof seed>, label: string) {
+  const refusedOut = outDir(label);
+  let sha: string;
+  try {
+    await convertV3({
+      backup: s.backup,
+      manifest: s.manifest,
+      out: refusedOut,
+    });
+    throw new Error("expected the left-behind acknowledgement refusal");
+  } catch (error) {
+    if (!(error instanceof ForgeFailure)) throw error;
+    expect(error.error.code).toBe("INPUT_INVALID");
+    sha =
+      (error.error.observed as { reason?: string } | undefined)?.reason ?? "";
+  }
+  expect(sha).toMatch(/^[a-f0-9]{64}$/);
+  expect(existsSync(join(refusedOut, "left-behind.json"))).toBe(true);
+  expect(existsSync(join(refusedOut, "bundle.json"))).toBe(false);
+  const { bundle, summary } = await convertV3({
+    backup: s.backup,
+    manifest: s.manifest,
+    out: refusedOut,
+    acknowledgeLeftBehind: sha,
+  });
+  return { bundle, summary, sha, acceptedOut: refusedOut };
+}
+
+function restoredTarget(imported: ReturnType<typeof importV3>, key: string) {
+  const source = guardFixture(
+    { FORGE_CLOUD_PROJECT: "a", FORGE_CLOUD_ID_PREFIX: "forge" },
+    { key },
+  );
+  const sourceDb = writableStore(source.storage);
+  const portable = readPortableObject(
+    source.seal(),
+    imported.r2Key,
+    imported.portable,
+  );
+  source.db.close();
+  const target = guardFixture(
+    { FORGE_CLOUD_PROJECT: "a", FORGE_CLOUD_ID_PREFIX: "forge" },
+    { key },
+  );
+  const targetDb = writableStore(target.storage);
+  return { source, sourceDb, target, targetDb, portable };
+}
+
+test("a 300-issue local store round trips tool to library to stopped restore with zero parity diffs", async () => {
+  const s = seed();
+  using _s = { [Symbol.dispose]: () => s.cleanup() };
+  const { bundle, summary } = await bundleFor(s, "main");
+  expect(summary.counts.issues).toBe(299);
+  expect(summary.counts.placeholders).toBe(1);
+  expect(summary.counts.comments).toBe(2);
+  expect(summary.counts.links).toBe(1);
+  expect(summary.counts.closes).toBe(5);
+  const key = newKey();
+  const fold = guardFixture(
+    { FORGE_CLOUD_PROJECT: "a", FORGE_CLOUD_ID_PREFIX: "forge" },
+    { key },
+  );
+  using _foldDb = fold.db;
+  const imported = importV3(
+    writableStore(fold.storage),
+    fold.seal(),
+    bundle,
+    bundle.leftBehind.sha256,
+  );
+  expect(imported.recordFloor).toBe(300);
+  expect(imported.bucketCount).toBeGreaterThanOrEqual(1);
+  const { target, targetDb, portable } = restoredTarget(imported, key);
+  using _targetDb = target.db;
+  expect(
+    restoreV3Object(targetDb, target.seal(), portable, refuseAdmit),
+  ).toEqual({
+    page: 0,
+    verified: true,
+  });
+  const restored = recoverV3(
+    targetDb,
+    target.seal(),
+    archivedCheck(targetDb, {
+      admit: refuseAdmit,
+      failure: unavailable,
+      backing: portable,
+    }),
+  );
+  const control = readV3Value(targetDb, restored, "control", "global") as {
+    stopAll: unknown;
+  };
+  expect(typeof control.stopAll).toBe("string");
+  expect(Number.isNaN(Date.parse(String(control.stopAll)))).toBe(false);
+  const record50 = readV3Value(targetDb, restored, "record", "r50");
+  expect(isObject(record50)).toBe(true);
+  if (isObject(record50)) {
+    expect(record50.body).toBe("Body 50");
+    expect(record50.labels).toEqual(["seeded"]);
+    expect(record50.dependsOn).toEqual(["work-49"]);
+    expect(record50.parent).toBe("work-1");
+  }
+  const read = (collection: "record" | "comment" | "link", key: string) =>
+    readV3Value(targetDb, restored, collection, key);
+  const report = await compareV3Import({
+    backup: s.backup,
+    manifest: s.manifest,
+    target: {
+      recordFloor: restored.recordFloor,
+      read,
+      keys: (collection) =>
+        [...restored.entries[collection].keys()].filter(
+          (entry) => read(collection, entry) !== undefined,
+        ),
+      counts: {
+        lease: restored.entries.lease.size,
+        witness: restored.entries.witness.size,
+        evidence: restored.entries.evidence.size,
+        outcome: restored.entries.outcome.size,
+      },
+    },
+  });
+  expect(report.diffs).toEqual([]);
+  expect(report.ok).toBe(true);
+  expect(report.counts.lease).toBe(0);
+  expect(report.counts.witness).toBe(0);
+  expect(report.counts.evidence).toBe(0);
+  expect(report.counts.outcome).toBe(308);
+});
+
+test("a live lease refuses the local tool with a lease-specific refusal before any output", async () => {
+  const s = seed({ lease: true, count: 3 });
+  using _s = { [Symbol.dispose]: () => s.cleanup() };
+  const out = outDir("lease");
+  const failure = await refusalOf(
+    convertV3({
+      backup: s.backup,
+      manifest: s.manifest,
+      out,
+      acknowledgeLeftBehind: "0".repeat(64),
+    }),
+  );
+  expect(failure.error.code).toBe("INPUT_INVALID");
+  expect(failure.error.message).toMatch(/live lease/i);
+  expect(failure.error.observed).toBeUndefined();
+  expect(existsSync(join(out, "left-behind.json"))).toBe(false);
+  expect(existsSync(join(out, "bundle.json"))).toBe(false);
+});
+
+test("an unknown table refuses the local tool through schema validation before any output", async () => {
+  const s = seed({ unknownTable: true, count: 3 });
+  using _s = { [Symbol.dispose]: () => s.cleanup() };
+  const out = outDir("schema");
+  const failure = await refusalOf(
+    convertV3({
+      backup: s.backup,
+      manifest: s.manifest,
+      out,
+      acknowledgeLeftBehind: "0".repeat(64),
+    }),
+  );
+  expect(failure.error.code).toBe("INPUT_INVALID");
+  expect(failure.error.message).toMatch(/current-state source/i);
+  expect(failure.error.observed).toBeUndefined();
+  expect(existsSync(join(out, "left-behind.json"))).toBe(false);
+  expect(existsSync(join(out, "bundle.json"))).toBe(false);
+});
+
+test("a tampered bundle page or bundle digest is refused by the library", async () => {
+  const s = seed({ count: 3 });
+  using _s = { [Symbol.dispose]: () => s.cleanup() };
+  const { bundle } = await bundleFor(s, "tamper");
+  const key = newKey();
+  const fold = guardFixture(
+    { FORGE_CLOUD_PROJECT: "a", FORGE_CLOUD_ID_PREFIX: "forge" },
+    { key },
+  );
+  using _foldDb = fold.db;
+  const db = writableStore(fold.storage);
+  expect(refusalCode(() => importV3(db, fold.seal(), bundle))).toBe(
+    "INPUT_INVALID",
+  );
+  expect(
+    importV3(db, fold.seal(), bundle, bundle.leftBehind.sha256).recordFloor,
+  ).toBe(3);
+  const tamperedPage: V3ImportBundle = {
+    ...bundle,
+    pages: bundle.pages.map((page, index) =>
+      index === 0 ? page.replace("Issue", "Issuf") : page,
+    ),
+  };
+  expect(
+    refusalCode(() =>
+      importV3(db, fold.seal(), tamperedPage, bundle.leftBehind.sha256),
+    ),
+  ).toBe("INPUT_INVALID");
+  const tamperedDigest: V3ImportBundle = {
+    ...bundle,
+    bundleSha256: "0".repeat(64),
+  };
+  expect(
+    refusalCode(() =>
+      importV3(db, fold.seal(), tamperedDigest, bundle.leftBehind.sha256),
+    ),
+  ).toBe("INPUT_INVALID");
+});
+
+test("restoring a second different import into a restored target refuses RESTORE_TARGET_NOT_EMPTY", async () => {
+  const first = seed({ count: 3 });
+  using _first = { [Symbol.dispose]: () => first.cleanup() };
+  const second = seed({ count: 3, titlePrefix: "Other" });
+  using _second = { [Symbol.dispose]: () => second.cleanup() };
+  const key = newKey();
+  const fold = guardFixture(
+    { FORGE_CLOUD_PROJECT: "a", FORGE_CLOUD_ID_PREFIX: "forge" },
+    { key },
+  );
+  using _foldDb = fold.db;
+  const db = writableStore(fold.storage);
+  const firstBundle = (await bundleFor(first, "first")).bundle;
+  const secondBundle = (await bundleFor(second, "second")).bundle;
+  const firstImported = importV3(
+    db,
+    fold.seal(),
+    firstBundle,
+    firstBundle.leftBehind.sha256,
+  );
+  const secondImported = importV3(
+    db,
+    fold.seal(),
+    secondBundle,
+    secondBundle.leftBehind.sha256,
+  );
+  const { target, targetDb, portable } = restoredTarget(firstImported, key);
+  using _targetDb = target.db;
+  restoreV3Object(targetDb, target.seal(), portable, refuseAdmit);
+  const secondPortable = readPortableObject(
+    fold.seal(),
+    secondImported.r2Key,
+    secondImported.portable,
+  );
+  expect(
+    refusalCode(() =>
+      restoreV3Object(targetDb, target.seal(), secondPortable, refuseAdmit),
+    ),
+  ).toBe("RESTORE_TARGET_NOT_EMPTY");
+});
+
+test("the seeded store file stays byte-identical after conversion", async () => {
+  const s = seed({ count: 3 });
+  using _s = { [Symbol.dispose]: () => s.cleanup() };
+  const before = createHash("sha256")
+    .update(readFileSync(s.backup))
+    .digest("hex");
+  await bundleFor(s, "pin");
+  const after = createHash("sha256")
+    .update(readFileSync(s.backup))
+    .digest("hex");
+  expect(after).toBe(before);
+});
+
+test("parity reports a different diff when a restored field is mutated", async () => {
+  const s = seed({ count: 3 });
+  using _s = { [Symbol.dispose]: () => s.cleanup() };
+  const { bundle } = await bundleFor(s, "parity-negative");
+  const key = newKey();
+  const fold = guardFixture(
+    { FORGE_CLOUD_PROJECT: "a", FORGE_CLOUD_ID_PREFIX: "forge" },
+    { key },
+  );
+  using _foldDb = fold.db;
+  const imported = importV3(
+    writableStore(fold.storage),
+    fold.seal(),
+    bundle,
+    bundle.leftBehind.sha256,
+  );
+  const { target, targetDb, portable } = restoredTarget(imported, key);
+  using _targetDb = target.db;
+  restoreV3Object(targetDb, target.seal(), portable, refuseAdmit);
+  const restored = recoverV3(
+    targetDb,
+    target.seal(),
+    archivedCheck(targetDb, {
+      admit: refuseAdmit,
+      failure: unavailable,
+      backing: portable,
+    }),
+  );
+  const read = (collection: "record" | "comment" | "link", entry: string) => {
+    const value = readV3Value(targetDb, restored, collection, entry);
+    return collection === "record" && entry === "r1" && isObject(value)
+      ? { ...value, body: "tampered" }
+      : value;
+  };
+  const report = await compareV3Import({
+    backup: s.backup,
+    manifest: s.manifest,
+    target: {
+      recordFloor: restored.recordFloor,
+      read,
+      keys: (collection) =>
+        [...restored.entries[collection].keys()].filter(
+          (entry) =>
+            readV3Value(targetDb, restored, collection, entry) !== undefined,
+        ),
+      counts: {
+        lease: restored.entries.lease.size,
+        witness: restored.entries.witness.size,
+        evidence: restored.entries.evidence.size,
+        outcome: restored.entries.outcome.size,
+      },
+    },
+  });
+  expect(report.ok).toBe(false);
+  expect(report.diffs).toContainEqual({ key: "r1", reason: "different" });
+});
+
+test("a refused run removes a stale bundle.json from the output directory", async () => {
+  const s = seed({ count: 3 });
+  using _s = { [Symbol.dispose]: () => s.cleanup() };
+  const first = await bundleFor(s, "stale-first");
+  expect(existsSync(join(first.acceptedOut, "bundle.json"))).toBe(true);
+  const other = seed({ count: 3, titlePrefix: "Other" });
+  using _other = { [Symbol.dispose]: () => other.cleanup() };
+  const failure = await refusalOf(
+    convertV3({
+      backup: other.backup,
+      manifest: other.manifest,
+      out: first.acceptedOut,
+    }),
+  );
+  expect(failure.error.code).toBe("INPUT_INVALID");
+  expect(existsSync(join(first.acceptedOut, "bundle.json"))).toBe(false);
+});
