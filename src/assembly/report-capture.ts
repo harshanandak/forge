@@ -27,7 +27,7 @@ export function createReportCapture(options: {
     harness: "cli" | "mcp",
   ): Promise<void> {
     try {
-      const owner = await state.open(true);
+      const owner = await state.open(true, undefined, true);
       if (owner === undefined) return;
       const client = owner.client(REPORTS, REPORT_ACTOR);
       capturing = true;
@@ -61,7 +61,11 @@ export function createReportCapture(options: {
 
   return {
     capture(failure, harness) {
-      if (closed || capturing) return;
+      const eligible =
+        (failure.kind === "bug" && failure.code === "INTERNAL") ||
+        (failure.kind === "missing" && failure.code === "UNKNOWN_COMMAND");
+      if (!eligible || failure.op.startsWith("report.") || closed || capturing)
+        return;
       queue = queue.then(() => write(failure, harness));
     },
     async close() {
