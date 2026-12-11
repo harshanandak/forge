@@ -5,7 +5,9 @@ import {
   type ReceiptPrincipal,
 } from "../../cloud/src/issue-request-id.ts";
 import type { AdmitLeaseRequest } from "../../cloud/src/lease-command.ts";
-import { authorityFault } from "../../cloud/src/v3-authority.ts";
+import { ForgeFailure } from "../../src/contract/failure.ts";
+import { authorityFault, isDigest } from "../../cloud/src/v3-authority.ts";
+import { scopeRequestId } from "../../cloud/src/issue-request-id.ts";
 import {
   digestProjection,
   inventory,
@@ -31,6 +33,8 @@ import {
   closeEffect,
   commentEffect,
   linkEffect,
+  recordNumber,
+  resultMatches,
 } from "../../cloud/src/v3-record-transitions.ts";
 import { evaluateMergeEvidence } from "../../cloud/src/merge-evidence.ts";
 import {
@@ -139,26 +143,107 @@ const linkFrame: WireFrame = {
 const goldenFrames = [createFrame(), commentFrame, linkFrame];
 const goldenPage = canonicalJson(goldenFrames);
 
-const fold = (frames: readonly unknown[]) => {
+const fold = (
+  frames: readonly unknown[],
+  admit: AdmitLeaseRequest = refuseAdmit,
+) => {
   const f = guardFixture({
     FORGE_CLOUD_PROJECT: "a",
     FORGE_CLOUD_ID_PREFIX: "forge",
   });
-  using _db = f.db;
   const db = writableStore(f.storage);
-  const page = canonicalJson(frames);
-  return { f, db, image: recoverPortableTranscript(db, [page], refuseAdmit) };
+  try {
+    const page = canonicalJson(frames);
+    return { f, db, image: recoverPortableTranscript(db, [page], admit) };
+  } catch (error) {
+    f.db.close();
+    throw error;
+  }
+};
+
+const foldError = (frames: readonly unknown[]) => {
+  try {
+    fold(frames);
+  } catch (error) {
+    return error;
+  }
+  throw new Error("expected the fold to refuse");
+};
+
+const expectUnavailable = (error: unknown) => {
+  expect(error).toBeInstanceOf(ForgeFailure);
+  expect((error as ForgeFailure).error.code).toBe("UNAVAILABLE");
 };
 
 test("golden forge-cloud-commit/3 frames pass authorityFault in portable replay and fold through the unverified path", () => {
   for (const frame of goldenFrames)
     expect(authorityFault(frame as never, true)).toBeUndefined();
-  const { image } = fold(goldenFrames);
+  const { f, image } = fold(goldenFrames);
+  using _db = f.db;
   expect(image.head).toBe(3);
   expect(image.eventWatermark).toBe(3);
   expect(image.recordFloor).toBe(1);
   expect(image.entries.lease.size).toBe(0);
   expect(image.entries.witness.size).toBe(0);
+});
+
+test("a lease.claim frame reaches the admit callback and the refusing admit rejects the import fold", () => {
+  const holder = {
+    actor,
+    session: { id: "fixture", device: "laptop" },
+  };
+  const lease = {
+    subject: "issue:work-1",
+    holder,
+    generation: 1,
+    expiresAt: new Date(time + 60_000).toISOString(),
+  };
+  const scope = receiptScope(principal);
+  const fingerprint = canonicalJson({
+    scope,
+    route: "claim",
+    subject: lease.subject,
+    holder,
+    generation: null,
+    ttlMs: 60_000,
+  });
+  const outcome = {
+    id: scopeRequestId("lease", principal, "import-lease-claim"),
+    fingerprint,
+    scope: { family: "lease" as const, ...scope },
+    status: "ok",
+    retryUntil: time + 3_600_000,
+  };
+  const frame: WireFrame = {
+    format: "forge-cloud-commit/3",
+    operation: "lease.claim",
+    sequence: 1,
+    time,
+    events: [],
+    lease,
+    outcome,
+    witness: {
+      namespace: "forge/work",
+      id: outcome.id,
+      subject: lease.subject,
+      generation: 1,
+      digest: digestBytes(fingerprint),
+    },
+  };
+  expect(authorityFault(frame as never, true)).toBeUndefined();
+  let admitted = 0;
+  const refusingAdmit: AdmitLeaseRequest = () => {
+    admitted++;
+    throw new Error("imported transcript must not contain lease frames");
+  };
+  let error: unknown;
+  try {
+    fold([frame], refusingAdmit);
+  } catch (caught) {
+    error = caught;
+  }
+  expect(admitted).toBe(1);
+  expectUnavailable(error);
 });
 
 test("golden frames carry no comments links or evidence frame keys and those collections are derived by verifyRecordFrame", () => {
@@ -175,7 +260,8 @@ test("golden frames carry no comments links or evidence frame keys and those col
   }
   expect(commentFrame).not.toHaveProperty("changes");
   expect(linkFrame).not.toHaveProperty("changes");
-  const { db, image } = fold(goldenFrames);
+  const { f, db, image } = fold(goldenFrames);
+  using _db = f.db;
   expect(readV3Value(db, image, "record", "r1")).toEqual(issueValue);
   expect(readV3Value(db, image, "comment", "c1.1")).toEqual(
     comment.writes[0]!.value,
@@ -187,8 +273,12 @@ test("golden frames carry no comments links or evidence frame keys and those col
 });
 
 test("a literal comments frame key is refused by validShape during portable fold", () => {
+  const control = fold([createFrame(), commentFrame, linkFrame]);
+  using _db = control.f.db;
+  expect(control.image.head).toBe(3);
   const bad = { ...commentFrame, comments: comment.writes };
-  expect(() => fold([createFrame(), bad, linkFrame])).toThrow();
+  expect(authorityFault(bad, true)).toBeUndefined();
+  expectUnavailable(foldError([createFrame(), bad, linkFrame]));
 });
 
 test("an evidence key outside a receipted issue.close is an authority fault because evidence is derived only there", () => {
@@ -198,7 +288,18 @@ test("an evidence key outside a receipted issue.close is an authority fault beca
 });
 
 test("issue.create genesis must be revision 1 so a local revision 7 cannot be imported as issue.create", () => {
-  expect(() => fold([createFrame(7)])).toThrow();
+  const control = fold([createFrame(1)]);
+  using _db = control.f.db;
+  expect(control.image.head).toBe(1);
+  const rev7 = createFrame(7);
+  expect(authorityFault(rev7 as never, true)).toBeUndefined();
+  expect(resultMatches(rev7.outcome!, createResult)).toBe(true);
+  expect(rev7.events[0]).toEqual({
+    key: "r1",
+    revision: 7,
+    value: issueValue,
+  });
+  expectUnavailable(foldError([rev7]));
 });
 
 test("fixture.put genesis carries revision 7 because verifyRecordFrame only requires a nat above the prior revision there", () => {
@@ -211,7 +312,8 @@ test("fixture.put genesis carries revision 7 because verifyRecordFrame only requ
     changes: [{ key: "r1", value: { revision: 7, value: issueValue } }],
   };
   expect(authorityFault(frame as never, true)).toBeUndefined();
-  const { db, image } = fold([frame]);
+  const { f, db, image } = fold([frame]);
+  using _db = f.db;
   expect(image.recordFloor).toBe(1);
   expect(image.entries.record.get("r1")?.revision).toBe(7);
   expect(readV3Value(db, image, "record", "r1")).toEqual(issueValue);
@@ -241,7 +343,21 @@ test("landing reopen attempt cleanup selection and slots have no v3 collection a
     "selection:work-1",
     "slots:work-1",
   ];
+  expect(recordNumber("r1")).toBe(1);
+  const control = fold([
+    {
+      format: "forge-cloud-commit/3",
+      operation: "fixture.put",
+      sequence: 1,
+      time,
+      events: [{ key: "r1", revision: 1, value: { id: "work-1" } }],
+      changes: [{ key: "r1", value: { revision: 1, value: { id: "work-1" } } }],
+    },
+  ]);
+  using _controlDb = control.f.db;
+  expect(control.image.head).toBe(1);
   for (const key of keys) {
+    expect(recordNumber(key)).toBe(0);
     const frame: WireFrame = {
       format: "forge-cloud-commit/3",
       operation: "fixture.put",
@@ -250,7 +366,8 @@ test("landing reopen attempt cleanup selection and slots have no v3 collection a
       events: [{ key, revision: 1, value: { id: "work-1" } }],
       changes: [{ key, value: { revision: 1, value: { id: "work-1" } } }],
     };
-    expect(() => fold([frame])).toThrow();
+    expect(authorityFault(frame as never, true)).toBeUndefined();
+    expectUnavailable(foldError([frame]));
   }
 });
 
@@ -268,7 +385,8 @@ test("landing reopen attempt cleanup selection and slots can only ride inside th
     events: [{ key: "r1", revision: 1, value }],
     changes: [{ key: "r1", value: { revision: 1, value } }],
   };
-  const { db, image } = fold([frame]);
+  const { f, db, image } = fold([frame]);
+  using _db = f.db;
   expect(readV3Value(db, image, "record", "r1")).toEqual(value);
 });
 
@@ -326,11 +444,31 @@ test("folded golden image mints inventory and a signed portable object that rest
       backing: portable,
     }),
   );
-  expect(restored.root.activationDigest).toBeDefined();
+  expect(typeof restored.root.activationDigest).toBe("string");
+  expect(isDigest(restored.root.activationDigest)).toBe(true);
   const control = readV3Value(targetDb, restored, "control", "global") as {
-    stopAll: unknown;
+    version: unknown;
+    incarnation: unknown;
+    epoch: unknown;
+    resumeAllEpoch: unknown;
+    stopAll: string;
   };
-  expect(control.stopAll).not.toBeNull();
+  expect(Object.keys(control).sort()).toEqual([
+    "epoch",
+    "incarnation",
+    "resumeAllEpoch",
+    "stopAll",
+    "version",
+  ]);
+  expect(control).toMatchObject({
+    version: 1,
+    incarnation: restored.root.incarnation,
+    epoch: 1,
+    resumeAllEpoch: 0,
+  });
+  expect(typeof control.stopAll).toBe("string");
+  expect(Number.isNaN(Date.parse(control.stopAll))).toBe(false);
+  expect(new Date(control.stopAll).toISOString()).toBe(control.stopAll);
   expect(readV3Value(targetDb, restored, "record", "r1")).toEqual(issueValue);
   expect(readV3Value(targetDb, restored, "comment", "c1.1")).toEqual(
     comment.writes[0]!.value,
@@ -435,7 +573,8 @@ test("a receipted issue.close derives the evidence collection keyed by issue id 
     },
   };
   expect(authorityFault(closeFrame as never, true)).toBeUndefined();
-  const { db, image } = fold([createFrame(), deliversFrame, closeFrame]);
+  const { f, db, image } = fold([createFrame(), deliversFrame, closeFrame]);
+  using _db = f.db;
   expect(readV3Value(db, image, "evidence", "work-1")).toEqual(receipt);
   expect(readV3Value(db, image, "record", "r1")).toEqual(
     (effect.changes[0]!.value as { value: unknown }).value,
