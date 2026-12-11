@@ -167,7 +167,7 @@ test("migration_host_preserves_primary_result_and_read_purity", async () => {
             LEGACY_SHARING_NAMESPACE,
             "subject",
             holder,
-            100,
+            10000,
             "claim-1",
           );
           owner.release(LEGACY_SHARING_NAMESPACE, {
