@@ -78,6 +78,15 @@ test("the installed preview envelope exposes byte-exact UTF-8 through result.bod
       "~builtin/forge-report-sharing-v2",
       [
         {
+          key: "clock",
+          expectRevision: 0,
+          value: {
+            version: 1,
+            epoch: 1,
+            day: now / 86_400_000 - 1,
+          },
+        },
+        {
           key: "policy",
           expectRevision: 0,
           value: {

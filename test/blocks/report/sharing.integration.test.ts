@@ -180,12 +180,16 @@ test("a filing committed before re-enabling stays out of the new consent revisio
           const written = original.apply(this, args);
           if (args[0] === namespace && !committed) {
             committed = true;
+            const policy = enabled.find(({ key }) => key === "policy")!;
             writer.putMany(
               sharing,
               enabled.map(({ key, value }) => ({
                 key,
-                value,
-                expectRevision: writer.get(sharing, key)!.revision,
+                value:
+                  key === "clock"
+                    ? { ...(value as Record<string, unknown>), epoch: 3 }
+                    : value,
+                expectRevision: writer.get(sharing, key)?.revision ?? 0,
               })),
               actor,
               {
@@ -196,8 +200,7 @@ test("a filing committed before re-enabling stays out of the new consent revisio
                     value: {
                       secret: fixtureSecret,
                       startDay: Math.floor(
-                        (record(enabled[0]?.value)?.consentAt as number) /
-                          dayMs,
+                        (record(policy.value)?.consentAt as number) / dayMs,
                       ),
                     },
                   },

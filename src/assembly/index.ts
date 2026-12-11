@@ -119,6 +119,7 @@ import { prepareReportSharing, type ShareInput } from "./report-sharing.ts";
 import { createReportCapture, type ReportCapture } from "./report-capture.ts";
 import { sharingObserver } from "./report-sharing-observations.ts";
 import { readSharing } from "./report-sharing-preview.ts";
+import { reportSuppressors } from "./report-suppressors.ts";
 import {
   prepareReportSettings,
   type ReportConfiguration,
@@ -470,6 +471,7 @@ async function assemble(
   const deviceState = LocalState.deviceRecords(deviceRoot);
   const observations = reportObservations(deviceRoot, root);
   const env = options.providers?.env ?? process.env;
+  const suppressors = reportSuppressors(env, process.platform);
   const home = env.HOME ?? env.USERPROFILE;
   const reportCapture = createReportCapture({
     deviceRoot,
@@ -2981,7 +2983,7 @@ async function assemble(
                         try {
                           return await readSharing(
                             await state.open(false, scope.signal),
-                            env.DO_NOT_TRACK,
+                            suppressors,
                             sharing === "report.preview",
                           );
                         } finally {
@@ -3198,11 +3200,7 @@ async function assemble(
                     host: owner
                       ? {
                           ...host,
-                          observe: sharingObserver(
-                            owner,
-                            env.DO_NOT_TRACK,
-                            host,
-                          ),
+                          observe: sharingObserver(owner, suppressors, host),
                           saveDebug: (
                             occurrence: import("../blocks/report/store.ts").PreparedOccurrence,
                           ) => {

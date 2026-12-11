@@ -4,6 +4,10 @@ import { digest, refuse, type OwnerApproval } from "../core/trust/index.ts";
 import type { BatchEntry } from "../ports/state.ts";
 import { record } from "../surface/dispatch.ts";
 import { consumeSharingApproval } from "./approval.ts";
+import {
+  SHARING_CLOCK_KEY,
+  sharingClockValue,
+} from "./report-sharing-clock.ts";
 import { REPORT_ACTOR } from "./reports.ts";
 import type { LocalState } from "./state.ts";
 
@@ -226,9 +230,17 @@ export async function prepareReportSharing(
             ...(enabled ? { confirmation: "attended-code" } : {}),
           },
         };
+        const clock = owner.get(SHARING_NAMESPACE, SHARING_CLOCK_KEY);
+        const entries: BatchEntry[] = [policy];
+        if (enabled)
+          entries.push({
+            key: SHARING_CLOCK_KEY,
+            expectRevision: clock?.revision ?? 0,
+            value: sharingClockValue(epoch, startDay),
+          });
         const [saved] = owner.putMany(
           SHARING_NAMESPACE,
-          [policy],
+          entries,
           REPORT_ACTOR,
           {
             admit: ([next]) => {
@@ -238,6 +250,21 @@ export async function prepareReportSharing(
                   "The sharing policy history changed.",
                 );
             },
+            readSet: [
+              {
+                key: SHARING_CLOCK_KEY,
+                expectRevision: clock?.revision ?? 0,
+              },
+            ],
+            removals:
+              enabled || !clock
+                ? []
+                : [
+                    {
+                      key: SHARING_CLOCK_KEY,
+                      expectRevision: clock.revision,
+                    },
+                  ],
             private: [
               {
                 key: "identity",

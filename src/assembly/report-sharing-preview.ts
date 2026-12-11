@@ -10,7 +10,10 @@ import {
   LEGACY_SHARING_NAMESPACE,
   MIGRATION_STATUS_KEY,
 } from "./report-sharing-migration.ts";
-import { sharingSnapshot } from "./report-sharing-observations.ts";
+import {
+  sharingSnapshot,
+  type SharingSuppression,
+} from "./report-sharing-observations.ts";
 import {
   LEGACY_MARKER_KEY,
   parseLegacyMarker,
@@ -72,7 +75,7 @@ function migrationGate(owner: StateOwner | undefined) {
 
 export async function readSharing(
   owner: StateOwner | undefined,
-  dnt: string | undefined,
+  dnt: SharingSuppression,
   preview: boolean,
 ): Promise<unknown> {
   const now = Date.now();

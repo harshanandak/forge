@@ -11,10 +11,13 @@ import {
   observeSharing,
   sharingSnapshot,
 } from "../../../src/assembly/report-sharing-observations.ts";
+import { createReportSenderLauncher } from "../../../src/assembly/report-sender-launch.ts";
+import { reportSuppressors } from "../../../src/assembly/report-suppressors.ts";
 import {
   currentSharing,
   prepareReportSharing,
   SHARING_NAMESPACE,
+  sharingTimestamp,
 } from "../../../src/assembly/report-sharing.ts";
 import { reportFixture, withDeviceReportState } from "./fixtures.ts";
 
@@ -75,7 +78,12 @@ async function withConsent(
   });
 }
 
-function file(owner: StateOwner, now: number, index = 1, dnt?: string) {
+function file(
+  owner: StateOwner,
+  now: number,
+  index = 1,
+  dnt?: Parameters<typeof observeSharing>[1],
+) {
   observeSharing(
     owner,
     dnt,
@@ -148,25 +156,126 @@ test("busy timeout changes take no write lock and restore the previous value", a
   }
 });
 
-test("opening an eighth day replaces only the oldest day at the seven-day cap", async () => {
+test("day_seven_launch_survives_capture", async () => {
   const clock = spyOn(Date, "now").mockReturnValue(start);
   try {
-    await withConsent((_state, owner) => {
+    await withConsent(async (_state, owner) => {
       for (let age = 0; age < 7; age++) file(owner, start + age * day, age);
       const first = Math.floor(start / day);
-      expect(
-        sharingSnapshot(owner, undefined, start + 7 * day).days[0]?.day,
-      ).toBe(first);
       file(owner, start + 7 * day, 7, "0");
       const full = sharingSnapshot(owner, undefined, start + 7 * day);
       expect(full.days.map((entry) => entry.day)).toEqual(
-        Array.from({ length: 7 }, (_, offset) => first + offset + 1),
+        Array.from({ length: 7 }, (_, offset) => first + offset),
       );
+      expect(full.days.some((entry) => entry.day === first + 7)).toBe(false);
+      clock.mockReturnValue(start + 7 * day);
+      const preview = (await readSharing(owner, undefined, true)) as {
+        body: string | null;
+      };
+      expect(preview.body).not.toBeNull();
+      const decoded = await decodeFieldReportBatch(
+        new TextEncoder().encode(preview.body!),
+        start + 7 * day,
+      );
+      expect(decoded.batch.day).toBe(sharingTimestamp(first).slice(0, 10));
       file(owner, start + 8 * day, 8);
       const afterExpiry = sharingSnapshot(owner, undefined, start + 8 * day);
-      expect(afterExpiry.days).toHaveLength(7);
-      expect(afterExpiry.days[0]?.day).toBe(first + 2);
-      expect(afterExpiry.days.at(-1)?.day).toBe(first + 8);
+      expect(afterExpiry.days.map((entry) => entry.day)).toEqual([
+        ...Array.from({ length: 6 }, (_, offset) => first + offset + 1),
+        first + 8,
+      ]);
+      file(owner, start + 8 * day, 8);
+      const existingToday = sharingSnapshot(owner, undefined, start + 8 * day);
+      expect(existingToday.days.at(-1)?.rows[0]?.count).toBe(2);
+    });
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+test("windows_suppressor_case_collision", async () => {
+  const clock = spyOn(Date, "now").mockReturnValue(start);
+  try {
+    await withConsent((_state, owner, device) => {
+      const permissive = reportSuppressors(
+        { DO_NOT_TRACK: "0", FORGE_REPORTS_DEBUG: "0" },
+        "win32",
+      );
+      file(owner, start, 1, permissive);
+      expect(
+        sharingSnapshot(owner, undefined, start).days[0]?.rows,
+      ).toHaveLength(1);
+      const mixedEnv = {
+        DO_NOT_TRACK: "0",
+        do_not_track: "yes",
+        FORGE_REPORTS_DEBUG: "0",
+        forge_reports_debug: "1",
+        NODE_OPTIONS: "--require=runtime-option-marker",
+        GITHUB_TOKEN: "credential-fixture-marker",
+      } as const;
+      const suppressed = reportSuppressors(mixedEnv, "win32");
+      expect(suppressed).toEqual({
+        DO_NOT_TRACK: "1",
+        FORGE_REPORTS_DEBUG: "1",
+      });
+      const before = JSON.stringify(
+        owner.getPrivate(SHARING_NAMESPACE, "pending"),
+      );
+      file(owner, start + day, 2, suppressed);
+      expect(
+        JSON.stringify(owner.getPrivate(SHARING_NAMESPACE, "pending")),
+      ).toBe(before);
+      const requests: unknown[] = [];
+      const launcher = createReportSenderLauncher(
+        () => ({
+          executable: { kind: "resolved", path: process.execPath },
+          senderModule: "sender.js",
+        }),
+        {
+          start: (...request) => {
+            requests.push(request);
+            return Promise.resolve();
+          },
+        },
+      );
+      const prepared = launcher.prepare(device, {
+        ...mixedEnv,
+        LANG: "en_US.UTF-8",
+        LC_ALL: "C",
+        SystemRoot: "system-root-fixture",
+        WINDIR: "windows-dir-fixture",
+      });
+      try {
+        expect(prepared).toBeDefined();
+        const childEnv = prepared?.options.env ?? {};
+        expect(
+          Object.keys(childEnv).filter(
+            (key) => key.toUpperCase() === "DO_NOT_TRACK",
+          ),
+        ).toEqual(["DO_NOT_TRACK"]);
+        expect(
+          Object.keys(childEnv).filter(
+            (key) => key.toUpperCase() === "FORGE_REPORTS_DEBUG",
+          ),
+        ).toEqual(["FORGE_REPORTS_DEBUG"]);
+        const suppressor = process.platform === "win32" ? "1" : "0";
+        expect(childEnv.DO_NOT_TRACK).toBe(suppressor);
+        expect(childEnv.FORGE_REPORTS_DEBUG).toBe(suppressor);
+        if (process.platform === "win32") {
+          expect(childEnv.SystemRoot).toBe("system-root-fixture");
+          expect(childEnv.WINDIR).toBe("windows-dir-fixture");
+        } else {
+          expect(childEnv.LANG).toBe("en_US.UTF-8");
+          expect(childEnv.LC_ALL).toBe("C");
+        }
+        expect(JSON.stringify(childEnv)).not.toContain(
+          "credential-fixture-marker",
+        );
+        expect(JSON.stringify(childEnv)).not.toContain("runtime-option-marker");
+      } finally {
+        prepared?.close();
+      }
+      expect(requests).toEqual([]);
     });
   } finally {
     clock.mockRestore();
