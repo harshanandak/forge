@@ -384,14 +384,16 @@ export async function runCli(
             {},
             dryRun === undefined ? options : { ...options, dryRun },
           );
+      const knownNoun =
+        direct && entries.some((c) => c.op.startsWith(`${op.split(".")[0]}.`));
       if (direct)
         notifyReportFailure(
           { ...options, ...(dryRun === undefined ? {} : { dryRun }) },
           {
-            op,
+            op: knownNoun ? op : "unknown",
             code: "UNKNOWN_COMMAND",
             kind: "missing",
-            message,
+            message: knownNoun ? message : "Unknown operation",
           },
         );
       return respond(result, text);

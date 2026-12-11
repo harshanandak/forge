@@ -72,7 +72,9 @@ export function createReportCapture(options: {
         (failure.kind === "missing" && failure.code === "UNKNOWN_COMMAND");
       if (!eligible || failure.op.startsWith("report.") || closed || capturing)
         return;
-      queue = queue.then(() => write(failure, harness));
+      const op = failure.op.length > 43 ? "unknown" : failure.op;
+      const message = failure.message.slice(0, 4096);
+      queue = queue.then(() => write({ ...failure, op, message }, harness));
     },
     async close() {
       closed = true;

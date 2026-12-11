@@ -283,3 +283,103 @@ test("unknown_op_with_secret_shape_is_stored_as_unknown", async () => {
   });
   expect(JSON.stringify(rows[0]?.value)).not.toContain("sk-abcdefghijklmnop");
 });
+
+test("unknown_noun_with_flag_value_is_not_stored", async () => {
+  using f = reportFixture();
+  mkdirSync(f.device, { recursive: true });
+  await f.withAssembly(async ({ options }) => {
+    const response = await runCli(
+      fakeCatalog([candidate()]),
+      ["--password", "hunter2"],
+      options,
+    );
+    expect(response.envelope).toMatchObject({
+      ok: false,
+      error: { code: "UNKNOWN_COMMAND" },
+    });
+  });
+  const rows = await reportRows(f.device);
+  expect(rows).toHaveLength(1);
+  expect(rows[0]?.value).toMatchObject({
+    op: "unknown",
+    code: "UNKNOWN_COMMAND",
+    kind: "missing",
+    summary: "Unknown operation",
+  });
+  expect(rows[0]?.key).toBe(
+    fingerprint("unknown", "UNKNOWN_COMMAND", "missing", "Unknown operation"),
+  );
+  expect(JSON.stringify(rows[0])).not.toContain("hunter2");
+});
+
+test("unknown_noun_typed_word_is_not_stored", async () => {
+  using f = reportFixture();
+  mkdirSync(f.device, { recursive: true });
+  await f.withAssembly(async ({ options }) => {
+    const response = await runCli(
+      fakeCatalog([candidate()]),
+      ["login", "mypassword"],
+      options,
+    );
+    expect(response.envelope).toMatchObject({
+      ok: false,
+      error: { code: "UNKNOWN_COMMAND" },
+    });
+  });
+  const rows = await reportRows(f.device);
+  expect(rows).toHaveLength(1);
+  expect(rows[0]?.value).toMatchObject({
+    op: "unknown",
+    code: "UNKNOWN_COMMAND",
+    kind: "missing",
+    summary: "Unknown operation",
+  });
+  expect(rows[0]?.key).toBe(
+    fingerprint("unknown", "UNKNOWN_COMMAND", "missing", "Unknown operation"),
+  );
+  expect(JSON.stringify(rows[0])).not.toContain("mypassword");
+});
+
+test("oversized_unknown_op_is_capped", async () => {
+  using f = reportFixture();
+  mkdirSync(f.device, { recursive: true });
+  const op = `${"a".repeat(48_000)}.missing`;
+  await f.withAssembly(async ({ assembly, options }) => {
+    const result = await dispatch(assembly.catalog, op, {}, options);
+    expect(result).toMatchObject({
+      ok: false,
+      error: { code: "UNKNOWN_COMMAND" },
+    });
+  });
+  const rows = await reportRows(f.device);
+  expect(rows).toHaveLength(1);
+  expect(rows[0]?.value).toMatchObject({
+    op: "unknown",
+    code: "UNKNOWN_COMMAND",
+    kind: "missing",
+  });
+  const summary = (rows[0]?.value as { summary?: unknown })?.summary;
+  expect(typeof summary).toBe("string");
+  expect(String(summary).length).toBeLessThanOrEqual(4096);
+});
+
+test("caller_policy_refusal_records_nothing", async () => {
+  using f = reportFixture();
+  mkdirSync(f.device, { recursive: true });
+  const catalog = fakeCatalog([
+    candidate("sample.echo", { callers: ["human"] }),
+  ]);
+  await f.withAssembly(async ({ options }) => {
+    const result = await dispatch(
+      catalog,
+      "sample.echo",
+      { value: "x" },
+      { ...options, caller: "agent" },
+    );
+    expect(result).toMatchObject({
+      ok: false,
+      error: { code: "UNKNOWN_COMMAND" },
+    });
+  });
+  expect(await reportRows(f.device)).toEqual([]);
+});

@@ -246,12 +246,19 @@ async function dispatchRaw(
       message,
       suggestions(op, catalog, options.caller),
     );
-    notifyReportFailure(options, {
-      op,
-      code: "UNKNOWN_COMMAND",
-      kind: "missing",
-      message,
-    });
+    if (entry === undefined) {
+      const knownNoun =
+        catalog.list(op.split(".")[0]).length > 0 ||
+        discoveryOperations.some((c) =>
+          c.op.startsWith(`${op.split(".")[0]}.`),
+        );
+      notifyReportFailure(options, {
+        op: knownNoun ? op : "unknown",
+        code: "UNKNOWN_COMMAND",
+        kind: "missing",
+        message: knownNoun ? message : "Unknown operation",
+      });
+    }
     const hint = entry === undefined ? catalog.upgradeHint?.(op) : undefined;
     const template =
       entry === undefined && hint === undefined
