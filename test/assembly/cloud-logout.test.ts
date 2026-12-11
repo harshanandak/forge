@@ -371,7 +371,7 @@ test("logout also removes the sibling credentials a fan-out login saved for the 
         ),
       ).toBeDefined();
     }
-    expect(projectFile(sb)).not.toContain("fct_0000000000000000");
+    expect(projectFile(sb)).not.toContain(`${ORIGIN}|`);
   } finally {
     sb.close();
   }
