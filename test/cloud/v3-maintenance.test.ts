@@ -14,6 +14,7 @@ import {
   V3_ARM_FLOOR_MS,
   V3_IDLE_CHECKPOINT_MS,
 } from "../../cloud/src/v3-maintenance.ts";
+import { bucketOf } from "../../cloud/src/v3-store.ts";
 import {
   guardFixture,
   noWrites,
@@ -45,6 +46,7 @@ type Root = {
   generation: number;
   activationDigest?: string;
   bytes: Record<string, number>;
+  pages: { kind: string }[];
 };
 
 let logLines: string[] = [];
@@ -131,6 +133,88 @@ const controlAlarm = (f: Fixture) => {
     },
     get: () => at,
   };
+};
+
+const fireAlarm = async (
+  f: Fixture,
+  alarm: ReturnType<typeof controlAlarm>,
+) => {
+  const at = alarm.get();
+  if (at === null) throw new Error("expected an armed maintenance alarm");
+  setSystemTime(at);
+  alarm.fire();
+  await f.alarm();
+};
+
+const drainTailWithAlarms = async (
+  f: Fixture,
+  alarm: ReturnType<typeof controlAlarm>,
+) => {
+  for (let turns = 0; tailRows(f) > 0 && turns < 8; turns++)
+    await fireAlarm(f, alarm);
+  expect(tailRows(f)).toBe(0);
+};
+
+const bucketCount = (f: Fixture) =>
+  root(f).pages.filter(({ kind }) => kind === "directory").length;
+
+function keysTwoPer32BucketAndOnePer64Bucket() {
+  const keys: string[] = [];
+  const used32 = new Map<number, number>();
+  const used64 = new Set<number>();
+  for (let index = 1; keys.length < 64; index++) {
+    const key = `r${index}`;
+    const ordinal32 = bucketOf("record", key, 32);
+    const ordinal64 = bucketOf("record", key, 64);
+    if ((used32.get(ordinal32) ?? 0) === 2 || used64.has(ordinal64)) continue;
+    used32.set(ordinal32, (used32.get(ordinal32) ?? 0) + 1);
+    used64.add(ordinal64);
+    keys.push(key);
+  }
+  return keys;
+}
+
+function keysThreeInOne32Bucket() {
+  const byBucket = new Map<number, string[]>();
+  for (
+    let index = 1;
+    byBucket.size < 32 ||
+    ![...byBucket.values()].every((keys) => keys.length >= 2) ||
+    ![...byBucket.values()].some((keys) => keys.length === 3);
+    index++
+  ) {
+    const key = `r${index}`;
+    const ordinal = bucketOf("record", key, 32);
+    const keys = byBucket.get(ordinal) ?? [];
+    if (keys.length < 3) keys.push(key);
+    byBucket.set(ordinal, keys);
+  }
+  const entries = [...byBucket.entries()];
+  const triple = entries.find(([, keys]) => keys.length === 3)!;
+  const single = entries.find(([ordinal]) => ordinal !== triple[0])!;
+  return [
+    ...triple[1],
+    single[1][0]!,
+    ...entries
+      .filter(([ordinal]) => ordinal !== triple[0] && ordinal !== single[0])
+      .flatMap(([, keys]) => keys.slice(0, 2)),
+  ].sort((a, b) => Number(a.slice(1)) - Number(b.slice(1)));
+}
+
+const seedKeys = async (
+  f: Fixture,
+  alarm: ReturnType<typeof controlAlarm>,
+  keys: readonly string[],
+  pad: string,
+) => {
+  for (let offset = 0; offset < keys.length; offset += 8) {
+    for (const key of keys.slice(offset, offset + 8))
+      expect((await append(f, [putRecord(key, 1, pad)])).status).toBe(200);
+    await drainTailWithAlarms(f, alarm);
+  }
+  expect(bucketCount(f)).toBe(32);
+  expect(tailRows(f)).toBe(0);
+  expect(alarm.get()).toBeNull();
 };
 
 const checkpoint = async (f: Fixture) => {
@@ -593,6 +677,117 @@ test(
       );
       expect(typed.status).toBe(200);
       expect(alarm.get()).toBe(T0 + V3_ARM_FLOOR_MS);
+    } finally {
+      f.db.close();
+    }
+  },
+  timeout,
+);
+
+test(
+  "a storage refusal at 32 buckets arms one growth checkpoint and the same write is admitted",
+  async () => {
+    const fillBytes = 8192;
+    const f = guardFixture({
+      ...env,
+      FORGE_CLOUD_V3_BUCKET_FILL_BYTES: String(fillBytes),
+    });
+    try {
+      setSystemTime(T0);
+      await provision(f);
+      const alarm = controlAlarm(f);
+      const pad = "x".repeat(3865);
+      await seedKeys(f, alarm, keysThreeInOne32Bucket(), pad);
+      f.env.FORGE_CLOUD_V3_CHECKPOINT_BUCKETS_MAX = "256";
+      f.restart();
+      const beforeRoot = root(f);
+      const retry = putRecord("r1000000", 1, pad, Date.now());
+      const refusedAt = Date.now();
+      const refused = await append(f, [retry]);
+      expect(refused.status).toBe(503);
+      expect((refused.body as { error?: unknown }).error).toMatchObject({
+        code: "STORAGE_LIMIT_EXCEEDED",
+        observed: {
+          dimension: "snapshot",
+          buckets: 32,
+          fillBytes,
+        },
+      });
+      expect(tailRows(f)).toBe(0);
+      expect(root(f)).toEqual(beforeRoot);
+      expect(alarm.get()).toBe(refusedAt + V3_ARM_FLOOR_MS);
+      await fireAlarm(f, alarm);
+      expect(bucketCount(f)).toBe(64);
+      expect(tailRows(f)).toBe(0);
+      expect((await append(f, [retry])).status).toBe(200);
+    } finally {
+      f.db.close();
+    }
+  },
+  timeout,
+);
+
+test(
+  "a storage refusal at the default 32-bucket cap arms no checkpoint growth",
+  async () => {
+    const fillBytes = 8192;
+    const f = guardFixture({
+      ...env,
+      FORGE_CLOUD_V3_BUCKET_FILL_BYTES: String(fillBytes),
+    });
+    try {
+      setSystemTime(T0);
+      await provision(f);
+      const alarm = controlAlarm(f);
+      const pad = "x".repeat(3865);
+      await seedKeys(f, alarm, keysTwoPer32BucketAndOnePer64Bucket(), pad);
+      const beforeRoot = root(f);
+      const refused = await append(f, [
+        putRecord("r1000001", 1, pad, Date.now()),
+      ]);
+      expect(refused.status).toBe(503);
+      expect(tailRows(f)).toBe(0);
+      expect(root(f)).toEqual(beforeRoot);
+      expect(alarm.get()).toBeNull();
+    } finally {
+      f.db.close();
+    }
+  },
+  timeout,
+);
+
+test(
+  "a lowered fill needing two doublings completes over successive alarm turns",
+  async () => {
+    const f = guardFixture({
+      ...env,
+      FORGE_CLOUD_V3_BUCKET_FILL_BYTES: "8192",
+    });
+    try {
+      setSystemTime(T0);
+      await provision(f);
+      const alarm = controlAlarm(f);
+      await seedKeys(
+        f,
+        alarm,
+        keysTwoPer32BucketAndOnePer64Bucket(),
+        "x".repeat(3000),
+      );
+      f.env.FORGE_CLOUD_V3_BUCKET_FILL_BYTES = "2048";
+      f.env.FORGE_CLOUD_V3_CHECKPOINT_BUCKETS_MAX = "256";
+      f.restart();
+      const retry = putRecord("r1000002", 1, "x", Date.now());
+      const refused = await append(f, [retry]);
+      expect(refused.status).toBe(503);
+      await fireAlarm(f, alarm);
+      expect(bucketCount(f)).toBe(64);
+      expect(tailRows(f)).toBe(0);
+      expect(alarm.get()).toBe(Date.now() + V3_ARM_FLOOR_MS);
+      await fireAlarm(f, alarm);
+      expect(bucketCount(f)).toBe(128);
+      expect(tailRows(f)).toBe(0);
+      expect(alarm.get()).toBeNull();
+      expect((await append(f, [retry])).status).toBe(200);
     } finally {
       f.db.close();
     }
