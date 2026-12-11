@@ -175,7 +175,7 @@ test("preflight passes with per-project merge policies for admitted projects", (
         "other-project": mergePolicyFor("other-project", 43),
       }),
     },
-    BASE_SECRETS,
+    `${BASE_SECRETS},V3_SEAL_KEY`,
   );
   expect(run.output).not.toContain("Refused");
   expect(run.status).toBe(0);

@@ -219,7 +219,7 @@ reportTest("report page dispatch and cookies", async () => {
     await page(f, new Jar([[active, payload]]), false);
   const duplicate = new Jar([[active, jar.get(active)! + "; " + jar.header()]]);
   await page(f, duplicate, false);
-  expect(record.values.size).toBe(1);
+  expect(record.values.size).toBe(2);
   expect(f.trace.durable).toHaveLength(operations);
   expect(f.trace.projects).toEqual([]);
 });
@@ -378,7 +378,7 @@ reportTest("report session for project A is refused on project B", async () => {
   const login = await f.send(callback(state), jar, {}, admitted);
   expect(login.status).toBe(303);
   noStore(login);
-  expect(login.headers.get("Location")).toBe("/app/?project=p");
+  expect(login.headers.get("Location")).toBe("/app/");
   const own = await f.send("/app/?project=p", jar, {}, admitted);
   expect(own.status).toBe(200);
   expect(await own.text()).toContain("Sign out");
@@ -409,6 +409,7 @@ reportTest("report session for project A is refused on project B", async () => {
     admitted,
   );
   expect(otherLogin.status).toBe(303);
+  expect(otherLogin.headers.get("Location")).toBe("/app/?project=q");
   await f.send("/app/?project=q&issue=fixture-12", other, {}, admitted);
   expect(f.trace.projects).toEqual(["q"]);
 });

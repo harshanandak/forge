@@ -75,7 +75,7 @@ export async function report(req: Request, env: LoginEnv, setup: Configure) {
     fetchReport,
   } = setup();
   const key = await importLoginKey(secret);
-  const binding = [url.origin, issuer, clientId, owner];
+  const binding = [url.origin, bootstrap, issuer, clientId, owner];
   const mac = async (name: string, data: string) => {
     const input = Buffer.from(JSON.stringify([binding, name, data]));
     const tag = await crypto.subtle.sign("HMAC", key, input);
