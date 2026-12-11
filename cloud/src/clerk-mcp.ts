@@ -1,10 +1,14 @@
+import { directoryClient } from "./auth/directory.ts";
+import { mcpCommandBody } from "./mcp-read.ts";
+import { mcpRpc, type McpRun } from "./mcp-rpc.ts";
 import { PROJECT_NAME } from "./project-name.ts";
+import { approverOf } from "./tokens.ts";
 import { isAdmitted } from "./v3-selector.ts";
 
 export type ClerkMcpEnv = Readonly<Record<string, unknown>>;
 
 export type ClerkMcpVerification =
-  | { readonly kind: "verified" }
+  | { readonly kind: "verified"; readonly subject: string }
   | { readonly kind: "invalid_token" }
   | { readonly kind: "unavailable" };
 
@@ -82,6 +86,46 @@ const json = (
 ): Response => Response.json(body, { status, headers });
 
 const notFound = (): Response => json({ error: "not_found" }, 404);
+const serverError = (): Response => json({ error: "server_error" }, 500);
+const OWNER_TTL_MS = 60_000;
+
+interface Projects {
+  idFromName(name: string): unknown;
+  get(id: unknown): { fetch(request: Request): Promise<Response> };
+}
+
+function projectsOf(env: ClerkMcpEnv): Projects | undefined {
+  const projects = env.PROJECTS as Partial<Projects> | null | undefined;
+  return typeof projects?.idFromName === "function" &&
+    typeof projects.get === "function"
+    ? (projects as Projects)
+    : undefined;
+}
+
+type Standing = "member" | "forbidden" | "unavailable";
+
+async function standing(
+  env: ClerkMcpEnv,
+  config: ClerkMcpConfig,
+  project: string,
+  subject: string,
+): Promise<Standing> {
+  const issuer = env.CLERK_ISSUER;
+  if (typeof issuer !== "string" || issuer !== config.frontendApiUrl)
+    return "unavailable";
+  const owner = env.FORGE_OWNER_SUBJECT;
+  if (typeof owner === "string" && owner !== "" && subject === owner)
+    return "member";
+  const directory = directoryClient(env);
+  if (directory === undefined) return "forbidden";
+  try {
+    return (await directory.isMember(project, issuer, subject))
+      ? "member"
+      : "forbidden";
+  } catch {
+    return "unavailable";
+  }
+}
 
 export async function clerkMcpRoute(
   request: Request,
@@ -93,11 +137,18 @@ export async function clerkMcpRoute(
   const mcp = MCP_ROUTE.exec(url.pathname);
   const match = metadata ?? mcp;
   if (match === null) return undefined;
-  void request.body?.cancel().catch(() => undefined);
+  const drop = (): void => void request.body?.cancel().catch(() => undefined);
+  if (metadata !== null || request.method !== "POST") drop();
   const project = match[1]!;
-  if (!isAdmitted(env, project)) return notFound();
+  if (!isAdmitted(env, project)) {
+    drop();
+    return notFound();
+  }
   const config = clerkMcpConfig(env);
-  if (config === undefined) return notFound();
+  if (config === undefined) {
+    drop();
+    return notFound();
+  }
   const resource = `${url.origin}/p/${project}/mcp`;
   if (metadata !== null) {
     if (request.method !== "GET" && request.method !== "OPTIONS")
@@ -122,19 +173,56 @@ export async function clerkMcpRoute(
   if (request.method !== "POST")
     return json({ error: "method_not_allowed" }, 405, { Allow: "POST" });
   const metadataUrl = `${url.origin}/.well-known/oauth-protected-resource/p/${project}/mcp`;
-  const challenge = (error?: string): Response =>
-    json(error === undefined ? { error: "unauthorized" } : { error }, 401, {
-      "WWW-Authenticate": `Bearer resource_metadata="${metadataUrl}"${
-        error === undefined ? "" : `, error="${error}"`
-      }`,
-    });
+  const challenge = (error?: string): Response => {
+    drop();
+    return json(
+      error === undefined ? { error: "unauthorized" } : { error },
+      401,
+      {
+        "WWW-Authenticate": `Bearer resource_metadata="${metadataUrl}"${
+          error === undefined ? "" : `, error="${error}"`
+        }`,
+      },
+    );
+  };
   if (!/^Bearer \S+$/i.test(request.headers.get("authorization") ?? ""))
     return challenge();
-  if (port === undefined) return notFound();
+  if (port === undefined) {
+    drop();
+    return notFound();
+  }
   const result = await port.verify(request, resource);
-  if (result.kind === "verified")
-    return json({ error: "not_implemented" }, 501);
-  if (result.kind === "unavailable")
-    return json({ error: "server_error" }, 500);
-  return challenge("invalid_token");
+  if (result.kind === "unavailable") {
+    drop();
+    return serverError();
+  }
+  if (result.kind !== "verified") return challenge("invalid_token");
+  const access = await standing(env, config, project, result.subject);
+  if (access !== "member") {
+    drop();
+    return access === "forbidden"
+      ? json({ error: "forbidden" }, 403)
+      : serverError();
+  }
+  const owner = `oauth-owner:${await approverOf({
+    issuer: config.frontendApiUrl,
+    subject: result.subject,
+  })}`;
+  const run: McpRun = (op, input) => {
+    const projects = projectsOf(env);
+    if (projects === undefined)
+      return Promise.reject(new Error("Projects binding unavailable"));
+    return projects.get(projects.idFromName(project)).fetch(
+      new Request(`https://project.internal/p/${project}/mcp`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Forge-Owner": owner,
+          "X-Forge-Owner-Expires": String(Date.now() + OWNER_TTL_MS),
+        },
+        body: mcpCommandBody(op, input, owner),
+      }),
+    );
+  };
+  return mcpRpc(request, run);
 }

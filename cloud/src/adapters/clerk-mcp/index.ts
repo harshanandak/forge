@@ -16,6 +16,7 @@ export type ClerkAuthenticate = (
   readonly isAuthenticated: boolean;
   readonly reason?: string | null;
   readonly message?: string | null;
+  readonly toAuth?: () => { readonly subject?: string | null };
 }>;
 
 export interface ClerkMcpClientOptions {
@@ -113,7 +114,12 @@ export function createClerkMcpPort(
           acceptsToken: "oauth_token",
           audience: resourceUrl,
         });
-        if (state.isAuthenticated) return { kind: "verified" };
+        if (state.isAuthenticated) {
+          const subject = state.toAuth?.().subject;
+          return typeof subject === "string" && subject !== ""
+            ? { kind: "verified", subject }
+            : invalidToken;
+        }
         return isUnavailableFailure(state.reason, state.message)
           ? unavailable
           : invalidToken;

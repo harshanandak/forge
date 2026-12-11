@@ -97,6 +97,7 @@ import {
   runCommand,
 } from "./issue-commands.ts";
 import { readIssue } from "./issue-read.ts";
+import { isMcpReadOp, mcpReadProject } from "./mcp-read.ts";
 import { REPORT_ROUTE, REPORT_UNTIL, renderIssue } from "./report-app.ts";
 import { appReply, appUnavailable } from "./report-http.ts";
 import {
@@ -1619,7 +1620,11 @@ export class Project {
           "AUTH_FORBIDDEN",
           "The requested project does not match this object",
         );
-        if (isStatePath(request) || commandProject(request) !== undefined)
+        if (
+          isStatePath(request) ||
+          commandProject(request) !== undefined ||
+          mcpReadProject(request) !== undefined
+        )
           return Response.json(failed(refusal.error), { status: 403 });
         throw refusal;
       }
@@ -1635,7 +1640,11 @@ export class Project {
             if (publicRoute) throw fail("AUTH_FORBIDDEN", LOGIN_REFUSAL);
             if (ADMIN_ROUTE.test(subroute) || !this.#id?.toString()) {
               const refusal = this.#refusal();
-              if (isStatePath(request) || commandProject(request) !== undefined)
+              if (
+                isStatePath(request) ||
+                commandProject(request) !== undefined ||
+                mcpReadProject(request) !== undefined
+              )
                 return Response.json(failed(refusal.error), {
                   status: STATUS[refusal.error.code] ?? 500,
                 });
@@ -2277,6 +2286,8 @@ export class Project {
       }
       if (commandProject(request) !== undefined)
         return await this.#command(request);
+      if (mcpReadProject(request) !== undefined)
+        return await this.#mcpRead(request);
       // The Worker has already checked the admin token before it forwards these two routes.
       if (request.method === "POST" && route === "devices") {
         const input = object(await bounded(request));
@@ -2897,6 +2908,54 @@ export class Project {
     await this.#afterCommit(this.#image(db, seal), lifecycleHead);
     await this.#armV3Retention();
     return Response.json({ ok: true, value });
+  }
+
+  async #mcpRead(request: Request): Promise<Response> {
+    try {
+      const project = mcpReadProject(request)!;
+      const owner = request.headers.get("X-Forge-Owner");
+      const expiresAt = Number(request.headers.get("X-Forge-Owner-Expires"));
+      if (
+        request.method !== "POST" ||
+        owner === null ||
+        request.headers.has("authorization") ||
+        !isAdmitted(this.#env, project)
+      )
+        throw fail("AUTH_FORBIDDEN", "Not available on this route");
+      if (!this.#selection.selected || !this.#hasV3Root())
+        throw fail("INPUT_CONFLICT", "Reads require a selected v3 project");
+      const body = await bounded(request, MAX_COMMAND_BODY);
+      let op: unknown;
+      try {
+        op = (JSON.parse(body) as { op?: unknown }).op;
+      } catch {
+        throw fail("INPUT_INVALID", "body must be JSON");
+      }
+      if (!isMcpReadOp(op))
+        throw fail("UNKNOWN_COMMAND", "No such read command");
+      const now = Date.now();
+      tokenLive(expiresAt, now);
+      const seal = this.#seal();
+      const db = writableStore(this.#storage);
+      const image = this.#image(db, seal);
+      return commandV3(db, seal, image, body, {
+        project,
+        device: owner,
+        principal: ["owner", owner, owner],
+        prefix: (this.#env as { FORGE_CLOUD_ID_PREFIX?: string })
+          .FORGE_CLOUD_ID_PREFIX!,
+        expiresAt,
+        now,
+        approvalConfig: this.#env,
+      });
+    } catch (caught) {
+      const error = storageFailure(caught) ?? caught;
+      if (!(error instanceof ForgeFailure)) throw error;
+      await discard(request);
+      return Response.json(failed(error.error, error.reasonId), {
+        status: STATUS[error.error.code] ?? 500,
+      });
+    }
   }
 
   // A typed command, for a device token only: never the owner-forward path, never an admin token.
