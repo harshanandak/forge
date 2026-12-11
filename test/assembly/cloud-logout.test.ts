@@ -1,6 +1,6 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { basename } from "node:path";
+import { basename, dirname, join } from "node:path";
 import {
   createCloudLogin,
   type CloudLoginDeps,
@@ -9,6 +9,8 @@ import {
   CREDENTIAL_FILE,
   credentialStore,
   openCloudFiles,
+  parseFanoutCredential,
+  PROJECT_CREDENTIAL_FILE,
 } from "../../src/assembly/cloud-profile.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import {
@@ -16,6 +18,7 @@ import {
   bindingFor,
   clock,
   credentialJson,
+  DAY,
   entry,
   json,
   network,
@@ -324,6 +327,75 @@ test("input with a value is refused as invalid and never echoed", async () => {
     expect(error).toMatchObject({ error: { code: "INPUT_INVALID" } });
     expect(JSON.stringify(error)).not.toContain(SECRET);
     expect(read(sb.binding)).not.toBeNull();
+  } finally {
+    sb.close();
+  }
+});
+
+const siblings = () =>
+  parseFanoutCredential(
+    credentialJson(now, {
+      projects: ["beta", "gamma"].map((project, at) => {
+        const id = `${at}`.repeat(16);
+        return {
+          project,
+          id,
+          token: tokenFor(id),
+          expiresAt: new Date(now + 30 * DAY).toISOString(),
+        };
+      }),
+    }),
+    "dev-1",
+    now,
+    PROJECT,
+  ).grants;
+const projectFile = (sb: Sandbox) =>
+  read(join(dirname(sb.credentials), PROJECT_CREDENTIAL_FILE));
+
+test("logout also removes the sibling credentials a fan-out login saved for the origin and keeps another origin's", async () => {
+  const sb = sandbox();
+  try {
+    await store(sb).save(entry(now));
+    await store(sb).saveProjects(ORIGIN, siblings());
+    await store(sb).saveProjects("https://other.example.test", siblings());
+    bind(sb);
+    await logoutFor(sb)({});
+    for (const project of ["beta", "gamma"]) {
+      expect(
+        store(sb).lookupProject({ origin: ORIGIN, project }, now),
+      ).toBeUndefined();
+      expect(
+        store(sb).lookupProject(
+          { origin: "https://other.example.test", project },
+          now,
+        ),
+      ).toBeDefined();
+    }
+    expect(projectFile(sb)).not.toContain("fct_0000000000000000");
+  } finally {
+    sb.close();
+  }
+});
+
+test("a logout refused because the binding changed leaves the sibling credentials in place", async () => {
+  const sb = sandbox();
+  try {
+    await store(sb).save(entry(now));
+    await store(sb).saveProjects(ORIGIN, siblings());
+    bind(sb);
+    const before = projectFile(sb);
+    const result = logoutFor(sb)({});
+    writeFileSync(
+      sb.binding,
+      `${JSON.stringify(bindingFor({ project: "other" }))}\n`,
+    );
+    await expect(result).rejects.toMatchObject({
+      error: { code: "INPUT_CONFLICT" },
+    });
+    expect(projectFile(sb)).toBe(before);
+    expect(
+      store(sb).lookupProject({ origin: ORIGIN, project: "beta" }, now),
+    ).toBeDefined();
   } finally {
     sb.close();
   }

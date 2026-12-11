@@ -1,7 +1,7 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import {
   createCloudLogin,
   wireDeviceId,
@@ -10,6 +10,7 @@ import {
 import {
   credentialStore,
   openCloudFiles,
+  PROJECT_CREDENTIAL_FILE,
 } from "../../src/assembly/cloud-profile.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import { MAX_FANOUT_PROJECTS } from "../../src/contract/fanout.ts";
@@ -1231,6 +1232,68 @@ test("projects the server could not check are named as skipped and get no creden
       ),
     ).toBeUndefined();
     expectNoSecrets(envelope, r.lines);
+  } finally {
+    r.sb.close();
+  }
+}, 30_000);
+
+test("a sibling save that hits an integrity failure keeps its own repair text and leaves the main credential saved", async () => {
+  const r = rig();
+  try {
+    writeFileSync(
+      join(dirname(r.sb.credentials), PROJECT_CREDENTIAL_FILE),
+      "{ not json",
+    );
+    const { envelope } = await login(
+      r,
+      [
+        () => json(startBody()),
+        goodPoll(r, {
+          projects: [
+            siblingGrant(r, "beta", "bbbbbbbbbbbbbbbb", "B".repeat(43)),
+          ],
+        }),
+      ],
+      { env: FANOUT_ENV },
+    );
+    const error = failure(envelope);
+    expect(error.code).toBe("ACCOUNT_INTEGRITY");
+    expect(error.repair).toContain("Check ~/.forge/cloud");
+    expect(
+      credentialStore(openCloudFiles(r.sb.home)).lookup(
+        { origin: ORIGIN, identity: PROJECT_ID, project: PROJECT },
+        r.clk.now(),
+      )?.token,
+    ).toBe(tokenFor());
+  } finally {
+    r.sb.close();
+  }
+}, 30_000);
+
+test("a login without fan-out removes the sibling credentials an earlier fan-out login saved for the origin", async () => {
+  const r = rig();
+  try {
+    const first = await login(
+      r,
+      [
+        () => json(startBody()),
+        goodPoll(r, {
+          projects: [
+            siblingGrant(r, "beta", "bbbbbbbbbbbbbbbb", "B".repeat(43)),
+          ],
+        }),
+      ],
+      { env: FANOUT_ENV },
+    );
+    expect(first.envelope).toMatchObject({ ok: true });
+    const second = await login(r, [() => json(startBody()), goodPoll(r)]);
+    expect(second.envelope).toMatchObject({ ok: true });
+    expect(
+      credentialStore(openCloudFiles(r.sb.home)).lookupProject(
+        { origin: ORIGIN, project: "beta" },
+        r.clk.now(),
+      ),
+    ).toBeUndefined();
   } finally {
     r.sb.close();
   }

@@ -1258,3 +1258,33 @@ test("a valid multibyte refusal is accepted exactly at commandMaxBytes and refus
   });
   expect(over.cancelled()).toBe(true);
 }, 10_000);
+
+test("the widest fan-out credential, 63 projects with 64-character names, fits the credential limit and one character more does not", async () => {
+  const token = `fct_0123456789abcdef.${"A".repeat(43)}`;
+  const widest = JSON.stringify({
+    format: "forge/device-credential/1",
+    id: "0123456789abcdef",
+    token,
+    device: "d".repeat(128),
+    expiresAt: "2027-01-01T00:00:00.000Z",
+    skipped: [],
+    projects: Array.from({ length: 63 }, (_, at) => ({
+      project: `p${at}`.padEnd(64, "x"),
+      id: "0123456789abcdef",
+      token,
+      expiresAt: "2027-01-01T00:00:00.000Z",
+    })),
+  });
+  expect(widest.length).toBeLessThanOrEqual(16_384);
+  expect(
+    await http(
+      network(() => json({ ok: true, credential: widest })).fetch,
+    ).loginPoll(DEVICE_CODE),
+  ).toEqual({ kind: "credential", credential: widest });
+  const over = await failure(() =>
+    http(
+      network(() => json({ ok: true, credential: "x".repeat(16_385) })).fetch,
+    ).loginPoll(DEVICE_CODE),
+  );
+  expect(over.error.code).toBe("UNAVAILABLE");
+}, 10_000);

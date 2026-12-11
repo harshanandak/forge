@@ -375,14 +375,11 @@ async function login(
     authority.close();
   }
   await store.saveProjects(target.origin, grants).catch((error: unknown) => {
+    if (error instanceof ForgeFailure) throw error;
     throw new ForgeFailure({
-      ...(error instanceof ForgeFailure
-        ? error.error
-        : {
-            code: "UNAVAILABLE",
-            message: "The other projects' credentials could not be saved.",
-            retry: "never" as const,
-          }),
+      code: "UNAVAILABLE",
+      message: "The other projects' credentials could not be saved.",
+      retry: "never",
       repair: "Run forge auth login again to sign in to the other projects.",
     });
   });

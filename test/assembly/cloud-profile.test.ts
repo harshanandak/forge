@@ -976,7 +976,7 @@ test("project grants are found by their exact origin and project and never by an
   }
 }, 20_000);
 
-test("saving project grants replaces only those projects and leaves the login credentials byte for byte", async () => {
+test("saving project grants replaces every grant of that origin, keeps other origins' and leaves the login credentials byte for byte", async () => {
   const s = sandbox();
   try {
     const store = credentialStore(openCloudFiles(s.home), { wait: noWait });
@@ -989,6 +989,7 @@ test("saving project grants replaces only those projects and leaves the login cr
       PROJECT,
     ).grants;
     await store.saveProjects(ORIGIN, first);
+    await store.saveProjects(OTHER_ORIGIN, first.slice(0, 1));
     const renewed = parseFanoutCredential(
       fanout([grantFor("beta", "eeeeeeeeeeeeeeee", "E".repeat(43))]),
       "dev-1",
@@ -1001,8 +1002,11 @@ test("saving project grants replaces only those projects and leaves the login cr
       store.lookupProject({ origin: ORIGIN, project: "beta" }, NOW)?.id,
     ).toBe("eeeeeeeeeeeeeeee");
     expect(
-      store.lookupProject({ origin: ORIGIN, project: "gamma" }, NOW)?.id,
-    ).toBe("cccccccccccccccc");
+      store.lookupProject({ origin: ORIGIN, project: "gamma" }, NOW),
+    ).toBeUndefined();
+    expect(
+      store.lookupProject({ origin: OTHER_ORIGIN, project: "beta" }, NOW)?.id,
+    ).toBe("bbbbbbbbbbbbbbbb");
   } finally {
     s.close();
   }
@@ -1034,7 +1038,7 @@ test("a damaged project credential file is an integrity failure and is never rew
   }
 }, 20_000);
 
-test("the 65th project grant for one origin is refused and the first 64 stay", async () => {
+test("more than 64 project grants for one origin are refused and nothing is saved", async () => {
   const s = sandbox();
   try {
     const store = credentialStore(openCloudFiles(s.home), { wait: noWait });
@@ -1046,20 +1050,22 @@ test("the 65th project grant for one origin is refused and the first 64 stay", a
         PROJECT,
       ).grants;
     const names = Array.from(
-      { length: MAX_BOUND_PROJECTS },
+      { length: MAX_BOUND_PROJECTS + 1 },
       (_, at) => `p-${at}`,
     );
-    await store.saveProjects(ORIGIN, many(names.slice(0, 32)));
-    await store.saveProjects(ORIGIN, many(names.slice(32)));
-    expect(
-      await asyncCodeOf(() => store.saveProjects(ORIGIN, many(["one-more"]))),
-    ).toBe("INPUT_INVALID");
+    const grants = [
+      ...many(names.slice(0, MAX_FANOUT_PROJECTS)),
+      ...many(names.slice(MAX_FANOUT_PROJECTS)),
+    ];
+    expect(await asyncCodeOf(() => store.saveProjects(ORIGIN, grants))).toBe(
+      "INPUT_INVALID",
+    );
     expect(
       store.lookupProject({ origin: ORIGIN, project: "p-0" }, NOW),
-    ).toBeDefined();
-    expect(
-      store.lookupProject({ origin: ORIGIN, project: "one-more" }, NOW),
     ).toBeUndefined();
+    expect(
+      existsSync(join(dirname(s.credentials), PROJECT_CREDENTIAL_FILE)),
+    ).toBe(false);
   } finally {
     s.close();
   }
@@ -1101,3 +1107,75 @@ test("a fan-out credential may carry exactly the shared cap of grants and no mor
     ),
   ).toThrow(ForgeFailure);
 }, 10_000);
+
+test("saving no grants clears the origin's stale grants and creates no file when there were none", async () => {
+  const s = sandbox();
+  try {
+    const store = credentialStore(openCloudFiles(s.home), { wait: noWait });
+    const path = join(dirname(s.credentials), PROJECT_CREDENTIAL_FILE);
+    await store.saveProjects(ORIGIN, []);
+    expect(existsSync(path)).toBe(false);
+    const { grants } = parseFanoutCredential(
+      fanout([grantFor("beta")]),
+      "dev-1",
+      NOW,
+      PROJECT,
+    );
+    await store.saveProjects(ORIGIN, grants);
+    await store.saveProjects(OTHER_ORIGIN, grants);
+    await store.saveProjects(ORIGIN, []);
+    expect(
+      store.lookupProject({ origin: ORIGIN, project: "beta" }, NOW),
+    ).toBeUndefined();
+    expect(
+      store.lookupProject({ origin: OTHER_ORIGIN, project: "beta" }, NOW),
+    ).toBeDefined();
+  } finally {
+    s.close();
+  }
+}, 20_000);
+
+test("removing an identity's credential also drops that origin's project grants and no other origin's", async () => {
+  const s = sandbox();
+  try {
+    const store = credentialStore(openCloudFiles(s.home), { wait: noWait });
+    await store.save(entry(NOW));
+    const { grants } = parseFanoutCredential(
+      fanout([grantFor("beta"), gammaGrant()]),
+      "dev-1",
+      NOW,
+      PROJECT,
+    );
+    await store.saveProjects(ORIGIN, grants);
+    await store.saveProjects(OTHER_ORIGIN, grants);
+    await store.removeByIdentity(PROJECT_ID);
+    for (const project of ["beta", "gamma"]) {
+      expect(
+        store.lookupProject({ origin: ORIGIN, project }, NOW),
+      ).toBeUndefined();
+      expect(
+        store.lookupProject({ origin: OTHER_ORIGIN, project }, NOW),
+      ).toBeDefined();
+    }
+    expect(store.associations(PROJECT_ID)).toEqual([]);
+  } finally {
+    s.close();
+  }
+}, 20_000);
+
+test("removing an identity with a damaged project file fails and keeps its credential", async () => {
+  const s = sandbox();
+  try {
+    const store = credentialStore(openCloudFiles(s.home), { wait: noWait });
+    await store.save(entry(NOW));
+    const path = join(dirname(s.credentials), PROJECT_CREDENTIAL_FILE);
+    writeFileSync(path, "{ not json");
+    expect(await asyncCodeOf(() => store.removeByIdentity(PROJECT_ID))).toBe(
+      "ACCOUNT_INTEGRITY",
+    );
+    expect(store.associations(PROJECT_ID)).toHaveLength(1);
+    expect(fileText(path)).toBe("{ not json");
+  } finally {
+    s.close();
+  }
+}, 20_000);

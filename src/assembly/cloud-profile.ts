@@ -246,6 +246,14 @@ export function parseDeviceCredential(
   };
 }
 
+function isProjectName(name: unknown): name is string {
+  try {
+    return typeof name === "string" && validateProject(name) === name;
+  } catch {
+    return false;
+  }
+}
+
 export function parseFanoutCredential(
   text: string,
   wireDevice: string,
@@ -269,9 +277,7 @@ export function parseFanoutCredential(
     projects.length > MAX_FANOUT_PROJECTS ||
     !Array.isArray(skipped) ||
     skipped.length > MAX_FANOUT_PROJECTS ||
-    !skipped.every(
-      (name) => typeof name === "string" && PROJECT_ID_PATTERN.test(name),
-    )
+    !skipped.every(isProjectName)
   )
     throw unusable();
   const credential = parseDeviceCredential(
@@ -314,7 +320,7 @@ export function parseFanoutCredential(
       project,
     };
   });
-  return { credential, grants, skipped: skipped as string[] };
+  return { credential, grants, skipped };
 }
 
 const projectKey = (origin: string, project: string): string =>
@@ -540,10 +546,15 @@ export function credentialStore(
       return credential;
     },
     async saveProjects(origin, grants) {
-      if (grants.length === 0) return;
       return underLock("saved", () => {
         const previous = files.read(PROJECT_CREDENTIAL_FILE);
-        const next = previous === undefined ? {} : parseProjectFile(previous);
+        if (previous === undefined && grants.length === 0) return;
+        const next: Record<string, ProjectEntry> = {};
+        if (previous !== undefined)
+          for (const [name, entry] of Object.entries(
+            parseProjectFile(previous),
+          ))
+            if (entry.origin !== origin) next[name] = entry;
         for (const grant of grants) {
           const key = projectKey(origin, grant.project);
           next[key] = parseProjectEntry(key, { origin, ...grant });
@@ -555,21 +566,7 @@ export function credentialStore(
           throw invalidInput(
             `This device already has ${MAX_BOUND_PROJECTS} projects bound to this Forge cloud; unbind one before binding another`,
           );
-        const text = `${JSON.stringify({ schema: 1, entries: next }, null, 2)}\n`;
-        if (Buffer.byteLength(text) > FILE_LIMIT) throw integrity();
-        try {
-          files.write(PROJECT_CREDENTIAL_FILE, text);
-          if (files.read(PROJECT_CREDENTIAL_FILE) !== text) throw integrity();
-        } catch (error) {
-          if (previous !== undefined) {
-            try {
-              files.write(PROJECT_CREDENTIAL_FILE, previous);
-            } catch {
-              throw integrity();
-            }
-          }
-          throw error;
-        }
+        writeProjects(previous, next);
       });
     },
     associations(identity) {
@@ -593,17 +590,23 @@ export function credentialStore(
           const name = keyOf(key);
           const tokenId = saved[name]?.id;
           removal.checkBinding(tokenId);
-          if (tokenId !== undefined) {
-            delete saved[name];
-            removal.checkActive();
-            persist(previous, saved);
-          }
+          const dropped = dropProjects(new Set([key.origin]));
           try {
-            removal.checkActive();
-            removal.removeBinding(tokenId);
+            if (tokenId !== undefined) {
+              delete saved[name];
+              removal.checkActive();
+              persist(previous, saved);
+            }
+            try {
+              removal.checkActive();
+              removal.removeBinding(tokenId);
+            } catch (error) {
+              if (tokenId !== undefined && previous !== undefined)
+                recover(previous);
+              throw error;
+            }
           } catch (error) {
-            if (tokenId !== undefined && previous !== undefined)
-              recover(previous);
+            restoreProjects(dropped);
             throw error;
           }
           return tokenId;
@@ -621,8 +624,15 @@ export function credentialStore(
         );
         if (names.length === 0) return undefined;
         const tokenId = saved[names[0]!]!.id;
+        const origins = new Set(names.map((name) => saved[name]!.origin));
         for (const name of names) delete saved[name];
-        persist(previous, saved);
+        const dropped = dropProjects(origins);
+        try {
+          persist(previous, saved);
+        } catch (error) {
+          restoreProjects(dropped);
+          throw error;
+        }
         return tokenId;
       });
     },
@@ -698,6 +708,45 @@ export function credentialStore(
         exit?.();
       }
     });
+  }
+
+  function writeProjects(
+    previous: string | undefined,
+    next: Record<string, ProjectEntry>,
+  ): void {
+    const text = `${JSON.stringify({ schema: 1, entries: next }, null, 2)}\n`;
+    if (text === previous) return;
+    if (Buffer.byteLength(text) > FILE_LIMIT) throw integrity();
+    try {
+      files.write(PROJECT_CREDENTIAL_FILE, text);
+      if (files.read(PROJECT_CREDENTIAL_FILE) !== text) throw integrity();
+    } catch (error) {
+      restoreProjects(previous);
+      throw error;
+    }
+  }
+
+  function restoreProjects(previous: string | undefined): void {
+    if (previous === undefined) return;
+    try {
+      files.write(PROJECT_CREDENTIAL_FILE, previous);
+      if (files.read(PROJECT_CREDENTIAL_FILE) !== previous) throw integrity();
+    } catch {
+      throw integrity();
+    }
+  }
+
+  function dropProjects(origins: ReadonlySet<string>): string | undefined {
+    const previous = files.read(PROJECT_CREDENTIAL_FILE);
+    if (previous === undefined) return undefined;
+    const entries = parseProjectFile(previous);
+    const kept = Object.fromEntries(
+      Object.entries(entries).filter(([, entry]) => !origins.has(entry.origin)),
+    );
+    if (Object.keys(kept).length === Object.keys(entries).length)
+      return undefined;
+    writeProjects(previous, kept);
+    return previous;
   }
 
   async function underLock<T>(
