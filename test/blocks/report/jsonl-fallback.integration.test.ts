@@ -15,7 +15,6 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { nodeFallbackFiles } from "../../../src/adapters/fs/durable-io.ts";
 import { createReportCapture } from "../../../src/assembly/report-capture.ts";
 import {
   ingestReportFallback,
@@ -406,16 +405,11 @@ test("jsonl-live-ingesting-file-not-stolen", () => {
       line(firstId, "First fallback failure"),
     );
     const services = fakeServices(recorded, markers);
-    const claiming = {
-      ...nodeFallbackFiles,
-      rename: (from: string, to: string) =>
-        from.endsWith(".ingesting-9999")
-          ? false
-          : nodeFallbackFiles.rename(from, to),
-    };
-    ingestReportFallback(device, services, 4242, claiming);
+    ingestReportFallback(device, services, 4242);
     expect(recorded).toEqual(["First fallback failure"]);
     expect(existsSync(leftover)).toBe(true);
+    const old = new Date(Date.now() - 120_000);
+    utimesSync(leftover, old, old);
     ingestReportFallback(device, services, 4242);
     expect(recorded).toEqual([
       "First fallback failure",
@@ -446,7 +440,7 @@ test("jsonl-ingest-never-waits-on-busy-store", async () => {
         : new (await import("node:sqlite")).DatabaseSync(
             join(device, "records.sqlite"),
           );
-    raw.exec("BEGIN IMMEDIATE");
+    raw.exec("BEGIN EXCLUSIVE");
     const capture = createReportCapture({
       deviceRoot: device,
       manifestRoot: device,
@@ -467,4 +461,33 @@ test("jsonl-ingest-never-waits-on-busy-store", async () => {
   } finally {
     rmSync(device, { recursive: true, force: true });
   }
+});
+
+test("jsonl-secret-shaped-op-is-redacted", async () => {
+  using f = reportFixture();
+  f.configure({});
+  mkdirSync(f.device, { recursive: true });
+  writeFileSync(
+    join(f.device, fallbackName),
+    line(firstId, "Synthetic fallback failure", {
+      op: "sk-abc123def456ghi789.verify",
+    }),
+  );
+  await f.withAssembly(async ({ assembly, options }) => {
+    const result = await dispatch(assembly.catalog, "config.show", {}, options);
+    expect(result.ok).toBe(true);
+  });
+  const rows = await reportRows(f.device);
+  expect(rows).toHaveLength(1);
+  expect(rows[0]?.value).toMatchObject({
+    op: "unknown",
+    code: "INTERNAL",
+    kind: "bug",
+    summary: "Synthetic fallback failure",
+    count: 1,
+  });
+  expect(rows[0]?.key).toBe(
+    fingerprint("unknown", "INTERNAL", "bug", "Synthetic fallback failure"),
+  );
+  expect(JSON.stringify(rows[0])).not.toContain("sk-abc123def456ghi789");
 });
