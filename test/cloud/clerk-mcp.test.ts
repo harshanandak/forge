@@ -92,6 +92,25 @@ test("metadata for a non-admitted project is 404", async () => {
   expect(response?.status).toBe(404);
 }, 5_000);
 
+test("a multi-project selector admits each listed MCP metadata resource only", async () => {
+  const env = { ...envFor("a"), FORGE_V3_PROJECTS: "a,b" };
+  const admitted = await clerkMcpRoute(
+    new Request(`${ORIGIN}/.well-known/oauth-protected-resource/p/b/mcp`),
+    env,
+  );
+  expect(admitted?.status).toBe(200);
+  expect(await admitted!.json()).toEqual({
+    resource: `${ORIGIN}/p/b/mcp`,
+    authorization_servers: [FRONTEND],
+    bearer_methods_supported: ["header"],
+  });
+  const unlisted = await clerkMcpRoute(
+    new Request(`${ORIGIN}/.well-known/oauth-protected-resource/p/c/mcp`),
+    env,
+  );
+  expect(unlisted?.status).toBe(404);
+}, 5_000);
+
 test("an invalid project name never reaches the MCP handler", async () => {
   const worker = createWorker();
   const response = await worker.fetch(

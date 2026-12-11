@@ -199,7 +199,7 @@ import {
 } from "./v3-restore.ts";
 import { isDigest } from "./v3-authority.ts";
 import { type Seal, approvalIdPattern, sealOf } from "./v3-seal.ts";
-import { parseV3Projects } from "./v3-selector.ts";
+import { isAdmitted, parseV3Projects } from "./v3-selector.ts";
 import {
   changedFrameText,
   changedIds,
@@ -2389,7 +2389,7 @@ export class Project {
         if (
           request.headers.has("X-Forge-Owner") ||
           request.headers.has("X-Forge-Owner-Expires") ||
-          url.pathname.split("/")[2] !== this.#env.FORGE_CLOUD_PROJECT
+          !isAdmitted(this.#env, url.pathname.split("/")[2])
         )
           throw fail(
             "AUTH_FORBIDDEN",
@@ -2571,7 +2571,7 @@ export class Project {
       if (route === undefined || request.method !== "POST")
         throw fail("UNKNOWN_COMMAND", "No such state route");
       if (
-        route.project !== this.#env.FORGE_CLOUD_PROJECT ||
+        !isAdmitted(this.#env, route.project) ||
         request.headers.has("X-Forge-Owner") ||
         request.headers.has("X-Forge-Owner-Expires")
       )
@@ -2644,7 +2644,7 @@ export class Project {
 
   async #requestApproval(request: Request, project: string): Promise<Response> {
     if (
-      project !== this.#env.FORGE_CLOUD_PROJECT ||
+      !isAdmitted(this.#env, project) ||
       request.headers.has("X-Forge-Owner") ||
       request.headers.has("X-Forge-Owner-Expires")
     )
@@ -2695,7 +2695,7 @@ export class Project {
     route: "promote" | "resume",
   ): Promise<Response> {
     if (
-      project !== this.#env.FORGE_CLOUD_PROJECT ||
+      !isAdmitted(this.#env, project) ||
       request.headers.has("X-Forge-Owner") ||
       request.headers.has("X-Forge-Owner-Expires")
     )
@@ -2768,8 +2768,7 @@ export class Project {
       if (
         request.headers.has("X-Forge-Owner") ||
         request.headers.has("X-Forge-Owner-Expires") ||
-        new URL(request.url).pathname.split("/")[2] !==
-          this.#env.FORGE_CLOUD_PROJECT
+        !isAdmitted(this.#env, new URL(request.url).pathname.split("/")[2])
       )
         throw fail(
           "AUTH_FORBIDDEN",

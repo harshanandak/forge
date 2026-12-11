@@ -1,4 +1,5 @@
-import { PROJECT_NAME, isProjectName } from "./project-name.ts";
+import { PROJECT_NAME } from "./project-name.ts";
+import { isAdmitted } from "./v3-selector.ts";
 
 export type ClerkMcpEnv = Readonly<Record<string, unknown>>;
 
@@ -94,8 +95,7 @@ export async function clerkMcpRoute(
   if (match === null) return undefined;
   void request.body?.cancel().catch(() => undefined);
   const project = match[1]!;
-  if (!isProjectName(project) || project !== env.FORGE_CLOUD_PROJECT)
-    return notFound();
+  if (!isAdmitted(env, project)) return notFound();
   const config = clerkMcpConfig(env);
   if (config === undefined) return notFound();
   const resource = `${url.origin}/p/${project}/mcp`;

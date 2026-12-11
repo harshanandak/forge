@@ -16,8 +16,32 @@ export function parseV3Projects(value: unknown): V3ProjectList {
   for (const [at, name] of names.entries()) {
     if (!isProjectName(name))
       return reject("FORGE_V3_PROJECTS has an invalid project name");
-    if (names.indexOf(name) !== at)
+    if (
+      names.some(
+        (other, index) =>
+          index !== at && other.toLowerCase() === name.toLowerCase(),
+      )
+    )
       return reject("FORGE_V3_PROJECTS has a duplicate project name");
   }
   return { names };
+}
+
+export function admittedProjects(
+  env: Readonly<Record<string, unknown>>,
+): readonly string[] {
+  const parsed = parseV3Projects(env.FORGE_V3_PROJECTS);
+  if (parsed.reason !== undefined) return [];
+  if (parsed.names.length === 0)
+    return isProjectName(env.FORGE_CLOUD_PROJECT)
+      ? [env.FORGE_CLOUD_PROJECT]
+      : [];
+  return parsed.names;
+}
+
+export function isAdmitted(
+  env: Readonly<Record<string, unknown>>,
+  name: unknown,
+): boolean {
+  return typeof name === "string" && admittedProjects(env).includes(name);
 }

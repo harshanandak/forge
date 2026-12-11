@@ -286,7 +286,7 @@ export function fixture(
     seal,
     sign,
     restart: (selected = true) => {
-      sealed.FORGE_V3_PROJECTS = selected ? selectedProjects : "deselected";
+      sealed.FORGE_V3_PROJECTS = selected ? selectedProjects : "";
       project = new Project(
         selected ? context : { ...context, testV3: false },
         sealed,

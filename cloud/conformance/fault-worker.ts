@@ -29,6 +29,7 @@ import { durableStore, writableStore } from "../src/store.ts";
 import { createWorker } from "../src/worker.ts";
 import { PROJECT_NAME, isProjectName } from "../src/project-name.ts";
 import { sealOf } from "../src/v3-seal.ts";
+import { parseV3Projects } from "../src/v3-selector.ts";
 import { writeV3CostSeed } from "./v3-cost-seed.ts";
 
 const worker = createWorker();
@@ -38,20 +39,51 @@ const selector = "x-conformance-project";
 const v3Selector = "x-conformance-v3";
 const v3Selected = "1";
 
+function envForObject(env: unknown, id: unknown): unknown {
+  const vars = (env ?? {}) as Record<string, unknown>;
+  const parsed = parseV3Projects(vars.FORGE_V3_PROJECTS);
+  if (parsed.reason !== undefined || parsed.names.length === 0) return env;
+  const objectId = (
+    id as { toString?: () => string } | undefined
+  )?.toString?.();
+  if (objectId === undefined) return { ...vars, FORGE_V3_PROJECTS: "" };
+  const projects = vars.PROJECTS as
+    { idFromName?(name: string): unknown } | undefined;
+  const selected = parsed.names.some(
+    (name) => projects?.idFromName?.(name)?.toString() === objectId,
+  );
+  return selected ? env : { ...vars, FORGE_V3_PROJECTS: "" };
+}
+
 export default {
   fetch(request: Request, env: Parameters<typeof worker.fetch>[1]) {
-    const project = request.headers.get(selector);
+    const headerProject = request.headers.get(selector);
+    const segment = new URL(request.url).pathname.split("/")[2];
+    const project =
+      headerProject ??
+      (segment !== undefined && isProjectName(segment) ? segment : null);
     if (project === null) return worker.fetch(request, env);
-    if (!isProjectName(project)) return new Response(null, { status: 400 });
+    if (headerProject !== null && !isProjectName(headerProject))
+      return new Response(null, { status: 400 });
     const headers = new Headers(request.headers);
-    headers.delete(selector);
-    if (headers.get(v3Selector) === v3Selected)
+    if (headerProject !== null && headers.get(v3Selector) === v3Selected)
       return env.PROJECTS.get(env.PROJECTS.idFromName(project)).fetch(
         new Request(request, { headers }),
       );
-    const selected = raw.test(new URL(request.url).pathname)
-      ? { ...env, FORGE_CLOUD_PROJECT: project }
-      : env;
+    headers.delete(selector);
+    const listed = parseV3Projects(env.FORGE_V3_PROJECTS).names.includes(
+      project,
+    );
+    const selected =
+      headerProject !== null && raw.test(new URL(request.url).pathname)
+        ? {
+            ...env,
+            FORGE_CLOUD_PROJECT: project,
+            ...(listed ? {} : { FORGE_V3_PROJECTS: "" }),
+          }
+        : listed
+          ? env
+          : { ...env, FORGE_V3_PROJECTS: "" };
     return worker.fetch(new Request(request, { headers }), selected);
   },
 };
@@ -268,13 +300,14 @@ export class Project extends Shipped {
   readonly #wrapped: DurableState;
   readonly #outerEnv: unknown;
   readonly #browser: ConstructorParameters<typeof Shipped>[2];
-  #v3: Shipped | undefined;
+  readonly #v3 = new Map<string | undefined, Shipped>();
   readonly #pairs = new Map<string, Pair>();
   readonly #converging = new Map<string, { seen: number; gate: Gate }>();
 
   constructor(ctx: DurableState, env?: unknown) {
     const boot = { sql: 0, kv: 0, reads: 0, kvGets: 0, r2Gets: 0, r2Puts: 0 };
     env = countedPortableEnv(env, boot);
+    const derived = envForObject(env, ctx.id);
     const inject = (kv = false, statement = "") => {
       const fault = current.getStore();
       if (
@@ -369,8 +402,8 @@ export class Project extends Shipped {
       },
     };
     const browser = { upstream: clerk(env), redemption };
-    super(state, env, browser);
-    this.#cold = () => new Deployed(state, env);
+    super(state, derived, browser);
+    this.#cold = () => new Deployed(state, derived);
     this.#wrapped = state;
     this.#outerEnv = env;
     this.#browser = browser;
@@ -444,7 +477,10 @@ export class Project extends Shipped {
         : {
             ...vars,
             ...(name === undefined ? {} : { FORGE_CLOUD_PROJECT: name }),
-            FORGE_V3_PROJECTS: "ci-v3-cost",
+            FORGE_V3_PROJECTS:
+              name === undefined || name === "ci-v3-cost"
+                ? "ci-v3-cost"
+                : `ci-v3-cost,${name}`,
             PROJECTS: {
               idFromName: (name: string) =>
                 name === "ci-v3-cost"
@@ -452,13 +488,17 @@ export class Project extends Shipped {
                   : projects?.idFromName?.(name),
             },
           };
-    return (this.#v3 ??= new Shipped(sibling, env, this.#browser));
+    const cached = this.#v3.get(name);
+    if (cached !== undefined) return cached;
+    const created = new Shipped(sibling, env, this.#browser);
+    this.#v3.set(name, created);
+    return created;
   }
 
   async #seedV3Cost(request: Request): Promise<Response> {
     if (request.method !== "POST")
       return Response.json({ ok: false }, { status: 405 });
-    if (this.#v3 !== undefined)
+    if (this.#v3.size !== 0)
       return Response.json({ ok: false }, { status: 409 });
     const body = (await request.json()) as { size?: unknown };
     if (body.size !== 1000 && body.size !== 8000)
@@ -554,9 +594,11 @@ export class Project extends Shipped {
       const unmet =
         (await this.#rendezvous(request)) ?? (await this.#converge(request));
       const v3 = request.headers.get(v3Selector);
+      const conformanceProject = request.headers.get(selector);
       if (v3 !== null) {
         const headers = new Headers(request.headers);
         headers.delete(v3Selector);
+        headers.delete(selector);
         request = new Request(request, { headers });
       }
       const seeded =
@@ -566,7 +608,11 @@ export class Project extends Shipped {
           : undefined;
       const target =
         v3 === v3Selected
-          ? this.#v3Project(new URL(request.url).pathname.split("/")[2])
+          ? this.#v3Project(
+              conformanceProject !== null && isProjectName(conformanceProject)
+                ? conformanceProject
+                : new URL(request.url).pathname.split("/")[2],
+            )
           : undefined;
       const response =
         unmet ??
