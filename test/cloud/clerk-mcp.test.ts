@@ -9,6 +9,7 @@ import {
 } from "../../cloud/src/clerk-mcp.ts";
 import { createWorker } from "../../cloud/src/worker.ts";
 import { createClerkMcpPort } from "../../cloud/src/adapters/clerk-mcp/index.ts";
+import { rsaFixture } from "./clerk-mcp.fixture.ts";
 
 await mock.module("cloudflare:workers", () => ({
   WorkerEntrypoint: class {},
@@ -26,6 +27,8 @@ const envFor = (project: string) => ({
   FORGE_CLOUD_PROJECT: project,
   CLERK_PUBLISHABLE_KEY: publishableKey("clerk.example.com"),
   CLERK_SECRET_KEY: "fixture-secret",
+  CLERK_ISSUER: FRONTEND,
+  FORGE_OWNER_SUBJECT: "user_test",
 });
 
 const audiencePort = (seen: string[]): ClerkMcpPort => ({
@@ -34,17 +37,24 @@ const audiencePort = (seen: string[]): ClerkMcpPort => ({
     const token = request.headers.get("authorization")?.slice(7) ?? "";
     return Promise.resolve(
       token === `aud:${resourceUrl}`
-        ? { kind: "verified" }
+        ? { kind: "verified", subject: "user_test" }
         : { kind: "invalid_token" },
     );
   },
+});
+
+const INITIALIZE = JSON.stringify({
+  jsonrpc: "2.0",
+  id: 1,
+  method: "initialize",
+  params: { protocolVersion: "2025-06-18" },
 });
 
 const post = (project: string, token?: string): Request =>
   new Request(`${ORIGIN}/p/${project}/mcp`, {
     method: "POST",
     headers: token === undefined ? {} : { Authorization: `Bearer ${token}` },
-    body: "{}",
+    body: INITIALIZE,
   });
 
 test("metadata is exact for two project paths with distinct resources", async () => {
@@ -196,14 +206,18 @@ test("missing either key turns every MCP route off with 404", async () => {
   }
 }, 5_000);
 
-test("a verified token is 501 until tools land", async () => {
-  const response = await clerkMcpRoute(
-    post("a", `aud:${ORIGIN}/p/a/mcp`),
-    envFor("a"),
-    audiencePort([]),
-  );
-  expect(response?.status).toBe(501);
-  expect(await response!.json()).toEqual({ error: "not_implemented" });
+test("a verified token without a matching configured issuer is a 500 server_error", async () => {
+  for (const issuer of [undefined, "https://other.example.com"]) {
+    const env = { ...envFor("a"), CLERK_ISSUER: issuer };
+    const response = await clerkMcpRoute(
+      post("a", `aud:${ORIGIN}/p/a/mcp`),
+      env,
+      audiencePort([]),
+    );
+    expect(response?.status).toBe(500);
+    expect(await response!.json()).toEqual({ error: "server_error" });
+    expect(response!.headers.get("WWW-Authenticate")).toBeNull();
+  }
 }, 5_000);
 
 test("a token for one project audience is rejected on another project", async () => {
@@ -246,6 +260,7 @@ test("the adapter maps authenticate results without network calls", async () => 
           isAuthenticated: boolean;
           reason?: string | null;
           message?: string | null;
+          toAuth?: () => { subject?: string | null };
         }
       | Error,
   ) =>
@@ -261,10 +276,22 @@ test("the adapter maps authenticate results without network calls", async () => 
   const request = post("a", "tok");
   const resource = `${ORIGIN}/p/a/mcp`;
   expect(
-    await make({ isAuthenticated: true }).verify(request, resource),
-  ).toEqual({
-    kind: "verified",
-  });
+    await make({
+      isAuthenticated: true,
+      toAuth: () => ({ subject: "user_1" }),
+    }).verify(request, resource),
+  ).toEqual({ kind: "verified", subject: "user_1" });
+  for (const toAuth of [
+    undefined,
+    () => ({ subject: null }),
+    () => ({ subject: "" }),
+  ])
+    expect(
+      await make({
+        isAuthenticated: true,
+        ...(toAuth ? { toAuth } : {}),
+      }).verify(request, resource),
+    ).toEqual({ kind: "invalid_token" });
   expect(
     await make({
       isAuthenticated: false,
@@ -348,7 +375,7 @@ test("the legacy worker runs MCP before the device-token gate", async () => {
     post("a", `aud:${ORIGIN}/p/a/mcp`),
     envFor("a") as never,
   );
-  expect(verified.status).toBe(501);
+  expect(verified.status).toBe(200);
   const missing = await worker.fetch(post("a"), envFor("a") as never);
   expect(missing.status).toBe(401);
   expect(missing.headers.get("WWW-Authenticate")).toContain(
@@ -383,59 +410,13 @@ test("the configured worker runs MCP before OAuth handling", async () => {
     post("a", `aud:${ORIGIN}/p/a/mcp`),
     env,
   );
-  expect(verified.status).toBe(501);
+  expect(verified.status).toBe(200);
   const missing = await configured.fetch(post("a"), env);
   expect(missing.status).toBe(401);
   expect(missing.headers.get("WWW-Authenticate")).toBe(
     `Bearer resource_metadata="${ORIGIN}/.well-known/oauth-protected-resource/p/a/mcp"`,
   );
 }, 30_000);
-
-const b64url = (value: string | Uint8Array): string =>
-  Buffer.from(value).toString("base64url");
-
-async function rsaFixture() {
-  const pair = await crypto.subtle.generateKey(
-    {
-      name: "RSASSA-PKCS1-v1_5",
-      modulusLength: 2048,
-      publicExponent: new Uint8Array([1, 0, 1]),
-      hash: "SHA-256",
-    },
-    true,
-    ["sign", "verify"],
-  );
-  const spki = new Uint8Array(
-    await crypto.subtle.exportKey("spki", pair.publicKey),
-  );
-  const pem = `-----BEGIN PUBLIC KEY-----\n${Buffer.from(spki)
-    .toString("base64")
-    .replace(/(.{64})/g, "$1\n")}\n-----END PUBLIC KEY-----`;
-  const sign = async (
-    claims: Record<string, unknown>,
-    typ = "at+jwt",
-  ): Promise<string> => {
-    const now = Math.floor(Date.now() / 1000);
-    const header = b64url(JSON.stringify({ alg: "RS256", typ, kid: "local" }));
-    const payload = b64url(
-      JSON.stringify({
-        iss: FRONTEND,
-        sub: "user_test",
-        iat: now - 60,
-        nbf: now - 60,
-        exp: now + 3600,
-        ...claims,
-      }),
-    );
-    const signature = await crypto.subtle.sign(
-      "RSASSA-PKCS1-v1_5",
-      pair.privateKey,
-      new TextEncoder().encode(`${header}.${payload}`),
-    );
-    return `${header}.${payload}.${b64url(new Uint8Array(signature))}`;
-  };
-  return { pem, sign };
-}
 
 test("the real client verifies locally signed oauth tokens by audience", async () => {
   const { pem, sign } = await rsaFixture();
@@ -452,7 +433,7 @@ test("the real client verifies locally signed oauth tokens by audience", async (
     envFor("a"),
     port,
   );
-  expect(valid?.status).toBe(501);
+  expect(valid?.status).toBe(200);
   const wrongAudience = await clerkMcpRoute(
     post("a", await sign({ aud: `${ORIGIN}/p/b/mcp` })),
     envFor("a"),
