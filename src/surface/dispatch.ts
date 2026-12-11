@@ -247,11 +247,9 @@ async function dispatchRaw(
       suggestions(op, catalog, options.caller),
     );
     if (entry === undefined) {
-      const knownNoun =
-        catalog.list(op.split(".")[0]).length > 0 ||
-        discoveryOperations.some((c) =>
-          c.op.startsWith(`${op.split(".")[0]}.`),
-        );
+      const knownNoun = [...discoveryOperations, ...catalog.list()].some((c) =>
+        c.op.startsWith(`${op.split(".")[0]}.`),
+      );
       notifyReportFailure(options, {
         op: knownNoun ? op : "unknown",
         code: "UNKNOWN_COMMAND",
