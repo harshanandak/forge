@@ -6,6 +6,11 @@ import {
   durableDirectory,
   type DirectoryPort,
 } from "../../cloud/src/auth/directory.ts";
+import {
+  importLoginKey,
+  MINT_HEADER,
+  mintAssertion,
+} from "../../cloud/src/auth/project-login.ts";
 import { Project } from "../../cloud/src/project.ts";
 import type { DurableState } from "../../cloud/src/store.ts";
 import { createWorker } from "../../cloud/src/worker.ts";
@@ -44,14 +49,31 @@ interface Reply {
   body: Record<string, unknown>;
 }
 
-function fixture() {
+function fixture(extra: readonly string[] = []) {
   let t = start;
+  const env = {
+    ...vars,
+    FORGE_V3_PROJECTS: ["alpha", "beta", ...extra].join(","),
+  };
+  const faults = {
+    mint: new Set<string>(),
+    dark: new Set<string>(),
+    revoke: new Set<string>(),
+    hang: new Map<string, "before" | "after">(),
+    member: new Set<string>(),
+  };
   spyOn(Date, "now").mockImplementation(() => t);
   const directoryStore = browserStorage(new Database(":memory:"));
   const directoryObject = new Directory({ storage: directoryStore.storage });
   const directoryState = { failApprover: false };
   const directoryStub = {
     fetch: (request: Request) => {
+      const asked = new URL(request.url);
+      if (
+        asked.pathname === "/member" &&
+        faults.member.has(asked.searchParams.get("project") ?? "")
+      )
+        return Promise.reject(new Error("directory unavailable"));
       if (
         directoryState.failApprover &&
         new URL(request.url).pathname === "/approver-member"
@@ -100,17 +122,42 @@ function fixture() {
   const projects: Record<string, Project> = {};
   const storages: Record<string, DurableState["storage"]> = {};
   const bindings = {
-    ...vars,
+    ...env,
     DIRECTORY: directoryNamespace,
     PROJECTS: {
       idFromName: (name: string) => name,
       get: (id: unknown) => {
         reached.push(String(id));
-        return (
-          projects[String(id)] ?? {
+        const found = projects[String(id)];
+        if (found === undefined)
+          return {
             fetch: () => Promise.resolve(new Response("{}", { status: 404 })),
-          }
-        );
+          };
+        return {
+          fetch: async (request: Request) => {
+            const route = new URL(request.url).pathname.split("/")[3];
+            const mode =
+              route === "loginmint" ? faults.hang.get(String(id)) : undefined;
+            if (mode !== undefined) {
+              faults.hang.delete(String(id));
+              const never = new Promise<Response>(() => {});
+              return mode === "after"
+                ? found.fetch(request).then(() => never)
+                : never;
+            }
+            const recovering =
+              route === "loginmint" &&
+              (await request.clone().text()).includes('"recover"');
+            const injected =
+              (route === "loginmint" &&
+                (faults.dark.has(String(id)) ||
+                  (faults.mint.has(String(id)) && !recovering))) ||
+              (route === "revoke" && faults.revoke.has(String(id)));
+            return injected
+              ? Promise.reject(new Error("injected failure"))
+              : found.fetch(request);
+          },
+        };
       },
     },
   };
@@ -141,6 +188,7 @@ function fixture() {
   };
   makeProject("alpha");
   makeProject("beta");
+  for (const name of extra) makeProject(name);
   const worker = createWorker();
   const admin = { authorization: `Bearer ${vars.ADMIN_TOKEN}` };
   async function send(
@@ -214,9 +262,14 @@ function fixture() {
     project: string,
     proof: "owner" | "member",
     action: "approve" | "deny" = "approve",
+    fanout = false,
   ) => {
     const started = await send(`/p/${project}/loginstart`, {
-      json: { device: "laptop-1", session: "codex:s1" },
+      json: {
+        device: "laptop-1",
+        session: "codex:s1",
+        ...(fanout ? { fanout: true } : {}),
+      },
     });
     expect(started.status).toBe(200);
     const startBody = started.body;
@@ -269,6 +322,12 @@ function fixture() {
         : undefined;
     return { reply, credential };
   };
+  const devices = async (project: string) =>
+    (
+      (await send(`/p/${project}/devices`, { headers: admin })).body.value as {
+        tokens: { revokedAt: number | null }[];
+      }
+    ).tokens;
   const projectWithoutDirectory = (name: string): Project => {
     const context = {
       storage: storages[name]!,
@@ -298,6 +357,8 @@ function fixture() {
     poll,
     outcomeOf,
     reached,
+    faults,
+    devices,
     advance: (ms: number) => {
       t += ms;
     },
@@ -613,4 +674,299 @@ test("the owner forward only reaches admitted projects and an unlisted device pa
   const device = await f.send("/p/gamma/device", {});
   expect(device.status).toBe(403);
   expect(f.reached).not.toContain("gamma");
+}, 30_000);
+
+interface Grant {
+  project: string;
+  id: string;
+  token: string;
+}
+const grantsOf = (credential: Record<string, unknown> | undefined): Grant[] =>
+  (credential?.projects ?? []) as Grant[];
+const fanoutLogin = async (
+  f: ReturnType<typeof fixture>,
+  proof: "owner" | "member",
+) => {
+  const flow = await f.loginFlow("alpha", proof, "approve", true);
+  expect(f.outcomeOf(flow.callback)).toBe("approved");
+  return f.poll("alpha", String(flow.started.device_code));
+};
+const claim = (project: string) => [
+  "mint",
+  project,
+  "laptop-1",
+  "codex:s1",
+  ISSUER,
+  OWNER,
+  "",
+];
+const mintBody = (change: Record<string, unknown> = {}) => ({
+  device: "laptop-1",
+  session: "codex:s1",
+  issuer: ISSUER,
+  subject: OWNER,
+  ...change,
+});
+const mintRequest = (
+  project: string,
+  body: Record<string, unknown>,
+  assertion: string,
+) =>
+  new Request(`https://project.internal/p/${project}/loginmint`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", [MINT_HEADER]: assertion },
+    body: JSON.stringify(body),
+  });
+
+test("one approval on the bootstrap project mints a working token in every project the owner may use", async () => {
+  const f = fixture(["gamma"]);
+  for (const name of ["alpha", "beta", "gamma"]) await f.provision(name);
+  const done = await fanoutLogin(f, "owner");
+  expect(done.reply.status).toBe(200);
+  const grants = grantsOf(done.credential);
+  expect(grants.map((grant) => grant.project)).toEqual(["beta", "gamma"]);
+  const own = String(done.credential!.token);
+  expect((await f.holder("alpha", own)).status).toBe(200);
+  for (const grant of grants)
+    expect((await f.holder(grant.project, grant.token)).status).toBe(200);
+  const crossed = await f.holder("beta", own);
+  expect([crossed.status, crossed.body]).toMatchObject([
+    403,
+    { ok: false, error: { code: "AUTH_FORBIDDEN" } },
+  ]);
+  expect((await f.holder("gamma", grants[0]!.token)).status).toBe(403);
+}, 30_000);
+
+test("a login that did not ask for fan-out mints only the project it signed in to", async () => {
+  const f = fixture(["gamma"]);
+  for (const name of ["alpha", "beta", "gamma"]) await f.provision(name);
+  const flow = await f.loginFlow("alpha", "owner");
+  const done = await f.poll("alpha", String(flow.started.device_code));
+  expect(done.credential).not.toHaveProperty("projects");
+  expect(await f.devices("beta")).toHaveLength(0);
+  expect(await f.devices("gamma")).toHaveLength(0);
+}, 30_000);
+
+test("a member gets a token only in the projects whose directory lists them", async () => {
+  const f = fixture(["gamma"]);
+  for (const name of ["alpha", "beta", "gamma"]) await f.provision(name);
+  await f.admitMember("alpha");
+  await f.admitMember("beta");
+  const done = await fanoutLogin(f, "member");
+  expect(done.reply.status).toBe(200);
+  const grants = grantsOf(done.credential);
+  expect(grants.map((grant) => grant.project)).toEqual(["beta"]);
+  expect((await f.holder("beta", grants[0]!.token)).status).toBe(200);
+  expect(await f.devices("gamma")).toHaveLength(0);
+}, 30_000);
+
+test("a mint failure at the second sibling revokes the first and the bootstrap token and returns no credential", async () => {
+  const f = fixture(["gamma"]);
+  for (const name of ["alpha", "beta", "gamma"]) await f.provision(name);
+  f.faults.mint.add("gamma");
+  const done = await fanoutLogin(f, "owner");
+  expect(done.reply.status).toBe(500);
+  expect(done.reply.body).toEqual({
+    ok: false,
+    error: "issuance_failed",
+    projects: [
+      { project: "alpha", status: "revoked" },
+      { project: "beta", status: "revoked" },
+      { project: "gamma", status: "failed" },
+    ],
+  });
+  expect(done.reply.text).not.toContain("fct_");
+  for (const name of ["alpha", "beta"]) {
+    const rows = await f.devices(name);
+    expect(rows).toHaveLength(1);
+    expect(rows.every((row) => row.revokedAt !== null)).toBe(true);
+  }
+  expect(await f.devices("gamma")).toHaveLength(0);
+}, 30_000);
+
+test("a sibling whose revocation also fails is reported revoke_failed, never as revoked", async () => {
+  const f = fixture(["gamma"]);
+  for (const name of ["alpha", "beta", "gamma"]) await f.provision(name);
+  f.faults.mint.add("gamma");
+  f.faults.revoke.add("beta");
+  const done = await fanoutLogin(f, "owner");
+  expect(done.reply.body.projects).toEqual([
+    { project: "alpha", status: "revoked" },
+    { project: "beta", status: "revoke_failed" },
+    { project: "gamma", status: "failed" },
+  ]);
+}, 30_000);
+
+test("an internal mint header sent by a client is stripped at the edge and mints nothing", async () => {
+  const f = fixture();
+  await f.provision("alpha");
+  await f.provision("beta");
+  const key = await importLoginKey(vars.DEVICE_LOGIN_HMAC_KEY!);
+  const assertion = await mintAssertion(
+    key,
+    claim("beta"),
+    Date.now() + 10_000,
+  );
+  const forged = await f.send("/p/beta/loginmint", {
+    json: mintBody(),
+    headers: { [MINT_HEADER]: assertion },
+  });
+  expect(forged.status).toBe(403);
+  expect(await f.devices("beta")).toHaveLength(0);
+  const honoured = await f.projects.beta!.fetch(
+    mintRequest("beta", mintBody(), assertion),
+  );
+  expect(honoured.status).toBe(200);
+  expect(await f.devices("beta")).toHaveLength(1);
+}, 30_000);
+
+test("an assertion for another project, device or identity, an expired one and an over-long one are refused", async () => {
+  const f = fixture(["gamma"]);
+  for (const name of ["alpha", "beta", "gamma"]) await f.provision(name);
+  const key = await importLoginKey(vars.DEVICE_LOGIN_HMAC_KEY!);
+  const now = Date.now();
+  const forBeta = await mintAssertion(key, claim("beta"), now + 10_000);
+  const refusals: [string, Promise<Response>][] = [
+    [
+      "another project",
+      f.projects.gamma!.fetch(mintRequest("gamma", mintBody(), forBeta)),
+    ],
+    [
+      "another device",
+      f.projects.beta!.fetch(
+        mintRequest("beta", mintBody({ device: "laptop-2" }), forBeta),
+      ),
+    ],
+    [
+      "another identity",
+      f.projects.beta!.fetch(
+        mintRequest("beta", mintBody({ subject: MEMBER }), forBeta),
+      ),
+    ],
+    [
+      "expired",
+      f.projects.beta!.fetch(
+        mintRequest(
+          "beta",
+          mintBody(),
+          await mintAssertion(key, claim("beta"), now),
+        ),
+      ),
+    ],
+    [
+      "over-long",
+      f.projects.beta!.fetch(
+        mintRequest(
+          "beta",
+          mintBody(),
+          await mintAssertion(key, claim("beta"), now + 3_600_000),
+        ),
+      ),
+    ],
+    [
+      "missing",
+      f.projects.beta!.fetch(
+        new Request("https://project.internal/p/beta/loginmint", {
+          method: "POST",
+          body: JSON.stringify(mintBody()),
+        }),
+      ),
+    ],
+  ];
+  for (const [name, pending] of refusals)
+    expect([name, (await pending).status]).toEqual([name, 403]);
+  for (const name of ["beta", "gamma"])
+    expect(await f.devices(name)).toHaveLength(0);
+}, 30_000);
+
+test("a sibling that commits its mint and then never answers is recovered and revoked", async () => {
+  const f = fixture(["gamma"]);
+  for (const name of ["alpha", "beta", "gamma"]) await f.provision(name);
+  f.faults.hang.set("gamma", "after");
+  const done = await fanoutLogin(f, "owner");
+  expect(done.reply.status).toBe(500);
+  expect(done.reply.body.projects).toEqual([
+    { project: "alpha", status: "revoked" },
+    { project: "beta", status: "revoked" },
+    { project: "gamma", status: "revoked" },
+  ]);
+  for (const name of ["alpha", "beta", "gamma"]) {
+    const rows = await f.devices(name);
+    expect(rows).toHaveLength(1);
+    expect(rows.every((row) => row.revokedAt !== null)).toBe(true);
+  }
+}, 30_000);
+
+test("a sibling that never answers before committing is reported failed and leaves no live token", async () => {
+  const f = fixture(["gamma"]);
+  for (const name of ["alpha", "beta", "gamma"]) await f.provision(name);
+  f.faults.hang.set("gamma", "before");
+  const done = await fanoutLogin(f, "owner");
+  expect(done.reply.body.projects).toEqual([
+    { project: "alpha", status: "revoked" },
+    { project: "beta", status: "revoked" },
+    { project: "gamma", status: "failed" },
+  ]);
+  expect(await f.devices("gamma")).toHaveLength(0);
+}, 30_000);
+
+test("an assertion expiring inside the clock-skew allowance is honoured once and a replay or a later expiry is refused", async () => {
+  const f = fixture();
+  await f.provision("alpha");
+  await f.provision("beta");
+  const key = await importLoginKey(vars.DEVICE_LOGIN_HMAC_KEY!);
+  const inside = await mintAssertion(key, claim("beta"), Date.now() + 34_000);
+  const once = mintRequest("beta", mintBody(), inside);
+  expect((await f.projects.beta!.fetch(once)).status).toBe(200);
+  const replay = await f.projects.beta!.fetch(
+    mintRequest("beta", mintBody(), inside),
+  );
+  expect(replay.status).toBe(403);
+  const late = await mintAssertion(key, claim("beta"), Date.now() + 36_000);
+  expect(
+    (await f.projects.beta!.fetch(mintRequest("beta", mintBody(), late)))
+      .status,
+  ).toBe(403);
+  expect(await f.devices("beta")).toHaveLength(1);
+}, 30_000);
+
+test("a fan-out login on a cloud with more projects than one device can hold is refused before any mint", async () => {
+  const names = Array.from({ length: 63 }, (_, at) => `extra-${at}`);
+  const f = fixture(names);
+  await f.provision("alpha");
+  const json = { device: "laptop-1", session: "codex:s1" };
+  const refused = await f.send("/p/alpha/loginstart", {
+    json: { ...json, fanout: true },
+  });
+  expect(refused.status).toBe(400);
+  expect((await f.send("/p/alpha/loginstart", { json })).status).toBe(200);
+  expect(f.reached.filter((name) => name.startsWith("extra-"))).toEqual([]);
+}, 30_000);
+
+test("a sibling whose directory cannot be read is reported skipped instead of dropped", async () => {
+  const f = fixture(["gamma"]);
+  for (const name of ["alpha", "beta", "gamma"]) await f.provision(name);
+  await f.admitMember("alpha");
+  await f.admitMember("beta");
+  f.faults.member.add("gamma");
+  const done = await fanoutLogin(f, "member");
+  expect(done.reply.status).toBe(200);
+  expect(grantsOf(done.credential).map((grant) => grant.project)).toEqual([
+    "beta",
+  ]);
+  expect(done.credential?.skipped).toEqual(["gamma"]);
+  expect(await f.devices("gamma")).toHaveLength(0);
+}, 30_000);
+
+test("a sibling whose mint and recovery both fail is reported revoke_failed because it may still hold a token", async () => {
+  const f = fixture(["gamma"]);
+  for (const name of ["alpha", "beta", "gamma"]) await f.provision(name);
+  f.faults.dark.add("gamma");
+  const done = await fanoutLogin(f, "owner");
+  expect(done.reply.status).toBe(500);
+  expect(done.reply.body.projects).toEqual([
+    { project: "alpha", status: "revoked" },
+    { project: "beta", status: "revoked" },
+    { project: "gamma", status: "revoke_failed" },
+  ]);
 }, 30_000);
