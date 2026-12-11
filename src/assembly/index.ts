@@ -2713,7 +2713,7 @@ async function assemble(
         const showing = isReportShow(target);
         const topping = isReportTop(target);
         const promoting = isReportPromote(target);
-        if (showing || topping) call.warnings.length = 0;
+        if (showing || topping || promoting) call.warnings.length = 0;
         const sharing = reportSharingOperation(target);
         const sharingWrite = sharing === "report.share";
         if (mcp && !exposesReport(target, current.document.mcp))
@@ -3189,26 +3189,23 @@ async function assemble(
                   } else {
                     const { promoteReport } =
                       await import("./report-promote.ts");
-                    const input = request.input as { fingerprint: string };
                     const promote = () =>
                       promoteReport(
-                        {
-                          owner,
-                          home,
-                          signal: scope.signal,
-                          open: (root: string, guard: TrackerGuard) =>
-                            assemble(
-                              {
-                                root,
-                                deviceRoot,
-                                ...(options.providers && {
-                                  providers: options.providers,
-                                }),
-                              },
-                              guard,
-                            ),
-                        },
-                        input.fingerprint,
+                        owner,
+                        home,
+                        scope.signal,
+                        (root: string, guard: TrackerGuard) =>
+                          assemble(
+                            {
+                              root,
+                              deviceRoot,
+                              ...(options.providers && {
+                                providers: options.providers,
+                              }),
+                            },
+                            guard,
+                          ),
+                        (request.input as { fingerprint: string }).fingerprint,
                       );
                     clients[binding.slot] = { host: { promote } };
                   }
