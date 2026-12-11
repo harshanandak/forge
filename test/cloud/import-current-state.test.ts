@@ -1,4 +1,4 @@
-import { test } from "bun:test";
+import { expect, test } from "bun:test";
 import {
   deepStrictEqual as eq,
   notDeepStrictEqual as ne,
@@ -120,11 +120,18 @@ test.each(rows)(
           if (kind === "revision" || kind === "fence") return null;
           return projected;
         });
-        if (!mutant && !reply.envelope.ok && code === "INPUT_INVALID")
-          eq(
-            reply.envelope.error.message,
-            "Unsupported or inconsistent current-state source",
-          );
+        if (!mutant && !reply.envelope.ok && code === "INPUT_INVALID") {
+          const message = reply.envelope.error.message;
+          if (kind === "consistency")
+            expect(message).toMatch(
+              /^Inconsistent imported state_|allocator authority/,
+            );
+          else if (kind === "count")
+            expect(message).toMatch(/^Record count mismatch:/);
+          else if (kind === "scope" && variant === "migration")
+            expect(message).toMatch(/^Unsupported schema: state_migrations/);
+          else eq(message, "Unsupported or inconsistent current-state source");
+        }
         if (kind === "revision" || kind === "fence") {
           eq(status(reply), ["OK", 0, null]);
           if (kind === "revision") {
