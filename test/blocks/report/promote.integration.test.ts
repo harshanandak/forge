@@ -6,7 +6,13 @@ import { createMcpHandlers } from "../../../src/surface/mcp.ts";
 import { dispatch, record } from "../../../src/surface/dispatch.ts";
 import { approvalReply } from "../../fixtures/owner-approval.mjs";
 import { replacementId, tracker } from "./debug-fixtures.ts";
-import { type open, readDeviceReport, reportFixture } from "./fixtures.ts";
+import type { StateOwner } from "../../../src/core/state/index.ts";
+import {
+  type open,
+  readDeviceReport,
+  reportFixture,
+  withDeviceReportState,
+} from "./fixtures.ts";
 import { fingerprint, keyFor, ok, summary } from "./probes.ts";
 
 type Fixture = ReturnType<typeof reportFixture>;
@@ -406,5 +412,217 @@ test("concurrent_promote_same_fingerprint_creates_one_issue", async () => {
       ok: true,
       result: { issue, created: false, count: 1 },
     });
+  });
+}, 30_000);
+
+async function withSettingsGetFault(
+  writer: StateOwner,
+  replacement: string,
+  run: () => Promise<void>,
+) {
+  const state = new URL(
+    "../../../dist/src/core/state/index.js",
+    import.meta.url,
+  );
+  const { StateOwner: DistOwner } = (await import(
+    state.href
+  )) as typeof import("../../../src/core/state/index.ts");
+  const get: typeof DistOwner.prototype.get = Reflect.get(
+    DistOwner.prototype,
+    "get",
+  );
+  let seen = 0;
+  DistOwner.prototype.get = function (ns, key) {
+    const row = get.call(this, ns, key);
+    if (ns === settingsNamespace && key === "settings") {
+      seen++;
+      if (seen === 2 && row)
+        writer.put(
+          ns,
+          key,
+          { ...record(row.value), links: { [fingerprint]: replacement } },
+          { kind: "human", id: "fixture" },
+          { expectRevision: row.revision },
+        );
+    }
+    return row;
+  };
+  try {
+    await run();
+  } finally {
+    DistOwner.prototype.get = get;
+  }
+}
+
+test("promote_linked_return_rereads_changed_link", async () => {
+  using f = reportFixture();
+  const t = await tracker(f);
+  await f.withAssembly(async ({ cli }) => {
+    await pinTracker(cli, t);
+    await file(cli, 1);
+    const first = await promote(cli);
+    expect(first.envelope).toMatchObject({
+      ok: true,
+      result: { created: true },
+    });
+    const writerState = LocalState.deviceRecords(f.device);
+    const writer = (await writerState.open(true))!;
+    try {
+      await withSettingsGetFault(writer, t.another, async () => {
+        const reply = await promote(cli);
+        expect(reply.envelope).toMatchObject({
+          ok: false,
+          error: { code: "INPUT_CONFLICT" },
+        });
+      });
+    } finally {
+      await writerState.close();
+    }
+    expect(await links(f)).toEqual({ [fingerprint]: t.another });
+  });
+}, 30_000);
+
+test("promote_adopts_existing_from_truncated_page", async () => {
+  using f = reportFixture();
+  const t = await tracker(f);
+  await f.withAssembly(async ({ cli }) => {
+    await pinTracker(cli, t);
+    await file(cli, 1);
+    await withSettingsFailure(async () => {
+      const failed = await promote(cli);
+      expect(failed.envelope).toMatchObject({ ok: false });
+    });
+    const first = promoted(await trackerItems(f, t));
+    expect(first).toHaveLength(1);
+    const issue = String(first[0]?.id);
+    await withDeviceReportState(f.device, async (state) => {
+      const owner = (await state.open(true))!;
+      const journalKey = `promote/${fingerprint}`;
+      const row = owner.get(postingNamespace, journalKey)!;
+      const value = { ...record(row.value) };
+      delete value.issue;
+      owner.put(
+        postingNamespace,
+        journalKey,
+        value,
+        {
+          kind: "human",
+          id: "fixture",
+        },
+        { expectRevision: row.revision },
+      );
+    });
+    const state = new LocalState(join(t.root, ".forge", "state.sqlite"));
+    try {
+      const owner = (await state.open(true))!;
+      owner.putMany(
+        "forge/work",
+        Array.from({ length: 1001 }, (_, index) => {
+          const n = 100 + index;
+          return {
+            key: `issue:work-${n}`,
+            value: {
+              id: `work-${n}`,
+              prefix: "fixture",
+              title: `filler ${n}`,
+              status: "open",
+              labels: [],
+              dependsOn: [],
+              createdAt: new Date().toISOString(),
+            },
+            expectRevision: 0,
+          };
+        }),
+        { kind: "human", id: "fixture" },
+      );
+    } finally {
+      await state.close();
+    }
+    const retry = await promote(cli);
+    expect(retry.envelope).toMatchObject({
+      ok: true,
+      result: { issue, created: false, count: 1 },
+    });
+    expect(await links(f)).toEqual({ [fingerprint]: issue });
+  });
+}, 30_000);
+
+test("promote_existing_digest_mismatch_fails_closed", async () => {
+  using f = reportFixture();
+  const t = await tracker(f);
+  await f.withAssembly(
+    async ({ call }) => {
+      ok(
+        await call("issue.create", {
+          title: `Field report ${fingerprint}`,
+          body: `${fingerprint}\ncount: 999\n${summary}`,
+        }),
+      );
+    },
+    undefined,
+    t.root,
+  );
+  await f.withAssembly(async ({ cli }) => {
+    await pinTracker(cli, t);
+    await file(cli, 1);
+    const reply = await promote(cli);
+    expect(reply.envelope).toMatchObject({
+      ok: false,
+      error: { code: "INPUT_CONFLICT" },
+    });
+    expect(await links(f)).toEqual({});
+    const items = await trackerItems(f, t);
+    expect(
+      items.filter((item) => item.title === `Field report ${fingerprint}`),
+    ).toHaveLength(1);
+  });
+}, 30_000);
+
+test("promote_existing_invalid_issue_id_fails_closed", async () => {
+  using f = reportFixture();
+  const t = await tracker(f);
+  let created = "";
+  await f.withAssembly(
+    async ({ call }) => {
+      created = String(
+        ok(
+          await call("issue.create", {
+            title: `Field report ${fingerprint}`,
+            body: `${fingerprint}\ncount: 1\n${summary}`,
+          }),
+        ).id,
+      );
+    },
+    undefined,
+    t.root,
+  );
+  const key = `issue:work-${created.slice(created.lastIndexOf("-") + 1)}`;
+  const state = new LocalState(join(t.root, ".forge", "state.sqlite"));
+  try {
+    const owner = (await state.open(true))!;
+    const row = owner.get("forge/work", key)!;
+    owner.put(
+      "forge/work",
+      key,
+      { ...record(row.value), id: "bogus id" },
+      { kind: "human", id: "fixture" },
+      { expectRevision: row.revision },
+    );
+  } finally {
+    await state.close();
+  }
+  await f.withAssembly(async ({ cli }) => {
+    await pinTracker(cli, t);
+    await file(cli, 1);
+    const reply = await promote(cli);
+    expect(reply.envelope).toMatchObject({
+      ok: false,
+      error: { code: "INPUT_CONFLICT" },
+    });
+    expect(await links(f)).toEqual({});
+    const items = await trackerItems(f, t);
+    expect(
+      items.filter((item) => item.title === `Field report ${fingerprint}`),
+    ).toHaveLength(1);
   });
 }, 30_000);
