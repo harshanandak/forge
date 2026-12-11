@@ -15,6 +15,7 @@ import {
   currentSharing,
   prepareReportSharing,
   SHARING_NAMESPACE,
+  sharingTimestamp,
 } from "../../../src/assembly/report-sharing.ts";
 import { reportFixture, withDeviceReportState } from "./fixtures.ts";
 
@@ -148,25 +149,37 @@ test("busy timeout changes take no write lock and restore the previous value", a
   }
 });
 
-test("opening an eighth day replaces only the oldest day at the seven-day cap", async () => {
+test("day_seven_launch_survives_capture", async () => {
   const clock = spyOn(Date, "now").mockReturnValue(start);
   try {
-    await withConsent((_state, owner) => {
+    await withConsent(async (_state, owner) => {
       for (let age = 0; age < 7; age++) file(owner, start + age * day, age);
       const first = Math.floor(start / day);
-      expect(
-        sharingSnapshot(owner, undefined, start + 7 * day).days[0]?.day,
-      ).toBe(first);
       file(owner, start + 7 * day, 7, "0");
       const full = sharingSnapshot(owner, undefined, start + 7 * day);
       expect(full.days.map((entry) => entry.day)).toEqual(
-        Array.from({ length: 7 }, (_, offset) => first + offset + 1),
+        Array.from({ length: 7 }, (_, offset) => first + offset),
       );
+      expect(full.days.some((entry) => entry.day === first + 7)).toBe(false);
+      clock.mockReturnValue(start + 7 * day);
+      const preview = (await readSharing(owner, undefined, true)) as {
+        body: string | null;
+      };
+      expect(preview.body).not.toBeNull();
+      const decoded = await decodeFieldReportBatch(
+        new TextEncoder().encode(preview.body!),
+        start + 7 * day,
+      );
+      expect(decoded.batch.day).toBe(sharingTimestamp(first).slice(0, 10));
       file(owner, start + 8 * day, 8);
       const afterExpiry = sharingSnapshot(owner, undefined, start + 8 * day);
-      expect(afterExpiry.days).toHaveLength(7);
-      expect(afterExpiry.days[0]?.day).toBe(first + 2);
-      expect(afterExpiry.days.at(-1)?.day).toBe(first + 8);
+      expect(afterExpiry.days.map((entry) => entry.day)).toEqual([
+        ...Array.from({ length: 6 }, (_, offset) => first + offset + 1),
+        first + 8,
+      ]);
+      file(owner, start + 8 * day, 8);
+      const existingToday = sharingSnapshot(owner, undefined, start + 8 * day);
+      expect(existingToday.days.at(-1)?.rows[0]?.count).toBe(2);
     });
   } finally {
     clock.mockRestore();
