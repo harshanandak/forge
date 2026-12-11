@@ -558,7 +558,7 @@ test("recoverV3 parses directory pages one at a time and caches backed snapshot 
   const snapshotGetsBeforeReads = [...accessCounts.keys()].filter((id) =>
     id.startsWith("snapshot:"),
   );
-  expect(snapshotGetsBeforeReads.length).toBeGreaterThanOrEqual(0);
+  expect(snapshotGetsBeforeReads.length).toBe(32);
   accessCounts.clear();
 
   const firstKey = keys[0]!;
@@ -733,6 +733,7 @@ test("restoreV3Page verifies a transcript exceeding VALUE_CACHE_BYTES_MAX by rel
   });
   using _targetDb = target.db;
   const targetDb = writableStore(target.storage);
+  const reloadObserver = observeV3Work(targetDb);
   let page = 0;
   let lastResult: { page: number; verified: boolean } | undefined;
   for (const member of exported.pages) {
@@ -746,10 +747,14 @@ test("restoreV3Page verifies a transcript exceeding VALUE_CACHE_BYTES_MAX by rel
     );
     page += 1;
   }
+  const reloadCounts = reloadObserver.snapshot();
   expect(lastResult).toEqual({
     page: exported.manifest.pages.length - 1,
     verified: true,
   });
+  expect(reloadCounts["reads.buffer.record"] ?? 0).toBeGreaterThanOrEqual(2);
+  expect(reloadCounts["reads.portable.buffer"] ?? 0).toBeGreaterThanOrEqual(1);
+  expect(reloadCounts["reads.archived.buffer"] ?? 0).toBeGreaterThanOrEqual(1);
   const restored = recovered(targetDb, target.seal());
   expect(readV3Value(targetDb, restored, "record", "r1")).toEqual(issue1);
   expect(readV3Value(targetDb, restored, "record", "r2")).toEqual(
@@ -914,9 +919,59 @@ test(
       ),
     ).toThrow(/could not be verified/i);
 
-    const legacySource = fixture(undefined, undefined, {
+    const legacy4Source = fixture(undefined, undefined, {
       key: sharedKey,
       id: "d".repeat(64),
+    });
+    using _legacy4SourceDb = legacy4Source.db;
+    expect((await legacy4Source.send(probe, {})).status).toBe(200);
+    writeSeedCheckpoint(
+      legacy4Source,
+      1,
+      seedBatchedRecords(spreadKeys(2, 1), 512, 2),
+    );
+    const legacy4Export = exportV3Stream(
+      writableStore(legacy4Source.storage),
+      legacy4Source.seal(),
+      "legacy-4",
+      Project.admitLeaseRequest,
+    );
+    const signed4 = signManifest(legacy4Source.seal(), {
+      head: legacy4Export.manifest.head,
+      eventWatermark: legacy4Export.manifest.eventWatermark,
+      recordFloor: legacy4Export.manifest.recordFloor,
+      publicDigest: legacy4Export.manifest.publicDigest,
+      pages: legacy4Export.manifest.pages,
+      source: legacy4Export.manifest.source,
+      format: "forge-cloud-portable/4",
+    });
+    expect(signed4.pages).toHaveLength(3);
+    const legacy4Target = fixture(undefined, undefined, {
+      key: sharedKey,
+      id: "e".repeat(64),
+    });
+    using _legacy4TargetDb = legacy4Target.db;
+    const legacy4Pin = digestBytes(canonicalJson(signed4));
+    let p4 = 0;
+    for (const member of legacy4Export.pages) {
+      restoreV3Page(
+        writableStore(legacy4Target.storage),
+        legacy4Target.seal(),
+        pagePayload(p4, member, signed4),
+        p4 === 0 ? legacy4Pin : null,
+        false,
+        Project.admitLeaseRequest,
+      );
+      p4 += 1;
+    }
+    expect(
+      readV3Root(writableStore(legacy4Target.storage), legacy4Target.seal())
+        .publicDigest,
+    ).toBe(legacy4Export.manifest.publicDigest);
+
+    const legacySource = fixture(undefined, undefined, {
+      key: sharedKey,
+      id: "f".repeat(64),
     });
     using _legacySourceDb = legacySource.db;
     expect((await legacySource.send(probe, {})).status).toBe(200);
@@ -932,36 +987,18 @@ test(
       "legacy-32",
       Project.admitLeaseRequest,
     );
-    const legacyManifest = {
-      head: legacyExport.manifest.head,
-      eventWatermark: legacyExport.manifest.eventWatermark,
-      recordFloor: legacyExport.manifest.recordFloor,
-      publicDigest: legacyExport.manifest.publicDigest,
-      pages: legacyExport.manifest.pages,
-      source: legacyExport.manifest.source,
-    };
-    const signed32 = signManifest(legacySource.seal(), {
-      ...legacyManifest,
-      format: "forge-cloud-portable/5",
-    });
-    expect(
-      bucketCountOf(
-        readV3Root(writableStore(legacySource.storage), legacySource.seal()),
-      ),
-    ).toBe(32);
     const legacyTarget = fixture(undefined, undefined, {
       key: sharedKey,
-      id: "e".repeat(64),
+      id: "0".repeat(64),
     });
     using _legacyTargetDb = legacyTarget.db;
-    const legacyPin = digestBytes(canonicalJson(signed32));
     let lPage = 0;
     for (const member of legacyExport.pages) {
       restoreV3Page(
         writableStore(legacyTarget.storage),
         legacyTarget.seal(),
-        pagePayload(lPage, member, signed32),
-        lPage === 0 ? legacyPin : null,
+        pagePayload(lPage, member, legacyExport.manifest),
+        lPage === 0 ? legacyExport.pin : null,
         false,
         Project.admitLeaseRequest,
       );
@@ -1056,66 +1093,74 @@ test(
         label: "20 MiB",
         buckets: 256,
         expectedItems: 2560,
-        buildFrames: () => seedBatchedRecords(spreadKeys(2560, 256), 8000, 12),
+        minSnapshotBytes: 20 * MiB,
+        buildFrames: () => seedBatchedRecords(spreadKeys(2560, 256), 8200, 12),
       },
       {
         label: "64 MiB",
         buckets: 512,
         expectedItems: 7680,
-        buildFrames: () => build64MiBFrames(512, 15, 7600).frames,
+        minSnapshotBytes: 64_000_000,
+        buildFrames: () => build64MiBFrames(512, 15, 7750).frames,
       },
     ] as const;
 
     for (const gate of cases) {
       const sharedKey = newKey();
-      const source = fixture(undefined, undefined, {
-        key: sharedKey,
-        id: "a".repeat(64),
-      });
       let target: Fixture | undefined;
       try {
-        expect((await source.send(probe, {})).status).toBe(200);
-        const seedInfo = writeSeedCheckpoint(
-          source,
-          gate.buckets,
-          gate.buildFrames(),
-        );
-        const sourceDb = writableStore(source.storage);
-
         const targetFixture = fixture(undefined, undefined, {
           key: sharedKey,
           id: "b".repeat(64),
         });
         target = targetFixture;
         const targetDb = writableStore(targetFixture.storage);
-
-        const exported = exportV3Stream(
-          sourceDb,
-          source.seal(),
-          `gate-${gate.label}`,
-          Project.admitLeaseRequest,
-        );
-        const finalIndex = exported.manifest.pages.length - 1;
+        let seedInfo!: ReturnType<typeof writeSeedCheckpoint>;
+        let finalIndex = 0;
         let finalPayload = "";
-        let pageIndex = 0;
-        for (const member of exported.pages) {
-          const payload = pagePayload(pageIndex, member, exported.manifest);
-          if (pageIndex === finalIndex) {
-            finalPayload = payload;
-          } else {
-            const reply = restoreV3Page(
-              targetDb,
-              targetFixture.seal(),
-              payload,
-              pageIndex === 0 ? exported.pin : null,
-              false,
-              Project.admitLeaseRequest,
-            );
-            expect(reply.verified).toBe(false);
+        const source = fixture(undefined, undefined, {
+          key: sharedKey,
+          id: "a".repeat(64),
+        });
+        try {
+          expect((await source.send(probe, {})).status).toBe(200);
+          seedInfo = writeSeedCheckpoint(
+            source,
+            gate.buckets,
+            gate.buildFrames(),
+          );
+          expect(seedInfo.snapshotBytes).toBeGreaterThanOrEqual(
+            gate.minSnapshotBytes,
+          );
+          const sourceDb = writableStore(source.storage);
+          const exported = exportV3Stream(
+            sourceDb,
+            source.seal(),
+            `gate-${gate.label}`,
+            Project.admitLeaseRequest,
+          );
+          finalIndex = exported.manifest.pages.length - 1;
+          let pageIndex = 0;
+          for (const member of exported.pages) {
+            const payload = pagePayload(pageIndex, member, exported.manifest);
+            if (pageIndex === finalIndex) {
+              finalPayload = payload;
+            } else {
+              const reply = restoreV3Page(
+                targetDb,
+                targetFixture.seal(),
+                payload,
+                pageIndex === 0 ? exported.pin : null,
+                false,
+                Project.admitLeaseRequest,
+              );
+              expect(reply.verified).toBe(false);
+            }
+            pageIndex += 1;
           }
-          pageIndex += 1;
+        } finally {
+          source.db.close();
         }
-        source.db.close();
 
         const gc = (globalThis as { Bun?: { gc?: (force?: boolean) => void } })
           .Bun?.gc;
