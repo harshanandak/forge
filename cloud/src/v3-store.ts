@@ -88,6 +88,8 @@ export const TRANSCRIPT_PAGES = 576;
 export const BUCKET_FILL_BYTES = PAGE_BYTES / 2;
 export const SNAPSHOT_BUCKETS = 512;
 export const MINIMUM_SNAPSHOT_BUCKETS = 32;
+export const MAX_CHECKPOINT_BUCKETS = 256;
+export const VALUE_CACHE_BYTES_MAX = 8 * MiB;
 export const RELEASE_BUCKET_HEADROOM = 16 * 1024;
 
 export function transcriptAdmissionBytes(
@@ -124,6 +126,32 @@ export function bucketFillBytesFrom(env: unknown): number {
         String(BUCKET_FILL_BYTES),
     );
   return bytes;
+}
+
+export function checkpointBucketsMaxFrom(env: unknown): number {
+  const value = (env ?? {}) as Record<string, unknown>;
+  const raw = value.FORGE_CLOUD_V3_CHECKPOINT_BUCKETS_MAX;
+  if (raw === undefined) return MINIMUM_SNAPSHOT_BUCKETS;
+  const buckets =
+    typeof raw === "string" && /^[0-9]+$/.test(raw)
+      ? Number(raw)
+      : typeof raw === "number"
+        ? raw
+        : NaN;
+  if (
+    !Number.isSafeInteger(buckets) ||
+    buckets < MINIMUM_SNAPSHOT_BUCKETS ||
+    buckets > MAX_CHECKPOINT_BUCKETS ||
+    (buckets & (buckets - 1)) !== 0
+  )
+    throw fail(
+      "UNAVAILABLE",
+      "FORGE_CLOUD_V3_CHECKPOINT_BUCKETS_MAX must be a power of two between " +
+        String(MINIMUM_SNAPSHOT_BUCKETS) +
+        " and " +
+        String(MAX_CHECKPOINT_BUCKETS),
+    );
+  return buckets;
 }
 
 export function transcriptPagesFrom(env: unknown): number {
@@ -421,7 +449,7 @@ interface Pointer {
 type Slot = (
   { readonly value: unknown } | Pointer | { readonly deleted: true }
 ) & { readonly revision?: number; readonly updatedAt?: string };
-type Usage = { transcript: number; snapshot: number; directory: number };
+export type Usage = { transcript: number; snapshot: number; directory: number };
 type BucketUsage = { snapshot: number; directory: number };
 type Measure = Usage & { rows: number; raw: number; leases: number };
 type LeaseBudget = { lease: LeaseRecord; cost: Measure };
@@ -468,6 +496,8 @@ export interface V3Image {
   };
   readonly entries: Readonly<Record<Collection, Map<string, Slot>>>;
   readonly values: Map<string, { slot: Slot; value: unknown }>;
+  valueCacheBytes?: number;
+  valueCacheMaxBytes?: number;
   aliases?: Map<string, number>;
   aliasByKey?: Map<string, string>;
   touched?: Map<string, Touch>;
@@ -670,6 +700,9 @@ export function readSealedRoot(
   )
     throw unavailable();
   const manifest = { ...root, counts, bytes, pages: listed };
+  const directoryCount = listed.filter(
+    ({ kind }) => kind === "directory",
+  ).length;
   if (
     Object.keys(ordinary).length !== Object.keys(base).length ||
     !Object.keys(base).every((key) => Object.hasOwn(ordinary, key)) ||
@@ -677,13 +710,10 @@ export function readSealedRoot(
     (generation === 0 && row.body !== storedCanonical(base)) ||
     (generation > 0 && !sealedFields(root)) ||
     coveredHead !== (counts.transcript ?? 0) ||
-    listed.filter(({ kind }) => kind === "directory").length >
-      DIRECTORY_PAGES ||
-    (bytes.directory ?? 0) > DIRECTORY_BYTES ||
+    directoryCount > DIRECTORY_PAGES ||
+    (bytes.directory ?? 0) > directoryAdmissionBytes(directoryCount) ||
     (() => {
-      const directories = listed.filter(
-        ({ kind }) => kind === "directory",
-      ).length;
+      const directories = directoryCount;
       const snapshots = listed.filter(({ kind }) => kind === "snapshot").length;
       return (
         directories === 0 ||
@@ -866,6 +896,7 @@ function recoveryImage(
       witness: new Map(),
     },
     values: new Map(),
+    valueCacheBytes: 0,
     usage: {
       transcript: root.bytes.transcript ?? emptyBytes,
       snapshot: 0,
@@ -1892,7 +1923,23 @@ export function readV3Value<C extends Collection>(
     (collection !== "record" && !sealedAuthorityValid(collection, key, value))
   )
     throw unavailable();
-  image.values.set(cacheKey, { slot, value });
+  const size = slot.length;
+  const cap = image.valueCacheMaxBytes ?? VALUE_CACHE_BYTES_MAX;
+  if (size <= cap) {
+    let bytes = image.valueCacheBytes ?? 0;
+    const prior = image.values.get(cacheKey);
+    if (prior !== undefined) {
+      bytes -= "length" in prior.slot ? prior.slot.length : 0;
+      image.values.delete(cacheKey);
+    }
+    for (const [key, entry] of image.values) {
+      if (bytes + size <= cap) break;
+      bytes -= "length" in entry.slot ? entry.slot.length : 0;
+      image.values.delete(key);
+    }
+    image.values.set(cacheKey, { slot, value });
+    image.valueCacheBytes = bytes + size;
+  }
   return value as Values[C];
 }
 
@@ -2324,24 +2371,49 @@ function reserveOf(
   return reserve;
 }
 
-function admitBuckets(
+export function admissionReserve(
+  db: SqlDatabase,
+  image: V3Image,
+  time: number,
+  buckets: number,
+): Usage {
+  const budgets: LeaseBudget[] = [];
+  withLeaseReadPhase(image, "admission", () => {
+    for (const subject of image.entries.lease.keys()) {
+      countWork(image, "leases.admission");
+      const lease = readV3Value(db, image, "lease", subject);
+      if (lease && lease.releasedAt === undefined)
+        budgets.push(leaseBudget(lease, buckets));
+    }
+  });
+  const reserve = reserveOf(budgets, time);
+  return {
+    transcript: reserve.transcript,
+    snapshot: reserve.snapshot,
+    directory: reserve.directory,
+  };
+}
+
+function failingBucket(
   before: readonly BucketUsage[],
   after: readonly BucketUsage[],
   writes: readonly SlotWrite[],
   releasable: boolean,
-): boolean {
+): { usedBytes: number; limitBytes: number } | undefined {
   const ordinary = PAGE_BYTES - RELEASE_BUCKET_HEADROOM;
   const touched = new Set(
     writes.map(([collection, key]) => bucketOf(collection, key, after.length)),
   );
-  return after.every((bucket, ordinal) =>
-    (["snapshot", "directory"] as const).every((key) => {
-      if (bucket[key] > PAGE_BYTES) return false;
-      if (releasable || bucket[key] <= ordinary || !touched.has(ordinal))
-        return true;
-      return bucket[key] <= before[ordinal]![key];
-    }),
-  );
+  for (const [ordinal, bucket] of after.entries()) {
+    for (const key of ["snapshot", "directory"] as const) {
+      const used = bucket[key];
+      if (used > PAGE_BYTES) return { usedBytes: used, limitBytes: PAGE_BYTES };
+      if (releasable || used <= ordinary || !touched.has(ordinal)) continue;
+      if (used > before[ordinal]![key])
+        return { usedBytes: used, limitBytes: ordinary };
+    }
+  }
+  return undefined;
 }
 
 function failingDimension(
@@ -2533,17 +2605,22 @@ function admitFrames(
     );
     if (refusal !== undefined)
       throw failStorage(refusal.message, refusal.observed);
-    if (
-      !admitBuckets(
-        beforeBuckets,
-        afterBuckets,
-        writes,
-        frame.lease?.releasedAt !== undefined,
-      )
-    )
-      throw fail(
-        "STORAGE_LIMIT_EXCEEDED",
-        `This project's history is full: a single bucket reached its page limit of ${groupedBytes(PAGE_BYTES - RELEASE_BUCKET_HEADROOM)} bytes. Export and archive closed work.`,
+    const bucket = failingBucket(
+      beforeBuckets,
+      afterBuckets,
+      writes,
+      frame.lease?.releasedAt !== undefined,
+    );
+    if (bucket !== undefined)
+      throw failStorage(
+        `This project's history is full: a single bucket reached its page limit of ${groupedBytes(bucket.limitBytes)} bytes at ${groupedBytes(bucket.usedBytes)} bytes. Export and archive closed work.`,
+        {
+          dimension: "bucket",
+          usedBytes: bucket.usedBytes,
+          limitBytes: bucket.limitBytes,
+          buckets: afterBuckets.length,
+          fillBytes: image.bucketFillBytes,
+        },
       );
   }
 }
@@ -2555,7 +2632,16 @@ function apply(
   writes: readonly SlotWrite[],
 ) {
   for (const [collection, key, slot] of writes) {
-    image.values.delete(`${collection}:${key}`);
+    const cacheKey = `${collection}:${key}`;
+    const cached = image.values.get(cacheKey);
+    if (cached !== undefined) {
+      image.values.delete(cacheKey);
+      image.valueCacheBytes = Math.max(
+        0,
+        (image.valueCacheBytes ?? 0) -
+          ("length" in cached.slot ? cached.slot.length : 0),
+      );
+    }
     image.touchedBuckets.add(
       bucketOf(collection, key, image.bucketUsage.length),
     );

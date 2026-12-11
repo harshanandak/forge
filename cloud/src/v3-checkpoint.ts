@@ -16,6 +16,7 @@ import {
   COLLECTIONS,
   COMMITS,
   DIRECTORY_PAGES,
+  directoryAdmissionBytes,
   countWork,
   entryDigest,
   foldTranscriptPages,
@@ -33,8 +34,10 @@ import {
   ROOT,
   TAIL_ROWS,
   advancePortableBacking,
+  admissionReserve,
   type Discovery,
   type PortableBackingPages,
+  type Usage,
   type V3Image,
 } from "./v3-store.ts";
 import { BOUNDED_MAC, type Seal, signRoot, verifyRow } from "./v3-seal.ts";
@@ -43,7 +46,6 @@ const STAGE = "cloud_v3_checkpoint";
 const STAGED = "cloud_v3_checkpoint_pages";
 const RETIRED = "cloud_v3_retired_pages";
 export { PAGE_BYTES };
-const CHECKPOINT_BUCKETS_MAX = MINIMUM_SNAPSHOT_BUCKETS;
 const TURN_ROWS = 64;
 const TURN_MAX_NON_TAIL_ROWS = 39;
 const TURN_TAIL_ROWS = Math.floor((TURN_ROWS - TURN_MAX_NON_TAIL_ROWS) / 2);
@@ -135,6 +137,43 @@ function grouped(items: readonly Item[], buckets: number) {
     groups[ordinal]!.push(item);
   }
   return groups;
+}
+
+function sufficientBuckets(
+  items: readonly Item[],
+  pages: ReadonlyMap<string, string>,
+  buckets: number,
+  bucketFillBytes: number,
+  usage: Usage,
+  reserve: Usage,
+): boolean {
+  const groups = grouped(items, buckets);
+  for (const [id, body] of pages) {
+    const bytes = Buffer.byteLength(body);
+    if (bytes > PAGE_BYTES) return false;
+    if (bytes <= bucketFillBytes) continue;
+    const snapshotOrdinal = ordinalOf(id, "snapshot");
+    if (snapshotOrdinal !== undefined) {
+      const group = groups[snapshotOrdinal];
+      if (
+        group === undefined ||
+        group.filter((item) => item[2] !== null).length > 1
+      )
+        return false;
+      continue;
+    }
+    const directoryOrdinal = ordinalOf(id, "directory");
+    if (directoryOrdinal === undefined) return false;
+    const directoryGroup = groups[directoryOrdinal];
+    if (directoryGroup === undefined || directoryGroup.length > 1) return false;
+  }
+  if (usage.snapshot > buckets * bucketFillBytes) return false;
+  const admissionBuckets = Math.max(MINIMUM_SNAPSHOT_BUCKETS, buckets);
+  if (usage.snapshot + reserve.snapshot > admissionBuckets * bucketFillBytes)
+    return false;
+  if (usage.directory + reserve.directory > directoryAdmissionBytes(buckets))
+    return false;
+  return true;
 }
 
 function ordinalOf(id: string, kind: string) {
@@ -531,6 +570,7 @@ export async function checkpointV3(
   transcriptPages = warm?.transcriptPages ?? TRANSCRIPT_PAGES,
   bucketFillBytes = warm?.bucketFillBytes ?? BUCKET_FILL_BYTES,
   backing?: PortableBackingPages,
+  checkpointBucketsMax = MINIMUM_SNAPSHOT_BUCKETS,
 ) {
   requireCheckpoint(!activeStages.has(storage));
   activeStages.add(storage);
@@ -545,6 +585,7 @@ export async function checkpointV3(
       transcriptPages,
       bucketFillBytes,
       backing,
+      checkpointBucketsMax,
     );
   } finally {
     activeStages.delete(storage);
@@ -561,6 +602,7 @@ async function checkpoint(
   transcriptPages: number,
   bucketFillBytes: number,
   backing: PortableBackingPages | undefined,
+  checkpointBucketsMax: number,
 ) {
   const { root, envelope } = readSealedRoot(db, commitSeal);
   requireCheckpoint(root.activationDigest === undefined);
@@ -641,14 +683,24 @@ async function checkpoint(
       : expected;
   const cutoff = Math.max(Number(image.root.receiptCutoff), Date.now());
   const currentBuckets = bucketCountOf(root);
+  const growthCap = Math.max(MINIMUM_SNAPSHOT_BUCKETS, checkpointBucketsMax);
   let buckets = currentBuckets;
   let projectionPages = pack(current, buckets);
-  const filled = [...projectionPages.values()].some(
-    (body) => Buffer.byteLength(body) > bucketFillBytes,
-  );
-  if (filled && buckets < CHECKPOINT_BUCKETS_MAX) {
-    buckets *= 2;
-    projectionPages = pack(current, buckets);
+  if (buckets < growthCap) {
+    const reserve = admissionReserve(db, image, cutoff, buckets);
+    if (
+      !sufficientBuckets(
+        current,
+        projectionPages,
+        buckets,
+        bucketFillBytes,
+        image.usage,
+        reserve,
+      )
+    ) {
+      buckets *= 2;
+      projectionPages = pack(current, buckets);
+    }
   }
   const rewrite = root.generation === 0 || buckets !== currentBuckets;
   const ordinalsToWrite = rewrite

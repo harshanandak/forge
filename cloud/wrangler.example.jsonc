@@ -31,6 +31,8 @@
     // Issue reads (command issue.show) need FORGE_CLOUD_ID_PREFIX, the issue id prefix as in <prefix>-<n>:
     // lowercase letters, digits and hyphens, at most 32 characters. Without it issue.show answers 503.
     "FORGE_CLOUD_ID_PREFIX": "<id-prefix>",
+    // Optional v3 checkpoint growth past 32 buckets (one-way: export a backup pin first; older code cannot read a grown image):
+    // "FORGE_CLOUD_V3_CHECKPOINT_BUCKETS_MAX": "256",
     // Server-owned GitHub scope for the one admitted project. Never omit repository_ids when minting.
     "GITHUB_APP_ID": "<github-app-id>",
     "GITHUB_APP_INSTALLATION_ID": "<github-installation-id>",
