@@ -466,8 +466,15 @@ export async function loadProjection(options: {
     source.exec("BEGIN");
     new StateOwner(scratch, clock).initialize();
     const projected = currentState(source, scratch, manifest, limits);
-    if ((projected.leftBehind.report as { liveLeases: number }).liveLeases > 0)
-      invalid("live leases cannot be imported");
+    const liveLeases = (projected.leftBehind.report as { liveLeases: number })
+      .liveLeases;
+    if (liveLeases > 0) invalid("live leases cannot be imported");
+    const eventRows = Number(
+      source.get("SELECT COUNT(*) AS n FROM state_events")!.n,
+    );
+    const leaseRows = Number(
+      source.get("SELECT COUNT(*) AS n FROM state_leases")!.n,
+    );
     const issues: V3LocalIssue[] = [];
     const comments: V3LocalComment[] = [];
     const links: V3LocalLink[] = [];
@@ -619,6 +626,39 @@ export async function loadProjection(options: {
             },
           ]
         : []),
+      ...(issues.length > 0
+        ? [
+            {
+              namespace: "forge/work",
+              shape: "issue-updated-metadata:*",
+              count: issues.length,
+              reason:
+                "issue revision updatedAt and updatedBy are renumbered on replay; retained in the pre-cutover snapshot",
+            },
+          ]
+        : []),
+      ...(eventRows > 0
+        ? [
+            {
+              namespace: "forge/work",
+              shape: "state-events:*",
+              count: eventRows,
+              reason:
+                "local event history is verified then discarded; the v3 head is the replayed frames",
+            },
+          ]
+        : []),
+      ...(leaseRows - liveLeases > 0
+        ? [
+            {
+              namespace: "forge/work",
+              shape: "expired-leases:*",
+              count: leaseRows - liveLeases,
+              reason:
+                "expired or released leases are dropped; no lease frames are imported",
+            },
+          ]
+        : []),
     ];
     const base = projected.leftBehind
       .report as V3LocalProjection["leftBehind"]["report"];
@@ -644,11 +684,16 @@ export async function loadProjection(options: {
     };
   } finally {
     await Promise.all(handles.reverse().map(async (handle) => handle.close()));
-    if (sourceDirectory) fs.rmSync(sourceDirectory, { recursive: true });
+    if (sourceDirectory)
+      fs.rmSync(sourceDirectory, {
+        recursive: true,
+        maxRetries: 10,
+        retryDelay: 100,
+      });
   }
 }
 
-export async function convertV3(options: V3LocalOptions) {
+async function convertV3Inner(options: V3LocalOptions) {
   const projection = await loadProjection(options);
   const { leftBehind } = projection;
   const { frames, closes } = buildFrames(projection);
@@ -720,7 +765,7 @@ export async function convertV3(options: V3LocalOptions) {
         if (JSON.stringify(JSON.parse(fs.readFileSync(file, "utf8"))) !== bytes)
           invalid();
       } catch (error) {
-        fs.rmSync(file, { force: true });
+        fs.rmSync(file, { force: true, maxRetries: 10, retryDelay: 100 });
         throw error;
       }
     }
@@ -745,6 +790,20 @@ export async function convertV3(options: V3LocalOptions) {
       ),
     },
   };
+}
+
+export async function convertV3(options: V3LocalOptions) {
+  try {
+    return await convertV3Inner(options);
+  } catch (error) {
+    if (options.out !== undefined)
+      fs.rmSync(join(options.out, "bundle.json"), {
+        force: true,
+        maxRetries: 10,
+        retryDelay: 100,
+      });
+    throw error;
+  }
 }
 
 export async function run(options: V3LocalOptions) {

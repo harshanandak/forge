@@ -9,12 +9,7 @@ import { archivedCheck } from "../cloud/src/v3-checkpoint.ts";
 import { sealOf } from "../cloud/src/v3-seal.ts";
 import { readV3Value, recoverV3, unavailable } from "../cloud/src/v3-store.ts";
 import { opened } from "./import-current.ts";
-import {
-  closedWithoutReceipt,
-  createdValue,
-  loadProjection,
-  type V3LocalProjection,
-} from "./import-v3.ts";
+import { loadProjection, type V3LocalProjection } from "./import-v3.ts";
 
 type Compared = "record" | "comment" | "link";
 
@@ -43,22 +38,40 @@ const invalid = (): never => {
   });
 };
 
+const EXCLUDED_FROM_EXPECTED_RECORD = new Set([
+  "receipt",
+  "withoutReceipt",
+  "closeReason",
+  "prefix",
+]);
+
+const expectedWithoutReceipt = (value: Record<string, unknown>): string =>
+  typeof value.withoutReceipt === "string" && value.withoutReceipt !== ""
+    ? value.withoutReceipt
+    : typeof value.receipt === "string" && value.receipt !== ""
+      ? `Imported: closed with receipt ${String(value.receipt)}`
+      : "Imported: closed before Forge required close evidence";
+
 export function expectedValues(projection: V3LocalProjection) {
   const records = new Map<string, unknown>();
   for (const issue of projection.issues) {
-    const base = createdValue(issue.value, projection.prefix);
-    const value =
-      issue.value.status === "closed"
+    const rest: Record<string, unknown> = {};
+    for (const [key, entry] of Object.entries(issue.value))
+      if (!EXCLUDED_FROM_EXPECTED_RECORD.has(key)) rest[key] = entry;
+    const closed = issue.value.status === "closed";
+    const value = {
+      ...rest,
+      prefix: projection.prefix,
+      ...(closed
         ? {
-            ...base,
-            status: "closed",
-            withoutReceipt: closedWithoutReceipt(issue.value),
+            withoutReceipt: expectedWithoutReceipt(issue.value),
             ...(typeof issue.value.closeReason === "string" &&
             issue.value.closeReason !== ""
               ? { closeReason: issue.value.closeReason }
               : {}),
           }
-        : base;
+        : {}),
+    };
     records.set(`r${issue.number}`, value);
   }
   const comments = new Map<string, unknown>();

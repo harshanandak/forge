@@ -160,8 +160,21 @@ function checkBundle(bundle: V3ImportBundle): void {
   if (bundle.counts.frames !== frames) invalid();
 }
 
-export function importV3(db: SqlDatabase, seal: Seal, bundle: V3ImportBundle) {
+export function importV3(
+  db: SqlDatabase,
+  seal: Seal,
+  bundle: V3ImportBundle,
+  acknowledgeLeftBehind?: string,
+) {
   checkBundle(bundle);
+  if (
+    (bundle.leftBehind.report.records.length > 0 &&
+      acknowledgeLeftBehind !== bundle.leftBehind.sha256) ||
+    (bundle.leftBehind.report.records.length === 0 &&
+      acknowledgeLeftBehind !== undefined &&
+      acknowledgeLeftBehind !== bundle.leftBehind.sha256)
+  )
+    invalid();
   const image = recoverPortableTranscript(db, bundle.pages, refuseAdmit);
   if (image.entries.lease.size > 0 || image.entries.witness.size > 0) invalid();
   const items = inventory(image, new Map());
