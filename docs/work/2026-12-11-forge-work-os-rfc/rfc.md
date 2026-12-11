@@ -146,7 +146,7 @@ Two unsigned receipts. The local `CheckReceipt` (`src/blocks/check/types.ts:142-
 - **MCP auth.** Finish `cloud/src/clerk-mcp.ts` (a verified token still returns 501, `:135-136`) to the MCP 2025-11-25 authorization spec, accepting CIMD client ids. This also relieves the per-IP client registration limit (`forge-1140`).
 - **`/v1` and `@forge/sdk`.** Every Forge operation already has a JSON Schema contract (`forge <noun> <verb> --help --json`). `/v1/<noun>/<verb>` is a generated HTTP projection of the same contracts, same envelope, same refusals; `@forge/sdk` is generated from the same schemas. The Board-compatible layer (`forge-2031`) stays a separate compatibility surface on top.
 - **Thin UIs.** Vercel Board clients via `forge board serve` (upgrade the 0.64.0 pin to 0.75.x deliberately). Hark/sidetone for owner approvals on the phone (`forge-1662`). Vercel Chat SDK for Slack, Teams, Discord, Telegram approval cards. Local-first UI caches (Zero, LiveStore) only later and only as read caches.
-- **"Linear primitives".** Read as Linear-grade fields on Work Item. Proposed minimum: `priority` (0-4), `cycle` (time box), `project` (grouping), `triage` state, saved views as stored filters. Estimates and roadmaps stay out until asked for.
+- **"Linear primitives".** Superseded by [pruning-audit.md](pruning-audit.md) §3: Forge already expresses priority (p0-p4 labels plus `labelOrder`), project (the Forge project and parent epics), triage (labels plus `ready`/`blocked`/`stale` views) and roadmaps (`issue.tree`). Proposal: add zero Work Item fields; saved views become a Context Doc of filters; cycle and estimates are skipped. B5 shrinks to the deletions the audit ranks, pending owner review.
 
 ## 9. Roadmap
 
@@ -162,7 +162,7 @@ Cloud v3 canary (`forge-2702` 4 MiB state cap, `forge-2703` request cost, `forge
 B0 ontology + label schema ──┬──▶ B1 classify engine ──┬──▶ B2 Cloud Artifacts ──┐
                              │                         └──▶ B3 Context Docs + orient
                              └──▶ B4 Actors/Orgs/MCP auth ───────────────┐
-                                  B5 Linear-grade Work Item fields        │
+                                  B5 pruning + saved-view docs            │
                                                                           ▼
 C1 receipt envelope (in-toto) ──▶ C2 risk tiers + direct mode ──▶ C3 revert + 0-token triage
 B4 ──▶ C4 /v1 + @forge/sdk ──▶ C5 thin UIs (Board 0.75, Hark, Chat SDK)
