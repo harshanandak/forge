@@ -103,11 +103,17 @@ function historyFullOf(
     observed: { dimension, usedBytes, limitBytes, buckets, fillBytes },
   };
 }
-const bucketFull: ForgeError = {
+const bucketFullOf = (
+  usedBytes: number,
+  limitBytes: number,
+  buckets: number,
+  fillBytes: number,
+): ForgeError => ({
   code: "STORAGE_LIMIT_EXCEEDED",
-  message: `This project's history is full: a single bucket reached its page limit of ${groupedBytes(store.PAGE_BYTES - store.RELEASE_BUCKET_HEADROOM)} bytes. Export and archive closed work.`,
+  message: `This project's history is full: a single bucket reached its page limit of ${groupedBytes(limitBytes)} bytes at ${groupedBytes(usedBytes)} bytes. Export and archive closed work.`,
   retry: "never",
-};
+  observed: { dimension: "bucket", usedBytes, limitBytes, buckets, fillBytes },
+});
 const TEST_TRANSCRIPT_PAGES = 3;
 const TEST_BUCKET_FILL_BYTES = 8192;
 const capacityEnv = {
@@ -768,15 +774,27 @@ function refusalOf(
     );
     const ordinaryLimit = store.PAGE_BYTES - store.RELEASE_BUCKET_HEADROOM;
     const releasable = frame.lease?.releasedAt !== undefined;
-    const bucketFails = afterBuckets.some((bucket, ordinal) =>
-      (["snapshot", "directory"] as const).some((key) => {
-        if (bucket[key] > store.PAGE_BYTES) return true;
-        if (releasable || bucket[key] <= ordinaryLimit || !touched.has(ordinal))
-          return false;
-        return bucket[key] > beforeBuckets[ordinal]![key];
-      }),
-    );
-    if (bucketFails) return bucketFull;
+    for (const [ordinal, bucket] of afterBuckets.entries()) {
+      for (const key of ["snapshot", "directory"] as const) {
+        const used = bucket[key];
+        if (used > store.PAGE_BYTES)
+          return bucketFullOf(
+            used,
+            store.PAGE_BYTES,
+            afterBuckets.length,
+            image.bucketFillBytes,
+          );
+        if (releasable || used <= ordinaryLimit || !touched.has(ordinal))
+          continue;
+        if (used > beforeBuckets[ordinal]![key])
+          return bucketFullOf(
+            used,
+            ordinaryLimit,
+            afterBuckets.length,
+            image.bucketFillBytes,
+          );
+      }
+    }
     state = after;
   }
   throw new Error("expected a capacity refusal");

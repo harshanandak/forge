@@ -16,6 +16,7 @@ import {
   COLLECTIONS,
   COMMITS,
   DIRECTORY_PAGES,
+  directoryAdmissionBytes,
   countWork,
   entryDigest,
   foldTranscriptPages,
@@ -43,7 +44,6 @@ const STAGE = "cloud_v3_checkpoint";
 const STAGED = "cloud_v3_checkpoint_pages";
 const RETIRED = "cloud_v3_retired_pages";
 export { PAGE_BYTES };
-const CHECKPOINT_BUCKETS_MAX = MINIMUM_SNAPSHOT_BUCKETS;
 const TURN_ROWS = 64;
 const TURN_MAX_NON_TAIL_ROWS = 39;
 const TURN_TAIL_ROWS = Math.floor((TURN_ROWS - TURN_MAX_NON_TAIL_ROWS) / 2);
@@ -135,6 +135,24 @@ function grouped(items: readonly Item[], buckets: number) {
     groups[ordinal]!.push(item);
   }
   return groups;
+}
+
+function sufficientBuckets(
+  pages: ReadonlyMap<string, string>,
+  buckets: number,
+  bucketFillBytes: number,
+): boolean {
+  let snapshotTotal = 0;
+  let directoryTotal = 0;
+  for (const [id, body] of pages) {
+    const bytes = Buffer.byteLength(body);
+    if (bytes > PAGE_BYTES || bytes > bucketFillBytes) return false;
+    if (id.startsWith("snapshot:")) snapshotTotal += bytes;
+    else if (id.startsWith("directory:")) directoryTotal += bytes;
+  }
+  if (snapshotTotal > buckets * bucketFillBytes) return false;
+  if (directoryTotal > directoryAdmissionBytes(buckets)) return false;
+  return true;
 }
 
 function ordinalOf(id: string, kind: string) {
@@ -531,6 +549,7 @@ export async function checkpointV3(
   transcriptPages = warm?.transcriptPages ?? TRANSCRIPT_PAGES,
   bucketFillBytes = warm?.bucketFillBytes ?? BUCKET_FILL_BYTES,
   backing?: PortableBackingPages,
+  checkpointBucketsMax = MINIMUM_SNAPSHOT_BUCKETS,
 ) {
   requireCheckpoint(!activeStages.has(storage));
   activeStages.add(storage);
@@ -545,6 +564,7 @@ export async function checkpointV3(
       transcriptPages,
       bucketFillBytes,
       backing,
+      checkpointBucketsMax,
     );
   } finally {
     activeStages.delete(storage);
@@ -561,6 +581,7 @@ async function checkpoint(
   transcriptPages: number,
   bucketFillBytes: number,
   backing: PortableBackingPages | undefined,
+  checkpointBucketsMax: number,
 ) {
   const { root, envelope } = readSealedRoot(db, commitSeal);
   requireCheckpoint(root.activationDigest === undefined);
@@ -641,12 +662,13 @@ async function checkpoint(
       : expected;
   const cutoff = Math.max(Number(image.root.receiptCutoff), Date.now());
   const currentBuckets = bucketCountOf(root);
+  const growthCap = Math.max(MINIMUM_SNAPSHOT_BUCKETS, checkpointBucketsMax);
   let buckets = currentBuckets;
   let projectionPages = pack(current, buckets);
-  const filled = [...projectionPages.values()].some(
-    (body) => Buffer.byteLength(body) > bucketFillBytes,
-  );
-  if (filled && buckets < CHECKPOINT_BUCKETS_MAX) {
+  if (
+    buckets < growthCap &&
+    !sufficientBuckets(projectionPages, buckets, bucketFillBytes)
+  ) {
     buckets *= 2;
     projectionPages = pack(current, buckets);
   }

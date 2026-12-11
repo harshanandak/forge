@@ -13,8 +13,8 @@ import {
   BUCKET_FILL_BYTES,
   bucketCountOf,
   COMMITS,
-  DIRECTORY_BYTES,
   MINIMUM_SNAPSHOT_BUCKETS,
+  directoryAdmissionBytes,
   PAGE_BYTES,
   TAIL_ROWS,
   TRANSCRIPT_PAGES,
@@ -208,7 +208,7 @@ const snapshotOf = (
         ],
         directory: [
           Math.ceil((root.bytes.directory ?? 0) / PAGE_BYTES),
-          DIRECTORY_BYTES / PAGE_BYTES,
+          directoryAdmissionBytes(bucketCountOf(root)) / PAGE_BYTES,
         ],
         rows: [tailRows, TAIL_ROWS],
         raw: [tailBytes, RAW_TAIL_LIMIT],

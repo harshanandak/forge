@@ -12,6 +12,7 @@ const DIMENSIONS = [
   "transcript",
   "snapshot",
   "directory",
+  "bucket",
   "rows",
   "raw",
   "leases",

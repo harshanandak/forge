@@ -236,6 +236,7 @@ import {
   ROSTER_PAGES,
   STAGED,
   bucketFillBytesFrom,
+  checkpointBucketsMaxFrom,
   transcriptPagesFrom,
   readPortableBacking,
   BACKING,
@@ -759,6 +760,7 @@ export class Project {
   readonly #limits: Limits;
   readonly #transcriptPages: number;
   readonly #bucketFillBytes: number;
+  readonly #checkpointBucketsMax: number;
   readonly #env: LoginEnv;
   readonly #browser: DeviceBrowserOptions;
   readonly #testV3: boolean;
@@ -789,6 +791,7 @@ export class Project {
     this.#limits = limitsFrom(env);
     this.#transcriptPages = transcriptPagesFrom(env);
     this.#bucketFillBytes = bucketFillBytesFrom(env);
+    this.#checkpointBucketsMax = checkpointBucketsMaxFrom(env);
     this.#env = (env ?? {}) as LoginEnv;
     this.#objects = portableObjectStore(env);
     this.#browser = browser;
@@ -933,6 +936,7 @@ export class Project {
         this.#transcriptPages,
         this.#bucketFillBytes,
         portableContext.getStore(),
+        this.#checkpointBucketsMax,
       ),
     );
   }
