@@ -1,6 +1,7 @@
 import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { directApproval } from "../../../src/assembly/approval.ts";
 import { LocalState } from "../../../src/assembly/state.ts";
 import {
@@ -362,4 +363,16 @@ test("migration_contention_adds_no_busy_wait", async () => {
   expect(migrated.retireAttempts).toBe(1);
   expect(migrated.unrelated).toMatchObject({ exit: 0, ok: true, error: null });
   expect(migrated.unrelated).toEqual(control.unrelated);
+});
+
+test("lock_holder_exiting_before_ready_rejects", async () => {
+  using f = reportFixture();
+  const path = join(f.root, "held.sqlite");
+  const holder = new DatabaseSync(path);
+  holder.exec("BEGIN IMMEDIATE");
+  try {
+    await expect(holdLock(path)).rejects.toThrow("exited before ready");
+  } finally {
+    holder.close();
+  }
 });
