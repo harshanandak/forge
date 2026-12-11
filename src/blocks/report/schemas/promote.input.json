@@ -2,10 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
   "properties": {
-    "fingerprint": {
-      "type": "string",
-      "pattern": "^fp1:[a-f0-9]{64}(?![\\s\\S])"
-    }
+    "fingerprint": { "type": "string", "pattern": "^fp1:[a-f0-9]{64}$" }
   },
   "required": ["fingerprint"],
   "additionalProperties": false

@@ -31,9 +31,8 @@ export async function promoteReport(
     refuse("INPUT_INVALID", "Promote requires a device report fingerprint.");
   if (!host.owner) refuse("UNAVAILABLE", "Device report store is unavailable.");
   const owner = host.owner;
-  const row = reportSettingsRecord(owner);
-  const revision = row?.revision ?? 0;
-  const settings = readReportSettings(row?.value);
+  const revision = reportSettingsRecord(owner)?.revision ?? 0;
+  const settings = readReportSettings(reportSettingsRecord(owner)?.value);
   const pin = settings.tracker;
   if (settings.level !== "debug" || !pin)
     refuse("INPUT_INVALID", "Promote requires a configured debug tracker.");
@@ -41,15 +40,13 @@ export async function promoteReport(
   if (!saved) refuse("NOT_FOUND", "Device report was not found.");
   const report = reportFields(saved.value, fingerprint);
   if (!report) refuse("UNAVAILABLE", "Stored report is invalid.");
-  const linked = settings.links[fingerprint];
+  const linked: string | undefined = settings.links[fingerprint];
   const verify = () => {
     if (reportSettingsRecord(owner)?.revision !== revision)
       refuse("INPUT_CONFLICT", "Report settings changed during promote.");
     refuseUnsupportedProjectWrite(pin.root, host.home, pin.root);
   };
   const journal = openReportJournal(owner, `promote/${fingerprint}`);
-  if (journal.active)
-    refuse("REVISION_CONFLICT", "Report promote claim is active.");
   const body = `${fingerprint}\ncount: ${report.count}\n${report.summary}`;
   const claim = {
     revision: Number(journal.previous?.revision ?? 0) + 1,
@@ -68,7 +65,6 @@ export async function promoteReport(
     },
   });
   try {
-    let live = false;
     try {
       requireSamePin(
         await resolveTracker(
@@ -80,7 +76,7 @@ export async function promoteReport(
         ),
         pin,
       );
-      live = linked !== undefined;
+      if (linked) return { issue: linked, created: false, count: report.count };
     } catch (error) {
       if (!(error instanceof ForgeFailure) || error.error.code !== "NOT_FOUND")
         throw error;
@@ -95,7 +91,6 @@ export async function promoteReport(
         pin,
       );
     }
-    if (live) return { issue: linked!, created: false, count: report.count };
     pinned = await host.open(pin.root, check);
     const ops = pinned.catalog.list();
     const find = (name: string) =>

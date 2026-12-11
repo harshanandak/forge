@@ -2821,8 +2821,11 @@ async function assemble(
           target?.blockId === "forge/work"
             ? cloudRoute(target.blockId, target.declaredOp ?? "")
             : "local";
-        if (tracker && workOperation !== "issue.comment")
-          refuse("UNKNOWN_COMMAND", "Built-in issue.comment is unavailable");
+        if (
+          tracker &&
+          !/^issue\.(comment|create|list)$/u.test(workOperation ?? "")
+        )
+          refuse("UNKNOWN_COMMAND", "Pinned tracker operation is unavailable");
         const routed = route === "cloud" || route === "coordinator";
         const validationTarget = current.candidates.find(
           ({ op }) => op === request.op,
