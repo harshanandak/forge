@@ -6,6 +6,7 @@ import {
   realpathSync,
   renameSync,
   statSync,
+  symlinkSync,
   writeFileSync,
   rmSync,
 } from "node:fs";
@@ -13,7 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createNodeFileCapture } from "../../../src/adapters/node-runtime/capture.ts";
 
-test("capture stats each block file once per read", () => {
+test("capture stats each block file once before and once after open", () => {
   const root = mkdtempSync(join(tmpdir(), "capture-stat-once-"));
   try {
     mkdirSync(join(root, "block", "nested"), { recursive: true });
@@ -37,7 +38,7 @@ test("capture stats each block file once per read", () => {
     const perFile = [...counts]
       .filter(([path]) => path !== block)
       .map(([, count]) => count);
-    assert.deepEqual(perFile.sort(), [1, 1]);
+    assert.deepEqual(perFile.sort(), [2, 2]);
     assert.equal(counts.get(block), 3);
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -57,5 +58,55 @@ test("capture refuses a root replaced after open even when the opened path still
     assert.throws(() => opened.read("one", 100), /INPUT_CONFLICT/);
   } finally {
     rmSync(parent, { recursive: true, force: true });
+  }
+}, 5000);
+
+test("capture refuses an intermediate swap restored before validation", () => {
+  const parent = mkdtempSync(join(tmpdir(), "capture-swap-restored-"));
+  try {
+    const block = join(parent, "block");
+    mkdirSync(join(block, "nested"), { recursive: true });
+    mkdirSync(join(parent, "outside"));
+    writeFileSync(join(block, "nested", "entry"), "inside");
+    writeFileSync(join(parent, "outside", "entry"), "outside");
+    let resolutions = 0;
+    const capture = createNodeFileCapture(undefined, (path) => {
+      resolutions += 1;
+      if (resolutions === 3) {
+        renameSync(join(block, "nested"), join(block, "link"));
+        renameSync(join(block, "saved"), join(block, "nested"));
+      }
+      const resolved = realpathSync.native(path);
+      if (resolutions === 2) {
+        renameSync(join(block, "nested"), join(block, "saved"));
+        symlinkSync(join(parent, "outside"), join(block, "nested"), "junction");
+      }
+      return resolved;
+    });
+    assert.throws(
+      () => capture.open(block).value.read("nested/entry", 100),
+      /INPUT_CONFLICT/,
+    );
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+}, 5000);
+
+test("capture refuses a file replaced between its stat and open", () => {
+  const root = mkdtempSync(join(tmpdir(), "capture-file-replaced-"));
+  try {
+    const block = join(root, "block");
+    mkdirSync(block);
+    writeFileSync(join(block, "one"), "before");
+    const capture = createNodeFileCapture(() => {
+      renameSync(join(block, "one"), join(block, "one.saved"));
+      writeFileSync(join(block, "one"), "after");
+    });
+    assert.throws(
+      () => capture.open(block).value.read("one", 100),
+      /INPUT_CONFLICT/,
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 }, 5000);

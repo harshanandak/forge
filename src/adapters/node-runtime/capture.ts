@@ -89,11 +89,15 @@ export function createNodeFileCapture(
                   "INPUT_CONFLICT",
                   "capture root or file changed during open",
                 );
+              const currentFile = statPath(openedPath, { bigint: true });
               if (
                 !opened.isFile() ||
                 opened.dev !== stat.dev ||
                 opened.ino !== stat.ino ||
-                opened.size !== stat.size
+                opened.size !== stat.size ||
+                currentFile.dev !== opened.dev ||
+                currentFile.ino !== opened.ino ||
+                currentFile.size !== opened.size
               )
                 refuse("INPUT_CONFLICT", "file changed during capture");
               data = Buffer.alloc(Number(stat.size));
