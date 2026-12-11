@@ -110,6 +110,37 @@ test("preflight refuses a malformed publishable key locally", () => {
   expect(run.calls).toBe("");
 }, 30_000);
 
+test("preflight passes with an absolute https poppy browser session endpoint", () => {
+  const run = runPreflight(
+    {
+      POPPY_BROWSER_SESSION_ENDPOINT:
+        "https://clerk.ci.test/v1/poppy/browser_sessions",
+    },
+    BASE_SECRETS,
+  );
+  expect(run.output).not.toContain("Refused");
+  expect(run.status).toBe(0);
+}, 30_000);
+
+test("preflight refuses a non-https poppy browser session endpoint locally", () => {
+  for (const value of [
+    "http://clerk.ci.test/v1/poppy/browser_sessions",
+    "not-a-url",
+    "/v1/poppy/browser_sessions",
+    "",
+  ]) {
+    const run = runPreflight(
+      { POPPY_BROWSER_SESSION_ENDPOINT: value },
+      BASE_SECRETS,
+    );
+    expect(run.status).not.toBe(0);
+    expect(run.output).toContain(
+      "var POPPY_BROWSER_SESSION_ENDPOINT is missing, a placeholder or invalid",
+    );
+    expect(run.calls).toBe("");
+  }
+}, 30_000);
+
 test("preflight refuses the secret key as a plaintext var", () => {
   const run = runPreflight(
     { CLERK_SECRET_KEY: "sk_test_whatever" },

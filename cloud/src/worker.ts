@@ -24,6 +24,7 @@ import {
   type LoginEnv,
 } from "./auth/project-login.ts";
 import { clerkMcpRoute, type ClerkMcpPort } from "./clerk-mcp.ts";
+import { poppyRoute } from "./poppy.ts";
 
 interface Env extends LoginEnv {
   readonly ADMIN_TOKEN?: string;
@@ -99,6 +100,8 @@ const legacyWorker = {
       env: Readonly<Record<string, unknown>>,
     ) => ClerkMcpPort | undefined,
   ): Promise<Response> {
+    const poppy = poppyRoute(request, env);
+    if (poppy) return poppy;
     const mcp = await clerkMcpRoute(request, env, clerkMcp?.(env));
     if (mcp) return mcp;
     // Commands are for a device token on the one admitted project. Refuse everything else first:
