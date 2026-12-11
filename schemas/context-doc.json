@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/harshanandak/forge/main/schemas/context-doc.json",
+  "title": "ContextDocFrontmatter",
+  "description": "Frontmatter of one Context Doc: a Markdown file under docs/context/ (forge-context/1).",
+  "type": "object",
+  "required": ["id", "kind", "title", "status", "updated"],
+  "properties": {
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+      "description": "Stable doc id, unique across docs/context/."
+    },
+    "kind": {
+      "type": "string",
+      "enum": ["doc", "decision", "spec", "runbook", "memory"],
+      "description": "doc explains, decision records a choice, spec is reference, runbook is a how-to, memory holds short-lived notes."
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200,
+      "description": "Human-readable title shown in orient packets."
+    },
+    "status": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "description": "Lifecycle label such as draft, active, superseded or archived."
+    },
+    "classification": {
+      "type": "string",
+      "enum": ["public", "team", "internal", "secret-denied"],
+      "default": "internal",
+      "description": "Sharing ceiling. secret-denied docs are excluded from indexes and orient packets."
+    },
+    "links": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128,
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+      },
+      "uniqueItems": true,
+      "maxItems": 64,
+      "default": [],
+      "description": "Ids of related items: work-item ids or doc ids."
+    },
+    "updated": {
+      "type": "string",
+      "minLength": 10,
+      "maxLength": 64,
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}(T\\d{2}:\\d{2}(:\\d{2}(\\.\\d+)?)?(Z|[+-]\\d{2}:\\d{2})?)?$",
+      "description": "ISO 8601 date or date-time of the last change."
+    }
+  }
+}
