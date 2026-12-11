@@ -210,7 +210,11 @@ function fixture() {
   };
   const outcomeOf = (reply: Reply): string =>
     /<code class="result">([^<]+)<\/code>/.exec(reply.text)?.[1] ?? "";
-  const loginFlow = async (project: string, proof: "owner" | "member") => {
+  const loginFlow = async (
+    project: string,
+    proof: "owner" | "member",
+    action: "approve" | "deny" = "approve",
+  ) => {
     const started = await send(`/p/${project}/loginstart`, {
       json: { device: "laptop-1", session: "codex:s1" },
     });
@@ -235,12 +239,12 @@ function fixture() {
     ].map((match) => match[1]!);
     const challengeValue =
       /name="challenge" value="([^"]+)"/.exec(preview.text)?.[1] ?? "";
-    const chosen = await send(`/p/${project}/device/approve`, {
+    const chosen = await send(`/p/${project}/device/${action}`, {
       form: {
         csrf,
-        ticket: tickets[0]!,
+        ticket: action === "approve" ? tickets[0]! : tickets[1]!,
         challenge: challengeValue,
-        confirm: "yes",
+        ...(action === "approve" ? { confirm: "yes" } : {}),
       },
       headers: { Cookie: jar },
     });
@@ -313,7 +317,8 @@ test("a non-primary project login completes end to end on its project-scoped dev
   expect(flow.started.verification_uri).toBe("/p/beta/device");
   expect(flow.page.text).toContain('action="/p/beta/device"');
   expect(flow.preview.text).toContain('action="/p/beta/device/approve"');
-  expect(flow.state.startsWith("forge-device.beta.")).toBe(true);
+  expect(flow.preview.text).toContain('action="/p/beta/device/deny"');
+  expect(flow.state).toMatch(/^forge-device\.beta\.[A-Za-z0-9_-]{43}$/);
   expect([flow.callback.status, f.outcomeOf(flow.callback)]).toEqual([
     200,
     "approved",
@@ -326,6 +331,41 @@ test("a non-primary project login completes end to end on its project-scoped dev
   expect([foreign.status, foreign.body]).toMatchObject([
     403,
     { ok: false, error: { code: "AUTH_FORBIDDEN" } },
+  ]);
+}, 30_000);
+
+test("a non-primary project deny form posts to /p/<project>/device/deny and unscoped /device does not see its challenge", async () => {
+  const f = fixture();
+  await f.provision("alpha");
+  await f.provision("beta");
+  const denied = await f.loginFlow("beta", "owner", "deny");
+  expect(denied.preview.text).toContain('action="/p/beta/device/deny"');
+  expect(denied.state).toMatch(/^forge-device\.beta\.[A-Za-z0-9_-]{43}$/);
+  expect([denied.callback.status, f.outcomeOf(denied.callback)]).toEqual([
+    200,
+    "denied",
+  ]);
+  const polled = await f.poll("beta", String(denied.started.device_code));
+  expect([polled.reply.status, polled.reply.body]).toEqual([
+    400,
+    { ok: false, error: "access_denied" },
+  ]);
+  const started = await f.send("/p/beta/loginstart", {
+    json: { device: "laptop-2", session: "codex:s2" },
+  });
+  expect(started.status).toBe(200);
+  const bootstrapPage = await f.send("/device");
+  const csrf =
+    /__Host-forge_device=([^;]+)/.exec(
+      bootstrapPage.headers.get("set-cookie") ?? "",
+    )?.[1] ?? "";
+  const unscopedPreview = await f.send("/device", {
+    form: { csrf, code: String(started.body.user_code) },
+    headers: { Cookie: `${COOKIE}=${csrf}` },
+  });
+  expect([unscopedPreview.status, f.outcomeOf(unscopedPreview)]).toEqual([
+    400,
+    "invalid_code",
   ]);
 }, 30_000);
 
