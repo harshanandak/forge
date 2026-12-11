@@ -57,6 +57,8 @@ const refusalCode = (run: () => unknown): string => {
 
 interface SeedEdit {
   lease?: boolean;
+  quiesce?: boolean;
+  tamperLease?: boolean;
   unknownTable?: boolean;
   count?: number;
   titlePrefix?: string;
@@ -146,8 +148,14 @@ function seed(edit: SeedEdit = {}) {
       f.actor,
       { expectRevision: 0 },
     );
-    if (edit.lease)
+    if (edit.lease || edit.quiesce || edit.tamperLease)
       state.acquire(f.ns, "issue:work-1", f.holder, 60_000, "live-claim");
+    if (edit.quiesce)
+      db.run("UPDATE state_leases SET body=json_set(body,'$.releasedAt',?)", [
+        new Date(f.at).toISOString(),
+      ]);
+    if (edit.tamperLease)
+      db.run("UPDATE state_leases SET generation=generation+1");
     if (edit.unknownTable) db.exec("CREATE TABLE bogus_probe (id INTEGER)");
   });
   db.exec("PRAGMA journal_mode=DELETE");
@@ -327,6 +335,7 @@ test("a live lease refuses the local tool with a lease-specific refusal before a
   );
   expect(failure.error.code).toBe("INPUT_INVALID");
   expect(failure.error.message).toMatch(/live lease/i);
+  expect(failure.error.message).toMatch(/\(1 live\)/);
   expect(failure.error.observed).toBeUndefined();
   expect(existsSync(join(out, "left-behind.json"))).toBe(false);
   expect(existsSync(join(out, "bundle.json"))).toBe(false);
@@ -345,8 +354,10 @@ test("an unknown table refuses the local tool through schema validation before a
     }),
   );
   expect(failure.error.code).toBe("INPUT_INVALID");
-  expect(failure.error.message).toMatch(/current-state source/i);
-  expect(failure.error.observed).toBeUndefined();
+  expect(failure.error.message).toMatch(/bogus_probe/);
+  expect((failure.error.observed as { id?: string } | undefined)?.id).toMatch(
+    /bogus_probe/,
+  );
   expect(existsSync(join(out, "left-behind.json"))).toBe(false);
   expect(existsSync(join(out, "bundle.json"))).toBe(false);
 });
@@ -517,4 +528,70 @@ test("a refused run removes a stale bundle.json from the output directory", asyn
   );
   expect(failure.error.code).toBe("INPUT_INVALID");
   expect(existsSync(join(first.acceptedOut, "bundle.json"))).toBe(false);
+});
+
+test("a quiesced lease released without an event round trips with zero parity diffs", async () => {
+  const s = seed({ quiesce: true, count: 3 });
+  using _s = { [Symbol.dispose]: () => s.cleanup() };
+  const { bundle } = await bundleFor(s, "quiesced");
+  const key = newKey();
+  const fold = guardFixture(
+    { FORGE_CLOUD_PROJECT: "a", FORGE_CLOUD_ID_PREFIX: "forge" },
+    { key },
+  );
+  using _foldDb = fold.db;
+  const imported = importV3(
+    writableStore(fold.storage),
+    fold.seal(),
+    bundle,
+    bundle.leftBehind.sha256,
+  );
+  expect(imported.recordFloor).toBe(3);
+  const { target, targetDb, portable } = restoredTarget(imported, key);
+  using _targetDb = target.db;
+  restoreV3Object(targetDb, target.seal(), portable, refuseAdmit);
+  const restored = recoverV3(
+    targetDb,
+    target.seal(),
+    archivedCheck(targetDb, {
+      admit: refuseAdmit,
+      failure: unavailable,
+      backing: portable,
+    }),
+  );
+  const read = (collection: "record" | "comment" | "link", entry: string) =>
+    readV3Value(targetDb, restored, collection, entry);
+  const report = await compareV3Import({
+    backup: s.backup,
+    manifest: s.manifest,
+    target: {
+      recordFloor: restored.recordFloor,
+      read,
+      keys: (collection) =>
+        [...restored.entries[collection].keys()].filter(
+          (entry) => read(collection, entry) !== undefined,
+        ),
+      counts: {
+        lease: restored.entries.lease.size,
+        witness: restored.entries.witness.size,
+        evidence: restored.entries.evidence.size,
+        outcome: restored.entries.outcome.size,
+      },
+    },
+  });
+  expect(report.diffs).toEqual([]);
+  expect(report.ok).toBe(true);
+});
+
+test("an inconsistent stored lease refuses with the table and key named", async () => {
+  const s = seed({ tamperLease: true, count: 3 });
+  using _s = { [Symbol.dispose]: () => s.cleanup() };
+  const out = outDir("lease-tamper");
+  const failure = await refusalOf(
+    convertV3({ backup: s.backup, manifest: s.manifest, out }),
+  );
+  expect(failure.error.code).toBe("INPUT_INVALID");
+  expect(failure.error.message).toMatch(/Inconsistent imported state_leases/);
+  expect(failure.error.message).toMatch(/work-1/);
+  expect(existsSync(join(out, "bundle.json"))).toBe(false);
 });

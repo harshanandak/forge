@@ -39,10 +39,13 @@ const actor = { kind: "agent", id: "current-state-import" } as const;
 const family = (key: string) =>
   /^((?:comment|link):[^:]+:)[1-9][0-9]*$/.exec(key)?.[1];
 const numbered = { namespace, prefix: "issue:work-", family };
-function invalid(observed?: { id: string; reason: string }): never {
+function invalid(
+  observed?: { id: string; reason: string },
+  message = "Unsupported or inconsistent current-state source",
+): never {
   throw new ForgeFailure({
     code: "INPUT_INVALID",
-    message: "Unsupported or inconsistent current-state source",
+    message,
     retry: "never",
     ...(observed === undefined ? {} : { observed }),
   });
@@ -161,14 +164,54 @@ export function importFloorBaseline(
 }
 
 export function verifySourceSchema(source: SqlDatabase, schema: SqlDatabase) {
-  for (const sql of [
+  const queries = [
     "SELECT CAST(user_version AS TEXT) AS version FROM pragma_user_version",
     "SELECT id FROM state_migrations ORDER BY id",
     "SELECT namespace,table_name,reviewed_digest FROM state_domains ORDER BY table_name",
     "SELECT type,name,tbl_name,sql FROM sqlite_master WHERE name NOT GLOB 'sqlite_*' OR type IN ('trigger','view') ORDER BY type,name",
-  ])
-    if (canonicalJson(source.all(sql)) !== canonicalJson(schema.all(sql)))
-      invalid();
+  ];
+  const labels = [
+    "user_version",
+    "state_migrations",
+    "state_domains",
+    "schema",
+  ];
+  for (const [index, sql] of queries.entries()) {
+    const actual = source.all(sql);
+    if (canonicalJson(actual) === canonicalJson(schema.all(sql))) continue;
+    if (index === 3) {
+      const expected = new Map(
+        schema
+          .all(sql)
+          .map((row) => [
+            `${String(row.type)}:${String(row.name)}`,
+            canonicalJson(row),
+          ]),
+      );
+      const seen = new Set<string>();
+      const differing: string[] = [];
+      for (const row of actual) {
+        const name = `${String(row.type)}:${String(row.name)}`;
+        seen.add(name);
+        if (expected.get(name) !== canonicalJson(row)) differing.push(name);
+      }
+      for (const name of expected.keys())
+        if (!seen.has(name)) differing.push(name);
+      differing.sort();
+      const name = differing[0] ?? "schema";
+      invalid(
+        { id: name, reason: "unknown or different schema object" },
+        `Unknown or different schema object ${name}`,
+      );
+    }
+    invalid(
+      {
+        id: labels[index]!,
+        reason: "schema differs from the supported schema",
+      },
+      `Unsupported schema: ${labels[index]!} differs from the supported schema`,
+    );
+  }
 }
 
 /** Only the exact supported standalone authority schema is admitted; never migrate the source. */
@@ -222,7 +265,14 @@ export function verifySource(
     );
     let imported = 0;
     for (const _record of workRecords(source, repaired)) imported++;
-    if (records !== manifest.records) invalid();
+    if (records !== manifest.records)
+      invalid(
+        {
+          id: "state_records",
+          reason: `manifest records ${manifest.records} actual ${records}`,
+        },
+        `Record count mismatch: manifest ${manifest.records} actual ${records}`,
+      );
     const found = verifyEventDerivedState(
       source,
       manifest.eventHighWaterMark,
@@ -231,7 +281,8 @@ export function verifySource(
     )!;
     return { ...found, imported, repaired, floors: [...floorValues(found)] };
   } catch (error) {
-    if (error instanceof ForgeFailure && error.error.observed) throw error;
+    if (error instanceof ForgeFailure && error.error.code === "INPUT_INVALID")
+      throw error;
     return invalid();
   }
 }
@@ -388,13 +439,8 @@ export function currentState(
       };
     });
   } catch (error) {
-    if (
-      error instanceof ForgeFailure &&
-      error.error.code === "INPUT_INVALID" &&
-      !error.error.observed
-    )
-      invalid();
-    throw error;
+    if (error instanceof ForgeFailure) throw error;
+    invalid();
   }
 }
 

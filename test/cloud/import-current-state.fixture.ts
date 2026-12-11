@@ -230,8 +230,8 @@ const changes: Record<string, Change> = {
     "return { convert: true, value, repaired: false }; const declared = disposition(key);",
   ],
   migration: [
-    "canonicalJson(source.all(sql)) !== canonicalJson(schema.all(sql))",
-    "false",
+    "canonicalJson(actual) === canonicalJson(schema.all(sql))",
+    "true",
   ],
   count: ["records !== manifest.records", "false"],
   empty: ["if (nonempty)", "if (false)"],
