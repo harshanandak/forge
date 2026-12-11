@@ -199,10 +199,10 @@ test("capture_sabotage_between_snapshot_and_commit_writes_nothing", async () => 
       );
       try {
         file(owner, start + 2 * day, 2);
+        expect(intercept).toHaveBeenCalledTimes(1);
       } finally {
         intercept.mockRestore();
       }
-      expect(intercept).toHaveBeenCalledTimes(1);
       expect(owner.getPrivate(SHARING_NAMESPACE, "pending")).toEqual(
         beforePending,
       );
