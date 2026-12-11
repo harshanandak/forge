@@ -101,7 +101,7 @@ export const GITLEAKS_RULES: readonly DetectorRuleDefinition[] = [
   ),
   gitleaksRule(
     "generic-credential",
-    "(?i)\\b(?:api[_-]?key|apikey|client[_-]?secret|access[_-]?token|private[_-]?key|secret|token|password|passwd)\\s*[:=]\\s*[\"'']?([^\\s\"'']{8,})[\"'']?",
+    "(?i)\\b(?:api[_-]?key|apikey|client[_-]?secret|access[_-]?token|private[_-]?key|credential|secret|token|password|passwd)(?:s|[_-]values?)?[\"'']?\\s*[:=]\\s*[\"'']?([^\\s\"'']{8,})[\"'']?",
     [1],
   ),
 ];
@@ -113,12 +113,12 @@ export const FORGE_RULES: readonly DetectorRuleDefinition[] = [
   ),
   forgeRule(
     "forge/named-secret",
-    "(?i)\\b[\\w-]*(?:secret[_-]?key|api[_-]?key|access[_-]?token|private[_-]?key|password|passwd|secret|credential|token)\\s*[:=]\\s*(?:[\"'']([^\"'']{2,})[\"'']|([^\\s\"',;]+(?:,[^\\s\"',;]+)*))",
+    "(?i)\\b[\\w-]*(?:secret[_-]?key|api[_-]?key|access[_-]?token|private[_-]?key|password|passwd|secret|credential|token)(?:s|[_-]values?)?[\"'']?\\s*[:=]\\s*(?:[\"'']([^\"'']{2,})[\"'']|([^\\s\"',;]+(?:,[^\\s\"',;]+)*))",
     [1, 2],
   ),
   forgeRule(
     "forge/flag-secret",
-    "(?i)(?<![\\w-])--?[\\w-]*(?:secret|token|password|passwd|api[_-]?key|credential|auth|pat)[\\w-]*\\s*(?:[:=]\\s*|\\s+)([^\\s\"',;]{2,})",
+    "(?i)(?<![\\w-])--?[\\w-]*(?:secret|token|password|passwd|api[_-]?key|credential|auth|pat)[\\w-]*\\s*(?:[:=]\\s*|\\s+)[\"']?([^\\s\"',;]{2,})",
     [1],
   ),
   forgeRule("forge/bearer-token", "(?i)\\bBearer\\s+([^\\s\"',;]{2,})", [1]),
@@ -175,7 +175,10 @@ const SUPPORTED_FLAG_CHARS = "imsu";
 
 function collectFlags(letters: string | undefined, into: Set<string>): void {
   for (const letter of letters ?? "") {
-    if (SUPPORTED_FLAG_CHARS.includes(letter)) into.add(letter);
+    if (!SUPPORTED_FLAG_CHARS.includes(letter)) {
+      throw new Error(`unsupported RE2 flag ${letter}`);
+    }
+    into.add(letter);
   }
 }
 
@@ -188,13 +191,21 @@ export function translatePattern(source: string): {
   for (;;) {
     const leading = LEADING_FLAGS.exec(rest);
     if (leading === null) break;
+    if ((leading[2]?.length ?? 0) > 0) {
+      throw new Error("negated RE2 flags are unsupported");
+    }
     collectFlags(leading[1]?.slice(1), flags);
     rest = rest.slice(leading[0].length);
   }
-  rest = rest.replace(SCOPED_FLAGS, (_match, added: string) => {
-    collectFlags(added, flags);
-    return "(?:";
-  });
+  rest = rest.replace(
+    SCOPED_FLAGS,
+    (_match, added: string, negated: string | undefined) => {
+      if (added.length > 0 || (negated?.length ?? 0) > 0) {
+        throw new Error("scoped RE2 flags are unsupported");
+      }
+      return "(?:";
+    },
+  );
   rest = rest.replace(NAMED_GROUP, (_match, name: string) => `(?<${name}>`);
   rest = rest.replace(POSIX_TOKEN, (token, name: string) => {
     const replacement = POSIX_CLASSES[name];
@@ -221,5 +232,8 @@ export function compileRules(
   definitions: readonly DetectorRuleDefinition[],
   extraFlags: string = "",
 ): readonly CompiledRule[] {
+  if (definitions.length === 0) {
+    throw new Error("detector rule definitions must not be empty");
+  }
   return definitions.map((definition) => compileRule(definition, extraFlags));
 }

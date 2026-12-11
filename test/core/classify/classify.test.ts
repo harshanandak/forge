@@ -230,3 +230,134 @@ test("input beyond the bound is refused", () => {
     RangeError,
   );
 }, 30_000);
+
+test("a declared secret-denied label redacts the whole text at a public sink", () => {
+  const result = classify("declared secret text", {
+    declaredLabel: "secret-denied",
+    sink: "public",
+  });
+  expect(result.label).toBe("secret-denied");
+  expect(result.rendered).toBe("[redacted]");
+}, 30_000);
+
+test("a declared label above the sink ceiling redacts the whole text", () => {
+  const result = classify("declared internal text stays home", {
+    declaredLabel: "internal",
+    sink: "public",
+  });
+  expect(result.label).toBe("internal");
+  expect(result.rendered).toBe("[redacted]");
+}, 30_000);
+
+test("a doubly percent escaped aws key is decoded repeatedly before detection", () => {
+  const escaped = "%2541" + fakeAwsKey.slice(1);
+  const result = classify(`key ${escaped} was refused`);
+  expect(result.label).toBe("secret-denied");
+  expect(result.rendered).not.toContain("1234567890ABCDEF");
+}, 30_000);
+
+test("base64 with a leading non printable byte still reveals the token inside", () => {
+  const payload = Buffer.concat([
+    Buffer.from([1]),
+    Buffer.from(fakeAwsKey, "utf8"),
+  ]).toString("base64");
+  const result = classify(`payload ${payload} arrived`);
+  expect(result.label).toBe("secret-denied");
+  expect(result.rendered).toBe("payload [redacted] arrived");
+}, 30_000);
+
+test("base64 with a trailing nul byte still reveals the token inside", () => {
+  const payload = Buffer.concat([
+    Buffer.from(fakeAwsKey, "utf8"),
+    Buffer.from([0]),
+  ]).toString("base64");
+  const result = classify(`payload ${payload} arrived`);
+  expect(result.label).toBe("secret-denied");
+  expect(result.rendered).toBe("payload [redacted] arrived");
+}, 30_000);
+
+test("a hex encoded aws key is detected through the encoding", () => {
+  const encoded = Buffer.from(fakeAwsKey, "utf8").toString("hex");
+  const result = classify(`value ${encoded.toUpperCase()} recorded`);
+  expect(result.label).toBe("secret-denied");
+  expect(result.rendered).not.toContain("414B");
+  expect(result.findings.map((finding) => finding.rule)).toContain(
+    "encoded/hex",
+  );
+}, 30_000);
+
+test("base64 of a denylisted phrase is detected at a public sink", () => {
+  const wrapped = Buffer.from(
+    `about ${fakeDenylistTerm} ship`,
+    "utf8",
+  ).toString("base64");
+  const result = classify(`payload ${wrapped} arrived`, {
+    declaredLabel: "public",
+    sink: "public",
+    projectDenylist: [fakeDenylistTerm],
+  });
+  expect(result.label).toBe("internal");
+  expect(result.rendered).toBe("payload [redacted] arrived");
+}, 30_000);
+
+test("a doubly base64 wrapped token is detected through both layers", () => {
+  const inner = Buffer.from(fakeForgeToken, "utf8").toString("base64");
+  const outer = Buffer.from(inner, "utf8").toString("base64");
+  const result = classify(`payload ${outer} arrived`);
+  expect(result.label).toBe("secret-denied");
+  expect(result.rendered).toBe("payload [redacted] arrived");
+  expect(result.rendered).not.toContain(inner);
+}, 30_000);
+
+test("base64 of a percent escaped token is detected after decoding", () => {
+  const escaped = "%41" + fakeAwsKey.slice(1);
+  const wrapped = Buffer.from(escaped, "utf8").toString("base64");
+  const result = classify(`payload ${wrapped} arrived`);
+  expect(result.label).toBe("secret-denied");
+  expect(result.rendered).toBe("payload [redacted] arrived");
+}, 30_000);
+
+test("base64 wrapped every sixteen characters is detected", () => {
+  const wrapped = Buffer.from(fakeForgeToken, "utf8")
+    .toString("base64")
+    .match(/.{1,16}/g)!
+    .join("\n");
+  const result = classify(`payload ${wrapped} arrived`);
+  expect(result.label).toBe("secret-denied");
+  expect(result.rendered).toBe("payload [redacted] arrived");
+}, 30_000);
+
+test("base64 wrapped every sixty four characters is detected", () => {
+  const longPayload = `data ${fakeGithubToken} ${"x".repeat(60)} end`;
+  const wrapped = Buffer.from(longPayload, "utf8")
+    .toString("base64")
+    .match(/.{1,64}/g)!
+    .join("\n");
+  const result = classify(`payload ${wrapped} arrived`);
+  expect(result.label).toBe("secret-denied");
+  expect(result.rendered).toBe("payload [redacted] arrived");
+}, 30_000);
+
+test("a json password value is detected despite the closing quote before the colon", () => {
+  const result = classify(`{"password":"${fakeSecretValue}"}`);
+  expect(result.label).toBe("secret-denied");
+  expect(result.rendered).toBe(`{"password":"[redacted]"}`);
+}, 30_000);
+
+test("a quoted flag secret value is detected", () => {
+  const result = classify(`run --token '${fakeSecretValue}' now`);
+  expect(result.label).toBe("secret-denied");
+  expect(result.rendered).toBe("run --token '[redacted]' now");
+}, 30_000);
+
+test("a credentials assignment is detected", () => {
+  const result = classify(`credentials=${fakeSecretValue}`);
+  expect(result.label).toBe("secret-denied");
+  expect(result.rendered).toBe("credentials=[redacted]");
+}, 30_000);
+
+test("an api_key_value assignment is detected", () => {
+  const result = classify(`api_key_value=${fakeSecretValue}`);
+  expect(result.label).toBe("secret-denied");
+  expect(result.rendered).toBe("api_key_value=[redacted]");
+}, 30_000);

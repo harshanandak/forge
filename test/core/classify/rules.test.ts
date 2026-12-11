@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import {
   CLASSIFICATION_LABELS,
   compileRule,
+  compileRules,
   DETECTOR_RULES,
   EGRESS_CEILINGS,
   GITLEAKS_LICENSE_NAME,
@@ -29,16 +30,25 @@ test("every gitleaks rule compiles with the case-insensitive flag translated", (
   expect(compiled.pattern.test("GHP_" + "AB3D".repeat(9))).toBe(true);
 }, 30_000);
 
-test("translation strips leading flags and scoped flags", () => {
+test("translation strips leading flags and rejects scoped flags", () => {
   expect(translatePattern("(?i)abc")).toEqual({ source: "abc", flags: "i" });
-  expect(translatePattern("(?i:a)b")).toEqual({
+  expect(() => translatePattern("(?i:a)b")).toThrow();
+  expect(() => translatePattern("(?-i)abc")).toThrow();
+  expect(() => translatePattern("(?i-m:a)b")).toThrow();
+  expect(() => translatePattern("(?x)abc")).toThrow();
+  expect(translatePattern("(?:a)b")).toEqual({
     source: "(?:a)b",
-    flags: "i",
+    flags: "",
   });
   expect(translatePattern("[[:alpha:]0-9]+")).toEqual({
     source: "[A-Za-z0-9]+",
     flags: "",
   });
+}, 30_000);
+
+test("compiling an empty detector rule set is refused", () => {
+  expect(DETECTOR_RULES.length).toBeGreaterThan(0);
+  expect(() => compileRules([])).toThrow();
 }, 30_000);
 
 test("vendored gitleaks subset carries attribution and license name", () => {
