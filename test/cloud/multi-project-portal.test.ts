@@ -354,7 +354,7 @@ test("a portal header forged at the edge is stripped and a direct assertion is s
       },
       body,
     }),
-    f.bindings as never,
+    f.bindings,
   );
   expect(forged.status).toBe(403);
   expect(f.revokedAt("beta", betaDevice.id)).toBeNull();
