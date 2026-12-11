@@ -24,6 +24,8 @@
     "FORGE_CLOUD_PROJECT": "<project-name>",
     // Optional Clerk MCP: set CLERK_PUBLISHABLE_KEY (pk_test_ or pk_live_) together with the CLERK_SECRET_KEY secret, or neither.
     // "CLERK_PUBLISHABLE_KEY": "<clerk-publishable-key>",
+    // Optional Poppy browser session endpoint: set POPPY_BROWSER_SESSION_ENDPOINT to an absolute https URL to serve /.well-known/poppy.json; omit it to keep that route 404.
+    // "POPPY_BROWSER_SESSION_ENDPOINT": "<poppy-browser-session-endpoint>",
     // Exact namespace IDs only. Missing/malformed config refuses state access; [] admits none.
     "FORGE_STATE_NAMESPACES": ["forge/memory"],
     // Issue reads (command issue.show) need FORGE_CLOUD_ID_PREFIX, the issue id prefix as in <prefix>-<n>:

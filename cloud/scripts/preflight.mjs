@@ -66,22 +66,25 @@ const problems = [];
 const bad = (message) => problems.push(message);
 let rules;
 try {
-  const [oauth, name, selector, schema, work, clerkMcp] = await Promise.all([
-    import("../src/adapters/workers-oauth/config.ts"),
-    import("../src/project-name.ts"),
-    import("../src/v3-selector.ts"),
-    import("../../src/contract/schema.ts"),
-    import("../../src/blocks/work/schemas/config.json", {
-      with: { type: "json" },
-    }),
-    import("../src/clerk-mcp.ts"),
-  ]);
+  const [oauth, name, selector, schema, work, clerkMcp, poppy] =
+    await Promise.all([
+      import("../src/adapters/workers-oauth/config.ts"),
+      import("../src/project-name.ts"),
+      import("../src/v3-selector.ts"),
+      import("../../src/contract/schema.ts"),
+      import("../../src/blocks/work/schemas/config.json", {
+        with: { type: "json" },
+      }),
+      import("../src/clerk-mcp.ts"),
+      import("../src/poppy.ts"),
+    ]);
   rules = {
     ...oauth,
     ...name,
     ...selector,
     ...schema,
     ...clerkMcp,
+    ...poppy,
     idPrefix: work.default.properties.idPrefix,
   };
 } catch {
@@ -155,6 +158,14 @@ if (config) {
   unless(
     "CLERK_PUBLISHABLE_KEY",
     (v) => v === undefined || rules.isClerkPublishableKey(v),
+  );
+  unless(
+    "POPPY_BROWSER_SESSION_ENDPOINT",
+    (v) =>
+      v === undefined ||
+      (typeof v === "string" &&
+        !FAKE.test(v) &&
+        rules.isPoppyBrowserSessionEndpoint(v)),
   );
   unless(
     "FORGE_CLOUD_ID_PREFIX",
