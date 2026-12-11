@@ -68,6 +68,8 @@ independently. Later filings can verify a lost acknowledgement without retrying.
 Use `forge report show <fingerprint> --bundle` for the current bundle, brief and delivery status.
 Local-only occurrences return `bundle: null`. The same redaction limits apply. Explicit exposure enables read-only MCP.
 
+With debug level and a pinned tracker, `forge report promote <fingerprint>` creates one issue carrying the fingerprint, count and redacted summary, or returns the existing linked issue; no extra approval, later hits raise only the store count, and MCP needs explicit exposure.
+
 ## Field report sharing
 
 Sharing starts off. In your own terminal, run `forge report share on` and

@@ -35,6 +35,10 @@ export const isReportTop = (
   entry: Pick<McpCandidate, "builtin" | "blockId" | "declaredOp"> | undefined,
 ): boolean => isBuiltinReportOperation(entry, "report.top");
 
+export const isReportPromote = (
+  entry: Pick<McpCandidate, "builtin" | "blockId" | "declaredOp"> | undefined,
+): boolean => isBuiltinReportOperation(entry, "report.promote");
+
 export function reportSharingOperation(
   entry: Pick<McpCandidate, "builtin" | "blockId" | "declaredOp"> | undefined,
 ): "report.share" | "report.sharing" | "report.preview" | undefined {
@@ -67,9 +71,11 @@ export function exposesReport(
   if (!entry) return true;
   const showing = isReportShow(entry);
   const topping = isReportTop(entry);
+  const promoting = isReportPromote(entry);
   if (
     !showing &&
     !topping &&
+    !promoting &&
     !isReportFiling(entry) &&
     !isReportConfigure(entry) &&
     !reportSharingOperation(entry)

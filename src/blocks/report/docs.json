@@ -38,6 +38,11 @@
       "summary": "List the most frequent device report fingerprints, bounded to 100 rows.",
       "description": "Rows contain only fingerprint, count, operation, error code, kind and last-seen time. Explicitly expose report.top to use it in MCP, including in read-only mode.",
       "examples": [{ "input": { "limit": 20 } }]
+    },
+    "report.promote": {
+      "title": "Promote a device report",
+      "summary": "Create or reuse one tracker issue for a device report fingerprint in the pinned debug tracker.",
+      "description": "Requires report configure with level debug and a pinned tracker; no per-promote approval. The issue body carries the fingerprint, count and redacted summary. Explicitly expose report.promote to use it in MCP."
     }
   }
 }

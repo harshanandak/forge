@@ -40,7 +40,7 @@ export interface ReportConfiguration {
   readonly fingerprint?: string;
   readonly issue?: string;
 }
-interface TrackerPin {
+export interface TrackerPin {
   readonly root: string;
   readonly storeId: string;
   readonly projectId: string;
@@ -127,7 +127,7 @@ async function acceptsCurrentPrefix(
   return false;
 }
 
-async function resolveTracker(
+export async function resolveTracker(
   device: StateOwner | undefined,
   storeId: string,
   issue: string | undefined,
@@ -190,9 +190,31 @@ async function resolveTracker(
   }
 }
 
-function requireSamePin(actual: TrackerPin, expected: TrackerPin): void {
+export function requireSamePin(actual: TrackerPin, expected: TrackerPin): void {
   if (!jsonEqual(actual, expected))
     refuse("INPUT_CONFLICT", "The pinned tracker identity changed.");
+}
+
+export function linkPromotedReport(
+  owner: StateOwner,
+  fingerprint: string,
+  issue: string,
+  pin: TrackerPin,
+  revision: number,
+): void {
+  const currentRow = reportSettingsRecord(owner);
+  if (currentRow?.revision !== revision)
+    refuse("REVISION_CONFLICT", "Report settings changed during promote.");
+  const current = readReportSettings(currentRow?.value);
+  if (!current.tracker)
+    refuse("INPUT_CONFLICT", "The pinned tracker identity changed.");
+  requireSamePin(current.tracker, pin);
+  const value = {
+    level: current.level,
+    tracker: current.tracker,
+    links: { ...current.links, [fingerprint]: issue },
+  };
+  owner.put(NAMESPACE, KEY, value, REPORT_ACTOR, { expectRevision: revision });
 }
 
 function requireReport(

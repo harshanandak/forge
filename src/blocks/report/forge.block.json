@@ -44,6 +44,17 @@
       "callers": ["agent", "human"],
       "stability": "experimental"
     },
+    "report.promote": {
+      "input": "schemas/promote.input.json",
+      "output": "schemas/promote.output.json",
+      "context": "device",
+      "timeoutMs": 30000,
+      "effects": ["report:write"],
+      "args": ["fingerprint"],
+      "idempotent": false,
+      "callers": ["agent", "human"],
+      "stability": "experimental"
+    },
     "report.configure": {
       "input": "schemas/configure.input.json",
       "output": "schemas/configure.output.json",
