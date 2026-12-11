@@ -25,26 +25,36 @@ let clerkMode: "ok" | "badRequest" | "serverError" | "timeout" | "limited" =
 function installClerkMock(): void {
   clerkCalls = [];
   clerkMode = "ok";
-  globalThis.fetch = (async (...args: Parameters<typeof fetch>) => {
+  globalThis.fetch = ((...args: Parameters<typeof fetch>) => {
     const init = args[1];
+    const input = args[0];
     clerkCalls.push({
-      url: String(args[0]),
+      url:
+        typeof input === "string"
+          ? input
+          : input instanceof URL
+            ? input.href
+            : input.url,
       method: init?.method ?? "GET",
       authorization: new Headers(init?.headers).get("authorization"),
       contentType: new Headers(init?.headers).get("content-type"),
       body: typeof init?.body === "string" ? init.body : "",
       signal: init?.signal,
     });
-    if (clerkMode === "timeout") throw new Error("timed out");
+    if (clerkMode === "timeout") return Promise.reject(new Error("timed out"));
     if (clerkMode === "badRequest")
-      return Response.json({ error: "bad" }, { status: 422 });
+      return Promise.resolve(Response.json({ error: "bad" }, { status: 422 }));
     if (clerkMode === "limited")
-      return Response.json({ error: "slow down" }, { status: 429 });
+      return Promise.resolve(
+        Response.json({ error: "slow down" }, { status: 429 }),
+      );
     if (clerkMode === "serverError")
-      return Response.json({ error: "down" }, { status: 503 });
-    return Response.json(
-      { id: "fbk_fixture123", created_at: "2026-12-11T00:00:00.000Z" },
-      { status: 200 },
+      return Promise.resolve(Response.json({ error: "down" }, { status: 503 }));
+    return Promise.resolve(
+      Response.json(
+        { id: "fbk_fixture123", created_at: "2026-12-11T00:00:00.000Z" },
+        { status: 200 },
+      ),
     );
   }) as typeof fetch;
 }
@@ -82,15 +92,17 @@ async function setupWorker(members: readonly string[] = ["user_member"]) {
     PROJECTS: {
       idFromName: (name: string) => name,
       get: () => ({
-        fetch: async (request: Request) => {
+        fetch: (request: Request) => {
           objectCalls.push({ url: request.url });
-          return Response.json({
-            ok: true,
-            op: "x",
-            status: "OK",
-            result: { id: "forge-1" },
-            warnings: [],
-          });
+          return Promise.resolve(
+            Response.json({
+              ok: true,
+              op: "x",
+              status: "OK",
+              result: { id: "forge-1" },
+              warnings: [],
+            }),
+          );
         },
       }),
     },
