@@ -108,7 +108,7 @@ test("the CLI retains a private upgraded input that the v3 importer accepts", as
     if (!windows) expect(statSync(file).mode & 0o777).toBe(0o600);
   }
   const refusedOut = join(input.root, "converted");
-  let ack = "";
+  let ack: string;
   try {
     await convertV3({ backup, manifest, out: refusedOut });
     throw new Error("expected the left-behind acknowledgement refusal");
