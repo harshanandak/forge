@@ -1,0 +1,294 @@
+import { expect, test } from "bun:test";
+import { writeFileSync } from "node:fs";
+import { createMcpHandlers } from "../../../src/surface/mcp.ts";
+import { dispatch, record } from "../../../src/surface/dispatch.ts";
+import { approvalReply } from "../../fixtures/owner-approval.mjs";
+import { replacementId, tracker } from "./debug-fixtures.ts";
+import { type open, readDeviceReport, reportFixture } from "./fixtures.ts";
+import { fingerprint, keyFor, ok, summary } from "./probes.ts";
+
+type Fixture = ReturnType<typeof reportFixture>;
+type Opened = Awaited<ReturnType<typeof open>>;
+type Tracker = Awaited<ReturnType<typeof tracker>>;
+type Row = Record<string, unknown>;
+const settingsNamespace = "~builtin/forge-report-settings-v1";
+const postingNamespace = "~builtin/forge-report-posting-v1";
+
+async function configure(cli: Opened["cli"], input: object) {
+  const first = await cli([
+    "report",
+    "configure",
+    "--input",
+    JSON.stringify(input),
+  ]);
+  const approval = approvalReply(first.envelope);
+  const reply = await cli([
+    "report",
+    "configure",
+    "--input",
+    JSON.stringify({ ...input, approval }),
+  ]);
+  expect(reply.envelope).toMatchObject({ ok: true });
+  return reply.envelope;
+}
+
+async function pinTracker(
+  cli: Opened["cli"],
+  t: Tracker,
+  level: "debug" | "local" = "debug",
+) {
+  return configure(cli, { level, tracker: t.storeId });
+}
+
+async function file(cli: Opened["cli"], count: number) {
+  const reply = await cli(["report", "create", summary]);
+  expect(ok(reply.envelope)).toMatchObject({ fingerprint, count });
+}
+
+const promote = (cli: Opened["cli"]) => cli(["report", "promote", fingerprint]);
+
+async function trackerItems(f: Fixture, t: Tracker) {
+  let items: Row[] = [];
+  await f.withAssembly(
+    async ({ call }) => {
+      items = ok(await call("issue.list", { limit: 1000 })).items as Row[];
+    },
+    undefined,
+    t.root,
+  );
+  return items;
+}
+
+const promoted = (items: Row[]) =>
+  items.filter(
+    (item) => typeof item.body === "string" && item.body.includes(fingerprint),
+  );
+
+async function links(f: Fixture) {
+  const { row } = await readDeviceReport(
+    f.device,
+    settingsNamespace,
+    "settings",
+  );
+  return record(record(row?.value)?.links) ?? {};
+}
+
+async function comments(f: Fixture, t: Tracker, id: string) {
+  let records: Row[] = [];
+  await f.withAssembly(
+    async ({ call }) => {
+      records = ok(await call("issue.comments", { id })).records as Row[];
+    },
+    undefined,
+    t.root,
+  );
+  return records;
+}
+
+async function withSettingsFailure(run: () => Promise<void>) {
+  const state = new URL(
+    "../../../dist/src/core/state/index.js",
+    import.meta.url,
+  );
+  const contract = new URL(
+    "../../../dist/src/contract/failure.js",
+    import.meta.url,
+  );
+  const { StateOwner } = (await import(
+    state.href
+  )) as typeof import("../../../src/core/state/index.ts");
+  const { ForgeFailure } = (await import(
+    contract.href
+  )) as typeof import("../../../src/contract/failure.ts");
+  const put: typeof StateOwner.prototype.put = Reflect.get(
+    StateOwner.prototype,
+    "put",
+  );
+  let armed = true;
+  StateOwner.prototype.put = function (ns, key, value, actor, options) {
+    if (armed && ns === settingsNamespace && key === "settings") {
+      armed = false;
+      throw new ForgeFailure({
+        code: "UNAVAILABLE",
+        message: "FixturePrivateWriterDetail",
+        retry: "safe",
+      });
+    }
+    return put.call(this, ns, key, value, actor, options);
+  };
+  try {
+    await run();
+  } finally {
+    StateOwner.prototype.put = put;
+  }
+}
+
+test("promote-creates-one-issue-and-links", async () => {
+  using f = reportFixture();
+  const t = await tracker(f);
+  await f.withAssembly(async ({ cli }) => {
+    await pinTracker(cli, t);
+    await file(cli, 1);
+    const reply = await promote(cli);
+    expect(reply.envelope).toMatchObject({
+      ok: true,
+      op: "report.promote",
+      result: { created: true, count: 1 },
+    });
+    const issue = String(ok(reply.envelope).issue);
+    expect(issue).not.toBe(t.issue);
+    expect(issue).not.toBe(t.another);
+    const mine = promoted(await trackerItems(f, t));
+    expect(mine.map((item) => item.id)).toEqual([issue]);
+    expect(mine[0]?.body).toContain(fingerprint);
+    expect(mine[0]?.body).toContain(summary);
+    expect(mine[0]?.body).toContain("count: 1");
+    expect(await links(f)).toEqual({ [fingerprint]: issue });
+  });
+}, 30_000);
+
+test("promote-second-call-same-issue", async () => {
+  using f = reportFixture();
+  const t = await tracker(f);
+  await f.withAssembly(async ({ assembly, cli, options }) => {
+    await pinTracker(cli, t);
+    await file(cli, 1);
+    const handlers = createMcpHandlers(
+      assembly.mcpCatalog,
+      assembly.exposure,
+      options,
+    );
+    expect(handlers.listTools().map(({ name }) => name)).not.toContain(
+      "report_promote",
+    );
+    expect(
+      await handlers.callTool("catalog_call", {
+        op: "report.promote",
+        input: { fingerprint },
+      }),
+    ).toMatchObject({ ok: false, error: { code: "UNKNOWN_COMMAND" } });
+    const first = await promote(cli);
+    expect(first.envelope).toMatchObject({
+      ok: true,
+      result: { created: true, count: 1 },
+    });
+    const issue = String(ok(first.envelope).issue);
+    const second = await promote(cli);
+    expect(second.envelope).toMatchObject({
+      ok: true,
+      result: { issue, created: false, count: 1 },
+    });
+    expect(promoted(await trackerItems(f, t)).map((item) => item.id)).toEqual([
+      issue,
+    ]);
+    expect(await links(f)).toEqual({ [fingerprint]: issue });
+    await dispatch(
+      assembly.catalog,
+      "report.promote",
+      { fingerprint: keyFor("Promote absent fingerprint") },
+      options,
+    ).then((reply) =>
+      expect(reply).toMatchObject({ ok: false, error: { code: "NOT_FOUND" } }),
+    );
+  });
+}, 30_000);
+
+test("promote-no-tracker-refuses", async () => {
+  using f = reportFixture();
+  const t = await tracker(f);
+  await f.withAssembly(async ({ cli }) => {
+    await file(cli, 1);
+    expect((await promote(cli)).envelope).toMatchObject({
+      ok: false,
+      error: { code: "INPUT_INVALID" },
+    });
+    await configure(cli, { level: "debug" });
+    expect((await promote(cli)).envelope).toMatchObject({
+      ok: false,
+      error: { code: "INPUT_INVALID" },
+    });
+    expect(await links(f)).toEqual({});
+    expect(promoted(await trackerItems(f, t))).toEqual([]);
+  });
+}, 30_000);
+
+test("promote-tracker-failure-no-partial-link", async () => {
+  using f = reportFixture();
+  const t = await tracker(f);
+  await f.withAssembly(async ({ cli }) => {
+    await pinTracker(cli, t);
+    await file(cli, 1);
+    writeFileSync(t.manifest, JSON.stringify({ schema: 1, id: replacementId }));
+    expect((await promote(cli)).envelope).toMatchObject({
+      ok: false,
+      error: { code: "INPUT_CONFLICT" },
+    });
+    expect(await links(f)).toEqual({});
+    expect(promoted(await trackerItems(f, t))).toEqual([]);
+    expect(await trackerItems(f, t)).toHaveLength(2);
+  });
+}, 30_000);
+
+test("promote-retry-after-crash-mints-no-duplicate", async () => {
+  using f = reportFixture();
+  const t = await tracker(f);
+  await f.withAssembly(async ({ cli }) => {
+    await pinTracker(cli, t);
+    await file(cli, 1);
+    await withSettingsFailure(async () => {
+      const failed = await promote(cli);
+      expect(failed.envelope).toMatchObject({ ok: false });
+      expect(JSON.stringify(failed.envelope)).not.toContain(
+        "FixturePrivateWriterDetail",
+      );
+    });
+    const first = promoted(await trackerItems(f, t));
+    expect(first).toHaveLength(1);
+    const issue = String(first[0]?.id);
+    expect(await links(f)).toEqual({});
+    const journal = await readDeviceReport(
+      f.device,
+      postingNamespace,
+      `promote/${fingerprint}`,
+    );
+    expect(journal.row?.value).toMatchObject({ status: "uncertain" });
+    expect(String(record(journal.row?.value)?.commentId)).toContain("issue:");
+    const retry = await promote(cli);
+    expect(retry.envelope).toMatchObject({
+      ok: true,
+      result: { issue, created: false, count: 1 },
+    });
+    expect(promoted(await trackerItems(f, t)).map((item) => item.id)).toEqual([
+      issue,
+    ]);
+    expect(await links(f)).toEqual({ [fingerprint]: issue });
+  });
+}, 30_000);
+
+test("later-hits-raise-store-count-only", async () => {
+  using f = reportFixture();
+  const t = await tracker(f);
+  await f.withAssembly(async ({ cli }) => {
+    await pinTracker(cli, t);
+    await file(cli, 1);
+    const first = await promote(cli);
+    expect(first.envelope).toMatchObject({
+      ok: true,
+      result: { created: true, count: 1 },
+    });
+    const issue = String(ok(first.envelope).issue);
+    await pinTracker(cli, t, "local");
+    await file(cli, 2);
+    await file(cli, 3);
+    await pinTracker(cli, t, "debug");
+    const again = await promote(cli);
+    expect(again.envelope).toMatchObject({
+      ok: true,
+      result: { issue, created: false, count: 3 },
+    });
+    expect(promoted(await trackerItems(f, t)).map((item) => item.id)).toEqual([
+      issue,
+    ]);
+    expect(await comments(f, t, issue)).toEqual([]);
+  });
+}, 30_000);
