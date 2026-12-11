@@ -140,7 +140,12 @@ function prepareOccurrence(
       count,
       firstSeen:
         validated && validated.firstSeen < at ? validated.firstSeen : at,
-      lastSeen: at,
+      lastSeen:
+        input.auto === true
+          ? at
+          : validated && validated.lastSeen > at
+            ? validated.lastSeen
+            : at,
     },
     expectRevision: previous?.revision ?? 0,
     capped,

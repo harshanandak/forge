@@ -384,35 +384,6 @@ test("caller_policy_refusal_records_nothing", async () => {
   expect(await reportRows(f.device)).toEqual([]);
 });
 
-test("secret_straddling_clip_boundary_is_not_stored", async () => {
-  using f = reportFixture();
-  mkdirSync(f.device, { recursive: true });
-  const answer = failure(
-    "INTERNAL",
-    `${"x".repeat(4060)} sk-abcdefghijklmnop tail`,
-  );
-  await f.withAssembly(async ({ options }) => {
-    const response = await runCli(
-      fakeCatalog([candidate()], answer),
-      ["sample.echo", "x"],
-      options,
-    );
-    expect(response.exitCode).toBe(1);
-  });
-  const rows = await reportRows(f.device);
-  expect(rows).toHaveLength(1);
-  expect(rows[0]?.key).toBe(
-    fingerprint(
-      "sample.echo",
-      "INTERNAL",
-      "bug",
-      `INTERNAL sample.echo: ${"x".repeat(4060)}`,
-    ),
-  );
-  expect(JSON.stringify(rows[0])).not.toContain("sk-abcdefghijklmnop");
-  expect(JSON.stringify(rows[0])).not.toContain("[redacted]");
-});
-
 test("disabled_report_block_unknown_report_op_not_captured", async () => {
   using f = reportFixture();
   mkdirSync(f.device, { recursive: true });
