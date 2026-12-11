@@ -11,6 +11,11 @@ The filing policy requires built-in provenance,
 block id `forge/report`, and the declared operation `report.create`. A rename or
 CLI alias changes how to reach a command and carries no filing privileges.
 
+## Agent habit
+
+- If Forge fails, is wrong or confusing, or lacks a capability, file `report.create` once per distinct problem, then continue.
+- If Forge cannot run, append one v1 JSONL line to `<deviceRoot>/report-fallback.jsonl`.
+
 ## Occurrences
 
 The block takes one nonblank line of up to 4,096 characters and an optional

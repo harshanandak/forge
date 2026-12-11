@@ -232,12 +232,15 @@ export async function runCli(
       tokens.push(token);
     }
     const first = tokens.shift();
-    let op =
+    const verb =
+      first === undefined || first.includes(".") ? undefined : tokens.shift();
+    const initialOp =
       first === undefined
         ? undefined
         : first.includes(".")
           ? first
-          : `${first}.${tokens.shift() ?? ""}`;
+          : `${first}.${verb ?? ""}`;
+    let op = initialOp;
     const describing = op === "catalog.describe" && !helpRequested;
     let input: unknown;
     if (describing) {
@@ -283,6 +286,24 @@ export async function runCli(
         break;
       op = next;
       tokens.shift();
+    }
+    if (
+      op !== undefined &&
+      op === initialOp &&
+      verb !== undefined &&
+      verb !== "" &&
+      !names.has(op)
+    ) {
+      const create = commands.find(
+        (command) =>
+          command.op === `${first}.create` &&
+          command.declaration.args?.length === 1 &&
+          command.declaration.args[0] === "message",
+      );
+      if (create !== undefined) {
+        op = create.op;
+        tokens.unshift(verb);
+      }
     }
     for (const entry of entries) {
       const name =

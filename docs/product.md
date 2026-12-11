@@ -111,7 +111,7 @@ Record and inspect device reports, preview shared content, and manage outbound s
 - Main witness `a791533d1af418a30e2e8b8242f47dbcc0589b71` · source `src/assembly/report-sharing.ts` · tests `test/blocks/report/sharing.integration.test.ts`
 - Docs `src/blocks/report/README.md`
 - `forge/report` / `report.configure` · CLI `forge report configure` · MCP conditional `report_configure`
-- `forge/report` / `report.create` · CLI `forge report create` · MCP conditional `report_create`
+- `forge/report` / `report.create` · CLI `forge report create` · MCP tool `report_create`
 - `forge/report` / `report.preview` · CLI `forge report preview` · MCP conditional `report_preview`
 - `forge/report` / `report.share` · CLI `forge report share` · MCP conditional `report_share`
 - `forge/report` / `report.sharing` · CLI `forge report sharing` · MCP conditional `report_sharing`

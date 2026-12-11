@@ -21,7 +21,7 @@
       "idempotent": false,
       "destructive": false,
       "callers": ["agent", "human"],
-      "stability": "experimental"
+      "stability": "stable"
     },
     "report.show": {
       "input": "schemas/show.input.json",
