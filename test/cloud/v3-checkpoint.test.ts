@@ -3480,10 +3480,14 @@ test(
       expect(restored.root.restoreEpoch).not.toBe(origin.root.restoreEpoch);
       for (const subject of origin.entries.lease.keys()) {
         const lease = readV3Value(from, origin, "lease", subject)!;
-        expect(readV3Value(to, restored, "lease", subject)).toEqual({
-          ...lease,
-          releasedAt: lease.releasedAt ?? new Date(T0 + 1).toISOString(),
-        });
+        const live =
+          lease.releasedAt === undefined &&
+          Date.parse(lease.expiresAt) > T0 + 1;
+        expect(readV3Value(to, restored, "lease", subject)).toEqual(
+          live
+            ? { ...lease, releasedAt: new Date(T0 + 1).toISOString() }
+            : lease,
+        );
       }
       expect(restored.entries.lease.size).toBe(3);
       await expectWarmAndCold(target, viewV3(restored).image);

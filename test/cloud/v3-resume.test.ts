@@ -259,7 +259,7 @@ async function decideApproval(
     approvalId: approval.id,
     cookieHash: sha(cookie),
     expiresAt: approval.expires_at as number,
-    issuedAt: base,
+    issuedAt: Date.now(),
     nonce: browserValue(),
     payloadDigest: approvalPayloadDigest(f.seal(), fieldsOf(approval)),
     project: approval.project as string,
@@ -1044,5 +1044,110 @@ test("resume works on a project served without testV3", async () => {
       stopped: false,
       sequence: commitRows(f).at(-1)!.sequence,
     },
+  });
+});
+
+test("a restore leaves an expired unreleased lease unchanged so its old holder is refused and a fresh claim succeeds", async () => {
+  const { f, token, approval } = await resumed();
+  using _db = f.db;
+  expect((await resume(f, token.token, approval.id)).status).toBe(200);
+  const run = (body: object) => command(f, token.token, body);
+  expect(
+    (
+      await run({
+        op: "issue.create",
+        requestId: "create",
+        input: { title: "Expiring" },
+        context: { actor },
+      })
+    ).status,
+  ).toBe(200);
+  expect(
+    (
+      await run({
+        op: "issue.claim",
+        requestId: "claim",
+        input: { id: "forge-1", ttlSeconds: 1 },
+        context: { actor, session },
+      })
+    ).status,
+  ).toBe(200);
+  setSystemTime(base + 2_000);
+  await settleCheckpoint(f);
+  const source = await exportPortable(f);
+
+  const second = guardFixture(ownerEnv);
+  using _second = second.db;
+  const upload = portableUpload(second, source);
+  for (const page of [0, 1, 2]) expect((await upload(page)).status).toBe(200);
+  const leaseOf = () => {
+    const db = writableStore(second.storage);
+    return readV3Value(
+      db,
+      recovered(db, second.seal()),
+      "lease",
+      "issue:work-1",
+    );
+  };
+  expect(leaseOf()).toMatchObject({
+    generation: 1,
+    expiresAt: new Date(base + 1_000).toISOString(),
+  });
+  expect(leaseOf()?.releasedAt).toBeUndefined();
+
+  const cycleToken = await issued(second);
+  const cycleBrowser = ports();
+  const cycleClient = clientOf(second, cycleBrowser);
+  const promoteApproval = await decideApproval(
+    cycleClient,
+    second,
+    await requestedApproval(second, cycleToken.token),
+    cycleBrowser,
+    "approve",
+  );
+  expect(
+    (await promote(second, cycleToken.token, promoteApproval.id)).status,
+  ).toBe(200);
+  const resumeApproval = await decideApproval(
+    cycleClient,
+    second,
+    await requestedApproval(second, cycleToken.token),
+    cycleBrowser,
+    "approve",
+  );
+  expect(
+    (await resume(second, cycleToken.token, resumeApproval.id)).status,
+  ).toBe(200);
+
+  const staleRenew = (requestId: string) =>
+    command(second, cycleToken.token, {
+      op: "issue.renew",
+      requestId,
+      input: { id: "forge-1", ttlSeconds: 60 },
+      context: held,
+    });
+  const expired = await staleRenew("old-holder-renew");
+  expect(expired.status).toBe(409);
+  expect(expired.body).toMatchObject({
+    ok: false,
+    error: { code: "LEASE_EXPIRED" },
+  });
+
+  const freshToken = await issued(second, otherTokenBody);
+  const claimed = await command(second, freshToken.token, {
+    op: "issue.claim",
+    requestId: "fresh-claim",
+    input: { id: "forge-1", ttlSeconds: 60 },
+    context: { actor, session: { id: "run-2" } },
+  });
+  expect(claimed.status).toBe(200);
+  expect(leaseOf()).toMatchObject({ generation: 2 });
+  expect(leaseOf()?.releasedAt).toBeUndefined();
+
+  const stale = await staleRenew("old-holder-renew-again");
+  expect(stale.status).toBe(409);
+  expect(stale.body).toMatchObject({
+    ok: false,
+    error: { code: "LEASE_STALE" },
   });
 });

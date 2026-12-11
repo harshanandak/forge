@@ -410,11 +410,7 @@ type Slot = (
 type Usage = { transcript: number; snapshot: number; directory: number };
 type BucketUsage = { snapshot: number; directory: number };
 type Measure = Usage & { rows: number; raw: number; leases: number };
-type LeaseBudget = {
-  lease: LeaseRecord;
-  cost: Measure;
-  activationCost: Measure;
-};
+type LeaseBudget = { lease: LeaseRecord; cost: Measure };
 type SlotWrite = [collection: Collection, key: string, slot: Slot | undefined];
 
 interface Values {
@@ -935,8 +931,8 @@ function activationWrites(
   const writes: SlotWrite[] = [];
   let live = 0;
   for (const [subject, lease] of leases) {
-    if (lease.releasedAt === undefined) {
-      if (Date.parse(lease.expiresAt) > time) live++;
+    if (lease.releasedAt === undefined && Date.parse(lease.expiresAt) > time) {
+      live++;
       writes.push([
         "lease",
         subject,
@@ -2232,11 +2228,10 @@ const activationReserve = budget(
   ACTIVATION_BYTES,
 );
 const remainingReserve = budget(7168, 4096, 1024, 2, 7168);
-const WIDEST_LEASE_TIME = 8.64e15;
 
 function releaseCost(lease: LeaseRecord, bucketCount = 1) {
   const { subject, holder, generation } = lease;
-  const time = WIDEST_LEASE_TIME;
+  const time = 8.64e15;
   const hex = "0".repeat(64);
   const scope = { version: 2 as const, principal: "sha256:" + hex };
   const frame = {
@@ -2281,24 +2276,8 @@ export function releaseBudget(lease: LeaseRecord): Measure {
   return releaseCost(lease).cost;
 }
 
-function activationLeaseCost(lease: LeaseRecord): Measure {
-  const cost = budget(0, 0, 0, 0, 0);
-  cost.snapshot =
-    Buffer.byteLength(
-      canonicalJson({
-        ...lease,
-        releasedAt: new Date(WIDEST_LEASE_TIME).toISOString(),
-      }),
-    ) - Buffer.byteLength(canonicalJson(lease));
-  return cost;
-}
-
 function leaseBudget(lease: LeaseRecord, bucketCount: number): LeaseBudget {
-  return {
-    lease,
-    cost: releaseCost(lease, bucketCount).cost,
-    activationCost: activationLeaseCost(lease),
-  };
+  return { lease, cost: releaseCost(lease, bucketCount).cost };
 }
 
 function reserveOf(
@@ -2310,11 +2289,9 @@ function reserveOf(
   if (phase === "ordinary") {
     for (const key of dimensions)
       reserve[key] += stopReserve[key] + activationReserve[key];
-    for (const { lease, cost, activationCost } of budgets) {
-      const reserved =
-        Date.parse(lease.expiresAt) > time ? cost : activationCost;
-      for (const key of dimensions) reserve[key] += reserved[key];
-    }
+    for (const { lease, cost } of budgets)
+      if (Date.parse(lease.expiresAt) > time)
+        for (const key of dimensions) reserve[key] += cost[key];
   }
   return reserve;
 }
