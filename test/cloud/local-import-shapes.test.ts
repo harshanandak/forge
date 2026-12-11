@@ -2,8 +2,8 @@ import { test, setDefaultTimeout } from "bun:test";
 import { deepStrictEqual as eq } from "node:assert/strict";
 import { limitsFrom, restorePage } from "../../cloud/src/dump.ts";
 import { domain } from "../../cloud/src/project.ts";
-import * as impl from "../../tools/import-current-state.ts";
-import * as f from "./import-current-state.fixture.ts";
+import * as impl from "../../tools/import-source.ts";
+import * as f from "./local-import.fixture.ts";
 import { createStateClient } from "../../src/assembly/state-client.ts";
 import { refuse } from "../../src/core/trust/index.ts";
 import {

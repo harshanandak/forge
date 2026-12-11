@@ -30,7 +30,7 @@ import {
   type V3LocalProjection,
 } from "../../tools/import-v3.ts";
 import { compareV3Import } from "../../tools/import-v3-compare.ts";
-import * as f from "./import-current-state.fixture.ts";
+import * as f from "./local-import.fixture.ts";
 import { guardFixture, newKey } from "./v3-project.fixture.ts";
 
 setDefaultTimeout(120_000);

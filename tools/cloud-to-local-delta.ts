@@ -17,12 +17,13 @@ import { failure, respond } from "../src/surface/result.ts";
 import { PAGE_FORMAT, parseDump, type Page } from "../cloud/src/dump.ts";
 import { isProjectName } from "../cloud/src/project-name.ts";
 import { KEYS, TABLES, type Table } from "../cloud/conformance/digest.ts";
-import { digest, isolatedBackup } from "./import-current.ts";
 import {
+  digest,
   importFloorBaseline,
+  isolatedBackup,
   ordinaryKey,
   workRecords,
-} from "./import-current-state.ts";
+} from "./import-source.ts";
 import { Refusal, tokenFrom, type Fetch } from "./restore-cloud.ts";
 
 const namespace = "forge/work";

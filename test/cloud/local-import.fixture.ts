@@ -10,7 +10,7 @@ import { migrate, type Migration } from "../../src/core/state/migrations.ts";
 import type { SqlDatabase, SqlRow } from "../../src/ports/store.ts";
 import { success } from "../../src/surface/dispatch.ts";
 import { failure, respond } from "../../src/surface/result.ts";
-import * as projection from "../../tools/import-current-state.ts";
+import * as projection from "../../tools/import-source.ts";
 import { durableStore } from "../../cloud/src/store.ts";
 import { browserStorage } from "./browser-storage.fixture.ts";
 import { domain, type Project } from "../../cloud/src/project.ts";
@@ -207,7 +207,7 @@ export function source(
 }
 export function result(body: () => unknown) {
   try {
-    return respond(success("import-current", body()));
+    return respond(success("local-import", body()));
   } catch (error) {
     const refusal = (error as { error?: { code: string; message: string } })
       .error;
@@ -275,10 +275,7 @@ export async function implementation(
 ): Promise<typeof projection> {
   return mutation
     ? (import(
-        await moduleUrl(
-          "../../tools/import-current-state.ts",
-          changes[mutation],
-        )
+        await moduleUrl("../../tools/import-source.ts", changes[mutation])
       ) as Promise<typeof projection>)
     : projection;
 }

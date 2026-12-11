@@ -1,5 +1,8 @@
 import { ForgeFailure } from "../src/contract/failure.ts";
 import { createHash } from "node:crypto";
+import * as fs from "node:fs";
+import { createSqliteStore } from "../src/adapters/store-sqlite/index.ts";
+import { type PrivateFileGuard } from "../src/adapters/store-sqlite/private-files.ts";
 import { canonicalJson, isObject } from "../src/core/config/pointer.ts";
 import {
   validateDeclaredWorkRecord,
@@ -15,8 +18,11 @@ import {
   type NumberedSummary,
 } from "../src/core/state/index.ts";
 import { parseRestoreJson } from "../src/core/state/restore-json.ts";
+import { stateMigrations } from "../src/core/state/migrations.ts";
 import type { StateRecord, StateEvent } from "../src/generated/types.ts";
 import type { SqlDatabase } from "../src/ports/store.ts";
+import type { OwnedHandle } from "../src/ports/lifetime.ts";
+import * as image from "../cloud/conformance/digest.ts";
 import { domain } from "../cloud/src/project.ts";
 import { durableStore } from "../cloud/src/store.ts";
 import {
@@ -27,7 +33,6 @@ import {
   type Page,
 } from "../cloud/src/dump.ts";
 
-/** The operator pins file bytes and holds a stable read transaction before calling this library. */
 export interface SourceManifest {
   readonly sha256: string;
   readonly eventHighWaterMark: number;
@@ -51,6 +56,129 @@ function invalid(
   });
 }
 
+const invalidInput = (): never => {
+  throw new ForgeFailure({
+    code: "INPUT_INVALID",
+    message: "Invalid offline import input or readback",
+    retry: "never",
+  });
+};
+export async function digest(path: string): Promise<string> {
+  const hash = createHash("sha256");
+  for await (const chunk of fs.createReadStream(path))
+    hash.update(chunk as Uint8Array);
+  return hash.digest("hex");
+}
+export function sourceManifest(path: string): SourceManifest {
+  try {
+    const value = JSON.parse(fs.readFileSync(path, "utf8")) as SourceManifest;
+    if (
+      !value ||
+      Object.keys(value).sort().join() !==
+        "at,eventHighWaterMark,records,sha256"
+    )
+      invalidInput();
+    return value;
+  } catch {
+    return invalidInput();
+  }
+}
+export function isolatedBackup(path: string): void {
+  const stat = fs.lstatSync(path),
+    header = Buffer.alloc(20);
+  if (
+    !stat.isFile() ||
+    stat.isSymbolicLink() ||
+    stat.nlink !== 1 ||
+    ["-wal", "-shm", "-journal"].some((suffix) => fs.existsSync(path + suffix))
+  )
+    invalidInput();
+  const fd = fs.openSync(path, "r");
+  try {
+    if (fs.readSync(fd, header) !== 20 || header[18] !== 1 || header[19] !== 1)
+      invalidInput();
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+export async function opened(
+  path: string,
+  readOnly: boolean,
+  handles: OwnedHandle<SqlDatabase>[],
+  security?: PrivateFileGuard,
+): Promise<SqlDatabase> {
+  const store = createSqliteStore(process.cwd(), security ? { security } : {});
+  const result = await store.open({ path, readOnly });
+  if (!result.ok) throw new Error("Cannot open offline scratch or backup");
+  handles.push(result.handle);
+  const db = result.handle.value;
+  let active = false;
+  return {
+    ...db,
+    transaction: (body) => {
+      if (active) return body();
+      return db.transaction(() => {
+        active = true;
+        try {
+          return body();
+        } finally {
+          active = false;
+        }
+      });
+    },
+  };
+}
+export function migrationPrefix(source: SqlDatabase) {
+  try {
+    const applied = source.all(
+      "SELECT id FROM state_migrations ORDER BY rowid LIMIT ?",
+      [stateMigrations.length + 1],
+    );
+    if (
+      applied.length === 0 ||
+      applied.some(({ id }, index) => id !== stateMigrations[index]?.id)
+    )
+      invalidInput();
+    return stateMigrations.slice(0, applied.length);
+  } catch {
+    return invalidInput();
+  }
+}
+export function migrateVerifiedCopy(
+  writable: SqlDatabase,
+  schema: SqlDatabase,
+  clock: { now(): number },
+): void {
+  try {
+    writable.transaction(() => {
+      verifySourceSchema(writable, schema);
+      new StateOwner(writable, clock).initialize();
+    });
+  } catch {
+    invalidInput();
+  }
+}
+export function imageDigests(db: SqlDatabase) {
+  const t = image.tally();
+  for (const table of image.TABLES) {
+    for (let offset = 0; ; offset += 128) {
+      const keys = image.KEYS[table].join(",");
+      const rows = db.all(
+        `SELECT ${image.COLUMNS[table].join(",")} FROM ${table} ORDER BY ${keys} LIMIT 128 OFFSET ?`,
+        [offset],
+      );
+      for (const row of rows) {
+        const normal = { ...row };
+        for (const column of image.COLUMNS[table])
+          if (typeof normal[column] === "bigint")
+            normal[column] = Number(normal[column]);
+        image.fold(t, table, normal);
+      }
+      if (rows.length < 128) break;
+    }
+  }
+  return image.digests(t);
+}
 const localReason =
   "local runtime state; retained in the pre-cutover snapshot; never imported as live approvals";
 export const importDispositions: Readonly<
@@ -117,7 +245,6 @@ interface Repairs {
   historicalUpdates: number;
 }
 
-/** Bounded keyset reads retain only one page; admission happens before yielding each record. */
 export function* workRecords(
   source: SqlDatabase,
   repairs?: Repairs,
@@ -214,7 +341,6 @@ export function verifySourceSchema(source: SqlDatabase, schema: SqlDatabase) {
   }
 }
 
-/** Only the exact supported standalone authority schema is admitted; never migrate the source. */
 export function verifySource(
   source: SqlDatabase,
   manifest: SourceManifest,
@@ -350,7 +476,6 @@ function leftBehind(source: SqlDatabase, manifest: SourceManifest) {
   };
 }
 
-/** Project into a disposable, initialized authority store. The source is borrowed and read-only. */
 export function currentState(
   source: SqlDatabase,
   scratch: SqlDatabase,
@@ -439,7 +564,6 @@ export function currentState(
   });
 }
 
-/** Produce real v2 pages without retaining the image. Rehearsal and bundle files belong to the operator. */
 export function* pagesOf(
   scratch: SqlDatabase,
   limits: Limits,

@@ -41,19 +41,17 @@ import {
   type V3ImportBundle,
 } from "../cloud/src/v3-import.ts";
 import {
+  currentState,
   digest,
+  importFloorBaseline,
   isolatedBackup,
   migrateVerifiedCopy,
   migrationPrefix,
   opened,
   sourceManifest,
-} from "./import-current.ts";
-import {
-  currentState,
-  importFloorBaseline,
   workRecords,
   type SourceManifest,
-} from "./import-current-state.ts";
+} from "./import-source.ts";
 
 const MIN_FRAME_BYTES = 128;
 const MAX_TRANSCRIPT_FRAMES =

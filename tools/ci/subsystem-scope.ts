@@ -49,8 +49,7 @@ const cloudSpecific = [
   "src/surface/",
   "src/assembly/oidc.ts",
   "src/adapters/oidc/",
-  "tools/import-current.ts",
-  "tools/import-current-state.ts",
+  "tools/import-source.ts",
   "tools/lane-control.ts",
 ] as const;
 

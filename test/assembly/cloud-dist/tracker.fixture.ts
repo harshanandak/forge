@@ -2,11 +2,7 @@ import assert from "node:assert/strict";
 import { timingSafeEqual } from "node:crypto";
 import { durableStore } from "../../../cloud/src/store.ts";
 import { StateOwner } from "../../../src/core/state/index.ts";
-import {
-  actor,
-  ns,
-  project,
-} from "../../cloud/import-current-state.fixture.ts";
+import { actor, ns, project } from "../../cloud/local-import.fixture.ts";
 import { testIdentityVerifier } from "../../contract/lib/identity-verifier.ts";
 import { cloudRig, type CloudRig, type Seen } from "./fixture.ts";
 
