@@ -11,10 +11,10 @@ const ORIGIN = "https://w.example";
 const FRONTEND = "https://clerk.example.com";
 const publishableKey = `pk_test_${btoa("clerk.example.com$").replaceAll("=", "")}`;
 
-const rpc = (method: string, params?: unknown, id: number | undefined = 1) =>
+const rpc = (method: string, params?: unknown, id: number | null = 1) =>
   JSON.stringify({
     jsonrpc: "2.0",
-    ...(id === undefined ? {} : { id }),
+    ...(id === null ? {} : { id }),
     method,
     ...(params === undefined ? {} : { params }),
   });
@@ -323,7 +323,7 @@ test("GET and DELETE are 405 and a notification is accepted without an object ca
     post(
       "a",
       await f.token("a"),
-      rpc("notifications/initialized", undefined, undefined),
+      rpc("notifications/initialized", undefined, null),
     ),
   );
   expect(notified.status).toBe(202);
