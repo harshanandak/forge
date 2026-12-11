@@ -2962,10 +2962,10 @@ export class Project {
       // The view runs only the token lookup; nothing from the request names a statement.
       const db = readOnlyStore(this.#storage, TOKENS, [TOKEN_LOOKUP]);
       if (db === undefined) throw fail("AUTH_INVALID", "Token is not valid");
-      authorize(db, parts, Date.now());
+      const checked = authorizeToken(db, parts, Date.now());
       await this.#assertApproverCurrent(
         commandProject(request)!,
-        authorizeToken(db, parts, Date.now()).approver,
+        checked.approver,
       );
       const body = await bounded(request, MAX_COMMAND_BODY);
       // Synchronous commands stay current; PR verification rechecks inside its commit transaction.
