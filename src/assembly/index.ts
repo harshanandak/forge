@@ -477,7 +477,6 @@ async function assemble(
     scopeRoot,
     home,
   });
-  void reportCapture.ingest();
   if (tracker && stateRoot !== root)
     refuse("INPUT_CONFLICT", "Report tracker store changed");
   const beforeProjectWrite =

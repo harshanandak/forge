@@ -588,6 +588,8 @@ export function attempt<T>(run: () => T): T | undefined {
 export type FallbackRead =
   | { readonly kind: "ok"; readonly text: string; readonly mtimeMs: number }
   | { readonly kind: "oversize" | "hostile" | "missing" };
+const unsafe = (info: BigIntStats): boolean =>
+  info.isSymbolicLink() || !info.isFile() || info.nlink !== 1n;
 export const nodeFallbackFiles = {
   names: (directory: string): string[] | undefined =>
     attempt(() => readdirSync(directory)),
@@ -596,8 +598,7 @@ export const nodeFallbackFiles = {
   read(path: string, maxBytes: number): FallbackRead {
     const leaf = inspect(path);
     if (leaf === undefined) return { kind: "missing" } as const;
-    if (leaf.isSymbolicLink() || !leaf.isFile() || leaf.nlink !== 1n)
-      return { kind: "hostile" } as const;
+    if (unsafe(leaf)) return { kind: "hostile" } as const;
     const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = constants;
     const fd = attempt(() =>
       openSync(path, O_RDONLY | (O_NOFOLLOW ?? 0) | (O_NONBLOCK ?? 0)),
@@ -634,9 +635,14 @@ export const nodeFallbackFiles = {
   append: (path: string, text: string): void =>
     writeFileSync(path, text, { flag: "a" }),
   quarantine(path: string, line: string, maxBytes: number): void {
-    if (Number(inspect(path)?.size ?? 0n) > maxBytes)
-      writeFileSync(path, `${line}\n`);
-    else writeFileSync(path, `${line}\n`, { flag: "a" });
+    const current = inspect(path);
+    if (current !== undefined && unsafe(current)) return;
+    const entry = Buffer.from(`${line}\n`);
+    const bounded =
+      entry.length > maxBytes ? entry.subarray(entry.length - maxBytes) : entry;
+    if (Number(current?.size ?? 0n) + bounded.length > maxBytes)
+      writeFileSync(path, bounded);
+    else writeFileSync(path, bounded, { flag: "a" });
   },
 };
 export type FallbackFiles = typeof nodeFallbackFiles;

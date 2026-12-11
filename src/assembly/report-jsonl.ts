@@ -49,10 +49,8 @@ function parseLine(
   return { id, op, code, kind, message };
 }
 export function hasReportFallback(deviceRoot: string): boolean {
-  const names = nodeFallbackFiles.names(deviceRoot) ?? [];
-  return (
-    names.includes(REPORT_FALLBACK_NAME) ||
-    names.some((name) => name.startsWith(INGESTING_PREFIX))
+  return (nodeFallbackFiles.names(deviceRoot) ?? []).some((name) =>
+    name.startsWith(REPORT_FALLBACK_NAME),
   );
 }
 export function ingestReportFallback(

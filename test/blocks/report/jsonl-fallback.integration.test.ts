@@ -498,3 +498,41 @@ test("jsonl-secret-shaped-op-is-redacted", async () => {
   );
   expect(JSON.stringify(rows[0])).not.toContain("sk-abc123def456ghi789");
 });
+
+test("jsonl-quarantine-stays-bounded-and-validated", () => {
+  const device = mkdtempSync(join(tmpdir(), "forge-jsonl-"));
+  try {
+    const recorded: string[] = [];
+    const markers = new Set<string>();
+    const main = join(device, fallbackName);
+    const bad = join(device, `${fallbackName}.bad`);
+    const services = fakeServices(recorded, markers);
+    const first = `${"x".repeat(200_000)}\n`;
+    writeFileSync(main, first);
+    ingestReportFallback(device, services, 4242);
+    expect(readFileSync(bad, "utf8")).toBe(first);
+    const second = `${"y".repeat(200_000)}\n`;
+    writeFileSync(main, second);
+    ingestReportFallback(device, services, 4242);
+    expect(readFileSync(bad, "utf8")).toBe(second);
+    expect(readFileSync(bad, "utf8").length).toBeLessThanOrEqual(256 * 1024);
+    rmSync(bad);
+    const secret = join(device, "secret.txt");
+    writeFileSync(secret, "planted secret value\n");
+    let symlinked = false;
+    try {
+      symlinkSync(secret, bad, "file");
+      symlinked = true;
+    } catch {
+      symlinked = false;
+    }
+    if (symlinked) {
+      writeFileSync(main, "not json\n");
+      ingestReportFallback(device, services, 4242);
+      expect(readFileSync(secret, "utf8")).toBe("planted secret value\n");
+    }
+    expect(recorded).toEqual([]);
+  } finally {
+    rmSync(device, { recursive: true, force: true });
+  }
+});
