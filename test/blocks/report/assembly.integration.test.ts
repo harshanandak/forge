@@ -180,7 +180,7 @@ test("disk report skill retains CLI guidance and states the MCP prerequisite", a
 test("MCP report guidance follows exposure even when the operation overflows", async () => {
   using f = reportFixture();
   for (const [mcp, listed, reachable] of [
-    [{}, false, false],
+    [{}, true, true],
     [{ expose: ["report.create"], readOnly: true }, false, false],
     [{ expose: ["report.create"], budget: 0 }, false, true],
     [{ expose: ["report.create"] }, true, true],
