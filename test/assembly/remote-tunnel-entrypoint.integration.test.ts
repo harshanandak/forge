@@ -56,6 +56,7 @@ test("the built remote-tunnel entrypoint runs under real node and writes its sup
       new Promise<null>((done) => setTimeout(() => done(null), 5_000)),
     ]);
     if (code === null && child.exitCode === null) child.kill("SIGKILL");
+    if (child.exitCode === null) await exited;
     sb.close();
   }
 }, 20_000);
