@@ -55,13 +55,17 @@ async function evidence(
 }
 
 async function withConsent(
-  run: (state: LocalState, owner: StateOwner) => void | Promise<void>,
+  run: (
+    state: LocalState,
+    owner: StateOwner,
+    device: string,
+  ) => void | Promise<void>,
 ) {
   using fixture = reportFixture();
   await withDeviceReportState(fixture.device, async (state) => {
     const enable = await prepare(state, fixture.device, "on");
     await enable.apply(await evidence(state, fixture.device, enable));
-    await run(state, (await state.open(true))!);
+    await run(state, (await state.open(true))!, fixture.device);
   });
 }
 
@@ -140,15 +144,35 @@ test("rollback_after_drain", async () => {
   }
 });
 
-test("capture_clock_and_capacity_changes_preserve_private_atomicity", async () => {
+test("capacity_full_capture_advances_clock_without_evicting", async () => {
   const clock = spyOn(Date, "now").mockReturnValue(start);
   try {
     await withConsent((_state, owner) => {
       for (let age = 0; age < 7; age++) file(owner, start + age * day, age);
       const first = Math.floor(start / day);
+      file(owner, start + 7 * day, 7);
+      expect(
+        sharingSnapshot(owner, undefined, start + 7 * day).days.map(
+          (entry) => entry.day,
+        ),
+      ).toEqual(Array.from({ length: 7 }, (_, offset) => first + offset));
+      expect(owner.get(SHARING_NAMESPACE, "clock")?.value).toMatchObject({
+        day: first + 7,
+      });
+    });
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+test("capture_sabotage_between_snapshot_and_commit_writes_nothing", async () => {
+  const clock = spyOn(Date, "now").mockReturnValue(start);
+  try {
+    await withConsent((_state, owner) => {
+      file(owner, start, 0);
+      file(owner, start + day, 1);
       const beforePending = owner.getPrivate(SHARING_NAMESPACE, "pending");
       const beforeClock = owner.get(SHARING_NAMESPACE, "clock");
-      expect(beforeClock?.value).toMatchObject({ day: first + 6 });
       const beforeClockEvents = owner
         .events(SHARING_NAMESPACE)
         .filter((event) => event.key === "clock").length;
@@ -174,24 +198,139 @@ test("capture_clock_and_capacity_changes_preserve_private_atomicity", async () =
         },
       );
       try {
-        file(owner, start + 7 * day, 7);
+        file(owner, start + 2 * day, 2);
       } finally {
         intercept.mockRestore();
       }
+      expect(intercept).toHaveBeenCalledTimes(1);
       expect(owner.getPrivate(SHARING_NAMESPACE, "pending")).toEqual(
         beforePending,
       );
+      expect(
+        JSON.stringify(owner.getPrivate(SHARING_NAMESPACE, "pending")),
+      ).not.toContain(fingerprintFor(2));
       expect(owner.get(SHARING_NAMESPACE, "clock")).toEqual(beforeClock);
       expect(
         owner
           .events(SHARING_NAMESPACE)
           .filter((event) => event.key === "clock"),
       ).toHaveLength(beforeClockEvents);
+    });
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+test("missing_or_stale_clock_bootstraps_without_recording_rolled_back_days", async () => {
+  const clock = spyOn(Date, "now").mockReturnValue(start);
+  try {
+    await withConsent((_state, owner) => {
+      for (let age = 0; age < 3; age++) file(owner, start + age * day, age);
+      const first = Math.floor(start / day);
+      const epoch = owner.get(SHARING_NAMESPACE, "policy")?.revision ?? 0;
+      owner.delete(SHARING_NAMESPACE, "clock", actor, {
+        expectRevision: owner.get(SHARING_NAMESPACE, "clock")!.revision,
+      });
+      expect(sharingSnapshot(owner, undefined, start + 3 * day).reason).toBe(
+        "clock",
+      );
+      file(owner, start + 3 * day, 3);
+      expect(owner.get(SHARING_NAMESPACE, "clock")?.value).toEqual({
+        version: 1,
+        epoch,
+        day: first + 3,
+      });
       expect(
-        JSON.stringify(owner.events(SHARING_NAMESPACE)).includes(
-          fingerprintFor(7),
+        sharingSnapshot(owner, undefined, start + 3 * day).days.map(
+          (entry) => entry.day,
         ),
-      ).toBe(false);
+      ).toEqual([first, first + 1, first + 2, first + 3]);
+      const pendingAfterBootstrap = JSON.stringify(
+        owner.getPrivate(SHARING_NAMESPACE, "pending"),
+      );
+      file(owner, start + day, 9);
+      expect(
+        JSON.stringify(owner.getPrivate(SHARING_NAMESPACE, "pending")),
+      ).toBe(pendingAfterBootstrap);
+      owner.put(
+        SHARING_NAMESPACE,
+        "clock",
+        { version: 1, epoch: epoch + 9, day: first + 3 },
+        actor,
+        { expectRevision: owner.get(SHARING_NAMESPACE, "clock")!.revision },
+      );
+      file(owner, start + 4 * day, 4);
+      expect(owner.get(SHARING_NAMESPACE, "clock")?.value).toEqual({
+        version: 1,
+        epoch,
+        day: first + 4,
+      });
+      owner.put(
+        SHARING_NAMESPACE,
+        "clock",
+        { version: 1, epoch, day: "bad" },
+        actor,
+        { expectRevision: owner.get(SHARING_NAMESPACE, "clock")!.revision },
+      );
+      const pendingBeforeCorrupt = JSON.stringify(
+        owner.getPrivate(SHARING_NAMESPACE, "pending"),
+      );
+      file(owner, start + 5 * day, 5);
+      expect(
+        JSON.stringify(owner.getPrivate(SHARING_NAMESPACE, "pending")),
+      ).toBe(pendingBeforeCorrupt);
+      expect(owner.get(SHARING_NAMESPACE, "clock")?.value).toEqual({
+        version: 1,
+        epoch,
+        day: "bad",
+      });
+    });
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+test("capture_beyond_clock_day_limit_writes_nothing", async () => {
+  const clock = spyOn(Date, "now").mockReturnValue(start);
+  try {
+    await withConsent((_state, owner) => {
+      const first = Math.floor(start / day);
+      file(owner, Date.UTC(10_000, 0, 1), 1);
+      expect(owner.getPrivate(SHARING_NAMESPACE, "pending")).toBeUndefined();
+      expect(owner.get(SHARING_NAMESPACE, "clock")?.value).toMatchObject({
+        day: first,
+      });
+      expect(
+        sharingSnapshot(owner, undefined, Date.UTC(10_000, 0, 1)).reason,
+      ).toBe("clock");
+    });
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+test("disable_removes_clock_with_private_state", async () => {
+  const clock = spyOn(Date, "now").mockReturnValue(start);
+  try {
+    await withConsent(async (state, owner, device) => {
+      file(owner, start, 1);
+      expect(owner.get(SHARING_NAMESPACE, "clock")).toBeDefined();
+      const disable = await prepare(state, device, "off");
+      await disable.apply(await evidence(state, device, disable));
+      const disabled = (await state.open(false))!;
+      expect(disabled.get(SHARING_NAMESPACE, "clock")).toBeUndefined();
+      expect(
+        disabled.getPrivate(SHARING_NAMESPACE, "identity"),
+      ).toBeUndefined();
+      expect(disabled.getPrivate(SHARING_NAMESPACE, "pending")).toBeUndefined();
+      const enable = await prepare(state, device, "on");
+      await enable.apply(await evidence(state, device, enable));
+      const enabled = (await state.open(false))!;
+      expect(enabled.get(SHARING_NAMESPACE, "clock")?.value).toEqual({
+        version: 1,
+        epoch: enabled.get(SHARING_NAMESPACE, "policy")?.revision,
+        day: Math.floor(start / day),
+      });
     });
   } finally {
     clock.mockRestore();

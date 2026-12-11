@@ -16,6 +16,7 @@ import {
   readSharingClock,
   SHARING_CLOCK_KEY,
   sharingClockValue,
+  validClockDay,
   type ReadSharingClock,
 } from "./report-sharing-clock.ts";
 import {
@@ -105,22 +106,30 @@ export function sharingSnapshot(
   const pending = reading
     ? owner?.getPrivate(SHARING_NAMESPACE, "pending")
     : undefined;
-  const clock =
-    reading && owner
-      ? readSharingClock(owner, SHARING_NAMESPACE, current.revision, startDay)
-      : undefined;
   const stored = pending?.epoch === current.revision ? pending.value : [];
   const days = validPending(stored, startDay) ? stored : undefined;
+  const storedClock =
+    reading && owner
+      ? readSharingClock(
+          owner,
+          SHARING_NAMESPACE,
+          current.revision,
+          startDay,
+          days?.at(-1)?.day ?? 0,
+        )
+      : undefined;
+  const clock =
+    days === undefined && storedClock?.bootstrapped ? undefined : storedClock;
   const day = sharingDay(now);
   const invalidDay =
-    !Number.isInteger(day) ||
+    !validClockDay(day) ||
     day <
       Math.max(days?.at(-1)?.day ?? 0, startDay, clock?.value.day ?? startDay);
   const reason = !current.enabled
     ? "off"
     : optedOut
       ? "do-not-track"
-      : clock === undefined || invalidDay
+      : clock === undefined || clock.bootstrapped || invalidDay
         ? "clock"
         : days === undefined
           ? "invalid-pending"
@@ -162,9 +171,11 @@ export function observeSharing(
         host.now(),
       );
       if (
-        reason !== "ready" ||
-        (expectedRevision !== undefined && revision !== expectedRevision) ||
-        clock === undefined
+        clock === undefined ||
+        !validClockDay(day) ||
+        day < clock.value.day ||
+        (reason !== "ready" && !(clock.bootstrapped && reason === "clock")) ||
+        (expectedRevision !== undefined && revision !== expectedRevision)
       )
         return;
       if (redactReport(kind, host.labels) !== kind) return;
@@ -211,13 +222,14 @@ export function observeSharing(
         next = candidate;
       }
       const advanceClock =
-        day > clock.value.day && (next !== undefined || dayCapacityFull);
+        (clock.bootstrapped || day > clock.value.day) &&
+        (next !== undefined || dayCapacityFull);
       if (next === undefined && !advanceClock) return;
       const entries = advanceClock
         ? [
             {
               key: SHARING_CLOCK_KEY,
-              expectRevision: clock.record.revision,
+              expectRevision: clock.revision,
               value: sharingClockValue(revision, day),
             },
           ]
@@ -227,12 +239,7 @@ export function observeSharing(
           { key: "policy", expectRevision: revision },
           ...(advanceClock
             ? []
-            : [
-                {
-                  key: SHARING_CLOCK_KEY,
-                  expectRevision: clock.record.revision,
-                },
-              ]),
+            : [{ key: SHARING_CLOCK_KEY, expectRevision: clock.revision }]),
         ],
         private:
           next === undefined

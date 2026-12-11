@@ -1,5 +1,4 @@
 import type { StateOwner } from "../core/state/index.ts";
-import type { StateRecord } from "../generated/types.ts";
 import { record } from "../surface/dispatch.ts";
 
 const DAY_MS = 86_400_000;
@@ -14,11 +13,12 @@ export interface SharingClock {
 }
 
 export interface ReadSharingClock {
-  readonly record: StateRecord;
+  readonly revision: number;
+  readonly bootstrapped: boolean;
   readonly value: SharingClock;
 }
 
-function validClockDay(day: unknown): day is number {
+export function validClockDay(day: unknown): day is number {
   return (
     typeof day === "number" &&
     Number.isInteger(day) &&
@@ -55,8 +55,26 @@ export function readSharingClock(
   namespace: string,
   epoch: number,
   startDay: number,
+  lastDay: number,
 ): ReadSharingClock | undefined {
   const stored = owner.get(namespace, SHARING_CLOCK_KEY);
   const value = parseSharingClock(stored?.value, epoch, startDay);
-  return stored && value ? { record: stored, value } : undefined;
+  if (stored && value)
+    return { revision: stored.revision, bootstrapped: false, value };
+  const fields = record(stored?.value);
+  const day = fields?.day;
+  if (
+    stored &&
+    (!fields ||
+      Object.keys(fields).length !== 3 ||
+      fields.version !== 1 ||
+      !validClockDay(day))
+  )
+    return undefined;
+  const floor = Math.max(validClockDay(day) ? day : 0, startDay, lastDay);
+  return {
+    revision: stored?.revision ?? 0,
+    bootstrapped: true,
+    value: { version: 1, epoch, day: floor },
+  };
 }
